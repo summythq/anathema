@@ -1,8 +1,8 @@
 //! dmg, HFS+ and xar readers. On macOS the fixtures are made when the tests run, with
 //! `pkgbuild` and `hdiutil`; nothing Apple-made is stored in the repository.
 
-use anathema_media::kdk::{hfs::Hfs, udif::Udif, xar::Xar};
-use anathema_media::readat::{FileAt, ReadAt};
+use anathema_media::kdk::{udif::Udif, xar::Xar};
+use anathema_media::readat::ReadAt;
 use std::sync::Arc;
 
 fn arc(r: impl ReadAt + Send + Sync + 'static) -> Arc<dyn ReadAt + Send + Sync> {
