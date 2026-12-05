@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, write_amfi_standin,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -183,4 +183,14 @@ fn builds_4gb_identity_page_tables_and_gdt() {
     let gdtr_off = gdt_off + 0x40;
     assert_eq!(u16::from_le_bytes([buf[gdtr_off], buf[gdtr_off + 1]]), 23);
     assert_eq!(rd64(&buf, gdtr_off + 2), tables_pa + gdt_off as u64);
+}
+
+#[test]
+fn reads_the_kernel_log_ring_in_write_order() {
+    // not wrapped: text then zeros
+    assert_eq!(ring_text(b"abc\0\0\0", 3), b"abc");
+    // wrapped: oldest part starts at bufx
+    assert_eq!(ring_text(b"lo wor\0hel", 7), b"hello wor");
+    // bufx past the end is clamped
+    assert_eq!(ring_text(b"ab", 9), b"ab");
 }
