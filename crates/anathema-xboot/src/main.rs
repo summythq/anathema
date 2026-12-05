@@ -26,11 +26,12 @@ mod uefi_app {
         write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
     use anathema_xboot::dt::build_device_tree;
+    use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, KBASE,
     };
     use anathema_xboot::patches::{
-        apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
+        apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
@@ -71,6 +72,31 @@ mod uefi_app {
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
         let len = core::ptr::read_unaligned((at + 4) as *const u32) as usize;
         core::slice::from_raw_parts(at as *const u8, len.min(0x40_0000))
+    }
+
+    // the first ACPI table with this signature, through the 2.0 root pointer in the uefi configuration table
+    fn acpi_find(sig: &[u8; 4]) -> Option<&'static [u8]> {
+        const ACPI20: [u8; 16] = [
+            0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81,
+        ];
+        let st = uefi::table::system_table_raw()?;
+        unsafe {
+            let src = st.as_ptr() as *const u8;
+            let n = core::ptr::read_unaligned(src.add(104) as *const u64) as usize;
+            let cfg = core::ptr::read_unaligned(src.add(112) as *const u64) as *const u8;
+            let rsdp = (0..n.min(64))
+                .map(|i| cfg.add(i * 24))
+                .find(|e| core::slice::from_raw_parts(*e, 16) == ACPI20)
+                .map(|e| core::ptr::read_unaligned(e.add(16) as *const u64))?;
+            if *((rsdp + 15) as *const u8) < 2 {
+                return None;
+            }
+            let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
+            xsdt.get(36..)?
+                .chunks_exact(8)
+                .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
+                .find(|t| &t[..4] == sig)
+        }
     }
 
     // b550/a520 firmware declares cpus only as ACPI0007 devices under \_SB.PLTF, macos needs Processor objects.
@@ -510,6 +536,24 @@ mod uefi_app {
                 println!("amd: pci 10-bit tags disabled");
             } else {
                 println!("amd: pci 10-bit tag site found {} times, not patched", hits);
+            }
+        }
+        // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
+        // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
+        let mut single = 0;
+        if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
+                let n = xhci::msi_vectors(cfg);
+                println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
+                single += (n == 1) as u32;
+            }
+        }
+        if single > 0 {
+            let hits = patch_xhci_intx(&mut kext_blob);
+            if hits == 1 {
+                println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");
+            } else {
+                println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
             }
         }
         let xkc = parse_xkc_header(&kext_blob);
