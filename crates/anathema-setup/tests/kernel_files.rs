@@ -162,6 +162,13 @@ fn kc_config_matches_mkkc() {
             ("com.apple.kext.CoreTrust".to_string(), "AppleSecurityExtension".to_string()),
         ]
     );
+    let drop: Vec<(String, String)> = include_str!("../../../tools/mkkc.sh")
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("--drop-personality "))
+        .map(|v| v.trim_end_matches('\\').trim().split_once(':').map(|(b, p)| (b.to_string(), p.to_string())).unwrap())
+        .collect();
+    assert_eq!(c.drop_personality, drop);
+    assert_eq!(c.drop_personality.len(), 3);
     assert_eq!(c.codeless, ["com.apple.driver.AppleMobileFileIntegrity"]);
     assert!(c.no_start.is_empty() && c.set_true.is_empty() && c.rename.is_empty() && c.add_lib.is_empty() && c.overrides.is_empty());
 }

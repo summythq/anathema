@@ -48,6 +48,12 @@ const PREFER_LAST: [&str; 7] = [
     "com.apple.security.AppleImage4",
 ];
 
+const DROP_PERSONALITY: [(&str, &str); 3] = [
+    ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeC"),
+    ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeCBPC"),
+    ("com.apple.driver.AppleBusPowerController", "AppleBusPowerController"),
+];
+
 /// The tools/mkkc.sh link: Tahoe kexts first, the 27 KDK preferred for the kexts that must
 /// match the 27 kernel.
 pub fn kc_config(tahoe_ext: &Path, k27_ext: &Path, kernel: &Path) -> Config {
@@ -64,6 +70,9 @@ pub fn kc_config(tahoe_ext: &Path, k27_ext: &Path, kernel: &Path) -> Config {
             (s("com.apple.security.AppleImage4"), s("AppleSecurityExtension")),
             (s("com.apple.kext.CoreTrust"), s("AppleSecurityExtension")),
         ],
+        // these wait without a timeout for an Apple SMC whenever ACPI has an embedded controller (PNP0C09), which
+        // every laptop has and no PC has an SMC for: USB never starts. the plain AppleUSBHostResources takes over.
+        drop_personality: DROP_PERSONALITY.iter().map(|(b, p)| (s(b), s(p))).collect(),
         codeless: vec![s("com.apple.driver.AppleMobileFileIntegrity")],
         ..Default::default()
     }
