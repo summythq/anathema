@@ -118,7 +118,9 @@ pub fn init_boot_args(
     ba
 }
 
-/// Writes UEFI GOP framebuffer parameters into `boot_args.Video` if the framebuffer is below 4 GiB.
+/// Writes UEFI GOP framebuffer parameters into `boot_args.Video` (64-bit base, at 1192) and, when the
+/// framebuffer is below 4 GiB, also into the legacy `VideoV1` (32-bit base, at 1048).
+/// PE_init_platform takes `Video` whenever its v_baseAddr (1240) is nonzero, else `VideoV1`.
 pub fn set_boot_args_video(
     ba: &mut [u8],
     fb: u64,
@@ -127,16 +129,26 @@ pub fn set_boot_args_video(
     height: u32,
     verbose: bool,
 ) -> bool {
-    if ba.len() < 1072 || fb == 0 || fb >= 0x1_0000_0000 {
+    if ba.len() < 1248 || fb == 0 {
         return false;
     }
     let disp: u32 = if verbose { 2 } else { 1 };
-    ba[1048..1052].copy_from_slice(&(fb as u32).to_le_bytes());
-    ba[1052..1056].copy_from_slice(&disp.to_le_bytes());
-    ba[1056..1060].copy_from_slice(&(stride_pixels * 4).to_le_bytes());
-    ba[1060..1064].copy_from_slice(&width.to_le_bytes());
-    ba[1064..1068].copy_from_slice(&height.to_le_bytes());
-    ba[1068..1072].copy_from_slice(&32u32.to_le_bytes());
+    let row = stride_pixels * 4;
+    if fb < 0x1_0000_0000 {
+        ba[1048..1052].copy_from_slice(&(fb as u32).to_le_bytes());
+        ba[1052..1056].copy_from_slice(&disp.to_le_bytes());
+        ba[1056..1060].copy_from_slice(&row.to_le_bytes());
+        ba[1060..1064].copy_from_slice(&width.to_le_bytes());
+        ba[1064..1068].copy_from_slice(&height.to_le_bytes());
+        ba[1068..1072].copy_from_slice(&32u32.to_le_bytes());
+    }
+    ba[1192..1196].copy_from_slice(&disp.to_le_bytes());
+    ba[1196..1200].copy_from_slice(&row.to_le_bytes());
+    ba[1200..1204].copy_from_slice(&width.to_le_bytes());
+    ba[1204..1208].copy_from_slice(&height.to_le_bytes());
+    ba[1208..1212].copy_from_slice(&32u32.to_le_bytes());
+    ba[1212] = 0; // v_rotate
+    ba[1240..1248].copy_from_slice(&fb.to_le_bytes());
     true
 }
 

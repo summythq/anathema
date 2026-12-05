@@ -100,16 +100,19 @@ fn stages_boot_args_video_and_memory_map() {
     assert_eq!(rd64(&ba, 1152), 100_000_000);
     assert_eq!(rd64(&ba, 1256), KBASE + 0x142_0000);
 
-    // Above-4G or zero framebuffer rejected
+    // zero framebuffer rejected
     assert!(!set_boot_args_video(&mut ba, 0, 1024, 1024, 768, true));
-    assert!(!set_boot_args_video(
-        &mut ba,
-        0x1_0000_0000,
-        1024,
-        1024,
-        768,
-        true
-    ));
+    // above 4G: only the 64-bit Video, VideoV1 stays empty
+    let mut hi = ba.clone();
+    assert!(set_boot_args_video(&mut hi, 0xc_7000_0000, 1024, 1024, 768, true));
+    assert_eq!(rd32(&hi, 1048), 0);
+    assert_eq!(rd32(&hi, 1192), 2);
+    assert_eq!(rd32(&hi, 1196), 1024 * 4);
+    assert_eq!(rd32(&hi, 1200), 1024);
+    assert_eq!(rd32(&hi, 1204), 768);
+    assert_eq!(rd32(&hi, 1208), 32);
+    assert_eq!(rd64(&hi, 1240), 0xc_7000_0000);
+    assert_eq!(rd64(&hi, 1256), KBASE + 0x142_0000);
     assert!(set_boot_args_video(
         &mut ba,
         0xe000_0000,
@@ -124,6 +127,7 @@ fn stages_boot_args_video_and_memory_map() {
     assert_eq!(rd32(&ba, 1060), 1920);
     assert_eq!(rd32(&ba, 1064), 1080);
     assert_eq!(rd32(&ba, 1068), 32);
+    assert_eq!(rd64(&ba, 1240), 0xe000_0000);
 
     // UEFI memory map sorting and EFI_MEMORY_RUNTIME stripping
     let desc_size = 48usize;

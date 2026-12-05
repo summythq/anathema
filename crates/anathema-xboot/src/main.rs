@@ -651,9 +651,12 @@ mod uefi_app {
                     hgt as u32,
                     args.split_whitespace().any(|a| a == "-v"),
                 ) {
-                    unsafe {
-                        FB_BASE = fb;
-                        FB_STRIDE = stride as u64;
+                    // the loader's own band and marker caves address the framebuffer with 32 bits
+                    if fb < 0x1_0000_0000 {
+                        unsafe {
+                            FB_BASE = fb;
+                            FB_STRIDE = stride as u64;
+                        }
                     }
                     println!("framebuffer: {}x{} stride {} at {:#x}", w, hgt, stride, fb);
                     fb_note = alloc::format!(
@@ -664,9 +667,9 @@ mod uefi_app {
                         fb
                     );
                 } else {
-                    println!("framebuffer above 4 GB or missing, not passed ({:#x})", fb);
+                    println!("framebuffer missing, not passed ({:#x})", fb);
                     fb_note = alloc::format!(
-                        "framebuffer: {}x{} at {:#x} is above 4 GB or missing, NOT passed to kernel",
+                        "framebuffer: {}x{} at {:#x} is missing, NOT passed to kernel",
                         w,
                         hgt,
                         fb
