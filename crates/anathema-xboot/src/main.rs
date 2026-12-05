@@ -368,13 +368,31 @@ mod uefi_app {
         alloc::vec![0u8; 0x2000]
     }
 
+    static COM1_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    // the firmware's divisor can be anything (a few baud on a biostar a520), so set 115200 8n1 ourselves
+    fn com1_init() {
+        for (port, v) in [(0x3f9u16, 0u8), (0x3fb, 0x80), (0x3f8, 1), (0x3f9, 0), (0x3fb, 0x03), (0x3fa, 0xc7), (0x3fc, 0x03)] {
+            unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack)) };
+        }
+    }
+
     fn com1_byte(b: u8) {
+        if COM1_OFF.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         unsafe {
+            let mut tries = 0u32;
             loop {
                 let status: u8;
                 asm!("in al, dx", out("al") status, in("dx") 0x3fdu16, options(nomem, nostack));
                 if status & 0x20 != 0 {
                     break;
+                }
+                tries += 1;
+                if tries > 200_000 {
+                    COM1_OFF.store(true, core::sync::atomic::Ordering::Relaxed);
+                    return;
                 }
             }
             asm!("out dx, al", in("dx") 0x3f8u16, in("al") b, options(nomem, nostack));
@@ -448,6 +466,7 @@ mod uefi_app {
 
     pub(super) fn run() -> Status {
         let _ = boot::set_watchdog_timer(0, 0x10000, None);
+        com1_init();
         println!("anathema-xboot: native x86_64 macOS kernel loader");
         let mut prev_trail = String::new();
         unsafe {
