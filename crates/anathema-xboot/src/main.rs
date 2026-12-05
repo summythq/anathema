@@ -206,9 +206,6 @@ mod uefi_app {
             core::slice::from_raw_parts_mut((rt_va - KBASE) as *mut u8, 0x1000),
             rt_va,
         );
-        CP_STORE_VA = rt_va + 0x800;
-        // the last 8 KB of the plist reserve are unused and rwx: room for the stand-in sandbox policy's tables
-        SBX_VA = base_va + rd64(blob, 24) + 0x80000 - 0x2000;
         let amfi_va = base_va + blen as u64 - 0x1000;
         write_amfi_standin(
             core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),
@@ -218,9 +215,19 @@ mod uefi_app {
         com1("anathema-xboot: kext block installed\n");
     }
 
+    /// (CP_STORE_VA, SBX_VA) for an xkc blob: the store sits in the runtime stub page, the sandbox tables in the
+    /// last 8 KB of the plist reserve (unused and rwx).
+    fn kc_vas(blob: &[u8]) -> (u64, u64) {
+        let base_va = rd64(blob, 8);
+        let rt_va = base_va + rd64(blob, 56) - 0x2000;
+        (rt_va + 0x800, base_va + rd64(blob, 24) + 0x80000 - 0x2000)
+    }
+
     // maps the commpage into every exec'd user task: the 27 intel kernel has no code that does it
-    unsafe fn install_commpage_enter(blob: &[u8]) {
-        let Some(code) = prepare_commpage_enter_blob(blob, CP_STORE_VA) else {
+    // the code is prepared before exit_boot_services: the uefi allocator returns null afterwards, and the uefi
+    // crate's panic handler then powers the machine off
+    unsafe fn install_commpage_enter(code: Option<&[u8]>) {
+        let Some(code) = code else {
             com1("anathema-xboot: commpage enter stub not installed\n");
             return;
         };
@@ -247,8 +254,8 @@ mod uefi_app {
 
     // starts kexts that have no matching personality (tmpfs, the fs compression types) by calling the kernel's own
     // OSKext::loadKextWithIdentifier right before launchd starts. code lives in the spare part of the kext block.
-    unsafe fn install_loadkexts(blob: &[u8]) {
-        let Some(buf) = prepare_loadkexts_blob(blob, CP_STORE_VA, SBX_VA) else {
+    unsafe fn install_loadkexts(buf: Option<&[u8]>) {
+        let Some(buf) = buf else {
             com1("anathema-xboot: loadkexts stub not installed\n");
             return;
         };
@@ -747,6 +754,14 @@ mod uefi_app {
         boot::stall(4_000_000);
         com1("anathema-xboot: exiting boot services\n");
 
+        // everything that allocates must happen before this point
+        let (cp_store_va, sbx_va) = if have_kext { kc_vas(&kext_blob) } else { (0, 0) };
+        unsafe {
+            CP_STORE_VA = cp_store_va;
+            SBX_VA = sbx_va;
+        }
+        let cp2_code = prepare_commpage_enter_blob(&cp2_blob, cp_store_va);
+        let cp3_code = prepare_loadkexts_blob(&cp3_blob, cp_store_va, sbx_va);
         let mmap = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
         let raw = mmap.buffer();
         let meta = mmap.meta();
@@ -790,10 +805,10 @@ mod uefi_app {
                 install_commpage(&cp_blob);
             }
             if !cp2_blob.is_empty() {
-                install_commpage_enter(&cp2_blob);
+                install_commpage_enter(cp2_code.as_deref());
             }
             if !cp3_blob.is_empty() {
-                install_loadkexts(&cp3_blob);
+                install_loadkexts(cp3_code.as_deref());
             }
             if !mark_blob.is_empty() {
                 install_markers(&mark_blob);
