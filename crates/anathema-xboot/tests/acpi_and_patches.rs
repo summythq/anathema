@@ -5,7 +5,8 @@ use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
     patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
-    relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOG_PA,
+    relocate_commpage_enter_in_place, relocate_loadkexts_in_place, relocate_marker_cave,
+    relocate_marker_cave_in_place, Patch, PatchOutcome, AMD_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOG_PA,
     NOKEXT_PATCHES, WORK_INTERVAL_PATCHES,
 };
 
@@ -302,4 +303,35 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         u64::from_le_bytes(reloc[24..32].try_into().unwrap()),
         KBASE + 0xe000_0000 + (3 * 10 + 4) * 1024 * 4
     );
+}
+
+// the loader relocates the stub blobs after exit_boot_services, where it cannot allocate, so it uses the
+// in-place versions on the destination memory. they must produce the same bytes as the Vec versions.
+#[test]
+fn in_place_relocation_matches_vec_versions() {
+    let mut xcp2 = vec![0u8; 0x80];
+    xcp2[16..24].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    let mut dst2 = xcp2.clone();
+    assert!(relocate_commpage_enter_in_place(&mut dst2, KBASE + 0x200_8800));
+    assert_eq!(dst2, prepare_commpage_enter_blob(&xcp2, KBASE + 0x200_8800).unwrap());
+    assert!(!relocate_commpage_enter_in_place(&mut [0u8; 0x3f], 0x1000));
+    assert!(!relocate_commpage_enter_in_place(&mut [0u8; 0x50], 0));
+
+    let mut xcp3 = vec![0u8; 0x100];
+    xcp3[32..40].copy_from_slice(&0xaabb_ccdd_eeff_1122u64.to_le_bytes());
+    let mut dst3 = xcp3.clone();
+    assert!(relocate_loadkexts_in_place(&mut dst3, KBASE + 0x200_8800, KBASE + 0x207_e000));
+    assert_eq!(
+        dst3,
+        prepare_loadkexts_blob(&xcp3, KBASE + 0x200_8800, KBASE + 0x207_e000).unwrap()
+    );
+    assert!(!relocate_loadkexts_in_place(&mut [0u8; 0x701], 0x1000, 0x2000));
+
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&0xdead_0001u32.to_le_bytes());
+    raw.extend_from_slice(&0x1122_3344_5566_0301u64.to_le_bytes());
+    let mut dstm = raw.clone();
+    assert!(relocate_marker_cave_in_place(&mut dstm, 0xe000_0000, 1024, LOG_PA));
+    assert_eq!(dstm, relocate_marker_cave(&raw, 0xe000_0000, 1024, LOG_PA).unwrap());
+    assert!(!relocate_marker_cave_in_place(&mut [0u8; 161], 0xe000_0000, 1024, LOG_PA));
 }

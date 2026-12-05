@@ -31,8 +31,9 @@ mod uefi_app {
     };
     use anathema_xboot::patches::{
         apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
-        patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
-        relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
+        patch_tsc_ratio_site, commpage_enter_blob_ok, loadkexts_blob_ok,
+        relocate_commpage_enter_in_place, relocate_loadkexts_in_place, relocate_marker_cave_in_place,
+        Patch, PatchOutcome, MARKER_CAVE_MAX, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
         CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, NECP_PATCHES, LOG_PA,
         MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
@@ -220,17 +221,19 @@ mod uefi_app {
 
     // maps the commpage into every exec'd user task: the 27 intel kernel has no code that does it
     unsafe fn install_commpage_enter(blob: &[u8]) {
-        let Some(code) = prepare_commpage_enter_blob(blob, CP_STORE_VA) else {
+        if !commpage_enter_blob_ok(blob.len(), CP_STORE_VA) {
             com1("anathema-xboot: commpage enter stub not installed\n");
             return;
-        };
+        }
         let want = [0x55u8, 0x48, 0x89, 0xe5, 0x41, 0x57];
         let site = core::slice::from_raw_parts_mut(VM_MAP_EXEC_PA as *mut u8, 6);
         if site[..want.len()] != want {
             com1("anathema-xboot: vm_map_exec bytes differ, commpage enter not installed\n");
             return;
         }
-        core::ptr::copy_nonoverlapping(code.as_ptr(), CP2_PA as *mut u8, code.len());
+        let code = core::slice::from_raw_parts_mut(CP2_PA as *mut u8, blob.len());
+        code.copy_from_slice(blob);
+        relocate_commpage_enter_in_place(code, CP_STORE_VA);
         let _ = patch_jmp_rel32(site, &want, VM_MAP_EXEC_PA, CP2_PA, 6);
         com1("anathema-xboot: commpage enter hook installed\n");
         let want2 = [
@@ -248,10 +251,10 @@ mod uefi_app {
     // starts kexts that have no matching personality (tmpfs, the fs compression types) by calling the kernel's own
     // OSKext::loadKextWithIdentifier right before launchd starts. code lives in the spare part of the kext block.
     unsafe fn install_loadkexts(blob: &[u8]) {
-        let Some(buf) = prepare_loadkexts_blob(blob, CP_STORE_VA, SBX_VA) else {
+        if !loadkexts_blob_ok(blob.len(), CP_STORE_VA) {
             com1("anathema-xboot: loadkexts stub not installed\n");
             return;
-        };
+        }
         let want = [0x55u8, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56];
         let site = core::slice::from_raw_parts_mut(LOAD_INIT_PA as *mut u8, want.len());
         if site[..want.len()] != want {
@@ -260,7 +263,9 @@ mod uefi_app {
         }
         let dst_va = CP_STORE_VA - 0x800 + 0x900;
         core::ptr::write_bytes(SBX_VA.wrapping_sub(KBASE) as *mut u8, 0, 0x2000);
-        core::ptr::copy_nonoverlapping(buf.as_ptr(), dst_va.wrapping_sub(KBASE) as *mut u8, buf.len());
+        let dst = core::slice::from_raw_parts_mut(dst_va.wrapping_sub(KBASE) as *mut u8, blob.len());
+        dst.copy_from_slice(blob);
+        relocate_loadkexts_in_place(dst, CP_STORE_VA, SBX_VA);
         let _ = patch_jmp_rel32(site, &want, KBASE + LOAD_INIT_PA, dst_va, 6);
         com1("anathema-xboot: loadkexts hook installed\n");
     }
@@ -288,17 +293,22 @@ mod uefi_app {
             if o + clen > blob.len() {
                 return;
             }
-            let Some(buf) = relocate_marker_cave(&blob[o..o + clen], FB_BASE, stride, LOG_PA) else {
+            if clen > MARKER_CAVE_MAX {
                 return;
-            };
+            }
+            let raw = &blob[o..o + clen];
             o += clen;
             let sp = core::slice::from_raw_parts_mut(site as *mut u8, slen.max(5));
             let cmp_len = slen.min(8);
             if sp[..cmp_len] != expect[..cmp_len] {
-                com1(&alloc::format!("xmark: skipped site {:#x} (bytes differ)\n", site));
+                com1("xmark: skipped site ");
+                com1_hex(site);
+                com1(" (bytes differ)\n");
                 continue;
             }
-            core::ptr::copy_nonoverlapping(buf.as_ptr(), cave as *mut u8, buf.len());
+            let dst = core::slice::from_raw_parts_mut(cave as *mut u8, clen);
+            dst.copy_from_slice(raw);
+            relocate_marker_cave_in_place(dst, FB_BASE, stride, LOG_PA);
             let _ = patch_jmp_rel32(sp, &expect[..cmp_len], site, cave, slen);
         }
         com1("anathema-xboot: early markers installed\n");
@@ -387,6 +397,18 @@ mod uefi_app {
                 com1_byte(b'\r');
             }
             com1_byte(b);
+        }
+    }
+
+    fn com1_hex(v: u64) {
+        com1("0x");
+        let mut started = false;
+        for shift in (0..16).rev() {
+            let d = ((v >> (shift * 4)) & 0xf) as u8;
+            if d != 0 || started || shift == 0 {
+                started = true;
+                com1_byte(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+            }
         }
     }
 
