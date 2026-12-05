@@ -22,7 +22,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
-        prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, write_amfi_standin,
+        prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
     use anathema_xboot::dt::build_device_tree;
@@ -160,7 +160,36 @@ mod uefi_app {
         }
     }
 
-    fn device_tree() -> Vec<u8> {
+    /// Local APIC timer speed at divide-by-1, counted against the tsc for 10 ms with the timer masked; the
+    /// firmware's own timer settings are put back. None in x2apic mode or with the apic off.
+    unsafe fn lapic_timer_hz(tsc_hz: u64) -> Option<u64> {
+        let (lo, hi): (u32, u32);
+        core::arch::asm!("rdmsr", in("ecx") 0x1bu32, out("eax") lo, out("edx") hi, options(nomem, nostack));
+        let base = lo as u64 | (hi as u64) << 32;
+        if base & (1 << 11) == 0 || base & (1 << 10) != 0 || tsc_hz == 0 {
+            return None;
+        }
+        let reg = |off: u64| ((base & !0xfff) + off) as *mut u32;
+        let (lvt, dcr, icr, ccr) = (reg(0x320), reg(0x3e0), reg(0x380), reg(0x390));
+        let _tpl = boot::raise_tpl(boot::Tpl::HIGH_LEVEL);
+        let (old_lvt, old_dcr, old_icr, old_ccr) =
+            (lvt.read_volatile(), dcr.read_volatile(), icr.read_volatile(), ccr.read_volatile());
+        lvt.write_volatile((old_lvt | 1 << 16) & !(3 << 17));
+        dcr.write_volatile(0xb);
+        icr.write_volatile(u32::MAX);
+        let t0 = core::arch::x86_64::_rdtsc();
+        while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
+        let left = ccr.read_volatile();
+        let t1 = core::arch::x86_64::_rdtsc();
+        dcr.write_volatile(old_dcr);
+        lvt.write_volatile(old_lvt);
+        // periodic mode reloads from the initial count, one-shot goes on with what was left
+        icr.write_volatile(if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
+        let counted = (u32::MAX - left) as u64;
+        (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
+    }
+
+    fn device_tree(fsb_hz: u64) -> Vec<u8> {
         let seed = random_seed();
         let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
         let mut sysid = [0u8; 16];
@@ -181,7 +210,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree(&seed, &sysid, &cfg_tables)
+        build_device_tree(&seed, &sysid, &cfg_tables, fsb_hz)
     }
 
     static mut CP_STORE_VA: u64 = 0;
@@ -492,15 +521,25 @@ mod uefi_app {
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
+        let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
+        boot::stall(100_000);
+        let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
-            let t0 = unsafe { core::arch::x86_64::_rdtsc() };
-            boot::stall(100_000);
-            let t1 = unsafe { core::arch::x86_64::_rdtsc() };
-            let r = tsc_ratio_from_delta(t1 - t0);
-            println!("tsc: about {} MHz, ratio {}", (t1 - t0) / 100_000, r);
+            let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
+            println!("tsc: about {} MHz, ratio {}", (t_tsc1 - t_tsc0) / 100_000, r);
             r
         } else {
             0
+        };
+        // the kernel converts every apic timer deadline with FSBFrequency; amd krackan's apic timer runs at about
+        // 24 MHz, so with 100 MHz each timer fired about four times late
+        let (fsb_hz, tsc_ratio) = match unsafe { lapic_timer_hz((t_tsc1 - t_tsc0) * 10) } {
+            Some(hz) if tsc_ratio != 0 => {
+                let (bus, r) = bus_for_lapic((t_tsc1 - t_tsc0) * 10, hz);
+                println!("apic timer: {} kHz, passed as FSBFrequency {} Hz with tsc ratio {}", hz / 1000, bus, r);
+                (bus, r)
+            }
+            _ => (100_000_000, tsc_ratio),
         };
         let mut kext_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xkc.bin")).unwrap_or_default();
         if want_amd_patch {
@@ -533,7 +572,7 @@ mod uefi_app {
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
-        let dt = device_tree();
+        let dt = device_tree(fsb_hz);
         let boot_args_pa = base;
         let dt_pa = base + 0x1000;
         let mmap_pa = align_up(dt_pa + dt.len() as u64, 0x1000);

@@ -43,13 +43,14 @@ pub fn build_device_tree(
     random_seed: &[u8; 64],
     sysid: &[u8; 16],
     cfg_tables: &[([u8; 16], u64)],
+    fsb_hz: u64,
 ) -> Vec<u8> {
     let memory_map = node(&[("name", b"memory-map\0")], &[]);
     let chosen = node(
         &[("name", b"chosen\0"), ("random-seed", random_seed)],
         &[memory_map],
     );
-    let fsb = 100_000_000u64.to_le_bytes();
+    let fsb = fsb_hz.to_le_bytes();
     let platform = node(
         &[
             ("name", b"platform\0"),

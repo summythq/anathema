@@ -33,6 +33,15 @@ pub fn tsc_ratio_from_delta(delta_ticks: u64) -> u32 {
     r.clamp(8, 80)
 }
 
+/// Bus frequency and TSC ratio for the kernel when the local APIC timer does not run at 100 MHz (AMD Krackan:
+/// about 24 MHz). XNU converts every timer deadline to APIC timer counts with the FSBFrequency it is given and
+/// takes the TSC speed as FSBFrequency times the ratio, so the bus becomes the APIC timer speed, rounded so that
+/// bus times ratio is the TSC speed again.
+pub fn bus_for_lapic(tsc_hz: u64, lapic_hz: u64) -> (u64, u32) {
+    let ratio = ((tsc_hz + lapic_hz / 2) / lapic_hz.max(1)).max(1);
+    (tsc_hz / ratio, ratio as u32)
+}
+
 /// Writes the stub EFI runtime services table (every service returns `EFI_NOT_FOUND`) into a 4 KiB page.
 pub fn write_runtime_stub(buf: &mut [u8], rt_va: u64) {
     assert!(buf.len() >= 0x1000);

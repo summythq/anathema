@@ -263,7 +263,7 @@ fn serializes_device_tree_nodes_and_guids() {
 
     let seed = [0x5au8; 64];
     let sysid = [0x11u8; 16];
-    let dt = build_device_tree(&seed, &sysid, &[(acpi20, 0x7fff_1000)]);
+    let dt = build_device_tree(&seed, &sysid, &[(acpi20, 0x7fff_1000)], 100_000_000);
     let mut dt_off = 0;
     let root = parse_dt_node(&dt, &mut dt_off);
     assert_eq!(dt_off, dt.len());

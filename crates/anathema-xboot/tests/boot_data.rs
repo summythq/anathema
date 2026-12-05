@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, write_amfi_standin,
+    prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -23,6 +23,12 @@ fn aligns_pages_computes_crc32_and_clamps_tsc_ratio() {
     assert_eq!(tsc_ratio_from_delta(240_000_000), 24);
     assert_eq!(tsc_ratio_from_delta(246_000_000), 25);
     assert_eq!(tsc_ratio_from_delta(10_000_000_000), 80);
+
+    // krackan: 1996 MHz tsc, 24 MHz apic timer
+    assert_eq!(bus_for_lapic(1_996_251_000, 24_000_000), (24_051_216, 83));
+    // qemu/kvm: apic timer at 1 GHz, faster than half the tsc
+    assert_eq!(bus_for_lapic(1_996_251_000, 1_000_000_000), (998_125_500, 2));
+    assert_eq!(bus_for_lapic(500_000_000, 1_000_000_000), (500_000_000, 1));
 }
 
 #[test]
