@@ -2,6 +2,10 @@
 
 Open work, roughly in order. Pick one and say so in `dev-talk`.
 
+## What a stick weakens
+Testers should know these checks are relaxed on every boot:
+- **APFS key services.** apfs no longer waits for AppleKeyStore (not in the collection) when it needs a volume key; it is told the service is missing. Encrypted volumes, such as a FileVault Data volume on an internal disk, fail to mount and stay locked instead of hanging mount_apfs and the recovery UI. Nothing is unlocked; it only means recovery cannot open them.
+
 ## Getting to the installer
 - [ ] **WindowServer on real hardware.** The current blocker: launchd's `posix_spawn` of WindowServer fails with errno 2 (`ENOENT`). Suspected cause: the macOS 27 kernel running with a userspace from a different build. Not confirmed. In QEMU WindowServer now starts and stays up; those fixes have not been tried on the real PC.
 - [ ] **Real Sandbox policy.** A stand-in Sandbox policy in the loader now keeps launchd's service lookups working. Loading Apple's Sandbox kext still panics ("shenanigans", `evaluate.c`): it needs the platform sandbox profile.
