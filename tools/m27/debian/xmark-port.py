@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Port an anathema-xboot early-marker blob (xmark.bin) from one macOS 27 x86_64 kernel to another.
 
-usage: xmark-port.py OLD_KERNEL NEW_KERNEL IN OUT [--drop SITE ...]     (sites in hex, e.g. 102550)
+usage: xmark-port.py OLD_KERNEL NEW_KERNEL IN OUT [--drop SITE ...] [--keep-htt]     (sites in hex, e.g. 102550)
 
 Used for 27.2.1 (26B131) -> 27.3 (26C5056a), but it works for any two builds of the same kernel. Both kernels
 are the unstripped KDK files (System/Library/Kernels/kernel), no tools needed. Every entry is moved by symbol:
@@ -11,12 +11,18 @@ replaced, and the jump back to site+len) are recomputed. An entry is refused (sc
 matches by name: a call site whose callee resolved to another symbol, a cave that is not zero in the new kernel,
 or a site that has no symbol. Entries in __HIB (below 0x200000) are not moved, give them to --drop.
 
+--keep-htt: the 27.2.1 blob's cpuid cave (site 0x3e6fed in 27.3) masks CPUID.1:EDX with 0xefffffff, which clears HTT
+(bit 28). With HTT off the 27.3 kernel computes 1 logical cpu per package against 2 cores and divides by zero in
+cpu_thread_alloc, so any machine with 2 or more cores panics. The flag rewrites that mask to 0xffffffff in the ported
+caves (the hypervisor, x2APIC and MONITOR masks in ECX stay). Without it the script only prints a warning.
+
 blob format (see xmark-drop.py): "MARK", u32 count, per entry u64 site, u8 site_len, 8 expected bytes, u64 cave,
 u16 cave_len, cave code. site and cave are loader addresses (kernel VA minus 0xffffff8000000000).
 """
 import bisect, struct, sys
 
 KBASE = 0xFFFFFF8000000000
+HTT_MASK = bytes.fromhex("4181e7ffffffef")    # and r15d, 0xefffffff   (clears CPUID.1:EDX bit 28, HTT)
 
 
 class Kernel:
@@ -81,6 +87,9 @@ def rel(buf, at, end_va, target):
 def main():
     args = sys.argv[1:]
     drop = set()
+    keep_htt = "--keep-htt" in args
+    if keep_htt:
+        args.remove("--keep-htt")
     while "--drop" in args:
         i = args.index("--drop")
         drop.add(int(args[i + 1], 16))
@@ -126,6 +135,12 @@ def main():
             assert code[-5] == 0xE9 and code[:slen] == first and new.read(nsv, slen) == first, \
                 "entry %d: cannot port this cave layout (the replaced instructions are not position independent)" % i
             rel(code, clen - 4, ncv + clen, nsv + slen)
+        j = code.find(HTT_MASK)
+        if j >= 0 and keep_htt:
+            code[j + 6] = 0xFF
+            print("entry %2d: HTT mask 0xefffffff -> 0xffffffff (--keep-htt)" % i)
+        elif j >= 0:
+            print("entry %2d: WARNING the cave clears CPUID HTT, 27.3 panics on 2+ cores (use --keep-htt)" % i)
         out += struct.pack("<QB", nsv - KBASE, slen) + nexp + struct.pack("<QH", ncv - KBASE, clen) + code
         kept += 1
         print("entry %2d site %#x -> %#x (%s+%#x), cave %#x -> %#x" % (i, site, nsv - KBASE, nm, off, cave, ncv - KBASE))

@@ -22,7 +22,7 @@ known() { case $1 in
   xcp.bin) echo f84a6b1e5cd9702c382372dfa2d9f0c5;;
   xcp2.bin) echo 33b03441e16d85115b3c9faf0ae38020;;
   xcp3.bin) echo 19d82e78b8fbdf1abd4e518462b0ac1d;;
-  xmark.bin) echo fa41b845cc9d1d09ce7ea5254bd44304;;
+  xmark.bin) echo 4037bf40328407837cffc0dec2fad0c8;;  # the bring-up stick's fa41b845... with CPUID HTT kept (one byte, see xmark-port.py --keep-htt)
   xargs.txt) echo -;;
   xpatch-amd) echo -;;
 esac; }
