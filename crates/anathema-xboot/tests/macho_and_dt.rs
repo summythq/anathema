@@ -349,3 +349,26 @@ fn sandbox_tables_sit_behind_the_plist_for_any_reserve() {
         assert!(va >= base + plist_off + plist_len);
     }
 }
+
+#[test]
+fn display_pci_path_takes_the_pci_device_behind_the_gop() {
+    use anathema_xboot::dt::{boot_display_device_properties, boot_display_device_properties_for, display_pci_path};
+    let root = [0x02u8, 0x01, 12, 0, 0xd0, 0x41, 0x03, 0x0a, 0, 0, 0, 0];
+    let igpu = [0x01u8, 0x01, 6, 0, 0x00, 0x02];
+    let adr = [0x02u8, 0x03, 8, 0, 0x00, 0x01, 0x01, 0x80];
+    let end = [0x7fu8, 0xff, 4, 0];
+    // Intel iGPU: the GOP sits on PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100)
+    let gop: Vec<u8> = [&root[..], &igpu, &adr, &end].concat();
+    assert_eq!(display_pci_path(&gop).unwrap(), [&root[..], &igpu, &end].concat());
+    // a display behind a bridge keeps every PCI node
+    let bridge = [0x01u8, 0x01, 6, 0, 0x00, 0x01];
+    let dgpu = [0x01u8, 0x01, 6, 0, 0x00, 0x00];
+    let gop2: Vec<u8> = [&root[..], &bridge, &dgpu, &end].concat();
+    assert_eq!(display_pci_path(&gop2).unwrap(), gop2);
+    // no PCI root, no PCI node, or a broken length: no path
+    assert!(display_pci_path(&[&adr[..], &end].concat()).is_none());
+    assert!(display_pci_path(&[&root[..], &end].concat()).is_none());
+    assert!(display_pci_path(&[0x02u8, 0x01, 40, 0]).is_none());
+    // the QEMU default is the same blob as the generic builder with PciRoot(0x0)/Pci(0x1,0x0)
+    assert_eq!(boot_display_device_properties(), boot_display_device_properties_for(&[&root[..], &bridge, &end].concat()));
+}

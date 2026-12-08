@@ -48,6 +48,53 @@ pub fn boot_display_device_properties() -> Vec<u8> {
     dp.extend_from_slice(&0u32.to_le_bytes());
     dp.extend_from_slice(&[0x01, 0x01, 6, 0, 0x00, 0x01]);
     dp.extend_from_slice(&[0x7f, 0xff, 4, 0]);
+    boot_display_device_properties_for(&dp)
+}
+
+/// The PCI part of a display's UEFI device path, ready for `boot_display_device_properties_for`: the ACPI
+/// PCI root node, every PCI node after it, then an end node. The GOP of real firmware usually sits on a child
+/// of the PCI display (PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(...) for an Intel iGPU); Apple's device-properties
+/// want the PCI device itself. None when the path has no PCI root and PCI node, or is malformed.
+pub fn display_pci_path(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    let mut have_root = false;
+    let mut pci_nodes = 0;
+    while off + 4 <= raw.len() {
+        let (t, st) = (raw[off], raw[off + 1]);
+        let len = u16::from_le_bytes([raw[off + 2], raw[off + 3]]) as usize;
+        if len < 4 || off + len > raw.len() {
+            return None;
+        }
+        let n = &raw[off..off + len];
+        match (t, st) {
+            // ACPI device path, _HID PNP0A03 (PCI) or PNP0A08 (PCIe) root
+            (0x02, 0x01) if !have_root && len == 12 => {
+                let hid = u32::from_le_bytes([n[4], n[5], n[6], n[7]]);
+                if hid != 0x0a03_41d0 && hid != 0x0a08_41d0 {
+                    return None;
+                }
+                out.extend_from_slice(n);
+                have_root = true;
+            }
+            (0x01, 0x01) if have_root && len == 6 => {
+                out.extend_from_slice(n);
+                pci_nodes += 1;
+            }
+            _ => break,
+        }
+        off += len;
+    }
+    if !have_root || pci_nodes == 0 {
+        return None;
+    }
+    out.extend_from_slice(&[0x7f, 0xff, 4, 0]);
+    Some(out)
+}
+
+/// The device-properties blob that marks the display at device path `dp` (ending in an end node) as the boot
+/// display (AAPL,boot-display = 1).
+pub fn boot_display_device_properties_for(dp: &[u8]) -> Vec<u8> {
     let mut prop = Vec::new();
     let name: Vec<u8> = "AAPL,boot-display\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     prop.extend_from_slice(&((name.len() + 4) as u32).to_le_bytes());
@@ -89,6 +136,19 @@ pub fn build_device_tree(
     boot_uuid: Option<&str>,
     fsb_hz: u64,
 ) -> Vec<u8> {
+    build_device_tree_with_display(random_seed, sysid, cfg_tables, boot_uuid, fsb_hz, None)
+}
+
+/// `build_device_tree` with the boot display's PCI device path (`display_pci_path`); None keeps QEMU's
+/// -vga std slot, PciRoot(0x0)/Pci(0x1,0x0).
+pub fn build_device_tree_with_display(
+    random_seed: &[u8; 64],
+    sysid: &[u8; 16],
+    cfg_tables: &[([u8; 16], u64)],
+    boot_uuid: Option<&str>,
+    fsb_hz: u64,
+    display_dp: Option<&[u8]>,
+) -> Vec<u8> {
     let memory_map = node(&[("name", b"memory-map\0")], &[]);
     let uuid_z = boot_uuid.map(|u| format!("{u}\0"));
     let mut chosen_props: Vec<(&str, &[u8])> =
@@ -113,7 +173,10 @@ pub fn build_device_tree(
         cfg_nodes.push(node(&[("name", &name), ("guid", g), ("table", &tb)], &[]));
     }
     let cfg_table = node(&[("name", b"configuration-table\0")], &cfg_nodes);
-    let devprops = boot_display_device_properties();
+    let devprops = match display_dp {
+        Some(dp) => boot_display_device_properties_for(dp),
+        None => boot_display_device_properties(),
+    };
     let efi = node(&[("name", b"efi\0"), ("device-properties", &devprops)], &[platform, cfg_table]);
     let options = node(&[("name", b"options\0"), ("platform-uuid", sysid)], &[]);
     node(

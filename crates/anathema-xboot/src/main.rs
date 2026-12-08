@@ -26,7 +26,7 @@ mod uefi_app {
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS, DEFAULT_ARGS,
     };
-    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree};
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display, display_pci_path};
     use anathema_xboot::tco;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
@@ -366,7 +366,45 @@ mod uefi_app {
         note
     }
 
-    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64) -> Vec<u8> {
+    /// The PCI device path of the display behind a graphics output protocol, for AAPL,boot-display: the first
+    /// GOP handle whose device path has a PCI root and a PCI node. None in QEMU setups without one (the device
+    /// tree then keeps QEMU's -vga std slot).
+    fn gop_display_path() -> Option<Vec<u8>> {
+        use uefi::proto::console::gop::GraphicsOutput;
+        use uefi::proto::device_path::DevicePath;
+        use uefi::Identify;
+        let handles = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&GraphicsOutput::GUID)).ok()?;
+        for &h in handles.iter() {
+            let params = boot::OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+            let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
+                continue;
+            };
+            // the protocol interface is the first node; copy nodes up to the end node (at most 1 KiB)
+            let p = (&*dp) as *const DevicePath as *const u8;
+            let mut raw = Vec::new();
+            let mut off = 0usize;
+            unsafe {
+                while off + 4 <= 1024 {
+                    let t = *p.add(off);
+                    let len = u16::from_le_bytes([*p.add(off + 2), *p.add(off + 3)]) as usize;
+                    if len < 4 || off + len > 1024 {
+                        break;
+                    }
+                    raw.extend_from_slice(core::slice::from_raw_parts(p.add(off), len));
+                    off += len;
+                    if t == 0x7f {
+                        break;
+                    }
+                }
+            }
+            if let Some(path) = display_pci_path(&raw) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>) -> Vec<u8> {
         let seed = random_seed();
         let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
         let mut sysid = [0u8; 16];
@@ -387,7 +425,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz)
+        build_device_tree_with_display(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp)
     }
 
     // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
@@ -1382,7 +1420,19 @@ mod uefi_app {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
         let acpi_note = add_file_acpi_tables(&mut fs);
-        let dt = device_tree(boot_uuid_arg(&args), fsb_hz);
+        let display_dp = gop_display_path();
+        let dp_note = match &display_dp {
+            Some(dp) => {
+                let mut txt = String::new();
+                for b in dp.iter() {
+                    txt.push_str(&alloc::format!("{:02x}", b));
+                }
+                alloc::format!("boot display device path (from the GOP): {}", txt)
+            }
+            None => String::from("boot display device path: none found, QEMU default PciRoot(0x0)/Pci(0x1,0x0)"),
+        };
+        println!("{}", dp_note);
+        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref());
         // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
         // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
         let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
@@ -1746,8 +1796,8 @@ mod uefi_app {
             });
         }
         let blog = alloc::format!(
-            "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
-            prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw
+            "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\n{}\npatches left out: {}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
+            prev_trail, prev_log.len(), args, fb_note, dp_note, skip_text.trim(), kern.entry_pa, stops, stop_stage, hw
         );
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), blog.as_bytes());
         // the next (stable) boot overwrites boot.log; this copy keeps what the test boot did
