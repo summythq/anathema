@@ -819,6 +819,27 @@ mod uefi_app {
         Status::LOAD_ERROR
     }
 
+    // one test boot: the try file is renamed to its "tried" name before the kernel starts, so a run that crashes or
+    // resets comes back on the stable file. uefi has no rename (FileSystem::rename is copy + delete), so: write the
+    // tried copy (replacing an old one), delete the try file, and use it only if it is really gone; otherwise this boot
+    // stays on the stable file and the try file is left alone.
+    fn take_try(fs: &mut FileSystem, try_path: &uefi::CStr16, tried_path: &uefi::CStr16, note: &mut String) -> Option<Vec<u8>> {
+        let data = fs.read(try_path).ok()?;
+        let why = if fs.write(tried_path, &data).is_err() {
+            "cannot write the tried copy (ESP full?)"
+        } else if {
+            let _ = fs.remove_file(try_path);
+            fs.try_exists(try_path).unwrap_or(true)
+        } {
+            "cannot delete it"
+        } else {
+            let _ = writeln!(note, "TEST BOOT: {} ({} bytes) used once, now {}; the next boot is back on the stable file", try_path, data.len(), tried_path);
+            return Some(data);
+        };
+        let _ = writeln!(note, "test boot: {} NOT used ({}), stable file booted", try_path, why);
+        None
+    }
+
     pub(super) fn run() -> Status {
         let _ = boot::set_watchdog_timer(0, 0x10000, None);
         com1_init();
@@ -898,7 +919,14 @@ mod uefi_app {
             Ok(d) => d,
             Err(_) => return fail("cannot read \\anathema\\xkernel"),
         };
-        let args: String = match fs.read(cstr16!("\\anathema\\xargs.txt")) {
+        let mut try_note = String::new();
+        let kc_try = take_try(&mut fs, cstr16!("\\anathema\\xkc-try.bin"), cstr16!("\\anathema\\xkc-tried.bin"), &mut try_note);
+        let args_try = take_try(&mut fs, cstr16!("\\anathema\\xargs-try.txt"), cstr16!("\\anathema\\xargs-tried.txt"), &mut try_note);
+        if !try_note.is_empty() {
+            println!("{}", try_note.trim_end());
+        }
+        let test_boot = kc_try.is_some() || args_try.is_some();
+        let args: String = match args_try.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
         };
@@ -945,7 +973,7 @@ mod uefi_app {
             }
             _ => (100_000_000, tsc_ratio),
         };
-        let mut kext_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xkc.bin")).unwrap_or_default();
+        let mut kext_blob: Vec<u8> = kc_try.or_else(|| fs.read(cstr16!("\\anathema\\xkc.bin")).ok()).unwrap_or_default();
         if want_amd_patch {
             // iopcifamily probeBusGated: never turn on pcie 10-bit tags, amd_vanilla needs this on b550/x570
             let hits = patch_pci_10bit_tags(&mut kext_blob);
@@ -1325,6 +1353,7 @@ mod uefi_app {
         }
         let mut hw = String::new();
         hw.push_str(&log_area_note);
+        hw.push_str(&try_note);
         unsafe {
             let rdm = |msr: u32| -> u64 {
                 let lo: u32;
@@ -1474,6 +1503,10 @@ mod uefi_app {
             prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw
         );
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), blog.as_bytes());
+        // the next (stable) boot overwrites boot.log; this copy keeps what the test boot did
+        if test_boot {
+            let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), blog.as_bytes());
+        }
         println!("leaving boot services (pausing 4 s)");
         boot::stall(4_000_000);
         com1("anathema-xboot: exiting boot services\n");

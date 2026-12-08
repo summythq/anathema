@@ -37,6 +37,13 @@ entry and run the moved instructions; functions whose first instructions cannot 
 Panic exits get a jump into a routine that records its number, writes the caches back to RAM (`wbinvd`; a warm
 reset drops dirty cache lines, and with them the panic text) and resets the machine.
 
+## Trying a new kext collection or boot args once
+
+Put the candidate next to the stable files as `\anathema\xkc-try.bin` and/or `\anathema\xargs-try.txt`. The next
+start renames each to `xkc-tried.bin` / `xargs-tried.txt` before the kernel runs and boots with it, so whatever
+happens, the start after that is back on `xkc.bin` and `xargs.txt`. That boot's `boot.log` is also kept as
+`boot-try.log`. If a try file cannot be renamed (ESP full, read-only), the loader boots the stable files and leaves it.
+
 ## For debugging: `\anathema\xstop`
 
 Whitespace-separated tokens, kernel VAs in hex:
