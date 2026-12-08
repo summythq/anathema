@@ -37,6 +37,13 @@ entry and run the moved instructions; functions whose first instructions cannot 
 Panic exits get a jump into a routine that records its number, writes the caches back to RAM (`wbinvd`; a warm
 reset drops dirty cache lines, and with them the panic text) and resets the machine.
 
+## A run that hangs without a panic
+
+With `\anathema\xreport`, a file `\anathema\xwatchdog` holding a number of seconds (10 to 7200) makes the kernel
+panic that long after it started, so a hang still ends in a reset and a report. `\anathema\xwatchdog-try` does the
+same only on a test boot (below). The check sits in front of the `_lapic_interrupt` checkpoint, so it needs timer
+interrupts to still arrive; boot.log says whether it was armed.
+
 ## Trying a new kext collection or boot args once
 
 Put the candidate next to the stable files as `\anathema\xkc-try.bin` and/or `\anathema\xargs-try.txt`. The next

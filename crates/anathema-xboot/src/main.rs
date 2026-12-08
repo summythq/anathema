@@ -34,7 +34,8 @@ mod uefi_app {
     use anathema_xboot::macho::find_symbols;
     use anathema_xboot::report::{
         after_call_tramp, checkpoint_site, checkpoint_tramp, prologue_len, reset_tramp, sanitize, tail_lines, CHECKPOINTS, HDR_COUNTS, HDR_HOOKED,
-        HDR_RING, HDR_SEQ, HDR_TRAMPS, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
+        HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
+        watchdog, WATCHDOG_MSG,
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
@@ -939,6 +940,15 @@ mod uefi_app {
             args
         };
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
+        // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
+        // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
+        // panic, a report and a reset back to the stable files. Both need \anathema\xreport (the log area hooks).
+        let watchdog_secs: Option<u64> = fs
+            .read(cstr16!("\\anathema\\xwatchdog"))
+            .ok()
+            .or_else(|| if test_boot { fs.read(cstr16!("\\anathema\\xwatchdog-try")).ok() } else { None })
+            .and_then(|b| core::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok()))
+            .filter(|&n: &u64| (10..=7200).contains(&n));
         let want_tsc_patch = fs.read(cstr16!("\\anathema\\xpatch-tsc")).is_ok();
         // "AuthenticAMD": the intel kernel needs its cpu identification patched on amd processors
         let is_amd = {
@@ -1086,6 +1096,7 @@ mod uefi_app {
         let mut cp_status: Vec<&str> = alloc::vec!["report mode off"; CHECKPOINTS.len()];
         let mut tramps: Vec<u8> = Vec::new();
         let mut cp_sites: Vec<(usize, u64, Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut watchdog_hooked = false;
         if report_mode {
             let mut hooks: Vec<(u64, u8)> = Vec::new();
             for (name, va) in RESET_HOOKS.iter().zip(find_symbols(&kernel_file, RESET_HOOKS)) {
@@ -1110,7 +1121,16 @@ mod uefi_app {
                     continue;
                 };
                 let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
-                let t = checkpoint_tramp(tramp_pa, pa, &code[..len], (i + 1) as u8, LOG_AREA_PA);
+                let mut t = Vec::new();
+                // the watchdog runs in front of the interrupt entry's checkpoint
+                if CHECKPOINTS[i] == "_lapic_interrupt" && watchdog_secs.is_some() {
+                    if let Some(panic_va) = find_symbols(&kernel_file, &["_panic"])[0] {
+                        t = watchdog(tramp_pa, LOG_AREA_PA + HDR_WATCHDOG_DEADLINE, LOG_AREA_PA + HDR_WATCHDOG_MSG, panic_va - KBASE);
+                        watchdog_hooked = true;
+                    }
+                }
+                let cp_pa = tramp_pa + t.len() as u64;
+                t.extend(checkpoint_tramp(cp_pa, pa, &code[..len], (i + 1) as u8, LOG_AREA_PA));
                 if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
                     cp_status[i] = "no room left for its trampoline";
                     continue;
@@ -1121,6 +1141,14 @@ mod uefi_app {
             }
             println!("report mode: {} checkpoints, {} panic reset hooks", cp_sites.len(), report_hook_names.len());
         }
+        // a watchdog the checkpoint at _lapic_interrupt did not take in (no xreport, symbol or room) never fires
+        let watchdog_secs = watchdog_secs.filter(|_| watchdog_hooked && cp_sites.iter().any(|c| CHECKPOINTS[c.0] == "_lapic_interrupt"));
+        let watchdog_note = match (watchdog_secs, watchdog_hooked) {
+            (Some(s), _) => alloc::format!("watchdog: panic {} s after the kernel starts\n", s),
+            (None, true) => String::from("watchdog: NOT armed, the _lapic_interrupt checkpoint was not installed\n"),
+            (None, false) => String::new(),
+        };
+        print!("{}", watchdog_note);
         // A tokens: checkpoints right after a `call rel32` returns, numbered after CHECKPOINTS
         let mut extra_names: Vec<String> = Vec::new();
         for &(pa, _) in stops.iter().filter(|s| s.1 == b'A') {
@@ -1354,6 +1382,7 @@ mod uefi_app {
         let mut hw = String::new();
         hw.push_str(&log_area_note);
         hw.push_str(&try_note);
+        hw.push_str(&watchdog_note);
         unsafe {
             let rdm = |msr: u32| -> u64 {
                 let lo: u32;
@@ -1656,6 +1685,13 @@ mod uefi_app {
                 let r32 = |pa: u64| core::ptr::read_volatile(pa as *const u32);
                 core::ptr::write_bytes(LOG_AREA_PA as *mut u8, 0, LOG_AREA_LEN as usize);
                 core::ptr::copy_nonoverlapping(LOG_AREA_MAGIC.as_ptr(), LOG_AREA_PA as *mut u8, 8);
+                // never (u64::MAX) unless armed: the trampoline only compares
+                let deadline = match watchdog_secs {
+                    Some(secs) => core::arch::x86_64::_rdtsc() + secs * (t_tsc1 - t_tsc0) * 10,
+                    None => u64::MAX,
+                };
+                core::ptr::write_volatile((LOG_AREA_PA + HDR_WATCHDOG_DEADLINE) as *mut u64, deadline);
+                core::ptr::copy_nonoverlapping(WATCHDOG_MSG.as_ptr(), (LOG_AREA_PA + HDR_WATCHDOG_MSG) as *mut u8, WATCHDOG_MSG.len());
                 if r32(MSGBUF_PA) == MSG_MAGIC {
                     core::ptr::write_volatile((MSGBUF_PA + 4) as *mut u32, LOG_RING_LEN as u32);
                     core::ptr::write_volatile((MSGBUF_PA + 16) as *mut u64, KBASE + LOG_AREA_PA + LOG_HDR_LEN);

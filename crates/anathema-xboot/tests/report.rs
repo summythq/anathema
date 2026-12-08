@@ -112,3 +112,34 @@ fn after_call_trampoline_calls_records_and_returns() {
     assert_eq!(rel(&t, t.len() - 4, tramp), site + 5); // back behind the call
     assert!(after_call_tramp(tramp, site, &[0x90; 5], 1, 0x300_0000).is_none());
 }
+
+#[test]
+fn watchdog_compares_and_panics_once() {
+    use anathema_xboot::report::watchdog;
+    let code = 0x300_1000u64;
+    let c = watchdog(code, 0x30e_c800, 0x30e_c810, 0xaf_4410);
+    let disp = |at: usize| i32::from_le_bytes(c[at..at + 4].try_into().unwrap()) as i64;
+    // cmp rax, [rip+deadline] ends at 18
+    assert_eq!(&c[11..14], &[0x48, 0x3b, 0x05]);
+    assert_eq!(code as i64 + 18 + disp(14), 0x30e_c800);
+    assert_eq!(&c[18..22], &[0x5a, 0x58, 0x72, 29]);
+    // the jb skips exactly the rest
+    assert_eq!(c.len(), 22 + 29);
+    // mov qword [rip+deadline], -1 ends at 33
+    assert_eq!(code as i64 + 33 + disp(25), 0x30e_c800);
+    // lea rdi ends at 40; sub rsp, 8 keeps panic's stack aligned; call ends at 51
+    assert_eq!(code as i64 + 40 + disp(36), 0x30e_c810);
+    assert_eq!(&c[40..47], &[0x48, 0x83, 0xec, 0x08, 0x31, 0xc0, 0xe8]);
+    assert_eq!(code as i64 + 51 + disp(47), 0xaf_4410);
+}
+
+#[test]
+fn watchdog_fields_fit_between_the_counters_and_the_ring() {
+    use anathema_xboot::report::{HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, WATCHDOG_MSG};
+    assert!(HDR_WATCHDOG_DEADLINE >= HDR_SEQ + 4);
+    assert_eq!(HDR_WATCHDOG_MSG, HDR_WATCHDOG_DEADLINE + 8);
+    assert!(HDR_WATCHDOG_MSG + WATCHDOG_MSG.len() as u64 <= HDR_RING);
+    assert_eq!(WATCHDOG_MSG.last(), Some(&0));
+    // panic() takes it as a format string
+    assert!(!WATCHDOG_MSG.contains(&b'%'));
+}
