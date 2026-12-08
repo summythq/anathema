@@ -109,6 +109,62 @@ mod uefi_app {
         }
     }
 
+    // \anathema\xnosmt: cpus=N starts the first N enabled MADT entries, and the firmware lists a core's threads next to
+    // each other (cpus=4 = two cores with both threads). A MADT copy, behind a new xsdt, without the second threads
+    // leaves one thread per core. Which APIC ID bits number the threads comes from cpuid, not from "odd ids".
+    fn madt_without_smt_threads() -> String {
+        use anathema_xboot::acpi::{madt_without_smt, smt_id_bits, update_rsdp_xsdt, xsdt_repoint};
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+        let leaf = |l: u32| {
+            let r = __cpuid_count(l, 0);
+            [r.eax, r.ebx, r.ecx, r.edx]
+        };
+        let b0 = (__cpuid(0).eax >= 0xb).then(|| leaf(0xb));
+        let e1e = (__cpuid(0x8000_0000).eax >= 0x8000_001e).then(|| leaf(0x8000_001e));
+        let bits = match smt_id_bits(b0, e1e) {
+            Some(0) => return String::from("nosmt: one thread per core, MADT left alone\n"),
+            Some(b) => b,
+            None => return String::from("nosmt: cpuid names no thread bits, MADT left alone\n"),
+        };
+        // the boot cpu must stay enabled
+        let bsp = b0.map_or(__cpuid(1).ebx >> 24, |r| r[3]);
+        if bsp & ((1 << bits) - 1) != 0 {
+            return alloc::format!("nosmt: boot cpu has APIC ID {:#x}, a second thread; MADT left alone\n", bsp);
+        }
+        let (Some(rsdp), Some(madt)) = (unsafe { acpi_rsdp() }, acpi_find(b"APIC")) else {
+            return String::from("nosmt: no XSDT or MADT, left alone\n");
+        };
+        let xsdt = unsafe { acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64)) };
+        let Some((copy, kept, off)) = madt_without_smt(madt, bits) else {
+            return String::from("nosmt: MADT malformed, left alone\n");
+        };
+        if off.is_empty() {
+            return String::from("nosmt: no second threads in the MADT\n");
+        }
+        let madt_off = align_up(xsdt.len() as u64, 64) as usize;
+        let Ok(mem) = boot::allocate_pages(
+            AllocateType::MaxAddress(0xffff_ffff),
+            MemoryType::ACPI_RECLAIM,
+            pages((madt_off + copy.len()) as u64),
+        ) else {
+            return String::from("nosmt: no memory for the MADT copy, left alone\n");
+        };
+        let base = mem.as_ptr() as u64;
+        let mut nx = xsdt.to_vec();
+        if !xsdt_repoint(&mut nx, madt.as_ptr() as u64, base + madt_off as u64) {
+            return String::from("nosmt: MADT not in the XSDT, left alone\n");
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(nx.as_ptr(), base as *mut u8, nx.len());
+            core::ptr::copy_nonoverlapping(copy.as_ptr(), (base + madt_off as u64) as *mut u8, copy.len());
+            update_rsdp_xsdt(core::slice::from_raw_parts_mut(rsdp as *mut u8, 36), base);
+        }
+        alloc::format!(
+            "nosmt: {} thread bit(s) per APIC ID; new xsdt at {:#x} with a MADT copy that keeps APIC IDs {:?} and turns off {:?}\n",
+            bits, base, kept, off
+        )
+    }
+
     // the ACPI 2.0 root pointer from the uefi configuration table
     unsafe fn acpi_rsdp() -> Option<u64> {
         const ACPI20: [u8; 16] = [
@@ -1294,6 +1350,10 @@ mod uefi_app {
         };
 
         let base = align_up(kern.end_pa, 4096);
+        let nosmt_note = if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() { madt_without_smt_threads() } else { String::new() };
+        if !nosmt_note.is_empty() {
+            println!("{}", nosmt_note.trim_end());
+        }
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
@@ -1621,6 +1681,7 @@ mod uefi_app {
             Err(_) => {}
         }
         hw.push_str(&acpi_note);
+        hw.push_str(&nosmt_note);
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw

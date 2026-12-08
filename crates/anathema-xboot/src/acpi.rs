@@ -12,6 +12,68 @@ pub fn acpi_sum(b: &[u8]) -> u8 {
     0u8.wrapping_sub(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)))
 }
 
+/// Low bits of a local APIC ID that number the threads of one core, from CPUID registers [eax, ebx, ecx, edx]:
+/// leaf 0xB subleaf 0 when it describes the SMT level (ECX[15:8] = 1; EAX[4:0] = shift to the core ID), else AMD leaf
+/// 0x8000001E (EBX[15:8] = threads per core - 1). 0: one thread per core. None: neither leaf says.
+pub fn smt_id_bits(leaf_b0: Option<[u32; 4]>, leaf_8000001e: Option<[u32; 4]>) -> Option<u32> {
+    if let Some([eax, ebx, ecx, _]) = leaf_b0 {
+        if (ecx >> 8) & 0xff == 1 && ebx & 0xffff != 0 {
+            return Some(eax & 0x1f);
+        }
+    }
+    let threads = ((leaf_8000001e?[1] >> 8) & 0xff) + 1;
+    Some(32 - (threads - 1).leading_zeros())
+}
+
+/// A copy of the MADT in which every local APIC (type 0) and x2APIC (type 9) entry whose ID has one of the low
+/// `smt_bits` set (a core's second and further threads) is neither enabled nor online capable, checksum redone.
+/// Also returns the IDs still enabled and the IDs turned off. None if the table is malformed.
+pub fn madt_without_smt(madt: &[u8], smt_bits: u32) -> Option<(Vec<u8>, Vec<u32>, Vec<u32>)> {
+    let rd = |t: &[u8], o: usize| u32::from_le_bytes(t[o..o + 4].try_into().unwrap());
+    if madt.len() < 44 || &madt[..4] != b"APIC" || rd(madt, 4) as usize != madt.len() {
+        return None;
+    }
+    let mask = 1u32.checked_shl(smt_bits).map_or(u32::MAX, |b| b - 1);
+    let mut t = madt.to_vec();
+    let (mut kept, mut off) = (Vec::new(), Vec::new());
+    let mut i = 44;
+    while i < t.len() {
+        let len = *t.get(i + 1)? as usize;
+        if len < 2 || i + len > t.len() {
+            return None;
+        }
+        let entry = match (t[i], len) {
+            (0, 8) => Some((t[i + 3] as u32, i + 4)),
+            (9, 16) => Some((rd(&t, i + 4), i + 8)),
+            _ => None,
+        };
+        if let Some((id, f)) = entry {
+            let flags = rd(&t, f);
+            if flags & 3 != 0 && id & mask != 0 {
+                t[f..f + 4].copy_from_slice(&(flags & !3).to_le_bytes());
+                off.push(id);
+            } else if flags & 1 != 0 {
+                kept.push(id);
+            }
+        }
+        i += len;
+    }
+    t[9] = 0;
+    t[9] = acpi_sum(&t);
+    Some((t, kept, off))
+}
+
+/// Points the XSDT entry that holds `old` at `new` and redoes the checksum; false if no entry holds `old`.
+pub fn xsdt_repoint(xsdt: &mut [u8], old: u64, new: u64) -> bool {
+    let Some(e) = xsdt.get_mut(36..).and_then(|b| b.chunks_exact_mut(8).find(|e| u64::from_le_bytes((&**e).try_into().unwrap()) == old)) else {
+        return false;
+    };
+    e.copy_from_slice(&new.to_le_bytes());
+    xsdt[9] = 0;
+    xsdt[9] = acpi_sum(xsdt);
+    true
+}
+
 /// Scans an AML table (DSDT or SSDT) for legacy `Processor` opcodes and `\_SB.PLTF.C0xx` ACPI0007 CPUs.
 pub fn scan_aml_for_cpus(aml: &[u8]) -> AmlCpuScan {
     if aml.len() <= 36 {
