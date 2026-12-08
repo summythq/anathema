@@ -34,7 +34,9 @@ pub const AMD_BACK_PA: u64 = 0x3e_7dbe;
 
 pub const TSC_RATIO_SITE_PA: u64 = 0x40_3e9d;
 
-pub const LOG_PA: u64 = 0x400_0000;
+// the early-boot marker caves (xmark.bin) write a few counter bytes here: one page below the log area, outside
+// kernel and kext collection (0x400_0000 lies inside a kext collection over 32 MiB, which starts at 0x200_0000)
+pub const LOG_PA: u64 = LOG_AREA_PA - 0x1000;
 pub const MARKER_MAGIC: u32 = 0x4b52_414d;
 // macOS 27.3, xnu-13432.61.2 RELEASE_X86_64: `struct msgbuf msgbuf` (magic, size, bufx, bufr, bufc) and
 // `debug_buf_base`/`debug_buf_ptr` (panic text) sit at fixed places in the kernel's __DATA, and so do the
@@ -47,7 +49,9 @@ pub const DEBUG_BUF_INIT_VA: u64 = 0xffff_ff80_00ea_3d28;
 // the loader points both buffers at this area instead (and reports it as part of the kernel image), away from
 // the static ones that firmware reuses while it starts again. layout: 4 KB header with LOG_AREA_MAGIC, the
 // msgbuf ring, then the panic buffer.
-pub const LOG_AREA_PA: u64 = 0x300_0000;
+// It must lie behind the end of the kext collection (xkc.bin loads at 0x200_0000; a collection with extra GPU and
+// wifi kexts reaches 0x42b_0000): when the collection reaches the area, the loader leaves the whole area off.
+pub const LOG_AREA_PA: u64 = 0x600_0000;
 pub const LOG_AREA_MAGIC: &[u8; 8] = b"ANXLOG01";
 pub const LOG_RING_LEN: u64 = 0x8_0000;
 pub const LOG_PANIC_LEN: u64 = 0x4000;

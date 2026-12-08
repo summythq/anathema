@@ -31,7 +31,7 @@ unfiltered and is meant for local use only.
 ## How it works
 
 The loader moves the kernel's log buffers (`msgbuf`, the panic buffer) and a copy of its `kprintf` output into a
-fixed area at 48 MiB that it reports as part of the kernel image. The next start reads that area before anything
+fixed area at 96 MiB that it reports as part of the kernel image. The next start reads that area before anything
 else and writes the report. Checkpoints are 5-byte jumps at function starts into small routines that count the
 entry and run the moved instructions; functions whose first instructions cannot move are listed as not hooked.
 Panic exits get a jump into a routine that records its number, writes the caches back to RAM (`wbinvd`; a warm

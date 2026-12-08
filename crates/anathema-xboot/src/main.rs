@@ -51,7 +51,7 @@ mod uefi_app {
     use uefi::fs::FileSystem;
     use uefi::mem::memory_map::MemoryMap;
     use uefi::prelude::*;
-    use uefi::{cstr16, println};
+    use uefi::{cstr16, print, println};
 
     #[target_feature(enable = "rdrand")]
     unsafe fn rdrand64() -> u64 {
@@ -1188,6 +1188,15 @@ mod uefi_app {
         };
         // the log area joins the kernel image, so the kernel maps it and never hands its pages out
         let log_area = ksize_end <= LOG_AREA_PA;
+        let log_area_note = if log_area {
+            String::new()
+        } else {
+            alloc::format!(
+                "LOG AREA OFF: the kernel image and kext collection end at {:#x}, behind the log area at {:#x}; no kernel log, checkpoints or reset hooks this run\n",
+                ksize_end, LOG_AREA_PA
+            )
+        };
+        print!("{}", log_area_note);
         let ksize_end = if log_area { LOG_AREA_PA + LOG_AREA_LEN } else { ksize_end };
         let kaddr = 0x100000u64;
         println!(
@@ -1315,6 +1324,7 @@ mod uefi_app {
             println!("command line: {}", args);
         }
         let mut hw = String::new();
+        hw.push_str(&log_area_note);
         unsafe {
             let rdm = |msr: u32| -> u64 {
                 let lo: u32;
