@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin, AmfiSyms, AMFI_SYMS,
     write_identity_tables_and_gdt, write_runtime_stub,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -54,7 +54,7 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
 
     let amfi_va = KBASE + 0x208_1000;
     let mut amfi_page = vec![0xffu8; 0x1000];
-    write_amfi_standin(&mut amfi_page, amfi_va);
+    write_amfi_standin(&mut amfi_page, amfi_va, None);
     for i in 0..256 {
         assert_eq!(rd64(&amfi_page, i * 8), amfi_va + 0x800);
     }
@@ -238,4 +238,58 @@ fn hands_the_kernel_only_the_filled_part_of_the_memory_map_buffer() {
     assert_eq!(rd64(&buf, 8), 0x10_0000);
     assert_eq!(rd64(&buf, desc_size + 8), 0x20_0000);
     assert!(buf[2 * desc_size..].iter().all(|&b| b == 0xa5));
+}
+
+/// the address a `lea disp32(base)` / `add imm32` at `at` in the slot-0x1e8 stub resolves to
+fn stub_addr(page: &[u8], base: u64, at: usize) -> u64 {
+    base.wrapping_add(i32::from_le_bytes(page[0x810 + at..0x810 + at + 4].try_into().unwrap()) as i64 as u64)
+}
+
+#[test]
+fn amfi_entitlement_stub_is_reencoded_for_the_kernel() {
+    // the addresses the code constant was compiled with (tools/amfi_entitlement.c, macOS 27.2 26B131)
+    const BUILT_WITH: AmfiSyms = AmfiSyms {
+        kalloc_data: 0xffffff8000284860,
+        kfree_data: 0xffffff8000285070,
+        ubc_cs_blob_get: 0xffffff800084a490,
+        os_unserialize_xml: 0xffffff8000998540,
+        safe_meta_cast: 0xffffff8000964170,
+        osdict_metaclass: 0xffffff8001050ef8,
+        osdict_get_object: 0xffffff800096b2b0,
+    };
+    let amfi_va = KBASE + 0x208_1000;
+    let mut built = vec![0u8; 0x1000];
+    let mut p273 = vec![0u8; 0x1000];
+    write_amfi_standin(&mut built, amfi_va, Some(&BUILT_WITH));
+    write_amfi_standin(&mut p273, amfi_va, Some(&AMFI_SYMS));
+    // with the build addresses the constant comes out unchanged
+    assert_eq!(&built[0x810 + 0x49..0x810 + 0x53], &[0x49, 0xbd, 0x60, 0x48, 0x28, 0x00, 0x80, 0xff, 0xff, 0xff]);
+    assert_eq!(&built[0x810 + 0x5a..0x810 + 0x61], &[0x4d, 0x8d, 0x85, 0x30, 0x5c, 0x5c, 0x00]);
+    assert_eq!(&built[0x810 + 0x13c..0x810 + 0x143], &[0x48, 0x81, 0xc5, 0x50, 0x6a, 0x6e, 0x00]);
+    for (s, page) in [(BUILT_WITH, &built), (AMFI_SYMS, &p273)] {
+        assert_eq!(rd64(page, 0x810 + 0x4b), s.kalloc_data);
+        assert_eq!(rd64(page, 0x810 + 0xe8), s.kalloc_data);
+        for (at, want) in [
+            (0x5d, s.ubc_cs_blob_get),
+            (0xf3, s.os_unserialize_xml),
+            (0x108, s.kfree_data),
+            (0x11f, s.safe_meta_cast),
+            (0x126, s.osdict_metaclass),
+            (0x13f, s.osdict_get_object),
+        ] {
+            assert_eq!(stub_addr(page, s.kalloc_data, at), want, "+{at:#x}");
+        }
+        assert_eq!(rd64(page, 0x1a8), amfi_va + 0x9a0);
+        assert_eq!(rd64(page, 0x1e8), amfi_va + 0x810);
+        assert_eq!(rd64(page, 0x1f0), amfi_va + 0x800);
+        assert_eq!(&page[0x9a0..0x9a5], &[0x48, 0x85, 0xf6, 0x74, 0x0a]);
+    }
+    // only the address bytes differ
+    let diff: Vec<usize> = (0..0x1000).filter(|&i| built[i] != p273[i]).collect();
+    let addr_bytes = |i: usize| {
+        let o = i.wrapping_sub(0x810);
+        [0x4b, 0xe8].iter().any(|&a| (a..a + 8).contains(&o))
+            || [0x5d, 0xf3, 0x108, 0x11f, 0x126, 0x13f].iter().any(|&a| (a..a + 4).contains(&o))
+    };
+    assert!(!diff.is_empty() && diff.iter().all(|&i| addr_bytes(i)), "{diff:x?}");
 }

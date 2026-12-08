@@ -172,3 +172,24 @@ fn xmark_sites_match_and_caves_are_empty() {
         }
     }
 }
+
+#[test]
+fn amfi_stub_symbols_are_functions_of_this_kernel() {
+    use anathema_xboot::boot_data::AMFI_SYMS as s;
+    let Some(img) = kernel_image() else { return };
+    // every function the slot-0x1e8 stub calls starts with the frame prologue (push rbp; mov rbp, rsp)
+    for (name, va) in [
+        ("kalloc_data", s.kalloc_data),
+        ("kfree_data", s.kfree_data),
+        ("ubc_cs_blob_get", s.ubc_cs_blob_get),
+        ("OSUnserializeXML", s.os_unserialize_xml),
+        ("safeMetaCast", s.safe_meta_cast),
+        ("OSDictionary::getObject", s.osdict_get_object),
+    ] {
+        let pa = (va - KBASE) as usize;
+        assert_eq!(&img[pa..pa + 4], &[0x55, 0x48, 0x89, 0xe5], "{name} at {va:#x}");
+    }
+    // OSDictionary::gMetaClass is built by a static constructor at boot (zeros in the image): only check it lies in
+    // the kernel, the address itself is from the KDK symbol table
+    assert!(((s.osdict_metaclass - KBASE) as usize) < img.len());
+}
