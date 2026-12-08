@@ -1180,6 +1180,26 @@ mod uefi_app {
             kern.entry_pa,
             kern.end_pa
         );
+        // \anathema\xskip: whitespace-separated kernel VAs (hex) of entries in the built-in patch lists to leave
+        // out, or "none". without the file the build's default applies (XBOOT_DEFAULT_SKIP at build time; the
+        // prodesk default leaves out the two platform uuid patches of AMFI_STANDIN_PATCHES). read here, before
+        // exit_boot_services, into a fixed array: the patch loop that uses it runs after boot services are gone
+        let skip_text: String = fs
+            .read(cstr16!("\\anathema\\xskip"))
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_else(|| String::from(option_env!("XBOOT_DEFAULT_SKIP").unwrap_or("ffffff8000a35b65 ffffff80009d42a9")));
+        let mut skip_vas = [0u64; 32];
+        let mut skip_n = 0usize;
+        for t in skip_text.split_whitespace() {
+            if let Ok(v) = u64::from_str_radix(t.trim_start_matches("0x"), 16) {
+                if skip_n < skip_vas.len() {
+                    skip_vas[skip_n] = v;
+                    skip_n += 1;
+                }
+            }
+        }
+        println!("patches left out ({}): {}", skip_n, skip_text.trim());
         // bisect aid without screen or serial: \anathema\xstop holds whitespace-separated tokens.
         //   <va>    `jmp $` at that kernel VA (hex): machine hangs = it got that far, powers off = died before
         //   R<va>   reset there: machine reboots = it got that far; the next start saves the kernel's log
@@ -1839,6 +1859,16 @@ mod uefi_app {
                     && AMD_PATCHES.iter().any(|a| core::ptr::eq(a, pt))
                     && (!(pt.why.contains("msr") || pt.why.contains("xcpm")) || pt.why.contains("msr 0x35"))
                 {
+                    continue;
+                }
+                // \anathema\xskip (see above). HP ProDesk default: the two platform uuid patches of
+                // AMFI_STANDIN_PATCHES (generatePlatformUUID, StartIOKitMatching) are left out. with the whole list
+                // analyticsd's IOServiceOpen panicked in IORegistryEntry::setProperty; without csrctl from the same
+                // list notifyd crash-loops
+                if skip_vas[..skip_n].contains(&pt.va) {
+                    com1("anathema-xboot: patch left out (prodesk): ");
+                    com1(pt.why);
+                    com1("\n");
                     continue;
                 }
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
