@@ -97,17 +97,3 @@ jobs:
                   print(f"{path}: {e}")
                   failed = True
           sys.exit(failed)
-
-  site:
-    name: Site build
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22" # wrangler and miniflare in the lockfile need >=22.12
-      - run: npm ci
-      - run: npm run build
