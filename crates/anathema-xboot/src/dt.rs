@@ -95,15 +95,27 @@ pub fn display_pci_path(raw: &[u8]) -> Option<Vec<u8>> {
 /// The device-properties blob that marks the display at device path `dp` (ending in an end node) as the boot
 /// display (AAPL,boot-display = 1).
 pub fn boot_display_device_properties_for(dp: &[u8]) -> Vec<u8> {
+    display_device_properties(dp, &[])
+}
+
+/// The device-properties blob for the display at device path `dp`: AAPL,boot-display = 1 and then `extra`
+/// (name, value) pairs, for example AAPL,ig-platform-id for an Intel iGPU's framebuffer driver.
+pub fn display_device_properties(dp: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut prop = Vec::new();
-    let name: Vec<u8> = "AAPL,boot-display\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-    prop.extend_from_slice(&((name.len() + 4) as u32).to_le_bytes());
-    prop.extend_from_slice(&name);
-    prop.extend_from_slice(&8u32.to_le_bytes());
-    prop.extend_from_slice(&1u32.to_le_bytes());
+    let one = 1u32.to_le_bytes();
+    let all = core::iter::once(("AAPL,boot-display", &one[..])).chain(extra.iter().copied());
+    let mut count = 0u32;
+    for (key, value) in all {
+        let name: Vec<u8> = key.encode_utf16().chain(core::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+        prop.extend_from_slice(&((name.len() + 4) as u32).to_le_bytes());
+        prop.extend_from_slice(&name);
+        prop.extend_from_slice(&((value.len() + 4) as u32).to_le_bytes());
+        prop.extend_from_slice(value);
+        count += 1;
+    }
     let mut nodeb = Vec::new();
     nodeb.extend_from_slice(&((8 + dp.len() + prop.len()) as u32).to_le_bytes());
-    nodeb.extend_from_slice(&1u32.to_le_bytes());
+    nodeb.extend_from_slice(&count.to_le_bytes());
     nodeb.extend_from_slice(&dp);
     nodeb.extend_from_slice(&prop);
     let mut out = Vec::new();
@@ -149,6 +161,20 @@ pub fn build_device_tree_with_display(
     fsb_hz: u64,
     display_dp: Option<&[u8]>,
 ) -> Vec<u8> {
+    build_device_tree_with_display_props(random_seed, sysid, cfg_tables, boot_uuid, fsb_hz, display_dp, &[])
+}
+
+/// `build_device_tree_with_display` with extra device-properties for the boot display (ignored when no display
+/// path is known: QEMU's default slot keeps only AAPL,boot-display).
+pub fn build_device_tree_with_display_props(
+    random_seed: &[u8; 64],
+    sysid: &[u8; 16],
+    cfg_tables: &[([u8; 16], u64)],
+    boot_uuid: Option<&str>,
+    fsb_hz: u64,
+    display_dp: Option<&[u8]>,
+    display_extra: &[(&str, &[u8])],
+) -> Vec<u8> {
     let memory_map = node(&[("name", b"memory-map\0")], &[]);
     let uuid_z = boot_uuid.map(|u| format!("{u}\0"));
     let mut chosen_props: Vec<(&str, &[u8])> =
@@ -174,7 +200,7 @@ pub fn build_device_tree_with_display(
     }
     let cfg_table = node(&[("name", b"configuration-table\0")], &cfg_nodes);
     let devprops = match display_dp {
-        Some(dp) => boot_display_device_properties_for(dp),
+        Some(dp) => display_device_properties(dp, display_extra),
         None => boot_display_device_properties(),
     };
     let efi = node(&[("name", b"efi\0"), ("device-properties", &devprops)], &[platform, cfg_table]);

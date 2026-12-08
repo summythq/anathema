@@ -26,7 +26,7 @@ mod uefi_app {
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS, DEFAULT_ARGS,
     };
-    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display, display_pci_path};
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path};
     use anathema_xboot::tco;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
@@ -404,7 +404,7 @@ mod uefi_app {
         None
     }
 
-    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>) -> Vec<u8> {
+    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, display_dp: Option<&[u8]>, display_extra: &[(&str, &[u8])]) -> Vec<u8> {
         let seed = random_seed();
         let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
         let mut sysid = [0u8; 16];
@@ -425,7 +425,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree_with_display(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp)
+        build_device_tree_with_display_props(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra)
     }
 
     // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
@@ -1171,7 +1171,11 @@ mod uefi_app {
             }
             _ => (100_000_000, tsc_ratio),
         };
-        let mut kext_blob: Vec<u8> = kc_try.or_else(|| fs.read(cstr16!("\\anathema\\xkc.bin")).ok()).unwrap_or_default();
+        // the kext collection's file: \anathema\xkc.bin, or XBOOT_KC_FILE at build time (a gpu test build loads its own)
+        let kc_name = uefi::CString16::try_from(option_env!("XBOOT_KC_FILE").unwrap_or("\\anathema\\xkc.bin"))
+            .unwrap_or_else(|_| uefi::CString16::try_from("\\anathema\\xkc.bin").unwrap());
+        let kc_path: &uefi::CStr16 = &kc_name;
+        let mut kext_blob: Vec<u8> = kc_try.or_else(|| fs.read(kc_path).ok()).unwrap_or_default();
         if want_amd_patch {
             // iopcifamily probeBusGated: never turn on pcie 10-bit tags, amd_vanilla needs this on b550/x570
             let hits = patch_pci_10bit_tags(&mut kext_blob);
@@ -1432,7 +1436,25 @@ mod uefi_app {
             None => String::from("boot display device path: none found, QEMU default PciRoot(0x0)/Pci(0x1,0x0)"),
         };
         println!("{}", dp_note);
-        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref());
+        // \anathema\xigpu: the Intel framebuffer's AAPL,ig-platform-id for the boot display, as hex (3e9b0007); "none"
+        // or no file and no XBOOT_DEFAULT_IGPU at build time: none is set and IONDRV keeps the display
+        let igpu_text: String = fs
+            .read(cstr16!("\\anathema\\xigpu"))
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_else(|| String::from(option_env!("XBOOT_DEFAULT_IGPU").unwrap_or("none")));
+        let igpu_id = u32::from_str_radix(igpu_text.trim().trim_start_matches("0x"), 16).ok();
+        let igpu_bytes = igpu_id.map(|v| v.to_le_bytes());
+        let mut display_extra: Vec<(&str, &[u8])> = Vec::new();
+        if let Some(b) = igpu_bytes.as_ref() {
+            display_extra.push(("AAPL,ig-platform-id", &b[..]));
+        }
+        let igpu_note = match igpu_id {
+            Some(v) => alloc::format!("AAPL,ig-platform-id {:#010x}", v),
+            None => String::from("AAPL,ig-platform-id: none"),
+        };
+        println!("{}", igpu_note);
+        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra);
         // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
         // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
         let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
@@ -1797,7 +1819,7 @@ mod uefi_app {
         }
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\n{}\npatches left out: {}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
-            prev_trail, prev_log.len(), args, fb_note, dp_note, skip_text.trim(), kern.entry_pa, stops, stop_stage, hw
+            prev_trail, prev_log.len(), args, fb_note, alloc::format!("{}\nkext collection: {}\n{}", dp_note, kc_name, igpu_note), skip_text.trim(), kern.entry_pa, stops, stop_stage, hw
         );
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), blog.as_bytes());
         // the next (stable) boot overwrites boot.log; this copy keeps what the test boot did

@@ -372,3 +372,26 @@ fn display_pci_path_takes_the_pci_device_behind_the_gop() {
     // the QEMU default is the same blob as the generic builder with PciRoot(0x0)/Pci(0x1,0x0)
     assert_eq!(boot_display_device_properties(), boot_display_device_properties_for(&[&root[..], &bridge, &end].concat()));
 }
+
+#[test]
+fn display_device_properties_add_the_platform_id_after_boot_display() {
+    use anathema_xboot::dt::{boot_display_device_properties_for, display_device_properties};
+    let dp = [0x02u8, 0x01, 12, 0, 0xd0, 0x41, 0x03, 0x0a, 0, 0, 0, 0, 0x01, 0x01, 6, 0, 0x00, 0x02, 0x7f, 0xff, 4, 0];
+    let id = 0x3e9b_0007u32.to_le_bytes();
+    let b = display_device_properties(&dp, &[("AAPL,ig-platform-id", &id)]);
+    let rd = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    assert_eq!(rd(0) as usize, b.len());
+    assert_eq!((rd(4), rd(8)), (1, 1));
+    assert_eq!(rd(12) as usize, b.len() - 12);
+    assert_eq!(rd(16), 2, "two properties on the node");
+    assert_eq!(&b[20..20 + dp.len()], &dp);
+    // the second property: UTF-16 name with its NUL, then a 4-byte value holding 0x3e9b0007
+    let name: Vec<u8> = "AAPL,ig-platform-id\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let at = b.windows(name.len()).position(|w| w == &name[..]).unwrap();
+    assert_eq!(u32::from_le_bytes(b[at - 4..at].try_into().unwrap()) as usize, name.len() + 4);
+    assert_eq!(u32::from_le_bytes(b[at + name.len()..at + name.len() + 4].try_into().unwrap()), 8);
+    assert_eq!(&b[at + name.len() + 4..at + name.len() + 8], &id);
+    assert_eq!(at + name.len() + 8, b.len());
+    // without extras it is the old blob
+    assert_eq!(display_device_properties(&dp, &[]), boot_display_device_properties_for(&dp));
+}
