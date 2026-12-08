@@ -1477,6 +1477,7 @@ mod uefi_app {
         );
 
         let mut fb_note = String::from("framebuffer: no graphics output protocol found");
+        let mut gop_note = String::new();
         // uefi framebuffer -> boot_args.Video so the kernel's console draws on the real screen
         if let Ok(h) = boot::get_handle_for_protocol::<uefi::proto::console::gop::GraphicsOutput>()
         {
@@ -1491,6 +1492,36 @@ mod uefi_app {
                     boot::OpenProtocolAttributes::GetProtocol,
                 )
             } {
+                // \anathema\xgop (e.g. 1440x900) switches the mode first; the kernel then gets the new mode's size,
+                // stride and framebuffer, read below. Only a mode in the current pixel format; none found: unchanged.
+                let cur = gop.current_mode_info();
+                let mut list = String::new();
+                let mut pick = None;
+                let want = fs.read(cstr16!("\\anathema\\xgop")).ok().map(|b| anathema_xboot::boot_data::parse_gop_mode(&String::from_utf8_lossy(&b)));
+                for m in gop.modes() {
+                    let (mw, mh) = m.info().resolution();
+                    let _ = write!(list, " {}x{}/{:?}", mw, mh, m.info().pixel_format());
+                    if pick.is_none()
+                        && want == Some(Some((mw, mh)))
+                        && m.info().pixel_format() == cur.pixel_format()
+                        && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly
+                    {
+                        pick = Some(m);
+                    }
+                }
+                gop_note = alloc::format!("gop: modes{}\n", list);
+                match (want, pick) {
+                    (None, _) => {}
+                    (Some(None), _) => gop_note.push_str("gop: \\anathema\\xgop is not WIDTHxHEIGHT, mode unchanged\n"),
+                    (Some(Some((ww, wh))), None) => {
+                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: no such mode, unchanged", ww, wh);
+                    }
+                    (Some(Some((ww, wh))), Some(m)) => {
+                        let r = gop.set_mode(&m);
+                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: set_mode {:?}", ww, wh, r.map_err(|e| e.status()));
+                    }
+                }
+                print!("{}", gop_note);
                 let info = gop.current_mode_info();
                 let (w, hgt) = info.resolution();
                 let stride = info.stride();
@@ -1682,6 +1713,7 @@ mod uefi_app {
         }
         hw.push_str(&acpi_note);
         hw.push_str(&nosmt_note);
+        hw.push_str(&gop_note);
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw

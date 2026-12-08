@@ -374,3 +374,9 @@ pub fn ring_text(buf: &[u8], bufx: usize) -> Vec<u8> {
     let x = bufx.min(buf.len());
     buf[x..].iter().chain(&buf[..x]).copied().filter(|&b| b != 0).collect()
 }
+
+/// Resolution from `\anathema\xgop`, e.g. "1440x900" (whitespace and a capital X allowed).
+pub fn parse_gop_mode(s: &str) -> Option<(usize, usize)> {
+    let (w, h) = s.trim().split_once(['x', 'X'])?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
