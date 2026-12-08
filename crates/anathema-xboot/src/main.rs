@@ -1098,6 +1098,8 @@ mod uefi_app {
             .and_then(|b| core::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok()))
             .filter(|&n: &u64| (10..=7200).contains(&n));
         let want_tsc_patch = fs.read(cstr16!("\\anathema\\xpatch-tsc")).is_ok();
+        // \anathema\xpat-wc: PAT entry 6 write-combining in the amd "fix PAT" patches (framebuffer no longer uncached)
+        let want_pat_wc = fs.read(cstr16!("\\anathema\\xpat-wc")).is_ok();
         // "AuthenticAMD": the intel kernel needs its cpu identification patched on amd processors
         let is_amd = {
             let r = core::arch::x86_64::__cpuid(0);
@@ -1714,6 +1716,13 @@ mod uefi_app {
         hw.push_str(&acpi_note);
         hw.push_str(&nosmt_note);
         hw.push_str(&gop_note);
+        if want_pat_wc {
+            let _ = writeln!(hw, "pat: \\anathema\\xpat-wc: {}", if want_amd_patch {
+                "the amd fix PAT patches write PAT 0x0001010600070106 (PA6 write-combining)"
+            } else {
+                "no amd patches, xnu's own pat_init makes PA6 write-combining anyway"
+            });
+        }
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw
@@ -1846,6 +1855,16 @@ mod uefi_app {
                     }
                     PatchOutcome::SkippedBytesDiffer | PatchOutcome::OutOfBounds => {
                         com1("anathema-xboot: patch skipped (bytes differ): ");
+                        com1(pt.why);
+                        com1("\n");
+                    }
+                }
+            }
+            if want_pat_wc {
+                for pt in AMD_PATCHES.iter() {
+                    let site = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.replace.len());
+                    if anathema_xboot::patches::pat_pa6_wc(site, pt) {
+                        com1("anathema-xboot: PAT entry 6 write-combining: ");
                         com1(pt.why);
                         com1("\n");
                     }

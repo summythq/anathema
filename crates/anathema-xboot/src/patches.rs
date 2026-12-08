@@ -475,6 +475,21 @@ pub const CSR_INTERNAL_PATCHES: &[Patch] = &[Patch {
     why: "csrctl: programs are also told allow-apple-internal",
 }];
 
+// \anathema\xpat-wc: the "fix PAT" value above is Linux's PAT layout (PA1/PA5 WC, PA6 UC-), but xnu's pat_init sets
+// PA6 to WC and its pmap maps VM_WIMG_WCOMB pages (PAT+PCD) through entry 6, so with it every write-combined mapping,
+// the framebuffer first of all, is uncached. Byte 10 of both replacements is PA6 (edx imm32 byte 2).
+pub const PAT_PA6_OFF: usize = 10;
+pub const PAT_WC: u8 = 0x01;
+
+/// Makes PA6 write-combining in a "fix PAT" site that holds the patch's replacement; false if it does not.
+pub fn pat_pa6_wc(site: &mut [u8], pt: &Patch) -> bool {
+    if site != pt.replace || !pt.why.contains("fix PAT") {
+        return false;
+    }
+    site[PAT_PA6_OFF] = PAT_WC;
+    true
+}
+
 /// Applies a single `Patch` inside a flat memory slice whose start maps to `buf_base_va`.
 pub fn apply_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &Patch) -> PatchOutcome {
     let Some(off_u64) = patch.va.checked_sub(buf_base_va) else {
