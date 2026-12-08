@@ -659,6 +659,7 @@ pub fn build_amd_cpuid_spoof_cave(
 }
 
 /// Relocates one early-boot marker cave blob for the active framebuffer and log buffer.
+/// `fb_base == 0` (no framebuffer the caves can address): None for a cave that draws, others still relocate.
 pub fn relocate_marker_cave(
     raw_cave: &[u8],
     fb_base: u64,
@@ -682,6 +683,12 @@ pub fn relocate_marker_cave_in_place(buf: &mut [u8], fb_base: u64, fb_stride: u6
     let mut i = 0;
     while i + 4 <= clen {
         let v4 = u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+        let draws = v4 == 0xdead_0001
+            || v4 & 0xffff_ff00 == 0x3322_1100
+            || (i + 8 <= clen && u64::from_le_bytes(buf[i..i + 8].try_into().unwrap()) & 0xffff_ffff_ffff_0000 == 0x1122_3344_5566_0000);
+        if draws && fb_base == 0 {
+            return false;
+        }
         if v4 == 0xdead_0001 {
             buf[i..i + 4].copy_from_slice(&((6 * fb_stride) as u32).to_le_bytes());
             i += 4;

@@ -376,7 +376,9 @@ mod uefi_app {
     // early-boot progress markers: tiny kernel hooks paint colored bands on the framebuffer, so a photo shows how far
     // the kernel got on hardware without a serial port
     unsafe fn install_markers(blob: &[u8]) {
-        if FB_BASE == 0 || blob.len() < 8 || rd32(blob, 0) != MARKER_MAGIC {
+        // no FB_BASE (framebuffer above 4 GiB): the caves that draw are left out, the rest (amfi constraint match
+        // answer) is no marker and must still go in
+        if blob.len() < 8 || rd32(blob, 0) != MARKER_MAGIC {
             return;
         }
         let count = rd32(blob, 4) as usize;
@@ -403,10 +405,13 @@ mod uefi_app {
             let mut cave_buf = [0u8; MARKER_CAVE_MAX];
             let buf = &mut cave_buf[..clen];
             buf.copy_from_slice(&blob[o..o + clen]);
-            if !relocate_marker_cave_in_place(buf, FB_BASE, stride, LOG_PA) {
-                return;
-            }
             o += clen;
+            if !relocate_marker_cave_in_place(buf, FB_BASE, stride, LOG_PA) {
+                com1("xmark: skipped site ");
+                com1_hex(site);
+                com1(if FB_BASE == 0 { " (draws, no framebuffer below 4 GiB)\n" } else { " (cave too long)\n" });
+                continue;
+            }
             let sp = core::slice::from_raw_parts_mut(site as *mut u8, slen.max(5));
             let cmp_len = slen.min(8);
             if sp[..cmp_len] != expect[..cmp_len] {
