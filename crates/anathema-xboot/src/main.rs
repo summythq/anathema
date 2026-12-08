@@ -29,7 +29,7 @@ mod uefi_app {
     use anathema_xboot::tco;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
-        fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, KBASE,
+        fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va, KBASE,
     };
     use anathema_xboot::macho::find_symbols;
     use anathema_xboot::report::{
@@ -308,7 +308,7 @@ mod uefi_app {
         );
         CP_STORE_VA = rt_va + 0x800;
         // the last 8 KB of the plist reserve are unused and rwx: room for the stand-in sandbox policy's tables
-        SBX_VA = base_va + rd64(blob, 24) + 0x80000 - 0x2000;
+        SBX_VA = sandbox_tables_va(blob);
         let amfi_va = base_va + blen as u64 - 0x1000;
         write_amfi_standin(
             core::slice::from_raw_parts_mut((amfi_va - KBASE) as *mut u8, 0x1000),

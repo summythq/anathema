@@ -1,6 +1,6 @@
 use anathema_xboot::dt::{boot_uuid_arg, build_device_tree, format_guid, node};
 use anathema_xboot::macho::{
-    fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64,
+    fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va,
     CPU_TYPE_X86_64, KBASE, LC_FILESET_ENTRY, LC_SEGMENT_64, LC_UNIXTHREAD, MH_MAGIC_64, XKC_MAGIC,
 };
 
@@ -330,4 +330,22 @@ fn chosen_carries_the_boot_uuid_from_the_boot_args() {
     assert!(chosen
         .props
         .contains(&("boot-uuid".into(), b"EC448544-7214-4858-BDD5-5065010092B7\0".to_vec())));
+}
+
+#[test]
+fn sandbox_tables_sit_behind_the_plist_for_any_reserve() {
+    // header: magic, base va, kext bytes, plist off, plist len, cc start, cc kmod, blob len (kcbuild.py layout:
+    // plist, zero fill up to the reserve, two spare pages)
+    let base = KBASE + 0x200_0000;
+    // (reserve, longest plist that leaves the last 8 KB free): the old 0.5 MiB reserve and a 1 MiB one
+    for (reserve, plist_len) in [(0x80000u64, 0x7e000u64), (0x100000, 0xbb800)] {
+        let plist_off = 0x1000u64;
+        let mut blob = vec![0u8; 64];
+        for (i, v) in [XKC_MAGIC, base, 0x1000, plist_off, plist_len, 0, 0, plist_off + reserve + 0x2000].iter().enumerate() {
+            blob[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let va = sandbox_tables_va(&blob);
+        assert_eq!(va, base + plist_off + reserve - 0x2000);
+        assert!(va >= base + plist_off + plist_len);
+    }
 }
