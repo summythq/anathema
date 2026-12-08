@@ -1367,11 +1367,14 @@ mod uefi_app {
             ];
             for pt in lists.iter().flat_map(|l| l.iter()) {
                 // on an intel cpu (a kvm guest with no intel power-management msrs) the amd set is wanted for its
-                // msr patches, but the "1 thread per package" topology patches break cpu_topology_sort there
+                // msr patches, but the "1 thread per package" topology patches break cpu_topology_sort there.
+                // the msr 0x35 (MSR_CORE_THREAD_COUNT) patches are skipped too: every intel cpu since Nehalem has it
+                // (qemu serves it), and forcing 1 core 1 thread there panics x86_validate_topology on 2+ cpus
+                // ("1 threads but 2 registered from MADT")
                 if !is_amd
                     && core::ptr::eq(*lists.last().unwrap(), AMD_PATCHES)
                     && AMD_PATCHES.iter().any(|a| core::ptr::eq(a, pt))
-                    && !(pt.why.contains("msr") || pt.why.contains("xcpm"))
+                    && (!(pt.why.contains("msr") || pt.why.contains("xcpm")) || pt.why.contains("msr 0x35"))
                 {
                     continue;
                 }
