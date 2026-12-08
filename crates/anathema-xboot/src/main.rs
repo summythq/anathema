@@ -18,7 +18,8 @@ mod uefi_app {
     use alloc::string::String;
     use alloc::vec::Vec;
     use anathema_xboot::acpi::{
-        append_table_to_xsdt, build_amd_cpu_ssdt, scan_aml_for_cpus, update_rsdp_xsdt,
+        append_table_to_xsdt, build_amd_cpu_ssdt, check_file_table, scan_aml_for_cpus, update_rsdp_xsdt,
+        xsdt_block_len, xsdt_with_tables,
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
@@ -106,6 +107,41 @@ mod uefi_app {
                 .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
                 .find(|t| &t[..4] == sig)
         }
+    }
+
+    // the ACPI 2.0 root pointer from the uefi configuration table
+    unsafe fn acpi_rsdp() -> Option<u64> {
+        const ACPI20: [u8; 16] = [
+            0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c,
+            0x88, 0x81,
+        ];
+        let st = uefi::table::system_table_raw()?;
+        let src = st.as_ptr() as *const u8;
+        let n = core::ptr::read_unaligned(src.add(104) as *const u64) as usize;
+        let cfg = core::ptr::read_unaligned(src.add(112) as *const u64) as *const u8;
+        let mut rsdp = 0u64;
+        for i in 0..n.min(64) {
+            let e = cfg.add(i * 24);
+            if core::slice::from_raw_parts(e, 16) == ACPI20 {
+                rsdp = core::ptr::read_unaligned(e.add(16) as *const u64);
+            }
+        }
+        (rsdp != 0 && *((rsdp + 15) as *const u8) >= 2).then_some(rsdp)
+    }
+
+    // puts the tables into ACPI memory behind a copy of the xsdt that lists them and points the root pointer there
+    unsafe fn add_acpi_tables(rsdp: u64, tables: &[&[u8]]) -> Option<u64> {
+        let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
+        let mem = boot::allocate_pages(
+            AllocateType::MaxAddress(0xffff_ffff),
+            MemoryType::ACPI_RECLAIM,
+            pages(xsdt_block_len(xsdt.len(), tables) as u64),
+        )
+        .ok()?;
+        let base = mem.as_ptr() as u64;
+        let block = xsdt_with_tables(xsdt, tables, base)?;
+        core::ptr::copy_nonoverlapping(block.as_ptr(), base as *mut u8, block.len());
+        update_rsdp_xsdt(core::slice::from_raw_parts_mut(rsdp as *mut u8, 36), base).then_some(base)
     }
 
     // b550/a520 firmware declares cpus only as ACPI0007 devices under \_SB.PLTF, macos needs Processor objects.
@@ -222,6 +258,56 @@ mod uefi_app {
         icr.write_volatile(if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
         let counted = (u32::MAX - left) as u64;
         (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
+    }
+
+    // every \anathema\acpi\*.aml on the boot volume joins the firmware's tables, in name order: machine-specific
+    // SSDTs (a device macos wants, a rename) without a loader change. returns what it did, for the boot log.
+    fn add_file_acpi_tables(fs: &mut FileSystem) -> String {
+        let mut names: Vec<String> = match fs.read_dir(cstr16!("\\anathema\\acpi")) {
+            Ok(dir) => dir
+                .flatten()
+                .filter(|i| i.is_regular_file())
+                .map(|i| String::from(i.file_name()))
+                .filter(|n| n.to_ascii_lowercase().ends_with(".aml"))
+                .collect(),
+            Err(_) => return String::new(),
+        };
+        names.sort();
+        let mut note = String::new();
+        let mut tables: Vec<Vec<u8>> = Vec::new();
+        for n in names {
+            let path = alloc::format!("\\anathema\\acpi\\{}", n);
+            let full = tables.len() == 16;
+            let data = uefi::CString16::try_from(path.as_str())
+                .ok()
+                .and_then(|p| fs.read(p.as_ref() as &uefi::CStr16).ok())
+                .ok_or("cannot read")
+                .and_then(|d| if full { Err("more than 16 tables") } else { check_file_table(&d).map(|_| d) });
+            match data {
+                Ok(d) => {
+                    note.push_str(&alloc::format!(
+                        "acpi: table {} from {}, {} bytes, oem {} {}\n",
+                        String::from_utf8_lossy(&d[..4]),
+                        path,
+                        d.len(),
+                        String::from_utf8_lossy(&d[10..16]),
+                        String::from_utf8_lossy(&d[16..24]).trim_end_matches('\0')
+                    ));
+                    tables.push(d);
+                }
+                Err(why) => note.push_str(&alloc::format!("acpi: {} left out: {}\n", path, why)),
+            }
+        }
+        if !tables.is_empty() {
+            let refs: Vec<&[u8]> = tables.iter().map(|t| t.as_slice()).collect();
+            let done = unsafe { acpi_rsdp().and_then(|r| add_acpi_tables(r, &refs)) };
+            note.push_str(&match done {
+                Some(base) => alloc::format!("acpi: {} file tables added, new xsdt at {:#x}\n", refs.len(), base),
+                None => String::from("acpi: file tables NOT added: no 2.0 root pointer or no memory\n"),
+            });
+        }
+        print!("{}", note);
+        note
     }
 
     fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64) -> Vec<u8> {
@@ -1211,6 +1297,7 @@ mod uefi_app {
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
+        let acpi_note = add_file_acpi_tables(&mut fs);
         let dt = device_tree(boot_uuid_arg(&args), fsb_hz);
         // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
         // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
@@ -1533,6 +1620,7 @@ mod uefi_app {
             }
             Err(_) => {}
         }
+        hw.push_str(&acpi_note);
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw

@@ -109,3 +109,51 @@ pub fn update_rsdp_xsdt(rsdp: &mut [u8], new_xsdt_addr: u64) -> bool {
     rsdp[32] = acpi_sum(&rsdp[..36]);
     true
 }
+
+/// Largest table taken from a file on the boot volume.
+pub const FILE_TABLE_MAX: usize = 0x1_0000;
+
+/// Checks a table read from a file: a whole header whose length is the file's size, a printable signature,
+/// a zero byte sum.
+pub fn check_file_table(t: &[u8]) -> Result<(), &'static str> {
+    if t.len() < 36 {
+        return Err("shorter than a table header");
+    }
+    if t.len() > FILE_TABLE_MAX {
+        return Err("larger than 64 KiB");
+    }
+    if u32::from_le_bytes(t[4..8].try_into().unwrap()) as usize != t.len() {
+        return Err("length field is not the file size");
+    }
+    if !t[..4].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        return Err("signature is not a table name");
+    }
+    if acpi_sum(t) != 0 {
+        return Err("bad checksum");
+    }
+    Ok(())
+}
+
+fn align64(n: usize) -> usize {
+    (n + 63) & !63
+}
+
+/// Size of the block `xsdt_with_tables` builds.
+pub fn xsdt_block_len(xsdt_len: usize, tables: &[&[u8]]) -> usize {
+    tables.iter().fold(align64(xsdt_len + 8 * tables.len()), |n, t| n + align64(t.len()))
+}
+
+/// One block meant for memory at `base`: a copy of `xsdt` with an entry for each table, then the tables.
+pub fn xsdt_with_tables(xsdt: &[u8], tables: &[&[u8]], base: u64) -> Option<Vec<u8>> {
+    let mut nx = xsdt.to_vec();
+    let mut body = Vec::new();
+    let first = align64(xsdt.len() + 8 * tables.len());
+    for t in tables {
+        nx = append_table_to_xsdt(&nx, base + (first + body.len()) as u64)?;
+        body.extend_from_slice(t);
+        body.resize(align64(body.len()), 0);
+    }
+    nx.resize(first, 0);
+    nx.extend_from_slice(&body);
+    Some(nx)
+}
