@@ -118,7 +118,12 @@ pub fn init_boot_args(
     ba
 }
 
-/// Writes UEFI GOP framebuffer parameters into `boot_args.Video` if the framebuffer is below 4 GiB.
+/// Writes UEFI GOP framebuffer parameters into `boot_args`.
+///
+/// Below 4 GiB the legacy `VideoV1` struct (32-bit base) is filled, as before. At or above 4 GiB (a board with
+/// Resizable BAR on can put the GOP framebuffer at e.g. 0x7c_0000_0000) the newer `Video` struct is filled
+/// instead: it has a 64-bit `v_baseAddr`, and xnu's `PE_init_platform` uses it whenever that field is nonzero.
+/// `force_video64` (boot arg `-anxfb64`) takes that path for a low framebuffer too, to test it in a VM.
 pub fn set_boot_args_video(
     ba: &mut [u8],
     fb: u64,
@@ -126,17 +131,36 @@ pub fn set_boot_args_video(
     width: u32,
     height: u32,
     verbose: bool,
+    force_video64: bool,
 ) -> bool {
-    if ba.len() < 1072 || fb == 0 || fb >= 0x1_0000_0000 {
+    if fb == 0 {
         return false;
     }
     let disp: u32 = if verbose { 2 } else { 1 };
-    ba[1048..1052].copy_from_slice(&(fb as u32).to_le_bytes());
-    ba[1052..1056].copy_from_slice(&disp.to_le_bytes());
-    ba[1056..1060].copy_from_slice(&(stride_pixels * 4).to_le_bytes());
-    ba[1060..1064].copy_from_slice(&width.to_le_bytes());
-    ba[1064..1068].copy_from_slice(&height.to_le_bytes());
-    ba[1068..1072].copy_from_slice(&32u32.to_le_bytes());
+    if fb < 0x1_0000_0000 && !force_video64 {
+        if ba.len() < 1072 {
+            return false;
+        }
+        ba[1048..1052].copy_from_slice(&(fb as u32).to_le_bytes());
+        ba[1052..1056].copy_from_slice(&disp.to_le_bytes());
+        ba[1056..1060].copy_from_slice(&(stride_pixels * 4).to_le_bytes());
+        ba[1060..1064].copy_from_slice(&width.to_le_bytes());
+        ba[1064..1068].copy_from_slice(&height.to_le_bytes());
+        ba[1068..1072].copy_from_slice(&32u32.to_le_bytes());
+        return true;
+    }
+    // Boot_Video at 1192: v_display, v_rowBytes, v_width, v_height, v_depth (u32 each), v_rotate + 3 reserved
+    // bytes, 6 reserved u32, then the u64 v_baseAddr at 1240. VideoV1 stays zero.
+    if ba.len() < 1248 {
+        return false;
+    }
+    ba[1192..1240].fill(0);
+    ba[1192..1196].copy_from_slice(&disp.to_le_bytes());
+    ba[1196..1200].copy_from_slice(&(stride_pixels * 4).to_le_bytes());
+    ba[1200..1204].copy_from_slice(&width.to_le_bytes());
+    ba[1204..1208].copy_from_slice(&height.to_le_bytes());
+    ba[1208..1212].copy_from_slice(&32u32.to_le_bytes());
+    ba[1240..1248].copy_from_slice(&fb.to_le_bytes());
     true
 }
 
