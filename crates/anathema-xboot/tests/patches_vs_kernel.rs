@@ -65,7 +65,8 @@ fn apply_lists(img: &mut [u8], lists: &[&[Patch]]) -> Vec<String> {
     let mut bad = Vec::new();
     for pt in lists.iter().flat_map(|l| l.iter()) {
         let r = apply_patch_in_buf(&mut img[..], KBASE, pt);
-        if r != PatchOutcome::Applied {
+        // the stick's xkernel already carries kpatch_csvalid.py's csops patch
+        if r != PatchOutcome::Applied && r != PatchOutcome::AlreadyApplied {
             bad.push(format!("{:#x} {:?}: {}", pt.va, r, &pt.why[..pt.why.len().min(60)]));
         }
     }

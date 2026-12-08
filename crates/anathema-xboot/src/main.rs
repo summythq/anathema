@@ -1657,6 +1657,11 @@ mod uefi_app {
                         com1(pt.why);
                         com1("\n");
                     }
+                    PatchOutcome::AlreadyApplied => {
+                        com1("anathema-xboot: already patched in the kernel file: ");
+                        com1(pt.why);
+                        com1("\n");
+                    }
                     PatchOutcome::SkippedBytesDiffer | PatchOutcome::OutOfBounds => {
                         com1("anathema-xboot: patch skipped (bytes differ): ");
                         com1(pt.why);

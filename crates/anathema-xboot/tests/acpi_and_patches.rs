@@ -160,11 +160,13 @@ fn applies_skips_and_bounds_checks_patches() {
     assert_eq!(apply_patch_in_buf(&mut buf, KBASE, &p), PatchOutcome::Applied);
     assert_eq!(&buf[0x10..0x14], &[0xc3, 0x90, 0x90, 0x90]);
 
-    // Running again sees replaced bytes, skips without mutating
+    // Running again sees the replaced bytes, reports them as done without mutating
     assert_eq!(
         apply_patch_in_buf(&mut buf, KBASE, &p),
-        PatchOutcome::SkippedBytesDiffer
+        PatchOutcome::AlreadyApplied
     );
+    let mut other = vec![0xaa; 32];
+    assert_eq!(apply_patch_in_buf(&mut other, KBASE, &p), PatchOutcome::SkippedBytesDiffer);
     assert_eq!(&buf[0x10..0x14], &[0xc3, 0x90, 0x90, 0x90]);
 
     // Out-of-bounds checks

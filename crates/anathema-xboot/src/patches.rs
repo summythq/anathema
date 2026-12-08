@@ -11,6 +11,8 @@ pub struct Patch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchOutcome {
     Applied,
+    /// the site already holds `replace` (the xkernel was patched the same way on disk)
+    AlreadyApplied,
     SkippedBytesDiffer,
     OutOfBounds,
 }
@@ -286,7 +288,8 @@ pub const AMFI_STANDIN_PATCHES: &[Patch] = &[
     Patch {
         va: 0xffffff80007fe2ee,
         expect: &[0x81, 0xe2, 0x00, 0x00, 0x00, 0x20, 0x0f, 0x84, 0xf3, 0x03, 0x00, 0x00],
-        replace: &[0x81, 0xe2, 0x00, 0x00, 0x00, 0x20, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90],
+        // the same nopw tools/m27/kpatch_csvalid.py writes into the xkernel (site 0x7fe2f4), so the loader sees it done
+        replace: &[0x81, 0xe2, 0x00, 0x00, 0x00, 0x20, 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
         why: "csops: let programs read their own entitlements. nothing marks processes CS_SIGNED without amfi, so every program was told it has none. the kernel still checks the entitlements hash against the code directory, nothing checks the signature itself",
     },
     Patch {
@@ -484,6 +487,9 @@ pub fn apply_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &Patch) -> Pa
         return PatchOutcome::OutOfBounds;
     }
     if &buf[off..off + patch.expect.len()] != patch.expect {
+        if &buf[off..off + patch.replace.len()] == patch.replace {
+            return PatchOutcome::AlreadyApplied;
+        }
         return PatchOutcome::SkippedBytesDiffer;
     }
     buf[off..off + patch.replace.len()].copy_from_slice(patch.replace);
