@@ -279,8 +279,9 @@ def macho_chunk(paths):
 
 # ---------------------------------------------------------------- scan mode
 
-DEFAULT_ROOTS = ['/System', '/usr', '/bin', '/sbin', '/System/Volumes/Preboot/Cryptexes/Rosetta']
-PRUNE = ('/System/Volumes', '/usr/local')
+SRC_ROOT = os.environ.get('SRC_ROOT') or '/'  # off the Mac: the extracted 27.3 tree (05-src-portable.sh)
+DEFAULT_ROOTS = [os.path.join(SRC_ROOT, p) for p in ('System', 'usr', 'bin', 'sbin', 'System/Volumes/Preboot/Cryptexes/Rosetta')]
+PRUNE = tuple(os.path.join(SRC_ROOT, p) for p in ('System/Volumes', 'usr/local'))
 
 
 def has_x86(path):

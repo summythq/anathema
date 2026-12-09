@@ -6,7 +6,7 @@ REPO=$(cd "$M27T/../.." && pwd)                           # repo root
 : "${WORK:=$HOME/m27pipe}"                                  # host work dir (needs ~10 GB)
 [ -f "$WORK/config.local.sh" ] && . "$WORK/config.local.sh"
 : "${AOT_DIR:=$M27T/aot}"                                  # m27aot crate (in the repo, with the 27.3 runtime fixes)
-: "${JOBS:=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4)}"
+: "${JOBS:=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 : "${M27_USER:=anathema}"                                   # login user created on the target
 : "${TAHOE:=}"                                              # Tahoe 26.7.3 installer: .app, InstallAssistant.pkg or SharedSupport.dmg
 : "${DEB:=debian-lan}"                                      # ssh host that runs QEMU/KVM
