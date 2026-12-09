@@ -130,6 +130,7 @@ Files are `System/Library/dyld/dyld_shared_cache_x86_64` (main) and `.06`, from 
 | fix273m sandbox_apply_bytecode | 355398258 | 554889e5 -> 31c0c390 | |
 | fix273o TCC launch disclosure | 239446580 | 55 -> c3 | `TCCAccessLaunchDisclosurePromptIfNeeded` |
 | fix273y libxpc `_xpc_objc_main` | 133792766 | 7510 -> eb10 | skip the `ud2` when `sandbox_check(getpid())==0` |
+| unwind273 libdispatch CIE personality | 144165337 | 9b04000000 -> 1b48abbbfa | pcrel straight to `___objc_personality_v0` instead of through a slot that holds CFA bytes (Apple bug, `cache273.md`) |
 
 Note the table in `cache273.md` says "Not verified in a boot yet: whether 27.3's x86 CoreDisplay still writes the older display-state format (if not, drop fix43/45)". Also fix273m patches are not covered by the `.01-.05` files.
 
