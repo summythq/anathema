@@ -232,6 +232,9 @@ pub fn init_boot_args(
     ba[0..2].copy_from_slice(&1u16.to_le_bytes());
     ba[2..4].copy_from_slice(&2u16.to_le_bytes());
     ba[4] = 64;
+    // kBootArgsFlagBlackBg, as boot.efi sets it on current Macs: when Apple's framebuffer driver takes the display
+    // it redraws the boot logo from these flags, black on grey without it
+    ba[6..8].copy_from_slice(&(1u16 << 6).to_le_bytes());
     let cl = args.as_bytes();
     let n = cl.len().min(1023);
     ba[8..8 + n].copy_from_slice(&cl[..n]);

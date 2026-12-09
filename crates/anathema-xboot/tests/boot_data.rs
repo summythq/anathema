@@ -96,6 +96,7 @@ fn stages_boot_args_video_and_memory_map() {
     assert_eq!(u16::from_le_bytes([ba[0], ba[1]]), 1);
     assert_eq!(u16::from_le_bytes([ba[2], ba[3]]), 2);
     assert_eq!(ba[4], 64);
+    assert_eq!(u16::from_le_bytes([ba[6], ba[7]]), 0x40);
     assert!(ba[8..8 + 1023].iter().all(|&b| b == b'a'));
     assert_eq!(ba[8 + 1023], 0);
     assert_eq!(rd32(&ba, 1072), 0x140_0000);
