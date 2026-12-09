@@ -6,18 +6,21 @@
 #                     screenshot every 20 s into shots/NAME-boot/, stop after SECS (default 900)
 # Needs: qemu-system-x86_64, OVMF (/usr/share/OVMF), socat, pnmtopng; the install helper images
 # $HELPER/stick_inst.img and $HELPER/ws_inst.img (default HELPER=~/m27).
+# OVMF_CODE / OVMF_VARS: the firmware pair if not Debian's (Arch: /usr/share/edk2/x64/OVMF_{CODE,VARS}.4m.fd);
+# CPU: the -cpu model (default host).
 set -euo pipefail
 MODE=$1; N=$2; SECS=${3:-900}
 cd "$(dirname "$0")"
 # snapshot=on keeps its scratch copy in $TMPDIR (/var/tmp by default, on a root disk that may be nearly full)
 export TMPDIR=${M27_TMPDIR:-$PWD/tmp}; mkdir -p "$TMPDIR"
 HELPER=${HELPER:-$HOME/m27}
+OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}; OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
 TAG=$N-$MODE; MON=$PWD/$N.mon; T=$N.target.qcow2
 if pgrep -fa "^qemu-system-x86_64 " >/dev/null; then echo "another VM is running:"; pgrep -fa "^qemu-system-x86_64 "; exit 2; fi
-[ -f $N.vars.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd $N.vars.fd
-COMMON="-name m27pipe-$TAG -machine q35,accel=kvm -cpu host -m 8G -smp 1 -vga std -display vnc=127.0.0.1:1
+[ -f $N.vars.fd ] || cp "$OVMF_VARS" $N.vars.fd
+COMMON="-name m27pipe-$TAG -machine q35,accel=kvm -cpu ${CPU:-host} -m 8G -smp 1 -vga std -display vnc=127.0.0.1:1
  -monitor unix:$MON,server,nowait -serial file:$TAG.log -no-reboot
- -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=$N.vars.fd,snapshot=on
+ -drive if=pflash,format=raw,readonly=on,file=$OVMF_CODE -drive if=pflash,format=raw,file=$N.vars.fd,snapshot=on
  -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=3 -device usb-mouse,bus=xhci.0,port=4"
 mon() { echo "$*" | socat -t3 - UNIX-CONNECT:$MON >/dev/null 2>&1 || true; }
 shot() { mon "screendump /tmp/$TAG.ppm"; sleep 2; [ -s /tmp/$TAG.ppm ] && pnmtopng /tmp/$TAG.ppm > "$1" 2>/dev/null || true; }
