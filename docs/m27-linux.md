@@ -17,7 +17,8 @@ What runs on Linux, and what still needs something else:
 | 50 | `50-payload-portable.sh` | yes (new) |
 | 60 | `60-target-portable.sh` | yes (already portable) |
 | 70 | `70-stick-portable.sh` | yes, but needs a **prebuilt AnathemaAccel.kext** (see Limits) |
-| 80 | install | needs a macOS guest that runs `guest/inst.sh` (see step 80) |
+| 81 + 82 | `81-install-host.sh`, `82-disk-host.sh` | yes, **default**: replaces 60 and 80, no macOS guest (see "Host path") |
+| 60 / 80 | install | only with `INSTALL=guest`: needs a macOS guest that runs `guest/inst.sh` (see step 80) |
 | 90 | `90-boot.sh` | yes, with `DEB=local` |
 
 On an 8-core desktop with an NVMe disk, steps 05-70 take about 10 minutes (plus the downloads and the first cargo
@@ -116,7 +117,36 @@ ACCEL_KEXT=/path/AnathemaAccel.kext ./70-stick-portable.sh   # $WORK/stick/stick
 
 The stick is not bootable yet: its `boot-uuid` is set after step 80.
 
-## 4. Step 80: install
+## Host path (default, no Mac, no macOS VM)
+
+`./run.sh` on Linux runs `00-preflight, 05, 10, 20, 30, 40, 50, 81-install-host, 82-disk-host, 70-stick-portable, 90-boot`
+(`INSTALL=host`, the default; `INSTALL=guest` runs the old 60/80 way of section 4). `./run.sh 81` restarts at the install.
+No step uses ssh or a toolbox VM (`DEB=local` and `DEBDIR=$WORK/deb` are the Linux defaults); 60-target-portable is not needed.
+
+- 81: `anathema-media m27-untar` unpacks the root tars as an ordinary user into a tree (owners/modes in `meta.json`),
+  `m27-apply` does what `guest/apply.sh` did, `apfs-mkfs --from-dir` writes the APFS container, and the tree is deleted
+  (`KEEP_TREE=1` keeps it). It writes the volume UUID to `$WORK/target_uuid`. `anathema-media` comes from `ANATHEMA_MEDIA`,
+  `target/release`, `PATH`, or is built with cargo. ~3 min.
+- 82: GPT + 200 MiB ESP + the container become `$DEBDIR/pipe273.target.qcow2` (36507222016 bytes, like diskutil's layout),
+  written with `qemu-img convert -n` at offsets, ~1 min. `DELETE_CONTAINER=1` removes the container afterwards.
+- 70 (after 82) reads `$WORK/target_uuid`, so the stick gets its `boot-uuid` directly. `70-stick-portable.sh --set-uuid`
+  also works: without an install log it takes `$WORK/target_uuid`.
+- 90 boots stick + qcow2 (snapshot=on). `vm.sh` takes `MEM` (8G), `VNC` (display 1), `CPU` (`EPYC-Rome,kvm=on` on AMD),
+  finds Arch's OVMF itself and converts screenshots with ImageMagick when `pnmtopng` is missing.
+- `00-preflight.sh` (Linux branch) checks tools (python3, cargo, clang, zstd, qemu-img, qemu-system-x86_64, socat, mkfs.vfat,
+  mtools), anathema-media, KDKs, `/dev/kvm`, OVMF, and free space for the step you start from.
+
+Space (host path, measured on btrfs with zstd): tree ~28 GB + container ~28 GB (41 GB on disk together), then the qcow2 ~28 GB.
+Short of disk: `TREE=/dev/shm/tree273 ./81-install-host.sh` (tmpfs, 32 GB), and `DELETE_CONTAINER=1 ./82-disk-host.sh`
+(the peak of 82 is container + qcow2). From scratch (05 on): 2 SharedSupport.dmg + KDKs 42 GB, root27 39 GiB, 16 GiB for
+the stand-ins/payload, inst.img 35 GiB, then 81/82 as above: about 150 GB (delete root27 after 50, and the Tahoe/dmg files after 10/05, to get under ~100 GB).
+
+Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the autologin
+desktop anyway); the kernel warns `fs_alloc_count mismatch` at mount (cause open); AnathemaAccel.kext still needs a prebuilt one;
+only the first boot was timed (wallpaper after ~5 min, the Mac-made reference ~150 s, not investigated); a run of the whole
+pipeline from step 05 on has not been done in one go, and the boot was only tried in QEMU, not on hardware (see docs/apfs-writer.md).
+
+## 4. Step 80: install (`INSTALL=guest` only)
 
 `guest/inst.sh` (in MiB 0 of `$DEBDIR/pipe273.inst.img`) has to run as root in an x86_64 macOS guest that sees the
 install image and the blank target. `guest/prep_target.sh` makes the APFS volume `M27` on the one disk that is
@@ -175,7 +205,7 @@ It runs with `-smp 1` (27.3 panics with more CPUs here). On an AMD host `CPU=EPY
 | `$WORK/root27` (step 05; delete after step 50) | 39 GiB |
 | `$WORK/tahoe_x86*`, exports, aot, payload dir, `payload.tar` | ~16 GiB |
 | `$DEBDIR`: `inst.img` (35 GiB) + `overlay`/`signed` tars | ~36 GiB |
-| `$DEBDIR/pipe273.target.qcow2` after step 80 | ~29 GiB |
+| `$DEBDIR/pipe273.target.qcow2` after step 80 or 82 | ~29 GiB |
 
 Copy-on-write filesystems (btrfs, xfs with reflink) need noticeably less.
 
@@ -186,6 +216,7 @@ Copy-on-write filesystems (btrfs, xfs with reflink) need noticeably less.
 - **Step 80** needs a Mac once for `ws_inst.img`, or a macOS VM of your own (above).
 - `xkc.bin` and `BOOTX64.EFI` differ from the Mac's build (directory order on non-APFS filesystems, PE timestamp;
   see `README-portable.md`). Everything else on the stick is byte-identical.
-- With Arch's OVMF the loader currently panics early in `pmap` unless it hands the kernel only `map_size` bytes of
-  the UEFI memory map (separate fix); Debian's OVMF is what the Mac pipeline was tested with.
+- With Arch's OVMF the loader panics early in `pmap` unless it hands the kernel only `map_size` bytes of the UEFI
+  memory map. The fix ("xboot: hand the kernel only map_size bytes of the memory map") is required for the QEMU boot
+  here; Debian's OVMF is what the Mac pipeline was tested with.
 - The export list differs from the Mac's by ~0.01% (`README.md`, "Off-Mac pieces"); the boot is not affected.
