@@ -247,6 +247,43 @@ mod uefi_app {
         build_device_tree(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz)
     }
 
+    // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
+    fn aml_tables() -> Option<Vec<&'static [u8]>> {
+        const ACPI20: [u8; 16] = [
+            0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81,
+        ];
+        let st = uefi::table::system_table_raw()?;
+        unsafe {
+            let src = st.as_ptr() as *const u8;
+            let n = core::ptr::read_unaligned(src.add(104) as *const u64) as usize;
+            let cfg = core::ptr::read_unaligned(src.add(112) as *const u64) as *const u8;
+            let rsdp = (0..n.min(64))
+                .map(|i| cfg.add(i * 24))
+                .find(|e| core::slice::from_raw_parts(*e, 16) == ACPI20)
+                .map(|e| core::ptr::read_unaligned(e.add(16) as *const u64))?;
+            if *((rsdp + 15) as *const u8) < 2 {
+                return None;
+            }
+            let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
+            let mut aml = Vec::new();
+            let mut dsdt = false;
+            for e in xsdt.get(36..)?.chunks_exact(8) {
+                let t = acpi_table(u64::from_le_bytes(e.try_into().unwrap()));
+                if &t[..4] == b"SSDT" {
+                    aml.push(t);
+                } else if &t[..4] == b"FACP" && t.len() >= 44 {
+                    let x = t.get(140..148).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
+                    let d = if x != 0 { x } else { u32::from_le_bytes(t[40..44].try_into().unwrap()) as u64 };
+                    if d != 0 {
+                        aml.push(acpi_table(d));
+                        dsdt = true;
+                    }
+                }
+            }
+            dsdt.then_some(aml)
+        }
+    }
+
     static mut CP_STORE_VA: u64 = 0;
     static mut FB_BASE: u64 = 0;
     static mut FB_STRIDE: u64 = 0;
@@ -1113,6 +1150,21 @@ mod uefi_app {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
         let dt = device_tree(boot_uuid_arg(&args), fsb_hz);
+        // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
+        // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
+        let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
+        let s3 = aml_tables().map(|t| anathema_xboot::acpi::aml_names_s3(&t));
+        let sleep_note = alloc::format!("sleep: {}\n", match (force_nosleep, s3) {
+            (true, _) => "\\anathema\\xnosleep: /defaults/sleep-disabled = 1",
+            (false, Some(false)) => "no _S3 in the DSDT/SSDTs: /defaults/sleep-disabled = 1",
+            (false, Some(true)) => "firmware has _S3, sleep left to macOS",
+            (false, None) => "no DSDT found, sleep left to macOS",
+        });
+        println!("{}", sleep_note.trim_end());
+        let mut dt = dt;
+        if force_nosleep || s3 == Some(false) {
+            anathema_xboot::dt::add_sleep_disabled(&mut dt);
+        }
         let boot_args_pa = base;
         let dt_pa = base + 0x1000;
         let mmap_pa = align_up(dt_pa + dt.len() as u64, 0x1000);
@@ -1347,6 +1399,7 @@ mod uefi_app {
                 hw.push_str("  every page is mapped writable\n");
             }
         }
+        hw.push_str(&sleep_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             hw.push_str(&alloc::format!("memory map entries: {}\n", mm.entries().count()));
             for e in mm.entries() {

@@ -239,6 +239,21 @@ fn parse_dt_node(buf: &[u8], off: &mut usize) -> ParsedDtNode {
 }
 
 #[test]
+fn sleep_disabled_is_one_more_root_child() {
+    let mut dt = build_device_tree(&[0u8; 64], &[0u8; 16], &[], None, 100_000_000);
+    let before = parse_dt_node(&dt, &mut 0).children.len();
+    anathema_xboot::dt::add_sleep_disabled(&mut dt);
+    let mut off = 0;
+    let root = parse_dt_node(&dt, &mut off);
+    assert_eq!(off, dt.len());
+    assert_eq!(root.children.len(), before + 1);
+    // PE_get_default copies only a value that fits sizeof(gSleepDisabledFlag) = 4 bytes
+    let d = root.children.last().unwrap();
+    assert_eq!(d.props[0], ("name".into(), b"defaults\0".to_vec()));
+    assert_eq!(d.props[1], ("sleep-disabled".into(), 1u32.to_le_bytes().to_vec()));
+}
+
+#[test]
 fn serializes_device_tree_nodes_and_guids() {
     // Property padding and long-name safety
     let n = node(&[("a", b"1"), ("x".repeat(40).as_str(), b"12345")], &[]);

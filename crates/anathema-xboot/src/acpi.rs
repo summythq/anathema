@@ -37,6 +37,12 @@ pub fn scan_aml_for_cpus(aml: &[u8]) -> AmlCpuScan {
     }
 }
 
+/// True if one of these AML tables (DSDT, SSDTs) names `_S3_`. A conditional `Name (_S3, …)` counts too, so only
+/// firmware with no S3 package anywhere (Modern Standby laptops: S0ix only) comes out false.
+pub fn aml_names_s3(tables: &[&[u8]]) -> bool {
+    tables.iter().any(|t| t.get(36..).is_some_and(|b| b.windows(4).any(|w| w == b"_S3_")))
+}
+
 /// Builds an ACPI SSDT declaring `Processor` aliases (`PR00`..`PRnn`) under `\_SB_` for `\_SB.PLTF.C0xx`.
 pub fn build_amd_cpu_ssdt(threads: usize) -> Vec<u8> {
     let threads = threads.min(32);
