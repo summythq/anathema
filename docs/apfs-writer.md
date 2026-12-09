@@ -153,3 +153,30 @@ Known `apfsck` limits, not worked around: it hangs on characters whose folded de
 - A hand-made resource fork in the type-4 layout passes `apfsck` and our reader but macOS refuses to read it; callers must
   provide real forks (type 8 from a real compressed file decompresses correctly).
 - Files larger than 2^56 bytes, a full-size build on a second machine and the first-mount behaviour of other macOS versions are untested.
+
+## Host-side apply (`m27-untar`, `m27-apply`)
+
+The steps that `guest/apply.sh`, `inst.sh` and `prep_target.sh` ran inside a macOS guest are plain file edits and are
+done on the host instead:
+
+- `m27-untar TAR|- --out DIR [--meta meta.json]` unpacks ustar/pax/GNU tars as an unprivileged user. Files are
+  stored at least 0600 and directories 0700 on the host; the real mode and any owner other than `0:0` go to `meta.json`.
+  Hardlinks become copies.
+- `m27-apply TREE --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]` installs
+  the patched dyld caches and stand-in binaries, applies the `.off` renames and removals, writes the local user and
+  admin-group records, the shadow hash (PBKDF2-HMAC-SHA512, 45454 iterations), `kcpassword`, autologin and the launchd
+  and preference plists, and strips `_PanicOnCrash`. Binary and XML plists are read and written by `plist_io.rs`
+  (no extra dependency).
+- `nbd:SOCK@OFFSET` is accepted wherever an image path is (read-only NBD client, `nbd.rs`), so the reference image can
+  be inspected with `qemu-nbd -r` without mounting.
+
+Checks: unit tests (shadow hash from a stored salt, tree edits); two more compare against a finished pipeline work directory (`M27_WORK`: payload cache patch bytes, `kcpassword`) and are skipped without it. With a reference image,
+`M27_REF=nbd:SOCK@OFFSET M27_TREE=... M27_META=... cargo test -p anathema-media --test m27_apply_ref` compares the
+applied tree with it (plists semantically, binaries byte for byte, owners and modes); the test is skipped when
+the variables are not set. Result on the author's run: 920 comparisons equal, 0 differences, with one known exception
+(`com.apple.CoreDisplay.plist`: `useIOP` differs, not investigated).
+
+Not replaced: generating the patched dyld caches (`gen_cache.py`, `resign_cache.py`) and ad-hoc code signing
+(`m27aot --sign`) remain Python/Rust steps earlier in the pipeline; whether amfid accepts the signatures is only
+visible in a boot. dslocal `config/KerberosKDC.plist` and `config/shadowhash.plist` are not in the tars; without
+`--donor-dslocal` they are missing, and the system still booted to the autologin desktop. No Apple files are in this repository.

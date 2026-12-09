@@ -11,8 +11,12 @@ pub mod hash;
 pub mod http;
 pub mod im4p;
 pub mod kdk;
+pub mod m27_apply;
 pub mod manifest;
+#[cfg(unix)]
+pub mod nbd;
 pub mod plist;
+pub mod plist_io;
 pub mod readat;
 pub mod zip;
 pub mod tahoe;

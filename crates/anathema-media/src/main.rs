@@ -38,6 +38,11 @@ impl Args {
 fn open_source(s: &str) -> Result<Box<dyn ReadAt>> {
     if s.starts_with("http://") || s.starts_with("https://") {
         Ok(Box::new(http::Remote::open(http::client()?, s)?))
+    } else if let Some(_spec) = s.strip_prefix("nbd:") {
+        #[cfg(unix)]
+        return Ok(Box::new(anathema_media::nbd::NbdAt::open(_spec)?));
+        #[cfg(not(unix))]
+        bail!("nbd: needs a unix host")
     } else {
         Ok(Box::new(FileAt::open(Path::new(s)).with_context(|| format!("opening {s}"))?))
     }
@@ -262,13 +267,55 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         "volumes" => {
             let img = a.pos.first().context("usage: volumes <image>")?;
-            let c = apfs::Container::open(Box::new(FileAt::open(Path::new(img))?))?;
+            let c = apfs::Container::open(open_source(img)?)?;
             println!("block size {} xid {} volumes {}", c.bs, c.xid, c.volume_count());
             for v in c.volumes()? {
                 println!("[{}] {:?} role {:#x} incompat {:#x} sealed {} snapshots {}", v.index, v.name, v.role, v.incompat, v.sealed, v.snapshots.len());
                 for s in &v.snapshots {
                     println!("      xid {} {:?}", s.xid, s.name);
                 }
+            }
+        }
+        "m27-untar" => {
+            // tar (file or - for stdin) -> directory tree as an ordinary user + owner/mode into the meta.json
+            use anathema_media::m27_apply as m;
+            let src = a.pos.first().context("usage: m27-untar <tar|-> --out DIR [--meta meta.json]")?;
+            let out = a.opt("out").context("--out DIR is required")?;
+            let mut t = m::Tree::new(Path::new(out));
+            if let Some(mp) = a.opt("meta") {
+                if Path::new(mp).exists() {
+                    t.load_meta(&std::fs::read_to_string(mp)?)?;
+                }
+            }
+            let mut rd: Box<dyn std::io::Read> = if src == "-" { Box::new(std::io::stdin().lock()) } else { Box::new(std::io::BufReader::new(File::open(src)?)) };
+            let st = m::untar(&mut *rd, &mut t)?;
+            if let Some(mp) = a.opt("meta") {
+                std::fs::write(mp, t.meta_json())?;
+            }
+            println!("{st:?}, {} meta entries", t.meta.len());
+        }
+        "m27-apply" => {
+            // the guest-free replacement for pipeline/guest/apply.sh, on a tree before apfs-mkfs --from-dir
+            use anathema_media::m27_apply as m;
+            let root = a.pos.first().context("usage: m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]")?;
+            let mut t = m::Tree::new(Path::new(root));
+            if let Some(mp) = a.opt("meta") {
+                if Path::new(mp).exists() {
+                    t.load_meta(&std::fs::read_to_string(mp)?)?;
+                }
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
+            let cfg = m::Cfg {
+                payload: a.opt("payload").context("--payload DIR is required")?.into(),
+                uid: 501,
+                gid: 20,
+                uuid: a.opt("uuid").map(Into::into),
+                creation_time: a.opt("creation-time").map(str::parse).transpose()?,
+                donor_dslocal: a.opt("donor-dslocal").map(Into::into),
+            };
+            m::apply(&mut t, &cfg, now)?;
+            if let Some(mp) = a.opt("meta") {
+                std::fs::write(mp, t.meta_json())?;
             }
         }
         "apfs-mkfs" => {
@@ -364,7 +411,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         "fsls" => {
             let img = a.pos.first().context("usage: fsls <image> [path]")?;
-            let c = apfs::Container::open(Box::new(FileAt::open(Path::new(img))?))?;
+            let c = apfs::Container::open(open_source(img)?)?;
             let v = pick_volume(&c, &a)?;
             let path = a.pos.get(1).map(String::as_str).unwrap_or("/");
             let ino = v.lookup(path, true)?;
@@ -381,7 +428,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         "fsmanifest" => {
             let img = a.pos.first().context("usage: fsmanifest <image> [--volume N] [--snapshot live|XID]")?;
-            let c = apfs::Container::open(Box::new(FileAt::open(Path::new(img))?))?;
+            let c = apfs::Container::open(open_source(img)?)?;
             let v = pick_volume(&c, &a)?;
             let out = std::io::stdout();
             let mut out = BufWriter::new(out.lock());
@@ -422,7 +469,7 @@ fn run(args: Vec<String>) -> Result<()> {
             let img = a.pos.first().context("usage: extract <image> <path> --out <file>")?;
             let path = a.pos.get(1).context("usage: extract <image> <path> --out <file>")?;
             let outp = a.opt("out").context("--out <file> is required")?;
-            let c = apfs::Container::open(Box::new(FileAt::open(Path::new(img))?))?;
+            let c = apfs::Container::open(open_source(img)?)?;
             let v = pick_volume(&c, &a)?;
             let ino = v.lookup(path, true)?;
             if !ino.is_file() {
@@ -557,7 +604,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
             );
         }
     }
