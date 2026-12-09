@@ -271,6 +271,97 @@ fn run(args: Vec<String>) -> Result<()> {
                 }
             }
         }
+        "apfs-mkfs" => {
+            use anathema_media::apfs_write as w;
+            let out = a.pos.first().context("usage: apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]")?;
+            let blocks = a.opt("blocks").map(str::parse::<u64>).transpose()?.unwrap_or(w::REF_BLOCKS);
+            let time_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64;
+            let uuid = |seed: &str| -> [u8; 16] {
+                let h = <sha2::Sha256 as sha2::Digest>::digest(format!("{seed}{time_ns}{}", std::process::id()));
+                let mut u = [0u8; 16];
+                u.copy_from_slice(&h[..16]);
+                u[6] = u[6] & 0x0F | 0x40;
+                u[8] = u[8] & 0x3F | 0x80;
+                u
+            };
+            let vol_uuid = match a.opt("uuid") {
+                Some(s) => {
+                    let hex: String = s.chars().filter(|c| *c != '-').collect();
+                    if hex.len() != 32 || !hex.is_ascii() {
+                        bail!("--uuid needs 32 hex digits");
+                    }
+                    let mut u = [0u8; 16];
+                    for (i, b) in u.iter_mut().enumerate() {
+                        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
+                    }
+                    u
+                }
+                None => uuid("vol"),
+            };
+            let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true };
+            let f = File::create(out)?;
+            let t0 = std::time::Instant::now();
+            let built = (|| -> Result<w::Summary> {
+            f.set_len(blocks.checked_mul(w::BS as u64).context("--blocks is too large")?)?; // sparse: only written blocks take space
+            let s = if let Some(dir) = a.opt("from-dir") {
+                #[cfg(unix)]
+                {
+                    // --owner U:G forces the owner of everything (default 0:0), --owner keep keeps the host ids
+                    let owner = match a.opt("owner").unwrap_or("0:0") {
+                        "keep" => None,
+                        o => {
+                            let (u, g) = o.split_once(':').context("--owner needs U:G or keep")?;
+                            Some((u.parse()?, g.parse()?))
+                        }
+                    };
+                    let mut d = w::DirTree::new(Path::new(dir), owner);
+                    if let Some(m) = a.opt("meta") {
+                        d.load_overrides(&std::fs::read_to_string(m).with_context(|| format!("reading {m}"))?)?;
+                    }
+                    let (_, s) = w::mkfs(f, &p, &mut d)?;
+                    for x in d.skipped.iter().take(20) {
+                        eprintln!("skipped (not a file, directory or symlink): {x}");
+                    }
+                    if d.hardlink_copies > 0 {
+                        eprintln!("{} extra hard links stored as independent copies", d.hardlink_copies);
+                    }
+                    s
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = dir;
+                    bail!("--from-dir needs a unix host")
+                }
+            } else if args.iter().any(|x| x == "--demo") {
+                w::mkfs(f, &p, &mut w::demo_tree(time_ns))?.1
+            } else {
+                w::mkfs(f, &p, &mut w::MemTree::new(time_ns))?.1
+            };
+            Ok(s)
+            })();
+            // a failed build must not leave a half-written image behind
+            let s = match built {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = std::fs::remove_file(out);
+                    return Err(e);
+                }
+            };
+            let u = s.vol_uuid;
+            println!(
+                "{out}: {blocks} blocks, {} used, {} free, {} files, {} dirs, {} symlinks, {} xattrs ({} streams), {} compressed, {:.1}s, volume UUID {}",
+                s.used_blocks,
+                s.free_blocks,
+                s.stats.files,
+                s.stats.dirs,
+                s.stats.symlinks,
+                s.stats.xattrs,
+                s.stats.xattr_streams,
+                s.stats.compressed,
+                t0.elapsed().as_secs_f64(),
+                format!("{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}", u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15])
+            );
+        }
         "fsls" => {
             let img = a.pos.first().context("usage: fsls <image> [path]")?;
             let c = apfs::Container::open(Box::new(FileAt::open(Path::new(img))?))?;
@@ -466,7 +557,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
             );
         }
     }

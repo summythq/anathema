@@ -1,6 +1,8 @@
 pub mod aa;
 pub mod aea;
 pub mod apfs;
+pub mod apfs_unicode;
+pub mod apfs_write;
 pub mod codec;
 pub mod download;
 pub mod dsc;
