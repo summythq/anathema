@@ -38,11 +38,8 @@ impl Args {
 fn open_source(s: &str) -> Result<Box<dyn ReadAt>> {
     if s.starts_with("http://") || s.starts_with("https://") {
         Ok(Box::new(http::Remote::open(http::client()?, s)?))
-    } else if let Some(_spec) = s.strip_prefix("nbd:") {
-        #[cfg(unix)]
-        return Ok(Box::new(anathema_media::nbd::NbdAt::open(_spec)?));
-        #[cfg(not(unix))]
-        bail!("nbd: needs a unix host")
+    } else if let Some(spec) = s.strip_prefix("nbd:") {
+        Ok(Box::new(anathema_media::nbd::NbdAt::open(spec)?))
     } else {
         Ok(Box::new(FileAt::open(Path::new(s)).with_context(|| format!("opening {s}"))?))
     }
@@ -347,11 +344,15 @@ fn run(args: Vec<String>) -> Result<()> {
             };
             let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true };
             let f = File::create(out)?;
+            // NTFS zero-fills (allocates) up to the highest write unless the file is sparse; best effort, unverified on real Windows
+            #[cfg(windows)]
+            if !matches!(std::process::Command::new("fsutil").args(["sparse", "setflag", out]).output(), Ok(o) if o.status.success()) {
+                eprintln!("warning: could not mark {out} sparse (fsutil); the file may take its full size on NTFS");
+            }
             let t0 = std::time::Instant::now();
             let built = (|| -> Result<w::Summary> {
             f.set_len(blocks.checked_mul(w::BS as u64).context("--blocks is too large")?)?; // sparse: only written blocks take space
             let s = if let Some(dir) = a.opt("from-dir") {
-                #[cfg(unix)]
                 {
                     // --owner U:G forces the owner of everything (default 0:0), --owner keep keeps the host ids
                     let owner = match a.opt("owner").unwrap_or("0:0") {
@@ -373,11 +374,6 @@ fn run(args: Vec<String>) -> Result<()> {
                         eprintln!("{} extra hard links stored as independent copies", d.hardlink_copies);
                     }
                     s
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = dir;
-                    bail!("--from-dir needs a unix host")
                 }
             } else if args.iter().any(|x| x == "--demo") {
                 w::mkfs(f, &p, &mut w::demo_tree(time_ns))?.1

@@ -1071,8 +1071,7 @@ pub struct Override {
     pub rsrc: Option<std::path::PathBuf>,
 }
 
-/// Host directory as source (unix only). Owner is forced to `owner` unless `None` (keep host ids).
-#[cfg(unix)]
+/// Host directory as source. Owner is forced to `owner` unless `None` (keep host ids; 0:0 on Windows, which has none).
 pub struct DirTree {
     root: std::path::PathBuf,
     owner: Option<(u32, u32)>,
@@ -1083,7 +1082,6 @@ pub struct DirTree {
     pub hardlink_copies: u64,
 }
 
-#[cfg(unix)]
 impl DirTree {
     pub fn new(root: &std::path::Path, owner: Option<(u32, u32)>) -> Self {
         DirTree { root: root.into(), owner, overrides: Default::default(), skipped: vec![], hardlink_copies: 0 }
@@ -1119,7 +1117,6 @@ impl DirTree {
     }
 
     fn meta(&mut self, p: &std::path::Path) -> Result<Option<Meta>> {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let md = std::fs::symlink_metadata(p)?;
         let ft = md.file_type();
         let kind = if ft.is_dir() {
@@ -1129,22 +1126,21 @@ impl DirTree {
         } else if ft.is_file() {
             Kind::File
         } else {
-            debug_assert!(ft.is_socket() || ft.is_fifo() || ft.is_block_device() || ft.is_char_device());
+            // sockets, fifos, devices (unix) or other reparse points (Windows)
             self.skipped.push(self.rel(p));
             return Ok(None);
         };
-        let ns = |s: i64, n: i64| (s.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(n.max(0) as u64);
-        let mtime = ns(md.mtime(), md.mtime_nsec());
-        let birth = md.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)).unwrap_or(mtime);
-        let mut m = Meta::new(kind, (md.mode() & 0o7777) as u16, mtime);
-        m.times = [birth, mtime, ns(md.ctime(), md.ctime_nsec()), ns(md.atime(), md.atime_nsec())];
-        let (u, g) = self.owner.unwrap_or((md.uid(), md.gid()));
+        let h = host_stat(&md);
+        let birth = md.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)).unwrap_or(h.mtime);
+        let mut m = Meta::new(kind, if cfg!(unix) || kind != Kind::Dir { h.mode } else { 0o755 }, h.mtime);
+        m.times = [birth, h.mtime, h.ctime, h.atime];
+        let (u, g) = self.owner.unwrap_or((h.uid, h.gid));
         m.uid = u;
         m.gid = g;
         match kind {
             Kind::File => {
                 m.size = md.len();
-                if md.nlink() > 1 {
+                if h.nlink > 1 {
                     self.hardlink_copies += 1;
                 }
             }
@@ -1173,7 +1169,6 @@ impl DirTree {
     }
 }
 
-#[cfg(unix)]
 impl Tree for DirTree {
     type H = std::path::PathBuf;
     fn root(&mut self) -> Result<(Meta, Self::H)> {
@@ -1201,6 +1196,31 @@ impl Tree for DirTree {
             Ok(Box::new(std::fs::File::open(f).with_context(|| format!("opening {}", f.display()))?))
         }
     }
+}
+
+struct HostStat {
+    mode: u16,
+    uid: u32,
+    gid: u32,
+    nlink: u64,
+    mtime: u64,
+    ctime: u64,
+    atime: u64,
+}
+
+#[cfg(unix)]
+fn host_stat(md: &std::fs::Metadata) -> HostStat {
+    use std::os::unix::fs::MetadataExt;
+    let ns = |s: i64, n: i64| (s.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(n.max(0) as u64);
+    HostStat { mode: (md.mode() & 0o7777) as u16, uid: md.uid(), gid: md.gid(), nlink: md.nlink(), mtime: ns(md.mtime(), md.mtime_nsec()), ctime: ns(md.ctime(), md.ctime_nsec()), atime: ns(md.atime(), md.atime_nsec()) }
+}
+
+/// Windows has no modes or owners: 0644 (0755 for directories is set by the caller), 0:0, ctime = mtime; real modes come from meta.json.
+#[cfg(not(unix))]
+fn host_stat(md: &std::fs::Metadata) -> HostStat {
+    let ns = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)).unwrap_or(0);
+    let mtime = ns(md.modified());
+    HostStat { mode: 0o644, uid: 0, gid: 0, nlink: 1, mtime, ctime: mtime, atime: ns(md.accessed()) }
 }
 
 fn hex_dec(s: &str) -> Result<Vec<u8>> {

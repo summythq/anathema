@@ -180,3 +180,24 @@ Not replaced: generating the patched dyld caches (`gen_cache.py`, `resign_cache.
 (`m27aot --sign`) remain Python/Rust steps earlier in the pipeline; whether amfid accepts the signatures is only
 visible in a boot. dslocal `config/KerberosKDC.plist` and `config/shadowhash.plist` are not in the tars; without
 `--donor-dslocal` they are missing, and the system still booted to the autologin desktop. No Apple files are in this repository.
+
+## Windows
+
+`anathema-media` (writer, `m27-untar`, `m27-apply`, NBD reader) builds for `x86_64-pc-windows-gnu`; the differences are
+portability only, Unix behaviour is unchanged:
+
+- `DirTree` (`--from-dir`) works everywhere. Windows has no modes or owners, so files get 0644, directories 0755, owner
+  `0:0`; real modes come from `meta.json`.
+- `m27-untar` on Windows records every mode in `meta.json` and creates symlinks with `symlink_file`, which needs
+  Developer Mode or administrator rights (otherwise a clear error rather than a silently lost link). Symlinks to
+  directories are created as file symlinks; whether NTFS resolves them as folders is not checked (the writer only reads the target text).
+- The NBD client also takes `nbd:tcp:HOST:PORT[@OFFSET]` (`qemu-nbd -r -b 127.0.0.1 -p PORT image`); unix sockets stay Unix-only.
+- `apfs-mkfs` marks the output sparse with `fsutil sparse setflag` (otherwise NTFS may allocate the full container) and
+  only warns if that fails.
+- The adversarial and reference tests are `#![cfg(unix)]` (they need `apfsck`, `qemu-nbd` and Unix permissions).
+
+Checked: `cargo build -p anathema-media --target x86_64-pc-windows-gnu` and `cargo test ... --no-run` succeed; under
+Wine, `apfs-mkfs --demo`, `--from-dir` (with `--meta`), `m27-untar` and `fsls nbd:tcp:...` ran and the images pass
+`apfsck`. **Wine is not Windows**: no NTFS, no `fsutil`. Not checked on real Windows: NTFS sparse files, symlink rights,
+paths over 260 characters (the tree has 254180 files), and names that differ only by case. The shell pipeline steps
+are bash/Python and do not run without WSL; writing the container directly to a physical drive is not built.

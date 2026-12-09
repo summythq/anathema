@@ -3,6 +3,7 @@
 //! Heavy cases are `#[ignore]`: run with `cargo test --release --test apfs_write_adversarial -- --include-ignored`.
 //! Images go to `$APFS_ADV_DIR` (default `$TMPDIR/apfs-adv`); passing images are deleted
 //! unless `APFS_ADV_KEEP=1`, failing ones are kept.
+#![cfg(unix)] // needs apfsck/qemu-nbd and unix sockets/modes
 
 use anathema_media::apfs::Container;
 use anathema_media::apfs_write::*;

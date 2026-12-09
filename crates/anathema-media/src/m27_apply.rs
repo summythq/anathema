@@ -167,6 +167,8 @@ impl Tree {
     }
 }
 
+/// Unix hosts keep modes on disk (files >= 0600, dirs 0700); elsewhere every mode goes to the meta.
+const HOST_MODES: bool = cfg!(unix);
 #[cfg(unix)]
 fn host_mode(p: &Path) -> Result<u16> {
     use std::os::unix::fs::PermissionsExt;
@@ -177,9 +179,10 @@ fn set_host_mode(p: &Path, m: u16) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(p, fs::Permissions::from_mode(m as u32 & 0o777)).with_context(|| format!("chmod {}", p.display()))
 }
+/// No modes on Windows: untar records every mode in the meta (HOST_MODES), so this is only a default.
 #[cfg(not(unix))]
-fn host_mode(_: &Path) -> Result<u16> {
-    Ok(0o644)
+fn host_mode(p: &Path) -> Result<u16> {
+    Ok(if fs::symlink_metadata(p)?.is_dir() { 0o755 } else { 0o644 })
 }
 #[cfg(not(unix))]
 fn set_host_mode(_: &Path, _: u16) -> Result<()> {
@@ -802,6 +805,11 @@ pub fn untar(rd: &mut dyn std::io::Read, t: &mut Tree) -> Result<UntarStats> {
                 let _ = fs::remove_file(&dst);
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(&link, &dst)?;
+                // needs Developer Mode or admin; a silent skip would lose the link
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(&link, &dst).with_context(|| format!("symlink {name} -> {link} (Windows: enable Developer Mode)"))?;
+                #[cfg(not(any(unix, windows)))]
+                bail!("cannot create the symlink {name} on this platform");
                 st.symlinks += 1;
             }
             b'1' => {
@@ -819,12 +827,13 @@ pub fn untar(rd: &mut dyn std::io::Read, t: &mut Tree) -> Result<UntarStats> {
         }
         // owner and (for non-0600/0700 entries) mode go to the meta
         let disk = (mode & 0o777) | if typ == b'5' { 0o700 } else { 0o600 };
+        let same = HOST_MODES && disk == mode;
         let sym = typ == b'2';
         let o = (uid != 0 || gid != 0).then_some((uid, gid));
-        if o.is_some() || (!sym && disk != mode) {
-            t.set(&name, o.map(|x| x.0), o.map(|x| x.1), (!sym && disk != mode).then_some(mode));
+        if o.is_some() || (!sym && !same) {
+            t.set(&name, o.map(|x| x.0), o.map(|x| x.1), (!sym && !same).then_some(mode));
         }
-        if typ == b'5' && (uid != 0 || gid != 0 || mode != 0o700) {
+        if typ == b'5' && (uid != 0 || gid != 0 || mode != 0o700 || !HOST_MODES) {
             t.set(&name, o.map(|x| x.0), o.map(|x| x.1), Some(mode));
         }
     }

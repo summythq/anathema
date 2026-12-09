@@ -1,12 +1,18 @@
 //! Read-only NBD client over a unix socket (`qemu-nbd -r -k SOCK image.qcow2`), used to inspect the reference image
 //! without mounting it or needing a raw copy. `nbd:SOCK@OFFSET` is accepted wherever an image path is (fsls, extract ...).
+//! `SOCK` is a unix socket path, or `tcp:HOST:PORT` (portable; the only form on Windows: `qemu-nbd -r -b 127.0.0.1 -p 10809 image`).
 use crate::readat::ReadAt;
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
+trait Conn: Read + Write + Send {}
+impl<T: Read + Write + Send> Conn for T {}
+
 pub struct NbdAt {
-    s: Mutex<(UnixStream, u64)>,
+    s: Mutex<(Box<dyn Conn>, u64)>,
     base: u64,
     len: u64,
 }
@@ -18,7 +24,13 @@ impl NbdAt {
             Some((p, o)) => (p, o.parse::<u64>().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?),
             None => (spec, 0),
         };
-        let mut s = UnixStream::connect(path)?;
+        let mut s: Box<dyn Conn> = match path.strip_prefix("tcp:") {
+            Some(addr) => Box::new(TcpStream::connect(addr)?),
+            #[cfg(unix)]
+            None => Box::new(UnixStream::connect(path)?),
+            #[cfg(not(unix))]
+            None => return Err(io::Error::new(io::ErrorKind::InvalidInput, "on this platform use nbd:tcp:HOST:PORT")),
+        };
         let mut b = [0u8; 18];
         s.read_exact(&mut b)?;
         if &b[..16] != b"NBDMAGICIHAVEOPT" {

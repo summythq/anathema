@@ -3,6 +3,7 @@
 //!   M27_REF   = nbd:/tmp/m27ref.sock@209735680   (qemu-nbd -r -t -k SOCK pipe273.target.qcow2; offset of the APFS partition)
 //!   M27_TREE  = the applied tree, M27_META = its meta.json
 //! See docs/apfs-writer.md, "Host-side apply", for how the inputs are made and which differences are expected.
+#![cfg(unix)] // needs apfsck/qemu-nbd and unix sockets/modes
 use anathema_media::apfs::{Container, Volume};
 use anathema_media::nbd::NbdAt;
 use anathema_media::plist_io::{normalize, parse_any};
