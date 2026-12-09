@@ -815,6 +815,48 @@ mod uefi_app {
             cstr16!("\\anathema\\kernel-prev.log"),
             if prev_log.is_empty() { note } else { &prev_log[..] },
         );
+        // switch the machine off: macos cannot (its shutdown ends in the _halt_all_cpus reset hook, no acpi s5).
+        // a) \anathema\xpoweroff: deleted first, so a failed delete never turns into a power-off on every start;
+        // b) the last run was a shutdown: halt_all_cpus(reboot = 0) set HDR_HALT (only its reset hook does), no panic.
+        // Right after kernel-prev.log is saved and before anything else reads the ESP.
+        let off = cstr16!("\\anathema\\xpoweroff");
+        let halted = prev.as_ref().is_some_and(|p| {
+            p.hdr.get(anathema_xboot::report::HDR_HALT as usize) == Some(&1) && !p.panic.windows(6).any(|w| w == b"panic(")
+        });
+        let why = if anathema_xboot::consume_once(&mut fs, |fs| fs.try_exists(off).ok(), |fs| {
+            let _ = fs.remove_file(off);
+        }) {
+            Some("\\anathema\\xpoweroff found and deleted")
+        } else if halted {
+            Some("previous run was a shutdown (_halt_all_cpus, reboot = 0)")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            if halted {
+                // wbinvd: the cleared flag must reach RAM, or a quick power-on with RAM intact would switch off again
+                unsafe {
+                    core::ptr::write_volatile((LOG_AREA_PA + anathema_xboot::report::HDR_HALT) as *mut u8, 0);
+                    asm!("wbinvd", options(nostack));
+                }
+            }
+            let line = alloc::format!("{}: powering off (ResetType::SHUTDOWN)\n", why);
+            let mut blog = fs.read(cstr16!("\\anathema\\boot.log")).unwrap_or_default();
+            blog.extend_from_slice(line.as_bytes());
+            let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
+            println!("{}", line.trim_end());
+            com1(&line);
+            boot::stall(2_000_000);
+            uefi::runtime::reset(uefi::runtime::ResetType::SHUTDOWN, Status::SUCCESS, None);
+        }
+        let poweroff_note = if fs.try_exists(off).unwrap_or(false) {
+            "\\anathema\\xpoweroff NOT deleted (read-only ESP?), so no power-off: normal boot\n"
+        } else {
+            ""
+        };
+        if !poweroff_note.is_empty() {
+            println!("{}", poweroff_note.trim_end());
+        }
         let kernel_file: Vec<u8> = match fs.read(cstr16!("\\anathema\\xkernel")) {
             Ok(d) => d,
             Err(_) => return fail("cannot read \\anathema\\xkernel"),
@@ -1044,7 +1086,13 @@ mod uefi_app {
         let mut r_sites: Vec<(u64, Vec<u8>)> = Vec::new();
         for (j, &(pa, _)) in stops.iter().filter(|s| s.1 == b'R').enumerate() {
             let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
-            let t = reset_tramp(tramp_pa, (j + 1) as u8, LOG_AREA_PA);
+            // halt_all_cpus(boolean_t reboot): note a shutdown (reboot = 0) before the reset, the next start powers off
+            let mut t = if report_hook_names.get(j) == Some(&"_halt_all_cpus") {
+                anathema_xboot::report::halt_flag(tramp_pa, LOG_AREA_PA)
+            } else {
+                Vec::new()
+            };
+            t.extend(reset_tramp(tramp_pa + t.len() as u64, (j + 1) as u8, LOG_AREA_PA));
             if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
                 println!("stop: no room for reset hook {}", j + 1);
                 continue;
@@ -1311,6 +1359,7 @@ mod uefi_app {
                 ));
             }
         }
+        hw.push_str(poweroff_note);
         if let Some(p) = prev.as_ref() {
             let report = build_report(p, &cp_status, &extra_names, &reset_names, &args, &fb_note);
             let _ = fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes());

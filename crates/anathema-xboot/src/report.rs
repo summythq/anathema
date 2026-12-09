@@ -133,6 +133,7 @@ pub const RESET_HOOKS: &[&str] = &[
 ];
 
 // layout of the log area's header (offsets from LOG_AREA_PA; 0 magic, 8 kprintf count, 16 reset hook id)
+pub const HDR_HALT: u64 = 0x11; // u8: 1 = _halt_all_cpus ran with reboot = 0 (a shutdown, not a restart)
 pub const HDR_SEQ: u64 = 0x20; // u32: checkpoint entries so far
 pub const HDR_RING: u64 = 0x100; // u8[256]: last checkpoint ids (1-based), ring indexed by seq
 pub const RING_LEN: u64 = 256;
@@ -309,6 +310,15 @@ pub fn tail_lines(text: &str, n: usize) -> &str {
         }
     }
     &text[cut + 1..]
+}
+
+/// Goes in front of the `_halt_all_cpus` reset routine: `halt_all_cpus(boolean_t reboot)` gets reboot = 0 for a
+/// shutdown, and then this sets HDR_HALT, so the next start can power the machine off instead of booting again.
+pub fn halt_flag(tramp_pa: u64, area_pa: u64) -> Vec<u8> {
+    let mut c: Vec<u8> = alloc::vec![0x85, 0xff, 0x75, 0x07, 0xc6, 0x05]; // test edi,edi; jnz +7; mov byte [rip+halt], 1
+    c.extend(rel32(tramp_pa + 11, area_pa + HDR_HALT));
+    c.push(1);
+    c
 }
 
 /// Reset routine for hook `id` (1-based), reached by a 5-byte `jmp` at the hooked function so even tiny functions keep
