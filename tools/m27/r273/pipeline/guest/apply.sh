@@ -297,6 +297,16 @@ KSA=$MP/System/Library/CoreServices/KeyboardSetupAssistant.app
 [ -d "$KSA" ] && /bin/mv "$KSA" "$KSA.disabled-by-anathema"   # same name as usb/fix-usb/pay/apply.sh
 say "KeyboardSetupAssistant: $(/bin/ls -d "$MP"/System/Library/CoreServices/KeyboardSetupAssistant.app* 2>/dev/null)"
 
+say "== fix273sa: siriactionsd off for the user"
+# siriactionsd (Shortcuts) checks that its sandbox took effect and exits 1 when it didn't, which is always here
+# (sandbox_init is a no-op). launchd keeps respawning it, and ControlCenter's main thread blocks in a synchronous
+# VoiceShortcutClient call (menuBarWorkflows) while building its main menu, so it never places the clock or the
+# Control Center item. Disabled, the lookup fails at once and ControlCenter carries on. Shortcuts can't run anyway.
+DU=$MP/private/var/db/com.apple.xpc.launchd/disabled.501.plist
+/usr/bin/defaults write "${DU%.plist}" com.apple.siriactionsd -bool true
+/usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"
+say "disabled.501: $(/usr/bin/plutil -p "$DU" | /usr/bin/tr -d '\n')"
+
 say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \
