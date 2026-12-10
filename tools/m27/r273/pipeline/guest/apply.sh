@@ -133,6 +133,7 @@ inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Cont
 # fix273ns / fix273pc: stand-ins that crash-looped on APIs 27.3 removed (gen_standin_fixes.py)
 inst $W/bin/nsurlsessiond $MP/usr/libexec/nsurlsessiond 755 root:wheel
 inst $W/bin/parsecd $MP/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd 755 root:wheel
+inst $W/bin/rapportd $MP/usr/libexec/rapportd 755 root:wheel
 
 say "== fix89: autologin"
 /usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
@@ -313,10 +314,12 @@ DU=$MP/private/var/db/com.apple.xpc.launchd/disabled.501.plist
 # fix273dd: Tahoe stand-ins that call Swift/ObjC API 27.3 removed (weak imports bound to NULL, removed selectors) and
 # crash-loop from login on. None can work here anyway: they need an Apple Account, push or iCloud (Messages, FaceTime,
 # Find My), or only follow up on software updates, which are blocked. Disabled, clients get a failed lookup instead.
+# sirittsd (Siri voices; none are installed, and say doesn't use it) misses 17 Swift imports and 14 XPC handlers.
 # AirPlayUIAgent too: its only missing import (FigVirtualDisplayServerCGVDStart) has no same-signature 27.3 twin we
 # could vouch for, and the AirPlay receiver is off.
 for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
-	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent; do
+	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
+	com.apple.sirittsd; do
 	/usr/bin/defaults write "${DU%.plist}" $j -bool true
 done
 /usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"

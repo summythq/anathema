@@ -139,6 +139,14 @@ def parsecd(tahoe, out):
                     os.path.join(out, 'parsecd'), [os.path.join(FIXES, 'fix273remap.py'), 'THIN', 'OUT', *PC_MAP])
 
 
+# fix273rp: the Tahoe rapportd answers companionLinkActivateClient:completion: with (devices, error), 27.3's reply
+# block takes (devices, nil-or-string, error): the reply proxy read a third argument nobody passed and rapportd died on
+# its first client. Three call sites become (devices, nil, error) through a code cave; site bytes are checked first.
+def rapportd(tahoe, out):
+    thin_patch_sign(os.path.join(tahoe, 'usr/libexec/rapportd'), os.path.join(out, 'rapportd'),
+                    [os.path.join(FIXES, 'fix273rp.py'), 'THIN', 'OUT'])
+
+
 def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
@@ -148,6 +156,7 @@ def main():
     controlcenter(tahoe, out)
     nsurlsessiond(tahoe, out)
     parsecd(tahoe, out)
+    rapportd(tahoe, out)
     print('stand-in fixes written to', out)
 
 
