@@ -153,6 +153,12 @@ const CSIGS: &[(&str, &str)] = &[
     // Lifted code reaches these through dlsym pointers (MenuBarAgent): see the icsig table below.
     ("CAContentIntersectorGetTopLevelRect", "R^v"),
     ("CAContentIntersectorIntersectsLayer", "C^vR^vf"),
+    // DesktopServicesPriv (Finder: Cmd+N, "New Finder Window"): NodeCreateNewNodeQuery(name, attrs, int, array,
+    // compare fn, NodeClientContext). The 24-byte context is by reference on arm64 (x5) but a by-value copy on the
+    // x86_64 stack, which the generic bridge fills with x6, x7 and [sp] (stale pointers: a call through garbage).
+    ("NodeCreateNewNodeQuery", "^v^v^vi^v^v{NodeClientContext=^v^v^v}"),
+    // same context by value, after five pointers (Finder's semantic search)
+    ("NodeCreateSemanticNodeQuery", "^v^v^v^v^v^v{NodeClientContext=^v^v^v}"),
 ];
 
 fn csig(name: &str) -> Option<String> {
@@ -500,6 +506,15 @@ mod csig_db_tests {
         assert!(db.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(matches!(super::classify("_swift_dynamicCast"), super::Kind::RetExt('B')));
         assert!(matches!(super::classify("_CFEqual"), super::Kind::RetExt('C')));
+    }
+    #[test]
+    fn node_query() {
+        // Finder's Cmd+N: the by-value NodeClientContext must reach the x86 stack, not the generic bridge
+        let want = "^v^v^vi^v^v{NodeClientContext=^v^v^v}";
+        assert_eq!(super::csig("NodeCreateNewNodeQuery").as_deref(), Some(want));
+        assert!(matches!(super::classify("_NodeCreateNewNodeQuery"), super::Kind::Csig(e) if e == want));
+        let want = "^v^v^v^v^v^v{NodeClientContext=^v^v^v}";
+        assert!(matches!(super::classify("_NodeCreateSemanticNodeQuery"), super::Kind::Csig(e) if e == want));
     }
     #[test]
     fn sorted() {

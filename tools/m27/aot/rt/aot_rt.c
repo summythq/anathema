@@ -742,13 +742,36 @@ u64 aot_pacga(u64 a, u64 b) {
     return h & 0xffffffff00000000ull;
 }
 
-/* Variadic callee whose variadic part is all integers (open, fcntl, ioctl...): move the
- * arm stack slots into the next argument registers. */
+/* Variadic callee whose variadic part is all integers (open, fcntl, ioctl...) or objects ended by nil
+ * (arrayWithObjects:, dictionaryWithObjectsAndKeys:...): move the arm stack slots into the next argument
+ * registers. aot_call_generic hands the x86 callee only 16 stack words, so a nil-terminated list of more
+ * than ~24 items lost its terminator and the callee walked on into the x86 stack (Finder's 31-pair
+ * dictionary literal made initWithObjectsAndKeys: raise NSInvalidArgumentException). Past those 16 words,
+ * copy up to and including the first zero word (never past the arm stack, at most VAINT_MAXW words). */
+#define VAINT_MAXW 1024
 void aot_call_vaint(cpu_t *c, u64 target, u32 nfixed) {
     u64 sp = c->sp;
     for (u32 i = nfixed; i < 8; i++)
         c->x[i] = M64(sp + 8 * (i - nfixed));
-    c->sp = sp + 8 * (8 - nfixed);
+    u64 sp2 = sp + 8 * (8 - nfixed);
+    u64 room = c->stack_hi > sp2 ? (c->stack_hi - sp2) / 8 : 0;
+    u64 n = 16;
+    if (room > n) {
+        u64 lim = room < VAINT_MAXW ? room : VAINT_MAXW, z = 0;
+        while (z < lim && M64(sp2 + 8 * z)) z++;
+        if (z >= n) n = z < lim ? z + 1 : lim;
+    }
+    if (n > 16) {
+        u64 *st = malloc((n + 2) * 8);
+        if (!st) abort();
+        st[0] = c->x[6];
+        st[1] = c->x[7];
+        memcpy(&st[2], (void *)sp2, n * 8);
+        xcall_words(c, target, st, n + 2);
+        free(st);
+        return;
+    }
+    c->sp = sp2;
     aot_call_generic(c, target);
     c->sp = sp;
 }
