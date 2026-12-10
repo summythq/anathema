@@ -18,7 +18,7 @@ fi
 rm -rf "${D:?}/creds"; mkdir -p "$D/creds"
 cp "$WORK/credentials/user" "$WORK/credentials/shd.b64" "$WORK/credentials/kcpassword" "$D/creds/"
 log "payload: dyld caches"
-[ -f "$D/cache/.done" ] || { rm -rf "${D:?}/cache"; python3 "$P/gen_cache.py" "$D/cache" >&2; : > "$D/cache/.done"; }
+[ -f "$D/cache/.done" ] || { rm -rf "${D:?}/cache"; python3 "$P/gen_cache.py" "$D/cache" ${CACHE_SRC:+"$CACHE_SRC"} >&2; : > "$D/cache/.done"; }
 log "payload: stand-in fixes"
 rm -rf "${D:?}/bin"; python3 "$P/gen_standin_fixes.py" "$WORK/tahoe_x86" "$D/bin" >&2
 rm -f "$D/bin/WindowServer.ents"

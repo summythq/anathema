@@ -2,6 +2,9 @@
 """Build the target's x86_64 dyld shared caches from the host's Rosetta cryptex: patch, then re-sign with 4 KiB pages.
 
 usage: gen_cache.py OUTDIR [ROSETTA_ROOT]
+ROSETTA_ROOT may also be an earlier build of this payload cache (a host that has moved past 26C5056a has no original
+cache left): patches already present are skipped, missing ones applied, and every file is re-signed again.
+50-payload.sh passes $CACHE_SRC here when it is set.
 
 Writes OUTDIR/<rel> for every cache file in CACHES (rel = path on the target), ready to drop on the target as is.
 Every patch site is checked against its expected original bytes first; any mismatch (a host that isn't 27.3
@@ -52,6 +55,10 @@ def main():
                     continue
                 f.seek(off)
                 have = f.read(len(old) // 2).hex()
+                if have == new:
+                    # rebuilding from an earlier payload cache (the host may have moved past 26C5056a): already there
+                    print(f'already {rel}+{off} {what}')
+                    continue
                 if have != old:
                     sys.exit(f'{rel}+{off}: expected {old}, found {have} ({what}); host cache is not 27.3 26C5056a')
                 f.seek(off)
