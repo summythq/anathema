@@ -55,7 +55,7 @@ target only gets its PBKDF2 hash and the autologin kcpassword.
 | 20-exports | symbol export list (x86 cache via `dsc_extractor.bundle`, on-disk x86_64 files, the arm64e cache's exports via `dyld_info` as the working target had them, stand-ins) | `$WORK/exports_all.txt` |
 | 30-root | `build_root.py` (main root tar), `build_overlay.py` (2nd stand-in batch, no diag daemon), `build_signed.py` (weakened/DSMOS-decrypted stand-ins re-signed), streamed to the QEMU host | `$DEBDIR/$NAME.inst.img`, `.overlay.tar`, `.signed.tar` |
 | 40-aot | m27aot builds of Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources) | `$WORK/aot` |
-| 50-payload | `gen_cache.py` (11 dyld cache patches + 4 KiB re-sign), `gen_standin_fixes.py` (WindowServer, logind, diskarbitrationd), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
+| 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_standin_fixes.py` (WindowServer, logind, diskarbitrationd, ControlCenter import remap), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
 | 60-target | blank APFS volume `M27` (fresh UUID) -> `$NAME.target.qcow2`; `debian/assemble_inst.sh` lays out the install image | `$WORK/target_uuid` |
 | 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + `gen_kext_overrides.py` + AnathemaAccel + IONDRV timing patch), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
 | 80-install | install helper boots with the install image: untar root + overlays, then `apply.sh` (the folded fix passes) | populated `$NAME.target.qcow2` |
@@ -64,6 +64,24 @@ target only gets its PBKDF2 hash and the autologin kcpassword.
 `guest/apply.sh` is the one ordered apply step. It keeps the order the fix passes went onto the working target and
 drops the probes (m27.wtest, m27diag, winprobe/winlist, the WindowServer stderr redirect, private-data logging) and
 the backup copies. Inventory sections 2 (KEEP rows), 3 (cache) and 4 (stick) map onto steps 50, 50 and 70.
+
+## Rebuilding on a host past 26C5056a
+
+`gen_cache.py` patches the build Mac's own Rosetta x86_64 cache, and its offsets only fit 27.3 26C5056a. A host that
+has updated (26C60 and later) has no original 26C5056a cache left. Point `CACHE_SRC` at an earlier build of the payload
+cache instead (move `$WORK/payload/cache` aside before the rebuild, the step deletes it): patches already present are
+skipped, missing ones applied, and every file is re-signed again.
+
+    CACHE_SRC=$WORK/cache-26C5056a-built NAME=fix273 ./run.sh 50
+
+Use a new `NAME` when other overlays are backed by `$NAME.target.qcow2` on the QEMU host, and copy
+`$NAME.{inst.img,main.mb,overlay.tar,signed.tar}` from the old name first when you skip step 30.
+
+## Result (2026-12-10, fix273)
+
+Steps 50 to 90 rebuilt with fix273cs (secure cursor), fix273mb (legacy menu bar), fix273ksa (Keyboard Setup Assistant
+parked), fix273cc (ControlCenter stand-in imports) and fix273sa (siriactionsd off for uid 501) folded in. The first
+boot reaches the desktop with the Finder menu bar, Wi-Fi, Control Center, the clock and the Dock, no hand fixes.
 
 ## Result (2026-12-07)
 

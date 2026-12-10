@@ -294,3 +294,21 @@ left alone.
 - SMP: with the 1baa6de loader (msr 0x35 patches skipped on Intel) and xmark-273.bin keeping cpuid HTT, the installed
   system boots to the desktop at 2 and 4 cores in QEMU/KVM on a Haswell host (every AP TSC-synced). The stick default
   stays cpus=1 until real hardware and AMD are tested.
+
+## Full menu bar (2026-12-10)
+
+Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and the stick fix pass:
+
+- fix273cs (`gen_cache.py`): a UserNotificationCenter alert takes SkyLight's secure cursor assertion, and WindowServer
+  then denies every app activation. `XSecureCursorPositionTakeAssertion` now always refuses.
+- fix273mb (`guest/apply.sh`): with MenuBarQFA on, WindowServer waits for MenuBarAgent's bar, which never draws. The
+  FeatureFlags override turns MenuBarQFA and LiveActivitiesQFA off, so apps' own menu bars draw.
+- fix273ksa: Keyboard Setup Assistant comes up for any keyboard it can't identify (nearly all PC keyboards) and takes
+  the front without activating. The app is renamed `.disabled-by-anathema`.
+- fix273cc (`gen_standin_fixes.py`, `tools/m27/fixes/fix273cc-remap.py`): the Tahoe ControlCenter stand-in binds 5
+  imports 27.3 dropped weakly to NULL and crash-loops. They are remapped to surviving symbols.
+- fix273sa: siriactionsd exits 1 when its sandbox self-check fails (always, here) and ControlCenter's main thread
+  blocks forever on a synchronous VoiceShortcutClient call to it while building its main menu, so no clock or Control
+  Center item. It is disabled for uid 501 in `disabled.501.plist`.
+
+If the right side of the bar is empty again, `sample` ControlCenter and look for a synchronous XPC wait.
