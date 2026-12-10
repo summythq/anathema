@@ -35,6 +35,11 @@ DU=$MP/private/var/db/com.apple.xpc.launchd/disabled.501.plist
 /usr/bin/defaults write "${DU%.plist}" com.apple.DiskArbitrationAgent -bool true
 # siriactionsd exits without a sandbox and ControlCenter hangs waiting on it (pipeline fix273sa); kept on installs
 /usr/bin/defaults write "${DU%.plist}" com.apple.siriactionsd -bool true
+# crash-looping stand-ins that need an Apple Account, push or iCloud (pipeline fix273dd)
+for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
+	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent; do
+	/usr/bin/defaults write "${DU%.plist}" $j -bool true
+done
 /usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"
 # loginwindow opens Keyboard Setup Assistant for every keyboard it can't identify, which on a PC is nearly all of
 # them. Park the app so there is nothing to launch: the keyboard then stays ANSI, which is also the default.

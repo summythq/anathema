@@ -130,6 +130,9 @@ say "== fix88: diskarbitrationd (Tahoe) with a 27-ordered MIG routine table"
 inst $W/bin/diskarbitrationd $MP/usr/libexec/diskarbitrationd 755 root:wheel
 # fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before
 inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter 755 root:wheel
+# fix273ns / fix273pc: stand-ins that crash-looped on APIs 27.3 removed (gen_standin_fixes.py)
+inst $W/bin/nsurlsessiond $MP/usr/libexec/nsurlsessiond 755 root:wheel
+inst $W/bin/parsecd $MP/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd 755 root:wheel
 
 say "== fix89: autologin"
 /usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
@@ -194,7 +197,10 @@ done
 /bin/chmod 644 "$SU.plist" "$MP/Library/Preferences/com.apple.commerce.plist"
 DP=$MP/private/var/db/com.apple.xpc.launchd/disabled.plist
 /bin/mkdir -p "$(/usr/bin/dirname "$DP")"
-for j in com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.softwareupdate_firstrun_tasks; do
+# modelmanagerd (Apple Intelligence model manager) is a Tahoe stand-in whose main calls 12 ModelManagerServices Swift
+# APIs 27.3 changed (rip 0 crash loop, fix273dd)
+for j in com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.softwareupdate_firstrun_tasks \
+	com.apple.modelmanagerd; do
 	/usr/bin/defaults write "${DP%.plist}" $j -bool true
 done
 /usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
@@ -304,6 +310,15 @@ say "== fix273sa: siriactionsd off for the user"
 # Control Center item. Disabled, the lookup fails at once and ControlCenter carries on. Shortcuts can't run anyway.
 DU=$MP/private/var/db/com.apple.xpc.launchd/disabled.501.plist
 /usr/bin/defaults write "${DU%.plist}" com.apple.siriactionsd -bool true
+# fix273dd: Tahoe stand-ins that call Swift/ObjC API 27.3 removed (weak imports bound to NULL, removed selectors) and
+# crash-loop from login on. None can work here anyway: they need an Apple Account, push or iCloud (Messages, FaceTime,
+# Find My), or only follow up on software updates, which are blocked. Disabled, clients get a failed lookup instead.
+# AirPlayUIAgent too: its only missing import (FigVirtualDisplayServerCGVDStart) has no same-signature 27.3 twin we
+# could vouch for, and the AirPlay receiver is off.
+for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
+	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent; do
+	/usr/bin/defaults write "${DU%.plist}" $j -bool true
+done
 /usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"
 say "disabled.501: $(/usr/bin/plutil -p "$DU" | /usr/bin/tr -d '\n')"
 
