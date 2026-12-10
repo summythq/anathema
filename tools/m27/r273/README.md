@@ -340,3 +340,23 @@ Still open:
 - Spotlight has no UI. The 27.3 panel lives in the arm64e-only `Siri AI.app`.
 - `say` writes silence. dasd blocks on `com.apple.OSIntelligence.charging`, and the speech AUSP plugins fail their
   PlugInKit sandbox check.
+
+## First native boots (2026-12-10, Dell OptiPlex 9020, i5-4570, 16 GB, AMI UEFI)
+
+Booted from the internal-disk stick partition with `BootNext`. What the loader report and the kernel log
+(`\anathema\report.txt`, `kernel-prev.log` on the ESP) showed:
+
+- xboot froze after "command line:" because it read AMD-only MSRs on Intel. Fixed in ba6ea55.
+- The kernel then ran for 32 s and panicked with `pmap_recycle_page: page 0x3f5b79000 is referenced`, from
+  `vm_free_delayed_pages`. Pages above pnum 0x200000 (8 GB) are freed late, and one near the top of RAM was
+  already mapped. QEMU at 16 GB doesn't reproduce it. Under investigation.
+- `xpatch-amd` must stay on this Intel CPU. Without it the kernel stopped before the first CMOS marker.
+- Hardware, as seen by that boot:
+  - SATA in RAID mode (8086:2822): the AppleAHCIPort override works. All ports came up and the stick volume mounted.
+  - xHCI (8086:8c31): IOConfigThread spun for ~25 s at boot (scheduler fail-safe), and "ports limit reached, not
+    creating the remaining 6 ports".
+  - Ethernet I217-LM (8086:153a): no Apple driver, so no network.
+  - HD 4600 (8086:0412): no Haswell graphics driver in 27.x. The boot framebuffer is used (console drew at 1.48 s).
+  - HDA (8086:8c20): published as HDEF, no codec driver expected.
+- The CMOS trail only covers the first hooks. After a reset, read the ESP's report.txt: the loader saves the
+  previous kernel log, which survives a warm reset and was intact even after Debian had booted in between.
