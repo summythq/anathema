@@ -119,6 +119,9 @@ static NSArray *CandidateDisks(NSString **note) {
         NSString *pid = StrOf(p[@"DeviceIdentifier"]), *content = StrOf(p[@"Content"]);
         if (!pid.length || [content isEqualToString:@"EFI"] || [rootStores containsObject:pid]) continue;
         if (![StrOf(prev[@"Content"]) isEqualToString:@"EFI"]) continue;
+        // an Apple_APFS-typed partition with no container is claimed by the APFS driver and cannot be erased
+        // (install-to-disk.sh refuses it): don't offer it
+        if ([content isEqualToString:@"Apple_APFS"] && !volsByStore[pid]) continue;
         NSString *eid = StrOf(prev[@"DeviceIdentifier"]);
         if (!eid.length || [eid isEqualToString:stickESP] || [prev[@"Size"] unsignedLongLongValue] < stickESPSize) continue;
         unsigned long long psize = [p[@"Size"] unsignedLongLongValue];
@@ -208,7 +211,7 @@ static NSModalResponse RunFront(NSAlert *a) { [a layout]; Front(a.window); retur
 static BOOL AcceptWarnings(void) {
   NSArray *items = @[
     @"This is BETA software. It can fail, lose data, or leave the computer unable to boot.",
-    @"Installing ERASES the entire disk I choose. Everything on it (files, other systems, partitions) is permanently lost. I have a backup.",
+    @"Installing ERASES the disk or partition I choose. Everything on it (files, other systems, and on a whole disk all its partitions) is permanently lost. I have a backup.",
     @"anathema is not made, supported or endorsed by Apple. Running macOS on non-Apple hardware is against Apple's software license terms; I take responsibility for that.",
     @"iCloud, iMessage, FaceTime, the App Store and Continuity probably will not work. Some hardware (Wi-Fi, Bluetooth, sleep, audio, graphics acceleration) may not work.",
     @"Never use Apple's Software Update on this system: it would break it. Updates come only from anathema.",
