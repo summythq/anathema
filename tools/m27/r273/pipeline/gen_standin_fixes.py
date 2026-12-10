@@ -11,6 +11,9 @@ usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
                  (tools/m27/fixes/fix74-logind.ent).
   diskarbitrationd (fix88) the Tahoe diskarbitrationd with a 27-ordered MIG routine table
                  (tools/m27/fixes/fix88-patch-da.py).
+  ControlCenter  (fix273cc) the Tahoe ControlCenter, x86_64 slice, with the five imports 27.3's ControlCenter.framework
+                 and ChronoUIServices dropped remapped to ones it still has (tools/m27/fixes/fix273cc-remap.py).
+                 Weak NULL binds made it crash on launch, so no status items (clock, Control Center) were placed.
 Needs lipo, codesign and clang (Xcode command line tools).
 """
 import os, plistlib, re, struct, subprocess, sys
@@ -88,12 +91,24 @@ def diskarbitrationd(tahoe, out):
     os.chmod(o, 0o755)
 
 
+def controlcenter(tahoe, out):
+    o = os.path.join(out, 'ControlCenter')
+    thin = o + '.thin'
+    run('lipo', '-thin', 'x86_64', os.path.join(tahoe, 'System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter'),
+        '-output', thin)
+    run(sys.executable, os.path.join(FIXES, 'fix273cc-remap.py'), thin, o)
+    os.remove(thin)
+    run('codesign', '-f', '-s', '-', '--preserve-metadata=identifier,entitlements,requirements,flags', o)
+    os.chmod(o, 0o755)
+
+
 def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
     windowserver(tahoe, out)
     logind(tahoe, out)
     diskarbitrationd(tahoe, out)
+    controlcenter(tahoe, out)
     print('stand-in fixes written to', out)
 
 
