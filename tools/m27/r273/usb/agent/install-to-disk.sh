@@ -296,6 +296,12 @@ run /usr/sbin/chown root:wheel "$DST/private/var/vm" "$DST/private/tmp" "$DST/pr
 # the installed system must not start the installer
 run /bin/rm -f "$DST/usr/local/m27/installer-mode"
 [ "$DRY" = 1 ] || [ ! -e "$DST/usr/local/m27/installer-mode" ] || fail "installer-mode marker still present on the copy"
+# the installer app was running while / was copied, so loginwindow would reopen it at the first login (it then
+# shows "only runs from the USB stick"): the installed system gets neither the app nor its saved window state
+run /bin/rm -rf "$DST/usr/local/m27/M27Installer.app"
+for st in "$DST"/Users/*/Library/Saved\ Application\ State/*M27Installer*; do
+  [ -e "$st" ] && run /bin/rm -rf "$st"
+done
 # the stick hides "disk not readable" dialogs (DiskArbitrationAgent disabled for uid 501, see fix-usb/pay/apply.sh);
 # the installed system gets them back
 DU="$DST/private/var/db/com.apple.xpc.launchd/disabled.501.plist"
