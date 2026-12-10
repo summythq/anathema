@@ -9,6 +9,8 @@
 set -euo pipefail
 MODE=$1; N=$2; SECS=${3:-900}
 cd "$(dirname "$0")"
+# snapshot=on keeps its scratch copy in $TMPDIR (/var/tmp by default, on a root disk that may be nearly full)
+export TMPDIR=${M27_TMPDIR:-$PWD/tmp}; mkdir -p "$TMPDIR"
 HELPER=${HELPER:-$HOME/m27}
 TAG=$N-$MODE; MON=$PWD/$N.mon; T=$N.target.qcow2
 if pgrep -fa "^qemu-system-x86_64 " >/dev/null; then echo "another VM is running:"; pgrep -fa "^qemu-system-x86_64 "; exit 2; fi
