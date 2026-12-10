@@ -35,6 +35,7 @@ PATCHES = [
     (MAIN, 355398258, '554889e5', '31c0c390', 'fix273m sandbox_apply_bytecode -> 0'),
     (MAIN, 239446580, '55', 'c3', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
     (MAIN, 133792766, '7510', 'eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
+    (MAIN, 99416983, '742e', 'eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
 ]
 
 
