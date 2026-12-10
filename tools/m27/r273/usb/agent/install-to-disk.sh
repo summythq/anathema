@@ -1,7 +1,10 @@
 #!/bin/sh
 # install-to-disk.sh: erase an internal disk and copy the running m27 stick root onto it.
 # Runs as root from the M27 Installer app (see usb/app) on the booted stick.
-#   usage: install-to-disk.sh [--dry-run] diskN
+#   usage: install-to-disk.sh [--dry-run] diskN|diskNsM
+#   diskN:   whole-disk mode, erases the entire disk (GPT + new ESP + APFS).
+#   diskNsM: partition mode, erases only that partition and uses the EFI partition right before it as the ESP;
+#            the rest of the disk (including the stick and its ESP) is left alone.
 # Every step logs "m27inst: ..." to stdout and appends to $M27_LOG (default /var/log/m27-install.log).
 # --dry-run: validation (read-only diskutil queries) still runs; everything that would change a disk
 # is only printed as "m27inst: + <command>". Ends with "m27inst: DONE" or "m27inst: FAIL <reason>".
@@ -26,7 +29,7 @@ for a in "$@"; do
     *) echo "m27inst: FAIL bad argument: $a"; exit 2 ;;
   esac
 done
-[ -n "$TARGET" ] || { echo "usage: $0 [--dry-run] diskN"; exit 2; }
+[ -n "$TARGET" ] || { echo "usage: $0 [--dry-run] diskN|diskNsM"; exit 2; }
 
 
 if [ -z "${M27_LOG:-}" ]; then
@@ -78,21 +81,37 @@ root_disks() {
   [ "$_found" = 1 ] || pget ParentWholeDisk /
 }
 
+# APFS physical store partition(s) (diskNsM) of the container that holds /
+root_stores() {
+  _n=0
+  while [ "$_n" -lt 8 ]; do
+    _s=$(pget "APFSPhysicalStores.$_n.APFSPhysicalStore" /)
+    [ -n "$_s" ] || break
+    echo "$_s"; _n=$((_n + 1))
+  done
+}
+
 # ---------------------------------------------------------------- a. validate
-log "target $TARGET dry-run=$DRY log=$LOG"
-case $TARGET in disk[0-9]|disk[0-9][0-9]|disk[0-9][0-9][0-9]) ;; *) fail "not a whole-disk identifier: $TARGET" ;; esac
+case $TARGET in
+  disk[0-9]|disk[0-9][0-9]|disk[0-9][0-9][0-9]) MODE=disk ;;
+  disk[0-9]s[0-9]|disk[0-9]s[0-9][0-9]|disk[0-9][0-9]s[0-9]|disk[0-9][0-9]s[0-9][0-9]|disk[0-9][0-9][0-9]s[0-9]|disk[0-9][0-9][0-9]s[0-9][0-9]) MODE=partition ;;
+  *) echo "m27inst: target $TARGET dry-run=$DRY log=$LOG"; fail "not a disk or partition identifier (diskN or diskNsM): $TARGET" ;;
+esac
+log "target $TARGET mode=$MODE dry-run=$DRY log=$LOG"
 [ "$DRY" = 1 ] || [ "$(/usr/bin/id -u)" = 0 ] || fail "must run as root"
-[ "$(pget WholeDisk "$TARGET")" = true ] || fail "$TARGET is not a whole disk"
-case $(pget VirtualOrPhysical "$TARGET") in Virtual) fail "$TARGET is a virtual (synthesized) disk" ;; esac
-[ -n "$(pget APFSPhysicalStores.0.APFSPhysicalStore "$TARGET")" ] && fail "$TARGET is an APFS container, not a physical disk"
 ROOTS=$(root_disks)
 [ -n "$ROOTS" ] || fail "cannot determine the disk backing /"
-for r in $ROOTS; do [ "$r" != "$TARGET" ] || fail "$TARGET holds the running system (backs /); refusing"; done
-SIZE=$(pget TotalSize "$TARGET")
-[ -n "$SIZE" ] || fail "cannot read size of $TARGET"
-[ "$SIZE" -ge "$MIN_BYTES" ] || fail "$TARGET is $SIZE bytes, need at least $MIN_BYTES"
-MODEL=$(pget MediaName "$TARGET")
-log "target ok: $TARGET '$MODEL' $SIZE bytes; running root is on: $ROOTS"
+if [ "$MODE" = disk ]; then
+  [ "$(pget WholeDisk "$TARGET")" = true ] || fail "$TARGET is not a whole disk"
+  case $(pget VirtualOrPhysical "$TARGET") in Virtual) fail "$TARGET is a virtual (synthesized) disk" ;; esac
+  [ -n "$(pget APFSPhysicalStores.0.APFSPhysicalStore "$TARGET")" ] && fail "$TARGET is an APFS container, not a physical disk"
+  for r in $ROOTS; do [ "$r" != "$TARGET" ] || fail "$TARGET holds the running system (backs /); refusing"; done
+  SIZE=$(pget TotalSize "$TARGET")
+  [ -n "$SIZE" ] || fail "cannot read size of $TARGET"
+  [ "$SIZE" -ge "$MIN_BYTES" ] || fail "$TARGET is $SIZE bytes, need at least $MIN_BYTES"
+  MODEL=$(pget MediaName "$TARGET")
+  log "target ok: $TARGET '$MODEL' $SIZE bytes; running root is on: $ROOTS"
+fi
 
 # stick ESP: the EFI partition on the disk backing /
 STICK=$(echo "$ROOTS" | /usr/bin/head -n1)
@@ -110,27 +129,96 @@ if [ -z "$STICK_ESP" ]; then
 fi
 log "stick ESP: $STICK_ESP"
 
+ESP_PART=
+if [ "$MODE" = partition ]; then
+  [ "$(pget WholeDisk "$TARGET")" = false ] || fail "$TARGET is not a partition"
+  case $(pget VirtualOrPhysical "$TARGET") in Virtual) fail "$TARGET is a virtual (synthesized) volume" ;; esac
+  for r in $(root_stores); do [ "$r" != "$TARGET" ] || fail "$TARGET is an APFS physical store backing / (the running system); refusing"; done
+  [ "$TARGET" != "$STICK_ESP" ] || fail "$TARGET is the stick ESP; refusing"
+  TCONTENT=$(pget Content "$TARGET")
+  [ "$TCONTENT" != EFI ] || fail "$TARGET is an EFI partition, not a data partition"
+  SIZE=$(pget TotalSize "$TARGET")
+  [ -n "$SIZE" ] || fail "cannot read size of $TARGET"
+  [ "$SIZE" -ge "$MIN_BYTES" ] || fail "$TARGET is $SIZE bytes, need at least $MIN_BYTES"
+  PARENT=$(pget ParentWholeDisk "$TARGET")
+  [ -n "$PARENT" ] || fail "cannot determine the parent disk of $TARGET"
+  # ESP = the partition immediately before the target on the same disk
+  PREV=; i=0; FOUND=0
+  while [ "$i" -lt 32 ]; do
+    d=$(lget "AllDisksAndPartitions.0.Partitions.$i.DeviceIdentifier" "$PARENT")
+    [ -n "$d" ] || break
+    if [ "$d" = "$TARGET" ]; then FOUND=1; break; fi
+    PREV=$d; i=$((i + 1))
+  done
+  [ "$FOUND" = 1 ] || fail "$TARGET not found in the partition table of $PARENT"
+  [ -n "$PREV" ] || fail "$TARGET is the first partition of $PARENT, so it has no ESP before it"
+  [ "$(pget Content "$PREV")" = EFI ] || fail "partition before $TARGET is $PREV ($(pget Content "$PREV")), not an EFI partition"
+  [ "$PREV" != "$STICK_ESP" ] || fail "partition before $TARGET is the stick ESP $STICK_ESP; refusing"
+  PREV_SZ=$(pget TotalSize "$PREV"); STICK_SZ=$(pget TotalSize "$STICK_ESP")
+  if [ -n "$STICK_SZ" ]; then
+    [ -n "$PREV_SZ" ] && [ "$PREV_SZ" -ge "$STICK_SZ" ] || fail "ESP $PREV ($PREV_SZ bytes) is smaller than the stick ESP ($STICK_SZ bytes)"
+  elif [ "$DRY" = 0 ]; then fail "cannot read the stick ESP size"; fi
+  ESP_PART=$PREV
+  MODEL=$(pget MediaName "$TARGET")
+  log "mode: PARTITION. erasing only $TARGET ($SIZE bytes) on $PARENT; ESP will be $ESP_PART; the rest of $PARENT is kept"
+  log "target ok: $TARGET; running root is on: $ROOTS"
+else
+  log "mode: WHOLE DISK. erasing all of $TARGET"
+fi
+
 # ---------------------------------------------------------------- b. erase + APFS
 START=$(/bin/date +%s)
-run /usr/sbin/diskutil unmountDisk force "/dev/$TARGET"
-run /usr/sbin/diskutil eraseDisk APFS M27 GPT "/dev/$TARGET"
+if [ "$MODE" = partition ]; then
+  echo "m27inst: + diskutil unmount force /dev/$TARGET (errors ignored)"
+  [ "$DRY" = 1 ] || /usr/sbin/diskutil unmount force "/dev/$TARGET" >/dev/null 2>&1
+  # a partition that already holds an APFS container (an earlier install) can't be erased directly: delete that
+  # container first (it is never the running root's: the root store check above refused that case)
+  OLDC=; APL=$(/usr/sbin/diskutil apfs list -plist 2>/dev/null); i=0
+  while c=$(echo "$APL" | /usr/bin/plutil -extract "Containers.$i.ContainerReference" raw -o - - 2>/dev/null); do
+    j=0
+    while s=$(echo "$APL" | /usr/bin/plutil -extract "Containers.$i.PhysicalStores.$j.DeviceIdentifier" raw -o - - 2>/dev/null); do
+      [ "$s" = "$TARGET" ] && OLDC=$c
+      j=$((j+1))
+    done
+    i=$((i+1))
+  done
+  if [ -n "$OLDC" ]; then
+    log "$TARGET holds APFS container $OLDC from an earlier install; deleting it"
+    run /usr/sbin/diskutil unmountDisk force "/dev/$OLDC"
+    # with a name the partition is reformatted (JHFS+) and kept; without one diskutil removes it from the partition map
+    run /usr/sbin/diskutil apfs deleteContainer "$OLDC" M27TMP
+  fi
+  # an Apple_APFS-typed partition with no attached container is claimed by the APFS driver at boot, and both
+  # eraseVolume and createContainer refuse it. Prepare target partitions with a plain data type (e.g. 0700).
+  if [ -z "$OLDC" ] && [ "$(pget Content "$TARGET")" = Apple_APFS ]; then
+    fail "$TARGET is typed Apple_APFS but holds no container macOS can use; give it a plain data type (gdisk/sgdisk type 0700) and retry"
+  fi
+  run /usr/sbin/diskutil eraseVolume APFS M27 "/dev/$TARGET"
+else
+  run /usr/sbin/diskutil unmountDisk force "/dev/$TARGET"
+  run /usr/sbin/diskutil eraseDisk APFS M27 GPT "/dev/$TARGET"
+fi
 
 if [ "$DRY" = 1 ]; then
   NEW_DEV=diskXs1; NEW_UUID=00000000-0000-0000-0000-000000000000; DST=/Volumes/M27-NEW
-  TGT_ESP=${TARGET}s1
+  if [ "$MODE" = partition ]; then TGT_ESP=$ESP_PART; else TGT_ESP=${TARGET}s1; fi
 else
   # Resolve by device id, never by name: the running stick volume is also called M27.
-  TGT_ESP=; APFS_PART=; i=0
-  while [ "$i" -lt 12 ]; do
-    c=$(lget "AllDisksAndPartitions.0.Partitions.$i.Content" "$TARGET")
-    [ -n "$c" ] || break
-    d=$(lget "AllDisksAndPartitions.0.Partitions.$i.DeviceIdentifier" "$TARGET")
-    [ "$c" = EFI ] && TGT_ESP=$d
-    [ "$c" = Apple_APFS ] && APFS_PART=$d
-    i=$((i + 1))
-  done
-  [ -n "$TGT_ESP" ] || fail "no EFI partition on $TARGET after erase"
-  [ -n "$APFS_PART" ] || fail "no APFS partition on $TARGET after erase"
+  if [ "$MODE" = partition ]; then
+    TGT_ESP=$ESP_PART; APFS_PART=$TARGET
+  else
+    TGT_ESP=; APFS_PART=; i=0
+    while [ "$i" -lt 12 ]; do
+      c=$(lget "AllDisksAndPartitions.0.Partitions.$i.Content" "$TARGET")
+      [ -n "$c" ] || break
+      d=$(lget "AllDisksAndPartitions.0.Partitions.$i.DeviceIdentifier" "$TARGET")
+      [ "$c" = EFI ] && TGT_ESP=$d
+      [ "$c" = Apple_APFS ] && APFS_PART=$d
+      i=$((i + 1))
+    done
+    [ -n "$TGT_ESP" ] || fail "no EFI partition on $TARGET after erase"
+    [ -n "$APFS_PART" ] || fail "no APFS partition on $TARGET after erase"
+  fi
   CONT=$(pget APFSContainerReference "$APFS_PART")
   [ -n "$CONT" ] || fail "no APFS container for $APFS_PART"
   NEW_DEV=; i=0
@@ -154,7 +242,7 @@ else
   /usr/sbin/diskutil apfs addVolume "$CONT" APFS VM -role V -nomount >/dev/null 2>&1 \
     && log "added VM volume to $CONT" || log "WARNING: could not add a VM volume (mount-phase-1 creates one at first boot)"
 fi
-log "new volume: $NEW_DEV at $DST uuid $NEW_UUID, ESP $TGT_ESP, container store on $TARGET"
+log "new volume: $NEW_DEV at $DST uuid $NEW_UUID, ESP $TGT_ESP, container store on ${APFS_PART:-$TARGET}"
 run /usr/sbin/diskutil enableOwnership "$DST"
 
 # ---------------------------------------------------------------- c. copy the live root

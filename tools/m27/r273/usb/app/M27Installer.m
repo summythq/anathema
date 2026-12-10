@@ -64,6 +64,17 @@ static NSString *HumanSize(unsigned long long b) {
   return [NSByteCountFormatter stringFromByteCount:(long long)b countStyle:NSByteCountFormatterCountStyleDecimal];
 }
 
+// APFS physical store partitions (diskNsM) of the container that holds /
+static NSSet *RootStores(void) {
+  NSMutableSet *s = [NSMutableSet set];
+  NSArray *stores = DiskutilPlist(@[ @"info", @"-plist", @"/" ])[@"APFSPhysicalStores"];
+  for (NSDictionary *st in [stores isKindOfClass:[NSArray class]] ? stores : @[]) {
+    NSString *store = StrOf(st[@"APFSPhysicalStore"]);
+    if (store.length) [s addObject:store];
+  }
+  return s;
+}
+
 // returns array of dicts: id, model, size (NSNumber), sizeText, bus, kind, contents, isRoot
 static NSArray *CandidateDisks(NSString **note) {
   unsigned long long minBytes = kMinBytes;
@@ -81,14 +92,57 @@ static NSArray *CandidateDisks(NSString **note) {
     for (NSDictionary *v in e[@"APFSVolumes"] ?: @[]) if (StrOf(v[@"VolumeName"]).length) [names addObject:v[@"VolumeName"]];
     for (NSDictionary *ps in e[@"APFSPhysicalStores"] ?: @[]) volsByStore[StrOf(ps[@"DeviceIdentifier"])] = names;
   }
+  NSSet *rootStores = RootStores();
+  // the stick ESP: the EFI partition on the disk backing /. A target partition's ESP must not be it and not be smaller.
+  NSString *stickESP = nil; unsigned long long stickESPSize = 0;
+  for (NSDictionary *d in phys[@"AllDisksAndPartitions"]) {
+    if (![roots containsObject:StrOf(d[@"DeviceIdentifier"])]) continue;
+    for (NSDictionary *p in d[@"Partitions"] ?: @[])
+      if (!stickESP && [StrOf(p[@"Content"]) isEqualToString:@"EFI"]) { stickESP = StrOf(p[@"DeviceIdentifier"]); stickESPSize = [p[@"Size"] unsignedLongLongValue]; }
+  }
   NSMutableArray *out = [NSMutableArray array];
   for (NSDictionary *d in phys[@"AllDisksAndPartitions"]) {
     NSString *ident = StrOf(d[@"DeviceIdentifier"]);
     if (!ident.length) continue;
     BOOL isRoot = [roots containsObject:ident];
-    if (isRoot && !gDry) continue;
     NSDictionary *info = DiskutilPlist(@[ @"info", @"-plist", ident ]);
     if (![info[@"WholeDisk"] boolValue]) continue;
+    // Partition targets: erase only one partition, its ESP is the EFI partition right before it. Allowed on the very disk
+    // that holds the running system (stick and target share one disk), never the stick's own APFS store or ESP.
+    if (stickESP.length) {
+      NSString *dmodel = StrOf(info[@"MediaName"]);
+      if (!dmodel.length) dmodel = StrOf(info[@"IORegistryEntryName"]);
+      if (!dmodel.length) dmodel = @"(unknown)";
+      NSArray *plist = d[@"Partitions"] ?: @[];
+      for (NSUInteger i = 1; i < plist.count; i++) {
+        NSDictionary *p = plist[i], *prev = plist[i - 1];
+        NSString *pid = StrOf(p[@"DeviceIdentifier"]), *content = StrOf(p[@"Content"]);
+        if (!pid.length || [content isEqualToString:@"EFI"] || [rootStores containsObject:pid]) continue;
+        if (![StrOf(prev[@"Content"]) isEqualToString:@"EFI"]) continue;
+        NSString *eid = StrOf(prev[@"DeviceIdentifier"]);
+        if (!eid.length || [eid isEqualToString:stickESP] || [prev[@"Size"] unsignedLongLongValue] < stickESPSize) continue;
+        unsigned long long psize = [p[@"Size"] unsignedLongLongValue];
+        if (psize < minBytes) continue;
+        NSDictionary *pinfo = DiskutilPlist(@[ @"info", @"-plist", pid ]);
+        if (pinfo && ([pinfo[@"WholeDisk"] boolValue] || [StrOf(pinfo[@"VirtualOrPhysical"]) isEqualToString:@"Virtual"])) continue;
+        NSString *pname = StrOf(p[@"VolumeName"]);
+        NSArray *vols = volsByStore[pid];
+        if (!pname.length && vols.count) pname = [vols componentsJoinedByString:@", "];
+        BOOL internal = [info[@"Internal"] boolValue];
+        [out addObject:@{
+          @"id" : pid,
+          @"model" : [NSString stringWithFormat:@"%@ \u2014 partition %@ (%@)", dmodel, pname.length ? pname : content, HumanSize(psize)],
+          @"size" : @(psize),
+          @"sizeText" : [NSString stringWithFormat:@"%@ (%llu bytes)", HumanSize(psize), psize],
+          @"bus" : StrOf(info[@"BusProtocol"]).length ? info[@"BusProtocol"] : @"?",
+          @"kind" : [NSString stringWithFormat:@"%@ partition: only this partition is erased", internal ? @"internal" : @"external"],
+          @"contents" : [NSString stringWithFormat:@"%@ %@%@; ESP %@; rest of %@ is kept", pid, content,
+                         pname.length ? [NSString stringWithFormat:@" \"%@\"", pname] : @"", eid, ident],
+          @"isRoot" : @NO, @"isPartition" : @YES,
+        }];
+      }
+    }
+    if (isRoot && !gDry) continue;
     unsigned long long size = [(info[@"TotalSize"] ?: d[@"Size"]) unsignedLongLongValue];
     if (size < minBytes) continue;
     NSString *model = StrOf(info[@"MediaName"]);
@@ -111,7 +165,7 @@ static NSArray *CandidateDisks(NSString **note) {
       @"sizeText" : [NSString stringWithFormat:@"%@ (%llu bytes)", HumanSize(size), size],
       @"bus" : bus.length ? bus : @"?", @"kind" : kind,
       @"contents" : parts.count ? [parts componentsJoinedByString:@"; "] : @"(no partitions)",
-      @"isRoot" : @(isRoot),
+      @"isRoot" : @(isRoot), @"isPartition" : @NO,
     }];
   }
   [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -256,7 +310,7 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   NSTextField *pick = Label(@"Choose the disk to install onto:", 13, YES, nil);
 
   _table = [NSTableView new];
-  NSArray *cols = @[ @[ @"id", @"Disk", @60 ], @[ @"model", @"Model", @170 ], @[ @"sizeText", @"Size", @250 ],
+  NSArray *cols = @[ @[ @"id", @"Disk", @80 ], @[ @"model", @"Model", @170 ], @[ @"sizeText", @"Size", @250 ],
                      @[ @"bus", @"Bus", @90 ], @[ @"kind", @"Type", @140 ], @[ @"contents", @"Contents", @300 ] ];
   for (NSArray *cd in cols) {
     NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:cd[0]];
@@ -408,7 +462,7 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
                                   @"(RAID / Intel RST mode hides SATA disks from macOS).";
     _status.textColor = [NSColor systemOrangeColor];
   } else {
-    _status.stringValue = [NSString stringWithFormat:@"%lu disk%@ found. Select one.", (unsigned long)_disks.count, _disks.count == 1 ? @"" : @"s"];
+    _status.stringValue = [NSString stringWithFormat:@"%lu target%@ found (disks and partitions). Select one.", (unsigned long)_disks.count, _disks.count == 1 ? @"" : @"s"];
     _status.textColor = [NSColor secondaryLabelColor];
   }
 }
@@ -422,7 +476,8 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   _confirm.stringValue = @"";
   _go.enabled = NO;
   if (d) {
-    _confirmLabel.stringValue = [NSString stringWithFormat:@"Type %@ to confirm that %@ (%@) will be erased:", d[@"id"], d[@"model"], HumanSize([d[@"size"] unsignedLongLongValue])];
+    _confirmLabel.stringValue = [NSString stringWithFormat:@"Type %@ to confirm that %@ (%@) will be erased%@:", d[@"id"], d[@"model"], HumanSize([d[@"size"] unsignedLongLongValue]),
+                               [d[@"isPartition"] boolValue] ? @" (only this partition, the rest of the disk is kept)" : @""];
     [_win makeFirstResponder:_confirm];
   } else {
     _confirmLabel.stringValue = @"Type the disk identifier of the disk you chose (for example disk2) to confirm:";
@@ -442,8 +497,10 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   if (!d || _installing || ![_confirm.stringValue isEqualToString:d[@"id"]]) return;
   NSAlert *a = [NSAlert new];
   a.alertStyle = NSAlertStyleCritical;
+  BOOL part = [d[@"isPartition"] boolValue];
   a.messageText = [NSString stringWithFormat:@"Erase %@ (%@, %@)? This cannot be undone.", d[@"model"], HumanSize([d[@"size"] unsignedLongLongValue]), d[@"id"]];
-  a.informativeText = [NSString stringWithFormat:@"All data on %@ will be destroyed, then macOS 27 is installed on it.", d[@"id"]];
+  a.informativeText = part ? [NSString stringWithFormat:@"All data on the partition %@ will be destroyed, then macOS 27 is installed on it. The rest of the disk is not touched.", d[@"id"]]
+                           : [NSString stringWithFormat:@"All data on %@ will be destroyed, then macOS 27 is installed on it.", d[@"id"]];
   [a addButtonWithTitle:@"Cancel"];                       // first button = default (Return)
   NSButton *erase = [a addButtonWithTitle:@"Erase and Install"];
   erase.hasDestructiveAction = YES;
