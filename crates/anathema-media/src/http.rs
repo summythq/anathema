@@ -89,11 +89,15 @@ struct Chunk {
     data: Vec<u8>,
 }
 
+/// Chunks kept by [`Remote`]; reads that jump around (UDIF tables, HFS+ and APFS trees) reuse them.
+const CACHE_CHUNKS: usize = 64;
+
 pub struct Remote {
     client: Client,
     url: String,
     head: Head,
-    chunk: Mutex<Chunk>,
+    /// Most recently used last.
+    chunks: Mutex<Vec<Chunk>>,
 }
 
 impl Remote {
@@ -103,7 +107,7 @@ impl Remote {
             client,
             url: url.to_string(),
             head,
-            chunk: Mutex::new(Chunk { start: 0, data: Vec::new() }),
+            chunks: Mutex::new(Vec::new()),
         })
     }
     pub fn etag(&self) -> Option<&str> {
@@ -116,16 +120,33 @@ impl ReadAt for Remote {
         if offset >= self.head.len || buf.is_empty() {
             return Ok(0);
         }
-        let mut c = self.chunk.lock().unwrap();
-        let in_chunk = offset >= c.start && offset < c.start + c.data.len() as u64;
-        if !in_chunk {
-            let want = (buf.len() as u64).max(1 << 20).min(32 << 20);
-            let end = (offset + want).min(self.head.len) - 1;
-            let data = fetch_range(&self.client, &self.url, offset, end, self.head.etag.as_deref())
-                .map_err(|e| io::Error::other(format!("{e:#}")))?;
-            c.start = offset;
-            c.data = data;
-        }
+        let mut cs = self.chunks.lock().unwrap();
+        let hit = cs.iter().position(|c| offset >= c.start && offset < c.start + c.data.len() as u64);
+        let i = match hit {
+            Some(i) => {
+                let c = cs.remove(i);
+                cs.push(c);
+                cs.len() - 1
+            }
+            None => {
+                // Small reads fetch an aligned 1 MiB window, big ones fetch what they ask for (max 32 MiB).
+                let (start, want) = if buf.len() < (1 << 20) {
+                    let s = offset & !((1u64 << 20) - 1);
+                    (s, (offset + buf.len() as u64 - s).max(1 << 20))
+                } else {
+                    (offset, (buf.len() as u64).min(32 << 20))
+                };
+                let end = (start + want).min(self.head.len) - 1;
+                let data = fetch_range(&self.client, &self.url, start, end, self.head.etag.as_deref())
+                    .map_err(|e| io::Error::other(format!("{e:#}")))?;
+                if cs.len() >= CACHE_CHUNKS {
+                    cs.remove(0);
+                }
+                cs.push(Chunk { start, data });
+                cs.len() - 1
+            }
+        };
+        let c = &cs[i];
         let o = (offset - c.start) as usize;
         let n = buf.len().min(c.data.len() - o);
         buf[..n].copy_from_slice(&c.data[o..o + n]);

@@ -61,10 +61,10 @@ pub fn read_manifests(dir: &Path) -> Result<BTreeMap<String, Vec<(String, String
 }
 
 /// A byte range of a shared reader.
-struct OwnedSection {
-    inner: Arc<dyn ReadAt + Send + Sync>,
-    start: u64,
-    size: u64,
+pub(crate) struct OwnedSection {
+    pub(crate) inner: Arc<dyn ReadAt + Send + Sync>,
+    pub(crate) start: u64,
+    pub(crate) size: u64,
 }
 
 impl ReadAt for OwnedSection {

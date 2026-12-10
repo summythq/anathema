@@ -439,6 +439,24 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "m27-peek" => {
+            let src = a.pos.first().context("usage: m27-peek <src> <member>... [--len N]")?;
+            let len = a.opt("len").map(|v| v.parse()).transpose()?.unwrap_or(256);
+            anathema_media::m27::peek(src, &a.pos[1..], len)?;
+        }
+        "m27-member" => {
+            let usage = "usage: m27-member <src> <member> --out FILE [--limit BYTES]";
+            let src = a.pos.first().context(usage)?;
+            let name = a.pos.get(1).context(usage)?;
+            let outp = a.opt("out").context(usage)?;
+            let limit = a.opt("limit").map(|v| v.parse()).transpose()?;
+            let n = anathema_media::m27::member(src, name, Path::new(outp), limit)?;
+            println!("{n} bytes -> {outp}");
+        }
+        "m27-ls" => {
+            let src = a.pos.first().context("usage: m27-ls <pkg|dmg|app|url> [--all 1]")?;
+            anathema_media::m27::ls(src, a.opt("all").is_some())?;
+        }
         "tahoe-extract" => {
             let usage = "usage: tahoe-extract --dmg <SharedSupport.dmg|InstallAssistant.pkg|Install macOS.app> --manifest-dir DIR --out DIR [--build 25G342]";
             let src = a.opt("dmg").or_else(|| a.opt("src")).context(usage)?;

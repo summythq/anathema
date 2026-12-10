@@ -186,6 +186,10 @@ impl ReadAt for PartitionReader {
             buf[..n].fill(0);
             return Ok(n);
         }
+        if c.kind == 0x1 {
+            // Stored run: read only what is asked (runs can be gigabytes, and the source may be remote).
+            return self.r.read_at(c.offset + (offset - start), &mut buf[..n]);
+        }
         let data = self.chunk_bytes(i)?;
         let at = (offset - start) as usize;
         buf[..n].copy_from_slice(&data[at..at + n]);
