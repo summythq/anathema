@@ -167,6 +167,19 @@ pub fn set_boot_args_video(
     true
 }
 
+/// How many bytes of the buffer `exit_boot_services` returns hold memory map descriptors, at most `cap`.
+///
+/// The buffer is `map_size` bytes of descriptors plus room for a few more the firmware may need for itself, and
+/// `MemoryMapOwned::buffer()` returns all of it. That tail is never initialised: pool memory that OVMF zeroes but
+/// real firmware leaves with stale data. The kernel walks `MemoryMapSize / DescriptorSize` descriptors and takes
+/// every one with a usable type as free memory. On a Dell OptiPlex 9020 (16 GB) it counted 41 GB, with phantom
+/// regions over the real ones above 8 GB: `pmap_next_page_hi` took the early kernel pages from a phantom region,
+/// the real one still listed them as free and `vm_free_delayed_pages` panicked on the first ("pmap_recycle_page:
+/// page 0x3f5b79000 is referenced"). Only `map_size` bytes are real.
+pub fn efi_memory_map_len(buffer_len: usize, map_size: usize, cap: usize) -> usize {
+    map_size.min(buffer_len).min(cap)
+}
+
 /// Sorts UEFI memory map descriptors by physical start address and clears `EFI_MEMORY_RUNTIME`.
 pub fn prepare_efi_memory_map(raw: &mut [u8], desc_size: usize) {
     if desc_size < 40 || desc_size > 128 {

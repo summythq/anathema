@@ -22,7 +22,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
-        prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree};
@@ -1303,7 +1303,11 @@ mod uefi_app {
                 phys += d.page_count * 4096;
             }
         }
-        let copy_len = raw.len().min(mmap_cap as usize);
+        // only the descriptors the firmware filled in: the buffer behind them is uninitialised pool memory
+        let copy_len = efi_memory_map_len(raw.len(), meta.map_size, mmap_cap as usize);
+        if copy_len < raw.len().min(mmap_cap as usize) {
+            com1("anathema-xboot: dropped the unused tail of the memory map buffer\n");
+        }
 
         // real firmware (seen on an hp prodesk) can leave loaded images mapped read-only with cr0.wp on,
         // and the kernel load area can cover one of them. the firmware is gone now: allow the writes

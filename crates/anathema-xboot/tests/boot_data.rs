@@ -1,5 +1,5 @@
 use anathema_xboot::boot_data::{
-    align_up, build_fake_system_table, crc32, finalize_boot_args_mmap, init_boot_args, pages,
+    align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
     prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub,
 };
@@ -211,4 +211,31 @@ fn reads_the_kernel_log_ring_in_write_order() {
     assert_eq!(ring_text(b"lo wor\0hel", 7), b"hello wor");
     // bufx past the end is clamped
     assert_eq!(ring_text(b"ab", 9), b"ab");
+}
+
+#[test]
+fn hands_the_kernel_only_the_filled_part_of_the_memory_map_buffer() {
+    let desc_size = 48usize;
+    // exit_boot_services returns map_size bytes of descriptors plus room for 8 more that nothing initialised
+    assert_eq!(efi_memory_map_len(60 * desc_size, 52 * desc_size, 0x10000), 52 * desc_size);
+    // a buffer with no slack, and a map_size that claims more than the buffer holds
+    assert_eq!(efi_memory_map_len(52 * desc_size, 52 * desc_size, 0x10000), 52 * desc_size);
+    assert_eq!(efi_memory_map_len(10 * desc_size, 52 * desc_size, 0x10000), 10 * desc_size);
+    // the loader's 64 KB copy area is a hard cap
+    assert_eq!(efi_memory_map_len(0x20000, 0x18000, 0x10000), 0x10000);
+
+    // stale tail bytes must not survive: the length stops before them, so sorting and the kernel never see them
+    let mut buf = vec![0xa5u8; 3 * desc_size];
+    for (i, phys) in [0x20_0000u64, 0x10_0000].iter().enumerate() {
+        let o = i * desc_size;
+        buf[o..o + desc_size].fill(0);
+        buf[o..o + 4].copy_from_slice(&7u32.to_le_bytes());
+        buf[o + 8..o + 16].copy_from_slice(&phys.to_le_bytes());
+        buf[o + 24..o + 32].copy_from_slice(&1u64.to_le_bytes());
+    }
+    let len = efi_memory_map_len(buf.len(), 2 * desc_size, 0x10000);
+    prepare_efi_memory_map(&mut buf[..len], desc_size);
+    assert_eq!(rd64(&buf, 8), 0x10_0000);
+    assert_eq!(rd64(&buf, desc_size + 8), 0x20_0000);
+    assert!(buf[2 * desc_size..].iter().all(|&b| b == 0xa5));
 }
