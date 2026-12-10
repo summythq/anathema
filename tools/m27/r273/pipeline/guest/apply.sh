@@ -286,6 +286,15 @@ EOF
 /usr/bin/plutil -lint "$FF/MenuBar.plist"
 say "installed ${FF#$MP/}/MenuBar.plist"
 
+say "== fix273ksa: Keyboard Setup Assistant can't start"
+# It opens for any keyboard macOS can't identify (QEMU's, and many PC keyboards). At login it took the front, never
+# took the activation, and left the session with no active app: no menu bar and a beachball until something else
+# came to the front. Moved aside, keyboards keep the default ANSI type. Tested on the 27.3 probe VM: cold boot shows
+# the menu bar at login.
+KSA=$MP/System/Library/CoreServices/KeyboardSetupAssistant.app
+[ -d "$KSA" ] && /bin/mv "$KSA" "$KSA.disabled-by-anathema"   # same name as usb/fix-usb/pay/apply.sh
+say "KeyboardSetupAssistant: $(/bin/ls -d "$MP"/System/Library/CoreServices/KeyboardSetupAssistant.app* 2>/dev/null)"
+
 say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \
