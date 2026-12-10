@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the user's wallpaper store Index.plist: a static Electric Blue picture through the image extension.
+"""Generate the user's wallpaper store Index.plist: a static Golden Gate picture through the image extension.
 
 usage: gen_wallpaper_index.py OUT
 
@@ -10,7 +10,11 @@ no network), so the default aerial must be replaced. No host data (paths, bookma
 """
 import datetime, plistlib, sys
 
-PICTURE = 'file:///System/Library/Desktop%20Pictures/Solid%20Colors/Electric%20Blue.png'
+# 27's default look (Golden Gate) as a still: the 3840x2160 jpg the aerial ships as its poster frame. Electric Blue
+# was here before, which is why the desktop was usually blue. Either way WallpaperAgent gives the extension 30 s, and
+# under the cpus=1 login load it often loses that race; the Dock's later setDisplaySpacesInfo rebuild then succeeds,
+# so allow 4 to 5 min for the picture on a cold boot.
+PICTURE = 'file:///System/Library/Wallpapers/.default/DefaultAerial.jpg'
 
 
 def bpl(v):

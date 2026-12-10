@@ -90,8 +90,9 @@ every patched cache at full size) and boots in QEMU from the pipeline's own stic
 Electric Blue wallpaper at ~9 min, stable through 13 min, no panics. Finder isn't checked separately: the public
 build has no diag daemon, so only its Dock icon shows. The menu bar is still parked (MenuBarAgent work is separate). A second boot of the same target, from a stick rebuilt with the
 sorted `kcbuild.py` walk and the Apple-lib-free AnathemaAccel, also reaches the desktop. That time the wallpaper was
-27's default (Golden Gate) instead of Electric Blue: the recompiled WallpaperAgent is known to lose that race
-sometimes (only a memory-watermark notice in the serial log, no crash).
+27's default (Golden Gate) instead of Electric Blue. Traced 2026-12-10: WallpaperAgent gives the image extension 30 s,
+loses that race under the cpus=1 login load, and falls back to the aerial default. The store now asks for the Golden
+Gate still itself, so both paths end on the same picture (4 of 4 cold boots, 165 to 221 s after the agent starts).
 
 ## Reproduction checks (2026-12-06, this Mac 26C5056a)
 

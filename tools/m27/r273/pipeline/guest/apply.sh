@@ -173,7 +173,7 @@ M=$CS/MenuBarAgent.app
 if [ ! -d $M ]; then /bin/mkdir -p $M && /bin/cp -R $W/aot/MenuBarAgent.app/ $M/ && /usr/sbin/chown -R root:wheel $M && say "added MenuBarAgent.app"; fi
 while IFS='	' read -r R F; do inst "$W/aot/$F" "$MP/$R" 755 root:wheel; done < $W/aot/list.tsv
 
-say "== fix273wn: wallpaper = Solid Colors/Electric Blue through the image extension (no GPU for aerials)"
+say "== fix273wn: wallpaper = Golden Gate still (DefaultAerial.jpg) through the image extension (no GPU for aerials)"
 S="$UH/Library/Application Support/com.apple.wallpaper/Store"
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist"
 
