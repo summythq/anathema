@@ -1193,6 +1193,11 @@ mod uefi_app {
                 ("HWCR", 0xc001_0015),
                 ("TSC_AUX", 0xc000_0103),
             ] {
+                // SYSCFG and HWCR exist only on AMD: on Intel rdmsr raises #GP and the firmware stops for good
+                // (seen on a Haswell desktop, the screen froze after "command line:"). KVM returns 0 instead.
+                if m >> 16 == 0xc001 && !is_amd {
+                    continue;
+                }
                 hw.push_str(&alloc::format!("msr {} = {:#x}\n", n, rdm(m)));
             }
             for (l, s) in [
