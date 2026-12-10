@@ -48,6 +48,8 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 log "kext overrides"
 rm -rf "$S/ext_ovr"
 python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
+# AppleAHCIPort also matches Intel SATA controllers in RAID mode (8086:2822/2826/282a), common on real PCs
+python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDKT/Extensions/AppleAHCIPort.kext" >/dev/null
 
 # ---- 3. AnathemaAccel (built in a copy so the repo stays clean)
 log "AnathemaAccel"
@@ -98,7 +100,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
-  --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" $NET_OVR \
+  --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
