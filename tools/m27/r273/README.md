@@ -312,3 +312,31 @@ Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and
   Center item. It is disabled for uid 501 in `disabled.501.plist`.
 
 If the right side of the bar is empty again, `sample` ControlCenter and look for a synchronous XPC wait.
+
+## Crash-looping daemons and Finder windows (2026-12-10)
+
+A sweep of `launchctl print system` and `gui/501` for jobs with a bad last exit found Tahoe stand-ins that call API
+27.3 removed. Exit 78 (EX_CONFIG, missing hardware) is expected and left alone.
+
+- Patched in `gen_standin_fixes.py` (scripts in `tools/m27/fixes/`):
+  - nsurlsessiond: 5 removed NSURLSessionConfiguration selectors become nil sends (`fix273sel.py nil`).
+  - parsecd: `DeviceContextUtil.deviceCountryCode()` remapped to the `countryCode` getter (`fix273remap.py`).
+  - rapportd: its `companionLinkActivateClient:completion:` reply has 27.3's 3-argument shape (`fix273rp.py`).
+- Disabled, since they need an Apple Account, push or iCloud, or only follow up on blocked updates:
+  - identityservicesd, imagent, findmylocateagent, searchpartyuseragent, SoftwareUpdateNotificationManager,
+    AirPlayUIAgent and sirittsd (uid 501).
+  - modelmanagerd (system).
+- Left alone: endpointsecurityd restarts every 31 s because there is no EndpointSecurity kext. Nothing depends on it.
+
+Finder crashed on Cmd+N, Cmd+F and the Computer window. Both causes were m27aot bugs:
+
+- NodeCreateNewNodeQuery and NodeCreateSemanticNodeQuery take a NodeClientContext by value, which needs a typed
+  signature in `bridge.rs`.
+- `aot_call_vaint` cut nil-terminated variadic lists after ~24 items.
+
+Step 40 recompiles from the build Mac's own /System, now 26C60. Those builds run on the 26C5056a userspace.
+
+Still open:
+- Spotlight has no UI. The 27.3 panel lives in the arm64e-only `Siri AI.app`.
+- `say` writes silence. dasd blocks on `com.apple.OSIntelligence.charging`, and the speech AUSP plugins fail their
+  PlugInKit sandbox check.
