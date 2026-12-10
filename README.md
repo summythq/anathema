@@ -14,6 +14,8 @@
   <a href="#where-it-stands"><b>Status</b></a> ·
   <a href="#how-it-works"><b>How it works</b></a> ·
   <a href="#build-and-test"><b>Build</b></a> ·
+  <a href="docs/install.md"><b>Install</b></a> ·
+  <a href="docs/hardware.md"><b>Hardware</b></a> ·
   <a href="FAQ.md"><b>FAQ</b></a> ·
   <a href="TODO.md"><b>TODO</b></a> ·
   <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
@@ -31,7 +33,7 @@ The native path runs Apple's Intel (x86_64) kernel and userspace directly. **It 
 <p align="center">
   <img src=".github/assets/desktop-27-3.png" alt="A macOS 27.3 desktop with a Dock and a TextEdit window, running on Anathema in QEMU" width="760">
   <br>
-  <sub>The macOS 27.3 desktop on Anathema (QEMU on a Debian box, 2026-12-06): Dock, wallpaper and a TextEdit window. The menu bar is missing and the alert is the test disk, see below.</sub>
+  <sub>The macOS 27.3 desktop on Anathema (QEMU on a Debian box, 2026-12-06): Dock, wallpaper and a TextEdit window. The alert is the test disk, see below. The full menu bar has since been fixed.</sub>
 </p>
 
 > [!WARNING]
@@ -43,7 +45,7 @@ The native path runs Apple's Intel (x86_64) kernel and userspace directly. **It 
 
 **What is true today:** on an emulated PC (QEMU with KVM, Intel Haswell), Anathema boots the macOS 27.3 kernel from a USB stick, the real launchd and WindowServer come up, `loginwindow` logs the test user in on its own, and a **macOS 27 desktop draws**: a wallpaper, the Dock, Finder and a TextEdit window. That is the first time a macOS 27 desktop has appeared on this project, and it is rough.
 
-**What is not true yet:** it is not a usable desktop, and **nothing from 27.3 has been tried on a real PC**. The last real-hardware test (a Ryzen 5 5500, on 27.2) got the kernel and most daemons up, but not WindowServer. The newer fixes have not been run there.
+**What is not true yet:** it is not a usable desktop, and **real hardware is not there yet**. The first 27.3 test on a real PC (a Dell OptiPlex 9020) got through the loader but the kernel panicked after about 32 seconds. The last test before that (a Ryzen 5 5500, on 27.2) got the kernel and most daemons up, but not WindowServer. See [docs/hardware.md](docs/hardware.md).
 
 | | QEMU | Real PC (Ryzen 5 5500) |
 | --- | :---: | :---: |
@@ -54,7 +56,7 @@ The native path runs Apple's Intel (x86_64) kernel and userspace directly. **It 
 | WindowServer | ✅ | ❌ |
 | `loginwindow` and automatic login | ✅ | ❌ |
 | Desktop: wallpaper, Dock, Finder | 🟡⁶ | ❌ |
-| Menu bar | ❌⁶ | ❌ |
+| Menu bar | ✅⁶ | ❌ |
 | Keyboard and mouse in recovery | ✅¹ | ❌ |
 | Recovery main menu | ✅¹ | ❌ |
 | Installer | ✅¹ | ❌ |
@@ -75,7 +77,7 @@ The native path runs Apple's Intel (x86_64) kernel and userspace directly. **It 
 
 ⁵ Not possible in QEMU: it has no Wi-Fi device and no Bluetooth controller to emulate, and none of its graphics devices has a macOS GPU driver. Everything is drawn in software.
 
-⁶ The desktop is drawn by Apple's real WindowServer, Dock and Finder, but they are partly **recompiled** (see below), the menu bar window sits off screen, Dock icons take a minute or more each to load, and the wallpaper is a still image: the dynamic one needs a GPU and a network. The "disk you attached was not readable" alert in the screenshot is the VM's blank test disk.
+⁶ The desktop is drawn by Apple's real WindowServer, Dock and Finder, but they are partly **recompiled** (see below), Dock icons take a minute or more each to load, and the wallpaper is a still image: the dynamic one needs a GPU and a network. The "disk you attached was not readable" alert in the screenshot is the VM's blank test disk.
 
 > [!WARNING]
 > **Anathema is still in development.** Do not expect it to work.
@@ -93,9 +95,8 @@ Everything that rebuilds this root reads Apple's files from the Mac running it. 
 
 ### Open blockers
 
-* **No menu bar.** Finder owns its menu windows, but WindowServer places the Menubar window at `y=-30` instead of `0`.
 * **Slow Dock.** Every icon request blocks for 50 to 70 seconds because the icon-services store is missing.
-* **Real hardware.** WindowServer did not start on the Ryzen test box on 27.2 (`posix_spawn` failed with `ENOENT`, suspected to be a userspace/kernel build mismatch, never confirmed). Nobody has tried 27.3 there yet.
+* **Real hardware.** WindowServer did not start on the Ryzen test box on 27.2 (`posix_spawn` failed with `ENOENT`, suspected to be a userspace/kernel build mismatch, never confirmed). Nobody has tried 27.3 there yet. On the Dell OptiPlex 9020 (27.3) the kernel panics in `pmap_recycle_page` about 32 s in, under investigation.
 * **No GPU.** Software drawing only. The NVIDIA driver by NullMoth (RTX 20/30/40/50, separate noncommercial license) is being wired in for real hardware.
 
 ### Working
@@ -111,7 +112,7 @@ Everything that rebuilds this root reads Apple's files from the Mac running it. 
 
 ### In progress
 
-* **The menu bar and a faster Dock**, then a normal-looking desktop.
+* **A faster Dock**, **Spotlight** (no UI yet) and `say` (silent), then a normal-looking desktop.
 * **Moving more of the root off Tahoe stand-ins** onto native 27 binaries and recompiled ones.
 * **Getting the 27.3 userspace work onto `main`.**
 * **Real hardware tests** (`crates/anathema-setup` builds the `anathema-xboot` USB stick ESP on Windows).
@@ -147,7 +148,7 @@ The unit tests need no Apple software. A few tests that need a real KDK or the n
 
 ## Try it / help
 
-* 🔌 Test on real hardware and report in the Discord `hardware-support` channel.
+* 🔌 Test on real hardware: see the [install guide](docs/install.md) and the [hardware list](docs/hardware.md). Ask for help in the Discord `#hardware-support` channel and file structured reports in `#hardware-reports`.
 * 🛠️ Pick a task from [TODO.md](TODO.md) and say so in `dev-talk`.
 * 📦 The repo contains no Apple software: the tools download what they need.
 

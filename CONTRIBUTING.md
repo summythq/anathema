@@ -3,7 +3,7 @@
 Anathema boots macOS 27 on PCs with its own loader. Come say hi in the Discord first: https://discord.gg/ZSQxYC8RT7
 
 ## Ways to help
-- **Test on real hardware.** Tell us your CPU, board, GPU and what happens in the `hardware-support` channel. Photos of the boot screen are gold.
+- **Test on real hardware.** Read [docs/install.md](docs/install.md) and [docs/hardware.md](docs/hardware.md), then tell us your CPU, board, GPU and what happens. Ask for help in `#hardware-support` and file structured reports in `#hardware-reports` (attach `\anathema\report.txt` from the stick's EFI partition). Photos of the boot screen are gold.
 - **Pick something from [TODO.md](TODO.md).** Say in `dev-talk` which one you take so nobody doubles up.
 - **Report bugs.** Use `bug-reports` with the exact boot text and your hardware.
 - **Suggest ideas** in `ideas`.
