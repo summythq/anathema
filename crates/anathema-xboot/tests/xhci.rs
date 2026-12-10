@@ -47,3 +47,25 @@ fn patches_only_when_no_xhci_has_more_vectors() {
     assert!(!intx_wanted(&[16]));
     assert!(!intx_wanted(&[]));
 }
+
+#[test]
+fn usb_handoff_helpers() {
+    use anathema_xboot::xhci::{ehci_legacy_cap, is_intel_pch_xhci, legctl_cleared, xhci_legacy_cap};
+    assert!(is_intel_pch_xhci(0x8086, 0x8c31) && is_intel_pch_xhci(0x8086, 0x1e31));
+    assert!(!is_intel_pch_xhci(0x1022, 0x8c31) && !is_intel_pch_xhci(0x8086, 0xa0ed));
+    assert_eq!(legctl_cleared(0xe000_e011, 1 | 1 << 4 | 7 << 13), 0xe000_0000);
+    // xecp 4 dwords = 0x10: cap id 2 next 2 dwords, then id 1
+    let mem = |o: u32| match o {
+        0x10 => 0x0000_0202,
+        0x18 => 0x0000_0001,
+        _ => 0,
+    };
+    assert_eq!(xhci_legacy_cap(4, &mut |o| mem(o)), Some(0x18));
+    assert_eq!(xhci_legacy_cap(0, &mut |o| mem(o)), None);
+    let cfg = |o: u32| match o {
+        0x68 => 0x0000_a001,
+        _ => 0,
+    };
+    assert_eq!(ehci_legacy_cap(0x68, &mut |o| cfg(o)), Some(0x68));
+    assert_eq!(ehci_legacy_cap(0, &mut |o| cfg(o)), None);
+}

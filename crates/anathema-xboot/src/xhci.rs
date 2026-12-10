@@ -54,3 +54,167 @@ pub unsafe fn functions(ecam: u64, first: u8, last: u8) -> impl Iterator<Item = 
         .map(move |(b, d, f)| (b, d, f, core::slice::from_raw_parts(cfg_addr(ecam, first, b, d, f) as *const u8, 0x100)))
         .filter(|(.., c)| c[..4] != [0xff; 4] && c[9..12] == [0x30, 0x03, 0x0c])
 }
+
+// ---- usb ownership handoff: take the controllers from the firmware's smm legacy support before the kernel starts ----
+
+const BIOS_OWNED: u32 = 1 << 16;
+const OS_OWNED: u32 = 1 << 24;
+/// RW1C status bits 29-31 of USBLEGCTLSTS
+const LEGCTL_STATUS: u32 = 7 << 29;
+/// USBLEGCTLSTS enables of an xHCI: USB SMI (0), host system error (4), OS ownership change (13), pci command (14), bar (15)
+const XHCI_SMI_ENABLES: u32 = 1 | 1 << 4 | 7 << 13;
+/// USBLEGCTLSTS enables of an EHCI: bits 0-5 and 13-15
+const EHCI_SMI_ENABLES: u32 = 0x3f | 7 << 13;
+
+/// Intel PCH xHCIs that start with their ports routed to EHCI: Panther Point, Lynx Point (H, LP), Wildcat Point (H, LP)
+pub fn is_intel_pch_xhci(vendor: u16, device: u16) -> bool {
+    vendor == 0x8086 && matches!(device, 0x1e31 | 0x8c31 | 0x9c31 | 0x8cb1 | 0x9cb1)
+}
+
+/// USBLEGCTLSTS with the SMI enables cleared and the status bits set so that writing it clears them
+pub fn legctl_cleared(v: u32, enables: u32) -> u32 {
+    (v & !enables) | LEGCTL_STATUS
+}
+
+/// Offset of USB Legacy Support (ext cap id 1) in the xHCI extended capabilities, `read` fetching the dword at an
+/// offset from BAR0. `xecp` is HCCPARAMS1 bits 31:16 (in dwords).
+pub fn xhci_legacy_cap(xecp: u32, read: &mut dyn FnMut(u32) -> u32) -> Option<u32> {
+    let mut off = xecp << 2;
+    if off == 0 {
+        return None;
+    }
+    for _ in 0..64 {
+        let h = read(off);
+        if h & 0xff == 1 {
+            return Some(off);
+        }
+        let next = (h >> 8 & 0xff) << 2;
+        if next == 0 {
+            return None;
+        }
+        off += next;
+    }
+    None
+}
+
+/// Offset of USB Legacy Support (cap id 1) in the EHCI capability list in pci config space, from `eecp` (HCCPARAMS 15:8)
+pub fn ehci_legacy_cap(eecp: u32, read: &mut dyn FnMut(u32) -> u32) -> Option<u32> {
+    let mut off = eecp;
+    for _ in 0..48 {
+        if off < 0x40 || off > 0xfc {
+            return None;
+        }
+        let h = read(off & !3);
+        if h & 0xff == 1 {
+            return Some(off & !3);
+        }
+        off = h >> 8 & 0xff;
+    }
+    None
+}
+
+unsafe fn rd32(a: u64) -> u32 {
+    core::ptr::read_volatile(a as *const u32)
+}
+unsafe fn wr32(a: u64, v: u32) {
+    core::ptr::write_volatile(a as *mut u32, v)
+}
+
+/// Ask the firmware for ownership at the legacy support dword at `cap` (mmio for xHCI, config space for EHCI), wait up
+/// to 1 s for it to let go, force it if not, then silence the SMI enables.
+unsafe fn take_ownership(
+    cap: u64,
+    enables: u32,
+    stall_us: &dyn Fn(usize),
+    log: &mut dyn FnMut(&str),
+    name: &str,
+) {
+    use alloc::format;
+    let sup = rd32(cap);
+    let ctl = rd32(cap + 4);
+    log(&format!("{}: legacy support {:#010x} control {:#010x}", name, sup, ctl));
+    wr32(cap, sup | OS_OWNED);
+    let mut waited_ms = 0u32;
+    while rd32(cap) & BIOS_OWNED != 0 && waited_ms < 1000 {
+        stall_us(1000);
+        waited_ms += 1;
+    }
+    if rd32(cap) & BIOS_OWNED != 0 {
+        wr32(cap, rd32(cap) & !BIOS_OWNED | OS_OWNED);
+        log(&format!("{}: firmware kept ownership for {} ms, forced bios-owned clear", name, waited_ms));
+    } else {
+        log(&format!("{}: firmware released ownership after {} ms", name, waited_ms));
+    }
+    wr32(cap + 4, legctl_cleared(rd32(cap + 4), enables));
+    log(&format!("{}: after: legacy support {:#010x} control {:#010x}", name, rd32(cap), rd32(cap + 4)));
+}
+
+/// Hand every usb controller (pci class 0c03) over from the firmware, like OpenCore's ReleaseUsbOwnership, and on Intel
+/// PCH xHCIs route the ports to xHCI.
+///
+/// # Safety
+/// The ECAM window and the controllers' BARs must be mapped as they are while boot services run, and nothing else may
+/// be using the controllers.
+pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usize), log: &mut dyn FnMut(&str)) {
+    use alloc::format;
+    for b in first..=last {
+        for d in 0..32u8 {
+            for f in 0..8u8 {
+                let c = cfg_addr(ecam, first, b, d, f);
+                let id = rd32(c);
+                if id & 0xffff == 0xffff {
+                    if f == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                let class = rd32(c + 8);
+                if class >> 16 != 0x0c03 {
+                    continue;
+                }
+                let progif = (class >> 8 & 0xff) as u8;
+                let (vendor, device) = (id as u16, (id >> 16) as u16);
+                let name = format!("usb {:02x}:{:02x}.{} {:04x}:{:04x}", b, d, f, vendor, device);
+                if progif != 0x30 && progif != 0x20 {
+                    log(&format!("{}: prog-if {:#04x}, left alone", name, progif));
+                    continue;
+                }
+                let cmd = rd32(c + 4) as u16;
+                let bar0 = rd32(c + 0x10);
+                let base = if bar0 & 6 == 4 {
+                    (bar0 as u64 & !0xf) | (rd32(c + 0x14) as u64) << 32
+                } else {
+                    bar0 as u64 & !0xf
+                };
+                if bar0 & 1 != 0 || base == 0 || cmd & 2 == 0 {
+                    log(&format!("{}: no usable bar0 (bar {:#x}, command {:#06x}), skipped", name, bar0, cmd));
+                    continue;
+                }
+                if progif == 0x30 {
+                    let xecp = rd32(base + 0x10) >> 16;
+                    let mut read = |o: u32| rd32(base + o as u64);
+                    match xhci_legacy_cap(xecp, &mut read) {
+                        Some(off) => take_ownership(base + off as u64, XHCI_SMI_ENABLES, stall_us, log, &name),
+                        None => log(&format!("{}: xhci, no legacy cap (xecp {:#x})", name, xecp)),
+                    }
+                    if is_intel_pch_xhci(vendor, device) {
+                        let (pssen, usb3prm, xusb2pr, xusb2prm) = (rd32(c + 0xd8), rd32(c + 0xdc), rd32(c + 0xd0), rd32(c + 0xd4));
+                        wr32(c + 0xd8, usb3prm);
+                        wr32(c + 0xd0, xusb2prm);
+                        log(&format!(
+                            "{}: port routing USB3_PSSEN {:#x} -> {:#x} (USB3PRM {:#x}), XUSB2PR {:#x} -> {:#x} (XUSB2PRM {:#x})",
+                            name, pssen, rd32(c + 0xd8), usb3prm, xusb2pr, rd32(c + 0xd0), xusb2prm
+                        ));
+                    }
+                } else {
+                    let eecp = rd32(base + 8) >> 8 & 0xff;
+                    let mut read = |o: u32| rd32(c + o as u64);
+                    match ehci_legacy_cap(eecp, &mut read) {
+                        Some(off) => take_ownership(c + off as u64, EHCI_SMI_ENABLES, stall_us, log, &name),
+                        None => log(&format!("{}: ehci, no legacy cap (eecp {:#x})", name, eecp)),
+                    }
+                }
+            }
+        }
+    }
+}

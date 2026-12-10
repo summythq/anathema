@@ -1275,6 +1275,29 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes());
             println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len());
         }
+        // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
+        if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
+            println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
+            hw.push_str("usb handoff: skipped by marker\n");
+        } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+            let mut note = |s: &str| {
+                println!("{}", s);
+                com1("usb handoff: ");
+                com1(s);
+                com1("\n");
+                hw.push_str("usb handoff: ");
+                hw.push_str(s);
+                hw.push('\n');
+            };
+            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(us), &mut note) };
+            let t1 = unsafe { core::arch::x86_64::_rdtsc() };
+            let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
+            note(&line);
+        } else {
+            println!("usb handoff: no MCFG, skipped");
+            hw.push_str("usb handoff: no MCFG, skipped\n");
+        }
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw
