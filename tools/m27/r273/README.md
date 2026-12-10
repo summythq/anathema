@@ -272,3 +272,25 @@ left alone.
   (arm entry, typed stub or plain stub) directly with the arm state, for every plan kind. It also saves
   x0..x8/v0..v7 across class_getMethodImplementation, which can run +initialize/+resolveInstanceMethod: lifted
   code on the same cpu_t. fix273xc carries that build. The aot changes are uncommitted in the m27-aot tree.
+
+## Native-boot prep, partition installs, activation (2026-12-09)
+
+- SATA in RAID mode: many PC firmwares leave the Intel SATA controller in RAID mode (class 0x0104, e.g. 8086:2822 on
+  the debian box). AppleAHCIPort matches only class 0x0106, so no disk appears. `pipeline/gen_ahci_override.py` adds an
+  `IntelRAIDModeAHCI` personality (GenericAHCI matched by 0x2822/0x2826/0x282a); 70-stick.sh and 70-stick-portable.sh
+  build it in. Checked in QEMU with the stick on an AHCI disk.
+- Partition installs: `install-to-disk.sh diskNsM` erases only that partition; the EFI partition right before it
+  (not the stick's ESP, at least as big) becomes the target ESP. The stick and the install can share one disk.
+  Target partitions should have a plain data type (0700): the APFS driver claims an empty Apple_APFS-typed partition
+  and diskutil refuses to erase or reuse it. A container from an earlier install is deleted first (deleteContainer
+  with a name, which keeps the partition). The copy drops M27Installer.app and its saved state, since loginwindow
+  reopened it. Checked in QEMU on an overlay of a real disk layout: 51 min, boots to the desktop from its own ESP.
+- Blank menu bar, first layer: a UserNotificationCenter alert ("disk not readable", from the diag disk or a Linux
+  partition) takes an SLSecureCursorAssertion while front. WindowServer then denies every self-activation ("CPS:
+  Denying X the right to be in front because cursor securing is active", never seen on a real Mac), and only a front
+  change clears it. fix273cs (gen_cache.py, SkyLight XSecureCursorPositionTakeAssertion always refused) removes the
+  denials: apps become frontmost with keyboard focus. Second layer, open: the front app idles in its event loop and
+  never gets the activation event or input, so the bar still doesn't draw.
+- SMP: with the 1baa6de loader (msr 0x35 patches skipped on Intel) and xmark-273.bin keeping cpuid HTT, the installed
+  system boots to the desktop at 2 and 4 cores in QEMU/KVM on a Haswell host (every AP TSC-synced). The stick default
+  stays cpus=1 until real hardware and AMD are tested.
