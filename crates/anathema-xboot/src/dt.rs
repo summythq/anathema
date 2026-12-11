@@ -1,6 +1,8 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use crate::usbmap::MapPort;
+
 /// Serializes one Apple DeviceTree node (properties + child nodes).
 pub fn node(props: &[(&str, &[u8])], children: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -88,6 +90,7 @@ pub fn build_device_tree(
     cfg_tables: &[([u8; 16], u64)],
     boot_uuid: Option<&str>,
     fsb_hz: u64,
+    extra: &[Vec<u8>],
 ) -> Vec<u8> {
     let memory_map = node(&[("name", b"memory-map\0")], &[]);
     let uuid_z = boot_uuid.map(|u| format!("{u}\0"));
@@ -116,12 +119,48 @@ pub fn build_device_tree(
     let devprops = boot_display_device_properties();
     let efi = node(&[("name", b"efi\0"), ("device-properties", &devprops)], &[platform, cfg_table]);
     let options = node(&[("name", b"options\0"), ("platform-uuid", sysid)], &[]);
+    let mut children = alloc::vec![chosen, efi, options];
+    children.extend_from_slice(extra);
     node(
         &[
             ("name", b"device-tree\0"),
             ("compatible", b"ACPI\0"),
             ("model", b"Anathema1,1\0"),
         ],
-        &[chosen, efi, options],
+        &children,
     )
+}
+
+/// The `anathema-usb` node: per xHCI (PCI location `bus << 16 | dev << 8 | func`) the ports the kernel should create.
+/// Empty when `controllers` is.
+pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
+    let kids: Vec<Vec<u8>> = controllers
+        .iter()
+        .map(|(loc, ports)| {
+            let name = format!("xhci@{:x},{:x},{:x}\0", loc >> 16, loc >> 8 & 0xff, loc & 0xff);
+            let ports: Vec<Vec<u8>> = ports
+                .iter()
+                .map(|p| {
+                    let pname = format!("port@{}\0", p.port);
+                    let num = (p.port as u32).to_le_bytes();
+                    let conn = p.connector.map(|c| (c as u32).to_le_bytes());
+                    let acpi = p.acpi_name.map(|n| {
+                        let mut v = n.to_vec();
+                        v.push(0);
+                        v
+                    });
+                    let mut props: Vec<(&str, &[u8])> = alloc::vec![("name", pname.as_bytes()), ("usb-port-number", &num)];
+                    if let Some(c) = conn.as_ref() {
+                        props.push(("UsbConnector", c));
+                    }
+                    if let Some(a) = acpi.as_ref() {
+                        props.push(("acpi-name", a));
+                    }
+                    node(&props, &[])
+                })
+                .collect();
+            node(&[("name", name.as_bytes()), ("pci-location", &loc.to_le_bytes())], &ports)
+        })
+        .collect();
+    node(&[("name", b"anathema-usb\0")], &kids)
 }

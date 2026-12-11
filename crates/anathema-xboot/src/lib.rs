@@ -9,4 +9,5 @@ pub mod macho;
 pub mod patches;
 pub mod report;
 pub mod tco;
+pub mod usbmap;
 pub mod xhci;
