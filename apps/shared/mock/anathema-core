@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""A stand-in for anathema-core: same commands, events and exit codes, nothing real is touched.
+
+ANATHEMA_MOCK_SCENARIO  ok (default), no-disks, bad-hardware, fetch-network, space, build-error,
+                        windows-build, write-error, admin
+ANATHEMA_MOCK_SPEED     delay multiplier, 1 = a few seconds per command, 0 = instant
+"""
+
+import json
+import os
+import sys
+import time
+
+SCENARIO = os.environ.get("ANATHEMA_MOCK_SCENARIO", "ok")
+SPEED = float(os.environ.get("ANATHEMA_MOCK_SPEED", "1"))
+HERE = os.path.dirname(os.path.realpath(__file__))
+LOG = None
+
+
+def emit(event, **fields):
+    line = json.dumps({"event": event, **fields}, ensure_ascii=False)
+    print(line, flush=True)
+    if LOG:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+def pause(seconds):
+    time.sleep(seconds * SPEED)
+
+
+def fail(code, text, hint=""):
+    emit("error", code=code, text=text, hint=hint)
+    sys.exit(3 if code == "license" else 1)
+
+
+def step(ident, title):
+    emit("step", id=ident, title=title)
+    pause(0.3)
+
+
+def progress(total, unit, seconds=2.0, ticks=20, stop_at=None):
+    for i in range(1, ticks + 1):
+        pause(seconds / ticks)
+        if stop_at is not None and i / ticks > stop_at:
+            return
+        emit("progress", done=total * i // ticks, total=total, unit=unit)
+
+
+def check():
+    bad = SCENARIO == "bad-hardware"
+    items = [
+        ("cpu", "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz", "supported", "Haswell to Cascade Lake boot to the desktop in QEMU"),
+        ("ram", "15.9 GB", "supported", ""),
+        ("firmware", "UEFI", "supported", ""),
+        ("secure-boot", "Secure Boot off", "supported", ""),
+        ("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports"),
+        ("network", "Intel I217-LM [8086:153a]", "unsupported", "no driver for this Ethernet controller yet"),
+        ("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "framebuffer only, the desktop is drawn in software"),
+        ("storage", "Intel SATA RAID [8086:2822]", "supported", "Intel RAID mode, driven as AHCI"),
+        ("audio", "Intel HD Audio [8086:8c20]", "unsupported", "no HD Audio codec driver yet: no sound"),
+    ]
+    if bad:
+        items[0] = ("cpu", "Intel(R) Pentium(R) 4", "unsupported", "too old for macOS 27")
+        items[2] = ("firmware", "legacy BIOS", "unsupported", "boot in UEFI mode and turn CSM off")
+    for item, name, status, detail in items:
+        pause(0.08)
+        emit("check", item=item, name=name, status=status, detail=detail)
+    with open(os.path.join(HERE, "limitations.json"), encoding="utf-8") as f:
+        for text in json.load(f):
+            emit("limitation", text=text)
+
+
+def disks():
+    if SCENARIO == "no-disks":
+        listed = []
+    else:
+        listed = [
+            ("disk0", "Samsung SSD 870 EVO", 500107862016, "sata", False, True, [("disk0s1", 209715200), ("disk0s2", 499896000000)], ["/"]),
+            ("disk1", "WDC WD10EZEX", 1000204886016, "sata", False, False, [("disk1s1", 1000000000000)], ["/Volumes/Data"]),
+            ("disk4", "SanDisk Ultra", 61530439680, "usb", True, False, [("disk4s1", 61529000000)], ["/Volumes/PHOTOS"]),
+            ("disk5", "Kingston DataTraveler", 31004295168, "usb", True, False, [], []),
+            ("disk6", "Generic Flash Disk", 8004304896, "usb", True, False, [("disk6s1", 8000000000)], ["/Volumes/OLD"]),
+        ]
+    for ident, model, size, bus, removable, system, parts, volumes in listed:
+        emit("disk", id=ident, model=model, size=size, bus=bus, removable=removable, system=system,
+             partitions=[{"id": i, "size": s} for i, s in parts], volumes=volumes)
+
+
+def fetch(opts):
+    cache = opts.get("cache") or os.path.join(os.path.expanduser("~"), ".cache", "anathema-mock")
+    os.makedirs(cache, exist_ok=True)
+    step("catalog", "Finding macOS 27.3 in Apple's catalog")
+    if SCENARIO == "fetch-network":
+        fail("failed", "error sending request for url (https://swscan.apple.com/...)", "check the internet connection and try again")
+    size = 18750000000
+    emit("log", level="info", text=f"Apple product 142-68308: {size} bytes")
+    step("license", "Apple's software license")
+    with open(os.path.join(HERE, "license.txt"), encoding="utf-8") as f:
+        emit("license", sha256="0" * 64, text=f.read())
+    if "accept-license" not in opts:
+        fail("license", "Apple's license has not been accepted", "show it to the user, then run again with --accept-license")
+    step("download", "Downloading macOS 27.3 from Apple")
+    package = os.path.join(cache, "InstallAssistant.pkg")
+    if not os.path.exists(package):
+        progress(size, "bytes", seconds=4)
+        step("checksum", "Checking the download")
+        with open(package, "w") as f:
+            f.write("mock\n")
+    emit("fetched", path=package, build="26C5056a")
+
+
+def build(opts):
+    global LOG
+    if "cache" not in opts or "out" not in opts:
+        fail("failed", "--cache and --out are required")
+    if SCENARIO == "windows-build":
+        fail("platform", "`build` needs symbolic links and Unix file modes", "build the stick on Linux or macOS")
+    cache, out = opts["cache"], opts["out"]
+    if not os.path.exists(os.path.join(cache, "InstallAssistant.pkg")):
+        fail("fetch", os.path.join(cache, "InstallAssistant.pkg") + " is not there", "run `anathema-core fetch --accept-license` first")
+    done = os.path.join(out, ".done")
+    os.makedirs(done, exist_ok=True)
+    LOG = os.path.join(out, "build.log")
+    if SCENARIO == "space":
+        emit("warn", text=f"only 21 GB free in {out}: a full build needs about 90 GB")
+    steps = [
+        ("extract", "Extracting macOS from Apple's installer", 17500000000, "bytes"),
+        ("aot", "Recompiling Apple's arm64 programs for this PC", 214, "binaries"),
+        ("root", "Assembling and patching the system", 412000, "files"),
+        ("apfs", "Writing the macOS volume", 0, ""),
+        ("kernel", "Preparing the kernel", 1100000000, "bytes"),
+        ("esp", "Laying out the boot partition", 0, ""),
+    ]
+    for ident, title, total, unit in steps:
+        step(ident, title)
+        stamp = os.path.join(done, ident)
+        if os.path.exists(stamp):
+            emit("log", level="info", text=f"{ident}: already done")
+            continue
+        if ident == "root" and SCENARIO in ("build-error", "space"):
+            progress(total, unit, stop_at=0.4)
+            text = "step root: No space left on device (os error 28)" if SCENARIO == "space" else "step root: the dyld cache has an unexpected layout"
+            fail("failed", text, "free some space and run it again" if SCENARIO == "space" else "")
+        if total:
+            progress(total, unit)
+        else:
+            pause(1)
+        if ident == "aot":
+            emit("warn", text="m27aot: usr/libexec/examplehelperd: unsupported instruction")
+        open(stamp, "w").close()
+    esp = os.path.join(out, "esp", "anathema")
+    os.makedirs(esp, exist_ok=True)
+    open(os.path.join(esp, "xargs.txt"), "w").close()
+    login = os.path.join(out, "login.txt")
+    with open(login, "w") as f:
+        f.write("user: anathema\npassword: mock-only\n")
+    emit("built", out=out, login=login)
+
+
+def write_stick(opts):
+    disk = opts.get("disk")
+    if not disk or opts.get("confirm") != disk:
+        fail("confirm", "--confirm does not repeat the disk id", "pass the same id to --disk and --confirm")
+    if "out" not in opts:
+        fail("failed", "--out is required")
+    if SCENARIO == "admin":
+        fail("admin", f"cannot open /dev/r{disk}: Permission denied", "writing a disk needs administrator rights")
+    if disk == "disk0":
+        fail("system-disk", "disk0 holds the running system", "pick another disk")
+    if disk == "disk1" and "allow-fixed" not in opts:
+        fail("fixed-disk", "disk1 is not removable", "turn on the advanced option to write fixed disks")
+    size = 30279000000
+    step("write", "Writing the stick")
+    if SCENARIO == "write-error":
+        progress(size, "bytes", stop_at=0.6)
+        fail("failed", "writing at byte 18253611008: Input/output error")
+    progress(size, "bytes", seconds=4)
+    step("verify", "Reading the stick back")
+    progress(size, "bytes", seconds=3)
+    emit("log", level="info", text="stick written and verified: 61530439680 bytes")
+
+
+def report(opts):
+    target = os.path.abspath(opts.get("zip") or "anathema-report.zip")
+    import zipfile
+    with zipfile.ZipFile(target, "w") as z:
+        z.writestr("check.jsonl", '{"event":"done"}\n')
+    emit("warn", text="no anathema/report.txt found: mount the stick's EFI partition or pass --esp")
+    emit("report", path=target, files=["check.jsonl"])
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv:
+        fail("failed", "usage: anathema-core <command>")
+    command, rest, opts = argv[0], argv[1:], {}
+    while rest:
+        key = rest.pop(0)
+        if not key.startswith("--"):
+            fail("failed", f"unexpected argument {key}")
+        key = key[2:]
+        if key in ("accept-license", "allow-fixed"):
+            opts[key] = ""
+        elif rest:
+            opts[key] = rest.pop(0)
+        else:
+            fail("failed", f"--{key} needs a value")
+    run = {"check": lambda: check(), "disks": lambda: disks(), "fetch": lambda: fetch(opts),
+           "build": lambda: build(opts), "write-stick": lambda: write_stick(opts), "report": lambda: report(opts)}
+    if command not in run:
+        fail("failed", "usage: anathema-core <command>")
+    try:
+        run[command]()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    emit("done")
+
+
+if __name__ == "__main__":
+    main()

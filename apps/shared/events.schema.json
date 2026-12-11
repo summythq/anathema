@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "anathema-core JSON-lines event",
+  "description": "One line of anathema-core stdout. Source of truth for the core and every front end. Front ends ignore unknown events and unknown fields.",
+  "type": "object",
+  "required": ["event"],
+  "oneOf": [
+    {"$ref": "#/$defs/step"}, {"$ref": "#/$defs/progress"}, {"$ref": "#/$defs/log"}, {"$ref": "#/$defs/warn"},
+    {"$ref": "#/$defs/error"}, {"$ref": "#/$defs/done"}, {"$ref": "#/$defs/check"}, {"$ref": "#/$defs/limitation"},
+    {"$ref": "#/$defs/disk"}, {"$ref": "#/$defs/license"}, {"$ref": "#/$defs/fetched"}, {"$ref": "#/$defs/built"},
+    {"$ref": "#/$defs/report"}
+  ],
+  "$defs": {
+    "step": {"type": "object", "required": ["event", "id", "title"], "properties": {"event": {"const": "step"}, "id": {"type": "string"}, "title": {"type": "string"}}},
+    "progress": {"type": "object", "required": ["event", "done", "total", "unit"], "properties": {"event": {"const": "progress"}, "done": {"type": "integer", "minimum": 0}, "total": {"type": "integer", "minimum": 0}, "unit": {"enum": ["bytes", "binaries", "files"]}}},
+    "log": {"type": "object", "required": ["event", "level", "text"], "properties": {"event": {"const": "log"}, "level": {"type": "string"}, "text": {"type": "string"}}},
+    "warn": {"type": "object", "required": ["event", "text"], "properties": {"event": {"const": "warn"}, "text": {"type": "string"}}},
+    "error": {"type": "object", "required": ["event", "code", "text", "hint"], "properties": {"event": {"const": "error"}, "code": {"type": "string", "description": "license, space, assets, fetch, args, platform, confirm, disk, system-disk, fixed-disk, too-small, admin, failed"}, "text": {"type": "string"}, "hint": {"type": "string"}}},
+    "done": {"type": "object", "required": ["event"], "properties": {"event": {"const": "done"}}},
+    "check": {"type": "object", "required": ["event", "item", "name", "status", "detail"], "properties": {"event": {"const": "check"}, "item": {"enum": ["cpu", "ram", "firmware", "secure-boot", "storage", "network", "gpu", "audio", "usb"]}, "name": {"type": "string"}, "status": {"enum": ["supported", "partial", "unsupported", "unknown"]}, "detail": {"type": "string"}}},
+    "limitation": {"type": "object", "required": ["event", "text"], "properties": {"event": {"const": "limitation"}, "text": {"type": "string"}}},
+    "disk": {"type": "object", "required": ["event", "id", "model", "size", "bus", "removable", "system", "partitions", "volumes"], "properties": {"event": {"const": "disk"}, "id": {"type": "string"}, "model": {"type": "string"}, "size": {"type": "integer", "minimum": 0}, "bus": {"type": "string"}, "removable": {"type": "boolean"}, "system": {"type": "boolean"}, "partitions": {"type": "array", "items": {"type": "object", "required": ["id", "size"], "properties": {"id": {"type": "string"}, "size": {"type": "integer"}}}}, "volumes": {"type": "array", "items": {"type": "string"}}}},
+    "license": {"type": "object", "required": ["event", "sha256", "text"], "properties": {"event": {"const": "license"}, "sha256": {"type": "string"}, "text": {"type": "string"}}},
+    "fetched": {"type": "object", "required": ["event", "path", "build"], "properties": {"event": {"const": "fetched"}, "path": {"type": "string"}, "build": {"type": "string"}}},
+    "built": {"type": "object", "required": ["event", "out", "login"], "properties": {"event": {"const": "built"}, "out": {"type": "string"}, "login": {"type": "string"}}},
+    "report": {"type": "object", "required": ["event", "path", "files"], "properties": {"event": {"const": "report"}, "path": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}}}
+  }
+}
