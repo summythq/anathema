@@ -113,7 +113,7 @@ if [ "${M27_HDA:-0}" = 1 ]; then
   (cd "$S/hda_src" && bash ./build.sh) >"$S/hda_build.log" 2>&1 || { tail -20 "$S/hda_build.log" >&2; die "AnathemaHDA build failed (log: $S/hda_build.log)"; }
   cp -R "$S/hda_src/AnathemaHDA.kext" "$S/ext_ana/"
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.hda"
-  NET_OVR="$NET_OVR --override com.apple.iokit.IOAudioFamily=$KDK273/Extensions/IOAudioFamily.kext"
+  NET_OVR="$NET_OVR --override com.apple.iokit.IOAudioFamily=$S/ext_ovr/IOAudioFamily.kext"
 fi
 # M27_FB=1 (experimental, off by default): AnathemaFB, our own IOFramebuffer for Intel Gen7.5/Gen9 display
 # engines (and QEMU stdvga for testing), plus boot-arg anfb=$M27_ANFB (default 3: take over, scaled modes).

@@ -24,6 +24,8 @@ WANT = {
     'com.apple.iokit.IOAcceleratorFamily2': ('IOAcceleratorFamily2', 0),
     # only used with M27_NET=1: IONetworkStackUserClient needs com.apple.networking.ionetworkstack.user-client
     'com.apple.iokit.IONetworkingFamily': ('IONetworkingFamily', 0),
+    # only used with M27_HDA=1: IOAudioEngineUserClient needs com.apple.private.audio.driver-host (coreaudiod has it)
+    'com.apple.iokit.IOAudioFamily': ('IOAudioFamily', 0),
 }
 
 

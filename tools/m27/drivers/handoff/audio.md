@@ -51,7 +51,8 @@ Worth doing before sound works in QEMU, but don't expect audio yet. The driver h
 - "Built-in Output" is the default device; `coreaudiod` loads on demand. The engine never starts (no
   `AnathemaHDA: start` line, `IOAudioEngineState` 0, no engine user client). `afplay` once failed with
   `AudioQueueStart` 0xe00002c1 and once hung for 25 s.
-- Lead, not yet confirmed: `IOAudioEngineUserClient::externalMethod` in 27.3 `IOAudioFamily` returns 0xe00002c1
-  unless the calling task has `com.apple.private.audio.driver-host` = true. Real 27.3 `coreaudiod` has it.
-  Next: in the guest, `codesign -d --entitlements - /usr/sbin/coreaudiod` (did translating or re-signing drop it?).
-
+- Cause of 0xe00002c1: AMFI is codeless in our collection, so `copyClientEntitlement` answers NULL, and
+  `IOAudioEngineUserClient::externalMethod` requires `com.apple.private.audio.driver-host`. `coreaudiod` itself
+  is fine (real x86_64 slice, entitlement present). Fix: `IOAudioFamily` is now in `gen_kext_overrides.py`, so
+  its five lookups are answered "true" like the other shimmed families. That also lets any process open the
+  audio engine without the entitlement. Playback after the fix is not verified yet.
