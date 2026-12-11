@@ -4,6 +4,8 @@
 #                     "inst: DONE" on the serial console, stop the VM
 #   vm.sh boot NAME [SECS]  boot NAME.stick.img + NAME.target.qcow2 (snapshot=on: the target is never modified),
 #                     screenshot every 20 s into shots/NAME-boot/, stop after SECS (default 900)
+# M27_QEMU_EXTRA adds devices, e.g. HDA audio recorded to a wav file:
+#   "-audiodev wav,id=a0,path=$PWD/out.wav -device intel-hda -device hda-duplex,audiodev=a0"
 # Needs: qemu-system-x86_64, OVMF (/usr/share/OVMF), socat, pnmtopng; the install helper images
 # $HELPER/stick_inst.img and $HELPER/ws_inst.img (default HELPER=~/m27).
 set -euo pipefail
@@ -18,7 +20,7 @@ if pgrep -fa "^qemu-system-x86_64 " >/dev/null; then echo "another VM is running
 COMMON="-name m27pipe-$TAG -machine q35,accel=kvm -cpu host -m 8G -smp 1 -vga std -display vnc=127.0.0.1:1
  -monitor unix:$MON,server,nowait -serial file:$TAG.log -no-reboot
  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=$N.vars.fd,snapshot=on
- -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=3 -device usb-mouse,bus=xhci.0,port=4"
+ -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=3 -device usb-mouse,bus=xhci.0,port=4 ${M27_QEMU_EXTRA:-}"
 mon() { echo "$*" | socat -t3 - UNIX-CONNECT:$MON >/dev/null 2>&1 || true; }
 shot() { mon "screendump /tmp/$TAG.ppm"; sleep 2; [ -s /tmp/$TAG.ppm ] && pnmtopng /tmp/$TAG.ppm > "$1" 2>/dev/null || true; }
 rm -f $TAG.log

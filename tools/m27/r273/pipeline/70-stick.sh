@@ -3,6 +3,7 @@
 #   inputs : KDK 26C5056a + KDK 25G342 ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 #   env    : M27_NET=1 adds Ethernet to the kext collection (experimental, see step 4)
+#            M27_HDA=1 adds onboard HDA audio (experimental, see step 4)
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -103,6 +104,17 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   python3 -I "$P/gen_usbhost_override.py" "$S/ext_ovr/IOUSBHostFamily.kext" "$KDKT/Extensions/IOUSBHostFamily.kext" >/dev/null
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
+fi
+# M27_HDA=1 (experimental, off by default): onboard audio through Anathema's own HDA driver (kext/AnathemaHDA,
+# analog outputs only, 48 kHz 16-bit stereo). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
+if [ "${M27_HDA:-0}" = 1 ]; then
+  log "AnathemaHDA"
+  rm -rf "$S/hda_src"
+  cp -R "$M27T/kext/AnathemaHDA" "$S/hda_src"
+  (cd "$S/hda_src" && bash ./build.sh) >"$S/hda_build.log" 2>&1 || { tail -20 "$S/hda_build.log" >&2; die "AnathemaHDA build failed (log: $S/hda_build.log)"; }
+  cp -R "$S/hda_src/AnathemaHDA.kext" "$S/ext_ana/"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.hda"
+  NET_OVR="$NET_OVR --override com.apple.iokit.IOAudioFamily=$KDK273/Extensions/IOAudioFamily.kext"
 fi
 # --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
 # /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
