@@ -8,7 +8,7 @@ locked by the firmware). Only boot it through the coordinator, after Aiyan says 
 USB, the earlier blocker, works in QEMU since `bef6729` (the platform driver now keeps the power tree in step with
 the device tree). Verified in QEMU on this collection:
 
-- root mount, `launchd`, a desktop session
+- root mount, `launchd`, and `WindowServer` running
 - USB keyboard and mouse enumerate through the loader's port map (low port numbers)
 - display sleep, and wake after a keypress (one run, no control run)
 - Ethernet (82574L): DHCP, DNS, TCP
@@ -19,9 +19,9 @@ the device tree). Verified in QEMU on this collection:
 
 - `AppleUSBXHCI::createPort` fails for port numbers above 15 on a 30-port `qemu-xhci`. The 9020's USB 3 ports are
   numbered 16-21, so they may not work at SuperSpeed or at all. USB 2 ports are 1-14. Plug the keyboard and mouse
-  into USB 2 (black) ports, and keep a PS/2-free fallback in mind: there is no other input path.
+  into USB 2 (black) ports. The 9020 test has no other input path if USB fails.
 - `AnathemaACPIPlatform` has never run on real hardware. The collection has zero Tahoe kexts and boots with `cpus=1`.
-- Not verified: shutdown, system sleep.
+- Not verified: login to a usable desktop, shutdown, system sleep.
 
 ## Build
 
