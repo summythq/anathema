@@ -75,7 +75,7 @@ UEFI firmware -> anathema-xboot (loader) -> macOS 27 Intel kernel
                               loginwindow, Dock, Finder
 ```
 
-The loader gives the kernel what a Mac's firmware normally would (a fake EFI environment and kernel-collection header), applies a short list of byte patches for things the Intel kernel expects from Apple hardware (every address is specific to one kernel build, so the 27.3 move meant re-finding them), and adds small stand-ins in code space for pieces we can't run (trust cache, AMFI, sandbox). `TODO.md` lists what each stand-in should become.
+The loader gives the kernel what a Mac's firmware normally would (a fake EFI environment and kernel-collection header), applies a short list of byte patches for things the Intel kernel expects from Apple hardware (every address is specific to one kernel build, so the 27.3 move meant re-finding them), and adds small stand-ins in code space for pieces we can't run (trust cache, AMFI, sandbox). `PROGRESS.md` lists what each stand-in should become.
 
 ## Build and test
 
