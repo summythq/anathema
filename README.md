@@ -14,6 +14,8 @@
   <a href="#where-it-stands"><b>Status</b></a> ·
   <a href="#how-it-works"><b>How it works</b></a> ·
   <a href="#build-and-test"><b>Build</b></a> ·
+  <a href="docs/install.md"><b>Install</b></a> ·
+  <a href="docs/hardware.md"><b>Hardware</b></a> ·
   <a href="FAQ.md"><b>FAQ</b></a> ·
   <a href="TODO.md"><b>TODO</b></a> ·
   <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
@@ -31,7 +33,7 @@ The native path runs Apple's Intel (x86_64) kernel and userspace directly. **It 
 <p align="center">
   <img src=".github/assets/desktop-27-3.png" alt="A macOS 27.3 desktop with a Dock and a TextEdit window, running on Anathema in QEMU" width="760">
   <br>
-  <sub>The macOS 27.3 desktop on Anathema (QEMU on a Debian box, 2026-12-06): Dock, wallpaper and a TextEdit window. The menu bar is missing and the alert is the test disk, see below.</sub>
+  <sub>The macOS 27.3 desktop on Anathema (QEMU on a Debian box, 2026-12-06): Dock, wallpaper and a TextEdit window. The alert is the test disk, see below. The full menu bar has since been fixed.</sub>
 </p>
 
 > [!WARNING]
@@ -39,47 +41,11 @@ The native path runs Apple's Intel (x86_64) kernel and userspace directly. **It 
 
 ## Where it stands
 
-<sub>Updated 2026-12-06. The target moved from macOS 27.2.1 (26B131) to **27.3 (26C5056a, kernel `xnu-13432.61.2`)** on 2026-12-06.</sub>
+Updated 2026-12-11.
 
-**What is true today:** on an emulated PC (QEMU with KVM, Intel Haswell), Anathema boots the macOS 27.3 kernel from a USB stick, the real launchd and WindowServer come up, `loginwindow` logs the test user in on its own, and a **macOS 27 desktop draws**: a wallpaper, the Dock, Finder and a TextEdit window. That is the first time a macOS 27 desktop has appeared on this project, and it is rough.
+macOS 27.3 reaches the full desktop in QEMU and natively on a Dell OptiPlex 9020. The kext collection now has zero Tahoe kexts, and the userspace is being recompiled from 27's own arm64 code.
 
-**What is not true yet:** it is not a usable desktop, and **nothing from 27.3 has been tried on a real PC**. The last real-hardware test (a Ryzen 5 5500 with an RTX 3050, on 27.2) now gets the kernel, the full userspace and `loginwindow` up, and **WindowServer starts** on the NVIDIA framebuffer (NullMoth's driver, `nvaccel=0`): it runs about 90 seconds, then exits before a desktop draws. 27.3 has not been tried there yet. An Intel PC (i5-9500T) starts the 27.2 kernel, with no root system tried on it yet.
-
-| | QEMU | Real PC (Ryzen 5 5500) | Real PC (Intel i5-9500T) |
-| --- | :---: | :---: | :---: |
-| Own UEFI loader starts the macOS 27 kernel | ✅ 27.3 | ✅ 27.2 | ✅ 27.2⁷ |
-| Our kext collection (storage, USB, APFS, ...) | ✅ | ✅ | ❌ |
-| launchd, dyld and most of Apple's daemons | ✅ | ✅ | ❌ |
-| Apple's recovery environment | ✅ | 🟡 | ❌ |
-| WindowServer | ✅ | 🟡⁸ | ❌ |
-| `loginwindow` and automatic login | ✅ | 🟡⁸ | ❌ |
-| Desktop: wallpaper, Dock, Finder | 🟡⁶ | ❌ | ❌ |
-| Menu bar | ❌⁶ | ❌ | ❌ |
-| Keyboard and mouse in recovery | ✅¹ | ❌ | ❌ |
-| Recovery main menu | ✅¹ | ❌ | ❌ |
-| Installer | ✅¹ | ❌ | ❌ |
-| Ethernet (QEMU `virtio-net`) | ✅³ | ❌ | ❌ |
-| Audio (QEMU `virtio-sound`) | ✅⁴ | ❌ | ❌ |
-| Sleep | ❌ | ❌ | ❌ |
-| GPU acceleration | ❌⁵ | ❌ | ❌ |
-| Wi-Fi, Bluetooth | ➖⁵ | ❌ | ❌ |
-| AMD multi-core | ✅² | ❌ | ➖ |
-
-<sub>✅ works · 🟡 partly · ❌ not yet · ➖ not possible there · ¹ needs boot-arg `dk=0x8001` (DriverKit HID) and the QEMU setup in [docs/notes-windowserver.md](docs/notes-windowserver.md)</sub>
-
-² 4 cores (`-smp 4`, EPYC-Rome) reach the Language Chooser once boot-arg `cpus=1` is removed. The kernel sees each core as its own package, which works but is not the real topology. Not tried on the Ryzen yet.
-
-³ Apple's `AppleVirtIO` driver. Needed a loader patch: NECP dropped all traffic from programs without a network entitlement, and with our AMFI stand-in no program has one. Ping, HTTP and a TLS handshake with Apple's servers work from the recovery shell (address set by hand; DHCP not yet). [docs/notes-qemu-devices.md](docs/notes-qemu-devices.md)
-
-⁴ Apple's `AppleVirtIOSound` kext and CoreAudio plug-in. Shows up as "Apple Virtual Sound Device" and `afplay` plays through it.
-
-⁵ Not possible in QEMU: it has no Wi-Fi device and no Bluetooth controller to emulate, and none of its graphics devices has a macOS GPU driver. Everything is drawn in software.
-
-⁶ The desktop is drawn by Apple's real WindowServer, Dock and Finder, but they are partly **recompiled** (see below), the menu bar window sits off screen, Dock icons take a minute or more each to load, and the wallpaper is a still image: the dynamic one needs a GPU and a network. The "disk you attached was not readable" alert in the screenshot is the VM's blank test disk.
-
-⁷ HP ProDesk with an i5-9500T (UHD 630), 27.2.1 kernel, without `cpus=1`. It needs the loader fixes of [#45](https://github.com/summythq/anathema/pull/45) and stops at "Still waiting for root device": the stick has no root system yet, so nothing past the kernel has been tried there. How many cores came up is not read out yet.
-
-⁸ Ryzen 5 5500 + RTX 3050 (Ampere), 27.2, with the `m27-userspace` root and NullMoth's NVIDIA framebuffer (`nvfb=1 nvaccel=0 nvfbheads=4`, Above 4G + Resizable BAR on). The full userspace comes up, `loginwindow` spawns, and WindowServer starts and runs about 90 s, then `exit(1)` before a desktop draws — it appears to give up just before the NVRM auto-go display handoff finishes (~100 s+). First WindowServer run on real hardware; no desktop there yet. `cpus=4` (untested here) and NVRM settle timing are the next things to try.
+The full live status table and the progress log are in [PROGRESS.md](PROGRESS.md).
 
 > [!WARNING]
 > **Anathema is still in development.** Do not expect it to work.
@@ -97,9 +63,8 @@ Everything that rebuilds this root reads Apple's files from the Mac running it. 
 
 ### Open blockers
 
-* **No menu bar.** Finder owns its menu windows, but WindowServer places the Menubar window at `y=-30` instead of `0`.
 * **Slow Dock.** Every icon request blocks for 50 to 70 seconds because the icon-services store is missing.
-* **Real hardware.** On the Ryzen box (27.2) WindowServer now starts on NullMoth's NVIDIA framebuffer (`nvaccel=0`) and runs ~90 s, then `exit(1)` before a desktop — it looks like a race with the NVRM auto-go display handoff (~100 s+), which completes just after WindowServer gives up. `cpus=4` and NVRM settle timing are the next things to try. 27.3 not tried there yet.
+* **Real hardware.** On the Ryzen 5 5500 + RTX 3050 box (27.2, NullMoth's NVIDIA framebuffer with `nvaccel=0`) WindowServer now starts, runs about 90 seconds and exits before the desktop draws. It looks like a race with the NVRM display handoff, which completes just after WindowServer gives up. Nobody has tried 27.3 there yet. On the Dell OptiPlex 9020 (27.3) the kernel panics in `pmap_recycle_page` about 32 s in, under investigation. An HP ProDesk with an i5-9500T (27.2.1) starts the kernel with the loader fixes from [#45](https://github.com/summythq/anathema/pull/45), credited to 0xfel1x, and stops at "Still waiting for root device" because its stick has no root system yet.
 * **No GPU.** Software drawing only. The NVIDIA driver by NullMoth (RTX 20/30/40/50, separate noncommercial license) is being wired in for real hardware.
 
 ### Working
@@ -115,7 +80,7 @@ Everything that rebuilds this root reads Apple's files from the Mac running it. 
 
 ### In progress
 
-* **The menu bar and a faster Dock**, then a normal-looking desktop.
+* **A faster Dock**, **Spotlight** (no UI yet) and `say` (silent), then a normal-looking desktop.
 * **Moving more of the root off Tahoe stand-ins** onto native 27 binaries and recompiled ones.
 * **Getting the 27.3 userspace work onto `main`.**
 * **Real hardware tests** (`crates/anathema-setup` builds the `anathema-xboot` USB stick ESP on Windows).
@@ -151,7 +116,7 @@ The unit tests need no Apple software. A few tests that need a real KDK or the n
 
 ## Try it / help
 
-* 🔌 Test on real hardware and report in the Discord `hardware-support` channel.
+* 🔌 Test on real hardware: see the [install guide](docs/install.md) and the [hardware list](docs/hardware.md). Ask for help in the Discord `#hardware-support` channel and file structured reports in `#hardware-reports`.
 * 🛠️ Pick a task from [TODO.md](TODO.md) and say so in `dev-talk`.
 * 📦 The repo contains no Apple software: the tools download what they need.
 
