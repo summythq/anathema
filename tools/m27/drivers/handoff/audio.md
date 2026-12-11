@@ -45,3 +45,13 @@ Build with the same flags as the stick in use plus `M27_HDA=1`, and replace only
 (keep the old file as a backup). Nothing else to install. After the boot, read `AnathemaHDA:` lines in
 `\anathema\report.txt` / `kernel-prev.log`: they give the Realtek codec ID and pin defaults, still unknown.
 Worth doing before sound works in QEMU, but don't expect audio yet. The driver has never run on real hardware.
+
+## Drivers session, 2026-12-11 (zero-Tahoe KC, `anathema-drv` run)
+
+- "Built-in Output" is the default device; `coreaudiod` loads on demand. The engine never starts (no
+  `AnathemaHDA: start` line, `IOAudioEngineState` 0, no engine user client). `afplay` once failed with
+  `AudioQueueStart` 0xe00002c1 and once hung for 25 s.
+- Lead, not yet confirmed: `IOAudioEngineUserClient::externalMethod` in 27.3 `IOAudioFamily` returns 0xe00002c1
+  unless the calling task has `com.apple.private.audio.driver-host` = true. Real 27.3 `coreaudiod` has it.
+  Next: in the guest, `codesign -d --entitlements - /usr/sbin/coreaudiod` (did translating or re-signing drop it?).
+
