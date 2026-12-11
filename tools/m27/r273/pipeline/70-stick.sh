@@ -2,8 +2,8 @@
 # 70-stick.sh: build the boot stick (a 200 MiB FAT32 ESP image) for the 27.3 target on this Mac.
 #   inputs : KDK 26C5056a + KDK 25G342 ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
-#   env    : M27_NET=1 adds Ethernet to the kext collection (experimental, see step 4)
-#            M27_HDA=1 adds onboard HDA audio (experimental, see step 4)
+#   env    : M27_NET=1 adds Ethernet, M27_HDA=1 onboard HDA audio, M27_FB=1 the AnathemaFB framebuffer
+#            (all experimental, see step 4)
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -116,6 +116,16 @@ if [ "${M27_HDA:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.hda"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOAudioFamily=$KDK273/Extensions/IOAudioFamily.kext"
 fi
+# M27_FB=1 (experimental, off by default): AnathemaFB, our own IOFramebuffer for Intel Gen7.5/Gen9 display
+# engines (and QEMU stdvga for testing), plus boot-arg anfb=$M27_ANFB (default 3: take over, scaled modes).
+FB_ROOTS=; FB_ARGS=
+if [ "${M27_FB:-0}" = 1 ]; then
+  log "AnathemaFB"
+  rm -rf "$S/fb_src"; cp -R "$M27T/kext/AnathemaFB" "$S/fb_src"
+  (cd "$S/fb_src" && bash ./build.sh) >"$S/fb_build.log" 2>&1 || { tail -20 "$S/fb_build.log" >&2; die "AnathemaFB build failed (log: $S/fb_build.log)"; }
+  cp -R "$S/fb_src/AnathemaFB.kext" "$S/ext_ana/"
+  FB_ROOTS=net.summyt.anathema.fb; FB_ARGS=" anfb=${M27_ANFB:-3}"
+fi
 # --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
 # /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
 # AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
@@ -136,7 +146,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap $NET_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())
@@ -157,7 +167,7 @@ cp "$S/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$S/BOOTX64.EFI"
 # ---- 6-8. straight copies and small files
 cp "$ASSETS/xcp.bin" "$ASSETS/xcp2.bin" "$ASSETS/xcp3.bin" "$S/"
 cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy
