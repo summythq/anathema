@@ -68,30 +68,6 @@ pub const KPUTC_CAVE_PA: u64 = 0xc4_d200;
 // identification refuses anything that is not an intel cpu ("Unsupported CPU" in cpuid_set_info).
 pub const AMD_PATCHES: &[Patch] = &[
     Patch {
-        va: 0xffffff80003ea5fe,
-        expect: &[0x8b, 0x88, 0xdc, 0x00, 0x00, 0x00],
-        replace: &[0xb9, 0x01, 0x00, 0x00, 0x00, 0x90],
-        why: "cpu topology: the kernel is told 1 thread per package, so the shared cache must say 1 too or it divides by zero",
-    },
-    Patch {
-        va: 0xffffff80003ea612,
-        expect: &[0x8b, 0x88, 0xe0, 0x00, 0x00, 0x00],
-        replace: &[0xb9, 0x01, 0x00, 0x00, 0x00, 0x90],
-        why: "cpu topology: the kernel is told 1 thread per package, so the shared cache must say 1 too or it divides by zero",
-    },
-    Patch {
-        va: 0xffff_ff80_003e_a695,
-        expect: &[0x41, 0x8b, 0x86, 0x94, 0x01, 0x00, 0x00],
-        replace: &[0x41, 0x8b, 0x86, 0x90, 0x01, 0x00, 0x00],
-        why: "cpu topology: logical threads per core = cores / cores (1), not cpuid logical cpus / cores (16 / 1 on zen 5)",
-    },
-    Patch {
-        va: 0xffff_ff80_003e_a6d2,
-        expect: &[0x41, 0x8b, 0x86, 0xcc, 0x00, 0x00, 0x00],
-        replace: &[0x41, 0x8b, 0x86, 0xc8, 0x00, 0x00, 0x00],
-        why: "cpu topology: physical threads per core = cores / cores (1), or the 1-thread shared cache above divides to 0 and then by zero",
-    },
-    Patch {
         va: 0xffff_ff80_003e_7dab,
         expect: &[0x0f, 0x85, 0x04, 0x03, 0x00, 0x00],
         replace: &[0x90, 0x90, 0x90, 0x90, 0x90, 0x90],
@@ -157,18 +133,6 @@ pub const AMD_PATCHES: &[Patch] = &[
         expect: &[0x0f, 0x30],
         replace: &[0x66, 0x90],
         why: "cpu_syscall_init: wrmsr 0x175 SYSENTER_ESP faults on amd (64 bit sysenter address), unused on x86_64",
-    },
-    Patch {
-        va: 0xffff_ff80_003e_7f99,
-        expect: &[0x0f, 0x32, 0x09, 0xc2],
-        replace: &[0x31, 0xc0, 0x31, 0xd2],
-        why: "core thread count msr 0x35 is intel only, report 1 core 1 thread",
-    },
-    Patch {
-        va: 0xffff_ff80_003e_7fb5,
-        expect: &[0x0f, 0x32, 0x09, 0xc2],
-        replace: &[0x31, 0xc0, 0x31, 0xd2],
-        why: "core thread count msr 0x35 is intel only, report 1 core 1 thread",
     },
     Patch {
         va: 0xffffff800040450c,
@@ -249,6 +213,94 @@ pub const AMD_PATCHES: &[Patch] = &[
         why: "mtrr_update_action: fix PAT #2 (amd_vanilla)",
     },
 ];
+
+/// What the AMD kernel is told about the processor. Intel's MSR_CORE_THREAD_COUNT and CPUID leaf 4 don't exist on
+/// AMD, so the loader reads AMD's own leaves and writes the answers into the kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmdTopology {
+    /// physical cores in the package
+    pub cores: u32,
+    /// logical processors in the package
+    pub threads: u32,
+    /// logical processors sharing one last level cache
+    pub llc_threads: u32,
+}
+
+impl AmdTopology {
+    /// one core, one thread: every logical processor looks like its own package (\\anathema\\xamdflat)
+    pub const FLAT: AmdTopology = AmdTopology { cores: 1, threads: 1, llc_threads: 1 };
+}
+
+/// Makes the counts consistent, so that none of the kernel's divisions can give zero.
+/// `threads`: CPUID 80000008 ECX[7:0]+1. `per_core`: 8000001E EBX[15:8]+1. `llc`: 8000001D EAX[25:14]+1 of the
+/// highest cache level.
+pub fn amd_topology(threads: u32, per_core: u32, llc: u32) -> AmdTopology {
+    let threads = threads.max(1);
+    let per_core = if threads % per_core.max(1) == 0 { per_core.max(1) } else { 1 };
+    let llc = llc.clamp(1, threads);
+    let llc_threads = if threads % llc == 0 && llc % per_core == 0 { llc } else { threads };
+    AmdTopology { cores: threads / per_core, threads, llc_threads }
+}
+
+/// A patch whose replacement is made at boot.
+pub struct DynPatch {
+    pub va: u64,
+    pub expect: &'static [u8],
+    pub replace: Vec<u8>,
+    pub why: &'static str,
+}
+
+fn mov_imm(op: u8, value: u32, tail: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(5 + tail.len());
+    v.push(op);
+    v.extend_from_slice(&value.to_le_bytes());
+    v.extend_from_slice(tail);
+    v
+}
+
+/// The 27.3 (26C5056a) sites that take the processor's core and thread counts. AMD processors only.
+pub fn amd_topology_patches(t: &AmdTopology) -> Vec<DynPatch> {
+    // `mov $0x35,%ecx; rdmsr; or %eax,%edx` becomes `mov $count,%eax; test %eax,%eax`
+    const MSR: &[u8] = &[0xb9, 0x35, 0x00, 0x00, 0x00, 0x0f, 0x32, 0x09, 0xc2];
+    let count = t.cores << 16 | t.threads;
+    let msr = |va| DynPatch {
+        va,
+        expect: MSR,
+        replace: mov_imm(0xb8, count, &[0x85, 0xc0, 0x66, 0x90]),
+        why: "cpuid_set_info: core and thread count (msr 0x35 is intel only)",
+    };
+    let llc = |va, expect| DynPatch {
+        va,
+        expect,
+        replace: mov_imm(0xb9, t.llc_threads, &[0x90]),
+        why: "cpu_thread_alloc: threads sharing the last level cache",
+    };
+    alloc::vec![
+        msr(0xffff_ff80_003e_7f94),
+        msr(0xffff_ff80_003e_7fb0),
+        DynPatch {
+            va: 0xffff_ff80_003e_8b45,
+            expect: &[0xc1, 0xea, 0x1a, 0xff, 0xc2],
+            replace: mov_imm(0xba, t.cores, &[]),
+            why: "cpuid_set_cache_info: cores per package (leaf 0x8000001d has no core count)",
+        },
+        llc(0xffff_ff80_003e_a5fe, &[0x8b, 0x88, 0xdc, 0x00, 0x00, 0x00]),
+        llc(0xffff_ff80_003e_a612, &[0x8b, 0x88, 0xe0, 0x00, 0x00, 0x00]),
+        DynPatch {
+            va: 0xffff_ff80_003e_a6d2,
+            expect: &[0x41, 0x8b, 0x86, 0xcc, 0x00, 0x00, 0x00],
+            replace: mov_imm(0xb8, t.threads, &[0x66, 0x90]),
+            why: "cpu_thread_alloc: logical processors per package (cpuid's figure can be an id range)",
+        },
+        // apic ids have gaps on parts with several core complexes, which the check takes for extra processors
+        DynPatch {
+            va: 0xffff_ff80_003e_bb00,
+            expect: &[0x55],
+            replace: alloc::vec![0xc3],
+            why: "x86_validate_topology: return at once (amd_vanilla)",
+        },
+    ]
+}
 
 // used only when no corecrypto image (xkc.bin) is staged
 pub const NOKEXT_PATCHES: &[Patch] = &[Patch {
@@ -458,20 +510,28 @@ pub const CSR_INTERNAL_PATCHES: &[Patch] = &[Patch {
 }];
 
 /// Applies a single `Patch` inside a flat memory slice whose start maps to `buf_base_va`.
+pub fn apply_dyn_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &DynPatch) -> PatchOutcome {
+    apply_bytes(buf, buf_base_va, patch.va, patch.expect, &patch.replace)
+}
+
 pub fn apply_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &Patch) -> PatchOutcome {
-    let Some(off_u64) = patch.va.checked_sub(buf_base_va) else {
+    apply_bytes(buf, buf_base_va, patch.va, patch.expect, patch.replace)
+}
+
+fn apply_bytes(buf: &mut [u8], buf_base_va: u64, va: u64, expect: &[u8], replace: &[u8]) -> PatchOutcome {
+    let Some(off_u64) = va.checked_sub(buf_base_va) else {
         return PatchOutcome::OutOfBounds;
     };
     let Ok(off) = usize::try_from(off_u64) else {
         return PatchOutcome::OutOfBounds;
     };
-    if off > buf.len() || buf.len() - off < patch.expect.len() || patch.expect.len() != patch.replace.len() {
+    if off > buf.len() || buf.len() - off < expect.len() || expect.len() != replace.len() {
         return PatchOutcome::OutOfBounds;
     }
-    if &buf[off..off + patch.expect.len()] != patch.expect {
+    if &buf[off..off + expect.len()] != expect {
         return PatchOutcome::SkippedBytesDiffer;
     }
-    buf[off..off + patch.replace.len()].copy_from_slice(patch.replace);
+    buf[off..off + replace.len()].copy_from_slice(replace);
     PatchOutcome::Applied
 }
 

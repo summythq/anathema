@@ -145,6 +145,20 @@ if [ "${M27_WIFI:-0}" = 1 ]; then
     NET_OVR="$NET_OVR --override com.apple.driver.corecapture=$KDK273/Extensions/corecapture.kext"
   fi
 fi
+# M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
+# touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
+# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet.
+if [ "${M27_LAPTOP:-0}" = 1 ]; then
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
+    [ -d "$M27T/kext/$k" ] || continue
+    log "$k"
+    rm -rf "$S/${k}_src"
+    cp -R "$M27T/kext/$k" "$S/${k}_src"
+    (cd "$S/${k}_src" && bash ./build.sh) >"$S/${k}_build.log" 2>&1 || { tail -20 "$S/${k}_build.log" >&2; die "$k build failed (log: $S/${k}_build.log)"; }
+    cp -R "$S/${k}_src/$k.kext" "$S/ext_ana/"
+    NET_ROOTS="$NET_ROOTS $(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$S/ext_ana/$k.kext/Contents/Info.plist")"
+  done
+fi
 # --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
 # /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
 # AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
