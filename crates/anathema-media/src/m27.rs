@@ -4,7 +4,7 @@
 use crate::kdk::{hfs::Hfs, udif::Udif, xar::Xar};
 use crate::readat::{FileAt, ReadAt};
 use crate::tahoe::OwnedSection;
-use crate::{aea, apfs, hash, http, manifest, zip};
+use crate::{aea, apfs, hash, http, manifest, plist, zip};
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::Digest;
 use std::collections::HashMap;
@@ -143,6 +143,8 @@ pub struct TreeReport {
     pub hardlinks: u64,
     pub bytes: u64,
     pub failed: u64,
+    /// Files whose content digest in the archive (`SH1`/`SH2`/`SH3`/`SH5`) was checked and matched.
+    pub verified: u64,
 }
 
 const META_HEADER: &str = "path\ttype\tmode\tuid\tgid\tflags\tsize\tsha256\ttarget\txattrs\n";
@@ -271,6 +273,270 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
     Ok(rep)
 }
 
+/// Hard links of an installer payload (`links.txt`): the path that carries the data, and the other
+/// paths that are the same file. Paths have no leading slash.
+pub type HardLinks = HashMap<String, Vec<String>>;
+
+/// `links.txt` is a list of groups: `=path` (the path whose data is in the payload) followed by
+/// one `+path` per further name of the same file.
+pub fn parse_links(text: &str) -> Result<HardLinks> {
+    let mut out = HardLinks::new();
+    let mut head: Option<String> = None;
+    for (i, l) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
+        match (l.as_bytes()[0], &l[1..]) {
+            (b'=', p) => {
+                head = Some(p.to_string());
+                out.entry(p.to_string()).or_default();
+            }
+            (b'+', p) => out.get_mut(head.as_deref().ok_or_else(|| anyhow!("links.txt line {}: `+` before any `=`", i + 1))?).unwrap().push(p.to_string()),
+            _ => bail!("links.txt line {}: not `=path` or `+path`", i + 1),
+        }
+    }
+    out.retain(|_, v| !v.is_empty());
+    Ok(out)
+}
+
+/// Path prefixes to keep (relative to the volume root, no slashes at either end). Empty keeps everything.
+#[derive(Debug, Default, Clone)]
+pub struct Filter(Vec<String>);
+
+impl Filter {
+    pub fn new(prefixes: &[String]) -> Self {
+        let v: Vec<String> = prefixes.iter().flat_map(|p| p.split(',')).map(|p| p.trim().trim_start_matches("./").trim_matches('/').to_string()).collect();
+        // an empty prefix is the root: everything
+        if v.iter().any(String::is_empty) {
+            return Filter(Vec::new());
+        }
+        Filter(v)
+    }
+    fn under(&self, path: &str) -> bool {
+        self.0.is_empty() || self.0.iter().any(|f| path == f || (path.len() > f.len() && path.starts_with(f.as_str()) && path.as_bytes()[f.len()] == b'/'))
+    }
+    /// A folder that holds a kept prefix (kept itself so the tree has its modes).
+    fn ancestor(&self, path: &str) -> bool {
+        self.0.iter().any(|f| f.len() > path.len() && f.starts_with(path) && f.as_bytes()[path.len()] == b'/')
+    }
+}
+
+fn aa_time(t: Option<crate::aa::Timestamp>) -> Option<std::time::SystemTime> {
+    let t = t?;
+    let d = std::time::Duration::new(t.secs.unsigned_abs(), t.nanos);
+    if t.secs >= 0 {
+        std::time::UNIX_EPOCH.checked_add(d)
+    } else {
+        std::time::UNIX_EPOCH.checked_sub(d)
+    }
+}
+
+/// The content digest the archive carries for an entry, if any: (field, expected bytes).
+fn aa_digest(e: &crate::aa::Entry) -> Option<(&str, &[u8])> {
+    e.fields.iter().find_map(|f| match &f.value {
+        crate::aa::Value::Hash(h) if matches!(f.name.as_str(), "SH1" | "SH2" | "SH3" | "SH5") => Some((f.name.as_str(), h.as_slice())),
+        _ => None,
+    })
+}
+
+enum ArchiveHash {
+    Sha1(sha1::Sha1),
+    Sha256(sha2::Sha256),
+    Sha384(sha2::Sha384),
+    Sha512(sha2::Sha512),
+}
+
+impl ArchiveHash {
+    fn new(field: &str) -> Option<Self> {
+        Some(match field {
+            "SH1" => ArchiveHash::Sha1(sha1::Sha1::new()),
+            "SH2" => ArchiveHash::Sha256(sha2::Sha256::new()),
+            "SH3" => ArchiveHash::Sha384(sha2::Sha384::new()),
+            "SH5" => ArchiveHash::Sha512(sha2::Sha512::new()),
+            _ => return None,
+        })
+    }
+    fn update(&mut self, b: &[u8]) {
+        match self {
+            ArchiveHash::Sha1(h) => h.update(b),
+            ArchiveHash::Sha256(h) => h.update(b),
+            ArchiveHash::Sha384(h) => h.update(b),
+            ArchiveHash::Sha512(h) => h.update(b),
+        }
+    }
+    fn finish(self) -> Vec<u8> {
+        match self {
+            ArchiveHash::Sha1(h) => h.finalize().to_vec(),
+            ArchiveHash::Sha256(h) => h.finalize().to_vec(),
+            ArchiveHash::Sha384(h) => h.finalize().to_vec(),
+            ArchiveHash::Sha512(h) => h.finalize().to_vec(),
+        }
+    }
+}
+
+/// Writes an Apple Archive stream (the system payload of an installer) under `out` with the layout
+/// and meta rows of [`write_tree`]. `filter` keeps only paths under its prefixes (the whole stream is
+/// still read). `links` makes the extra names of hard-linked files. When an entry carries a content
+/// digest it is checked; a mismatch is an error, or counted in `failed` with `keep_going`.
+pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, filter: &Filter, links: &HardLinks, keep_going: bool) -> Result<TreeReport> {
+    use crate::aa::Kind;
+    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    meta.write_all(META_HEADER.as_bytes())?;
+    let mut rep = TreeReport::default();
+    // (path, mode, mtime, depth)
+    let mut dirs: Vec<(PathBuf, u16, Option<std::time::SystemTime>, usize)> = Vec::new();
+    let mut last = std::time::Instant::now();
+    let mut rd = crate::aa::Reader::new(r);
+    let mut buf = vec![0u8; 1 << 20];
+    while let Some(e) = rd.next_entry()? {
+        let path = e.path.trim_start_matches("./").trim_start_matches('/').trim_end_matches('/').to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let rel = format!("/{path}");
+        let mode = e.mode.unwrap_or(0) as u16;
+        let (uid, gid, flags) = (e.uid.unwrap_or(0), e.gid.unwrap_or(0), e.flags.unwrap_or(0) as u32);
+        let dest = out.join(&path);
+        let mkparent = |d: &Path| -> Result<()> {
+            match d.parent() {
+                Some(p) => std::fs::create_dir_all(p).with_context(|| format!("creating {}", p.display())),
+                None => Ok(()),
+            }
+        };
+        let clear = |d: &Path| {
+            if d.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+                let _ = std::fs::remove_file(d);
+            }
+        };
+        match e.kind {
+            Kind::Dir => {
+                if !(filter.under(&path) || filter.ancestor(&path)) {
+                    continue;
+                }
+                std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
+                let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
+                rep.dirs += 1;
+                dirs.push((dest, mode, aa_time(e.mtime), path.matches('/').count()));
+                writeln!(meta, "{}", meta_row(&rel, 'd', mode, uid, gid, flags, 0, "", "", &x))?;
+            }
+            Kind::Symlink => {
+                if !filter.under(&path) {
+                    continue;
+                }
+                let target = e.link.clone().ok_or_else(|| anyhow!("{path}: symlink without a target"))?;
+                mkparent(&dest)?;
+                clear(&dest);
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&target, &dest).with_context(|| format!("creating link {}", dest.display()))?;
+                let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
+                rep.symlinks += 1;
+                writeln!(meta, "{}", meta_row(&rel, 'l', mode, uid, gid, flags, 0, "", &target, &x))?;
+            }
+            Kind::File => {
+                // every wanted name of this file: its own path, then the hard links
+                let mut names: Vec<&str> = Vec::new();
+                if filter.under(&path) {
+                    names.push(&path);
+                }
+                for l in links.get(&path).into_iter().flatten() {
+                    if filter.under(l) {
+                        names.push(l);
+                    }
+                }
+                if names.is_empty() {
+                    continue;
+                }
+                let first = out.join(names[0]);
+                mkparent(&first)?;
+                clear(&first);
+                let f = std::fs::File::create(&first).with_context(|| format!("creating {}", first.display()))?;
+                let mut w = std::io::BufWriter::with_capacity(4 << 20, f);
+                let mut h = sha2::Sha256::new();
+                let digest = aa_digest(&e);
+                let mut ah = digest.and_then(|(n, _)| ArchiveHash::new(n));
+                let res = (|| -> Result<u64> {
+                    let mut n = 0u64;
+                    loop {
+                        let k = std::io::Read::read(&mut rd, &mut buf)?;
+                        if k == 0 {
+                            break;
+                        }
+                        w.write_all(&buf[..k])?;
+                        h.update(&buf[..k]);
+                        if let Some(a) = ah.as_mut() {
+                            a.update(&buf[..k]);
+                        }
+                        n += k as u64;
+                    }
+                    w.flush()?;
+                    if n != e.data_len {
+                        bail!("wrote {n} of {} bytes", e.data_len);
+                    }
+                    if let (Some(a), Some((name, want))) = (ah.take(), digest) {
+                        if a.finish() != want {
+                            bail!("{name} digest in the archive does not match the data");
+                        }
+                    }
+                    Ok(n)
+                })();
+                let x: Vec<String> = rd.xattrs()?.iter().map(|x| x.name.clone()).collect();
+                let sha = match res {
+                    Ok(n) => {
+                        rep.files += 1;
+                        rep.bytes += n;
+                        if digest.is_some() {
+                            rep.verified += 1;
+                        }
+                        hash::hex(&h.finalize())
+                    }
+                    Err(err) if keep_going => {
+                        rep.failed += 1;
+                        format!("FAILED:{}", esc(&format!("{err:#}")))
+                    }
+                    Err(err) => return Err(err.context(format!("extracting {path}"))),
+                };
+                if let Ok(f) = w.into_inner() {
+                    if let Some(t) = aa_time(e.mtime) {
+                        let _ = f.set_modified(t);
+                    }
+                }
+                #[cfg(unix)]
+                set_mode(&first, mode);
+                writeln!(meta, "{}", meta_row(&format!("/{}", names[0]), 'f', mode, uid, gid, flags, e.data_len, &sha, "", &x))?;
+                for l in &names[1..] {
+                    let d = out.join(l);
+                    mkparent(&d)?;
+                    clear(&d);
+                    if std::fs::hard_link(&first, &d).is_err() {
+                        std::fs::copy(&first, &d).with_context(|| format!("copying {} to {}", first.display(), d.display()))?;
+                    }
+                    rep.hardlinks += 1;
+                    writeln!(meta, "{}", meta_row(&format!("/{l}"), 'h', mode, uid, gid, flags, e.data_len, "", &format!("/{}", names[0]), &x))?;
+                }
+                if last.elapsed() > std::time::Duration::from_secs(2) {
+                    eprint!("\r  {} files {:.2} GB   ", rep.files, rep.bytes as f64 / 1e9);
+                    last = std::time::Instant::now();
+                }
+            }
+            Kind::Metadata => {}
+            k => {
+                if filter.under(&path) {
+                    writeln!(meta, "{}", meta_row(&rel, '?', mode, uid, gid, flags, 0, "", &format!("{k:?}"), &[]))?;
+                }
+            }
+        }
+    }
+    meta.flush()?;
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.3));
+    for (p, mode, mtime, _) in &dirs {
+        if let (Some(t), Ok(f)) = (mtime, std::fs::File::open(p)) {
+            let _ = f.set_modified(*t);
+        }
+        #[cfg(unix)]
+        set_mode(p, *mode);
+        let _ = (p, mode);
+    }
+    eprintln!("\r  {} files, {} dirs, {} symlinks, {} hard links, {:.2} GB, {} digests checked, {} failed", rep.files, rep.dirs, rep.symlinks, rep.hardlinks, rep.bytes as f64 / 1e9, rep.verified, rep.failed);
+    Ok(rep)
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ExtractOpts {
     /// Subset of "system", "cryptex-os", "cryptex-rosetta"; empty means all three.
@@ -283,6 +549,8 @@ pub struct ExtractOpts {
     pub systemos: Option<String>,
     /// Print the component to member mapping and stop.
     pub plan: bool,
+    /// Installer sources: only paths under these prefixes (relative to the volume root) are written.
+    pub filter: Vec<String>,
 }
 
 const PARTS: [(&str, &str); 3] = [("system", "OS"), ("cryptex-os", "Cryptex1,SystemOS"), ("cryptex-rosetta", "Cryptex1,RosettaOS")];
@@ -429,12 +697,119 @@ fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool) -> R
     Ok((name, snapshot, rep))
 }
 
-/// Turns an IPSW (local or http) or one APFS image into plain directory trees under `out`.
+/// The system volume of an installer (InstallAssistant.pkg, SharedSupport.dmg or Install macOS .app,
+/// local or http): `AssetData/payloadv2/payload.NNN` of the asset zip, in order, are pbzx/pbzm streams
+/// that join into one Apple Archive.
+fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartResult, Option<String>, Option<String>)> {
+    require_empty(&out.join("system"))?;
+    let hfs = shared_support_hfs(src)?;
+    let (zname, zf) = asset_zip(&hfs)?;
+    let zip_file: Src = Arc::new(zf);
+    let z = zip::Zip::open(&*zip_file).with_context(|| format!("reading {zname}"))?;
+    const PREFIX: &str = "AssetData/payloadv2/payload.";
+    let mut payloads: Vec<(u32, &zip::Entry)> = z.entries.iter().filter_map(|e| Some((e.name.strip_prefix(PREFIX)?.parse::<u32>().ok()?, e))).collect();
+    payloads.sort_by_key(|p| p.0);
+    if payloads.is_empty() {
+        bail!("no {PREFIX}NNN in {zname}");
+    }
+    if let Some(i) = payloads.iter().enumerate().position(|(i, p)| p.0 as usize != i) {
+        bail!("{PREFIX}NNN members are not numbered 0..{}: {} comes at position {i}", payloads.len() - 1, payloads[i].0);
+    }
+    // payload_chunks.txt: `index: decoded bytes` per payload member
+    let chunks: Vec<u64> = match z.find("AssetData/payloadv2/payload_chunks.txt") {
+        Some(_) => {
+            let t = String::from_utf8(z.read("AssetData/payloadv2/payload_chunks.txt")?).context("payload_chunks.txt is not utf-8")?;
+            let mut v = Vec::new();
+            for l in t.lines().filter(|l| !l.trim().is_empty()) {
+                let (i, n) = l.split_once(':').ok_or_else(|| anyhow!("payload_chunks.txt: bad line {l:?}"))?;
+                if i.trim().parse::<usize>().ok() != Some(v.len()) {
+                    bail!("payload_chunks.txt: expected chunk {}, found {l:?}", v.len());
+                }
+                v.push(n.trim().parse::<u64>().with_context(|| format!("payload_chunks.txt: {l:?}"))?);
+            }
+            v
+        }
+        None => Vec::new(),
+    };
+    if !chunks.is_empty() && chunks.len() != payloads.len() {
+        bail!("payload_chunks.txt lists {} chunks, the asset zip has {} payload members", chunks.len(), payloads.len());
+    }
+    let links = match z.find("AssetData/payloadv2/links.txt") {
+        Some(_) => parse_links(&String::from_utf8(z.read("AssetData/payloadv2/links.txt")?).context("links.txt is not utf-8")?)?,
+        None => HardLinks::new(),
+    };
+    let total: u64 = payloads.iter().map(|p| p.1.csize).sum();
+    eprintln!("system: {} payload members, {:.2} GB, {} hard link groups", payloads.len(), total as f64 / 1e9, links.len());
+    let mut pending = std::collections::VecDeque::new();
+    for (_, e) in &payloads {
+        let start = z.data_offset(e)?;
+        let raw = std::io::BufReader::with_capacity(4 << 20, crate::tahoe::ArcCursor { r: zip_file.clone(), pos: start, end: start + e.csize });
+        let r: Box<dyn std::io::Read + Send> = match e.method {
+            0 => Box::new(raw),
+            8 => Box::new(flate2::read::DeflateDecoder::new(raw)),
+            m => bail!("unsupported zip method {m} for {}", e.name),
+        };
+        pending.push_back((e.name.clone(), r));
+    }
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let chain = crate::tahoe::Chain::new(pending, threads);
+    let sizes = chain.sizes();
+    std::fs::create_dir_all(out)?;
+    let filter = Filter::new(&opts.filter);
+    let t = std::time::Instant::now();
+    let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join("system.tsv"))?);
+    let rep = write_aa_tree(std::io::BufReader::with_capacity(1 << 20, chain), &out.join("system"), &mut meta, &filter, &links, opts.keep_going)?;
+    meta.flush()?;
+    let secs = t.elapsed().as_secs_f64();
+    eprintln!("system: done in {secs:.0}s, {:.1} MB/s of installer payload", total as f64 / 1e6 / secs.max(0.001));
+    // every payload member must have been read to its end and decode to the size payload_chunks.txt says
+    let got = sizes.lock().unwrap().clone();
+    if got.len() != payloads.len() {
+        bail!("only {} of {} payload members were read to the end", got.len(), payloads.len());
+    }
+    // payload_chunks.txt (500 MiB pieces, 14.39 GB in all for 26C5056a) does not match the decoded stream (21.87 GB),
+    // so it only cross-checks the member count above
+    let decoded: u64 = got.iter().map(|g| g.1).sum();
+    eprintln!("system: all {} payload members read to the end, {decoded} bytes decoded", got.len());
+    // the build: the volume's own SystemVersion.plist when it was written, else the installer's boot manifest
+    let (mut build, mut version) = (None, None);
+    if let Ok(text) = std::fs::read_to_string(out.join("system/System/Library/CoreServices/SystemVersion.plist")) {
+        if let Ok(p) = plist::parse(&text) {
+            build = p.get("ProductBuildVersion").and_then(plist::Value::as_str).map(str::to_string);
+            version = p.get("ProductVersion").and_then(plist::Value::as_str).map(str::to_string);
+        }
+    }
+    if build.is_none() {
+        if let Ok(b) = z.read("AssetData/Restore/BootabilityBundle/Restore/BuildManifest.plist") {
+            if let Ok(m) = manifest::parse(&b) {
+                build = Some(m.build);
+                version = Some(m.version);
+            }
+        }
+    }
+    Ok((PartResult { part: "system".into(), comp: None, member: Some(format!("{zname}:{PREFIX}NNN")), volume: String::new(), snapshot: None, rep }, build, version))
+}
+
+/// Turns an IPSW (local or http), an installer or one APFS image into plain directory trees under `out`.
 pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
     let work = opts.work.clone().unwrap_or_else(|| out.join(".work"));
-    let kind_err = "macOS 27 installers (InstallAssistant.pkg, SharedSupport.dmg, Install macOS .app) carry the system as pbzm/LZRAVEN payloads and the cryptexes as RIDIFF10 image patches, which m27-extract does not decode yet; use the IPSW instead";
+    let installer = || -> Result<()> {
+        let bad: Vec<&String> = opts.parts.iter().filter(|p| *p != "system").collect();
+        for p in &opts.parts {
+            component(p)?;
+        }
+        if !bad.is_empty() {
+            bail!("installer sources carry the cryptexes ({}) as RIDIFF10 image patches, which m27-extract does not apply yet; only --parts system works from an installer, use the IPSW for the cryptexes", bad.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        if opts.parts.is_empty() {
+            eprintln!("installer source: extracting only the system part (the cryptexes need RIDIFF10 patches, not supported yet)");
+        }
+        Ok(())
+    };
     if Path::new(src).is_dir() {
-        bail!("{kind_err}");
+        installer()?;
+        let (r, build, version) = installer_system(src, out, opts)?;
+        return finish(src, out, vec![r], build, version);
     }
     let s = open_any(src)?;
     let mut magic = [0u8; 36];
@@ -453,7 +828,11 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
     let parts = if opts.parts.is_empty() { all } else { opts.parts.clone() };
 
     if &magic[..4] == b"xar!" || is_udif {
-        bail!("{kind_err}");
+        installer()?;
+        let (r, b, v) = installer_system(src, out, opts)?;
+        results.push(r);
+        build = b;
+        version = v;
     } else if &magic[..4] == b"AEA1" || &magic[32..36] == b"NXSB" {
         let part = image_part()?;
         require_empty(&out.join(&part))?;
@@ -514,13 +893,18 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
             results.push(PartResult { part: p.part.clone(), comp: Some(p.comp), member: Some(p.member.clone()), volume, snapshot, rep });
         }
     }
+    finish(src, out, results, build, version)
+}
+
+/// Writes `m27-extract.json`, keeping the entries of parts from earlier runs into the same directory.
+fn finish(src: &str, out: &Path, results: Vec<PartResult>, build: Option<String>, version: Option<String>) -> Result<()> {
     let parts_json: Vec<serde_json::Value> = results
         .iter()
         .map(|r| {
             serde_json::json!({
                 "part": r.part, "component": r.comp, "member": r.member, "volume": r.volume, "snapshot": r.snapshot,
                 "files": r.rep.files, "dirs": r.rep.dirs, "symlinks": r.rep.symlinks, "hardlinks": r.rep.hardlinks,
-                "bytes": r.rep.bytes, "failed": r.rep.failed,
+                "bytes": r.rep.bytes, "failed": r.rep.failed, "verified": r.rep.verified,
             })
         })
         .collect();
@@ -538,6 +922,7 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
     std::fs::write(&jpath, serde_json::to_string_pretty(&doc)?)?;
     Ok(())
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -558,5 +943,166 @@ mod tests {
         assert_eq!(c, vec![("a.aea".to_string(), 2), ("b.aea".to_string(), 3)]);
         assert_eq!(most_common(&["x", "y"]).unwrap().0, "x");
         assert!(most_common(&[]).is_none());
+    }
+
+    /// One Apple Archive entry: `fields` are (name, type char, value bytes), `blobs` follow the header in field order.
+    fn aa_entry(fields: &[(&str, u8, Vec<u8>)], blobs: &[&[u8]]) -> Vec<u8> {
+        let mut h = Vec::new();
+        for (n, t, v) in fields {
+            h.extend_from_slice(n.as_bytes());
+            h.push(*t);
+            h.extend_from_slice(v);
+        }
+        let mut o = b"AA01".to_vec();
+        o.extend_from_slice(&((h.len() + 6) as u16).to_le_bytes());
+        o.extend(h);
+        for b in blobs {
+            o.extend_from_slice(b);
+        }
+        o
+    }
+
+    fn s(v: &str) -> Vec<u8> {
+        let mut o = (v.len() as u16).to_le_bytes().to_vec();
+        o.extend_from_slice(v.as_bytes());
+        o
+    }
+
+    fn common(ty: u8, path: &str, mode: u16, gid: u8) -> Vec<(&'static str, u8, Vec<u8>)> {
+        vec![
+            ("TYP", b'1', vec![ty]),
+            ("PAT", b'P', s(path)),
+            ("UID", b'1', vec![0]),
+            ("GID", b'1', vec![gid]),
+            ("MOD", b'2', mode.to_le_bytes().to_vec()),
+            ("FLG", b'4', 0x20u32.to_le_bytes().to_vec()),
+            ("MTM", b'T', [1_700_000_000i64.to_le_bytes().to_vec(), 5u32.to_le_bytes().to_vec()].concat()),
+        ]
+    }
+
+    fn file_entry(path: &str, data: &[u8], sha: Option<[u8; 32]>, xattr: Option<&str>) -> Vec<u8> {
+        let mut f = common(b'F', path, 0o755, 80);
+        f.push(("DAT", b'B', (data.len() as u32).to_le_bytes().to_vec()));
+        let mut blobs: Vec<Vec<u8>> = vec![data.to_vec()];
+        if let Some(n) = xattr {
+            let mut rec = ((4 + n.len() + 1 + 3) as u32).to_le_bytes().to_vec();
+            rec.extend_from_slice(n.as_bytes());
+            rec.push(0);
+            rec.extend_from_slice(b"val");
+            f.push(("XAT", b'B', (rec.len() as u32).to_le_bytes().to_vec()));
+            blobs.push(rec);
+        }
+        if let Some(h) = sha {
+            f.push(("SH2", b'H', h.to_vec()));
+        }
+        aa_entry(&f, &blobs.iter().map(|b| b.as_slice()).collect::<Vec<_>>())
+    }
+
+    fn sample_archive(bad_digest: bool) -> Vec<u8> {
+        let sha = |d: &[u8]| -> [u8; 32] { sha2::Sha256::digest(d).into() };
+        let mut a = Vec::new();
+        a.extend(aa_entry(&common(b'D', "", 0o755, 0), &[]));
+        a.extend(aa_entry(&common(b'D', "usr", 0o755, 0), &[]));
+        a.extend(aa_entry(&common(b'D', "usr/bin", 0o555, 0), &[]));
+        a.extend(file_entry("usr/bin/tool", b"hello", Some(if bad_digest { sha(b"other") } else { sha(b"hello") }), Some("com.apple.test")));
+        a.extend(file_entry("usr/bin/empty", b"", None, None));
+        let mut l = common(b'L', "usr/bin/link", 0o755, 0);
+        l.insert(2, ("LNK", b'P', s("tool")));
+        a.extend(aa_entry(&l, &[]));
+        a.extend(aa_entry(&common(b'D', "var", 0o755, 0), &[]));
+        a.extend(file_entry("var/other", b"x", None, None));
+        a
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("m27-aa-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn rows(tsv: &[u8]) -> Vec<Vec<String>> {
+        String::from_utf8(tsv.to_vec()).unwrap().lines().skip(1).map(|l| l.split('\t').map(str::to_string).collect()).collect()
+    }
+
+    #[test]
+    fn aa_tree_layout_meta_links_and_digest() {
+        let out = tmp("tree");
+        let mut links = HardLinks::new();
+        links.insert("usr/bin/tool".into(), vec!["usr/bin/tool2".into(), "var/tool3".into()]);
+        let mut meta = Vec::new();
+        let rep = write_aa_tree(&sample_archive(false)[..], &out, &mut meta, &Filter::default(), &links, false).unwrap();
+        assert_eq!((rep.files, rep.dirs, rep.symlinks, rep.hardlinks, rep.bytes, rep.verified, rep.failed), (3, 3, 1, 2, 6, 1, 0));
+        assert_eq!(std::fs::read(out.join("usr/bin/tool")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(out.join("usr/bin/tool2")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(out.join("var/tool3")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(out.join("usr/bin/empty")).unwrap(), b"");
+        let r = rows(&meta);
+        let by = |p: &str| r.iter().find(|x| x[0] == p).unwrap_or_else(|| panic!("no row for {p}")).clone();
+        let sha_hello = hash::hex(&sha2::Sha256::digest(b"hello"));
+        assert_eq!(by("/usr/bin/tool"), ["/usr/bin/tool", "f", "755", "0", "80", "20", "5", &sha_hello, "", "com.apple.test"]);
+        assert_eq!(by("/usr/bin/tool2"), ["/usr/bin/tool2", "h", "755", "0", "80", "20", "5", "", "/usr/bin/tool", "com.apple.test"]);
+        assert_eq!(by("/var/tool3")[1], "h");
+        assert_eq!(by("/usr/bin")[1..4], ["d", "555", "0"]);
+        assert_eq!(by("/usr/bin/link")[1], "l");
+        assert_eq!(by("/usr/bin/link")[8], "tool");
+        assert_eq!(r.len(), 3 + 3 + 1 + 2, "dirs, files, link, hard links; the root has no row");
+        assert_eq!(std::fs::metadata(out.join("usr/bin/tool")).unwrap().modified().unwrap(), std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 5));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            assert_eq!(std::fs::read_link(out.join("usr/bin/link")).unwrap().to_str(), Some("tool"));
+            assert_eq!(std::fs::metadata(out.join("usr/bin/tool")).unwrap().ino(), std::fs::metadata(out.join("usr/bin/tool2")).unwrap().ino());
+            // folders get their modes last, so the files in a 0555 folder could be written
+            assert_eq!(std::fs::metadata(out.join("usr/bin")).unwrap().permissions().mode() & 0o7777, 0o555);
+            let _ = std::fs::set_permissions(out.join("usr/bin"), std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn aa_tree_digest_mismatch() {
+        let out = tmp("digest");
+        let err = write_aa_tree(&sample_archive(true)[..], &out, &mut Vec::new(), &Filter::default(), &HardLinks::new(), false).unwrap_err();
+        assert!(format!("{err:#}").contains("SH2 digest"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&out);
+        let mut meta = Vec::new();
+        let rep = write_aa_tree(&sample_archive(true)[..], &out, &mut meta, &Filter::default(), &HardLinks::new(), true).unwrap();
+        assert_eq!((rep.failed, rep.files, rep.verified), (1, 2, 0));
+        assert!(rows(&meta).iter().any(|x| x[0] == "/usr/bin/tool" && x[7].starts_with("FAILED:")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(out.join("usr/bin"), std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn aa_tree_filter() {
+        let out = tmp("filter");
+        let mut links = HardLinks::new();
+        links.insert("usr/bin/tool".into(), vec!["var/tool3".into()]);
+        let mut meta = Vec::new();
+        // var/tool3 is wanted but its data sits at an unwanted path: it becomes the file
+        write_aa_tree(&sample_archive(false)[..], &out, &mut meta, &Filter::new(&["var/tool3,usr/bin/empty".into(), "/usr/bin/link/".into()]), &links, false).unwrap();
+        let r = rows(&meta);
+        let names: Vec<&str> = r.iter().map(|x| x[0].as_str()).collect();
+        assert_eq!(names, ["/usr", "/usr/bin", "/var/tool3", "/usr/bin/empty", "/usr/bin/link", "/var"]);
+        assert_eq!(r[2][1], "f");
+        assert_eq!(std::fs::read(out.join("var/tool3")).unwrap(), b"hello");
+        assert!(!out.join("usr/bin/tool").exists() && !out.join("var/other").exists());
+        // prefixes match whole path components
+        assert!(Filter::new(&["usr/bin".into()]).under("usr/bin/x") && !Filter::new(&["usr/bin".into()]).under("usr/binx"));
+        assert!(Filter::new(&["/".into()]).under("anything"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn links_txt() {
+        let l = parse_links("=a/x\n+b/x\n+c/x\n=a/y\n+b/y\n").unwrap();
+        assert_eq!(l["a/x"], ["b/x", "c/x"]);
+        assert_eq!(l["a/y"], ["b/y"]);
+        assert!(parse_links("+b\n").is_err());
+        assert!(parse_links("zz\n").is_err());
     }
 }
