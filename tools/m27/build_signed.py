@@ -6,6 +6,7 @@ entitlements (the changed bytes no longer match Apple's page hashes and the kern
     has no DSMOS kext to register a text crypter and load_segment fails the exec with LOAD_FAILURE"""
 import os, io, stat, struct, subprocess, sys, tarfile, tempfile
 import machox
+from build_root import aot_targets
 
 W = os.path.dirname(os.path.abspath(__file__))
 D = os.environ.get('M27_DATA', W)  # data dir: tahoe_x86*, exports_all.txt, dsmos, build.log (pipeline sets it)
@@ -61,6 +62,7 @@ def main():
     tf = tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT)
     n = bad = 0
     tmp = tempfile.mkdtemp()
+    aot = aot_targets()  # m27aot builds these; no Tahoe stand-in
     for src in SRCS:
         for dirpath, _d, files in os.walk(src):
             for fn in files:
@@ -82,6 +84,8 @@ def main():
                     continue
                 rel = os.path.relpath(a, src)
                 dst = rel[len(TPL):] if rel.startswith(TPL) else rel
+                if dst in aot:
+                    continue
                 # read the identifier and entitlements from Apple's signature before weakening: once the
                 # bytes change the signature no longer validates and codesign cannot preserve them
                 ident, ents = identity(t, tmp)

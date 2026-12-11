@@ -1,0 +1,28 @@
+# The 27.3 arm64e binaries recompiled to x86_64 by m27aot (40-aot.sh, 40-aot-portable.sh), one root-relative path
+# per line. build_root.py, build_overlay.py and build_signed.py put no Tahoe stand-in at these paths: guest/apply.sh
+# installs the m27aot build there. Converting a stand-in (../NO_TAHOE.md) means adding its path here.
+System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
+System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents
+System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager
+System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
+# NO_TAHOE 1: the WindowServer launcher (main() -> SLXServer; SkyLight itself is the Rosetta x86 cache's). 27.3's own
+# __info_plist already lists the BKTouch services fix21 added to the Tahoe one.
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
+# NO_TAHOE 2: logind; fix74 (27 session entitlements on the Tahoe binary) gone, the build carries 27.3's own
+System/Library/CoreServices/logind
+# NO_TAHOE 3: diskarbitrationd; fix88 (27-ordered MIG routine table patched into the Tahoe binary) gone, 27.3's has it
+usr/libexec/diskarbitrationd
+# NO_TAHOE 4: nsurlsessiond; fix273ns (5 NSURLSessionConfiguration selectors 27.3 removed, sent as nil) gone
+usr/libexec/nsurlsessiond
+# NO_TAHOE 5: rapportd; fix273rp (reply-block arity cave at 3 call sites) gone
+usr/libexec/rapportd
+# NO_TAHOE 6: parsecd; fix273pc (DeviceContextUtil Swift import remap) gone
+System/Library/PrivateFrameworks/CoreParsec.framework/parsecd
+# NO_TAHOE 7: init_featureflags; fix273c's exit-0 wrapper stays, around the 27.3 build
+usr/libexec/init_featureflags
+# NO_TAHOE 8: ControlCenter; fix273cc (5 imports 27.3 dropped, remapped in the Tahoe binary) gone
+System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter

@@ -49,7 +49,7 @@ log "kext overrides"
 rm -rf "$S/ext_ovr"
 python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
 # AppleAHCIPort also matches Intel SATA controllers in RAID mode (8086:2822/2826/282a), common on real PCs
-python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDKT/Extensions/AppleAHCIPort.kext" >/dev/null
+python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
 # ---- 3. AnathemaAccel (built in a copy so the repo stays clean)
 log "AnathemaAccel"
@@ -87,16 +87,18 @@ fi
 # needs gen_usbhost_override.py so 27's usbaudiod can allocate its stream buffers. Proven in QEMU (usb-audio on a
 # USB2 port below 8: the xHCI driver only makes 15 ports): afplay output reaches the host. No HDA (onboard) driver.
 if [ "${M27_AUDIO:-0}" = 1 ]; then
-  python3 -I "$P/gen_usbhost_override.py" "$S/ext_ovr/IOUSBHostFamily.kext" "$KDKT/Extensions/IOUSBHostFamily.kext" >/dev/null
+  python3 -I "$P/gen_usbhost_override.py" "$S/ext_ovr/IOUSBHostFamily.kext" "$KDK273/Extensions/IOUSBHostFamily.kext" >/dev/null
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
+# 27.3's own x86_64 kexts (26C5056a) win; the Tahoe KDK (25G342) is only a fallback, for the 9 Intel platform kexts
+# 27.3 no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM,
+# AppleBusPowerController, hfs.encodings). Before 2026-12-10 the Tahoe dir came first and 70 of 78 kexts were Tahoe's.
+# See ../NO_TAHOE.md.
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
-  --ext "$S/ext_ana" --ext "$KDKT/Extensions" --ext "$KDK273/Extensions" \
-  --prefer-last com.apple.kec.corecrypto --prefer-last com.apple.kec.Compression --prefer-last com.apple.kec.pthread --prefer-last com.apple.kec.Libm \
-  --prefer-last com.apple.kec.AppleEncryptedArchive --prefer-last com.apple.kec.XrtHostedXnu --prefer-last com.apple.security.AppleImage4 \
+  --ext "$S/ext_ana" --ext "$KDK273/Extensions" --ext "$KDKT/Extensions" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \

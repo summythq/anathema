@@ -1,0 +1,110 @@
+# No Tahoe: every Tahoe binary in the 27.3 root, and how each one goes
+
+Goal: the 27.3 root and stick contain zero Tahoe (26.x) code. Every x86_64 executable, dylib, bundle, appex and kext
+must be either 27.3's own x86_64 code (the Rosetta x86 shared cache, the 26C5056a KDK kernel and kexts, the few
+universal binaries 27.3 still ships) or 27.3's own arm64e code recompiled to x86_64 by m27aot (`tools/m27/aot`).
+
+Audit made 2026-12-10 on the 27.3 (26C5056a) arm64e Mac, from the pipeline work dir of the last full run
+(`build_root.log`, `tahoe_x86`, `tahoe_x86b`) and a fresh m27aot batch over every stand-in
+(`tools/m27/aot/batch_standins.py`, `ORDER=size`). The per-file table is `no_tahoe_inventory.tsv`, made by
+`no_tahoe_inventory.py` (rerun it after a pipeline or m27aot change). Nothing here has been booted since the audit:
+debian-lan was off the network, so every conversion below is build-verified only.
+
+## 1. Where Tahoe came in
+
+| Source | What | Count |
+|---|---|---|
+| `build_root.py` (step 30, main tar) | every arm64e-only Mach-O on this Mac replaced by the Tahoe x86_64 build of the same path (`tahoe_x86/`), missing imports weakened | 574 binaries (436 imports weakened) |
+| `build_overlay.py` (step 30, overlay tar) | the second stand-in batch (`tahoe_x86b/`): 497 Mach-O, 437 of them paths the main tar doesn't have, plus 13 Tahoe copies of template config files this Mac can't read (`private/etc/sudoers`, `master.passwd`, `aliases.db`, `SystemPolicy` ...) | 437 binaries, 13 data files |
+| `build_signed.py` (step 30, signed tar) | 154 of the above re-signed ad hoc after weakening or DSMOS decryption (loginwindow, SystemUIServer, mds) | (subset) |
+| `gen_standin_fixes.py` (step 50, payload `bin/`) | 7 stand-ins patched beyond weak imports: WindowServer (fix21+fix61), logind (fix74), diskarbitrationd (fix88), ControlCenter (fix273cc), nsurlsessiond (fix273ns), parsecd (fix273pc), rapportd (fix273rp) | 7 (subset) |
+| `guest/apply.sh` | the 7 above installed from `$W/bin`; init_featureflags wrapped (fix273c); modelmanagerd and 7 fix273dd agents disabled because their Tahoe stand-ins crash-loop | (subset) |
+| `70-stick.sh`, `70-stick-portable.sh`, `anathema-setup` (kernel collection) | `kcbuild` takes a bundle id from the first `--ext` dir that has it, and the Tahoe KDK 25G342 was listed before 26C5056a: 70 of the 78 kexts were Tahoe's, including every `com.apple.kpi.*` pseudo-kext, apfs, IOPCIFamily, IOHIDFamily, USB, NVMe and AHCI; 5 of the 8 entitlement-shim overrides were made from Tahoe kexts too | 70 kexts |
+| `usb/fix-usb/pay/apply.sh` | installer scripts and plists only | 0 |
+| `mk_helper_stick.sh` | the install helper is a Tahoe recovery boot (26B131 kernel, 25G342 kexts). It never lands in the root; it goes away when the pipeline writes the root without a helper guest (the apfs-writer session) | helper only |
+
+Total in the root before this work: 1,011 Tahoe x86_64 binaries, 13 Tahoe data files, 70 Tahoe kexts.
+Not Tahoe but missing: 611 arm64e-only Mach-O with no Tahoe build are dropped (`dropped_all.txt`); 27.3 has them, so
+they are m27aot candidates too, after this list.
+
+## 2. Findings that change the plan
+
+- **WindowServer is easy, not the hardest.** The stand-in was only the 208 KB launcher (`main()` calls `SLXServer`).
+  SkyLight, the compositor itself, already comes from 27.3's own Rosetta x86 shared cache. 27.3's arm64e launcher
+  recompiles in 0.5 s, and its own `__info_plist` already lists the BKTouch services fix21 patched into Tahoe's.
+- **m27aot builds almost all of it.** Of the 1,072 stand-in paths in both trees, 1,064 build with no instruction lifted
+  as a trap, 3 build with traps and 5 are skipped (below): 2.8 GB of x86_64 output, about an hour on this Mac with 3
+  builds in parallel. Compile coverage is not the problem; runtime
+  behaviour is: before today only 8 m27aot builds had ever run on the 27.3 root.
+- **Most patches exist only because Tahoe is not 27.3.** fix21/61, fix74, fix88, fix273cc/ns/pc/rp, the fix273dd job
+  disables and the 436+ weakened imports all paper over Tahoe-vs-27.3 API drift. 27.3's own code has none of that drift,
+  so each conversion deletes its patch instead of porting it.
+- **9 kexts have no 27.3 x86 build at all.** 27.3 dropped the Intel platform kexts: AppleACPIPlatform, AppleAPIC,
+  AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM, AppleBusPowerController, hfs.encodings. They have no
+  arm64e counterpart either (Apple silicon uses a different platform stack), so m27aot can't make them. Zero Tahoe in
+  the kernel collection needs anathema-written replacements for these 9, or an explicit exception. This needs a
+  decision from aiyan.
+- **5 stand-ins have no readable 27.3 original on this Mac**: `usr/bin/sudo`, `usr/sbin/visudo`,
+  `usr/libexec/security_authtrampoline`, `usr/sbin/cupsd` (setuid or root-only, not readable as a user) and
+  `usr/lib/dyld`. The first four need the 27.3 inputs extractor (they are in the 27.3 installer payload). dyld is not a
+  stand-in in practice: 27.3's x86_64 dyld comes from the Rosetta cryptex.
+- **DSMOS decryption goes away with conversion.** build_signed.py decrypts the Tahoe loginwindow, SystemUIServer and mds
+  ("Dont Steal Mac OS X" segments). 27.3's arm64e builds of those have no protected segments.
+
+## 3. Conversions done (build-verified, not booted)
+
+Each is one commit; m27aot carries the original's identifier and entitlements.
+
+| # | What | Patch removed | Verified |
+|---|---|---|---|
+| KC | 27.3 KDK first, Tahoe KDK only as fallback (python stick scripts and `anathema-setup`), all overrides from 27.3, apfs AKS-wait patch moved to 27.3's apfs (same bytes at `AKS_service+0xbd`) | `--prefer-last` list | kcbuild links 79 kexts (60 with code), same 3 expected AMFI unresolved symbols; 69 from 27.3, 9 Tahoe (the Intel platform set), 1 anathema; `cargo test -p anathema-setup --test kernel_files` passes |
+| 1 | WindowServer launcher | fix21 + fix61 | 0.5 s, BKTouch services present, entitlements equal |
+| 2 | logind | fix74 | 2 s, sessionowner/sessionagent SPI entitlements carried |
+| 3 | diskarbitrationd | fix88 (MIG table graft) | 3 s |
+| 4 | nsurlsessiond | fix273ns (5 removed selectors) | 3 s |
+| 5 | rapportd | fix273rp (reply-block arity cave) | 13 s |
+| 6 | parsecd | fix273pc (Swift import remap) | 15 s |
+| 7 | init_featureflags | fix273c kept as an exit-0 wrapper around the 27.3 build | 1 s |
+| 8 | ControlCenter | fix273cc (5 imports remapped); `gen_standin_fixes.py` deleted, payload has no `bin/` | 21.8 MB in, 43.5 MB out, no traps |
+
+Mechanism: `pipeline/aot_targets.txt` is the one list of converted paths. `40-aot.sh` and `40-aot-portable.sh` build
+it; `build_root.py`, `build_overlay.py` and `build_signed.py` put no Tahoe stand-in at those paths, so the root never
+holds the Tahoe file even briefly. Converting a stand-in is adding its path there (and deleting its stand-in-only
+patches). aot outputs are named by the flattened path, since basenames collide (four `Dock`, two `loginwindow` ...).
+
+## 4. What is left, easiest first
+
+Difficulty 1 to 9 is computed by `no_tahoe_inventory.py`: arm64e size, linked SwiftUI / Swift concurrency / Metal /
+QuartzCore / SkyLight, m27aot status (traps, failure, no original), and a floor for known-critical daemons (launchd,
+loginwindow, mds, configd ...). Counts are for the 996 binaries not yet converted. 15 are done: the 8 in section 3 and
+the 7 desktop binaries that were already m27aot builds but were still laid down as Tahoe stand-ins first.
+
+| Tier | Count | What | Blockers to expect |
+|---|---|---|---|
+| 1 | 691 | small (< 2 MB) executables, bundles, appexes and dylibs with no SwiftUI/concurrency/GPU: most of `usr/bin`, `usr/sbin`, `usr/libexec`, Certificate Assistant bundles, mdimporters, Automator actions | none known; batch convert, boot, sweep `launchctl print` for bad exits |
+| 2 | 113 | small with Swift concurrency or SwiftUI or QuartzCore (KeyboardAccessAgent, Batteries, UIKitSystem, many appexes) | Swift async: task-local and executor paths have only run in the 8 desktop builds |
+| 3 | 88 | appexes and agents with SwiftUI + concurrency, some SkyLight (DockControls, WindowManagerControlsExtension, iconservicesagent (Metal), SystemIntents) | iconservicesagent is the only Metal user here; no GPU in QEMU |
+| 4 | 46 | mid-size daemons and agents (UniversalAccessControl, PreviewShellMac, Siri, DisplayControls, identityservicesd, searchpartyd) | SkyLight private API from x86; identityservicesd and searchpartyd need an Apple Account anyway (their jobs are off, fix273dd) |
+| 5 | 28 | 1.4 to 4 MB SkyLight/SwiftUI agents, big daemons and TV (PIPAgent, ControlCenterHelper, SidecarDisplayAgent, kernelmanagerd) | kernelmanagerd talks to the kext collection; must match the KC change |
+| 6 | 24 | loginwindow, mds, Spotlight, NotificationCenter, screencaptureui, Setup Assistant, sharingd and the big apps (Mail, Notes, Photos, Books, App Store, Weather, Maps, Freeform) | loginwindow and mds: DSMOS on Tahoe only (goes away), but they sit on the login path; one bad build and there is no desktop. Freeform uses RealityKit and Metal (no GPU in QEMU) |
+| 7 | 2 | launchd (pid 1: a crash is a panic, test with a fallback boot entry first), Music | launchd uses Swift; m27aot's runtime has never been pid 1 |
+| 9 | 4 | the 4 unreadable setuid binaries (sudo, visudo, security_authtrampoline, cupsd) | need the 27.3 installer payload (inputs session) |
+
+Traps (instructions m27aot lifts as runtime traps, so the build runs until it hits one): `usr/bin/afscexpand`
+(2 ldst forms) is the only stand-in among them. `usr/libexec/rosetta/runtime` (mrs/msr) and `DumpPanicRecoveryOS`
+(SVE/SME) are in the batch but not stand-ins in the root.
+
+Known exceptions to decide: `usr/bin/shortcuts` (ActionKit asserts it is a platform binary, which an ad hoc m27aot
+build is not: `aot/standin_keep.tsv`) and the 9 Intel platform kexts.
+
+## 5. Next steps
+
+1. Boot what is committed (r273 QEMU flow on debian, `pipeline/debian/vm.sh`), one VM at a time: the KC flip and the 8
+   conversions. If the desktop breaks, bisect by commit; each conversion is its own.
+2. Tier 1 in batches of about 100 paths by directory (`usr/bin`, `usr/sbin`, `usr/libexec`, bundles), each batch a
+   commit after a boot plus a `launchctl print system` / `gui/501` sweep for jobs with bad last exits.
+3. `40-aot.sh` builds one binary at a time; with hundreds of targets it needs the batch script's parallelism
+   (`PAR` processes), and the payload grows (the 1,064 builds are 2.8 GB of x86_64 code before compression).
+4. Tiers 2 to 6, then launchd with a fallback boot, then the setuid four from the 27.3 payload.
+5. Replace or bless the 9 Intel platform kexts; then drop the Tahoe input (`10-tahoe*.sh`, `TAHOE=`, the 25G342 KDK) from
+   the pipeline entirely, and the 13 Tahoe template data files with them (they come from the 27.3 payload instead).

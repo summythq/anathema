@@ -54,8 +54,8 @@ target only gets its PBKDF2 hash and the autologin kcpassword.
 | 10-tahoe | Tahoe stand-ins from the installer's system payload (`pbzx_stream.py` into `aa extract`), sha256 checked | `$WORK/tahoe_x86`, `tahoe_x86b` |
 | 20-exports | symbol export list (x86 cache via `dsc_extractor.bundle`, on-disk x86_64 files, the arm64e cache's exports via `dyld_info` as the working target had them, stand-ins) | `$WORK/exports_all.txt` |
 | 30-root | `build_root.py` (main root tar), `build_overlay.py` (2nd stand-in batch, no diag daemon), `build_signed.py` (weakened/DSMOS-decrypted stand-ins re-signed), streamed to the QEMU host | `$DEBDIR/$NAME.inst.img`, `.overlay.tar`, `.signed.tar` |
-| 40-aot | m27aot builds of Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources) | `$WORK/aot` |
-| 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_standin_fixes.py` (WindowServer, logind, diskarbitrationd, ControlCenter import remap), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
+| 40-aot | m27aot builds of every path in `aot_targets.txt` (Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources), and the former Tahoe stand-ins converted so far, see `../NO_TAHOE.md`); `build_root.py` puts no stand-in at those paths | `$WORK/aot` |
+| 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
 | 60-target | blank APFS volume `M27` (fresh UUID) -> `$NAME.target.qcow2`; `debian/assemble_inst.sh` lays out the install image | `$WORK/target_uuid` |
 | 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + `gen_kext_overrides.py` + AnathemaAccel + IONDRV timing patch), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
 | 80-install | install helper boots with the install image: untar root + overlays, then `apply.sh` (the folded fix passes) | populated `$NAME.target.qcow2` |

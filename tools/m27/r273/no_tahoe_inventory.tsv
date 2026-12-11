@@ -1,0 +1,1012 @@
+rank	difficulty	path	kind	source	tahoe_bytes	arm_bytes	arm_on_disk	weak_imports	patches	aot_status	aot_seconds	traits	aot_detail
+1	0	usr/libexec/init_featureflags	exe	main+converted	136656	169424	y	0	fix273c (shell wrapper, exit 0)	ok	0		
+2	0	System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension	appex	main+converted	159008	175536	y	0		ok	1	swiftui,swift-conc,swift	
+3	0	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer	exe	main+converted	158112	208512	y	0	fix21+fix61 (__info_plist BKTouch services, 27 entitlements)	ok	0	skylight	
+4	0	System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents	appex	main+converted	274032	307648	y	0		ok	1	swift-conc,swift,appkit	
+5	0	System/Library/CoreServices/logind	exe	main+converted	325440	342128	y	0	fix74 (27 session entitlements)	ok	2	skylight	
+6	0	usr/libexec/diskarbitrationd	exe	main+converted	494736	626432	y	0	fix88 (27-ordered MIG routine table, code cave)	ok	7		
+7	0	System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer	exe	main+converted	1173296	1301328	y	0		ok	4	swift-conc,swift,skylight,appkit	
+8	0	usr/libexec/nsurlsessiond	exe	main+converted	1696832	1650064	y	0	fix273ns (5 removed selectors -> nil)	ok	4	appkit	
+9	0	System/Library/PrivateFrameworks/CoreParsec.framework/parsecd	exe	overlay+converted	4516960	4866656	y	0	fix273pc (Swift import remap)	ok	20	swift-conc,swift	
+10	0	System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent	exe	main+converted	4703424	5255056	y	18		ok	22	swift-conc,swift,coreanim,skylight,appkit	
+11	0	usr/libexec/rapportd	exe	main+converted	4697040	5454528	y	1	fix273rp (reply-block arity cave, 3 sites)	ok	21	swift-conc,swift	
+12	0	System/Library/CoreServices/Dock.app/Contents/MacOS/Dock	exe	main+converted	10769792	7910800	y	7		ok	30	swift-conc,swift,coreanim,skylight	
+13	0	System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager	exe	main+converted	10239392	14030256	y	24		ok	67	swift-conc,swift,coreanim,skylight	
+14	0	System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter	exe	main+converted	19294352	21822576	y	5	fix273cc (5 imports remapped)	ok	80	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+15	0	System/Library/CoreServices/Finder.app/Contents/MacOS/Finder	exe	main+converted	25767360	26111904	y	3		ok	88	metal,swiftui,swift-conc,swift,coreanim,skylight,appkit	
+16	1	System/Library/CoreServices/Automator Application Stub.app/Contents/MacOS/Automator Application Stub	exe	main	136200	70680	y	0		ok	0		
+17	1	System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.autohotspot.bundle/Contents/MacOS/com.apple.wifi.usernotifications.autohotspot	bundle	overlay	84048	100432	y	0		ok	0		
+18	1	System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.diagnostics.bundle/Contents/MacOS/com.apple.wifi.usernotifications.diagnostics	bundle	overlay	84048	100432	y	0		ok	0		
+19	1	System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.join.bundle/Contents/MacOS/com.apple.wifi.usernotifications.join	bundle	overlay	84048	100432	y	0		ok	0		
+20	1	System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.recommend.bundle/Contents/MacOS/com.apple.wifi.usernotifications.recommend	bundle	overlay	84048	100432	y	0		ok	0		
+21	1	System/Library/UserNotifications/Bundles/com.apple.universalcontrol.notifications.displays-preferences.bundle/Contents/MacOS/com.apple.universalcontrol.notifications.displays-preferences	bundle	overlay	84096	100480	y	0		ok	0		
+22	1	System/Applications/Books.app/Contents/Frameworks/BooksAll.framework/Versions/A/BooksAll	dylib	overlay	84128	100512	y	0		ok	0		
+23	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/5_RequestCertificate.bundle/Contents/MacOS/5_RequestCertificate	bundle	main	84208	100592	y	0		ok	0		
+24	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/1_CreateCertificateSelf.bundle/Contents/MacOS/1_CreateCertificateSelf	bundle	main	84224	100608	y	0		ok	0	appkit	
+25	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/3_CreateAndConfigure.bundle/Contents/MacOS/3_CreateAndConfigure	bundle	main	84224	100608	y	0		ok	0	appkit	
+26	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/4_CreateCertificateOther.bundle/Contents/MacOS/4_CreateCertificateOther	bundle	main	84240	100624	y	0		ok	0	appkit	
+27	1	System/Library/PrivateFrameworks/iCloudDriveCore.framework/Versions/A/Resources/iCloud Drive.app/Contents/MacOS/iCloud Drive	exe	main	84560	100944	y	0		ok	0		
+28	1	System/Library/ScriptingAdditions/Digital Hub Scripting.osax/Contents/MacOS/Digital Hub Scripting	bundle	overlay	100608	133376	y	0		ok	0		
+29	1	usr/bin/hdid	exe	main	100656	133424	y	0		ok	0		
+30	1	System/Applications/Apps.app/Contents/MacOS/Apps	exe	overlay	100720	133488	y	0		ok	4		
+31	1	usr/bin/dserr	exe	main	100752	133520	y	0		ok	0		
+32	1	System/Applications/Mission Control.app/Contents/MacOS/Mission Control	exe	overlay	100768	133536	y	0		ok	0		
+33	1	System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/CoreFoundation/CoreFoundation.bundle	bundle	overlay	100832	133600	y	0		ok	0		
+34	1	usr/libexec/ifcstart	exe	main	100832	133600	y	0		ok	0		
+35	1	System/Applications/Siri.app/Contents/MacOS/Siri	exe	overlay	100848	133616	y	0		ok	0		
+36	1	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsPlaybackUI.framework/Versions/A/PodcastsPlaybackUI	dylib	overlay	100880	133648	y	0		ok	0		
+37	1	System/Library/CoreServices/loginwindow.app/Contents/Resources/lwdumplog	exe	main	100960	133728	y	0		ok	0		
+38	1	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/distnotifyutil	exe	main	101024	133792	y	0		ok	0		
+39	1	usr/libexec/osaapplet	exe	main	101024	133792	y	0		ok	0		
+40	1	usr/bin/macoserror	exe	main	101056	133824	y	0		ok	0		
+41	1	System/Library/CoreServices/ShortcutDroplet.app/Contents/MacOS/ShortcutDroplet	exe	main	101152	133920	y	0		ok	0		
+42	1	sbin/fstyp	exe	main	101152	133920	y	0		ok	0		
+43	1	sbin/mount_webdav	exe	main	101152	133920	y	0		ok	0		
+44	1	usr/libexec/cc_fips_test	exe	main	101232	134000	y	0		ok	0		
+45	1	usr/sbin/audit	exe	main	101280	134048	y	0		ok	0		
+46	1	usr/bin/osalang	exe	main	101312	134080	y	0		ok	0		
+47	1	usr/sbin/dev_mkdb	exe	main	101312	134080	y	0		ok	0		
+48	1	System/Applications/Time Machine.app/Contents/MacOS/Time Machine	exe	overlay	101344	134112	y	0		ok	0		
+49	1	sbin/fstyp_ntfs	exe	main	101344	134112	y	0		ok	0		
+50	1	sbin/fstyp_msdos	exe	main	101360	134128	y	0		ok	0		
+51	1	sbin/fstyp_udf	exe	main	101376	134144	y	0		ok	0		
+52	1	System/Library/UserEventPlugins/com.apple.rapport.events.plugin/Contents/MacOS/com.apple.rapport.events	bundle	overlay	101760	134528	y	0		ok	0		
+53	1	System/Library/Frameworks/Tk.framework/Versions/8.5/Resources/Wish.app/Contents/MacOS/Wish	exe	main	118288	134672	y	0		ok	0		
+54	1	usr/sbin/ioalloccount	exe	main	102000	134768	y	0		ok	1		
+55	1	System/Library/DriverExtensions/AppleCentauriBeta.dext/AppleCentauriBeta	exe	overlay	134688	134800	y	0		ok	1		
+56	1	usr/bin/iconv	exe	main	102064	134832	y	0		ok	1		
+57	1	System/Library/DriverExtensions/AppleCentauriAlpha.dext/AppleCentauriAlpha	exe	overlay	134752	134864	y	0		ok	1		
+58	1	System/Library/DriverExtensions/AppleCentauriControl.dext/AppleCentauriControl	exe	overlay	134784	134912	y	0		ok	1		
+59	1	System/Library/PrivateFrameworks/KerberosHelper/Helpers/DiskUnmountWatcher	exe	overlay	102288	134928	y	0		ok	1		
+60	1	usr/libexec/rootless-init	exe	main	102160	134928	y	0		ok	1		
+61	1	usr/bin/dsmemberutil	exe	main	102192	134960	y	0		ok	1		
+62	1	usr/bin/sandbox-exec	exe	main	102368	135136	y	0		ok	1		
+63	1	usr/sbin/amt	exe	main	118752	135136	y	0		ok	1		
+64	1	sbin/fsck	exe	main	118768	135152	y	0		ok	0		
+65	1	usr/bin/compression_tool	exe	main	118784	135168	y	0		ok	0		
+66	1	usr/libexec/prng_seedctl	exe	main	102448	135216	y	0		ok	0		
+67	1	usr/bin/osadecompile	exe	main	102640	135408	y	0		ok	0		
+68	1	usr/libexec/scsid	exe	main	102656	135424	y	0		ok	0		
+69	1	usr/libexec/authopen	exe	main	119120	135504	y	0		ok	0		
+70	1	System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/logoutHelper	exe	main	119312	135568	y	0		ok	0		
+71	1	sbin/umount	exe	main	119280	135664	y	0		ok	0		
+72	1	usr/libexec/dirs_cleaner	exe	main	119552	135936	y	0		ok	0		
+73	1	System/Library/UserEventPlugins/com.apple.opendirectory.matching.plugin/Contents/MacOS/com.apple.opendirectory.matching	bundle	overlay	119680	135952	y	0		ok	0		
+74	1	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/Resources/AppleModemSettingTool	exe	overlay	119616	136000	y	0		ok	0		
+75	1	System/Library/UserEventPlugins/com.apple.nsurlsessiond.plugin/Contents/MacOS/com.apple.nsurlsessiond	bundle	overlay	103472	136240	y	0		ok	0		
+76	1	System/Library/PrivateFrameworks/KerberosHelper.framework/Helpers/lkdc_acl	exe	overlay	119968	136352	y	0		ok	0		
+77	1	System/Library/PrivateFrameworks/EAP8021X.framework/Versions/A/Resources/eapolcfg_auth	exe	main	120016	136400	y	0		ok	0		
+78	1	usr/bin/setregion	exe	main	120496	136880	y	0		ok	0		
+79	1	usr/libexec/corecaptured	exe	main	104272	137136	y	1		ok	0		
+80	1	usr/sbin/dsenableroot	exe	main	120768	137152	y	0		ok	0		
+81	1	usr/bin/nbdst	exe	main	120912	137296	y	0		ok	0		
+82	1	usr/libexec/micactivityd	exe	main	121216	137376	y	0		ok	0	swift	
+83	1	System/Library/OpenDirectory/Modules/NetLogon.bundle/Contents/MacOS/NetLogon	bundle	overlay	121360	137744	y	0		ok	0		
+84	1	usr/libexec/hidd	exe	main	105328	137968	y	0		ok	0		
+85	1	usr/sbin/ioclasscount	exe	main	123696	140080	y	0		ok	0		
+86	1	usr/libexec/datastored	exe	main	140144	140176	y	0		ok	0		
+87	1	usr/sbin/hdik	exe	main	123888	140272	y	0		ok	0		
+88	1	usr/bin/trustcachectl	exe	main	122720	140848	y	0		ok	0		
+89	1	System/Library/UserEventPlugins/EAPOLMonitor.plugin/Contents/MacOS/EAPOLMonitor	bundle	overlay	126048	142432	y	0		ok	0		
+90	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXDiskAuthorization.app/Contents/MacOS/MCXDiskAuthorization	exe	main	117152	166304	y	0		ok	0	appkit	
+91	1	System/Library/CoreServices/UAUPlugins/NetAuthAccountUpdater.bundle/Contents/MacOS/NetAuthAccountUpdater	bundle	main	117472	166624	y	0		ok	0		
+92	1	sbin/mount_devfs	exe	main	117488	166640	y	0		ok	0		
+93	1	System/Library/Input Methods/KoreanIM.app/Contents/MacOS/KoreanIM	exe	overlay	133920	166688	y	0		ok	0	appkit	
+94	1	System/Library/Input Methods/PressAndHold.app/Contents/MacOS/PressAndHold	exe	overlay	133920	166688	y	0		ok	0	appkit	
+95	1	System/Library/Input Methods/VietnameseIM.app/Contents/MacOS/VietnameseIM	exe	overlay	133920	166688	y	0		ok	0	appkit	
+96	1	System/Library/Input Methods/JapaneseIM-KanaTyping.app/Contents/MacOS/JapaneseIM-KanaTyping	exe	overlay	133936	166704	y	0		ok	0	appkit	
+97	1	System/Library/Input Methods/JapaneseIM-RomajiTyping.app/Contents/MacOS/JapaneseIM-RomajiTyping	exe	overlay	133936	166704	y	0		ok	0	appkit	
+98	1	System/Library/Input Methods/TrackpadIM.app/Contents/MacOS/TrackpadIM	exe	overlay	133936	166704	y	0		ok	0	appkit	
+99	1	System/Library/Input Methods/TransliterationIM.app/Contents/MacOS/TransliterationIM	exe	overlay	133952	166720	y	0		ok	0	appkit	
+100	1	System/Library/CoreServices/Finder.app/Contents/Applications/AirDrop.app/Contents/MacOS/AirDrop	exe	main	117584	166736	y	0		ok	0		
+101	1	System/Library/CoreServices/Finder.app/Contents/Applications/All My Files.app/Contents/MacOS/All My Files	exe	main	117584	166736	y	0		ok	0		
+102	1	System/Library/CoreServices/Finder.app/Contents/Applications/Computer.app/Contents/MacOS/Computer	exe	main	117584	166736	y	0		ok	0		
+103	1	System/Library/CoreServices/Finder.app/Contents/Applications/Network.app/Contents/MacOS/Network	exe	main	117584	166736	y	0		ok	0		
+104	1	System/Library/CoreServices/Finder.app/Contents/Applications/Recents.app/Contents/MacOS/Recents	exe	main	117584	166736	y	0		ok	0		
+105	1	System/Library/CoreServices/Finder.app/Contents/Applications/iCloud Drive.app/Contents/MacOS/iCloud Drive	exe	main	117584	166736	y	0		ok	0		
+106	1	usr/sbin/quotaoff	exe	main	117584	166736	y	0		ok	0		
+107	1	System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/pcdCheck	exe	main	117600	166752	y	0		ok	0		
+108	1	sbin/mount_fdesc	exe	main	117600	166752	y	0		ok	0		
+109	1	System/Library/CoreServices/Game Center.app/Contents/MacOS/Game Center	exe	main	134000	166768	y	0		ok	0	appkit	
+110	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/ConfigurationProfilesUI.bundle/Contents/MacOS/ConfigurationProfilesUI	bundle	main	117616	166768	y	0		ok	0		
+111	1	System/Library/ConfigurationProfiles/PlugIns/Logging.profileDomainPlugin/Contents/MacOS/Logging	bundle	overlay	117712	166864	y	0		ok	0		
+112	1	System/Library/CoreServices/loginwindow.app/Contents/Resources/lwsslauncher	exe	main	117792	166944	y	0		ok	1		
+113	1	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbprevioussystemcleanup	exe	main	118032	167056	y	0		ok	0		
+114	1	System/Library/CoreServices/UAUPlugins/PCSAccountUpdater.bundle/Contents/MacOS/PCSAccountUpdater	bundle	main	134448	167088	y	0		ok	1		
+115	1	System/Library/CoreServices/Software Update.app/Contents/Resources/SoftwareUpdateLauncher.app/Contents/MacOS/SoftwareUpdateLauncher	exe	main	134368	167136	y	0		ok	1	appkit	
+116	1	usr/sbin/dot_clean	exe	main	134368	167136	y	0		ok	1		
+117	1	usr/sbin/praudit	exe	main	118000	167152	y	0		ok	1		
+118	1	System/Library/Input Methods/SCIM.app/Contents/MacOS/SCIM	exe	overlay	134432	167200	y	0		ok	1	appkit	
+119	1	System/Library/Input Methods/TCIM.app/Contents/MacOS/TCIM	exe	overlay	134432	167200	y	0		ok	0	appkit	
+120	1	System/Library/Input Methods/TYIM.app/Contents/MacOS/TYIM	exe	overlay	134432	167200	y	0		ok	0	appkit	
+121	1	usr/libexec/getPPDVersion	exe	main	118128	167280	y	0		ok	0	appkit	
+122	1	usr/sbin/repquota	exe	main	134528	167296	y	0		ok	0		
+123	1	System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Filters.csutil/Contents/MacOS/Filters	bundle	overlay	118256	167408	y	0		ok	0	appkit	
+124	1	System/Library/PrivateFrameworks/DeviceToDeviceManager.framework/PlugIns/awdl_d2d.bundle/Contents/MacOS/awdl_d2d	bundle	overlay	134640	167408	y	0		ok	0		
+125	1	System/Library/PrivateFrameworks/DeviceToDeviceManager.framework/PlugIns/WiFiAwareD2DPlugin.bundle/Contents/MacOS/WiFiAwareD2DPlugin	bundle	overlay	134656	167424	y	0		ok	0		
+126	1	System/Library/SystemProfiler/SPExtensionsReporter.spreporter/Contents/MacOS/SPExtensionsReporter	bundle	overlay	134704	167472	y	0		ok	0		
+127	1	System/Library/Accounts/Notification/AOSKitNotificationPlugin.bundle/Contents/MacOS/AOSKitNotificationPlugin	bundle	overlay	134768	167536	y	0		ok	0		
+128	1	usr/bin/mcxrefresh	exe	main	134832	167600	y	0		ok	0		
+129	1	System/Library/CoreServices/SetupAssistantPlugins/ServicesMenu.flplugin/Contents/MacOS/ServicesMenu	bundle	main	134912	167664	y	0		ok	0		
+130	1	System/Library/CoreServices/AddressBookUrlForwarder.app/Contents/MacOS/AddressBookUrlForwarder	exe	main	134928	167696	y	0		ok	0	appkit	
+131	1	usr/bin/quota	exe	main	134928	167696	y	0		ok	0		
+132	1	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/tccstate	exe	main	118592	167744	y	0		ok	0		
+133	1	System/Library/CoreServices/WiFiMigratorPlugin.bundle/Contents/MacOS/WiFiMigratorPlugin	bundle	main	135008	167776	y	0		ok	0		
+134	1	System/Library/Input Methods/PluginIM.app/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences	bundle	overlay	135072	167840	y	0		ok	0		
+135	1	System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/Foundation/Foundation.bundle	bundle	overlay	118688	167840	y	0		ok	0		
+136	1	System/Library/CoreServices/Screen Time.app/Contents/MacOS/Screen Time	exe	main	118656	167856	y	0		ok	0	swift	
+137	1	System/Library/Input Methods/TrackpadIM.app/Contents/PlugIns/TIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences	bundle	overlay	135104	167872	y	0		ok	0	appkit	
+138	1	usr/bin/trash	exe	main	135136	167888	y	0		ok	0		
+139	1	usr/bin/pbcopy	exe	main	135136	167904	y	0		ok	0	appkit	
+140	1	usr/bin/pbpaste	exe	main	135136	167904	y	0		ok	0	appkit	
+141	1	System/Applications/App Store.app/Contents/PlugIns/DockTile.docktileplugin/Contents/MacOS/DockTile	bundle	overlay	135280	167920	y	0		ok	4		
+142	1	System/Library/Input Methods/VietnameseIM.app/Contents/PlugIns/VIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences	bundle	overlay	135184	167920	y	0		ok	0		
+143	1	System/Library/PrivateFrameworks/ApplePushService.framework/apsctl	exe	overlay	118768	167920	y	0		ok	0		
+144	1	System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/Resources/ExportSafariExtensions	exe	main	135200	167968	y	0		ok	0		
+145	1	usr/bin/tiff2icns	exe	main	135200	167968	y	0		ok	0	appkit	
+146	1	usr/libexec/MiniTerm.app/Contents/MacOS/MiniTerm	exe	main	135216	167984	y	0		ok	0	appkit	
+147	1	usr/sbin/setquota	exe	main	135232	168000	y	0		ok	0		
+148	1	System/Library/PrivateFrameworks/IASUtilities.framework/Versions/A/Resources/installerauthagent	exe	main	135424	168064	y	0		ok	0		
+149	1	System/Library/Input Methods/KoreanIM.app/Contents/PlugIns/KIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences	bundle	overlay	135312	168080	y	0		ok	0	appkit	
+150	1	System/Applications/Stocks.app/Contents/PlugIns/StocksAppKitBundle.bundle/Contents/MacOS/StocksAppKitBundle	bundle	overlay	118960	168112	y	0		ok	0		
+151	1	usr/sbin/vsdbutil	exe	main	135344	168112	y	0		ok	0		
+152	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/0_Introduction.bundle/Contents/MacOS/0_Introduction	bundle	main	135360	168128	y	0		ok	0	appkit	
+153	1	usr/sbin/auditreduce	exe	main	135360	168128	y	0		ok	0		
+154	1	usr/sbin/dsconfigldap	exe	main	135360	168128	y	0		ok	0		
+155	1	System/Library/Services/Summary Service.app/Contents/MacOS/SummaryService	exe	overlay	135392	168160	y	0		ok	0	appkit	
+156	1	System/Library/CoreServices/Paired Devices.app/Contents/MacOS/Paired Devices	exe	main	135440	168208	y	0		ok	0	appkit	
+157	1	System/Library/CoreServices/Memory Slot Utility.app/Contents/MacOS/Memory Slot Utility	exe	main	151888	168240	y	0		ok	0	appkit	
+158	1	System/Library/Services/ChineseTextConverterService.app/Contents/MacOS/ChineseTextConverterService	exe	overlay	135392	168272	y	0		ok	0	appkit	
+159	1	System/Library/CoreServices/UAUPlugins/UAULoginItemsAndTALUpdater.bundle/Contents/MacOS/UAULoginItemsAndTALUpdater	bundle	main	135536	168304	y	0		ok	0		
+160	1	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/XPCServices/com.apple.preference.datetime.remoteservice.xpc/Contents/MacOS/com.apple.preference.datetime.remoteservice	exe	overlay	135552	168320	y	0		ok	0		
+161	1	System/Library/CoreServices/RemotePairTool	exe	main	135568	168336	y	0		ok	0		
+162	1	System/Library/PrivateFrameworks/DataDetectorsCore.framework/Versions/A/XPCServices/DataDetectorsRemoteScanner.xpc/Contents/MacOS/DataDetectorsRemoteScanner	exe	main	135584	168352	y	0		ok	0		
+163	1	usr/sbin/unsetpassword	exe	main	135600	168368	y	0		ok	0		
+164	1	System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/Support/Share Screen Request.app/Contents/MacOS/Share Screen Request	exe	main	135632	168400	y	0		ok	0	appkit	
+165	1	System/Library/CoreServices/Applications/About This Mac.app/Contents/MacOS/About This Mac	exe	main	135696	168464	y	0		ok	0	appkit	
+166	1	sbin/quotacheck	exe	main	135584	168480	y	0		ok	0		
+167	1	usr/bin/afhash	exe	main	135712	168480	y	0		ok	0		
+168	1	System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/VoiceOver Quickstart.app/Contents/MacOS/VoiceOver Quickstart	exe	main	135632	168512	y	0		ok	0	appkit	
+169	1	usr/sbin/languagesetup	exe	main	135760	168528	y	0		ok	0		
+170	1	System/Library/Input Methods/SCIM.app/Contents/PlugIns/SCIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/SCIMPreferences	bundle	overlay	135808	168576	y	0		ok	0	appkit	
+171	1	System/Applications/Messages.app/Contents/PlugIns/iChatDockTile.docktileplugin/Contents/MacOS/iChatDockTile	bundle	overlay	135808	168592	y	0		ok	0	appkit	
+172	1	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.Dictation.xpc/Contents/MacOS/com.apple.DFRSystemExtra.Dictation	exe	main	135824	168592	y	0		ok	0		
+173	1	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.Handwriting.xpc/Contents/MacOS/com.apple.DFRSystemExtra.Handwriting	exe	main	135888	168608	y	0		ok	0	appkit	
+174	1	usr/sbin/edquota	exe	main	135888	168688	y	0		ok	0		
+175	1	System/Applications/Photos.app/Contents/MacOS/PhotosRelauncher	exe	overlay	135968	168736	y	0		ok	0	appkit	
+176	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/IP.plugin/Contents/MacOS/IP	bundle	main	136000	168768	y	0		ok	0	appkit	
+177	1	System/Library/CoreServices/CalendarFileHandler.app/Contents/MacOS/CalendarFileHandler	exe	main	135984	168768	y	0		ok	0	appkit	
+178	1	usr/libexec/usbctelemetryd	exe	main	136048	168816	y	0		ok	0		
+179	1	usr/libexec/pkreporter	exe	main	136128	168896	y	0		ok	0		
+180	1	usr/bin/iconutil	exe	main	136176	168944	y	0		ok	0		
+181	1	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.Siri.xpc/Contents/MacOS/com.apple.DFRSystemExtra.Siri	exe	main	136128	168976	y	0		ok	0		
+182	1	usr/sbin/gpt	exe	main	136272	169040	y	0		ok	1		
+183	1	System/Library/CoreServices/SystemUIServer.app/Contents/XPCServices/com.apple.systemuiserver.scriptrunner.xpc/Contents/MacOS/com.apple.systemuiserver.scriptrunner	exe	main	136304	169072	y	0		ok	0		
+184	1	System/Library/Filesystems/webdav.fs/Contents/Resources/webdav_cert_ui.app/Contents/MacOS/webdav_cert_ui	exe	overlay	136320	169088	y	0		ok	0	appkit	
+185	1	usr/libexec/pkd	exe	main	136336	169104	y	0		ok	0		
+186	1	System/Library/DriverExtensions/com.apple.DriverKit-UVCUserService.dext/com.apple.DriverKit-UVCUserService	exe	overlay	169152	169152	y	0		ok	0		
+187	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/2_SetDefaultCA.bundle/Contents/MacOS/2_SetDefaultCA	bundle	main	136432	169200	y	0		ok	0	appkit	
+188	1	System/Applications/QuickTime Player.app/Contents/XPCServices/com.apple.quicktimeplayer.SharedPrefsVendor.xpc/Contents/MacOS/com.apple.quicktimeplayer.SharedPrefsVendor	exe	overlay	136480	169216	y	0		ok	0		
+189	1	usr/libexec/apache2/mod_authnz_od_apple.so	bundle	main	136464	169232	y	0		ok	0		
+190	1	usr/bin/dmc	exe	main	136480	169248	y	0		ok	0		
+191	1	usr/libexec/DataDetectorsSourceAccess	exe	main	136480	169248	y	0		ok	0		
+192	1	System/Applications/FaceTime.app/Contents/PlugIns/FaceTimeCatalyst.docktileplugin/Contents/MacOS/FaceTimeCatalyst	bundle	overlay	136416	169264	y	0		ok	1	appkit	
+193	1	usr/libexec/attach_automation_image	exe	main	136512	169280	y	0		ok	0		
+194	1	System/Library/Input Methods/TamilIM.app/Contents/MacOS/TamilIM	exe	overlay	136528	169296	y	0		ok	0	appkit	
+195	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AppleService.xpc/Contents/MacOS/AppleService	exe	overlay	136560	169328	y	0		ok	0		
+196	1	System/Applications/Phone.app/Contents/PlugIns/PhoneDockTile.docktileplugin/Contents/MacOS/PhoneDockTile	bundle	overlay	136480	169344	y	0		ok	0	appkit	
+197	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-CUPS.plugin/Contents/MacOS/Uber-CUPS	bundle	main	136608	169376	y	0		ok	0		
+198	1	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/ardpackage	exe	main	136640	169408	y	0		ok	0		
+199	1	usr/bin/dsexport	exe	main	136640	169408	y	0		ok	0		
+200	1	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/MacOS/DateAndTime	bundle	overlay	136848	169472	y	0		ok	0	appkit	
+201	1	System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSHeartbeat.app/Contents/MacOS/AOSHeartbeat	exe	overlay	136704	169472	y	0		ok	0	appkit	
+202	1	System/Library/CoreServices/RapportUIAgent.app/Contents/MacOS/RapportUIAgent	exe	main	153104	169488	y	0		ok	0	appkit	
+203	1	System/Library/CoreServices/Software Update.app/Contents/Resources/SoftwareUpdateConfigData	exe	main	136720	169488	y	0		ok	0		
+204	1	System/Library/PreferencePanes/Displays.prefPane/Contents/Resources/MirrorDisplays.app/Contents/MacOS/MirrorDisplays	exe	overlay	153104	169488	y	0		ok	0	appkit	
+205	1	System/Library/PrivateFrameworks/DoNotDisturbServer.framework/Support/donotdisturbd	exe	main	152080	169536	y	0		ok	0		
+206	1	System/Library/PrivateFrameworks/StorageManagement.framework/Versions/A/Resources/STMUIHelper.app/Contents/MacOS/STMUIHelper	exe	main	136784	169568	y	0		ok	0	appkit	
+207	1	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.ScreenLock.xpc/Contents/MacOS/com.apple.DFRSystemExtra.ScreenLock	exe	main	136832	169600	y	0		ok	0		
+208	1	System/Library/Input Methods/KoreanIM.app/Contents/PlugIns/KIM_Extension.appex/Contents/Resources/HanjaTool.app/Contents/MacOS/HanjaTool	exe	overlay	136832	169600	y	0		ok	0	appkit	
+209	1	usr/bin/avmetareadwrite	exe	main	136864	169632	y	0		ok	0		
+210	1	System/Library/PrivateFrameworks/CallHistory.framework/Support/CallHistoryPluginHelper	exe	main	136880	169648	y	0		ok	0		
+211	1	sbin/disklabel	exe	main	137008	169776	y	0		ok	0		
+212	1	usr/bin/trimforce	exe	main	136896	169776	y	0		ok	0		
+213	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-Extension.plugin/Contents/MacOS/Uber-Extension	bundle	main	136944	169824	y	0		ok	0		
+214	1	usr/libexec/coredatad	exe	main	137200	169840	y	0		ok	0		
+215	1	System/Library/CoreServices/CrashReporterSupportHelper	exe	main	137024	169888	y	0		ok	0		
+216	1	System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine	exe	main	137328	169952	y	0		ok	0	appkit	
+217	1	usr/libexec/create_automation_image_overlay	exe	main	137184	169952	y	0		ok	0		
+218	1	System/Library/SystemProfiler/SPUSBHostReporter.spreporter/Contents/MacOS/SPUSBHostReporter	bundle	overlay	137184	169968	y	0		ok	0		
+219	1	System/Library/Input Methods/TCIM.app/Contents/PlugIns/TCIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/TCIMPreferences	bundle	overlay	137232	170000	y	0		ok	0	appkit	
+220	1	System/Library/Input Methods/TYIM.app/Contents/PlugIns/TYIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/TYIMPreferences	bundle	overlay	137232	170000	y	0		ok	0	appkit	
+221	1	usr/bin/crlrefresh	exe	main	137152	170000	y	0		ok	1		
+222	1	usr/sbin/sharing	exe	main	137264	170032	y	0		ok	0		
+223	1	System/Applications/News.app/Contents/PlugIns/NewsDiagnosticExtension.appex/Contents/MacOS/NewsDiagnosticExtension	appex	overlay	137232	170064	y	0		ok	0		
+224	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Advanced.plugin/Contents/MacOS/Advanced	bundle	main	137312	170080	y	0		ok	0	appkit	
+225	1	usr/libexec/loginitemregisterd	exe	main	135936	170080	y	0		ok	0		
+226	1	usr/bin/dscacheutil	exe	main	137344	170112	y	0		ok	0		
+227	1	usr/bin/pl	exe	main	136720	170112	y	0		ok	0		
+228	1	System/Library/Input Methods/EmojiFunctionRowIM.app/Contents/PlugIns/EmojiFunctionRowIM_Extension.appex/Contents/MacOS/EmojiFunctionRowIM_Extension	appex	overlay	137584	170240	y	0		ok	0		
+229	1	System/Applications/Calendar.app/Contents/PlugIns/FaceTimeExtension.appex/Contents/MacOS/FaceTimeExtension	appex	overlay	137488	170256	y	0		ok	1		
+230	1	System/Library/HIDPlugins/SessionFilters/IOHIDTelemetrySessionFilter.plugin/Contents/MacOS/IOHIDTelemetrySessionFilter	bundle	overlay	137552	170288	y	0		ok	0		
+231	1	System/Library/CoreServices/WatchFaceAlert.app/Contents/PlugIns/WatchFaceMacThumbnailExtension.appex/Contents/MacOS/WatchFaceMacThumbnailExtension	appex	main	137552	170320	y	0		ok	0		
+232	1	System/Library/Input Methods/JapaneseIM-KanaTyping.app/Contents/PlugIns/JapaneseIM-KanaTyping.appex/Contents/MacOS/JapaneseIM-KanaTyping	appex	overlay	137376	170384	y	0		ok	0		
+233	1	System/Library/Input Methods/DictationIM.app/Contents/XPCServices/VoiceControlUIService.xpc/Contents/MacOS/VoiceControlUIService	exe	overlay	137712	170480	y	0		ok	0	appkit	
+234	1	System/Library/ExtensionKit/Extensions/StorageDESDXC.appex/Contents/MacOS/StorageDESDXC	appex	overlay	137600	170512	y	0		ok	0		
+235	1	System/Library/ExtensionKit/Extensions/StorageDESSD.appex/Contents/MacOS/StorageDESSD	appex	overlay	137584	170512	y	0		ok	0		
+236	1	System/Library/PrivateFrameworks/EAP8021X.framework/Support/eaptlstrust.app/Contents/MacOS/eaptlstrust	exe	main	137760	170528	y	0		ok	0	appkit	
+237	1	System/Library/SystemProfiler/SPLegacySoftwareReporter.spreporter/Contents/MacOS/SPLegacySoftwareReporter	bundle	overlay	171088	170544	y	0		ok	0		
+238	1	System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/Library/LaunchServices/seedusaged	exe	main	137712	170576	y	0		ok	0	appkit	
+239	1	usr/libexec/NVMeAgent	exe	main	137840	170608	y	0		ok	0	appkit	
+240	1	System/Applications/Calendar.app/Contents/Resources/Calendar.docktileplugin/Contents/MacOS/Calendar	bundle	overlay	137920	170672	y	0		ok	1	appkit	
+241	1	System/Library/CoreServices/Shortcuts Events.app/Contents/MacOS/Shortcuts Events	exe	main	138624	170960	y	0		ok	0	swift,appkit	
+242	1	System/Library/Input Methods/JapaneseIM-RomajiTyping.app/Contents/PlugIns/JapaneseIM-RomajiTyping.appex/Contents/MacOS/JapaneseIM-RomajiTyping	appex	overlay	137936	170960	y	0		ok	0		
+243	1	usr/bin/pluginkit	exe	main	154672	170960	y	0		ok	0		
+244	1	System/Library/CoreServices/UnmountAssistantAgent.app/Contents/Resources/UASysAgent	exe	main	187376	170992	y	0		ok	0		
+245	1	System/Library/CoreServices/KernelEventAgent.bundle/Contents/Resources/FileSystemUIAgent.app/Contents/MacOS/FileSystemUIAgent	exe	main	138304	171072	y	0		ok	0		
+246	1	System/Library/HIDPlugins/ServicePlugins/IOHIDEventServicePlugin.plugin/Contents/MacOS/IOHIDEventServicePlugin	bundle	overlay	138320	171088	y	0		ok	0		
+247	1	System/Library/CoreServices/BluetoothUIService.app/Contents/MacOS/BluetoothUIService	exe	main	138144	171104	y	0		ok	0	swift	
+248	1	System/Library/CoreServices/AOSUIPrefPaneLauncher.app/Contents/MacOS/AOSUIPrefPaneLauncher	exe	main	138272	171120	y	0		ok	0	appkit	
+249	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-Netinfo.plugin/Contents/MacOS/Uber-Netinfo	bundle	main	138368	171136	y	0		ok	0		
+250	1	System/Applications/Mail.app/Contents/PlugIns/MailCacheDelete.appex/Contents/MacOS/MailCacheDelete	appex	overlay	138560	171200	y	0		ok	0		
+251	1	System/Applications/VoiceMemos.app/Contents/PlugIns/com.apple.VoiceMemos.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.VoiceMemos.SpotlightIndexExtension	appex	overlay	138400	171264	y	0		ok	0	appkit	
+252	1	System/Library/PrivateFrameworks/CloudSettings.framework/Versions/A/XPCServices/com.apple.cloudsettings.international.xpc/Contents/MacOS/com.apple.cloudsettings.international	exe	main	138432	171296	y	0		ok	0		
+253	1	System/Library/Accounts/DataclassOwners/PassbookDataclassOwnerPlugin.bundle/Contents/MacOS/PassbookDataclassOwnerPlugin	bundle	overlay	138544	171312	y	0		ok	0	swift	
+254	1	System/Applications/News.app/Contents/PlugIns/NewsAudioExtension.appex/Contents/MacOS/NewsAudioExtension	appex	overlay	138480	171328	y	0		ok	0	swift	
+255	1	System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/AddressBookManager.app/Contents/MacOS/AddressBookManager	exe	overlay	138560	171424	y	0		ok	0	appkit	
+256	1	System/Library/Filesystems/NetFSPlugins/ftp.bundle/Contents/MacOS/ftp	bundle	overlay	138672	171440	y	0		ok	0		
+257	1	System/Applications/Books.app/Contents/PlugIns/BooksThumbnail.appex/Contents/MacOS/BooksThumbnail	appex	overlay	138816	171472	y	0		ok	1		
+258	1	System/Applications/Photos.app/Contents/XPCServices/com.apple.Photos.librarychooserservice.xpc/Contents/MacOS/com.apple.Photos.librarychooserservice	exe	overlay	138704	171472	y	0		ok	0		
+259	1	usr/sbin/ocspd	exe	main	138768	171536	y	0		ok	1		
+260	1	usr/libexec/ContainerMigrationService	exe	main	138960	171632	y	1		ok	0		
+261	1	System/Library/PrivateFrameworks/IMDPersistence.framework/IMAutomaticHistoryDeletionAgent.app/Contents/MacOS/IMAutomaticHistoryDeletionAgent	exe	overlay	155616	171696	y	0		ok	0		
+262	1	System/Library/HIDPlugins/ServiceFilters/P192HIDServiceFilter.plugin/Contents/MacOS/P192HIDServiceFilter	bundle	overlay	138960	171728	y	0		ok	0	swift	
+263	1	usr/sbin/auditd	exe	main	139072	171840	y	0		ok	0		
+264	1	System/Applications/Stickies.app/Contents/XPCServices/StickiesMigration.xpc/Contents/MacOS/StickiesMigration	exe	overlay	138992	171952	y	0		ok	0		
+265	1	usr/libexec/arkitd	exe	main	155552	171952	y	0		ok	0		
+266	1	System/Library/CoreServices/ionodecache	exe	main	139200	171968	y	0		ok	0		
+267	1	System/Applications/Shortcuts.app/Contents/PlugIns/ThumbnailExtension.appex/Contents/MacOS/ThumbnailExtension	appex	overlay	139680	172016	y	0		ok	0	swift	
+268	1	System/Library/Input Methods/SCIM.app/Contents/PlugIns/SCIM_Extension.appex/Contents/MacOS/SCIM_Extension	appex	overlay	139328	172160	y	0		ok	0		
+269	1	System/Applications/Messages.app/Contents/PlugIns/Messages Assistant Extension.appex/Contents/MacOS/Messages Assistant Extension	appex	overlay	139424	172192	y	0		ok	0		
+270	1	System/Library/Input Methods/TCIM.app/Contents/PlugIns/TCIM_Extension.appex/Contents/MacOS/TCIM_Extension	appex	overlay	139376	172208	y	0		ok	0		
+271	1	System/Library/Input Methods/TYIM.app/Contents/PlugIns/TYIM_Extension.appex/Contents/MacOS/TYIM_Extension	appex	overlay	139376	172208	y	0		ok	0		
+272	1	System/Library/Spotlight/RichText.mdimporter/Contents/MacOS/RichText	bundle	overlay	139456	172224	y	0		ok	0	appkit	
+273	1	usr/libexec/historicalaudiod	exe	main	140272	172256	y	0		ok	0	swift	
+274	1	System/Library/PrivateFrameworks/SiriTTSService.framework/Versions/A/XPCServices/com.apple.SiriTTSService.TrialProxy.xpc/Contents/MacOS/com.apple.SiriTTSService.TrialProxy	exe	main	139488	172336	y	0		ok	0	swift	
+275	1	usr/sbin/dseditgroup	exe	main	156000	172384	y	0		ok	1		
+276	1	usr/libexec/otherbsd	exe	main	139776	172464	y	0		ok	0		
+277	1	System/Library/CoreServices/UAUPlugins/UserAccountUpdater8021XPlugin.bundle/Contents/MacOS/UserAccountUpdater8021XPlugin	bundle	main	139728	172496	y	0		ok	0		
+278	1	System/Applications/Mail.app/Contents/PlugIns/com.apple.mail.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.mail.SpotlightIndexExtension	appex	overlay	156160	172528	y	0		ok	0	appkit	
+279	1	System/Applications/Messages.app/Contents/PlugIns/Messages Storage Management Extension.appex/Contents/MacOS/Messages Storage Management Extension	appex	overlay	156080	172688	y	0		ok	0	appkit	
+280	1	System/Applications/Books.app/Contents/PlugIns/BooksSpotlightExtension.appex/Contents/MacOS/BooksSpotlightExtension	appex	overlay	139824	172944	y	0		ok	1		
+281	1	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/SystemSetDesktopImage.appex/Contents/MacOS/SystemSetDesktopImage	appex	overlay	156656	173008	y	0		ok	0	appkit	
+282	1	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/SystemSetAccountPicture.appex/Contents/MacOS/SystemSetAccountPicture	appex	overlay	156672	173024	y	0		ok	0	appkit	
+283	1	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/SystemAddToReadingList.appex/Contents/MacOS/SystemAddToReadingList	appex	overlay	156688	173040	y	0		ok	0	appkit	
+284	1	usr/libexec/DataDetectorsLocalSources	exe	main	140288	173056	y	0		ok	0		
+285	1	usr/libexec/warmd_agent	exe	main	140304	173168	y	0		ok	0		
+286	1	usr/sbin/ioreg	exe	main	156736	173200	y	0		ok	1		
+287	1	usr/bin/osacompile	exe	main	157168	173552	y	0		ok	1		
+288	1	System/Applications/System Settings.app/Contents/Resources/logscriber	exe	overlay	140912	173936	y	0		ok	0	swift	
+289	1	usr/libexec/wfs/webdavsharing_virtual_root	exe	main	157840	174144	y	0		ok	0	swift	
+290	1	System/Library/OpenDirectory/Modules/proxy.bundle/Contents/MacOS/proxy	bundle	overlay	141424	174336	y	0		ok	0		
+291	1	System/Applications/Calendar.app/Contents/Extensions/CalendarIntentsExtension.appex/Contents/MacOS/CalendarIntentsExtension	appex	overlay	141168	174368	y	0		ok	1	swift	
+292	1	System/Library/PrivateFrameworks/CallHistory.framework/Support/callhistoryd	exe	main	141968	174736	y	0		ok	0	swift	
+293	1	usr/sbin/createhomedir	exe	main	158736	175120	y	0		ok	1		
+294	1	System/Library/HIDPlugins/IOHIDDFREventFilter.plugin/Contents/MacOS/IOHIDDFREventFilter	bundle	overlay	158832	175152	y	0		ok	1		
+295	1	System/Library/CoreServices/Software Update.app/Contents/Resources/softwareupdated	exe	main	142080	175504	y	0		ok	1		
+296	1	System/Library/Extensions/IOHIDFamily.kext/Contents/PlugIns/IOHIDNXEventRouter.plugin/Contents/MacOS/IOHIDNXEventRouter	bundle	overlay	143024	175680	y	0		ok	1		
+297	1	System/Library/Input Methods/EmojiFunctionRowIM.app/Contents/MacOS/EmojiFunctionRowIM	exe	overlay	159344	175728	y	0		ok	1	appkit	
+298	1	System/Library/HIDPlugins/IOHIDNXEventTranslatorServiceFilter.plugin/Contents/MacOS/IOHIDNXEventTranslatorServiceFilter	bundle	overlay	160672	176944	y	0		ok	1		
+299	1	System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd	exe	main	160704	177520	y	0		ok	0		
+300	1	System/Applications/Home.app/Contents/PlugIns/HomeUIUserList.appex/Contents/MacOS/HomeUIUserList	appex	overlay	177808	178112	y	0		ok	0		
+301	1	System/Applications/VoiceMemos.app/Contents/PlugIns/VoiceMemosIntentsExtension.appex/Contents/MacOS/VoiceMemosIntentsExtension	appex	overlay	144832	178208	y	0		ok	0	appkit	
+302	1	usr/bin/devmodectl	exe	main	162608	179008	y	0		ok	0		
+303	1	System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/NIS.daplug/Contents/MacOS/NIS	bundle	main	136336	185488	y	0		ok	0	appkit	
+304	1	System/Applications/Calendar.app/Contents/PlugIns/CalendarNotificationContentExtension_OSX.appex/Contents/MacOS/CalendarNotificationContentExtension_OSX	appex	overlay	171504	187952	y	0		ok	0	appkit	
+305	1	System/Applications/Reminders.app/Contents/PlugIns/RemindersQuickLookExtension.appex/Contents/MacOS/RemindersQuickLookExtension	appex	overlay	173504	189712	y	0		ok	0	swift,appkit	
+306	1	usr/libexec/PerfPowerServices	exe	main	149360	201232	y	0		ok	0		
+307	1	usr/sbin/fdisk	exe	main	168464	201232	y	0		ok	1		
+308	1	System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/BSD.daplug/Contents/MacOS/BSD	bundle	main	169632	202400	y	0		ok	0	appkit	
+309	1	System/Library/Image Capture/Automatic Tasks/MakePDF.app/Contents/MacOS/MakePDF	exe	overlay	169712	202480	y	0		ok	1	appkit	
+310	1	System/Library/PrivateFrameworks/UserActivity.framework/Agents/UASharedPasteboardProgressUI.app/Contents/MacOS/UASharedPasteboardProgressUI	exe	overlay	169968	202592	y	0		ok	0	appkit	
+311	1	usr/libexec/perfpowermetricd	exe	main	150752	202624	y	0		ok	0		
+312	1	System/Library/Image Capture/Automatic Tasks/Build Web Page.app/Contents/MacOS/Build Web Page	exe	overlay	153536	202688	y	0		ok	0	appkit	
+313	1	System/Library/Frameworks/QuickLookUI.framework/Versions/A/Resources/Quick Look Simulator.app/Contents/MacOS/Quick Look Simulator	exe	main	169920	202768	y	0		ok	0	appkit	
+314	1	System/Library/Classroom/ClassroomStudentMenuExtra.app/Contents/MacOS/ClassroomStudentMenuExtra	exe	overlay	170096	202832	y	0		ok	0	appkit	
+315	1	usr/libexec/powerlogHelperd	exe	main	151136	203024	y	0		ok	0		
+316	1	System/Library/CoreServices/JavaLauncher.app/Contents/MacOS/JavaLauncher	exe	main	170320	203088	y	0		ok	0	appkit	
+317	1	System/Library/Input Methods/PluginIM.app/Contents/MacOS/PluginIM	exe	overlay	170240	203104	y	0		ok	1	appkit	
+318	1	usr/sbin/firmwarepasswd	exe	main	170448	203216	y	0		ok	1		
+319	1	System/Library/CoreServices/iconservicesd	exe	main	154144	203296	y	0		ok	0		
+320	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/SMB.plugin/Contents/MacOS/SMB	bundle	main	170576	203344	y	0		ok	0		
+321	1	System/Library/CoreServices/iCloud+.app/Contents/MacOS/iCloud+	exe	main	170736	203376	y	0		ok	0	appkit	
+322	1	System/Library/CoreServices/ScriptMonitor.app/Contents/MacOS/ScriptMonitor	exe	main	170704	203552	y	0		ok	0	appkit	
+323	1	System/Library/CoreServices/Install in Progress.app/Contents/MacOS/Install in Progress	exe	main	170816	203584	y	0		ok	0	appkit	
+324	1	usr/bin/afclip	exe	main	170864	203632	y	0		ok	1		
+325	1	System/Library/CoreServices/DiskImageMounter.app/Contents/MacOS/DiskImageMounter	exe	main	170928	203696	y	0		ok	1	appkit	
+326	1	System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSAlertManager.app/Contents/MacOS/AOSAlertManager	exe	overlay	170928	203696	y	0		ok	0	appkit	
+327	1	System/Applications/Image Capture.app/Contents/MacOS/Image Capture	exe	overlay	187328	203712	y	0		ok	0	appkit	
+328	1	System/Applications/Books.app/Contents/PlugIns/SharingExtension.appex/Contents/MacOS/SharingExtension	appex	overlay	170864	203728	y	0		ok	0	appkit	
+329	1	System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources/ContinuityCaptureOnboardingUI.app/Contents/MacOS/ContinuityCaptureOnboardingUI	exe	main	170976	203824	y	0		ok	0		
+330	1	System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSPushRelay.app/Contents/MacOS/AOSPushRelay	exe	overlay	171072	203840	y	0		ok	0	appkit	
+331	1	usr/libexec/PerfPowerServicesExtended	exe	main	168528	203904	y	0		ok	0		
+332	1	System/Library/PrivateFrameworks/CoreFollowUp.framework/Versions/A/Resources/FollowUpUI.app/Contents/MacOS/FollowUpUI	exe	main	171184	203952	y	0		ok	0	appkit	
+333	1	System/Library/CoreServices/Install Command Line Developer Tools.app/Contents/MacOS/Install Command Line Developer Tools	exe	main	171216	203968	y	0		ok	0	appkit	
+334	1	System/Library/CoreServices/loginwindow.app/Contents/Resources/LWAnalytics	exe	main	171104	203984	y	0		ok	0		
+335	1	System/Applications/Utilities/Activity Monitor.app/Contents/XPCServices/com.apple.activitymonitor.helper.xpc/Contents/MacOS/com.apple.activitymonitor.helper	exe	overlay	154832	204000	y	0		ok	0		
+336	1	System/Library/PrivateFrameworks/SpeechObjects.framework/Versions/A/SpeechRecognitionServer.app/Contents/MacOS/SpeechRecognitionServer	exe	overlay	171248	204016	y	0		ok	1	appkit	
+337	1	System/Library/CoreServices/RemoteManagement/Remote Desktop Message.app/Contents/MacOS/Remote Desktop Message	exe	main	171296	204080	y	0		ok	1	appkit	
+338	1	usr/libexec/feedback/fb_collect	exe	main	154960	204112	y	0		ok	1	appkit	
+339	1	sbin/fsck_fskit	exe	main	155040	204272	y	0		ok	1		
+340	1	sbin/newfs_fskit	exe	main	155040	204272	y	0		ok	0		
+341	1	usr/libexec/AssetCacheAgent/AssetCacheAgent	exe	main	171568	204336	y	0		ok	0		
+342	1	System/Library/CoreServices/Database Events.app/Contents/MacOS/Database Events	exe	main	171632	204416	y	0		ok	1	appkit	
+343	1	usr/bin/tiffutil	exe	main	171792	204560	y	0		ok	1		
+344	1	System/Library/PrivateFrameworks/AOSAccounts.framework/Versions/A/Resources/iCloudUserNotificationsd.app/Contents/MacOS/iCloudUserNotificationsd	exe	main	171728	204704	y	0		ok	1		
+345	1	usr/bin/lsm	exe	main	171936	204704	y	0		ok	1		
+346	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/Dock.profileDomainPlugin/Contents/MacOS/Dock	bundle	main	171968	204736	y	0		ok	0		
+347	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-USB.plugin/Contents/MacOS/Uber-USB	bundle	main	172016	204784	y	0		ok	1		
+348	1	System/Library/Input Methods/TransliterationIM.app/Contents/PlugIns/TransliterationIM_Extension.appex/Contents/MacOS/TransliterationIM_Extension	appex	overlay	171936	204784	y	0		ok	1	appkit	
+349	1	System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources/CinematicFramingOnboardingUI.app/Contents/MacOS/CinematicFramingOnboardingUI	exe	main	172112	204816	y	1		ok	0		
+350	1	System/Library/Audio/Plug-Ins/RemoteInput/AudioAppleSiriRemoteInput.bundle/Contents/MacOS/AudioAppleSiriRemoteInput	bundle	overlay	188448	204832	y	0		ok	1		
+351	1	usr/libexec/StorageDEHelper	exe	main	204736	204896	y	0		ok	1		
+352	1	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/Resources/zset	exe	overlay	172144	204912	y	0		ok	1		
+353	1	System/Applications/Podcasts.app/Contents/PlugIns/MacPodcastsStorageExtension.appex/Contents/MacOS/MacPodcastsStorageExtension	appex	overlay	172384	205008	y	0		ok	1	appkit	
+354	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXLoginLogoutScriptTool	exe	main	172272	205040	y	0		ok	1		
+355	1	usr/bin/hidutil	exe	main	172160	205040	y	0		ok	1		
+356	1	System/Library/PrivateFrameworks/SocialLayer.framework/sociallayerd.app/Contents/PlugIns/SocialLayerAppKitBridge.bundle/Contents/MacOS/SocialLayerAppKitBridge	bundle	overlay	172272	205072	y	0		ok	1	appkit	
+357	1	usr/libexec/usbpowerd	exe	main	172336	205088	y	0		ok	1		
+358	1	System/Applications/Photos.app/Contents/PlugIns/PhotosStorageExtension.appex/Contents/MacOS/PhotosStorageExtension	appex	overlay	172240	205120	y	0		ok	1	appkit	
+359	1	System/Library/ExtensionKit/Extensions/DateAndTime Extension.appex/Contents/XPCServices/TimeZoneService.xpc/Contents/MacOS/TimeZoneService	exe	overlay	172576	205344	y	0		ok	0		
+360	1	System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/ABAssistantService.app/Contents/MacOS/ABAssistantService	exe	overlay	172576	205344	y	0		ok	0		
+361	1	usr/bin/textutil	exe	main	172672	205440	y	0		ok	1	appkit	
+362	1	usr/sbin/dsconfigad	exe	main	172672	205440	y	0		ok	0		
+363	1	System/Library/CoreServices/AppleScript Utility.app/Contents/MacOS/AppleScript Utility	exe	main	172880	205520	y	0		ok	0	appkit	
+364	1	System/Library/PrivateFrameworks/AppSSOKerberos.framework/Support/KerberosMenuExtra.app/Contents/MacOS/KerberosMenuExtra	exe	main	172880	205712	y	0		ok	0	appkit	
+365	1	usr/libexec/logd_reporter	exe	main	205664	205712	y	0		ok	1		
+366	1	System/Library/CoreServices/WatchFaceAlert.app/Contents/MacOS/WatchFaceAlert	exe	main	189392	205856	y	0		ok	0	appkit	
+367	1	System/Library/PrivateFrameworks/FindMyDevice.framework/XPCServices/FindMyDeviceIdentityXPCService.xpc/Contents/MacOS/FindMyDeviceIdentityXPCService	exe	overlay	189568	206064	y	0		ok	1		
+368	1	usr/bin/afplay	exe	main	173312	206080	y	0		ok	1		
+369	1	usr/libexec/notification_proxy	exe	main	155472	206144	y	0		ok	1		
+370	1	System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/Library/LaunchServices/fbahelperd	exe	main	173392	206256	y	0		ok	1		
+371	1	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/DateTime.prefPane/Contents/MacOS/DateTime	bundle	overlay	173504	206272	y	0		ok	0	appkit	
+372	1	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.AirPlay.xpc/Contents/MacOS/com.apple.DFRSystemExtra.AirPlay	exe	main	173568	206448	y	0		ok	1	appkit	
+373	1	System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Devices.csutil/Contents/MacOS/Devices	bundle	overlay	190032	206496	y	0		ok	1	appkit	
+374	1	System/Library/Input Methods/PressAndHold.app/Contents/PlugIns/PAH_Extension.appex/Contents/MacOS/PAH_Extension	appex	overlay	173648	206512	y	0		ok	1	appkit	
+375	1	System/Library/PrivateFrameworks/AutoFillUI.framework/Contents/AutoFillPanelService.app/Contents/MacOS/AutoFillPanelService	exe	overlay	173728	206512	y	0		ok	0	appkit	
+376	1	System/Applications/Books.app/Contents/PlugIns/BooksStorageExtension.appex/Contents/MacOS/BooksStorageExtension	appex	overlay	173680	206528	y	0		ok	1	appkit	
+377	1	usr/libexec/kuncd	exe	main	173792	206560	y	0		ok	1		
+378	1	System/Library/CoreServices/Applications/Archive Utility.app/Contents/XPCServices/AUHelperService.xpc/Contents/MacOS/AUHelperService	exe	main	174016	206784	y	0		ok	1		
+379	1	usr/sbin/KernelEventAgent	exe	main	173856	206800	y	0		ok	0		
+380	1	System/Applications/Photos.app/Contents/PlugIns/PhotosFileProvider.appex/Contents/MacOS/PhotosFileProvider	appex	overlay	172832	206816	y	0		ok	0		
+381	1	System/Library/PrivateFrameworks/SPOwner.framework/PlugIns/SearchPartyDiagnosticExtension.appex/Contents/MacOS/SearchPartyDiagnosticExtension	appex	overlay	173952	206912	y	0		ok	0		
+382	1	sbin/mount	exe	main	174016	206992	y	0		ok	1		
+383	1	System/Library/Input Methods/50onPaletteServer.app/Contents/MacOS/50onPaletteServer	exe	overlay	174304	207072	y	0		ok	0	appkit	
+384	1	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/Resources/TimeZoneAdminTool	exe	overlay	174320	207088	y	0		ok	0		
+385	1	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.InputMenu.xpc/Contents/MacOS/com.apple.DFRSystemExtra.InputMenu	exe	main	190688	207152	y	0		ok	1	appkit	
+386	1	System/Library/CoreServices/TextInputSwitcher.app/Contents/MacOS/TextInputSwitcher	exe	main	174480	207248	y	0		ok	0	appkit	
+387	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXDiskSetup	exe	main	207312	207280	y	0		ok	1		
+388	1	System/Library/PrivateFrameworks/AmbientDisplay.framework/Versions/A/Resources/Calibration Assistant.app/Contents/MacOS/Calibration Assistant	exe	main	190912	207312	y	0		ok	1	appkit	
+389	1	usr/libexec/kcproxy	exe	main	174576	207424	y	0		ok	0		
+390	1	System/Library/SystemProfiler/SPManagedClientReporter.spreporter/Contents/MacOS/SPManagedClientReporter	bundle	overlay	174864	207632	y	0		ok	1		
+391	1	System/Library/PrivateFrameworks/FindMyDevice.framework/XPCServices/FindMyDeviceEraseXPCService.xpc/Contents/MacOS/FindMyDeviceEraseXPCService	exe	overlay	257808	207712	y	0		ok	1		
+392	1	usr/libexec/xpcroleaccountd	exe	main	174960	207744	y	0		ok	1		
+393	1	System/Library/CoreServices/Dock.app/Contents/XPCServices/com.apple.dock.extra.xpc/Contents/MacOS/com.apple.dock.extra	exe	main	174640	207856	y	0		ok	1	appkit	
+394	1	usr/bin/pwpolicy	exe	main	175248	208016	y	0		ok	1		
+395	1	usr/bin/osascript	exe	main	175296	208096	y	0		ok	1	appkit	
+396	1	System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext/IOUserBluetoothSerialDriver	exe	overlay	208464	208464	y	0		ok	0		
+397	1	System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.Notes.SpotlightIndexExtension	appex	overlay	175792	208608	y	0		ok	1	swift	
+398	1	System/Library/PrivateFrameworks/AppSSO.framework/Support/AppSSOAgent.app/Contents/MacOS/AppSSOAgent	exe	main	158656	208720	y	0		ok	0	appkit	
+399	1	System/Applications/News.app/Contents/PlugIns/ArticleNotificationExtension.appex/Contents/MacOS/ArticleNotificationExtension	appex	overlay	176144	208960	y	0		ok	0		
+400	1	System/Library/CoreServices/Coverage Details.app/Contents/MacOS/Coverage Details	exe	main	174720	208976	y	0		ok	0	swift,appkit	
+401	1	usr/libexec/odproxyd	exe	main	176256	209024	y	0		ok	1		
+402	1	System/Library/CoreServices/Script Menu.app/Contents/MacOS/Script Menu	exe	main	192672	209056	y	0		ok	1	appkit	
+403	1	System/Applications/System Settings.app/Contents/XPCServices/InstallHelper.xpc/Contents/MacOS/InstallHelper	exe	overlay	176784	209296	y	0		ok	1	swift	
+404	1	System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/PerlObjCBridge/PerlObjCBridge.bundle	bundle	overlay	193008	209392	y	0		ok	1		
+405	1	System/Library/PrivateFrameworks/SiriTTSService.framework/PlugIns/STSDiagnostic.appex/Contents/MacOS/STSDiagnostic	appex	overlay	174480	209920	y	0		ok	1	swift	
+406	1	System/Applications/Maps.app/Contents/PlugIns/MapsDiagnostic.appex/Contents/MacOS/MapsDiagnostic	appex	overlay	210896	210464	y	0		ok	1		
+407	1	System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/ScreenReaderUIServer.app/Contents/MacOS/ScreenReaderUIServer	exe	main	193888	210608	y	0		ok	1	appkit	
+408	1	System/Applications/Weather.app/Contents/PlugIns/WeatherDiagnosticExtension.appex/Contents/MacOS/WeatherDiagnosticExtension	appex	overlay	177696	210800	y	0		ok	1	swift	
+409	1	usr/libexec/automation_trampoline	exe	main	194368	210944	y	0		ok	1		
+410	1	System/Library/CoreServices/PeopleViewService.app/Contents/PlugIns/SelectPerson_iOS.appex/Contents/MacOS/SelectPerson_iOS	appex	main	194640	211024	y	0		ok	1	swift	
+411	1	System/Applications/Reminders.app/Contents/PlugIns/RemindersSpotlightIndexExtension.appex/Contents/MacOS/RemindersSpotlightIndexExtension	appex	overlay	194944	211168	y	0		ok	1	swift	
+412	1	System/Library/DriverExtensions/com.apple.DriverKit-IOUserDockChannelSerial.dext/com.apple.DriverKit-IOUserDockChannelSerial	exe	overlay	211312	211328	y	0		ok	0		
+413	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/MAIDService.xpc/Contents/MacOS/MAIDService	exe	overlay	194960	211328	y	0		ok	1		
+414	1	System/Library/CoreServices/PeopleViewService.app/Contents/MacOS/PeopleViewService	exe	main	194912	211376	y	0		ok	0	swift,appkit	
+415	1	System/Library/ExtensionKit/Extensions/ConfigurationProfilesFollowUpExtension.appex/Contents/MacOS/ConfigurationProfilesFollowUpExtension	appex	overlay	194928	211408	y	0		ok	0	appkit	
+416	1	usr/libexec/duetexpertd	exe	main	175728	211904	y	0		ok	0		
+417	1	System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsActionExtension.appex/Contents/MacOS/ShortcutsActionExtension	appex	overlay	196368	212752	y	0		ok	0	appkit	
+418	1	usr/libexec/dirhelper	exe	main	196896	229664	y	0		ok	1		
+419	1	usr/bin/say	exe	main	197344	230128	y	0		ok	1		
+420	1	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareMessages.appex/Contents/MacOS/ShareMessages	appex	overlay	181344	231056	y	0		ok	0	appkit	
+421	1	System/Library/CoreServices/CoreLocationAgent.app/Contents/MacOS/CoreLocationAgent	exe	main	199360	232048	y	0		ok	1	appkit	
+422	1	System/Applications/Weather.app/Contents/Extensions/WeatherAppIntents.appex/Contents/MacOS/WeatherAppIntents	appex	overlay	182656	232304	y	0		ok	0	swift	
+423	1	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareMail.appex/Contents/MacOS/ShareMail	appex	overlay	183040	232624	y	0		ok	1	appkit	
+424	1	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareMailBack.appex/Contents/MacOS/ShareMailBack	appex	overlay	183072	232656	y	0		ok	0	appkit	
+425	1	System/Applications/Books.app/Contents/PlugIns/BooksNotificationContentExtension.appex/Contents/MacOS/BooksNotificationContentExtension	appex	overlay	200352	234464	y	0		ok	1	swift	
+426	1	usr/sbin/pdisk	exe	main	201888	234656	y	0		ok	1		
+427	1	usr/bin/afida	exe	main	219616	235984	y	0		ok	1		
+428	1	System/Library/CoreServices/Applications/Folder Actions Setup.app/Contents/MacOS/Folder Actions Setup	exe	main	203504	236272	y	0		ok	1	appkit	
+429	1	System/Library/PrivateFrameworks/IMTransferServices.framework/IMTransferAgent.app/Contents/MacOS/IMTransferAgent	exe	overlay	203360	237392	y	0		ok	0		
+430	1	System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/FirstAid.csutil/Contents/MacOS/FirstAid	bundle	overlay	205152	237920	y	0		ok	1	appkit	
+431	1	System/Library/PrivateFrameworks/CoreChineseEngine.framework/Versions/A/SharedSupport/CIMFindInputCodeTool.app/Contents/MacOS/CIMFindInputCodeTool	exe	overlay	221520	238000	y	0		ok	0	appkit	
+432	1	System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Profiles.csutil/Contents/MacOS/Profiles	bundle	overlay	205200	238064	y	0		ok	1	appkit	
+433	1	System/Applications/Clock.app/Contents/PlugIns/AppKitBridge.bundle/Contents/MacOS/AppKitBridge	bundle	overlay	206016	238736	y	0		ok	1	appkit	
+434	1	System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/MacOS/Uber	bundle	main	205936	238800	y	0		ok	1	appkit	
+435	1	System/Library/CoreServices/DiscHelper.app/Contents/MacOS/DiscHelper	exe	main	206032	238800	y	0		ok	1	appkit	
+436	1	System/Library/CoreServices/TimeMachine/TMHelperAgent.app/Contents/MacOS/TMHelperAgent	exe	main	205856	239088	y	1		ok	1	appkit	
+437	1	System/Library/Frameworks/SyncServices.framework/Versions/A/Resources/SyncServer.app/Contents/Resources/upgradedb	exe	main	171136	239168	y	0		ok	1	appkit	
+438	1	usr/libexec/bootinstalld	exe	main	206400	239168	y	0		ok	1		
+439	1	usr/sbin/wfsctl	exe	main	222720	239200	y	0		ok	1		
+440	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/MenuExtraTool	exe	main	206688	239456	y	0		ok	1		
+441	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/DirectoryBinding.profileDomainPlugin/Contents/MacOS/DirectoryBinding	bundle	main	206816	239584	y	0		ok	1		
+442	1	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbusertrampoline	exe	main	372000	239712	y	0		ok	1	appkit	
+443	1	System/Library/CoreServices/Applications/Ticket Viewer.app/Contents/MacOS/Ticket Viewer	exe	main	207152	239936	y	0		ok	1	appkit	
+444	1	System/Library/CoreServices/Software Update.app/Contents/MacOS/Software Update	exe	main	207136	240000	y	0		ok	1	appkit	
+445	1	usr/bin/dsimport	exe	main	223664	240048	y	0		ok	1		
+446	1	usr/bin/dns-sd	exe	main	207296	240064	y	0		ok	1		
+447	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AssetCacheProfilePlugin.xpc/Contents/MacOS/AssetCacheProfilePlugin	exe	overlay	207696	240576	y	0		ok	1		
+448	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/RestrictionsPlugin.profileDomainPlugin/Contents/MacOS/RestrictionsPlugin	bundle	main	224288	240672	y	0		ok	1		
+449	1	System/Library/Frameworks/SyncServices.framework/Versions/A/Resources/SyncServer.app/Contents/MacOS/SyncServer	exe	main	172512	240768	y	0		ok	1	appkit	
+450	1	System/Library/CoreServices/liquiddetectiond.app/liquiddetectiond	exe	main	240816	240864	y	0		ok	1		
+451	1	usr/libexec/proactiveeventtrackerd	exe	main	208144	240864	y	0		ok	1		
+452	1	usr/libexec/spindump_agent	exe	main	208288	241056	y	0		ok	1		
+453	1	System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/AddressBookSourceSync.app/Contents/MacOS/AddressBookSourceSync	exe	overlay	208368	241216	y	0		ok	1	appkit	
+454	1	System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/copy-helper	exe	main	224896	241264	y	0		ok	1		
+455	1	System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/Active Directory.daplug/Contents/MacOS/Active Directory	bundle	main	224976	241376	y	0		ok	1	appkit	
+456	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/WebClip.profileDomainPlugin/Contents/MacOS/WebClip	bundle	main	225008	241376	y	0		ok	1	appkit	
+457	1	System/Applications/Mail.app/Contents/PlugIns/MailStorageManagement.appex/Contents/MacOS/MailStorageManagement	appex	overlay	208784	241520	y	0		ok	1	appkit	
+458	1	usr/libexec/wifiFirmwareLoader	exe	main	225168	241552	y	0		ok	1		
+459	1	System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/hdiejectd	exe	main	209152	241920	y	0		ok	1		
+460	1	System/Library/PrivateFrameworks/IDSFoundation.framework/IDSRemoteURLConnectionAgent.app/Contents/MacOS/IDSRemoteURLConnectionAgent	exe	overlay	208976	241936	y	0		ok	0		
+461	1	usr/bin/afinfo	exe	main	225664	242048	y	0		ok	1		
+462	1	System/Library/HIDPlugins/ServiceFilters/HIDSensorControlFilter.plugin/Contents/MacOS/HIDSensorControlFilter	bundle	overlay	209904	242352	y	0		ok	1	swift	
+463	1	System/Library/SystemProfiler/SPConfigurationProfileReporter.spreporter/Contents/MacOS/SPConfigurationProfileReporter	bundle	overlay	226112	242592	y	0		ok	1		
+464	1	System/Applications/News.app/Contents/PlugIns/OpenInNews.appex/Contents/MacOS/OpenInNews	appex	overlay	209712	242800	y	0		ok	1		
+465	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FontService.xpc/Contents/MacOS/FontService	exe	overlay	210128	242896	y	0		ok	1		
+466	1	System/Library/HIDPlugins/ServiceFilters/HIDSensorTimeFilter.plugin/Contents/MacOS/HIDSensorTimeFilter	bundle	overlay	210016	242992	y	0		ok	1	swift	
+467	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/SampleService.xpc/Contents/MacOS/SampleService	exe	overlay	226528	243008	y	0		ok	1		
+468	1	System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/Support/LockScreen.app/Contents/MacOS/LockScreen	exe	main	210064	243040	y	0		ok	1	appkit	
+469	1	usr/bin/avconvert	exe	main	226656	243040	y	0		ok	1		
+470	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/PlugInKitService.xpc/Contents/MacOS/PlugInKitService	exe	overlay	226928	243312	y	0		ok	1		
+471	1	usr/libexec/secinitd	exe	main	227088	243552	y	0		ok	1		
+472	1	usr/libexec/mcxalr	exe	main	227168	243568	y	0		ok	1		
+473	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AssessmentService.xpc/Contents/MacOS/AssessmentService	exe	overlay	211024	243776	y	0		ok	1		
+474	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FirmwarePasswordService.xpc/Contents/MacOS/FirmwarePasswordService	exe	overlay	227728	244112	y	0		ok	1		
+475	1	usr/bin/mcxquery	exe	main	260576	244160	y	0		ok	1		
+476	1	usr/libexec/logd_helper	exe	main	211008	244176	y	0		ok	1		
+477	1	usr/libexec/taskgated	exe	main	211712	244384	y	0		ok	1		
+478	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AirPlayService.xpc/Contents/MacOS/AirPlayService	exe	overlay	227936	244400	y	0		ok	1		
+479	1	usr/bin/nettop	exe	main	212304	245056	y	0		ok	1		
+480	1	System/Library/SystemConfiguration/EAPOLController.bundle/Contents/MacOS/EAPOLController	bundle	overlay	213360	245696	y	0		ok	1		
+481	1	usr/libexec/xscertd	exe	main	229728	262496	y	0		ok	1		
+482	1	System/Applications/Weather.app/Contents/Library/LoginItems/WeatherMenu.app/Contents/PlugIns/WeatherMenuAppKitPlugin.bundle/Contents/MacOS/WeatherMenuAppKitPlugin	bundle	overlay	212368	262912	y	0		ok	1	swift,appkit	
+483	1	System/Library/HIDPlugins/IOHIDEventProcessorFilter.plugin/Contents/MacOS/IOHIDEventProcessorFilter	dylib	overlay	198256	263552	y	0		ok	0		
+484	1	usr/bin/avmediainfo	exe	main	247296	263792	y	0		ok	1		
+485	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/EraseService.xpc/Contents/MacOS/EraseService	exe	overlay	231120	263888	y	0		ok	1		
+486	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/7_EvalCerts.bundle/Contents/MacOS/7_EvalCerts	bundle	main	231552	264320	y	0		ok	1	appkit	
+487	1	usr/libexec/diagnosticd	exe	main	232784	266096	y	0		ok	1		
+488	1	System/Library/CoreServices/FileProvider-Feedback.app/Contents/MacOS/FileProvider-Feedback	exe	main	234736	267728	y	0		ok	1	swift,appkit	
+489	1	System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/SpeechSynthesis.framework/Versions/A/System Speech.app/Contents/MacOS/System Speech	exe	overlay	235120	268528	y	0		ok	1	swift,appkit	
+490	1	System/Library/Filesystems/udf.fs/Contents/Resources/udf.util	exe	overlay	219840	268992	y	0		ok	1		
+491	1	System/Library/Filesystems/udf.fs/Contents/Resources/mount_udf	exe	overlay	220160	269312	y	0		ok	1		
+492	1	usr/bin/wdutil	exe	main	253472	269872	y	0		ok	1	appkit	
+493	1	usr/bin/xprotect	exe	main	238304	271072	y	0		ok	1	swift	
+494	1	usr/libexec/sftp-server	exe	main	238464	271232	y	0		ok	1		
+495	1	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbbackgrounduseragent	exe	main	237792	271488	y	0		ok	1		
+496	1	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbfloagent	exe	main	254800	271520	y	0		ok	1	appkit	
+497	1	System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/DiskImages UI Agent.app/Contents/MacOS/DiskImages UI Agent	exe	main	239552	272304	y	0		ok	1	appkit	
+498	1	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/build_hd_index	exe	main	240448	273216	y	0		ok	1		
+499	1	System/Library/CoreServices/FolderActionsDispatcher.app/Contents/MacOS/FolderActionsDispatcher	exe	main	256832	273360	y	0		ok	1	appkit	
+500	1	usr/libexec/usbnotificationagent	exe	main	257168	273584	y	0		ok	1	appkit	
+501	1	System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Calculator.csutil/Contents/MacOS/Calculator	bundle	overlay	256960	273600	y	0		ok	1	appkit	
+502	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/iChat.profileDomainPlugin/Contents/MacOS/iChat	bundle	main	241024	273792	y	0		ok	1		
+503	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/ManagedSettingsMacOSExtension.appex/Contents/MacOS/ManagedSettingsMacOSExtension	appex	main	257104	273952	y	0		ok	1		
+504	1	System/Library/CoreServices/Applications/Expansion Slot Utility.app/Contents/MacOS/Expansion Slot Utility	exe	main	257600	273984	y	0		ok	1	appkit	
+505	1	System/Library/ColorSync/Calibrators/Display Calibrator.app/Contents/MacOS/Display Calibrator	exe	overlay	257856	274240	y	0		ok	1	appkit	
+506	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/iCal.profileDomainPlugin/Contents/MacOS/iCal	bundle	main	257904	274448	y	0		ok	1		
+507	1	System/Library/CoreServices/Keychain Circle Notification.app/Contents/MacOS/Keychain Circle Notification	exe	main	257952	274880	y	0		ok	1	appkit	
+508	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/LDAP.profileDomainPlugin/Contents/MacOS/LDAP	bundle	main	242032	274896	y	0		ok	1		
+509	1	System/Library/CoreServices/ThermalTrap.app/Contents/MacOS/ThermalTrap	exe	main	258464	275088	y	0		ok	1	appkit	
+510	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/FileVault2.profileDomainPlugin/Contents/MacOS/FileVault2	bundle	main	242544	275520	y	0		ok	1		
+511	1	System/Library/CoreServices/EscrowSecurityAlert.app/Contents/MacOS/EscrowSecurityAlert	exe	main	260160	276656	y	0		ok	1		
+512	1	System/Library/CoreServices/Menu Extras/AirPort.menu/Contents/MacOS/AirPort	bundle	main	260672	277040	y	0		ok	1	appkit	
+513	1	System/Library/CoreServices/Captive Network Assistant.app/Contents/MacOS/Captive Network Assistant	exe	main	260816	277200	y	0		ok	1	appkit	
+514	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FirewallService.xpc/Contents/MacOS/FirewallService	exe	overlay	261488	277856	y	0		ok	1		
+515	1	System/Applications/Books.app/Contents/PlugIns/BooksEngagementExtension.appex/Contents/MacOS/BooksEngagementExtension	appex	overlay	244640	277968	y	0		ok	1	swift	
+516	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FileVaultEscrowService.xpc/Contents/MacOS/FileVaultEscrowService	exe	overlay	261616	278096	y	0		ok	1		
+517	1	usr/libexec/NANDTaskScheduler	exe	main	959520	278208	y	0		ok	1		
+518	1	System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Support/FontRegistryUIAgent.app/Contents/MacOS/FontRegistryUIAgent	exe	overlay	262496	278400	y	0		ok	1	appkit	
+519	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/CardDAVService.xpc/Contents/MacOS/CardDAVService	exe	overlay	278848	295408	y	0		ok	1		
+520	1	usr/sbin/gssd	exe	main	262752	295568	y	0		ok	1		
+521	1	System/Applications/Mail.app/Contents/PlugIns/MailShareExtension.appex/Contents/MacOS/MailShareExtension	appex	overlay	229056	295744	y	0		ok	1	appkit	
+522	1	System/Library/CoreServices/sessionlogoutd	exe	main	279440	296128	y	0		ok	1		
+523	1	System/Library/CoreServices/ProfileHelper.app/Contents/MacOS/ProfileHelper	exe	main	264208	297072	y	0		ok	1	appkit	
+524	1	usr/bin/certtool	exe	main	264432	297200	y	0		ok	1		
+525	1	System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/Support/SSDragHelper.app/Contents/MacOS/SSDragHelper	exe	main	263600	297456	y	0		ok	2	appkit	
+526	1	System/Library/UserEventPlugins/com.apple.cts.plugin/Contents/MacOS/com.apple.cts	bundle	overlay	281184	297552	y	0		ok	1		
+527	1	System/Library/CoreServices/Finder.app/Contents/PlugIns/FileSearch.appex/Contents/MacOS/FileSearch	appex	main	281152	297616	y	0		ok	1		
+528	1	usr/sbin/xscertadmin	exe	main	264944	297712	y	0		ok	1		
+529	1	System/Library/Input Methods/JapaneseIM-KanaTyping.app/Contents/PlugIns/JapaneseIM-KanaTyping.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/JIMKanaPreferences	bundle	overlay	265456	298208	y	0		ok	1	appkit	
+530	1	System/Library/Input Methods/JapaneseIM-RomajiTyping.app/Contents/PlugIns/JapaneseIM-RomajiTyping.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/JIMRomajiPreferences	bundle	overlay	265472	298224	y	0		ok	1	appkit	
+531	1	System/Library/PrivateFrameworks/PrintingPrivate.framework/Versions/A/PrintUITool	exe	overlay	266896	299696	y	0		ok	1	appkit	
+532	1	System/Library/CoreServices/AirPlayUIAgent.app/Contents/MacOS/AirPlayUIAgent	exe	main	249632	299840	y	1	fix273dd job off	ok	1	appkit	
+533	1	System/Library/CoreServices/Certificate Assistant.app/Contents/Frameworks/CertificateAssistant.framework/Versions/A/CertificateAssistant	dylib	main	251184	300352	y	0		ok	1	appkit	
+534	1	usr/bin/tops	exe	main	267648	300416	y	0		ok	2		
+535	1	usr/bin/odutil	exe	main	267856	300608	y	0		ok	1		
+536	1	usr/libexec/xscertd-helper	exe	main	268304	301072	y	0		ok	1		
+537	1	System/Library/CoreServices/OSDUIHelper.app/Contents/MacOS/OSDUIHelper	exe	main	285776	301488	y	0		ok	1	swift,appkit	
+538	1	System/Library/DriverExtensions/com.apple.DriverKit.AppleUserECM.dext/com.apple.DriverKit.AppleUserECM	exe	overlay	319776	303760	y	0		ok	1		
+539	1	usr/libexec/applessdstatistics	exe	main	273072	305840	y	0		ok	1		
+540	1	usr/bin/hiutil	exe	main	290000	306480	y	0		ok	1	appkit	
+541	1	System/Library/PrivateFrameworks/SpeechObjects.framework/Versions/A/SpeechDataInstallerd.app/Contents/MacOS/SpeechDataInstallerd	exe	overlay	290192	306576	y	0		ok	1	appkit	
+542	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/PasscodePolicy.profileDomainPlugin/Contents/MacOS/PasscodePolicy	bundle	main	257248	306704	y	0		ok	1		
+543	1	System/Applications/Utilities/Bluetooth File Exchange.app/Contents/MacOS/Bluetooth File Exchange	exe	overlay	306784	306880	y	0		ok	1	appkit	
+544	1	System/Library/CoreServices/Image Events.app/Contents/MacOS/Image Events	exe	main	291600	308000	y	0		ok	1	appkit	
+545	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/Mail.profileDomainPlugin/Contents/MacOS/Mail	bundle	main	275472	308336	y	0		ok	1		
+546	1	System/Library/CoreServices/UnmountAssistantAgent.app/Contents/MacOS/UnmountAssistantAgent	exe	main	423552	308880	y	0		ok	1	appkit	
+547	1	System/Library/Frameworks/CryptoTokenKit.framework/ctkbind.app/Contents/MacOS/ctkbind	exe	overlay	363280	310032	y	0		ok	1	appkit	
+548	1	System/Library/DirectoryServices/dscl/mcxcl.dsclext/Contents/MacOS/mcxcl	bundle	overlay	294576	310960	y	0		ok	1		
+549	1	usr/bin/bputil	exe	main	196320	311008	y	0		ok	2		
+550	1	System/Library/CoreServices/pbs	exe	main	294672	311248	y	0		ok	2		
+551	1	System/Library/PrivateFrameworks/MediaRemote.framework/Support/mediaremoteagent	exe	main	173504	316368	y	0		ok	1	swift	
+552	1	usr/bin/symbolscache	exe	main	294176	326960	y	0		ok	2		
+553	1	System/Library/CoreServices/Dwell Control.app/Contents/MacOS/Dwell Control	exe	main	295344	328128	y	0		ok	1	appkit	
+554	1	System/Applications/Podcasts.app/Contents/Frameworks/IMDebug.framework/Versions/A/IMDebug	dylib	overlay	300320	329824	y	0		ok	1		
+555	1	System/Library/PrivateFrameworks/CoreSymbolication.framework/coresymbolicationd	exe	overlay	296496	330576	y	0		ok	2		
+556	1	System/Applications/Podcasts.app/Contents/PlugIns/com.apple.podcasts.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.podcasts.SpotlightIndexExtension	appex	overlay	298144	330816	y	0		ok	2	swift	
+557	1	usr/sbin/systemkeychain	exe	main	297968	331008	y	0		ok	2		
+558	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/SystemPolicyService.xpc/Contents/MacOS/SystemPolicyService	exe	overlay	314816	331184	y	0		ok	2		
+559	1	usr/libexec/xpcproxy	exe	main	232736	331696	y	0		ok	2		
+560	1	System/Library/CoreServices/Software Update.app/Contents/Resources/suhelperd	exe	main	331904	331984	y	0		ok	1		
+561	1	System/Library/Frameworks/QuickLook.framework/Versions/A/Resources/quicklookd.app/Contents/MacOS/quicklookd	exe	main	300288	333440	y	0		ok	1	appkit	
+562	1	System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/XPCServices/com.apple.iCloudHelper.xpc/Contents/MacOS/com.apple.iCloudHelper	exe	main	300736	333552	y	0		ok	1	appkit	
+563	1	System/Library/Input Methods/KoreanIM.app/Contents/PlugIns/KIM_Extension.appex/Contents/MacOS/KIM_Extension	appex	overlay	301888	334768	y	0		ok	1	appkit	
+564	1	System/Library/SystemConfiguration/EAPOLController.bundle/Contents/Resources/eapolclient	exe	overlay	337504	337568	y	0		ok	2		
+565	1	System/Library/Filesystems/udf.fs/Contents/Resources/newfs_udf	exe	overlay	305120	337888	y	0		ok	2		
+566	1	usr/sbin/BootCacheControl	exe	main	354320	337936	y	0		ok	2		
+567	1	usr/bin/scp	exe	main	321616	338000	y	0		ok	2		
+568	1	System/Library/PrivateFrameworks/AutomationMode.framework/AutomationModeUI.app/Contents/MacOS/AutomationModeUI	exe	overlay	288560	338064	y	0		ok	1	swift,appkit	
+569	1	System/Library/CoreServices/Pro Display Calibrator.app/Contents/XPCServices/com.apple.xpc.displaycalibratorXPCService.xpc/Contents/MacOS/com.apple.xpc.displaycalibratorXPCService	exe	main	305392	338256	y	0		ok	2	swift	
+570	1	System/Library/Frameworks/AddressBook.framework/Helpers/AddressBookSync.app/Contents/MacOS/AddressBookSync	exe	overlay	322160	338544	y	0		ok	2	appkit	
+571	1	System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper	exe	main	286016	338560	y	0		ok	2	swift,appkit	
+572	1	usr/bin/open	exe	main	305920	338688	y	0		ok	1	appkit	
+573	1	usr/libexec/wfs/webdavsharing_mapper	exe	main	306496	339264	y	0		ok	2	swift	
+574	1	System/Library/CoreServices/Setup Assistant.app/Contents/SharedSupport/SetupAssistantSpringboard	exe	main	288960	340560	y	0		ok	2	appkit	
+575	1	System/Library/Input Methods/VietnameseIM.app/Contents/PlugIns/VIM_Extension.appex/Contents/MacOS/VIM_Extension	appex	overlay	324704	341184	y	0		ok	2		
+576	1	System/Library/CoreServices/BluetoothUIServer.app/Contents/MacOS/BluetoothUIServer	exe	main	324864	341360	y	0		ok	2	appkit	
+577	1	System/Library/CoreServices/OBEXAgent.app/Contents/MacOS/OBEXAgent	exe	main	325792	342368	y	0		ok	2	appkit	
+578	1	usr/sbin/systemsetup	exe	main	326128	342512	y	0		ok	1		
+579	1	System/Library/HIDPlugins/IOHIDPointerScrollFilter.plugin/Contents/MacOS/IOHIDPointerScrollFilter	dylib	overlay	294272	343328	y	0		ok	2		
+580	1	System/Library/Input Methods/AinuIM.app/Contents/MacOS/AinuIM	exe	overlay	343344	343552	y	0		ok	3	appkit	
+581	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXCompositor	exe	main	328368	361456	y	0		ok	4		
+582	1	System/Library/CoreServices/AddPrinter.app/Contents/MacOS/AddPrinter	exe	main	328304	362480	y	0		ok	3	appkit	
+583	1	usr/libexec/signpost_reporter	exe	main	329792	362656	y	0		ok	3	swift	
+584	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/SingleSignOnService.xpc/Contents/MacOS/SingleSignOnService	exe	overlay	346128	362672	y	0		ok	3		
+585	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/ADCertificate.profileDomainPlugin/Contents/MacOS/ADCertificate	bundle	main	349152	365536	y	0		ok	2		
+586	1	System/Applications/Mail.app/Contents/PlugIns/MailQuickLookExtension.appex/Contents/MacOS/MailQuickLookExtension	appex	overlay	349376	366096	y	0		ok	2	appkit	
+587	1	System/Library/Filesystems/udf.fs/Contents/Resources/fsck_udf	exe	overlay	335600	368368	y	0		ok	2		
+588	1	System/Library/DriverExtensions/XboxGamepad.dext/XboxGamepad	exe	overlay	370288	370656	y	0		ok	2		
+589	1	usr/bin/sftp	exe	main	339072	372544	y	0		ok	4		
+590	1	System/Library/CoreServices/BluetoothSetupAssistant.app/Contents/MacOS/BluetoothSetupAssistant	exe	main	358816	375280	y	0		ok	3	appkit	
+591	1	System/Library/PrivateFrameworks/SyncServicesUI.framework/Versions/A/Resources/Conflict Resolver.app/Contents/MacOS/Conflict Resolver	exe	main	324432	376000	y	0		ok	4	appkit	
+592	1	System/Library/CoreServices/Applications/Directory Utility.app/Contents/MacOS/Directory Utility	exe	main	376224	376224	y	0		ok	4	appkit	
+593	1	System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/Versions/A/Resources/AMSEngagementViewService.app/Contents/MacOS/AMSEngagementViewService	exe	main	330720	380176	y	0		ok	4	swift,appkit	
+594	1	usr/bin/afconvert	exe	main	360864	393696	y	0		ok	2		
+595	1	System/Library/PrivateFrameworks/CommerceKit.framework/Versions/A/Resources/storeuid.app/Contents/MacOS/storeuid	exe	main	361856	395024	y	0		ok	1	appkit	
+596	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/ManagedClientAgent	exe	main	346240	395600	y	0		ok	2		
+597	1	bin/launchctl	exe	main	363488	396336	y	0		ok	2		
+598	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/MDMService.xpc/Contents/MacOS/MDMService	exe	overlay	363904	396752	y	0		ok	1		
+599	1	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/sysinfocachegen	exe	main	364720	397744	y	0		ok	2		
+600	1	usr/libexec/smd	exe	main	364880	398032	y	0		ok	3		
+601	1	usr/libexec/captiveagent	exe	main	381664	398416	y	0		ok	3		
+602	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/ExchangeService.xpc/Contents/MacOS/ExchangeService	exe	overlay	382256	398800	y	0		ok	2		
+603	1	System/Applications/Mail.app/Contents/PlugIns/MailNotificationContentExtension.appex/Contents/MacOS/MailNotificationContentExtension	appex	overlay	382864	399584	y	0		ok	1	appkit	
+604	1	System/Library/PrivateFrameworks/HelpData.framework/Versions/A/Resources/helpd	exe	main	383264	399840	y	0		ok	2		
+605	1	usr/libexec/pcsstatus	exe	main	384544	401152	y	0		ok	2		
+606	1	System/Library/CoreServices/ScopedBookmarkAgent	exe	main	406592	408080	y	0		ok	2		
+607	1	System/Library/CoreServices/NetAuthAgent.app/Contents/MacOS/NetAuthAgent	exe	main	410400	426784	y	0		ok	2	appkit	
+608	1	System/Library/HIDPlugins/IOHIDKeyboardFilter.plugin/Contents/MacOS/IOHIDKeyboardFilter	dylib	overlay	346528	428112	y	0		ok	1		
+609	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/wifi.profileDomainPlugin/Contents/MacOS/wifi	bundle	main	411904	428256	y	0		ok	2		
+610	1	System/Applications/Chess.app/Contents/Resources/sjeng.ChessEngine	exe	overlay	399168	431936	y	0		ok	3		
+611	1	System/Applications/Books.app/Contents/PlugIns/BookEPUBWebProcessPlugin.bundle/Contents/MacOS/BookEPUBWebProcessPlugin	bundle	overlay	451584	435440	y	0		ok	3		
+612	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/mcx.profileDomainPlugin/Contents/MacOS/mcx	bundle	main	405664	438736	y	0		ok	2		
+613	1	usr/bin/dscl	exe	main	423664	440064	y	0		ok	2		
+614	1	System/Library/Frameworks/QuickLook.framework/Versions/A/Resources/qlmanage.app/Contents/MacOS/qlmanage	exe	main	440752	440912	y	0		ok	2	appkit	
+615	1	System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.IntentsExtension.appex/Contents/MacOS/com.apple.Notes.IntentsExtension	appex	overlay	455808	455792	y	0		ok	1	swift,appkit	
+616	1	System/Library/OpenDirectory/Modules/ActiveDirectory.bundle/Contents/MacOS/ActiveDirectory	bundle	overlay	426048	458800	y	0		ok	2		
+617	1	System/Library/PrivateFrameworks/AskPermission.framework/Versions/A/Resources/AskPermissionUI.app/Contents/MacOS/AskPermissionUI	exe	main	425968	459840	y	0		ok	1	appkit	
+618	1	System/Library/CoreServices/Applications/DVD Player.app/Contents/MacOS/DVD Player	exe	main	432592	466352	y	0		ok	2	appkit	
+619	1	usr/sbin/networksetup	exe	main	453632	470016	y	0		ok	2		
+620	1	usr/libexec/amfid	exe	main	439680	472848	y	0		ok	1	swift	
+621	1	System/Library/CoreServices/System Events.app/Contents/MacOS/System Events	exe	main	463344	496336	y	0		ok	2	appkit	
+622	1	System/Library/CoreServices/IOUIAgent.app/Contents/MacOS/IOUIAgent	exe	main	515728	499408	y	0		ok	2	appkit	
+623	1	usr/bin/sips	exe	main	504304	504416	y	0		ok	2	appkit	
+624	1	usr/libexec/powerexperienced	exe	main	489312	506688	y	0		ok	2		
+625	1	System/Applications/Music.app/Contents/PlugIns/MusicStorageExtension.appex/Contents/MacOS/MusicStorageExtension	appex	overlay	534256	517984	y	0		ok	3	appkit	
+626	1	System/Library/PrivateFrameworks/BackgroundTaskManagement.framework/Support/BackgroundTaskManagementAgent.app/Contents/MacOS/BackgroundTaskManagementAgent	exe	main	494320	527520	y	0		ok	2	appkit	
+627	1	System/Library/Image Capture/Devices/AirScanScanner.app/Contents/MacOS/AirScanScanner	exe	overlay	511776	528352	y	0		ok	2	appkit	
+628	1	usr/libexec/remotectl	exe	main	512864	529392	y	0		ok	2	swift	
+629	1	System/Library/PrivateFrameworks/SyncServicesUI.framework/Versions/A/Resources/syncuid.app/Contents/MacOS/syncuid	exe	main	494560	529520	y	0		ok	2	appkit	
+630	1	System/Library/CoreServices/RemoteManagement/SSMenuAgent.app/Contents/MacOS/SSMenuAgent	exe	main	530528	530816	y	0		ok	2	appkit	
+631	1	System/Library/CoreServices/iCloud.app/Contents/MacOS/iCloud	exe	main	480272	531392	y	0		ok	2	appkit	
+632	1	System/Applications/TV.app/Contents/PlugIns/TVStorageExtension.appex/Contents/MacOS/TVStorageExtension	appex	overlay	534048	534176	y	0		ok	3	appkit	
+633	1	System/Library/CoreServices/NetAuthAgent.app/Contents/MacOS/NetAuthSysAgent	exe	main	503312	536096	y	0		ok	2		
+634	1	usr/libexec/ptpcamerad	exe	main	580432	547824	y	0		ok	3		
+635	1	System/Library/Frameworks/SyncServices.framework/Versions/A/Resources/SyncServer.app/Contents/Resources/Mingler	exe	main	541344	559808	y	0		ok	3		
+636	1	System/Library/CoreServices/ManagedClient.app/Contents/Resources/createmobileaccount	exe	main	561600	561584	y	0		ok	3	appkit	
+637	1	System/Library/CoreServices/Certificate Assistant.app/Contents/MacOS/Certificate Assistant	exe	main	545552	561952	y	0		ok	2	appkit	
+638	1	System/Applications/Books.app/Contents/Frameworks/BKAudiobooks.framework/Versions/A/BKAudiobooks	dylib	overlay	545312	562192	y	0		ok	2		
+639	1	System/Library/Image Capture/Devices/AirScanScanner.app/Contents/Frameworks/eSCL.framework/Versions/A/eSCL	dylib	overlay	530480	563440	y	0		ok	3		
+640	1	System/Library/Image Capture/Support/icdd	exe	overlay	563888	563888	y	0		ok	3	appkit	
+641	1	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/MCXToolsInterface.bundle/Contents/MacOS/MCXToolsInterface	bundle	main	548960	565568	y	0		ok	3		
+642	1	System/Applications/Podcasts.app/Contents/PlugIns/PodcastsNotificationExtension.appex/Contents/MacOS/PodcastsNotificationExtension	appex	overlay	554016	570832	y	0		ok	2		
+643	1	usr/libexec/ssh-sk-helper	exe	main	704288	573248	y	0		ok	6		
+644	1	System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/LDAPv3.daplug/Contents/MacOS/LDAPv3	bundle	main	559728	576128	y	0		ok	2	appkit	
+645	1	usr/libexec/ssh-pkcs11-helper	exe	main	721440	590352	y	0		ok	9		
+646	1	System/Applications/Music.app/Contents/PlugIns/MusicCacheExtension.appex/Contents/MacOS/MusicCacheExtension	appex	overlay	600992	601136	y	0		ok	7	appkit	
+647	1	System/Applications/TV.app/Contents/PlugIns/TVCacheExtension.appex/Contents/MacOS/TVCacheExtension	appex	overlay	600992	601136	y	0		ok	9	appkit	
+648	1	System/Applications/Music.app/Contents/PlugIns/com.apple.Music.web.bundle/Contents/MacOS/com.apple.Music.web	bundle	overlay	620384	603840	y	0		ok	10	appkit	
+649	1	System/Applications/TV.app/Contents/PlugIns/com.apple.TV.web.bundle/Contents/MacOS/com.apple.TV.web	bundle	overlay	620384	603840	y	0		ok	8	appkit	
+650	1	System/Library/CoreServices/AddPrinter.app/Contents/Frameworks/PMBrowser.framework/Versions/A/PMBrowser	dylib	main	573024	605728	y	0		ok	5	appkit	
+651	1	System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SharingExtension.appex/Contents/MacOS/com.apple.Notes.SharingExtension	appex	overlay	639232	625744	y	0		ok	5	swift,appkit	
+652	1	usr/libexec/logd	exe	main	593504	628336	y	0		ok	6		
+653	1	System/Library/PrivateFrameworks/HelpData.framework/Versions/A/Resources/CoreSpotlightHelp Plugin.bundle/Contents/MacOS/CoreSpotlightHelp Plugin	dylib	main	568864	634048	y	0		ok	3	appkit	
+654	1	System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/parentalcontrolsd	exe	main	667248	634432	y	0		ok	3		
+655	1	usr/libexec/nehelper	exe	main	650592	634624	y	0		ok	4		
+656	1	System/Library/SystemConfiguration/CaptiveNetworkSupport.bundle/Contents/MacOS/CaptiveNetworkSupport	bundle	overlay	622608	657408	y	0		ok	4		
+657	1	System/Library/CoreServices/WiFiAgent.app/Contents/MacOS/WiFiAgent	exe	main	654208	670992	y	0		ok	3	appkit	
+658	1	System/Library/PrivateFrameworks/ProtectedCloudStorage.framework/Helpers/ProtectedCloudKeySyncing	exe	overlay	672528	688992	y	0		ok	3		
+659	1	usr/bin/ssh-add	exe	main	809792	695120	y	0		ok	6		
+660	1	System/Library/PrivateFrameworks/ContactsDonation.framework/Versions/A/Support/contactsdonationagent	exe	overlay	686848	702704	y	0		ok	3	swift	
+661	1	usr/libexec/slapconfig-keygen	exe	main	689856	722608	y	0		ok	4		
+662	1	usr/bin/ssh-agent	exe	main	838752	724288	y	0		ok	6		
+663	1	System/Library/PrivateFrameworks/SoftwareUpdate.framework/Versions/A/Resources/SoftwareUpdateNotificationManager.app/Contents/MacOS/SoftwareUpdateNotificationManager	exe	main	708592	726016	y	5		ok	3	appkit	
+664	1	usr/libexec/ASPCarryLog	exe	main	2243568	730512	y	0		ok	12		
+665	1	System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetMLX5.dext/com.apple.DriverKit-AppleEthernetMLX5	exe	overlay	717232	733648	y	0		ok	2		
+666	1	System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetIXL.dext/com.apple.DriverKit-AppleEthernetIXL	exe	overlay	756656	740272	y	0		ok	3		
+667	1	usr/libexec/ssh-keysign	exe	main	890544	759488	y	0		ok	7		
+668	1	usr/bin/hdiutil	exe	main	730864	763552	y	0		ok	4		
+669	1	System/Library/CoreServices/Applications/Archive Utility.app/Contents/MacOS/Archive Utility	exe	main	832272	764560	y	0		ok	3	appkit	
+670	1	System/Applications/Messages.app/Contents/MacOS/Messages	exe	overlay	761904	766192	y	0		ok	3		
+671	1	System/Applications/Reminders.app/Contents/PlugIns/RemindersIntentsExtension.appex/Contents/MacOS/RemindersIntentsExtension	appex	overlay	738096	787104	y	0		ok	3	swift	
+672	1	System/Library/Input Methods/CharacterPalette.app/Contents/MacOS/CharacterPalette	exe	overlay	772560	790208	y	0		ok	3	appkit	
+673	1	usr/bin/ssh-keyscan	exe	main	923808	792832	y	0		ok	8		
+674	1	System/Library/CoreServices/Applications/Wireless Diagnostics.app/Contents/MacOS/Wireless Diagnostics	exe	main	836192	819888	y	0		ok	4	appkit	
+675	1	usr/bin/log	exe	main	807536	824352	y	0		ok	4	swift	
+676	1	usr/sbin/sshd	exe	main	942096	827424	y	0		ok	9		
+677	1	System/Applications/Dictionary.app/Contents/MacOS/Dictionary	exe	overlay	767520	832960	y	0		ok	3	appkit	
+678	1	System/Applications/TextEdit.app/Contents/MacOS/TextEdit	exe	overlay	780144	853392	y	0		ok	3	swift,appkit	
+679	1	System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent	exe	main	860512	861104	y	0		ok	3	appkit	
+680	1	System/Library/PrivateFrameworks/GenerationalStorage.framework/Versions/A/Support/revisiond	exe	overlay	915456	883040	y	0		ok	3		
+681	1	System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor	exe	overlay	918864	902352	y	0		ok	3	appkit	
+682	1	System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetIXGBE.dext/com.apple.DriverKit-AppleEthernetIXGBE	exe	overlay	943072	926688	y	0		ok	4		
+683	1	usr/bin/ssh-keygen	exe	main	1060576	929568	y	0		ok	7		
+684	1	System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetE1000.dext/com.apple.DriverKit-AppleEthernetE1000	exe	overlay	966288	950400	y	0		ok	3		
+685	1	System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/CertificateService.xpc/Contents/MacOS/CertificateService	exe	overlay	957056	957280	y	0		ok	3		
+686	1	System/Library/SecurityResearch/usr/bin/cryptexctl.research	exe	overlay	927520	961280	y	0		ok	3		
+687	1	System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/diskimages-helper	exe	main	945440	961824	y	0		ok	3		
+688	1	usr/libexec/remoted	exe	main	1044720	994192	y	0		ok	3		
+689	1	usr/libexec/sshd-auth	exe	main	1126768	995872	y	0		ok	6		
+690	1	System/Applications/Maps.app/Contents/PlugIns/MapsAppKitBundle.bundle/Contents/MacOS/MapsAppKitBundle	bundle	overlay	990624	1115456	y	0		ok	2	appkit	
+691	1	System/Library/DriverExtensions/com.apple.AppleSunriseBluetooth.dext/com.apple.AppleSunriseBluetooth	exe	overlay	1160496	1127904	y	0		ok	3		
+692	1	System/Library/PrivateFrameworks/CloudServices.framework/Helpers/com.apple.sbd	exe	overlay	1338720	1289792	y	0		ok	4		
+693	1	usr/sbin/BTLEServerAgent	exe	main	1227024	1293840	y	0		ok	4		
+694	1	usr/libexec/sandboxd	exe	main	1063312	1346416	y	0		ok	3	swift	
+695	1	System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/Support/SSInvitationAgent.app/Contents/MacOS/SSInvitationAgent	exe	main	1369872	1353984	y	0		ok	4	appkit	
+696	1	usr/bin/eslogger	exe	main	1180224	1472096	y	0		ok	5	swift	
+697	1	usr/libexec/eligibilityd	exe	main	1311712	1479536	y	0		ok	4	swift	
+698	1	System/Applications/Utilities/Console.app/Contents/MacOS/Console	exe	overlay	1485088	1517392	y	0		ok	5	swift,appkit	
+699	1	usr/libexec/sshd-session	exe	main	1696272	1549152	y	0		ok	8		
+700	1	usr/libexec/ssh-apple-pkcs11	exe	main	1781600	1617872	y	0		ok	10		
+701	1	usr/bin/ssh	exe	main	1781712	1617984	y	0		ok	10		
+702	1	usr/libexec/srp-mdns-proxy	exe	main	1588672	1709696	y	0		ok	6		
+703	1	System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.QuickLookExtension.appex/Contents/MacOS/com.apple.Notes.QuickLookExtension	appex	overlay	1734656	1766752	y	0		ok	6	swift,appkit	
+704	1	usr/libexec/kcgend	exe	main	1744736	1793696	y	0		ok	6	swift	
+705	1	usr/libexec/SidecarRelay	exe	main	1541600	1886784	y	0		ok	7	swift	
+706	1	System/Library/HIDPlugins/ServiceFilters/UniversalControlServiceFilter.plugin/Contents/MacOS/UniversalControlServiceFilter	bundle	overlay	1887424	1952544	y	0		ok	7	swift	
+707	2	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WSInfo	exe	main	101072	133840	y	0		ok	0	skylight	
+708	2	System/Library/CoreServices/KeyboardAccessAgent.app/Contents/MacOS/KeyboardAccessAgent	exe	main	123680	140624	y	0		ok	0	swift-conc,swift	
+709	2	System/Library/CoreServices/RegisterPluginIMApp.app/Contents/MacOS/RegisterPluginIMApp	exe	main	152352	168736	y	0		ok	0	coreanim,appkit	
+710	2	System/Library/CoreServices/ShortcutsActions.app/Contents/MacOS/ShortcutsActions	exe	main	137376	170192	y	0		ok	0	swiftui,swift	
+711	2	System/Library/CoreServices/Batteries.app/Contents/MacOS/Batteries	exe	main	138544	171456	y	0		ok	0	swiftui,swift	
+712	2	System/Applications/Calendar.app/Contents/PlugIns/CalendarWidgetExtension.appex/Contents/MacOS/CalendarWidgetExtension	appex	overlay	138880	171552	y	0		ok	0	swiftui,swift	
+713	2	System/Library/CoreServices/WorkoutAlert-Mac.app/Contents/MacOS/WorkoutAlert-Mac	exe	main	156640	173072	y	0		ok	0	swiftui,swift,appkit	
+714	2	System/Library/UserEventPlugins/com.apple.rcdevent.matching.plugin/Contents/MacOS/com.apple.rcdevent.matching	bundle	overlay	157072	173456	y	0		ok	0	skylight	
+715	2	System/Library/CoreServices/UIKitSystem.app/Contents/MacOS/UIKitSystem	exe	main	157120	173504	y	0		ok	0	coreanim	
+716	2	System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver	exe	main	126752	177264	y	0		ok	0	swift-conc,swift	
+717	2	System/Library/CoreServices/rcd.app/Contents/MacOS/rcd	exe	main	162368	178688	y	0		ok	0	skylight	
+718	2	usr/bin/modelmanagerdump	exe	main	162544	178928	y	0		ok	0	swift-conc,swift	
+719	2	System/Library/ExtensionKit/Extensions/InferenceProviderService.appex/Contents/MacOS/InferenceProviderService	appex	overlay	167408	200624	y	0		ok	0	swift-conc,swift	
+720	2	System/Applications/Utilities/Magnifier.app/Contents/MacOS/Magnifier	exe	overlay	163728	202832	y	0		ok	0	swiftui,swift	
+721	2	System/Applications/Clock.app/Contents/PlugIns/ClockDockTile.docktileplugin/Contents/MacOS/ClockDockTile	bundle	overlay	171744	204512	y	0		ok	1	coreanim,appkit	
+722	2	System/Applications/Journal.app/Contents/PlugIns/JournalAppKitBridge.bundle/Contents/MacOS/JournalAppKitBridge	bundle	overlay	171904	204672	y	0		ok	1	swift-conc,swift,appkit	
+723	2	System/Library/PrivateFrameworks/CallIntelligence.framework/callintelligenced	exe	overlay	170480	204992	y	0		ok	1	swift-conc,swift	
+724	2	System/Library/CoreServices/talagent	exe	main	172544	205312	y	0		ok	1	skylight,appkit	
+725	2	System/Library/CoreServices/Pass Viewer.app/Contents/MacOS/Pass Viewer	exe	main	172736	205504	y	0		ok	0	coreanim,appkit	
+726	2	System/Library/PrivateFrameworks/FindMyMac.framework/Versions/A/Resources/FindMyMacMessenger.app/Contents/MacOS/FindMyMacMessenger	exe	main	172400	205600	y	0		ok	0	skylight,appkit	
+727	2	System/Library/CoreServices/TipsSpotlightHandler.app/Contents/PlugIns/TipsQuicklook.appex/Contents/MacOS/TipsQuicklook	appex	main	172816	205680	y	0		ok	0	swift-conc,swift,appkit	
+728	2	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/AquaAppearanceHelper.app/Contents/MacOS/AquaAppearanceHelper	exe	main	172976	205760	y	0		ok	0	skylight,appkit	
+729	2	System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.NightShift.xpc/Contents/MacOS/com.apple.DFRSystemExtra.NightShift	exe	main	173728	206432	y	0		ok	1	swift,skylight	
+730	2	System/Library/CoreServices/TipsSpotlightHandler.app/Contents/MacOS/TipsSpotlightHandler	exe	main	177040	209920	y	0		ok	0	swiftui,swift,appkit	
+731	2	System/Library/PrivateFrameworks/PrivateCloudCompute.framework/privatecloudcomputed.app/Contents/MacOS/privatecloudcomputed	exe	overlay	175472	209936	y	0		ok	0	swift-conc,swift	
+732	2	System/Applications/Podcasts.app/Contents/PlugIns/PodcastsWidget.appex/Contents/MacOS/PodcastsWidget	appex	overlay	177456	210224	y	0		ok	0	swiftui,swift	
+733	2	System/Applications/Messages.app/Contents/Extensions/MessagesActionExtension.appex/Contents/MacOS/MessagesActionExtension	appex	overlay	177648	210512	y	0		ok	0	swift-conc,swift	
+734	2	System/Applications/Shortcuts.app/Contents/PlugIns/QuickLookExtension.appex/Contents/MacOS/QuickLookExtension	appex	overlay	178192	210608	y	0		ok	0	swiftui,swift,appkit	
+735	2	System/Applications/Utilities/Screenshot.app/Contents/MacOS/Screenshot	exe	overlay	179472	212480	y	0		ok	1	swift-conc,swift	
+736	2	System/Library/ExtensionKit/Extensions/ProfilesSettingsIntents.appex/Contents/MacOS/ProfilesSettingsIntents	appex	overlay	181264	232752	y	0		ok	0	swift-conc,swift	
+737	2	System/Applications/Passwords.app/Contents/Library/LoginItems/PasswordsMenuBarExtra.app/Contents/MacOS/PasswordsMenuBarExtra	exe	overlay	196272	232960	y	0		ok	0	swiftui,swift	
+738	2	System/Library/PrivateFrameworks/SocialLayer.framework/sociallayerd.app/Contents/MacOS/sociallayerd	exe	overlay	143408	238416	y	0		ok	0	swift-conc,swift	
+739	2	System/Library/CoreServices/StageManagerOnboarding.app/Contents/MacOS/StageManagerOnboarding	exe	main	230256	263024	y	0		ok	1	swift,coreanim,appkit	
+740	2	System/Library/ExtensionKit/Extensions/MessagesAnalyticsWorker.appex/Contents/MacOS/MessagesAnalyticsWorker	appex	overlay	214352	263600	y	0		ok	1	swift-conc,swift	
+741	2	System/Applications/Messages.app/Contents/PlugIns/MessagesPluginNotificationExtension.appex/Contents/MacOS/MessagesPluginNotificationExtension	appex	overlay	213680	263648	y	0		ok	1	swift-conc,swift	
+742	2	System/Library/ExtensionKit/Extensions/InternationalSettingsExtension.appex/Contents/MacOS/InternationalSettingsExtension	appex	overlay	195520	268704	y	0		ok	1	swift-conc,swift	
+743	2	System/Library/PrivateFrameworks/FeedbackService.framework/Versions/A/Support/FeedbackRemoteView.app/Contents/MacOS/FeedbackRemoteView	exe	overlay	236752	269632	y	0		ok	1	swift-conc,swift,appkit	
+744	2	System/Library/HIDPlugins/IOHIDNXEventTranslatorSessionFilter.plugin/Contents/MacOS/IOHIDNXEventTranslatorSessionFilter	bundle	overlay	237424	270256	y	0		ok	1	skylight	
+745	2	System/Applications/Music.app/Contents/XPCServices/VisualizerService.xpc/Contents/MacOS/VisualizerService	exe	overlay	256848	273408	y	0		ok	1	coreanim,appkit	
+746	2	System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/Accessibility Tutorial.app/Contents/MacOS/Accessibility Tutorial	exe	main	242144	275184	y	0		ok	1	swiftui,swift,appkit	
+747	2	usr/libexec/pcapd	exe	main	283376	299520	y	0		ok	1	swift-conc,swift	
+748	2	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbproximityhelper.app/Contents/MacOS/mbproximityhelper	exe	main	267904	300128	y	0		ok	1	swift-conc,swift,appkit	
+749	2	System/Library/CoreServices/PeopleMessageService.app/Contents/Extensions/PeopleLegacyMessageService.appex/Contents/MacOS/PeopleLegacyMessageService	appex	main	269136	302304	y	0		ok	1	swift-conc,swift	
+750	2	System/Library/Frameworks/PaperKit.framework/Contents/LinkedNotesUIService.app/Contents/MacOS/LinkedNotesUIService	exe	overlay	287280	303776	y	0		ok	1	swift,coreanim,appkit	
+751	2	System/Library/CoreServices/Family.app/Contents/MacOS/Family	exe	main	271344	306640	y	1		ok	1	swift-conc,swift,appkit	
+752	2	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsSuggestedDonations.framework/Versions/A/PodcastsSuggestedDonations	dylib	overlay	268560	319968	y	0		ok	1	swift-conc,swift	
+753	2	System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/DFRHUD.app/Contents/MacOS/DFRHUD	exe	main	323536	324224	y	0		ok	1	coreanim,appkit	
+754	2	System/Applications/News.app/Contents/PlugIns/NewsEngagementExtension.appex/Contents/MacOS/NewsEngagementExtension	appex	overlay	278944	328704	y	0		ok	2	swift-conc,swift	
+755	2	System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent	exe	main	312160	328736	y	0		ok	2	skylight,appkit	
+756	2	System/Library/CoreServices/diagnostics_agent	exe	main	328928	329088	y	0		ok	2	skylight,appkit	
+757	2	System/Library/CoreServices/KeyboardSetupAssistant.app/Contents/MacOS/KeyboardSetupAssistant	exe	main	282064	332352	y	0		ok	1	swift,skylight,appkit	
+758	2	System/Applications/Podcasts.app/Contents/Frameworks/SWAIPodcastsAppIntents.framework/Versions/A/SWAIPodcastsAppIntents	dylib	overlay	282752	332960	y	0		ok	1	swift-conc,swift	
+759	2	System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/VoiceOver Quickstart.app/Contents/Resources/VOTraining.bundle/Contents/MacOS/VOTraining	bundle	main	334048	334096	y	0		ok	1	coreanim,appkit	
+760	2	System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetIntentsExtension.appex/Contents/MacOS/ScreenTimeWidgetIntentsExtension	appex	main	233072	336672	y	0		ok	1	swift-conc,swift	
+761	2	System/Library/CoreServices/PassViewer.app/Contents/MacOS/PassViewer	exe	main	304624	338976	y	0		ok	1	swiftui,swift	
+762	2	System/Library/PrivateFrameworks/AccessibilitySupport.framework/Versions/A/Resources/AccessibilityVisualsAgent.app/Contents/MacOS/AccessibilityVisualsAgent	exe	main	323216	339680	y	0		ok	2	coreanim,appkit	
+763	2	System/Library/CoreServices/MTLReplayer.app/Contents/MacOS/MTLReplayer	exe	main	326656	360784	y	0		ok	3	metal,coreanim,appkit	
+764	2	System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/Support/SSAssistanceCursor.app/Contents/MacOS/SSAssistanceCursor	exe	main	330112	362880	y	0		ok	3	coreanim,appkit	
+765	2	System/Library/ExtensionKit/Extensions/HostInferenceProviderService.appex/Contents/MacOS/HostInferenceProviderService	appex	overlay	321680	371360	y	0		ok	4	swift-conc,swift	
+766	2	System/Applications/System Settings.app/Contents/Resources/systemsettingsagent	exe	overlay	616784	372832	y	0		ok	3	swift-conc,swift	
+767	2	System/Library/CoreServices/AccessibilityUIServer.app/Contents/MacOS/AccessibilityUIServer	exe	main	313600	373296	y	0		ok	2	swiftui,swift,appkit	
+768	2	System/Applications/Weather.app/Contents/PlugIns/WeatherIntents.appex/Contents/MacOS/WeatherIntents	appex	overlay	332064	382800	y	0		ok	3	swift-conc,swift	
+769	2	System/Library/CoreServices/Erase Assistant.app/Contents/MacOS/Erase Assistant	exe	main	364544	399680	y	0		ok	2	coreanim,appkit	
+770	2	usr/bin/shortcuts	exe	main	402800	400048	y	0		ok	2	swift-conc,swift	
+771	2	System/Library/CoreServices/PeopleMessageService.app/Contents/MacOS/PeopleMessageService	exe	main	372464	405856	y	0		ok	2	swift-conc,swift	
+772	2	System/Library/PrivateFrameworks/FindMyDevice.framework/XPCServices/FindMyDeviceSharedConfigurationXPCService.xpc/Contents/MacOS/FindMyDeviceSharedConfigurationXPCService	exe	overlay	302752	422560	y	0		ok	1	swift-conc,swift	
+773	2	System/Library/PrivateFrameworks/IMCore.framework/imagent.app/Contents/MacOS/imagent	exe	overlay	1499472	430688	y	0		ok	2	swift-conc,swift	
+774	2	System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/ParentalControls.app/Contents/MacOS/ParentalControls	exe	main	256816	433280	y	0		ok	1	swift-conc,swift,appkit	
+775	2	System/Applications/Stickies.app/Contents/MacOS/Stickies	exe	overlay	423392	440272	y	0		ok	2	coreanim,appkit	
+776	2	System/Library/Frameworks/QuickLookUI.framework/Versions/A/Resources/QuickLookUIHelper.app/Contents/MacOS/QuickLookUIHelper	exe	main	424480	441952	y	0		ok	2	coreanim,appkit	
+777	2	usr/libexec/sshd-keygen-wrapper	exe	main	425744	442160	y	0		ok	2	swift-conc,swift	
+778	2	usr/libexec/diagnosticspushd	exe	main	341072	443008	y	0		ok	1	swift-conc,swift,appkit	
+779	2	System/Library/CoreServices/Problem Reporter.app/Contents/MacOS/Problem Reporter	exe	main	314448	461552	y	0		ok	2	swift-conc,swift,appkit	
+780	2	System/Applications/FindMy.app/Contents/PlugIns/FindMyNotificationsService.appex/Contents/MacOS/FindMyNotificationsService	appex	overlay	433536	468864	y	0		ok	2	swift-conc,swift	
+781	2	System/Applications/Weather.app/Contents/PlugIns/AppKitPlugin.bundle/Contents/MacOS/AppKitPlugin	bundle	overlay	452592	468976	y	0		ok	2	swift,coreanim,appkit	
+782	2	usr/libexec/findmybeaconingd	exe	main	486080	518560	y	5		ok	2	swift-conc,swift	
+783	2	System/Library/CoreServices/Diagnostics Reporter.app/Contents/MacOS/Diagnostics Reporter	exe	main	495136	528592	y	0		ok	2	swiftui,swift,appkit	
+784	2	System/Library/CoreServices/Applications/Desk View.app/Contents/MacOS/Desk View	exe	main	512512	529296	y	0		ok	3	coreanim,appkit	
+785	2	System/Library/CoreServices/NowPlayingTouchUI.app/Contents/MacOS/NowPlayingTouchUI	exe	main	531792	532144	y	0		ok	3	coreanim,appkit	
+786	2	usr/libexec/MTLAssetUpgraderD	exe	main	477856	532528	y	0		ok	3	metal	
+787	2	System/Library/CoreServices/SpacesTouchBarAgent.app/Contents/MacOS/SpacesTouchBarAgent	exe	main	504992	537072	y	0		ok	2	swift,skylight,appkit	
+788	2	System/Library/CoreServices/Siri.app/Contents/XPCServices/SiriNCService.xpc/Contents/MacOS/SiriNCService	exe	main	529632	563168	y	0		ok	2	swift,coreanim,appkit	
+789	2	System/Applications/News.app/Contents/PlugIns/NewsTodayIntents.appex/Contents/MacOS/NewsTodayIntents	appex	overlay	527952	580880	y	0		ok	3	swift-conc,swift,appkit	
+790	2	System/Applications/Books.app/Contents/PlugIns/AppKitUtilities.bundle/Contents/MacOS/AppKitUtilities	bundle	overlay	558368	591936	y	0		ok	2	swift,coreanim,appkit	
+791	2	System/Library/Input Methods/TrackpadIM.app/Contents/PlugIns/TIM_Extension.appex/Contents/MacOS/TIM_Extension	appex	overlay	589808	623296	y	0		ok	3	skylight,appkit	
+792	2	System/Applications/FaceTime.app/Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker	appex	overlay	594208	626976	y	0		ok	2	swift-conc,swift,appkit	
+793	2	System/Applications/Freeform.app/Contents/Frameworks/TSAccessibility.framework/Versions/A/TSAccessibility	dylib	overlay	616416	649728	y	0		ok	2	metal,appkit,mlcompute	
+794	2	System/Library/ExtensionKit/Extensions/MediaRemoteAppIntentsExtension.appex/Contents/MacOS/MediaRemoteAppIntentsExtension	appex	overlay	276032	677792	y	0		ok	2	swift-conc,swift	
+795	2	System/Applications/Books.app/Contents/Frameworks/EngagementCollector.framework/Versions/A/EngagementCollector	dylib	overlay	682912	700784	y	0		ok	3	swift-conc,swift	
+796	2	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbsystemadministration	exe	main	689136	756224	y	0		ok	2	swift-conc,swift	
+797	2	System/Applications/Automator.app/Contents/MacOS/Automator	exe	overlay	797680	781344	y	0		ok	2	coreanim,appkit	
+798	2	System/Library/Input Methods/Assistive Control.app/Contents/Resources/Panel Editor.app/Contents/MacOS/Panel Editor	exe	overlay	866656	834064	y	0		ok	3	coreanim,appkit	
+799	2	System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/universalAccessAuthWarn.app/Contents/MacOS/universalAccessAuthWarn	exe	main	191152	1008992	y	0		ok	4	swift-conc,swift,appkit	
+800	2	System/Library/Accounts/DataclassOwners/FreeformDataclassOwner.bundle/Contents/MacOS/FreeformDataclassOwner	bundle	overlay	923392	1019152	y	0		ok	2	swift-conc,swift	
+801	2	System/Applications/Utilities/ColorSync Utility.app/Contents/MacOS/ColorSync Utility	exe	overlay	978848	1031776	y	0		ok	3	coreanim,appkit	
+802	2	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsAppIntents.framework/Versions/A/PodcastsAppIntents	dylib	overlay	584512	1065472	y	0		ok	3	swift-conc,swift	
+803	2	System/Library/PrivateFrameworks/CallHistory.framework/Support/CallHistorySyncHelper	exe	main	1080848	1130752	y	0		ok	3	swift-conc,swift	
+804	2	System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor	exe	overlay	1380944	1382528	y	0		ok	4	metal,appkit	
+805	2	System/Library/PrivateFrameworks/SiriTTSService.framework/sirittsd	exe	overlay	865712	1464800	y	0		ok	4	swift-conc,swift,appkit	
+806	2	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsAppEntities.framework/Versions/A/PodcastsAppEntities	dylib	overlay	1292848	1605376	y	0		ok	4	swift-conc,swift	
+807	2	usr/libexec/xprotectd	exe	main	1470784	1762880	y	0		ok	5	swift-conc,swift	
+808	2	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsPlayback.framework/Versions/A/PodcastsPlayback	dylib	overlay	1595280	1849008	y	0		ok	4	swift-conc,swift	
+809	2	System/Applications/Books.app/Contents/Frameworks/BKLibrary.framework/Versions/A/BKLibrary	dylib	overlay	2012064	1881840	y	0		ok	5	swift-conc,swift	
+810	2	usr/sbin/bluetoothaudiod	exe	main	1350576	2033664	y	0		ok	6		
+811	2	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent	exe	main	2111008	2144432	y	0		ok	8	appkit	
+812	2	System/Library/CoreServices/ManagedClient.app/Contents/MacOS/ManagedClient	exe	main	3261872	3147952	y	0		ok	13	appkit	
+813	2	usr/libexec/airportd	exe	main	3228096	3213376	y	0		ok	12	appkit	
+814	2	System/Library/CoreServices/AVB Configuration.app/Contents/MacOS/AVB Configuration	exe	main	3835072	3424864	y	0		ok	14	appkit	
+815	2	usr/sbin/spindump	exe	main	3600352	3453808	y	0		ok	28	appkit	
+816	2	System/Applications/Utilities/Grapher.app/Contents/MacOS/Grapher	exe	overlay	3697424	3600128	y	0		ok	10	appkit	
+817	2	usr/libexec/kernelmanager_helper	exe	main	3638768	3671520	y	0		ok	15	swift	
+818	2	usr/libexec/mdmclient	exe	main	4798064	4583872	y	0		ok	14	swift	
+819	2	usr/libexec/AssetCache/AssetCache	exe	main	5069056	5547648	y	0		ok	28		
+820	3	System/Library/CoreServices/Dock.app/Contents/PlugIns/DockControls.appex/Contents/MacOS/DockControls	appex	main	142416	175328	y	0		ok	1	swiftui,swift-conc,swift	
+821	3	System/Library/CoreServices/GameTrampoline.app/Contents/MacOS/GameTrampoline	exe	main	161904	178480	y	0		ok	0	swiftui,swift-conc,swift,appkit	
+822	3	System/Applications/Tips.app/Contents/PlugIns/TipsWidgetExtension.appex/Contents/MacOS/TipsWidgetExtension	appex	overlay	177984	210800	y	0		ok	1	swiftui,swift-conc,swift	
+823	3	System/Library/CoreServices/Batteries.app/Contents/PlugIns/BatteriesAvocadoWidgetExtension.appex/Contents/MacOS/BatteriesAvocadoWidgetExtension	appex	main	178048	210832	y	0		ok	0	swiftui,swift-conc,swift	
+824	3	System/Applications/Calculator.app/Contents/PlugIns/CalculatorWidget.appex/Contents/MacOS/CalculatorWidget	appex	overlay	180144	229440	y	0		ok	1	swiftui,swift-conc,swift	
+825	3	System/Applications/VoiceMemos.app/Contents/PlugIns/RecordWidgetExtension.appex/Contents/MacOS/RecordWidgetExtension	appex	overlay	180672	230224	y	0		ok	0	swiftui,swift-conc,swift,appkit	
+826	3	System/Applications/Photos.app/Contents/PlugIns/PhotosMacMusicPickerExtension.appex/Contents/MacOS/PhotosMacMusicPickerExtension	appex	overlay	180736	231504	y	0		ok	1	swiftui,swift-conc,swift	
+827	3	System/Library/CoreServices/SystemIntents.app/Contents/MacOS/SystemIntents	exe	main	138256	234032	y	0		ok	0	swiftui,swift-conc,swift,appkit	
+828	3	System/Library/CoreServices/WindowManager.app/Contents/PlugIns/WindowManagerControlsExtension.appex/Contents/MacOS/WindowManagerControlsExtension	appex	main	211152	244256	y	0		ok	1	swiftui,swift-conc,swift	
+829	3	System/Library/CoreServices/iconservicesagent	exe	main	243536	277920	y	0		ok	1	metal,coreanim,skylight	
+830	3	System/Applications/Utilities/Digital Color Meter.app/Contents/MacOS/Digital Color Meter	exe	overlay	310976	310976	y	0		ok	1	coreanim,skylight,appkit	
+831	3	System/Library/ExtensionKit/Extensions/BluetoothSettingsAppIntentsWidgetExtension.appex/Contents/MacOS/BluetoothSettingsAppIntentsWidgetExtension	appex	overlay	278064	310992	y	0		ok	1	swiftui,swift-conc,swift	
+832	3	System/Library/CoreServices/ControlCenter.app/Contents/XPCServices/RingLightHelper.xpc/Contents/MacOS/RingLightHelper	exe	main	335552	331792	y	0		ok	1	swift-conc,swift,coreanim,appkit	
+833	3	System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutLiveActivityWidgetExtension.appex/Contents/MacOS/ShortcutLiveActivityWidgetExtension	appex	overlay	274528	341968	y	0		ok	2	swiftui,swift-conc,swift,appkit	
+834	3	System/Library/CoreServices/FamilyExtensionHost.app/Contents/MacOS/FamilyExtensionHost	exe	main	276112	344016	y	0		ok	2	swiftui,swift-conc,swift,appkit	
+835	3	System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter	exe	main	327184	360928	y	0		ok	3	coreanim,skylight,appkit	
+836	3	System/Library/CoreServices/PowerChime.app/Contents/MacOS/PowerChime	exe	main	346912	363472	y	0		ok	3	coreanim,skylight,appkit	
+837	3	System/Applications/Utilities/Migration Assistant.app/Contents/MacOS/Migration Assistant	exe	overlay	292896	369760	y	0		ok	2	swift,coreanim,skylight,appkit	
+838	3	System/Applications/iPhone Mirroring.app/Contents/MacOS/iPhone Mirroring	exe	overlay	398304	374928	y	0		ok	2	swiftui,swift-conc,swift,appkit	
+839	3	System/Applications/Utilities/Print Center.app/Contents/PlugIns/PrintCenterWidgetExtension.macOS.appex/Contents/MacOS/PrintCenterWidgetExtension.macOS	appex	overlay	326464	396080	y	0		ok	2	swiftui,swift-conc,swift,appkit	
+840	3	System/Applications/VoiceMemos.app/Contents/PlugIns/VoiceMemosSettingsWidgetExtension.appex/Contents/MacOS/VoiceMemosSettingsWidgetExtension	appex	overlay	381904	433248	y	0		ok	1	swiftui,swift-conc,swift,appkit	
+841	3	System/Applications/Utilities/Screenshot.app/Contents/PlugIns/ScreenshotControls.appex/Contents/MacOS/ScreenshotControls	appex	overlay	369552	438368	y	0		ok	1	swiftui,swift-conc,swift	
+842	3	System/Applications/Passwords.app/Contents/MacOS/Passwords	exe	overlay	285104	441264	y	0		ok	1	swiftui,swift-conc,swift,appkit	
+843	3	System/Library/CoreServices/FamilyExtensionHost.app/Contents/Extensions/FamilyOutOfProcessUIExtension.appex/Contents/MacOS/FamilyOutOfProcessUIExtension	appex	main	309632	468464	y	16		ok	1	swiftui,swift-conc,swift	
+844	3	System/Library/CoreServices/Installer Progress.app/Contents/MacOS/Installer Progress	exe	main	463376	496656	y	0		ok	2	coreanim,skylight,appkit	
+845	3	System/Library/CoreServices/talagentd	exe	main	507344	507536	y	0		ok	2	coreanim,skylight,appkit	
+846	3	System/Library/PrivateFrameworks/SidecarCore.framework/Versions/A/XPCServices/DisplayMarkup.xpc/Contents/MacOS/DisplayMarkup	exe	main	508880	557984	y	0		ok	2	swift,coreanim,skylight,appkit	
+847	3	System/Applications/Home.app/Contents/PlugIns/HomeEnergyWidgetsExtension.appex/Contents/MacOS/HomeEnergyWidgetsExtension	appex	overlay	526720	579056	y	0		ok	3	swiftui,swift-conc,swift	
+848	3	System/Library/ExtensionKit/Extensions/BatterySettingsIntentsExtension.appex/Contents/MacOS/BatterySettingsIntentsExtension	appex	overlay	461168	579808	y	0		ok	3	swiftui,swift-conc,swift	
+849	3	usr/bin/afscexpand	exe	main	596160	596160	y	0		unsup	6		{"ldst": 2}
+850	3	System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser	exe	main	603040	603024	y	0		ok	6	coreanim,skylight,appkit	
+851	3	System/Library/ExtensionKit/Extensions/DateTimeIntentsExtension.appex/Contents/MacOS/DateTimeIntentsExtension	appex	overlay	559232	626272	y	0		ok	6	swiftui,swift-conc,swift,appkit	
+852	3	System/Applications/Tips.app/Contents/PlugIns/HelpViewer-Quicklook.appex/Contents/MacOS/HelpViewer-Quicklook	appex	overlay	618768	636256	y	0		ok	3	swiftui,swift-conc,swift,appkit	
+853	3	System/Library/CoreServices/PeopleMessageService.app/Contents/PlugIns/PeopleMessagesAskToBuy.appex/Contents/MacOS/PeopleMessagesAskToBuy	appex	main	604640	639680	y	0		ok	3	swiftui,swift-conc,swift	
+854	3	System/Library/CoreServices/PeopleMessageService.app/Contents/PlugIns/PeopleMessagesScreenTime.appex/Contents/MacOS/PeopleMessagesScreenTime	appex	main	604544	656048	y	0		ok	4	swiftui,swift-conc,swift	
+855	3	System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetItems.appex/Contents/MacOS/FindMyWidgetItems	appex	overlay	799264	685280	y	0		ok	2	swiftui,swift-conc,swift	
+856	3	System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetPeople.appex/Contents/MacOS/FindMyWidgetPeople	appex	overlay	778672	686432	y	0		ok	2	swiftui,swift-conc,swift	
+857	3	System/Library/ExtensionKit/Extensions/DateAndTime Extension.appex/Contents/MacOS/DateAndTime Extension	appex	overlay	656704	740016	y	0		ok	2	swiftui,swift-conc,swift,appkit	
+858	3	System/Applications/Phone.app/Contents/MacOS/Phone	exe	overlay	681712	761824	y	0		ok	3	swiftui,swift-conc,swift	
+859	3	System/Library/CoreServices/Accessibility Reader.app/Contents/MacOS/Accessibility Reader	exe	main	605216	767840	y	10		ok	3	swiftui,swift-conc,swift,appkit	
+860	3	System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsWidgetExtension.appex/Contents/MacOS/ShortcutsWidgetExtension	appex	overlay	723344	772368	y	0		ok	3	swiftui,swift-conc,swift,appkit	
+861	3	System/Library/CoreServices/PeopleViewService.app/Contents/PlugIns/PeopleWidget_macOSExtension.appex/Contents/MacOS/PeopleWidget_macOSExtension	appex	main	803472	818896	y	0		ok	4	swiftui,swift-conc,swift	
+862	3	System/Applications/Photos.app/Contents/PlugIns/PhotosReliveWidget.appex/Contents/MacOS/PhotosReliveWidget	appex	overlay	722928	826752	y	0		ok	4	swiftui,swift-conc,swift,appkit	
+863	3	System/Applications/Messages.app/Contents/PlugIns/MessagesAppKitBridge.bundle/Contents/MacOS/MessagesAppKitBridge	bundle	overlay	655184	831744	y	0		ok	3	swift-conc,swift,coreanim,appkit	
+864	3	System/Library/CoreServices/Spotlight.app/Contents/Extensions/SpotlightPreferenceExtension.appex/Contents/MacOS/SpotlightPreferenceExtension	appex	main	783424	833360	y	0		ok	4	swiftui,swift-conc,swift,appkit	
+865	3	System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareSheetUI.appex/Contents/MacOS/ShareSheetUI	appex	overlay	738800	857552	y	0		ok	4	swiftui,swift-conc,swift,appkit	
+866	3	System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.WidgetExtension.appex/Contents/MacOS/com.apple.Notes.WidgetExtension	appex	overlay	872784	890256	y	0		ok	3	swiftui,swift-conc,swift,appkit	
+867	3	System/Applications/Games.app/Contents/MacOS/Games	exe	overlay	762608	893232	y	0		ok	3	swiftui,swift-conc,swift,appkit	
+868	3	System/Library/CoreServices/MDMMigrationTrampoline.app/Contents/MacOS/MDMMigrationTrampoline	exe	main	881120	947296	y	0		ok	3	swiftui,swift-conc,swift,appkit	
+869	3	System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetExtension.appex/Contents/MacOS/ScreenTimeWidgetExtension	appex	main	931408	1018720	y	0		ok	3	swiftui,swift-conc,swift	
+870	3	System/Library/CoreServices/MusicRecognitionMac.app/Contents/MacOS/MusicRecognitionMac	exe	main	139712	1034224	y	0		ok	2	swiftui,swift-conc,swift,appkit	
+871	3	System/Library/CoreServices/Enhanced Logging.app/Contents/MacOS/Enhanced Logging	exe	main	820272	1065488	y	3		ok	2	swiftui,swift-conc,swift,appkit	
+872	3	System/Applications/Stocks.app/Contents/MacOS/Stocks	exe	overlay	1022656	1151008	y	0		ok	2	swift-conc,swift,coreanim	
+873	3	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsActions.framework/Versions/A/PodcastsActions	dylib	overlay	1214992	1151824	y	0		ok	3	swiftui,swift-conc,swift	
+874	3	System/Applications/Journal.app/Contents/PlugIns/JournalWidgets.appex/Contents/MacOS/JournalWidgets	appex	overlay	1222240	1224160	y	0		ok	4	swiftui,swift-conc,swift	
+875	3	System/Applications/Chess.app/Contents/MacOS/Chess	exe	overlay	1238208	1254496	y	0		ok	4	metal,swift-conc,swift,coreanim,appkit	
+876	3	System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbuseragent	exe	main	1458896	1270896	y	0		ok	3	swift-conc,swift,skylight,appkit	
+877	3	System/Library/ExtensionKit/Extensions/Localization.appex/Contents/MacOS/Localization	appex	overlay	1217216	1316816	y	0		ok	4	swiftui,swift-conc,swift,appkit	
+878	3	System/Applications/Reminders.app/Contents/PlugIns/RemindersSharingExtension.appex/Contents/MacOS/RemindersSharingExtension	appex	overlay	1206992	1360080	y	0		ok	3	swift-conc,swift,coreanim,appkit	
+879	3	System/Library/CoreServices/ControlStrip.app/Contents/MacOS/ControlStrip	exe	main	1328096	1360400	y	0		ok	4	swift,coreanim,skylight,appkit	
+880	3	System/Applications/Clock.app/Contents/PlugIns/WorldClockWidget.appex/Contents/MacOS/WorldClockWidget	appex	overlay	1263328	1366512	y	0		ok	4	swiftui,swift-conc,swift	
+881	3	System/Library/CoreServices/Applications/Keychain Access.app/Contents/MacOS/Keychain Access	exe	main	1396512	1430352	y	0		ok	4	swiftui,swift-conc,swift,appkit	
+882	3	System/Library/ExtensionKit/Extensions/Bluetooth.appex/Contents/MacOS/Bluetooth	appex	overlay	1296560	1461200	y	0		ok	4	swiftui,swift-conc,swift,appkit	
+883	3	usr/libexec/bluetoothuserd	exe	main	1409456	1594160	y	2		ok	5	swift-conc,swift,coreanim	
+884	3	System/Applications/Photo Booth.app/Contents/MacOS/Photo Booth	exe	overlay	1635168	1603568	y	0		ok	5	metal,swift-conc,swift,coreanim,appkit	
+885	3	System/Applications/Freeform.app/Contents/PlugIns/FreeformSharingExtension.appex/Contents/MacOS/FreeformSharingExtension	appex	overlay	1538656	1674640	y	0		ok	5	swift-conc,swift,coreanim,appkit	
+886	3	System/Applications/Utilities/Print Center.app/Contents/MacOS/Print Center	exe	overlay	1501264	1676064	y	0		ok	5	swiftui,swift-conc,swift,appkit	
+887	3	System/Applications/Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex/Contents/MacOS/RemindersWidgetExtension	appex	overlay	1386736	1696320	y	0		ok	6	swiftui,swift-conc,swift,appkit	
+888	3	System/Applications/Weather.app/Contents/Library/LoginItems/WeatherMenu.app/Contents/MacOS/WeatherMenu	exe	overlay	1645600	1723648	y	0		ok	4	swiftui,swift-conc,swift	
+889	3	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsWidgetKit.framework/Versions/A/PodcastsWidgetKit	dylib	overlay	1696400	1735040	y	0		ok	4	swiftui,swift-conc,swift	
+890	3	System/Library/CoreServices/Setup Assistant.app/Contents/SharedSupport/MiniLauncher	exe	main	2005936	1922576	y	0		ok	4	swift-conc,swift,skylight,appkit	
+891	3	System/Applications/News.app/Contents/MacOS/News	exe	overlay	2085232	1947936	y	0		ok	4	swift-conc,swift,coreanim,appkit	
+892	3	System/Applications/Books.app/Contents/Frameworks/JSApp.framework/Versions/A/JSApp	dylib	overlay	1961568	2100368	y	0		ok	6	swift-conc,swift,appkit	
+893	3	usr/libexec/cryptexd	exe	main	1883872	2130064	y	0		ok	5	swift-conc,swift	
+894	3	System/Applications/Utilities/Audio MIDI Setup.app/Contents/MacOS/Audio MIDI Setup	exe	overlay	2368960	2353632	y	0		ok	7	swift,coreanim,appkit	
+895	3	usr/libexec/findmydeviced	exe	main	2409008	2383472	y	0		ok	7	swift-conc,swift,appkit	
+896	3	System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal	exe	overlay	2398784	2470176	y	0		ok	7	swift,coreanim,appkit	
+897	3	usr/libexec/biometrickitd	exe	main	2788512	2661680	y	0		ok	8	swift,skylight,appkit	
+898	3	usr/libexec/seserviced	exe	main	2966816	3027600	y	8		ok	11	swift-conc,swift	
+899	3	System/Library/PrivateFrameworks/CoreParsec.framework/parsec-fbf	exe	overlay	3253632	3284624	y	0		ok	13	swift-conc,swift	
+900	3	usr/bin/kmutil	exe	main	4265024	4297760	y	0		ok	18	swift-conc,swift	
+901	3	System/Applications/Utilities/AirPort Utility.app/Contents/MacOS/AirPort Utility	exe	overlay	4780320	4714832	y	0		ok	17	coreanim,appkit	
+902	3	System/Library/PrivateFrameworks/ApplePushService.framework/apsd	exe	overlay	4940128	4852848	y	0		ok	16	swift-conc,swift	
+903	3	System/Applications/Books.app/Contents/Frameworks/BooksPersonalization.framework/Versions/A/BooksPersonalization	dylib	overlay	5022768	5076048	y	0		ok	17	swift-conc,swift	
+904	3	usr/libexec/modelmanagerd	exe	main	4341232	5203952	y	12	job off (12 ModelManagerServices APIs)	ok	24	swift-conc,swift	
+905	3	usr/libexec/findmydevice-user-agent	exe	main	620112	7838992	y	0		ok	26	swift-conc,swift	
+906	3	System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN	exe	overlay	10572768	10567088	y	0		ok	25		
+907	3	System/Library/DriverExtensions/com.apple.AppleSunriseWLAN.dext/com.apple.AppleSunriseWLAN	exe	overlay	11726416	11461392	y	0		ok	40		
+908	4	System/Library/CoreServices/ControlCenter.app/Contents/PlugIns/DisplayControls.appex/Contents/MacOS/DisplayControls	appex	main	284560	297776	y	0		ok	1	swiftui,swift-conc,swift,skylight,appkit	
+909	4	System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/MacOS/TimeZone	bundle	overlay	341952	358592	y	0		ok	2	swiftui,swift-conc,swift,coreanim,appkit	
+910	4	System/Library/CoreServices/UniversalAccessControl.app/Contents/MacOS/UniversalAccessControl	exe	main	261200	398432	y	0		ok	2	swiftui,swift-conc,swift,coreanim,appkit	
+911	4	System/Applications/FaceTime.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper	bundle	overlay	593376	630112	y	0		ok	3	swift-conc,swift,coreanim,skylight,appkit	
+912	4	System/Library/CoreServices/PreviewShellMac.app/Contents/MacOS/PreviewShellMac	exe	main	338224	910816	y	18		ok	3	swiftui,swift-conc,swift,coreanim,appkit	
+913	4	System/Library/CoreServices/Siri.app/Contents/MacOS/Siri	exe	main	872560	959744	y	0		ok	2	swift-conc,swift,coreanim,skylight,appkit	
+914	4	System/Library/PrivateFrameworks/AccessibilitySharedSupport.framework/Versions/A/Resources/Live Captions.app/Contents/MacOS/Live Captions	exe	main	960176	1012736	y	0		ok	2	swiftui,swift-conc,swift,coreanim,appkit	
+915	4	System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/ShortcutsViewService.xpc/Contents/MacOS/ShortcutsViewService	exe	overlay	1045216	1127184	y	0		ok	3	swiftui,swift-conc,swift,coreanim,appkit	
+916	4	System/Library/CoreServices/PreviewShell.app/Contents/MacOS/PreviewShell	exe	main	1046896	1127520	y	40		ok	2	swiftui,swift-conc,swift,coreanim	
+917	4	System/Library/CoreServices/WidgetKit Simulator.app/Contents/MacOS/WidgetKit Simulator	exe	main	1582368	1665888	y	2		ok	3	swiftui,swift,coreanim,skylight,appkit	
+918	4	System/Library/CoreServices/Apple Diagnostics.app/Contents/MacOS/Apple Diagnostics	exe	main	912368	1974112	y	0		ok	3	swiftui,swift-conc,swift,coreanim,appkit	
+919	4	System/Applications/Home.app/Contents/PlugIns/HomeWidget.appex/Contents/MacOS/HomeWidget	appex	overlay	1897600	2016880	y	0		ok	7	swiftui,swift-conc,swift	
+920	4	System/Library/ExtensionKit/Extensions/PowerPreferences.appex/Contents/MacOS/PowerPreferences	appex	overlay	1916560	2116576	y	0		ok	6	swiftui,swift-conc,swift,appkit	
+921	4	System/Applications/Utilities/Disk Utility.app/Contents/MacOS/Disk Utility	exe	overlay	2500912	2320768	y	0		ok	7	coreanim,skylight,appkit	
+922	4	System/Applications/News.app/Contents/PlugIns/NewsTag.appex/Contents/MacOS/NewsTag	appex	overlay	2171600	2411376	y	0		ok	7	swiftui,swift-conc,swift,appkit	
+923	4	System/Library/ExtensionKit/Extensions/ProfilesSettingsExt.appex/Contents/MacOS/ProfilesSettingsExt	appex	overlay	2419616	2420864	y	0		ok	6	swiftui,swift-conc,swift,appkit	
+924	4	System/Applications/Stocks.app/Contents/PlugIns/StocksWidget.appex/Contents/MacOS/StocksWidget	appex	overlay	2348976	2618928	y	0		ok	8	swiftui,swift-conc,swift,appkit	
+925	4	System/Library/CoreServices/Pro Display Calibrator.app/Contents/MacOS/Pro Display Calibrator	exe	main	2660928	2628912	y	0		ok	8	swift,coreanim,skylight,appkit	
+926	4	System/Applications/News.app/Contents/PlugIns/NewsToday2.appex/Contents/MacOS/NewsToday2	appex	overlay	2609264	2778992	y	0		ok	9	swiftui,swift-conc,swift,appkit	
+927	4	System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/MacOS/Feedback Assistant	exe	main	2940448	2942880	y	1		ok	9	swiftui,swift,coreanim,appkit	
+928	4	System/Applications/Weather.app/Contents/PlugIns/WeatherWidget.appex/Contents/MacOS/WeatherWidget	appex	overlay	2484624	3050320	y	0		ok	11	swiftui,swift-conc,swift,appkit	
+929	4	System/Applications/Podcasts.app/Contents/Frameworks/NowPlayingUI.framework/Versions/A/NowPlayingUI	dylib	overlay	2724880	3091344	y	0		ok	8	swiftui,swift-conc,swift	
+930	4	System/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player	exe	overlay	3257696	3094784	y	0		ok	13	swiftui,swift,coreanim,appkit	
+931	4	System/Applications/Journal.app/Contents/PlugIns/JournalShareExtension.appex/Contents/MacOS/JournalShareExtension	appex	overlay	3073104	3115168	y	0		ok	15	swift-conc,swift,coreanim,appkit	
+932	4	System/Applications/Utilities/VoiceOver Utility.app/Contents/OtherBinaries/VoiceOverUtilityCacheBuilder.app/Contents/MacOS/VoiceOver Utility	exe	overlay	3204976	3428320	y	0		ok	11	swiftui,swift-conc,swift,appkit	
+933	4	System/Applications/Utilities/VoiceOver Utility.app/Contents/MacOS/VoiceOver Utility	exe	overlay	3209648	3433488	y	0		ok	10	swiftui,swift-conc,swift,appkit	
+934	4	System/Applications/Calculator.app/Contents/MacOS/Calculator	exe	overlay	3413328	3481648	y	0		ok	10	swiftui,swift-conc,swift,appkit	
+935	4	System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/Shared Screen Viewer.app/Contents/MacOS/Shared Screen Viewer	exe	main	4320560	4302352	y	0		ok	14	swift,coreanim,skylight,appkit	
+936	4	System/Applications/Books.app/Contents/Frameworks/AEBookPlugins.framework/Versions/A/AEBookPlugins	dylib	overlay	5306928	5078336	y	0		ok	12	swift-conc,swift,coreanim,appkit	
+937	4	System/Applications/Books.app/Contents/Frameworks/BookAnalytics.framework/Versions/A/BookAnalytics	dylib	overlay	5500528	5829264	y	0		ok	16	swiftui,swift-conc,swift	
+938	4	System/Applications/Books.app/Contents/Frameworks/TemplateUI.framework/Versions/A/TemplateUI	dylib	overlay	7111392	6852032	y	0		ok	17	swift-conc,swift,coreanim,appkit	
+939	4	System/Applications/Calendar.app/Contents/MacOS/Calendar	exe	overlay	7299696	6930768	y	0		ok	22	swift-conc,swift,coreanim,appkit	
+940	4	System/Library/CoreServices/UniversalControl.app/Contents/MacOS/UniversalControl	exe	main	6878576	7563248	y	0		ok	26	swift,coreanim,skylight	
+941	4	System/Applications/Books.app/Contents/Frameworks/BookCore.framework/Versions/A/BookCore	dylib	overlay	8171488	7896448	y	0		ok	20	swift-conc,swift,coreanim,appkit	
+942	4	System/Applications/Font Book.app/Contents/MacOS/Font Book	exe	overlay	7711408	8079392	y	0		ok	25	swiftui,swift-conc,swift,appkit	
+943	4	usr/libexec/gamed	exe	main	11670448	11300240	y	61		ok	37	swift-conc,swift,appkit	
+944	4	System/Library/PrivateFrameworks/MediaRemote.framework/Support/mediaremoted	exe	main	10366624	11947152	y	3		ok	41	swift-conc,swift,appkit	
+945	4	usr/libexec/findmylocateagent	exe	main	10933824	12387344	y	10		ok	55	swift-conc,swift	
+946	4	System/Applications/Freeform.app/Contents/Frameworks/AppsGen.framework/Versions/A/AppsGen	dylib	overlay	1430160	12401648	y	0		ok	14	swift-conc,swift,appkit	
+947	4	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/CursorAsset	dylib	main	16959808	16943424	y	0		ok	0	skylight	
+948	4	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/CursorAsset_base	dylib	main	16959808	16943424	y	0		ok	1	skylight	
+949	4	usr/libexec/wifip2pd	exe	main	12954368	17356640	y	0		ok	59	swift-conc,swift	
+950	4	System/Library/PrivateFrameworks/PassKitCore.framework/passd	exe	overlay	19755104	19861840	y	0		ok	59	swift-conc,swift	
+951	4	System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/Contents/MacOS/identityservicesd	exe	overlay	27715024	31416240	y	0	fix273dd job off	ok	133	swift-conc,swift	
+952	4	usr/libexec/searchpartyuseragent	exe	main	46066720	56460864	y	29		ok	224	swift-conc,swift	
+953	4	usr/libexec/searchpartyd	exe	main	47931728	65584944	y	31		ok	232	swift-conc,swift	
+954	5	System/Applications/Utilities/System Information.app/Contents/MacOS/System Information	exe	overlay	651648	767296	y	0		ok	3	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+955	5	System/Library/CoreServices/PIPAgent.app/Contents/MacOS/PIPAgent	exe	main	1230432	1415808	y	0		ok	4	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+956	5	System/Library/CoreServices/ControlCenter.app/Contents/XPCServices/ControlCenterHelper.xpc/Contents/MacOS/ControlCenterHelper	exe	main	1187088	1506944	y	0		ok	4	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+957	5	System/Library/Input Methods/Assistive Control.app/Contents/MacOS/Assistive Control	exe	overlay	1751040	1856928	y	0		ok	5	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+958	5	System/Applications/Freeform.app/Contents/Extensions/USDRendererExtension.appex/Contents/MacOS/USDRendererExtension	appex	overlay	1774160	2021392	y	0		ok	5	metal,swiftui,swift-conc,swift,coreanim,appkit,realitykit	
+959	5	System/Applications/Clock.app/Contents/MacOS/Clock	exe	overlay	1856640	2132272	y	0		ok	5	swiftui,swift-conc,swift,coreanim,appkit	
+960	5	usr/libexec/SidecarDisplayAgent	exe	main	1857088	2195072	y	0		ok	7	swift-conc,swift,coreanim,skylight	
+961	5	System/Applications/Podcasts.app/Contents/Frameworks/PodcastsTranscripts.framework/Versions/A/PodcastsTranscripts	dylib	overlay	2152672	2349728	y	0		ok	6	swiftui,swift-conc,swift,coreanim,appkit	
+962	5	System/Applications/Home.app/Contents/MacOS/Home	exe	overlay	2156064	2411632	y	0		ok	6	swiftui,swift-conc,swift,coreanim	
+963	5	System/Applications/Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex/Contents/MacOS/JournalWidgetsSecure	appex	overlay	2646512	2513904	y	0		ok	7	swiftui,swift-conc,swift,coreanim,appkit	
+964	5	System/Applications/FaceTime.app/Contents/MacOS/FaceTime	exe	overlay	2687040	2733008	y	0		ok	7	swiftui,swift-conc,swift,coreanim,appkit	
+965	5	System/Applications/Utilities/Screen Sharing.app/Contents/MacOS/Screen Sharing	exe	overlay	2584000	2739776	y	0		ok	8	swiftui,swift-conc,swift,coreanim,appkit	
+966	5	System/Applications/Contacts.app/Contents/MacOS/Contacts	exe	overlay	2804800	2844352	y	0		ok	7	swiftui,swift-conc,swift,coreanim,appkit	
+967	5	System/Library/Input Methods/DictationIM.app/Contents/MacOS/DictationIM	exe	overlay	2900608	2900960	y	0		ok	11	swiftui,swift,coreanim,skylight,appkit	
+968	5	System/Applications/Tips.app/Contents/MacOS/Tips	exe	overlay	3152416	3288480	y	0		ok	10	swiftui,swift-conc,swift,coreanim,appkit	
+969	5	System/Applications/Shortcuts.app/Contents/MacOS/Shortcuts	exe	overlay	3055440	3340416	y	0		ok	11	swiftui,swift-conc,swift,coreanim,appkit	
+970	5	System/Applications/FindMy.app/Contents/Frameworks/FindMyAppCore.framework/Versions/A/FindMyAppCore	dylib	overlay	2376320	3379600	y	0		ok	8	swiftui,swift-conc,swift,coreanim	
+971	5	usr/libexec/kernelmanagerd	exe	main	3874144	3939920	y	0		ok	15	swift	
+972	5	System/Applications/iPhone Mirroring.app/Contents/Frameworks/ScreenContinuityUI.framework/Versions/A/ScreenContinuityUI	dylib	overlay	3072368	4473984	y	0		ok	11	swiftui,swift-conc,swift,coreanim,appkit	
+973	5	System/Applications/System Settings.app/Contents/MacOS/System Settings	exe	overlay	3408704	4883200	y	0		ok	18	swiftui,swift-conc,swift,skylight,appkit	
+974	5	System/Applications/Books.app/Contents/Frameworks/BooksUI.framework/Versions/A/BooksUI	dylib	overlay	7014544	7087312	y	0		ok	19	swiftui,swift-conc,swift,coreanim	
+975	5	System/Applications/VoiceMemos.app/Contents/MacOS/VoiceMemos	exe	overlay	6514016	7617488	y	0		ok	22	swiftui,swift-conc,swift,coreanim,appkit	
+976	5	System/Applications/Preview.app/Contents/MacOS/Preview	exe	overlay	6645296	7898624	y	0		ok	28	metal,swiftui,swift-conc,swift,coreanim,appkit	
+977	5	System/Applications/Books.app/Contents/Frameworks/BookEPUB.framework/Versions/A/BookEPUB	dylib	overlay	8116624	8287232	y	0		ok	24	swiftui,swift-conc,swift,coreanim,appkit	
+978	5	System/Applications/Books.app/Contents/Frameworks/BookStoreUI.framework/Versions/A/BookStoreUI	dylib	overlay	8549456	9203712	y	0		ok	25	swiftui,swift-conc,swift,coreanim,appkit	
+979	5	System/Applications/Books.app/Contents/Frameworks/BlissReader.framework/Versions/A/BlissReader	dylib	overlay	13262448	13074448	y	0		ok	32	metal,swift-conc,swift,coreanim,appkit	
+980	5	System/Applications/Podcasts.app/Contents/Frameworks/ShelfKit.framework/Versions/A/ShelfKit	dylib	overlay	12225696	14001888	y	0		ok	41	swiftui,swift-conc,swift,appkit	
+981	5	System/Applications/TV.app/Contents/MacOS/TV	exe	overlay	41084256	37529232	y	0		ok	143	swift,coreanim,skylight,appkit	
+982	6	System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/loginwindow.profileDomainPlugin/Contents/MacOS/loginwindow	bundle	main	225888	242256	y	0		ok	1		
+983	6	System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight	exe	main	3029936	271904	y	20		ok	0	swift,appkit	
+984	6	System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow	exe	main	3251456	3218496	y	0		ok	10	swift,coreanim,skylight,appkit	
+985	6	System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui	exe	main	2109536	3309632	y	0		ok	10	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+986	6	System/Library/CoreServices/GameOverlayUI.app/Contents/MacOS/GameOverlayUI	exe	main	3000400	3322400	y	33		ok	9	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+987	6	System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/AXVisualSupportAgent.app/Contents/MacOS/AXVisualSupportAgent	exe	main	2079728	3728384	y	0		ok	12	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+988	6	System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds	exe	overlay	5048752	4983696	y	0		ok	19		
+989	6	System/Library/CoreServices/Setup Assistant.app/Contents/MacOS/Setup Assistant	exe	main	7253568	7463408	y	31		ok	14	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+990	6	System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter	exe	main	8033456	8712016	y	0		ok	34	swiftui,swift-conc,swift,coreanim,skylight,appkit	
+991	6	System/Applications/Podcasts.app/Contents/MacOS/Podcasts	exe	overlay	13261600	13160368	y	0		ok	48	swiftui,swift-conc,swift,coreanim,appkit	
+992	6	System/Applications/Podcasts.app/Contents/Frameworks/ShelfKitCollectionViews.framework/Versions/A/ShelfKitCollectionViews	dylib	overlay	10912960	13249312	y	0		ok	42	swiftui,swift-conc,swift,coreanim,appkit	
+993	6	System/Applications/Reminders.app/Contents/MacOS/Reminders	exe	overlay	13382240	14781552	y	0		ok	48	swiftui,swift-conc,swift,coreanim,appkit	
+994	6	System/Applications/App Store.app/Contents/MacOS/App Store	exe	overlay	13899632	14910384	y	0		ok	43	swiftui,swift-conc,swift,coreanim,appkit	
+995	6	System/Applications/Mail.app/Contents/MacOS/Mail	exe	overlay	13132416	15006832	y	0		ok	48	swiftui,swift-conc,swift,coreanim,appkit	
+996	6	System/Applications/Notes.app/Contents/MacOS/Notes	exe	overlay	15006032	15221376	y	0		ok	47	swiftui,swift-conc,swift,coreanim,appkit	
+997	6	usr/libexec/sharingd	exe	main	19139056	16516384	y	32		ok	53	swift-conc,swift,coreanim,skylight,appkit	
+998	6	System/Applications/FindMy.app/Contents/MacOS/FindMy	exe	overlay	13577248	16852880	y	0		ok	47	swiftui,swift-conc,swift,coreanim,appkit	
+999	6	System/Applications/Freeform.app/Contents/Frameworks/TSUtility.framework/Versions/A/TSUtility	dylib	overlay	17938688	17712176	y	0		ok	26	metal,swiftui,swift-conc,swift,coreanim,appkit,mlcompute	
+1000	6	System/Applications/Photos.app/Contents/MacOS/Photos	exe	overlay	20271456	20721904	y	0		ok	60	swiftui,swift-conc,swift,coreanim,appkit	
+1001	6	System/Applications/Books.app/Contents/MacOS/Books	exe	overlay	24240208	25494736	y	0		ok	74	swiftui,swift-conc,swift,coreanim,appkit	
+1002	6	System/Applications/Journal.app/Contents/MacOS/Journal	exe	overlay	23190224	26004272	y	0		ok	90	swiftui,swift-conc,swift,coreanim,appkit	
+1003	6	System/Applications/Weather.app/Contents/MacOS/Weather	exe	overlay	28145264	30848768	y	0		ok	116	swiftui,swift-conc,swift,coreanim,appkit	
+1004	6	System/Applications/Maps.app/Contents/MacOS/Maps	exe	overlay	48551712	50356704	y	0		ok	170	swiftui,swift-conc,swift,coreanim,appkit	
+1005	6	System/Applications/Freeform.app/Contents/MacOS/Freeform	exe	overlay	61267408	58743392	y	0		ok	229	metal,swiftui,swift-conc,swift,coreanim,appkit,realitykit,mlcompute	
+1006	7	sbin/launchd	exe	main	1236208	1319472	y	0		ok	5	swift	
+1007	7	System/Applications/Music.app/Contents/MacOS/Music	exe	overlay	73976272	68595872	y	0		ok	195	metal,swiftui,swift-conc,swift,coreanim,skylight,appkit	
+1008	9	usr/bin/sudo	?	overlay	1575952	0	n	0		skip	0		no 27 original on this host
+1009	9	usr/libexec/security_authtrampoline	?	overlay	101808	0	n	0		skip	0		no 27 original on this host
+1010	9	usr/sbin/cupsd	?	overlay	911536	0	n	0		skip	0		no 27 original on this host
+1011	9	usr/sbin/visudo	?	overlay	672464	0	n	0		skip	0		no 27 original on this host

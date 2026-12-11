@@ -7,6 +7,8 @@ binary, plus results.tsv with one line per stand-in:
 
     path  kind  status  seconds  detail
 
+ORDER=size builds the smallest originals first (default: path order).
+
 status: ok, unsup (built, but some instructions are lifted as traps), fail (m27aot error), skip (not a
 recompile candidate: dyld, or no readable 27 original). Executables, dylibs and bundles are built. Never commit anything under work/.
 """
@@ -118,6 +120,8 @@ def main():
         else:
             todo.append((rel, kind))
     out.flush()
+    if os.environ.get('ORDER') == 'size':  # smallest arm64e original first: the easy ones land early
+        todo.sort(key=lambda t: os.path.getsize('/' + t[0]))
     print(f'{len(rows)} stand-ins, {len(todo)} to build', file=sys.stderr)
     with cf.ThreadPoolExecutor(int(os.environ.get('PAR', '3'))) as ex:
         kinds = dict(todo)

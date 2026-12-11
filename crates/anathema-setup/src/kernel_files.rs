@@ -38,15 +38,6 @@ const ROOTS: [&str; 9] = [
 ];
 /// The extra roots the collaborator boots with; `mkkc.sh $(cat tools/kc-roots.txt)`.
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
-const PREFER_LAST: [&str; 7] = [
-    "com.apple.kec.corecrypto",
-    "com.apple.kec.Compression",
-    "com.apple.kec.pthread",
-    "com.apple.kec.Libm",
-    "com.apple.kec.AppleEncryptedArchive",
-    "com.apple.kec.XrtHostedXnu",
-    "com.apple.security.AppleImage4",
-];
 /// The USB keyboard and mouse drivers, as the 27.3 stick build passes them to kcbuild.py --undefer:
 /// their personalities wait for a DriverKit handoff that never comes, so nothing binds.
 const UNDEFER: [&str; 4] = [
@@ -62,18 +53,19 @@ const DROP_PERSONALITY: [(&str, &str); 3] = [
     ("com.apple.driver.AppleBusPowerController", "AppleBusPowerController"),
 ];
 
-/// The tools/mkkc.sh link: Tahoe kexts first, the 27 KDK preferred for the kexts that must
-/// match the 27 kernel.
+/// The kext collection link: 27.3's own x86_64 kexts (the 27 KDK) first. The Tahoe KDK is only a
+/// fallback, for the Intel platform kexts 27.3 no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET,
+/// AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM, AppleBusPowerController, hfs.encodings);
+/// see tools/m27/r273/NO_TAHOE.md.
 pub fn kc_config(tahoe_ext: &Path, k27_ext: &Path, kernel: &Path) -> Config {
     let s = |v: &str| v.to_string();
     let mut roots: Vec<String> = ROOTS.iter().map(|r| s(r)).collect();
     roots.extend(KC_ROOTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(s));
     Config {
         kernel: kernel.to_path_buf(),
-        ext: vec![tahoe_ext.to_path_buf(), k27_ext.to_path_buf()],
+        ext: vec![k27_ext.to_path_buf(), tahoe_ext.to_path_buf()],
         base: 0xffff_ff80_0200_0000,
         roots,
-        prefer_last: PREFER_LAST.iter().map(|r| s(r)).collect(),
         strip: vec![
             (s("com.apple.security.AppleImage4"), s("AppleSecurityExtension")),
             (s("com.apple.kext.CoreTrust"), s("AppleSecurityExtension")),
@@ -227,7 +219,7 @@ pub fn prepare_with(
     }
     progress(0.85, "Linking the kext collection");
     let ext = |root: &Path| root.join("System").join("Library").join("Extensions");
-    log(apfs_no_aks_wait(&ext(&tahoe))?);
+    log(apfs_no_aks_wait(&ext(&k27))?);
     let linked = link(&kc_config(&ext(&tahoe), &ext(&k27), &kernel_path)).map_err(|e| format!("linking the kexts: {e:#}"))?;
     for line in &linked.report.lines {
         log(line.clone());
