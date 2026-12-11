@@ -21,9 +21,17 @@ log "payload: dyld caches"
 rm -rf "${D:?}/bin"  # the patched Tahoe stand-ins of gen_standin_fixes.py, all converted (../NO_TAHOE.md)
 log "payload: aot builds"
 rm -rf "${D:?}/aot"; mkdir -p "$D/aot"
-cut -f2 "$WORK/aot/list.tsv" | while read -r f; do cp "$WORK/aot/$f" "$D/aot/"; done
+cut -f2 "$WORK/aot/list.tsv" | while read -r f; do cp -c "$WORK/aot/$f" "$D/aot/"; done  # APFS clone: no extra disk
 cp "$WORK/aot/list.tsv" "$D/aot/"; cp -R "$WORK/aot/MenuBarAgent.app" "$D/aot/"
 python3 "$P/gen_wallpaper_index.py" "$D/Index.plist" >&2
 cp "$P/guest/apply.sh" "$D/apply.sh"
-( cd "$D" && COPYFILE_DISABLE=1 tar --exclude .done -cf "$WORK/payload.tar.tmp" . ) && mv "$WORK/payload.tar.tmp" "$WORK/payload.tar"
-log "payload: $(du -sh "$WORK/payload.tar" | cut -f1) in $WORK/payload.tar"
+if [ -n "${PAYLOAD_STREAM:-}" ]; then
+	# PAYLOAD_STREAM=1: no local copy of the tar (short of disk); it goes straight to the QEMU host, and
+	# payload.tar here is only a marker that 60-target.sh does not copy
+	( cd "$D" && COPYFILE_DISABLE=1 tar --exclude .done -cf - . ) | ssh "$DEB" "cat > '$DEBDIR/payload.tar.tmp' && mv '$DEBDIR/payload.tar.tmp' '$DEBDIR/payload.tar'"
+	echo "streamed to $DEB:$DEBDIR/payload.tar" > "$WORK/payload.tar"
+	log "payload: $(du -sh "$D" | cut -f1) streamed to $DEB:$DEBDIR/payload.tar"
+else
+	( cd "$D" && COPYFILE_DISABLE=1 tar --exclude .done -cf "$WORK/payload.tar.tmp" . ) && mv "$WORK/payload.tar.tmp" "$WORK/payload.tar"
+	log "payload: $(du -sh "$WORK/payload.tar" | cut -f1) in $WORK/payload.tar"
+fi
