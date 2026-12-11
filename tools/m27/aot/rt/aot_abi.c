@@ -506,7 +506,7 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
 
 /* Kinds of the variadic arguments of a printf/NSString format: 'i' or 'd'. Returns the
  * count, or -1. */
-static int fmt_kinds(const char *f, char *kinds, int max) {
+static int fmt_kinds(const char *f, char *kinds, int max, int coreutils) {
     int n = 0, maxpos = 0;
     char pos[64] = {0};
     for (const char *p = f; *p; p++) {
@@ -537,7 +537,8 @@ static int fmt_kinds(const char *f, char *kinds, int max) {
         while (*p && strchr("hlqLzjtv", *p)) p++;
         char k;
         switch (*p) {
-        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': k = 'd'; break;
+        case 'a': case 'A': k = coreutils ? 'i' : 'd'; break; /* CoreUtils %a: a pointer to a network address */
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': k = 'd'; break;
         case 0: return -1;
         default: k = 'i'; break;
         }
@@ -557,12 +558,12 @@ static void *rt_sym(const char *name) {
 }
 
 /* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
- * fmtreg: index of the format argument; objc_fmt: format is an NSString/CFString. */
+ * fmtreg: index of the format argument; objc_fmt: 1 the format is an NSString/CFString, 2 a CoreUtils C format. */
 void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
     char kinds[64];
     const char *fs = (const char *)c->x[fmtreg];
     char tmp[4096];
-    if (objc_fmt && fs) {
+    if (objc_fmt == 1 && fs) {
         static const char *(*getptr)(const void *, u32);
         static int (*getcs)(const void *, char *, long, u32);
         if (!getptr) {
@@ -573,8 +574,12 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
         if (!p && getcs && getcs(fs, tmp, sizeof tmp, 0x08000100)) p = tmp;
         fs = p;
     }
-    int n = fs ? fmt_kinds(fs, kinds, 64) : -1;
+    int cu = objc_fmt == 2;
+    int n = fs ? fmt_kinds(fs, kinds, 56, cu) : -1;
     if (n < 0) n = 0;
+    /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
+     * words are harmless, missing ones are not. */
+    for (int i = 0; cu && fs && i < 8; i++) kinds[n++] = 'i';
     xframe f;
     memset(&f, 0, sizeof f);
     u64 stk[80];

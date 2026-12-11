@@ -198,7 +198,7 @@ pub enum Kind {
     VaList(usize, &'static str),
     VaInt(usize),
     /// fixed count, format register, objc string format
-    VaFmt(usize, usize, bool),
+    VaFmt(usize, usize, u8),
     MsgSend { super2: bool },
     /// typed C call with this ObjC-style encoding (return first)
     Csig(String),
@@ -337,7 +337,9 @@ pub fn classify(name: &str) -> Kind {
     if let Ok(i) = crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(b)) {
         let (_, n, f, k) = crate::variadic_db::C_VARIADIC[i];
         if f > 0 {
-            return Kind::VaFmt(n as usize, f as usize - 1, k == 2);
+            // db kind 2 = CFString format (1), 3 = CoreUtils format (2), else a C format (0)
+            let flavor = match k { 2 => 1, 3 => 2, _ => 0 };
+            return Kind::VaFmt(n as usize, f as usize - 1, flavor);
         }
         return Kind::VaInt(n as usize);
     }
@@ -457,12 +459,12 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                     quote(name)
                 );
             }
-            Kind::VaFmt(n, f, objc) => {
+            Kind::VaFmt(n, f, flavor) => {
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_fmt(c, (u64)t_{i}, {n}, {f}, {}); }}",
                     quote(name),
-                    objc as u8
+                    flavor
                 );
             }
             Kind::VaList(n, v) => {

@@ -23,7 +23,7 @@ for rel in "${TARGETS[@]}"; do
 		codesign -d --entitlements - --xml "$src" > "$O/$n.ents" 2>/dev/null || true
 		E=(); [ -s "$O/$n.ents" ] && E=(--entitlements "$O/$n.ents")
 		rm -rf "$O/$n.work"
-		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$JOBS" "${E[@]}" > "$O/$n.log" 2>&1 \
+		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$JOBS" ${E[@]+"${E[@]}"} > "$O/$n.log" 2>&1 \
 			|| { tail -20 "$O/$n.log"; die "m27aot failed for $n (log $O/$n.log)"; }
 		mv -f "$O/$n.x86.tmp" "$O/$n.x86"
 		rm -rf "$O/$n.work"
