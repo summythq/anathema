@@ -3,19 +3,25 @@
 This Dell is the Debian box. A native boot takes Debian down until someone power-cycles it (the TCO watchdog is
 locked by the firmware). Only boot it through the coordinator, after Aiyan says yes.
 
-## Do not boot natively yet
+## Ready for a first native test, through the coordinator
 
-USB is not working in QEMU with the current collection: `qemu-xhci` ports log `createPort: failed to attach or
-start port 16..20, 23` and `powerOn: deadline passed (PORTSC 0x00000000)`, and no USB keyboard or mouse use has
-been verified. The Dell's keyboard and mouse are USB. Fix and verify that first.
+USB, the earlier blocker, works in QEMU since `bef6729` (the platform driver now keeps the power tree in step with
+the device tree). Verified in QEMU on this collection:
 
-## What this build has not proven
+- root mount, `launchd`, a desktop session
+- USB keyboard and mouse enumerate through the loader's port map (low port numbers)
+- display sleep, and wake after a keypress (one run, no control run)
+- Ethernet (82574L): DHCP, DNS, TCP
+- audio: a real signal reaches the codec. The first sound is slow (about 35 s, then 6 to 12 s) on the one-CPU VM,
+  and it is not known whether real hardware does the same
 
-- The collection has zero Tahoe kexts. `AnathemaACPIPlatform` has only run on QEMU q35, never on real hardware.
-- It boots with `cpus=1`.
-- Verified in QEMU only: root mount and `launchd`, Ethernet (82574L: DHCP, DNS, ping, HTTPS), audio (one `afplay`,
-  after a very long delay).
-- Not verified anywhere on this build: login to the desktop, sleep, shutdown, USB input.
+## Known gaps
+
+- `AppleUSBXHCI::createPort` fails for port numbers above 15 on a 30-port `qemu-xhci`. The 9020's USB 3 ports are
+  numbered 16-21, so they may not work at SuperSpeed or at all. USB 2 ports are 1-14. Plug the keyboard and mouse
+  into USB 2 (black) ports, and keep a PS/2-free fallback in mind: there is no other input path.
+- `AnathemaACPIPlatform` has never run on real hardware. The collection has zero Tahoe kexts and boots with `cpus=1`.
+- Not verified: shutdown, system sleep.
 
 ## Build
 
@@ -49,8 +55,8 @@ Roll back by restoring the two backup files.
 | Ethernet I217-LM | 8086:153a | AnathemaGbE | Unproven: the PCH paths (ULP, K1, PHY access) do not exist in QEMU |
 | Audio, analog | 8086:8c20 | AnathemaHDA | Unproven: the Realtek codec ID and pin defaults are unknown |
 | Audio, HDMI | 8086:0c0c | AnathemaHDA also matches it | No HDMI audio |
-| xHCI | 8086:8c31 | Apple's, with the loader's port map | Blocked on the QEMU failure above |
-| HD 4600 | 8086:0412 | AnathemaFB, only with `anfb=` | Never run |
+| xHCI | 8086:8c31 | Apple's, with the loader's port map | USB 2 should work; ports 16-21 doubtful |
+| HD 4600 | 8086:0412 | AnathemaFB, only with `anfb=` | Never run on this GPU; loads on QEMU's VGA |
 | SATA (RAID mode) | 8086:2822 | AppleAHCIPort override | Worked on the Tahoe-kext build |
 
 ## Bring back
