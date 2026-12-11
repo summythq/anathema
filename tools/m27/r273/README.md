@@ -349,7 +349,12 @@ Booted from the internal-disk stick partition with `BootNext`. What the loader r
 - xboot froze after "command line:" because it read AMD-only MSRs on Intel. Fixed in ba6ea55.
 - The kernel then ran for 32 s and panicked with `pmap_recycle_page: page 0x3f5b79000 is referenced`, from
   `vm_free_delayed_pages`. Pages above pnum 0x200000 (8 GB) are freed late, and one near the top of RAM was
-  already mapped. QEMU at 16 GB doesn't reproduce it. Under investigation.
+  already mapped. Cause: xboot passed the whole exit_boot_services buffer, and AMI firmware leaves stale descriptors in its unused tail
+  (41 GB seen on a 16 GB machine). Fixed in 6abb674.
+- **Native try 4 reached the desktop (2026-12-10).** Fixes in play: the memory map fix (6abb674), the USB handoff (8e4d532) and
+  the watchdog loader (2753362). The OptiPlex 9020 shows the 27.3 desktop with the menu bar, the Dock and the installer app's
+  checklist warning. The first real PC to boot 27.3 to the desktop. The watchdog (600 s) did not reset the machine: the firmware
+  probably locks the TCO. Check boot.log for the "watchdog:" lines.
 - `xpatch-amd` must stay on this Intel CPU. Without it the kernel stopped before the first CMOS marker.
 - Hardware, as seen by that boot:
   - SATA in RAID mode (8086:2822): the AppleAHCIPort override works. All ports came up and the stick volume mounted.
