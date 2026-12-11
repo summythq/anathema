@@ -16,3 +16,5 @@ System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowS
 System/Library/CoreServices/logind
 # NO_TAHOE 3: diskarbitrationd; fix88 (27-ordered MIG routine table patched into the Tahoe binary) gone, 27.3's has it
 usr/libexec/diskarbitrationd
+# NO_TAHOE 4: nsurlsessiond; fix273ns (5 NSURLSessionConfiguration selectors 27.3 removed, sent as nil) gone
+usr/libexec/nsurlsessiond

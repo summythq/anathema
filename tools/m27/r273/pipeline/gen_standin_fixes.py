@@ -39,18 +39,6 @@ def thin_patch_sign(src, o, patch_args):
     os.chmod(o, 0o755)
 
 
-# fix273ns: the Tahoe nsurlsessiond sends 5 NSURLSessionConfiguration selectors 27.3 removed
-# (set_watchExtensionBundleIdentifier: is hit at launch: unrecognized selector -> crash loop, both the user agent and
-# nsurlsessiond_privileged). Each send becomes "message to nil".
-NS_GONE = ['set_watchExtensionBundleIdentifier:', 'backgroundSchedulingPriority', 'setAutomaticRetry:',
-           'setBackgroundSchedulingDelay:', 'setBackgroundSchedulingPriority:']
-
-
-def nsurlsessiond(tahoe, out):
-    thin_patch_sign(os.path.join(tahoe, 'usr/libexec/nsurlsessiond'), os.path.join(out, 'nsurlsessiond'),
-                    [os.path.join(FIXES, 'fix273sel.py'), 'nil', 'THIN', 'OUT', *NS_GONE])
-
-
 # fix273pc: parsecd (overlay batch) calls DeviceContextUtil.deviceCountryCode(), gone in 27.3 (weak NULL -> rip 0).
 # 27.3 has the static getter DeviceContextUtil.countryCode with the same ABI (returns String?). Two PegasusKit
 # non-allocating inits (cfc) have no 27.3 export either; they only get the weak bit so the launch still binds.
@@ -78,7 +66,6 @@ def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
     controlcenter(tahoe, out)
-    nsurlsessiond(tahoe, out)
     parsecd(tahoe, out)
     rapportd(tahoe, out)
     print('stand-in fixes written to', out)
