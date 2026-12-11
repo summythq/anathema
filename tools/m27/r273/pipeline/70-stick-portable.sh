@@ -126,7 +126,7 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 log "kext overrides"
 rm -rf "$S/ext_ovr"
 python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
-python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDKT/Extensions/AppleAHCIPort.kext" >/dev/null
+python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
 # ---- 3. AnathemaAccel: the prebuilt kext goes into $S/ext_ana (checked: Info.plist, a Mach-O kext binary, our bundle id)
 log "AnathemaAccel ($ACCEL_SRC)"
@@ -157,9 +157,7 @@ else log "no AnathemaUSBMap.kext (USBMAP_KEXT unset, not on macOS): USB keeps Ap
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
-  --ext "$S/ext_ana" --ext "$KDKT/Extensions" --ext "$KDK273/Extensions" \
-  --prefer-last com.apple.kec.corecrypto --prefer-last com.apple.kec.Compression --prefer-last com.apple.kec.pthread --prefer-last com.apple.kec.Libm \
-  --prefer-last com.apple.kec.AppleEncryptedArchive --prefer-last com.apple.kec.XrtHostedXnu --prefer-last com.apple.security.AppleImage4 \
+  --ext "$S/ext_ana" --ext "$KDK273/Extensions" --ext "$KDKT/Extensions" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \

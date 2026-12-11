@@ -50,7 +50,7 @@ log "kext overrides"
 rm -rf "$S/ext_ovr"
 python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
 # AppleAHCIPort also matches Intel SATA controllers in RAID mode (8086:2822/2826/282a), common on real PCs
-python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDKT/Extensions/AppleAHCIPort.kext" >/dev/null
+python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
 # ---- 3. AnathemaAccel (built in a copy so the repo stays clean)
 log "AnathemaAccel"
@@ -88,8 +88,8 @@ if [ "${M27_NET:-0}" = 1 ]; then
   cp -R "$S/gbe_src/AnathemaGbE.kext" "$S/ext_ana/"
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.gbe"
   # onboard Realtek RTL8111/8168 has no Apple driver: Mieze's GPLv2 driver, built from pinned sources
-  # (kext/thirdparty-net/build.sh). It links cleanly but has not run on hardware yet. M27_NET_3P=0 skips it.
-  if [ "${M27_NET_3P:-1}" = 1 ]; then
+  # (kext/thirdparty-net/build.sh). Off by default (no third-party kexts in Anathema builds); M27_NET_3P=1 adds it.
+  if [ "${M27_NET_3P:-0}" = 1 ]; then
     log "third-party Ethernet driver (RealtekRTL8111)"
     bash "$M27T/kext/thirdparty-net/build.sh" "$S/net3p" >"$S/net3p_build.log" 2>&1 || { tail -20 "$S/net3p_build.log" >&2; die "third-party Ethernet build failed (log: $S/net3p_build.log)"; }
     cp -R "$S/net3p/RealtekRTL8111.kext" "$S/ext_ana/"
@@ -97,11 +97,11 @@ if [ "${M27_NET:-0}" = 1 ]; then
   fi
 fi
 # M27_AUDIO=1 (experimental, off by default): USB Audio class devices (headsets, DACs, interfaces) through Apple's
-# AppleUSBAudio + usbaudiod. Its personalities are IOMatchDefer (never fires on m27), and the Tahoe IOUSBHostFamily
+# AppleUSBAudio + usbaudiod. Its personalities are IOMatchDefer (never fires on m27), and IOUSBHostFamily
 # needs gen_usbhost_override.py so 27's usbaudiod can allocate its stream buffers. Proven in QEMU (usb-audio on a
 # USB2 port below 8: the xHCI driver only makes 15 ports): afplay output reaches the host. No HDA (onboard) driver.
 if [ "${M27_AUDIO:-0}" = 1 ]; then
-  python3 -I "$P/gen_usbhost_override.py" "$S/ext_ovr/IOUSBHostFamily.kext" "$KDKT/Extensions/IOUSBHostFamily.kext" >/dev/null
+  python3 -I "$P/gen_usbhost_override.py" "$S/ext_ovr/IOUSBHostFamily.kext" "$KDK273/Extensions/IOUSBHostFamily.kext" >/dev/null
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
@@ -162,12 +162,13 @@ fi
 # --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
 # /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
 # AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
+# 27.3's own x86_64 kexts (26C5056a) win; the Tahoe KDK (25G342) is only a fallback, for the 9 Intel platform kexts
+# 27.3 no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM,
+# AppleBusPowerController, hfs.encodings). See ../NO_TAHOE.md.
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
-  --ext "$S/ext_ana" --ext "$KDKT/Extensions" --ext "$KDK273/Extensions" \
-  --prefer-last com.apple.kec.corecrypto --prefer-last com.apple.kec.Compression --prefer-last com.apple.kec.pthread --prefer-last com.apple.kec.Libm \
-  --prefer-last com.apple.kec.AppleEncryptedArchive --prefer-last com.apple.kec.XrtHostedXnu --prefer-last com.apple.security.AppleImage4 \
+  --ext "$S/ext_ana" --ext "$KDK273/Extensions" --ext "$KDKT/Extensions" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
