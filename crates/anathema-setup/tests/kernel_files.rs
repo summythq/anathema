@@ -136,7 +136,7 @@ fn kexts_xcp3_starts_are_linked() {
 #[test]
 fn kc_config_matches_mkkc() {
     let c = kc_config(Path::new("T"), Path::new("S"), Path::new("K"));
-    assert_eq!(c.ext, [PathBuf::from("T"), PathBuf::from("S")]);
+    assert_eq!(c.ext, [PathBuf::from("S"), PathBuf::from("T")], "27.3 kexts first, Tahoe only as a fallback");
     assert_eq!(c.kernel, PathBuf::from("K"));
     assert_eq!(c.base, 0xffff_ff80_0200_0000);
     assert_eq!(
@@ -149,13 +149,7 @@ fn kc_config_matches_mkkc() {
     );
     let file_roots: Vec<&str> = include_str!("../../../tools/kc-roots.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
     assert_eq!(&c.roots[9..], file_roots.as_slice());
-    assert_eq!(
-        c.prefer_last,
-        [
-            "com.apple.kec.corecrypto", "com.apple.kec.Compression", "com.apple.kec.pthread", "com.apple.kec.Libm",
-            "com.apple.kec.AppleEncryptedArchive", "com.apple.kec.XrtHostedXnu", "com.apple.security.AppleImage4",
-        ]
-    );
+    assert!(c.prefer_last.is_empty(), "nothing is taken from the Tahoe KDK when 27.3 has it");
     assert_eq!(
         c.strip,
         [
