@@ -1,6 +1,6 @@
 #!/bin/bash
 # 70-stick.sh: build the boot stick (a 200 MiB FAT32 ESP image) for the 27.3 target on this Mac.
-#   inputs : KDK 26C5056a + KDK 25G342 ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
+#   inputs : KDK 26C5056a ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 #   env    : M27_NET=1 adds Ethernet, M27_HDA=1 onboard HDA audio, M27_FB=1 the AnathemaFB framebuffer
 #            (all experimental, see step 4)
@@ -10,7 +10,6 @@ set -euo pipefail
 
 S=$WORK/stick
 KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
-KDKT=$KDK_DIR/k_25G342/kdk_files/System/Library
 ASSETS=$REPO/crates/anathema-setup/assets
 IMG_BYTES=209715200
 
@@ -29,8 +28,8 @@ known() { case $1 in
 esac; }
 
 # ---- preflight
-for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions" "$KDKT/Extensions"; do
-  [ -e "$d" ] || die "missing $d: download KDK 26C5056a and 25G342 into $KDK_DIR (k_26C5056a/kdk_files, k_25G342/kdk_files); the repo's crates/anathema-media can fetch the pinned ones"
+for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions"; do
+  [ -e "$d" ] || die "missing $d: download KDK 26C5056a into $KDK_DIR (k_26C5056a/kdk_files); the repo's crates/anathema-media can fetch the pinned ones"
 done
 [ -f "$WORK/target_uuid" ] || die "missing $WORK/target_uuid (the target volume's boot UUID, written by an earlier pipeline step)"
 BOOT_UUID=$(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')
@@ -48,7 +47,7 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 # ---- 2. kext overrides (copyClientEntitlement import renamed)
 log "kext overrides"
 rm -rf "$S/ext_ovr"
-python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
+python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" >/dev/null
 # AppleAHCIPort also matches Intel SATA controllers in RAID mode (8086:2822/2826/282a), common on real PCs
 python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
@@ -66,17 +65,17 @@ cp -R "$M27T/kext/AnathemaUSBMap" "$S/usbmap_src"
 cp -R "$S/usbmap_src/AnathemaUSBMap.kext" "$S/ext_ana/"
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
-# M27_NET=1 (experimental, off by default): add Apple's networking stack and its two x86 PCI Ethernet drivers,
-# AppleVmxnet3Ethernet (QEMU -device vmxnet3, VMware), AppleEthernetRL (Realtek RTL8125 2.5GbE), AppleEthernetAquantiaAqtion
+# M27_NET=1 (experimental, off by default): add Apple's networking stack, its x86 PCI Ethernet drivers
+# AppleEthernetRL (Realtek RTL8125 2.5GbE), AppleEthernetAquantiaAqtion
 # (Aquantia AQC107/AQC113 10GbE), AppleBCM5701Ethernet (Broadcom 57762-57766), plus USB Ethernet: AppleUSBECM (any CDC-ECM
-# dongle, e.g. many RTL8153 ones) and the ASIX AX88772/AX88178 driver. Proven in QEMU: vmxnet3 and usb-net (CDC-ECM) reach
+# dongle, e.g. many RTL8153 ones) and the ASIX AX88772/AX88178 driver. Proven in QEMU: usb-net (CDC-ECM) reaches
 # the internet (with the NECP and netdetect daemons from guest/apply.sh and the lockdown-mode loader patch). The others link
 # with no new unresolved symbols but are untested.
 # IONetworkingFamily gets the entitlement shim (gen_kext_overrides.py): the AMFI stand-in answers NULL to every
 # entitlement lookup, so configd could not open IONetworkStack and never named en0.
 NET_ROOTS=; NET_OVR=
 if [ "${M27_NET:-0}" = 1 ]; then
-  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO"
+  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO"
   # USB CDC devices (bDeviceClass 2) and the ECM control interface are IOMatchDefer, which never fires on m27
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
   # onboard Intel PCH LAN (I217/I218/I219) and the 82574L: Anathema's own driver (kext/AnathemaGbE), built from source.
@@ -162,20 +161,19 @@ fi
 # --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
 # /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
 # AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
-# 27.3's own x86_64 kexts (26C5056a) win; the Tahoe KDK (25G342) is only a fallback, for the 9 Intel platform kexts
-# 27.3 no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM,
-# AppleBusPowerController, hfs.encodings). See ../NO_TAHOE.md.
+# only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
+# not linked at all (NO_TAHOE.md). apfs and IOUSBHostFamily still list two of them as libraries: --drop-lib.
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
-  --ext "$S/ext_ana" --ext "$KDK273/Extensions" --ext "$KDKT/Extensions" \
+  --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
+  --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
-  --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
