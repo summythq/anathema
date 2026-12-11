@@ -10,7 +10,14 @@ T 30 /usr/sbin/ioreg -r -c AnathemaHDADevice -w 0 | /usr/bin/grep -E '\+-o|IOAud
 say "coreaudiod pid: $(/usr/bin/pgrep -x coreaudiod)"
 T 60 /usr/sbin/system_profiler SPAudioDataType 2>&1 | /usr/bin/head -30 | /usr/bin/sed 's/^/hda: sp /'
 say "afplay start $(/bin/date +%T)"
-T 30 /usr/bin/afplay -v 1 /System/Library/Sounds/Submarine.aiff 2>&1 | /usr/bin/sed 's/^/hda: afplay /'
-say "afplay rc=$? $(/bin/date +%T)"
-T 60 /usr/bin/log show --last 5m --style compact --predicate 'process == "coreaudiod" OR process == "afplay" OR eventMessage CONTAINS "AnathemaHDA"' 2>&1 | /usr/bin/grep -i -E 'error|fail|hda|IOAudio|device' | /usr/bin/tail -40 | /usr/bin/cut -c1-220 | /usr/bin/sed 's/^/hda: log /'
+/usr/bin/afplay /System/Library/Sounds/Submarine.aiff 2>&1 | /usr/bin/sed 's/^/hda: afplay /' &
+/bin/sleep 20
+say "after 20s: afplay pid $(/usr/bin/pgrep -x afplay)"
+T 20 /usr/sbin/ioreg -r -c AnathemaHDAEngine -d 1 -w 0 | /usr/bin/grep -E 'IOAudio(Engine|Sample)[A-Za-z]*' | /usr/bin/sed 's/^/hda: eng /'
+for n in afplay coreaudiod; do
+	p=$(/usr/bin/pgrep -x $n | /usr/bin/head -1)
+	[ -n "$p" ] && T 60 /usr/bin/sample $p 2 -mayDie 2>&1 | /usr/bin/sed -n '/Call graph/,/Total number/p' | /usr/bin/head -90 | /usr/bin/cut -c1-200 | /usr/bin/sed "s/^/hda: sample $n /"
+done
+/usr/bin/pkill -x afplay
+T 90 /usr/bin/log show --last 3m --style compact --predicate '(process == "coreaudiod" OR process == "afplay") AND messageType >= 16' 2>&1 | /usr/bin/tail -40 | /usr/bin/cut -c1-240 | /usr/bin/sed 's/^/hda: log /'
 say "=== done $(/bin/date +%T)"
