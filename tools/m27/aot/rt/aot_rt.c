@@ -221,7 +221,7 @@ static void aot_thread_hook(unsigned int ev, pthread_t t, void *addr, size_t siz
 }
 
 /* Watch mode, for a process that hangs or spins instead of crashing: with
- * /usr/local/aot/watch.<name> present, drop to the lowest priority, sample the main thread
+ * /usr/local/aot/watch.<name> present, drop to the lowest priority, sample every thread
  * (x86 pc and frame-pointer chain, as image offsets) once a second for 40 s (or as the file says), then exit so
  * the rest of the system gets its CPU back. */
 static mach_port_t aot_main_thread;
@@ -237,30 +237,46 @@ static void aot_watch_frame(char *b, size_t cap, size_t *k, u64 a) {
         *k += snprintf(b + *k, cap - *k, " %llx", (unsigned long long)a);
 }
 static int aot_watch_n = 40, aot_watch_ms = 1000;
+/* one thread's x86 pc and frame-pointer chain into b, or "" if it has none; the caller has suspended it and
+ * prints b after resuming it (a suspended thread may hold a lock the printing needs) */
+static void aot_watch_thread(char *b, size_t cap, int sample, int idx, thread_act_t th) {
+    x86_thread_state64_t st;
+    mach_msg_type_number_t cnt = x86_THREAD_STATE64_COUNT;
+    size_t k = 0;
+    b[0] = 0;
+    if (thread_get_state(th, x86_THREAD_STATE64, (thread_state_t)&st, &cnt) != KERN_SUCCESS) return;
+    k += snprintf(b, cap, "m27aot-watch[%s] #%d t%d%s rip", aot_name, sample, idx, th == aot_main_thread ? "(main)" : "");
+    aot_watch_frame(b, cap, &k, st.__rip);
+    k += snprintf(b + k, cap - k, " | rsp %llx fp:", (unsigned long long)st.__rsp);
+    u64 fp = st.__rbp, ra;
+    for (int d = 0; d < 28 && fp && !(fp & 7); d++) {
+        if (!aot_watch_read(fp + 8, &ra) || !ra) break;
+        aot_watch_frame(b, cap, &k, ra);
+        u64 nfp;
+        if (!aot_watch_read(fp, &nfp) || nfp <= fp) break;
+        fp = nfp;
+    }
+}
+/* every thread but this one: the main thread may be gone (dispatch_main ends it, as in launchd), and the stuck
+ * one is often a worker */
 static void *aot_watch(void *arg) {
     (void)arg;
+    mach_port_t self = mach_thread_self();
     for (int i = 0; i < aot_watch_n; i++) {
         usleep(aot_watch_ms * 1000);
-        if (thread_suspend(aot_main_thread) != KERN_SUCCESS) break;
-        x86_thread_state64_t st;
-        mach_msg_type_number_t cnt = x86_THREAD_STATE64_COUNT;
-        char b[900];
-        size_t k = 0;
-        if (thread_get_state(aot_main_thread, x86_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
-            k += snprintf(b, sizeof b, "m27aot-watch[%s] #%d rip", aot_name, i);
-            aot_watch_frame(b, sizeof b, &k, st.__rip);
-            k += snprintf(b + k, sizeof b - k, " | rsp %llx fp:", (unsigned long long)st.__rsp);
-            u64 fp = st.__rbp, ra;
-            for (int d = 0; d < 28 && fp && !(fp & 7); d++) {
-                if (!aot_watch_read(fp + 8, &ra) || !ra) break;
-                aot_watch_frame(b, sizeof b, &k, ra);
-                u64 nfp;
-                if (!aot_watch_read(fp, &nfp) || nfp <= fp) break;
-                fp = nfp;
-            }
+        thread_act_array_t ths;
+        mach_msg_type_number_t nth;
+        if (task_threads(mach_task_self(), &ths, &nth) != KERN_SUCCESS) continue;
+        for (mach_msg_type_number_t t = 0; t < nth; t++) {
+            if (ths[t] == self) continue;
+            char b[900];
+            if (thread_suspend(ths[t]) != KERN_SUCCESS) continue;
+            aot_watch_thread(b, sizeof b, i, (int)t, ths[t]);
+            thread_resume(ths[t]);
+            if (b[0]) aot_err("%s\n", b);
         }
-        thread_resume(aot_main_thread);
-        if (k) aot_err("%s\n", b);
+        for (mach_msg_type_number_t t = 0; t < nth; t++) mach_port_deallocate(mach_task_self(), ths[t]);
+        vm_deallocate(mach_task_self(), (vm_address_t)ths, nth * sizeof *ths);
     }
     aot_err("m27aot-watch[%s]: %d samples taken, exiting\n", aot_name, aot_watch_n);
     _exit(77);
