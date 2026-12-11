@@ -58,7 +58,7 @@ if [ -d $R/usr/bin ]; then
 	/bin/chmod 755 $R/usr/local/bin/diag.sh
 	/bin/cp /usr/local/bin/com.anathema.diag.plist $R/System/Library/LaunchDaemons/com.anathema.diag.plist
 	/bin/chmod 644 $R/System/Library/LaunchDaemons/com.anathema.diag.plist
-	# WindowServer errno 2 bisect job (tools/windowserver/wsdiag.sh); skipped when the helper root doesn't carry it
+	# WindowServer errno 2 bisect job ; skipped when the helper root doesn't carry it
 	if [ -f /usr/local/bin/wsdiag.sh ] && [ -f /usr/local/bin/com.anathema.wsdiag.plist ]; then
 		/bin/cp /usr/local/bin/wsdiag.sh $R/usr/local/bin/wsdiag.sh
 		/bin/chmod 755 $R/usr/local/bin/wsdiag.sh

@@ -1,6 +1,6 @@
 # m27 (macOS 27.3 x86_64 on QEMU) installer inventory
 
-Read-only research, 2026-12-06. Sources: `~/aiyansclaude-work/m27/fix*/pay`, worktree `~/aiyansclaude-work/m27-273` (branch m27-273, `tools/m27/`, `tools/m27/r273/README.md`, `cache273.md`, `HANDOFF.md`), `~/aiyansclaude-work/xboot-m27/tools/m27/aot` (branch m27-aot, uncommitted changes), debian `~/m27` (read-only ssh).
+Read-only research, 2026-12-06. Scripts it names that are no longer in the tree (fix273*, exports273.sh, stream_root.sh, assemble.sh and others) are in git history. Sources: `~/aiyansclaude-work/m27/fix*/pay`, worktree `~/aiyansclaude-work/m27-273` (branch m27-273, `tools/m27/`, `tools/m27/r273/README.md`, `cache273.md`, `HANDOFF.md`), `~/aiyansclaude-work/xboot-m27/tools/m27/aot` (branch m27-aot, uncommitted changes), debian `~/m27` (read-only ssh).
 Helper lists in this directory: `dropped_all.txt` (611 arm-only Mach-O with no stand-in, missing from the target), `dropped_bundles.txt`, `dropped_toplevel_apps.txt`.
 
 Two things first, because they change the whole shape of the installer:

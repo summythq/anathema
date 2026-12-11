@@ -3,7 +3,7 @@
 # usage: tools/kc_parity.sh KERNEL TAHOE_EXTENSIONS_DIR KDK27_EXTENSIONS_DIR OUTDIR
 # runs both with the mkkc.sh options and the tools/kc-roots.txt roots. kcbuild.py walks folders in
 # file system order and anathema-kc in sorted order, so the python run here uses a copy of
-# kcbuild.py with a sorted walk (the only change); see docs/superpowers/specs/*kc-linker-setup*.
+# kcbuild.py with a sorted walk (the only change).
 set -e
 KERNEL=$1; EXT1=$2; EXT2=$3; OUT=$4
 [ -n "$OUT" ] || { echo "usage: $0 KERNEL EXT1 EXT2 OUTDIR" >&2; exit 2; }
