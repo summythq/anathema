@@ -1,6 +1,19 @@
-GIVE THIS TO YOUR AI  (anathema contributor brief, updated 2026-11-29)
+GIVE THIS TO YOUR AI  (anathema contributor brief, updated 2026-12-10)
 
 Paste this whole file to your AI assistant before it touches the repo. It is short on purpose.
+
+0. THE GOAL (read this first, it overrides anything older below)
+Anathema runs macOS 27 on a regular PC, and it is FULLY macOS 27: Apple's real 27 kernel, plus 27's own userspace
+code. Apple ships 27 apps, daemons and frameworks as arm64 only, so we recompile 27's arm64 code to x86_64 (m27aot,
+tools/m27/aot) and use 27's own x86 code where Apple still ships it (the kernel and kexts from the KDK, and the x86
+shared cache in the Rosetta cryptex).
+- NO TAHOE (macOS 26) OR OLDER BINARIES IN THE ROOT. Not as stand-ins, not "for now", not to unblock a demo. Tahoe x86
+  stand-ins still in the r273 pipeline are being removed (tools/m27/r273/NO_TAHOE.md tracks them). Don't add new ones.
+  If a 27 component doesn't run yet, fix the recompiler or patch the 27 binary. Don't swap in a 26 build.
+- The same goes for kexts: link the 27 KDK's kexts, not Tahoe's or Sequoia's.
+- Current target build: macOS 27.3 (26C5056a), branch m27-273. As of 2026-12-10 it boots to the desktop in QEMU and
+  natively on a Dell OptiPlex 9020 (Haswell). The sections below describe the older 27-kernel + 26-recovery setup.
+  They are kept for the hard-won facts but are no longer the plan.
 
 1. WHAT ANATHEMA IS
 Anathema starts Apple's real Intel macOS 27 kernel (xnu-13432.41.4, build 26B131) from our own UEFI loader, with no OpenCore, then runs Apple's real macOS 26 recovery userspace on top. Goal: reach the macOS installer screen on a regular PC. It is native x86 Darwin. There is no ARM translation and no VM underneath. (Stela and stambha are different projects: ARM to x86 translation.)
