@@ -31,3 +31,5 @@ System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
 System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight
 usr/bin/say
 System/Applications/Siri AI.app/Contents/MacOS/Siri AI
+# NO_TAHOE 12: mdmclient (daemon and agent)
+usr/libexec/mdmclient
