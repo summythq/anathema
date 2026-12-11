@@ -113,7 +113,7 @@ fn stubs_fit_the_loader() {
 /// xcp3.bin starts kexts by bundle id, so each one has to be in the kext collection.
 #[test]
 fn kexts_xcp3_starts_are_linked() {
-    let c = kc_config(Path::new("T"), Path::new("S"), Path::new("K"));
+    let c = kc_config(Path::new("S"), Path::new("K"));
     let ids: Vec<String> = anathema_setup::XCP3
         .split(|&b| b == 0)
         .filter_map(|s| std::str::from_utf8(s).ok())
@@ -135,20 +135,20 @@ fn kexts_xcp3_starts_are_linked() {
 
 #[test]
 fn kc_config_matches_mkkc() {
-    let c = kc_config(Path::new("T"), Path::new("S"), Path::new("K"));
-    assert_eq!(c.ext, [PathBuf::from("S"), PathBuf::from("T")], "27.3 kexts first, Tahoe only as a fallback");
+    let c = kc_config(Path::new("S"), Path::new("K"));
+    assert_eq!(c.ext, [PathBuf::from("S")], "27.3 kexts only: no Tahoe");
     assert_eq!(c.kernel, PathBuf::from("K"));
     assert_eq!(c.base, 0xffff_ff80_0200_0000);
     assert_eq!(
-        &c.roots[..9],
+        &c.roots[..8],
         [
-            "com.apple.driver.AppleACPIPlatform", "com.apple.kec.corecrypto", "com.apple.kec.AppleEncryptedArchive",
+            "com.apple.kec.corecrypto", "com.apple.kec.AppleEncryptedArchive",
             "com.apple.kec.XrtHostedXnu", "com.apple.kec.Libm", "com.apple.kec.Compression", "com.apple.kec.pthread",
             "com.apple.security.AppleImage4", "com.apple.kext.CoreTrust",
         ]
     );
     let file_roots: Vec<&str> = include_str!("../../../tools/kc-roots.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-    assert_eq!(&c.roots[9..], file_roots.as_slice());
+    assert_eq!(&c.roots[8..], file_roots.as_slice());
     assert!(c.prefer_last.is_empty(), "nothing is taken from the Tahoe KDK when 27.3 has it");
     assert_eq!(
         c.strip,
@@ -163,7 +163,7 @@ fn kc_config_matches_mkkc() {
         .map(|v| v.trim_end_matches('\\').trim().split_once(':').map(|(b, p)| (b.to_string(), p.to_string())).unwrap())
         .collect();
     assert_eq!(c.drop_personality, drop);
-    assert_eq!(c.drop_personality.len(), 3);
+    assert_eq!(c.drop_personality.len(), 2);
     assert_eq!(c.codeless, ["com.apple.driver.AppleMobileFileIntegrity"]);
     assert_eq!(
         c.undefer,

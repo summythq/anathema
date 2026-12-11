@@ -1,6 +1,6 @@
 #!/bin/bash
 # 70-stick.sh: build the boot stick (a 200 MiB FAT32 ESP image) for the 27.3 target on this Mac.
-#   inputs : KDK 26C5056a + KDK 25G342 ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
+#   inputs : KDK 26C5056a ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 #   env    : M27_NET=1 adds Ethernet to the kext collection (experimental, see step 4)
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
@@ -9,7 +9,6 @@ set -euo pipefail
 
 S=$WORK/stick
 KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
-KDKT=$KDK_DIR/k_25G342/kdk_files/System/Library
 ASSETS=$REPO/crates/anathema-setup/assets
 IMG_BYTES=209715200
 
@@ -28,8 +27,8 @@ known() { case $1 in
 esac; }
 
 # ---- preflight
-for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions" "$KDKT/Extensions"; do
-  [ -e "$d" ] || die "missing $d: download KDK 26C5056a and 25G342 into $KDK_DIR (k_26C5056a/kdk_files, k_25G342/kdk_files); the repo's crates/anathema-media can fetch the pinned ones"
+for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions"; do
+  [ -e "$d" ] || die "missing $d: download KDK 26C5056a into $KDK_DIR (k_26C5056a/kdk_files); the repo's crates/anathema-media can fetch the pinned ones"
 done
 [ -f "$WORK/target_uuid" ] || die "missing $WORK/target_uuid (the target volume's boot UUID, written by an earlier pipeline step)"
 BOOT_UUID=$(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')
@@ -47,7 +46,7 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 # ---- 2. kext overrides (copyClientEntitlement import renamed)
 log "kext overrides"
 rm -rf "$S/ext_ovr"
-python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
+python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" >/dev/null
 # AppleAHCIPort also matches Intel SATA controllers in RAID mode (8086:2822/2826/282a), common on real PCs
 python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
@@ -91,14 +90,12 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
-# 27.3's own x86_64 kexts (26C5056a) win; the Tahoe KDK (25G342) is only a fallback, for the 9 Intel platform kexts
-# 27.3 no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM,
-# AppleBusPowerController, hfs.encodings). Before 2026-12-10 the Tahoe dir came first and 70 of 78 kexts were Tahoe's.
-# See ../NO_TAHOE.md.
+# only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
+# not linked at all (NO_TAHOE.md).
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
-  --ext "$S/ext_ana" --ext "$KDK273/Extensions" --ext "$KDKT/Extensions" \
+  --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \

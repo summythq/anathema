@@ -3,7 +3,7 @@
 # no Apple tools: GNU md5sum/stat-free, mkfs.vfat + mtools for the image (no root, no loop mount, as usb/make_stick.sh).
 #   usage: 70-stick-portable.sh                  build everything
 #          70-stick-portable.sh --set-uuid [UUID]  after step 80: set boot-uuid in the finished stick image
-#   inputs : KDK 26C5056a + KDK 25G342 under $KDK_DIR (a path; where they come from is not this script's business),
+#   inputs : KDK 26C5056a under $KDK_DIR (a path; where they come from is not this script's business),
 #            a PREBUILT AnathemaAccel.kext (ACCEL_KEXT=path to the .kext dir or a .tar.gz from
 #            kext/AnathemaAccel/package_prebuilt.sh; default $WORK/prebuilt/AnathemaAccel.kext[.tar.gz]),
 #            the loader: LOADER_EFI=path or $WORK/prebuilt/BOOTX64.EFI, else built with cargo (needs the
@@ -18,7 +18,6 @@ export MTOOLS_SKIP_CHECK=1
 
 S=$WORK/stick
 KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
-KDKT=$KDK_DIR/k_25G342/kdk_files/System/Library
 ASSETS=$REPO/crates/anathema-setup/assets
 IMG_BYTES=209715200
 PLACEHOLDER_UUID=00000000-0000-0000-0000-000000000000
@@ -84,8 +83,8 @@ esac; }
 # ---- preflight
 need python3 mkfs.vfat mmd mcopy mdir
 command -v md5sum >/dev/null || command -v md5 >/dev/null || die "missing tool: md5sum"
-for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions" "$KDKT/Extensions"; do
-  [ -e "$d" ] || die "missing $d: put KDK 26C5056a and 25G342 under $KDK_DIR (k_26C5056a/kdk_files, k_25G342/kdk_files)"
+for d in "$KDK273/Kernels/kernel" "$KDK273/Extensions"; do
+  [ -e "$d" ] || die "missing $d: put KDK 26C5056a under $KDK_DIR (k_26C5056a/kdk_files)"
 done
 if [ -f "$WORK/target_uuid" ]; then
   BOOT_UUID=$(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')
@@ -125,7 +124,7 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 # ---- 2. kext overrides (copyClientEntitlement import renamed)
 log "kext overrides"
 rm -rf "$S/ext_ovr"
-python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDKT/Extensions" >/dev/null
+python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" >/dev/null
 python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
 # ---- 3. AnathemaAccel: the prebuilt kext goes into $S/ext_ana (checked: Info.plist, a Mach-O kext binary, our bundle id)
@@ -146,7 +145,7 @@ grep -aq net.summyt.anathema.accel "$K/Info.plist" || die "Info.plist is not net
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
-  --ext "$S/ext_ana" --ext "$KDK273/Extensions" --ext "$KDKT/Extensions" \
+  --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \

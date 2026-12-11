@@ -24,7 +24,7 @@ debian-lan was off the network, so every conversion below is build-verified only
 | `mk_helper_stick.sh` | the install helper is a Tahoe recovery boot (26B131 kernel, 25G342 kexts). It never lands in the root; it goes away when the pipeline writes the root without a helper guest (the apfs-writer session) | helper only |
 
 Total in the root before this work: 1,011 Tahoe x86_64 binaries, 13 Tahoe data files, 70 Tahoe kexts. On this branch:
-996 binaries (15 converted) and 9 kexts. A notahoe root build (2026-12-10 22:06) has 560 main-tar stand-ins and 16 `aot`
+996 binaries (15 converted) and 0 kexts (see 2b). A notahoe root build (2026-12-10 22:06) has 560 main-tar stand-ins and 16 `aot`
 skips (was 574 / 0).
 
 Already 27.3's own x86 code (universal on 27.3, thinned, never Tahoe): dyld, configd, opendirectoryd, notifyd,
@@ -45,11 +45,7 @@ they are m27aot candidates too, after this list.
 - **Most patches exist only because Tahoe is not 27.3.** fix21/61, fix74, fix88, fix273cc/ns/pc/rp, the fix273dd job
   disables and the 436+ weakened imports all paper over Tahoe-vs-27.3 API drift. 27.3's own code has none of that drift,
   so each conversion deletes its patch instead of porting it.
-- **9 kexts have no 27.3 x86 build at all.** 27.3 dropped the Intel platform kexts: AppleACPIPlatform, AppleAPIC,
-  AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM, AppleBusPowerController, hfs.encodings. They have no
-  arm64e counterpart either (Apple silicon uses a different platform stack), so m27aot can't make them. Zero Tahoe in
-  the kernel collection needs anathema-written replacements for these 9, or an explicit exception. This needs a
-  decision from aiyan.
+- **9 kexts have no 27.3 x86 build at all** (the Intel platform layer). Dropped, see 2b.
 - **5 stand-ins have no readable 27.3 original on this Mac**: `usr/bin/sudo`, `usr/sbin/visudo`,
   `usr/libexec/security_authtrampoline`, `usr/sbin/cupsd` (setuid or root-only, not readable as a user) and
   `usr/lib/dyld`. The first four need the 27.3 inputs extractor (they are in the 27.3 installer payload). dyld is not a
@@ -75,10 +71,15 @@ kernel has none of them built in. All 9 are roots in `tools/kc-roots.txt` (Apple
 | AppleBusPowerController 1.0 | 75 KB | Type-C/SMC bus power; anathema-setup already drops its personality (it waits for an SMC no PC has) | IOResources |
 | hfs.encodings 1 | 208 KB | legacy HFS+ text encodings for volume and file names; 27.3's HFS.kext no longer depends on it | IOResources |
 
-Options: keep these 9 as a named exception (they are Apple's last Intel platform code, not a Tahoe userspace
-stand-in), or write anathema replacements. hfs.encodings can simply be dropped from kc-roots, and AppleBusPowerController
-most likely too (its only personality is already removed). The other 7 are the PC platform layer; replacing them means
-writing a platform expert, IOAPIC, RTC, HPET, SMBIOS and EFI runtime/NVRAM drivers. That is aiyan's call.
+**Decision (aiyan, 2026-12-10): drop all 9. No Tahoe, kexts included.** They are out of `tools/kc-roots.txt`,
+anathema-setup's `ROOTS` and the python stick builds, and the Tahoe KDK is no longer an `--ext` dir anywhere in the
+27.3 build, so **the 27.3 kernel collection has 0 Tahoe kexts** (70 kexts: 27.3's plus AnathemaAccel; it links with
+the same 3 expected AMFI unresolved symbols). Not booted: without AppleACPIPlatform there is no platform expert, so
+expect the boot to stop early. Whatever breaks gets fixed with a 27 kext, a loader or kernel patch, or our own driver,
+never with the Tahoe kext.
+
+Leftover Tahoe inputs, not in the product: anathema-setup still downloads the Tahoe KDK (unused now; remove the
+download), and the install helper (`mk_helper_stick.sh`) is a Tahoe recovery boot until the apfs-writer path replaces it.
 
 ## 3. Conversions done (build-verified, not booted)
 
@@ -86,7 +87,7 @@ Each is one commit; m27aot carries the original's identifier and entitlements.
 
 | # | What | Patch removed | Verified |
 |---|---|---|---|
-| KC | 27.3 KDK first, Tahoe KDK only as fallback (python stick scripts and `anathema-setup`), all overrides from 27.3, apfs AKS-wait patch moved to 27.3's apfs (same bytes at `AKS_service+0xbd`) | `--prefer-last` list | kcbuild links 79 kexts (60 with code), same 3 expected AMFI unresolved symbols; 69 from 27.3, 9 Tahoe (the Intel platform set), 1 anathema; `cargo test -p anathema-setup --test kernel_files` passes |
+| KC | 27.3 KDK only (first made 27.3-first, then the 9 dropped, see 2b) (python stick scripts and `anathema-setup`), all overrides from 27.3, apfs AKS-wait patch moved to 27.3's apfs (same bytes at `AKS_service+0xbd`) | `--prefer-last` list | kcbuild links 70 kexts (51 with code), same 3 expected AMFI unresolved symbols; no Tahoe kext; `cargo test -p anathema-setup --test kernel_files` passes |
 | 1 | WindowServer launcher | fix21 + fix61 | 0.5 s, BKTouch services present, entitlements equal |
 | 2 | logind | fix74 | 2 s, sessionowner/sessionagent SPI entitlements carried |
 | 3 | diskarbitrationd | fix88 (MIG table graft) | 3 s |
@@ -124,7 +125,7 @@ Traps (instructions m27aot lifts as runtime traps, so the build runs until it hi
 (SVE/SME) are in the batch but not stand-ins in the root.
 
 Known exceptions to decide: `usr/bin/shortcuts` (ActionKit asserts it is a platform binary, which an ad hoc m27aot
-build is not: `aot/standin_keep.tsv`) and the 9 Intel platform kexts.
+build is not: `aot/standin_keep.tsv`). The 9 Intel platform kexts are dropped (2b).
 
 ## 5. Next steps
 
@@ -135,5 +136,5 @@ build is not: `aot/standin_keep.tsv`) and the 9 Intel platform kexts.
 3. `40-aot.sh` builds one binary at a time; with hundreds of targets it needs the batch script's parallelism
    (`PAR` processes), and the payload grows (the 1,064 builds are 2.8 GB of x86_64 code before compression).
 4. Tiers 2 to 6, then launchd with a fallback boot, then the setuid four from the 27.3 payload.
-5. Replace or bless the 9 Intel platform kexts; then drop the Tahoe input (`10-tahoe*.sh`, `TAHOE=`, the 25G342 KDK) from
+5. Fix whatever the boot needs without the 9 Intel platform kexts (2b); drop the Tahoe input (`10-tahoe*.sh`, `TAHOE=`, the 25G342 KDK) from
    the pipeline entirely, and the 13 Tahoe template data files with them (they come from the 27.3 payload instead).
