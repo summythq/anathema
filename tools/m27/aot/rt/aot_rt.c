@@ -746,6 +746,7 @@ u64 aot_tsd_base(void) {
 
 u64 aot_cntvct(void) { return mach_absolute_time(); }
 u64 aot_cntfrq(void) { return 1000000000ull; }
+const u32 aot_cp_zero = 0;
 
 void aot_dczva(u64 a) { memset((void *)(a & ~63ull), 0, 64); }
 
