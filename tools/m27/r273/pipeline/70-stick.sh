@@ -58,6 +58,11 @@ cp -R "$M27T/kext/AnathemaAccel" "$S/accel_src"
 (cd "$S/accel_src" && bash ./build.sh) >"$S/accel_build.log" 2>&1 || { tail -20 "$S/accel_build.log" >&2; die "AnathemaAccel build failed (log: $S/accel_build.log)"; }
 mkdir -p "$S/ext_ana"
 cp -R "$S/accel_src/AnathemaAccel.kext" "$S/ext_ana/"
+# AnathemaUSBMap: points each xHCI at the loader's USB port map (IODeviceTree:/anathema-usb), see kext/AnathemaUSBMap
+rm -rf "$S/usbmap_src"
+cp -R "$M27T/kext/AnathemaUSBMap" "$S/usbmap_src"
+(cd "$S/usbmap_src" && bash ./build.sh) >"$S/usbmap_build.log" 2>&1 || { tail -20 "$S/usbmap_build.log" >&2; die "AnathemaUSBMap build failed (log: $S/usbmap_build.log)"; }
+cp -R "$S/usbmap_src/AnathemaUSBMap.kext" "$S/ext_ana/"
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
 # M27_NET=1 (experimental, off by default): add Apple's networking stack and its two x86 PCI Ethernet drivers,
@@ -91,6 +96,9 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
+# --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
+# /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
+# AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
@@ -102,11 +110,13 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
+  --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
+  --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $NET_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap $NET_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())

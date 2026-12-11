@@ -25,7 +25,8 @@ mod uefi_app {
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
-    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree};
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree, usb_map_node};
+    use anathema_xboot::usbmap;
     use anathema_xboot::tco;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
@@ -104,6 +105,61 @@ mod uefi_app {
                 .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
                 .find(|t| &t[..4] == sig)
         }
+    }
+
+    // every table the XSDT lists
+    fn acpi_xsdt_tables() -> Vec<&'static [u8]> {
+        const ACPI20: [u8; 16] = [
+            0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81,
+        ];
+        let Some(st) = uefi::table::system_table_raw() else { return Vec::new() };
+        unsafe {
+            let src = st.as_ptr() as *const u8;
+            let n = core::ptr::read_unaligned(src.add(104) as *const u64) as usize;
+            let cfg = core::ptr::read_unaligned(src.add(112) as *const u64) as *const u8;
+            let Some(rsdp) = (0..n.min(64))
+                .map(|i| cfg.add(i * 24))
+                .find(|e| core::slice::from_raw_parts(*e, 16) == ACPI20)
+                .map(|e| core::ptr::read_unaligned(e.add(16) as *const u64))
+            else {
+                return Vec::new();
+            };
+            if *((rsdp + 15) as *const u8) < 2 {
+                return Vec::new();
+            }
+            let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
+            xsdt.get(36..)
+                .unwrap_or(&[])
+                .chunks_exact(8)
+                .map(|e| u64::from_le_bytes(e.try_into().unwrap()))
+                .filter(|&a| a != 0)
+                .map(|a| acpi_table(a))
+                .filter(|t| t.len() >= 36)
+                .collect()
+        }
+    }
+
+    // the DSDT (through the FADT) and every SSDT, named for a file in \anathema\acpi
+    fn acpi_aml_tables() -> Vec<(String, &'static [u8])> {
+        let mut out: Vec<(String, &'static [u8])> = Vec::new();
+        if let Some(fadt) = acpi_find(b"FACP") {
+            let x = fadt.get(140..148).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
+            let d32 = fadt.get(40..44).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as u64).unwrap_or(0);
+            let at = if x != 0 { x } else { d32 };
+            if at != 0 {
+                out.push((String::from("DSDT"), unsafe { acpi_table(at) }));
+            }
+        }
+        for t in acpi_xsdt_tables().into_iter().filter(|t| &t[..4] == b"SSDT") {
+            let id: String = t[16..24]
+                .iter()
+                .filter(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'-')
+                .map(|&c| c as char)
+                .collect();
+            let n = out.len() - out.iter().take_while(|o| o.0 == "DSDT").count();
+            out.push((alloc::format!("SSDT-{}-{}", n, id), t));
+        }
+        out
     }
 
     // b550/a520 firmware declares cpus only as ACPI0007 devices under \_SB.PLTF, macos needs Processor objects.
@@ -222,7 +278,7 @@ mod uefi_app {
         (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
     }
 
-    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64) -> Vec<u8> {
+    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64, extra: &[Vec<u8>]) -> Vec<u8> {
         let seed = random_seed();
         let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
         let mut sysid = [0u8; 16];
@@ -243,7 +299,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz)
+        build_device_tree(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, extra)
     }
 
     static mut CP_STORE_VA: u64 = 0;
@@ -1053,7 +1109,79 @@ mod uefi_app {
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
-        let dt = device_tree(boot_uuid_arg(&args), fsb_hz);
+        // usb port map: AppleUSBXHCI creates at most 15 root ports per xhci, so pick the ones to keep from ACPI _UPC/_PLD
+        let mut usb_log: Vec<String> = Vec::new();
+        let mut usb_maps: Vec<(u32, Vec<usbmap::MapPort>)> = Vec::new();
+        let aml_tables = acpi_aml_tables();
+        // on real hardware keep a copy of the firmware's AML for later analysis
+        if core::arch::x86_64::__cpuid(1).ecx >> 31 & 1 == 0 && fs.read(cstr16!("\\anathema\\acpi\\DSDT.aml")).is_err() {
+            let mut note = |s: &str| {
+                println!("acpi dump: {}", s);
+                usb_log.push(alloc::format!("acpi dump: {}", s));
+            };
+            match fs.create_dir_all(cstr16!("\\anathema\\acpi")) {
+                Ok(()) => {
+                    for (name, t) in &aml_tables {
+                        let path = alloc::format!("\\anathema\\acpi\\{}.aml", name);
+                        let res = uefi::CString16::try_from(path.as_str())
+                            .map_err(|_| String::from("bad name"))
+                            .and_then(|c| fs.write(uefi::fs::PathBuf::from(c), t).map_err(|e| alloc::format!("{}", e)));
+                        match res {
+                            Ok(()) => note(&alloc::format!("{} ({} bytes)", path, t.len())),
+                            Err(e) => note(&alloc::format!("{}: {}", path, e)),
+                        }
+                    }
+                }
+                Err(e) => note(&alloc::format!("cannot create \\anathema\\acpi: {}", e)),
+            }
+        }
+        if fs.read(cstr16!("\\anathema\\no-usb-map")).is_ok() {
+            println!("usb map: skipped, \\anathema\\no-usb-map exists");
+            usb_log.push(String::from("usb map: skipped by marker"));
+        } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            let tables: Vec<&[u8]> = aml_tables.iter().map(|t| t.1).collect();
+            let keep_text: Option<String> = fs.read(cstr16!("\\anathema\\usbmap.txt")).ok().and_then(|v| String::from_utf8(v).ok());
+            for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
+                let pre = alloc::format!("usb map {:02x}:{:02x}.{}: ", b, d, f);
+                let mut say = |s: &str| {
+                    println!("{}{}", pre, s);
+                    com1(&pre);
+                    com1(s);
+                    com1("\n");
+                    usb_log.push(alloc::format!("{}{}", pre, s));
+                };
+                let cmd = u16::from_le_bytes([cfg[4], cfg[5]]);
+                let bar0 = u32::from_le_bytes(cfg[0x10..0x14].try_into().unwrap());
+                let bar1 = u32::from_le_bytes(cfg[0x14..0x18].try_into().unwrap());
+                let base = if bar0 & 6 == 4 { (bar0 as u64 & !0xf) | (bar1 as u64) << 32 } else { bar0 as u64 & !0xf };
+                if bar0 & 1 != 0 || base == 0 || cmd & 2 == 0 {
+                    say(&alloc::format!("no usable bar0 (bar {:#x}, command {:#06x}), skipped", bar0, cmd));
+                    continue;
+                }
+                let rd = |o: u64| unsafe { core::ptr::read_volatile((base + o) as *const u32) };
+                let max_ports = rd(4) >> 24;
+                let xecp = rd(0x10) >> 16;
+                let protos = usbmap::xhci_protocols(xecp, &mut |o| rd(o as u64));
+                let ranges: Vec<String> =
+                    protos.iter().map(|r| alloc::format!("usb{} {}+{}", r.major, r.first, r.count)).collect();
+                say(&alloc::format!("MaxPorts {}, protocols [{}]", max_ports, ranges.join(", ")));
+                let acpi = if b == first { usbmap::acpi_ports(&tables, (d as u32) << 16 | f as u32) } else { Vec::new() };
+                say(&alloc::format!("{} ACPI port node(s)", acpi.len()));
+                let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f));
+                if let Some(k) = keep.as_ref() {
+                    say(&alloc::format!("override from usbmap.txt: {}", usbmap::fmt_ports(k)));
+                }
+                match usbmap::select_ports(&protos, &acpi, keep.as_deref(), &mut say) {
+                    Some(ports) => usb_maps.push(((b as u32) << 16 | (d as u32) << 8 | f as u32, ports)),
+                    None => say("no change"),
+                }
+            }
+        } else {
+            println!("usb map: no MCFG, skipped");
+            usb_log.push(String::from("usb map: no MCFG, skipped"));
+        }
+        let usb_extra: Vec<Vec<u8>> = if usb_maps.is_empty() { Vec::new() } else { alloc::vec![usb_map_node(&usb_maps)] };
+        let dt = device_tree(boot_uuid_arg(&args), fsb_hz, &usb_extra);
         let boot_args_pa = base;
         let dt_pa = base + 0x1000;
         let mmap_pa = align_up(dt_pa + dt.len() as u64, 0x1000);
@@ -1204,6 +1332,10 @@ mod uefi_app {
             println!("command line: {}", args);
         }
         let mut hw = String::new();
+        for l in &usb_log {
+            hw.push_str(l);
+            hw.push('\n');
+        }
         unsafe {
             let rdm = |msr: u32| -> u64 {
                 let lo: u32;
