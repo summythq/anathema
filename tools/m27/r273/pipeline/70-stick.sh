@@ -91,6 +91,25 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
+# M27_WIFI=1 (experimental, off by default): AnathemaWiFi, our probe for Intel Wi-Fi cards (no networking yet, see
+# tools/m27/drivers/WIFI.md). M27_WIFI_FAMILY=1 also links 27.3's IO80211Family (and IOSkywalkFamily), which the
+# native Wi-Fi interface will subclass.
+if [ "${M27_WIFI:-0}" = 1 ]; then
+  log "AnathemaWiFi"
+  rm -rf "$S/wifi_src"
+  cp -R "$M27T/kext/AnathemaWiFi" "$S/wifi_src"
+  (cd "$S/wifi_src" && bash ./build.sh) >"$S/wifi_build.log" 2>&1 || { tail -20 "$S/wifi_build.log" >&2; die "AnathemaWiFi build failed (log: $S/wifi_build.log)"; }
+  cp -R "$S/wifi_src/AnathemaWiFi.kext" "$S/ext_ana/"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.wifi"
+  if [ "${M27_WIFI_FAMILY:-0}" = 1 ]; then
+    NET_ROOTS="$NET_ROOTS com.apple.iokit.IO80211Family"
+    # pinned to the 27.3 KDK: the --ext order below would otherwise pick the Tahoe copies (no Tahoe rule)
+    for k in IO80211Family IOSkywalkFamily; do
+      NET_OVR="$NET_OVR --override com.apple.iokit.$k=$KDK273/Extensions/$k.kext"
+    done
+    NET_OVR="$NET_OVR --override com.apple.driver.corecapture=$KDK273/Extensions/corecapture.kext"
+  fi
+fi
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
