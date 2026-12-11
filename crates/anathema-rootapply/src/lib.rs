@@ -388,7 +388,6 @@ impl Applier {
         }
         self.t.mkdir_p(&uh)?;
         self.t.chown(&uh, 501, 20);
-        self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
 
         say("== fix2: daemon crashes are logged, not kernel panics");
         let mut removed = 0;
@@ -502,9 +501,12 @@ impl Applier {
         say("== fix67: Installer Progress off");
         self.off(&format!("{ld}/com.apple.InstallerProgress.plist"))?;
 
-        say("== fix89: autologin");
-        self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
-        self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
+        // installed systems ask for the password; only a test payload carries kcpassword
+        if pay.join("creds/kcpassword").is_file() {
+            say("== fix89: autologin (test machines only)");
+            self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
+            self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
+        }
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");
         self.t.mkdir_p(&format!("{cs}/UAUPlugins.off"))?;

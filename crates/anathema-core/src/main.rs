@@ -21,7 +21,7 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--cache DIR]
-  build --cache DIR --out DIR [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
 disk ids come from `disks`; image:PATH writes a stick image file instead of a disk";
@@ -92,7 +92,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,

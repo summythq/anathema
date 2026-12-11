@@ -2,7 +2,7 @@
 //! gen_credentials.py and gen_wallpaper_index.py).
 
 use crate::ev;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use hmac::{Hmac, Mac};
 use plist::{Dictionary, Value};
 use sha2::{Digest, Sha256, Sha512};
@@ -212,48 +212,44 @@ fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
     Value::Dictionary(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Dictionary>())
 }
 
-/// Writes the login user's credentials. The password goes into `login` (mode 600) for the user to read; it is kept
-/// across rebuilds.
-fn credentials(dir: &Path, user: &str, login: &Path) -> Result<()> {
+/// Writes the login account into `dir`: the name, the PBKDF2 blob loginwindow checks the password against and, only
+/// for test machines, the autologin `kcpassword`. The salt is kept, so the same password gives the same blob and the
+/// returned stamp only changes when the account does. The password itself is not written anywhere.
+pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> Result<String> {
     let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !ok {
-        bail!("the user name must be ascii letters, digits or _, starting with a letter");
-    }
-    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let kept = fs::read_to_string(login).ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("password: ").map(str::to_string)));
-    let pw = match kept {
-        Some(p) => p,
-        None => {
-            // rejection sampling, so every letter is equally likely
-            let mut p = String::new();
-            while p.len() < 16 {
-                let [b] = random::<1>()?;
-                if (b as usize) < 256 / ALPHABET.len() * ALPHABET.len() {
-                    p.push(ALPHABET[b as usize % ALPHABET.len()] as char);
-                }
-            }
-            p
+    ensure!(ok, "the user name must be ascii letters, digits or _, starting with a letter");
+    ensure!(password.chars().count() >= 4 && !password.chars().any(char::is_control), "the password must be at least 4 characters");
+    fs::create_dir_all(dir)?;
+    let salt = match fs::read(dir.join("salt")) {
+        Ok(s) if s.len() == 32 => s,
+        _ => {
+            let s = random::<32>()?.to_vec();
+            fs::write(dir.join("salt"), &s)?;
+            s
         }
     };
-    let salt = random::<32>()?;
     let shadow = dict([(
         "SALTED-SHA512-PBKDF2",
         dict([
-            ("entropy", Value::Data(pbkdf2_sha512(pw.as_bytes(), &salt, ITERATIONS, 128))),
+            ("entropy", Value::Data(pbkdf2_sha512(password.as_bytes(), &salt, ITERATIONS, 128))),
             ("iterations", Value::Integer((ITERATIONS as u64).into())),
-            ("salt", Value::Data(salt.to_vec())),
+            ("salt", Value::Data(salt)),
         ]),
     )]);
-    fs::create_dir_all(dir)?;
+    let blob = base64(&bplist(&shadow)?);
     fs::write(dir.join("user"), format!("{user}\n"))?;
-    fs::write(dir.join("shd.b64"), base64(&bplist(&shadow)?))?;
-    fs::write(dir.join("kcpassword"), kcpassword(pw.as_bytes()))?;
-    let mut o = OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(login)?.write_all(format!("user: {user}\npassword: {pw}\n").as_bytes())?;
-    Ok(())
+    fs::write(dir.join("shd.b64"), &blob)?;
+    let kc = dir.join("kcpassword");
+    let _ = fs::remove_file(&kc);
+    if autologin {
+        let mut o = OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        o.open(&kc)?.write_all(&kcpassword(password.as_bytes()))?;
+    }
+    let digest = Sha256::digest(format!("{user} {autologin} {blob}"));
+    Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
 fn base64(d: &[u8]) -> String {
@@ -310,10 +306,15 @@ fn wallpaper_index() -> Result<Vec<u8>> {
     bplist(&dict([("AllSpacesAndDisplays", content()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content())]))
 }
 
-pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, user: &str, login: &Path) -> Result<()> {
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
-    credentials(&out.join("creds"), user, login)?;
+    fs::create_dir_all(out.join("creds"))?;
+    for name in ["user", "shd.b64", "kcpassword"] {
+        if account.join(name).exists() {
+            fs::copy(account.join(name), out.join("creds").join(name))?;
+        }
+    }
     let rosetta = inputs.join("cryptex-rosetta");
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
@@ -337,6 +338,21 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, user: &str, login: &Path)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_autologin_unless_asked() {
+        let d = std::env::temp_dir().join(format!("anathema-creds-{}", std::process::id()));
+        let a = super::credentials(&d, "alice", "correct horse", false).unwrap();
+        assert!(!d.join("kcpassword").exists());
+        assert_eq!(super::credentials(&d, "alice", "correct horse", false).unwrap(), a);
+        assert_ne!(super::credentials(&d, "alice", "other pass", false).unwrap(), a);
+        super::credentials(&d, "alice", "correct horse", true).unwrap();
+        assert!(d.join("kcpassword").exists());
+        super::credentials(&d, "alice", "correct horse", false).unwrap();
+        assert!(!d.join("kcpassword").exists());
+        assert!(super::credentials(&d, "alice", "abc", false).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     #[test]

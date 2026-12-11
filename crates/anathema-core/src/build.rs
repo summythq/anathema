@@ -87,6 +87,19 @@ pub fn run(a: &Args) -> Result<()> {
     if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
         return fail("args", "--aot is all, minimal or none", "");
     }
+    // asked for before hours of work; read from stdin so it never shows in the process list
+    if !a.flag("password-stdin") {
+        return fail("args", "--password-stdin is required: the account gets the password its owner chose", "write the password and a newline to standard input");
+    }
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).context("reading the password")?;
+    let password = password.trim_end_matches(['\r', '\n']);
+    let user = a.opt("user").unwrap_or("anathema").to_string();
+    let account = ctx.out.join("creds");
+    let account_stamp = match payload::credentials(&account, &user, password, a.flag("test-autologin")) {
+        Ok(s) => s,
+        Err(e) => return fail("args", format!("{e:#}"), ""),
+    };
     let source = match a.opt("source") {
         Some(s) => s.to_string(),
         None => ctx.cache.join(fetch::PKG_NAME).display().to_string(),
@@ -142,13 +155,12 @@ pub fn run(a: &Args) -> Result<()> {
 
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
-    let user = a.opt("user").unwrap_or("anathema").to_string();
-    steps.run("root", "Assembling and patching the system", &user, || {
+    steps.run("root", "Assembling and patching the system", &account_stamp, || {
         let _ = std::fs::remove_dir_all(&tree);
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
         let pay = ctx.out.join("payload");
-        payload::make(&inputs, &aot_dir, &pay, &user, &ctx.out.join("login.txt"))?;
+        payload::make(&inputs, &aot_dir, &pay, &account)?;
         let applied = ctx.out.join("apply.jsonl");
         let args: Vec<String> = [
             tree.display().to_string(),
@@ -208,7 +220,7 @@ pub fn run(a: &Args) -> Result<()> {
         let uuid = std::fs::read_to_string(&uuid_file)?;
         kc::esp(&ctx, &kernel, &esp, uuid.trim())
     })?;
-    ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "login": ctx.out.join("login.txt").display().to_string()}));
+    ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
 }
 

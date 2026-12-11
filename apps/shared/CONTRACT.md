@@ -10,7 +10,7 @@ are `events.schema.json`, taken from the core as of `claude/core-cli-b21eff` (ae
 | 1 Welcome | `check` (only the `limitation` events are shown here) |
 | 2 Check this PC | `check` |
 | 3 License | `fetch --cache C` : prints `license`, then `error` code `license`, exit 3. Exit 3 is expected here, not a failure |
-| 4 Download and build | `fetch --accept-license --cache C`, then `build --cache C --out O` |
+| 4 Download and build | `fetch --accept-license --cache C`, then `build --cache C --out O --user NAME --password-stdin` |
 | 5 Choose the stick | `disks` |
 | 7 Write and verify | elevated: `write-stick --disk ID --confirm ID --out O` (add `--allow-fixed` only for a fixed disk) |
 | 8 Next steps | `report --out O --zip FILE` on request |
@@ -22,6 +22,13 @@ are `events.schema.json`, taken from the core as of `claude/core-cli-b21eff` (ae
 | Windows | `%LOCALAPPDATA%\Anathema\cache` | `%LOCALAPPDATA%\Anathema\out` |
 | macOS | `~/Library/Caches/Anathema` | `~/Library/Application Support/Anathema/out` |
 | Linux | `${XDG_CACHE_HOME:-~/.cache}/anathema` | `${XDG_DATA_HOME:-~/.local/share}/anathema/out` |
+
+## The account
+
+The installed system never logs in by itself. Before step 4 the app asks for a user name (ASCII letters, digits or
+`_`, starting with a letter) and a password typed twice (at least 4 characters). The password is written to the core's
+stdin with a newline, then stdin is closed. It is never passed as an argument, logged or saved. Apps never pass
+`--test-autologin`. Next steps says to log in with that name and password.
 
 ## Reading output
 

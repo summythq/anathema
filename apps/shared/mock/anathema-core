@@ -117,6 +117,10 @@ def build(opts):
     if SCENARIO == "windows-build":
         fail("platform", "`build` needs symbolic links and Unix file modes", "build the stick on Linux or macOS")
     cache, out = opts["cache"], opts["out"]
+    if "password-stdin" not in opts:
+        fail("args", "--password-stdin is required: the account gets the password its owner chose", "write the password and a newline to standard input")
+    if len(sys.stdin.readline().rstrip("\r\n")) < 4:
+        fail("args", "the password must be at least 4 characters")
     if not os.path.exists(os.path.join(cache, "InstallAssistant.pkg")):
         fail("fetch", os.path.join(cache, "InstallAssistant.pkg") + " is not there", "run `anathema-core fetch --accept-license` first")
     done = os.path.join(out, ".done")
@@ -152,10 +156,7 @@ def build(opts):
     esp = os.path.join(out, "esp", "anathema")
     os.makedirs(esp, exist_ok=True)
     open(os.path.join(esp, "xargs.txt"), "w").close()
-    login = os.path.join(out, "login.txt")
-    with open(login, "w") as f:
-        f.write("user: anathema\npassword: mock-only\n")
-    emit("built", out=out, login=login)
+    emit("built", out=out, user=opts.get("user", "anathema"))
 
 
 def write_stick(opts):
@@ -200,7 +201,7 @@ def main():
         if not key.startswith("--"):
             fail("failed", f"unexpected argument {key}")
         key = key[2:]
-        if key in ("accept-license", "allow-fixed"):
+        if key in ("accept-license", "allow-fixed", "password-stdin", "test-autologin"):
             opts[key] = ""
         elif rest:
             opts[key] = rest.pop(0)

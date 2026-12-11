@@ -22,7 +22,7 @@
     "disk": {"type": "object", "required": ["event", "id", "model", "size", "bus", "removable", "system", "partitions", "volumes"], "properties": {"event": {"const": "disk"}, "id": {"type": "string"}, "model": {"type": "string"}, "size": {"type": "integer", "minimum": 0}, "bus": {"type": "string"}, "removable": {"type": "boolean"}, "system": {"type": "boolean"}, "partitions": {"type": "array", "items": {"type": "object", "required": ["id", "size"], "properties": {"id": {"type": "string"}, "size": {"type": "integer"}}}}, "volumes": {"type": "array", "items": {"type": "string"}}}},
     "license": {"type": "object", "required": ["event", "sha256", "text"], "properties": {"event": {"const": "license"}, "sha256": {"type": "string"}, "text": {"type": "string"}}},
     "fetched": {"type": "object", "required": ["event", "path", "build"], "properties": {"event": {"const": "fetched"}, "path": {"type": "string"}, "build": {"type": "string"}}},
-    "built": {"type": "object", "required": ["event", "out", "login"], "properties": {"event": {"const": "built"}, "out": {"type": "string"}, "login": {"type": "string"}}},
+    "built": {"type": "object", "required": ["event", "out", "user"], "properties": {"event": {"const": "built"}, "out": {"type": "string"}, "user": {"type": "string"}}},
     "report": {"type": "object", "required": ["event", "path", "files"], "properties": {"event": {"const": "report"}, "path": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}}}
   }
 }
