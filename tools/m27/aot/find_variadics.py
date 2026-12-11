@@ -37,17 +37,24 @@ for b in sys.argv[1:]:
 
 LABEL = re.compile(r"^(\S+):$")
 def scan(path, syms):
-    hits, cur, n, regs = {}, None, 0, set()
+    hits, cur, n, regs, far = {}, None, 0, set(), 0
     for line in dyld_info("-disassemble", path).splitlines():
         m = LABEL.match(line)
         if m:
             cur = m.group(1)[1:] if m.group(1)[1:] in syms else None
-            n, regs = 0, set()
+            n, regs, far = 0, set(), 0
             continue
         if not cur:
             continue
         n += 1
         if n > 40:
+            cur = None
+            continue
+        code = line.split(";")[0]
+        if re.search(r"\s(b|b\.\w+|cbn?z|tbn?z)\s", code):
+            far = max(far, int((re.findall(r"0x[0-9a-fA-F]+", code.split(None, 1)[1]) or ["0"])[-1], 16))
+        # a return no branch jumps past ends the function: what follows has no label (TSUClamp is not variadic)
+        if re.search(r"\sret(ab|aa)?\b", code) and int(code.split()[0], 16) >= far:
             cur = None
             continue
         a = re.search(r"\badd\s+(x\d+), x29, #0x10\b", line)

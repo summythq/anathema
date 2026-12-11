@@ -199,6 +199,8 @@ pub enum Kind {
     VaInt(usize),
     /// fixed count, format register, objc string format
     VaFmt(usize, usize, u8),
+    /// fixed count, doubles: NULL-key-terminated key/value pairs, the values integers/pointers or doubles
+    VaPairs(usize, bool),
     MsgSend { super2: bool },
     /// typed C call with this ObjC-style encoding (return first)
     Csig(String),
@@ -336,9 +338,12 @@ pub fn classify(name: &str) -> Kind {
     }
     if let Ok(i) = crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(b)) {
         let (_, n, f, k) = crate::variadic_db::C_VARIADIC[i];
+        if k >= 5 {
+            return Kind::VaPairs(n as usize, k == 6);
+        }
         if f > 0 {
-            // db kind 2 = CFString format (1), 3 = CoreUtils format (2), else a C format (0)
-            let flavor = match k { 2 => 1, 3 => 2, _ => 0 };
+            // db kind 2 = CFString format (1), 3 = CoreUtils (2), 4 = XPC (3), else a C format (0)
+            let flavor = match k { 2 => 1, 3 => 2, 4 => 3, _ => 0 };
             return Kind::VaFmt(n as usize, f as usize - 1, flavor);
         }
         return Kind::VaInt(n as usize);
@@ -387,7 +392,7 @@ fn icsig_table() -> String {
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -465,6 +470,14 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_fmt(c, (u64)t_{i}, {n}, {f}, {}); }}",
                     quote(name),
                     flavor
+                );
+            }
+            Kind::VaPairs(n, dbl) => {
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_pairs(c, (u64)t_{i}, {n}, {}); }}",
+                    quote(name),
+                    dbl as u8
                 );
             }
             Kind::VaList(n, v) => {
@@ -552,8 +565,23 @@ mod sret_tests {
 
 #[cfg(test)]
 mod va_tests {
+    use super::*;
     #[test]
     fn sorted() {
-        assert!(super::TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(crate::variadic_db::C_VARIADIC.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+    #[test]
+    fn private_variadics() {
+        assert!(matches!(classify("_IMInsertNSStringsToXPCDictionary"), Kind::VaPairs(2, false)));
+        assert!(matches!(classify("_APSInsertDoublesToXPCDictionary"), Kind::VaPairs(2, true)));
+        assert!(matches!(classify("_xpc_create_with_format"), Kind::VaFmt(1, 0, 3)));
+        // C names that start with an underscore keep it
+        assert!(matches!(classify("__os_log_simple"), Kind::VaFmt(7, 6, 0)));
+        // typed by the valid-specifiers argument, not by the key
+        assert!(matches!(classify("_CKLocalizedString"), Kind::VaFmt(2, 1, 1)));
+        assert!(matches!(classify("_PFStringWithValidatedFormat"), Kind::VaFmt(2, 0, 1)));
+        assert!(matches!(classify("_sysmon_request_add_attributes"), Kind::VaInt(1)));
+        assert!(emit(&[(0, "_IMInsertIntsToXPCDictionary".into())]).1.contains("aot_call_pairs(c, (u64)t_0, 2, 0)"));
     }
 }

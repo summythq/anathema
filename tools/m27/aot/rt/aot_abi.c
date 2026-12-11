@@ -504,6 +504,17 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
 
 /* ---------- format strings ---------- */
 
+/* xpc_create_with_format's language ("{key: %int64, other: %double}"): one argument per %name, two for
+ * %data/length, a double only for %double. */
+static int xpc_kinds(const char *f, char *kinds, int max) {
+    int n = 0;
+    for (const char *p = f; (p = strchr(p, '%')) && n < max - 1; p++) {
+        kinds[n++] = strncmp(p + 1, "double", 6) ? 'i' : 'd';
+        if (!strncmp(p + 1, "data/length", 11)) kinds[n++] = 'i';
+    }
+    return n;
+}
+
 /* Kinds of the variadic arguments of a printf/NSString format: 'i' or 'd'. Returns the
  * count, or -1. */
 static int fmt_kinds(const char *f, char *kinds, int max, int coreutils) {
@@ -557,8 +568,56 @@ static void *rt_sym(const char *name) {
     return p;
 }
 
+#define VA_MAX 256
+
+/* Call a variadic x86 function: `fixed` integer arguments from x0.., then the n arm stack slots typed by kinds. */
+static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
+    xframe f;
+    memset(&f, 0, sizeof f);
+    u64 stk[VA_MAX + 8];
+    int ns = 0, gp = 0, fp = 0;
+    for (u32 i = 0; i < fixed && i < 8; i++) {
+        if (gp < 6) f.gpr[gp++] = c->x[i];
+        else stk[ns++] = c->x[i];
+    }
+    u64 *va = (u64 *)c->sp;
+    for (int i = 0; i < n; i++) {
+        u64 w = va[i];
+        if (kinds[i] == 'd') {
+            if (fp < 8) { f.xmm[fp].q = 0; f.xmm[fp++].d[0] = w; }
+            else stk[ns++] = w;
+        } else {
+            if (gp < 6) f.gpr[gp++] = w;
+            else stk[ns++] = w;
+        }
+    }
+    f.nstack = (u64)ns;
+    f.stack = stk;
+    f.target = target;
+    f.rax = (u64)fp;
+    aot_xcall(&f);
+    c->x[0] = f.orax;
+    c->x[1] = f.ordx;
+    c->v[0] = f.oxmm[0];
+}
+
+/* XPC dictionary fillers (IMInsert...ToXPCDictionary, APSInsert...): (dict, key, value, key, value, ..., NULL).
+ * A value may be nil or 0, so only a key ends the list. dbl: the values are read as double. They return BOOL. */
+void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
+    char kinds[VA_MAX];
+    int n = 0;
+    const u64 *va = (const u64 *)c->sp;
+    for (u64 key = c->x[fixed - 1]; key && n + 2 <= VA_MAX; key = va[n - 1]) {
+        kinds[n++] = dbl ? 'd' : 'i';
+        kinds[n++] = 'i';
+    }
+    call_va(c, target, fixed, kinds, n);
+    c->x[0] = (u8)c->x[0];
+}
+
 /* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
- * fmtreg: index of the format argument; objc_fmt: 1 the format is an NSString/CFString, 2 a CoreUtils C format. */
+ * fmtreg: index of the format argument; objc_fmt: 1 the format is an NSString/CFString, 2 a CoreUtils C format,
+ * 3 an XPC one. */
 void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
     char kinds[64];
     const char *fs = (const char *)c->x[fmtreg];
@@ -575,39 +634,12 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
         fs = p;
     }
     int cu = objc_fmt == 2;
-    int n = fs ? fmt_kinds(fs, kinds, 56, cu) : -1;
+    int n = !fs ? -1 : objc_fmt == 3 ? xpc_kinds(fs, kinds, 56) : fmt_kinds(fs, kinds, 56, cu);
     if (n < 0) n = 0;
     /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
      * words are harmless, missing ones are not. */
     for (int i = 0; cu && fs && i < 8; i++) kinds[n++] = 'i';
-    xframe f;
-    memset(&f, 0, sizeof f);
-    u64 stk[80];
-    int ns = 0, gp = 0, fp = 0;
-    for (u32 i = 0; i < fixed && i < 8; i++) {
-        if (gp < 6) f.gpr[gp++] = c->x[i];
-        else stk[ns++] = c->x[i];
-    }
-    u64 *va = (u64 *)c->sp;
-    for (int i = 0; i < n; i++) {
-        u64 w = va[i];
-        if (kinds[i] == 'd') {
-            if (fp < 8) { f.xmm[fp].q = 0; f.xmm[fp++].d[0] = w; }
-            else stk[ns++] = w;
-        } else {
-            if (gp < 6) f.gpr[gp++] = w;
-            else stk[ns++] = w;
-        }
-        if (ns >= 78) break;
-    }
-    f.nstack = (u64)ns;
-    f.stack = stk;
-    f.target = target;
-    f.rax = (u64)fp;
-    aot_xcall(&f);
-    c->x[0] = f.orax;
-    c->x[1] = f.ordx;
-    c->v[0] = f.oxmm[0];
+    call_va(c, target, fixed, kinds, n);
 }
 
 /* ---------- Objective-C messages ---------- */
