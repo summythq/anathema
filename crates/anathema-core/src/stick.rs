@@ -155,6 +155,10 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
 }
 
 pub fn run(a: &Args) -> Result<()> {
+    // Checked first, so a wrong confirmation is reported even before `build` has run.
+    if a.need("confirm")? != a.need("disk")? {
+        return fail("confirm", "--confirm does not repeat the disk id", "pass the same id to --disk and --confirm");
+    }
     let out = PathBuf::from(a.need("out")?);
     let apfs = out.join("apfs.img");
     let mut src = File::open(&apfs).with_context(|| format!("opening {} (run `build` first)", apfs.display()))?;
