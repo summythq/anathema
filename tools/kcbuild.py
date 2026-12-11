@@ -173,6 +173,7 @@ def main():
     ap.add_argument("--drop-personality", action="append", default=[], help="BUNDLE_ID:NAME removed from that bundle's IOKitPersonalities")
     ap.add_argument("--set-true", action="append", default=[], help="BUNDLE_ID:KEY set to true in that bundle's plist record")
     ap.add_argument("--rename", action="append", default=[], help="OLD_ID=NEW_ID rename in the plist record only")
+    ap.add_argument("--drop-lib", action="append", default=[], help="LIB_ID: remove it from every record's OSBundleLibraries (the kext it names is left out of the collection)")
     ap.add_argument("--add-lib", action="append", default=[], help="BUNDLE_ID:LIB_ID:VERSION added to that record's OSBundleLibraries")
     ap.add_argument("--undefer", action="append", default=[], help="bundle ids whose personalities lose IOMatchDefer (no driverkit handoff on m27)")
     ap.add_argument("--codeless", action="append", default=[], help="bundle ids kept in the plist without their executable")
@@ -199,7 +200,7 @@ def main():
         libs = inf.get("OSBundleLibraries_x86_64")
         if libs is None:
             libs = inf.get("OSBundleLibraries")
-        out = list(libs or {})
+        out = [lib for lib in libs or {} if lib not in a.drop_lib]
         for al in a.add_lib:
             ab, al_id, al_ver = al.split(":", 2)
             if ab == bid and al_id not in out:
@@ -417,6 +418,9 @@ def main():
                 for key in ("IOKitPersonalities", "IOKitPersonalities_x86_64"):
                     if key in d:
                         d[key] = {k: v for k, v in d[key].items() if k != pn}
+        for key in ("OSBundleLibraries", "OSBundleLibraries_x86_64"):
+            if key in d:
+                d[key] = {k: v for k, v in d[key].items() if k not in a.drop_lib}
         for al in a.add_lib:
             ab, al_id, al_ver = al.split(":", 2)
             if ab == e["bid"]:
