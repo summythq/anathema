@@ -10,7 +10,7 @@
 
 use anathema_xboot::macho::{parse_kernel, rd32, rd64, KBASE};
 use anathema_xboot::patches::{
-    apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
+    amd_topology, amd_topology_patches, apply_dyn_patch_in_buf, apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
     CP2_PA, CP_INIT_PA, CP_PA, CP_TEXT_INIT_PA, CSR_INTERNAL_PATCHES, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA,
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
@@ -169,5 +169,15 @@ fn xmark_sites_match_and_caves_are_empty() {
         for (a, z) in &loader {
             assert!(hi <= a || z <= lo, "entry {i}: cave {lo:#x} overlaps a loader stub at {a:#x}");
         }
+    }
+}
+
+#[test]
+fn amd_topology_patches_apply_after_the_static_ones() {
+    let Some(mut img) = kernel_image() else { return };
+    assert!(apply_lists(&mut img, &[AMD_PATCHES]).is_empty());
+    for pt in amd_topology_patches(&amd_topology(12, 2, 12)) {
+        let r = apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt);
+        assert_eq!(r, PatchOutcome::Applied, "{:#x} {}", pt.va, pt.why);
     }
 }

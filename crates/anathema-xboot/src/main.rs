@@ -38,7 +38,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
@@ -104,6 +104,28 @@ mod uefi_app {
                 .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
                 .find(|t| &t[..4] == sig)
         }
+    }
+
+    fn read_amd_topology() -> AmdTopology {
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+        let max = __cpuid(0x8000_0000).eax;
+        let threads = if max >= 0x8000_0008 { (__cpuid(0x8000_0008).ecx & 0xff) + 1 } else { 1 };
+        let per_core = if max >= 0x8000_001e { (__cpuid(0x8000_001e).ebx >> 8 & 0xff) + 1 } else { 1 };
+        // leaf 0x8000001d lists the caches like intel's leaf 4: take the one of the highest level
+        let (mut level, mut llc) = (0, 1);
+        if max >= 0x8000_001d {
+            for i in 0..8 {
+                let eax = __cpuid_count(0x8000_001d, i).eax;
+                if eax & 0x1f == 0 {
+                    break;
+                }
+                if eax >> 5 & 7 >= level {
+                    level = eax >> 5 & 7;
+                    llc = (eax >> 14 & 0xfff) + 1;
+                }
+            }
+        }
+        amd_topology(threads, per_core, llc)
     }
 
     // b550/a520 firmware declares cpus only as ACPI0007 devices under \_SB.PLTF, macos needs Processor objects.
@@ -830,8 +852,19 @@ mod uefi_app {
         let want_amd_patch = is_amd
             || fs.read(cstr16!("\\anathema\\xpatch-amd")).is_ok()
             || fs.read(cstr16!("\\anathema\\xpatch-spoof")).is_ok();
-        if is_amd {
-            println!("amd cpu detected: applying the amd patches");
+        // core, thread and cache counts for the kernel; \\anathema\\xamdflat reports every thread as its own package
+        let topo = if !is_amd {
+            None
+        } else if fs.read(cstr16!("\\anathema\\xamdflat")).is_ok() {
+            Some(AmdTopology::FLAT)
+        } else {
+            Some(read_amd_topology())
+        };
+        if let Some(t) = topo {
+            println!(
+                "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
+                t.cores, t.threads, t.llc_threads
+            );
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
@@ -1439,6 +1472,15 @@ mod uefi_app {
             if !mark_blob.is_empty() {
                 install_markers(&mark_blob);
             }
+            for pt in topo.iter().flat_map(|t| amd_topology_patches(t)) {
+                let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
+                match apply_dyn_patch_in_buf(dst, pt.va, &pt) {
+                    PatchOutcome::Applied => com1("anathema-xboot: patched "),
+                    _ => com1("anathema-xboot: patch skipped (bytes differ): "),
+                }
+                com1(pt.why);
+                com1("\n");
+            }
             let empty: &[Patch] = &[];
             let lists: [&[Patch]; 7] = [
                 EARLY_VM_PATCHES,
@@ -1450,15 +1492,12 @@ mod uefi_app {
                 if want_amd_patch { AMD_PATCHES } else { empty },
             ];
             for pt in lists.iter().flat_map(|l| l.iter()) {
-                // on an intel cpu (a kvm guest with no intel power-management msrs) the amd set is wanted for its
-                // msr patches, but the "1 thread per package" topology patches break cpu_topology_sort there.
-                // the msr 0x35 (MSR_CORE_THREAD_COUNT) patches are skipped too: every intel cpu since Nehalem has it
-                // (qemu serves it), and forcing 1 core 1 thread there panics x86_validate_topology on 2+ cpus
-                // ("1 threads but 2 registered from MADT")
+                // on an intel cpu (a kvm guest with no intel power-management msrs) only the msr patches of the amd
+                // set are wanted
                 if !is_amd
                     && core::ptr::eq(*lists.last().unwrap(), AMD_PATCHES)
                     && AMD_PATCHES.iter().any(|a| core::ptr::eq(a, pt))
-                    && (!(pt.why.contains("msr") || pt.why.contains("xcpm")) || pt.why.contains("msr 0x35"))
+                    && !(pt.why.contains("msr") || pt.why.contains("xcpm"))
                 {
                     continue;
                 }
