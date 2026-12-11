@@ -24,7 +24,7 @@ debian-lan was off the network, so every conversion below is build-verified only
 | `mk_helper_stick.sh` | the install helper is a Tahoe recovery boot (26B131 kernel, 25G342 kexts). It never lands in the root; it goes away when the pipeline writes the root without a helper guest (the apfs-writer session) | helper only |
 
 Total in the root before this work: 1,011 Tahoe x86_64 binaries, 13 Tahoe data files, 70 Tahoe kexts. On this branch:
-996 binaries (15 converted) and 0 kexts (see 2b). A notahoe root build (2026-12-10 22:06) has 560 main-tar stand-ins and 16 `aot`
+996 binaries (16 converted, counting mdmclient) and 0 kexts (see 2b). A notahoe root build (2026-12-10 22:06) has 560 main-tar stand-ins and 16 `aot`
 skips (was 574 / 0).
 
 Already 27.3's own x86 code (universal on 27.3, thinned, never Tahoe): dyld, configd, opendirectoryd, notifyd,
@@ -94,7 +94,13 @@ stall the same way, so a converted userspace binary is the first suspect.
 
 Cause: the converted logind segfaulted in loginsupport's variadic `DBLoggingLogWithFormat` (fixed in `8f91d67`).
 Rebooted with the fix and the 0-Tahoe KC: logind runs once without crashing, loginwindow comes up and the autologin
-completes (`lin 1`). The screen then stays black instead of showing the desktop; not yet diagnosed.
+completes (`lin 1`). The black screen after that was display sleep.
+
+**Full desktop (2026-12-11, QEMU):** 0 Tahoe kexts and 20 aot targets (with mdmclient) draw the 27.3 desktop with menu
+bar, Finder and Dock. It is slow on first boot: loginwindow waits several minutes on mdmclient, which is building the
+MDS database in `Security` (`/private/var/db/mds` is empty on a fresh root), so Dock and Finder start late (about 25
+minutes after power-on on this HDD-backed VM). Verified on an installed root with the rebuilt logind, rapportd and
+mdmclient copied over it, display sleep off; not yet repeated as a clean install from this branch.
 
 Leftover Tahoe inputs, not in the product: anathema-setup still downloads the Tahoe KDK (unused now; remove the
 download), and the install helper (`mk_helper_stick.sh`) is a Tahoe recovery boot until the apfs-writer path replaces it.
