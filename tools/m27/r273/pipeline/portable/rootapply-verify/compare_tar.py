@@ -25,9 +25,21 @@ def host_meta(p):
     return m.get("uid", 0), m.get("gid", 0), m.get("mode", st.st_mode & 0o7777), st
 
 
+def norm_policy(v):
+    # accountPolicyData holds an XML plist with the record's creationTime: compare its keys, not the time
+    out = []
+    for b in v if isinstance(v, list) else [v]:
+        try:
+            d = plistlib.loads(b)
+            out.append({k: "<time>" if k.endswith("Time") else x for k, x in d.items()})
+        except Exception:
+            out.append(b)
+    return out
+
+
 def norm(v, uuids):
     if isinstance(v, dict):
-        return {k: norm(x, uuids) for k, x in v.items()}
+        return {k: norm_policy(x) if k == "accountPolicyData" else norm(x, uuids) for k, x in v.items()}
     if isinstance(v, list):
         return [norm(x, uuids) for x in v]
     if isinstance(v, str) and len(v) == 36 and v.count("-") == 4:

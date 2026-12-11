@@ -13,7 +13,7 @@ use tree::{basename, dirname, join, load_manifest, Tree};
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const MENUBAR: &[u8] = include_bytes!("../data/MenuBar.plist");
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.tahoe \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
 
 const USAGE: &str = "usage: root-apply <TREE> <PAYLOAD> --manifest OUT.jsonl [--base-manifest BASE.jsonl] [--dslocal-src DIR] [--move-cache]";
 
@@ -390,6 +390,18 @@ impl Applier {
             let bytes = pl::dump(&Value::Dictionary(d), true)?;
             self.t.write_bytes(&p, &bytes, 0o644, 0, None)?;
         }
+        // opendirectoryd stamps a new record with accountPolicyData {creationTime}; keep an existing one
+        let mut pol = Dictionary::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        pol.insert("creationTime".to_string(), Value::Real(now));
+        let pol = pl::dump(&Value::Dictionary(pol), false)?;
+        self.edit(&p, |d| {
+            if d.get("accountPolicyData").is_some() {
+                return false;
+            }
+            d.insert("accountPolicyData".to_string(), Value::Array(vec![Value::Data(pol.clone())]));
+            true
+        })?;
         self.t.chown(&p, 0, 0);
         self.t.chmod(&p, 0o600);
         if self.t.is_file(&g) {
@@ -452,9 +464,6 @@ impl Applier {
                 self.off(&f)?;
             }
         }
-
-        say("== fix21+fix61: WindowServer launcher");
-        self.inst(&pay.join("bin/WindowServer"), "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer", 0o755, 0, 0)?;
 
         say("== fix37");
         let un = u.clone();
@@ -523,18 +532,6 @@ impl Applier {
         say("== fix67: Installer Progress off");
         self.off(&format!("{ld}/com.apple.InstallerProgress.plist"))?;
 
-        say("== fix74/fix88/fix273cc/ns/pc: Tahoe stand-ins");
-        for (src, dst) in [
-            ("logind", format!("{cs}/logind")),
-            ("diskarbitrationd", "/usr/libexec/diskarbitrationd".to_string()),
-            ("ControlCenter", format!("{cs}/ControlCenter.app/Contents/MacOS/ControlCenter")),
-            ("nsurlsessiond", "/usr/libexec/nsurlsessiond".to_string()),
-            ("parsecd", "/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd".to_string()),
-            ("rapportd", "/usr/libexec/rapportd".to_string()),
-        ] {
-            self.inst(&pay.join("bin").join(src), &dst, 0o755, 0, 0)?;
-        }
-
         say("== fix89: autologin");
         self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
         self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
@@ -574,13 +571,6 @@ impl Applier {
         self.t.chmod(&format!("{uhl}.plist"), 0o600);
         self.t.chmod(&format!("{ll}.plist"), 0o600);
 
-        say("== fix273c: init_featureflags: run it, exit 0");
-        let f = "/usr/libexec/init_featureflags";
-        if !self.t.is_file(&format!("{f}.tahoe")) && self.t.lexists(f) {
-            self.t.mv(f, &format!("{f}.tahoe"))?;
-        }
-        self.t.write_bytes(f, FEATUREFLAGS.as_bytes(), 0o755, 0, Some(0))?;
-
         say("== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries");
         self.t.mkdir_p("/usr/local/aot")?;
         let m = format!("{cs}/MenuBarAgent.app");
@@ -602,6 +592,14 @@ impl Applier {
             };
             self.inst(&pay.join("aot").join(file.trim()), &format!("/{}", r.trim().trim_start_matches('/')), 0o755, 0, 0)?;
         }
+
+        say("== fix273c: init_featureflags: run the 27.3 build, exit 0");
+        // after the aot step, which installs the 27.3 build at this path; `mv -f` replaces an existing .real
+        let f = "/usr/libexec/init_featureflags";
+        if self.t.lexists(f) {
+            self.t.mv(f, &format!("{f}.real"))?;
+        }
+        self.t.write_bytes(f, FEATUREFLAGS.as_bytes(), 0o755, 0, Some(0))?;
 
         say("== fix273wn: wallpaper = Golden Gate still");
         let s = format!("{uh}/Library/Application Support/com.apple.wallpaper/Store");

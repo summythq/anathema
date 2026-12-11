@@ -110,3 +110,77 @@ third byte layout, so it will not match the Mac's old file either. Needs a VM bo
 5. Does diag.sh still run MiB 0 correctly with prep_target.sh sitting behind inst.sh at 512 KiB (inst.sh `exit 0`s
    before anything after it could be parsed, but diag.sh's reader is unseen).
 6. Boot the stick built on Linux (the reordered xkc.bin plist) against the installed target.
+
+## root-apply: step 80 on the host (no VM)
+
+`anathema-media root-apply` (crate `crates/anathema-rootapply`) does on an extracted root tree what
+`guest/apply.sh` and the user part of `guest/inst.sh` do inside the helper VM: dslocal users and groups (the login
+user, admin membership, ShadowHashData from the payload creds), launchd `disabled.plist` and `disabled.501.plist`,
+the defaults/PlistBuddy edits, the aot list (`list.tsv`), the patched binaries with their modes and owners, and the
+wallpaper index. It runs as an ordinary user on Linux, macOS or Windows and handles binary and XML plists.
+
+    anathema-media root-apply <TREE> <PAYLOAD> --manifest apply.jsonl \
+        [--base-manifest base.jsonl] [--dslocal-src DIR] [--move-cache]
+
+- `TREE`: the main, overlay and signed root tars extracted in that order. `PAYLOAD`: the extracted payload tar.
+- `--base-manifest`: owners and modes from the root tars' headers (`portable/rootapply-verify/tar_manifest.py`). Without
+  it, files root-apply did not touch are assumed root:wheel.
+- `--dslocal-src`: a dslocal `Default` directory to copy users/groups from first (what inst.sh copies from the helper).
+  An unreadable directory, or one with no records, is an error.
+- Entries the host user cannot enter or read (the 27.3 tar has dslocal `Default` at 0600, `usr/sbin/visudo` at 0111)
+  are opened up on the host first. Their real modes go to the manifest, so the APFS writer restores them.
+
+### Ownership manifest
+
+The host cannot chown to root, so owners and modes go to a JSON-lines file that the APFS image writer applies:
+
+- One object per line: `{"path":"/System/Library/LaunchDaemons/x.plist","uid":0,"gid":0,"mode":420,"flags":0}`.
+- `path` is absolute inside the volume ("/" is the volume root), with no trailing slash, and is the real path
+  (`/private/var/db/...`, never `/var/db/...`).
+- `mode` holds the permission bits only (`st_mode & 0o7777`, including setuid, setgid and sticky), in decimal. The file
+  type comes from the tree. `flags` holds BSD `st_flags` and is 0 in practice.
+- Later lines win for the same path, so `cat base.jsonl apply.jsonl` is the full picture. Readers ignore unknown keys
+  and lines for paths that are not in the tree (root-apply moves files, e.g. `x.plist` to `x.plist.off`).
+- A path in no manifest is uid 0, gid 0, with its mode from the tree.
+- root-apply writes one line for every path it created, wrote, moved (whole moved subtree), chmodded, chowned or had
+  to open up.
+
+### Verification against the real apply.sh
+
+`portable/rootapply-verify/verify_all.sh` (run on the Linux box, one VM at a time) does this:
+
+1. It freezes copies of the payload and root tars once they have stopped changing.
+2. It runs the real `inst.sh` and `apply.sh` in the helper VM on a blank target. A `vd()` hook (`dump.sh`) writes a
+   stat listing of the target, a tar of every path apply.sh touches, and the helper's dslocal to a marked raw disk.
+3. It extracts the same tars on the host and runs root-apply with `--dslocal-src` set to the helper's dslocal.
+4. It compares the two results. `compare_tar.py` covers type, owner, mode, link target and plist values, with random
+   UUIDs and the record's creationTime normalized. `compare.py` covers the full stat listing.
+
+`HOST_ONLY=1` skips the VM and reuses the last guest dump. The blank target is a 36507222016-byte disk with an
+empty APFS volume "M27", made once with hdiutil as in 60-target.sh. Each run uses a fresh qcow2 overlay on top of it.
+
+Result on 2026-12-11 (no-tahoe payload, 1278 touched paths, 208618 paths in all):
+
+- Every plist, dslocal record, owner and mode is equal.
+- What remains is expected:
+  - Key order inside some binary plists differs, because PlistBuddy and defaults reorder keys. Sizes then differ by a
+    few bytes. launchd and opendirectoryd read these files as dictionaries, so the order does not matter.
+  - `/.TemporaryItems`, which the guest creates when it mounts the volume.
+- Not checked yet: file contents by hash. The helper has no `shasum`, so `dump.sh` now uses `/sbin/md5 -r`, which has
+  not had a guest run yet.
+
+### Finding: erasing the target in the helper fails
+
+`diskutil eraseDisk` inside the helper fails on every attempt with `Error: -69877: Couldn't open device` (this answers
+item 1 of "To test in the VM later"). The helper can install onto a target that already has a blank APFS volume
+"M27". Host-side APFS writing replaces this step entirely.
+
+### Not ported: `usb/fix-usb/pay/apply.sh`
+
+This file carries the same disable lists as `guest/apply.sh`, plus some stick-only additions:
+
+- the M27Installer bits
+- `com.apple.DiskArbitrationAgent` in `disabled.501.plist`
+
+Its `disabled.plist` also lacks `modelmanagerd`. root-apply follows `guest/apply.sh` (the installed system). A stick
+build would need those additions behind a flag.

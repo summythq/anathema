@@ -74,11 +74,9 @@ fn applies_like_apply_sh() {
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64.03", b"stock cache");
     fs::create_dir_all(tree.join("Library")).unwrap();
 
-    for b in ["WindowServer", "logind", "diskarbitrationd", "ControlCenter", "nsurlsessiond", "parsecd", "rapportd"] {
-        put(&pay, &format!("bin/{b}"), b.as_bytes());
-    }
     put(&pay, "cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched");
-    put(&pay, "aot/list.tsv", b"usr/local/aot/foo\tfoo.x86\r\n\n");
+    put(&pay, "aot/list.tsv", b"usr/local/aot/foo\tfoo.x86\r\nusr/libexec/init_featureflags\tinit_featureflags.x86\n\n");
+    put(&pay, "aot/init_featureflags.x86", b"aot 27.3");
     put(&pay, "aot/foo.x86", b"aot");
     put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
     put(&pay, "creds/user", b"alice\n");
@@ -129,7 +127,7 @@ fn applies_like_apply_sh() {
     // user record
     let (v, b) = load(&tree.join(format!("{nd}/users/alice.plist")));
     assert!(b);
-    assert_eq!(keys(&v), ["generateduid", "name", "uid", "gid", "shell", "realname", "home", "ShadowHashData", "authentication_authority", "passwd"]);
+    assert_eq!(keys(&v), ["generateduid", "name", "uid", "gid", "shell", "realname", "home", "accountPolicyData", "ShadowHashData", "authentication_authority", "passwd"]);
     let shd = v.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap();
     assert_eq!(shd[0].as_data().unwrap(), &[1, 2, 3, 4]);
     assert_eq!(names(&v, "uid"), ["501"]);
@@ -148,7 +146,8 @@ fn applies_like_apply_sh() {
     assert!(names(&v, "groupmembers").is_empty());
 
     // other outputs
-    assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.tahoe")).unwrap(), b"stock");
+    // the aot step installs the 27.3 build first, then fix273c moves it to .real behind the wrapper
+    assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.real")).unwrap(), b"aot 27.3");
     assert!(fs::read_to_string(tree.join("usr/libexec/init_featureflags")).unwrap().ends_with("exit 0\n"));
     assert_eq!(fs::read(tree.join("usr/local/aot/foo")).unwrap(), b"aot");
     assert!(tree.join("System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist").exists());
