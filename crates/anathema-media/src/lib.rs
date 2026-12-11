@@ -13,6 +13,7 @@ pub mod lzraven;
 pub mod manifest;
 pub mod plist;
 pub mod readat;
+pub mod ridiff;
 pub mod zip;
 pub mod tahoe;
 pub mod m27;
