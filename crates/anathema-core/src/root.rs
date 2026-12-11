@@ -208,7 +208,7 @@ pub fn aot(ctx: &Ctx, mode: &str, out: &Path) -> Result<()> {
     let mut queue = Vec::new();
     for rel in &wanted {
         let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
-        if slice_of(&head_of(&e.src)?) == Slice::ArmOnly || matches!(slice_of(&head_of(&e.src)?), Slice::X86(..)) && required.contains(rel) {
+        if slice_of(&head_of(&e.src)?) == Slice::ArmOnly {
             queue.push((rel.clone(), e.src.clone()));
         }
     }

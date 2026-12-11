@@ -37,7 +37,8 @@ fn main() {
     println!("cargo:rustc-env=ANATHEMA_LINKER_SOURCE={}", linker_source_hash());
     println!("cargo:rerun-if-env-changed={IMAGE}");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo supplies OUT_DIR"));
-    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    // only the setup exe (the gui feature) embeds the loader
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && env::var_os("CARGO_FEATURE_GUI").is_some();
     match env::var_os(IMAGE).filter(|image| !image.is_empty()) {
         Some(image) => {
             let image = PathBuf::from(image);
