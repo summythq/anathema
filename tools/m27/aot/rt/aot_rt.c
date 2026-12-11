@@ -66,6 +66,14 @@ void aot_err(const char *fmt, ...) {
     if (n < 0) return;
     if (n > (int)sizeof buf - 1) n = sizeof buf - 1;
     write(2, buf, n);
+    /* pid 1 has no usable stderr (and /tmp may not exist yet): the console is the only place its report can go */
+    if (getpid() == 1) {
+        int cfd = open("/dev/console", O_WRONLY | O_NOCTTY);
+        if (cfd >= 0) {
+            write(cfd, buf, n);
+            close(cfd);
+        }
+    }
     int fd = open("/tmp/m27aot.log", O_WRONLY | O_APPEND | O_CREAT, 0666);
     if (fd >= 0) {
         char pre[64];

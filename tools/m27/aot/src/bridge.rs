@@ -231,6 +231,11 @@ const TAKES_VA_LIST: &[(&str, usize)] = &[
     ("NSLogv", 1),
     ("__vsnprintf_chk", 5),
     ("__vsprintf_chk", 4),
+    // libplatform's private printf (launchd's logger formats every line with _simple_vsnprintf)
+    ("_simple_vdprintf", 2),
+    ("_simple_vesprintf", 3),
+    ("_simple_vsnprintf", 3),
+    ("_simple_vsprintf", 2),
     ("asl_vlog", 4),
     ("os_log_with_args", 3),
     ("vasprintf", 2),
@@ -582,6 +587,11 @@ mod va_tests {
         assert!(matches!(classify("_CKLocalizedString"), Kind::VaFmt(2, 1, 1)));
         assert!(matches!(classify("_PFStringWithValidatedFormat"), Kind::VaFmt(2, 0, 1)));
         assert!(matches!(classify("_sysmon_request_add_attributes"), Kind::VaInt(1)));
+        // va_list consumers named with a leading underscore (launchd: __simple_vsnprintf(buf, n, fmt, ap))
+        assert!(matches!(classify("__simple_vsnprintf"), Kind::TakesVaList(3)));
+        assert!(matches!(classify("__simple_vesprintf"), Kind::TakesVaList(3)));
+        assert!(matches!(classify("__simple_vsprintf"), Kind::TakesVaList(2)));
+        assert!(matches!(classify("__simple_vdprintf"), Kind::TakesVaList(2)));
         assert!(matches!(classify("___ICAccessibilityStringForVariables"), Kind::VaInt(2)));
         assert!(matches!(classify("__PKEnumValueToString"), Kind::VaInt(3)));
         assert!(matches!(classify("_CFLogTest"), Kind::VaFmt(2, 1, 1)));
