@@ -12,7 +12,7 @@ Current target: macOS 27.3 (26C5056a). Live status is in [PROGRESS.md](PROGRESS.
 
 ## 2. Hard lines (never cross these)
 
-1. No Tahoe (macOS 26) or older binaries, ever. That covers userspace, kexts, test builds and stand-ins "for now". If a 27 component doesn't run, fix m27aot, patch the 27 binary or write our own driver. `tools/m27/r273/NO_TAHOE.md` tracks the stand-ins still being removed.
+1. No Tahoe (macOS 26) or older binaries, ever. That covers userspace, kexts, test builds and stand-ins "for now". If a 27 component doesn't run, fix m27aot, patch the 27 binary or write our own driver.
 2. Never commit Apple binaries, keys, tokens, passwords, presigned URLs or personal paths. The tools download what they need.
 3. Never force-push `main`, and never rewrite history someone else has pushed.
 4. Never claim something works unless you booted it and saw it. Say what you ran and what you saw.
@@ -54,6 +54,5 @@ Current target: macOS 27.3 (26C5056a). Live status is in [PROGRESS.md](PROGRESS.
 - `crates/anathema-kc`, `tools/kcbuild.py`: link the kext collection.
 - `tools/m27/aot`: m27aot, the arm64 to x86_64 recompiler for 27's userspace.
 - `tools/m27/r273`: the 27.3 build pipeline (target disk, stick, fixes).
-- `tools/m27/drivers`: our own kexts (ACPI platform, framebuffer, audio, Ethernet, USB maps) and hardware notes.
+- `tools/m27/kext`: our own kexts and third-party driver patches.
 - README.md, ARCHITECTURE.md, FAQ.md and CONTRIBUTING.md describe the project. PROGRESS.md says where it stands.
-- [docs/agents-history.md](docs/agents-history.md): hard-won facts from the older 27-kernel plus 26-recovery setup.

@@ -45,7 +45,7 @@ macOS 27.3 (build 26C5056a): the Intel kernel `xnu-13432.61.2`, with Intel kexts
 
 ### What is the current blocker?
 
-On real hardware, the kernel panic on the first 27.3 test PC (see above). In QEMU the desktop is up, so the work there is polish: Spotlight, `say`, and moving more of the root from Tahoe stand-ins onto native 27 binaries. See [TODO.md](TODO.md).
+On real hardware, the kernel panic on the first 27.3 test PC (see above). In QEMU the desktop is up, so the work there is polish: Spotlight, `say`, and moving more of the root from Tahoe stand-ins onto native 27 binaries. See [PROGRESS.md](PROGRESS.md).
 
 ### When will it boot to a desktop on a real PC?
 
@@ -57,7 +57,7 @@ No, and that is on purpose. Software Update is blocked. Updates will only come f
 
 ### What happened to the arm64 translation idea?
 
-Anathema started as an attempt to run the *arm64* macOS kernel on a PC by translating its instructions to x86-64. That work is still in the repo as a research track (described in the README). It reaches the point where the kernel tries to start launchd and stops there. The native Intel path is where the progress is.
+Anathema started as an attempt to run the *arm64* macOS kernel on a PC by translating its instructions to x86-64. It reached the point where the kernel tried to start launchd and stopped there, so that code was dropped from the repo (git history keeps it). The native Intel path is what Anathema is now.
 
 ### Is it related to Stela?
 
@@ -83,7 +83,7 @@ Yes. The loader cross-compiles to UEFI on any machine, including Apple silicon M
 
 ```
 cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
-cargo test --workspace --exclude anathema-boot
+cargo test --workspace
 ```
 
 `tools/qemu/xrun_esp.sh` boots a stick image in QEMU on macOS or Linux.
@@ -152,8 +152,8 @@ MIT. Add-ons such as the NullMoth NVIDIA driver keep their own licenses. See the
 
 ### How can I help with code?
 
-* Read the [Where it stands section](README.md#where-it-stands) for the current problem, and pick a task from [TODO.md](TODO.md).
-* Run the tests (`cargo test --workspace --exclude anathema-boot`) and add more. Parsers and the kext collection linker are good places to start.
+* Read the [Where it stands section](README.md#where-it-stands) for the current problem, and pick a task from [PROGRESS.md](PROGRESS.md).
+* Run the tests (`cargo test --workspace`) and add more. Parsers and the kext collection linker are good places to start.
 * Open an issue before big changes, so work doesn't overlap.
 
 ### How do I follow along?
