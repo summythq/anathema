@@ -126,7 +126,8 @@ For QEMU, `AnathemaPlatform/fake_ssdt.py` writes an SSDT with a battery, AC adap
 
 ## Testing
 
-TESTING-PLACEHOLDER
+Host tests and the kernel-file patch tests pass, and the three kexts link into the collection. **Nothing has been
+booted**, in QEMU or on hardware. See `HANDOFF.md` for the pending boot tests.
 
 ## First real machines to try
 
