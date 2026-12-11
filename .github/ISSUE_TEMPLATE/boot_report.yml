@@ -1,0 +1,51 @@
+name: Boot report
+description: Tell us how Anathema does on your hardware
+labels: [hardware]
+body:
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware
+      description: CPU, GPU, motherboard, storage and firmware (UEFI version)
+      placeholder: "CPU: ...\nGPU: ...\nBoard: ...\nStorage: ..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Anathema commit or release and macOS build
+      placeholder: "v0.1.0, 27.3 26C5056a"
+    validations:
+      required: true
+  - type: dropdown
+    id: boots
+    attributes:
+      label: Does it boot?
+      options:
+        - "No, the loader fails"
+        - "Loader works, the kernel hangs or panics"
+        - "Kernel boots, stops before the login window"
+        - "Reaches the login window"
+        - "Reaches the desktop"
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      options:
+        - label: USB (keyboard and mouse)
+        - label: Ethernet
+        - label: Audio
+        - label: Wi-Fi
+        - label: Display output
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Anything else, such as where it stops or what you changed in firmware settings
+  - type: textarea
+    id: serial
+    attributes:
+      label: Serial log
+      render: shell
