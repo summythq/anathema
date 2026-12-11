@@ -176,6 +176,7 @@ fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()
         drop(tx);
         let _ = watcher.join();
         r?;
+        ev::Progress::new("bytes").at(p.size, p.size);
     }
     anyhow::ensure!(target.metadata()?.len() == p.size, "{} has the wrong size, delete it and fetch again", target.display());
     ev::step("checksum", "Checking the download");
