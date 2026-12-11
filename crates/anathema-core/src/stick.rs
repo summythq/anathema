@@ -1,0 +1,288 @@
+//! `write-stick`: GPT with an ESP (FAT32) and the APFS container, written to a disk or an image file, then read
+//! back. The partition table goes on last, so a stick that was interrupted never looks bootable and no operating
+//! system mounts anything while the data is being written.
+
+use crate::disks::{self, Disk};
+use crate::{ev, fail, Args};
+use anathema_setup::fat32;
+use anyhow::{bail, Context, Result};
+use flate2::Crc;
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+const SECTOR: u64 = 512;
+const MIB: u64 = 1 << 20;
+const ESP_START: u64 = MIB;
+const ESP_BYTES: u64 = 200 * MIB;
+const APFS_START: u64 = ESP_START + ESP_BYTES;
+const CHUNK: usize = 4 << 20;
+
+// mixed-endian on-disk form of the type GUIDs
+const ESP_TYPE: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+const APFS_TYPE: [u8; 16] = [0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC];
+
+fn guid() -> Result<[u8; 16]> {
+    let mut g = [0u8; 16];
+    getrandom::getrandom(&mut g).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+    g[7] = (g[7] & 0x0F) | 0x40;
+    g[8] = (g[8] & 0x3F) | 0x80;
+    Ok(g)
+}
+
+fn crc32(b: &[u8]) -> u32 {
+    let mut c = Crc::new();
+    c.update(b);
+    c.sum()
+}
+
+/// The sectors of the protective MBR and both GPT copies for a disk of `sectors`, as (lba, bytes).
+fn gpt(sectors: u64, apfs_bytes: u64) -> Result<Vec<(u64, Vec<u8>)>> {
+    let last = sectors - 1;
+    let mut entries = vec![0u8; 128 * 128];
+    for (i, (ty, start, bytes, name)) in
+        [(ESP_TYPE, ESP_START, ESP_BYTES, "ESP"), (APFS_TYPE, APFS_START, apfs_bytes, "Anathema")].into_iter().enumerate()
+    {
+        let e = &mut entries[i * 128..(i + 1) * 128];
+        e[0..16].copy_from_slice(&ty);
+        e[16..32].copy_from_slice(&guid()?);
+        e[32..40].copy_from_slice(&(start / SECTOR).to_le_bytes());
+        e[40..48].copy_from_slice(&((start + bytes) / SECTOR - 1).to_le_bytes());
+        for (j, u) in name.encode_utf16().enumerate() {
+            e[56 + j * 2..58 + j * 2].copy_from_slice(&u.to_le_bytes());
+        }
+    }
+    let disk_guid = guid()?;
+    let header = |me: u64, other: u64, table: u64| {
+        let mut h = vec![0u8; 512];
+        h[0..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92u32.to_le_bytes());
+        h[24..32].copy_from_slice(&me.to_le_bytes());
+        h[32..40].copy_from_slice(&other.to_le_bytes());
+        h[40..48].copy_from_slice(&34u64.to_le_bytes());
+        h[48..56].copy_from_slice(&(last - 33).to_le_bytes());
+        h[56..72].copy_from_slice(&disk_guid);
+        h[72..80].copy_from_slice(&table.to_le_bytes());
+        h[80..84].copy_from_slice(&128u32.to_le_bytes());
+        h[84..88].copy_from_slice(&128u32.to_le_bytes());
+        h[88..92].copy_from_slice(&crc32(&entries).to_le_bytes());
+        let c = crc32(&h[..92]);
+        h[16..20].copy_from_slice(&c.to_le_bytes());
+        h
+    };
+    let mut mbr = vec![0u8; 512];
+    mbr[446..462].copy_from_slice(&[0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0, 0, 0, 0, 0]);
+    mbr[458..462].copy_from_slice(&(last.min(u32::MAX as u64) as u32).to_le_bytes());
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    Ok(vec![
+        (last - 32, entries.clone()),
+        (last, header(last, 1, last - 32)),
+        (0, mbr),
+        (2, entries.clone()),
+        (1, header(1, last, 2)),
+    ])
+}
+
+/// Every file under `dir`, as ("EFI/BOOT/BOOTX64.EFI", bytes).
+fn esp_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+        for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(root, &p, out)?;
+            } else {
+                let rel = p.strip_prefix(root)?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                out.push((rel, std::fs::read(&p)?));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out)?;
+    out.sort();
+    // the loader goes in the directory first
+    out.sort_by_key(|(p, _)| p != "EFI/BOOT/BOOTX64.EFI");
+    Ok(out)
+}
+
+enum Target {
+    Image(PathBuf),
+    Disk(Disk),
+}
+
+fn pick(a: &Args, need: u64) -> Result<(Target, u64)> {
+    let id = a.need("disk")?;
+    if a.need("confirm")? != id {
+        return fail("confirm", "--confirm does not repeat the disk id", "pass the same id to --disk and --confirm");
+    }
+    if let Some(p) = id.strip_prefix("image:") {
+        let p = PathBuf::from(p);
+        // a device node is never an "image"
+        if p.starts_with("/dev") || p.to_string_lossy().starts_with("\\\\") {
+            return fail("disk", "image: takes a plain file, not a device", "use the disk id from `disks`");
+        }
+        return Ok((Target::Image(p), need));
+    }
+    let Some(d) = disks::list()?.into_iter().find(|d| d.id == id) else {
+        return fail("disk", format!("there is no disk {id}"), "run `anathema-core disks`");
+    };
+    if d.system {
+        return fail("system-disk", format!("{id} holds the running system"), "pick another disk");
+    }
+    if !d.removable && !a.flag("allow-fixed") {
+        return fail("fixed-disk", format!("{id} is not removable"), "turn on the advanced option to write fixed disks");
+    }
+    if d.size < need {
+        return fail("too-small", format!("{id} holds {} bytes, the stick needs {need}", d.size), "use a stick of 32 GB or more");
+    }
+    let size = d.size / SECTOR * SECTOR;
+    Ok((Target::Disk(d), size))
+}
+
+/// Reads until `buf` is full or the file ends.
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+pub fn run(a: &Args) -> Result<()> {
+    let out = PathBuf::from(a.need("out")?);
+    let apfs = out.join("apfs.img");
+    let mut src = File::open(&apfs).with_context(|| format!("opening {} (run `build` first)", apfs.display()))?;
+    let apfs_bytes = src.metadata()?.len();
+    anyhow::ensure!(apfs_bytes % MIB == 0, "{} is not a whole number of MiB", apfs.display());
+    let files = esp_files(&out.join("esp"))?;
+    anyhow::ensure!(files.iter().any(|(p, _)| p == "anathema/xargs.txt"), "the ESP tree in {} is incomplete", out.display());
+    let specs: Vec<fat32::FileSpec> = files.iter().map(|(p, d)| fat32::FileSpec { path: p, data: d }).collect();
+    let esp = fat32::build(ESP_BYTES / SECTOR, (ESP_START / SECTOR) as u32, "ESP", &specs).map_err(|e| anyhow::anyhow!(e))?;
+
+    let need = APFS_START + apfs_bytes + MIB;
+    let (target, size) = pick(a, need)?;
+    let table = gpt(size / SECTOR, apfs_bytes)?;
+
+    ev::step("write", "Writing the stick");
+    let (mut dev, is_image) = match &target {
+        Target::Image(p) => {
+            let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(p)?;
+            f.set_len(size)?;
+            (f, true)
+        }
+        Target::Disk(d) => {
+            disks::release(d)?;
+            let f = OpenOptions::new().read(true).write(true).open(&d.path).or_else(|e| {
+                fail("admin", format!("cannot open {}: {e}", d.path), "writing a disk needs administrator rights")
+            })?;
+            (f, false)
+        }
+    };
+    let put = |dev: &mut File, at: u64, data: &[u8]| -> Result<()> {
+        dev.seek(SeekFrom::Start(at))?;
+        dev.write_all(data).with_context(|| format!("writing at byte {at}"))
+    };
+
+    // wipe any old table first, so an interrupted write leaves a blank disk
+    let zero = vec![0u8; MIB as usize];
+    put(&mut dev, 0, &zero)?;
+    put(&mut dev, size - MIB, &zero)?;
+    // the whole ESP, zeroed between the structures
+    let mut esp_hash = Sha256::new();
+    let mut esp_img = vec![0u8; ESP_BYTES as usize];
+    for r in &esp {
+        let at = (r.sector * SECTOR) as usize;
+        esp_img[at..at + r.data.len()].copy_from_slice(&r.data);
+    }
+    esp_hash.update(&esp_img);
+    for (i, c) in esp_img.chunks(CHUNK).enumerate() {
+        put(&mut dev, ESP_START + (i * CHUNK) as u64, c)?;
+    }
+    // the container. A new image file is already zero, so zero chunks are skipped there
+    let mut apfs_hash = Sha256::new();
+    let mut buf = vec![0u8; CHUNK];
+    let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
+    loop {
+        let n = read_full(&mut src, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        apfs_hash.update(&buf[..n]);
+        if !(is_image && buf[..n].iter().all(|&b| b == 0)) {
+            put(&mut dev, APFS_START + done, &buf[..n])?;
+        }
+        done += n as u64;
+        prog.at(done, apfs_bytes);
+    }
+    anyhow::ensure!(done == apfs_bytes, "{} changed while being written", apfs.display());
+    dev.sync_all()?;
+    for (lba, data) in &table {
+        put(&mut dev, lba * SECTOR, data)?;
+    }
+    dev.sync_all()?;
+
+    ev::step("verify", "Reading the stick back");
+    drop_cache(&dev);
+    let mut check = |at: u64, len: u64, want: [u8; 32], what: &str, progress: bool| -> Result<()> {
+        let mut h = Sha256::new();
+        let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
+        dev.seek(SeekFrom::Start(at))?;
+        while done < len {
+            let n = (len - done).min(CHUNK as u64) as usize;
+            dev.read_exact(&mut buf[..n])?;
+            h.update(&buf[..n]);
+            done += n as u64;
+            if progress {
+                prog.at(done, len);
+            }
+        }
+        if <[u8; 32]>::from(h.finalize()) != want {
+            bail!("{what} reads back differently: the stick is faulty or was removed");
+        }
+        Ok(())
+    };
+    check(ESP_START, ESP_BYTES, esp_hash.finalize().into(), "the EFI partition", false)?;
+    check(APFS_START, apfs_bytes, apfs_hash.finalize().into(), "the macOS volume", true)?;
+    for (lba, data) in &table {
+        check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;
+    }
+    ev::log(format!("stick written and verified: {size} bytes"));
+    Ok(())
+}
+
+/// Makes the read back come from the device rather than the page cache.
+fn drop_cache(f: &File) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+        }
+        // POSIX_FADV_DONTNEED
+        unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, 4) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = f;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpt_headers_checksum() {
+        let t = gpt(1 << 22, 100 * MIB).unwrap();
+        for (lba, h) in t.iter().filter(|(_, d)| d.starts_with(b"EFI PART")) {
+            let mut x = h[..92].to_vec();
+            let want = u32::from_le_bytes(x[16..20].try_into().unwrap());
+            x[16..20].fill(0);
+            assert_eq!(crc32(&x), want, "header at {lba}");
+        }
+    }
+}

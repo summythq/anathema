@@ -1,0 +1,285 @@
+//! The kernel, the kernel collection and the EFI partition for the 27.3 stick (port of pipeline/70-stick-portable.sh,
+//! kpatch_csvalid.py, gen_kext_overrides.py and gen_ahci_override.py).
+
+use crate::build::Ctx;
+use crate::ev;
+use anathema_kc::link::{link, Config};
+use anathema_kc::macho::{x86_64_slice, Macho};
+use anathema_media::kdk::extract::{extract, MARKER};
+use anathema_media::kdk::pin::{Kdk, KDK_27, KDK_TAHOE, KERNEL_PATH, KERNEL_SHA256};
+use anathema_media::{download, hash};
+use anathema_setup::kernel_files::apfs_no_aks_wait;
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use plist::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const XCP: &[u8] = include_bytes!("../../anathema-setup/assets/xcp.bin");
+const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
+const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
+const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
+const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
+const EXTRA_ROOTS: [&str; 5] = [
+    "com.apple.iokit.IOSurface",
+    "com.apple.iokit.IOAcceleratorFamily2",
+    "com.apple.AppleGPUWrangler",
+    "com.apple.AppleGraphicsDeviceControl",
+    "net.summyt.anathema.accel",
+];
+const UNDEFER: [&str; 4] = [
+    "com.apple.driver.usb.IOUSBHostHIDDevice",
+    "com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot",
+    "com.apple.iokit.IOHIDEventDriver",
+    "com.apple.iokit.IOHIDEventDriverSafeBoot",
+];
+/// Overrides whose entitlement check import is renamed; all from the 27.3 KDK.
+const OVERRIDES: [&str; 7] = [
+    "com.apple.filesystems.lifs",
+    "com.apple.iokit.CoreAnalyticsFamily",
+    "com.apple.iokit.IOHIDFamily",
+    "com.apple.iokit.IOGraphicsFamily",
+    "com.apple.AppleGPUWrangler",
+    "com.apple.AppleGraphicsDeviceControl",
+    "com.apple.iokit.IOAcceleratorFamily2",
+];
+const AHCI: &str = "com.apple.driver.AppleAHCIPort";
+
+/// What decides the kernel step's output, for its stamp.
+pub fn stamp() -> String {
+    format!("{} {} {}", KDK_27.sha256, KDK_TAHOE.sha256, env!("CARGO_PKG_VERSION"))
+}
+
+/// Downloads and unpacks one pinned Kernel Debug Kit, reusing an earlier one.
+fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
+    let tree = cache.join("kdk").join(k.build);
+    let pin = tree.join(".anathema-pin");
+    if tree.join(MARKER).exists() && fs::read_to_string(&pin).is_ok_and(|s| s.trim() == k.sha256) {
+        return Ok(tree);
+    }
+    let dmg = cache.join("kdk").join(format!("{}.dmg", k.build));
+    ev::log(format!("downloading Kernel Debug Kit {} from {}", k.build, k.url));
+    let mut prog = ev::Progress::new("bytes");
+    download::download_verified(k.url, &dmg, k.size, k.sha256, &mut |a, b| prog.at(a, b))?;
+    let _ = fs::remove_dir_all(&tree);
+    ev::log(format!("unpacking Kernel Debug Kit {}", k.build));
+    extract(&dmg, &tree, &mut |a, b| prog.at(a, b))?;
+    fs::write(pin, k.sha256)?;
+    let _ = fs::remove_file(dmg);
+    Ok(tree)
+}
+
+fn va_to_off(m: &Macho, va: u64) -> Result<usize> {
+    let s = m.segs.iter().find(|s| s.vm <= va && va < s.vm + s.fs).ok_or_else(|| anyhow!("{va:#x} is not in the file"))?;
+    Ok((s.fo + va - s.vm) as usize)
+}
+
+/// kpatch_csvalid.py: hand out the signing identity of processes that are not CS_SIGNED (26C5056a kernel).
+fn patch_kernel(thin: &[u8]) -> Result<Vec<u8>> {
+    const SITES: [u64; 4] = [0xffff_ff80_007f_dd16, 0xffff_ff80_007f_e192, 0xffff_ff80_007f_e2f4, 0xffff_ff80_007f_e5c7];
+    let status: [(u64, &[u8], &[u8]); 2] = [
+        (0xffff_ff80_007f_e073, &[0x75, 0x0f], &[0xeb, 0x0f]),
+        (0xffff_ff80_007f_e084, &[0x41, 0x81, 0xce, 0x00, 0x10, 0x00, 0x00], &[0x41, 0x81, 0xce, 0x00, 0x00, 0x00, 0x20]),
+    ];
+    let m = Macho::parse(thin.to_vec())?;
+    let mut d = thin.to_vec();
+    for va in SITES {
+        let o = va_to_off(&m, va)?;
+        ensure!(d[o - 6..o] == [0x81, 0xe2, 0x00, 0x00, 0x00, 0x20], "{va:#x}: not the expected kernel");
+        let new: &[u8] = if d[o..o + 2] == [0x0f, 0x84] {
+            &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]
+        } else if d[o] == 0x74 {
+            &[0x66, 0x90]
+        } else {
+            bail!("{va:#x}: not a je");
+        };
+        d[o..o + new.len()].copy_from_slice(new);
+    }
+    for (va, old, new) in status {
+        let o = va_to_off(&m, va)?;
+        ensure!(&d[o..o + old.len()] == old, "{va:#x}: not the expected kernel");
+        d[o..o + new.len()].copy_from_slice(new);
+    }
+    Ok(d)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let e = e?;
+        let (a, b) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            copy_dir(&a, &b)?;
+        } else if e.file_type()?.is_file() {
+            fs::copy(&a, &b)?;
+        }
+    }
+    Ok(())
+}
+
+/// The info dictionary of a kext folder, flat or bundled.
+fn info(kext: &Path) -> Option<(PathBuf, Value)> {
+    ["Contents/Info.plist", "Info.plist"].iter().map(|r| kext.join(r)).find_map(|p| Value::from_file(&p).ok().map(|v| (p, v)))
+}
+
+fn key<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.as_dictionary()?.get(k)?.as_string()
+}
+
+fn find_kext(dir: &Path, id: &str) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    entries.sort();
+    for p in entries {
+        if p.extension().is_some_and(|e| e == "kext") && info(&p).is_some_and(|(_, v)| key(&v, "CFBundleIdentifier") == Some(id)) {
+            return Some(p);
+        }
+        if let Some(found) = find_kext(&p, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// A copy of the kext as a Contents/ bundle.
+fn bundle_copy(src: &Path, dst: &Path) -> Result<(PathBuf, PathBuf)> {
+    let _ = fs::remove_dir_all(dst);
+    copy_dir(src, dst)?;
+    if !dst.join("Contents").is_dir() {
+        let (_, v) = info(dst).context("no Info.plist")?;
+        let exe = key(&v, "CFBundleExecutable").context("no executable")?.to_string();
+        fs::create_dir_all(dst.join("Contents/MacOS"))?;
+        fs::rename(dst.join("Info.plist"), dst.join("Contents/Info.plist"))?;
+        if dst.join("version.plist").exists() {
+            fs::rename(dst.join("version.plist"), dst.join("Contents/version.plist"))?;
+        }
+        fs::rename(dst.join(&exe), dst.join("Contents/MacOS").join(&exe))?;
+    }
+    let ip = dst.join("Contents/Info.plist");
+    let v = Value::from_file(&ip)?;
+    let exe = key(&v, "CFBundleExecutable").context("no executable")?;
+    Ok((ip.clone(), dst.join("Contents/MacOS").join(exe)))
+}
+
+fn replace_all(data: &mut [u8], old: &[u8], new: &[u8]) -> usize {
+    let (mut n, mut i) = (0, 0);
+    while i + old.len() <= data.len() {
+        if &data[i..i + old.len()] == old {
+            data[i..i + new.len()].copy_from_slice(new);
+            i += old.len();
+            n += 1;
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
+
+fn overrides(k27: &Path, out: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let _ = fs::remove_dir_all(out);
+    fs::create_dir_all(out)?;
+    // IOUserClient::copyClientEntitlement -> OSBoolean::withBoolean, zero padded to the same length
+    let old: &[u8] = b"__ZN12IOUserClient21copyClientEntitlementEP4taskPKc\0";
+    let mut new = b"__ZN9OSBoolean11withBooleanEb\0".to_vec();
+    new.resize(old.len(), 0);
+    let mut list = Vec::new();
+    for id in OVERRIDES {
+        let src = find_kext(k27, id).with_context(|| format!("{id} is not in the 27.3 KDK"))?;
+        let dst = out.join(src.file_name().context("kext name")?);
+        let (_, exe) = bundle_copy(&src, &dst)?;
+        let mut data = fs::read(&exe)?;
+        replace_all(&mut data, old, &new);
+        fs::write(&exe, data)?;
+        list.push((id.to_string(), dst));
+    }
+    // Intel SATA controllers left in RAID mode are plain AHCI, but only the class 0x0106 matches
+    let src = find_kext(k27, AHCI).context("AppleAHCIPort is not in the 27.3 KDK")?;
+    let dst = out.join("AppleAHCIPort.kext");
+    let (ip, _) = bundle_copy(&src, &dst)?;
+    let mut v = Value::from_file(&ip)?;
+    let pers = v
+        .as_dictionary_mut()
+        .and_then(|d| d.get_mut("IOKitPersonalities"))
+        .and_then(Value::as_dictionary_mut)
+        .context("AppleAHCIPort has no personalities")?;
+    let mut raid = pers.get("GenericAHCI").and_then(Value::as_dictionary).context("no GenericAHCI personality")?.clone();
+    raid.remove("IOPCIClassMatch");
+    raid.insert("IOPCIPrimaryMatch".into(), Value::String("0x28228086 0x28268086 0x282a8086".into()));
+    pers.insert("IntelRAIDModeAHCI".into(), Value::Dictionary(raid));
+    v.to_file_xml(&ip)?;
+    list.push((AHCI.to_string(), dst));
+    Ok(list)
+}
+
+/// OUT gets xkernel and xkc.bin.
+pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
+    fs::create_dir_all(out)?;
+    let k27 = kdk(&ctx.cache, &KDK_27)?;
+    let tahoe = kdk(&ctx.cache, &KDK_TAHOE)?;
+    ev::warn("9 Intel platform kexts (ACPI, APIC, HPET, RTC, SMBIOS, EFI, bus power, hfs.encodings) have no 27.3 build and come from the 26.7.3 KDK");
+    let kernel = fs::read(k27.join(KERNEL_PATH)).context("reading the kernel")?;
+    ensure!(hash::sha256(&kernel) == KERNEL_SHA256, "the kernel in the KDK is not the one anathema-xboot is made for");
+    let thin = x86_64_slice(&kernel).context("the kernel has no x86_64 slice")?;
+    fs::write(out.join("xkernel"), patch_kernel(&thin)?)?;
+
+    // work on copies: the patches below must not change the cached KDK
+    let work = out.join("work");
+    let _ = fs::remove_dir_all(&work);
+    let ext = |t: &Path| t.join("System/Library/Extensions");
+    let ext27 = work.join("ext27");
+    copy_dir(&ext(&k27), &ext27)?;
+    ev::log(apfs_no_aks_wait(&ext27).map_err(|e| anyhow!(e))?);
+    let accel = work.join("accel");
+    copy_dir(&ctx.assets.join("AnathemaAccel.kext"), &accel.join("AnathemaAccel.kext"))?;
+    let ov = overrides(&ext27, &work.join("overrides"))?;
+
+    let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
+    roots.extend(EXTRA_ROOTS.map(str::to_string));
+    let kernel_path = out.join("xkernel");
+    let cfg = Config {
+        kernel: kernel_path,
+        ext: vec![accel, ext27, ext(&tahoe)],
+        overrides: ov,
+        base: 0xffff_ff80_0200_0000,
+        roots,
+        strip: ["com.apple.security.AppleImage4", "com.apple.kext.CoreTrust"].map(|b| (b.to_string(), "AppleSecurityExtension".to_string())).to_vec(),
+        // these wait for an Apple SMC whenever ACPI has an embedded controller, so USB never starts on laptops
+        drop_personality: [
+            ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeC"),
+            ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeCBPC"),
+            ("com.apple.driver.AppleBusPowerController", "AppleBusPowerController"),
+        ]
+        .map(|(b, p)| (b.to_string(), p.to_string()))
+        .to_vec(),
+        codeless: vec!["com.apple.driver.AppleMobileFileIntegrity".into()],
+        undefer: UNDEFER.map(str::to_string).to_vec(),
+        ..Default::default()
+    };
+    ev::log("linking the kernel collection");
+    let mut linked = link(&cfg).context("linking the kexts")?;
+    for l in &linked.report.lines {
+        eprintln!("{l}");
+    }
+    // IONDRV waits on a timestamp that never comes
+    let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
+    ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
+    fs::write(out.join("xkc.bin"), linked.xkc)?;
+    fs::remove_dir_all(work)?;
+    Ok(())
+}
+
+/// Lays out the EFI partition's files under `esp`.
+pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()> {
+    let a = esp.join("anathema");
+    fs::create_dir_all(&a)?;
+    fs::create_dir_all(esp.join("EFI/BOOT"))?;
+    fs::copy(ctx.assets.join("BOOTX64.EFI"), esp.join("EFI/BOOT/BOOTX64.EFI"))?;
+    for f in ["xkernel", "xkc.bin"] {
+        fs::copy(kernel.join(f), a.join(f))?;
+    }
+    for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
+        fs::write(a.join(name), data)?;
+    }
+    let args = format!("-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid={volume_uuid} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1");
+    fs::write(a.join("xargs.txt"), args)?;
+    fs::write(a.join("xpatch-amd"), "1")?;
+    Ok(())
+}

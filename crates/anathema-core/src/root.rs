@@ -1,0 +1,402 @@
+//! The x86_64 root (port of tools/m27/build_root.py, without Tahoe stand-ins) and the m27aot builds that fill the
+//! gaps (port of pipeline/40-aot-portable.sh). Everything is driven by the TSVs `m27-extract` wrote.
+
+use crate::build::Ctx;
+use crate::ev;
+use anyhow::{bail, ensure, Context, Result};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+/// Paths that have no x86_64 code in 27.3 and get an m27aot build: the converted list, and (with `--aot all`) every
+/// path the old pipeline filled from Tahoe (the manifests are used for their path lists only).
+const AOT_TARGETS: &str = include_str!("../../../tools/m27/r273/pipeline/aot_targets.txt");
+const STANDINS_A: &str = include_str!("../../../tools/m27/r273/pipeline/manifests/tahoe_x86.sha256");
+const STANDINS_B: &str = include_str!("../../../tools/m27/r273/pipeline/manifests/tahoe_x86b.sha256");
+const KEEP: &str = include_str!("../../../tools/m27/aot/standin_keep.tsv");
+
+const TEMPLATE: &str = "System/Library/Templates/Data/";
+const SKIP: [&str; 10] = [
+    "System/Volumes/",
+    "System/Library/AssetsV2/",
+    "System/Library/Templates/",
+    "System/Library/Kernels/",
+    "System/Library/Assistant/",
+    "System/Library/Caches/com.apple.kernelcaches/",
+    "System/Library/Desktop Pictures/.thumbnails/",
+    "System/Library/dyld/",
+    "usr/standalone/firmware/",
+    "System/Library/KernelCollections/",
+];
+const MOUNT_POINTS: [&str; 15] = [
+    "System/Volumes",
+    "System/Volumes/Data",
+    "System/Volumes/Preboot",
+    "System/Volumes/VM",
+    "System/Volumes/Update",
+    "System/Volumes/xarts",
+    "System/Volumes/iSCPreboot",
+    "System/Volumes/Hardware",
+    "Volumes",
+    "dev",
+    "System/Cryptexes",
+    "System/Cryptexes/OS",
+    "System/Cryptexes/App",
+    "System/Cryptexes/Rosetta",
+    "System/Library/dyld",
+];
+
+struct Entry {
+    kind: char,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    /// the extracted file
+    src: PathBuf,
+    target: String,
+}
+
+fn unesc(s: &str) -> String {
+    s.replace("\\n", "\n").replace("\\t", "\t")
+}
+
+/// Reads one part's TSV into `out` under root-relative names. `prefix` selects and strips (the Data template).
+fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
+    let dir = inputs.join(part);
+    let tsv = inputs.join(format!("{part}.tsv"));
+    let text = fs::read_to_string(&tsv).with_context(|| format!("reading {}", tsv.display()))?;
+    for line in text.lines().skip(1) {
+        let c: Vec<&str> = line.split('\t').collect();
+        ensure!(c.len() >= 9, "{}: short row", tsv.display());
+        let path = unesc(c[0]);
+        let path = path.trim_start_matches('/');
+        let Some(rel) = map(path) else { continue };
+        if rel.is_empty() {
+            continue;
+        }
+        let kind = c[1].chars().next().context("empty type")?;
+        let target = unesc(c[8]);
+        // a hard link is its first name's content
+        let (kind, src) = match kind {
+            'h' => ('f', dir.join(target.trim_start_matches('/'))),
+            k => (k, dir.join(path)),
+        };
+        let e = Entry { kind, mode: u32::from_str_radix(c[2], 8)?, uid: c[3].parse()?, gid: c[4].parse()?, src, target };
+        out.insert(rel, e);
+    }
+    Ok(())
+}
+
+/// The root as build_root.py layers it: Data template, then the system volume, then the Rosetta cryptex.
+fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
+    let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
+    let mut out = BTreeMap::new();
+    read_part(inputs, "system", &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
+    read_part(inputs, "system", &mut out, |p| {
+        let top = p.split('/').next().unwrap_or(p);
+        let wanted = matches!(top, "System" | "usr" | "bin" | "sbin") || matches!(p, "etc" | "tmp" | "var" | ".file");
+        (wanted && !skipped(p)).then(|| p.to_string())
+    })?;
+    read_part(inputs, "cryptex-rosetta", &mut out, |p| (!p.starts_with("System/Library/dyld/aot_shared_cache")).then(|| p.to_string()))?;
+    Ok(out)
+}
+
+#[derive(PartialEq, Eq, Debug)]
+pub enum Slice {
+    /// not a Mach-O
+    No,
+    /// thin x86_64, or something else without an arm slice: copy as is
+    AsIs,
+    /// (offset, length) of the x86_64 slice in a fat file
+    X86(u64, u64),
+    ArmOnly,
+}
+
+const CPU_X86_64: u32 = 0x0100_0007;
+const CPU_ARM64: u32 = 0x0100_000C;
+
+/// What the first bytes of a file say about its architectures.
+pub fn slice_of(head: &[u8]) -> Slice {
+    if head.len() < 8 {
+        return Slice::No;
+    }
+    let be = |at: usize| head.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
+    let magic = be(0).unwrap();
+    // thin 64-bit, little endian on disk
+    if magic == 0xCFFA_EDFE {
+        let cpu = u32::from_le_bytes(head[4..8].try_into().unwrap());
+        return if cpu == CPU_ARM64 { Slice::ArmOnly } else { Slice::AsIs };
+    }
+    if magic == 0xCAFE_BABE || magic == 0xCAFE_BABF {
+        let n = be(4).unwrap();
+        // 0xCAFEBABE is also a Java class file, whose next word is a version number >= 45
+        if n == 0 || n > 20 {
+            return Slice::No;
+        }
+        let wide = magic == 0xCAFE_BABF;
+        let size = if wide { 32 } else { 20 };
+        let mut arm = false;
+        for i in 0..n as usize {
+            let at = 8 + i * size;
+            let Some(cpu) = be(at) else { return Slice::No };
+            if cpu == CPU_X86_64 {
+                let (off, len) = if wide {
+                    let q = |at: usize| (be(at).unwrap_or(0) as u64) << 32 | be(at + 4).unwrap_or(0) as u64;
+                    (q(at + 8), q(at + 16))
+                } else {
+                    (be(at + 8).unwrap_or(0) as u64, be(at + 12).unwrap_or(0) as u64)
+                };
+                return Slice::X86(off, len);
+            }
+            arm |= cpu & 0x00FF_FFFF == 12;
+        }
+        return if arm { Slice::ArmOnly } else { Slice::AsIs };
+    }
+    Slice::No
+}
+
+fn head_of(p: &Path) -> Result<Vec<u8>> {
+    let mut f = fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
+    let mut head = vec![0u8; 4096];
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    head.truncate(n);
+    Ok(head)
+}
+
+fn aot_list(mode: &str) -> HashSet<String> {
+    let lines = |s: &'static str| s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let mut out: HashSet<String> = HashSet::new();
+    if mode == "none" {
+        return out;
+    }
+    out.extend(lines(AOT_TARGETS).map(str::to_string));
+    if mode == "all" {
+        let keep: HashSet<&str> = lines(KEEP).filter_map(|l| l.split('\t').next()).collect();
+        for l in lines(STANDINS_A).chain(lines(STANDINS_B)) {
+            let Some((_, p)) = l.split_once(char::is_whitespace) else { continue };
+            let p = p.trim().trim_start_matches("./");
+            let p = p.strip_prefix(TEMPLATE).unwrap_or(p);
+            if !keep.contains(p) {
+                out.insert(p.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn flat(rel: &str) -> String {
+    rel.replace(['/', ' '], "_")
+}
+
+/// Builds every listed arm64-only binary with m27aot, several at a time. OUT/list.tsv names the ones that built;
+/// a build that already exists is kept, so an interrupted step resumes.
+pub fn aot(ctx: &Ctx, mode: &str, out: &Path) -> Result<()> {
+    fs::create_dir_all(out)?;
+    let all = layers(&ctx.out.join("inputs"))?;
+    let wanted = aot_list(mode);
+    let required: HashSet<String> = aot_list("minimal");
+    let mut queue = Vec::new();
+    for rel in &wanted {
+        let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
+        if slice_of(&head_of(&e.src)?) == Slice::ArmOnly || matches!(slice_of(&head_of(&e.src)?), Slice::X86(..)) && required.contains(rel) {
+            queue.push((rel.clone(), e.src.clone()));
+        }
+    }
+    queue.sort();
+    ev::log(format!("{} binaries to recompile", queue.len()));
+    let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
+    let rt = ctx.assets.join("rt");
+    let workers = (ctx.jobs / 2).max(1).min(queue.len().max(1));
+    let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let Some((rel, src)) = queue.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                let r = one(&tool, &rt, rel, src, out, ctx.jobs.div_ceil(workers));
+                let mut d = done.lock().unwrap();
+                d.0 += 1;
+                let n = d.0;
+                d.1.at(n, queue.len() as u64);
+                if let Err(e) = r {
+                    ev::warn(format!("m27aot: {rel}: {e:#}"));
+                    d.2.push(rel.clone());
+                }
+            });
+        }
+    });
+    let failed: HashSet<String> = done.into_inner().unwrap().2.into_iter().collect();
+    if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
+        bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
+    }
+    let mut list = fs::File::create(out.join("list.tsv"))?;
+    for (rel, _) in &queue {
+        if !failed.contains(rel) {
+            writeln!(list, "{rel}\t{}.x86", flat(rel))?;
+        }
+    }
+    ev::log(format!("{} recompiled, {} left out", queue.len() - failed.len(), failed.len()));
+    Ok(())
+}
+
+fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
+    let name = flat(rel);
+    let bin = out.join(format!("{name}.x86"));
+    if bin.exists() {
+        return Ok(());
+    }
+    let tmp = out.join(format!("{name}.x86.tmp"));
+    let work = out.join(format!("{name}.work"));
+    let _ = fs::remove_dir_all(&work);
+    let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
+    let mut cmd = Command::new(tool);
+    cmd.arg(src).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--jobs").arg(jobs.to_string()).arg("--portable").arg("--rt-objs").arg(rt);
+    if !ents.is_empty() {
+        let f = out.join(format!("{name}.ents"));
+        fs::write(&f, ents)?;
+        cmd.arg("--entitlements").arg(f);
+    }
+    let r = cmd.output().with_context(|| format!("running {}", tool.display()))?;
+    let log = out.join(format!("{name}.log"));
+    fs::write(&log, [&r.stdout[..], &r.stderr].concat())?;
+    let _ = fs::remove_dir_all(&work);
+    ensure!(r.status.success(), "exit {:?}: {}", r.status.code(), String::from_utf8_lossy(&r.stderr).lines().last().unwrap_or_default());
+    ensure!(matches!(slice_of(&head_of(&tmp)?), Slice::AsIs), "the output is not thin x86_64");
+    fs::rename(&tmp, &bin)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn symlink(target: &str, at: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+#[cfg(not(unix))]
+fn symlink(_target: &str, _at: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(unix)]
+fn set_mode(p: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // the owner must be able to read and replace it here; the manifest holds the real mode
+    fs::set_permissions(p, fs::Permissions::from_mode(mode | if p.is_dir() { 0o700 } else { 0o600 }))
+}
+#[cfg(not(unix))]
+fn set_mode(_p: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Writes the tree under `tree` and its ownership manifest `base`.
+pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Result<()> {
+    let mut all = layers(inputs)?;
+    let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
+    for d in MOUNT_POINTS {
+        if !all.get(d).is_some_and(|e| e.kind == 'd') {
+            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new() });
+        }
+    }
+    // the stock x86 caches stay out: the payload brings the patched ones
+    all.retain(|p, _| !p.starts_with("System/Library/dyld/dyld_shared_cache_x86_64"));
+    fs::create_dir_all(tree)?;
+    let mut manifest = std::io::BufWriter::new(fs::File::create(base)?);
+    let mut stats: HashMap<&str, u64> = HashMap::new();
+    let mut dir_modes = Vec::new();
+    let total = all.len() as u64;
+    let mut prog = ev::Progress::new("files");
+    // BTreeMap order: a folder comes before what is in it
+    for (i, (rel, e)) in all.iter().enumerate() {
+        prog.at(i as u64 + 1, total);
+        let dst = tree.join(rel);
+        if let Some(parent) = dst.parent() {
+            if !parent.is_dir() {
+                fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            }
+        }
+        match e.kind {
+            'd' => {
+                if !dst.is_dir() {
+                    fs::create_dir(&dst).with_context(|| format!("creating {}", dst.display()))?;
+                }
+                dir_modes.push((dst.clone(), e.mode));
+            }
+            'l' => symlink(&e.target, &dst).with_context(|| format!("linking {}", dst.display()))?,
+            'f' => {
+                let head = head_of(&e.src)?;
+                match slice_of(&head) {
+                    Slice::ArmOnly => {
+                        *stats.entry(if rebuilt.contains(rel) { "recompiled" } else { "dropped" }).or_default() += 1;
+                        // root-apply installs the recompiled ones
+                        continue;
+                    }
+                    Slice::X86(off, len) => {
+                        let data = fs::read(&e.src)?;
+                        let (off, len) = (off as usize, len as usize);
+                        let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
+                        fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
+                        *stats.entry("thinned").or_default() += 1;
+                    }
+                    Slice::No | Slice::AsIs => {
+                        // a hard link costs no space; fall back where the file system refuses
+                        if fs::hard_link(&e.src, &dst).is_err() {
+                            fs::copy(&e.src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
+                        }
+                        *stats.entry("copied").or_default() += 1;
+                    }
+                }
+                set_mode(&dst, e.mode)?;
+            }
+            _ => continue,
+        }
+        serde_json::to_writer(&mut manifest, &serde_json::json!({"path": format!("/{rel}"), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": 0}))?;
+        manifest.write_all(b"\n")?;
+    }
+    // last, so that a read-only folder does not stop its own content
+    for (d, mode) in dir_modes.iter().rev() {
+        set_mode(d, *mode)?;
+    }
+    manifest.flush()?;
+    ev::log(format!("root: {stats:?}"));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slices() {
+        let fat = |cpus: &[u32]| {
+            let mut v = 0xCAFE_BABEu32.to_be_bytes().to_vec();
+            v.extend((cpus.len() as u32).to_be_bytes());
+            for (i, c) in cpus.iter().enumerate() {
+                for w in [*c, 0, 0x4000 * (i as u32 + 1), 100, 14] {
+                    v.extend(w.to_be_bytes());
+                }
+            }
+            v
+        };
+        assert_eq!(slice_of(&fat(&[CPU_X86_64, CPU_ARM64])), Slice::X86(0x4000, 100));
+        assert_eq!(slice_of(&fat(&[CPU_ARM64, CPU_ARM64])), Slice::ArmOnly);
+        assert_eq!(slice_of(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 61]), Slice::No);
+        assert_eq!(slice_of(&[0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1]), Slice::ArmOnly);
+        assert_eq!(slice_of(&[0xCF, 0xFA, 0xED, 0xFE, 7, 0, 0, 1]), Slice::AsIs);
+        assert_eq!(slice_of(b"#!/bin/sh\n"), Slice::No);
+    }
+
+    #[test]
+    fn aot_lists() {
+        assert!(aot_list("minimal").contains("System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"));
+        assert!(aot_list("all").len() > 900);
+        assert!(!aot_list("all").contains("usr/bin/shortcuts"));
+        assert!(aot_list("none").is_empty());
+    }
+}

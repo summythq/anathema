@@ -137,7 +137,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     a.go()?;
     let n = a.t.write_manifest(&o.manifest)?;
-    println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
+    eprintln!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
     Ok(())
 }
 
@@ -155,7 +155,7 @@ struct Applier {
 }
 
 fn say(s: &str) {
-    println!("{s}");
+    eprintln!("{s}");
 }
 
 fn rel(p: &str) -> &str {

@@ -82,6 +82,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "anathema-core"
+version = "0.1.0"
+dependencies = [
+ "anathema-kc",
+ "anathema-media",
+ "anathema-rootapply",
+ "anathema-setup",
+ "anyhow",
+ "flate2",
+ "getrandom 0.2.17",
+ "hmac",
+ "plist",
+ "serde_json",
+ "sha1",
+ "sha2",
+]
+
+[[package]]
 name = "anathema-hwcheck"
 version = "0.1.0"
 dependencies = [

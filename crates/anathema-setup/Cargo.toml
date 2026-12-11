@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "anathema-setup"
 path = "src/main.rs"
+required-features = ["gui"]
 
 [[bin]]
 name = "anathema-esp"
@@ -20,7 +21,11 @@ path = "src/bin/esp.rs"
 [dependencies]
 anathema-kc = { path = "../anathema-kc" }
 anathema-media = { path = "../anathema-media" }
-eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"], optional = true }
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe"]
 
 [dependencies.windows-sys]
 version = "0.61"

@@ -1,0 +1,352 @@
+//! The install payload `root-apply` consumes (port of pipeline/50-payload.sh, gen_cache.py, resign_cache.py,
+//! gen_credentials.py and gen_wallpaper_index.py).
+
+use crate::ev;
+use anyhow::{bail, ensure, Context, Result};
+use hmac::{Hmac, Mac};
+use plist::{Dictionary, Value};
+use sha2::{Digest, Sha256, Sha512};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+const MAIN: &str = "System/Library/dyld/dyld_shared_cache_x86_64";
+const DRIVERKIT: &str = "System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64";
+
+struct Patch {
+    /// suffix on the main cache ("" or ".06")
+    file: &'static str,
+    at: u64,
+    old: &'static [u8],
+    new: &'static [u8],
+    what: &'static str,
+}
+
+macro_rules! patch {
+    ($file:expr, $at:expr, $old:expr, $new:expr, $what:expr) => {
+        Patch { file: $file, at: $at, old: &$old, new: &$new, what: $what }
+    };
+}
+
+/// 27.3 26C5056a, from gen_cache.py (INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md).
+const PATCHES: [Patch; 12] = [
+    patch!("", 127250272, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
+    patch!("", 127477335, [0x74, 0x0a], [0x90, 0x90], "fix42 MetalDevice assert"),
+    patch!("", 96363027, [0xe8, 0xc0, 0x30, 0xfa, 0xff], [0x0f, 0x1f, 0x44, 0x00, 0x00], "fix43 SkyLight display-state header decode"),
+    patch!("", 96365144, [0x05], [0x7f], "fix45 mode gate"),
+    patch!("", 96366544, [0x04], [0x7f], "fix45 record gate"),
+    patch!("", 287514501, [0x0f, 0x84, 0x7b, 0x0f, 0x00, 0x00], [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00], "fix63 ogl prepare_layers_roi assert"),
+    patch!(".06", 545962601, [0x74, 0x1c], [0xeb, 0x1c], "fix273m libsecinit skip AppSandbox"),
+    patch!("", 355387396, [0x55, 0x48, 0x89, 0xe5], [0x31, 0xc0, 0xc3, 0x90], "fix273m sandbox_init_with_parameters -> 0"),
+    patch!("", 355398258, [0x55, 0x48, 0x89, 0xe5], [0x31, 0xc0, 0xc3, 0x90], "fix273m sandbox_apply_bytecode -> 0"),
+    patch!("", 239446580, [0x55], [0xc3], "fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret"),
+    patch!("", 133792766, [0x75, 0x10], [0xeb, 0x10], "fix273y libxpc _xpc_objc_main sandbox_check trap skipped"),
+    patch!("", 99416983, [0x74, 0x2e], [0xeb, 0x2e], "fix273cs SkyLight XSecureCursorPositionTakeAssertion refused"),
+];
+
+fn caches() -> Vec<String> {
+    let mut v = vec![MAIN.to_string()];
+    v.extend((1..=6).map(|i| format!("{MAIN}.0{i}")));
+    v.push(DRIVERKIT.to_string());
+    v.push(format!("{DRIVERKIT}.symbols"));
+    v
+}
+
+/// Copies the cache, applies the patches that belong to it and re-signs it.
+fn cache(src: &Path, dst: &Path, rel: &str) -> Result<()> {
+    fs::create_dir_all(dst.parent().context("no parent")?)?;
+    fs::copy(src, dst).with_context(|| format!("copying {}", src.display()))?;
+    let mut perms = fs::metadata(dst)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(dst, perms)?;
+    let mut f = OpenOptions::new().read(true).write(true).open(dst)?;
+    for p in PATCHES.iter().filter(|p| format!("{MAIN}{}", p.file) == rel) {
+        let mut have = vec![0u8; p.old.len()];
+        f.seek(SeekFrom::Start(p.at))?;
+        f.read_exact(&mut have)?;
+        if have == p.new {
+            continue;
+        }
+        ensure!(have == p.old, "{rel}+{}: unexpected bytes ({}); this is not the 27.3 26C5056a cache", p.at, p.what);
+        f.seek(SeekFrom::Start(p.at))?;
+        f.write_all(p.new)?;
+    }
+    resign(&mut f).with_context(|| format!("signing {rel}"))
+}
+
+fn be32(b: &[u8], at: usize) -> Result<u32> {
+    Ok(u32::from_be_bytes(b.get(at..at + 4).context("signature blob is cut short")?.try_into()?))
+}
+
+/// Replaces the 16 KiB-page ad hoc code directory with a 4 KiB-page one (the x86_64 kernel rejects the former).
+fn resign(f: &mut fs::File) -> Result<()> {
+    const PAGE: u64 = 4096;
+    let mut header = vec![0u8; 0x1000];
+    f.seek(SeekFrom::Start(0))?;
+    f.read_exact(&mut header)?;
+    let q = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    let (sig_off, sig_size) = (q(0x28), q(0x30));
+    ensure!(sig_size > 12 && sig_size < 64 << 20, "implausible code signature size {sig_size}");
+    let mut sb = vec![0u8; sig_size as usize];
+    f.seek(SeekFrom::Start(sig_off))?;
+    f.read_exact(&mut sb)?;
+    ensure!(be32(&sb, 0)? == 0xFADE_0CC0, "no embedded signature");
+    let mut cd = None;
+    let mut other: Vec<(u32, Vec<u8>)> = Vec::new();
+    for i in 0..be32(&sb, 8)? as usize {
+        let (slot, off) = (be32(&sb, 12 + 8 * i)?, be32(&sb, 16 + 8 * i)? as usize);
+        let len = be32(&sb, off + 4)? as usize;
+        let blob = sb.get(off..off + len).context("blob runs past the signature")?.to_vec();
+        if slot == 0 {
+            cd = Some(blob);
+        } else {
+            other.push((slot, blob));
+        }
+    }
+    let cd = cd.context("no code directory")?;
+    let hash_off = be32(&cd, 16)? as usize;
+    let limit = be32(&cd, 32)? as u64;
+    ensure!(cd[36] == 32 && cd[37] == 2, "the code directory is not sha256");
+    ensure!(limit == sig_off, "code limit {limit} is not the signature offset {sig_off}");
+    let pages = limit.div_ceil(PAGE);
+    let mut head = cd[..hash_off].to_vec();
+    let cd_len = hash_off as u64 + pages * 32;
+    let count = 1 + other.len();
+    let sb_len = 12 + 8 * count as u64 + cd_len + other.iter().map(|(_, b)| b.len() as u64).sum::<u64>();
+    let padded = sb_len.div_ceil(16384) * 16384;
+    // page 0 holds the header, so it is hashed with the size already in place
+    header[0x30..0x38].copy_from_slice(&padded.to_le_bytes());
+    let mut hashes = Vec::with_capacity((pages * 32) as usize);
+    let mut buf = vec![0u8; 1 << 20];
+    f.seek(SeekFrom::Start(0))?;
+    let mut done = 0;
+    while done < limit {
+        let n = (limit - done).min(buf.len() as u64) as usize;
+        f.read_exact(&mut buf[..n])?;
+        if done == 0 {
+            let h = n.min(header.len());
+            buf[..h].copy_from_slice(&header[..h]);
+        }
+        for page in buf[..n].chunks(PAGE as usize) {
+            hashes.extend_from_slice(&Sha256::digest(page));
+        }
+        done += n as u64;
+    }
+    head[4..8].copy_from_slice(&(cd_len as u32).to_be_bytes());
+    head[28..32].copy_from_slice(&(pages as u32).to_be_bytes());
+    head[39] = 12;
+    head.extend(hashes);
+    let mut index = Vec::new();
+    let mut body = Vec::new();
+    let start = 12 + 8 * count as u32;
+    for (slot, blob) in std::iter::once((0u32, &head)).chain(other.iter().map(|(s, b)| (*s, b))) {
+        index.extend_from_slice(&slot.to_be_bytes());
+        index.extend_from_slice(&(start + body.len() as u32).to_be_bytes());
+        body.extend_from_slice(blob);
+    }
+    let mut out = Vec::with_capacity(padded as usize);
+    for w in [0xFADE_0CC0u32, sb_len as u32, count as u32] {
+        out.extend_from_slice(&w.to_be_bytes());
+    }
+    out.extend(index);
+    out.extend(body);
+    ensure!(out.len() as u64 == sb_len, "signature length mismatch");
+    out.resize(padded as usize, 0);
+    f.seek(SeekFrom::Start(sig_off))?;
+    f.write_all(&out)?;
+    f.seek(SeekFrom::Start(0x30))?;
+    f.write_all(&padded.to_le_bytes())?;
+    Ok(())
+}
+
+const KC_KEY: [u8; 11] = [0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F];
+const ITERATIONS: u32 = 45454;
+
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::getrandom(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+    Ok(b)
+}
+
+fn kcpassword(pw: &[u8]) -> Vec<u8> {
+    let mut d = pw.to_vec();
+    d.push(0);
+    while d.len() % 12 != 0 {
+        d.push(0);
+    }
+    d.iter().enumerate().map(|(i, b)| b ^ KC_KEY[i % KC_KEY.len()]).collect()
+}
+
+fn pbkdf2_sha512(pw: &[u8], salt: &[u8], rounds: u32, len: usize) -> Vec<u8> {
+    let key = Hmac::<Sha512>::new_from_slice(pw).expect("any key length");
+    let mut out = Vec::with_capacity(len + 64);
+    for block in 1u32.. {
+        let mut m = key.clone();
+        m.update(salt);
+        m.update(&block.to_be_bytes());
+        let mut u = m.finalize().into_bytes();
+        let mut t = u;
+        for _ in 1..rounds {
+            let mut m = key.clone();
+            m.update(&u);
+            u = m.finalize().into_bytes();
+            t.iter_mut().zip(&u).for_each(|(a, b)| *a ^= b);
+        }
+        out.extend_from_slice(&t);
+        if out.len() >= len {
+            break;
+        }
+    }
+    out.truncate(len);
+    out
+}
+
+fn bplist(v: &Value) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    v.to_writer_binary(&mut out)?;
+    Ok(out)
+}
+
+fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
+    Value::Dictionary(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Dictionary>())
+}
+
+/// Writes the login user's credentials. The password goes into `login` (mode 600) for the user to read; it is kept
+/// across rebuilds.
+fn credentials(dir: &Path, user: &str, login: &Path) -> Result<()> {
+    let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        bail!("the user name must be ascii letters, digits or _, starting with a letter");
+    }
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let kept = fs::read_to_string(login).ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("password: ").map(str::to_string)));
+    let pw = match kept {
+        Some(p) => p,
+        None => {
+            // rejection sampling, so every letter is equally likely
+            let mut p = String::new();
+            while p.len() < 16 {
+                let [b] = random::<1>()?;
+                if (b as usize) < 256 / ALPHABET.len() * ALPHABET.len() {
+                    p.push(ALPHABET[b as usize % ALPHABET.len()] as char);
+                }
+            }
+            p
+        }
+    };
+    let salt = random::<32>()?;
+    let shadow = dict([(
+        "SALTED-SHA512-PBKDF2",
+        dict([
+            ("entropy", Value::Data(pbkdf2_sha512(pw.as_bytes(), &salt, ITERATIONS, 128))),
+            ("iterations", Value::Integer((ITERATIONS as u64).into())),
+            ("salt", Value::Data(salt.to_vec())),
+        ]),
+    )]);
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("user"), format!("{user}\n"))?;
+    fs::write(dir.join("shd.b64"), base64(&bplist(&shadow)?))?;
+    fs::write(dir.join("kcpassword"), kcpassword(pw.as_bytes()))?;
+    let mut o = OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(login)?.write_all(format!("user: {user}\npassword: {pw}\n").as_bytes())?;
+    Ok(())
+}
+
+fn base64(d: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in d.chunks(3) {
+        let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            s.push(if i <= c.len() { T[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    s
+}
+
+/// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
+fn wallpaper_index() -> Result<Vec<u8>> {
+    const PICTURE: &str = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg";
+    let s = |v: &str| Value::String(v.into());
+    let color = Value::Array([0.2549019607843137, 0.4117647058823529, 0.6666666666666666, 1.0].map(Value::Real).to_vec());
+    let config = bplist(&dict([
+        ("placement", Value::Integer(4u64.into())),
+        ("backgroundColor", dict([("components", color), ("colorSpace", Value::Data(bplist(&s("kCGColorSpaceGenericRGB"))?))])),
+    ]))?;
+    let options = bplist(&dict([("values", dict([("placement", dict([("picker", dict([("_0", dict([("id", s("FillScreen"))]))]))]))]))]))?;
+    // 2026-12-06 22:00 UTC
+    let when = Value::Date((std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_594_400)).into());
+    let content = || {
+        dict([
+            (
+                "Linked",
+                dict([
+                    (
+                        "Content",
+                        dict([
+                            (
+                                "Choices",
+                                Value::Array(vec![dict([
+                                    ("Configuration", Value::Data(config.clone())),
+                                    ("Files", Value::Array(vec![dict([("relative", s(PICTURE))])])),
+                                    ("Provider", s("com.apple.wallpaper.extension.image")),
+                                ])]),
+                            ),
+                            ("EncodedOptionValues", Value::Data(options.clone())),
+                            ("Shuffle", s("$null")),
+                        ]),
+                    ),
+                    ("LastSet", when.clone()),
+                    ("LastUse", when.clone()),
+                ]),
+            ),
+            ("Type", s("linked")),
+        ])
+    };
+    bplist(&dict([("AllSpacesAndDisplays", content()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content())]))
+}
+
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, user: &str, login: &Path) -> Result<()> {
+    let _ = fs::remove_dir_all(out);
+    fs::create_dir_all(out)?;
+    credentials(&out.join("creds"), user, login)?;
+    let rosetta = inputs.join("cryptex-rosetta");
+    for rel in caches() {
+        ev::log(format!("dyld cache: {rel}"));
+        cache(&rosetta.join(&rel), &out.join("cache").join(&rel), &rel)?;
+    }
+    // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
+    let aot = out.join("aot");
+    fs::create_dir_all(&aot)?;
+    let list = fs::read_to_string(aot_dir.join("list.tsv"))?;
+    for line in list.lines() {
+        let (_, file) = line.split_once('\t').context("list.tsv line without a tab")?;
+        let (from, to) = (aot_dir.join(file), aot.join(file));
+        if fs::hard_link(&from, &to).is_err() {
+            fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+        }
+    }
+    fs::write(aot.join("list.tsv"), list)?;
+    fs::write(out.join("Index.plist"), wallpaper_index()?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_match_python() {
+        // gen_credentials.py: kcpassword(b"hunter2") and hashlib.pbkdf2_hmac('sha512', b"password", b"salt", 2, 64)
+        assert_eq!(kcpassword(b"hunter2").len(), 12);
+        assert_eq!(kcpassword(b"hunter2")[0], b'h' ^ 0x7D);
+        assert_eq!(&pbkdf2_sha512(b"password", b"salt", 2, 64)[..8], &[0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert!(wallpaper_index().unwrap().starts_with(b"bplist00"));
+    }
+}
