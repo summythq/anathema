@@ -55,35 +55,11 @@ The full live status table and the progress log are in [PROGRESS.md](PROGRESS.md
 Apple ships no Intel build of macOS 27, so there is no ready-made x86_64 root to boot. We assemble one:
 
 * **x86_64 code that exists.** The Rosetta cryptex on a 27.3 Mac carries an x86_64 dyld shared cache for macOS 27. It is re-signed with 4 KiB pages, since x86 kernels reject 16 KiB pages. Every other file that still carries x86_64 code is thinned out of the 27.3 install.
-* **Tahoe stand-ins.** About 600 of 27's programs are arm64-only. Where possible the Tahoe (26.x) x86_64 build of the same program stands in, with imports 27 dropped marked weak.
+* **No Tahoe stand-ins.** About 1,000 of 27's programs are arm64-only. They used to be replaced by Tahoe (26.x) x86_64 builds. That is being removed: m27aot now recompiles all of them from 27's own code, and no Tahoe binary is allowed in the root.
 * **A static recompiler for what is left.** Where no x86_64 build exists at all (Dock, Finder, SystemUIServer, WallpaperAgent, WindowManager), a recompiler lifts the arm64e executable to x86_64 ahead of time and links it against a small runtime. The 27.3 desktop above runs on those. Bugs in this layer are what the current work is about (struct returns through `x8`, thread-local descriptors, floating-point structs).
 * **Patches for a PC.** A handful of cache and daemon patches stop things that trap on this VM: the app-sandbox, `tccd`, a few user-account updaters that wait forever on services that are not there.
 
-Everything that rebuilds this root reads Apple's files from the Mac running it. **The repo contains no Apple software.** This work lives on branches that have not landed on `main` yet: `m27-userspace` is pushed, the 27.3 port and the recompiler are still local. Notes are in `tools/m27/` on those branches.
-
-### Open blockers
-
-* **Slow Dock.** Every icon request blocks for 50 to 70 seconds because the icon-services store is missing.
-* **Real hardware.** On the Ryzen 5 5500 + RTX 3050 box (27.2, NullMoth's NVIDIA framebuffer with `nvaccel=0`) WindowServer now starts, runs about 90 seconds and exits before the desktop draws. It looks like a race with the NVRM display handoff, which completes just after WindowServer gives up. Nobody has tried 27.3 there yet. On the Dell OptiPlex 9020 (27.3) the kernel panics in `pmap_recycle_page` about 32 s in, under investigation. An HP ProDesk with an i5-9500T (27.2.1) starts the kernel with the loader fixes from [#45](https://github.com/summythq/anathema/pull/45), credited to 0xfel1x, and stops at "Still waiting for root device" because its stick has no root system yet.
-* **No GPU.** Software drawing only. The NVIDIA driver by NullMoth (RTX 20/30/40/50, separate noncommercial license) is being wired in for real hardware.
-
-### Working
-
-* 🥾 **Own UEFI loader** (`crates/anathema-xboot`) starts the macOS 27 Intel kernel (`xnu-13432.61.2` on 27.3, `xnu-13432.41.4` on 27.2) from a USB stick: memory map, device tree, boot args, patches, and the UEFI framebuffer for on-screen boot text.
-* 🧩 **Kext collection built by us** (`tools/kcbuild.py` and `crates/anathema-kc`): links Apple's Intel kexts from the Tahoe and macOS 27 KDKs into one block the kernel loads. Storage (AHCI, NVMe, USB mass storage), USB, ACPI, APFS/HFS+, tmpfs and filesystem compression.
-* 🍎 **Real userspace**: Apple's launchd, syslogd, bash, dyld and the real dyld shared cache run on the kernel. The commpage is mapped by a loader hook, and a stand-in Sandbox policy keeps launchd's service lookups working.
-* 🛟 **Apple's recovery environment** (the x86_64 BaseSystem, APFS) boots and stays up, and is what installs the 27 root onto the test disk.
-* 🖥️ **WindowServer** starts and stays up in QEMU, with two loader patches and Apple's generic framebuffer driver (`IONDRVSupport`) in the kext collection.
-* 🪪 **Code signing**: a kernel patch makes every process look signed, so containers and TCC work. AMFI is a stand-in.
-* 🧠 **CPUs**: Intel (Haswell to Cascade Lake in QEMU) and AMD (the loader detects it and patches CPU identification and timing; 4 cores in QEMU without `cpus=1`, one core on the real PC for now).
-* 💾 A `tools/` kit to build a GPT USB image: ESP with the loader, kernel and kexts, plus a root partition.
-
-### In progress
-
-* **A faster Dock**, **Spotlight** (no UI yet) and `say` (silent), then a normal-looking desktop.
-* **Moving more of the root off Tahoe stand-ins** onto native 27 binaries and recompiled ones.
-* **Getting the 27.3 userspace work onto `main`.**
-* **Real hardware tests** (`crates/anathema-setup` builds the `anathema-xboot` USB stick ESP on Windows).
+Everything that rebuilds this root reads Apple's files from the Mac running it. **The repo contains no Apple software.**
 
 ## How it works
 
