@@ -55,4 +55,6 @@ Worth doing before sound works in QEMU, but don't expect audio yet. The driver h
   `IOAudioEngineUserClient::externalMethod` requires `com.apple.private.audio.driver-host`. `coreaudiod` itself
   is fine (real x86_64 slice, entitlement present). Fix: `IOAudioFamily` is now in `gen_kext_overrides.py`, so
   its five lookups are answered "true" like the other shimmed families. That also lets any process open the
-  audio engine without the entitlement. Playback after the fix is not verified yet.
+  audio engine without the entitlement. Verified after the fix: `coreaudiod` now has an
+  `IOAudioEngineUserClient` on the engine. Playback still fails: `afplay` hangs, the engine is never started,
+  the QEMU wav stays empty. Next: sample `afplay` and `coreaudiod` while it hangs.
