@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discord
+    url: https://discord.gg/ZSQxYC8RT7
+    about: Questions, help and chat with the community
+  - name: Report a security vulnerability
+    url: https://github.com/summythq/anathema/security/advisories/new
+    about: Report security problems privately, not in a public issue
