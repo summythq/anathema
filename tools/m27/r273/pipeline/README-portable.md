@@ -207,3 +207,45 @@ third byte layout, so it will not match the Mac's old file either. Needs a VM bo
 5. Does diag.sh still run MiB 0 correctly with prep_target.sh sitting behind inst.sh at 512 KiB (inst.sh `exit 0`s
    before anything after it could be parsed, but diag.sh's reader is unseen).
 6. Boot the stick built on Linux (the reordered xkc.bin plist) against the installed target.
+
+## APFS image writer (no Mac needed for the target disk)
+
+`anathema-media apfs-mkimage` writes the r273 target disk from a directory tree and an ownership manifest, in pure
+Rust, on Linux or Windows. It replaces `diskutil eraseDisk APFS M27 GPT` plus a copy in the install helper. Format
+details and limits are in `crates/anathema-media/APFS-WRITER.md`.
+
+```
+anathema-media apfs-mkimage TREE MANIFEST OUT.img --uuid UUID [--size 34G] [--name M27]
+```
+
+- The output is a GPT disk with one Apple_APFS partition at 1 MiB, holding one case-insensitive volume named `M27`
+  (role none), the same shape `diskutil eraseDisk` makes. `--container-only 1` writes a bare container instead.
+- `--uuid` is the volume UUID. Pass the same value as `boot-uuid=` in the stick's `xargs.txt`. The command prints it on
+  stdout, so a random one can be captured with `UUID=$(anathema-media apfs-mkimage ...)`.
+- The manifest is JSON lines (`{"path","uid","gid","mode","flags"}`, plus optional type, link target, rdev, times and
+  base64 xattrs) or TSV `path<TAB>uid<TAB>gid<TAB>octal-mode`. Later lines win. Files with no manifest line get
+  root:wheel and the tree's mode. The tar manifest from the host-patch step is a valid base manifest.
+- A tree extracted on Linux loses BSD flags and xattrs. Put them in the manifest (`fl`, `x`), or extract with
+  `anathema-media apfs-export IMG TREE TREE.jsonl`, which writes a manifest with everything the reader sees.
+
+### How it was checked against the fix273 target (debian, 2026-12-10)
+
+1. `qemu-img convert -O raw fix273.target.qcow2 fix273.raw`, then
+   `anathema-media apfs-export fix273.raw tree tree.jsonl`: 187196 dirs, 254442 files, 17647 symlinks, 28.8 GB in
+   34 min.
+2. `anathema-media apfs-mkimage tree tree.jsonl apfsw.img --uuid 117AD55B-698C-4DC9-BD99-2B66D567A99E`
+   (the fix273 boot-uuid, so the fix273 stick is reused unchanged): 459285 inodes, 28.79 GB, 47 min, under
+   `ionice -c2 -n7 nice` with `TMPDIR=/mnt/MediaLibrary/m27pipe/tmp`.
+3. `qemu-img create -f qcow2 -b $PWD/tmp/apfsw/apfsw.img -F raw apfsw.target.qcow2`,
+   `cp fix273.stick.img apfsw.stick.img`, `./vm.sh boot apfsw 1500`.
+
+Result: the kernel logs `rooting via boot-uuid` and `AppleFileSystemDriver: publishing boot-uuid-media=disk2s1 (M27)`,
+loginwindow starts, and the run ends on the full Finder desktop with the menu bar and Dock (`shots/apfsw-boot/end.png`,
+same as `shots/fix273-boot/end.png`). The APFS messages in the serial log (no keybag, no root snapshot, no root hash)
+are the same six lines the fix273 boot prints, since neither volume is sealed. The first run, right after a host reboot,
+was still on the black screen before WindowServer when the 900 s limit hit. The second run reached the desktop at
+about 17.5 min against about 9 min for fix273, with another VM's run just before it. Use a 1500 s limit for this test.
+
+Also checked: `fsck_apfs -n` on macOS and linux-apfs `apfsck` pass on a 512 MB test image (3007 files, multi-level
+trees, hardlinks, a 64 MiB sparse file, a 50 KB resource fork, a fifo, a device node, SF_RESTRICTED), and an
+`apfs-export` of that image matches the source tree and manifest entry by entry.

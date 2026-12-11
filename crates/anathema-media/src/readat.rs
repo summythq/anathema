@@ -85,6 +85,20 @@ impl ReadAt for Section<'_> {
     }
 }
 
+pub struct Offset {
+    pub inner: Box<dyn ReadAt>,
+    pub base: u64,
+}
+
+impl ReadAt for Offset {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read_at(self.base + offset, buf)
+    }
+    fn len(&self) -> u64 {
+        self.inner.len().saturating_sub(self.base)
+    }
+}
+
 pub struct Cursor<'a> {
     pub inner: &'a dyn ReadAt,
     pub pos: u64,
