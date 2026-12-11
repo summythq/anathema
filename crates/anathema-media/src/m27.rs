@@ -5,7 +5,7 @@ use crate::kdk::{hfs::Hfs, udif::Udif, xar::Xar};
 use crate::readat::{FileAt, ReadAt};
 use crate::tahoe::OwnedSection;
 use crate::{aea, apfs, hash, http, manifest, plist, zip};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use sha2::Digest;
 use std::collections::HashMap;
 use std::io::Write;
@@ -791,25 +791,83 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
 }
 
 /// Turns an IPSW (local or http), an installer or one APFS image into plain directory trees under `out`.
+/// Installer member holding each cryptex, as a full RIDIFF10 image patch.
+const INSTALLER_CRYPTEX: &[(&str, &str)] = &[
+    ("cryptex-os", "AssetData/payloadv2/image_patches/cryptex-system-arm64e"),
+    ("cryptex-rosetta", "AssetData/payloadv2/image_patches/cryptex-system-rosetta"),
+];
+
+/// Every wanted part of an installer: the system volume from the Apple Archive payload, the
+/// cryptexes by applying their RIDIFF10 patches into `<work>/<part>.img` (read straight from the
+/// source, which may be remote) and walking the resulting APFS image.
+fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[String]) -> Result<(Vec<PartResult>, Option<String>, Option<String>)> {
+    for p in parts {
+        require_empty(&out.join(p))?;
+    }
+    let mut results = Vec::new();
+    let (mut build, mut version) = (None, None);
+    if parts.iter().any(|p| p == "system") {
+        let (r, b, v) = installer_system(src, out, opts)?;
+        results.push(r);
+        build = b;
+        version = v;
+    }
+    let wanted: Vec<&(&str, &str)> = INSTALLER_CRYPTEX.iter().filter(|(p, _)| parts.iter().any(|x| x == p)).collect();
+    if wanted.is_empty() {
+        return Ok((results, build, version));
+    }
+    let hfs = shared_support_hfs(src)?;
+    let (zname, zf) = asset_zip(&hfs)?;
+    let zip_file: Src = Arc::new(zf);
+    let z = zip::Zip::open(&*zip_file).with_context(|| format!("reading {zname}"))?;
+    std::fs::create_dir_all(work)?;
+    std::fs::create_dir_all(out)?;
+    for (part, member) in wanted {
+        let e = z.find(member).ok_or_else(|| anyhow!("{member}: not in {zname}"))?.clone();
+        ensure!(e.method == 0, "{member} is compressed in the zip (method {}), expected stored", e.method);
+        let patch = OwnedSection { inner: zip_file.clone(), start: z.data_offset(&e)?, size: e.csize };
+        let img = work.join(format!("{part}.img"));
+        let mut marker = img.as_os_str().to_owned();
+        marker.push(".done");
+        let marker = PathBuf::from(marker);
+        if marker.exists() && img.exists() {
+            eprintln!("{part}: reusing {}", img.display());
+        } else {
+            let _ = std::fs::remove_file(&marker);
+            eprintln!("{part}: applying {member} ({:.2} GB)", e.csize as f64 / 1e9);
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&img).with_context(|| format!("creating {}", img.display()))?;
+            let mut last = std::time::Instant::now();
+            let rep = crate::ridiff::apply(&patch, None, &mut f, &mut |a, b| {
+                if last.elapsed() > std::time::Duration::from_secs(2) {
+                    eprint!("\r{part}: {:5.1}%   ", a as f64 * 100.0 / b.max(1) as f64);
+                    last = std::time::Instant::now();
+                }
+            })
+            .with_context(|| format!("applying {member}"))?;
+            eprintln!();
+            if rep.digest_ok == Some(false) {
+                eprintln!("{part}: note: the image is not bit identical to Apple's (the LZBITMAP encoder differs); the file contents are checked by the APFS seal");
+            }
+            std::fs::write(&marker, b"")?;
+        }
+        let c = open_container(file_source(&img)?)?;
+        let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going)?;
+        results.push(PartResult { part: part.to_string(), comp: component(part).ok(), member: Some(member.to_string()), volume, snapshot, rep });
+    }
+    Ok((results, build, version))
+}
+
 pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
     let work = opts.work.clone().unwrap_or_else(|| out.join(".work"));
-    let installer = || -> Result<()> {
-        let bad: Vec<&String> = opts.parts.iter().filter(|p| *p != "system").collect();
+    let installer_parts = || -> Result<Vec<String>> {
         for p in &opts.parts {
             component(p)?;
         }
-        if !bad.is_empty() {
-            bail!("installer sources carry the cryptexes ({}) as RIDIFF10 image patches, which m27-extract does not apply yet; only --parts system works from an installer, use the IPSW for the cryptexes", bad.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", "));
-        }
-        if opts.parts.is_empty() {
-            eprintln!("installer source: extracting only the system part (the cryptexes need RIDIFF10 patches, not supported yet)");
-        }
-        Ok(())
+        Ok(if opts.parts.is_empty() { PARTS.iter().map(|(p, _)| p.to_string()).collect() } else { opts.parts.clone() })
     };
     if Path::new(src).is_dir() {
-        installer()?;
-        let (r, build, version) = installer_system(src, out, opts)?;
-        return finish(src, out, vec![r], build, version);
+        let (results, build, version) = installer(src, out, &work, opts, &installer_parts()?)?;
+        return finish(src, out, results, build, version);
     }
     let s = open_any(src)?;
     let mut magic = [0u8; 36];
@@ -828,9 +886,8 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
     let parts = if opts.parts.is_empty() { all } else { opts.parts.clone() };
 
     if &magic[..4] == b"xar!" || is_udif {
-        installer()?;
-        let (r, b, v) = installer_system(src, out, opts)?;
-        results.push(r);
+        let (r, b, v) = installer(src, out, &work, opts, &installer_parts()?)?;
+        results = r;
         build = b;
         version = v;
     } else if &magic[..4] == b"AEA1" || &magic[32..36] == b"NXSB" {

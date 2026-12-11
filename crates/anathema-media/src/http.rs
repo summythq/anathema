@@ -120,6 +120,15 @@ impl ReadAt for Remote {
         if offset >= self.head.len || buf.is_empty() {
             return Ok(0);
         }
+        if buf.len() >= (1 << 20) {
+            // Big sequential reads go straight through: caching them only costs memory.
+            let want = (buf.len() as u64).min(32 << 20).min(self.head.len - offset);
+            let data = fetch_range(&self.client, &self.url, offset, offset + want - 1, self.head.etag.as_deref())
+                .map_err(|e| io::Error::other(format!("{e:#}")))?;
+            let n = data.len().min(buf.len());
+            buf[..n].copy_from_slice(&data[..n]);
+            return Ok(n);
+        }
         let mut cs = self.chunks.lock().unwrap();
         let hit = cs.iter().position(|c| offset >= c.start && offset < c.start + c.data.len() as u64);
         let i = match hit {
