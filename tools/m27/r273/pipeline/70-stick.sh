@@ -163,6 +163,15 @@ fi
 # AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
 # only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
 # not linked at all (NO_TAHOE.md). apfs and IOUSBHostFamily still list two of them as libraries: --drop-lib.
+# the platform driver: 27.3 has no x86 AppleACPIPlatform/APIC/RTC, ours replaces them (kext/AnathemaACPIPlatform,
+# with Intel's ACPICA under its BSD licence, see THIRD_PARTY.md)
+log "AnathemaACPIPlatform"
+rm -rf "$S/acpi_src"
+cp -R "$M27T/kext/AnathemaACPIPlatform" "$S/acpi_src"
+(cd "$S/acpi_src" && bash ./build.sh) >"$S/acpi_build.log" 2>&1 || { grep -m10 error: "$S/acpi_build.log" >&2; die "AnathemaACPIPlatform build failed (log: $S/acpi_build.log)"; }
+cp -R "$S/acpi_src/AnathemaACPIPlatform.kext" "$S/ext_ana/"
+NET_ROOTS="$NET_ROOTS com.apple.iokit.IOACPIFamily net.summyt.anathema.acpi"
+
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
