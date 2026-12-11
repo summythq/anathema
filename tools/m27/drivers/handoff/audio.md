@@ -56,5 +56,9 @@ Worth doing before sound works in QEMU, but don't expect audio yet. The driver h
   is fine (real x86_64 slice, entitlement present). Fix: `IOAudioFamily` is now in `gen_kext_overrides.py`, so
   its five lookups are answered "true" like the other shimmed families. That also lets any process open the
   audio engine without the entitlement. Verified after the fix: `coreaudiod` now has an
-  `IOAudioEngineUserClient` on the engine. Playback still fails: `afplay` hangs, the engine is never started,
-  the QEMU wav stays empty. Next: sample `afplay` and `coreaudiod` while it hangs.
+  `IOAudioEngineUserClient` on the engine. (Playback then hung; see below.)
+
+**Sound works in QEMU (2026-12-11).** `afplay Ping.aiff` exited 0, the QEMU wav has the sound (peak 9698 vs 9716
+in the source; waveform correlation only about 0.7, so listen for glitches). The one play took 117 s for a 1.5 s
+sound: the long delay before the engine starts is unexplained. Do not `sample` a hung `afplay` in a test.
+Never run on real hardware.
