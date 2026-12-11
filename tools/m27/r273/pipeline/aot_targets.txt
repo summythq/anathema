@@ -1020,5 +1020,6 @@ System/Applications/Journal.app/Contents/MacOS/Journal
 System/Applications/Weather.app/Contents/MacOS/Weather
 System/Applications/Maps.app/Contents/MacOS/Maps
 System/Applications/Freeform.app/Contents/MacOS/Freeform
-sbin/launchd
 System/Applications/Music.app/Contents/MacOS/Music
+
+# NOT YET: sbin/launchd. The m27aot build panics as pid 1 (NO_TAHOE.md), so launchd stays a stand-in until that is fixed.
