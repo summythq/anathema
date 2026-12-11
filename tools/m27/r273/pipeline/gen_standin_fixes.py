@@ -3,8 +3,6 @@
 
 usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
 
-  diskarbitrationd (fix88) the Tahoe diskarbitrationd with a 27-ordered MIG routine table
-                 (tools/m27/fixes/fix88-patch-da.py).
   ControlCenter  (fix273cc) the Tahoe ControlCenter, x86_64 slice, with the five imports 27.3's ControlCenter.framework
                  and ChronoUIServices dropped remapped to ones it still has (tools/m27/fixes/fix273cc-remap.py).
                  Weak NULL binds made it crash on launch, so no status items (clock, Control Center) were placed.
@@ -18,15 +16,6 @@ FIXES = os.path.normpath(os.path.join(HERE, '..', '..', 'fixes'))
 
 def run(*a, **k):
     return subprocess.run(list(a), check=True, **k)
-
-
-def diskarbitrationd(tahoe, out):
-    o = os.path.join(out, 'diskarbitrationd')
-    run(sys.executable, os.path.join(FIXES, 'fix88-patch-da.py'), os.path.join(tahoe, 'usr/libexec/diskarbitrationd'), o)
-    for junk in (o + '.ents.plist', o + '.o'):
-        if os.path.exists(junk):
-            os.remove(junk)
-    os.chmod(o, 0o755)
 
 
 def controlcenter(tahoe, out):
@@ -88,7 +77,6 @@ def rapportd(tahoe, out):
 def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    diskarbitrationd(tahoe, out)
     controlcenter(tahoe, out)
     nsurlsessiond(tahoe, out)
     parsecd(tahoe, out)

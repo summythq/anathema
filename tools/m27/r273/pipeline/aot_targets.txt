@@ -14,3 +14,5 @@ System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
 System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
 # NO_TAHOE 2: logind; fix74 (27 session entitlements on the Tahoe binary) gone, the build carries 27.3's own
 System/Library/CoreServices/logind
+# NO_TAHOE 3: diskarbitrationd; fix88 (27-ordered MIG routine table patched into the Tahoe binary) gone, 27.3's has it
+usr/libexec/diskarbitrationd

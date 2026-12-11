@@ -119,8 +119,7 @@ done
 say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist
 
-say "== fix88: diskarbitrationd (Tahoe) with a 27-ordered MIG routine table"
-inst $W/bin/diskarbitrationd $MP/usr/libexec/diskarbitrationd 755 root:wheel
+say "== Tahoe stand-ins patched on the host (gen_standin_fixes.py)"
 # fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before
 inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter 755 root:wheel
 # fix273ns / fix273pc: stand-ins that crash-looped on APIs 27.3 removed (gen_standin_fixes.py)
