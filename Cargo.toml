@@ -5,6 +5,7 @@ members = [
     "crates/anathema-hwcheck",
     "crates/anathema-kc",
     "crates/anathema-media",
+    "crates/anathema-rootapply",
     "crates/anathema-rt",
     "crates/anathema-setup",
     "crates/anathema-test",
