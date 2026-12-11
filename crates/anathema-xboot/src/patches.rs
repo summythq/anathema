@@ -327,6 +327,12 @@ pub const AMFI_STANDIN_PATCHES: &[Patch] = &[
         replace: &[0xeb, 0x21],
         why: "get_lockdown_mode_state: do not sleep until lockdown mode init is done. on x86 that init waits for the IONVRAM resource, there is no nvram driver here, so every caller (getifaddrs in mDNSResponder, so all name lookups) slept forever. the state stays 0 (off)",
     },
+    Patch {
+        va: 0xffffff80008300c7,
+        expect: &[0x75, 0x21],
+        replace: &[0xeb, 0x21],
+        why: "security.mac.lockdown_mode_state_public sysctl handler: the same wait, inlined. os_lockdown_mode_enabled() in launchd goes through it, so launchd blocked in __sysctl after early boot",
+    },
 ];
 
 // always applied: StartIOKitMatching() ends with getRegistryRoot()->adjustBusy(1), a busy count the kernel
