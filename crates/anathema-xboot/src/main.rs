@@ -22,20 +22,28 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
-        prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
-    use anathema_xboot::dt::build_device_tree;
+    use anathema_xboot::dt::{boot_uuid_arg, build_device_tree};
+    use anathema_xboot::tco;
+    use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, KBASE,
     };
+    use anathema_xboot::macho::find_symbols;
+    use anathema_xboot::report::{
+        after_call_tramp, checkpoint_site, checkpoint_tramp, prologue_len, reset_tramp, sanitize, tail_lines, CHECKPOINTS, HDR_COUNTS, HDR_HOOKED,
+        HDR_RING, HDR_SEQ, HDR_TRAMPS, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
+    };
+    use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
+        apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
-        AMD_SITE_PA, CP2_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
-        CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, NECP_PATCHES, LOG_PA,
+        AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
+        CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, NECP_PATCHES, LOG_PA,
         MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
     };
     use core::arch::asm;
@@ -72,6 +80,31 @@ mod uefi_app {
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
         let len = core::ptr::read_unaligned((at + 4) as *const u32) as usize;
         core::slice::from_raw_parts(at as *const u8, len.min(0x40_0000))
+    }
+
+    // the first ACPI table with this signature, through the 2.0 root pointer in the uefi configuration table
+    fn acpi_find(sig: &[u8; 4]) -> Option<&'static [u8]> {
+        const ACPI20: [u8; 16] = [
+            0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81,
+        ];
+        let st = uefi::table::system_table_raw()?;
+        unsafe {
+            let src = st.as_ptr() as *const u8;
+            let n = core::ptr::read_unaligned(src.add(104) as *const u64) as usize;
+            let cfg = core::ptr::read_unaligned(src.add(112) as *const u64) as *const u8;
+            let rsdp = (0..n.min(64))
+                .map(|i| cfg.add(i * 24))
+                .find(|e| core::slice::from_raw_parts(*e, 16) == ACPI20)
+                .map(|e| core::ptr::read_unaligned(e.add(16) as *const u64))?;
+            if *((rsdp + 15) as *const u8) < 2 {
+                return None;
+            }
+            let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
+            xsdt.get(36..)?
+                .chunks_exact(8)
+                .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
+                .find(|t| &t[..4] == sig)
+        }
     }
 
     // b550/a520 firmware declares cpus only as ACPI0007 devices under \_SB.PLTF, macos needs Processor objects.
@@ -161,7 +194,36 @@ mod uefi_app {
         }
     }
 
-    fn device_tree() -> Vec<u8> {
+    /// Local APIC timer speed at divide-by-1, counted against the tsc for 10 ms with the timer masked; the
+    /// firmware's own timer settings are put back. None in x2apic mode or with the apic off.
+    unsafe fn lapic_timer_hz(tsc_hz: u64) -> Option<u64> {
+        let (lo, hi): (u32, u32);
+        core::arch::asm!("rdmsr", in("ecx") 0x1bu32, out("eax") lo, out("edx") hi, options(nomem, nostack));
+        let base = lo as u64 | (hi as u64) << 32;
+        if base & (1 << 11) == 0 || base & (1 << 10) != 0 || tsc_hz == 0 {
+            return None;
+        }
+        let reg = |off: u64| ((base & !0xfff) + off) as *mut u32;
+        let (lvt, dcr, icr, ccr) = (reg(0x320), reg(0x3e0), reg(0x380), reg(0x390));
+        let _tpl = boot::raise_tpl(boot::Tpl::HIGH_LEVEL);
+        let (old_lvt, old_dcr, old_icr, old_ccr) =
+            (lvt.read_volatile(), dcr.read_volatile(), icr.read_volatile(), ccr.read_volatile());
+        lvt.write_volatile((old_lvt | 1 << 16) & !(3 << 17));
+        dcr.write_volatile(0xb);
+        icr.write_volatile(u32::MAX);
+        let t0 = core::arch::x86_64::_rdtsc();
+        while core::arch::x86_64::_rdtsc() - t0 < tsc_hz / 100 {}
+        let left = ccr.read_volatile();
+        let t1 = core::arch::x86_64::_rdtsc();
+        dcr.write_volatile(old_dcr);
+        lvt.write_volatile(old_lvt);
+        // periodic mode reloads from the initial count, one-shot goes on with what was left
+        icr.write_volatile(if old_lvt >> 17 & 3 == 1 { old_icr } else { old_ccr });
+        let counted = (u32::MAX - left) as u64;
+        (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
+    }
+
+    fn device_tree(boot_uuid: Option<&str>, fsb_hz: u64) -> Vec<u8> {
         let seed = random_seed();
         let (sa, sb) = unsafe { (rdrand64(), rdrand64()) };
         let mut sysid = [0u8; 16];
@@ -182,7 +244,7 @@ mod uefi_app {
                 }
             }
         }
-        build_device_tree(&seed, &sysid, &cfg_tables)
+        build_device_tree(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz)
     }
 
     static mut CP_STORE_VA: u64 = 0;
@@ -315,6 +377,18 @@ mod uefi_app {
                 com1(" (bytes differ)\n");
                 continue;
             }
+            // a cave must be empty padding: a blob built for another kernel (a 27.2.1 xmark.bin on a 27.3 stick) can
+            // have its site bytes match by chance while its cave now sits on real code or data, or on a stub the
+            // loader installed itself (boot186/187)
+            let room = core::slice::from_raw_parts(cave as *const u8, buf.len());
+            if room.iter().any(|&b| b != 0) {
+                com1("xmark: skipped site ");
+                com1_hex(site);
+                com1(" (cave ");
+                com1_hex(cave);
+                com1(" is not empty)\n");
+                continue;
+            }
             core::ptr::copy_nonoverlapping(buf.as_ptr(), cave as *mut u8, buf.len());
             let _ = patch_jmp_rel32(sp, &expect[..cmp_len], site, cave, slen);
         }
@@ -406,6 +480,48 @@ mod uefi_app {
         alloc::vec![0u8; 0x2000]
     }
 
+    /// PCI config through ports 0xcf8/0xcfc for the LPC bridge at 0:31:0, plus port and mmio access for the iTCO
+    struct LpcHw;
+    impl tco::Hw for LpcHw {
+        fn cfg_read32(&mut self, off: u16) -> u32 {
+            let addr = 0x8000_0000u32 | 31 << 11 | (off as u32 & 0xfc);
+            unsafe {
+                let v: u32;
+                asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") addr, options(nomem, nostack));
+                asm!("in eax, dx", out("eax") v, in("dx") 0xcfcu16, options(nomem, nostack));
+                v
+            }
+        }
+        fn io_read16(&mut self, port: u16) -> u16 {
+            let v: u16;
+            unsafe { asm!("in ax, dx", out("ax") v, in("dx") port, options(nomem, nostack)) };
+            v
+        }
+        fn io_write16(&mut self, port: u16, v: u16) {
+            unsafe { asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack)) };
+        }
+        fn io_read32(&mut self, port: u16) -> u32 {
+            let v: u32;
+            unsafe { asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack)) };
+            v
+        }
+        fn mmio_read32(&mut self, addr: u64) -> u32 {
+            unsafe { core::ptr::read_volatile(addr as *const u32) }
+        }
+        fn mmio_write32(&mut self, addr: u64, v: u32) {
+            unsafe { core::ptr::write_volatile(addr as *mut u32, v) }
+        }
+    }
+
+    static COM1_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    // the firmware's divisor can be anything (a few baud on a biostar a520), so set 115200 8n1 ourselves
+    fn com1_init() {
+        for (port, v) in [(0x3f9u16, 0u8), (0x3fb, 0x80), (0x3f8, 1), (0x3f9, 0), (0x3fb, 0x03), (0x3fa, 0xc7), (0x3fc, 0x03)] {
+            unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack)) };
+        }
+    }
+
     /// A 16550 at 0x3f8 keeps what is written to its scratch register; with no port the reads come back 0xff.
     fn com1_present() -> bool {
         [0x5au8, 0xa5].iter().all(|&v| unsafe {
@@ -417,12 +533,21 @@ mod uefi_app {
     }
 
     fn com1_byte(b: u8) {
+        if COM1_OFF.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         unsafe {
+            let mut tries = 0u32;
             loop {
                 let status: u8;
                 asm!("in al, dx", out("al") status, in("dx") 0x3fdu16, options(nomem, nostack));
                 if status & 0x20 != 0 {
                     break;
+                }
+                tries += 1;
+                if tries > 200_000 {
+                    COM1_OFF.store(true, core::sync::atomic::Ordering::Relaxed);
+                    return;
                 }
             }
             asm!("out dx, al", in("dx") 0x3f8u16, in("al") b, options(nomem, nostack));
@@ -494,6 +619,160 @@ mod uefi_app {
         f(bootargs as u64, entry as u64, pml4, gdtr)
     }
 
+    /// What the previous kernel run left in the log area (it survives a warm reset): the header page with the
+    /// reset hook id and checkpoint counters, and the three text buffers.
+    struct PrevRun {
+        hdr: Vec<u8>,
+        msgbuf: Vec<u8>,
+        panic: Vec<u8>,
+        kprintf: Vec<u8>,
+    }
+
+    impl PrevRun {
+        fn raw_log(&self) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(alloc::format!("== reset hook: {} (0 = none of ours) ==\n", self.hdr[16]).as_bytes());
+            out.extend_from_slice(b"== kernel log (msgbuf) ==\n");
+            out.extend_from_slice(&self.msgbuf);
+            out.extend_from_slice(b"\n== panic / debug buffer ==\n");
+            out.extend_from_slice(&self.panic);
+            out.extend_from_slice(b"\n== kprintf (serial) ==\n");
+            out.extend_from_slice(&self.kprintf);
+            out
+        }
+    }
+
+    fn cpu_summary() -> String {
+        // unsafe before rust 1.86, safe after: the wrapper builds on both
+        #[allow(unused_unsafe)]
+        let __cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
+        let mut brand = Vec::new();
+        for leaf in 0x8000_0002u32..=0x8000_0004 {
+            let r = __cpuid(leaf);
+            for v in [r.eax, r.ebx, r.ecx, r.edx] {
+                brand.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let brand: String = String::from_utf8_lossy(&brand).trim_matches(char::from(0)).trim().into();
+        let r1 = __cpuid(1);
+        let base = (r1.eax >> 8) & 0xf;
+        let family = base + if base == 0xf { (r1.eax >> 20) & 0xff } else { 0 };
+        let model = ((r1.eax >> 4) & 0xf) | if base >= 0x6 { ((r1.eax >> 16) & 0xf) << 4 } else { 0 };
+        alloc::format!(
+            "{} (family {:#x}, model {:#x}, stepping {}), x2apic {}, hypervisor {}",
+            brand,
+            family,
+            model,
+            r1.eax & 0xf,
+            if r1.ecx & (1 << 21) != 0 { "on" } else { "off (firmware or cpu)" },
+            if r1.ecx & (1 << 31) != 0 { "yes" } else { "no" },
+        )
+    }
+
+    /// The shareable report about the previous run, sanitized.
+    fn build_report(prev: &PrevRun, cp_status: &[&str], extra_names: &[String], reset_names: &[String], args: &str, fb_note: &str) -> String {
+        let mut r = String::new();
+        let rd32 = |o: u64| u32::from_le_bytes(prev.hdr[o as usize..o as usize + 4].try_into().unwrap());
+        let _ = writeln!(r, "# Anathema boot report");
+        let _ = writeln!(r, "Written by anathema-xboot {} at the start after the run it describes.", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(r, "Network hardware addresses and unique IDs are replaced, lines naming device numbers are dropped.\n");
+        let _ = writeln!(r, "## Machine");
+        let _ = writeln!(r, "cpu: {}", cpu_summary());
+        let _ = writeln!(r, "firmware: {} revision {:#x}, UEFI {}", uefi::system::firmware_vendor(), uefi::system::firmware_revision(), uefi::system::uefi_revision());
+        if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
+            let pages: u64 = mm.entries().filter(|e| matches!(e.ty.0, 1..=7)).map(|e| e.page_count).sum();
+            let _ = writeln!(r, "memory: {} MiB usable", pages * 4096 >> 20);
+        }
+        let _ = writeln!(r, "{}", fb_note);
+        let _ = writeln!(r, "boot args: {}\n", args);
+
+        let _ = writeln!(r, "## How the previous run ended");
+        let hook = prev.hdr[16] as usize;
+        match hook {
+            0 => {
+                let _ = writeln!(r, "No reset hook ran. The machine reset itself (often a triple fault: a fault while the");
+                let _ = writeln!(r, "kernel could not handle faults yet), or it hung and was switched off.");
+            }
+            n => {
+                let name = reset_names.get(n - 1).map(|s| s.as_str()).unwrap_or("unknown");
+                let why = if name.starts_with("xstop") { "a reset placed with xstop" } else { "the kernel panicked or halted; see the panic text" };
+                let _ = writeln!(r, "Reset hook {} ran: {} ({}).", n, name, why);
+            }
+        }
+
+        let seq = rd32(HDR_SEQ);
+        let ring: Vec<u8> = (0..RING_LEN.min(seq as u64))
+            .map(|k| prev.hdr[(HDR_RING + (seq as u64 - RING_LEN.min(seq as u64) + k) % RING_LEN) as usize])
+            .collect();
+        let name_of = |id: u8| {
+            let i = id as usize - 1;
+            CHECKPOINTS.get(i).copied().or_else(|| extra_names.get(i - CHECKPOINTS.len()).map(|s| s.as_str())).unwrap_or("?")
+        };
+        match ring.last() {
+            Some(&id) if id != 0 => {
+                let _ = writeln!(r, "Last checkpoint entered: {}", name_of(id));
+            }
+            _ => {
+                let _ = writeln!(r, "No checkpoint was entered.");
+            }
+        }
+        if !ring.is_empty() {
+            // runs of the same checkpoint collapse to "name xN"
+            let mut order: Vec<String> = Vec::new();
+            let mut run = (0u8, 0usize);
+            for &id in ring.iter().filter(|&&id| id != 0).chain(core::iter::once(&0)) {
+                if id == run.0 {
+                    run.1 += 1;
+                    continue;
+                }
+                if run.1 > 0 {
+                    order.push(if run.1 == 1 { String::from(name_of(run.0)) } else { alloc::format!("{} x{}", name_of(run.0), run.1) });
+                }
+                run = (id, 1);
+            }
+            let _ = writeln!(r, "Last {} checkpoint entries, oldest first: {}", ring.len(), order.join(" > "));
+        }
+        let _ = writeln!(r, "\n## Checkpoints (boot path, roughly in order)");
+        let names = CHECKPOINTS.iter().copied().chain(extra_names.iter().map(|s| s.as_str()));
+        for (i, name) in names.enumerate() {
+            let state = if prev.hdr[(HDR_HOOKED + i as u64) as usize] == 1 {
+                match rd32(HDR_COUNTS + 4 * i as u64) {
+                    0 => String::from("not reached"),
+                    n => alloc::format!("reached, {} time(s)", n),
+                }
+            } else {
+                alloc::format!("not hooked: {}", cp_status.get(i).copied().unwrap_or("?"))
+            };
+            let _ = writeln!(r, "- {}: {}", name, state);
+        }
+        // only the kernel's own text can carry machine identifiers; the lines above are the loader's
+        let text = |b: &[u8]| sanitize(&String::from_utf8_lossy(b));
+        let _ = writeln!(r, "\n## Panic text\n```\n{}\n```", text(&prev.panic).trim_end());
+        let _ = writeln!(r, "\n## kprintf, last 80 lines\n```\n{}\n```", tail_lines(&text(&prev.kprintf), 80).trim_end());
+        let _ = writeln!(r, "\n## Kernel log, last 80 lines\n```\n{}\n```", tail_lines(&text(&prev.msgbuf), 80).trim_end());
+        r
+    }
+
+    /// Must run before anything big is allocated over LOG_AREA_PA.
+    fn previous_run() -> Option<PrevRun> {
+        unsafe {
+            let bytes = |pa: u64, n: u64| core::slice::from_raw_parts(pa as *const u8, n as usize);
+            if bytes(LOG_AREA_PA, 8) != LOG_AREA_MAGIC {
+                return None;
+            }
+            let count = core::ptr::read_volatile((LOG_AREA_PA + 8) as *const u64);
+            // full ring: oldest byte is the next one to be written
+            let oldest = if count > LOG_SERIAL_LEN { (count % LOG_SERIAL_LEN) as usize } else { 0 };
+            Some(PrevRun {
+                hdr: bytes(LOG_AREA_PA, HDR_TRAMPS).to_vec(),
+                // shortcut: msgbuf read as not wrapped (512 KB ring, a boot writes far less), upgrade if logs get longer
+                msgbuf: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN, LOG_RING_LEN), 0),
+                panic: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN, LOG_PANIC_LEN), 0),
+                kprintf: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN + LOG_PANIC_LEN, LOG_SERIAL_LEN), oldest),
+            })
+        }
+    }
+
     fn fail(msg: &str) -> Status {
         println!("anathema-xboot: {}", msg);
         com1("anathema-xboot: ");
@@ -505,6 +784,7 @@ mod uefi_app {
 
     pub(super) fn run() -> Status {
         let _ = boot::set_watchdog_timer(0, 0x10000, None);
+        com1_init();
         println!("anathema-xboot: native x86_64 macOS kernel loader");
         let mut prev_trail = String::new();
         unsafe {
@@ -521,12 +801,20 @@ mod uefi_app {
             }
         }
         com1("anathema-xboot: start\n");
+        let prev = previous_run();
+        let prev_log = prev.as_ref().map(|p| p.raw_log()).unwrap_or_default();
+        println!("previous kernel log: {} bytes", prev_log.len());
 
         let fs_proto = match boot::get_image_file_system(boot::image_handle()) {
             Ok(p) => p,
             Err(_) => return fail("cannot open the boot file system"),
         };
         let mut fs = FileSystem::new(fs_proto);
+        let note: &[u8] = b"no kernel log from a previous run found in RAM\n";
+        let _ = fs.write(
+            cstr16!("\\anathema\\kernel-prev.log"),
+            if prev_log.is_empty() { note } else { &prev_log[..] },
+        );
         let kernel_file: Vec<u8> = match fs.read(cstr16!("\\anathema\\xkernel")) {
             Ok(d) => d,
             Err(_) => return fail("cannot read \\anathema\\xkernel"),
@@ -543,6 +831,7 @@ mod uefi_app {
         } else {
             args
         };
+        let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         let want_tsc_patch = fs.read(cstr16!("\\anathema\\xpatch-tsc")).is_ok();
         // "AuthenticAMD": the intel kernel needs its cpu identification patched on amd processors
         let is_amd = {
@@ -557,15 +846,25 @@ mod uefi_app {
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
+        let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
+        boot::stall(100_000);
+        let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
-            let t0 = unsafe { core::arch::x86_64::_rdtsc() };
-            boot::stall(100_000);
-            let t1 = unsafe { core::arch::x86_64::_rdtsc() };
-            let r = tsc_ratio_from_delta(t1 - t0);
-            println!("tsc: about {} MHz, ratio {}", (t1 - t0) / 100_000, r);
+            let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
+            println!("tsc: about {} MHz, ratio {}", (t_tsc1 - t_tsc0) / 100_000, r);
             r
         } else {
             0
+        };
+        // the kernel converts every apic timer deadline with FSBFrequency; amd krackan's apic timer runs at about
+        // 24 MHz, so with 100 MHz each timer fired about four times late
+        let (fsb_hz, tsc_ratio) = match unsafe { lapic_timer_hz((t_tsc1 - t_tsc0) * 10) } {
+            Some(hz) if tsc_ratio != 0 => {
+                let (bus, r) = bus_for_lapic((t_tsc1 - t_tsc0) * 10, hz);
+                println!("apic timer: {} kHz, passed as FSBFrequency {} Hz with tsc ratio {}", hz / 1000, bus, r);
+                (bus, r)
+            }
+            _ => (100_000_000, tsc_ratio),
         };
         let mut kext_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xkc.bin")).unwrap_or_default();
         if want_amd_patch {
@@ -575,6 +874,27 @@ mod uefi_app {
                 println!("amd: pci 10-bit tags disabled");
             } else {
                 println!("amd: pci 10-bit tag site found {} times, not patched", hits);
+            }
+        }
+        // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
+        // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
+        let mut vectors = Vec::new();
+        if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
+                let n = xhci::msi_vectors(cfg);
+                println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
+                vectors.push(n);
+            }
+        }
+        if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
+            println!("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi");
+        }
+        if xhci::intx_wanted(&vectors) {
+            let hits = patch_xhci_intx(&mut kext_blob);
+            if hits == 1 {
+                println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");
+            } else {
+                println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
             }
         }
         let xkc = parse_xkc_header(&kext_blob);
@@ -593,12 +913,158 @@ mod uefi_app {
             kern.entry_pa,
             kern.end_pa
         );
+        // bisect aid without screen or serial: \anathema\xstop holds whitespace-separated tokens.
+        //   <va>    `jmp $` at that kernel VA (hex): machine hangs = it got that far, powers off = died before
+        //   R<va>   reset there: machine reboots = it got that far; the next start saves the kernel's log
+        //   P<va>   ud2 there, to test the panic path
+        //   L<n>    spin at loader stage n after boot services are gone
+        let stop_text: String = fs
+            .read(cstr16!("\\anathema\\xstop"))
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let mut stop_stage: u8 = 0;
+        // B<va>=<hex bytes>: write those bytes over kernel code at va (up to 16), after every other patch
+        let mut byte_patches: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut stops: Vec<(u64, u8)> = Vec::new();
+        for t in stop_text.split_whitespace() {
+            let (kind, hex) = match t.as_bytes()[0] {
+                b'L' => {
+                    stop_stage = t[1..].parse().unwrap_or(0);
+                    continue;
+                }
+                b'B' => {
+                    let (va, hex) = t[1..].split_once('=').unwrap_or(("", ""));
+                    let bytes: Option<Vec<u8>> = (hex.len() % 2 == 0 && hex.len() <= 32)
+                        .then(|| (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect())
+                        .flatten();
+                    let pa = u64::from_str_radix(va.trim_start_matches("0x"), 16).ok().and_then(|v| v.checked_sub(KBASE));
+                    match (pa, bytes) {
+                        (Some(pa), Some(b)) if !b.is_empty() && kern.segs.iter().any(|s| pa >= s.pa && pa + b.len() as u64 <= s.pa + s.fsize.min(s.vmsize)) => {
+                            println!("stop: B writes {} bytes at kernel pa {:#x}", b.len(), pa);
+                            byte_patches.push((pa, b));
+                        }
+                        _ => println!("stop: ignoring {}", t),
+                    }
+                    continue;
+                }
+                b'R' | b'P' | b'A' => (t.as_bytes()[0], &t[1..]),
+                _ => (b'J', t),
+            };
+            let pa = u64::from_str_radix(hex.trim_start_matches("0x"), 16)
+                .ok()
+                .filter(|&va| va >= KBASE)
+                .map(|va| va - KBASE)
+                .filter(|&pa| kern.segs.iter().any(|s| pa >= s.pa && pa + 40 <= s.pa + s.fsize.min(s.vmsize)));
+            match pa {
+                Some(pa) => {
+                    println!("stop: {} at kernel pa {:#x}", kind as char, pa);
+                    stops.push((pa, kind));
+                }
+                None => println!("stop: ignoring {}", t),
+            }
+        }
+        if stop_stage != 0 {
+            println!("stop: spin at loader stage L{}", stop_stage);
+        }
+        // report mode: reset hooks on the panic exits (ids 1.., before any xstop R tokens) and checkpoints on the boot
+        // path, both found by symbol name; everything is prepared here because nothing may allocate after exit
+        let report_mode = fs.read(cstr16!("\\anathema\\xreport")).is_ok();
+        let file_bytes = |pa: u64, n: usize| -> Option<&[u8]> {
+            let s = kern.segs.iter().find(|s| pa >= s.pa && pa + n as u64 <= s.pa + s.fsize.min(s.vmsize))?;
+            let o = (s.off + pa - s.pa) as usize;
+            kernel_file.get(o..o + n)
+        };
+        let mut report_hook_names: Vec<&str> = Vec::new();
+        let mut cp_status: Vec<&str> = alloc::vec!["report mode off"; CHECKPOINTS.len()];
+        let mut tramps: Vec<u8> = Vec::new();
+        let mut cp_sites: Vec<(usize, u64, Vec<u8>, Vec<u8>)> = Vec::new();
+        if report_mode {
+            let mut hooks: Vec<(u64, u8)> = Vec::new();
+            for (name, va) in RESET_HOOKS.iter().zip(find_symbols(&kernel_file, RESET_HOOKS)) {
+                if let Some(pa) = va.and_then(|v| v.checked_sub(KBASE)).filter(|&pa| file_bytes(pa, 40).is_some()) {
+                    hooks.push((pa, b'R'));
+                    report_hook_names.push(name);
+                }
+            }
+            hooks.extend(stops.drain(..));
+            stops = hooks;
+            for (i, va) in find_symbols(&kernel_file, CHECKPOINTS).into_iter().enumerate().take(MAX_CHECKPOINTS) {
+                let Some(pa) = va.and_then(|v| v.checked_sub(KBASE)) else {
+                    cp_status[i] = "symbol not found";
+                    continue;
+                };
+                let Some(code) = file_bytes(pa, 16) else {
+                    cp_status[i] = "outside the kernel image";
+                    continue;
+                };
+                let Some(len) = prologue_len(code) else {
+                    cp_status[i] = "its first instructions cannot be moved";
+                    continue;
+                };
+                let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
+                let t = checkpoint_tramp(tramp_pa, pa, &code[..len], (i + 1) as u8, LOG_AREA_PA);
+                if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
+                    cp_status[i] = "no room left for its trampoline";
+                    continue;
+                }
+                tramps.extend(t);
+                cp_sites.push((i, pa, code[..len].to_vec(), checkpoint_site(pa, len, tramp_pa)));
+                cp_status[i] = "another loader patch already changed its start";
+            }
+            println!("report mode: {} checkpoints, {} panic reset hooks", cp_sites.len(), report_hook_names.len());
+        }
+        // A tokens: checkpoints right after a `call rel32` returns, numbered after CHECKPOINTS
+        let mut extra_names: Vec<String> = Vec::new();
+        for &(pa, _) in stops.iter().filter(|s| s.1 == b'A') {
+            let idx = CHECKPOINTS.len() + extra_names.len();
+            let call: Option<[u8; 5]> = file_bytes(pa, 5).and_then(|b| b.try_into().ok());
+            let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
+            let t = call.and_then(|c| after_call_tramp(tramp_pa, pa, &c, (idx + 1) as u8, LOG_AREA_PA));
+            match t {
+                Some(t) if idx < MAX_CHECKPOINTS && HDR_TRAMPS + (tramps.len() + t.len()) as u64 <= LOG_HDR_LEN => {
+                    tramps.extend(t);
+                    cp_sites.push((idx, pa, call.unwrap().to_vec(), checkpoint_site(pa, 5, tramp_pa)));
+                    extra_names.push(alloc::format!("after the call at kernel pa {:#x}", pa));
+                }
+                _ => println!("stop: A at {:#x} not placed (no call there, or no room)", pa),
+            }
+        }
+        let reset_names: Vec<String> = stops
+            .iter()
+            .filter(|s| s.1 == b'R')
+            .enumerate()
+            .map(|(j, s)| match report_hook_names.get(j) {
+                Some(n) => String::from(*n),
+                None => alloc::format!("xstop R token at kernel pa {:#x}", s.0),
+            })
+            .collect();
+        // R tokens: a 5-byte jmp at the function into a reset routine in the log area, so short functions keep their
+        // neighbours intact (a longer inline stub once overwrote panic-path code after the 16-byte PEHaltRestart)
+        let mut r_sites: Vec<(u64, Vec<u8>)> = Vec::new();
+        for (j, &(pa, _)) in stops.iter().filter(|s| s.1 == b'R').enumerate() {
+            let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
+            let t = reset_tramp(tramp_pa, (j + 1) as u8, LOG_AREA_PA);
+            if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
+                println!("stop: no room for reset hook {}", j + 1);
+                continue;
+            }
+            tramps.extend(t);
+            r_sites.push((pa, checkpoint_site(pa, 5, tramp_pa)));
+        }
+        let probe = |stage: u8| {
+            if stage == stop_stage {
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
+        };
 
         let base = align_up(kern.end_pa, 4096);
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
-        let dt = device_tree();
+        let dt = device_tree(boot_uuid_arg(&args), fsb_hz);
         let boot_args_pa = base;
         let dt_pa = base + 0x1000;
         let mmap_pa = align_up(dt_pa + dt.len() as u64, 0x1000);
@@ -620,6 +1086,9 @@ mod uefi_app {
             Some(ref h) => final_end.max(h.base_va - KBASE + h.blob_len),
             None => final_end,
         };
+        // the log area joins the kernel image, so the kernel maps it and never hands its pages out
+        let log_area = ksize_end <= LOG_AREA_PA;
+        let ksize_end = if log_area { LOG_AREA_PA + LOG_AREA_LEN } else { ksize_end };
         let kaddr = 0x100000u64;
         println!(
             "boot data: args {:#x}, tree {:#x} ({} bytes), map {:#x}, end {:#x}",
@@ -842,16 +1311,71 @@ mod uefi_app {
                 ));
             }
         }
+        if let Some(p) = prev.as_ref() {
+            let report = build_report(p, &cp_status, &extra_names, &reset_names, &args, &fb_note);
+            let _ = fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes());
+            println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len());
+        }
+        // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
+        if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
+            println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
+            hw.push_str("usb handoff: skipped by marker\n");
+        } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+            let mut note = |s: &str| {
+                println!("{}", s);
+                com1("usb handoff: ");
+                com1(s);
+                com1("\n");
+                hw.push_str("usb handoff: ");
+                hw.push_str(s);
+                hw.push('\n');
+            };
+            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(us), &mut note) };
+            let t1 = unsafe { core::arch::x86_64::_rdtsc() };
+            let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
+            note(&line);
+        } else {
+            println!("usb handoff: no MCFG, skipped");
+            hw.push_str("usb handoff: no MCFG, skipped\n");
+        }
+        // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
+        match fs.read(cstr16!("\\anathema\\watchdog")) {
+            Ok(content) => {
+                let secs = tco::parse_secs(&content);
+                let mut note = |s: &str| {
+                    println!("{}", s);
+                    com1(s);
+                    com1("\n");
+                    hw.push_str(s);
+                    hw.push('\n');
+                };
+                note(&alloc::format!("watchdog: marker found, {} s", secs));
+                if !tco::arm(&mut LpcHw, secs, &mut note) {
+                    note("watchdog: not armed");
+                }
+            }
+            Err(_) => {}
+        }
         let blog = alloc::format!(
-            "anathema-xboot boot log\nprevious boot trail: {}\ncommand line: {}\n{}\nkernel entry {:#x}\n{}leaving boot services next\n",
-            prev_trail, args, fb_note, kern.entry_pa, hw
+            "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
+            prev_trail, prev_log.len(), args, fb_note, kern.entry_pa, stops, stop_stage, hw
         );
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), blog.as_bytes());
         println!("leaving boot services (pausing 4 s)");
         boot::stall(4_000_000);
         com1("anathema-xboot: exiting boot services\n");
 
+        // nothing may allocate after exit_boot_services
+        let kputc_cave = build_kputc_cave(
+            KPUTC_CAVE_PA,
+            LOG_AREA_PA + 8,
+            LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN + LOG_PANIC_LEN,
+            LOG_SERIAL_LEN,
+            PE_KPUTC_PA,
+        );
         let mmap = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
+        probe(1);
         let raw = mmap.buffer();
         let meta = mmap.meta();
         let mut phys: u64 = 0;
@@ -861,7 +1385,11 @@ mod uefi_app {
                 phys += d.page_count * 4096;
             }
         }
-        let copy_len = raw.len().min(mmap_cap as usize);
+        // only the descriptors the firmware filled in: the buffer behind them is uninitialised pool memory
+        let copy_len = efi_memory_map_len(raw.len(), meta.map_size, mmap_cap as usize);
+        if copy_len < raw.len().min(mmap_cap as usize) {
+            com1("anathema-xboot: dropped the unused tail of the memory map buffer\n");
+        }
 
         // real firmware (seen on an hp prodesk) can leave loaded images mapped read-only with cr0.wp on,
         // and the kernel load area can cover one of them. the firmware is gone now: allow the writes
@@ -886,11 +1414,12 @@ mod uefi_app {
                 }
             }
             paint_band(28, 0x0000_ff00); // green: kernel segments copied
+            probe(2);
             if have_kext {
                 install_kc(&kext_blob);
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
-            if want_amd_patch {
+            if want_amd_patch && is_amd {
                 install_amd_cpuid_spoof();
             }
             if tsc_ratio != 0 {
@@ -904,7 +1433,7 @@ mod uefi_app {
             // gIOPlatformUUIDAndSerialDone: on intel the platform uuid is only published once the nvram
             // driver registers, and the security-extension step waits forever for it. until nvram has
             // runtime services behind it, mark it done so the kernel moves on.
-            *((0x10_526c0u64) as *mut u8) = 1;
+            *((0x10_536e0u64) as *mut u8) = 1;
             if cp_blob.len() >= 0x100 {
                 install_commpage(&cp_blob);
             }
@@ -918,8 +1447,10 @@ mod uefi_app {
                 install_markers(&mark_blob);
             }
             let empty: &[Patch] = &[];
-            let lists: [&[Patch]; 6] = [
+            let lists: [&[Patch]; 8] = [
                 EARLY_VM_PATCHES,
+                AMFI_STANDIN_PATCHES,
+                if want_csr_internal { CSR_INTERNAL_PATCHES } else { empty },
                 KEXTD_BUSY_PATCHES,
                 NECP_PATCHES,
                 WORK_INTERVAL_PATCHES,
@@ -927,6 +1458,18 @@ mod uefi_app {
                 if want_amd_patch { AMD_PATCHES } else { empty },
             ];
             for pt in lists.iter().flat_map(|l| l.iter()) {
+                // on an intel cpu (a kvm guest with no intel power-management msrs) the amd set is wanted for its
+                // msr patches, but the "1 thread per package" topology patches break cpu_topology_sort there.
+                // the msr 0x35 (MSR_CORE_THREAD_COUNT) patches are skipped too: every intel cpu since Nehalem has it
+                // (qemu serves it), and forcing 1 core 1 thread there panics x86_validate_topology on 2+ cpus
+                // ("1 threads but 2 registered from MADT")
+                if !is_amd
+                    && core::ptr::eq(*lists.last().unwrap(), AMD_PATCHES)
+                    && AMD_PATCHES.iter().any(|a| core::ptr::eq(a, pt))
+                    && (!(pt.why.contains("msr") || pt.why.contains("xcpm")) || pt.why.contains("msr 0x35"))
+                {
+                    continue;
+                }
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
                 match apply_patch_in_buf(dst, pt.va, pt) {
                     PatchOutcome::Applied => {
@@ -942,6 +1485,7 @@ mod uefi_app {
                 }
             }
             paint_band(52, 0x0000_ffff); // cyan: stubs and kernel patches applied
+            probe(3);
             core::ptr::write_bytes(base as *mut u8, 0, (final_end - base) as usize);
             core::ptr::copy_nonoverlapping(dt.as_ptr(), dt_pa as *mut u8, dt.len());
             core::ptr::copy_nonoverlapping(kc.as_ptr(), kc_pa as *mut u8, kc.len());
@@ -960,6 +1504,66 @@ mod uefi_app {
                 phys,
             );
             core::ptr::copy_nonoverlapping(ba.as_ptr(), boot_args_pa as *mut u8, 4096);
+        }
+        if log_area {
+            unsafe {
+                let r32 = |pa: u64| core::ptr::read_volatile(pa as *const u32);
+                core::ptr::write_bytes(LOG_AREA_PA as *mut u8, 0, LOG_AREA_LEN as usize);
+                core::ptr::copy_nonoverlapping(LOG_AREA_MAGIC.as_ptr(), LOG_AREA_PA as *mut u8, 8);
+                if r32(MSGBUF_PA) == MSG_MAGIC {
+                    core::ptr::write_volatile((MSGBUF_PA + 4) as *mut u32, LOG_RING_LEN as u32);
+                    core::ptr::write_volatile((MSGBUF_PA + 16) as *mut u64, KBASE + LOG_AREA_PA + LOG_HDR_LEN);
+                    com1("anathema-xboot: kernel log moved to the log area\n");
+                }
+                let panic_va = KBASE + LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN;
+                // both words must still hold the value from the kernel file: anything else means the constants are
+                // for another kernel, and the write would land on unrelated data
+                let r64 = |pa: u64| core::ptr::read_volatile(pa as *const u64);
+                if r64(DEBUG_BUF_BASE_PA) == DEBUG_BUF_INIT_VA && r64(DEBUG_BUF_BASE_PA + 8) == DEBUG_BUF_INIT_VA {
+                    core::ptr::write_volatile(DEBUG_BUF_BASE_PA as *mut u64, panic_va);
+                    core::ptr::write_volatile((DEBUG_BUF_BASE_PA + 8) as *mut u64, panic_va);
+                } else {
+                    com1("anathema-xboot: panic buffer not moved (debug_buf_base differs)\n");
+                }
+                let site = core::slice::from_raw_parts_mut(KPUTC_SITE_PA as *mut u8, 7);
+                let cave = &kputc_cave;
+                // the cave must be empty padding, as in install_markers
+                let room = core::slice::from_raw_parts(KPUTC_CAVE_PA as *const u8, cave.len());
+                if site != KPUTC_SITE_BYTES {
+                    com1("anathema-xboot: kprintf hook skipped (bytes differ)\n");
+                } else if room.iter().any(|&b| b != 0) {
+                    com1("anathema-xboot: kprintf hook skipped (cave is not empty)\n");
+                } else {
+                    core::ptr::copy_nonoverlapping(cave.as_ptr(), KPUTC_CAVE_PA as *mut u8, cave.len());
+                    site.copy_from_slice(&kputc_site_patch(KPUTC_SITE_PA, KPUTC_CAVE_PA));
+                    com1("anathema-xboot: kprintf copied to the log area\n");
+                }
+                core::ptr::copy_nonoverlapping(tramps.as_ptr(), (LOG_AREA_PA + HDR_TRAMPS) as *mut u8, tramps.len());
+                for (i, pa, orig, site) in cp_sites.iter() {
+                    let mem = core::slice::from_raw_parts_mut(*pa as *mut u8, orig.len());
+                    if mem == &orig[..] {
+                        mem.copy_from_slice(site);
+                        core::ptr::write_volatile((LOG_AREA_PA + HDR_HOOKED + *i as u64) as *mut u8, 1);
+                    }
+                }
+                for (pa, site) in r_sites.iter() {
+                    core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());
+                }
+            }
+        }
+        probe(4);
+        // R tokens were installed with the log area (their reset routines live there)
+        for &(pa, kind) in stops.iter() {
+            unsafe {
+                match kind {
+                    b'R' | b'A' => {}
+                    b'P' => core::ptr::write_volatile(pa as *mut [u8; 2], [0x0f, 0x0b]),
+                    _ => core::ptr::write_volatile(pa as *mut [u8; 2], [0xeb, 0xfe]),
+                }
+            }
+        }
+        for (pa, b) in byte_patches.iter() {
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), *pa as *mut u8, b.len()) };
         }
         com1("anathema-xboot: kernel copied, jumping\n");
         unsafe { paint_band(4, 0x00ff_00ff); }

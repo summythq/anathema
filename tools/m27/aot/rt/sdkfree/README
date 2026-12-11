@@ -1,0 +1,17 @@
+rt/sdkfree: hand-written, minimal declarations of the macOS (Darwin x86_64) system interfaces that
+rt/*.c, rt/*.s and rt/aot_cxx.cpp use, so the runtime objects can be built without the macOS SDK, for
+example on Linux:  m27aot --build-rt DIR --sdkfree   (the default off macOS)
+which runs  clang -target x86_64-apple-macos14.0 -nostdinc -isystem <clang resource include>
+-isystem rt/sdkfree  on each runtime source. Written from the documented public ABI (symbol names,
+struct layouts, constant values), not copied from the SDK. Each header says which layout it depends on.
+
+  check.sh        compiles check.c / check_cxx.cpp (static_asserts of sizeof/offsetof/constants) against the
+                  real SDK and against these headers: the first proves the expected numbers, the second
+                  that the headers agree. macOS only.
+  C parts         aot_rt.c, aot_abi.c, aot_x86.s: only clang and these headers. The objects are byte-identical
+                  to an SDK build (the string.h fortify macros reproduce the SDK's __memcpy_chk codegen).
+  C++ part        aot_cxx.cpp also needs libc++'s own headers. Those are LLVM's (Apache-2.0 with LLVM
+                  exception), not Apple's: fetch-libcxx.sh fetches the llvm tag matching the target macOS libc++
+                  (22.1.6), libcxx/__config_site is the hand-written configuration; export M27AOT_LIBCXX_INC=DIR/v1.
+                  Without M27AOT_LIBCXX_INC the C++ object is not built (portable builds of binaries that import
+                  no libc++ string/stream members do not need it).

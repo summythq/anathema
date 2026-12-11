@@ -3,18 +3,18 @@ typedef void *(*pcreate_t)(void *, u64, unsigned);
 typedef void *(*mcreate_t)(void *, u64, u64, unsigned);
 typedef void (*v_t)(void);
 
-#define PMAP_CREATE_OPTIONS 0xffffff80003d4410ul
-#define VM_MAP_CREATE_OPTIONS 0xffffff80003416f0ul
-#define COMMPAGE_POPULATE 0xffffff8000402040ul
-#define COMMPAGE_TEXT_POPULATE 0xffffff8000402ad0ul
-#define MAP32 0xffffff80010f4eb8ul
-#define MAP64 0xffffff80010f4ec0ul
-#define TEXT32 0xffffff80010f4ec8ul
-#define TEXT64 0xffffff80010f4ed0ul
+#define PMAP_CREATE_OPTIONS 0xffffff80003d6920ul
+#define VM_MAP_CREATE_OPTIONS 0xffffff8000342890ul
+#define COMMPAGE_POPULATE 0xffffff8000404550ul
+#define COMMPAGE_TEXT_POPULATE 0xffffff8000404fe0ul
+#define MAP32 0xffffff80010f7ec8ul
+#define MAP64 0xffffff80010f7ed0ul
+#define TEXT32 0xffffff80010f7ed8ul
+#define TEXT64 0xffffff80010f7ee0ul
 #define AREA 0x200000ul
-#define RANDOM 0xffffff800045cdb0ul
-#define LOC32 0xffffff800110d1e8ul
-#define LOC64 0xffffff800110d1e0ul
+#define RANDOM 0xffffff800045f3f0ul
+#define LOC32 0xffffff8001110658ul
+#define LOC64 0xffffff8001110650ul
 
 static void *mk(void)
 {

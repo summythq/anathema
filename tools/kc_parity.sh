@@ -27,6 +27,8 @@ OPTS=(--kernel "$KERNEL" --ext "$EXT1" --ext "$EXT2"
   --strip com.apple.security.AppleImage4:AppleSecurityExtension
   --strip com.apple.kext.CoreTrust:AppleSecurityExtension
   --codeless com.apple.driver.AppleMobileFileIntegrity
+  --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
+  --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot
   --base 0xffffff8002000000)
 python3 -I "$OUT/kcbuild_sorted.py" "${OPTS[@]}" --out "$OUT/python/xkc.bin" $ROOTS > "$OUT/python/stdout.txt"
 cargo run -q --release -p anathema-kc --manifest-path "$HERE/../Cargo.toml" -- "${OPTS[@]}" --out "$OUT/rust/xkc.bin" $ROOTS > "$OUT/rust/stdout.txt"

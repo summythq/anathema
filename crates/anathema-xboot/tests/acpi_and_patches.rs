@@ -4,11 +4,11 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, prepare_commpage_enter_blob,
-    prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place,
-    relocate_placeholder, Patch, PatchOutcome, AMD_PATCHES, COMMPAGE_ENTER_PLACEHOLDER,
-    EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX,
-    NOKEXT_PATCHES, WORK_INTERVAL_PATCHES,
+    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
+    prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
+    PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
+    EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
+    WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -114,6 +114,7 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
         ("EARLY_VM_PATCHES", EARLY_VM_PATCHES),
         ("KEXTD_BUSY_PATCHES", KEXTD_BUSY_PATCHES),
         ("WORK_INTERVAL_PATCHES", WORK_INTERVAL_PATCHES),
+        ("CSR_INTERNAL_PATCHES", CSR_INTERNAL_PATCHES),
     ] {
         assert!(!table.is_empty(), "{name} should not be empty");
         let mut ranges: Vec<(u64, u64, &str)> = Vec::new();
@@ -175,6 +176,21 @@ fn applies_skips_and_bounds_checks_patches() {
         apply_patch_in_buf(&mut buf[..0x12], KBASE, &p),
         PatchOutcome::OutOfBounds
     );
+}
+
+#[test]
+fn csr_internal_patch_stacks_on_the_csrctl_standin() {
+    let opt_in = &CSR_INTERNAL_PATCHES[0];
+    let standin = AMFI_STANDIN_PATCHES
+        .iter()
+        .find(|p| p.va == opt_in.va)
+        .expect("the csrctl stand-in patches the same site");
+
+    let mut buf = standin.expect.to_vec();
+    assert_eq!(apply_patch_in_buf(&mut buf, standin.va, standin), PatchOutcome::Applied);
+    assert_eq!(apply_patch_in_buf(&mut buf, standin.va, opt_in), PatchOutcome::Applied);
+    // mov edx, 0x12: allow-unrestricted-fs (0x2) | allow-apple-internal (0x10)
+    assert_eq!(&buf[..5], &[0xba, 0x12, 0x00, 0x00, 0x00]);
 }
 
 #[test]
@@ -280,13 +296,13 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
     let mut cave = [0u8; 26];
     assert!(build_amd_cpuid_spoof_cave(
-        &mut site, &mut cave, 0xc4_2c00, 0x3e_58a5, 0x3e_58ae, 0x10b_e14c, 0x10b_e14d, 0x10b_e150,
+        &mut site, &mut cave, 0xc4_dc00, 0x3e_7db5, 0x3e_7dbe, 0x10b_f14c, 0x10b_f14d, 0x10b_f150,
     ));
     assert_eq!(site[0], 0xe9);
     assert_eq!(site[5..7], [0x90, 0x90]);
     assert_eq!(
         i32::from_le_bytes(site[1..5].try_into().unwrap()),
-        (0xc4_2c00i64 - (0x3e_58a5i64 + 5)) as i32
+        (0xc4_dc00i64 - (0x3e_7db5i64 + 5)) as i32
     );
     assert_eq!((cave[0], cave[1], cave[6]), (0xc6, 0x05, 0x06));
     assert_eq!((cave[7], cave[8], cave[13]), (0xc6, 0x05, 0x3c));
@@ -294,7 +310,7 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     assert_eq!(cave[21], 0xe9);
     assert_eq!(
         i32::from_le_bytes(cave[22..26].try_into().unwrap()),
-        (0x3e_58aei64 - (0xc4_2c00i64 + 26)) as i32
+        (0x3e_7dbei64 - (0xc4_dc00i64 + 26)) as i32
     );
 
     // Early marker cave relocations
@@ -331,4 +347,50 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     let mut too_big = [0u8; MARKER_CAVE_MAX + 1];
     assert!(!relocate_marker_cave_in_place(&mut too_big, 0xe000_0000, 1024, LOG_PA));
     assert!(too_big.iter().all(|&b| b == 0));
+}
+
+#[test]
+fn xhci_intx_patch_skips_the_msi_branch_once() {
+    let site = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x37, 0x45, 0x8d, 0x74, 0x24, 0x01];
+    let index = [0x41, 0x89, 0xd8, 0xe8, 1, 2, 3, 4, 0x49, 0x89, 0x85, 0x80, 0x0e, 0, 0, 0x48, 0x85, 0xc0];
+    let mut one = vec![0u8; 96];
+    one[20..31].copy_from_slice(&site);
+    one[50..68].copy_from_slice(&index);
+    assert_eq!(patch_xhci_intx(&mut one), 1);
+    assert_eq!(&one[24..26], &[0x66, 0x90]);
+    assert_eq!(&one[50..53], &[0x45, 0x31, 0xc0]);
+    // the branch alone, without the index site: nothing changes
+    let mut half = vec![0u8; 96];
+    half[20..31].copy_from_slice(&site);
+    assert_ne!(patch_xhci_intx(&mut half), 1);
+    assert_eq!(&half[24..26], &[0x75, 0x37]);
+}
+
+#[test]
+fn kputc_cave_and_site_point_where_they_should() {
+    use anathema_xboot::patches::{
+        build_kputc_cave, kputc_site_patch, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA,
+    };
+    let rel = |b: &[u8], at: usize, base: u64| {
+        (base + at as u64 + 4).wrapping_add(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as i64 as u64)
+    };
+    let cave = build_kputc_cave(0xc4_d200, 0x300_0008, 0x308_5000, 0x4_0000, 0x105_c990);
+    assert_eq!(cave.len(), 51);
+    assert_eq!(rel(&cave, 3, 0xc4_d200), 0x300_0008); // load count
+    assert_eq!(u32::from_le_bytes(cave[11..15].try_into().unwrap()), 0x3_ffff); // ring mask
+    assert_eq!(rel(&cave, 18, 0xc4_d200), 0x308_5000); // ring
+    assert_eq!(rel(&cave, 32, 0xc4_d200), 0x300_0008); // store count
+    assert_eq!(rel(&cave, 39, 0xc4_d200), 0x105_c990); // PE_kputc
+    assert_eq!(&cave[43..], &[0x48, 0x85, 0xc0, 0x74, 0x02, 0xff, 0xe0, 0xc3]);
+    // the displacements themselves, for the 27.3 addresses
+    assert_eq!(&cave[3..7], &[0x01, 0x2e, 0x3b, 0x02]);
+    assert_eq!(&cave[18..22], &[0xea, 0x7d, 0x43, 0x02]);
+    assert_eq!(&cave[32..36], &[0xe4, 0x2d, 0x3b, 0x02]);
+    assert_eq!(&cave[39..43], &[0x65, 0xf7, 0x40, 0x00]);
+    let site = kputc_site_patch(0xab_fbeb, 0xc4_d200);
+    assert_eq!(site, [0x48, 0x8d, 0x15, 0x0e, 0xd6, 0x18, 0x00]);
+    assert_eq!(rel(&site, 3, 0xab_fbeb), 0xc4_d200);
+    // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
+    assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fbeb, 0xc4_d200, 0x105_c990));
+    assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
 }

@@ -1,0 +1,336 @@
+#!/bin/sh
+# m27 pipeline: every KEEP modification of the hand-built 27.3 target (tools/m27/r273/INSTALLER_INVENTORY.md
+# section 2), folded into one ordered pass. Runs as root in the install helper guest after the root, the stand-in
+# overlays and this payload are unpacked. usage: apply.sh MOUNTPOINT   (payload = this script's directory)
+#
+# Order follows the order the fix passes were applied to the working target (inst.sh, fix273 = the 27.2.1 replay,
+# fix273b ... fix273wv). Not carried over on purpose: probes and diagnostics (m27.wtest, m27diag, winprobe_pl/winlist,
+# fix62's WindowServer stderr redirect, Enable-Private-Data logging), the *.tahoe/*.noent/... backup copies,
+# fix273e/k/x/xb (superseded or reverted), the private/var/m27fix cache signatures (the caches arrive pre-signed).
+MP=$1; W=$(cd "$(dirname "$0")" && pwd)
+U=$(/bin/cat $W/creds/user); UH=$MP/Users/$U
+N="$MP/private/var/db/dslocal/nodes/Default"
+LD=$MP/System/Library/LaunchDaemons; LA=$MP/System/Library/LaunchAgents
+CS=$MP/System/Library/CoreServices
+say() { echo "$*"; }
+inst() { # src dst mode owner: install a file over the existing one
+	/bin/mkdir -p "$(/usr/bin/dirname "$2")" && /bin/cp "$1" "$2.m27new" && /bin/chmod $3 "$2.m27new" && \
+		/usr/sbin/chown $4 "$2.m27new" && /bin/mv -f "$2.m27new" "$2" && say "installed ${2#$MP/}"
+}
+off() { [ -f "$1" ] && /bin/mv "$1" "$1.off" && say "off ${1#$MP/}"; }
+
+say "== dyld caches (11 patches, 4 KiB signatures, made on the host)"
+/usr/bin/find $W/cache -type f | while read -r f; do
+	d="$MP/${f#$W/cache/}"; /bin/mkdir -p "$(/usr/bin/dirname "$d")"
+	/bin/chmod 755 "$f" && /usr/sbin/chown root:wheel "$f" && /bin/mv -f "$f" "$d" && say "installed ${d#$MP/} ($(/usr/bin/stat -f %z "$d") B)"
+done
+
+say "== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)"
+off $LD/com.apple.bluetoothd.plist
+
+say "== fix273b: system users and groups from the helper's dslocal (the host can't read the template's)"
+# Before the login user is made: the admin group only exists after this. The helper's own accounts (uid >= 500) are
+# not copied, and admin's membership is reset to root (the user is added by fix37).
+S=/private/var/db/dslocal/nodes/Default
+for d in $(/bin/ls "$S"); do
+	[ -d "$S/$d" ] || continue
+	/bin/mkdir -p "$N/$d"; n=0
+	for f in "$S/$d"/*.plist; do
+		[ -f "$f" ] || continue
+		b=$(/usr/bin/basename "$f")
+		[ -f "$N/$d/$b" ] && continue
+		if [ "$d" = users ]; then
+			uid=$(/usr/bin/plutil -extract uid.0 raw "$f" 2>/dev/null || echo 0)
+			[ "$uid" -ge 500 ] 2>/dev/null && { say "dslocal: skipped the helper's user $b (uid $uid)"; continue; }
+		fi
+		/bin/cp -p "$f" "$N/$d/$b" && n=$((n + 1))
+	done
+	say "dslocal $d: +$n"
+done
+G=$N/groups/admin.plist
+if [ -f "$G" ]; then
+	/usr/bin/plutil -replace users -array "$G"; /usr/bin/plutil -insert users.0 -string root "$G"
+	/usr/bin/plutil -replace groupmembers -array "$G"
+fi
+/usr/sbin/chown -R root:wheel "$N" && /bin/chmod -R go-rwx "$N"
+
+say "== inst.sh: the login user ($U, uid 501, admin)"
+DS="/usr/bin/dscl -f $N localonly"; DU=/Local/Target/Users/$U
+$DS -create $DU 2>&1
+$DS -create $DU UniqueID 501
+$DS -create $DU PrimaryGroupID 20
+$DS -create $DU UserShell /bin/zsh
+$DS -create $DU RealName "$U"
+$DS -create $DU NFSHomeDirectory /Users/$U
+$DS -append /Local/Target/Groups/admin GroupMembership $U 2>&1
+/bin/mkdir -p $UH && /usr/sbin/chown 501:20 $UH
+/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
+
+fix37() { # password (generated, SALTED-SHA512-PBKDF2 ShadowHashData) + admin group membership
+	P="$N/users/$U.plist"; G="$N/groups/admin.plist"
+	/usr/bin/plutil -replace ShadowHashData -array "$P"
+	/usr/bin/plutil -insert ShadowHashData.0 -data "$(/bin/cat $W/creds/shd.b64)" "$P"
+	/usr/bin/plutil -replace authentication_authority -array "$P"
+	/usr/bin/plutil -insert authentication_authority.0 -string ";ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>" "$P"
+	/usr/bin/plutil -replace passwd -array "$P"
+	/usr/bin/plutil -insert passwd.0 -string "********" "$P"
+	UUID=$(/usr/bin/plutil -extract generateduid.0 raw "$P" 2>/dev/null)
+	if ! /usr/bin/plutil -p "$G" | /usr/bin/grep -q "\"$U\""; then
+		/usr/bin/plutil -insert users.0 -string $U "$G" 2>&1 || { /usr/bin/plutil -replace users -array "$G"; /usr/bin/plutil -insert users.0 -string $U "$G"; }
+		[ -n "$UUID" ] && /usr/bin/plutil -insert groupmembers.0 -string "$UUID" "$G" 2>&1
+	fi
+	/usr/sbin/chown root:wheel "$P" "$G"; /bin/chmod 600 "$P"
+	say "fix37: $U password set, uuid $UUID, admin $(/usr/bin/plutil -extract users raw "$G" 2>/dev/null | /usr/bin/tr '\n' ' ')"
+}
+
+say "== fix2: daemon crashes are logged, not kernel panics"
+n=0; for p in $LD/*.plist; do /usr/bin/grep -q _PanicOnCrash "$p" && /usr/bin/plutil -remove _PanicOnCrash "$p" && n=$((n + 1)); done
+say "removed _PanicOnCrash from $n plists"
+
+say "== fix5/fix68: daemons that crash in QEMU and the crash reporters"
+for j in com.apple.AirPlayXPCHelper com.apple.ReportCrash.Root com.apple.analyticsd com.apple.audioanalyticsd \
+	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd com.apple.mobileassetd com.apple.osanalytics.osanalyticshelper \
+	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
+for f in $LA/com.apple.ReportCrash*.plist; do off "$f"; done
+
+say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
+for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
+
+say "== fix21+fix61: WindowServer launcher (Tahoe stand-in, BKTouch services, 27's entitlements)"
+WS=$MP/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
+inst $W/bin/WindowServer $WS 755 root:wheel
+
+say "== fix37"
+fix37
+
+say "== fix39: CoreDisplay IOPresentment off (can't map the IONDRV framebuffer)"
+P=$MP/Library/Preferences/com.apple.CoreDisplay
+/usr/bin/defaults write $P useIOP -bool NO; /usr/bin/defaults write $P useIOP_onIG -bool NO
+/bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
+
+say "== fix56: no .AppleSetupDone, no /System/Installation (WindowServer lets windows order in before login)"
+/bin/rmdir $MP/System/Installation 2>/dev/null && say "removed System/Installation"
+[ -e $MP/var/db/.AppleSetupDone ] && /bin/rm -f $MP/var/db/.AppleSetupDone && say "removed .AppleSetupDone"
+
+say "== fix65: WindowServer QuartzCore switches (software render path without the ROI pass)"
+P=$LD/com.apple.WindowServer.plist
+/usr/libexec/PlistBuddy -c "Delete :EnvironmentVariables" $P 2>/dev/null
+/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" $P
+for v in CA_DISABLE_DIRTY_REGIONS CA_DISABLE_BACKDROP_CACHE CA_DISABLE_WINDOW_FLATTENING CA_DISABLE_OCCLUSION_CULLING CA_ALWAYS_RENDER; do
+	/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:$v string 1" $P
+done
+
+say "== fix67: Installer Progress off"
+off $LD/com.apple.InstallerProgress.plist
+
+say "== fix74: logind (Tahoe stand-in) with 27's session entitlements"
+inst $W/bin/logind $CS/logind 755 root:wheel
+
+say "== fix88: diskarbitrationd (Tahoe) with a 27-ordered MIG routine table"
+inst $W/bin/diskarbitrationd $MP/usr/libexec/diskarbitrationd 755 root:wheel
+# fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before
+inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter 755 root:wheel
+# fix273ns / fix273pc: stand-ins that crash-looped on APIs 27.3 removed (gen_standin_fixes.py)
+inst $W/bin/nsurlsessiond $MP/usr/libexec/nsurlsessiond 755 root:wheel
+inst $W/bin/parsecd $MP/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd 755 root:wheel
+inst $W/bin/rapportd $MP/usr/libexec/rapportd 755 root:wheel
+
+say "== fix89: autologin"
+/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
+inst $W/creds/kcpassword $MP/private/etc/kcpassword 600 root:wheel
+
+say "== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return (3 of 37 off)"
+/bin/mkdir -p $CS/UAUPlugins.off
+for b in ScreenTimeUAU CalendarMigrationUserAccountUpdaterPlugin MiniLauncherPlugin; do
+	[ -d $CS/UAUPlugins/$b.bundle ] && /bin/mv $CS/UAUPlugins/$b.bundle $CS/UAUPlugins.off/ && say "off $b"
+done
+
+say "== fix104: BTAudioHALPlugin (coreaudiod spins on it)"
+/bin/mkdir -p $MP/usr/local/disabled
+for p in $(/usr/bin/find $MP/System/Library/Audio $MP/Library/Audio -maxdepth 4 -name "BTAudioHALPlugin*" 2>/dev/null); do
+	/bin/mv "$p" $MP/usr/local/disabled/ && say "moved ${p#$MP/}"
+done
+
+say "== fix105/fix273g: MiniBuddyLaunch = false (loginwindow would run Setup instead of the desktop)"
+/bin/mkdir -p $UH/Library/Preferences
+for p in $UH/Library/Preferences/com.apple.loginwindow $MP/Library/Preferences/com.apple.loginwindow; do
+	/usr/bin/defaults write $p MiniBuddyLaunch -bool false
+done
+/usr/sbin/chown 501:20 $UH/Library/Preferences/com.apple.loginwindow.plist
+/bin/chmod 600 $UH/Library/Preferences/com.apple.loginwindow.plist $MP/Library/Preferences/com.apple.loginwindow.plist
+
+
+say "== fix273c: init_featureflags (Tahoe stand-in aborts, launchd panics): run it, exit 0"
+F=$MP/usr/libexec/init_featureflags
+[ -f $F.tahoe ] || /bin/mv $F $F.tahoe
+/bin/cat > $F <<'X'
+#!/bin/sh
+/usr/libexec/init_featureflags.tahoe "$@"
+echo "m27: init_featureflags exited $? (ignored)" > /dev/console
+exit 0
+X
+/usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
+
+say "== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries"
+/bin/mkdir -p $MP/usr/local/aot
+M=$CS/MenuBarAgent.app
+if [ ! -d $M ]; then /bin/mkdir -p $M && /bin/cp -R $W/aot/MenuBarAgent.app/ $M/ && /usr/sbin/chown -R root:wheel $M && say "added MenuBarAgent.app"; fi
+while IFS='	' read -r R F; do inst "$W/aot/$F" "$MP/$R" 755 root:wheel; done < $W/aot/list.tsv
+
+say "== fix273wn: wallpaper = Golden Gate still (DefaultAerial.jpg) through the image extension (no GPU for aerials)"
+S="$UH/Library/Application Support/com.apple.wallpaper/Store"
+/bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist"
+
+say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
+/usr/sbin/chown -R 501:20 $UH
+for d in Containers "Group Containers" "Daemon Containers" "Application Support" Caches Preferences; do
+	/bin/mkdir -p "$UH/Library/$d"; /usr/sbin/chown 501:20 "$UH/Library/$d"
+done
+/bin/chmod 755 $UH; /bin/chmod 700 $UH/Library/Containers "$UH/Library/Group Containers" "$UH/Library/Daemon Containers"
+
+say "== no Apple software updates (arm64e payloads would overwrite the recompiled system; anathema ships its own)"
+SU=$MP/Library/Preferences/com.apple.SoftwareUpdate
+for k in AutomaticCheckEnabled AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall ConfigDataInstall; do
+	/usr/bin/defaults write "$SU" $k -bool false
+done
+/usr/bin/defaults write "$SU" CatalogURL "http://127.0.0.1:9/m27-updates-disabled"
+/usr/bin/defaults write "$MP/Library/Preferences/com.apple.commerce" AutoUpdate -bool false
+/bin/chmod 644 "$SU.plist" "$MP/Library/Preferences/com.apple.commerce.plist"
+DP=$MP/private/var/db/com.apple.xpc.launchd/disabled.plist
+/bin/mkdir -p "$(/usr/bin/dirname "$DP")"
+# modelmanagerd (Apple Intelligence model manager) is a Tahoe stand-in whose main calls 12 ModelManagerServices Swift
+# APIs 27.3 changed (rip 0 crash loop, fix273dd)
+for j in com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.softwareupdate_firstrun_tasks \
+	com.apple.modelmanagerd; do
+	/usr/bin/defaults write "${DP%.plist}" $j -bool true
+done
+/usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
+say "updates blocked"
+
+say "== networking: NECP management drop off"
+# With net.necp.drop_management_level at its default (3) every socket send is refused with EHOSTUNREACH
+# (tcp drop reason NECP), loopback included, even with no NECP policies loaded. Level 0 lets traffic through.
+# Measured on the M27_NET build (vmxnet3): before, no route to host for 127.0.0.1 and the gateway; after,
+# ping, tcp and http work. Harmless without an Ethernet driver.
+NP=$MP/Library/LaunchDaemons/com.anathema.necp.plist
+/bin/mkdir -p "$MP/Library/LaunchDaemons"
+/bin/cat > "$NP" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.anathema.necp</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/sbin/sysctl</string>
+		<string>-w</string>
+		<string>net.necp.drop_management_level=0</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$NP"; /bin/chmod 644 "$NP"
+say "installed ${NP#$MP/}"
+
+say "== networking: network services for new Ethernet ports"
+# a NIC that shows up after the first boot (a USB Ethernet dongle) gets an interface but no network
+# service, so configd leaves it down. networksetup -detectnewhardware adds the service and DHCP follows.
+# it does nothing when every port already has one, so run it at boot and every 30 s for hot plugs.
+# measured: QEMU usb-net (CDC-ECM) came up as en1 with no service, this fixed it (DHCP, ping, HTTPS).
+DP=$MP/Library/LaunchDaemons/com.anathema.netdetect.plist
+/bin/cat > "$DP" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.anathema.netdetect</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/sbin/networksetup</string>
+		<string>-detectnewhardware</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>30</integer>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$DP"; /bin/chmod 644 "$DP"
+say "installed ${DP#$MP/}"
+
+say "== fix273mb: legacy menu bar (MenuBar/MenuBarQFA and LiveActivitiesQFA off)"
+# With MenuBarQFA on, MenuBarAgent registers with _XRegisterMenuBarAgent and sets the session flag that makes
+# WindowServer drop every app's own menu bars ('SetMenuBars: ignoring menu bars from app'). The agent then has to
+# draw the bar itself, but its window (layer 24) never comes on screen here, so the bar stays blank. With both flags
+# off WindowServer draws the apps' menu bars the classic way and MenuBarAgent is not started. Tested on the 27.3
+# probe VM: the Finder and TextEdit menu bars draw, TextEdit gets a key window and takes typing.
+FF=$MP/Library/Preferences/FeatureFlags/Domain
+/bin/mkdir -p "$FF"
+/bin/cat > "$FF/MenuBar.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>MenuBarQFA</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+	<key>LiveActivitiesQFA</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$FF/MenuBar.plist"; /bin/chmod 644 "$FF/MenuBar.plist"
+/usr/bin/plutil -lint "$FF/MenuBar.plist"
+say "installed ${FF#$MP/}/MenuBar.plist"
+
+say "== fix273ksa: Keyboard Setup Assistant can't start"
+# It opens for any keyboard macOS can't identify (QEMU's, and many PC keyboards). At login it took the front, never
+# took the activation, and left the session with no active app: no menu bar and a beachball until something else
+# came to the front. Moved aside, keyboards keep the default ANSI type. Tested on the 27.3 probe VM: cold boot shows
+# the menu bar at login.
+KSA=$MP/System/Library/CoreServices/KeyboardSetupAssistant.app
+[ -d "$KSA" ] && /bin/mv "$KSA" "$KSA.disabled-by-anathema"   # same name as usb/fix-usb/pay/apply.sh
+say "KeyboardSetupAssistant: $(/bin/ls -d "$MP"/System/Library/CoreServices/KeyboardSetupAssistant.app* 2>/dev/null)"
+
+say "== fix273sa: siriactionsd off for the user"
+# siriactionsd (Shortcuts) checks that its sandbox took effect and exits 1 when it didn't, which is always here
+# (sandbox_init is a no-op). launchd keeps respawning it, and ControlCenter's main thread blocks in a synchronous
+# VoiceShortcutClient call (menuBarWorkflows) while building its main menu, so it never places the clock or the
+# Control Center item. Disabled, the lookup fails at once and ControlCenter carries on. Shortcuts can't run anyway.
+DU=$MP/private/var/db/com.apple.xpc.launchd/disabled.501.plist
+/usr/bin/defaults write "${DU%.plist}" com.apple.siriactionsd -bool true
+# fix273dd: Tahoe stand-ins that call Swift/ObjC API 27.3 removed (weak imports bound to NULL, removed selectors) and
+# crash-loop from login on. None can work here anyway: they need an Apple Account, push or iCloud (Messages, FaceTime,
+# Find My), or only follow up on software updates, which are blocked. Disabled, clients get a failed lookup instead.
+# sirittsd (Siri voices; none are installed, and say doesn't use it) misses 17 Swift imports and 14 XPC handlers.
+# AirPlayUIAgent too: its only missing import (FigVirtualDisplayServerCGVDStart) has no same-signature 27.3 twin we
+# could vouch for, and the AirPlay receiver is off.
+for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
+	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
+	com.apple.sirittsd; do
+	/usr/bin/defaults write "${DU%.plist}" $j -bool true
+done
+/usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"
+say "disabled.501: $(/usr/bin/plutil -p "$DU" | /usr/bin/tr -d '\n')"
+
+say "== checks"
+for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
+	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \
+	System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow; do /bin/ls -lan "$MP/$f" 2>&1; done
+/usr/bin/od -A d -t x1 -j 133792766 -N 2 $MP/System/Library/dyld/dyld_shared_cache_x86_64 | /usr/bin/head -1
+/usr/bin/plutil -p $MP/Library/Preferences/com.apple.loginwindow.plist 2>&1 | /usr/bin/grep -v -i password
+/usr/bin/sed -n '/ProductBuildVersion/,+1p;/ProductVersion/,+1p' $MP/System/Library/CoreServices/SystemVersion.plist
+/bin/sync
+say "apply done"

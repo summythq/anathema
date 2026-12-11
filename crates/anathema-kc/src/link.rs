@@ -41,6 +41,8 @@ pub struct Config {
     pub add_lib: Vec<(String, String, String)>,
     pub codeless: Vec<String>,
     pub prefer_last: Vec<String>,
+    /// bundle ids whose personalities lose IOMatchDefer
+    pub undefer: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -114,6 +116,20 @@ fn dict_set(d: &mut Vec<(String, Value)>, key: &str, value: Value) {
 
 fn dict_remove(d: &mut Vec<(String, Value)>, key: &str) {
     d.retain(|(k, _)| k != key);
+}
+
+/// `Class` for a padding method `Class::_RESERVEDClassN()` (`__ZN<len>Class<len>_RESERVEDClassNEv`).
+pub fn reserved_slot_class(sym: &str) -> Option<String> {
+    fn take_len(s: &str) -> Option<(usize, &str)> {
+        let d = s.bytes().take_while(u8::is_ascii_digit).count();
+        Some((s[..d].parse().ok()?, &s[d..]))
+    }
+    let (n, rest) = take_len(sym.strip_prefix("__ZN")?)?;
+    let class = rest.get(..n)?;
+    let (m, rest) = take_len(&rest[n..])?;
+    let method = rest.get(..m)?;
+    let num = method.strip_prefix("_RESERVED")?.strip_prefix(class)?;
+    (rest[m..] == *"Ev" && !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())).then(|| class.to_string())
 }
 
 fn put64(img: &mut [u8], at: u64, v: u64, what: &str) -> Result<()> {
@@ -256,8 +272,10 @@ pub fn link(cfg: &Config) -> Result<Output> {
     // past the kext block because the plist length is not known yet
     let stub_va = cur + PLIST_RESERVE + 0x1000 + 0x800;
     let mut missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // vtable slots naming a class's `_RESERVED` padding method: (entry, address in its image, class, symbol)
+    let mut reserved: Vec<(usize, u64, String, String)> = Vec::new();
     let (mut ext64, mut branch, mut rebase) = (0u64, 0u64, 0u64);
-    for e in entries.iter_mut() {
+    for (ei, e) in entries.iter_mut().enumerate() {
         let Some(x) = e.exe.as_mut() else { continue };
         let mut search = vec![e.bid.clone()];
         search.extend(deps_closure(&e.bid));
@@ -296,6 +314,12 @@ pub fn link(cfg: &Config) -> Result<Output> {
             }
             let ra = ra as u64;
             if ty == 0 && ln == 3 && pc == 0 {
+                if s == stub_va {
+                    let name = x.m.sym_at(sn)?.name;
+                    if let Some(class) = reserved_slot_class(&name) {
+                        reserved.push((ei, ra, class, name));
+                    }
+                }
                 let add = get64(&x.img, ra, "relocation")?;
                 put64(&mut x.img, ra, s.wrapping_add(add), "relocation")?;
                 ext64 += 1;
@@ -359,6 +383,66 @@ pub fn link(cfg: &Config) -> Result<Output> {
         }
     }
 
+    // A kext built against an older SDK still names the padding slots (`_RESERVEDClassN`) that the class has
+    // since given real methods. kxld fills such a slot from the parent class's vtable; do the same: the slot
+    // sits at the same offset in the kext's vtable as in the class's own (single inheritance keeps the prefix).
+    let mut fixed: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unfixed: BTreeSet<String> = BTreeSet::new();
+    let mut vtables: HashMap<usize, Vec<(u64, String)>> = HashMap::new();
+    let mut patches: Vec<(usize, u64, u64)> = Vec::new();
+    for (ei, ra, class, name) in &reserved {
+        let x = entries[*ei].exe.as_ref().unwrap();
+        let tv = match vtables.entry(*ei) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let mut t: Vec<(u64, String)> =
+                    x.m.defined_symbols()?.into_iter().filter(|(n, _)| n.starts_with("__ZTV")).map(|(n, a)| (a, n)).collect();
+                t.sort();
+                v.insert(t)
+            }
+        };
+        let own = tv.iter().rev().find(|(a, _)| *a <= *ra);
+        let parent_tv = format!("__ZTV{}{}", class.len(), class);
+        let parent_va = exports_by.iter().find_map(|(_, ex)| ex.get(&parent_tv).copied());
+        let value = match (own, parent_va) {
+            (Some((start, _)), Some(pva)) => {
+                let at = pva + (ra - start);
+                entries
+                    .iter()
+                    .filter_map(|e| e.exe.as_ref())
+                    .find(|p| p.load <= at && at + 8 <= p.load + p.size)
+                    .map(|p| get64(&p.img, at - p.load, "parent vtable"))
+                    .transpose()?
+                    .filter(|&v| v != 0)
+            }
+            _ => None,
+        };
+        match value {
+            Some(v) => {
+                patches.push((*ei, *ra, v));
+                *fixed.entry(name.clone()).or_default() += 1;
+            }
+            None => {
+                unfixed.insert(name.clone());
+            }
+        }
+    }
+    for (ei, ra, v) in patches {
+        put64(&mut entries[ei].exe.as_mut().unwrap().img, ra, v, "reserved vtable slot")?;
+    }
+    for name in fixed.keys() {
+        if !unfixed.contains(name) {
+            missing.remove(name);
+        }
+    }
+    if !fixed.is_empty() {
+        report.lines.push(format!(
+            "reserved vtable slots filled from the parent class: {} ({} symbols)",
+            fixed.values().sum::<usize>(),
+            fixed.len()
+        ));
+    }
+
     for e in &entries {
         if let Some(x) = &e.exe {
             if x.kmod == 0 {
@@ -387,6 +471,15 @@ pub fn link(cfg: &Config) -> Result<Output> {
         for (sb, sk) in &cfg.strip {
             if *sb == e.bid {
                 dict_remove(d, sk);
+            }
+        }
+        if cfg.undefer.contains(&e.bid) {
+            if let Some((_, Value::Dict(ps))) = d.iter_mut().find(|(k, _)| k == "IOKitPersonalities") {
+                for (_, p) in ps.iter_mut() {
+                    if let Value::Dict(p) = p {
+                        dict_remove(p, "IOMatchDefer");
+                    }
+                }
             }
         }
         for (pb, pn) in &cfg.drop_personality {

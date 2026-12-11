@@ -33,7 +33,7 @@ def cmd(c):
     except Exception as e: return ""
 cmd("")
 print("REGS:", re.sub(r"\s+", " ", cmd("info registers"))[:400])
-base = cmd("x/gx 0xffffff8000e99b08"); ptr = cmd("x/gx 0xffffff8000e99b10")
+base = cmd("x/gx 0xffffff8000e9ab48"); ptr = cmd("x/gx 0xffffff8000e9ab50")
 def val(t):
     m = re.findall(r"ffffff[0-9a-f]+: (0x[0-9a-f]+)", t); return int(m[-1], 16) if m else 0
 b, p = val(base), val(ptr)

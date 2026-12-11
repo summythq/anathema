@@ -15,6 +15,8 @@ python3 ~/xtools/kcbuild.py --kernel ~/anathema-work/x86k/kernel \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
   --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity \
+  --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
+  --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --base 0xffffff8002000000 --out $HOME/anathema-work/xkc.bin $MKKC_OPTS \
   com.apple.driver.AppleACPIPlatform com.apple.kec.corecrypto com.apple.kec.AppleEncryptedArchive \
   com.apple.kec.XrtHostedXnu com.apple.kec.Libm com.apple.kec.Compression com.apple.kec.pthread \

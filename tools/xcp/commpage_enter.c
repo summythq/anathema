@@ -2,16 +2,16 @@ typedef unsigned long u64;
 typedef void *P;
 
 #define STORE 0x1122334455667788ul
-#define KMAP_SLOT 0xffffff8001181648ul
-#define MAKE_ENTRY 0xffffff80003633f0ul
-#define ENTER_MEM 0xffffff8000344000ul
-#define VM_PROTECT 0xffffff80003a2be0ul
-#define ALIAS_SLOT 0xffffff8000ff7f88ul
-#define TEXT64_LOC 0xffffff800110d1e0ul
-#define TEXT32_LOC 0xffffff800110d1e8ul
+#define KMAP_SLOT 0xffffff8001184c98ul
+#define MAKE_ENTRY 0xffffff80003645f0ul
+#define ENTER_MEM 0xffffff80003451a0ul
+#define VM_PROTECT 0xffffff80003a4cf0ul
+#define ALIAS_SLOT 0xffffff8000ff9288ul
+#define TEXT64_LOC 0xffffff8001110650ul
+#define TEXT32_LOC 0xffffff8001110658ul
 #define FIXED_BEYOND_MAX 0x2000000001ul
 #define JIT 0x4000000000ul
-#define VM_MAP_EXEC_RESUME 0xffffff8000350e86ul
+#define VM_MAP_EXEC_RESUME 0xffffff8000352026ul
 
 typedef int (*entry_t)(P, u64 *, u64, int, P *, P);
 typedef int (*prot_t)(P, u64, u64, int, int);
@@ -47,7 +47,7 @@ void anx_enter(P map, P task, int is64)
 	int k1 = e(map, &d, 4096, 0, FIXED_BEYOND_MAX, h[i], 0, 0, 1, 1, 0, 0, 0);
 	int k2 = e(map, &t, 4096, 0, FIXED_BEYOND_MAX | JIT, h[i + 2], 0, 0, 5, 5, 0, 0, 0);
 	static const char fmt[] __attribute__((section(".text"))) = "anx enter %d: %d %d %p %p\n";
-	((int (*)(const char *, ...))0xffffff8000299590ul)(fmt, is64, k1, k2, h[i], h[i + 2]);
+	((int (*)(const char *, ...))0xffffff8000299770ul)(fmt, is64, k1, k2, h[i], h[i + 2]);
 }
 
 __asm__(
@@ -61,7 +61,7 @@ __asm__(
 	"pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
 	"push %rbp\n mov %rsp,%rbp\n push %r15\n"
 	"jmp *1f(%rip)\n"
-	"1: .quad 0xffffff8000350e86\n"
+	"1: .quad 0xffffff8000352026\n"
 	".text\n");
 __asm__(
 	".section .anxcave2,\"ax\"\n"
@@ -81,16 +81,16 @@ __asm__(
 	"movabs $0x7fffffe00000,%rax\n"
 	"cmp %rax,%rsi\n"
 	"je 1f\n"
-	"movabs $0xffffff800110d1e8,%rax\n"
+	"movabs $0xffffff8001110658,%rax\n"
 	"mov (%rax),%eax\n"
 	"cmp %rax,%rsi\n"
 	"je 1f\n"
-	"movabs $0xffffff800110d1e0,%rax\n"
+	"movabs $0xffffff8001110650,%rax\n"
 	"cmp (%rax),%rsi\n"
 	"jne 2f\n"
 	"1: lea 4096(%rsi),%rax\n"
 	"cmp %rax,%r10\n"
 	"cmovb %rax,%r10\n"
 	"2: jmp *3f(%rip)\n"
-	"3: .quad 0xffffff80003433b5\n"
+	"3: .quad 0xffffff8000344555\n"
 	".text\n");

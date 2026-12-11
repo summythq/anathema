@@ -1,0 +1,22 @@
+#!/bin/sh
+# 27.3 replay of the 27.2.1 fix passes that still apply (see tools/m27/HANDOFF.md in m27-273)
+MP=$1; W=$(dirname $0)
+echo "== fix2"; /bin/sh $W/f2/apply.sh "$MP"
+echo "== fix5"; /bin/sh $W/f5/apply.sh "$MP"
+echo "== fix7"; /bin/sh $W/f7/apply.sh "$MP"
+echo "== fix21"; /bin/sh $W/f21/apply.sh "$MP"
+echo "== fix37"; /bin/sh $W/f37/apply.sh "$MP"
+echo "== fix39"; /bin/sh $W/f39/apply.sh "$MP"
+echo "== fix56"; /bin/sh $W/f56/apply.sh "$MP"
+echo "== fix61"; /bin/sh $W/f61/apply.sh "$MP"
+echo "== fix62"; /bin/sh $W/f62/apply.sh "$MP"
+echo "== fix65"; /bin/sh $W/f65/apply.sh "$MP"
+echo "== fix67"; /bin/sh $W/f67/apply.sh "$MP"
+echo "== fix68"; /bin/sh $W/f68/apply.sh "$MP"
+echo "== fix74"; /bin/sh $W/f74/apply.sh "$MP"
+echo "== fix88"; /bin/sh $W/f88/apply.sh "$MP"
+echo "== fix89"; /bin/sh $W/f89/apply.sh "$MP"
+echo "== fix93"; /bin/sh $W/f93/apply.sh "$MP"
+echo "== fix104"; /bin/sh $W/f104/apply.sh "$MP"
+echo "== fix105"; /bin/sh $W/f105/apply.sh "$MP"
+echo "replay273 done"

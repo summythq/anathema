@@ -222,6 +222,22 @@ fn prelink_keys_and_codeless_and_strip_edit_plist() {
 }
 
 #[test]
+fn undefer_drops_iomatchdefer_from_the_named_bundle_only() {
+    let dir = temp_dir("undefer");
+    let ext = dir.join("ext");
+    let p = "<key>IOKitPersonalities</key><dict><key>Kbd</key><dict><key>IOMatchDefer</key><true/><key>IOProviderClass</key><string>IOUSBHostInterface</string></dict></dict>";
+    bundle(&ext, "A", "com.test.a", Some(&build_kext(&spec_a())), &[], p);
+    bundle(&ext, "C", "com.test.c", Some(&build_kext(&spec_a())), &[], p);
+    let mut c = cfg(&dir, vec![ext], &["com.test.a", "com.test.c"]);
+    c.undefer = vec!["com.test.a".into()];
+    let all = infos(&link(&c).unwrap().xkc);
+    let kbd = |id: &str| info_for(&all, id).get("IOKitPersonalities").and_then(|p| p.get("Kbd")).cloned().unwrap();
+    assert!(kbd("com.test.a").get("IOMatchDefer").is_none());
+    assert_eq!(kbd("com.test.a").get("IOProviderClass").and_then(Value::as_str), Some("IOUSBHostInterface"));
+    assert_eq!(kbd("com.test.c").get("IOMatchDefer").and_then(Value::as_bool), Some(true));
+}
+
+#[test]
 fn prefer_last_takes_bundle_from_last_ext() {
     let dir = temp_dir("prefer");
     let (e1, e2) = (dir.join("e1"), dir.join("e2"));
@@ -244,4 +260,43 @@ fn unhandled_reloc_kind_is_an_error() {
     bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &[], "");
     let err = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap_err().to_string();
     assert_eq!(err, "unhandled ext reloc (1, 2, 0) in com.test.b");
+}
+
+#[test]
+fn reserved_slot_names_parse() {
+    use anathema_kc::link::reserved_slot_class;
+    assert_eq!(reserved_slot_class("__ZN17IOHIDEventService28_RESERVEDIOHIDEventService14Ev").as_deref(), Some("IOHIDEventService"));
+    assert_eq!(reserved_slot_class("__ZN11IOHIDDevice22_RESERVEDIOHIDDevice12Ev").as_deref(), Some("IOHIDDevice"));
+    assert_eq!(reserved_slot_class("__ZN11IOHIDDevice5startEP9IOService"), None);
+    assert_eq!(reserved_slot_class("__ZN11IOHIDDevice21_RESERVEDIOHIDDeviceXEv"), None);
+    assert_eq!(reserved_slot_class("__ZN11IOHIDDevice20_RESERVEDIOServiceX1Ev"), None);
+    assert_eq!(reserved_slot_class("_foo"), None);
+}
+
+#[test]
+fn reserved_vtable_slot_takes_the_parent_class_entry() {
+    let dir = temp_dir("reserved");
+    let ext = dir.join("ext");
+    // parent: vtable of HBase at 0x4100 (two header words, then slots), slot 1 now a real method at 0x1020
+    let mut a = spec_a();
+    a.exports.push(("__ZTV5HBase", 0x4100));
+    a.data[0x110..0x118].copy_from_slice(&0x1010u64.to_le_bytes());
+    a.data[0x118..0x120].copy_from_slice(&0x1020u64.to_le_bytes());
+    a.local_relocs = vec![0x4110, 0x4118];
+    bundle(&ext, "A", "com.test.a", Some(&build_kext(&a)), &[], "");
+    // child: its own vtable at 0x4200 still names HBase's old padding method in slot 1
+    let mut b = spec_b(vec!["_foo", "__ZN5HBase15_RESERVEDHBase0Ev"]);
+    b.locals.push(("__ZTV6HChild", 0x4200));
+    b.ext_relocs = vec![
+        (0x4210, b.import_index("_foo"), 0, 3, false),
+        (0x4218, b.import_index("__ZN5HBase15_RESERVEDHBase0Ev"), 0, 3, false),
+    ];
+    bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &["com.test.a"], "");
+    let out = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap();
+    let (la, lb) = (map_load(&out.map, "com.test.a"), map_load(&out.map, "com.test.b"));
+    assert_eq!(rd64(&out.xkc, at(lb, 0x4210)), la + 0x1010);
+    assert_eq!(rd64(&out.xkc, at(lb, 0x4218)), la + 0x1020, "slot 1 comes from HBase's vtable");
+    let text = out.report.to_string();
+    assert!(!text.contains("UNRESOLVED"), "{text}");
+    assert!(text.contains("reserved vtable slots filled from the parent class: 1 (1 symbols)"), "{text}");
 }

@@ -67,6 +67,7 @@ fn parse(args: &[String]) -> Result<(Config, PathBuf)> {
             }
             "codeless" => c.codeless.push(value),
             "prefer-last" => c.prefer_last.push(value),
+            "undefer" => c.undefer.push(value),
             other => bail!("unknown option --{other}"),
         }
         i += 1;

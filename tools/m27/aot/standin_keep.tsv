@@ -1,0 +1,3 @@
+path	reason
+usr/bin/shortcuts	ActionKit +load asserts the process is a platform binary; an m27aot build is not Apple-signed (aot37 load check rc=134)
+usr/libexec/rosetta/runtime	Rosetta itself; not swapped by design

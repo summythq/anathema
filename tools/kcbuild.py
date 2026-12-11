@@ -96,6 +96,7 @@ def find_bundles(roots):
     found = {}
     for root in roots:
         for dp, dn, fn in os.walk(root):
+            dn.sort()  # walk in name order: the same collection on APFS, ext4 and NTFS
             if dp.endswith(".kext") and os.path.exists(os.path.join(dp, "Contents", "Info.plist")):
                 p = os.path.join(dp, "Contents", "Info.plist")
             elif dp.endswith(".kext") and os.path.exists(os.path.join(dp, "Info.plist")):
@@ -157,6 +158,7 @@ def main():
     ap.add_argument("--set-true", action="append", default=[], help="BUNDLE_ID:KEY set to true in that bundle's plist record")
     ap.add_argument("--rename", action="append", default=[], help="OLD_ID=NEW_ID rename in the plist record only")
     ap.add_argument("--add-lib", action="append", default=[], help="BUNDLE_ID:LIB_ID:VERSION added to that record's OSBundleLibraries")
+    ap.add_argument("--undefer", action="append", default=[], help="bundle ids whose personalities lose IOMatchDefer (no driverkit handoff on m27)")
     ap.add_argument("--codeless", action="append", default=[], help="bundle ids kept in the plist without their executable")
     ap.add_argument("--prefer-last", action="append", default=[], help="bundle ids taken from the last --ext dir when present there")
     ap.add_argument("roots", nargs="+")
@@ -358,6 +360,9 @@ def main():
             sb, sk = st.split(":", 1)
             if sb == e["bid"]:
                 d.pop(sk, None)
+        if e["bid"] in a.undefer and "IOKitPersonalities" in d:
+            d["IOKitPersonalities"] = {k: {pk: pv for pk, pv in v.items() if pk != "IOMatchDefer"}
+                                       for k, v in d["IOKitPersonalities"].items()}
         for dp in a.drop_personality:
             pb, pn = dp.split(":", 1)
             if pb == e["bid"]:

@@ -577,8 +577,8 @@ pub fn run_qemu_boot(
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let base_raw = monitor_cmd(&mut mon, "x/gx 0xffffff8000e99b08");
-        let ptr_raw = monitor_cmd(&mut mon, "x/gx 0xffffff8000e99b10");
+        let base_raw = monitor_cmd(&mut mon, "x/gx 0xffffff8000e9ab48");
+        let ptr_raw = monitor_cmd(&mut mon, "x/gx 0xffffff8000e9ab50");
         if let (Some(base), Some(ptr)) =
             (parse_monitor_hex64(&base_raw), parse_monitor_hex64(&ptr_raw))
         {

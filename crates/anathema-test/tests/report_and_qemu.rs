@@ -234,7 +234,7 @@ fn builds_qemu_args_with_root_disk_and_loadvm() {
 
 #[test]
 fn parses_qemu_monitor_hex64() {
-    let raw = "(qemu) x/gx 0xffffff8000e99b08\r\nffffff8000e99b08: 0xffffff8000f12340\r\n(qemu) ";
+    let raw = "(qemu) x/gx 0xffffff8000e9ab48\r\nffffff8000e9ab48: 0xffffff8000f12340\r\n(qemu) ";
     assert_eq!(parse_monitor_hex64(raw), Some(0xffffff8000f12340));
     assert_eq!(parse_monitor_hex64("no address here"), None);
 }

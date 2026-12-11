@@ -1,4 +1,4 @@
-use anathema_xboot::dt::{build_device_tree, format_guid, node};
+use anathema_xboot::dt::{boot_uuid_arg, build_device_tree, format_guid, node};
 use anathema_xboot::macho::{
     fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64,
     CPU_TYPE_X86_64, KBASE, LC_FILESET_ENTRY, LC_SEGMENT_64, LC_UNIXTHREAD, MH_MAGIC_64, XKC_MAGIC,
@@ -263,7 +263,7 @@ fn serializes_device_tree_nodes_and_guids() {
 
     let seed = [0x5au8; 64];
     let sysid = [0x11u8; 16];
-    let dt = build_device_tree(&seed, &sysid, &[(acpi20, 0x7fff_1000)]);
+    let dt = build_device_tree(&seed, &sysid, &[(acpi20, 0x7fff_1000)], None, 100_000_000);
     let mut dt_off = 0;
     let root = parse_dt_node(&dt, &mut dt_off);
     assert_eq!(dt_off, dt.len());
@@ -298,4 +298,21 @@ fn serializes_device_tree_nodes_and_guids() {
         root.children[2].props[1],
         ("platform-uuid".into(), sysid.to_vec())
     );
+}
+
+#[test]
+fn chosen_carries_the_boot_uuid_from_the_boot_args() {
+    let uuid = "EC448544-7214-4858-BDD5-5065010092B7";
+    let args = "-v rd=uuid boot-uuid=EC448544-7214-4858-BDD5-5065010092B7 serial=3";
+    assert_eq!(boot_uuid_arg(args), Some(uuid));
+    assert_eq!(boot_uuid_arg("-v rd=disk1s1"), None);
+    assert_eq!(boot_uuid_arg("boot-uuid=not-a-uuid"), None);
+
+    let dt = build_device_tree(&[0u8; 64], &[0u8; 16], &[], boot_uuid_arg(args), 100_000_000);
+    let mut off = 0;
+    let root = parse_dt_node(&dt, &mut off);
+    let chosen = &root.children[0];
+    assert!(chosen
+        .props
+        .contains(&("boot-uuid".into(), b"EC448544-7214-4858-BDD5-5065010092B7\0".to_vec())));
 }

@@ -1,0 +1,17 @@
+[package]
+name = "m27aot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Ahead-of-time arm64(e) -> x86_64 Mach-O recompiler for macOS 27 executables"
+
+[[bin]]
+name = "m27aot"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+debug = 1
+
+[workspace]

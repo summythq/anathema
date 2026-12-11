@@ -12,7 +12,7 @@ Short answers for people who just found the project. For the technical details, 
 
 ### What is Anathema?
 
-A research project that boots **macOS 27 on an ordinary PC with its own boot loader**. The loader (`anathema-xboot`, a UEFI application on a USB stick) starts Apple's real Intel macOS 27.2 kernel, gives it a kext collection we link ourselves, and brings up Apple's real userspace on top. It doesn't use OpenCore or Clover.
+A research project that boots **macOS 27 on an ordinary PC with its own boot loader**. The loader (`anathema-xboot`, a UEFI application on a USB stick) starts Apple's real Intel macOS 27.3 kernel, gives it a kext collection we link ourselves, and brings up Apple's real userspace on top. It doesn't use OpenCore or Clover.
 
 ### Does it boot macOS?
 
@@ -29,7 +29,7 @@ Close, but built differently. A Hackintosh also runs Intel macOS directly on PC 
 
 ### Which macOS version?
 
-macOS 27.2: the Intel kernel `xnu-13432.41.4` (build 26B131), with Intel kexts from the Tahoe and macOS 27 Kernel Debug Kits, and the x86_64 recovery environment (BaseSystem).
+macOS 27.3: the Intel kernel `xnu-13432.61.2` (build 26C5056a), with Intel kexts from the Tahoe and macOS 27 Kernel Debug Kits, and the x86_64 recovery environment (BaseSystem).
 
 ### What is the current blocker?
 

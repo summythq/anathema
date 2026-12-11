@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 pub const DEFAULT_ARGS: &str =
     "-v serial=3 debug=0x14e cpus=1 kt_fixed_zones=200 kt_var_heaps=6";
-pub const AMFI_GLOBAL_PA: u64 = 0x117_d1d8;
+pub const AMFI_GLOBAL_PA: u64 = 0x118_0828;
 
 /// `args` without its `serial=` boot-arg.
 pub fn without_serial_arg(args: &str) -> String {
@@ -37,6 +37,15 @@ pub fn tsc_ratio_from_delta(delta_ticks: u64) -> u32 {
     let hz = delta_ticks.saturating_mul(10);
     let r = (hz.saturating_add(50_000_000) / 100_000_000) as u32;
     r.clamp(8, 80)
+}
+
+/// Bus frequency and TSC ratio for the kernel when the local APIC timer does not run at 100 MHz (AMD Krackan:
+/// about 24 MHz). XNU converts every timer deadline to APIC timer counts with the FSBFrequency it is given and
+/// takes the TSC speed as FSBFrequency times the ratio, so the bus becomes the APIC timer speed, rounded so that
+/// bus times ratio is the TSC speed again.
+pub fn bus_for_lapic(tsc_hz: u64, lapic_hz: u64) -> (u64, u32) {
+    let ratio = ((tsc_hz + lapic_hz / 2) / lapic_hz.max(1)).max(1);
+    (tsc_hz / ratio, ratio as u32)
 }
 
 /// Writes the stub EFI runtime services table (every service returns `EFI_NOT_FOUND`) into a 4 KiB page.
@@ -158,6 +167,19 @@ pub fn set_boot_args_video(
     true
 }
 
+/// How many bytes of the buffer `exit_boot_services` returns hold memory map descriptors, at most `cap`.
+///
+/// The buffer is `map_size` bytes of descriptors plus room for a few more the firmware may need for itself, and
+/// `MemoryMapOwned::buffer()` returns all of it. That tail is never initialised: pool memory that OVMF zeroes but
+/// real firmware leaves with stale data. The kernel walks `MemoryMapSize / DescriptorSize` descriptors and takes
+/// every one with a usable type as free memory. On a Dell OptiPlex 9020 (16 GB) it counted 41 GB, with phantom
+/// regions over the real ones above 8 GB: `pmap_next_page_hi` took the early kernel pages from a phantom region,
+/// the real one still listed them as free and `vm_free_delayed_pages` panicked on the first ("pmap_recycle_page:
+/// page 0x3f5b79000 is referenced"). Only `map_size` bytes are real.
+pub fn efi_memory_map_len(buffer_len: usize, map_size: usize, cap: usize) -> usize {
+    map_size.min(buffer_len).min(cap)
+}
+
 /// Sorts UEFI memory map descriptors by physical start address and clears `EFI_MEMORY_RUNTIME`.
 pub fn prepare_efi_memory_map(raw: &mut [u8], desc_size: usize) {
     if desc_size < 40 || desc_size > 128 {
@@ -233,4 +255,10 @@ pub fn write_identity_tables_and_gdt(buf: &mut [u8], tables_pa: u64) {
     let gdtr_off = gdt_off + 0x40;
     buf[gdtr_off..gdtr_off + 2].copy_from_slice(&23u16.to_le_bytes());
     write_u64(buf, gdtr_off + 2, tables_pa + gdt_off as u64);
+}
+
+/// The kernel's msgbuf ring in write order (oldest first, from `bufx`), without NUL bytes.
+pub fn ring_text(buf: &[u8], bufx: usize) -> Vec<u8> {
+    let x = bufx.min(buf.len());
+    buf[x..].iter().chain(&buf[..x]).copied().filter(|&b| b != 0).collect()
 }
