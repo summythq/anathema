@@ -200,7 +200,8 @@ fn flat(rel: &str) -> String {
 
 /// Builds every listed arm64-only binary with m27aot, several at a time. OUT/list.tsv names the ones that built;
 /// a build that already exists is kept, so an interrupted step resumes.
-pub fn aot(ctx: &Ctx, mode: &str, out: &Path) -> Result<()> {
+/// `from` holds results of an earlier m27aot run (the same flat `<path>.x86` names), used instead of recompiling.
+pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let all = layers(&ctx.out.join("inputs"))?;
     let wanted = aot_list(mode);
@@ -213,6 +214,18 @@ pub fn aot(ctx: &Ctx, mode: &str, out: &Path) -> Result<()> {
         }
     }
     queue.sort();
+    if let Some(from) = from {
+        let mut taken = 0;
+        for (rel, _) in &queue {
+            let name = format!("{}.x86", flat(rel));
+            let have = from.join(&name);
+            if have.is_file() && matches!(slice_of(&head_of(&have)?), Slice::AsIs) {
+                fs::copy(&have, out.join(&name)).with_context(|| format!("copying {}", have.display()))?;
+                taken += 1;
+            }
+        }
+        ev::log(format!("{taken} binaries taken from {}", from.display()));
+    }
     ev::log(format!("{} binaries to recompile", queue.len()));
     let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
     let rt = ctx.assets.join("rt");

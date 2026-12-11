@@ -21,7 +21,7 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--cache DIR]
-  build --cache DIR --out DIR [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--jobs N] [--size BYTES] [--user NAME]
+  build --cache DIR --out DIR [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
 disk ids come from `disks`; image:PATH writes a stick image file instead of a disk";
