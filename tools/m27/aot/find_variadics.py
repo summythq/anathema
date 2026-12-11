@@ -8,7 +8,11 @@ usage: find_variadics.py BINARY..."""
 import collections, glob, os, re, subprocess, sys
 
 def dyld_info(flag, path):
-    return subprocess.run(["dyld_info", "-arch", "arm64e", flag, path], capture_output=True, text=True).stdout
+    for arch in ("arm64e", "arm64"):  # a few executables have no arm64e slice (Automator Application Stub)
+        out = subprocess.run(["dyld_info", "-arch", arch, flag, path], capture_output=True, text=True).stdout
+        if out:
+            break
+    return out
 
 here = os.path.dirname(os.path.abspath(__file__))
 known = set()
@@ -25,7 +29,7 @@ for b in sys.argv[1:]:
         n = os.path.basename(d)
         by_name[n.split(".")[0]] = d
         by_name[n] = d
-    for sym, lib in re.findall(r"0x[0-9A-F]+\s+_(\w+).*\(from ([^)]+)\)", dyld_info("-imports", b)):
+    for sym, lib in re.findall(r"^\s*(?:0x[0-9A-F]+\s+)?_(\w+).*\(from ([^)]+)\)", dyld_info("-imports", b), re.M):
         if sym in known or sym.startswith(("OBJC_", "$s", "swift", "_Z", "ZN", "_ZN", "kCF", "k")):
             continue
         users[sym].add(os.path.basename(b))
@@ -37,26 +41,26 @@ for b in sys.argv[1:]:
 
 LABEL = re.compile(r"^(\S+):$")
 def scan(path, syms):
-    hits, cur, n, regs, far = {}, None, 0, set(), 0
+    hits, cur, regs, far, signed = {}, None, set(), 0, False
     for line in dyld_info("-disassemble", path).splitlines():
         m = LABEL.match(line)
         if m:
             cur = m.group(1)[1:] if m.group(1)[1:] in syms else None
-            n, regs, far = 0, set(), 0
+            regs, far, signed = set(), 0, False
             continue
         if not cur:
-            continue
-        n += 1
-        if n > 40:
-            cur = None
             continue
         code = line.split(";")[0]
         if re.search(r"\s(b|b\.\w+|cbn?z|tbn?z)\s", code):
             far = max(far, int((re.findall(r"0x[0-9a-fA-F]+", code.split(None, 1)[1]) or ["0"])[-1], 16))
-        # a return no branch jumps past ends the function: what follows has no label (TSUClamp is not variadic)
-        if re.search(r"\sret(ab|aa)?\b", code) and int(code.split()[0], 16) >= far:
+        # The function ends at a return no branch jumps past, or at a second prologue: what follows has no label
+        # (TSUClamp is not variadic). The va_list can be set up far into the function (CFLogTest: 90 instructions).
+        returns = re.search(r"\sret(ab|aa)?\b", code) and int(code.split()[0], 16) >= far
+        prologue = re.search(r"\spacibsp\b", code)
+        if returns or (prologue and signed):
             cur = None
             continue
+        signed = signed or bool(prologue)
         a = re.search(r"\badd\s+(x\d+), x29, #0x10\b", line)
         if a:
             regs.add(a.group(1))

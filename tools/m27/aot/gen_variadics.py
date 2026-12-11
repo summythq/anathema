@@ -110,12 +110,13 @@ for k, n in {"ASPrintF": 2, "FatalErrorF": 1, "LogPrintF": 4, "NSAppendPrintF": 
 # where the code alone does not show the format argument).
 # Format is the last fixed argument: kind -> {name: fixed args}
 for kd, funcs in {
-    1: {"CAVerboseAbort": 1, "GTMTLReplay_handleError": 6, "IO8Log": 1, "IO8Log2": 2, "_QLCrashForGoodReason": 1,
-        "_ardlog2_noasl": 7, "_os_log_simple": 7, "_os_trace_log_simple": 1, "abort_report_np": 1, "msgtracer_log": 3},
+    1: {"ASL_LOG": 2, "CAVerboseAbort": 1, "GTMTLReplay_handleError": 6, "IO8Log": 1, "IO8Log2": 2,
+        "_QLCrashForGoodReason": 1, "_ardlog2_noasl": 7, "_os_log_simple": 7, "_os_trace_log_simple": 1,
+        "abort_report_np": 1, "msgtracer_log": 3},
     # CKLocalizedString(key, specifiers, ...) and PKPassLocalizedStringWithFormat(key, pass, specifiers, ...) format
     # the localized string for key; the valid-specifiers argument is the one that types the variadic part.
-    2: {"BUCrashFinalThrow": 1, "BUReportAssertionFailureWithMessage": 5, "CFLog": 2, "CKLocalizedString": 2,
-        "DDError": 1, "DLCLogWithLevel": 5, "DLCSessionLogWithLevel": 5, "DLCWarn": 4,
+    2: {"BUCrashFinalThrow": 1, "BUReportAssertionFailureWithMessage": 5, "CFLog": 2, "CFLogTest": 2,
+        "CKLocalizedString": 2, "DDError": 1, "DLCLogWithLevel": 5, "DLCSessionLogWithLevel": 5, "DLCWarn": 4, "HPDLog": 2,
         "HTMLBodyWrapperStringWithFormat": 1, "ICNFMCDebugLog": 3, "IMTimingStartTimingForKey": 5,
         "IMTimingStopTimingForKey": 5, "PCSErrorCreate": 2, "PDBasicError": 1, "PKPassLocalizedStringWithFormat": 3,
         "SESCreateAndLogError": 5, "_AOSAccountsLog": 2, "_AOSLog": 2, "_AOSLogForce": 2, "_IDSLogEventV": 3,
@@ -134,9 +135,11 @@ for k in ("PFLocalizedStringWithValidatedFormat", "PFStringWithValidatedFormat",
     c_funcs[k] = (2, 1, 2)
 c_funcs["PKStringWithValidatedFormatWithLocale"] = (3, 1, 2)
 # Integers and pointers only. CPMF_GetLocStrFmt(bundle, key, ...) formats the localized string, which no argument types.
+# __ICAccessibilityStringForVariables ends at a sentinel string and skips nil values; its longest call (13 slots) is
+# within the 22 aot_call_vaint always passes.
 for k, n in {"BUClassAndProtocolCast": 3, "CPMF_GetLocStrFmt": 2, "ICClassAndProtocolCast": 3, "ICKeyPathFromSelectors": 1,
-             "TSUClassAndProtocolCast": 3, "_PKEnumValueFromString": 4, "reboot3": 1,
-             "sysmon_request_add_attributes": 1}.items():
+             "TSUClassAndProtocolCast": 3, "_PKEnumValueFromString": 4, "_PKEnumValueToString": 3,
+             "__ICAccessibilityStringForVariables": 2, "reboot3": 1, "sysmon_request_add_attributes": 1}.items():
     c_funcs[k] = (n, 0, 0)
 # kind 4: xpc_create_with_format's own language ("name: %uint64, %double")
 c_funcs["xpc_create_with_format"] = (1, 1, 4)

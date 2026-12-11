@@ -3,7 +3,8 @@
 // The translated binary must print what the arm64 one does. Build:
 // SDK=$(xcrun --show-sdk-path); clang -arch arm64 -O2 -fobjc-arc tests/variadic_private_test.m -framework Foundation \
 //   -framework CloudKit -F $SDK/System/Library/PrivateFrameworks -framework IMFoundation -framework ApplePushService \
-//   -framework CoreUtils -framework PhotoFoundation -framework NotesSupport
+//   -framework CoreUtils -framework PhotoFoundation -framework NotesSupport -framework NotesUI -framework PassKitCore \
+//   -Wl,-client_name,Notes    (NotesUI only lets its listed clients link)
 #import <Foundation/Foundation.h>
 #import <xpc/xpc.h>
 
@@ -18,6 +19,8 @@ extern NSError *NSErrorF(NSString *, OSStatus, const char *, ...);
 extern NSString *PFStringWithValidatedFormat(NSString *, NSString *, ...);
 extern NSString *CKLocalizedString(NSString *, NSString *, ...);
 extern NSString *ICKeyPathFromSelectors(SEL, ...);
+extern NSString *__ICAccessibilityStringForVariables(BOOL, NSString *, ...);
+extern NSString *_PKEnumValueToString(long, NSString *, NSString *, ...);
 
 static void dump(const char *tag, xpc_object_t o) {
   NSMutableArray *a = [NSMutableArray new];
@@ -72,6 +75,9 @@ int main(int argc, char **argv) {
     printf("8 %s\n", CKLocalizedString(@"%@ %lu %.3f", @"%@ %lu %f", @"ck", 9ul * argc, 1.125).UTF8String);
     printf("9 %s\n", CKLocalizedString(@"PLAIN_KEY", @"").UTF8String);
     printf("10 %s\n", ICKeyPathFromSelectors(@selector(length), @selector(description), @selector(hash), NULL).UTF8String);
+    printf("11 %s\n", __ICAccessibilityStringForVariables(argc, @"a", @"b", (id)nil, @"c", (id)nil, @"d", @"e", @"f", @"g",
+      @"h", @"i", (id)nil, @"j", @"__ICAccessibilityStringForVariablesSentinel").UTF8String);
+    printf("12 %s\n", _PKEnumValueToString(30 * argc, @"Kind", @"Zero, One, Two, Three", 0, 10, 20, 30).UTF8String);
   }
   return 0;
 }

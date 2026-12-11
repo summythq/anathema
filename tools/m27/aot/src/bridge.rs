@@ -582,6 +582,10 @@ mod va_tests {
         assert!(matches!(classify("_CKLocalizedString"), Kind::VaFmt(2, 1, 1)));
         assert!(matches!(classify("_PFStringWithValidatedFormat"), Kind::VaFmt(2, 0, 1)));
         assert!(matches!(classify("_sysmon_request_add_attributes"), Kind::VaInt(1)));
+        assert!(matches!(classify("___ICAccessibilityStringForVariables"), Kind::VaInt(2)));
+        assert!(matches!(classify("__PKEnumValueToString"), Kind::VaInt(3)));
+        assert!(matches!(classify("_CFLogTest"), Kind::VaFmt(2, 1, 1)));
+        assert!(matches!(classify("_ASL_LOG"), Kind::VaFmt(2, 1, 0)));
         assert!(emit(&[(0, "_IMInsertIntsToXPCDictionary".into())]).1.contains("aot_call_pairs(c, (u64)t_0, 2, 0)"));
     }
 }
