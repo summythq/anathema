@@ -159,8 +159,25 @@ pub fn slice_of(head: &[u8]) -> Slice {
     Slice::No
 }
 
+/// Opens a file for reading. Apple ships some programs execute-only (visudo is 0111), and the
+/// extractor keeps the real modes, so the owner gets read access back for the duration of the open.
+fn open_readable(p: &Path) -> Result<fs::File> {
+    match fs::File::open(p) {
+        Ok(f) => Ok(f),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let old = fs::metadata(p).with_context(|| format!("opening {}", p.display()))?.permissions();
+            #[cfg(unix)]
+            set_mode(p, std::os::unix::fs::PermissionsExt::mode(&old) & 0o7777).ok();
+            let f = fs::File::open(p).with_context(|| format!("opening {}", p.display()));
+            fs::set_permissions(p, old).ok();
+            f
+        }
+        Err(e) => Err(e).with_context(|| format!("opening {}", p.display())),
+    }
+}
+
 fn head_of(p: &Path) -> Result<Vec<u8>> {
-    let mut f = fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
+    let mut f = open_readable(p)?;
     let mut head = vec![0u8; 4096];
     let mut n = 0;
     while n < head.len() {
@@ -351,7 +368,8 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
                         continue;
                     }
                     Slice::X86(off, len) => {
-                        let data = fs::read(&e.src)?;
+                        let mut data = Vec::new();
+                        open_readable(&e.src)?.read_to_end(&mut data)?;
                         let (off, len) = (off as usize, len as usize);
                         let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
                         fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
