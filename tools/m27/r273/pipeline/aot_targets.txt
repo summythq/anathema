@@ -1,0 +1,14 @@
+# The 27.3 arm64e binaries recompiled to x86_64 by m27aot (40-aot.sh, 40-aot-portable.sh), one root-relative path
+# per line. build_root.py, build_overlay.py and build_signed.py put no Tahoe stand-in at these paths: guest/apply.sh
+# installs the m27aot build there. Converting a stand-in (../NO_TAHOE.md) means adding its path here.
+System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
+System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents
+System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager
+System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
+# NO_TAHOE 1: the WindowServer launcher (main() -> SLXServer; SkyLight itself is the Rosetta x86 cache's). 27.3's own
+# __info_plist already lists the BKTouch services fix21 added to the Tahoe one.
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer

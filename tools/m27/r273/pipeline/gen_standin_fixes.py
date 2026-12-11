@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Regenerate the three patched Tahoe stand-ins the fix passes installed as prebuilt binaries.
+"""Regenerate the patched Tahoe stand-ins the fix passes installed as prebuilt binaries.
 
 usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
 
-  WindowServer   (fix21 + fix61) the Tahoe WindowServer launcher, x86_64 slice, with BKTouchStream, BKTouchEvents and
-                 BKTouchDeliveryObservation added to BSServiceDomains/BKSHIDServices/Services in its embedded
-                 __TEXT,__info_plist (27's SkyLight registers them; BoardServices asserts without), re-signed ad hoc
-                 with the entitlements of this Mac's own (27.3, arm64e) WindowServer.
   logind         (fix74) the Tahoe logind, x86_64 slice, re-signed ad hoc with 27's logind entitlements
                  (tools/m27/fixes/fix74-logind.ent).
   diskarbitrationd (fix88) the Tahoe diskarbitrationd with a 27-ordered MIG routine table
@@ -16,63 +12,14 @@ usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
                  Weak NULL binds made it crash on launch, so no status items (clock, Control Center) were placed.
 Needs lipo, codesign and clang (Xcode command line tools).
 """
-import os, plistlib, re, struct, subprocess, sys
+import os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXES = os.path.normpath(os.path.join(HERE, '..', '..', 'fixes'))
-WS_REL = 'System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer'
-HOST_WS = '/' + WS_REL
 
 
 def run(*a, **k):
     return subprocess.run(list(a), check=True, **k)
-
-
-def section(d, segname, sectname):
-    ncmds = struct.unpack_from('<I', d, 16)[0]
-    p = 32
-    for _ in range(ncmds):
-        cmd, size = struct.unpack_from('<II', d, p)
-        if cmd == 0x19:
-            nsects = struct.unpack_from('<I', d, p + 64)[0]
-            s = p + 72
-            for _ in range(nsects):
-                sect = d[s:s + 16].rstrip(b'\0').decode()
-                seg = d[s + 16:s + 32].rstrip(b'\0').decode()
-                if seg == segname and sect == sectname:
-                    _addr, sz, off = struct.unpack_from('<QQI', d, s + 32)
-                    return off, sz
-                s += 80
-        p += size
-    raise SystemExit(f'no {segname},{sectname}')
-
-
-def squeeze(xml):
-    """Minify a plist's XML the way fix21 did: drop the whitespace between tags."""
-    return re.sub(rb'>\s+<', b'><', xml.strip())
-
-
-def windowserver(tahoe, out):
-    o = os.path.join(out, 'WindowServer')
-    run('lipo', '-thin', 'x86_64', os.path.join(tahoe, WS_REL), '-output', o)
-    d = bytearray(open(o, 'rb').read())
-    off, sz = section(d, '__TEXT', '__info_plist')
-    old = bytes(d[off:off + sz])
-    end = old.index(b'</plist>') + len(b'</plist>')
-    services_old = b'<key>Services</key><dict>'
-    add = (b'<key>BKTouchStream</key><dict/><key>BKTouchDeliveryObservation</key><dict/>'
-           b'<key>BKTouchEvents</key><dict/>')
-    new = squeeze(old[:end])
-    assert services_old in new and b'BKTouchStream' not in new, 'unexpected WindowServer __info_plist'
-    new = new.replace(services_old, services_old + add, 1)
-    plistlib.loads(new)  # still a valid plist
-    assert len(new) <= sz, f'patched plist {len(new)} > section {sz}'
-    d[off:off + sz] = new + b'\n' * (sz - len(new))
-    open(o, 'wb').write(d)
-    ents = os.path.join(out, 'WindowServer.ents')
-    open(ents, 'wb').write(run('codesign', '-d', '--entitlements', '-', '--xml', HOST_WS, capture_output=True).stdout)
-    run('codesign', '-f', '-s', '-', '-i', 'com.apple.WindowServer', '--entitlements', ents, o)
-    os.chmod(o, 0o755)
 
 
 def logind(tahoe, out):
@@ -150,7 +97,6 @@ def rapportd(tahoe, out):
 def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    windowserver(tahoe, out)
     logind(tahoe, out)
     diskarbitrationd(tahoe, out)
     controlcenter(tahoe, out)

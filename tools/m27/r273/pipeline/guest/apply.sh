@@ -96,10 +96,6 @@ for f in $LA/com.apple.ReportCrash*.plist; do off "$f"; done
 say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
 for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
 
-say "== fix21+fix61: WindowServer launcher (Tahoe stand-in, BKTouch services, 27's entitlements)"
-WS=$MP/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
-inst $W/bin/WindowServer $WS 755 root:wheel
-
 say "== fix37"
 fix37
 
