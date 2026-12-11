@@ -911,6 +911,16 @@ void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
     call_typed(c, target, 0, s);
 }
 
+/* A variadic C call with a typed fixed part (sandbox_check_by_audit_token(audit_token_t, op, type, ...)): Apple
+ * arm64 passes the variadic part on the stack, x86_64 in the next registers. Move the stack slots into the
+ * registers after the nfixed fixed ones, then marshal by the signature, which lists them as 8-byte integers. */
+void aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed) {
+    u64 sp = c->sp;
+    for (u32 i = nfixed; i < 8; i++)
+        c->x[i] = M64(sp + 8 * (i - nfixed));
+    aot_call_csig(c, target, cc);
+}
+
 /* ---------- x86 -> arm typed entry ---------- */
 
 /* Like aot_enter_c, but marshals by signature. f->fn holds the tentry*. */
