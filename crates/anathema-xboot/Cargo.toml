@@ -13,4 +13,4 @@ name = "anathema-xboot"
 path = "src/main.rs"
 
 [target.'cfg(target_os = "uefi")'.dependencies]
-uefi = { version = "0.35", features = ["alloc", "global_allocator", "panic_handler"] }
+uefi = { version = "0.42", features = ["alloc", "global_allocator", "panic_handler"] }

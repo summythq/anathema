@@ -12,7 +12,7 @@ default = ["std"]
 std = []
 
 [dependencies]
-hashbrown = { version = "0.15", default-features = false }
+hashbrown = { version = "0.17", default-features = false }
 
 [[bin]]
 name = "xlat-bench"
