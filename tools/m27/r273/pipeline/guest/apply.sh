@@ -122,8 +122,6 @@ off $LD/com.apple.InstallerProgress.plist
 say "== Tahoe stand-ins patched on the host (gen_standin_fixes.py)"
 # fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before
 inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter 755 root:wheel
-# fix273ns / fix273pc: stand-ins that crash-looped on APIs 27.3 removed (gen_standin_fixes.py)
-inst $W/bin/parsecd $MP/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd 755 root:wheel
 
 say "== fix89: autologin"
 /usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U

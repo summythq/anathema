@@ -20,3 +20,5 @@ usr/libexec/diskarbitrationd
 usr/libexec/nsurlsessiond
 # NO_TAHOE 5: rapportd; fix273rp (reply-block arity cave at 3 call sites) gone
 usr/libexec/rapportd
+# NO_TAHOE 6: parsecd; fix273pc (DeviceContextUtil Swift import remap) gone
+System/Library/PrivateFrameworks/CoreParsec.framework/parsecd

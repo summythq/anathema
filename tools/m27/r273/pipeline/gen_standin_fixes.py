@@ -39,26 +39,10 @@ def thin_patch_sign(src, o, patch_args):
     os.chmod(o, 0o755)
 
 
-# fix273pc: parsecd (overlay batch) calls DeviceContextUtil.deviceCountryCode(), gone in 27.3 (weak NULL -> rip 0).
-# 27.3 has the static getter DeviceContextUtil.countryCode with the same ABI (returns String?). Two PegasusKit
-# non-allocating inits (cfc) have no 27.3 export either; they only get the weak bit so the launch still binds.
-PC_MAP = ['_$s20PegasusConfiguration17DeviceContextUtilV17deviceCountryCodeSSSgyFZ='
-          '_$s20PegasusConfiguration17DeviceContextUtilV11countryCodeSSSgvgZ',
-          'weak:_$s20PegasusConfiguration0B7ManagerC8defaults7context13configFactory13urlDataSource17authTokenProvider8delegateACSo14NSUserDefaultsCSg_AA15ContextProtocol_pSgAA06ConfigG0_pSgAA07URLDataJ11Convertible_pSgAA011NetworkAuthL9Providing_pSgAA0aS8Delegate_pSgtcfc',
-          'weak:_$s20PegasusConfiguration10ParsecKeysCACycfc']
-
-
-def parsecd(tahoe, out):
-    tb = os.path.join(os.path.dirname(os.path.abspath(tahoe)), 'tahoe_x86b')
-    thin_patch_sign(os.path.join(tb, 'System/Library/PrivateFrameworks/CoreParsec.framework/parsecd'),
-                    os.path.join(out, 'parsecd'), [os.path.join(FIXES, 'fix273remap.py'), 'THIN', 'OUT', *PC_MAP])
-
-
 def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
     controlcenter(tahoe, out)
-    parsecd(tahoe, out)
     print('stand-in fixes written to', out)
 
 
