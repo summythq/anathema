@@ -18,3 +18,5 @@ System/Library/CoreServices/logind
 usr/libexec/diskarbitrationd
 # NO_TAHOE 4: nsurlsessiond; fix273ns (5 NSURLSessionConfiguration selectors 27.3 removed, sent as nil) gone
 usr/libexec/nsurlsessiond
+# NO_TAHOE 5: rapportd; fix273rp (reply-block arity cave at 3 call sites) gone
+usr/libexec/rapportd
