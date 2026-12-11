@@ -99,7 +99,11 @@ pub fn build_device_tree(
     if let Some(u) = &uuid_z {
         chosen_props.push(("boot-uuid", u.as_bytes()));
     }
-    let chosen = node(&chosen_props, &[memory_map]);
+    // /product, /defaults and /chosen/manifest-properties: Image4 (which 27's apfs links) panics without them
+    let manifest = node(&[("name", b"manifest-properties\0")], &[]);
+    let chosen = node(&chosen_props, &[memory_map, manifest]);
+    let product = node(&[("name", b"product\0")], &[]);
+    let defaults = node(&[("name", b"defaults\0")], &[]);
     let fsb = fsb_hz.to_le_bytes();
     let platform = node(
         &[
@@ -119,7 +123,7 @@ pub fn build_device_tree(
     let devprops = boot_display_device_properties();
     let efi = node(&[("name", b"efi\0"), ("device-properties", &devprops)], &[platform, cfg_table]);
     let options = node(&[("name", b"options\0"), ("platform-uuid", sysid)], &[]);
-    let mut children = alloc::vec![chosen, efi, options];
+    let mut children = alloc::vec![chosen, efi, options, product, defaults];
     children.extend_from_slice(extra);
     node(
         &[
