@@ -20,6 +20,8 @@ struct Product {
     url: String,
     size: u64,
     sha1: Option<String>,
+    /// Apple's per-chunk SHA-256 list for the package.
+    integrity: Option<String>,
 }
 
 fn text_after<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -61,6 +63,7 @@ fn find_product() -> Result<Product> {
                 url: pkg.get("URL").and_then(Value::as_string).context("no URL")?.to_string(),
                 size: pkg.get("Size").and_then(Value::as_unsigned_integer).context("no size")?,
                 sha1: pkg.get("Digest").and_then(Value::as_string).map(str::to_string),
+                integrity: pkg.get("IntegrityDataURL").and_then(Value::as_string).map(str::to_string),
             });
         }
     }
@@ -180,7 +183,12 @@ fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()
     }
     anyhow::ensure!(target.metadata()?.len() == p.size, "{} has the wrong size, delete it and fetch again", target.display());
     ev::step("checksum", "Checking the download");
-    if let Some(want) = &p.sha1 {
+    if let Some(url) = &p.integrity {
+        // the catalog's Digest does not match a good copy of this package, so only the chunk list is used
+        let client = http::client()?;
+        let list = chunklist(&http::get_bytes(&client, url)?, p.size).with_context(|| format!("reading {url}"))?;
+        verify_chunks(target, &list, |start, end| http::fetch_range(&client, &p.url, start, end, None))?;
+    } else if let Some(want) = &p.sha1 {
         if !download::verify_sha1(target, want)? {
             std::fs::remove_file(target)?;
             bail!("the download does not match Apple's checksum and was deleted, fetch again");
@@ -192,6 +200,54 @@ fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()
     Ok(())
 }
 
+/// `integrityDataV1`: a "CNKL" header, then one (length, SHA-256) pair per consecutive chunk of the file.
+fn chunklist(d: &[u8], size: u64) -> Result<Vec<(u32, [u8; 32])>> {
+    anyhow::ensure!(d.len() >= 36 && &d[..4] == b"CNKL", "not a chunk list");
+    let word = |at: usize| u64::from_le_bytes(d[at..at + 8].try_into().unwrap()) as usize;
+    let (count, offset) = (word(12), word(20));
+    let entries = count.checked_mul(36).and_then(|n| d.get(offset..offset.checked_add(n)?)).context("the chunk list is cut short")?;
+    let list: Vec<(u32, [u8; 32])> = entries.chunks_exact(36).map(|e| (u32::from_le_bytes(e[..4].try_into().unwrap()), e[4..].try_into().unwrap())).collect();
+    let total: u64 = list.iter().map(|c| c.0 as u64).sum();
+    anyhow::ensure!(total == size, "the chunk list covers {total} bytes, the package has {size}");
+    Ok(list)
+}
+
+/// Checks `path` chunk by chunk and downloads damaged chunks again with `refetch(first, last)`.
+fn verify_chunks(path: &Path, list: &[(u32, [u8; 32])], mut refetch: impl FnMut(u64, u64) -> Result<Vec<u8>>) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let good = |data: &[u8], want: &[u8; 32]| <sha2::Sha256 as sha2::Digest>::digest(data)[..] == want[..];
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let total: u64 = list.iter().map(|c| c.0 as u64).sum();
+    let (mut at, mut buf, mut bad) = (0u64, Vec::new(), Vec::new());
+    let mut prog = ev::Progress::new("bytes");
+    for (len, want) in list {
+        buf.resize(*len as usize, 0);
+        f.read_exact(&mut buf)?;
+        if !good(&buf, want) {
+            bad.push((at, *len, want));
+        }
+        at += *len as u64;
+        prog.at(at, total);
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    // a few bad chunks are line noise or a bad sector, many mean the file is something else
+    if bad.len() > list.len() / 20 + 4 {
+        drop(f);
+        std::fs::remove_file(path)?;
+        bail!("{} of {} chunks of the download are wrong, it was deleted: fetch again", bad.len(), list.len());
+    }
+    ev::warn(format!("{} of {} chunks are damaged, downloading them again", bad.len(), list.len()));
+    for (at, len, want) in bad {
+        let data = refetch(at, at + len as u64 - 1)?;
+        anyhow::ensure!(good(&data, want), "the bytes at {at} are still wrong after downloading them again");
+        f.seek(SeekFrom::Start(at))?;
+        f.write_all(&data)?;
+    }
+    Ok(())
+}
+
 /// Free bytes on the file system holding `dir`, where the platform says without extra dependencies.
 pub fn free_space(dir: &Path) -> Option<u64> {
     if cfg!(windows) {
@@ -200,4 +256,41 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     let o = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
     let text = String::from_utf8_lossy(&o.stdout);
     text.lines().last()?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn damaged_chunks_are_fetched_again() {
+        let good: Vec<u8> = (0..2500u32).map(|i| (i % 251) as u8).collect();
+        let mut d = b"CNKL".to_vec();
+        d.extend([36, 0, 0, 0, 1, 1, 2, 0]);
+        let chunks: Vec<&[u8]> = good.chunks(1000).collect();
+        for n in [chunks.len() as u64, 36, 36 + 36 * chunks.len() as u64] {
+            d.extend(n.to_le_bytes());
+        }
+        for c in &chunks {
+            d.extend((c.len() as u32).to_le_bytes());
+            d.extend(Sha256::digest(c));
+        }
+        let list = chunklist(&d, 2500).unwrap();
+        assert!(chunklist(&d, 2501).is_err());
+        assert!(chunklist(&d[..50], 2500).is_err());
+        let path = std::env::temp_dir().join(format!("anathema-chunks-{}", std::process::id()));
+        let mut broken = good.clone();
+        broken[1500] ^= 1;
+        std::fs::write(&path, &broken).unwrap();
+        let mut asked = Vec::new();
+        verify_chunks(&path, &list, |a, b| {
+            asked.push((a, b));
+            Ok(good[a as usize..=b as usize].to_vec())
+        })
+        .unwrap();
+        assert_eq!(asked, [(1000, 1999)]);
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        let _ = std::fs::remove_file(&path);
+    }
 }
