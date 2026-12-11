@@ -1056,6 +1056,7 @@ fn host_timestamps() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs Linux host file system semantics (GNU touch, non-UTF-8 and 255-byte names)")]
 fn host_far_future_time_does_not_overflow() {
     // seconds*1e9 overflows u64 after the year 2554
     let r = scratch("farfuture");
@@ -1071,6 +1072,7 @@ fn host_far_future_time_does_not_overflow() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs Linux host file system semantics (GNU touch, non-UTF-8 and 255-byte names)")]
 fn host_non_utf8_name_is_error() {
     use std::os::unix::ffi::OsStrExt;
     let r = scratch("nonutf8");
@@ -1082,6 +1084,7 @@ fn host_non_utf8_name_is_error() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs Linux host file system semantics (GNU touch, non-UTF-8 and 255-byte names)")]
 fn host_deep_and_unicode() {
     let r = scratch("deepuni");
     let mut p = r.clone();
