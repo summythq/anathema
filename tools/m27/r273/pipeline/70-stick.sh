@@ -91,6 +91,20 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
+# M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
+# touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
+# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet.
+if [ "${M27_LAPTOP:-0}" = 1 ]; then
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
+    [ -d "$M27T/kext/$k" ] || continue
+    log "$k"
+    rm -rf "$S/${k}_src"
+    cp -R "$M27T/kext/$k" "$S/${k}_src"
+    (cd "$S/${k}_src" && bash ./build.sh) >"$S/${k}_build.log" 2>&1 || { tail -20 "$S/${k}_build.log" >&2; die "$k build failed (log: $S/${k}_build.log)"; }
+    cp -R "$S/${k}_src/$k.kext" "$S/ext_ana/"
+    NET_ROOTS="$NET_ROOTS $(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$S/ext_ana/$k.kext/Contents/Info.plist")"
+  done
+fi
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
