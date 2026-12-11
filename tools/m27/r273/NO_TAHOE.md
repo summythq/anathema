@@ -87,6 +87,11 @@ left out. No 27.3 kext imports a symbol from any of the 9; the services they pub
 `AppleVmxnet3Ethernet` (M27_NET=1) is Tahoe-only as well and is out of `NET_ROOTS`. QEMU networking uses an
 e1000e (82574L), which the drivers session's AnathemaGbE covers.
 
+**Boot results (2026-12-11, QEMU, fresh install with the 16 aot targets).** With the pre-drop KC and with the 0-Tahoe
+KC (plus `AnathemaACPIPlatform` from the drivers branch): no panic, WindowServer allocates its surfaces, but
+loginwindow never comes up (`IOConsoleUsers` stays at `lin 0, llk 1`; the screen keeps the boot console). Both KCs
+stall the same way, so a converted userspace binary is the first suspect. Not yet bisected.
+
 Leftover Tahoe inputs, not in the product: anathema-setup still downloads the Tahoe KDK (unused now; remove the
 download), and the install helper (`mk_helper_stick.sh`) is a Tahoe recovery boot until the apfs-writer path replaces it.
 
