@@ -26,6 +26,7 @@ mod uefi_app {
         without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree};
+    use anathema_xboot::tco;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, KBASE,
@@ -462,6 +463,39 @@ mod uefi_app {
             }
         }
         alloc::vec![0u8; 0x2000]
+    }
+
+    /// PCI config through ports 0xcf8/0xcfc for the LPC bridge at 0:31:0, plus port and mmio access for the iTCO
+    struct LpcHw;
+    impl tco::Hw for LpcHw {
+        fn cfg_read32(&mut self, off: u16) -> u32 {
+            let addr = 0x8000_0000u32 | 31 << 11 | (off as u32 & 0xfc);
+            unsafe {
+                let v: u32;
+                asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") addr, options(nomem, nostack));
+                asm!("in eax, dx", out("eax") v, in("dx") 0xcfcu16, options(nomem, nostack));
+                v
+            }
+        }
+        fn io_read16(&mut self, port: u16) -> u16 {
+            let v: u16;
+            unsafe { asm!("in ax, dx", out("ax") v, in("dx") port, options(nomem, nostack)) };
+            v
+        }
+        fn io_write16(&mut self, port: u16, v: u16) {
+            unsafe { asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack)) };
+        }
+        fn io_read32(&mut self, port: u16) -> u32 {
+            let v: u32;
+            unsafe { asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack)) };
+            v
+        }
+        fn mmio_read32(&mut self, addr: u64) -> u32 {
+            unsafe { core::ptr::read_volatile(addr as *const u32) }
+        }
+        fn mmio_write32(&mut self, addr: u64, v: u32) {
+            unsafe { core::ptr::write_volatile(addr as *mut u32, v) }
+        }
     }
 
     static COM1_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -1297,6 +1331,24 @@ mod uefi_app {
         } else {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
+        }
+        // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
+        match fs.read(cstr16!("\\anathema\\watchdog")) {
+            Ok(content) => {
+                let secs = tco::parse_secs(&content);
+                let mut note = |s: &str| {
+                    println!("{}", s);
+                    com1(s);
+                    com1("\n");
+                    hw.push_str(s);
+                    hw.push('\n');
+                };
+                note(&alloc::format!("watchdog: marker found, {} s", secs));
+                if !tco::arm(&mut LpcHw, secs, &mut note) {
+                    note("watchdog: not armed");
+                }
+            }
+            Err(_) => {}
         }
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",

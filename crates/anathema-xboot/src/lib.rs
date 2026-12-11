@@ -8,4 +8,5 @@ pub mod dt;
 pub mod macho;
 pub mod patches;
 pub mod report;
+pub mod tco;
 pub mod xhci;
