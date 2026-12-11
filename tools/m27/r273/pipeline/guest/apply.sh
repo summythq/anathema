@@ -148,22 +148,22 @@ done
 /bin/chmod 600 $UH/Library/Preferences/com.apple.loginwindow.plist $MP/Library/Preferences/com.apple.loginwindow.plist
 
 
-say "== fix273c: init_featureflags (Tahoe stand-in aborts, launchd panics): run it, exit 0"
-F=$MP/usr/libexec/init_featureflags
-[ -f $F.tahoe ] || /bin/mv $F $F.tahoe
-/bin/cat > $F <<'X'
-#!/bin/sh
-/usr/libexec/init_featureflags.tahoe "$@"
-echo "m27: init_featureflags exited $? (ignored)" > /dev/console
-exit 0
-X
-/usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
-
 say "== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries"
 /bin/mkdir -p $MP/usr/local/aot
 M=$CS/MenuBarAgent.app
 if [ ! -d $M ]; then /bin/mkdir -p $M && /bin/cp -R $W/aot/MenuBarAgent.app/ $M/ && /usr/sbin/chown -R root:wheel $M && say "added MenuBarAgent.app"; fi
 while IFS='	' read -r R F; do inst "$W/aot/$F" "$MP/$R" 755 root:wheel; done < $W/aot/list.tsv
+
+say "== fix273c: init_featureflags (the Tahoe stand-in aborted and launchd panicked): run the 27.3 build, exit 0"
+F=$MP/usr/libexec/init_featureflags
+/bin/mv -f $F $F.real
+/bin/cat > $F <<'X'
+#!/bin/sh
+/usr/libexec/init_featureflags.real "$@"
+echo "m27: init_featureflags exited $? (ignored)" > /dev/console
+exit 0
+X
+/usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
 
 say "== fix273wn: wallpaper = Golden Gate still (DefaultAerial.jpg) through the image extension (no GPU for aerials)"
 S="$UH/Library/Application Support/com.apple.wallpaper/Store"
