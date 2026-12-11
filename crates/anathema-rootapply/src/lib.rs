@@ -474,6 +474,8 @@ impl Applier {
         self.t.chmod(&format!("{cd}.plist"), 0o644);
         self.t.chown(&format!("{cd}.plist"), 0, 0);
 
+        // Without .AppleSetupDone, WindowServer lets windows order in before login (WSRunningMacBuddy). loginwindow
+        // ignores the missing file when a local user exists, so this does not bring up Setup Assistant.
         say("== fix56: no .AppleSetupDone, no /System/Installation");
         if self.t.rmdir("/System/Installation") {
             say("removed System/Installation");
