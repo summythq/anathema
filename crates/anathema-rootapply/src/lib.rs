@@ -135,6 +135,10 @@ pub fn run(args: &[String]) -> Result<()> {
         dslocal: o.dslocal.clone(),
         move_cache: o.move_cache,
     };
+    let opened = a.t.open_up()?;
+    if opened > 0 {
+        println!("opened up {opened} paths on the host (u+rwx dirs, u+rw files; real modes stay in the manifest)");
+    }
     a.go()?;
     let n = a.t.write_manifest(&o.manifest)?;
     println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
@@ -296,24 +300,34 @@ impl Applier {
 
         say("== fix273b: system users and groups from the helper's dslocal");
         if let Some(s) = self.dslocal.clone() {
-            let mut dirs: Vec<String> = fs::read_dir(&s)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            // Unreadable source entries are hard errors: a silent skip would leave the target without system users.
+            let ctx = |p: &Path| format!("--dslocal-src: cannot read {}", p.display());
+            let mut dirs: Vec<String> = Vec::new();
+            for e in fs::read_dir(&s).with_context(|| ctx(&s))? {
+                dirs.push(e.with_context(|| ctx(&s))?.file_name().to_string_lossy().into_owned());
+            }
             dirs.sort();
+            let mut total = 0;
             for d in dirs {
-                if !s.join(&d).is_dir() {
+                if !fs::metadata(s.join(&d)).with_context(|| ctx(&s.join(&d)))?.is_dir() {
                     continue;
                 }
                 let nd = join(&n, &d);
                 self.t.mkdir_p(&nd)?;
-                let mut files: Vec<String> = fs::read_dir(s.join(&d))?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                let mut files: Vec<String> = Vec::new();
+                for e in fs::read_dir(s.join(&d)).with_context(|| ctx(&s.join(&d)))? {
+                    files.push(e.with_context(|| ctx(&s.join(&d)))?.file_name().to_string_lossy().into_owned());
+                }
                 files.sort();
                 let mut count = 0;
                 for b in files {
                     let f = s.join(&d).join(&b);
-                    if b.starts_with('.') || !b.ends_with(".plist") || !f.is_file() {
+                    if b.starts_with('.') || !b.ends_with(".plist") || !fs::metadata(&f).with_context(|| ctx(&f))?.is_file() {
                         continue;
                     }
                     let dst = join(&nd, &b);
                     if self.t.is_file(&dst) {
+                        total += 1; // already there (a re-run): the source was readable
                         continue;
                     }
                     if d == "users" {
@@ -335,7 +349,11 @@ impl Applier {
                     })?;
                     count += 1;
                 }
+                total += count;
                 say(&format!("dslocal {d}: +{count}"));
+            }
+            if total == 0 {
+                bail!("--dslocal-src {}: no records copied (wrong directory? it should hold users/ and groups/)", s.display());
             }
         }
         let g = format!("{n}/groups/admin.plist");

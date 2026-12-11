@@ -89,6 +89,14 @@ fn applies_like_apply_sh() {
     put(&ds, "users/_www.plist", &bin(&dict(vec![("name", strs(&["_www"])), ("uid", strs(&["70"]))])));
     put(&ds, "users/helper.plist", &bin(&dict(vec![("name", strs(&["helper"])), ("uid", strs(&["501"]))])));
     put(&ds, "groups/staff.plist", &bin(&dict(vec![("name", strs(&["staff"]))])));
+    // The 27.3 root tar has dslocal's Default as 0600 and some binaries as 0111: the host user must still get in.
+    put(&tree, "usr/sbin/visudo", b"x");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tree.join("usr/sbin/visudo"), fs::Permissions::from_mode(0o111)).unwrap();
+        fs::set_permissions(tree.join(nd), fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     let base = work.join("base.jsonl");
     fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
@@ -168,7 +176,12 @@ fn applies_like_apply_sh() {
     sorted.sort();
     assert_eq!(order, sorted);
     let n = format!("/{nd}");
-    assert_eq!(m[&n], (0, 0, 0o700));
+    #[cfg(unix)]
+    {
+        // the real modes survive the host's u+rwx opening up
+        assert_eq!(m[&n], (0, 0, 0o600));
+        assert_eq!(m["/usr/sbin/visudo"], (0, 0, 0o111));
+    }
     assert_eq!(m[&format!("{n}/users/alice.plist")], (0, 0, 0o600));
     assert_eq!(m["/Users/alice"], (501, 20, 0o755));
     assert_eq!(m["/Users/alice/Library/Containers"], (501, 20, 0o700));

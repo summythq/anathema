@@ -201,6 +201,46 @@ impl Tree {
     #[cfg(not(unix))]
     fn host_chmod(&self, _key: &str, _mode: u32) {}
 
+    /// Make the whole tree workable for an unprivileged owner: every directory gets u+rwx and every regular file u+rw
+    /// on the host (a root run ignores modes, the host user does not: dslocal's `Default` is 0600 in the root tar,
+    /// some binaries are 0111). A path whose real mode is not already in the base manifest gets it recorded first,
+    /// so the manifest still carries the true mode. Returns how many paths were opened up.
+    #[cfg(unix)]
+    pub fn open_up(&mut self) -> Result<usize> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut n = 0;
+        let mut stack = vec!["/".to_string()];
+        while let Some(key) = stack.pop() {
+            let h = self.host(&key);
+            let md = fs::symlink_metadata(&h).with_context(|| format!("lstat {}", h.display()))?;
+            if md.file_type().is_symlink() {
+                continue;
+            }
+            let mode = host_mode(&md);
+            let keep = if md.is_dir() { 0o700 } else if md.is_file() { 0o600 } else { 0 };
+            if mode & keep != keep {
+                if !self.base.contains_key(&key) && !self.table.contains_key(&key) {
+                    self.table.insert(key.clone(), Meta { uid: 0, gid: 0, mode, flags: 0 });
+                    self.touched.insert(key.clone());
+                }
+                fs::set_permissions(&h, fs::Permissions::from_mode(mode | keep))
+                    .with_context(|| format!("chmod u+rw {}", h.display()))?;
+                n += 1;
+            }
+            if md.is_dir() {
+                for e in fs::read_dir(&h).with_context(|| format!("reading {}", h.display()))? {
+                    let name = e.with_context(|| format!("reading {}", h.display()))?.file_name();
+                    stack.push(join(&key, &name.to_string_lossy()));
+                }
+            }
+        }
+        Ok(n)
+    }
+    #[cfg(not(unix))]
+    pub fn open_up(&mut self) -> Result<usize> {
+        Ok(0)
+    }
+
     pub fn chown(&mut self, p: &str, uid: u32, gid: u32) {
         let k = self.resolve(p, true);
         let mut m = self.meta(&k);

@@ -3,7 +3,7 @@
 
 usage: compare.py GUEST_DUMP_DIR HOST_TREE BASE.jsonl APPLY.jsonl
   GUEST_DUMP_DIR: guest/m27dump (stat.txt, sha.txt, target.tar)
-Checks every path: exists on both sides, type, uid, gid, mode (perm bits), flags, size; every regular file's sha256
+Checks every path: exists on both sides, type, uid, gid, mode (perm bits), flags, size; every regular file's md5
 (dyld caches excepted, they are compared by size); plists that differ in bytes are compared as parsed values, with the
 login user's generateduid (random on both sides) normalized. Exit 0 when nothing differs.
 """
@@ -76,7 +76,7 @@ for p in sorted(set(guest) | set(host)):
 # contents
 gsha = {}
 for line in open(os.path.join(gdir, 'sha.txt'), encoding='utf-8', errors='surrogateescape'):
-    h, name = line.rstrip('\n').split('  ', 1)
+    h, name = line.rstrip('\n').split(' ', 1)   # /sbin/md5 -r: '<md5> <path>' (the helper has no shasum)
     gsha['/' + name[2:]] = h
 gtar = {}
 with tarfile.open(os.path.join(gdir, 'target.tar')) as tf:
@@ -99,15 +99,15 @@ for p, h in sorted(gsha.items()):
         continue
     full = os.path.join(tree, p[1:])
     data = open(full, 'rb').read()
-    if hashlib.sha256(data).hexdigest() == h:
+    if hashlib.md5(data).hexdigest() == h:
         nsame += 1; continue
     g = gtar.get(p)
     if g is None:
-        report('CONTENT', p, 'sha256 differs (not in target.tar)'); continue
+        report('CONTENT', p, 'md5 differs (not in target.tar)'); continue
     try:
         gv, hv = plistlib.loads(g), plistlib.loads(data)
     except Exception as e:
-        report('CONTENT', p, f'sha256 differs, not a plist ({e})'); continue
+        report('CONTENT', p, f'md5 differs, not a plist ({e})'); continue
     nplist += 1
     gfmt = 'binary' if g.startswith(b'bplist00') else 'xml'
     hfmt = 'binary' if data.startswith(b'bplist00') else 'xml'

@@ -3,12 +3,12 @@
 # (the one whose first 8 bytes read M27OUT01): [MiB 0: "M27OUT01 <tar bytes>\n"][MiB 1: tar].
 vd() {
 	D=/private/var/m27dump; /bin/rm -rf $D; /bin/mkdir -p $D
-	( cd "$MP" && /usr/bin/find . -x \( -path ./.fseventsd -o -path ./.Spotlight-V100 -o -path ./.Trashes \
+	( cd "$MP" && /usr/bin/find -x . \( -path ./.fseventsd -o -path ./.Spotlight-V100 -o -path ./.Trashes \
 		-o -path ./.DocumentRevisions-V100 -o -path ./private/var/m27pay -o -path ./private/var/m27dump \) -prune -o -print0 | \
 		/usr/bin/xargs -0 /usr/bin/stat -f '%u %g %p %f %HT %z %N' ) > $D/stat.txt 2>$D/stat.err
-	( cd "$MP" && /usr/bin/find . -x -type f \( -path ./private/var/m27pay -o -path ./private/var/m27dump -o -path './System/Library/dyld/*' \
+	( cd "$MP" && /usr/bin/find -x . -type f \( -path ./private/var/m27pay -o -path ./private/var/m27dump -o -path './System/Library/dyld/*' \
 		-o -path './System/DriverKit/System/Library/dyld/*' -o -path ./.Spotlight-V100 -o -path ./.fseventsd \) -prune -o -type f -print0 | \
-		/usr/bin/xargs -0 /usr/bin/shasum -a 256 ) > $D/sha.txt 2>$D/sha.err
+		/usr/bin/xargs -0 /sbin/md5 -r ) > $D/sha.txt 2>$D/sha.err
 	( cd "$MP" && /usr/bin/tar -cf $D/target.tar private/var/db/dslocal Users Library/Preferences Library/LaunchDaemons \
 		System/Library/LaunchDaemons System/Library/LaunchAgents private/var/db/com.apple.xpc.launchd usr/libexec/init_featureflags \
 		private/etc/kcpassword ) 2>$D/tar.err
