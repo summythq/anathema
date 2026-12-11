@@ -78,6 +78,15 @@ the same 3 expected AMFI unresolved symbols). Not booted: without AppleACPIPlatf
 expect the boot to stop early. Whatever breaks gets fixed with a 27 kext, a loader or kernel patch, or our own driver,
 never with the Tahoe kext.
 
+Removing them is not enough by itself: 27.3's apfs lists AppleEFINVRAM and IOUSBHostFamily lists
+AppleBusPowerController in OSBundleLibraries, and kcbuild skipped a missing library silently. Both are now dropped
+explicitly (`--drop-lib`, in `kcbuild.py`, `anathema-kc` and `anathema-setup`), so the collection states what is
+left out. No 27.3 kext imports a symbol from any of the 9; the services they publish are what is missing
+(side-session notes, `acpi-replacement-scope.md`).
+
+`AppleVmxnet3Ethernet` (M27_NET=1) is Tahoe-only as well and is out of `NET_ROOTS`. QEMU networking uses an
+e1000e (82574L), which the drivers session's AnathemaGbE covers.
+
 Leftover Tahoe inputs, not in the product: anathema-setup still downloads the Tahoe KDK (unused now; remove the
 download), and the install helper (`mk_helper_stick.sh`) is a Tahoe recovery boot until the apfs-writer path replaces it.
 

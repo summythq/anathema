@@ -162,6 +162,7 @@ fn kc_config_matches_mkkc() {
         .filter_map(|l| l.trim().strip_prefix("--drop-personality "))
         .map(|v| v.trim_end_matches('\\').trim().split_once(':').map(|(b, p)| (b.to_string(), p.to_string())).unwrap())
         .collect();
+    assert_eq!(c.drop_lib, ["com.apple.driver.AppleEFINVRAM", "com.apple.driver.AppleBusPowerController"]);
     assert_eq!(c.drop_personality, drop);
     assert_eq!(c.drop_personality.len(), 2);
     assert_eq!(c.codeless, ["com.apple.driver.AppleMobileFileIntegrity"]);
