@@ -343,6 +343,26 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "m27-extract" => {
+            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]";
+            let src = a.pos.first().context(usage)?;
+            let plan = a.opt("plan").is_some_and(|v| v != "0");
+            let outp = match a.opt("out") {
+                Some(o) => PathBuf::from(o),
+                None if plan => PathBuf::new(),
+                None => bail!("{usage}"),
+            };
+            let opts = anathema_media::m27::ExtractOpts {
+                parts: a.opt("parts").map(|p| p.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+                part_as: a.opt("as").map(str::to_string),
+                work: a.opt("work").map(PathBuf::from),
+                keep_going: a.opt("keep-going").is_some_and(|v| v != "0"),
+                systemos: a.opt("systemos").map(str::to_string),
+                plan,
+                filter: a.opts.iter().filter(|(k, _)| k == "filter").flat_map(|(_, v)| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect(),
+            };
+            anathema_media::m27::extract(src, &outp, &opts)?;
+        }
         "prepare" => {
             let src = open_source(&resolve_source(&a)?)?;
             let z = zip::Zip::open(&*src)?;
@@ -439,6 +459,24 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "m27-peek" => {
+            let src = a.pos.first().context("usage: m27-peek <src> <member>... [--len N]")?;
+            let len = a.opt("len").map(|v| v.parse()).transpose()?.unwrap_or(256);
+            anathema_media::m27::peek(src, &a.pos[1..], len)?;
+        }
+        "m27-member" => {
+            let usage = "usage: m27-member <src> <member> --out FILE [--limit BYTES]";
+            let src = a.pos.first().context(usage)?;
+            let name = a.pos.get(1).context(usage)?;
+            let outp = a.opt("out").context(usage)?;
+            let limit = a.opt("limit").map(|v| v.parse()).transpose()?;
+            let n = anathema_media::m27::member(src, name, Path::new(outp), limit)?;
+            println!("{n} bytes -> {outp}");
+        }
+        "m27-ls" => {
+            let src = a.pos.first().context("usage: m27-ls <pkg|dmg|app|url> [--all 1]")?;
+            anathema_media::m27::ls(src, a.opt("all").is_some())?;
+        }
         "tahoe-extract" => {
             let usage = "usage: tahoe-extract --dmg <SharedSupport.dmg|InstallAssistant.pkg|Install macOS.app> --manifest-dir DIR --out DIR [--build 25G342]";
             let src = a.opt("dmg").or_else(|| a.opt("src")).context(usage)?;
@@ -466,7 +504,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]\n  extract <image> <path> --out FILE"
             );
         }
     }

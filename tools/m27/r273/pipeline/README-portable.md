@@ -1,3 +1,100 @@
+# Getting the macOS 27.3 inputs without a Mac (`anathema-media m27-extract`)
+
+Steps 10-40 read three trees off the build Mac's own disk. `m27-extract` produces the same trees from Apple's
+public downloads on any OS, in pure Rust (crate `crates/anathema-media`, no Apple tools, no `hdiutil`).
+
+| input (Mac flow) | used by | InstallAssistant.pkg (26C5056a) | IPSW (`UniversalMac_*_Restore.ipsw`) |
+|---|---|---|---|
+| `/System`, `/usr`, `/bin`, `/sbin` + Data template `/System/Library/Templates/Data` | `build_root.py` (30) | `AssetData/payloadv2/payload.000`..`027` (8.4 GB) + `links.txt` | BuildManifest `OS` (`*.dmg.aea`, 11 GB) |
+| Rosetta cryptex `/System/Volumes/Preboot/Cryptexes/Rosetta` (x86_64 dyld cache) | `gen_cache.py` `CACHE_SRC` (50), `20-exports.sh` | `image_patches/cryptex-system-rosetta` (4.45 GB) | `Cryptex1,RosettaOS` (plain dmg, deflated in the zip) |
+| OS cryptex `/System/Volumes/Preboot/Cryptexes/OS` (arm64e dyld cache) | `20-exports.sh`, m27aot inputs in `40-aot.sh` | `image_patches/cryptex-system-arm64e` (1.56 GB) | `Cryptex1,SystemOS` (`*.dmg.aea`; 2 variants, the majority one is picked) |
+
+The InstallAssistant is the `pkg` (xar) > `SharedSupport.dmg` (UDIF) > HFS+ > `com_apple_MobileAsset_MacSoftwareUpdate/<sha1>.zip`
+chain. All the members above are *stored* in that zip, so they are read with HTTP range requests: nothing is downloaded
+except what is decoded (14.4 GB of the 18.75 GB pkg for all three parts, the rest is firmware, kernels, BaseSystem).
+
+## Which source for which build
+
+- **26C5056a** (27.3 beta, what `gen_cache.py`'s patch offsets are written for): only the InstallAssistant, from Apple's
+  public seed catalog (product 142-68308, no login; `fetch_apple.py 26C5056a --license-only` finds it and shows the
+  license). There is no IPSW for it.
+- **26C60** (this Mac): in no public catalog and no public IPSW (Apple's IPSW feed ends at 27.2.1 26B131 on 2026-12-10).
+- Later 27.x releases: the IPSW from Apple's feed works with the code path that needs no new codecs; the
+  InstallAssistant works too.
+
+## Usage
+
+```
+anathema-media m27-extract <InstallAssistant.pkg | SharedSupport.dmg | Install macOS.app | URL> --out DIR \
+    [--parts system,cryptex-os,cryptex-rosetta] [--work DIR] [--filter PREFIX,...] [--keep-going 1]
+anathema-media m27-extract <ipsw | URL> --out DIR [--parts ...] [--work DIR] [--systemos MEMBER] [--plan 1]
+anathema-media m27-extract <raw APFS image | .dmg.aea> --as system|cryptex-os|cryptex-rosetta --out DIR
+```
+
+Output: `DIR/system/`, `DIR/cryptex-os/`, `DIR/cryptex-rosetta/` (plain trees, file modes and mtimes set, hard links
+and symlinks made where the OS allows), one `DIR/<part>.tsv` per part
+(`path type mode uid gid flags size sha256 target xattrs`; type `d`/`f`/`l`/`h`, `h` = hard link to `target`) and
+`DIR/m27-extract.json` (build, version, members, counts). Ownership is NOT applied to the files (no root needed):
+consumers take uid/gid/flags from the TSV. `--work` holds the intermediate cryptex images (7.9 GB + 2.9 GB);
+a `<file>.done` marker makes reruns reuse them. Disk: the system tree is 21.8 GB, rosetta ~12 GB, OS ~6 GB.
+
+## Formats and what decodes them
+
+| format | where | module |
+|---|---|---|
+| xar, UDIF (stored runs streamed, zlib/lzfse chunks), HFS+ | pkg > dmg > volume | `kdk::{xar,udif,hfs}` |
+| zip (zip64, stored/deflate) | asset zip, IPSW | `zip` |
+| `pbzm`: pbzx framing with LZRAVEN blocks (`2B 00 CA EC`) | every macOS 27 payload and patch stream | `kdk::pbzx`, `lzraven` |
+| LZRAVEN (`COMPRESSION_LZRAVEN`, new in macOS 27, Apple enum 0xD05; the payload also decodes as 0xd01) | | `lzraven` (port of liblzraven, 0BSD) |
+| Apple Archive `YAA1` + `links.txt` hard links | system payload | `aa`, `m27::write_aa_tree` |
+| RIDIFF10 full image patch | cryptex patches | `ridiff` (format notes in the module docs) |
+| LZBITMAP encoder (cryptex files are decmpfs type 14) | re-encoding the patch's forks | `ridiff::lzbitmap` / libcompression 0x702 on macOS |
+| AEA (keys from Apple's public key server) | IPSW `.dmg.aea` | `aea` |
+| APFS (snapshots, decmpfs incl. type 9, sealed volumes) | cryptex and OS images | `apfs` |
+
+Notes:
+- The RIDIFF10 patch carries the cryptex files *uncompressed* and only the chunk-size table of Apple's compressed
+  forks, so building the APFS image means LZBITMAP-encoding every 64 KiB chunk again. On macOS libcompression is used
+  (66 s for rosetta, Apple's bytes for all but 4 of 306,333 chunks); elsewhere a portable encoder (~17 min on 11
+  cores, chunks repacked within each fork's allocation). Either way the image is not bit-identical to Apple's, but
+  the APFS seal covers the decoded contents and verifies, and the extracted files are what matters.
+- `cryptex-system-arm64e.x1` (newer chips) is a patch against `cryptex-system-arm64e`: not applied (baseline patches
+  are rejected with a clear error); the plain arm64e cryptex is the one used.
+- No content digests exist in the system payload; integrity there comes from entry/length checks and from the counts in
+  `fixup.manifest` (files, symlinks, hard links match exactly).
+
+## Verification done (2026-12-10, this Mac = 27.3 26C60)
+
+- Cryptexes from this Mac's own raw images (`/System/Volumes/Preboot/<uuid>/cryptex1/current/{rosetta,os}.dmg`, the
+  same images an IPSW carries): Rosetta 8071 entries, every path and every file's sha256 (6600 files) identical to the
+  mounted cryptex; OS cryptex 8173 entries, path list identical, 384 sampled files incl. all of `System/Library/dyld`
+  identical; symlink targets, modes and uid/gid (200-entry samples) identical.
+- 26C5056a system volume from the installer URL (streamed, 262 s): 526,034 entries; 525,347 of this Mac's 543,244
+  `/System /usr /bin /sbin` paths present (the missing ones are on-device `AssetsV2`, installed software); on a
+  filtered sample (Dock, Finder, Templates/Data, dyld) 93.9% of files byte-identical to 26C60, the rest are the
+  binaries that changed between the builds; uid/gid identical.
+- 26C5056a Rosetta cryptex from the patch: APFS checksums of all metadata objects, the whole seal (19,099 hashed
+  nodes, root hash) and the sealed data hashes of 5,798 files verify; the x86_64 dyld caches are byte-identical to the
+  26C5056a caches the Mac pipeline used (`work/cache-26C5056a-built`) outside `gen_cache.py`'s patch sites and the
+  re-signed code signature, and hold the original bytes at every patch site.
+- End to end from the installer URL with `m27-extract` (macOS, libcompression encoder): Rosetta cryptex ~5 min
+  (4720 files, 1916 hard links, 0 failed; `dyld_shared_cache_x86_64.01` byte-identical to the built cache up to its
+  code signature), OS cryptex 149 s (4792 files, 0 failed, `dyld_shared_cache_arm64e.map` present), peak memory 3.2 GB.
+
+## Not done yet
+
+- The pipeline scripts still read `/System/...` paths. Wiring: `build_root.py` (`ROSETTA`, `TEMPLATE`, the system
+  root) and `gen_cache.py` (`CACHE_SRC`) need to point at `DIR/...` and take uid/gid from `DIR/<part>.tsv`;
+  `20-exports.sh`/`40-aot.sh` need the arm64e cache path from `DIR/cryptex-os`.
+- Portable LZBITMAP re-encode is slow (17 min). Faster: skip building the image and write cryptex files straight
+  from the patch's literal stream (fork table -> inode mapping), since the files are what the pipeline needs.
+- IPSW `.aea` and deflated members were exercised only through `--plan` (stored members and local images ran).
+- Peak memory is ~3 GB on a cryptex part (the APFS block cache is unbounded and the patch applier batches per
+  thread); worth capping for 8 GB PCs.
+- Not yet run on Linux or Windows. Everything is pure Rust and the non-macOS encoder path type-checks for
+  `x86_64-pc-windows-msvc`, but symlinks and hard links on Windows need Developer Mode or admin, and NTFS is
+  case-insensitive like the APFS source.
+
 # Portable steps 60 and 70 (Linux build host, WSL2 later, no Apple tools)
 
 Steps 60-target and 70-stick use `hdiutil`, `diskutil`, `plutil`, `xcrun`, BSD `md5 -q` / `stat -f` and an Xcode build

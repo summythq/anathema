@@ -60,6 +60,8 @@ pub struct Inode {
     pub private_id: u64,
     pub mode: u16,
     pub bsd_flags: u32,
+    pub uid: u32,
+    pub gid: u32,
     pub nlink: i32,
     pub mtime: u64,
     pub size: u64,
@@ -441,6 +443,8 @@ impl<'a> Volume<'a> {
                 private_id: le64(v, 8),
                 mtime: le64(v, 24),
                 bsd_flags: le32(v, 68),
+                uid: le32(v, 72),
+                gid: le32(v, 76),
                 nlink: le32(v, 56) as i32,
                 mode: le16(v, 80),
                 uncompressed: le64(v, 84),
@@ -464,6 +468,17 @@ impl<'a> Volume<'a> {
             };
             let name = utf8(&k[off..(off + nlen).min(k.len())]);
             out.push(DirEntry { name, id: le64(v, 0), kind: (le16(v, 16) & 0xf) as u8 });
+            Ok(true)
+        })?;
+        Ok(out)
+    }
+
+    pub fn xattr_names(&self, id: u64) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        self.scan(id, T_XATTR, &mut |k, _| {
+            let nlen = le16(k, 8) as usize;
+            let n = utf8(&k[10..(10 + nlen).min(k.len())]);
+            out.push(n.trim_end_matches('\0').to_string());
             Ok(true)
         })?;
         Ok(out)
@@ -598,6 +613,11 @@ impl<'a> Volume<'a> {
                 } else {
                     zlib(inline, usize_)?
                 }
+            }
+            // data stored as is after a 0xcc marker byte, in the attribute
+            9 => {
+                ensure!(inline.first() == Some(&0xcc), "type 9 without its 0xcc marker");
+                inline[1..inline.len().min(1 + usize_)].to_vec()
             }
             13 => codec::block(inline, usize_)?,
             7 | 11 => {
