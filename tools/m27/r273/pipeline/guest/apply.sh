@@ -119,9 +119,6 @@ done
 say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist
 
-say "== Tahoe stand-ins patched on the host (gen_standin_fixes.py)"
-# fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before
-inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter 755 root:wheel
 
 say "== fix89: autologin"
 /usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U

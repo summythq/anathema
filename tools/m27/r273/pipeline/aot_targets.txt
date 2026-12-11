@@ -24,3 +24,5 @@ usr/libexec/rapportd
 System/Library/PrivateFrameworks/CoreParsec.framework/parsecd
 # NO_TAHOE 7: init_featureflags; fix273c's exit-0 wrapper stays, around the 27.3 build
 usr/libexec/init_featureflags
+# NO_TAHOE 8: ControlCenter; fix273cc (5 imports 27.3 dropped, remapped in the Tahoe binary) gone
+System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
