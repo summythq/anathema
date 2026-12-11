@@ -73,13 +73,21 @@ if [ "${M27_NET:-0}" = 1 ]; then
   NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleVmxnet3Ethernet com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO"
   # USB CDC devices (bDeviceClass 2) and the ECM control interface are IOMatchDefer, which never fires on m27
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
-  # onboard Realtek RTL8111/8168 and Intel I219 have no Apple driver: Mieze's GPLv2 drivers, built from pinned
-  # sources (kext/thirdparty-net/build.sh). They link cleanly but have not run on hardware yet. M27_NET_3P=0 skips them.
+  # onboard Intel PCH LAN (I217/I218/I219) and the 82574L: Anathema's own driver (kext/AnathemaGbE), built from source.
+  # Proven on QEMU's e1000e (82574L); the PCH paths have not run on hardware yet.
+  log "AnathemaGbE"
+  rm -rf "$S/gbe_src"
+  cp -R "$M27T/kext/AnathemaGbE" "$S/gbe_src"
+  (cd "$S/gbe_src" && bash ./build.sh) >"$S/gbe_build.log" 2>&1 || { tail -20 "$S/gbe_build.log" >&2; die "AnathemaGbE build failed (log: $S/gbe_build.log)"; }
+  cp -R "$S/gbe_src/AnathemaGbE.kext" "$S/ext_ana/"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.gbe"
+  # onboard Realtek RTL8111/8168 has no Apple driver: Mieze's GPLv2 driver, built from pinned sources
+  # (kext/thirdparty-net/build.sh). It links cleanly but has not run on hardware yet. M27_NET_3P=0 skips it.
   if [ "${M27_NET_3P:-1}" = 1 ]; then
-    log "third-party Ethernet drivers (RealtekRTL8111, IntelMausiEthernet)"
+    log "third-party Ethernet driver (RealtekRTL8111)"
     bash "$M27T/kext/thirdparty-net/build.sh" "$S/net3p" >"$S/net3p_build.log" 2>&1 || { tail -20 "$S/net3p_build.log" >&2; die "third-party Ethernet build failed (log: $S/net3p_build.log)"; }
-    cp -R "$S/net3p/RealtekRTL8111.kext" "$S/net3p/IntelMausiEthernet.kext" "$S/ext_ana/"
-    NET_ROOTS="$NET_ROOTS com.insanelymac.RealtekRTL8111 com.insanelymac.IntelMausiEthernet"
+    cp -R "$S/net3p/RealtekRTL8111.kext" "$S/ext_ana/"
+    NET_ROOTS="$NET_ROOTS com.insanelymac.RealtekRTL8111"
   fi
 fi
 # M27_AUDIO=1 (experimental, off by default): USB Audio class devices (headsets, DACs, interfaces) through Apple's
