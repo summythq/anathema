@@ -23,7 +23,13 @@ debian-lan was off the network, so every conversion below is build-verified only
 | `usb/fix-usb/pay/apply.sh` | installer scripts and plists only | 0 |
 | `mk_helper_stick.sh` | the install helper is a Tahoe recovery boot (26B131 kernel, 25G342 kexts). It never lands in the root; it goes away when the pipeline writes the root without a helper guest (the apfs-writer session) | helper only |
 
-Total in the root before this work: 1,011 Tahoe x86_64 binaries, 13 Tahoe data files, 70 Tahoe kexts.
+Total in the root before this work: 1,011 Tahoe x86_64 binaries, 13 Tahoe data files, 70 Tahoe kexts. On this branch:
+996 binaries (15 converted) and 9 kexts. A notahoe root build (2026-12-10 22:06) has 560 main-tar stand-ins and 16 `aot`
+skips (was 574 / 0).
+
+Already 27.3's own x86 code (universal on 27.3, thinned, never Tahoe): dyld, configd, opendirectoryd, notifyd,
+cfprefsd, trustd, syslogd and the other 4,228 universal Mach-O. Boot-path Tahoe stand-ins left: launchd, logd,
+loginwindow, kernelmanagerd.
 Not Tahoe but missing: 611 arm64e-only Mach-O with no Tahoe build are dropped (`dropped_all.txt`); 27.3 has them, so
 they are m27aot candidates too, after this list.
 
@@ -50,6 +56,29 @@ they are m27aot candidates too, after this list.
   stand-in in practice: 27.3's x86_64 dyld comes from the Rosetta cryptex.
 - **DSMOS decryption goes away with conversion.** build_signed.py decrypts the Tahoe loginwindow, SystemUIServer and mds
   ("Dont Steal Mac OS X" segments). 27.3's arm64e builds of those have no protected segments.
+
+## 2b. The 9 Intel platform kexts
+
+Checked 2026-12-10: no kext in the 26C5056a KDK has any of their IOClasses, under any bundle id, and the 27.3 x86_64
+kernel has none of them built in. All 9 are roots in `tools/kc-roots.txt` (AppleACPIPlatform also in anathema-setup's
+`ROOTS`); no 27.3 kext lists them in OSBundleLibraries.
+
+| Kext (Tahoe 25G342) | x86 code | What it provides | Matches on |
+|---|---|---|---|
+| AppleACPIPlatform 6.1 | 956 KB | the platform expert (AppleACPIPlatformExpert), ACPI CPU objects (AppleACPICPU), PCI root bridges (AppleACPIPCI), interrupt links: without it nothing above the device tree root publishes | IOPlatformExpertDevice `ACPI`, PNP0A03, PNP0C0F, `processor` |
+| AppleAPIC 1.7 | 65 KB | AppleAPICInterruptController: the IOAPIC interrupt controller every legacy and PCI INTx interrupt goes through | `io-apic` |
+| AppleHPET 1.8 | 203 KB | HPET timer driver | PNP0103 |
+| AppleRTC 2.0.1 | 271 KB | the CMOS RTC: wall-clock time at boot, wake alarms | PNP0B00 |
+| AppleSMBIOS 2.1 | 70 KB | publishes SMBIOS tables (model, serial, board-id) to the registry | `bios` |
+| AppleEFIRuntime 2.1 | 63 KB | EFI runtime services (GetVariable/SetVariable, ResetSystem) | provider AppleACPIPlatformExpert |
+| AppleEFINVRAM 2.1 | 121 KB | the IODTNVRAM backend over EFI variables (boot-args, csr, startup disk) | provider AppleEFIRuntime |
+| AppleBusPowerController 1.0 | 75 KB | Type-C/SMC bus power; anathema-setup already drops its personality (it waits for an SMC no PC has) | IOResources |
+| hfs.encodings 1 | 208 KB | legacy HFS+ text encodings for volume and file names; 27.3's HFS.kext no longer depends on it | IOResources |
+
+Options: keep these 9 as a named exception (they are Apple's last Intel platform code, not a Tahoe userspace
+stand-in), or write anathema replacements. hfs.encodings can simply be dropped from kc-roots, and AppleBusPowerController
+most likely too (its only personality is already removed). The other 7 are the PC platform layer; replacing them means
+writing a platform expert, IOAPIC, RTC, HPET, SMBIOS and EFI runtime/NVRAM drivers. That is aiyan's call.
 
 ## 3. Conversions done (build-verified, not booted)
 

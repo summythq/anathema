@@ -7,7 +7,8 @@ binary, plus results.tsv with one line per stand-in:
 
     path  kind  status  seconds  detail
 
-ORDER=size builds the smallest originals first (default: path order).
+ORDER=size builds the smallest originals first (default: path order). EXTRA=FILE adds root-relative paths (one per
+line, e.g. the arm-only binaries build_root.py drops), ONLY_EXTRA=1 builds just those, OUT=DIR moves the outputs.
 
 status: ok, unsup (built, but some instructions are lifted as traps), fail (m27aot error), skip (not a
 recompile candidate: dyld, or no readable 27 original). Executables, dylibs and bundles are built. Never commit anything under work/.
@@ -16,7 +17,7 @@ import concurrent.futures as cf, json, os, re, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AOT = os.path.join(HERE, 'target', 'release', 'm27aot')
-OUT = os.path.join(HERE, 'work', 'all')
+OUT = os.environ.get('OUT') or os.path.join(HERE, 'work', 'all')
 STANDINS = os.environ.get('STANDINS', os.path.expanduser('~/aiyansclaude-work/m27'))
 FT = {2: 'exe', 6: 'dylib', 7: 'dyld', 8: 'bundle'}
 
@@ -57,6 +58,16 @@ def inventory():
                 if t:
                     rel = os.path.relpath(p, base)
                     rows[rel] = (t[0], macho('/' + rel))
+    extra = os.environ.get('EXTRA')  # a file of root-relative paths to build too (e.g. build_root.log's dropped ones)
+    if extra:
+        for l in open(extra):
+            rel = l.strip()
+            if rel and not rel.startswith('#'):
+                o = macho('/' + rel)
+                rows[rel] = (o[0] if o else 'missing', o)
+    if os.environ.get('ONLY_EXTRA'):
+        keep = {l.strip() for l in open(extra) if l.strip()}
+        rows = {k: v for k, v in rows.items() if k in keep}
     return rows
 
 
