@@ -140,7 +140,7 @@ fn applies_like_apply_sh() {
     assert!(names(&v, "groupmembers").is_empty());
 
     // other outputs
-    assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.tahoe")).unwrap(), b"stock");
+    assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.real")).unwrap(), b"stock");
     assert!(fs::read_to_string(tree.join("usr/libexec/init_featureflags")).unwrap().ends_with("exit 0\n"));
     assert_eq!(fs::read(tree.join("usr/local/aot/foo")).unwrap(), b"aot");
     assert!(tree.join("System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist").exists());

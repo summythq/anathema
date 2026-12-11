@@ -13,7 +13,7 @@ use tree::{basename, dirname, join, load_manifest, Tree};
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const MENUBAR: &[u8] = include_bytes!("../data/MenuBar.plist");
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.tahoe \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
 
 const USAGE: &str = "usage: root-apply <TREE> <PAYLOAD> --manifest OUT.jsonl [--base-manifest BASE.jsonl] [--dslocal-src DIR] [--move-cache]";
 
@@ -435,9 +435,6 @@ impl Applier {
             }
         }
 
-        say("== fix21+fix61: WindowServer launcher");
-        self.inst(&pay.join("bin/WindowServer"), "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer", 0o755, 0, 0)?;
-
         say("== fix37");
         let un = u.clone();
         let shd = pl::b64_decode(&fs::read_to_string(pay.join("creds/shd.b64")).context("reading creds/shd.b64")?)?;
@@ -505,18 +502,6 @@ impl Applier {
         say("== fix67: Installer Progress off");
         self.off(&format!("{ld}/com.apple.InstallerProgress.plist"))?;
 
-        say("== fix74/fix88/fix273cc/ns/pc: Tahoe stand-ins");
-        for (src, dst) in [
-            ("logind", format!("{cs}/logind")),
-            ("diskarbitrationd", "/usr/libexec/diskarbitrationd".to_string()),
-            ("ControlCenter", format!("{cs}/ControlCenter.app/Contents/MacOS/ControlCenter")),
-            ("nsurlsessiond", "/usr/libexec/nsurlsessiond".to_string()),
-            ("parsecd", "/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd".to_string()),
-            ("rapportd", "/usr/libexec/rapportd".to_string()),
-        ] {
-            self.inst(&pay.join("bin").join(src), &dst, 0o755, 0, 0)?;
-        }
-
         say("== fix89: autologin");
         self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
         self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
@@ -556,13 +541,6 @@ impl Applier {
         self.t.chmod(&format!("{uhl}.plist"), 0o600);
         self.t.chmod(&format!("{ll}.plist"), 0o600);
 
-        say("== fix273c: init_featureflags: run it, exit 0");
-        let f = "/usr/libexec/init_featureflags";
-        if !self.t.is_file(&format!("{f}.tahoe")) && self.t.lexists(f) {
-            self.t.mv(f, &format!("{f}.tahoe"))?;
-        }
-        self.t.write_bytes(f, FEATUREFLAGS.as_bytes(), 0o755, 0, Some(0))?;
-
         say("== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries");
         self.t.mkdir_p("/usr/local/aot")?;
         let m = format!("{cs}/MenuBarAgent.app");
@@ -584,6 +562,13 @@ impl Applier {
             };
             self.inst(&pay.join("aot").join(file.trim()), &format!("/{}", r.trim().trim_start_matches('/')), 0o755, 0, 0)?;
         }
+
+        say("== fix273c: init_featureflags: run the 27.3 build, exit 0");
+        let f = "/usr/libexec/init_featureflags";
+        if self.t.lexists(f) {
+            self.t.mv(f, &format!("{f}.real"))?;
+        }
+        self.t.write_bytes(f, FEATUREFLAGS.as_bytes(), 0o755, 0, Some(0))?;
 
         say("== fix273wn: wallpaper = Golden Gate still");
         let s = format!("{uh}/Library/Application Support/com.apple.wallpaper/Store");
