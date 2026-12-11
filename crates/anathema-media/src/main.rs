@@ -408,6 +408,7 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "root-apply" => anathema_rootapply::run(&args[1..])?,
         "volumes" => {
             let img = a.pos.first().context("usage: volumes <image>")?;
             let c = apfs::open_image(Path::new(img))?;
