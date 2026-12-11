@@ -100,7 +100,13 @@ completes (`lin 1`). The black screen after that was display sleep.
 bar, Finder and Dock. It is slow on first boot: loginwindow waits several minutes on mdmclient, which is building the
 MDS database in `Security` (`/private/var/db/mds` is empty on a fresh root), so Dock and Finder start late (about 25
 minutes after power-on on this HDD-backed VM). Verified on an installed root with the rebuilt logind, rapportd and
-mdmclient copied over it, display sleep off; not yet repeated as a clean install from this branch.
+mdmclient copied over it, display sleep off.
+
+**Clean install (2026-12-11, QEMU):** `30-root` to `90-boot` from this branch into a blank target gives the same
+desktop (Dock process up about 11 minutes after power-on; none of the binaries were copied in by hand). The boot needed a
+test-only job running `pmset displaysleep 0` and `caffeinate -u`. Without it the screen is black from about 4 minutes
+on, and a shift key sent from QEMU (`WAKE=1` in `vm.sh`) does not bring it back. Open: whether USB HID events do not
+reach the guest or do not wake the display.
 
 Leftover Tahoe inputs, not in the product: anathema-setup still downloads the Tahoe KDK (unused now; remove the
 download), and the install helper (`mk_helper_stick.sh`) is a Tahoe recovery boot until the apfs-writer path replaces it.
