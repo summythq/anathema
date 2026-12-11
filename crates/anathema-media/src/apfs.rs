@@ -1,5 +1,6 @@
 use crate::codec;
-use crate::readat::{le16, le32, le64, ReadAt};
+use crate::readat::{le16, le32, le64, FileAt, Offset, ReadAt};
+use std::path::Path;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -64,6 +65,14 @@ pub struct Inode {
     pub mtime: u64,
     pub size: u64,
     pub uncompressed: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub btime: u64,
+    pub ctime: u64,
+    pub atime: u64,
+    pub internal_flags: u64,
+    pub rdev: Option<u32>,
+    pub sparse_bytes: u64,
 }
 
 impl Inode {
@@ -168,6 +177,29 @@ impl<'a> Node<'a> {
 fn root_info(d: &[u8]) -> (usize, usize) {
     let t = d.len() - 40;
     (le32(d, t + 8) as usize, le32(d, t + 12) as usize)
+}
+
+const APFS_GUID: [u8; 16] = [0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC];
+
+/// Opens an image that is either a bare APFS container or a GPT disk holding one.
+pub fn open_image(path: &Path) -> Result<Container> {
+    let f = FileAt::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut base = 0u64;
+    let mut hdr = [0u8; 92];
+    if f.read_exact_at(512, &mut hdr).is_ok() && &hdr[..8] == b"EFI PART" {
+        let (start, n, sz) = (le64(&hdr, 72), le32(&hdr, 80) as u64, le32(&hdr, 84) as u64);
+        ensure!(sz >= 40, "bad GPT entry size {sz}");
+        let mut found = None;
+        for i in 0..n {
+            let e = f.read_vec(start * 512 + i * sz, 40)?;
+            if e[..16] == APFS_GUID {
+                found = Some(le64(&e, 32) * 512);
+                break;
+            }
+        }
+        base = found.context("GPT has no APFS partition")?;
+    }
+    Container::open(Box::new(Offset { inner: Box::new(f), base }))
 }
 
 impl Container {
@@ -423,6 +455,8 @@ impl<'a> Volume<'a> {
         let mut found = None;
         self.scan(id, T_INODE, &mut |_, v| {
             let mut size = 0;
+            let mut rdev = None;
+            let mut sparse_bytes = 0;
             if v.len() > 96 {
                 let n = le16(v, 92) as usize;
                 let mut dp = 92 + 4 + n * 4;
@@ -431,6 +465,12 @@ impl<'a> Volume<'a> {
                     let sz = le16(v, 96 + e * 4 + 2) as usize;
                     if ty == 8 && dp + 8 <= v.len() {
                         size = le64(v, dp);
+                    }
+                    if ty == 0xd && dp + 8 <= v.len() {
+                        sparse_bytes = le64(v, dp);
+                    }
+                    if ty == 0xe && dp + 4 <= v.len() {
+                        rdev = Some(le32(v, dp));
                     }
                     dp += (sz + 7) & !7;
                 }
@@ -445,6 +485,14 @@ impl<'a> Volume<'a> {
                 mode: le16(v, 80),
                 uncompressed: le64(v, 84),
                 size,
+                uid: le32(v, 72),
+                gid: le32(v, 76),
+                btime: le64(v, 16),
+                ctime: le64(v, 32),
+                atime: le64(v, 40),
+                internal_flags: le64(v, 48),
+                rdev,
+                sparse_bytes,
             });
             Ok(false)
         })?;
@@ -469,27 +517,41 @@ impl<'a> Volume<'a> {
         Ok(out)
     }
 
+    fn xattr_value(&self, name: &str, v: &[u8]) -> Result<Vec<u8>> {
+        let flags = le16(v, 0);
+        let len = le16(v, 2) as usize;
+        if flags & 2 != 0 {
+            return Ok(v[4..4 + len].to_vec());
+        }
+        ensure!(flags & 1 != 0, "xattr {name} has neither embedded nor stream data");
+        let obj = le64(v, 4);
+        let size = le64(v, 12);
+        let mut out = Vec::with_capacity(size as usize);
+        self.read_stream(obj, size, &mut out, &mut |_| {})?;
+        Ok(out)
+    }
+
     pub fn xattr(&self, id: u64, name: &str) -> Result<Option<Vec<u8>>> {
-        let mut found: Option<(u16, Vec<u8>)> = None;
+        let mut found: Option<Vec<u8>> = None;
         self.scan(id, T_XATTR, &mut |k, v| {
             let nlen = le16(k, 8) as usize;
             if utf8(&k[10..(10 + nlen).min(k.len())]) == name {
-                found = Some((le16(v, 0), v.to_vec()));
+                found = Some(v.to_vec());
                 return Ok(false);
             }
             Ok(true)
         })?;
-        let Some((flags, v)) = found else { return Ok(None) };
-        let len = le16(&v, 2) as usize;
-        if flags & 2 != 0 {
-            return Ok(Some(v[4..4 + len].to_vec()));
-        }
-        ensure!(flags & 1 != 0, "xattr {name} has neither embedded nor stream data");
-        let obj = le64(&v, 4);
-        let size = le64(&v, 12);
-        let mut out = Vec::with_capacity(size as usize);
-        self.read_stream(obj, size, &mut out, &mut |_| {})?;
-        Ok(Some(out))
+        found.map(|v| self.xattr_value(name, &v)).transpose()
+    }
+
+    pub fn xattrs(&self, id: u64) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut raw: Vec<(String, Vec<u8>)> = Vec::new();
+        self.scan(id, T_XATTR, &mut |k, v| {
+            let nlen = le16(k, 8) as usize;
+            raw.push((utf8(&k[10..(10 + nlen).min(k.len())]), v.to_vec()));
+            Ok(true)
+        })?;
+        raw.into_iter().map(|(n, v)| { let b = self.xattr_value(&n, &v)?; Ok((n, b)) }).collect()
     }
 
     fn extents(&self, private_id: u64) -> Result<Vec<(u64, u64, u64)>> {
