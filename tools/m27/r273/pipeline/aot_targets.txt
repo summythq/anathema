@@ -12,3 +12,5 @@ System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
 # NO_TAHOE 1: the WindowServer launcher (main() -> SLXServer; SkyLight itself is the Rosetta x86 cache's). 27.3's own
 # __info_plist already lists the BKTouch services fix21 added to the Tahoe one.
 System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
+# NO_TAHOE 2: logind; fix74 (27 session entitlements on the Tahoe binary) gone, the build carries 27.3's own
+System/Library/CoreServices/logind

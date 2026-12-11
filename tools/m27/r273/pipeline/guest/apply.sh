@@ -119,9 +119,6 @@ done
 say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist
 
-say "== fix74: logind (Tahoe stand-in) with 27's session entitlements"
-inst $W/bin/logind $CS/logind 755 root:wheel
-
 say "== fix88: diskarbitrationd (Tahoe) with a 27-ordered MIG routine table"
 inst $W/bin/diskarbitrationd $MP/usr/libexec/diskarbitrationd 755 root:wheel
 # fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before

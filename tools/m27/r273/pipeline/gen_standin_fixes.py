@@ -3,8 +3,6 @@
 
 usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
 
-  logind         (fix74) the Tahoe logind, x86_64 slice, re-signed ad hoc with 27's logind entitlements
-                 (tools/m27/fixes/fix74-logind.ent).
   diskarbitrationd (fix88) the Tahoe diskarbitrationd with a 27-ordered MIG routine table
                  (tools/m27/fixes/fix88-patch-da.py).
   ControlCenter  (fix273cc) the Tahoe ControlCenter, x86_64 slice, with the five imports 27.3's ControlCenter.framework
@@ -20,13 +18,6 @@ FIXES = os.path.normpath(os.path.join(HERE, '..', '..', 'fixes'))
 
 def run(*a, **k):
     return subprocess.run(list(a), check=True, **k)
-
-
-def logind(tahoe, out):
-    o = os.path.join(out, 'logind')
-    run('lipo', '-thin', 'x86_64', os.path.join(tahoe, 'System/Library/CoreServices/logind'), '-output', o)
-    run('codesign', '-f', '-s', '-', '-i', 'com.apple.logind', '--entitlements', os.path.join(FIXES, 'fix74-logind.ent'), o)
-    os.chmod(o, 0o755)
 
 
 def diskarbitrationd(tahoe, out):
@@ -97,7 +88,6 @@ def rapportd(tahoe, out):
 def main():
     tahoe, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    logind(tahoe, out)
     diskarbitrationd(tahoe, out)
     controlcenter(tahoe, out)
     nsurlsessiond(tahoe, out)
