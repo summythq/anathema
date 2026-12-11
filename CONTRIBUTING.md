@@ -42,6 +42,12 @@ cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
 - **ARM64 translation research track (not used by the native path):**
   - `anathema-boot`, `anathema-rt`, `anathema-xlat`, `anathema-hwcheck`.
 
+## Branches
+Main is the trunk. Docs and PROGRESS.md can be committed straight to main.
+Bigger work goes on `agent/<area>` (agents) or any descriptive branch (humans).
+Merge into main after the tests pass, then delete the branch.
+Agent rules are in [AGENTS.md](AGENTS.md) and the current status is in [PROGRESS.md](PROGRESS.md).
+
 ## Releases
 Pushing a `v*` tag builds the loaders and host tools and opens a draft GitHub release, which a person checks and publishes. Running the Release workflow by hand only builds the artifacts.
 

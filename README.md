@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/riftaway7-code/anathema/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/riftaway7-code/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
-  <a href="https://github.com/riftaway7-code/anathema/forks"><img alt="Forks" src="https://img.shields.io/github/forks/riftaway7-code/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
+  <a href="https://github.com/summythq/anathema/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/summythq/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
+  <a href="https://github.com/summythq/anathema/forks"><img alt="Forks" src="https://img.shields.io/github/forks/summythq/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
   <a href="https://discord.gg/ZSQxYC8RT7"><img alt="Discord" src="https://img.shields.io/badge/discord-join-d11a20?style=for-the-badge&logo=discord&logoColor=white&labelColor=000000"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/rust-UEFI-d11a20?style=for-the-badge&logo=rust&logoColor=white&labelColor=000000">
   <img alt="macOS 27.3" src="https://img.shields.io/badge/macOS-27.3-d11a20?style=for-the-badge&logo=apple&logoColor=white&labelColor=000000">
@@ -322,7 +322,7 @@ MIT, see `LICENSE`. QEMU's vmapple machine was the reference for what the platfo
 </p>
 
 <p align="center">
-  <a href="https://star-history.com/#riftaway7-code/anathema&Date">
-    <img alt="Star history" src="https://api.star-history.com/svg?repos=riftaway7-code/anathema&type=Date&theme=dark" width="600">
+  <a href="https://star-history.com/#summythq/anathema&Date">
+    <img alt="Star history" src="https://api.star-history.com/svg?repos=summythq/anathema&type=Date&theme=dark" width="600">
   </a>
 </p>
