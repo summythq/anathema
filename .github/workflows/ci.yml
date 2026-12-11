@@ -19,7 +19,7 @@ env:
 
 jobs:
   uefi:
-    name: UEFI loaders
+    name: UEFI loader
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,14 +29,12 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
-      - run: cargo build --release -p anathema-boot --target x86_64-unknown-uefi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: uefi-loaders
+          name: uefi-loader
           if-no-files-found: error
           path: |
             target/x86_64-unknown-uefi/release/anathema-xboot.efi
-            target/x86_64-unknown-uefi/release/anathema-boot.efi
 
   test:
     name: Host tests (${{ matrix.os }})
@@ -55,10 +53,7 @@ jobs:
       - run: cargo test -p anathema-media
       - run: cargo test -p anathema-kc
       - run: cargo test -p anathema-xboot
-      - run: cargo test -p anathema-xlat --lib --test decode_emit
       - run: cargo test -p anathema-test
-      - if: runner.os != 'Windows'
-        run: cargo test -p anathema-rt --test mmu_and_memory
       - run: cargo test -p anathema-setup --lib
       - run: cargo check -p anathema-setup --bin anathema-setup --bin anathema-esp
 

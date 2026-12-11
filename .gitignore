@@ -1,6 +1,7 @@
 /target
-# anathema-hwcheck corpora (regenerate with `anathema-hwcheck record`)
-hw-corpus*.bin
+# python caches
+__pycache__/
+*.pyc
 
 # macOS
 .DS_Store

@@ -15,7 +15,7 @@ env:
 
 jobs:
   uefi:
-    name: UEFI loaders
+    name: UEFI loader
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,14 +24,12 @@ jobs:
           toolchain: "1.99.1"
           targets: x86_64-unknown-uefi
       - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
-      - run: cargo build --release -p anathema-boot --target x86_64-unknown-uefi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uefi
           if-no-files-found: error
           path: |
             target/x86_64-unknown-uefi/release/anathema-xboot.efi
-            target/x86_64-unknown-uefi/release/anathema-boot.efi
 
   host:
     name: Host tools (${{ matrix.platform }})
@@ -87,7 +85,7 @@ jobs:
             # artifacts drop the executable bit, so set it again
             for f in "$@"; do install -m 755 "$from/$f" "$dir/$f"; done
           }
-          stage uefi uefi anathema-xboot.efi anathema-boot.efi
+          stage uefi uefi anathema-xboot.efi
           stage linux-x86_64 host-linux-x86_64 anathema-esp
           stage macos-arm64 host-macos-arm64 anathema-esp
           stage windows-x86_64 host-windows-x86_64 anathema-setup.exe anathema-esp.exe

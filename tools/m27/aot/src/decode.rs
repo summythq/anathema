@@ -1,4 +1,4 @@
-// Vendored from crates/anathema-xlat (branch m27-anxrun-aiyan), extended for the AOT lifter.
+// Vendored from the old arm64 translator (since removed from the repo), now maintained here and extended for the AOT lifter.
 pub const ZR: u8 = 31;
 pub const SP: u8 = 32;
 

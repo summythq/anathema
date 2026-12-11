@@ -336,7 +336,7 @@ mod uefi_app {
     }
 
     // early-boot progress markers: tiny kernel hooks paint colored bands on the framebuffer, so a photo shows how far
-    // the kernel got on hardware without a serial port (see tools/mkmark.py for the blob format)
+    // the kernel got on hardware without a serial port
     unsafe fn install_markers(blob: &[u8]) {
         if FB_BASE == 0 || blob.len() < 8 || rd32(blob, 0) != MARKER_MAGIC {
             return;
