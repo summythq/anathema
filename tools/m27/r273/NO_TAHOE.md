@@ -265,4 +265,4 @@ Done since the audit (2026-12-12): every stand-in is an m27aot build (1,008 targ
    payload (inputs session).
 6. `build_root.py` copies this Mac's `/usr/local` (for example `usr/local/bin/sdb`, `cleanly`) into the root. The
    importcheck run counts `usr/local/bin/sdb` among the nine thin slices it had to fix. It is a pre-existing leak of the
-   build machine's files, not part of the 27.3 root, and should be dropped from the layers.
+   build machine's files, not part of the 27.3 root. Fixed: `build_root.py` now takes only `bin lib libexec sbin share standalone` from `/usr` (`USR_ALLOW`), so `/usr/local` and the `X11` links are no longer copied. The full3 root predates this fix and still has them until it is rebuilt.

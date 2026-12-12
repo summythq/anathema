@@ -42,6 +42,9 @@ SKIP_PREFIX = (
     'System/Library/Desktop Pictures/.thumbnails/', 'System/Library/dyld/',
     'usr/standalone/firmware/', 'System/Library/KernelCollections/',
 )
+# The sealed macOS system volume holds only these under /usr. Everything else on a host (/usr/local, Homebrew links,
+# /usr/X11 symlinks into /opt) belongs to the machine the root is built on and must never be shipped.
+USR_ALLOW = ('bin', 'lib', 'libexec', 'sbin', 'share', 'standalone')
 ROSETTA_SKIP = ('System/Library/dyld/aot_shared_cache',)
 
 log = open(os.path.join(D, 'build.log'), 'w')
@@ -122,7 +125,11 @@ def main():
     collect(TEMPLATE, lambda r: r, (), 1, out)
     # layer 2: the system volume
     for top in ('System', 'usr', 'bin', 'sbin'):
-        collect(srcroot.path(top), lambda r, t=top: os.path.join(t, r), SKIP_PREFIX, 2, out)
+        skip = SKIP_PREFIX
+        if top == 'usr':
+            # explicit allowlist: skip every top-level entry of /usr that is not in USR_ALLOW
+            skip = SKIP_PREFIX + tuple('usr/' + e + '/' for e in os.listdir(srcroot.path('usr')) if e not in USR_ALLOW)
+        collect(srcroot.path(top), lambda r, t=top: os.path.join(t, r), skip, 2, out)
     for top in ('System', 'usr', 'bin', 'sbin'):
         out[top] = (2, srcroot.path(top), srcroot.lstat(srcroot.path(top)))
     for name in ('etc', 'tmp', 'var', '.file'):
