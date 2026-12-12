@@ -45,3 +45,24 @@ Main re-signed again on top of fix273m (same .sig size and offset).
 | main | 133792766 | 0x7ff807f983fe | libxpc `_xpc_objc_main`: `sandbox_check(getpid())` == 0 -> ud2 "XPC service requested sandbox"; jump over it | 7510 -> eb10 |
 
 Main re-signed on top of fix273m + fix273o (all four main patches applied to a pristine copy, same .sig size and offset).
+
+## libdispatch personality (unwind273, 2026-12-09)
+
+Apple's own bug, the same bytes are in Tahoe's x86_64h cache (26.7): the CIE that libdispatch's `__eh_frame` uses
+for the `_dispatch_client_callout`, `...callout2`, `...callout3` and `...callout4` FDEs (augmentation `zPR`) encodes
+its personality as `0x9b` (pcrel | indirect | sdata4) with value 4, so the slot is the CIE's own CFA instructions
+right behind it (`10 0c 07 08 90 01 20 00`). libunwind reads `0x0020019008070c10` from there and calls it in phase 1
+(`_Unwind_RaiseException`, libunwind+0x24b0 `callq *%rax`): #GP, SIGSEGV. So every ObjC or C++ exception whose
+search reaches a dispatch frame (anything thrown on a queue or in an XPC handler) kills the process, even when an
+`@try` above `dispatch_sync` would catch it, and uncaught ones die without a reason or `lastExceptionBacktrace`.
+This is the non-canonical personality pointer behind mediaremoted's crash (HANDOFF.md, open problem 2; fix94).
+
+| file | offset | vmaddr | what | old -> new |
+|---|---|---|---|---|
+| main | 144165337 | 0x7ff80897c9d9 | libdispatch CIE personality: pcrel sdata4 straight to `___objc_personality_v0` (0x7ff803537522) | 9b04000000 -> 1b48abbbfa |
+
+The FDEs have no LSDA, so the personality just says "continue unwinding", as intended. `ehscan.py` checks every
+personality CIE in a cache: 27.3 has 773, the libdispatch one is the only bad one (Tahoe 26.7: 358, same one), and
+0 are bad after the patch. Main re-signed on top of all earlier patches (one page hash changes, page 35196).
+`r273/uwtest` reproduces it: `uwtest b` (`@catch` above `dispatch_sync_f`) segfaults before, is caught after;
+`uwtest a` (uncaught) goes from SIGSEGV to `Terminating app due to uncaught exception` and SIGABRT.

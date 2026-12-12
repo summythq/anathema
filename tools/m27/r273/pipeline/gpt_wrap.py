@@ -2,6 +2,7 @@
 """Wrap a raw APFS container into the install helper's GPT disk (what sgdisk does in debian/mk_helper.sh). Pure stdlib.
 
 usage: gpt_wrap.py OUT.img --apfs CONTAINER --esp ESP.img [--esp-mib 200] [--pad-mib 4]
+       gpt_wrap.py --diskutil HEAD.bin TAIL.bin --sectors N      (layout of "diskutil eraseDisk APFS M27 GPT", step 82)
 
 Layout of the original helper: protective MBR, GPT (128 entries), p1 "ESP" (type EF00, sector 2048, ESP.img, which
 must be --esp-mib MiB), p2 "anathema-root" (type AF0A = Apple APFS, from the next 1 MiB boundary to the last usable
@@ -51,7 +52,32 @@ def copy(src, dst, off):
             dst.write(b)
 
 
+def diskutil_layout(head, tail, n):
+    """The reference target disk (what diskutil makes): p1 "EFI System Partition" LBA 40..409639, p2 (APFS, no name) from
+    LBA 409640, a multiple of 8 sectors long, ending before the last usable sector. Writes LBA 0..39 (protective MBR,
+    GPT header, entries) to HEAD and the last 33 sectors (entries + backup header) to TAIL; the caller places them."""
+    last_usable = n - 34
+    p1 = (40, 40 + (200 << 20) // SECTOR - 1)
+    p2_first = p1[1] + 1
+    p2 = (p2_first, p2_first + (last_usable + 1 - p2_first) // 8 * 8 - 1)
+    table = (entry(ESP_TYPE, *p1, 'EFI System Partition') + entry(APFS_TYPE, *p2, '')).ljust(ENTRIES * ENTRY_SIZE, b'\0')
+    crc, disk = zlib.crc32(table), uuid.uuid4()
+    mbr = bytearray(SECTOR)
+    mbr[446:462] = b'\x00\x00\x02\x00\xee' + chs(n - 1) + struct.pack('<II', 1, min(n - 1, 0xFFFFFFFF))
+    mbr[510:512] = b'\x55\xaa'
+    open(head, 'wb').write((bytes(mbr) + header(1, n - 1, 34, last_usable, disk, 2, crc) + table).ljust(40 * SECTOR, b'\0'))
+    open(tail, 'wb').write(table + header(n - 1, 1, 34, last_usable, disk, n - 33, crc))
+    print(f'p1 {p1[0]}..{p1[1]}, p2 {p2[0]}..{p2[1]} ({(p2[1] - p2[0] + 1) // 8} blocks of 4096), disk {n} sectors')
+
+
 def main():
+    if len(os.sys.argv) > 1 and os.sys.argv[1] == '--diskutil':
+        ap = argparse.ArgumentParser()
+        ap.add_argument('head')
+        ap.add_argument('tail')
+        ap.add_argument('--sectors', type=int, required=True)
+        a = ap.parse_args(os.sys.argv[2:])
+        return diskutil_layout(a.head, a.tail, a.sectors)
     ap = argparse.ArgumentParser()
     ap.add_argument('out')
     ap.add_argument('--apfs', required=True)

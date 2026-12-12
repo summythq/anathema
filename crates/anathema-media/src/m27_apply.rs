@@ -1,0 +1,1055 @@
+//! Host-side replacement for the install-guest steps of the m27 pipeline (tools/m27/r273/pipeline/guest/apply.sh,
+//! inst.sh, prep_target.sh): everything works on a directory tree BEFORE `apfs-mkfs --from-dir`, with no macOS
+//! tools (diskutil, dscl, plutil, defaults, PlistBuddy, chown, ditto). Owners and modes that a non-root host cannot
+//! store go to the writer's meta.json (`{"rel/path": {"uid":..,"gid":..,"mode":..}}`, see apfs_write::DirTree).
+//!
+//! Convention (see `untar`): on disk every file is at least 0600 and every directory 0700 for the host user, so the
+//! tree can be edited and read without root; the TRUE mode lives in the meta whenever it differs. The writer's
+//! default owner is 0:0, so only non-root owners need entries.
+use crate::plist::Value;
+use crate::plist_io::{dict_remove, dict_set, parse_any, write_any};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{Map, Value as J};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub struct Tree {
+    pub root: PathBuf,
+    /// meta.json contents (merged with whatever the caller loaded)
+    pub meta: Map<String, J>,
+    pub log: Vec<String>,
+}
+
+impl Tree {
+    pub fn new(root: &Path) -> Self {
+        Tree { root: root.into(), meta: Map::new(), log: vec![] }
+    }
+    pub fn say(&mut self, s: impl Into<String>) {
+        let s = s.into();
+        eprintln!("{s}");
+        self.log.push(s);
+    }
+    pub fn p(&self, rel: &str) -> PathBuf {
+        self.root.join(rel.trim_start_matches('/'))
+    }
+    pub fn load_meta(&mut self, json: &str) -> Result<()> {
+        let J::Object(m) = serde_json::from_str(json)? else { bail!("meta must be an object") };
+        for (k, v) in m {
+            let k = k.trim_matches('/').to_string();
+            match (self.meta.get_mut(&k), v) {
+                (Some(J::Object(a)), J::Object(b)) => a.extend(b),
+                (_, v) => {
+                    self.meta.insert(k, v);
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Set owner and/or mode of `rel` in the meta (None leaves a field alone).
+    pub fn set(&mut self, rel: &str, uid: Option<u32>, gid: Option<u32>, mode: Option<u16>) {
+        let e = self.meta.entry(rel.trim_matches('/').to_string()).or_insert_with(|| J::Object(Map::new()));
+        let J::Object(o) = e else { return };
+        if let Some(u) = uid {
+            o.insert("uid".into(), u.into());
+        }
+        if let Some(g) = gid {
+            o.insert("gid".into(), g.into());
+        }
+        if let Some(m) = mode {
+            o.insert("mode".into(), m.into());
+        }
+    }
+    /// The mode `rel` will have on the volume: meta override, else the host mode.
+    pub fn mode_of(&self, rel: &str) -> Result<u16> {
+        if let Some(m) = self.meta.get(rel.trim_matches('/')).and_then(|o| o.get("mode")).and_then(|m| m.as_u64()) {
+            return Ok(m as u16);
+        }
+        host_mode(&self.p(rel))
+    }
+    pub fn exists(&self, rel: &str) -> bool {
+        fs::symlink_metadata(self.p(rel)).is_ok()
+    }
+    pub fn mkdir(&mut self, rel: &str) -> Result<()> {
+        fs::create_dir_all(self.p(rel)).with_context(|| format!("mkdir {rel}"))
+    }
+    /// Write a file with its final mode (host copy gets at least 0600).
+    pub fn put(&mut self, rel: &str, data: &[u8], mode: u16) -> Result<()> {
+        if let Some(d) = self.p(rel).parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::write(self.p(rel), data).with_context(|| format!("writing {rel}"))?;
+        set_host_mode(&self.p(rel), mode | 0o600)?;
+        self.set(rel, None, None, Some(mode));
+        Ok(())
+    }
+    /// `inst()` of apply.sh: copy a payload file over the target path with mode (owner root:wheel = default).
+    pub fn install(&mut self, src: &Path, rel: &str, mode: u16) -> Result<()> {
+        if let Some(d) = self.p(rel).parent() {
+            fs::create_dir_all(d)?;
+        }
+        let _ = fs::remove_file(self.p(rel));
+        fs::copy(src, self.p(rel)).with_context(|| format!("copying {} -> {rel}", src.display()))?;
+        set_host_mode(&self.p(rel), mode | 0o600)?;
+        self.set(rel, None, None, Some(mode));
+        self.say(format!("installed {rel}"));
+        Ok(())
+    }
+    /// `off()` of apply.sh: rename to NAME.off if it exists.
+    pub fn off(&mut self, rel: &str) -> Result<bool> {
+        if !self.exists(rel) {
+            return Ok(false);
+        }
+        self.rename(rel, &format!("{rel}.off"))?;
+        self.say(format!("off {rel}"));
+        Ok(true)
+    }
+    /// Rename with the meta entry (and entries below it) following.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        if let Some(d) = self.p(to).parent() {
+            fs::create_dir_all(d)?;
+        }
+        if self.p(to).is_dir() {
+            fs::remove_dir_all(self.p(to))?;
+        } else {
+            let _ = fs::remove_file(self.p(to));
+        }
+        fs::rename(self.p(from), self.p(to)).with_context(|| format!("rename {from} -> {to}"))?;
+        let (f, t) = (from.trim_matches('/'), to.trim_matches('/'));
+        let keys: Vec<String> = self.meta.keys().filter(|k| *k == f || k.starts_with(&format!("{f}/"))).cloned().collect();
+        for k in keys {
+            if let Some(v) = self.meta.remove(&k) {
+                self.meta.insert(format!("{t}{}", &k[f.len()..]), v);
+            }
+        }
+        Ok(())
+    }
+    pub fn remove(&mut self, rel: &str) -> Result<bool> {
+        let p = self.p(rel);
+        let Ok(md) = fs::symlink_metadata(&p) else { return Ok(false) };
+        if md.is_dir() {
+            fs::remove_dir_all(&p)?;
+        } else {
+            fs::remove_file(&p)?;
+        }
+        let r = rel.trim_matches('/');
+        self.meta.retain(|k, _| k != r && !k.starts_with(&format!("{r}/")));
+        Ok(true)
+    }
+    pub fn read_plist(&self, rel: &str) -> Result<(Value, bool)> {
+        parse_any(&fs::read(self.p(rel)).with_context(|| format!("reading {rel}"))?).with_context(|| format!("parsing {rel}"))
+    }
+    pub fn write_plist(&mut self, rel: &str, v: &Value, binary: bool, mode: u16) -> Result<()> {
+        let mode = if self.exists(rel) { self.mode_of(rel)? } else { mode };
+        self.put(rel, &write_any(v, binary)?, mode)
+    }
+    /// `defaults write FILE KEY VALUE`: binary plist, created (mode `mode`) when missing, mode kept otherwise.
+    pub fn defaults_write(&mut self, rel: &str, key: &str, val: Value, mode: u16) -> Result<()> {
+        let (mut v, bin) = if self.exists(rel) { self.read_plist(rel)? } else { (Value::Dict(vec![]), true) };
+        dict_set(&mut v, key, val)?;
+        self.write_plist(rel, &v, bin, mode)
+    }
+    /// Make `rel` and everything below it owned by uid:gid (meta entries; modes untouched).
+    pub fn chown_tree(&mut self, rel: &str, uid: u32, gid: u32) -> Result<()> {
+        let mut stack = vec![rel.trim_matches('/').to_string()];
+        while let Some(r) = stack.pop() {
+            self.set(&r, Some(uid), Some(gid), None);
+            let p = self.p(&r);
+            if fs::symlink_metadata(&p)?.is_dir() {
+                for e in fs::read_dir(&p)? {
+                    stack.push(format!("{r}/{}", e?.file_name().to_string_lossy()));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn meta_json(&self) -> String {
+        serde_json::to_string_pretty(&self.meta).unwrap()
+    }
+}
+
+/// Unix hosts keep modes on disk (files >= 0600, dirs 0700); elsewhere every mode goes to the meta.
+const HOST_MODES: bool = cfg!(unix);
+#[cfg(unix)]
+fn host_mode(p: &Path) -> Result<u16> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok((fs::symlink_metadata(p)?.permissions().mode() & 0o7777) as u16)
+}
+#[cfg(unix)]
+fn set_host_mode(p: &Path, m: u16) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p, fs::Permissions::from_mode(m as u32 & 0o777)).with_context(|| format!("chmod {}", p.display()))
+}
+/// No modes on Windows: untar records every mode in the meta (HOST_MODES), so this is only a default.
+#[cfg(not(unix))]
+fn host_mode(p: &Path) -> Result<u16> {
+    Ok(if fs::symlink_metadata(p)?.is_dir() { 0o755 } else { 0o644 })
+}
+#[cfg(not(unix))]
+fn set_host_mode(_: &Path, _: u16) -> Result<()> {
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ credentials
+
+const KC_KEY: [u8; 11] = [0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F];
+pub const PBKDF2_ITERATIONS: u32 = 45454;
+
+/// /etc/kcpassword: password, one NUL, padded with NULs to a multiple of 12, XOR Apple's fixed key (gen_credentials.py).
+pub fn kcpassword(pw: &[u8]) -> Vec<u8> {
+    let mut d = pw.to_vec();
+    d.push(0);
+    while d.len() % 12 != 0 {
+        d.push(0);
+    }
+    d.iter().enumerate().map(|(i, b)| b ^ KC_KEY[i % KC_KEY.len()]).collect()
+}
+
+fn pbkdf2_sha512(pw: &[u8], salt: &[u8], iters: u32, dklen: usize) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut out = vec![];
+    let mut block = 1u32;
+    while out.len() < dklen {
+        let mac = |data: &[u8]| {
+            let mut m = Hmac::<sha2::Sha512>::new_from_slice(pw).unwrap();
+            m.update(data);
+            m.finalize().into_bytes()
+        };
+        let mut s = salt.to_vec();
+        s.extend_from_slice(&block.to_be_bytes());
+        let mut u = mac(&s);
+        let mut t = u;
+        for _ in 1..iters {
+            u = mac(&u);
+            t.iter_mut().zip(u.iter()).for_each(|(a, b)| *a ^= b);
+        }
+        out.extend_from_slice(&t);
+        block += 1;
+    }
+    out.truncate(dklen);
+    out
+}
+
+/// The ShadowHashData blob (a bplist of the SALTED-SHA512-PBKDF2 entry) that opendirectoryd stores for a user.
+pub fn shadow_hash_data(pw: &[u8], salt: &[u8; 32], iters: u32) -> Result<Vec<u8>> {
+    let inner = Value::Dict(vec![
+        ("entropy".into(), Value::Data(pbkdf2_sha512(pw, salt, iters, 128))),
+        ("iterations".into(), Value::Int(iters as i64)),
+        ("salt".into(), Value::Data(salt.to_vec())),
+    ]);
+    crate::plist_io::to_binary(&Value::Dict(vec![("SALTED-SHA512-PBKDF2".into(), inner)]))
+}
+
+pub struct Creds {
+    pub user: String,
+    pub shd: Vec<u8>,
+    pub kcpassword: Vec<u8>,
+}
+
+impl Creds {
+    /// Load what gen_credentials.py wrote (`user`, `shd.b64`, `kcpassword`).
+    pub fn load(dir: &Path) -> Result<Self> {
+        use base64::Engine;
+        let rd = |n: &str| fs::read(dir.join(n)).with_context(|| format!("reading {}/{n}", dir.display()));
+        let shd = base64::engine::general_purpose::STANDARD.decode(String::from_utf8(rd("shd.b64")?)?.trim())?;
+        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), shd, kcpassword: rd("kcpassword")? })
+    }
+}
+
+/// UUID text (upper case) from 16 random-ish bytes (version 4 bits set).
+pub fn uuid_text(mut b: [u8; 16]) -> String {
+    b[6] = b[6] & 0x0F | 0x40;
+    b[8] = b[8] & 0x3F | 0x80;
+    let h: Vec<String> = b.iter().map(|x| format!("{x:02X}")).collect();
+    format!("{}-{}-{}-{}-{}", h[0..4].concat(), h[4..6].concat(), h[6..8].concat(), h[8..10].concat(), h[10..16].concat())
+}
+
+fn random_uuid() -> String {
+    let mut b = [0u8; 16];
+    let ok = fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok();
+    if !ok {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let h = <sha2::Sha256 as sha2::Digest>::digest(format!("{t}{}", std::process::id()));
+        b.copy_from_slice(&h[..16]);
+    }
+    uuid_text(b)
+}
+
+fn arr(s: &str) -> Value {
+    Value::Array(vec![Value::Str(s.into())])
+}
+
+/// The record `dscl . -create /Users/NAME ...` plus fix37 produce (key set identical to the reference's), as plist.
+pub fn user_record(c: &Creds, uid: u32, gid: u32, uuid: &str, creation_time: f64) -> Value {
+    let policy = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>creationTime</key>\n\t<real>{creation_time:.6}</real>\n</dict>\n</plist>\n"
+    );
+    Value::Dict(vec![
+        ("ShadowHashData".into(), Value::Array(vec![Value::Data(c.shd.clone())])),
+        ("accountPolicyData".into(), Value::Array(vec![Value::Data(policy.into_bytes())])),
+        ("authentication_authority".into(), arr(";ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>")),
+        ("generateduid".into(), arr(uuid)),
+        ("gid".into(), arr(&gid.to_string())),
+        ("home".into(), arr(&format!("/Users/{}", c.user))),
+        ("name".into(), arr(&c.user)),
+        ("passwd".into(), arr("********")),
+        ("realname".into(), arr(&c.user)),
+        ("shell".into(), arr("/bin/zsh")),
+        ("uid".into(), arr(&uid.to_string())),
+    ])
+}
+
+// ------------------------------------------------------------------------------------------------ the steps
+
+pub const DSLOCAL: &str = "private/var/db/dslocal/nodes/Default";
+const LD: &str = "System/Library/LaunchDaemons";
+const LA: &str = "System/Library/LaunchAgents";
+const CS: &str = "System/Library/CoreServices";
+
+pub struct Cfg {
+    /// payload directory (creds/, cache/, bin/, aot/, Index.plist), the layout 50-payload.sh makes
+    pub payload: PathBuf,
+    pub uid: u32,
+    pub gid: u32,
+    /// generateduid of the new user (random when None)
+    pub uuid: Option<String>,
+    /// creationTime of the new user's accountPolicyData (now when None)
+    pub creation_time: Option<f64>,
+    /// optional dslocal/nodes/Default of a donor system: records missing in the tree are copied (fix273b)
+    pub donor_dslocal: Option<PathBuf>,
+}
+
+/// inst.sh: the stock x86_64 dyld caches go before the payload's patched ones come in.
+pub const CACHES: [&str; 9] = [
+    "System/Library/dyld/dyld_shared_cache_x86_64",
+    "System/Library/dyld/dyld_shared_cache_x86_64.01",
+    "System/Library/dyld/dyld_shared_cache_x86_64.02",
+    "System/Library/dyld/dyld_shared_cache_x86_64.03",
+    "System/Library/dyld/dyld_shared_cache_x86_64.04",
+    "System/Library/dyld/dyld_shared_cache_x86_64.05",
+    "System/Library/dyld/dyld_shared_cache_x86_64.06",
+    "System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64",
+    "System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64.symbols",
+];
+
+fn files_below(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = vec![];
+    let mut st = vec![dir.to_path_buf()];
+    while let Some(d) = st.pop() {
+        for e in fs::read_dir(&d)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                st.push(e.path());
+            } else {
+                out.push(e.path());
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn glob_dir(t: &Tree, dir: &str, prefix: &str, suffix: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(t.p(dir))
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(prefix) && n.ends_with(suffix)).collect())
+        .unwrap_or_default();
+    v.sort();
+    v.into_iter().map(|n| format!("{dir}/{n}")).collect()
+}
+
+/// dyld caches (11 patches, made by gen_cache.py): payload/cache/** over the tree, mode 755.
+pub fn install_caches(t: &mut Tree, payload: &Path) -> Result<usize> {
+    for c in CACHES {
+        t.remove(c)?;
+    }
+    let base = payload.join("cache");
+    let mut n = 0;
+    for f in files_below(&base)? {
+        let rel = f.strip_prefix(&base)?.to_string_lossy().replace('\\', "/");
+        t.install(&f, &rel, 0o755)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Check that the patched bytes of gen_cache.py's PATCHES are in an installed cache (read-only).
+pub fn check_patch(file: &Path, offset: u64, new: &[u8]) -> Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(file)?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut b = vec![0u8; new.len()];
+    f.read_exact(&mut b)?;
+    Ok(b == new)
+}
+
+/// fix273b: copy records the tree lacks from a donor dslocal, skip users with uid >= 500. Returns files copied.
+pub fn copy_missing_dslocal(t: &mut Tree, donor: &Path) -> Result<usize> {
+    let mut n = 0;
+    for d in fs::read_dir(donor)? {
+        let d = d?;
+        if !d.file_type()?.is_dir() {
+            continue;
+        }
+        let name = d.file_name().to_string_lossy().into_owned();
+        for f in fs::read_dir(d.path())? {
+            let f = f?;
+            let fname = f.file_name().to_string_lossy().into_owned();
+            if !fname.ends_with(".plist") {
+                continue;
+            }
+            let rel = format!("{DSLOCAL}/{name}/{fname}");
+            if t.exists(&rel) {
+                continue;
+            }
+            let bytes = fs::read(f.path())?;
+            if name == "users" {
+                let (v, _) = parse_any(&bytes)?;
+                let uid = v.get("uid").and_then(|a| a.as_array()).and_then(|a| a.first()).and_then(|s| s.as_str()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                if uid >= 500 {
+                    t.say(format!("dslocal: skipped the donor's user {fname} (uid {uid})"));
+                    continue;
+                }
+            }
+            t.put(&rel, &bytes, 0o600)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// `chmod -R go-rwx` + root:wheel on the dslocal tree.
+pub fn lock_dslocal(t: &mut Tree) -> Result<()> {
+    let mut st = vec![DSLOCAL.to_string()];
+    while let Some(r) = st.pop() {
+        let m = t.mode_of(&r)? & 0o700;
+        t.set(&r, Some(0), Some(0), Some(m));
+        if t.p(&r).is_dir() {
+            for e in fs::read_dir(t.p(&r))? {
+                st.push(format!("{r}/{}", e?.file_name().to_string_lossy()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// fix273b tail + fix37: admin group reset to [root], then the login user added (users list only, like dscl -append).
+pub fn admin_group(t: &mut Tree, user: &str) -> Result<()> {
+    let rel = format!("{DSLOCAL}/groups/admin.plist");
+    let (mut v, bin) = t.read_plist(&rel)?;
+    dict_set(&mut v, "users", Value::Array(vec![Value::Str("root".into())]))?;
+    dict_set(&mut v, "groupmembers", Value::Array(vec![]))?;
+    if let Some(Value::Array(u)) = v.get("users").cloned().as_ref() {
+        let mut u = u.clone();
+        u.push(Value::Str(user.into()));
+        dict_set(&mut v, "users", Value::Array(u))?;
+    }
+    t.write_plist(&rel, &v, bin, 0o600)
+}
+
+/// inst.sh login user + fix37 + fix89: dslocal record, home, autologin.
+pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String> {
+    let uuid = cfg.uuid.clone().unwrap_or_else(random_uuid);
+    let rec = user_record(c, cfg.uid, cfg.gid, &uuid, cfg.creation_time.unwrap_or(now));
+    t.put(&format!("{DSLOCAL}/users/{}.plist", c.user), &crate::plist_io::to_binary(&rec)?, 0o600)?;
+    admin_group(t, &c.user)?;
+    let home = format!("Users/{}", c.user);
+    t.mkdir(&home)?;
+    t.set(&home, Some(cfg.uid), Some(cfg.gid), Some(0o755));
+    t.defaults_write("Library/Preferences/com.apple.loginwindow.plist", "autoLoginUser", Value::Str(c.user.clone()), 0o644)?;
+    t.say(format!("user {} uid {} uuid {uuid}", c.user, cfg.uid));
+    Ok(uuid)
+}
+
+/// fix2: `_PanicOnCrash` out of every LaunchDaemon plist (text edit for XML, so nothing else in the file changes).
+pub fn remove_panic_on_crash(t: &mut Tree) -> Result<usize> {
+    let mut n = 0;
+    for rel in glob_dir(t, LD, "", ".plist") {
+        let b = fs::read(t.p(&rel))?;
+        if !contains(&b, b"_PanicOnCrash") {
+            continue;
+        }
+        if crate::plist_io::is_binary(&b) {
+            let mut v = crate::plist_io::parse_binary(&b)?;
+            if dict_remove(&mut v, "_PanicOnCrash") {
+                let mode = t.mode_of(&rel)?;
+                t.put(&rel, &crate::plist_io::to_binary(&v)?, mode)?;
+                n += 1;
+            }
+        } else {
+            let s = String::from_utf8(b)?;
+            let Some(a) = s.find("<key>_PanicOnCrash</key>") else { continue };
+            let after = &s[a + "<key>_PanicOnCrash</key>".len()..];
+            let rest = after.trim_start();
+            let vlen = xml_value_len(rest).with_context(|| format!("{rel}: _PanicOnCrash value"))?;
+            let end = a + "<key>_PanicOnCrash</key>".len() + (after.len() - rest.len()) + vlen;
+            // also drop the line's leading whitespace and trailing newline
+            let start = s[..a].rfind('\n').map(|i| i + 1).filter(|&i| s[i..a].trim().is_empty()).unwrap_or(a);
+            let end = if s[end..].starts_with('\n') { end + 1 } else { end };
+            let mode = t.mode_of(&rel)?;
+            t.put(&rel, format!("{}{}", &s[..start], &s[end..]).as_bytes(), mode)?;
+            n += 1;
+        }
+    }
+    t.say(format!("removed _PanicOnCrash from {n} plists"));
+    Ok(n)
+}
+
+/// Length of the first complete XML plist value in `s` (a scalar element, or a dict/array with its nested content).
+fn xml_value_len(s: &str) -> Result<usize> {
+    let mut depth = 0usize;
+    let mut i = 0;
+    loop {
+        let lt = s[i..].find('<').context("unterminated value")? + i;
+        let gt = s[lt..].find('>').context("unterminated tag")? + lt;
+        let tag = &s[lt + 1..gt];
+        i = gt + 1;
+        if tag.ends_with('/') {
+            if depth == 0 {
+                return Ok(i);
+            }
+        } else if let Some(c) = tag.strip_prefix('/') {
+            depth = depth.checked_sub(1).context("unbalanced")?;
+            if depth == 0 {
+                return Ok(i);
+            }
+            let _ = c;
+        } else if tag == "dict" || tag == "array" {
+            depth += 1;
+        } else {
+            // scalar element: skip to its closing tag
+            let name = tag.split_whitespace().next().unwrap_or("");
+            let close = format!("</{name}>");
+            i = s[i..].find(&close).context("missing close tag")? + i + close.len();
+            if depth == 0 {
+                return Ok(i);
+            }
+        }
+    }
+}
+
+fn contains(h: &[u8], n: &[u8]) -> bool {
+    h.windows(n.len()).any(|w| w == n)
+}
+
+/// fix65: WindowServer launchd plist gets exactly the five QuartzCore switches as EnvironmentVariables (PlistBuddy).
+pub fn windowserver_env(t: &mut Tree) -> Result<()> {
+    let rel = format!("{LD}/com.apple.WindowServer.plist");
+    let (mut v, bin) = t.read_plist(&rel)?;
+    dict_remove(&mut v, "EnvironmentVariables");
+    let env = ["CA_DISABLE_DIRTY_REGIONS", "CA_DISABLE_BACKDROP_CACHE", "CA_DISABLE_WINDOW_FLATTENING", "CA_DISABLE_OCCLUSION_CULLING", "CA_ALWAYS_RENDER"];
+    dict_set(&mut v, "EnvironmentVariables", Value::Dict(env.iter().map(|k| (k.to_string(), Value::Str("1".into()))).collect()))?;
+    t.write_plist(&rel, &v, bin, 0o644)
+}
+
+const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
+const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StartInterval</key>\n\t<integer>30</integer>\n</dict>\n</plist>\n";
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.tahoe \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
+
+/// Everything of apply.sh after the dyld caches, in its order. `now` = creation time for the new user.
+pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
+    let c = Creds::load(&cfg.payload.join("creds"))?;
+    ensure!(c.user.chars().all(|x| x.is_ascii_alphanumeric() || x == '_'), "bad user name");
+    let pay = |r: &str| cfg.payload.join(r);
+    let ld = |n: &str| format!("{LD}/{n}");
+
+    t.say("== dyld caches");
+    install_caches(t, &cfg.payload)?;
+    t.say("== inst.sh: no Bluetooth controller in QEMU");
+    t.off(&ld("com.apple.bluetoothd.plist"))?;
+    if let Some(d) = &cfg.donor_dslocal {
+        t.say("== fix273b: system users and groups from the donor dslocal");
+        let n = copy_missing_dslocal(t, d)?;
+        t.say(format!("dslocal: +{n}"));
+    }
+    t.say("== login user");
+    login_user(t, &c, cfg, now)?;
+    t.say("== fix2");
+    remove_panic_on_crash(t)?;
+    t.say("== fix5/fix68, fix7");
+    for j in ["AirPlayXPCHelper", "ReportCrash.Root", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "mobileassetd", "osanalytics.osanalyticshelper", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+        t.off(&ld(&format!("com.apple.{j}.plist")))?;
+    }
+    for f in glob_dir(t, LA, "com.apple.ReportCrash", ".plist") {
+        t.off(&f)?;
+    }
+    for d in [LD, LA] {
+        for f in glob_dir(t, d, "com.apple.mediaremoted", ".plist").into_iter().chain(glob_dir(t, d, "com.apple.mediaremoteagent", ".plist")) {
+            t.off(&f)?;
+        }
+    }
+    t.say("== fix21/61, fix74, fix88: stand-in binaries");
+    t.install(&pay("bin/WindowServer"), "System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer", 0o755)?;
+    t.install(&pay("bin/logind"), &format!("{CS}/logind"), 0o755)?;
+    t.install(&pay("bin/diskarbitrationd"), "usr/libexec/diskarbitrationd", 0o755)?;
+    t.say("== fix37: password hash (ShadowHashData already in the record), fix89: kcpassword");
+    t.put("private/etc/kcpassword", &c.kcpassword, 0o600)?;
+    t.say("== fix39: CoreDisplay IOPresentment off");
+    for k in ["useIOP", "useIOP_onIG"] {
+        t.defaults_write("Library/Preferences/com.apple.CoreDisplay.plist", k, Value::Bool(false), 0o644)?;
+    }
+    t.say("== fix56");
+    if t.remove("System/Installation")? {
+        t.say("removed System/Installation");
+    }
+    if t.remove("private/var/db/.AppleSetupDone")? {
+        t.say("removed .AppleSetupDone");
+    }
+    t.say("== fix65, fix67");
+    windowserver_env(t)?;
+    t.off(&ld("com.apple.InstallerProgress.plist"))?;
+    t.say("== fix93: UserAccountUpdater plugins");
+    for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin", "MiniLauncherPlugin"] {
+        if t.exists(&format!("{CS}/UAUPlugins/{b}.bundle")) {
+            t.rename(&format!("{CS}/UAUPlugins/{b}.bundle"), &format!("{CS}/UAUPlugins.off/{b}.bundle"))?;
+            t.say(format!("off {b}"));
+        }
+    }
+    t.mkdir(&format!("{CS}/UAUPlugins.off"))?;
+    t.say("== fix104: BTAudioHALPlugin");
+    t.mkdir("usr/local/disabled")?;
+    for base in ["System/Library/Audio", "Library/Audio"] {
+        let mut found = vec![];
+        let mut st = vec![(base.to_string(), 0)];
+        while let Some((d, depth)) = st.pop() {
+            let Ok(rd) = fs::read_dir(t.p(&d)) else { continue };
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let r = format!("{d}/{n}");
+                if n.starts_with("BTAudioHALPlugin") {
+                    found.push(r);
+                } else if depth < 3 && e.file_type().map(|f| f.is_dir()).unwrap_or(false) {
+                    st.push((r, depth + 1));
+                }
+            }
+        }
+        for r in found {
+            let n = r.rsplit('/').next().unwrap().to_string();
+            t.rename(&r, &format!("usr/local/disabled/{n}"))?;
+            t.say(format!("moved {r}"));
+        }
+    }
+    t.say("== fix105: MiniBuddyLaunch = false");
+    let home = format!("Users/{}", c.user);
+    t.mkdir(&format!("{home}/Library/Preferences"))?;
+    t.defaults_write(&format!("{home}/Library/Preferences/com.apple.loginwindow.plist"), "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
+    t.defaults_write("Library/Preferences/com.apple.loginwindow.plist", "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
+    t.set("Library/Preferences/com.apple.loginwindow.plist", None, None, Some(0o600));
+    t.say("== fix273c: init_featureflags wrapper");
+    if t.exists("usr/libexec/init_featureflags") && !t.exists("usr/libexec/init_featureflags.tahoe") {
+        t.rename("usr/libexec/init_featureflags", "usr/libexec/init_featureflags.tahoe")?;
+    }
+    t.put("usr/libexec/init_featureflags", FEATUREFLAGS.as_bytes(), 0o755)?;
+    t.say("== fix273h..wv: m27aot builds");
+    t.mkdir("usr/local/aot")?;
+    let app = pay("aot/MenuBarAgent.app");
+    if !t.exists(&format!("{CS}/MenuBarAgent.app")) && app.is_dir() {
+        for f in files_below(&app)? {
+            let rel = format!("{CS}/MenuBarAgent.app/{}", f.strip_prefix(&app)?.to_string_lossy());
+            t.install(&f, &rel, host_mode(&f)?)?;
+        }
+    }
+    let list = fs::read_to_string(pay("aot/list.tsv")).context("aot/list.tsv")?;
+    for l in list.lines().filter(|l| !l.trim().is_empty()) {
+        let (r, f) = l.split_once('\t').with_context(|| format!("bad list.tsv line {l:?}"))?;
+        t.install(&pay(&format!("aot/{f}")), r, 0o755)?;
+    }
+    t.say("== fix273wn: wallpaper");
+    let idx = format!("{home}/Library/Application Support/com.apple.wallpaper/Store/Index.plist");
+    t.put(&idx, &fs::read(pay("Index.plist"))?, 0o644)?;
+    t.say("== fix273t: home ownership, container roots");
+    for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
+        t.mkdir(&format!("{home}/Library/{d}"))?;
+    }
+    t.chown_tree(&home, cfg.uid, cfg.gid)?;
+    t.set(&home, None, None, Some(0o755));
+    for d in ["Containers", "Group Containers", "Daemon Containers"] {
+        t.set(&format!("{home}/Library/{d}"), None, None, Some(0o700));
+    }
+    t.say("== no Apple software updates");
+    let su = "Library/Preferences/com.apple.SoftwareUpdate.plist";
+    for k in ["AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "CriticalUpdateInstall", "ConfigDataInstall"] {
+        t.defaults_write(su, k, Value::Bool(false), 0o644)?;
+    }
+    t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
+    t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+        t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
+    }
+    t.say("== networking");
+    t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
+    t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
+    lock_dslocal(t)?;
+    t.say("apply done");
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ tar -> tree
+
+fn oct(b: &[u8]) -> Result<u64> {
+    if b.first().is_some_and(|x| x & 0x80 != 0) {
+        return Ok(b.iter().enumerate().fold(0u64, |a, (i, x)| a << 8 | if i == 0 { (x & 0x7F) as u64 } else { *x as u64 }));
+    }
+    let s: String = b.iter().take_while(|x| **x != 0).map(|x| *x as char).collect();
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(s, 8).with_context(|| format!("bad octal field {s:?}"))
+}
+
+fn cstr(b: &[u8]) -> String {
+    String::from_utf8_lossy(&b[..b.iter().position(|x| *x == 0).unwrap_or(b.len())]).into_owned()
+}
+
+#[derive(Default, Debug)]
+pub struct UntarStats {
+    pub files: u64,
+    pub dirs: u64,
+    pub symlinks: u64,
+    pub hardlinks: u64,
+    pub skipped: u64,
+}
+
+/// Unpack a tar stream (ustar, pax `path`/`linkpath`/`uid`/`gid`, GNU long names) into `out` as an ordinary user and put
+/// owner/mode into `t.meta`. Files get at least 0600 and directories 0700 on disk; the real mode goes to the meta
+/// when it differs, the owner when it is not 0:0. Hard links become copies (like the writer does anyway).
+pub fn untar(rd: &mut dyn std::io::Read, t: &mut Tree) -> Result<UntarStats> {
+    let mut st = UntarStats::default();
+    let mut blk = [0u8; 512];
+    let (mut long_name, mut long_link): (Option<String>, Option<String>) = (None, None);
+    let mut pax: std::collections::HashMap<String, String> = Default::default();
+    loop {
+        if rd.read_exact(&mut blk).is_err() || blk.iter().all(|x| *x == 0) {
+            break;
+        }
+        let want: u64 = blk.iter().enumerate().map(|(i, x)| if (148..156).contains(&i) { 32 } else { *x as u64 }).sum();
+        ensure!(oct(&blk[148..156])? == want, "tar header checksum mismatch");
+        let size = oct(&blk[124..136])?;
+        let typ = blk[156];
+        let skip = |rd: &mut dyn std::io::Read, n: u64| -> Result<()> {
+            let n = n.div_ceil(512) * 512;
+            std::io::copy(&mut std::io::Read::take(&mut *rd, n), &mut std::io::sink())?;
+            Ok(())
+        };
+        let read_all = |rd: &mut dyn std::io::Read| -> Result<Vec<u8>> {
+            let mut v = vec![0u8; size as usize];
+            rd.read_exact(&mut v)?;
+            let pad = (size.div_ceil(512) * 512 - size) as usize;
+            std::io::copy(&mut std::io::Read::take(&mut *rd, pad as u64), &mut std::io::sink())?;
+            Ok(v)
+        };
+        match typ {
+            b'x' => {
+                let v = read_all(rd)?;
+                let mut p = &v[..];
+                while !p.is_empty() {
+                    let sp = p.iter().position(|x| *x == b' ').context("bad pax record")?;
+                    let len: usize = std::str::from_utf8(&p[..sp])?.parse()?;
+                    ensure!(len > sp + 1 && len <= p.len(), "bad pax length");
+                    let rec = &p[sp + 1..len - 1];
+                    if let Some(eq) = rec.iter().position(|x| *x == b'=') {
+                        pax.insert(String::from_utf8_lossy(&rec[..eq]).into_owned(), String::from_utf8_lossy(&rec[eq + 1..]).into_owned());
+                    }
+                    p = &p[len..];
+                }
+                continue;
+            }
+            b'g' => {
+                read_all(rd)?;
+                continue;
+            }
+            b'L' => {
+                long_name = Some(cstr(&read_all(rd)?));
+                continue;
+            }
+            b'K' => {
+                long_link = Some(cstr(&read_all(rd)?));
+                continue;
+            }
+            _ => {}
+        }
+        let mut name = pax.remove("path").or(long_name.take()).unwrap_or_else(|| {
+            let pre = cstr(&blk[345..500]);
+            let n = cstr(&blk[..100]);
+            if pre.is_empty() { n } else { format!("{pre}/{n}") }
+        });
+        let link = pax.remove("linkpath").or(long_link.take()).unwrap_or_else(|| cstr(&blk[157..257]));
+        let uid = pax.remove("uid").map(|s| s.parse()).transpose()?.unwrap_or(oct(&blk[108..116])?) as u32;
+        let gid = pax.remove("gid").map(|s| s.parse()).transpose()?.unwrap_or(oct(&blk[116..124])?) as u32;
+        pax.clear();
+        let mode = (oct(&blk[100..108])? & 0o7777) as u16;
+        name = name.trim_start_matches("./").trim_end_matches('/').to_string();
+        if name.is_empty() || name == "." {
+            skip(rd, size)?;
+            continue;
+        }
+        ensure!(!name.split('/').any(|c| c == ".."), "unsafe path in tar: {name}");
+        let dst = t.p(&name);
+        if let Some(d) = dst.parent() {
+            fs::create_dir_all(d)?;
+        }
+        match typ {
+            b'5' => {
+                fs::create_dir_all(&dst)?;
+                set_host_mode(&dst, 0o700)?;
+                st.dirs += 1;
+            }
+            b'0' | 0 | b'7' => {
+                let _ = fs::remove_file(&dst);
+                let mut f = fs::File::create(&dst).with_context(|| format!("creating {name}"))?;
+                std::io::copy(&mut std::io::Read::take(&mut *rd, size), &mut f)?;
+                std::io::copy(&mut std::io::Read::take(&mut *rd, size.div_ceil(512) * 512 - size), &mut std::io::sink())?;
+                set_host_mode(&dst, mode | 0o600)?;
+                st.files += 1;
+            }
+            b'2' => {
+                let _ = fs::remove_file(&dst);
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&link, &dst)?;
+                // needs Developer Mode or admin; a silent skip would lose the link
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(&link, &dst).with_context(|| format!("symlink {name} -> {link} (Windows: enable Developer Mode)"))?;
+                #[cfg(not(any(unix, windows)))]
+                bail!("cannot create the symlink {name} on this platform");
+                st.symlinks += 1;
+            }
+            b'1' => {
+                let _ = fs::remove_file(&dst);
+                let src = t.p(link.trim_start_matches("./"));
+                fs::copy(&src, &dst).with_context(|| format!("hard link {name} -> {link}"))?;
+                set_host_mode(&dst, mode | 0o600)?;
+                st.hardlinks += 1;
+            }
+            _ => {
+                st.skipped += 1;
+                skip(rd, size)?;
+                continue;
+            }
+        }
+        // owner and (for non-0600/0700 entries) mode go to the meta
+        let disk = (mode & 0o777) | if typ == b'5' { 0o700 } else { 0o600 };
+        let same = HOST_MODES && disk == mode;
+        let sym = typ == b'2';
+        let o = (uid != 0 || gid != 0).then_some((uid, gid));
+        if o.is_some() || (!sym && !same) {
+            t.set(&name, o.map(|x| x.0), o.map(|x| x.1), (!sym && !same).then_some(mode));
+        }
+        if typ == b'5' && (uid != 0 || gid != 0 || mode != 0o700 || !HOST_MODES) {
+            t.set(&name, o.map(|x| x.0), o.map(|x| x.1), Some(mode));
+        }
+    }
+    Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plist_io::normalize;
+
+    pub struct Tmp(pub PathBuf);
+    impl Tmp {
+        pub fn new(tag: &str) -> Tmp {
+            let p = std::env::temp_dir().join(format!("m27apply-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn work_creds() -> Option<PathBuf> {
+        let d = PathBuf::from(std::env::var("M27_WORK").ok()?).join("credentials");
+        d.join("password").exists().then_some(d)
+    }
+
+    #[test]
+    fn kcpassword_matches_generated_file() {
+        let Some(d) = work_creds() else { return eprintln!("skip: M27_WORK/credentials not found") };
+        let pw = fs::read_to_string(d.join("password")).unwrap();
+        assert_eq!(kcpassword(pw.trim().as_bytes()), fs::read(d.join("kcpassword")).unwrap());
+        // layout: 16 password chars + NUL -> padded to 24
+        assert_eq!(kcpassword(b"0123456789abcdef").len(), 24);
+    }
+
+    #[test]
+    fn shadow_hash_recomputed_from_stored_salt() {
+        let Some(d) = work_creds() else { return eprintln!("skip: M27_WORK/credentials not found") };
+        let pw = fs::read_to_string(d.join("password")).unwrap();
+        let stored = Creds::load(&d).unwrap().shd;
+        let v = crate::plist_io::parse_binary(&stored).unwrap();
+        let e = v.get("SALTED-SHA512-PBKDF2").unwrap();
+        let salt: [u8; 32] = e.get("salt").unwrap().as_data().unwrap().try_into().unwrap();
+        let iters = e.get("iterations").unwrap().as_int().unwrap() as u32;
+        assert_eq!(iters, PBKDF2_ITERATIONS);
+        let mine = shadow_hash_data(pw.trim().as_bytes(), &salt, iters).unwrap();
+        // same entropy; container bytes may differ from Python's plistlib, so compare as plists
+        assert_eq!(normalize(&crate::plist_io::parse_binary(&mine).unwrap()), normalize(&v));
+    }
+
+    #[test]
+    fn pbkdf2_known_vector() {
+        // RFC 6070-style check for SHA-512 (password/salt, 2 iterations), first 16 bytes
+        let k = pbkdf2_sha512(b"password", b"salt", 2, 64);
+        assert_eq!(&k[..8], &[0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
+    }
+
+    fn fixture(t: &mut Tree) {
+        let ld = t.p(LD);
+        fs::create_dir_all(&ld).unwrap();
+        fs::write(ld.join("com.apple.logd.plist"), "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>x</string>\n\t<key>_PanicOnCrash</key>\n\t<dict>\n\t\t<key>PanicOnConsecutiveCrash</key>\n\t\t<true/>\n\t\t<key>N</key>\n\t\t<dict/>\n\t</dict>\n\t<key>B</key>\n\t<integer>1</integer>\n</dict>\n</plist>\n").unwrap();
+    }
+
+    #[test]
+    fn panic_on_crash_removed_textually() {
+        let tmp = Tmp::new("panic");
+        let mut t = Tree::new(&tmp.0);
+        fixture(&mut t);
+        assert_eq!(remove_panic_on_crash(&mut t).unwrap(), 1);
+        let s = fs::read_to_string(t.p(&format!("{LD}/com.apple.logd.plist"))).unwrap();
+        assert!(!s.contains("Panic") && s.contains("<key>B</key>") && s.contains("<key>Label</key>"), "{s}");
+        assert_eq!(remove_panic_on_crash(&mut t).unwrap(), 0);
+    }
+
+    #[test]
+    fn user_record_and_admin_group() {
+        let tmp = Tmp::new("user");
+        let mut t = Tree::new(&tmp.0);
+        let g = t.p(&format!("{DSLOCAL}/groups"));
+        fs::create_dir_all(&g).unwrap();
+        let admin = Value::Dict(vec![("name".into(), arr("admin")), ("users".into(), arr("root")), ("groupmembers".into(), arr("FFFF"))]);
+        fs::write(g.join("admin.plist"), crate::plist_io::to_binary(&admin).unwrap()).unwrap();
+        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let cfg = Cfg { payload: PathBuf::new(), uid: 501, gid: 20, uuid: Some("U-U".into()), creation_time: Some(1.5), donor_dslocal: None };
+        login_user(&mut t, &c, &cfg, 0.0).unwrap();
+        let (u, bin) = t.read_plist(&format!("{DSLOCAL}/users/anathema.plist")).unwrap();
+        assert!(bin);
+        assert_eq!(u.get("uid").unwrap().as_array().unwrap()[0].as_str(), Some("501"));
+        assert_eq!(normalize(u.get("generateduid").unwrap()), normalize(&arr("U-U")));
+        let (a, _) = t.read_plist(&format!("{DSLOCAL}/groups/admin.plist")).unwrap();
+        assert_eq!(normalize(a.get("users").unwrap()), normalize(&Value::Array(vec![Value::Str("root".into()), Value::Str("anathema".into())])));
+        assert_eq!(normalize(a.get("groupmembers").unwrap()), "[]");
+        let (l, _) = t.read_plist("Library/Preferences/com.apple.loginwindow.plist").unwrap();
+        assert_eq!(l.get("autoLoginUser").unwrap().as_str(), Some("anathema"));
+        assert_eq!(t.meta["Users/anathema"]["uid"], 501);
+    }
+
+    #[test]
+    fn off_rename_moves_meta_and_windowserver_env() {
+        let tmp = Tmp::new("off");
+        let mut t = Tree::new(&tmp.0);
+        t.put(&format!("{LD}/com.apple.bluetoothd.plist"), b"x", 0o644).unwrap();
+        assert!(t.off(&format!("{LD}/com.apple.bluetoothd.plist")).unwrap());
+        assert!(!t.exists(&format!("{LD}/com.apple.bluetoothd.plist")) && t.exists(&format!("{LD}/com.apple.bluetoothd.plist.off")));
+        assert!(t.meta.contains_key(&format!("{LD}/com.apple.bluetoothd.plist.off")));
+        assert!(!t.off("nope").unwrap());
+        let ws = Value::Dict(vec![("Label".into(), arr("w")), ("EnvironmentVariables".into(), Value::Dict(vec![("OLD".into(), Value::Str("1".into()))]))]);
+        t.put(&format!("{LD}/com.apple.WindowServer.plist"), crate::plist_io::to_xml(&ws).as_bytes(), 0o644).unwrap();
+        windowserver_env(&mut t).unwrap();
+        let (v, bin) = t.read_plist(&format!("{LD}/com.apple.WindowServer.plist")).unwrap();
+        assert!(!bin);
+        let Some(Value::Dict(e)) = v.get("EnvironmentVariables") else { panic!() };
+        assert_eq!(e.len(), 5);
+        assert!(v.get("Label").is_some());
+    }
+
+    #[test]
+    fn dslocal_donor_skips_helper_users_and_locks() {
+        let tmp = Tmp::new("donor");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let donor = tmp.0.join("donor");
+        fs::create_dir_all(donor.join("users")).unwrap();
+        fs::create_dir_all(donor.join("config")).unwrap();
+        let mk = |uid: &str| crate::plist_io::to_binary(&Value::Dict(vec![("uid".into(), arr(uid))])).unwrap();
+        fs::write(donor.join("users/_x.plist"), mk("100")).unwrap();
+        fs::write(donor.join("users/helper.plist"), mk("501")).unwrap();
+        fs::write(donor.join("config/KerberosKDC.plist"), mk("0")).unwrap();
+        assert_eq!(copy_missing_dslocal(&mut t, &donor).unwrap(), 2);
+        assert!(t.exists(&format!("{DSLOCAL}/users/_x.plist")) && !t.exists(&format!("{DSLOCAL}/users/helper.plist")));
+        t.set(&format!("{DSLOCAL}/users/_x.plist"), None, None, Some(0o644));
+        lock_dslocal(&mut t).unwrap();
+        assert_eq!(t.meta[&format!("{DSLOCAL}/users/_x.plist")]["mode"], 0o600);
+    }
+
+    fn tar_entry(name: &str, typ: u8, mode: u32, uid: u32, gid: u32, data: &[u8], link: &str) -> Vec<u8> {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        let put = |h: &mut [u8; 512], o: usize, l: usize, v: u64| h[o..o + l].copy_from_slice(format!("{:0w$o}\0", v, w = l - 1).as_bytes());
+        put(&mut h, 100, 8, mode as u64);
+        put(&mut h, 108, 8, uid as u64);
+        put(&mut h, 116, 8, gid as u64);
+        put(&mut h, 124, 12, data.len() as u64);
+        h[156] = typ;
+        h[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u64 = h.iter().map(|x| *x as u64).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let mut v = h.to_vec();
+        v.extend_from_slice(data);
+        v.resize(512 + data.len().div_ceil(512) * 512, 0);
+        v
+    }
+
+    #[test]
+    fn untar_puts_owner_and_mode_in_meta() {
+        let tmp = Tmp::new("untar");
+        let mut tar = vec![];
+        tar.extend(tar_entry("d/", b'5', 0o555, 0, 0, b"", ""));
+        tar.extend(tar_entry("d/a", b'0', 0o4755, 0, 0, b"hello", ""));
+        tar.extend(tar_entry("d/b", b'0', 0o400, 308, 308, b"x", ""));
+        tar.extend(tar_entry("d/l", b'2', 0o755, 0, 0, b"", "a"));
+        tar.extend(tar_entry("d/h", b'1', 0o644, 0, 0, b"", "d/a"));
+        tar.extend(vec![0u8; 1024]);
+        let mut t = Tree::new(&tmp.0);
+        let s = untar(&mut &tar[..], &mut t).unwrap();
+        assert_eq!((s.files, s.dirs, s.symlinks, s.hardlinks), (2, 1, 1, 1));
+        assert_eq!(fs::read(t.p("d/a")).unwrap(), b"hello");
+        assert_eq!(t.meta["d"]["mode"], 0o555);
+        assert_eq!(t.meta["d/a"]["mode"], 0o4755);
+        assert_eq!((t.meta["d/b"]["uid"].as_u64(), t.meta["d/b"]["gid"].as_u64(), t.meta["d/b"]["mode"].as_u64()), (Some(308), Some(308), Some(0o400)));
+        // unix hosts keep link modes on disk; elsewhere every mode goes to the meta (HOST_MODES)
+        if HOST_MODES {
+            assert!(!t.meta.contains_key("d/l") && !t.meta.contains_key("d/h"));
+        }
+        assert_eq!(fs::read_link(t.p("d/l")).unwrap().to_str(), Some("a"));
+        assert_eq!(t.mode_of("d").unwrap(), 0o555);
+    }
+
+    #[test]
+    fn payload_caches_carry_the_11_patches() {
+        // gen_cache.py PATCHES (new bytes); read-only check of the pipeline's finished caches
+        let base = PathBuf::from(std::env::var("M27_WORK").unwrap_or_default()).join("payload/cache/System/Library/dyld");
+        let main = base.join("dyld_shared_cache_x86_64");
+        if !main.exists() {
+            return eprintln!("skip: M27_WORK/payload/cache not found");
+        }
+        let h = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        let p: [(&str, u64, &str); 11] = [
+            ("", 127250272, "31c0c3"), ("", 127477335, "9090"), ("", 96363027, "0f1f440000"), ("", 96365144, "7f"), ("", 96366544, "7f"),
+            ("", 287514501, "660f1f440000"), (".06", 545962601, "eb1c"), ("", 355387396, "31c0c390"), ("", 355398258, "31c0c390"),
+            ("", 239446580, "c3"), ("", 133792766, "eb10"),
+        ];
+        for (suffix, off, new) in p {
+            let f = PathBuf::from(format!("{}{suffix}", main.display()));
+            assert!(check_patch(&f, off, &h(new)).unwrap(), "{} @ {off}", f.display());
+            assert!(!check_patch(&f, off, &[0xAA, 0xBB]).unwrap());
+        }
+    }
+
+    #[test]
+    fn meta_json_roundtrip_merges() {
+        let tmp = Tmp::new("meta");
+        let mut t = Tree::new(&tmp.0);
+        t.load_meta(r#"{"a":{"uid":5,"xattrs":{"n":"00"}}}"#).unwrap();
+        t.set("a", None, Some(7), Some(0o600));
+        assert_eq!(t.meta["a"]["uid"], 5);
+        assert_eq!(t.meta["a"]["gid"], 7);
+        assert!(t.meta["a"].get("xattrs").is_some());
+        let mut d = crate::apfs_write::DirTree::new(&tmp.0, Some((0, 0)));
+        d.load_overrides(&t.meta_json()).unwrap();
+        assert_eq!(d.overrides["a"].gid, Some(7));
+    }
+}

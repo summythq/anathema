@@ -1,6 +1,6 @@
 use anathema_xboot::dt::{boot_uuid_arg, build_device_tree, format_guid, node};
 use anathema_xboot::macho::{
-    fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64,
+    fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va,
     CPU_TYPE_X86_64, KBASE, LC_FILESET_ENTRY, LC_SEGMENT_64, LC_UNIXTHREAD, MH_MAGIC_64, XKC_MAGIC,
 };
 
@@ -239,6 +239,21 @@ fn parse_dt_node(buf: &[u8], off: &mut usize) -> ParsedDtNode {
 }
 
 #[test]
+fn sleep_disabled_is_one_more_root_child() {
+    let mut dt = build_device_tree(&[0u8; 64], &[0u8; 16], &[], None, 100_000_000, &[]);
+    let before = parse_dt_node(&dt, &mut 0).children.len();
+    anathema_xboot::dt::add_sleep_disabled(&mut dt);
+    let mut off = 0;
+    let root = parse_dt_node(&dt, &mut off);
+    assert_eq!(off, dt.len());
+    assert_eq!(root.children.len(), before + 1);
+    // PE_get_default copies only a value that fits sizeof(gSleepDisabledFlag) = 4 bytes
+    let d = root.children.last().unwrap();
+    assert_eq!(d.props[0], ("name".into(), b"defaults\0".to_vec()));
+    assert_eq!(d.props[1], ("sleep-disabled".into(), 1u32.to_le_bytes().to_vec()));
+}
+
+#[test]
 fn serializes_device_tree_nodes_and_guids() {
     // Property padding and long-name safety
     let n = node(&[("a", b"1"), ("x".repeat(40).as_str(), b"12345")], &[]);
@@ -331,4 +346,68 @@ fn device_tree_has_the_nodes_image4_looks_up() {
     assert!(named(&root, "defaults").is_some());
     let chosen = &root.children[named(&root, "chosen").unwrap()];
     assert!(named(chosen, "manifest-properties").is_some());
+}
+
+#[test]
+fn sandbox_tables_sit_behind_the_plist_for_any_reserve() {
+    // header: magic, base va, kext bytes, plist off, plist len, cc start, cc kmod, blob len (kcbuild.py layout:
+    // plist, zero fill up to the reserve, two spare pages)
+    let base = KBASE + 0x200_0000;
+    // (reserve, longest plist that leaves the last 8 KB free): the old 0.5 MiB reserve and a 1 MiB one
+    for (reserve, plist_len) in [(0x80000u64, 0x7e000u64), (0x100000, 0xbb800)] {
+        let plist_off = 0x1000u64;
+        let mut blob = vec![0u8; 64];
+        for (i, v) in [XKC_MAGIC, base, 0x1000, plist_off, plist_len, 0, 0, plist_off + reserve + 0x2000].iter().enumerate() {
+            blob[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let va = sandbox_tables_va(&blob);
+        assert_eq!(va, base + plist_off + reserve - 0x2000);
+        assert!(va >= base + plist_off + plist_len);
+    }
+}
+
+#[test]
+fn display_pci_path_takes_the_pci_device_behind_the_gop() {
+    use anathema_xboot::dt::{boot_display_device_properties, boot_display_device_properties_for, display_pci_path};
+    let root = [0x02u8, 0x01, 12, 0, 0xd0, 0x41, 0x03, 0x0a, 0, 0, 0, 0];
+    let igpu = [0x01u8, 0x01, 6, 0, 0x00, 0x02];
+    let adr = [0x02u8, 0x03, 8, 0, 0x00, 0x01, 0x01, 0x80];
+    let end = [0x7fu8, 0xff, 4, 0];
+    // Intel iGPU: the GOP sits on PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100)
+    let gop: Vec<u8> = [&root[..], &igpu, &adr, &end].concat();
+    assert_eq!(display_pci_path(&gop).unwrap(), [&root[..], &igpu, &end].concat());
+    // a display behind a bridge keeps every PCI node
+    let bridge = [0x01u8, 0x01, 6, 0, 0x00, 0x01];
+    let dgpu = [0x01u8, 0x01, 6, 0, 0x00, 0x00];
+    let gop2: Vec<u8> = [&root[..], &bridge, &dgpu, &end].concat();
+    assert_eq!(display_pci_path(&gop2).unwrap(), gop2);
+    // no PCI root, no PCI node, or a broken length: no path
+    assert!(display_pci_path(&[&adr[..], &end].concat()).is_none());
+    assert!(display_pci_path(&[&root[..], &end].concat()).is_none());
+    assert!(display_pci_path(&[0x02u8, 0x01, 40, 0]).is_none());
+    // the QEMU default is the same blob as the generic builder with PciRoot(0x0)/Pci(0x1,0x0)
+    assert_eq!(boot_display_device_properties(), boot_display_device_properties_for(&[&root[..], &bridge, &end].concat()));
+}
+
+#[test]
+fn display_device_properties_add_the_platform_id_after_boot_display() {
+    use anathema_xboot::dt::{boot_display_device_properties_for, display_device_properties};
+    let dp = [0x02u8, 0x01, 12, 0, 0xd0, 0x41, 0x03, 0x0a, 0, 0, 0, 0, 0x01, 0x01, 6, 0, 0x00, 0x02, 0x7f, 0xff, 4, 0];
+    let id = 0x3e9b_0007u32.to_le_bytes();
+    let b = display_device_properties(&dp, &[("AAPL,ig-platform-id", &id)]);
+    let rd = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    assert_eq!(rd(0) as usize, b.len());
+    assert_eq!((rd(4), rd(8)), (1, 1));
+    assert_eq!(rd(12) as usize, b.len() - 12);
+    assert_eq!(rd(16), 2, "two properties on the node");
+    assert_eq!(&b[20..20 + dp.len()], &dp);
+    // the second property: UTF-16 name with its NUL, then a 4-byte value holding 0x3e9b0007
+    let name: Vec<u8> = "AAPL,ig-platform-id\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let at = b.windows(name.len()).position(|w| w == &name[..]).unwrap();
+    assert_eq!(u32::from_le_bytes(b[at - 4..at].try_into().unwrap()) as usize, name.len() + 4);
+    assert_eq!(u32::from_le_bytes(b[at + name.len()..at + name.len() + 4].try_into().unwrap()), 8);
+    assert_eq!(&b[at + name.len() + 4..at + name.len() + 8], &id);
+    assert_eq!(at + name.len() + 8, b.len());
+    // without extras it is the old blob
+    assert_eq!(display_device_properties(&dp, &[]), boot_display_device_properties_for(&dp));
 }

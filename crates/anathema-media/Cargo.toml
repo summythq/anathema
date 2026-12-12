@@ -33,3 +33,6 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+
+[dev-dependencies]
+unicode-normalization = "0.1"

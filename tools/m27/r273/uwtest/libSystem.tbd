@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+current-version: 1
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _printf, _puts, __Unwind_Resume, _fflush, _exit, _strcmp, _dispatch_sync_f, _dispatch_queue_create, ___stdoutp ]
+...

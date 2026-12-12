@@ -38,7 +38,9 @@ if [ "${1:-}" = --set-uuid ]; then
   [ -f "$S/stick.img" ] || die "no $S/stick.img: run $0 first"
   U=${2:-}
   if [ -z "$U" ]; then
-    if [ -n "${INST_LOG:-}" ]; then LOGTXT=$(tr -d '\r' <"$INST_LOG")
+    if [ -z "${INST_LOG:-}" ] && [ "$INSTALL" = host ] && [ -s "$WORK/target_uuid" ] && ! rsh "test -f $DEBDIR/$NAME-inst.log"; then
+      LOGTXT="inst: UUID $(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')"   # host path: 81-install-host.sh made the volume and wrote it
+    elif [ -n "${INST_LOG:-}" ]; then LOGTXT=$(tr -d '\r' <"$INST_LOG")
     else LOGTXT=$(rsh "cat $DEBDIR/$NAME-inst.log" | tr -d '\r'); fi
     A=$(printf '%s\n' "$LOGTXT" | grep -a '^M27_TARGET_UUID=' | tail -n1 | sed 's/^M27_TARGET_UUID=//' | tr -d ' ' || true)
     B=$(printf '%s\n' "$LOGTXT" | grep -a '^inst: UUID ' | tail -n1 | sed 's/^inst: UUID //' | tr -d ' ' || true)

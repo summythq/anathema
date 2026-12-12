@@ -1,0 +1,14 @@
+[package]
+name = "m27src"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Extracts the macOS 27.3 system tree from Apple's SharedSupport.dmg on any host (pbzm/LZRAVEN payload, RIDIFF10 cryptexes)"
+
+[dependencies]
+anathema-media = { path = "../../../../../../crates/anathema-media" }
+anyhow = "1"
+flate2 = "1"
+
+# not a member of the repo's workspace (like tools/m27/aot)
+[workspace]

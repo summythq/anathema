@@ -6,8 +6,8 @@
 # `anathema-media basesystem-extract`. The GPT is the layout of the original helper: p1 "ESP" (FAT32, 200 MiB at
 # sector 2048), p2 "anathema-root" (type AF0A, the APFS container, to the end of the disk).
 #
-# NOT included: the edits the original helper carries inside its APFS root (written by tools/patchroot.sh and
-# patchroot2.sh): /usr/local/bin/diag.sh (the hook that runs the INST disk's inst.sh) and its launchd job
+# NOT included: the edits the original helper carries inside its APFS root (written by
+# tools/images/patchroot2.sh): /usr/local/bin/diag.sh (the hook that runs the INST disk's inst.sh) and its launchd job
 # /System/Library/LaunchDaemons/com.anathema.diag.plist, com.anathema.payload.plist + mountpayload.sh, the pmset
 # stub, /usr/share/nvfw, and _Conclave stripped from com.apple.WindowServer.plist and com.apple.audiomxd.plist.
 # Linux cannot write APFS, so until they are delivered some other way this disk boots the stock recovery
@@ -16,7 +16,7 @@
 # Env: TAHOE        installer: SharedSupport.dmg, InstallAssistant.pkg or Install macOS.app (as config.sh)
 #      BASE_APFS    an already extracted raw APFS container; skips the extraction (TAHOE not needed)
 #      MEDIA        the anathema-media binary (default: target/release/anathema-media in this repo)
-#      EFI, FILES, XARGS  optional, as tools/mkdisk.sh: loader, folder with xkernel xkc.bin xcp*.bin, boot-args.
+#      EFI, FILES, XARGS  optional, loader, folder with xkernel xkc.bin xcp*.bin, boot-args.
 #                   The original helper's ESP is not used to boot (stick_inst.img is); without EFI it stays empty.
 #      WORK         scratch dir for base.apfs (default: next to OUT.img)
 # Needs: sgdisk, mkfs.fat, mtools (mmd, mcopy).

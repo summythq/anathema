@@ -133,6 +133,7 @@ pub const RESET_HOOKS: &[&str] = &[
 ];
 
 // layout of the log area's header (offsets from LOG_AREA_PA; 0 magic, 8 kprintf count, 16 reset hook id)
+pub const HDR_HALT: u64 = 0x11; // u8: 1 = _halt_all_cpus ran with reboot = 0 (a shutdown, not a restart)
 pub const HDR_SEQ: u64 = 0x20; // u32: checkpoint entries so far
 pub const HDR_RING: u64 = 0x100; // u8[256]: last checkpoint ids (1-based), ring indexed by seq
 pub const RING_LEN: u64 = 256;
@@ -140,6 +141,9 @@ pub const HDR_COUNTS: u64 = 0x200; // u32 per checkpoint: entries
 pub const HDR_HOOKED: u64 = 0x600; // u8 per checkpoint: 1 = the loader installed it
 pub const HDR_TRAMPS: u64 = 0x800; // checkpoint and reset trampolines, up to LOG_HDR_LEN
 pub const MAX_CHECKPOINTS: usize = 255; // ids are one byte
+pub const HDR_WATCHDOG_DEADLINE: u64 = 0x40; // u64: tsc value after which the watchdog panics, u64::MAX once it did
+pub const HDR_WATCHDOG_MSG: u64 = 0x48; // the panic text, NUL-terminated, below HDR_RING
+pub const WATCHDOG_MSG: &[u8] = b"anathema watchdog: \\anathema\\xwatchdog ran out\0";
 
 /// Length of the whole instructions at a function start that can run elsewhere unchanged (or with a fixed-up call),
 /// covering at least 5 bytes for a `jmp rel32`. None if anything else (rip-relative data access, branches) comes first.
@@ -311,6 +315,15 @@ pub fn tail_lines(text: &str, n: usize) -> &str {
     &text[cut + 1..]
 }
 
+/// Goes in front of the `_halt_all_cpus` reset routine: `halt_all_cpus(boolean_t reboot)` gets reboot = 0 for a
+/// shutdown, and then this sets HDR_HALT, so the next start can power the machine off instead of booting again.
+pub fn halt_flag(tramp_pa: u64, area_pa: u64) -> Vec<u8> {
+    let mut c: Vec<u8> = alloc::vec![0x85, 0xff, 0x75, 0x07, 0xc6, 0x05]; // test edi,edi; jnz +7; mov byte [rip+halt], 1
+    c.extend(rel32(tramp_pa + 11, area_pa + HDR_HALT));
+    c.push(1);
+    c
+}
+
 /// Reset routine for hook `id` (1-based), reached by a 5-byte `jmp` at the hooked function so even tiny functions keep
 /// their neighbours intact: records id at area + 16 and in CMOS byte 1, writes all caches back to RAM, then resets
 /// through the keyboard controller, then port 0xcf9. 64-bit kernel code only.
@@ -324,5 +337,31 @@ pub fn reset_tramp(tramp_pa: u64, id: u8, area_pa: u64) -> Vec<u8> {
     c.extend([0xb0, 0x01, 0xe6, 0x70, 0xb0, id, 0xe6, 0x71]); // CMOS[1] = id
     c.extend([0xb0, 0xfe, 0xe6, 0x64]); // keyboard controller reset
     c.extend([0x66, 0xba, 0xf9, 0x0c, 0xb0, 0x06, 0xee, 0xeb, 0xfe]); // 0xcf9 reset; jmp $
+    c
+}
+
+/// Code in front of `lapic_interrupt`: once the TSC passes the deadline at `deadline_pa`, set the deadline to never
+/// and call `panic(msg)`, so a run that stalls without panicking still ends in a panic, the reset hooks' reset and a
+/// report on the next start. Every timer interrupt passes here, idle or busy. Keeps every register on the way through.
+pub fn watchdog(code_pa: u64, deadline_pa: u64, msg_pa: u64, panic_pa: u64) -> Vec<u8> {
+    let rel = |c: &Vec<u8>, extra: usize, target: u64| {
+        ((target as i64 - (code_pa + (c.len() + 4 + extra) as u64) as i64) as i32).to_le_bytes()
+    };
+    let mut c: Vec<u8> = alloc::vec![0x50, 0x52, 0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0]; // push rax; push rdx; rdtsc; rax = tsc
+    c.extend([0x48, 0x3b, 0x05]); // cmp rax, [rip + deadline]
+    let r = rel(&c, 0, deadline_pa);
+    c.extend(r);
+    c.extend([0x5a, 0x58, 0x72, 29]); // pop rdx; pop rax; jb past the panic (11 + 7 + 4 + 7 bytes; flags survive pop)
+    c.extend([0x48, 0xc7, 0x05]); // mov qword [rip + deadline], -1
+    let r = rel(&c, 4, deadline_pa);
+    c.extend(r);
+    c.extend([0xff, 0xff, 0xff, 0xff]);
+    c.extend([0x48, 0x8d, 0x3d]); // lea rdi, [rip + msg]
+    let r = rel(&c, 0, msg_pa);
+    c.extend(r);
+    // sub rsp, 8: this code runs at a function entry (rsp = 8 mod 16), a call would enter panic misaligned
+    c.extend([0x48, 0x83, 0xec, 0x08, 0x31, 0xc0, 0xe8]); // sub rsp, 8; xor eax, eax; call panic
+    let r = rel(&c, 0, panic_pa);
+    c.extend(r);
     c
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the install-helper disk (ws_inst.img) from the user's own Tahoe 26.7.3 (25G342) installer, on a Mac, with the
-# helper's edits applied. It is what debian/mk_helper.sh can't do (Linux cannot write APFS) and what tools/patchroot2.sh
+# helper's edits applied. It is what debian/mk_helper.sh can't do (Linux cannot write APFS) and what tools/images/patchroot2.sh
 # did by booting a throwaway VM: no VM, and no root.
 #   mk_helper_mac.sh OUT.img
 # 1. base.apfs: Apple's x86_64 recovery BaseSystem of the installer, unmodified (`anathema-media basesystem-extract`).

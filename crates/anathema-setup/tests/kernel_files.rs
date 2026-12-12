@@ -101,7 +101,7 @@ fn esp_files_paths() {
 #[test]
 fn stubs_fit_the_loader() {
     use anathema_setup::{XCP, XCP2, XCP3};
-    // tools/mkxcp.sh builds with -Os, the same 496 bytes the commpage_stub.c build gives
+    // tools/xcp/mkxcp.sh builds with -Os, the same 496 bytes the commpage_stub.c build gives
     assert_eq!(XCP.len(), 0x1f0);
     assert!((0x40..=0x3c0).contains(&XCP2.len()), "xcp2.bin is {:#x} bytes", XCP2.len());
     assert!((0x40..=0x700).contains(&XCP3.len()), "xcp3.bin is {:#x} bytes", XCP3.len());

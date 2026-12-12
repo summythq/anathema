@@ -7,7 +7,9 @@ src, out = sys.argv[1], sys.argv[2]
 subprocess.run(['lipo', '-thin', 'x86_64', src, '-output', out], check=True)
 ents = out + '.ents.plist'
 open(ents, 'wb').write(subprocess.run(['codesign', '-d', '--entitlements', '-', '--xml', out], capture_output=True, check=True).stdout)
-subprocess.run(['clang', '-arch', 'x86_64', '-c', os.path.join(here, 'fix88-demux27.S'), '-o', out + '.o'], check=True)
+# -arch is Apple clang only; elsewhere name the Mach-O target (only __text is used, the code is the same)
+ARCH = ['-arch', 'x86_64'] if sys.platform == 'darwin' else ['-target', 'x86_64-apple-macos15']
+subprocess.run(['clang', *ARCH, '-c', os.path.join(here, 'fix88-demux27.S'), '-o', out + '.o'], check=True)
 o = open(out + '.o', 'rb').read()
 p, code = 32, None
 for _ in range(struct.unpack_from('<I', o, 16)[0]):

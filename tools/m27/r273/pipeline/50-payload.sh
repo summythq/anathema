@@ -1,6 +1,6 @@
 #!/bin/bash
 # Step 50: the install payload: everything apply.sh needs, made on this Mac from the user's inputs.
-#   cache/        the 9 x86_64 dyld cache files, 11 patches, re-signed with 4 KiB pages (gen_cache.py)
+#   cache/        the 9 x86_64 dyld cache files, 13 patches, re-signed with 4 KiB pages (gen_cache.py)
 #   bin/          WindowServer, logind, diskarbitrationd: patched/re-signed Tahoe stand-ins (gen_standin_fixes.py)
 #   aot/          the 8 m27aot builds + list.tsv + MenuBarAgent.app resources (step 40)
 #   creds/        user name, ShadowHashData, kcpassword (gen_credentials.py; the password stays on this Mac)

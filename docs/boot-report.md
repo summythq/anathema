@@ -31,11 +31,25 @@ unfiltered and is meant for local use only.
 ## How it works
 
 The loader moves the kernel's log buffers (`msgbuf`, the panic buffer) and a copy of its `kprintf` output into a
-fixed area at 48 MiB that it reports as part of the kernel image. The next start reads that area before anything
+fixed area at 96 MiB that it reports as part of the kernel image. The next start reads that area before anything
 else and writes the report. Checkpoints are 5-byte jumps at function starts into small routines that count the
 entry and run the moved instructions; functions whose first instructions cannot move are listed as not hooked.
 Panic exits get a jump into a routine that records its number, writes the caches back to RAM (`wbinvd`; a warm
 reset drops dirty cache lines, and with them the panic text) and resets the machine.
+
+## A run that hangs without a panic
+
+With `\anathema\xreport`, a file `\anathema\xwatchdog` holding a number of seconds (10 to 7200) makes the kernel
+panic that long after it started, so a hang still ends in a reset and a report. `\anathema\xwatchdog-try` does the
+same only on a test boot (below). The check sits in front of the `_lapic_interrupt` checkpoint, so it needs timer
+interrupts to still arrive; boot.log says whether it was armed.
+
+## Trying a new kext collection or boot args once
+
+Put the candidate next to the stable files as `\anathema\xkc-try.bin` and/or `\anathema\xargs-try.txt`. The next
+start renames each to `xkc-tried.bin` / `xargs-tried.txt` before the kernel runs and boots with it, so whatever
+happens, the start after that is back on `xkc.bin` and `xargs.txt`. That boot's `boot.log` is also kept as
+`boot-try.log`. If a try file cannot be renamed (ESP full, read-only), the loader boots the stable files and leaves it.
 
 ## For debugging: `\anathema\xstop`
 

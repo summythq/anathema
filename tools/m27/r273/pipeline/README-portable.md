@@ -83,7 +83,8 @@ be replaced by our own few lines.
 
 ## Still Mac-only
 
-- Steps 00-50 (Apple tools, m27aot, `dsc_extractor`, `hdiutil`...): not touched here.
+- Steps 00-50: now portable too (`05-src-portable.sh` extracts the 27.3 system from Apple's installer, then
+  `20`/`30`/`50-*-portable.sh`); the whole Linux flow is in `docs/m27-linux.md`.
 - Building AnathemaAccel from source (Xcode), so a prebuilt kext must be made on a Mac once per source change.
 - The install helper images (`stick_inst.img`, `ws_inst.img`) are Apple bits already on the QEMU host (see Gaps).
 - KDK input: still just `$KDK_DIR` paths; where they come from is undecided.

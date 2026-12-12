@@ -1,0 +1,222 @@
+# Building the macOS 27.3 target and boot stick on Linux
+
+The m27 pipeline (`tools/m27/r273/pipeline`, see its `README.md`) reads the 27.3 system from a running Apple Silicon
+Mac on macOS 27.3. This page builds the same outputs on an x86_64 Linux host: the 27.3 system comes from Apple's own
+installer (`SharedSupport.dmg`) instead of the Mac. No Apple file is in this repository; every script runs against
+downloads you make yourself.
+
+What runs on Linux, and what still needs something else:
+
+| step | script | on Linux |
+|---|---|---|
+| 05 | `05-src-portable.sh` | 27.3 system tree from the 26C5056a installer (new) |
+| 10 | `10-tahoe-portable.sh` | yes (already portable) |
+| 20 | `20-exports-portable.sh` | yes (new) |
+| 30 | `30-root-portable.sh` | yes (new) |
+| 40 | `40-aot-portable.sh` | yes (already portable) |
+| 50 | `50-payload-portable.sh` | yes (new) |
+| 60 | `60-target-portable.sh` | yes (already portable) |
+| 70 | `70-stick-portable.sh` | yes, but needs a **prebuilt AnathemaAccel.kext** (see Limits) |
+| 81 + 82 | `81-install-host.sh`, `82-disk-host.sh` | yes, **default**: replaces 60 and 80, no macOS guest (see "Host path") |
+| 60 / 80 | install | only with `INSTALL=guest`: needs a macOS guest that runs `guest/inst.sh` (see step 80) |
+| 90 | `90-boot.sh` | yes, with `DEB=local` |
+
+On an 8-core desktop with an NVMe disk, steps 05-70 take about 10 minutes (plus the downloads and the first cargo
+builds), step 80 5-30 minutes, step 90 3-12 minutes to the desktop. The outputs match the Mac pipeline's except
+for the few differences under Limits.
+
+## Licenses
+
+macOS 27.3 (26C5056a) is pre-release software. `fetch_apple.py 26C5056a` shows Apple's pre-release (seed) agreement
+and stops unless you type `AGREE`; the downloaded build is then yours to use under those terms, which include
+confidentiality. Tahoe 26.7.3 (25G342) comes under Apple's normal macOS license, which also says where macOS may be
+installed and virtualized. The Kernel Debug Kits are Apple's too. Read the terms yourself; this page is not legal
+advice. Do not share the downloads, the extracted trees or the images you build.
+
+## Host
+
+- x86_64 Linux with KVM (`/dev/kvm`), and about **170 GB free** at the peak (see Disk space).
+- Packages, Debian/Ubuntu:
+
+  ```
+  sudo apt install build-essential clang lld make git curl python3 zstd libssl-dev \
+      qemu-system-x86 qemu-utils ovmf socat netpbm dosfstools mtools
+  ```
+
+  Arch:
+
+  ```
+  sudo pacman -S --needed base-devel clang lld make git curl python zstd openssl \
+      qemu-base edk2-ovmf socat netpbm dosfstools mtools
+  ```
+
+- Rust from rustup (not the distro package) and the UEFI target for the loader:
+  `rustup target add x86_64-unknown-uefi`. `rust-toolchain.toml` pins the version.
+- clang >= 17 (m27aot compiles the lifted code with it; any clang works for the rest).
+
+## 1. Settings
+
+The steps read `tools/m27/r273/pipeline/config.sh`, which loads `$WORK/config.local.sh`. Pick a work directory on a
+disk with room and write:
+
+```
+# $WORK/config.local.sh
+export WORK=/data/m27            # this directory
+export DEB=local                 # QEMU runs on this machine
+export DEBDIR=$WORK/deb          # images for QEMU (inst.img, target.qcow2, stick)
+export M27_DMG=apple             # or the path of a 26C5056a SharedSupport.dmg you already have
+export TAHOE=apple               # or the path of a 25G342 SharedSupport.dmg / InstallAssistant.pkg
+export KDK_DIR=$WORK/kdk
+# Arch, Fedora: OVMF is not in /usr/share/OVMF
+# export OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd
+```
+
+Then, in every shell: `export WORK=/data/m27` (the steps find `config.local.sh` through it) and
+`cd tools/m27/r273/pipeline`.
+
+## 2. Apple inputs
+
+- 27.3 and Tahoe installers: steps 05 and 10 fetch them with `M27_DMG=apple` / `TAHOE=apple` (18.7 GB and 18.4 GB,
+  from Apple's software update servers, after the license prompt). Or fetch them first:
+  `python3 fetch_apple.py 26C5056a --dest $WORK/dl27` and `python3 fetch_apple.py 25G342 --dest $WORK/dl`.
+- Kernel Debug Kits 26C5056a and 25G342 (1.2 GB each, unpacked ~1 GB each):
+
+  ```
+  cargo build --release -p anathema-media          # from the repo root
+  M=target/release/anathema-media
+  for b in 26C5056a 25G342; do
+      dmg=$($M kdk fetch $b --out $WORK/kdk)
+      $M kdk extract "$dmg" $WORK/kdk/k_$b/kdk_files
+  done
+  ```
+
+## 3. Steps 05-70
+
+```
+./05-src-portable.sh        # 27.3 tree -> $WORK/root27 (39 GiB)                          ~3 min
+./10-tahoe-portable.sh      # Tahoe stand-ins, sha256 checked (1.4 GB)                      ~1.5 min
+./20-exports-portable.sh    # $WORK/exports_all.txt (4.7 M symbols)                         ~1 min
+./30-root-portable.sh       # $DEBDIR/pipe273.inst.img (27 GiB root) + overlay + signed     ~2 min
+```
+
+Step 40 needs m27aot's runtime objects once, built without the macOS SDK (`tools/m27/aot/rt/sdkfree/README`):
+
+```
+(cd ../../aot && CARGO_TARGET_DIR=$WORK/aot-target cargo build --release)
+bash ../../aot/rt/sdkfree/fetch-libcxx.sh $WORK/prebuilt/libcxx          # LLVM's libc++ headers (Finder needs them)
+M27AOT_LIBCXX_INC=$WORK/prebuilt/libcxx/v1 $WORK/aot-target/release/m27aot --build-rt $WORK/prebuilt/rt --sdkfree
+export M27AOT=$WORK/aot-target/release/m27aot
+```
+
+```
+./40-aot-portable.sh        # 8 arm64e -> x86_64 recompiles                                 ~2 min
+./50-payload-portable.sh    # $WORK/payload.tar (6.7 GiB)                                   ~15 s
+./60-target-portable.sh     # blank target qcow2 + the full install image                   ~15 s
+ACCEL_KEXT=/path/AnathemaAccel.kext ./70-stick-portable.sh   # $WORK/stick/stick.img        ~10 s
+```
+
+The stick is not bootable yet: its `boot-uuid` is set after step 80.
+
+## Host path (default, no Mac, no macOS VM)
+
+`./run.sh` on Linux runs `00-preflight, 05, 10, 20, 30, 40, 50, 81-install-host, 82-disk-host, 70-stick-portable, 90-boot`
+(`INSTALL=host`, the default; `INSTALL=guest` runs the old 60/80 way of section 4). `./run.sh 81` restarts at the install.
+No step uses ssh or a toolbox VM (`DEB=local` and `DEBDIR=$WORK/deb` are the Linux defaults); 60-target-portable is not needed.
+
+- 81: `anathema-media m27-untar` unpacks the root tars as an ordinary user into a tree (owners/modes in `meta.json`),
+  `m27-apply` does what `guest/apply.sh` did, `apfs-mkfs --from-dir` writes the APFS container, and the tree is deleted
+  (`KEEP_TREE=1` keeps it). It writes the volume UUID to `$WORK/target_uuid`. `anathema-media` comes from `ANATHEMA_MEDIA`,
+  `target/release`, `PATH`, or is built with cargo. ~3 min.
+- 82: GPT + 200 MiB ESP + the container become `$DEBDIR/pipe273.target.qcow2` (36507222016 bytes, like diskutil's layout),
+  written with `qemu-img convert -n` at offsets, ~1 min. `DELETE_CONTAINER=1` removes the container afterwards.
+- 70 (after 82) reads `$WORK/target_uuid`, so the stick gets its `boot-uuid` directly. `70-stick-portable.sh --set-uuid`
+  also works: without an install log it takes `$WORK/target_uuid`.
+- 90 boots stick + qcow2 (snapshot=on). `vm.sh` takes `MEM` (8G), `VNC` (display 1), `CPU` (`EPYC-Rome,kvm=on` on AMD),
+  finds Arch's OVMF itself and converts screenshots with ImageMagick when `pnmtopng` is missing.
+- `00-preflight.sh` (Linux branch) checks tools (python3, cargo, clang, zstd, qemu-img, qemu-system-x86_64, socat, mkfs.vfat,
+  mtools), anathema-media, KDKs, `/dev/kvm`, OVMF, and free space for the step you start from.
+
+Space (host path, measured on btrfs with zstd): tree ~28 GB + container ~28 GB (41 GB on disk together), then the qcow2 ~28 GB.
+Short of disk: `TREE=/dev/shm/tree273 ./81-install-host.sh` (tmpfs, 32 GB), and `DELETE_CONTAINER=1 ./82-disk-host.sh`
+(the peak of 82 is container + qcow2). From scratch (05 on): 2 SharedSupport.dmg + KDKs 42 GB, root27 39 GiB, 16 GiB for
+the stand-ins/payload, inst.img 35 GiB, then 81/82 as above: about 150 GB (delete root27 after 50, and the Tahoe/dmg files after 10/05, to get under ~100 GB).
+
+Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the autologin
+desktop anyway); the kernel warns `fs_alloc_count mismatch` at mount (cause open); AnathemaAccel.kext still needs a prebuilt one;
+only the first boot was timed (wallpaper after ~5 min, the Mac-made reference ~150 s, not investigated); a run of the whole
+pipeline from step 05 on has not been done in one go, and the boot was only tried in QEMU, not on hardware (see docs/apfs-writer.md).
+
+## 4. Step 80: install (`INSTALL=guest` only)
+
+`guest/inst.sh` (in MiB 0 of `$DEBDIR/pipe273.inst.img`) has to run as root in an x86_64 macOS guest that sees the
+install image and the blank target. `guest/prep_target.sh` makes the APFS volume `M27` on the one disk that is
+exactly 36507222016 bytes and empty, then the root, overlays and payload are unpacked and `apply.sh` runs. Two ways:
+
+**a. The install helper (`80-install.sh`).** `debian/vm.sh inst` boots Apple's Tahoe recovery (BaseSystem) with a
+boot hook that runs MiB 0. The stock part is made on Linux (`debian/mk_helper.sh`), but the hook is an edit inside
+APFS, and Linux has no APFS writer, so `ws_inst.img` comes from `mk_helper_mac.sh` on a Mac (any Mac that runs
+`hdiutil`, once). `stick_inst.img` comes from `mk_helper_stick.sh` (needs KDK 26B131, see its header). Put both in
+`$DEBM27` (default `~/m27`), then `./80-install.sh` (20-30 min).
+
+**b. A macOS VM you already have.** Any x86_64 macOS guest in QEMU on this host where you have a root shell (tested
+with Tahoe 26.7.3) works without the helper. Shut it down, add the two disks to its QEMU command line, boot it:
+
+```
+-drive id=inst,if=none,format=raw,snapshot=on,cache=unsafe,file=$DEBDIR/pipe273.inst.img -device ide-hd,bus=<free port>,drive=inst
+-drive id=target,if=none,format=qcow2,cache=writeback,file=$DEBDIR/pipe273.target.qcow2 -device ide-hd,bus=<free port>,drive=target
+```
+
+In the guest, as root:
+
+```
+for d in /dev/disk[0-9]; do dd if=$d bs=512 count=1 2>/dev/null | grep -q '#INST-M27' && echo $d; done   # the install disk
+INST=/dev/diskN
+dd if=$INST bs=1024 count=64 2>/dev/null | tr -d '\000' > /tmp/inst.sh
+sed -i '' 's|exec > /dev/console 2>&1|exec > /tmp/inst.log 2>\&1|' /tmp/inst.sh        # log to a file instead
+sh /tmp/inst.sh $INST                                                                  # ~5 min
+tail /tmp/inst.log            # ends with "apply: apply done", "inst: UUID ...", "inst: DONE"
+diskutil eject /Volumes/M27
+```
+
+Copy `/tmp/inst.log` to the host as `$DEBDIR/pipe273-inst.log` (where way a leaves its serial log), shut the guest
+down, and run `qemu-img check $DEBDIR/pipe273.target.qcow2`. How to get such a VM is up to you and Apple's license (see Licenses);
+the guest's own disk should be attached `snapshot=on` so it comes out unchanged.
+
+Either way, then:
+
+```
+./70-stick-portable.sh --set-uuid      # reads the UUID from $DEBDIR/pipe273-inst.log, writes it into stick.img
+```
+
+## 5. Step 90: boot
+
+```
+CPU=host SECS=900 ./90-boot.sh      # stick + target in QEMU (target snapshot=on), screenshots every 20 s
+```
+
+`vm.sh` serves VNC on `127.0.0.1:5901` and writes `$DEBDIR/pipe273-boot.log` (serial) and `$WORK/shots/pipe273-boot/`.
+It runs with `-smp 1` (27.3 panics with more CPUs here). On an AMD host `CPU=EPYC-Rome,kvm=on` was tested.
+
+## Disk space
+
+| what | size |
+|---|---|
+| downloads: two SharedSupport.dmg, two KDKs (+ unpacked) | 37 GB + 4.5 GB |
+| `$WORK/root27` (step 05; delete after step 50) | 39 GiB |
+| `$WORK/tahoe_x86*`, exports, aot, payload dir, `payload.tar` | ~16 GiB |
+| `$DEBDIR`: `inst.img` (35 GiB) + `overlay`/`signed` tars | ~36 GiB |
+| `$DEBDIR/pipe273.target.qcow2` after step 80 or 82 | ~29 GiB |
+
+Copy-on-write filesystems (btrfs, xfs with reflink) need noticeably less.
+
+## Limits
+
+- **AnathemaAccel.kext** is still built with Xcode (`tools/m27/kext/AnathemaAccel/package_prebuilt.sh` on a Mac);
+  `70-stick-portable.sh` takes it as `ACCEL_KEXT=` (kext dir or `.tar.gz`). Building it on Linux is a separate change.
+- **Step 80** needs a Mac once for `ws_inst.img`, or a macOS VM of your own (above).
+- `xkc.bin` and `BOOTX64.EFI` differ from the Mac's build (directory order on non-APFS filesystems, PE timestamp;
+  see `README-portable.md`). Everything else on the stick is byte-identical.
+- With Arch's OVMF the loader panics early in `pmap` unless it hands the kernel only `map_size` bytes of the UEFI
+  memory map. The fix ("xboot: hand the kernel only map_size bytes of the memory map") is required for the QEMU boot
+  here; Debian's OVMF is what the Mac pipeline was tested with.
+- The export list differs from the Mac's by ~0.01% (`README.md`, "Off-Mac pieces"); the boot is not affected.

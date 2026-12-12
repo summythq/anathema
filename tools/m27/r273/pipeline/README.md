@@ -55,7 +55,7 @@ target only gets its PBKDF2 hash and the autologin kcpassword.
 | 20-exports | symbol export list (x86 cache via `dsc_extractor.bundle`, on-disk x86_64 files, the arm64e cache's exports via `dyld_info` as the working target had them, stand-ins) | `$WORK/exports_all.txt` |
 | 30-root | `build_root.py` (main root tar), `build_overlay.py` (2nd stand-in batch, no diag daemon), `build_signed.py` (weakened/DSMOS-decrypted stand-ins re-signed), streamed to the QEMU host | `$DEBDIR/$NAME.inst.img`, `.overlay.tar`, `.signed.tar` |
 | 40-aot | m27aot builds of Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources) | `$WORK/aot` |
-| 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_standin_fixes.py` (WindowServer, logind, diskarbitrationd, ControlCenter import remap), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
+| 50-payload | `gen_cache.py` (13 dyld cache patches + 4 KiB re-sign), `gen_standin_fixes.py` (WindowServer, logind, diskarbitrationd, ControlCenter import remap), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
 | 60-target | blank APFS volume `M27` (fresh UUID) -> `$NAME.target.qcow2`; `debian/assemble_inst.sh` lays out the install image | `$WORK/target_uuid` |
 | 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + `gen_kext_overrides.py` + AnathemaAccel + IONDRV timing patch), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
 | 80-install | install helper boots with the install image: untar root + overlays, then `apply.sh` (the folded fix passes) | populated `$NAME.target.qcow2` |
@@ -123,11 +123,11 @@ million. It's the replacement for step 20 once the caches come from installer me
 ## Gaps (not reproducible from user inputs yet)
 
 - **Install helper** (`~/m27/stick_inst.img` + `ws_inst.img`): Apple's stock x86_64 BaseSystem of 25G342 (from the
-  installer's update zip, `AssetData/payloadv2/basesystem_patches`) plus 15 anathema edits from `tools/patchroot2.sh`
+  installer's update zip, `AssetData/payloadv2/basesystem_patches`) plus 15 anathema edits from `tools/images/patchroot2.sh`
   (the boot hook that runs MiB 0 of the install disk, a pmset stub, `_Conclave` stripped from two plists). The stock
   part is rebuilt from Apple's media by `debian/mk_helper.sh` (`anathema-media basesystem-extract`). The edits sit in
   APFS and there is no Linux APFS writer, so a Linux-built helper can't run inst.sh yet; on a Mac `mk_helper_mac.sh`
-  (or `patchroot2.sh`) applies them. Step 80 depends on it, and fix273b copies its dslocal system users and
+  (or `tools/images/patchroot2.sh`) applies them. Step 80 depends on it, and the install copies its dslocal system users and
   groups into the target, because the host can't read 27's template dslocal without root.
   `ws_inst.img` comes from `mk_helper_mac.sh`. The boot stick for it, `stick_inst.img`, comes from
   `mk_helper_stick.sh OUT.img WS_INST.img` (or a BOOT_UUID instead of the disk; it reads the UUID of the helper's

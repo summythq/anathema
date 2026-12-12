@@ -6,7 +6,8 @@ usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
   WindowServer   (fix21 + fix61) the Tahoe WindowServer launcher, x86_64 slice, with BKTouchStream, BKTouchEvents and
                  BKTouchDeliveryObservation added to BSServiceDomains/BKSHIDServices/Services in its embedded
                  __TEXT,__info_plist (27's SkyLight registers them; BoardServices asserts without), re-signed ad hoc
-                 with the entitlements of this Mac's own (27.3, arm64e) WindowServer.
+                 with the entitlements of this Mac's own (27.3, arm64e) WindowServer (off the Mac: the one in
+                 $SRC_ROOT, the tree 05-src-portable.sh extracts).
   logind         (fix74) the Tahoe logind, x86_64 slice, re-signed ad hoc with 27's logind entitlements
                  (tools/m27/fixes/fix74-logind.ent).
   diskarbitrationd (fix88) the Tahoe diskarbitrationd with a 27-ordered MIG routine table
@@ -14,14 +15,14 @@ usage: gen_standin_fixes.py TAHOE_X86_DIR OUTDIR
   ControlCenter  (fix273cc) the Tahoe ControlCenter, x86_64 slice, with the five imports 27.3's ControlCenter.framework
                  and ChronoUIServices dropped remapped to ones it still has (tools/m27/fixes/fix273cc-remap.py).
                  Weak NULL binds made it crash on launch, so no status items (clock, Control Center) were placed.
-Needs lipo, codesign and clang (Xcode command line tools).
+Needs lipo, codesign and clang (Xcode command line tools; on Linux portable/bin and any clang).
 """
 import os, plistlib, re, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXES = os.path.normpath(os.path.join(HERE, '..', '..', 'fixes'))
 WS_REL = 'System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer'
-HOST_WS = '/' + WS_REL
+HOST_WS = os.path.join(os.environ.get('SRC_ROOT') or '/', WS_REL)
 
 
 def run(*a, **k):

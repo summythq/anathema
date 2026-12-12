@@ -11,6 +11,8 @@ pub struct Patch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchOutcome {
     Applied,
+    /// the site already holds `replace` (the xkernel was patched the same way on disk)
+    AlreadyApplied,
     SkippedBytesDiffer,
     OutOfBounds,
 }
@@ -34,7 +36,9 @@ pub const AMD_BACK_PA: u64 = 0x3e_7dbe;
 
 pub const TSC_RATIO_SITE_PA: u64 = 0x40_3e9d;
 
-pub const LOG_PA: u64 = 0x400_0000;
+// the early-boot marker caves (xmark.bin) write a few counter bytes here: one page below the log area, outside
+// kernel and kext collection (0x400_0000 lies inside a kext collection over 32 MiB, which starts at 0x200_0000)
+pub const LOG_PA: u64 = LOG_AREA_PA - 0x1000;
 pub const MARKER_MAGIC: u32 = 0x4b52_414d;
 // macOS 27.3, xnu-13432.61.2 RELEASE_X86_64: `struct msgbuf msgbuf` (magic, size, bufx, bufr, bufc) and
 // `debug_buf_base`/`debug_buf_ptr` (panic text) sit at fixed places in the kernel's __DATA, and so do the
@@ -47,7 +51,9 @@ pub const DEBUG_BUF_INIT_VA: u64 = 0xffff_ff80_00ea_3d28;
 // the loader points both buffers at this area instead (and reports it as part of the kernel image), away from
 // the static ones that firmware reuses while it starts again. layout: 4 KB header with LOG_AREA_MAGIC, the
 // msgbuf ring, then the panic buffer.
-pub const LOG_AREA_PA: u64 = 0x300_0000;
+// It must lie behind the end of the kext collection (xkc.bin loads at 0x200_0000; a collection with extra GPU and
+// wifi kexts reaches 0x42b_0000): when the collection reaches the area, the loader leaves the whole area off.
+pub const LOG_AREA_PA: u64 = 0x600_0000;
 pub const LOG_AREA_MAGIC: &[u8; 8] = b"ANXLOG01";
 pub const LOG_RING_LEN: u64 = 0x8_0000;
 pub const LOG_PANIC_LEN: u64 = 0x4000;
@@ -334,7 +340,8 @@ pub const AMFI_STANDIN_PATCHES: &[Patch] = &[
     Patch {
         va: 0xffffff80007fe2ee,
         expect: &[0x81, 0xe2, 0x00, 0x00, 0x00, 0x20, 0x0f, 0x84, 0xf3, 0x03, 0x00, 0x00],
-        replace: &[0x81, 0xe2, 0x00, 0x00, 0x00, 0x20, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90],
+        // the same nopw tools/m27/kpatch_csvalid.py writes into the xkernel (site 0x7fe2f4), so the loader sees it done
+        replace: &[0x81, 0xe2, 0x00, 0x00, 0x00, 0x20, 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
         why: "csops: let programs read their own entitlements. nothing marks processes CS_SIGNED without amfi, so every program was told it has none. the kernel still checks the entitlements hash against the code directory, nothing checks the signature itself",
     },
     Patch {
@@ -401,6 +408,17 @@ pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
     expect: &[0xe8, 0x19, 0x6b, 0xfb, 0xff],
     replace: &[0x31, 0xc0, 0x90, 0x90, 0x90],
     why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
+}];
+
+// always applied: necp drops socket traffic on interfaces it treats as management interfaces unless the
+// process holds the management entitlement. with the amfi stand-in no process holds it, so every send fails with
+// EHOSTUNREACH (ping, curl) and nothing reaches the NIC. necp_drop_management_level starts at 3 in __DATA;
+// 0 turns the drop off, the same as `sysctl net.necp.drop_management_level=0`.
+pub const NECP_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_00e8_abf0,
+    expect: &[0x03, 0x00, 0x00, 0x00],
+    replace: &[0x00, 0x00, 0x00, 0x00],
+    why: "necp_drop_management_level: 0, so programs without the management entitlement can use the network",
 }];
 
 // always applied: the stock macOS 27 x86_64 kernel runs its early memory reservations before
@@ -509,6 +527,21 @@ pub const CSR_INTERNAL_PATCHES: &[Patch] = &[Patch {
     why: "csrctl: programs are also told allow-apple-internal",
 }];
 
+// \anathema\xpat-wc: the "fix PAT" value above is Linux's PAT layout (PA1/PA5 WC, PA6 UC-), but xnu's pat_init sets
+// PA6 to WC and its pmap maps VM_WIMG_WCOMB pages (PAT+PCD) through entry 6, so with it every write-combined mapping,
+// the framebuffer first of all, is uncached. Byte 10 of both replacements is PA6 (edx imm32 byte 2).
+pub const PAT_PA6_OFF: usize = 10;
+pub const PAT_WC: u8 = 0x01;
+
+/// Makes PA6 write-combining in a "fix PAT" site that holds the patch's replacement; false if it does not.
+pub fn pat_pa6_wc(site: &mut [u8], pt: &Patch) -> bool {
+    if site != pt.replace || !pt.why.contains("fix PAT") {
+        return false;
+    }
+    site[PAT_PA6_OFF] = PAT_WC;
+    true
+}
+
 /// Applies a single `Patch` inside a flat memory slice whose start maps to `buf_base_va`.
 pub fn apply_dyn_patch_in_buf(buf: &mut [u8], buf_base_va: u64, patch: &DynPatch) -> PatchOutcome {
     apply_bytes(buf, buf_base_va, patch.va, patch.expect, &patch.replace)
@@ -529,6 +562,9 @@ fn apply_bytes(buf: &mut [u8], buf_base_va: u64, va: u64, expect: &[u8], replace
         return PatchOutcome::OutOfBounds;
     }
     if &buf[off..off + expect.len()] != expect {
+        if &buf[off..off + replace.len()] == replace {
+            return PatchOutcome::AlreadyApplied;
+        }
         return PatchOutcome::SkippedBytesDiffer;
     }
     buf[off..off + replace.len()].copy_from_slice(replace);
@@ -609,73 +645,55 @@ pub fn patch_jmp_rel32(
     true
 }
 
-/// Relocates the `xcp2.bin` placeholder with `cp_store_va`.
-/// A fixed-size copy of a stub blob. The install steps run after ExitBootServices, when the UEFI pool allocator
-/// is gone, so they must not allocate.
-#[derive(Clone, Copy)]
-pub struct Blob {
-    buf: [u8; 0x800],
-    len: usize,
-}
+/// The placeholder in `xcp2.bin` that becomes the commpage store address.
+pub const COMMPAGE_ENTER_PLACEHOLDER: u64 = 0x1122_3344_5566_7788;
+/// The placeholder in `xcp3.bin` that becomes the sandbox stand-in's table address.
+pub const LOADKEXTS_PLACEHOLDER: u64 = 0xaabb_ccdd_eeff_1122;
 
-impl Blob {
-    fn copy_of(src: &[u8]) -> Option<Self> {
-        if src.len() > 0x800 {
-            return None;
-        }
-        let mut buf = [0u8; 0x800];
-        buf[..src.len()].copy_from_slice(src);
-        Some(Blob { buf, len: src.len() })
-    }
-}
-
-impl core::ops::Deref for Blob {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
-}
-
-impl core::ops::DerefMut for Blob {
-    fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.buf[..self.len]
-    }
-}
-
-pub fn prepare_commpage_enter_blob(blob: &[u8], cp_store_va: u64) -> Option<Blob> {
-    if cp_store_va == 0 || blob.len() < 0x40 || blob.len() > 0x3c0 {
-        return None;
-    }
-    let mut code = Blob::copy_of(blob)?;
-    let ph = 0x1122_3344_5566_7788u64.to_le_bytes();
-    let mut i = 0;
-    while i + 8 <= code.len() {
-        if code[i..i + 8] == ph {
-            code[i..i + 8].copy_from_slice(&cp_store_va.to_le_bytes());
-            i += 8;
-        } else {
-            i += 1;
-        }
-    }
-    Some(code)
-}
-
-/// Relocates the `xcp3.bin` placeholder with `sbx_va`.
-pub fn prepare_loadkexts_blob(blob: &[u8], cp_store_va: u64, sbx_va: u64) -> Option<Blob> {
-    if cp_store_va == 0 || blob.len() < 0x40 || blob.len() > 0x700 {
-        return None;
-    }
-    let mut buf = Blob::copy_of(blob)?;
-    let ph = 0xaabb_ccdd_eeff_1122u64.to_le_bytes();
+/// Replaces every 8-byte little-endian `placeholder` in `buf` with `value`, in place. It does not
+/// allocate: the loader runs it after exit_boot_services, when there is no allocator any more.
+pub fn relocate_placeholder(buf: &mut [u8], placeholder: u64, value: u64) {
+    let ph = placeholder.to_le_bytes();
     let mut i = 0;
     while i + 8 <= buf.len() {
         if buf[i..i + 8] == ph {
-            buf[i..i + 8].copy_from_slice(&sbx_va.to_le_bytes());
+            buf[i..i + 8].copy_from_slice(&value.to_le_bytes());
             i += 8;
         } else {
             i += 1;
         }
     }
+}
+
+/// Whether an `xcp2.bin` of `len` bytes can be installed with this commpage store address.
+pub fn commpage_enter_blob_fits(len: usize, cp_store_va: u64) -> bool {
+    cp_store_va != 0 && (0x40..=0x3c0).contains(&len)
+}
+
+/// Whether an `xcp3.bin` of `len` bytes can be installed with this commpage store address.
+pub fn loadkexts_blob_fits(len: usize, cp_store_va: u64) -> bool {
+    cp_store_va != 0 && (0x40..=0x700).contains(&len)
+}
+
+/// Relocates the `xcp2.bin` placeholder with `cp_store_va` into a new buffer (for tools and tests;
+/// the loader relocates in place with `relocate_placeholder`).
+pub fn prepare_commpage_enter_blob(blob: &[u8], cp_store_va: u64) -> Option<Vec<u8>> {
+    if !commpage_enter_blob_fits(blob.len(), cp_store_va) {
+        return None;
+    }
+    let mut code = blob.to_vec();
+    relocate_placeholder(&mut code, COMMPAGE_ENTER_PLACEHOLDER, cp_store_va);
+    Some(code)
+}
+
+/// Relocates the `xcp3.bin` placeholder with `sbx_va` into a new buffer (for tools and tests; the
+/// loader relocates in place with `relocate_placeholder`).
+pub fn prepare_loadkexts_blob(blob: &[u8], cp_store_va: u64, sbx_va: u64) -> Option<Vec<u8>> {
+    if !loadkexts_blob_fits(blob.len(), cp_store_va) {
+        return None;
+    }
+    let mut buf = blob.to_vec();
+    relocate_placeholder(&mut buf, LOADKEXTS_PLACEHOLDER, sbx_va);
     Some(buf)
 }
 
@@ -722,20 +740,36 @@ pub fn build_amd_cpuid_spoof_cave(
 }
 
 /// Relocates one early-boot marker cave blob for the active framebuffer and log buffer.
+/// `fb_base == 0` (no framebuffer the caves can address): None for a cave that draws, others still relocate.
 pub fn relocate_marker_cave(
     raw_cave: &[u8],
     fb_base: u64,
     fb_stride: u64,
     log_pa: u64,
-) -> Option<Blob> {
-    let clen = raw_cave.len();
-    if clen > 160 {
-        return None;
+) -> Option<Vec<u8>> {
+    let mut buf = raw_cave.to_vec();
+    relocate_marker_cave_in_place(&mut buf, fb_base, fb_stride, log_pa).then_some(buf)
+}
+
+/// The largest marker cave `relocate_marker_cave_in_place` takes.
+pub const MARKER_CAVE_MAX: usize = 160;
+
+/// `relocate_marker_cave` without allocating, for the loader after exit_boot_services: relocates
+/// `buf` where it is. False (and `buf` untouched) if it is longer than `MARKER_CAVE_MAX`.
+pub fn relocate_marker_cave_in_place(buf: &mut [u8], fb_base: u64, fb_stride: u64, log_pa: u64) -> bool {
+    let clen = buf.len();
+    if clen > MARKER_CAVE_MAX {
+        return false;
     }
-    let mut buf = Blob::copy_of(raw_cave)?;
     let mut i = 0;
     while i + 4 <= clen {
         let v4 = u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+        let draws = v4 == 0xdead_0001
+            || v4 & 0xffff_ff00 == 0x3322_1100
+            || (i + 8 <= clen && u64::from_le_bytes(buf[i..i + 8].try_into().unwrap()) & 0xffff_ffff_ffff_0000 == 0x1122_3344_5566_0000);
+        if draws && fb_base == 0 {
+            return false;
+        }
         if v4 == 0xdead_0001 {
             buf[i..i + 4].copy_from_slice(&((6 * fb_stride) as u32).to_le_bytes());
             i += 4;
@@ -773,7 +807,7 @@ pub fn relocate_marker_cave(
         }
         i += 1;
     }
-    Some(buf)
+    true
 }
 
 fn rel32(from_next: u64, to: u64) -> [u8; 4] {
