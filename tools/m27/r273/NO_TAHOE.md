@@ -156,8 +156,8 @@ and `UHASHelloExtensionPoint-macOS` (HelloWorldMacHelper).
 Most of the m27aot imports (3,518 of 3,605, in 90 builds) are not version skew: the arm64 libobjc and libswiftCore export
 register-specific entry points (`_objc_release_x20`, `_objc_retain_x8`, `_swift_release_x19` ...: 41 + 39 names) that no
 x86_64 cache has, and the translated Swift and ObjC apps (Books, Maps, FindMy, Journal, Clock, Home ...) import them as
-strong binds. Weak, those apps get past dyld, but the first call through such an entry would fault (not booted). m27aot
-should provide them in its runtime (a `mov x0, xN` and a jump to the plain function), see section 5. The other 87 imports
+strong binds. Weak, those apps get past dyld, but the first call through such an entry would fault (not booted). Fixed in
+m27aot after this run (bridge.rs `reg_arg`, section 5): a rebuilt binary no longer has these imports. The other 87 imports
 are arm-only API (SpatialPreview, SPMirrorEntities, SPOwner, FMIPCore and ScreenSharingKit Swift symbols), IO80211DriverKit
 C++ symbols and the OAHSoftwareUpdate framework (4 builds link it, among them suhelperd). The 8 dylibs are OAHSoftwareUpdate
 (4), SPMirrorEntities (2), CPMS and SpatialPreview.
@@ -252,9 +252,16 @@ build is not: `aot/standin_keep.tsv`). The 9 Intel platform kexts are dropped (2
 Done since the audit (2026-12-12): every stand-in is an m27aot build (1,008 targets), the root goes through
 `importcheck` (2c), and a blank-target install of the whole set boots to the desktop (full3, 2c). What is open:
 
-1. m27aot should provide the register-argument entry points `_objc_release_x0` ... `_objc_release_x28` and the
-   `_swift_release_xN` / `_swift_retain_xN` family in its runtime (3,518 of the weakened imports, 90 builds, 80 names).
-   Today a weak bind leaves them NULL, so a build that really calls one faults at that call. None did on the login path.
+1. ~~m27aot should provide the register-argument entry points~~ Done in m27aot (not booted yet, the next full pipeline run
+   carries it). The arm64 libobjc and libswiftCore export `objc_retain_xN`, `objc_release_xN` (x0-x15, x19-x28) and
+   `swift_retain_xN`, `swift_release_xN`, `swift_bridgeObjectRetain_xN`, `swift_bridgeObjectRelease_xN` (the same without
+   x0): the plain function with the object in xN, the usual registers clobbered, a retain returning the object in x0
+   (disassembled from this Mac's 27.3 libobjc and libswiftCore). `bridge.rs` maps a call to one onto the plain x86_64
+   function with `c->x[N]` as its argument (`Kind::RegArg`), defines every such name an image imports in the runtime so the
+   GOT binds of its stubs become rebases (a strong bind would stop dyld, a weak one is NULL), and `aot_regarg_call` makes
+   a call through a pointer taken from such a slot work (`aot_icall`). A rebuilt build binds only the plain functions, so
+   importcheck finds nothing to weaken there (no exemption in importcheck: a build that still had the bind must stay weak
+   or dyld refuses it). Tests: `tests/regarg_test.m`, `tests/regarg_swift_test.swift`, `bridge::regarg_tests`.
 2. Dock icons: see the Dock paragraph in 2c. The cause is not proven yet.
 3. Crashes on the desktop that remain (2c): mds (`TCCAccessCheckAuditToken`, objc_msgSend on a bad object) and a few
    agents that depend on it or on iCloud, plus the ignored `init_featureflags` abort.

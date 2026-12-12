@@ -303,6 +303,43 @@ class Plan(unittest.TestCase):
         self.assertEqual([n for n in notes if n.startswith('weak')], [])
 
 
+class RegisterArgumentEntryPoints(unittest.TestCase):
+    """The arm64 libobjc and libswiftCore export objc_release_x8, swift_retain_x19 ... (the plain function with the object in
+    xN) and no x86_64 cache has them. m27aot (bridge.rs reg_arg) calls the plain function for them and points the GOT binds
+    at definitions of its own, so a current build has no such import. importcheck has no exemption for the names on
+    purpose: a strong bind to a name the cache lacks stops dyld from launching the binary, so a build that still has one
+    (an older m27aot) must be weakened like any other import, and the fix stays in m27aot."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        make_cache(self.tmp.name, {
+            '/usr/lib/libobjc.A.dylib': ([], {b'_objc_release': sym_info(), b'_objc_retain': sym_info()}),
+            '/usr/lib/swift/libswiftCore.dylib': ([], {b'_swift_release': sym_info(), b'_swift_retain': sym_info()}),
+        })
+        self.deps = [(mx.LC_LOAD_DYLIB, '/usr/lib/libobjc.A.dylib'), (mx.LC_LOAD_DYLIB, '/usr/lib/swift/libswiftCore.dylib')]
+        ship = FakeShipped({d[1]: True for d in self.deps})
+        self.chk = ic.Checker(ic.DyldCache(self.tmp.name), ship, lambda orig, new, name: new)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_current_build_binds_only_the_plain_functions(self):
+        t = macho(mx.MH_EXECUTE, self.deps, [('_objc_release', 1, False), ('_objc_retain', 1, False), ('_swift_release', 2, False),
+                                              ('_swift_retain', 0xFE, False)])
+        self.assertEqual(self.chk.plan(t), ([], [], []))
+        out, notes = self.chk.fix('System/Applications/Books.app/Contents/MacOS/Books', t)
+        self.assertIs(out, t)
+        self.assertEqual(notes, [])
+
+    def test_an_older_build_with_the_entry_points_is_weakened(self):
+        t = macho(mx.MH_EXECUTE, self.deps, [('_objc_release_x8', 1, False), ('_objc_retain_x28', 1, False), ('_swift_release_x19', 2, False),
+                                              ('_swift_retain_x1', 2, False), ('_objc_release', 1, False)])
+        _libs, syms, _stuck = self.chk.plan(t)
+        self.assertEqual(sorted(syms), [('_objc_release_x8', '/usr/lib/libobjc.A.dylib'), ('_objc_retain_x28', '/usr/lib/libobjc.A.dylib'),
+                                        ('_swift_release_x19', '/usr/lib/swift/libswiftCore.dylib'),
+                                        ('_swift_retain_x1', '/usr/lib/swift/libswiftCore.dylib')])
+
+
 class ShippedFiles(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
