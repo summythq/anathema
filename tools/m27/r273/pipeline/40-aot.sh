@@ -3,6 +3,8 @@
 # Inputs: this Mac's own /System (27.3, the arm64e Mach-Os), the m27aot source tree ($AOT_DIR).
 # Output: $WORK/aot/<path with / as _>.x86 (signed ad hoc with the input's identifier and entitlements), $WORK/aot/list.tsv
 # (target path <TAB> file), and the MenuBarAgent bundle resources (the x86 system has no MenuBarAgent.app at all).
+# The builds are then checked against the x86 dyld cache the root ships (importcheck.py): a dylib or symbol it lacks is
+# made weak and the build re-signed, so dyld still starts the binary ($WORK/aot/importcheck.log has each one).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
 O=$WORK/aot; mkdir -p "$O"
@@ -32,6 +34,8 @@ for rel in "${TARGETS[@]}"; do
 	printf '%s\t%s\n' "$rel" "$n.x86" >> "$O/list.tsv.tmp"
 done
 mv "$O/list.tsv.tmp" "$O/list.tsv"
+python3 "$M27T/importcheck.py" aot "$O" > "$O/importcheck.log" 2> "$O/importcheck.err" || { cat "$O/importcheck.err" >&2; die "importcheck failed"; }
+cat "$O/importcheck.err" >&2
 # MenuBarAgent.app resources (Info.plist, PkgInfo, Assets.car, loctables, version.plist): from this Mac, as is
 rm -rf "$O/MenuBarAgent.app"; mkdir -p "$O/MenuBarAgent.app"
 ( cd "/$CS/MenuBarAgent.app" && find . -type f ! -path ./Contents/MacOS/MenuBarAgent ! -path './Contents/_CodeSignature/*' -print0 \

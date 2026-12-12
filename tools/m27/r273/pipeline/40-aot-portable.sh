@@ -52,6 +52,10 @@ for rel in "${TARGETS[@]}"; do
 	printf '%s\t%s\n' "$rel" "$n.x86" >> "$O/list.tsv.tmp"
 done
 mv "$O/list.tsv.tmp" "$O/list.tsv"
+# weaken what the x86 dyld cache the root ships lacks (importcheck.py); it re-signs through the portable codesign shim
+SRC_ROOT=$SRC_ROOT M27AOT=$AOT PATH="$P/portable/bin:$PATH" python3 "$M27T/importcheck.py" aot "$O" > "$O/importcheck.log" 2> "$O/importcheck.err" \
+	|| { cat "$O/importcheck.err" >&2; die "importcheck failed"; }
+cat "$O/importcheck.err" >&2
 # MenuBarAgent.app resources (Info.plist, PkgInfo, Assets.car, loctables, version.plist): from SRC_ROOT, as is
 [ -d "$SRC_ROOT/$CS/MenuBarAgent.app" ] || die "missing in SRC_ROOT: $CS/MenuBarAgent.app"
 rm -rf "$O/MenuBarAgent.app"; mkdir -p "$O/MenuBarAgent.app"

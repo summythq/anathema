@@ -1,7 +1,9 @@
 #!/bin/bash
 # Step 30: the 27.3 x86_64 root, streamed straight to the QEMU host (28 GB raw; nothing big lands on this Mac).
 #   main.tar     build_root.py: this Mac's data template + system + Rosetta cryptex, every Mach-O thinned to
-#                x86_64, arm-only ones replaced by their Tahoe stand-in (tahoe_x86) or dropped
+#                x86_64, arm-only ones replaced by their Tahoe stand-in (tahoe_x86) or dropped; dylibs and imports
+#                the shipped x86 dyld cache lacks are made weak (importcheck.py, cache: $M27_CACHE, the payload's,
+#                $CACHE_SRC or the host's Rosetta cryptex, in that order)
 #   overlay.tar  build_overlay.py: the second stand-in batch (tahoe_x86b), no diag daemon (M27_NODIAG)
 #   signed.tar   build_signed.py: stand-ins that had to change (weakened imports, DSMOS-decrypted), re-signed ad hoc
 # Output on $DEB: $DEBDIR/$NAME.inst.img with main.tar at MiB 1, and $DEBDIR/$NAME.{overlay,signed}.tar.

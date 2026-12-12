@@ -11,6 +11,13 @@ LC_DYLD_INFO = 0x22
 LC_DYLD_INFO_ONLY = 0x80000022
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_SYMTAB = 0x2
+LC_LOAD_DYLIB = 0xC
+LC_LAZY_LOAD_DYLIB = 0x20
+LC_LOAD_WEAK_DYLIB = 0x80000018
+LC_REEXPORT_DYLIB = 0x8000001F
+LC_LOAD_UPWARD_DYLIB = 0x80000023
+DYLIB_CMDS = (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_LAZY_LOAD_DYLIB)
+MH_EXECUTE, MH_DYLIB, MH_BUNDLE = 2, 6, 8
 
 
 def kind(head):
@@ -179,4 +186,113 @@ def imports(thin):
                 s = dataoff + sym_off + no
                 e = buf.index(b'\0', s)
                 out[buf[s:e].decode('utf-8', 'replace')] = w
+    return out
+
+
+def filetype(thin):
+    return struct.unpack('<I', thin[12:16])[0]
+
+
+def dylibs(thin):
+    """[(load command, install name)] of the dylib load commands in order: a bind's library ordinal N is entry N-1."""
+    out = []
+    for cmd, off, size in _load_commands(thin):
+        if cmd in DYLIB_CMDS:
+            no = struct.unpack('<I', thin[off + 8:off + 12])[0]
+            out.append((cmd, thin[off + no:off + size].split(b'\0')[0].decode('utf-8', 'replace')))
+    return out
+
+
+def weaken_dylibs(thin, names):
+    """Turn the LC_LOAD_DYLIB of the install names in `names` into LC_LOAD_WEAK_DYLIB (same layout), so dyld skips
+    a library the target does not have. Returns (new_bytes, count)."""
+    buf = bytearray(thin)
+    count = 0
+    for cmd, off, size in _load_commands(buf):
+        if cmd == LC_LOAD_DYLIB:
+            no = struct.unpack('<I', buf[off + 8:off + 12])[0]
+            if bytes(buf[off + no:off + size]).split(b'\0')[0].decode('utf-8', 'replace') in names:
+                struct.pack_into('<I', buf, off, LC_LOAD_WEAK_DYLIB)
+                count += 1
+    return bytes(buf), count
+
+
+def _special_ordinal(o, bits):
+    """a bind's library ordinal: 1.. an index into dylibs(), 0 self, -1 main executable, -2 flat lookup, -3 weak lookup"""
+    return o - (1 << bits) if o > (1 << bits) - 16 else o
+
+
+def bind_imports(thin):
+    """[(name, library ordinal, weak)] of every bind of a thin slice, from chained fixups or bind opcodes.
+    Unlike imports() this keeps the library, which a check against a specific dylib's exports needs. As dyld does, the
+    chained fixups win when an image has both (m27aot's executables keep a stale LC_DYLD_INFO next to them)."""
+    out, opcodes = [], []
+    for cmd, off, _ in _load_commands(thin):
+        if cmd == LC_DYLD_CHAINED_FIXUPS:
+            dataoff = struct.unpack('<I', thin[off + 8:off + 12])[0]
+            (_v, _s, imp_off, sym_off, imp_count, imp_fmt, sym_fmt) = struct.unpack('<7I', thin[dataoff:dataoff + 28])
+            if sym_fmt != 0:
+                continue
+            esz = {1: 4, 2: 8, 3: 16}[imp_fmt]
+            for i in range(imp_count):
+                p = dataoff + imp_off + i * esz
+                if imp_fmt in (1, 2):
+                    v = struct.unpack('<I', thin[p:p + 4])[0]
+                    no, w, o = v >> 9, bool(v & (1 << 8)), _special_ordinal(v & 0xFF, 8)
+                else:
+                    v = struct.unpack('<Q', thin[p:p + 8])[0]
+                    no, w, o = v >> 32, bool(v & (1 << 16)), _special_ordinal(v & 0xFFFF, 16)
+                s = dataoff + sym_off + no
+                out.append((thin[s:thin.index(b'\0', s)].decode('utf-8', 'replace'), o, w))
+            return out
+        elif cmd in (LC_DYLD_INFO, LC_DYLD_INFO_ONLY):
+            f = struct.unpack('<10I', thin[off + 8:off + 48])
+            for o, sz in ((f[2], f[3]), (f[6], f[7])):  # bind, lazy_bind
+                opcodes.extend(_bind_opcodes(thin, o, sz))
+    return opcodes
+
+
+def _bind_opcodes(buf, start, size):
+    """the (name, ordinal, weak) every DO_BIND of a bind opcode stream resolves"""
+    p, end, out = start, start + size, []
+    name, ordinal, weak = None, 0, False
+
+    def uleb(q):
+        v = sh = 0
+        while True:
+            c = buf[q]
+            q += 1
+            v |= (c & 0x7F) << sh
+            sh += 7
+            if not c & 0x80:
+                return v, q
+
+    while p < end:
+        b = buf[p]
+        op, imm = b & 0xF0, b & 0x0F
+        p += 1
+        if op == 0x10:  # SET_DYLIB_ORDINAL_IMM
+            ordinal = imm
+        elif op == 0x20:  # SET_DYLIB_ORDINAL_ULEB
+            ordinal, p = uleb(p)
+        elif op == 0x30:  # SET_DYLIB_SPECIAL_IMM
+            ordinal = imm - 16 if imm else 0
+        elif op == 0x40:  # SET_SYMBOL_TRAILING_FLAGS_IMM
+            e = buf.index(b'\0', p)
+            name, weak = buf[p:e].decode('utf-8', 'replace'), bool(imm & 1)
+            p = e + 1
+        elif op in (0x60, 0x70, 0x80):  # addend_sleb, segment_and_offset_uleb, add_addr_uleb
+            _, p = uleb(p)
+        elif op in (0x90, 0xA0, 0xB0, 0xC0):  # the DO_BIND forms
+            if op == 0xA0:
+                _, p = uleb(p)
+            elif op == 0xC0:
+                _, p = uleb(p)
+                _, p = uleb(p)
+            if name is not None:
+                out.append((name, ordinal, weak))
+        elif op == 0xD0:  # THREADED (arm64e): not in x86_64 images
+            if imm == 0:
+                _, p = uleb(p)
+        # 0x00 DONE, 0x50 TYPE_IMM: no operands
     return out

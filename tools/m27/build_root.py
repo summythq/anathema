@@ -8,10 +8,13 @@ Layers (later wins on the same path):
 Every Mach-O is reduced to its x86_64 slice. An arm-only Mach-O is replaced by the Tahoe x86_64 build of the
 same path (tahoe_x86/), with imports missing from 27 marked weak; with no Tahoe build it is dropped. Paths in
 r273/pipeline/aot_targets.txt get no stand-in: their m27aot build is installed later (guest/apply.sh).
+A thin slice whose imports or dylibs the shipped x86 dyld cache lacks (the host can be a newer build than the cache) gets
+them made weak and is re-signed ad hoc (importcheck.py; M27_IMPORTCHECK=0 skips it).
 Ownership and modes come from the source files. Decisions go to build.log.
 Off the Mac the system is read from SRC_ROOT instead of / (see srcroot.py).
 """
 import os, stat, sys, tarfile, io, subprocess, time
+import importcheck
 import machox
 import srcroot
 
@@ -42,7 +45,7 @@ SKIP_PREFIX = (
 ROSETTA_SKIP = ('System/Library/dyld/aot_shared_cache',)
 
 log = open(os.path.join(D, 'build.log'), 'w')
-stats = {'thin': 0, 'aot': 0, 'standin': 0, 'dropped': 0, 'plain': 0, 'unreadable': 0, 'weakened': 0, 'bytes': 0}
+stats = {'thin': 0, 'fixed': 0, 'aot': 0, 'standin': 0, 'dropped': 0, 'plain': 0, 'unreadable': 0, 'weakened': 0, 'bytes': 0}
 exports = None
 emitted = {}  # path -> layer, for override order
 
@@ -128,6 +131,7 @@ def main():
     collect(ROSETTA, lambda r: r, ROSETTA_SKIP, 3, out)
 
     aot = aot_targets()
+    chk = importcheck.for_pipeline(aot)
     tf = tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT)
     # mount points the system volume has as empty dirs
     for d in ('System/Volumes', 'System/Volumes/Data', 'System/Volumes/Preboot', 'System/Volumes/VM',
@@ -181,6 +185,13 @@ def main():
         t = machox.x86_slice(data)
         if t is not None:
             stats['thin'] += 1
+            if chk:
+                t2, notes = chk.fix(rel, t)
+                for note in notes:
+                    log.write(note + '\n')
+                if t2 is not t:
+                    stats['fixed'] += 1
+                    t = t2
         elif machox.has_arm(data) and rel in aot:
             stats['aot'] += 1
             log.write(f'aot {rel}\n')
