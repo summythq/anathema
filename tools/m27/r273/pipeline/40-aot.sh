@@ -1,7 +1,7 @@
 #!/bin/bash
-# Step 40: recompile the 8 arm64e-only 27.3 binaries the desktop needs with m27aot (arm64e -> x86_64).
+# Step 40: recompile the arm64e-only 27.3 binaries in aot_targets.txt with m27aot (arm64e -> x86_64).
 # Inputs: this Mac's own /System (27.3, the arm64e Mach-Os), the m27aot source tree ($AOT_DIR).
-# Output: $WORK/aot/<Name>.x86 (signed ad hoc with the input's identifier and entitlements), $WORK/aot/list.tsv
+# Output: $WORK/aot/<path with / as _>.x86 (signed ad hoc with the input's identifier and entitlements), $WORK/aot/list.tsv
 # (target path <TAB> file), and the MenuBarAgent bundle resources (the x86 system has no MenuBarAgent.app at all).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -10,19 +10,11 @@ log "building m27aot ($AOT_DIR)"
 ( cd "$AOT_DIR" && CARGO_TARGET_DIR=$WORK/aot-target cargo build --release -q )
 AOT=$WORK/aot-target/release/m27aot
 CS=System/Library/CoreServices
-TARGETS=(
-	"$CS/Dock.app/Contents/MacOS/Dock"
-	"$CS/Finder.app/Contents/MacOS/Finder"
-	"$CS/SystemUIServer.app/Contents/MacOS/SystemUIServer"
-	"$CS/WallpaperAgent.app/Contents/MacOS/WallpaperAgent"
-	"$CS/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension"
-	"$CS/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents"
-	"$CS/WindowManager.app/Contents/MacOS/WindowManager"
-	"$CS/MenuBarAgent.app/Contents/MacOS/MenuBarAgent"
-)
+# the targets: aot_targets.txt (shared with build_root.py, which puts no Tahoe stand-in at these paths)
+TARGETS=(); while IFS= read -r l; do case $l in ''|'#'*) ;; *) TARGETS+=("$l");; esac; done < "$P/aot_targets.txt"
 : > "$O/list.tsv.tmp"
 for rel in "${TARGETS[@]}"; do
-	n=$(basename "$rel"); src=/$rel
+	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=/$rel
 	[ -f "$src" ] || die "missing on this Mac: $src"
 	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ]; then
 		log "aot $n: up to date"
@@ -31,7 +23,7 @@ for rel in "${TARGETS[@]}"; do
 		codesign -d --entitlements - --xml "$src" > "$O/$n.ents" 2>/dev/null || true
 		E=(); [ -s "$O/$n.ents" ] && E=(--entitlements "$O/$n.ents")
 		rm -rf "$O/$n.work"
-		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$JOBS" "${E[@]}" > "$O/$n.log" 2>&1 \
+		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$JOBS" ${E[@]+"${E[@]}"} > "$O/$n.log" 2>&1 \
 			|| { tail -20 "$O/$n.log"; die "m27aot failed for $n (log $O/$n.log)"; }
 		mv -f "$O/$n.x86.tmp" "$O/$n.x86"
 		rm -rf "$O/$n.work"

@@ -297,7 +297,11 @@ impl Program {
     }
 
     /// Light forward constant tracking over each start's range to find GOT calls and
-    /// jump tables. State is kept across fallthrough and reset at function starts.
+    /// jump tables. State is kept across fallthrough only: it is reset at function starts,
+    /// after any instruction that does not fall through (b, br, ret, eret) and at every
+    /// branch target, where another path with other register values may arrive (ionodecache
+    /// loads kIOMasterPortDefault's GOT slot into x8, branches over a block, and the
+    /// branch-only block it skipped calls through a different x8: it resolved to the data import).
     fn resolve_indirect(&mut self, m: &Macho) {
         #[derive(Clone, Copy, PartialEq)]
         enum V {
@@ -313,11 +317,22 @@ impl Program {
         let starts: Vec<u64> = self.starts.iter().copied().collect();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
+        let mut joins: BTreeSet<u64> = BTreeSet::new();
+        for (&a, (_, ins)) in &self.insns {
+            if let Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } = *ins {
+                joins.insert((a as i64 + off) as u64);
+            }
+        }
         for &s in &starts {
             let e = self.range_end(s);
             let mut r = [V::Unk; 33];
             let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
+            let mut prev: Option<(u64, bool)> = None; // previous instruction: address, falls through
             for (&a, (_, ins)) in self.insns.range(s..e) {
+                if joins.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
+                    r = [V::Unk; 33];
+                }
+                prev = Some((a, !matches!(ins, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret)));
                 let mut set = |r: &mut [V; 33], n: u8, v: V| {
                     if n != ZR {
                         r[n as usize] = v
@@ -522,5 +537,121 @@ pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::macho::{Sect, Seg};
+
+    const CODE: u64 = 0x1_0000_0100;
+    const GOT_SLOT: u64 = 0x1_0000_4010;
+    const ADRP_X8_GOT: u32 = 0x9000_0028; // adrp x8, 0x100004000
+    const LDR_X8_SLOT: u32 = 0xf940_0908; // ldr x8, [x8, #0x10]: the bound GOT slot
+    const BLR_X8: u32 = 0xd63f_0100;
+    const RET: u32 = 0xd65f_03c0;
+
+    fn cbz_x0(words: i64) -> u32 {
+        0xb400_0000 | ((words as u32 & 0x7ffff) << 5)
+    }
+    fn cbnz_x0(words: i64) -> u32 {
+        0xb500_0000 | ((words as u32 & 0x7ffff) << 5)
+    }
+    fn b(words: i64) -> u32 {
+        0x1400_0000 | (words as u32 & 0x03ff_ffff)
+    }
+
+    /// One function at 0x100000100 (`code`) and a GOT slot at 0x100004010 bound to import 0.
+    fn image(code: &[u32]) -> Macho {
+        let mut data = vec![0u8; 0x8000];
+        for (i, w) in code.iter().enumerate() {
+            data[0x100 + 4 * i..0x104 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        let seg = |name: &str, vmaddr: u64, fileoff: u64, sects: Vec<Sect>| Seg {
+            name: name.into(),
+            vmaddr,
+            vmsize: 0x4000,
+            fileoff,
+            filesize: 0x4000,
+            maxprot: 5,
+            initprot: 5,
+            flags: 0,
+            sects,
+        };
+        let text = Sect {
+            seg: "__TEXT".into(),
+            name: "__text".into(),
+            addr: CODE,
+            size: 4 * code.len() as u64,
+            offset: 0x100,
+            align: 2,
+            flags: 0x8000_0400,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        };
+        let mut fixups = BTreeMap::new();
+        fixups.insert(GOT_SLOT, Fixup::Bind { import: 0, addend: 0 });
+        Macho {
+            data,
+            ncmds: 0,
+            flags: 0,
+            filetype: 2,
+            cpusubtype: 0,
+            segs: vec![seg("__TEXT", 0x1_0000_0000, 0, vec![text]), seg("__DATA_CONST", 0x1_0000_4000, 0x4000, vec![])],
+            cmds: vec![],
+            entryoff: Some(0x100),
+            func_starts: vec![CODE],
+            data_in_code: vec![],
+            imports: vec![],
+            fixups,
+            syms: vec![],
+            indirect: vec![],
+            undef_names: vec![],
+            exports_trie: None,
+            base: 0x1_0000_0000,
+        }
+    }
+
+    /// Indices of the instructions (0 based) whose indirect call/jump resolved to import 0.
+    fn resolved(code: &[u32]) -> Vec<usize> {
+        let m = image(code);
+        let p = Program::build(&m);
+        let mut v: Vec<usize> = p
+            .resolved
+            .iter()
+            .filter(|(_, r)| matches!(r, Resolved::Import(0)))
+            .map(|(&a, _)| ((a - CODE) / 4) as usize)
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn got_call_resolves_in_straight_line_code() {
+        assert_eq!(resolved(&[ADRP_X8_GOT, LDR_X8_SLOT, BLR_X8, RET]), vec![2]);
+    }
+
+    #[test]
+    fn got_call_resolves_across_a_conditional_fallthrough() {
+        // the blr is only reached from the load: cbz skips it, nothing else arrives there
+        assert_eq!(resolved(&[ADRP_X8_GOT, LDR_X8_SLOT, cbz_x0(2), BLR_X8, RET]), vec![3]);
+    }
+
+    #[test]
+    fn branch_target_after_an_unconditional_branch_does_not_inherit_the_load() {
+        // ionodecache: x8 = *kIOMasterPortDefault's GOT slot on one path, `b end`; the other path (cbz) calls through
+        // the x8 its caller passed in. The load must not leak into that block (it called the data import).
+        //   0: cbz x0, 4   1: adrp  2: ldr  3: b 5   4: blr x8   5: ret
+        let code = [cbz_x0(4), ADRP_X8_GOT, LDR_X8_SLOT, b(2), BLR_X8, RET];
+        assert_eq!(resolved(&code), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn loop_head_is_a_join() {
+        // 0: adrp  1: ldr  2: blr x8 (loop head, also reached from the cbnz below)  3: cbnz x0, 2  4: ret
+        let code = [ADRP_X8_GOT, LDR_X8_SLOT, BLR_X8, cbnz_x0(-1), RET];
+        assert_eq!(resolved(&code), Vec::<usize>::new());
     }
 }

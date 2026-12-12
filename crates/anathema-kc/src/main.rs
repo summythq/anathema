@@ -58,6 +58,7 @@ fn parse(args: &[String]) -> Result<(Config, PathBuf)> {
             "drop-personality" => c.drop_personality.push(pair(&value, ':', "--drop-personality")?),
             "set-true" => c.set_true.push(pair(&value, ':', "--set-true")?),
             "rename" => c.rename.push(pair(&value, '=', "--rename")?),
+            "drop-lib" => c.drop_lib.push(value),
             "add-lib" => {
                 let mut it = value.splitn(3, ':');
                 match (it.next(), it.next(), it.next()) {

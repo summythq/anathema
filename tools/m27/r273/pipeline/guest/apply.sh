@@ -96,10 +96,6 @@ for f in $LA/com.apple.ReportCrash*.plist; do off "$f"; done
 say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
 for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
 
-say "== fix21+fix61: WindowServer launcher (Tahoe stand-in, BKTouch services, 27's entitlements)"
-WS=$MP/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
-inst $W/bin/WindowServer $WS 755 root:wheel
-
 say "== fix37"
 fix37
 
@@ -123,17 +119,6 @@ done
 say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist
 
-say "== fix74: logind (Tahoe stand-in) with 27's session entitlements"
-inst $W/bin/logind $CS/logind 755 root:wheel
-
-say "== fix88: diskarbitrationd (Tahoe) with a 27-ordered MIG routine table"
-inst $W/bin/diskarbitrationd $MP/usr/libexec/diskarbitrationd 755 root:wheel
-# fix273cc: the Tahoe ControlCenter with the imports 27.3 dropped remapped (gen_standin_fixes.py); it crash-looped before
-inst $W/bin/ControlCenter $MP/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter 755 root:wheel
-# fix273ns / fix273pc: stand-ins that crash-looped on APIs 27.3 removed (gen_standin_fixes.py)
-inst $W/bin/nsurlsessiond $MP/usr/libexec/nsurlsessiond 755 root:wheel
-inst $W/bin/parsecd $MP/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd 755 root:wheel
-inst $W/bin/rapportd $MP/usr/libexec/rapportd 755 root:wheel
 
 say "== fix89: autologin"
 /usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
@@ -160,22 +145,22 @@ done
 /bin/chmod 600 $UH/Library/Preferences/com.apple.loginwindow.plist $MP/Library/Preferences/com.apple.loginwindow.plist
 
 
-say "== fix273c: init_featureflags (Tahoe stand-in aborts, launchd panics): run it, exit 0"
-F=$MP/usr/libexec/init_featureflags
-[ -f $F.tahoe ] || /bin/mv $F $F.tahoe
-/bin/cat > $F <<'X'
-#!/bin/sh
-/usr/libexec/init_featureflags.tahoe "$@"
-echo "m27: init_featureflags exited $? (ignored)" > /dev/console
-exit 0
-X
-/usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
-
 say "== fix273h..wv: m27aot builds of the 27.3 arm64e-only binaries"
 /bin/mkdir -p $MP/usr/local/aot
 M=$CS/MenuBarAgent.app
 if [ ! -d $M ]; then /bin/mkdir -p $M && /bin/cp -R $W/aot/MenuBarAgent.app/ $M/ && /usr/sbin/chown -R root:wheel $M && say "added MenuBarAgent.app"; fi
 while IFS='	' read -r R F; do inst "$W/aot/$F" "$MP/$R" 755 root:wheel; done < $W/aot/list.tsv
+
+say "== fix273c: init_featureflags (the Tahoe stand-in aborted and launchd panicked): run the 27.3 build, exit 0"
+F=$MP/usr/libexec/init_featureflags
+/bin/mv -f $F $F.real
+/bin/cat > $F <<'X'
+#!/bin/sh
+/usr/libexec/init_featureflags.real "$@"
+echo "m27: init_featureflags exited $? (ignored)" > /dev/console
+exit 0
+X
+/usr/sbin/chown root:wheel $F && /bin/chmod 755 $F
 
 say "== fix273wn: wallpaper = Golden Gate still (DefaultAerial.jpg) through the image extension (no GPU for aerials)"
 S="$UH/Library/Application Support/com.apple.wallpaper/Store"

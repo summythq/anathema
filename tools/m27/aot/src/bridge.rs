@@ -56,6 +56,8 @@ const VA_INT: &[(&str, usize)] = &[
     ("execlp", 1),
     // private (MobileGestalt): NULL-terminated list of device-type strings
     ("MGIsDeviceOneOfType", 1),
+    // private (libsandbox): sandbox_check(pid, operation, filter type, filter argument...)
+    ("sandbox_check", 3),
 ];
 
 const RECT: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -104,6 +106,10 @@ const CSIGS: &[(&str, &str)] = &[
     ("CGRectGetMidY", "dR"), ("CGRectGetMaxY", "dR"), ("CGRectGetWidth", "dR"), ("CGRectGetHeight", "dR"),
     // ImageIO SPI: (image, color, transform, w, h, bpc, bpp, bpr, space, bitmapInfo, flag, intent)
     ("CGImageCreateCopyWithParameters", "^v^v^vAQQQQQ^vIBi"),
+    // mach/mach_vm.h is not among gen_csig_db.py's headers (csig_db.rs has vm_map with the same shape): the last
+    // three arguments of mach_vm_map (vm_prot_t, vm_prot_t, vm_inherit_t) are 4-byte ints packed on the arm64
+    // stack, one 8-byte slot each on x86_64 (logd's firehose buffers failed to map with KERN_INVALID_ARGUMENT)
+    ("mach_vm_map", "iI^QQQiIQiiiI"),
     ("CGRectApplyAffineTransform", "RRA"), ("CGRectCreateDictionaryRepresentation", "^vR"),
     ("CGPointEqualToPoint", "CPP"), ("CGSizeEqualToSize", "CSS"),
     ("CGContextFillRect", "v^vR"), ("CGContextStrokeRect", "v^vR"), ("CGContextClearRect", "v^vR"),
@@ -161,28 +167,40 @@ const CSIGS: &[(&str, &str)] = &[
     ("NodeCreateSemanticNodeQuery", "^v^v^v^v^v^v{NodeClientContext=^v^v^v}"),
 ];
 
+/// Variadic C functions with a typed fixed part: name, fixed arg count, signature. The signature lists the
+/// fixed arguments, then the variadic slots as 8-byte integers (as many as the callee may read, at most the
+/// registers left): arm64 passes the variadic part on the stack, x86_64 in the next registers.
+const CSIG_VA: &[(&str, usize, &str)] = &[
+    // libsandbox (launchd checks every lookup and registration with it): the audit token is by reference on
+    // arm64 and a copy on the x86_64 stack, then the operation, the filter type and the filter argument
+    ("sandbox_check_by_audit_token", 3, "iK^ci^v^v^v^v"),
+];
+
+/// Expand the one-letter shorthands of a CSIGS signature into encodings.
+fn expand(s: &str) -> String {
+    // one pass: the expansions themselves contain P and S ("CGPoint", "CGSize")
+    s.chars()
+        .map(|c| match c {
+            'R' => RECT.to_string(),
+            'P' => PT.to_string(),
+            'S' => SZ.to_string(),
+            'K' => "{audit_token_t=[8I]}".to_string(),
+            'T' => "{CATransform3D=dddddddddddddddd}".to_string(),
+            'A' => "{CGAffineTransform=dddddd}".to_string(),
+            'M' => "{CAColorMatrix=ffffffffffffffffffff}".to_string(),
+            'X' => "{CMTime=qiIq}".to_string(),
+            'Y' => "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 fn csig(name: &str) -> Option<String> {
     let Some(&(_, s)) = CSIGS.iter().find(|(n, _)| *n == name) else {
         let db = crate::csig_db::CSIG_DB;
         return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string());
     };
-    // one pass: the expansions themselves contain P and S ("CGPoint", "CGSize")
-    Some(
-        s.chars()
-            .map(|c| match c {
-                'R' => RECT.to_string(),
-                'P' => PT.to_string(),
-                'S' => SZ.to_string(),
-                'K' => "{audit_token_t=[8I]}".to_string(),
-                'T' => "{CATransform3D=dddddddddddddddd}".to_string(),
-                'A' => "{CGAffineTransform=dddddd}".to_string(),
-                'M' => "{CAColorMatrix=ffffffffffffffffffff}".to_string(),
-                'X' => "{CMTime=qiIq}".to_string(),
-                'Y' => "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}".to_string(),
-                c => c.to_string(),
-            })
-            .collect(),
-    )
+    Some(expand(s))
 }
 
 fn base(name: &str) -> &str {
@@ -198,10 +216,15 @@ pub enum Kind {
     VaList(usize, &'static str),
     VaInt(usize),
     /// fixed count, format register, objc string format
-    VaFmt(usize, usize, bool),
+    VaFmt(usize, usize, u8),
+    /// fixed count, doubles: NULL-key-terminated key/value pairs, the values integers/pointers or doubles
+    VaPairs(usize, bool),
     MsgSend { super2: bool },
     /// typed C call with this ObjC-style encoding (return first)
     Csig(String),
+    /// typed variadic C call: the encoding as above, the fixed argument count; the variadic slots are
+    /// moved from the arm stack into the next registers first
+    CsigVa(String, usize),
     /// process-ending call: log the arm caller and a backtrace first, then call it
     Fatal,
     /// takes a va_list as argument k: the arm va_list is a pointer to 8-byte stack slots, the x86
@@ -229,6 +252,11 @@ const TAKES_VA_LIST: &[(&str, usize)] = &[
     ("NSLogv", 1),
     ("__vsnprintf_chk", 5),
     ("__vsprintf_chk", 4),
+    // libplatform's private printf (launchd's logger formats every line with _simple_vsnprintf)
+    ("_simple_vdprintf", 2),
+    ("_simple_vesprintf", 3),
+    ("_simple_vsnprintf", 3),
+    ("_simple_vsprintf", 2),
     ("asl_vlog", 4),
     ("os_log_with_args", 3),
     ("vasprintf", 2),
@@ -317,6 +345,9 @@ pub fn classify(name: &str) -> Kind {
     if let Ok(i) = crate::swiftpk_db::SWIFT_PK.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::SwiftPk(crate::swiftpk_db::SWIFT_PK[i].1);
     }
+    if let Some(&(_, n, e)) = CSIG_VA.iter().find(|e| e.0 == b) {
+        return Kind::CsigVa(expand(e), n);
+    }
     if let Some(e) = csig(b) {
         return Kind::Csig(e);
     }
@@ -336,8 +367,13 @@ pub fn classify(name: &str) -> Kind {
     }
     if let Ok(i) = crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(b)) {
         let (_, n, f, k) = crate::variadic_db::C_VARIADIC[i];
+        if k >= 5 {
+            return Kind::VaPairs(n as usize, k == 6);
+        }
         if f > 0 {
-            return Kind::VaFmt(n as usize, f as usize - 1, k == 2);
+            // db kind 2 = CFString format (1), 3 = CoreUtils (2), 4 = XPC (3), else a C format (0)
+            let flavor = match k { 2 => 1, 3 => 2, 4 => 3, _ => 0 };
+            return Kind::VaFmt(n as usize, f as usize - 1, flavor);
         }
         return Kind::VaInt(n as usize);
     }
@@ -385,7 +421,7 @@ fn icsig_table() -> String {
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -457,12 +493,20 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                     quote(name)
                 );
             }
-            Kind::VaFmt(n, f, objc) => {
+            Kind::VaFmt(n, f, flavor) => {
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_fmt(c, (u64)t_{i}, {n}, {f}, {}); }}",
                     quote(name),
-                    objc as u8
+                    flavor
+                );
+            }
+            Kind::VaPairs(n, dbl) => {
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_pairs(c, (u64)t_{i}, {n}, {}); }}",
+                    quote(name),
+                    dbl as u8
                 );
             }
             Kind::VaList(n, v) => {
@@ -481,6 +525,13 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                 let _ = writeln!(
                     c,
                     "static csig_cache cs_{i} = {{ \"{enc}\", 0 }};\nvoid B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_csig(c, (u64)t_{i}, &cs_{i}); }}",
+                    quote(name)
+                );
+            }
+            Kind::CsigVa(enc, n) => {
+                let _ = writeln!(
+                    c,
+                    "static csig_cache cs_{i} = {{ \"{enc}\", 0 }};\nvoid B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_csig_va(c, (u64)t_{i}, &cs_{i}, {n}); }}",
                     quote(name)
                 );
             }
@@ -517,6 +568,15 @@ mod csig_db_tests {
         assert!(matches!(super::classify("_NodeCreateSemanticNodeQuery"), super::Kind::Csig(e) if e == want));
     }
     #[test]
+    fn mach_vm_map() {
+        // 11 arguments, the last three 4-byte ints: the typed bridge repacks them, the generic one copies whole words
+        let want = "iI^QQQiIQiiiI";
+        assert_eq!(super::csig("mach_vm_map").as_deref(), Some(want));
+        assert_eq!(super::csig("vm_map").as_deref(), Some(want));
+        assert!(matches!(super::classify("_mach_vm_map"), super::Kind::Csig(e) if e == want));
+        assert!(super::emit(&[(0, "_mach_vm_map".into())]).1.contains("aot_call_csig(c, (u64)t_0, &cs_0)"));
+    }
+    #[test]
     fn sorted() {
         let db = crate::csig_db::CSIG_DB;
         assert!(db.windows(2).all(|w| w[0].0 < w[1].0));
@@ -550,8 +610,42 @@ mod sret_tests {
 
 #[cfg(test)]
 mod va_tests {
+    use super::*;
     #[test]
     fn sorted() {
-        assert!(super::TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(crate::variadic_db::C_VARIADIC.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+    #[test]
+    fn private_variadics() {
+        assert!(matches!(classify("_IMInsertNSStringsToXPCDictionary"), Kind::VaPairs(2, false)));
+        assert!(matches!(classify("_APSInsertDoublesToXPCDictionary"), Kind::VaPairs(2, true)));
+        assert!(matches!(classify("_xpc_create_with_format"), Kind::VaFmt(1, 0, 3)));
+        // C names that start with an underscore keep it
+        assert!(matches!(classify("__os_log_simple"), Kind::VaFmt(7, 6, 0)));
+        // typed by the valid-specifiers argument, not by the key
+        assert!(matches!(classify("_CKLocalizedString"), Kind::VaFmt(2, 1, 1)));
+        assert!(matches!(classify("_PFStringWithValidatedFormat"), Kind::VaFmt(2, 0, 1)));
+        assert!(matches!(classify("_sysmon_request_add_attributes"), Kind::VaInt(1)));
+        // va_list consumers named with a leading underscore (launchd: __simple_vsnprintf(buf, n, fmt, ap))
+        assert!(matches!(classify("__simple_vsnprintf"), Kind::TakesVaList(3)));
+        assert!(matches!(classify("__simple_vesprintf"), Kind::TakesVaList(3)));
+        assert!(matches!(classify("__simple_vsprintf"), Kind::TakesVaList(2)));
+        assert!(matches!(classify("__simple_vdprintf"), Kind::TakesVaList(2)));
+        assert!(matches!(classify("___ICAccessibilityStringForVariables"), Kind::VaInt(2)));
+        assert!(matches!(classify("__PKEnumValueToString"), Kind::VaInt(3)));
+        assert!(matches!(classify("_CFLogTest"), Kind::VaFmt(2, 1, 1)));
+        assert!(matches!(classify("_ASL_LOG"), Kind::VaFmt(2, 1, 0)));
+        assert!(emit(&[(0, "_IMInsertIntsToXPCDictionary".into())]).1.contains("aot_call_pairs(c, (u64)t_0, 2, 0)"));
+    }
+    #[test]
+    fn sandbox_checks() {
+        // launchd gates every bootstrap lookup on these; the audit token is a 32-byte struct by reference on arm64
+        // and a stack copy on x86_64, the filter argument a variadic arm64 stack slot
+        assert!(matches!(classify("_sandbox_check"), Kind::VaInt(3)));
+        let Kind::CsigVa(enc, 3) = classify("_sandbox_check_by_audit_token") else { panic!("not a typed variadic") };
+        assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
+        let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
+        assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
 }

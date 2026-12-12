@@ -181,6 +181,75 @@ fn extended(r: u8, e: Ext, amt: u8) -> String {
     }
 }
 
+/// Where the x86_64 kernel maps its comm page (there is no separate read-only page).
+const COMMPAGE_X86: u64 = 0x7fff_ffe0_0000;
+/// The arm64 comm page code reaches by absolute address: `orr xd, xzr, #0xfffff0000` then `movk xd, #off`
+/// (the read-only page is at 0xfffff4000, the read-write one at 0xfffffc000).
+const COMMPAGE_ARM_BASE: u64 = 0xf_ffff_0000;
+
+/// An arm64 comm page field that translated code reads at its fixed address, as the C expression for the address of
+/// the same field in the x86_64 process. The arm64 addresses are unmapped there, and the two layouts differ, so each
+/// field is mapped by hand (the x86_64 offsets are the ones the 27.3 x86_64 kernel writes). Other constants in that
+/// range are plain numbers (ssh and WindowManager use 0xffffffffa, 0xfffffff3c as masks) and stay as they are.
+fn commpage_field(addr: u64) -> Option<String> {
+    Some(match addr {
+        // _COMM_PAGE_MEMORY_PRESSURE, uint32 at +0x30 (arm64) / +0x2c (x86_64): mds
+        0xf_ffff_c030 => format!("0x{:x}ull", COMMPAGE_X86 + 0x2c),
+        // _COMM_PAGE_ATM_DIAGNOSTIC_CONFIG, uint32 at +0x104 / +0x48: logd, diagnosticd, log
+        0xf_ffff_c104 => format!("0x{:x}ull", COMMPAGE_X86 + 0x48),
+        // read-only page +0x84, uint32: 0 on retail hardware, and xpcproxy keeps POSIX_SPAWN_DISABLE_ASLR only when it
+        // is set. x86_64 has no such field, so it reads a zero
+        0xf_ffff_4084 => "(u64)&aot_cp_zero".into(),
+        _ => return None,
+    })
+}
+
+/// After `pc`, up to the next branch or label of unit `u`, does `rd` only ever address memory with offset 0? A field
+/// address is the only thing mapped, so a displacement from it (clang shares one base between two fields: `ldr w19,
+/// [x8, #0xd4]` from 0xfffffc030) would land on whatever x86_64 keeps that far from the mapped field.
+fn plain_loads_only(p: &Program, u: usize, pc: u64, rd: u8) -> bool {
+    for k in 1..=64 {
+        let a = pc + 4 * k;
+        if p.unit_of.get(&a) != Some(&u) || p.units[u].labels.contains(&a) {
+            return true;
+        }
+        let ins = &p.insns[&a].1;
+        let mut uses = false;
+        ins.reg_uses(&mut |r| uses |= r == rd);
+        match *ins {
+            Insn::Ld { rt, rn, addr: Addr::Imm { off: 0, mode: Mode::Offset }, .. } if rn == rd => {
+                if rt == rd {
+                    return true;
+                }
+            }
+            // rd is overwritten
+            Insn::Ld { rt, .. } if rt == rd => return true,
+            _ if uses => return false,
+            _ => {}
+        }
+        if ins.is_term() {
+            return true;
+        }
+    }
+    true
+}
+
+/// `movk xd, #imm16` at `pc` in unit `u` finishing a comm page address that `orr xd, xzr, #0xfffff0000` just began (the
+/// only way clang builds one): the x86_64 address of that field instead.
+fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -> Option<String> {
+    let prev = pc.checked_sub(4)?;
+    let &(_, Insn::LogImm { sf: true, op: LogOp::Orr, rd: prd, rn: ZR, imm }) = p.insns.get(&prev)? else { return None };
+    if prd != rd || imm != COMMPAGE_ARM_BASE || p.unit_of.get(&prev) != Some(&u) || p.units[u].labels.contains(&pc) {
+        return None;
+    }
+    let field = commpage_field(COMMPAGE_ARM_BASE | imm16 as u64)?;
+    if !plain_loads_only(p, u, pc, rd) {
+        eprintln!("m27aot: warning: comm page field {:#x} at {pc:#x} is used with an offset, left unmapped", COMMPAGE_ARM_BASE | imm16 as u64);
+        return None;
+    }
+    Some(field)
+}
+
 const MEM: [&str; 5] = ["M8", "M16", "M32", "M64", "M128"];
 const UT: [&str; 5] = ["u8", "u16", "u32", "u64", "u128"];
 const ST: [&str; 4] = ["i8", "i16", "i32", "i64"];
@@ -546,6 +615,11 @@ impl<'a> Lifter<'a> {
                 }
             }
             MovW { sf, kind, rd, imm16, hw } => {
+                if sf && kind == 3 && hw == 0 {
+                    if let Some(a) = commpage_ref(self.p, u, pc, rd, imm16) {
+                        return setx(rd, &a);
+                    }
+                }
                 let sh = hw as u32 * 16;
                 let v = (imm16 as u64) << sh;
                 match kind {
@@ -1634,5 +1708,77 @@ fn hi0(q: bool, rd: u8) -> String {
         String::new()
     } else {
         format!("c->v[{rd}].d[1] = 0;")
+    }
+}
+
+#[cfg(test)]
+mod commpage_tests {
+    use super::*;
+    use crate::decode::decode;
+
+    // clang -arch arm64e: `mov x8, #0xfffff0000; movk x8, #imm; ldr w8, [x8]` (xpcproxy, mds, logd, diagnosticd, log)
+    fn orr(rd: u32) -> u32 {
+        0xb270_4fe0 | rd
+    }
+    fn movk(rd: u32, imm: u32) -> u32 {
+        0xf280_0000 | imm << 5 | rd
+    }
+    fn prog(words: &[u32], labels: &[u64]) -> Program {
+        let addrs: Vec<u64> = (0..words.len() as u64).map(|i| 0x1000_26f4 + 4 * i).collect();
+        Program {
+            insns: addrs.iter().zip(words).map(|(&a, &w)| (a, (w, decode(w)))).collect(),
+            code: vec![],
+            starts: Default::default(),
+            units: vec![Unit { id: 0, addrs: addrs.clone(), entries: vec![addrs[0]], labels: labels.iter().copied().collect() }],
+            entry_of: Default::default(),
+            unit_of: addrs.iter().map(|&a| (a, 0)).collect(),
+            resolved: Default::default(),
+            tiny: vec![],
+            data: vec![],
+        }
+    }
+    fn at(words: &[u32], labels: &[u64], k: usize) -> Option<String> {
+        let p = prog(words, labels);
+        let a = 0x1000_26f4 + 4 * k as u64;
+        match p.insns[&a].1 {
+            Insn::MovW { rd, imm16, .. } => commpage_ref(&p, 0, a, rd, imm16),
+            i => panic!("not a movw: {i:?}"),
+        }
+    }
+
+    #[test]
+    fn comm_page_fields() {
+        // the words xpcproxy has at 0x1000026f4
+        assert_eq!(decode(orr(8)), Insn::LogImm { sf: true, op: LogOp::Orr, rd: 8, rn: ZR, imm: COMMPAGE_ARM_BASE });
+        // read-only page +0x84: a zero, not the (unmapped) arm64 address 0xfffff4084
+        assert_eq!(at(&[orr(8), movk(8, 0x4084)], &[], 1).as_deref(), Some("(u64)&aot_cp_zero"));
+        // read-write page: the same fields at the x86_64 comm page's own offsets
+        assert_eq!(at(&[orr(8), movk(8, 0xc030)], &[], 1).as_deref(), Some("0x7fffffe0002cull"));
+        assert_eq!(at(&[orr(23), movk(23, 0xc104)], &[], 1).as_deref(), Some("0x7fffffe00048ull"));
+    }
+
+    #[test]
+    fn plain_constants_stay() {
+        // ssh and WindowManager build 0xffffffffa and 0xfffffff3c the same way, as masks
+        assert_eq!(at(&[orr(22), movk(22, 0xfffa)], &[], 1), None);
+        assert_eq!(at(&[orr(26), movk(26, 0xff3c)], &[], 1), None);
+        // a field this table does not know keeps its address (the runtime reports the fault)
+        assert_eq!(at(&[orr(8), movk(8, 0xc038)], &[], 1), None);
+        // another register, a word in between, a branch target on the movk, or no orr at all
+        assert_eq!(at(&[orr(8), movk(9, 0xc104)], &[], 1), None);
+        assert_eq!(at(&[orr(8), 0xd503_201f, movk(8, 0xc104)], &[], 2), None);
+        assert_eq!(at(&[orr(8), movk(8, 0xc104)], &[0x1000_26f8], 1), None);
+        assert_eq!(at(&[0xd503_201f, movk(8, 0xc104)], &[], 1), None);
+    }
+
+    #[test]
+    fn shared_base_stays() {
+        let ldr = |rt: u32, rn: u32, off: u32| 0xb940_0000 | (off / 4) << 10 | rn << 5 | rt; // ldr wt, [xn, #off]
+        // `ldr w9, [x8]` then `ldr w8, [x8]`: plain loads through the field's own address
+        assert_eq!(at(&[orr(8), movk(8, 0xc104), ldr(9, 8, 0), ldr(8, 8, 0)], &[], 1).as_deref(), Some("0x7fffffe00048ull"));
+        // clang's `ldr w19, [x8, #0xd4]` (0xfffffc030 + 0xd4 is 0xfffffc104) would read x86_64's own field at +0x100
+        assert_eq!(at(&[orr(8), movk(8, 0xc030), ldr(19, 8, 0xd4)], &[], 1), None);
+        // a later load that replaces x8 ends the check
+        assert_eq!(at(&[orr(8), movk(8, 0xc030), ldr(8, 8, 0), ldr(19, 8, 0xd4)], &[], 1).as_deref(), Some("0x7fffffe0002cull"));
     }
 }

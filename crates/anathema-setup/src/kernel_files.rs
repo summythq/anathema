@@ -46,6 +46,9 @@ const UNDEFER: [&str; 4] = [
     "com.apple.iokit.IOHIDEventDriverSafeBoot",
 ];
 
+/// OSBundleLibraries entries naming Intel platform kexts 27.3 does not ship.
+const DROP_LIB: [&str; 2] = ["com.apple.driver.AppleEFINVRAM", "com.apple.driver.AppleBusPowerController"];
+
 const DROP_PERSONALITY: [(&str, &str); 2] = [
     ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeC"),
     ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeCBPC"),
@@ -69,6 +72,8 @@ pub fn kc_config(k27_ext: &Path, kernel: &Path) -> Config {
         ],
         // these wait without a timeout for an Apple SMC whenever ACPI has an embedded controller (PNP0C09), which
         // every laptop has and no PC has an SMC for: USB never starts. the plain AppleUSBHostResources takes over.
+        // declared by apfs and IOUSBHostFamily, kexts 27.3 does not ship for x86 (not linked, no Tahoe)
+        drop_lib: DROP_LIB.iter().map(|r| s(r)).collect(),
         drop_personality: DROP_PERSONALITY.iter().map(|(b, p)| (s(b), s(p))).collect(),
         codeless: vec![s("com.apple.driver.AppleMobileFileIntegrity")],
         undefer: UNDEFER.iter().map(|r| s(r)).collect(),

@@ -24,7 +24,7 @@ hdiutil convert -quiet "$B/blank_z.dmg" -format UDRO -o "$B/blank_ro.dmg" -ov   
 rm -f "$B/blank.sparseimage" "$B/blank_z.dmg"
 scp -q "$B/blank_ro.dmg" "$M27T/udif_disk.py" "$P/debian/assemble_inst.sh" "$P/debian/vm.sh" "$DEB:$DEBDIR/"
 scp -q "$P/guest/inst.sh" "$DEB:$DEBDIR/inst.sh"
-scp -q "$WORK/payload.tar" "$DEB:$DEBDIR/payload.tar"
+head -c 9 "$WORK/payload.tar" | grep -q "^streamed " || scp -q "$WORK/payload.tar" "$DEB:$DEBDIR/payload.tar"
 ssh "$DEB" "cd $DEBDIR && python3 udif_disk.py blank_ro.dmg $NAME.blank.raw $SIZE >/dev/null && \
 	qemu-img convert -O qcow2 $NAME.blank.raw $NAME.target.qcow2 && rm -f $NAME.blank.raw blank_ro.dmg && \
 	chmod +x vm.sh assemble_inst.sh && ./assemble_inst.sh $NAME && qemu-img info $NAME.target.qcow2 | head -4"
