@@ -37,6 +37,8 @@ pub struct Config {
     pub set_true: Vec<(String, String)>,
     /// (old id, new id)
     pub rename: Vec<(String, String)>,
+    /// library ids removed from every record's OSBundleLibraries (the kext is left out of the collection)
+    pub drop_lib: Vec<String>,
     /// (bundle id, library id, version)
     pub add_lib: Vec<(String, String, String)>,
     pub codeless: Vec<String>,
@@ -172,7 +174,7 @@ pub fn link(cfg: &Config) -> Result<Output> {
     let libs_of = |bid: &str| -> Vec<String> {
         let info = &bundles[index[bid]].1.info;
         let libs = info.get("OSBundleLibraries_x86_64").or_else(|| info.get("OSBundleLibraries"));
-        let mut out: Vec<String> = libs.and_then(Value::as_dict).map(|d| d.iter().map(|(k, _)| k.clone()).collect()).unwrap_or_default();
+        let mut out: Vec<String> = libs.and_then(Value::as_dict).map(|d| d.iter().map(|(k, _)| k.clone()).filter(|k| !cfg.drop_lib.contains(k)).collect()).unwrap_or_default();
         for (ab, lib, _) in &cfg.add_lib {
             if ab == bid && !out.contains(lib) {
                 out.push(lib.clone());
@@ -488,6 +490,13 @@ pub fn link(cfg: &Config) -> Result<Output> {
                     if let Some((_, v)) = d.iter_mut().find(|(k, _)| k == key) {
                         dict_remove(dict_mut(v).with_context(|| format!("{key} in {}", e.bid))?, pn);
                     }
+                }
+            }
+        }
+        for key in ["OSBundleLibraries", "OSBundleLibraries_x86_64"] {
+            if let Some((_, v)) = d.iter_mut().find(|(k, _)| k == key) {
+                for lib in &cfg.drop_lib {
+                    dict_remove(dict_mut(v).with_context(|| format!("{key} in {}", e.bid))?, lib);
                 }
             }
         }

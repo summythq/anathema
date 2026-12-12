@@ -25,8 +25,7 @@ const UNPACKED_BYTES: u64 = 1_100_000_000;
 /// Roughly what is downloaded, for the review page.
 pub const DOWNLOAD_BYTES: u64 = KDK_TAHOE.size + KDK_27.size;
 
-const ROOTS: [&str; 9] = [
-    "com.apple.driver.AppleACPIPlatform",
+const ROOTS: [&str; 8] = [
     "com.apple.kec.corecrypto",
     "com.apple.kec.AppleEncryptedArchive",
     "com.apple.kec.XrtHostedXnu",
@@ -47,23 +46,24 @@ const UNDEFER: [&str; 4] = [
     "com.apple.iokit.IOHIDEventDriverSafeBoot",
 ];
 
-const DROP_PERSONALITY: [(&str, &str); 3] = [
+/// OSBundleLibraries entries naming Intel platform kexts 27.3 does not ship.
+const DROP_LIB: [&str; 2] = ["com.apple.driver.AppleEFINVRAM", "com.apple.driver.AppleBusPowerController"];
+
+const DROP_PERSONALITY: [(&str, &str); 2] = [
     ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeC"),
     ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeCBPC"),
-    ("com.apple.driver.AppleBusPowerController", "AppleBusPowerController"),
 ];
 
-/// The kext collection link: 27.3's own x86_64 kexts (the 27 KDK) first. The Tahoe KDK is only a
-/// fallback, for the Intel platform kexts 27.3 no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET,
-/// AppleRTC, AppleSMBIOS, AppleEFIRuntime, AppleEFINVRAM, AppleBusPowerController, hfs.encodings);
-/// see tools/m27/r273/NO_TAHOE.md.
-pub fn kc_config(tahoe_ext: &Path, k27_ext: &Path, kernel: &Path) -> Config {
+/// The kext collection link: only 27.3's own x86_64 kexts (the 27 KDK). The 9 Intel platform kexts 27.3
+/// no longer ships (AppleACPIPlatform, AppleAPIC, AppleHPET, AppleRTC, AppleSMBIOS, AppleEFIRuntime,
+/// AppleEFINVRAM, AppleBusPowerController, hfs.encodings) are not linked; see tools/m27/r273/NO_TAHOE.md.
+pub fn kc_config(k27_ext: &Path, kernel: &Path) -> Config {
     let s = |v: &str| v.to_string();
     let mut roots: Vec<String> = ROOTS.iter().map(|r| s(r)).collect();
     roots.extend(KC_ROOTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(s));
     Config {
         kernel: kernel.to_path_buf(),
-        ext: vec![k27_ext.to_path_buf(), tahoe_ext.to_path_buf()],
+        ext: vec![k27_ext.to_path_buf()],
         base: 0xffff_ff80_0200_0000,
         roots,
         strip: vec![
@@ -72,6 +72,8 @@ pub fn kc_config(tahoe_ext: &Path, k27_ext: &Path, kernel: &Path) -> Config {
         ],
         // these wait without a timeout for an Apple SMC whenever ACPI has an embedded controller (PNP0C09), which
         // every laptop has and no PC has an SMC for: USB never starts. the plain AppleUSBHostResources takes over.
+        // declared by apfs and IOUSBHostFamily, kexts 27.3 does not ship for x86 (not linked, no Tahoe)
+        drop_lib: DROP_LIB.iter().map(|r| s(r)).collect(),
         drop_personality: DROP_PERSONALITY.iter().map(|(b, p)| (s(b), s(p))).collect(),
         codeless: vec![s("com.apple.driver.AppleMobileFileIntegrity")],
         undefer: UNDEFER.iter().map(|r| s(r)).collect(),
@@ -87,7 +89,7 @@ pub fn stamp_inputs() -> String {
         text.push_str(&format!("{} {}\n", k.build, k.sha256));
     }
     text.push_str(&format!("kernel {KERNEL_SHA256}\n"));
-    text.push_str(&format!("{:?}\n", kc_config(Path::new("tahoe"), Path::new("k27"), Path::new("kernel"))));
+    text.push_str(&format!("{:?}\n", kc_config(Path::new("k27"), Path::new("kernel"))));
     text.push_str(&format!("apfs {APFS_PATCHES:?}\n"));
     text.push_str(&format!("linker-source {}\n", env!("ANATHEMA_LINKER_SOURCE")));
     text.push_str(env!("CARGO_PKG_VERSION"));
@@ -220,7 +222,7 @@ pub fn prepare_with(
     progress(0.85, "Linking the kext collection");
     let ext = |root: &Path| root.join("System").join("Library").join("Extensions");
     log(apfs_no_aks_wait(&ext(&k27))?);
-    let linked = link(&kc_config(&ext(&tahoe), &ext(&k27), &kernel_path)).map_err(|e| format!("linking the kexts: {e:#}"))?;
+    let linked = link(&kc_config(&ext(&k27), &kernel_path)).map_err(|e| format!("linking the kexts: {e:#}"))?;
     for line in &linked.report.lines {
         log(line.clone());
     }

@@ -26,3 +26,10 @@ System/Library/PrivateFrameworks/CoreParsec.framework/parsecd
 usr/libexec/init_featureflags
 # NO_TAHOE 8: ControlCenter; fix273cc (5 imports 27.3 dropped, remapped in the Tahoe binary) gone
 System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+# NO_TAHOE 9-11: Spotlight (panel when IntelligenceFlow/Campo is off) and say were Tahoe stand-ins; Siri AI (the Campo
+# panel) was dropped (arm-only). See ../HANDOFF-spotlight.md. dasd is 27.3's own universal x86 code already.
+System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight
+usr/bin/say
+System/Applications/Siri AI.app/Contents/MacOS/Siri AI
+# NO_TAHOE 12: mdmclient (daemon and agent)
+usr/libexec/mdmclient

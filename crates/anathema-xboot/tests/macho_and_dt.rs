@@ -268,7 +268,7 @@ fn serializes_device_tree_nodes_and_guids() {
     let root = parse_dt_node(&dt, &mut dt_off);
     assert_eq!(dt_off, dt.len());
     assert_eq!(root.props[0], ("name".into(), b"device-tree\0".to_vec()));
-    assert_eq!(root.children.len(), 3);
+    assert_eq!(root.children.len(), 5);
     // chosen -> memory-map
     assert_eq!(root.children[0].props[0], ("name".into(), b"chosen\0".to_vec()));
     assert_eq!(root.children[0].props[1], ("random-seed".into(), seed.to_vec()));
@@ -315,4 +315,20 @@ fn chosen_carries_the_boot_uuid_from_the_boot_args() {
     assert!(chosen
         .props
         .contains(&("boot-uuid".into(), b"EC448544-7214-4858-BDD5-5065010092B7\0".to_vec())));
+}
+
+// 27.3's Image4 kext (which its apfs links against) panics at boot without these nodes
+#[test]
+fn device_tree_has_the_nodes_image4_looks_up() {
+    let dt = build_device_tree(&[0u8; 64], &[0u8; 16], &[], None, 100_000_000);
+    let mut off = 0;
+    let root = parse_dt_node(&dt, &mut off);
+    let named = |n: &ParsedDtNode, name: &str| {
+        let z = [name.as_bytes(), b"\0"].concat();
+        n.children.iter().position(|c| c.props.contains(&("name".into(), z.clone())))
+    };
+    assert!(named(&root, "product").is_some());
+    assert!(named(&root, "defaults").is_some());
+    let chosen = &root.children[named(&root, "chosen").unwrap()];
+    assert!(named(chosen, "manifest-properties").is_some());
 }

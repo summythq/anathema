@@ -74,11 +74,9 @@ fn applies_like_apply_sh() {
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64.03", b"stock cache");
     fs::create_dir_all(tree.join("Library")).unwrap();
 
-    for b in ["WindowServer", "logind", "diskarbitrationd", "ControlCenter", "nsurlsessiond", "parsecd", "rapportd"] {
-        put(&pay, &format!("bin/{b}"), b.as_bytes());
-    }
     put(&pay, "cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched");
-    put(&pay, "aot/list.tsv", b"usr/local/aot/foo\tfoo.x86\r\n\n");
+    put(&pay, "aot/list.tsv", b"usr/local/aot/foo\tfoo.x86\r\nusr/libexec/init_featureflags\tinit_featureflags.x86\n\n");
+    put(&pay, "aot/init_featureflags.x86", b"aot 27.3");
     put(&pay, "aot/foo.x86", b"aot");
     put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
     put(&pay, "creds/user", b"alice\n");
@@ -89,6 +87,14 @@ fn applies_like_apply_sh() {
     put(&ds, "users/_www.plist", &bin(&dict(vec![("name", strs(&["_www"])), ("uid", strs(&["70"]))])));
     put(&ds, "users/helper.plist", &bin(&dict(vec![("name", strs(&["helper"])), ("uid", strs(&["501"]))])));
     put(&ds, "groups/staff.plist", &bin(&dict(vec![("name", strs(&["staff"]))])));
+    // The 27.3 root tar has dslocal's Default as 0600 and some binaries as 0111: the host user must still get in.
+    put(&tree, "usr/sbin/visudo", b"x");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tree.join("usr/sbin/visudo"), fs::Permissions::from_mode(0o111)).unwrap();
+        fs::set_permissions(tree.join(nd), fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     let base = work.join("base.jsonl");
     fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
@@ -121,7 +127,7 @@ fn applies_like_apply_sh() {
     // user record
     let (v, b) = load(&tree.join(format!("{nd}/users/alice.plist")));
     assert!(b);
-    assert_eq!(keys(&v), ["generateduid", "name", "uid", "gid", "shell", "realname", "home", "ShadowHashData", "authentication_authority", "passwd"]);
+    assert_eq!(keys(&v), ["generateduid", "name", "uid", "gid", "shell", "realname", "home", "accountPolicyData", "ShadowHashData", "authentication_authority", "passwd"]);
     let shd = v.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap();
     assert_eq!(shd[0].as_data().unwrap(), &[1, 2, 3, 4]);
     assert_eq!(names(&v, "uid"), ["501"]);
@@ -140,7 +146,8 @@ fn applies_like_apply_sh() {
     assert!(names(&v, "groupmembers").is_empty());
 
     // other outputs
-    assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.real")).unwrap(), b"stock");
+    // the aot step installs the 27.3 build first, then fix273c moves it to .real behind the wrapper
+    assert_eq!(fs::read(tree.join("usr/libexec/init_featureflags.real")).unwrap(), b"aot 27.3");
     assert!(fs::read_to_string(tree.join("usr/libexec/init_featureflags")).unwrap().ends_with("exit 0\n"));
     assert_eq!(fs::read(tree.join("usr/local/aot/foo")).unwrap(), b"aot");
     assert!(tree.join("System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist").exists());
@@ -168,7 +175,12 @@ fn applies_like_apply_sh() {
     sorted.sort();
     assert_eq!(order, sorted);
     let n = format!("/{nd}");
-    assert_eq!(m[&n], (0, 0, 0o700));
+    #[cfg(unix)]
+    {
+        // the real modes survive the host's u+rwx opening up
+        assert_eq!(m[&n], (0, 0, 0o600));
+        assert_eq!(m["/usr/sbin/visudo"], (0, 0, 0o111));
+    }
     assert_eq!(m[&format!("{n}/users/alice.plist")], (0, 0, 0o600));
     assert_eq!(m["/Users/alice"], (501, 20, 0o755));
     assert_eq!(m["/Users/alice/Library/Containers"], (501, 20, 0o700));

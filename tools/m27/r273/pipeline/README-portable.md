@@ -1,100 +1,3 @@
-# Getting the macOS 27.3 inputs without a Mac (`anathema-media m27-extract`)
-
-Steps 10-40 read three trees off the build Mac's own disk. `m27-extract` produces the same trees from Apple's
-public downloads on any OS, in pure Rust (crate `crates/anathema-media`, no Apple tools, no `hdiutil`).
-
-| input (Mac flow) | used by | InstallAssistant.pkg (26C5056a) | IPSW (`UniversalMac_*_Restore.ipsw`) |
-|---|---|---|---|
-| `/System`, `/usr`, `/bin`, `/sbin` + Data template `/System/Library/Templates/Data` | `build_root.py` (30) | `AssetData/payloadv2/payload.000`..`027` (8.4 GB) + `links.txt` | BuildManifest `OS` (`*.dmg.aea`, 11 GB) |
-| Rosetta cryptex `/System/Volumes/Preboot/Cryptexes/Rosetta` (x86_64 dyld cache) | `gen_cache.py` `CACHE_SRC` (50), `20-exports.sh` | `image_patches/cryptex-system-rosetta` (4.45 GB) | `Cryptex1,RosettaOS` (plain dmg, deflated in the zip) |
-| OS cryptex `/System/Volumes/Preboot/Cryptexes/OS` (arm64e dyld cache) | `20-exports.sh`, m27aot inputs in `40-aot.sh` | `image_patches/cryptex-system-arm64e` (1.56 GB) | `Cryptex1,SystemOS` (`*.dmg.aea`; 2 variants, the majority one is picked) |
-
-The InstallAssistant is the `pkg` (xar) > `SharedSupport.dmg` (UDIF) > HFS+ > `com_apple_MobileAsset_MacSoftwareUpdate/<sha1>.zip`
-chain. All the members above are *stored* in that zip, so they are read with HTTP range requests: nothing is downloaded
-except what is decoded (14.4 GB of the 18.75 GB pkg for all three parts, the rest is firmware, kernels, BaseSystem).
-
-## Which source for which build
-
-- **26C5056a** (27.3 beta, what `gen_cache.py`'s patch offsets are written for): only the InstallAssistant, from Apple's
-  public seed catalog (product 142-68308, no login; `fetch_apple.py 26C5056a --license-only` finds it and shows the
-  license). There is no IPSW for it.
-- **26C60** (this Mac): in no public catalog and no public IPSW (Apple's IPSW feed ends at 27.2.1 26B131 on 2026-12-10).
-- Later 27.x releases: the IPSW from Apple's feed works with the code path that needs no new codecs; the
-  InstallAssistant works too.
-
-## Usage
-
-```
-anathema-media m27-extract <InstallAssistant.pkg | SharedSupport.dmg | Install macOS.app | URL> --out DIR \
-    [--parts system,cryptex-os,cryptex-rosetta] [--work DIR] [--filter PREFIX,...] [--keep-going 1]
-anathema-media m27-extract <ipsw | URL> --out DIR [--parts ...] [--work DIR] [--systemos MEMBER] [--plan 1]
-anathema-media m27-extract <raw APFS image | .dmg.aea> --as system|cryptex-os|cryptex-rosetta --out DIR
-```
-
-Output: `DIR/system/`, `DIR/cryptex-os/`, `DIR/cryptex-rosetta/` (plain trees, file modes and mtimes set, hard links
-and symlinks made where the OS allows), one `DIR/<part>.tsv` per part
-(`path type mode uid gid flags size sha256 target xattrs`; type `d`/`f`/`l`/`h`, `h` = hard link to `target`) and
-`DIR/m27-extract.json` (build, version, members, counts). Ownership is NOT applied to the files (no root needed):
-consumers take uid/gid/flags from the TSV. `--work` holds the intermediate cryptex images (7.9 GB + 2.9 GB);
-a `<file>.done` marker makes reruns reuse them. Disk: the system tree is 21.8 GB, rosetta ~12 GB, OS ~6 GB.
-
-## Formats and what decodes them
-
-| format | where | module |
-|---|---|---|
-| xar, UDIF (stored runs streamed, zlib/lzfse chunks), HFS+ | pkg > dmg > volume | `kdk::{xar,udif,hfs}` |
-| zip (zip64, stored/deflate) | asset zip, IPSW | `zip` |
-| `pbzm`: pbzx framing with LZRAVEN blocks (`2B 00 CA EC`) | every macOS 27 payload and patch stream | `kdk::pbzx`, `lzraven` |
-| LZRAVEN (`COMPRESSION_LZRAVEN`, new in macOS 27, Apple enum 0xD05; the payload also decodes as 0xd01) | | `lzraven` (port of liblzraven, 0BSD) |
-| Apple Archive `YAA1` + `links.txt` hard links | system payload | `aa`, `m27::write_aa_tree` |
-| RIDIFF10 full image patch | cryptex patches | `ridiff` (format notes in the module docs) |
-| LZBITMAP encoder (cryptex files are decmpfs type 14) | re-encoding the patch's forks | `ridiff::lzbitmap` / libcompression 0x702 on macOS |
-| AEA (keys from Apple's public key server) | IPSW `.dmg.aea` | `aea` |
-| APFS (snapshots, decmpfs incl. type 9, sealed volumes) | cryptex and OS images | `apfs` |
-
-Notes:
-- The RIDIFF10 patch carries the cryptex files *uncompressed* and only the chunk-size table of Apple's compressed
-  forks, so building the APFS image means LZBITMAP-encoding every 64 KiB chunk again. On macOS libcompression is used
-  (66 s for rosetta, Apple's bytes for all but 4 of 306,333 chunks); elsewhere a portable encoder (~17 min on 11
-  cores, chunks repacked within each fork's allocation). Either way the image is not bit-identical to Apple's, but
-  the APFS seal covers the decoded contents and verifies, and the extracted files are what matters.
-- `cryptex-system-arm64e.x1` (newer chips) is a patch against `cryptex-system-arm64e`: not applied (baseline patches
-  are rejected with a clear error); the plain arm64e cryptex is the one used.
-- No content digests exist in the system payload; integrity there comes from entry/length checks and from the counts in
-  `fixup.manifest` (files, symlinks, hard links match exactly).
-
-## Verification done (2026-12-10, this Mac = 27.3 26C60)
-
-- Cryptexes from this Mac's own raw images (`/System/Volumes/Preboot/<uuid>/cryptex1/current/{rosetta,os}.dmg`, the
-  same images an IPSW carries): Rosetta 8071 entries, every path and every file's sha256 (6600 files) identical to the
-  mounted cryptex; OS cryptex 8173 entries, path list identical, 384 sampled files incl. all of `System/Library/dyld`
-  identical; symlink targets, modes and uid/gid (200-entry samples) identical.
-- 26C5056a system volume from the installer URL (streamed, 262 s): 526,034 entries; 525,347 of this Mac's 543,244
-  `/System /usr /bin /sbin` paths present (the missing ones are on-device `AssetsV2`, installed software); on a
-  filtered sample (Dock, Finder, Templates/Data, dyld) 93.9% of files byte-identical to 26C60, the rest are the
-  binaries that changed between the builds; uid/gid identical.
-- 26C5056a Rosetta cryptex from the patch: APFS checksums of all metadata objects, the whole seal (19,099 hashed
-  nodes, root hash) and the sealed data hashes of 5,798 files verify; the x86_64 dyld caches are byte-identical to the
-  26C5056a caches the Mac pipeline used (`work/cache-26C5056a-built`) outside `gen_cache.py`'s patch sites and the
-  re-signed code signature, and hold the original bytes at every patch site.
-- End to end from the installer URL with `m27-extract` (macOS, libcompression encoder): Rosetta cryptex ~5 min
-  (4720 files, 1916 hard links, 0 failed; `dyld_shared_cache_x86_64.01` byte-identical to the built cache up to its
-  code signature), OS cryptex 149 s (4792 files, 0 failed, `dyld_shared_cache_arm64e.map` present), peak memory 3.2 GB.
-
-## Not done yet
-
-- The pipeline scripts still read `/System/...` paths. Wiring: `build_root.py` (`ROSETTA`, `TEMPLATE`, the system
-  root) and `gen_cache.py` (`CACHE_SRC`) need to point at `DIR/...` and take uid/gid from `DIR/<part>.tsv`;
-  `20-exports.sh`/`40-aot.sh` need the arm64e cache path from `DIR/cryptex-os`.
-- Portable LZBITMAP re-encode is slow (17 min). Faster: skip building the image and write cryptex files straight
-  from the patch's literal stream (fork table -> inode mapping), since the files are what the pipeline needs.
-- IPSW `.aea` and deflated members were exercised only through `--plan` (stored members and local images ran).
-- Peak memory is ~3 GB on a cryptex part (the APFS block cache is unbounded and the patch applier batches per
-  thread); worth capping for 8 GB PCs.
-- Not yet run on Linux or Windows. Everything is pure Rust and the non-macOS encoder path type-checks for
-  `x86_64-pc-windows-msvc`, but symlinks and hard links on Windows need Developer Mode or admin, and NTFS is
-  case-insensitive like the APFS source.
-
 # Portable steps 60 and 70 (Linux build host, WSL2 later, no Apple tools)
 
 Steps 60-target and 70-stick use `hdiutil`, `diskutil`, `plutil`, `xcrun`, BSD `md5 -q` / `stat -f` and an Xcode build
@@ -208,44 +111,76 @@ third byte layout, so it will not match the Mac's old file either. Needs a VM bo
    before anything after it could be parsed, but diag.sh's reader is unseen).
 6. Boot the stick built on Linux (the reordered xkc.bin plist) against the installed target.
 
-## APFS image writer (no Mac needed for the target disk)
+## root-apply: step 80 on the host (no VM)
 
-`anathema-media apfs-mkimage` writes the r273 target disk from a directory tree and an ownership manifest, in pure
-Rust, on Linux or Windows. It replaces `diskutil eraseDisk APFS M27 GPT` plus a copy in the install helper. Format
-details and limits are in `crates/anathema-media/APFS-WRITER.md`.
+`anathema-media root-apply` (crate `crates/anathema-rootapply`) does on an extracted root tree what
+`guest/apply.sh` and the user part of `guest/inst.sh` do inside the helper VM: dslocal users and groups (the login
+user, admin membership, ShadowHashData from the payload creds), launchd `disabled.plist` and `disabled.501.plist`,
+the defaults/PlistBuddy edits, the aot list (`list.tsv`), the patched binaries with their modes and owners, and the
+wallpaper index. It runs as an ordinary user on Linux, macOS or Windows and handles binary and XML plists.
 
-```
-anathema-media apfs-mkimage TREE MANIFEST OUT.img --uuid UUID [--size 34G] [--name M27]
-```
+    anathema-media root-apply <TREE> <PAYLOAD> --manifest apply.jsonl \
+        [--base-manifest base.jsonl] [--dslocal-src DIR] [--move-cache]
 
-- The output is a GPT disk with one Apple_APFS partition at 1 MiB, holding one case-insensitive volume named `M27`
-  (role none), the same shape `diskutil eraseDisk` makes. `--container-only 1` writes a bare container instead.
-- `--uuid` is the volume UUID. Pass the same value as `boot-uuid=` in the stick's `xargs.txt`. The command prints it on
-  stdout, so a random one can be captured with `UUID=$(anathema-media apfs-mkimage ...)`.
-- The manifest is JSON lines (`{"path","uid","gid","mode","flags"}`, plus optional type, link target, rdev, times and
-  base64 xattrs) or TSV `path<TAB>uid<TAB>gid<TAB>octal-mode`. Later lines win. Files with no manifest line get
-  root:wheel and the tree's mode. The tar manifest from the host-patch step is a valid base manifest.
-- A tree extracted on Linux loses BSD flags and xattrs. Put them in the manifest (`fl`, `x`), or extract with
-  `anathema-media apfs-export IMG TREE TREE.jsonl`, which writes a manifest with everything the reader sees.
+- `TREE`: the main, overlay and signed root tars extracted in that order. `PAYLOAD`: the extracted payload tar.
+- `--base-manifest`: owners and modes from the root tars' headers (`portable/rootapply-verify/tar_manifest.py`). Without
+  it, files root-apply did not touch are assumed root:wheel.
+- `--dslocal-src`: a dslocal `Default` directory to copy users/groups from first (what inst.sh copies from the helper).
+  An unreadable directory, or one with no records, is an error.
+- Entries the host user cannot enter or read (the 27.3 tar has dslocal `Default` at 0600, `usr/sbin/visudo` at 0111)
+  are opened up on the host first. Their real modes go to the manifest, so the APFS writer restores them.
 
-### How it was checked against the fix273 target (debian, 2026-12-10)
+### Ownership manifest
 
-1. `qemu-img convert -O raw fix273.target.qcow2 fix273.raw`, then
-   `anathema-media apfs-export fix273.raw tree tree.jsonl`: 187196 dirs, 254442 files, 17647 symlinks, 28.8 GB in
-   34 min.
-2. `anathema-media apfs-mkimage tree tree.jsonl apfsw.img --uuid 117AD55B-698C-4DC9-BD99-2B66D567A99E`
-   (the fix273 boot-uuid, so the fix273 stick is reused unchanged): 459285 inodes, 28.79 GB, 47 min, under
-   `ionice -c2 -n7 nice` with `TMPDIR=/mnt/MediaLibrary/m27pipe/tmp`.
-3. `qemu-img create -f qcow2 -b $PWD/tmp/apfsw/apfsw.img -F raw apfsw.target.qcow2`,
-   `cp fix273.stick.img apfsw.stick.img`, `./vm.sh boot apfsw 1500`.
+The host cannot chown to root, so owners and modes go to a JSON-lines file that the APFS image writer applies:
 
-Result: the kernel logs `rooting via boot-uuid` and `AppleFileSystemDriver: publishing boot-uuid-media=disk2s1 (M27)`,
-loginwindow starts, and the run ends on the full Finder desktop with the menu bar and Dock (`shots/apfsw-boot/end.png`,
-same as `shots/fix273-boot/end.png`). The APFS messages in the serial log (no keybag, no root snapshot, no root hash)
-are the same six lines the fix273 boot prints, since neither volume is sealed. The first run, right after a host reboot,
-was still on the black screen before WindowServer when the 900 s limit hit. The second run reached the desktop at
-about 17.5 min against about 9 min for fix273, with another VM's run just before it. Use a 1500 s limit for this test.
+- One object per line: `{"path":"/System/Library/LaunchDaemons/x.plist","uid":0,"gid":0,"mode":420,"flags":0}`.
+- `path` is absolute inside the volume ("/" is the volume root), with no trailing slash, and is the real path
+  (`/private/var/db/...`, never `/var/db/...`).
+- `mode` holds the permission bits only (`st_mode & 0o7777`, including setuid, setgid and sticky), in decimal. The file
+  type comes from the tree. `flags` holds BSD `st_flags` and is 0 in practice.
+- Later lines win for the same path, so `cat base.jsonl apply.jsonl` is the full picture. Readers ignore unknown keys
+  and lines for paths that are not in the tree (root-apply moves files, e.g. `x.plist` to `x.plist.off`).
+- A path in no manifest is uid 0, gid 0, with its mode from the tree.
+- root-apply writes one line for every path it created, wrote, moved (whole moved subtree), chmodded, chowned or had
+  to open up.
 
-Also checked: `fsck_apfs -n` on macOS and linux-apfs `apfsck` pass on a 512 MB test image (3007 files, multi-level
-trees, hardlinks, a 64 MiB sparse file, a 50 KB resource fork, a fifo, a device node, SF_RESTRICTED), and an
-`apfs-export` of that image matches the source tree and manifest entry by entry.
+### Verification against the real apply.sh
+
+`portable/rootapply-verify/verify_all.sh` (run on the Linux box, one VM at a time) does this:
+
+1. It freezes copies of the payload and root tars once they have stopped changing.
+2. It runs the real `inst.sh` and `apply.sh` in the helper VM on a blank target. A `vd()` hook (`dump.sh`) writes a
+   stat listing of the target, a tar of every path apply.sh touches, and the helper's dslocal to a marked raw disk.
+3. It extracts the same tars on the host and runs root-apply with `--dslocal-src` set to the helper's dslocal.
+4. It compares the two results. `compare_tar.py` covers type, owner, mode, link target and plist values, with random
+   UUIDs and the record's creationTime normalized. `compare.py` covers the full stat listing.
+
+`HOST_ONLY=1` skips the VM and reuses the last guest dump. The blank target is a 36507222016-byte disk with an
+empty APFS volume "M27", made once with hdiutil as in 60-target.sh. Each run uses a fresh qcow2 overlay on top of it.
+
+Result on 2026-12-11 (no-tahoe payload, 1278 touched paths, 208618 paths in all):
+
+- Every plist, dslocal record, owner and mode is equal.
+- What remains is expected:
+  - Key order inside some binary plists differs, because PlistBuddy and defaults reorder keys. Sizes then differ by a
+    few bytes. launchd and opendirectoryd read these files as dictionaries, so the order does not matter.
+  - `/.TemporaryItems`, which the guest creates when it mounts the volume.
+- Not checked yet: file contents by hash. The helper has no `shasum`, so `dump.sh` now uses `/sbin/md5 -r`, which has
+  not had a guest run yet.
+
+### Finding: erasing the target in the helper fails
+
+`diskutil eraseDisk` inside the helper fails on every attempt with `Error: -69877: Couldn't open device` (this answers
+item 1 of "To test in the VM later"). The helper can install onto a target that already has a blank APFS volume
+"M27". Host-side APFS writing replaces this step entirely.
+
+### Not ported: `usb/fix-usb/pay/apply.sh`
+
+This file carries the same disable lists as `guest/apply.sh`, plus some stick-only additions:
+
+- the M27Installer bits
+- `com.apple.DiskArbitrationAgent` in `disabled.501.plist`
+
+Its `disabled.plist` also lacks `modelmanagerd`. root-apply follows `guest/apply.sh` (the installed system). A stick
+build would need those additions behind a flag.

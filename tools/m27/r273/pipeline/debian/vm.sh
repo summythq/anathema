@@ -3,7 +3,8 @@
 #   vm.sh inst NAME   boot the install helper with NAME.inst.img + NAME.target.qcow2 (writable), wait for
 #                     "inst: DONE" on the serial console, stop the VM
 #   vm.sh boot NAME [SECS]  boot NAME.stick.img + NAME.target.qcow2 (snapshot=on: the target is never modified),
-#                     screenshot every 20 s into shots/NAME-boot/, stop after SECS (default 900)
+#                     screenshot every 20 s into shots/NAME-boot/, stop after SECS (default 900).
+#                     WAKE=1 sends a shift key before each shot, so display sleep is not mistaken for a black desktop
 # Needs: qemu-system-x86_64, OVMF (/usr/share/OVMF), socat, pnmtopng; the install helper images
 # $HELPER/stick_inst.img and $HELPER/ws_inst.img (default HELPER=~/m27).
 set -euo pipefail
@@ -51,6 +52,7 @@ else
 	Q=$!
 	end=$((SECONDS + SECS)); i=0
 	while [ $SECONDS -lt $end ] && kill -0 $Q 2>/dev/null; do
+		[ -z "${WAKE:-}" ] || mon sendkey shift   # wake a sleeping display
 		sleep 20; shot "$D/$(printf %03d $i).png"; i=$((i + 1))
 	done
 	shot "$D/end.png"

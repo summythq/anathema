@@ -135,9 +135,13 @@ pub fn run(args: &[String]) -> Result<()> {
         dslocal: o.dslocal.clone(),
         move_cache: o.move_cache,
     };
+    let opened = a.t.open_up()?;
+    if opened > 0 {
+        println!("opened up {opened} paths on the host (u+rwx dirs, u+rw files; real modes stay in the manifest)");
+    }
     a.go()?;
     let n = a.t.write_manifest(&o.manifest)?;
-    eprintln!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
+    println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
     Ok(())
 }
 
@@ -155,7 +159,7 @@ struct Applier {
 }
 
 fn say(s: &str) {
-    eprintln!("{s}");
+    println!("{s}");
 }
 
 fn rel(p: &str) -> &str {
@@ -296,24 +300,34 @@ impl Applier {
 
         say("== fix273b: system users and groups from the helper's dslocal");
         if let Some(s) = self.dslocal.clone() {
-            let mut dirs: Vec<String> = fs::read_dir(&s)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            // Unreadable source entries are hard errors: a silent skip would leave the target without system users.
+            let ctx = |p: &Path| format!("--dslocal-src: cannot read {}", p.display());
+            let mut dirs: Vec<String> = Vec::new();
+            for e in fs::read_dir(&s).with_context(|| ctx(&s))? {
+                dirs.push(e.with_context(|| ctx(&s))?.file_name().to_string_lossy().into_owned());
+            }
             dirs.sort();
+            let mut total = 0;
             for d in dirs {
-                if !s.join(&d).is_dir() {
+                if !fs::metadata(s.join(&d)).with_context(|| ctx(&s.join(&d)))?.is_dir() {
                     continue;
                 }
                 let nd = join(&n, &d);
                 self.t.mkdir_p(&nd)?;
-                let mut files: Vec<String> = fs::read_dir(s.join(&d))?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                let mut files: Vec<String> = Vec::new();
+                for e in fs::read_dir(s.join(&d)).with_context(|| ctx(&s.join(&d)))? {
+                    files.push(e.with_context(|| ctx(&s.join(&d)))?.file_name().to_string_lossy().into_owned());
+                }
                 files.sort();
                 let mut count = 0;
                 for b in files {
                     let f = s.join(&d).join(&b);
-                    if b.starts_with('.') || !b.ends_with(".plist") || !f.is_file() {
+                    if b.starts_with('.') || !b.ends_with(".plist") || !fs::metadata(&f).with_context(|| ctx(&f))?.is_file() {
                         continue;
                     }
                     let dst = join(&nd, &b);
                     if self.t.is_file(&dst) {
+                        total += 1; // already there (a re-run): the source was readable
                         continue;
                     }
                     if d == "users" {
@@ -335,7 +349,11 @@ impl Applier {
                     })?;
                     count += 1;
                 }
+                total += count;
                 say(&format!("dslocal {d}: +{count}"));
+            }
+            if total == 0 {
+                bail!("--dslocal-src {}: no records copied (wrong directory? it should hold users/ and groups/)", s.display());
             }
         }
         let g = format!("{n}/groups/admin.plist");
@@ -372,6 +390,18 @@ impl Applier {
             let bytes = pl::dump(&Value::Dictionary(d), true)?;
             self.t.write_bytes(&p, &bytes, 0o644, 0, None)?;
         }
+        // opendirectoryd stamps a new record with accountPolicyData {creationTime}; keep an existing one
+        let mut pol = Dictionary::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        pol.insert("creationTime".to_string(), Value::Real(now));
+        let pol = pl::dump(&Value::Dictionary(pol), false)?;
+        self.edit(&p, |d| {
+            if d.get("accountPolicyData").is_some() {
+                return false;
+            }
+            d.insert("accountPolicyData".to_string(), Value::Array(vec![Value::Data(pol.clone())]));
+            true
+        })?;
         self.t.chown(&p, 0, 0);
         self.t.chmod(&p, 0o600);
         if self.t.is_file(&g) {
@@ -474,8 +504,8 @@ impl Applier {
         self.t.chmod(&format!("{cd}.plist"), 0o644);
         self.t.chown(&format!("{cd}.plist"), 0, 0);
 
-        // Without .AppleSetupDone, WindowServer lets windows order in before login (WSRunningMacBuddy). loginwindow
-        // ignores the missing file when a local user exists, so this does not bring up Setup Assistant.
+        // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
+        // loginwindow still finds the local user, so no Setup Assistant runs
         say("== fix56: no .AppleSetupDone, no /System/Installation");
         if self.t.rmdir("/System/Installation") {
             say("removed System/Installation");
@@ -503,9 +533,9 @@ impl Applier {
         say("== fix67: Installer Progress off");
         self.off(&format!("{ld}/com.apple.InstallerProgress.plist"))?;
 
-        // installed systems ask for the password; only a test payload carries kcpassword
+        // installed systems stop at the login window; autologin is only for test VMs (--test-autologin)
         if pay.join("creds/kcpassword").is_file() {
-            say("== fix89: autologin (test machines only)");
+            say("== fix89: autologin (test VM)");
             self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
             self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
         }
@@ -568,6 +598,7 @@ impl Applier {
         }
 
         say("== fix273c: init_featureflags: run the 27.3 build, exit 0");
+        // after the aot step, which installs the 27.3 build at this path; `mv -f` replaces an existing .real
         let f = "/usr/libexec/init_featureflags";
         if self.t.lexists(f) {
             self.t.mv(f, &format!("{f}.real"))?;

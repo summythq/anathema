@@ -13,7 +13,6 @@ python3 ~/xtools/kcbuild.py --kernel ~/anathema-work/x86k/kernel \
   --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
-  --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
