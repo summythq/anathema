@@ -104,6 +104,8 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
+# only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
+# not linked at all (NO_TAHOE.md).
 # M27_HDA=1 (experimental, off by default): onboard audio through Anathema's own HDA driver (kext/AnathemaHDA,
 # analog outputs only, 48 kHz 16-bit stereo). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
 if [ "${M27_HDA:-0}" = 1 ]; then
@@ -185,6 +187,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
+  --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
   com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }

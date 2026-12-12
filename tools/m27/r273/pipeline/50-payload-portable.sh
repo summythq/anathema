@@ -16,9 +16,7 @@ rm -rf "${D:?}/creds"; mkdir -p "$D/creds"
 cp "$WORK/credentials/user" "$WORK/credentials/shd.b64" "$WORK/credentials/kcpassword" "$D/creds/"
 log "payload: dyld caches"
 [ -f "$D/cache/.done" ] || { rm -rf "${D:?}/cache"; python3 "$P/gen_cache.py" "$D/cache" "$SRC_ROOT/System/Volumes/Preboot/Cryptexes/Rosetta" >&2; : > "$D/cache/.done"; }
-log "payload: stand-in fixes"
-rm -rf "${D:?}/bin"; python3 "$P/gen_standin_fixes.py" "$WORK/tahoe_x86" "$D/bin" >&2
-rm -f "$D/bin/WindowServer.ents"
+rm -rf "${D:?}/bin"  # no Tahoe stand-ins any more: every binary comes from m27aot (../NO_TAHOE.md)
 log "payload: aot builds"
 rm -rf "${D:?}/aot"; mkdir -p "$D/aot"
 cut -f2 "$WORK/aot/list.tsv" | while read -r f; do cp "$WORK/aot/$f" "$D/aot/"; done

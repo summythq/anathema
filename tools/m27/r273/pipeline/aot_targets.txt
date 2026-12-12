@@ -1,0 +1,1025 @@
+# The 27.3 arm64e binaries recompiled to x86_64 by m27aot (40-aot.sh, 40-aot-portable.sh), one root-relative path
+# per line. build_root.py, build_overlay.py and build_signed.py put no Tahoe stand-in at these paths: guest/apply.sh
+# installs the m27aot build there. Converting a stand-in (../NO_TAHOE.md) means adding its path here.
+System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
+System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents
+System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager
+System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
+# NO_TAHOE 1: the WindowServer launcher (main() -> SLXServer; SkyLight itself is the Rosetta x86 cache's). 27.3's own
+# __info_plist already lists the BKTouch services fix21 added to the Tahoe one.
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
+# NO_TAHOE 2: logind; fix74 (27 session entitlements on the Tahoe binary) gone, the build carries 27.3's own
+System/Library/CoreServices/logind
+# NO_TAHOE 3: diskarbitrationd; fix88 (27-ordered MIG routine table patched into the Tahoe binary) gone, 27.3's has it
+usr/libexec/diskarbitrationd
+# NO_TAHOE 4: nsurlsessiond; fix273ns (5 NSURLSessionConfiguration selectors 27.3 removed, sent as nil) gone
+usr/libexec/nsurlsessiond
+# NO_TAHOE 5: rapportd; fix273rp (reply-block arity cave at 3 call sites) gone
+usr/libexec/rapportd
+# NO_TAHOE 6: parsecd; fix273pc (DeviceContextUtil Swift import remap) gone
+System/Library/PrivateFrameworks/CoreParsec.framework/parsecd
+# NO_TAHOE 7: init_featureflags; fix273c's exit-0 wrapper stays, around the 27.3 build
+usr/libexec/init_featureflags
+# NO_TAHOE 8: ControlCenter; fix273cc (5 imports 27.3 dropped, remapped in the Tahoe binary) gone
+System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+# NO_TAHOE 9-11: Spotlight (panel when IntelligenceFlow/Campo is off) and say were Tahoe stand-ins; Siri AI (the Campo
+# panel) was dropped (arm-only). See ../HANDOFF-spotlight.md. dasd is 27.3's own universal x86 code already.
+System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight
+usr/bin/say
+System/Applications/Siri AI.app/Contents/MacOS/Siri AI
+# NO_TAHOE 12: mdmclient (daemon and agent)
+usr/libexec/mdmclient
+# NO_TAHOE 13: every remaining stand-in that m27aot builds (no_tahoe_inventory.tsv, aot_status ok)
+System/Library/CoreServices/Automator Application Stub.app/Contents/MacOS/Automator Application Stub
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.autohotspot.bundle/Contents/MacOS/com.apple.wifi.usernotifications.autohotspot
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.diagnostics.bundle/Contents/MacOS/com.apple.wifi.usernotifications.diagnostics
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.join.bundle/Contents/MacOS/com.apple.wifi.usernotifications.join
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.recommend.bundle/Contents/MacOS/com.apple.wifi.usernotifications.recommend
+System/Library/UserNotifications/Bundles/com.apple.universalcontrol.notifications.displays-preferences.bundle/Contents/MacOS/com.apple.universalcontrol.notifications.displays-preferences
+System/Applications/Books.app/Contents/Frameworks/BooksAll.framework/Versions/A/BooksAll
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/5_RequestCertificate.bundle/Contents/MacOS/5_RequestCertificate
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/1_CreateCertificateSelf.bundle/Contents/MacOS/1_CreateCertificateSelf
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/3_CreateAndConfigure.bundle/Contents/MacOS/3_CreateAndConfigure
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/4_CreateCertificateOther.bundle/Contents/MacOS/4_CreateCertificateOther
+System/Library/PrivateFrameworks/iCloudDriveCore.framework/Versions/A/Resources/iCloud Drive.app/Contents/MacOS/iCloud Drive
+System/Library/ScriptingAdditions/Digital Hub Scripting.osax/Contents/MacOS/Digital Hub Scripting
+usr/bin/hdid
+System/Applications/Apps.app/Contents/MacOS/Apps
+usr/bin/dserr
+System/Applications/Mission Control.app/Contents/MacOS/Mission Control
+System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/CoreFoundation/CoreFoundation.bundle
+usr/libexec/ifcstart
+System/Applications/Siri.app/Contents/MacOS/Siri
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsPlaybackUI.framework/Versions/A/PodcastsPlaybackUI
+System/Library/CoreServices/loginwindow.app/Contents/Resources/lwdumplog
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/distnotifyutil
+usr/libexec/osaapplet
+usr/bin/macoserror
+System/Library/CoreServices/ShortcutDroplet.app/Contents/MacOS/ShortcutDroplet
+sbin/fstyp
+sbin/mount_webdav
+usr/libexec/cc_fips_test
+usr/sbin/audit
+usr/bin/osalang
+usr/sbin/dev_mkdb
+System/Applications/Time Machine.app/Contents/MacOS/Time Machine
+sbin/fstyp_ntfs
+sbin/fstyp_msdos
+sbin/fstyp_udf
+System/Library/UserEventPlugins/com.apple.rapport.events.plugin/Contents/MacOS/com.apple.rapport.events
+System/Library/Frameworks/Tk.framework/Versions/8.5/Resources/Wish.app/Contents/MacOS/Wish
+usr/sbin/ioalloccount
+System/Library/DriverExtensions/AppleCentauriBeta.dext/AppleCentauriBeta
+usr/bin/iconv
+System/Library/DriverExtensions/AppleCentauriAlpha.dext/AppleCentauriAlpha
+System/Library/DriverExtensions/AppleCentauriControl.dext/AppleCentauriControl
+System/Library/PrivateFrameworks/KerberosHelper/Helpers/DiskUnmountWatcher
+usr/libexec/rootless-init
+usr/bin/dsmemberutil
+usr/bin/sandbox-exec
+usr/sbin/amt
+sbin/fsck
+usr/bin/compression_tool
+usr/libexec/prng_seedctl
+usr/bin/osadecompile
+usr/libexec/scsid
+usr/libexec/authopen
+System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/logoutHelper
+sbin/umount
+usr/libexec/dirs_cleaner
+System/Library/UserEventPlugins/com.apple.opendirectory.matching.plugin/Contents/MacOS/com.apple.opendirectory.matching
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/Resources/AppleModemSettingTool
+System/Library/UserEventPlugins/com.apple.nsurlsessiond.plugin/Contents/MacOS/com.apple.nsurlsessiond
+System/Library/PrivateFrameworks/KerberosHelper.framework/Helpers/lkdc_acl
+System/Library/PrivateFrameworks/EAP8021X.framework/Versions/A/Resources/eapolcfg_auth
+usr/bin/setregion
+usr/libexec/corecaptured
+usr/sbin/dsenableroot
+usr/bin/nbdst
+usr/libexec/micactivityd
+System/Library/OpenDirectory/Modules/NetLogon.bundle/Contents/MacOS/NetLogon
+usr/libexec/hidd
+usr/sbin/ioclasscount
+usr/libexec/datastored
+usr/sbin/hdik
+usr/bin/trustcachectl
+System/Library/UserEventPlugins/EAPOLMonitor.plugin/Contents/MacOS/EAPOLMonitor
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXDiskAuthorization.app/Contents/MacOS/MCXDiskAuthorization
+System/Library/CoreServices/UAUPlugins/NetAuthAccountUpdater.bundle/Contents/MacOS/NetAuthAccountUpdater
+sbin/mount_devfs
+System/Library/Input Methods/KoreanIM.app/Contents/MacOS/KoreanIM
+System/Library/Input Methods/PressAndHold.app/Contents/MacOS/PressAndHold
+System/Library/Input Methods/VietnameseIM.app/Contents/MacOS/VietnameseIM
+System/Library/Input Methods/JapaneseIM-KanaTyping.app/Contents/MacOS/JapaneseIM-KanaTyping
+System/Library/Input Methods/JapaneseIM-RomajiTyping.app/Contents/MacOS/JapaneseIM-RomajiTyping
+System/Library/Input Methods/TrackpadIM.app/Contents/MacOS/TrackpadIM
+System/Library/Input Methods/TransliterationIM.app/Contents/MacOS/TransliterationIM
+System/Library/CoreServices/Finder.app/Contents/Applications/AirDrop.app/Contents/MacOS/AirDrop
+System/Library/CoreServices/Finder.app/Contents/Applications/All My Files.app/Contents/MacOS/All My Files
+System/Library/CoreServices/Finder.app/Contents/Applications/Computer.app/Contents/MacOS/Computer
+System/Library/CoreServices/Finder.app/Contents/Applications/Network.app/Contents/MacOS/Network
+System/Library/CoreServices/Finder.app/Contents/Applications/Recents.app/Contents/MacOS/Recents
+System/Library/CoreServices/Finder.app/Contents/Applications/iCloud Drive.app/Contents/MacOS/iCloud Drive
+usr/sbin/quotaoff
+System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/pcdCheck
+sbin/mount_fdesc
+System/Library/CoreServices/Game Center.app/Contents/MacOS/Game Center
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/ConfigurationProfilesUI.bundle/Contents/MacOS/ConfigurationProfilesUI
+System/Library/ConfigurationProfiles/PlugIns/Logging.profileDomainPlugin/Contents/MacOS/Logging
+System/Library/CoreServices/loginwindow.app/Contents/Resources/lwsslauncher
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbprevioussystemcleanup
+System/Library/CoreServices/UAUPlugins/PCSAccountUpdater.bundle/Contents/MacOS/PCSAccountUpdater
+System/Library/CoreServices/Software Update.app/Contents/Resources/SoftwareUpdateLauncher.app/Contents/MacOS/SoftwareUpdateLauncher
+usr/sbin/dot_clean
+usr/sbin/praudit
+System/Library/Input Methods/SCIM.app/Contents/MacOS/SCIM
+System/Library/Input Methods/TCIM.app/Contents/MacOS/TCIM
+System/Library/Input Methods/TYIM.app/Contents/MacOS/TYIM
+usr/libexec/getPPDVersion
+usr/sbin/repquota
+System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Filters.csutil/Contents/MacOS/Filters
+System/Library/PrivateFrameworks/DeviceToDeviceManager.framework/PlugIns/awdl_d2d.bundle/Contents/MacOS/awdl_d2d
+System/Library/PrivateFrameworks/DeviceToDeviceManager.framework/PlugIns/WiFiAwareD2DPlugin.bundle/Contents/MacOS/WiFiAwareD2DPlugin
+System/Library/SystemProfiler/SPExtensionsReporter.spreporter/Contents/MacOS/SPExtensionsReporter
+System/Library/Accounts/Notification/AOSKitNotificationPlugin.bundle/Contents/MacOS/AOSKitNotificationPlugin
+usr/bin/mcxrefresh
+System/Library/CoreServices/SetupAssistantPlugins/ServicesMenu.flplugin/Contents/MacOS/ServicesMenu
+System/Library/CoreServices/AddressBookUrlForwarder.app/Contents/MacOS/AddressBookUrlForwarder
+usr/bin/quota
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/tccstate
+System/Library/CoreServices/WiFiMigratorPlugin.bundle/Contents/MacOS/WiFiMigratorPlugin
+System/Library/Input Methods/PluginIM.app/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences
+System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/Foundation/Foundation.bundle
+System/Library/CoreServices/Screen Time.app/Contents/MacOS/Screen Time
+System/Library/Input Methods/TrackpadIM.app/Contents/PlugIns/TIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences
+usr/bin/trash
+usr/bin/pbcopy
+usr/bin/pbpaste
+System/Applications/App Store.app/Contents/PlugIns/DockTile.docktileplugin/Contents/MacOS/DockTile
+System/Library/Input Methods/VietnameseIM.app/Contents/PlugIns/VIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences
+System/Library/PrivateFrameworks/ApplePushService.framework/apsctl
+System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/Resources/ExportSafariExtensions
+usr/bin/tiff2icns
+usr/libexec/MiniTerm.app/Contents/MacOS/MiniTerm
+usr/sbin/setquota
+System/Library/PrivateFrameworks/IASUtilities.framework/Versions/A/Resources/installerauthagent
+System/Library/Input Methods/KoreanIM.app/Contents/PlugIns/KIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/Preferences
+System/Applications/Stocks.app/Contents/PlugIns/StocksAppKitBundle.bundle/Contents/MacOS/StocksAppKitBundle
+usr/sbin/vsdbutil
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/0_Introduction.bundle/Contents/MacOS/0_Introduction
+usr/sbin/auditreduce
+usr/sbin/dsconfigldap
+System/Library/Services/Summary Service.app/Contents/MacOS/SummaryService
+System/Library/CoreServices/Paired Devices.app/Contents/MacOS/Paired Devices
+System/Library/CoreServices/Memory Slot Utility.app/Contents/MacOS/Memory Slot Utility
+System/Library/Services/ChineseTextConverterService.app/Contents/MacOS/ChineseTextConverterService
+System/Library/CoreServices/UAUPlugins/UAULoginItemsAndTALUpdater.bundle/Contents/MacOS/UAULoginItemsAndTALUpdater
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/XPCServices/com.apple.preference.datetime.remoteservice.xpc/Contents/MacOS/com.apple.preference.datetime.remoteservice
+System/Library/CoreServices/RemotePairTool
+System/Library/PrivateFrameworks/DataDetectorsCore.framework/Versions/A/XPCServices/DataDetectorsRemoteScanner.xpc/Contents/MacOS/DataDetectorsRemoteScanner
+usr/sbin/unsetpassword
+System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/Support/Share Screen Request.app/Contents/MacOS/Share Screen Request
+System/Library/CoreServices/Applications/About This Mac.app/Contents/MacOS/About This Mac
+sbin/quotacheck
+usr/bin/afhash
+System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/VoiceOver Quickstart.app/Contents/MacOS/VoiceOver Quickstart
+usr/sbin/languagesetup
+System/Library/Input Methods/SCIM.app/Contents/PlugIns/SCIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/SCIMPreferences
+System/Applications/Messages.app/Contents/PlugIns/iChatDockTile.docktileplugin/Contents/MacOS/iChatDockTile
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.Dictation.xpc/Contents/MacOS/com.apple.DFRSystemExtra.Dictation
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.Handwriting.xpc/Contents/MacOS/com.apple.DFRSystemExtra.Handwriting
+usr/sbin/edquota
+System/Applications/Photos.app/Contents/MacOS/PhotosRelauncher
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/IP.plugin/Contents/MacOS/IP
+System/Library/CoreServices/CalendarFileHandler.app/Contents/MacOS/CalendarFileHandler
+usr/libexec/usbctelemetryd
+usr/libexec/pkreporter
+usr/bin/iconutil
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.Siri.xpc/Contents/MacOS/com.apple.DFRSystemExtra.Siri
+usr/sbin/gpt
+System/Library/CoreServices/SystemUIServer.app/Contents/XPCServices/com.apple.systemuiserver.scriptrunner.xpc/Contents/MacOS/com.apple.systemuiserver.scriptrunner
+System/Library/Filesystems/webdav.fs/Contents/Resources/webdav_cert_ui.app/Contents/MacOS/webdav_cert_ui
+usr/libexec/pkd
+System/Library/DriverExtensions/com.apple.DriverKit-UVCUserService.dext/com.apple.DriverKit-UVCUserService
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/2_SetDefaultCA.bundle/Contents/MacOS/2_SetDefaultCA
+System/Applications/QuickTime Player.app/Contents/XPCServices/com.apple.quicktimeplayer.SharedPrefsVendor.xpc/Contents/MacOS/com.apple.quicktimeplayer.SharedPrefsVendor
+usr/libexec/apache2/mod_authnz_od_apple.so
+usr/bin/dmc
+usr/libexec/DataDetectorsSourceAccess
+System/Applications/FaceTime.app/Contents/PlugIns/FaceTimeCatalyst.docktileplugin/Contents/MacOS/FaceTimeCatalyst
+usr/libexec/attach_automation_image
+System/Library/Input Methods/TamilIM.app/Contents/MacOS/TamilIM
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AppleService.xpc/Contents/MacOS/AppleService
+System/Applications/Phone.app/Contents/PlugIns/PhoneDockTile.docktileplugin/Contents/MacOS/PhoneDockTile
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-CUPS.plugin/Contents/MacOS/Uber-CUPS
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/ardpackage
+usr/bin/dsexport
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/MacOS/DateAndTime
+System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSHeartbeat.app/Contents/MacOS/AOSHeartbeat
+System/Library/CoreServices/RapportUIAgent.app/Contents/MacOS/RapportUIAgent
+System/Library/CoreServices/Software Update.app/Contents/Resources/SoftwareUpdateConfigData
+System/Library/PreferencePanes/Displays.prefPane/Contents/Resources/MirrorDisplays.app/Contents/MacOS/MirrorDisplays
+System/Library/PrivateFrameworks/DoNotDisturbServer.framework/Support/donotdisturbd
+System/Library/PrivateFrameworks/StorageManagement.framework/Versions/A/Resources/STMUIHelper.app/Contents/MacOS/STMUIHelper
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.ScreenLock.xpc/Contents/MacOS/com.apple.DFRSystemExtra.ScreenLock
+System/Library/Input Methods/KoreanIM.app/Contents/PlugIns/KIM_Extension.appex/Contents/Resources/HanjaTool.app/Contents/MacOS/HanjaTool
+usr/bin/avmetareadwrite
+System/Library/PrivateFrameworks/CallHistory.framework/Support/CallHistoryPluginHelper
+sbin/disklabel
+usr/bin/trimforce
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-Extension.plugin/Contents/MacOS/Uber-Extension
+usr/libexec/coredatad
+System/Library/CoreServices/CrashReporterSupportHelper
+System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine
+usr/libexec/create_automation_image_overlay
+System/Library/SystemProfiler/SPUSBHostReporter.spreporter/Contents/MacOS/SPUSBHostReporter
+System/Library/Input Methods/TCIM.app/Contents/PlugIns/TCIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/TCIMPreferences
+System/Library/Input Methods/TYIM.app/Contents/PlugIns/TYIM_Extension.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/TYIMPreferences
+usr/bin/crlrefresh
+usr/sbin/sharing
+System/Applications/News.app/Contents/PlugIns/NewsDiagnosticExtension.appex/Contents/MacOS/NewsDiagnosticExtension
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Advanced.plugin/Contents/MacOS/Advanced
+usr/libexec/loginitemregisterd
+usr/bin/dscacheutil
+usr/bin/pl
+System/Library/Input Methods/EmojiFunctionRowIM.app/Contents/PlugIns/EmojiFunctionRowIM_Extension.appex/Contents/MacOS/EmojiFunctionRowIM_Extension
+System/Applications/Calendar.app/Contents/PlugIns/FaceTimeExtension.appex/Contents/MacOS/FaceTimeExtension
+System/Library/HIDPlugins/SessionFilters/IOHIDTelemetrySessionFilter.plugin/Contents/MacOS/IOHIDTelemetrySessionFilter
+System/Library/CoreServices/WatchFaceAlert.app/Contents/PlugIns/WatchFaceMacThumbnailExtension.appex/Contents/MacOS/WatchFaceMacThumbnailExtension
+System/Library/Input Methods/JapaneseIM-KanaTyping.app/Contents/PlugIns/JapaneseIM-KanaTyping.appex/Contents/MacOS/JapaneseIM-KanaTyping
+System/Library/Input Methods/DictationIM.app/Contents/XPCServices/VoiceControlUIService.xpc/Contents/MacOS/VoiceControlUIService
+System/Library/ExtensionKit/Extensions/StorageDESDXC.appex/Contents/MacOS/StorageDESDXC
+System/Library/ExtensionKit/Extensions/StorageDESSD.appex/Contents/MacOS/StorageDESSD
+System/Library/PrivateFrameworks/EAP8021X.framework/Support/eaptlstrust.app/Contents/MacOS/eaptlstrust
+System/Library/SystemProfiler/SPLegacySoftwareReporter.spreporter/Contents/MacOS/SPLegacySoftwareReporter
+System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/Library/LaunchServices/seedusaged
+usr/libexec/NVMeAgent
+System/Applications/Calendar.app/Contents/Resources/Calendar.docktileplugin/Contents/MacOS/Calendar
+System/Library/CoreServices/Shortcuts Events.app/Contents/MacOS/Shortcuts Events
+System/Library/Input Methods/JapaneseIM-RomajiTyping.app/Contents/PlugIns/JapaneseIM-RomajiTyping.appex/Contents/MacOS/JapaneseIM-RomajiTyping
+usr/bin/pluginkit
+System/Library/CoreServices/UnmountAssistantAgent.app/Contents/Resources/UASysAgent
+System/Library/CoreServices/KernelEventAgent.bundle/Contents/Resources/FileSystemUIAgent.app/Contents/MacOS/FileSystemUIAgent
+System/Library/HIDPlugins/ServicePlugins/IOHIDEventServicePlugin.plugin/Contents/MacOS/IOHIDEventServicePlugin
+System/Library/CoreServices/BluetoothUIService.app/Contents/MacOS/BluetoothUIService
+System/Library/CoreServices/AOSUIPrefPaneLauncher.app/Contents/MacOS/AOSUIPrefPaneLauncher
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-Netinfo.plugin/Contents/MacOS/Uber-Netinfo
+System/Applications/Mail.app/Contents/PlugIns/MailCacheDelete.appex/Contents/MacOS/MailCacheDelete
+System/Applications/VoiceMemos.app/Contents/PlugIns/com.apple.VoiceMemos.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.VoiceMemos.SpotlightIndexExtension
+System/Library/PrivateFrameworks/CloudSettings.framework/Versions/A/XPCServices/com.apple.cloudsettings.international.xpc/Contents/MacOS/com.apple.cloudsettings.international
+System/Library/Accounts/DataclassOwners/PassbookDataclassOwnerPlugin.bundle/Contents/MacOS/PassbookDataclassOwnerPlugin
+System/Applications/News.app/Contents/PlugIns/NewsAudioExtension.appex/Contents/MacOS/NewsAudioExtension
+System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/AddressBookManager.app/Contents/MacOS/AddressBookManager
+System/Library/Filesystems/NetFSPlugins/ftp.bundle/Contents/MacOS/ftp
+System/Applications/Books.app/Contents/PlugIns/BooksThumbnail.appex/Contents/MacOS/BooksThumbnail
+System/Applications/Photos.app/Contents/XPCServices/com.apple.Photos.librarychooserservice.xpc/Contents/MacOS/com.apple.Photos.librarychooserservice
+usr/sbin/ocspd
+usr/libexec/ContainerMigrationService
+System/Library/PrivateFrameworks/IMDPersistence.framework/IMAutomaticHistoryDeletionAgent.app/Contents/MacOS/IMAutomaticHistoryDeletionAgent
+System/Library/HIDPlugins/ServiceFilters/P192HIDServiceFilter.plugin/Contents/MacOS/P192HIDServiceFilter
+usr/sbin/auditd
+System/Applications/Stickies.app/Contents/XPCServices/StickiesMigration.xpc/Contents/MacOS/StickiesMigration
+usr/libexec/arkitd
+System/Library/CoreServices/ionodecache
+System/Applications/Shortcuts.app/Contents/PlugIns/ThumbnailExtension.appex/Contents/MacOS/ThumbnailExtension
+System/Library/Input Methods/SCIM.app/Contents/PlugIns/SCIM_Extension.appex/Contents/MacOS/SCIM_Extension
+System/Applications/Messages.app/Contents/PlugIns/Messages Assistant Extension.appex/Contents/MacOS/Messages Assistant Extension
+System/Library/Input Methods/TCIM.app/Contents/PlugIns/TCIM_Extension.appex/Contents/MacOS/TCIM_Extension
+System/Library/Input Methods/TYIM.app/Contents/PlugIns/TYIM_Extension.appex/Contents/MacOS/TYIM_Extension
+System/Library/Spotlight/RichText.mdimporter/Contents/MacOS/RichText
+usr/libexec/historicalaudiod
+System/Library/PrivateFrameworks/SiriTTSService.framework/Versions/A/XPCServices/com.apple.SiriTTSService.TrialProxy.xpc/Contents/MacOS/com.apple.SiriTTSService.TrialProxy
+usr/sbin/dseditgroup
+usr/libexec/otherbsd
+System/Library/CoreServices/UAUPlugins/UserAccountUpdater8021XPlugin.bundle/Contents/MacOS/UserAccountUpdater8021XPlugin
+System/Applications/Mail.app/Contents/PlugIns/com.apple.mail.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.mail.SpotlightIndexExtension
+System/Applications/Messages.app/Contents/PlugIns/Messages Storage Management Extension.appex/Contents/MacOS/Messages Storage Management Extension
+System/Applications/Books.app/Contents/PlugIns/BooksSpotlightExtension.appex/Contents/MacOS/BooksSpotlightExtension
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/SystemSetDesktopImage.appex/Contents/MacOS/SystemSetDesktopImage
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/SystemSetAccountPicture.appex/Contents/MacOS/SystemSetAccountPicture
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/SystemAddToReadingList.appex/Contents/MacOS/SystemAddToReadingList
+usr/libexec/DataDetectorsLocalSources
+usr/libexec/warmd_agent
+usr/sbin/ioreg
+usr/bin/osacompile
+System/Applications/System Settings.app/Contents/Resources/logscriber
+usr/libexec/wfs/webdavsharing_virtual_root
+System/Library/OpenDirectory/Modules/proxy.bundle/Contents/MacOS/proxy
+System/Applications/Calendar.app/Contents/Extensions/CalendarIntentsExtension.appex/Contents/MacOS/CalendarIntentsExtension
+System/Library/PrivateFrameworks/CallHistory.framework/Support/callhistoryd
+usr/sbin/createhomedir
+System/Library/HIDPlugins/IOHIDDFREventFilter.plugin/Contents/MacOS/IOHIDDFREventFilter
+System/Library/CoreServices/Software Update.app/Contents/Resources/softwareupdated
+System/Library/Extensions/IOHIDFamily.kext/Contents/PlugIns/IOHIDNXEventRouter.plugin/Contents/MacOS/IOHIDNXEventRouter
+System/Library/Input Methods/EmojiFunctionRowIM.app/Contents/MacOS/EmojiFunctionRowIM
+System/Library/HIDPlugins/IOHIDNXEventTranslatorServiceFilter.plugin/Contents/MacOS/IOHIDNXEventTranslatorServiceFilter
+System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd
+System/Applications/Home.app/Contents/PlugIns/HomeUIUserList.appex/Contents/MacOS/HomeUIUserList
+System/Applications/VoiceMemos.app/Contents/PlugIns/VoiceMemosIntentsExtension.appex/Contents/MacOS/VoiceMemosIntentsExtension
+usr/bin/devmodectl
+System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/NIS.daplug/Contents/MacOS/NIS
+System/Applications/Calendar.app/Contents/PlugIns/CalendarNotificationContentExtension_OSX.appex/Contents/MacOS/CalendarNotificationContentExtension_OSX
+System/Applications/Reminders.app/Contents/PlugIns/RemindersQuickLookExtension.appex/Contents/MacOS/RemindersQuickLookExtension
+usr/libexec/PerfPowerServices
+usr/sbin/fdisk
+System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/BSD.daplug/Contents/MacOS/BSD
+System/Library/Image Capture/Automatic Tasks/MakePDF.app/Contents/MacOS/MakePDF
+System/Library/PrivateFrameworks/UserActivity.framework/Agents/UASharedPasteboardProgressUI.app/Contents/MacOS/UASharedPasteboardProgressUI
+usr/libexec/perfpowermetricd
+System/Library/Image Capture/Automatic Tasks/Build Web Page.app/Contents/MacOS/Build Web Page
+System/Library/Frameworks/QuickLookUI.framework/Versions/A/Resources/Quick Look Simulator.app/Contents/MacOS/Quick Look Simulator
+System/Library/Classroom/ClassroomStudentMenuExtra.app/Contents/MacOS/ClassroomStudentMenuExtra
+usr/libexec/powerlogHelperd
+System/Library/CoreServices/JavaLauncher.app/Contents/MacOS/JavaLauncher
+System/Library/Input Methods/PluginIM.app/Contents/MacOS/PluginIM
+usr/sbin/firmwarepasswd
+System/Library/CoreServices/iconservicesd
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/SMB.plugin/Contents/MacOS/SMB
+System/Library/CoreServices/iCloud+.app/Contents/MacOS/iCloud+
+System/Library/CoreServices/ScriptMonitor.app/Contents/MacOS/ScriptMonitor
+System/Library/CoreServices/Install in Progress.app/Contents/MacOS/Install in Progress
+usr/bin/afclip
+System/Library/CoreServices/DiskImageMounter.app/Contents/MacOS/DiskImageMounter
+System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSAlertManager.app/Contents/MacOS/AOSAlertManager
+System/Applications/Image Capture.app/Contents/MacOS/Image Capture
+System/Applications/Books.app/Contents/PlugIns/SharingExtension.appex/Contents/MacOS/SharingExtension
+System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources/ContinuityCaptureOnboardingUI.app/Contents/MacOS/ContinuityCaptureOnboardingUI
+System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSPushRelay.app/Contents/MacOS/AOSPushRelay
+usr/libexec/PerfPowerServicesExtended
+System/Library/PrivateFrameworks/CoreFollowUp.framework/Versions/A/Resources/FollowUpUI.app/Contents/MacOS/FollowUpUI
+System/Library/CoreServices/Install Command Line Developer Tools.app/Contents/MacOS/Install Command Line Developer Tools
+System/Library/CoreServices/loginwindow.app/Contents/Resources/LWAnalytics
+System/Applications/Utilities/Activity Monitor.app/Contents/XPCServices/com.apple.activitymonitor.helper.xpc/Contents/MacOS/com.apple.activitymonitor.helper
+System/Library/PrivateFrameworks/SpeechObjects.framework/Versions/A/SpeechRecognitionServer.app/Contents/MacOS/SpeechRecognitionServer
+System/Library/CoreServices/RemoteManagement/Remote Desktop Message.app/Contents/MacOS/Remote Desktop Message
+usr/libexec/feedback/fb_collect
+sbin/fsck_fskit
+sbin/newfs_fskit
+usr/libexec/AssetCacheAgent/AssetCacheAgent
+System/Library/CoreServices/Database Events.app/Contents/MacOS/Database Events
+usr/bin/tiffutil
+System/Library/PrivateFrameworks/AOSAccounts.framework/Versions/A/Resources/iCloudUserNotificationsd.app/Contents/MacOS/iCloudUserNotificationsd
+usr/bin/lsm
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/Dock.profileDomainPlugin/Contents/MacOS/Dock
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/PlugIns/Uber-USB.plugin/Contents/MacOS/Uber-USB
+System/Library/Input Methods/TransliterationIM.app/Contents/PlugIns/TransliterationIM_Extension.appex/Contents/MacOS/TransliterationIM_Extension
+System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources/CinematicFramingOnboardingUI.app/Contents/MacOS/CinematicFramingOnboardingUI
+System/Library/Audio/Plug-Ins/RemoteInput/AudioAppleSiriRemoteInput.bundle/Contents/MacOS/AudioAppleSiriRemoteInput
+usr/libexec/StorageDEHelper
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/Resources/zset
+System/Applications/Podcasts.app/Contents/PlugIns/MacPodcastsStorageExtension.appex/Contents/MacOS/MacPodcastsStorageExtension
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXLoginLogoutScriptTool
+usr/bin/hidutil
+System/Library/PrivateFrameworks/SocialLayer.framework/sociallayerd.app/Contents/PlugIns/SocialLayerAppKitBridge.bundle/Contents/MacOS/SocialLayerAppKitBridge
+usr/libexec/usbpowerd
+System/Applications/Photos.app/Contents/PlugIns/PhotosStorageExtension.appex/Contents/MacOS/PhotosStorageExtension
+System/Library/ExtensionKit/Extensions/DateAndTime Extension.appex/Contents/XPCServices/TimeZoneService.xpc/Contents/MacOS/TimeZoneService
+System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/ABAssistantService.app/Contents/MacOS/ABAssistantService
+usr/bin/textutil
+usr/sbin/dsconfigad
+System/Library/CoreServices/AppleScript Utility.app/Contents/MacOS/AppleScript Utility
+System/Library/PrivateFrameworks/AppSSOKerberos.framework/Support/KerberosMenuExtra.app/Contents/MacOS/KerberosMenuExtra
+usr/libexec/logd_reporter
+System/Library/CoreServices/WatchFaceAlert.app/Contents/MacOS/WatchFaceAlert
+System/Library/PrivateFrameworks/FindMyDevice.framework/XPCServices/FindMyDeviceIdentityXPCService.xpc/Contents/MacOS/FindMyDeviceIdentityXPCService
+usr/bin/afplay
+usr/libexec/notification_proxy
+System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/Library/LaunchServices/fbahelperd
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/DateTime.prefPane/Contents/MacOS/DateTime
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.AirPlay.xpc/Contents/MacOS/com.apple.DFRSystemExtra.AirPlay
+System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Devices.csutil/Contents/MacOS/Devices
+System/Library/Input Methods/PressAndHold.app/Contents/PlugIns/PAH_Extension.appex/Contents/MacOS/PAH_Extension
+System/Library/PrivateFrameworks/AutoFillUI.framework/Contents/AutoFillPanelService.app/Contents/MacOS/AutoFillPanelService
+System/Applications/Books.app/Contents/PlugIns/BooksStorageExtension.appex/Contents/MacOS/BooksStorageExtension
+usr/libexec/kuncd
+System/Library/CoreServices/Applications/Archive Utility.app/Contents/XPCServices/AUHelperService.xpc/Contents/MacOS/AUHelperService
+usr/sbin/KernelEventAgent
+System/Applications/Photos.app/Contents/PlugIns/PhotosFileProvider.appex/Contents/MacOS/PhotosFileProvider
+System/Library/PrivateFrameworks/SPOwner.framework/PlugIns/SearchPartyDiagnosticExtension.appex/Contents/MacOS/SearchPartyDiagnosticExtension
+sbin/mount
+System/Library/Input Methods/50onPaletteServer.app/Contents/MacOS/50onPaletteServer
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/Resources/TimeZoneAdminTool
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.InputMenu.xpc/Contents/MacOS/com.apple.DFRSystemExtra.InputMenu
+System/Library/CoreServices/TextInputSwitcher.app/Contents/MacOS/TextInputSwitcher
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXDiskSetup
+System/Library/PrivateFrameworks/AmbientDisplay.framework/Versions/A/Resources/Calibration Assistant.app/Contents/MacOS/Calibration Assistant
+usr/libexec/kcproxy
+System/Library/SystemProfiler/SPManagedClientReporter.spreporter/Contents/MacOS/SPManagedClientReporter
+System/Library/PrivateFrameworks/FindMyDevice.framework/XPCServices/FindMyDeviceEraseXPCService.xpc/Contents/MacOS/FindMyDeviceEraseXPCService
+usr/libexec/xpcroleaccountd
+System/Library/CoreServices/Dock.app/Contents/XPCServices/com.apple.dock.extra.xpc/Contents/MacOS/com.apple.dock.extra
+usr/bin/pwpolicy
+usr/bin/osascript
+System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext/IOUserBluetoothSerialDriver
+System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.Notes.SpotlightIndexExtension
+System/Library/PrivateFrameworks/AppSSO.framework/Support/AppSSOAgent.app/Contents/MacOS/AppSSOAgent
+System/Applications/News.app/Contents/PlugIns/ArticleNotificationExtension.appex/Contents/MacOS/ArticleNotificationExtension
+System/Library/CoreServices/Coverage Details.app/Contents/MacOS/Coverage Details
+usr/libexec/odproxyd
+System/Library/CoreServices/Script Menu.app/Contents/MacOS/Script Menu
+System/Applications/System Settings.app/Contents/XPCServices/InstallHelper.xpc/Contents/MacOS/InstallHelper
+System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/PerlObjCBridge/PerlObjCBridge.bundle
+System/Library/PrivateFrameworks/SiriTTSService.framework/PlugIns/STSDiagnostic.appex/Contents/MacOS/STSDiagnostic
+System/Applications/Maps.app/Contents/PlugIns/MapsDiagnostic.appex/Contents/MacOS/MapsDiagnostic
+System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/ScreenReaderUIServer.app/Contents/MacOS/ScreenReaderUIServer
+System/Applications/Weather.app/Contents/PlugIns/WeatherDiagnosticExtension.appex/Contents/MacOS/WeatherDiagnosticExtension
+usr/libexec/automation_trampoline
+System/Library/CoreServices/PeopleViewService.app/Contents/PlugIns/SelectPerson_iOS.appex/Contents/MacOS/SelectPerson_iOS
+System/Applications/Reminders.app/Contents/PlugIns/RemindersSpotlightIndexExtension.appex/Contents/MacOS/RemindersSpotlightIndexExtension
+System/Library/DriverExtensions/com.apple.DriverKit-IOUserDockChannelSerial.dext/com.apple.DriverKit-IOUserDockChannelSerial
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/MAIDService.xpc/Contents/MacOS/MAIDService
+System/Library/CoreServices/PeopleViewService.app/Contents/MacOS/PeopleViewService
+System/Library/ExtensionKit/Extensions/ConfigurationProfilesFollowUpExtension.appex/Contents/MacOS/ConfigurationProfilesFollowUpExtension
+usr/libexec/duetexpertd
+System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsActionExtension.appex/Contents/MacOS/ShortcutsActionExtension
+usr/libexec/dirhelper
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareMessages.appex/Contents/MacOS/ShareMessages
+System/Library/CoreServices/CoreLocationAgent.app/Contents/MacOS/CoreLocationAgent
+System/Applications/Weather.app/Contents/Extensions/WeatherAppIntents.appex/Contents/MacOS/WeatherAppIntents
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareMail.appex/Contents/MacOS/ShareMail
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareMailBack.appex/Contents/MacOS/ShareMailBack
+System/Applications/Books.app/Contents/PlugIns/BooksNotificationContentExtension.appex/Contents/MacOS/BooksNotificationContentExtension
+usr/sbin/pdisk
+usr/bin/afida
+System/Library/CoreServices/Applications/Folder Actions Setup.app/Contents/MacOS/Folder Actions Setup
+System/Library/PrivateFrameworks/IMTransferServices.framework/IMTransferAgent.app/Contents/MacOS/IMTransferAgent
+System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/FirstAid.csutil/Contents/MacOS/FirstAid
+System/Library/PrivateFrameworks/CoreChineseEngine.framework/Versions/A/SharedSupport/CIMFindInputCodeTool.app/Contents/MacOS/CIMFindInputCodeTool
+System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Profiles.csutil/Contents/MacOS/Profiles
+System/Applications/Clock.app/Contents/PlugIns/AppKitBridge.bundle/Contents/MacOS/AppKitBridge
+System/Library/CoreServices/AddPrinter.app/Contents/PlugIns/Uber.plugin/Contents/MacOS/Uber
+System/Library/CoreServices/DiscHelper.app/Contents/MacOS/DiscHelper
+System/Library/CoreServices/TimeMachine/TMHelperAgent.app/Contents/MacOS/TMHelperAgent
+System/Library/Frameworks/SyncServices.framework/Versions/A/Resources/SyncServer.app/Contents/Resources/upgradedb
+usr/libexec/bootinstalld
+usr/sbin/wfsctl
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/MenuExtraTool
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/DirectoryBinding.profileDomainPlugin/Contents/MacOS/DirectoryBinding
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbusertrampoline
+System/Library/CoreServices/Applications/Ticket Viewer.app/Contents/MacOS/Ticket Viewer
+System/Library/CoreServices/Software Update.app/Contents/MacOS/Software Update
+usr/bin/dsimport
+usr/bin/dns-sd
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AssetCacheProfilePlugin.xpc/Contents/MacOS/AssetCacheProfilePlugin
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/RestrictionsPlugin.profileDomainPlugin/Contents/MacOS/RestrictionsPlugin
+System/Library/Frameworks/SyncServices.framework/Versions/A/Resources/SyncServer.app/Contents/MacOS/SyncServer
+System/Library/CoreServices/liquiddetectiond.app/liquiddetectiond
+usr/libexec/proactiveeventtrackerd
+usr/libexec/spindump_agent
+System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/AddressBookSourceSync.app/Contents/MacOS/AddressBookSourceSync
+System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/copy-helper
+System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/Active Directory.daplug/Contents/MacOS/Active Directory
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/WebClip.profileDomainPlugin/Contents/MacOS/WebClip
+System/Applications/Mail.app/Contents/PlugIns/MailStorageManagement.appex/Contents/MacOS/MailStorageManagement
+usr/libexec/wifiFirmwareLoader
+System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/hdiejectd
+System/Library/PrivateFrameworks/IDSFoundation.framework/IDSRemoteURLConnectionAgent.app/Contents/MacOS/IDSRemoteURLConnectionAgent
+usr/bin/afinfo
+System/Library/HIDPlugins/ServiceFilters/HIDSensorControlFilter.plugin/Contents/MacOS/HIDSensorControlFilter
+System/Library/SystemProfiler/SPConfigurationProfileReporter.spreporter/Contents/MacOS/SPConfigurationProfileReporter
+System/Applications/News.app/Contents/PlugIns/OpenInNews.appex/Contents/MacOS/OpenInNews
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FontService.xpc/Contents/MacOS/FontService
+System/Library/HIDPlugins/ServiceFilters/HIDSensorTimeFilter.plugin/Contents/MacOS/HIDSensorTimeFilter
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/SampleService.xpc/Contents/MacOS/SampleService
+System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/Support/LockScreen.app/Contents/MacOS/LockScreen
+usr/bin/avconvert
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/PlugInKitService.xpc/Contents/MacOS/PlugInKitService
+usr/libexec/secinitd
+usr/libexec/mcxalr
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AssessmentService.xpc/Contents/MacOS/AssessmentService
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FirmwarePasswordService.xpc/Contents/MacOS/FirmwarePasswordService
+usr/bin/mcxquery
+usr/libexec/logd_helper
+usr/libexec/taskgated
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/AirPlayService.xpc/Contents/MacOS/AirPlayService
+usr/bin/nettop
+System/Library/SystemConfiguration/EAPOLController.bundle/Contents/MacOS/EAPOLController
+usr/libexec/xscertd
+System/Applications/Weather.app/Contents/Library/LoginItems/WeatherMenu.app/Contents/PlugIns/WeatherMenuAppKitPlugin.bundle/Contents/MacOS/WeatherMenuAppKitPlugin
+System/Library/HIDPlugins/IOHIDEventProcessorFilter.plugin/Contents/MacOS/IOHIDEventProcessorFilter
+usr/bin/avmediainfo
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/EraseService.xpc/Contents/MacOS/EraseService
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/7_EvalCerts.bundle/Contents/MacOS/7_EvalCerts
+usr/libexec/diagnosticd
+System/Library/CoreServices/FileProvider-Feedback.app/Contents/MacOS/FileProvider-Feedback
+System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/SpeechSynthesis.framework/Versions/A/System Speech.app/Contents/MacOS/System Speech
+System/Library/Filesystems/udf.fs/Contents/Resources/udf.util
+System/Library/Filesystems/udf.fs/Contents/Resources/mount_udf
+usr/bin/wdutil
+usr/bin/xprotect
+usr/libexec/sftp-server
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbbackgrounduseragent
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbfloagent
+System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/DiskImages UI Agent.app/Contents/MacOS/DiskImages UI Agent
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/build_hd_index
+System/Library/CoreServices/FolderActionsDispatcher.app/Contents/MacOS/FolderActionsDispatcher
+usr/libexec/usbnotificationagent
+System/Applications/Utilities/ColorSync Utility.app/Contents/Resources/Calculator.csutil/Contents/MacOS/Calculator
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/iChat.profileDomainPlugin/Contents/MacOS/iChat
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/ManagedSettingsMacOSExtension.appex/Contents/MacOS/ManagedSettingsMacOSExtension
+System/Library/CoreServices/Applications/Expansion Slot Utility.app/Contents/MacOS/Expansion Slot Utility
+System/Library/ColorSync/Calibrators/Display Calibrator.app/Contents/MacOS/Display Calibrator
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/iCal.profileDomainPlugin/Contents/MacOS/iCal
+System/Library/CoreServices/Keychain Circle Notification.app/Contents/MacOS/Keychain Circle Notification
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/LDAP.profileDomainPlugin/Contents/MacOS/LDAP
+System/Library/CoreServices/ThermalTrap.app/Contents/MacOS/ThermalTrap
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/FileVault2.profileDomainPlugin/Contents/MacOS/FileVault2
+System/Library/CoreServices/EscrowSecurityAlert.app/Contents/MacOS/EscrowSecurityAlert
+System/Library/CoreServices/Menu Extras/AirPort.menu/Contents/MacOS/AirPort
+System/Library/CoreServices/Captive Network Assistant.app/Contents/MacOS/Captive Network Assistant
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FirewallService.xpc/Contents/MacOS/FirewallService
+System/Applications/Books.app/Contents/PlugIns/BooksEngagementExtension.appex/Contents/MacOS/BooksEngagementExtension
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/FileVaultEscrowService.xpc/Contents/MacOS/FileVaultEscrowService
+usr/libexec/NANDTaskScheduler
+System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Support/FontRegistryUIAgent.app/Contents/MacOS/FontRegistryUIAgent
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/CardDAVService.xpc/Contents/MacOS/CardDAVService
+usr/sbin/gssd
+System/Applications/Mail.app/Contents/PlugIns/MailShareExtension.appex/Contents/MacOS/MailShareExtension
+System/Library/CoreServices/sessionlogoutd
+System/Library/CoreServices/ProfileHelper.app/Contents/MacOS/ProfileHelper
+usr/bin/certtool
+System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/Support/SSDragHelper.app/Contents/MacOS/SSDragHelper
+System/Library/UserEventPlugins/com.apple.cts.plugin/Contents/MacOS/com.apple.cts
+System/Library/CoreServices/Finder.app/Contents/PlugIns/FileSearch.appex/Contents/MacOS/FileSearch
+usr/sbin/xscertadmin
+System/Library/Input Methods/JapaneseIM-KanaTyping.app/Contents/PlugIns/JapaneseIM-KanaTyping.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/JIMKanaPreferences
+System/Library/Input Methods/JapaneseIM-RomajiTyping.app/Contents/PlugIns/JapaneseIM-RomajiTyping.appex/Contents/Resources/Preferences.prefPane/Contents/MacOS/JIMRomajiPreferences
+System/Library/PrivateFrameworks/PrintingPrivate.framework/Versions/A/PrintUITool
+System/Library/CoreServices/AirPlayUIAgent.app/Contents/MacOS/AirPlayUIAgent
+System/Library/CoreServices/Certificate Assistant.app/Contents/Frameworks/CertificateAssistant.framework/Versions/A/CertificateAssistant
+usr/bin/tops
+usr/bin/odutil
+usr/libexec/xscertd-helper
+System/Library/CoreServices/OSDUIHelper.app/Contents/MacOS/OSDUIHelper
+System/Library/DriverExtensions/com.apple.DriverKit.AppleUserECM.dext/com.apple.DriverKit.AppleUserECM
+usr/libexec/applessdstatistics
+usr/bin/hiutil
+System/Library/PrivateFrameworks/SpeechObjects.framework/Versions/A/SpeechDataInstallerd.app/Contents/MacOS/SpeechDataInstallerd
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/PasscodePolicy.profileDomainPlugin/Contents/MacOS/PasscodePolicy
+System/Applications/Utilities/Bluetooth File Exchange.app/Contents/MacOS/Bluetooth File Exchange
+System/Library/CoreServices/Image Events.app/Contents/MacOS/Image Events
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/Mail.profileDomainPlugin/Contents/MacOS/Mail
+System/Library/CoreServices/UnmountAssistantAgent.app/Contents/MacOS/UnmountAssistantAgent
+System/Library/Frameworks/CryptoTokenKit.framework/ctkbind.app/Contents/MacOS/ctkbind
+System/Library/DirectoryServices/dscl/mcxcl.dsclext/Contents/MacOS/mcxcl
+usr/bin/bputil
+System/Library/CoreServices/pbs
+System/Library/PrivateFrameworks/MediaRemote.framework/Support/mediaremoteagent
+usr/bin/symbolscache
+System/Library/CoreServices/Dwell Control.app/Contents/MacOS/Dwell Control
+System/Applications/Podcasts.app/Contents/Frameworks/IMDebug.framework/Versions/A/IMDebug
+System/Library/PrivateFrameworks/CoreSymbolication.framework/coresymbolicationd
+System/Applications/Podcasts.app/Contents/PlugIns/com.apple.podcasts.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.podcasts.SpotlightIndexExtension
+usr/sbin/systemkeychain
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/SystemPolicyService.xpc/Contents/MacOS/SystemPolicyService
+usr/libexec/xpcproxy
+System/Library/CoreServices/Software Update.app/Contents/Resources/suhelperd
+System/Library/Frameworks/QuickLook.framework/Versions/A/Resources/quicklookd.app/Contents/MacOS/quicklookd
+System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/XPCServices/com.apple.iCloudHelper.xpc/Contents/MacOS/com.apple.iCloudHelper
+System/Library/Input Methods/KoreanIM.app/Contents/PlugIns/KIM_Extension.appex/Contents/MacOS/KIM_Extension
+System/Library/SystemConfiguration/EAPOLController.bundle/Contents/Resources/eapolclient
+System/Library/Filesystems/udf.fs/Contents/Resources/newfs_udf
+usr/sbin/BootCacheControl
+usr/bin/scp
+System/Library/PrivateFrameworks/AutomationMode.framework/AutomationModeUI.app/Contents/MacOS/AutomationModeUI
+System/Library/CoreServices/Pro Display Calibrator.app/Contents/XPCServices/com.apple.xpc.displaycalibratorXPCService.xpc/Contents/MacOS/com.apple.xpc.displaycalibratorXPCService
+System/Library/Frameworks/AddressBook.framework/Helpers/AddressBookSync.app/Contents/MacOS/AddressBookSync
+System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper
+usr/bin/open
+usr/libexec/wfs/webdavsharing_mapper
+System/Library/CoreServices/Setup Assistant.app/Contents/SharedSupport/SetupAssistantSpringboard
+System/Library/Input Methods/VietnameseIM.app/Contents/PlugIns/VIM_Extension.appex/Contents/MacOS/VIM_Extension
+System/Library/CoreServices/BluetoothUIServer.app/Contents/MacOS/BluetoothUIServer
+System/Library/CoreServices/OBEXAgent.app/Contents/MacOS/OBEXAgent
+usr/sbin/systemsetup
+System/Library/HIDPlugins/IOHIDPointerScrollFilter.plugin/Contents/MacOS/IOHIDPointerScrollFilter
+System/Library/Input Methods/AinuIM.app/Contents/MacOS/AinuIM
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/MCXCompositor
+System/Library/CoreServices/AddPrinter.app/Contents/MacOS/AddPrinter
+usr/libexec/signpost_reporter
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/SingleSignOnService.xpc/Contents/MacOS/SingleSignOnService
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/ADCertificate.profileDomainPlugin/Contents/MacOS/ADCertificate
+System/Applications/Mail.app/Contents/PlugIns/MailQuickLookExtension.appex/Contents/MacOS/MailQuickLookExtension
+System/Library/Filesystems/udf.fs/Contents/Resources/fsck_udf
+System/Library/DriverExtensions/XboxGamepad.dext/XboxGamepad
+usr/bin/sftp
+System/Library/CoreServices/BluetoothSetupAssistant.app/Contents/MacOS/BluetoothSetupAssistant
+System/Library/PrivateFrameworks/SyncServicesUI.framework/Versions/A/Resources/Conflict Resolver.app/Contents/MacOS/Conflict Resolver
+System/Library/CoreServices/Applications/Directory Utility.app/Contents/MacOS/Directory Utility
+System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/Versions/A/Resources/AMSEngagementViewService.app/Contents/MacOS/AMSEngagementViewService
+usr/bin/afconvert
+System/Library/PrivateFrameworks/CommerceKit.framework/Versions/A/Resources/storeuid.app/Contents/MacOS/storeuid
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/ManagedClientAgent
+bin/launchctl
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/MDMService.xpc/Contents/MacOS/MDMService
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/sysinfocachegen
+usr/libexec/smd
+usr/libexec/captiveagent
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/ExchangeService.xpc/Contents/MacOS/ExchangeService
+System/Applications/Mail.app/Contents/PlugIns/MailNotificationContentExtension.appex/Contents/MacOS/MailNotificationContentExtension
+System/Library/PrivateFrameworks/HelpData.framework/Versions/A/Resources/helpd
+usr/libexec/pcsstatus
+System/Library/CoreServices/ScopedBookmarkAgent
+System/Library/CoreServices/NetAuthAgent.app/Contents/MacOS/NetAuthAgent
+System/Library/HIDPlugins/IOHIDKeyboardFilter.plugin/Contents/MacOS/IOHIDKeyboardFilter
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/wifi.profileDomainPlugin/Contents/MacOS/wifi
+System/Applications/Chess.app/Contents/Resources/sjeng.ChessEngine
+System/Applications/Books.app/Contents/PlugIns/BookEPUBWebProcessPlugin.bundle/Contents/MacOS/BookEPUBWebProcessPlugin
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/mcx.profileDomainPlugin/Contents/MacOS/mcx
+usr/bin/dscl
+System/Library/Frameworks/QuickLook.framework/Versions/A/Resources/qlmanage.app/Contents/MacOS/qlmanage
+System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.IntentsExtension.appex/Contents/MacOS/com.apple.Notes.IntentsExtension
+System/Library/OpenDirectory/Modules/ActiveDirectory.bundle/Contents/MacOS/ActiveDirectory
+System/Library/PrivateFrameworks/AskPermission.framework/Versions/A/Resources/AskPermissionUI.app/Contents/MacOS/AskPermissionUI
+System/Library/CoreServices/Applications/DVD Player.app/Contents/MacOS/DVD Player
+usr/sbin/networksetup
+usr/libexec/amfid
+System/Library/CoreServices/System Events.app/Contents/MacOS/System Events
+System/Library/CoreServices/IOUIAgent.app/Contents/MacOS/IOUIAgent
+usr/bin/sips
+usr/libexec/powerexperienced
+System/Applications/Music.app/Contents/PlugIns/MusicStorageExtension.appex/Contents/MacOS/MusicStorageExtension
+System/Library/PrivateFrameworks/BackgroundTaskManagement.framework/Support/BackgroundTaskManagementAgent.app/Contents/MacOS/BackgroundTaskManagementAgent
+System/Library/Image Capture/Devices/AirScanScanner.app/Contents/MacOS/AirScanScanner
+usr/libexec/remotectl
+System/Library/PrivateFrameworks/SyncServicesUI.framework/Versions/A/Resources/syncuid.app/Contents/MacOS/syncuid
+System/Library/CoreServices/RemoteManagement/SSMenuAgent.app/Contents/MacOS/SSMenuAgent
+System/Library/CoreServices/iCloud.app/Contents/MacOS/iCloud
+System/Applications/TV.app/Contents/PlugIns/TVStorageExtension.appex/Contents/MacOS/TVStorageExtension
+System/Library/CoreServices/NetAuthAgent.app/Contents/MacOS/NetAuthSysAgent
+usr/libexec/ptpcamerad
+System/Library/Frameworks/SyncServices.framework/Versions/A/Resources/SyncServer.app/Contents/Resources/Mingler
+System/Library/CoreServices/ManagedClient.app/Contents/Resources/createmobileaccount
+System/Library/CoreServices/Certificate Assistant.app/Contents/MacOS/Certificate Assistant
+System/Applications/Books.app/Contents/Frameworks/BKAudiobooks.framework/Versions/A/BKAudiobooks
+System/Library/Image Capture/Devices/AirScanScanner.app/Contents/Frameworks/eSCL.framework/Versions/A/eSCL
+System/Library/Image Capture/Support/icdd
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/MCXToolsInterface.bundle/Contents/MacOS/MCXToolsInterface
+System/Applications/Podcasts.app/Contents/PlugIns/PodcastsNotificationExtension.appex/Contents/MacOS/PodcastsNotificationExtension
+usr/libexec/ssh-sk-helper
+System/Library/CoreServices/Applications/Directory Utility.app/Contents/PlugIns/LDAPv3.daplug/Contents/MacOS/LDAPv3
+usr/libexec/ssh-pkcs11-helper
+System/Applications/Music.app/Contents/PlugIns/MusicCacheExtension.appex/Contents/MacOS/MusicCacheExtension
+System/Applications/TV.app/Contents/PlugIns/TVCacheExtension.appex/Contents/MacOS/TVCacheExtension
+System/Applications/Music.app/Contents/PlugIns/com.apple.Music.web.bundle/Contents/MacOS/com.apple.Music.web
+System/Applications/TV.app/Contents/PlugIns/com.apple.TV.web.bundle/Contents/MacOS/com.apple.TV.web
+System/Library/CoreServices/AddPrinter.app/Contents/Frameworks/PMBrowser.framework/Versions/A/PMBrowser
+System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SharingExtension.appex/Contents/MacOS/com.apple.Notes.SharingExtension
+usr/libexec/logd
+System/Library/PrivateFrameworks/HelpData.framework/Versions/A/Resources/CoreSpotlightHelp Plugin.bundle/Contents/MacOS/CoreSpotlightHelp Plugin
+System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/parentalcontrolsd
+usr/libexec/nehelper
+System/Library/SystemConfiguration/CaptiveNetworkSupport.bundle/Contents/MacOS/CaptiveNetworkSupport
+System/Library/CoreServices/WiFiAgent.app/Contents/MacOS/WiFiAgent
+System/Library/PrivateFrameworks/ProtectedCloudStorage.framework/Helpers/ProtectedCloudKeySyncing
+usr/bin/ssh-add
+System/Library/PrivateFrameworks/ContactsDonation.framework/Versions/A/Support/contactsdonationagent
+usr/libexec/slapconfig-keygen
+usr/bin/ssh-agent
+System/Library/PrivateFrameworks/SoftwareUpdate.framework/Versions/A/Resources/SoftwareUpdateNotificationManager.app/Contents/MacOS/SoftwareUpdateNotificationManager
+usr/libexec/ASPCarryLog
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetMLX5.dext/com.apple.DriverKit-AppleEthernetMLX5
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetIXL.dext/com.apple.DriverKit-AppleEthernetIXL
+usr/libexec/ssh-keysign
+usr/bin/hdiutil
+System/Library/CoreServices/Applications/Archive Utility.app/Contents/MacOS/Archive Utility
+System/Applications/Messages.app/Contents/MacOS/Messages
+System/Applications/Reminders.app/Contents/PlugIns/RemindersIntentsExtension.appex/Contents/MacOS/RemindersIntentsExtension
+System/Library/Input Methods/CharacterPalette.app/Contents/MacOS/CharacterPalette
+usr/bin/ssh-keyscan
+System/Library/CoreServices/Applications/Wireless Diagnostics.app/Contents/MacOS/Wireless Diagnostics
+usr/bin/log
+usr/sbin/sshd
+System/Applications/Dictionary.app/Contents/MacOS/Dictionary
+System/Applications/TextEdit.app/Contents/MacOS/TextEdit
+System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent
+System/Library/PrivateFrameworks/GenerationalStorage.framework/Versions/A/Support/revisiond
+System/Applications/Utilities/Script Editor.app/Contents/MacOS/Script Editor
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetIXGBE.dext/com.apple.DriverKit-AppleEthernetIXGBE
+usr/bin/ssh-keygen
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetE1000.dext/com.apple.DriverKit-AppleEthernetE1000
+System/Library/PrivateFrameworks/ConfigurationProfiles.framework/XPCServices/CertificateService.xpc/Contents/MacOS/CertificateService
+System/Library/SecurityResearch/usr/bin/cryptexctl.research
+System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/diskimages-helper
+usr/libexec/remoted
+usr/libexec/sshd-auth
+System/Applications/Maps.app/Contents/PlugIns/MapsAppKitBundle.bundle/Contents/MacOS/MapsAppKitBundle
+System/Library/DriverExtensions/com.apple.AppleSunriseBluetooth.dext/com.apple.AppleSunriseBluetooth
+System/Library/PrivateFrameworks/CloudServices.framework/Helpers/com.apple.sbd
+usr/sbin/BTLEServerAgent
+usr/libexec/sandboxd
+System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/Support/SSInvitationAgent.app/Contents/MacOS/SSInvitationAgent
+usr/bin/eslogger
+usr/libexec/eligibilityd
+System/Applications/Utilities/Console.app/Contents/MacOS/Console
+usr/libexec/sshd-session
+usr/libexec/ssh-apple-pkcs11
+usr/bin/ssh
+usr/libexec/srp-mdns-proxy
+System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.QuickLookExtension.appex/Contents/MacOS/com.apple.Notes.QuickLookExtension
+usr/libexec/kcgend
+usr/libexec/SidecarRelay
+System/Library/HIDPlugins/ServiceFilters/UniversalControlServiceFilter.plugin/Contents/MacOS/UniversalControlServiceFilter
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WSInfo
+System/Library/CoreServices/KeyboardAccessAgent.app/Contents/MacOS/KeyboardAccessAgent
+System/Library/CoreServices/RegisterPluginIMApp.app/Contents/MacOS/RegisterPluginIMApp
+System/Library/CoreServices/ShortcutsActions.app/Contents/MacOS/ShortcutsActions
+System/Library/CoreServices/Batteries.app/Contents/MacOS/Batteries
+System/Applications/Calendar.app/Contents/PlugIns/CalendarWidgetExtension.appex/Contents/MacOS/CalendarWidgetExtension
+System/Library/CoreServices/WorkoutAlert-Mac.app/Contents/MacOS/WorkoutAlert-Mac
+System/Library/UserEventPlugins/com.apple.rcdevent.matching.plugin/Contents/MacOS/com.apple.rcdevent.matching
+System/Library/CoreServices/UIKitSystem.app/Contents/MacOS/UIKitSystem
+System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver
+System/Library/CoreServices/rcd.app/Contents/MacOS/rcd
+usr/bin/modelmanagerdump
+System/Library/ExtensionKit/Extensions/InferenceProviderService.appex/Contents/MacOS/InferenceProviderService
+System/Applications/Utilities/Magnifier.app/Contents/MacOS/Magnifier
+System/Applications/Clock.app/Contents/PlugIns/ClockDockTile.docktileplugin/Contents/MacOS/ClockDockTile
+System/Applications/Journal.app/Contents/PlugIns/JournalAppKitBridge.bundle/Contents/MacOS/JournalAppKitBridge
+System/Library/PrivateFrameworks/CallIntelligence.framework/callintelligenced
+System/Library/CoreServices/talagent
+System/Library/CoreServices/Pass Viewer.app/Contents/MacOS/Pass Viewer
+System/Library/PrivateFrameworks/FindMyMac.framework/Versions/A/Resources/FindMyMacMessenger.app/Contents/MacOS/FindMyMacMessenger
+System/Library/CoreServices/TipsSpotlightHandler.app/Contents/PlugIns/TipsQuicklook.appex/Contents/MacOS/TipsQuicklook
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/AquaAppearanceHelper.app/Contents/MacOS/AquaAppearanceHelper
+System/Library/CoreServices/ControlStrip.app/Contents/XPCServices/com.apple.DFRSystemExtra.NightShift.xpc/Contents/MacOS/com.apple.DFRSystemExtra.NightShift
+System/Library/CoreServices/TipsSpotlightHandler.app/Contents/MacOS/TipsSpotlightHandler
+System/Library/PrivateFrameworks/PrivateCloudCompute.framework/privatecloudcomputed.app/Contents/MacOS/privatecloudcomputed
+System/Applications/Podcasts.app/Contents/PlugIns/PodcastsWidget.appex/Contents/MacOS/PodcastsWidget
+System/Applications/Messages.app/Contents/Extensions/MessagesActionExtension.appex/Contents/MacOS/MessagesActionExtension
+System/Applications/Shortcuts.app/Contents/PlugIns/QuickLookExtension.appex/Contents/MacOS/QuickLookExtension
+System/Applications/Utilities/Screenshot.app/Contents/MacOS/Screenshot
+System/Library/ExtensionKit/Extensions/ProfilesSettingsIntents.appex/Contents/MacOS/ProfilesSettingsIntents
+System/Applications/Passwords.app/Contents/Library/LoginItems/PasswordsMenuBarExtra.app/Contents/MacOS/PasswordsMenuBarExtra
+System/Library/PrivateFrameworks/SocialLayer.framework/sociallayerd.app/Contents/MacOS/sociallayerd
+System/Library/CoreServices/StageManagerOnboarding.app/Contents/MacOS/StageManagerOnboarding
+System/Library/ExtensionKit/Extensions/MessagesAnalyticsWorker.appex/Contents/MacOS/MessagesAnalyticsWorker
+System/Applications/Messages.app/Contents/PlugIns/MessagesPluginNotificationExtension.appex/Contents/MacOS/MessagesPluginNotificationExtension
+System/Library/ExtensionKit/Extensions/InternationalSettingsExtension.appex/Contents/MacOS/InternationalSettingsExtension
+System/Library/PrivateFrameworks/FeedbackService.framework/Versions/A/Support/FeedbackRemoteView.app/Contents/MacOS/FeedbackRemoteView
+System/Library/HIDPlugins/IOHIDNXEventTranslatorSessionFilter.plugin/Contents/MacOS/IOHIDNXEventTranslatorSessionFilter
+System/Applications/Music.app/Contents/XPCServices/VisualizerService.xpc/Contents/MacOS/VisualizerService
+System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/Accessibility Tutorial.app/Contents/MacOS/Accessibility Tutorial
+usr/libexec/pcapd
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbproximityhelper.app/Contents/MacOS/mbproximityhelper
+System/Library/CoreServices/PeopleMessageService.app/Contents/Extensions/PeopleLegacyMessageService.appex/Contents/MacOS/PeopleLegacyMessageService
+System/Library/Frameworks/PaperKit.framework/Contents/LinkedNotesUIService.app/Contents/MacOS/LinkedNotesUIService
+System/Library/CoreServices/Family.app/Contents/MacOS/Family
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsSuggestedDonations.framework/Versions/A/PodcastsSuggestedDonations
+System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/DFRHUD.app/Contents/MacOS/DFRHUD
+System/Applications/News.app/Contents/PlugIns/NewsEngagementExtension.appex/Contents/MacOS/NewsEngagementExtension
+System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent
+System/Library/CoreServices/diagnostics_agent
+System/Library/CoreServices/KeyboardSetupAssistant.app/Contents/MacOS/KeyboardSetupAssistant
+System/Applications/Podcasts.app/Contents/Frameworks/SWAIPodcastsAppIntents.framework/Versions/A/SWAIPodcastsAppIntents
+System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/VoiceOver Quickstart.app/Contents/Resources/VOTraining.bundle/Contents/MacOS/VOTraining
+System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetIntentsExtension.appex/Contents/MacOS/ScreenTimeWidgetIntentsExtension
+System/Library/CoreServices/PassViewer.app/Contents/MacOS/PassViewer
+System/Library/PrivateFrameworks/AccessibilitySupport.framework/Versions/A/Resources/AccessibilityVisualsAgent.app/Contents/MacOS/AccessibilityVisualsAgent
+System/Library/CoreServices/MTLReplayer.app/Contents/MacOS/MTLReplayer
+System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/Support/SSAssistanceCursor.app/Contents/MacOS/SSAssistanceCursor
+System/Library/ExtensionKit/Extensions/HostInferenceProviderService.appex/Contents/MacOS/HostInferenceProviderService
+System/Applications/System Settings.app/Contents/Resources/systemsettingsagent
+System/Library/CoreServices/AccessibilityUIServer.app/Contents/MacOS/AccessibilityUIServer
+System/Applications/Weather.app/Contents/PlugIns/WeatherIntents.appex/Contents/MacOS/WeatherIntents
+System/Library/CoreServices/Erase Assistant.app/Contents/MacOS/Erase Assistant
+usr/bin/shortcuts
+System/Library/CoreServices/PeopleMessageService.app/Contents/MacOS/PeopleMessageService
+System/Library/PrivateFrameworks/FindMyDevice.framework/XPCServices/FindMyDeviceSharedConfigurationXPCService.xpc/Contents/MacOS/FindMyDeviceSharedConfigurationXPCService
+System/Library/PrivateFrameworks/IMCore.framework/imagent.app/Contents/MacOS/imagent
+System/Library/PrivateFrameworks/FamilyControls.framework/Versions/A/Resources/ParentalControls.app/Contents/MacOS/ParentalControls
+System/Applications/Stickies.app/Contents/MacOS/Stickies
+System/Library/Frameworks/QuickLookUI.framework/Versions/A/Resources/QuickLookUIHelper.app/Contents/MacOS/QuickLookUIHelper
+usr/libexec/sshd-keygen-wrapper
+usr/libexec/diagnosticspushd
+System/Library/CoreServices/Problem Reporter.app/Contents/MacOS/Problem Reporter
+System/Applications/FindMy.app/Contents/PlugIns/FindMyNotificationsService.appex/Contents/MacOS/FindMyNotificationsService
+System/Applications/Weather.app/Contents/PlugIns/AppKitPlugin.bundle/Contents/MacOS/AppKitPlugin
+usr/libexec/findmybeaconingd
+System/Library/CoreServices/Diagnostics Reporter.app/Contents/MacOS/Diagnostics Reporter
+System/Library/CoreServices/Applications/Desk View.app/Contents/MacOS/Desk View
+System/Library/CoreServices/NowPlayingTouchUI.app/Contents/MacOS/NowPlayingTouchUI
+usr/libexec/MTLAssetUpgraderD
+System/Library/CoreServices/SpacesTouchBarAgent.app/Contents/MacOS/SpacesTouchBarAgent
+System/Library/CoreServices/Siri.app/Contents/XPCServices/SiriNCService.xpc/Contents/MacOS/SiriNCService
+System/Applications/News.app/Contents/PlugIns/NewsTodayIntents.appex/Contents/MacOS/NewsTodayIntents
+System/Applications/Books.app/Contents/PlugIns/AppKitUtilities.bundle/Contents/MacOS/AppKitUtilities
+System/Library/Input Methods/TrackpadIM.app/Contents/PlugIns/TIM_Extension.appex/Contents/MacOS/TIM_Extension
+System/Applications/FaceTime.app/Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker
+System/Applications/Freeform.app/Contents/Frameworks/TSAccessibility.framework/Versions/A/TSAccessibility
+System/Library/ExtensionKit/Extensions/MediaRemoteAppIntentsExtension.appex/Contents/MacOS/MediaRemoteAppIntentsExtension
+System/Applications/Books.app/Contents/Frameworks/EngagementCollector.framework/Versions/A/EngagementCollector
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbsystemadministration
+System/Applications/Automator.app/Contents/MacOS/Automator
+System/Library/Input Methods/Assistive Control.app/Contents/Resources/Panel Editor.app/Contents/MacOS/Panel Editor
+System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/universalAccessAuthWarn.app/Contents/MacOS/universalAccessAuthWarn
+System/Library/Accounts/DataclassOwners/FreeformDataclassOwner.bundle/Contents/MacOS/FreeformDataclassOwner
+System/Applications/Utilities/ColorSync Utility.app/Contents/MacOS/ColorSync Utility
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsAppIntents.framework/Versions/A/PodcastsAppIntents
+System/Library/PrivateFrameworks/CallHistory.framework/Support/CallHistorySyncHelper
+System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor
+System/Library/PrivateFrameworks/SiriTTSService.framework/sirittsd
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsAppEntities.framework/Versions/A/PodcastsAppEntities
+usr/libexec/xprotectd
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsPlayback.framework/Versions/A/PodcastsPlayback
+System/Applications/Books.app/Contents/Frameworks/BKLibrary.framework/Versions/A/BKLibrary
+usr/sbin/bluetoothaudiod
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent
+System/Library/CoreServices/ManagedClient.app/Contents/MacOS/ManagedClient
+usr/libexec/airportd
+System/Library/CoreServices/AVB Configuration.app/Contents/MacOS/AVB Configuration
+usr/sbin/spindump
+System/Applications/Utilities/Grapher.app/Contents/MacOS/Grapher
+usr/libexec/kernelmanager_helper
+usr/libexec/AssetCache/AssetCache
+System/Library/CoreServices/Dock.app/Contents/PlugIns/DockControls.appex/Contents/MacOS/DockControls
+System/Library/CoreServices/GameTrampoline.app/Contents/MacOS/GameTrampoline
+System/Applications/Tips.app/Contents/PlugIns/TipsWidgetExtension.appex/Contents/MacOS/TipsWidgetExtension
+System/Library/CoreServices/Batteries.app/Contents/PlugIns/BatteriesAvocadoWidgetExtension.appex/Contents/MacOS/BatteriesAvocadoWidgetExtension
+System/Applications/Calculator.app/Contents/PlugIns/CalculatorWidget.appex/Contents/MacOS/CalculatorWidget
+System/Applications/VoiceMemos.app/Contents/PlugIns/RecordWidgetExtension.appex/Contents/MacOS/RecordWidgetExtension
+System/Applications/Photos.app/Contents/PlugIns/PhotosMacMusicPickerExtension.appex/Contents/MacOS/PhotosMacMusicPickerExtension
+System/Library/CoreServices/SystemIntents.app/Contents/MacOS/SystemIntents
+System/Library/CoreServices/WindowManager.app/Contents/PlugIns/WindowManagerControlsExtension.appex/Contents/MacOS/WindowManagerControlsExtension
+System/Library/CoreServices/iconservicesagent
+System/Applications/Utilities/Digital Color Meter.app/Contents/MacOS/Digital Color Meter
+System/Library/ExtensionKit/Extensions/BluetoothSettingsAppIntentsWidgetExtension.appex/Contents/MacOS/BluetoothSettingsAppIntentsWidgetExtension
+System/Library/CoreServices/ControlCenter.app/Contents/XPCServices/RingLightHelper.xpc/Contents/MacOS/RingLightHelper
+System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutLiveActivityWidgetExtension.appex/Contents/MacOS/ShortcutLiveActivityWidgetExtension
+System/Library/CoreServices/FamilyExtensionHost.app/Contents/MacOS/FamilyExtensionHost
+System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter
+System/Library/CoreServices/PowerChime.app/Contents/MacOS/PowerChime
+System/Applications/Utilities/Migration Assistant.app/Contents/MacOS/Migration Assistant
+System/Applications/iPhone Mirroring.app/Contents/MacOS/iPhone Mirroring
+System/Applications/Utilities/Print Center.app/Contents/PlugIns/PrintCenterWidgetExtension.macOS.appex/Contents/MacOS/PrintCenterWidgetExtension.macOS
+System/Applications/VoiceMemos.app/Contents/PlugIns/VoiceMemosSettingsWidgetExtension.appex/Contents/MacOS/VoiceMemosSettingsWidgetExtension
+System/Applications/Utilities/Screenshot.app/Contents/PlugIns/ScreenshotControls.appex/Contents/MacOS/ScreenshotControls
+System/Applications/Passwords.app/Contents/MacOS/Passwords
+System/Library/CoreServices/FamilyExtensionHost.app/Contents/Extensions/FamilyOutOfProcessUIExtension.appex/Contents/MacOS/FamilyOutOfProcessUIExtension
+System/Library/CoreServices/Installer Progress.app/Contents/MacOS/Installer Progress
+System/Library/CoreServices/talagentd
+System/Library/PrivateFrameworks/SidecarCore.framework/Versions/A/XPCServices/DisplayMarkup.xpc/Contents/MacOS/DisplayMarkup
+System/Applications/Home.app/Contents/PlugIns/HomeEnergyWidgetsExtension.appex/Contents/MacOS/HomeEnergyWidgetsExtension
+System/Library/ExtensionKit/Extensions/BatterySettingsIntentsExtension.appex/Contents/MacOS/BatterySettingsIntentsExtension
+System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser
+System/Library/ExtensionKit/Extensions/DateTimeIntentsExtension.appex/Contents/MacOS/DateTimeIntentsExtension
+System/Applications/Tips.app/Contents/PlugIns/HelpViewer-Quicklook.appex/Contents/MacOS/HelpViewer-Quicklook
+System/Library/CoreServices/PeopleMessageService.app/Contents/PlugIns/PeopleMessagesAskToBuy.appex/Contents/MacOS/PeopleMessagesAskToBuy
+System/Library/CoreServices/PeopleMessageService.app/Contents/PlugIns/PeopleMessagesScreenTime.appex/Contents/MacOS/PeopleMessagesScreenTime
+System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetItems.appex/Contents/MacOS/FindMyWidgetItems
+System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetPeople.appex/Contents/MacOS/FindMyWidgetPeople
+System/Library/ExtensionKit/Extensions/DateAndTime Extension.appex/Contents/MacOS/DateAndTime Extension
+System/Applications/Phone.app/Contents/MacOS/Phone
+System/Library/CoreServices/Accessibility Reader.app/Contents/MacOS/Accessibility Reader
+System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsWidgetExtension.appex/Contents/MacOS/ShortcutsWidgetExtension
+System/Library/CoreServices/PeopleViewService.app/Contents/PlugIns/PeopleWidget_macOSExtension.appex/Contents/MacOS/PeopleWidget_macOSExtension
+System/Applications/Photos.app/Contents/PlugIns/PhotosReliveWidget.appex/Contents/MacOS/PhotosReliveWidget
+System/Applications/Messages.app/Contents/PlugIns/MessagesAppKitBridge.bundle/Contents/MacOS/MessagesAppKitBridge
+System/Library/CoreServices/Spotlight.app/Contents/Extensions/SpotlightPreferenceExtension.appex/Contents/MacOS/SpotlightPreferenceExtension
+System/Library/PrivateFrameworks/ShareKit.framework/Versions/A/PlugIns/ShareSheetUI.appex/Contents/MacOS/ShareSheetUI
+System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.WidgetExtension.appex/Contents/MacOS/com.apple.Notes.WidgetExtension
+System/Applications/Games.app/Contents/MacOS/Games
+System/Library/CoreServices/MDMMigrationTrampoline.app/Contents/MacOS/MDMMigrationTrampoline
+System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetExtension.appex/Contents/MacOS/ScreenTimeWidgetExtension
+System/Library/CoreServices/MusicRecognitionMac.app/Contents/MacOS/MusicRecognitionMac
+System/Library/CoreServices/Enhanced Logging.app/Contents/MacOS/Enhanced Logging
+System/Applications/Stocks.app/Contents/MacOS/Stocks
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsActions.framework/Versions/A/PodcastsActions
+System/Applications/Journal.app/Contents/PlugIns/JournalWidgets.appex/Contents/MacOS/JournalWidgets
+System/Applications/Chess.app/Contents/MacOS/Chess
+System/Library/CoreServices/Setup Assistant.app/Contents/Resources/mbuseragent
+System/Library/ExtensionKit/Extensions/Localization.appex/Contents/MacOS/Localization
+System/Applications/Reminders.app/Contents/PlugIns/RemindersSharingExtension.appex/Contents/MacOS/RemindersSharingExtension
+System/Library/CoreServices/ControlStrip.app/Contents/MacOS/ControlStrip
+System/Applications/Clock.app/Contents/PlugIns/WorldClockWidget.appex/Contents/MacOS/WorldClockWidget
+System/Library/CoreServices/Applications/Keychain Access.app/Contents/MacOS/Keychain Access
+System/Library/ExtensionKit/Extensions/Bluetooth.appex/Contents/MacOS/Bluetooth
+usr/libexec/bluetoothuserd
+System/Applications/Photo Booth.app/Contents/MacOS/Photo Booth
+System/Applications/Freeform.app/Contents/PlugIns/FreeformSharingExtension.appex/Contents/MacOS/FreeformSharingExtension
+System/Applications/Utilities/Print Center.app/Contents/MacOS/Print Center
+System/Applications/Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex/Contents/MacOS/RemindersWidgetExtension
+System/Applications/Weather.app/Contents/Library/LoginItems/WeatherMenu.app/Contents/MacOS/WeatherMenu
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsWidgetKit.framework/Versions/A/PodcastsWidgetKit
+System/Library/CoreServices/Setup Assistant.app/Contents/SharedSupport/MiniLauncher
+System/Applications/News.app/Contents/MacOS/News
+System/Applications/Books.app/Contents/Frameworks/JSApp.framework/Versions/A/JSApp
+usr/libexec/cryptexd
+System/Applications/Utilities/Audio MIDI Setup.app/Contents/MacOS/Audio MIDI Setup
+usr/libexec/findmydeviced
+System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+usr/libexec/biometrickitd
+usr/libexec/seserviced
+System/Library/PrivateFrameworks/CoreParsec.framework/parsec-fbf
+usr/bin/kmutil
+System/Applications/Utilities/AirPort Utility.app/Contents/MacOS/AirPort Utility
+System/Library/PrivateFrameworks/ApplePushService.framework/apsd
+System/Applications/Books.app/Contents/Frameworks/BooksPersonalization.framework/Versions/A/BooksPersonalization
+usr/libexec/modelmanagerd
+usr/libexec/findmydevice-user-agent
+System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+System/Library/DriverExtensions/com.apple.AppleSunriseWLAN.dext/com.apple.AppleSunriseWLAN
+System/Library/CoreServices/ControlCenter.app/Contents/PlugIns/DisplayControls.appex/Contents/MacOS/DisplayControls
+System/Library/PreferencePanes/DateAndTime.prefPane/Contents/Resources/TimeZone.prefPane/Contents/MacOS/TimeZone
+System/Library/CoreServices/UniversalAccessControl.app/Contents/MacOS/UniversalAccessControl
+System/Applications/FaceTime.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper
+System/Library/CoreServices/PreviewShellMac.app/Contents/MacOS/PreviewShellMac
+System/Library/CoreServices/Siri.app/Contents/MacOS/Siri
+System/Library/PrivateFrameworks/AccessibilitySharedSupport.framework/Versions/A/Resources/Live Captions.app/Contents/MacOS/Live Captions
+System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/ShortcutsViewService.xpc/Contents/MacOS/ShortcutsViewService
+System/Library/CoreServices/PreviewShell.app/Contents/MacOS/PreviewShell
+System/Library/CoreServices/WidgetKit Simulator.app/Contents/MacOS/WidgetKit Simulator
+System/Library/CoreServices/Apple Diagnostics.app/Contents/MacOS/Apple Diagnostics
+System/Applications/Home.app/Contents/PlugIns/HomeWidget.appex/Contents/MacOS/HomeWidget
+System/Library/ExtensionKit/Extensions/PowerPreferences.appex/Contents/MacOS/PowerPreferences
+System/Applications/Utilities/Disk Utility.app/Contents/MacOS/Disk Utility
+System/Applications/News.app/Contents/PlugIns/NewsTag.appex/Contents/MacOS/NewsTag
+System/Library/ExtensionKit/Extensions/ProfilesSettingsExt.appex/Contents/MacOS/ProfilesSettingsExt
+System/Applications/Stocks.app/Contents/PlugIns/StocksWidget.appex/Contents/MacOS/StocksWidget
+System/Library/CoreServices/Pro Display Calibrator.app/Contents/MacOS/Pro Display Calibrator
+System/Applications/News.app/Contents/PlugIns/NewsToday2.appex/Contents/MacOS/NewsToday2
+System/Library/CoreServices/Applications/Feedback Assistant.app/Contents/MacOS/Feedback Assistant
+System/Applications/Weather.app/Contents/PlugIns/WeatherWidget.appex/Contents/MacOS/WeatherWidget
+System/Applications/Podcasts.app/Contents/Frameworks/NowPlayingUI.framework/Versions/A/NowPlayingUI
+System/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player
+System/Applications/Journal.app/Contents/PlugIns/JournalShareExtension.appex/Contents/MacOS/JournalShareExtension
+System/Applications/Utilities/VoiceOver Utility.app/Contents/OtherBinaries/VoiceOverUtilityCacheBuilder.app/Contents/MacOS/VoiceOver Utility
+System/Applications/Utilities/VoiceOver Utility.app/Contents/MacOS/VoiceOver Utility
+System/Applications/Calculator.app/Contents/MacOS/Calculator
+System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Support/Shared Screen Viewer.app/Contents/MacOS/Shared Screen Viewer
+System/Applications/Books.app/Contents/Frameworks/AEBookPlugins.framework/Versions/A/AEBookPlugins
+System/Applications/Books.app/Contents/Frameworks/BookAnalytics.framework/Versions/A/BookAnalytics
+System/Applications/Books.app/Contents/Frameworks/TemplateUI.framework/Versions/A/TemplateUI
+System/Applications/Calendar.app/Contents/MacOS/Calendar
+System/Library/CoreServices/UniversalControl.app/Contents/MacOS/UniversalControl
+System/Applications/Books.app/Contents/Frameworks/BookCore.framework/Versions/A/BookCore
+System/Applications/Font Book.app/Contents/MacOS/Font Book
+usr/libexec/gamed
+System/Library/PrivateFrameworks/MediaRemote.framework/Support/mediaremoted
+usr/libexec/findmylocateagent
+System/Applications/Freeform.app/Contents/Frameworks/AppsGen.framework/Versions/A/AppsGen
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/CursorAsset
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/CursorAsset_base
+usr/libexec/wifip2pd
+System/Library/PrivateFrameworks/PassKitCore.framework/passd
+System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/Contents/MacOS/identityservicesd
+usr/libexec/searchpartyuseragent
+usr/libexec/searchpartyd
+System/Applications/Utilities/System Information.app/Contents/MacOS/System Information
+System/Library/CoreServices/PIPAgent.app/Contents/MacOS/PIPAgent
+System/Library/CoreServices/ControlCenter.app/Contents/XPCServices/ControlCenterHelper.xpc/Contents/MacOS/ControlCenterHelper
+System/Library/Input Methods/Assistive Control.app/Contents/MacOS/Assistive Control
+System/Applications/Freeform.app/Contents/Extensions/USDRendererExtension.appex/Contents/MacOS/USDRendererExtension
+System/Applications/Clock.app/Contents/MacOS/Clock
+usr/libexec/SidecarDisplayAgent
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsTranscripts.framework/Versions/A/PodcastsTranscripts
+System/Applications/Home.app/Contents/MacOS/Home
+System/Applications/Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex/Contents/MacOS/JournalWidgetsSecure
+System/Applications/FaceTime.app/Contents/MacOS/FaceTime
+System/Applications/Utilities/Screen Sharing.app/Contents/MacOS/Screen Sharing
+System/Applications/Contacts.app/Contents/MacOS/Contacts
+System/Library/Input Methods/DictationIM.app/Contents/MacOS/DictationIM
+System/Applications/Tips.app/Contents/MacOS/Tips
+System/Applications/Shortcuts.app/Contents/MacOS/Shortcuts
+System/Applications/FindMy.app/Contents/Frameworks/FindMyAppCore.framework/Versions/A/FindMyAppCore
+usr/libexec/kernelmanagerd
+System/Applications/iPhone Mirroring.app/Contents/Frameworks/ScreenContinuityUI.framework/Versions/A/ScreenContinuityUI
+System/Applications/System Settings.app/Contents/MacOS/System Settings
+System/Applications/Books.app/Contents/Frameworks/BooksUI.framework/Versions/A/BooksUI
+System/Applications/VoiceMemos.app/Contents/MacOS/VoiceMemos
+System/Applications/Preview.app/Contents/MacOS/Preview
+System/Applications/Books.app/Contents/Frameworks/BookEPUB.framework/Versions/A/BookEPUB
+System/Applications/Books.app/Contents/Frameworks/BookStoreUI.framework/Versions/A/BookStoreUI
+System/Applications/Books.app/Contents/Frameworks/BlissReader.framework/Versions/A/BlissReader
+System/Applications/Podcasts.app/Contents/Frameworks/ShelfKit.framework/Versions/A/ShelfKit
+System/Applications/TV.app/Contents/MacOS/TV
+System/Library/CoreServices/ManagedClient.app/Contents/PlugIns/loginwindow.profileDomainPlugin/Contents/MacOS/loginwindow
+System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui
+System/Library/CoreServices/GameOverlayUI.app/Contents/MacOS/GameOverlayUI
+System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/AXVisualSupportAgent.app/Contents/MacOS/AXVisualSupportAgent
+System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+System/Library/CoreServices/Setup Assistant.app/Contents/MacOS/Setup Assistant
+System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+System/Applications/Podcasts.app/Contents/MacOS/Podcasts
+System/Applications/Podcasts.app/Contents/Frameworks/ShelfKitCollectionViews.framework/Versions/A/ShelfKitCollectionViews
+System/Applications/Reminders.app/Contents/MacOS/Reminders
+System/Applications/App Store.app/Contents/MacOS/App Store
+System/Applications/Mail.app/Contents/MacOS/Mail
+System/Applications/Notes.app/Contents/MacOS/Notes
+usr/libexec/sharingd
+System/Applications/FindMy.app/Contents/MacOS/FindMy
+System/Applications/Freeform.app/Contents/Frameworks/TSUtility.framework/Versions/A/TSUtility
+System/Applications/Photos.app/Contents/MacOS/Photos
+System/Applications/Books.app/Contents/MacOS/Books
+System/Applications/Journal.app/Contents/MacOS/Journal
+System/Applications/Weather.app/Contents/MacOS/Weather
+System/Applications/Maps.app/Contents/MacOS/Maps
+System/Applications/Freeform.app/Contents/MacOS/Freeform
+System/Applications/Music.app/Contents/MacOS/Music
+
+sbin/launchd

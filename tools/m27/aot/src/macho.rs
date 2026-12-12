@@ -18,6 +18,8 @@ pub const LC_REEXPORT_DYLIB: u32 = 0x8000_001f;
 pub const LC_LAZY_LOAD_DYLIB: u32 = 0x20;
 pub const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
 pub const LC_UUID: u32 = 0x1b;
+/// macOS 27: a linkedit_data_command per lazily loaded dylib (`__DATA,__lazy_load_got`, `_dyld_lazy_load`)
+pub const LC_LAZY_LOAD_DYLIB_INFO: u32 = 0x3a;
 
 pub fn rd32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())

@@ -6,7 +6,8 @@ Layers (later wins on the same path):
   2. the running 27 system: System, usr, bin, sbin, root symlinks
   3. the Rosetta cryptex (x86_64 dyld shared cache + on-disk x86_64 dylibs) -> /
 Every Mach-O is reduced to its x86_64 slice. An arm-only Mach-O is replaced by the Tahoe x86_64 build of the
-same path (tahoe_x86/), with imports missing from 27 marked weak; with no Tahoe build it is dropped.
+same path (tahoe_x86/), with imports missing from 27 marked weak; with no Tahoe build it is dropped. Paths in
+r273/pipeline/aot_targets.txt get no stand-in: their m27aot build is installed later (guest/apply.sh).
 Ownership and modes come from the source files. Decisions go to build.log.
 Off the Mac the system is read from SRC_ROOT instead of / (see srcroot.py).
 """
@@ -20,6 +21,17 @@ TAHOE = os.path.join(D, 'tahoe_x86')
 ROSETTA = srcroot.path('System/Volumes/Preboot/Cryptexes/Rosetta')
 TEMPLATE = srcroot.path('System/Library/Templates/Data')
 EXPORTS = os.path.join(D, 'exports_all.txt')
+AOT_TARGETS = os.path.join(W, 'r273', 'pipeline', 'aot_targets.txt')
+
+
+def aot_targets():
+    """Paths m27aot builds (r273/pipeline/aot_targets.txt): they get no Tahoe stand-in, guest/apply.sh installs the
+    recompiled 27.3 binary there."""
+    try:
+        with open(AOT_TARGETS) as f:
+            return {l.strip() for l in f if l.strip() and not l.lstrip().startswith('#')}
+    except FileNotFoundError:
+        return set()
 
 SKIP_PREFIX = (
     'System/Volumes/', 'System/Library/AssetsV2/', 'System/Library/Templates/', 'System/Library/Kernels/',
@@ -30,7 +42,7 @@ SKIP_PREFIX = (
 ROSETTA_SKIP = ('System/Library/dyld/aot_shared_cache',)
 
 log = open(os.path.join(D, 'build.log'), 'w')
-stats = {'thin': 0, 'standin': 0, 'dropped': 0, 'plain': 0, 'unreadable': 0, 'weakened': 0, 'bytes': 0}
+stats = {'thin': 0, 'aot': 0, 'standin': 0, 'dropped': 0, 'plain': 0, 'unreadable': 0, 'weakened': 0, 'bytes': 0}
 exports = None
 emitted = {}  # path -> layer, for override order
 
@@ -115,6 +127,7 @@ def main():
     # layer 3: rosetta cryptex (x86_64 cache and dylibs)
     collect(ROSETTA, lambda r: r, ROSETTA_SKIP, 3, out)
 
+    aot = aot_targets()
     tf = tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT)
     # mount points the system volume has as empty dirs
     for d in ('System/Volumes', 'System/Volumes/Data', 'System/Volumes/Preboot', 'System/Volumes/VM',
@@ -168,6 +181,10 @@ def main():
         t = machox.x86_slice(data)
         if t is not None:
             stats['thin'] += 1
+        elif machox.has_arm(data) and rel in aot:
+            stats['aot'] += 1
+            log.write(f'aot {rel}\n')
+            continue
         elif machox.has_arm(data):
             t = standin(rel)
             if t is None:

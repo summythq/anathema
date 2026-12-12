@@ -1,6 +1,6 @@
 #!/bin/bash
-# Step 40 without Apple tools (Linux build host): the same 8 arm64e -> x86_64 recompiles as 40-aot.sh, with the same
-# outputs ($WORK/aot/<Name>.x86 signed ad hoc with the input's identifier and entitlements, $WORK/aot/list.tsv, the
+# Step 40 without Apple tools (Linux build host): the same arm64e -> x86_64 recompiles as 40-aot.sh (aot_targets.txt), with the same
+# outputs ($WORK/aot/<flattened path>.x86 signed ad hoc with the input's identifier and entitlements, $WORK/aot/list.tsv, the
 # MenuBarAgent bundle resources), but no codesign, lipo, ld or Mac /System:
 #   - the arm64e inputs come from SRC_ROOT, an extracted 27.3 system tree laid out like / on a Mac
 #     ($SRC_ROOT/System/Library/CoreServices/Dock.app/...). Default $WORK/root27.
@@ -30,19 +30,11 @@ else
 fi
 [ -x "$AOT" ] || die "no m27aot at $AOT"
 CS=System/Library/CoreServices
-TARGETS=(
-	"$CS/Dock.app/Contents/MacOS/Dock"
-	"$CS/Finder.app/Contents/MacOS/Finder"
-	"$CS/SystemUIServer.app/Contents/MacOS/SystemUIServer"
-	"$CS/WallpaperAgent.app/Contents/MacOS/WallpaperAgent"
-	"$CS/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension"
-	"$CS/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents"
-	"$CS/WindowManager.app/Contents/MacOS/WindowManager"
-	"$CS/MenuBarAgent.app/Contents/MacOS/MenuBarAgent"
-)
+# the targets: aot_targets.txt (shared with build_root.py, which puts no Tahoe stand-in at these paths)
+TARGETS=(); while IFS= read -r l; do case $l in ''|'#'*) ;; *) TARGETS+=("$l");; esac; done < "$P/aot_targets.txt"
 : > "$O/list.tsv.tmp"
 for rel in "${TARGETS[@]}"; do
-	n=$(basename "$rel"); src=$SRC_ROOT/$rel
+	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=$SRC_ROOT/$rel
 	[ -f "$src" ] || die "missing in SRC_ROOT: $src"
 	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ] && [ "$O/$n.x86" -nt "$AOT_RT_OBJS/rt.stamp" ]; then
 		log "aot $n: up to date"
@@ -51,7 +43,7 @@ for rel in "${TARGETS[@]}"; do
 		"$AOT" --dump-ents "$src" > "$O/$n.ents" 2>/dev/null || true
 		E=(); [ -s "$O/$n.ents" ] && E=(--entitlements "$O/$n.ents")
 		rm -rf "$O/$n.work"
-		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$AJOBS" --portable --rt-objs "$AOT_RT_OBJS" "${E[@]}" > "$O/$n.log" 2>&1 \
+		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$AJOBS" --portable --rt-objs "$AOT_RT_OBJS" ${E[@]+"${E[@]}"} > "$O/$n.log" 2>&1 \
 			|| { tail -20 "$O/$n.log"; die "m27aot failed for $n (log $O/$n.log)"; }
 		mv -f "$O/$n.x86.tmp" "$O/$n.x86"
 		rm -rf "$O/$n.work"

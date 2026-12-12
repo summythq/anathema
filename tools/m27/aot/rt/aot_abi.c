@@ -504,9 +504,20 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
 
 /* ---------- format strings ---------- */
 
+/* xpc_create_with_format's language ("{key: %int64, other: %double}"): one argument per %name, two for
+ * %data/length, a double only for %double. */
+static int xpc_kinds(const char *f, char *kinds, int max) {
+    int n = 0;
+    for (const char *p = f; (p = strchr(p, '%')) && n < max - 1; p++) {
+        kinds[n++] = strncmp(p + 1, "double", 6) ? 'i' : 'd';
+        if (!strncmp(p + 1, "data/length", 11)) kinds[n++] = 'i';
+    }
+    return n;
+}
+
 /* Kinds of the variadic arguments of a printf/NSString format: 'i' or 'd'. Returns the
  * count, or -1. */
-static int fmt_kinds(const char *f, char *kinds, int max) {
+static int fmt_kinds(const char *f, char *kinds, int max, int coreutils) {
     int n = 0, maxpos = 0;
     char pos[64] = {0};
     for (const char *p = f; *p; p++) {
@@ -537,7 +548,8 @@ static int fmt_kinds(const char *f, char *kinds, int max) {
         while (*p && strchr("hlqLzjtv", *p)) p++;
         char k;
         switch (*p) {
-        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': k = 'd'; break;
+        case 'a': case 'A': k = coreutils ? 'i' : 'd'; break; /* CoreUtils %a: a pointer to a network address */
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': k = 'd'; break;
         case 0: return -1;
         default: k = 'i'; break;
         }
@@ -556,28 +568,13 @@ static void *rt_sym(const char *name) {
     return p;
 }
 
-/* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
- * fmtreg: index of the format argument; objc_fmt: format is an NSString/CFString. */
-void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
-    char kinds[64];
-    const char *fs = (const char *)c->x[fmtreg];
-    char tmp[4096];
-    if (objc_fmt && fs) {
-        static const char *(*getptr)(const void *, u32);
-        static int (*getcs)(const void *, char *, long, u32);
-        if (!getptr) {
-            getptr = rt_sym("CFStringGetCStringPtr");
-            getcs = rt_sym("CFStringGetCString");
-        }
-        const char *p = getptr ? getptr(fs, 0x08000100) : NULL;
-        if (!p && getcs && getcs(fs, tmp, sizeof tmp, 0x08000100)) p = tmp;
-        fs = p;
-    }
-    int n = fs ? fmt_kinds(fs, kinds, 64) : -1;
-    if (n < 0) n = 0;
+#define VA_MAX 256
+
+/* Call a variadic x86 function: `fixed` integer arguments from x0.., then the n arm stack slots typed by kinds. */
+static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
     xframe f;
     memset(&f, 0, sizeof f);
-    u64 stk[80];
+    u64 stk[VA_MAX + 8];
     int ns = 0, gp = 0, fp = 0;
     for (u32 i = 0; i < fixed && i < 8; i++) {
         if (gp < 6) f.gpr[gp++] = c->x[i];
@@ -593,7 +590,6 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
             if (gp < 6) f.gpr[gp++] = w;
             else stk[ns++] = w;
         }
-        if (ns >= 78) break;
     }
     f.nstack = (u64)ns;
     f.stack = stk;
@@ -603,6 +599,47 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
     c->x[0] = f.orax;
     c->x[1] = f.ordx;
     c->v[0] = f.oxmm[0];
+}
+
+/* XPC dictionary fillers (IMInsert...ToXPCDictionary, APSInsert...): (dict, key, value, key, value, ..., NULL).
+ * A value may be nil or 0, so only a key ends the list. dbl: the values are read as double. They return BOOL. */
+void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
+    char kinds[VA_MAX];
+    int n = 0;
+    const u64 *va = (const u64 *)c->sp;
+    for (u64 key = c->x[fixed - 1]; key && n + 2 <= VA_MAX; key = va[n - 1]) {
+        kinds[n++] = dbl ? 'd' : 'i';
+        kinds[n++] = 'i';
+    }
+    call_va(c, target, fixed, kinds, n);
+    c->x[0] = (u8)c->x[0];
+}
+
+/* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
+ * fmtreg: index of the format argument; objc_fmt: 1 the format is an NSString/CFString, 2 a CoreUtils C format,
+ * 3 an XPC one. */
+void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
+    char kinds[64];
+    const char *fs = (const char *)c->x[fmtreg];
+    char tmp[4096];
+    if (objc_fmt == 1 && fs) {
+        static const char *(*getptr)(const void *, u32);
+        static int (*getcs)(const void *, char *, long, u32);
+        if (!getptr) {
+            getptr = rt_sym("CFStringGetCStringPtr");
+            getcs = rt_sym("CFStringGetCString");
+        }
+        const char *p = getptr ? getptr(fs, 0x08000100) : NULL;
+        if (!p && getcs && getcs(fs, tmp, sizeof tmp, 0x08000100)) p = tmp;
+        fs = p;
+    }
+    int cu = objc_fmt == 2;
+    int n = !fs ? -1 : objc_fmt == 3 ? xpc_kinds(fs, kinds, 56) : fmt_kinds(fs, kinds, 56, cu);
+    if (n < 0) n = 0;
+    /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
+     * words are harmless, missing ones are not. */
+    for (int i = 0; cu && fs && i < 8; i++) kinds[n++] = 'i';
+    call_va(c, target, fixed, kinds, n);
 }
 
 /* ---------- Objective-C messages ---------- */
@@ -872,6 +909,16 @@ void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
         __atomic_store_n(&cc->sig, s, __ATOMIC_RELEASE);
     }
     call_typed(c, target, 0, s);
+}
+
+/* A variadic C call with a typed fixed part (sandbox_check_by_audit_token(audit_token_t, op, type, ...)): Apple
+ * arm64 passes the variadic part on the stack, x86_64 in the next registers. Move the stack slots into the
+ * registers after the nfixed fixed ones, then marshal by the signature, which lists them as 8-byte integers. */
+void aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed) {
+    u64 sp = c->sp;
+    for (u32 i = nfixed; i < 8; i++)
+        c->x[i] = M64(sp + 8 * (i - nfixed));
+    aot_call_csig(c, target, cc);
 }
 
 /* ---------- x86 -> arm typed entry ---------- */

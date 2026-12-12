@@ -26,11 +26,14 @@ def add_bytes(tf, rel, data, st=None, mode=0o644, uid=0, gid=0):
 def main():
     tf = tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT)
     n = w = 0
+    aot = br.aot_targets()  # m27aot builds these; no Tahoe stand-in
     for dirpath, _dirs, files in os.walk(SRC):
         for fn in files:
             a = os.path.join(dirpath, fn)
             rel = os.path.relpath(a, SRC)
             dst = rel[len(TPL):] if rel.startswith(TPL) else rel
+            if dst in aot:
+                continue
             st0 = os.lstat(a)
             if stat.S_ISLNK(st0.st_mode):
                 continue
