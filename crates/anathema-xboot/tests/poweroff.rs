@@ -7,7 +7,6 @@ use anathema_xboot::consume_once;
 use anathema_xboot::macho::{find_symbols, parse_kernel, KBASE};
 use anathema_xboot::report::{halt_flag, reset_tramp, HDR_HALT, HDR_SEQ};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 fn check(dir: &mut PathBuf) -> bool {
@@ -28,7 +27,11 @@ fn powers_off_once_and_only_when_the_file_is_gone() {
     assert!(check(&mut dir));
     assert!(!dir.join("xpoweroff").exists());
     assert!(!check(&mut dir));
-    // file there but the directory is read-only: no power-off (else every start would switch off again)
+    // file there but the directory is read-only: no power-off (else every start would switch off again).
+    // unix only: windows has no read-only directories in this sense
+    #[cfg(unix)]
+    {
+    use std::os::unix::fs::PermissionsExt;
     fs::write(dir.join("xpoweroff"), b"").unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
     let ro = fs::remove_file(dir.join("xpoweroff")).is_err(); // root ignores the mode, then this case can't be built
@@ -37,10 +40,11 @@ fn powers_off_once_and_only_when_the_file_is_gone() {
         assert!(dir.join("xpoweroff").exists());
     }
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let _ = fs::remove_dir_all(&dir);
     if !ro {
         eprintln!("running as root: read-only case skipped");
     }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
