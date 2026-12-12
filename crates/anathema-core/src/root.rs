@@ -92,7 +92,34 @@ fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Entry>, map: 
 }
 
 /// The root as build_root.py layers it: Data template, then the system volume, then the Rosetta cryptex.
+/// The extractor keeps Apple's real modes, so some directories (dslocal) and programs (visudo) are not
+/// readable by their owner. The real modes live in the TSVs; here the owner gets access back.
+#[cfg(unix)]
+fn open_up(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(md) = fs::symlink_metadata(&d) else { continue };
+        if md.file_type().is_symlink() {
+            continue;
+        }
+        let want = if md.is_dir() { 0o700 } else { 0o600 };
+        let mode = md.permissions().mode();
+        if mode & want != want {
+            let _ = fs::set_permissions(&d, fs::Permissions::from_mode(mode | want));
+        }
+        if md.is_dir() {
+            if let Ok(rd) = fs::read_dir(&d) {
+                stack.extend(rd.flatten().map(|e| e.path()));
+            }
+        }
+    }
+}
+#[cfg(not(unix))]
+fn open_up(_root: &Path) {}
+
 fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
+    open_up(inputs);
     let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
     let mut out = BTreeMap::new();
     read_part(inputs, "system", &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
