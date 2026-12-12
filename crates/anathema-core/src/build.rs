@@ -116,6 +116,7 @@ pub fn run(a: &Args) -> Result<()> {
     };
     need(ctx.assets.join("BOOTX64.EFI"), "the anathema-xboot loader; pass --assets")?;
     need(ctx.assets.join("AnathemaAccel.kext/Contents/Info.plist"), "the prebuilt AnathemaAccel.kext")?;
+    need(ctx.assets.join("AnathemaACPIPlatform.kext/Contents/Info.plist"), "the prebuilt AnathemaACPIPlatform.kext (the platform driver)")?;
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
         need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects (m27aot --build-rt)")?;
@@ -210,7 +211,7 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
 
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")));
+    let kc_params = format!("{} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")));
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 
     let esp = ctx.out.join("esp");

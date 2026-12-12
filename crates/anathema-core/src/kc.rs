@@ -6,7 +6,7 @@ use crate::ev;
 use anathema_kc::link::{link, Config};
 use anathema_kc::macho::{x86_64_slice, Macho};
 use anathema_media::kdk::extract::{extract, MARKER};
-use anathema_media::kdk::pin::{Kdk, KDK_27, KDK_TAHOE, KERNEL_PATH, KERNEL_SHA256};
+use anathema_media::kdk::pin::{Kdk, KDK_27, KERNEL_PATH, KERNEL_SHA256};
 use anathema_media::{download, hash};
 use anathema_setup::kernel_files::apfs_no_aks_wait;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -19,12 +19,14 @@ const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
 const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
 const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
-const EXTRA_ROOTS: [&str; 5] = [
+const EXTRA_ROOTS: [&str; 6] = [
     "com.apple.iokit.IOSurface",
     "com.apple.iokit.IOAcceleratorFamily2",
     "com.apple.AppleGPUWrangler",
     "com.apple.AppleGraphicsDeviceControl",
     "net.summyt.anathema.accel",
+    // 27.3 ships no x86 platform driver; ours replaces the ACPI, APIC and RTC kexts
+    "net.summyt.anathema.acpi",
 ];
 const UNDEFER: [&str; 4] = [
     "com.apple.driver.usb.IOUSBHostHIDDevice",
@@ -46,7 +48,7 @@ const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
 pub fn stamp() -> String {
-    format!("{} {} {}", KDK_27.sha256, KDK_TAHOE.sha256, env!("CARGO_PKG_VERSION"))
+    format!("{} {}", KDK_27.sha256, env!("CARGO_PKG_VERSION"))
 }
 
 /// Downloads and unpacks one pinned Kernel Debug Kit, reusing an earlier one.
@@ -213,8 +215,6 @@ fn overrides(k27: &Path, out: &Path) -> Result<Vec<(String, PathBuf)>> {
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let k27 = kdk(&ctx.cache, &KDK_27)?;
-    let tahoe = kdk(&ctx.cache, &KDK_TAHOE)?;
-    ev::warn("9 Intel platform kexts (ACPI, APIC, HPET, RTC, SMBIOS, EFI, bus power, hfs.encodings) have no 27.3 build and come from the 26.7.3 KDK");
     let kernel = fs::read(k27.join(KERNEL_PATH)).context("reading the kernel")?;
     ensure!(hash::sha256(&kernel) == KERNEL_SHA256, "the kernel in the KDK is not the one anathema-xboot is made for");
     let thin = x86_64_slice(&kernel).context("the kernel has no x86_64 slice")?;
@@ -228,7 +228,10 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     copy_dir(&ext(&k27), &ext27)?;
     ev::log(apfs_no_aks_wait(&ext27).map_err(|e| anyhow!(e))?);
     let accel = work.join("accel");
-    copy_dir(&ctx.assets.join("AnathemaAccel.kext"), &accel.join("AnathemaAccel.kext"))?;
+    for k in ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext"] {
+        ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
+        copy_dir(&ctx.assets.join(k), &accel.join(k))?;
+    }
     let ov = overrides(&ext27, &work.join("overrides"))?;
 
     let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
@@ -236,7 +239,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     let kernel_path = out.join("xkernel");
     let cfg = Config {
         kernel: kernel_path,
-        ext: vec![accel, ext27, ext(&tahoe)],
+        ext: vec![accel, ext27],
         overrides: ov,
         base: 0xffff_ff80_0200_0000,
         roots,
