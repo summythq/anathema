@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in the loader, tools or installer is broken
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware
+      description: CPU, GPU, motherboard and storage (or the QEMU command if you use an emulator)
+      placeholder: "CPU: ...\nGPU: ...\nBoard: ...\nStorage: ..."
+    validations:
+      required: true
+  - type: input
+    id: macos-build
+    attributes:
+      label: macOS build
+      placeholder: 27.3 26C5056a
+    validations:
+      required: true
+  - type: input
+    id: anathema-version
+    attributes:
+      label: Anathema commit or release
+      placeholder: v0.1.0 or a commit hash
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Serial or console output, if you have it
+      render: shell

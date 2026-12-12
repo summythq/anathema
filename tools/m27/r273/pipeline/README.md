@@ -123,11 +123,11 @@ million. It's the replacement for step 20 once the caches come from installer me
 ## Gaps (not reproducible from user inputs yet)
 
 - **Install helper** (`~/m27/stick_inst.img` + `ws_inst.img`): Apple's stock x86_64 BaseSystem of 25G342 (from the
-  installer's update zip, `AssetData/payloadv2/basesystem_patches`) plus 15 anathema edits from `tools/patchroot2.sh`
+  installer's update zip, `AssetData/payloadv2/basesystem_patches`) plus 15 anathema edits from `tools/images/patchroot2.sh`
   (the boot hook that runs MiB 0 of the install disk, a pmset stub, `_Conclave` stripped from two plists). The stock
   part is rebuilt from Apple's media by `debian/mk_helper.sh` (`anathema-media basesystem-extract`). The edits sit in
   APFS and there is no Linux APFS writer, so a Linux-built helper can't run inst.sh yet; on a Mac `mk_helper_mac.sh`
-  (or `patchroot2.sh`) applies them. Step 80 depends on it, and fix273b copies its dslocal system users and
+  (or `tools/images/patchroot2.sh`) applies them. Step 80 depends on it, and the install copies its dslocal system users and
   groups into the target, because the host can't read 27's template dslocal without root.
   `ws_inst.img` comes from `mk_helper_mac.sh`. The boot stick for it, `stick_inst.img`, comes from
   `mk_helper_stick.sh OUT.img WS_INST.img` (or a BOOT_UUID instead of the disk; it reads the UUID of the helper's

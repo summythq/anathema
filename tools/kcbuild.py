@@ -4,7 +4,7 @@
 usage: kcbuild.py --kernel KERNEL --ext DIR [--ext DIR2 ...] --out kc.bin --base 0xffffff8002000000 ROOT_ID [ROOT_ID ...]
        --override BUNDLE_ID=PATH_TO.kext   (use this bundle instead of the one in --ext)
 """
-import argparse, os, struct, sys, plistlib, glob, base64
+import argparse, os, re, struct, sys, plistlib, glob, base64
 
 KBASE = 0xffffff8000000000
 MH_DYLIB_IN_CACHE = 0x80000000
@@ -145,6 +145,22 @@ def xml(v, ind=0):
     return pad + "<string>%s</string>" % esc(str(v))
 
 
+def reserved_slot_class(sym):
+    """`Class` for a padding method `Class::_RESERVEDClassN()`, else None."""
+    m = re.match(r"__ZN(\d+)", sym)
+    if not m:
+        return None
+    n = int(m.group(1))
+    cls, rest = sym[m.end():m.end() + n], sym[m.end() + n:]
+    m = re.match(r"(\d+)", rest)
+    if not m:
+        return None
+    method, tail = rest[m.end():m.end() + int(m.group(1))], rest[m.end() + int(m.group(1)):]
+    if tail != "Ev" or not re.fullmatch("_RESERVED%s\\d+" % re.escape(cls), method):
+        return None
+    return cls
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kernel", required=True)
@@ -259,6 +275,7 @@ def main():
     STUB_VA[0] = cur + PLIST_RESERVE + 0x1000 + 0x800
     missing = {}
     counts = dict(ext64=0, branch=0, rebase=0)
+    reserved = []  # vtable slots naming a class's `_RESERVED` padding method: (entry, offset, class, symbol)
     for e in entries:
         if not e["exe"]:
             continue
@@ -291,6 +308,9 @@ def main():
             cache[nm] = addr
             return addr
 
+        def nm_of(i):
+            return m.sym_at(i)[0]
+
         extoff, nextrel, locoff, nlocrel = dy[14], dy[15], dy[16], dy[17]
         for i in range(nextrel):
             ra, w = struct.unpack_from("<iI", m.d, extoff + 8 * i)
@@ -298,6 +318,9 @@ def main():
             ty, ln, pc = (w >> 28) & 0xf, (w >> 25) & 3, (w >> 24) & 1
             S = resolve(sn)
             if ty == 0 and ln == 3 and not pc:
+                cls = reserved_slot_class(nm_of(sn))
+                if cls and nm_of(sn) in missing:
+                    reserved.append((e, ra, cls, nm_of(sn)))
                 add = struct.unpack_from("<Q", img, ra)[0]
                 struct.pack_into("<Q", img, ra, (S + add) & 0xffffffffffffffff)
                 counts["ext64"] += 1
@@ -338,6 +361,31 @@ def main():
             struct.pack_into("<QQQ", hdr, kv + 156, load, size, hdr_size)
             if e["bid"] in a.no_start:
                 struct.pack_into("<QQ", hdr, kv + 180, 0, 0)
+
+    # A kext built against current public headers (or an older SDK) still names the padding slots
+    # (`_RESERVEDClassN`) that the class has since given real methods. Fill each such slot from the parent
+    # class's vtable at the same offset, as kxld and anathema-kc do, instead of the return-0 stub.
+    filled, unfilled = {}, set()
+    for e, ra, cls, name in reserved:
+        own = [v for n, v in e["m"].exports().items() if n.startswith("__ZTV") and v <= ra]
+        parent_tv = "__ZTV%d%s" % (len(cls), cls)
+        pva = next((ex[parent_tv] for ex in exports_by.values() if parent_tv in ex), None)
+        value = 0
+        if own and pva:
+            at = pva + (ra - max(own))
+            for p in entries:
+                if p["exe"] and p["load"] <= at and at + 8 <= p["load"] + p["size"]:
+                    value = struct.unpack_from("<Q", p["img"], at - p["load"])[0]
+        if value:
+            struct.pack_into("<Q", e["img"], ra, value)
+            filled[name] = filled.get(name, 0) + 1
+        else:
+            unfilled.add(name)
+    for name in filled:
+        if name not in unfilled:
+            missing.pop(name, None)
+    if filled:
+        print("reserved vtable slots filled from the parent class: %d (%d symbols)" % (sum(filled.values()), len(filled)))
 
     for e in entries:
         if e["exe"] and not e.get("kmod"):

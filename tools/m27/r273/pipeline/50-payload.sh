@@ -1,6 +1,6 @@
 #!/bin/bash
 # Step 50: the install payload: everything apply.sh needs, made on this Mac from the user's inputs.
-#   cache/        the 9 x86_64 dyld cache files, 11 patches, re-signed with 4 KiB pages (gen_cache.py)
+#   cache/        the 9 x86_64 dyld cache files, 13 patches, re-signed with 4 KiB pages (gen_cache.py)
 #   aot/          the m27aot builds of aot_targets.txt + list.tsv + MenuBarAgent.app resources (step 40)
 #   creds/        user name, ShadowHashData, kcpassword (gen_credentials.py; the password stays on this Mac)
 #   Index.plist   the user's wallpaper store (gen_wallpaper_index.py)

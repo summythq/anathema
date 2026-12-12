@@ -10,7 +10,7 @@
 
 use anathema_xboot::macho::{parse_kernel, rd32, rd64, KBASE};
 use anathema_xboot::patches::{
-    apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
+    amd_topology, amd_topology_patches, apply_dyn_patch_in_buf, apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
     CP2_PA, CP_INIT_PA, CP_PA, CP_TEXT_INIT_PA, CSR_INTERNAL_PATCHES, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA,
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
@@ -65,7 +65,8 @@ fn apply_lists(img: &mut [u8], lists: &[&[Patch]]) -> Vec<String> {
     let mut bad = Vec::new();
     for pt in lists.iter().flat_map(|l| l.iter()) {
         let r = apply_patch_in_buf(&mut img[..], KBASE, pt);
-        if r != PatchOutcome::Applied {
+        // the stick's xkernel already carries kpatch_csvalid.py's csops patch
+        if r != PatchOutcome::Applied && r != PatchOutcome::AlreadyApplied {
             bad.push(format!("{:#x} {:?}: {}", pt.va, r, &pt.why[..pt.why.len().min(60)]));
         }
     }
@@ -170,4 +171,35 @@ fn xmark_sites_match_and_caves_are_empty() {
             assert!(hi <= a || z <= lo, "entry {i}: cave {lo:#x} overlaps a loader stub at {a:#x}");
         }
     }
+}
+
+#[test]
+fn amd_topology_patches_apply_after_the_static_ones() {
+    let Some(mut img) = kernel_image() else { return };
+    assert!(apply_lists(&mut img, &[AMD_PATCHES]).is_empty());
+    for pt in amd_topology_patches(&amd_topology(12, 2, 12)) {
+        let r = apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt);
+        assert_eq!(r, PatchOutcome::Applied, "{:#x} {}", pt.va, pt.why);
+    }
+}
+
+#[test]
+fn amfi_stub_symbols_are_functions_of_this_kernel() {
+    use anathema_xboot::boot_data::AMFI_SYMS as s;
+    let Some(img) = kernel_image() else { return };
+    // every function the slot-0x1e8 stub calls starts with the frame prologue (push rbp; mov rbp, rsp)
+    for (name, va) in [
+        ("kalloc_data", s.kalloc_data),
+        ("kfree_data", s.kfree_data),
+        ("ubc_cs_blob_get", s.ubc_cs_blob_get),
+        ("OSUnserializeXML", s.os_unserialize_xml),
+        ("safeMetaCast", s.safe_meta_cast),
+        ("OSDictionary::getObject", s.osdict_get_object),
+    ] {
+        let pa = (va - KBASE) as usize;
+        assert_eq!(&img[pa..pa + 4], &[0x55, 0x48, 0x89, 0xe5], "{name} at {va:#x}");
+    }
+    // OSDictionary::gMetaClass is built by a static constructor at boot (zeros in the image): only check it lies in
+    // the kernel, the address itself is from the KDK symbol table
+    assert!(((s.osdict_metaclass - KBASE) as usize) < img.len());
 }

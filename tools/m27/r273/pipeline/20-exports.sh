@@ -3,7 +3,7 @@
 # build_signed mark a stand-in's import weak when nothing on the target exports it (Tahoe binaries reference
 # symbols 27 removed). Sources: the Rosetta x86 cache (extracted with /usr/lib/dsc_extractor.bundle), every
 # on-disk x86_64 Mach-O of this Mac's system and Rosetta cryptex, and the Tahoe stand-ins (step 10).
-# Output: $WORK/exports_all.txt (same recipe as tools/m27/r273/exports273.sh).
+# Output: $WORK/exports_all.txt (the recipe the 27.3 root was first built with).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
 O=$WORK/exports_all.txt; T=$WORK/exports.tmp; mkdir -p "$T"

@@ -4,21 +4,13 @@ read on this Mac (Tahoe copies), and the boot diag daemon. Ownership comes from 
 exists, else root:wheel."""
 import os, io, stat, sys, tarfile, time
 import machox
+from srcroot import owner_of
 import build_root as br
 
 W = os.path.dirname(os.path.abspath(__file__))
 D = os.environ.get('M27_DATA', W)  # data dir: tahoe_x86*, exports_all.txt, dsmos, build.log (pipeline sets it)
 SRC = os.path.join(D, 'tahoe_x86b')
 TPL = 'System/Library/Templates/Data/'
-
-
-def owner_of(rel):
-    for p in ('/' + rel, '/System/Library/Templates/Data/' + rel):
-        try:
-            return os.lstat(p)
-        except OSError:
-            pass
-    return None
 
 
 def add_bytes(tf, rel, data, st=None, mode=0o644, uid=0, gid=0):

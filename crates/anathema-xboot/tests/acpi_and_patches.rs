@@ -3,10 +3,12 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
-    patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
-    relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES,
-    EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOG_PA, NOKEXT_PATCHES, WORK_INTERVAL_PATCHES,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, commpage_enter_blob_fits, loadkexts_blob_fits,
+    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
+    prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
+    PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
+    EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
+    WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -158,11 +160,13 @@ fn applies_skips_and_bounds_checks_patches() {
     assert_eq!(apply_patch_in_buf(&mut buf, KBASE, &p), PatchOutcome::Applied);
     assert_eq!(&buf[0x10..0x14], &[0xc3, 0x90, 0x90, 0x90]);
 
-    // Running again sees replaced bytes, skips without mutating
+    // Running again sees the replaced bytes, reports them as done without mutating
     assert_eq!(
         apply_patch_in_buf(&mut buf, KBASE, &p),
-        PatchOutcome::SkippedBytesDiffer
+        PatchOutcome::AlreadyApplied
     );
+    let mut other = vec![0xaa; 32];
+    assert_eq!(apply_patch_in_buf(&mut other, KBASE, &p), PatchOutcome::SkippedBytesDiffer);
     assert_eq!(&buf[0x10..0x14], &[0xc3, 0x90, 0x90, 0x90]);
 
     // Out-of-bounds checks
@@ -271,6 +275,25 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         KBASE + 0x207_e000
     );
 
+    // the loader relocates in place after exit_boot_services (no allocator there): same bytes as the
+    // Vec helpers, and the size and address checks agree with them
+    let mut in_place = xcp2.clone();
+    relocate_placeholder(&mut in_place, COMMPAGE_ENTER_PLACEHOLDER, KBASE + 0x200_8800);
+    assert_eq!(in_place, cp2_out);
+    let mut in_place = xcp3.clone();
+    relocate_placeholder(&mut in_place, LOADKEXTS_PLACEHOLDER, KBASE + 0x207_e000);
+    assert_eq!(in_place, cp3_out);
+    assert!(commpage_enter_blob_fits(0x40, 1) && commpage_enter_blob_fits(0x3c0, 1));
+    assert!(!commpage_enter_blob_fits(0x3f, 1) && !commpage_enter_blob_fits(0x3c1, 1));
+    assert!(!commpage_enter_blob_fits(0x80, 0));
+    assert!(loadkexts_blob_fits(0x40, 1) && loadkexts_blob_fits(0x700, 1));
+    assert!(!loadkexts_blob_fits(0x701, 1) && !loadkexts_blob_fits(0x80, 0));
+    // the real stubs shipped with setup
+    let xcp2_real = include_bytes!("../../anathema-setup/assets/xcp2.bin");
+    let xcp3_real = include_bytes!("../../anathema-setup/assets/xcp3.bin");
+    assert!(commpage_enter_blob_fits(xcp2_real.len(), 1));
+    assert!(loadkexts_blob_fits(xcp3_real.len(), 1));
+
     // AMD CPUID Haswell spoof cave
     let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
     let mut cave = [0u8; 26];
@@ -318,6 +341,14 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         u64::from_le_bytes(reloc[24..32].try_into().unwrap()),
         KBASE + 0xe000_0000 + (3 * 10 + 4) * 1024 * 4
     );
+
+    // the loader's allocation-free variant gives the same bytes and refuses the same oversized cave
+    let mut in_place = raw.clone();
+    assert!(relocate_marker_cave_in_place(&mut in_place, 0xe000_0000, 1024, LOG_PA));
+    assert_eq!(in_place, reloc);
+    let mut too_big = [0u8; MARKER_CAVE_MAX + 1];
+    assert!(!relocate_marker_cave_in_place(&mut too_big, 0xe000_0000, 1024, LOG_PA));
+    assert!(too_big.iter().all(|&b| b == 0));
 }
 
 #[test]

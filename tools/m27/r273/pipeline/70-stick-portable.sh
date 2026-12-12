@@ -38,7 +38,9 @@ if [ "${1:-}" = --set-uuid ]; then
   [ -f "$S/stick.img" ] || die "no $S/stick.img: run $0 first"
   U=${2:-}
   if [ -z "$U" ]; then
-    if [ -n "${INST_LOG:-}" ]; then LOGTXT=$(tr -d '\r' <"$INST_LOG")
+    if [ -z "${INST_LOG:-}" ] && [ "$INSTALL" = host ] && [ -s "$WORK/target_uuid" ] && ! rsh "test -f $DEBDIR/$NAME-inst.log"; then
+      LOGTXT="inst: UUID $(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')"   # host path: 81-install-host.sh made the volume and wrote it
+    elif [ -n "${INST_LOG:-}" ]; then LOGTXT=$(tr -d '\r' <"$INST_LOG")
     else LOGTXT=$(rsh "cat $DEBDIR/$NAME-inst.log" | tr -d '\r'); fi
     A=$(printf '%s\n' "$LOGTXT" | grep -a '^M27_TARGET_UUID=' | tail -n1 | sed 's/^M27_TARGET_UUID=//' | tr -d ' ' || true)
     B=$(printf '%s\n' "$LOGTXT" | grep -a '^inst: UUID ' | tail -n1 | sed 's/^inst: UUID //' | tr -d ' ' || true)
@@ -140,6 +142,17 @@ K=$S/ext_ana/AnathemaAccel.kext/Contents
 [ -f "$K/Info.plist" ] && [ -f "$K/MacOS/AnathemaAccel" ] || die "AnathemaAccel.kext is not a kext bundle (need Contents/Info.plist and Contents/MacOS/AnathemaAccel)"
 [ "$(head -c4 "$K/MacOS/AnathemaAccel" | od -An -tx1 | tr -d ' \n')" = cffaedfe ] || die "AnathemaAccel binary is not an x86_64 Mach-O"
 grep -aq net.summyt.anathema.accel "$K/Info.plist" || die "Info.plist is not net.summyt.anathema.accel"
+# AnathemaUSBMap (the loader's USB port map, see kext/AnathemaUSBMap): USBMAP_KEXT=prebuilt .kext dir, else
+# $WORK/prebuilt/AnathemaUSBMap.kext, else built on macOS; without it the stick works with Apple's first-15-ports default
+USBMAP_ROOT=
+USBMAP_SRC=${USBMAP_KEXT:-}
+[ -n "$USBMAP_SRC" ] || { [ -d "$WORK/prebuilt/AnathemaUSBMap.kext" ] && USBMAP_SRC=$WORK/prebuilt/AnathemaUSBMap.kext; } || true
+if [ -n "$USBMAP_SRC" ]; then cp -R "$USBMAP_SRC" "$S/ext_ana/AnathemaUSBMap.kext"; USBMAP_ROOT=net.summyt.anathema.usbmap
+elif [ "$(uname)" = Darwin ] && command -v xcrun >/dev/null; then
+  rm -rf "$S/usbmap_src"; cp -R "$M27T/kext/AnathemaUSBMap" "$S/usbmap_src"
+  (cd "$S/usbmap_src" && bash ./build.sh) >"$S/usbmap_build.log" 2>&1 || { tail -20 "$S/usbmap_build.log" >&2; die "AnathemaUSBMap build failed (log: $S/usbmap_build.log)"; }
+  cp -R "$S/usbmap_src/AnathemaUSBMap.kext" "$S/ext_ana/"; USBMAP_ROOT=net.summyt.anathema.usbmap
+else log "no AnathemaUSBMap.kext (USBMAP_KEXT unset, not on macOS): USB keeps Apple's first 15 root ports"; fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
 log "kcbuild (a few minutes)"
@@ -151,12 +164,14 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
+  --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
+  --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())

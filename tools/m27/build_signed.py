@@ -7,21 +7,13 @@ entitlements (the changed bytes no longer match Apple's page hashes and the kern
 import os, io, stat, struct, subprocess, sys, tarfile, tempfile
 import machox
 from build_root import aot_targets
+from srcroot import owner_of
 
 W = os.path.dirname(os.path.abspath(__file__))
 D = os.environ.get('M27_DATA', W)  # data dir: tahoe_x86*, exports_all.txt, dsmos, build.log (pipeline sets it)
 SRCS = [os.path.join(D, 'tahoe_x86'), os.path.join(D, 'tahoe_x86b')]
 TPL = 'System/Library/Templates/Data/'
 exports = set(l.rstrip('\n') for l in open(os.path.join(D, 'exports_all.txt')))
-
-
-def owner_of(rel):
-    for p in ('/' + rel, '/System/Library/Templates/Data/' + rel):
-        try:
-            return os.lstat(p)
-        except OSError:
-            pass
-    return None
 
 
 def protected(thin):

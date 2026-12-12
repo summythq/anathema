@@ -1,5 +1,5 @@
 #!/bin/bash
-# build a FAT superfloppy ESP image of an anathema-xboot stick on macOS (hdiutil, no mtools needed), for tools/xrun_esp.sh
+# build a FAT superfloppy ESP image of an anathema-xboot stick on macOS (hdiutil, no mtools needed), for tools/qemu/xrun_esp.sh
 # usage: mkesp_mac.sh OUT.img LOADER.efi KERNEL XKC XCP XCP2 XCP3 XMARK [XARGS_FILE]
 #   LOADER.efi  target/x86_64-unknown-uefi/release/anathema-xboot.efi  -> /EFI/BOOT/BOOTX64.EFI
 #   KERNEL      the kernel Mach-O (the KDK System/Library/Kernels/kernel is byte-identical to the stick's xkernel)
@@ -7,7 +7,7 @@
 #               generatePlatformUUID: g_crypto_funcs is only set once the corecrypto kext has started)
 #   XCP*, XMARK crates/anathema-setup/assets/xcp*.bin and tools/m27/debian/xmark-273.bin
 #   XARGS_FILE  optional, becomes /anathema/xargs.txt (e.g. add anxcsrint=1)
-# 27.3 smoke test: mkesp_mac.sh /tmp/s.img ... && WAIT=150 tools/xrun_esp.sh /tmp/s.img   (QCPU=EPYC-Rome for the AMD patch set)
+# 27.3 smoke test: mkesp_mac.sh /tmp/s.img ... && WAIT=150 tools/qemu/xrun_esp.sh /tmp/s.img   (QCPU=EPYC-Rome for the AMD patch set)
 set -e
 OUT=$1; shift
 rm -f "$OUT" "$OUT.dmg"

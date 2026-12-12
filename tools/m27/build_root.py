@@ -9,15 +9,17 @@ Every Mach-O is reduced to its x86_64 slice. An arm-only Mach-O is replaced by t
 same path (tahoe_x86/), with imports missing from 27 marked weak; with no Tahoe build it is dropped. Paths in
 r273/pipeline/aot_targets.txt get no stand-in: their m27aot build is installed later (guest/apply.sh).
 Ownership and modes come from the source files. Decisions go to build.log.
+Off the Mac the system is read from SRC_ROOT instead of / (see srcroot.py).
 """
 import os, stat, sys, tarfile, io, subprocess, time
 import machox
+import srcroot
 
 W = os.path.dirname(os.path.abspath(__file__))
 D = os.environ.get('M27_DATA', W)  # data dir: tahoe_x86*, exports_all.txt, dsmos, build.log (pipeline sets it)
 TAHOE = os.path.join(D, 'tahoe_x86')
-ROSETTA = '/System/Volumes/Preboot/Cryptexes/Rosetta'
-TEMPLATE = '/System/Library/Templates/Data'
+ROSETTA = srcroot.path('System/Volumes/Preboot/Cryptexes/Rosetta')
+TEMPLATE = srcroot.path('System/Library/Templates/Data')
 EXPORTS = os.path.join(D, 'exports_all.txt')
 AOT_TARGETS = os.path.join(W, 'r273', 'pipeline', 'aot_targets.txt')
 
@@ -93,7 +95,7 @@ def collect(root, prefix_map, skip, layer, out):
                 continue
             a = os.path.join(dirpath, d)
             try:
-                st = os.lstat(a)
+                st = srcroot.lstat(a)
             except OSError:
                 continue
             out[rel] = (layer, a, st)
@@ -106,7 +108,7 @@ def collect(root, prefix_map, skip, layer, out):
                 continue
             a = os.path.join(dirpath, fn)
             try:
-                out[rel] = (layer, a, os.lstat(a))
+                out[rel] = (layer, a, srcroot.lstat(a))
             except OSError:
                 pass
 
@@ -117,11 +119,11 @@ def main():
     collect(TEMPLATE, lambda r: r, (), 1, out)
     # layer 2: the system volume
     for top in ('System', 'usr', 'bin', 'sbin'):
-        collect('/' + top, lambda r, t=top: os.path.join(t, r), SKIP_PREFIX, 2, out)
+        collect(srcroot.path(top), lambda r, t=top: os.path.join(t, r), SKIP_PREFIX, 2, out)
     for top in ('System', 'usr', 'bin', 'sbin'):
-        out[top] = (2, '/' + top, os.lstat('/' + top))
+        out[top] = (2, srcroot.path(top), srcroot.lstat(srcroot.path(top)))
     for name in ('etc', 'tmp', 'var', '.file'):
-        out[name] = (2, '/' + name, os.lstat('/' + name))
+        out[name] = (2, srcroot.path(name), srcroot.lstat(srcroot.path(name)))
     # layer 3: rosetta cryptex (x86_64 cache and dylibs)
     collect(ROSETTA, lambda r: r, ROSETTA_SKIP, 3, out)
 

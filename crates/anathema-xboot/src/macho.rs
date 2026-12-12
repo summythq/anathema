@@ -136,6 +136,12 @@ pub fn parse_xkc_header(blob: &[u8]) -> Option<XkcHeader> {
     })
 }
 
+/// Where the stand-in sandbox policy's tables go: the last 8 KB of the plist reserve, right before the two spare
+/// pages (`blob_len` ends after them). Counting from the end keeps it clear of the plist for any reserve size.
+pub fn sandbox_tables_va(blob: &[u8]) -> u64 {
+    rd64(blob, 8) + rd64(blob, 56) - 0x4000
+}
+
 /// Builds a minimal `MH_FILESET` header so the kernel takes its boot kernel collection paths.
 pub fn fake_kc(info_addr: u64, info_size: u64) -> Vec<u8> {
     let mut h: Vec<u8> = Vec::new();

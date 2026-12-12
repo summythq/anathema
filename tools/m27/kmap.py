@@ -16,7 +16,7 @@ Read the verdict column before you trust a mapping:
             hand (disassemble both, `otool -tV`) instead.
   DATA?     the address is in a data segment at a non-zero offset into its symbol: data layouts shift between
             builds, so anchor it on an instruction that references it, or use a symbol that starts exactly there.
-Used for the 27.2.1 (26B131) -> 27.3 (26C5056a) loader port, see HANDOFF.md.
+Used for the 27.2.1 (26B131) -> 27.3 (26C5056a) loader port.
 """
 import bisect, struct, sys
 

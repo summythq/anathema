@@ -2,7 +2,8 @@
 # 70-stick.sh: build the boot stick (a 200 MiB FAT32 ESP image) for the 27.3 target on this Mac.
 #   inputs : KDK 26C5056a ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
-#   env    : M27_NET=1 adds Ethernet to the kext collection (experimental, see step 4)
+#   env    : M27_NET=1 adds Ethernet, M27_HDA=1 onboard HDA audio, M27_FB=1 the AnathemaFB framebuffer
+#            (all experimental, see step 4)
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -57,9 +58,14 @@ cp -R "$M27T/kext/AnathemaAccel" "$S/accel_src"
 (cd "$S/accel_src" && bash ./build.sh) >"$S/accel_build.log" 2>&1 || { tail -20 "$S/accel_build.log" >&2; die "AnathemaAccel build failed (log: $S/accel_build.log)"; }
 mkdir -p "$S/ext_ana"
 cp -R "$S/accel_src/AnathemaAccel.kext" "$S/ext_ana/"
+# AnathemaUSBMap: points each xHCI at the loader's USB port map (IODeviceTree:/anathema-usb), see kext/AnathemaUSBMap
+rm -rf "$S/usbmap_src"
+cp -R "$M27T/kext/AnathemaUSBMap" "$S/usbmap_src"
+(cd "$S/usbmap_src" && bash ./build.sh) >"$S/usbmap_build.log" 2>&1 || { tail -20 "$S/usbmap_build.log" >&2; die "AnathemaUSBMap build failed (log: $S/usbmap_build.log)"; }
+cp -R "$S/usbmap_src/AnathemaUSBMap.kext" "$S/ext_ana/"
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
-# M27_NET=1 (experimental, off by default): add Apple's networking stack and its two x86 PCI Ethernet drivers,
+# M27_NET=1 (experimental, off by default): add Apple's networking stack, its x86 PCI Ethernet drivers
 # AppleEthernetRL (Realtek RTL8125 2.5GbE), AppleEthernetAquantiaAqtion
 # (Aquantia AQC107/AQC113 10GbE), AppleBCM5701Ethernet (Broadcom 57762-57766), plus USB Ethernet: AppleUSBECM (any CDC-ECM
 # dongle, e.g. many RTL8153 ones) and the ASIX AX88772/AX88178 driver. Proven in QEMU: usb-net (CDC-ECM) reaches
@@ -72,17 +78,25 @@ if [ "${M27_NET:-0}" = 1 ]; then
   NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO"
   # USB CDC devices (bDeviceClass 2) and the ECM control interface are IOMatchDefer, which never fires on m27
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
-  # onboard Realtek RTL8111/8168 and Intel I219 have no Apple driver: Mieze's GPLv2 drivers, built from pinned
-  # sources (kext/thirdparty-net/build.sh). They link cleanly but have not run on hardware yet. M27_NET_3P=0 skips them.
-  if [ "${M27_NET_3P:-1}" = 1 ]; then
-    log "third-party Ethernet drivers (RealtekRTL8111, IntelMausiEthernet)"
+  # onboard Intel PCH LAN (I217/I218/I219) and the 82574L: Anathema's own driver (kext/AnathemaGbE), built from source.
+  # Proven on QEMU's e1000e (82574L); the PCH paths have not run on hardware yet.
+  log "AnathemaGbE"
+  rm -rf "$S/gbe_src"
+  cp -R "$M27T/kext/AnathemaGbE" "$S/gbe_src"
+  (cd "$S/gbe_src" && bash ./build.sh) >"$S/gbe_build.log" 2>&1 || { tail -20 "$S/gbe_build.log" >&2; die "AnathemaGbE build failed (log: $S/gbe_build.log)"; }
+  cp -R "$S/gbe_src/AnathemaGbE.kext" "$S/ext_ana/"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.gbe"
+  # onboard Realtek RTL8111/8168 has no Apple driver: Mieze's GPLv2 driver, built from pinned sources
+  # (kext/thirdparty-net/build.sh). Off by default (no third-party kexts in Anathema builds); M27_NET_3P=1 adds it.
+  if [ "${M27_NET_3P:-0}" = 1 ]; then
+    log "third-party Ethernet driver (RealtekRTL8111)"
     bash "$M27T/kext/thirdparty-net/build.sh" "$S/net3p" >"$S/net3p_build.log" 2>&1 || { tail -20 "$S/net3p_build.log" >&2; die "third-party Ethernet build failed (log: $S/net3p_build.log)"; }
-    cp -R "$S/net3p/RealtekRTL8111.kext" "$S/net3p/IntelMausiEthernet.kext" "$S/ext_ana/"
-    NET_ROOTS="$NET_ROOTS com.insanelymac.RealtekRTL8111 com.insanelymac.IntelMausiEthernet"
+    cp -R "$S/net3p/RealtekRTL8111.kext" "$S/ext_ana/"
+    NET_ROOTS="$NET_ROOTS com.insanelymac.RealtekRTL8111"
   fi
 fi
 # M27_AUDIO=1 (experimental, off by default): USB Audio class devices (headsets, DACs, interfaces) through Apple's
-# AppleUSBAudio + usbaudiod. Its personalities are IOMatchDefer (never fires on m27), and the Tahoe IOUSBHostFamily
+# AppleUSBAudio + usbaudiod. Its personalities are IOMatchDefer (never fires on m27), and IOUSBHostFamily
 # needs gen_usbhost_override.py so 27's usbaudiod can allocate its stream buffers. Proven in QEMU (usb-audio on a
 # USB2 port below 8: the xHCI driver only makes 15 ports): afplay output reaches the host. No HDA (onboard) driver.
 if [ "${M27_AUDIO:-0}" = 1 ]; then
@@ -92,6 +106,65 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
 fi
 # only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
 # not linked at all (NO_TAHOE.md).
+# M27_HDA=1 (experimental, off by default): onboard audio through Anathema's own HDA driver (kext/AnathemaHDA,
+# analog outputs only, 48 kHz 16-bit stereo). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
+if [ "${M27_HDA:-0}" = 1 ]; then
+  log "AnathemaHDA"
+  rm -rf "$S/hda_src"
+  cp -R "$M27T/kext/AnathemaHDA" "$S/hda_src"
+  (cd "$S/hda_src" && bash ./build.sh) >"$S/hda_build.log" 2>&1 || { tail -20 "$S/hda_build.log" >&2; die "AnathemaHDA build failed (log: $S/hda_build.log)"; }
+  cp -R "$S/hda_src/AnathemaHDA.kext" "$S/ext_ana/"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.hda"
+  NET_OVR="$NET_OVR --override com.apple.iokit.IOAudioFamily=$S/ext_ovr/IOAudioFamily.kext"
+fi
+# M27_FB=1 (experimental, off by default): AnathemaFB, our own IOFramebuffer for Intel Gen7.5/Gen9 display
+# engines (and QEMU stdvga for testing), plus boot-arg anfb=$M27_ANFB (default 3: take over, scaled modes).
+FB_ROOTS=; FB_ARGS=
+if [ "${M27_FB:-0}" = 1 ]; then
+  log "AnathemaFB"
+  rm -rf "$S/fb_src"; cp -R "$M27T/kext/AnathemaFB" "$S/fb_src"
+  (cd "$S/fb_src" && bash ./build.sh) >"$S/fb_build.log" 2>&1 || { tail -20 "$S/fb_build.log" >&2; die "AnathemaFB build failed (log: $S/fb_build.log)"; }
+  cp -R "$S/fb_src/AnathemaFB.kext" "$S/ext_ana/"
+  FB_ROOTS=net.summyt.anathema.fb; FB_ARGS=" anfb=${M27_ANFB:-3}"
+fi
+# M27_WIFI=1 (experimental, off by default): AnathemaWiFi, our probe for Intel Wi-Fi cards (no networking yet, see
+# tools/m27/drivers/WIFI.md). M27_WIFI_FAMILY=1 also links 27.3's IO80211Family (and IOSkywalkFamily), which the
+# native Wi-Fi interface will subclass.
+if [ "${M27_WIFI:-0}" = 1 ]; then
+  log "AnathemaWiFi"
+  rm -rf "$S/wifi_src"
+  cp -R "$M27T/kext/AnathemaWiFi" "$S/wifi_src"
+  (cd "$S/wifi_src" && bash ./build.sh) >"$S/wifi_build.log" 2>&1 || { tail -20 "$S/wifi_build.log" >&2; die "AnathemaWiFi build failed (log: $S/wifi_build.log)"; }
+  cp -R "$S/wifi_src/AnathemaWiFi.kext" "$S/ext_ana/"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.wifi"
+  if [ "${M27_WIFI_FAMILY:-0}" = 1 ]; then
+    NET_ROOTS="$NET_ROOTS com.apple.iokit.IO80211Family"
+    # pinned to the 27.3 KDK: the --ext order below would otherwise pick the Tahoe copies (no Tahoe rule)
+    for k in IO80211Family IOSkywalkFamily; do
+      NET_OVR="$NET_OVR --override com.apple.iokit.$k=$KDK273/Extensions/$k.kext"
+    done
+    NET_OVR="$NET_OVR --override com.apple.driver.corecapture=$KDK273/Extensions/corecapture.kext"
+  fi
+fi
+# M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
+# touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
+# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet.
+if [ "${M27_LAPTOP:-0}" = 1 ]; then
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
+    [ -d "$M27T/kext/$k" ] || continue
+    log "$k"
+    rm -rf "$S/${k}_src"
+    cp -R "$M27T/kext/$k" "$S/${k}_src"
+    (cd "$S/${k}_src" && bash ./build.sh) >"$S/${k}_build.log" 2>&1 || { tail -20 "$S/${k}_build.log" >&2; die "$k build failed (log: $S/${k}_build.log)"; }
+    cp -R "$S/${k}_src/$k.kext" "$S/ext_ana/"
+    NET_ROOTS="$NET_ROOTS $(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$S/ext_ana/$k.kext/Contents/Info.plist")"
+  done
+fi
+# --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
+# /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
+# AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
+# only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
+# not linked at all (NO_TAHOE.md). apfs and IOUSBHostFamily still list two of them as libraries: --drop-lib.
 # the platform driver: 27.3 has no x86 AppleACPIPlatform/APIC/RTC, ours replaces them (kext/AnathemaACPIPlatform,
 # with Intel's ACPICA under its BSD licence, see THIRD_PARTY.md)
 log "AnathemaACPIPlatform"
@@ -105,17 +178,19 @@ log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
+  --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
+  --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $NET_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())
@@ -136,7 +211,7 @@ cp "$S/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$S/BOOTX64.EFI"
 # ---- 6-8. straight copies and small files
 cp "$ASSETS/xcp.bin" "$ASSETS/xcp2.bin" "$ASSETS/xcp3.bin" "$S/"
 cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy

@@ -1,0 +1,382 @@
+use anathema_xboot::dt::usb_map_node;
+use anathema_xboot::usbmap::*;
+
+// ---- aml assembly ----
+
+fn pkg(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if content.len() + 1 <= 0x3f {
+        out.push((content.len() + 1) as u8);
+    } else {
+        let l = content.len() + 2;
+        assert!(l <= 0xfff);
+        out.push(0x40 | (l & 0xf) as u8);
+        out.push((l >> 4) as u8);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+fn nm(path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = path;
+    if let Some(r) = rest.strip_prefix('\\') {
+        out.push(0x5c);
+        rest = r;
+    }
+    while let Some(r) = rest.strip_prefix('^') {
+        out.push(0x5e);
+        rest = r;
+    }
+    let segs: Vec<&str> = if rest.is_empty() { vec![] } else { rest.split('.').collect() };
+    match segs.len() {
+        0 => out.push(0),
+        1 => {}
+        2 => out.push(0x2e),
+        n => out.extend_from_slice(&[0x2f, n as u8]),
+    }
+    for s in segs {
+        assert_eq!(s.len(), 4);
+        out.extend_from_slice(s.as_bytes());
+    }
+    out
+}
+
+fn int(v: u32) -> Vec<u8> {
+    match v {
+        0 => vec![0],
+        1 => vec![1],
+        v if v < 0x100 => vec![0x0a, v as u8],
+        v => [vec![0x0c], v.to_le_bytes().to_vec()].concat(),
+    }
+}
+
+fn op(code: &[u8], name: &str, body: &[u8]) -> Vec<u8> {
+    let mut c = nm(name);
+    c.extend_from_slice(body);
+    [code.to_vec(), pkg(&c)].concat()
+}
+fn scope(name: &str, body: &[u8]) -> Vec<u8> {
+    op(&[0x10], name, body)
+}
+fn device(name: &str, body: &[u8]) -> Vec<u8> {
+    op(&[0x5b, 0x82], name, body)
+}
+fn method(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut b = vec![0u8];
+    b.extend_from_slice(body);
+    op(&[0x14], name, &b)
+}
+fn name_obj(name: &str, data: &[u8]) -> Vec<u8> {
+    [vec![0x08], nm(name), data.to_vec()].concat()
+}
+fn package(elems: &[Vec<u8>]) -> Vec<u8> {
+    let mut c = vec![elems.len() as u8];
+    for e in elems {
+        c.extend_from_slice(e);
+    }
+    [vec![0x12], pkg(&c)].concat()
+}
+fn buffer(bytes: &[u8]) -> Vec<u8> {
+    let mut c = int(bytes.len() as u32);
+    c.extend_from_slice(bytes);
+    [vec![0x11], pkg(&c)].concat()
+}
+fn sdt(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut t = vec![0u8; 36];
+    t[..4].copy_from_slice(sig);
+    t.extend_from_slice(body);
+    let len = t.len() as u32;
+    t[4..8].copy_from_slice(&len.to_le_bytes());
+    t
+}
+fn upc_pkg(a: u32, b: u32) -> Vec<u8> {
+    package(&[int(a), int(b), int(0), int(0)])
+}
+
+const XHC_ADR: u32 = 0x0014_0000;
+
+fn dsdt() -> Vec<u8> {
+    let mut pld = vec![0u8; 16];
+    pld[8] = 1;
+    let mut hidden = vec![0u8; 16];
+    hidden[8] = 0;
+    let hs01 = device(
+        "HS01",
+        &[
+            name_obj("_ADR", &int(1)),
+            name_obj("_UPC", &upc_pkg(0xff, 3)),
+            name_obj("_PLD", &package(&[buffer(&pld)])),
+        ]
+        .concat(),
+    );
+    let upcp = [name_obj("UPCP", &upc_pkg(0, 0xff)), vec![0xa4], nm("UPCP")].concat();
+    let hs02 = device(
+        "HS02",
+        &[name_obj("_ADR", &int(2)), method("_UPC", &upcp), name_obj("_PLD", &buffer(&hidden))].concat(),
+    );
+    let ss01 = device(
+        "SS01",
+        &[name_obj("_ADR", &int(0x10)), method("_UPC", &[vec![0xa4], nm("GUPC"), int(1)].concat())].concat(),
+    );
+    let hs03 = device("HS03", &name_obj("_ADR", &int(3)));
+    let rhub = device("RHUB", &[name_obj("_ADR", &int(0)), hs01, hs02, ss01, hs03].concat());
+    let xhc = device("XHC_", &[name_obj("_ADR", &int(XHC_ADR)), rhub].concat());
+    // a method body that looks like devices to a byte grep
+    let fake = device("FAKE", &name_obj("_ADR", &int(XHC_ADR)));
+    let junk = method("JUNK", &[fake, vec![0xa0, 0xff, 0xff, 0x5b, 0x82]].concat());
+    let pci0 = device("PCI0", &[name_obj("_ADR", &int(0)), junk, xhc].concat());
+    let region = [vec![0x5b, 0x80], nm("GNVS"), vec![0], int(0xdead_0000), int(0x100)].concat();
+    sdt(b"DSDT", &[region, scope("\\_SB_", &pci0)].concat())
+}
+
+fn ssdt() -> Vec<u8> {
+    let body = name_obj("_UPC", &upc_pkg(0, 3));
+    sdt(b"SSDT", &scope("\\_SB_.PCI0.XHC_.RHUB.HS03", &body))
+}
+
+#[test]
+fn finds_ports_from_dsdt_and_ssdt() {
+    let (d, s) = (dsdt(), ssdt());
+    let ports = acpi_ports(&[&d, &s], XHC_ADR);
+    let got: Vec<_> = ports.iter().map(|p| (p.adr, p.name, p.connectable, p.conn_type, p.visible)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (1, *b"HS01", Some(true), Some(3), Some(true)),
+            (2, *b"HS02", Some(false), Some(0xff), Some(false)),
+            (3, *b"HS03", Some(false), Some(3), None),
+            (0x10, *b"SS01", Some(true), None, None),
+        ]
+    );
+}
+
+#[test]
+fn dsdt_alone_leaves_hs03_without_upc() {
+    let d = dsdt();
+    let ports = acpi_ports(&[&d], XHC_ADR);
+    assert_eq!(ports.len(), 4);
+    assert_eq!(ports[2].connectable, None);
+}
+
+#[test]
+fn other_controller_and_garbage_give_nothing() {
+    let d = dsdt();
+    assert!(acpi_ports(&[&d], 0x001d_0000).is_empty());
+    assert!(acpi_ports(&[&[1, 2, 3][..], &[]], XHC_ADR).is_empty());
+    assert!(acpi_ports(&[&vec![0xffu8; 200]], XHC_ADR).is_empty());
+}
+
+#[test]
+fn truncated_tables_never_panic() {
+    let d = dsdt();
+    for n in 0..d.len() {
+        let _ = acpi_ports(&[&d[..n]], XHC_ADR);
+    }
+    // header claims more than the slice holds
+    let mut long = d.clone();
+    let l = (d.len() as u32 + 1000).to_le_bytes();
+    long[4..8].copy_from_slice(&l);
+    assert_eq!(acpi_ports(&[&long], XHC_ADR).len(), 4);
+    // flipped bytes
+    for i in 36..d.len() {
+        let mut c = d.clone();
+        c[i] ^= 0xff;
+        let _ = acpi_ports(&[&c], XHC_ADR);
+    }
+}
+
+// ---- protocol caps ----
+
+#[test]
+fn walks_supported_protocol_caps() {
+    // xecp = 0x10 dwords: legacy cap, usb2 at 0x50, usb3 at 0x70
+    let mut mem = vec![0u32; 0x40];
+    mem[0x10] = 1 | 4 << 8; // legacy support, next 4 dwords
+    mem[0x14] = 2 | 5 << 8 | 0x02 << 24; // usb 2.0, next 5 dwords
+    mem[0x14 + 2] = 1 | 15 << 8;
+    mem[0x19] = 2 | 0x03 << 24; // usb 3.0, last
+    mem[0x19 + 2] = 16 | 6 << 8;
+    let mut read = |o: u32| mem[(o / 4) as usize];
+    let p = xhci_protocols(0x10, &mut read);
+    assert_eq!(p, vec![ProtoRange { major: 2, first: 1, count: 15 }, ProtoRange { major: 3, first: 16, count: 6 }]);
+    let mut read = |_| 0u32;
+    assert!(xhci_protocols(0, &mut read).is_empty());
+    // a loop of caps ends after 64 steps
+    let mut read = |_| 2u32 | 1 << 8 | 3 << 24;
+    assert_eq!(xhci_protocols(1, &mut read).len(), 64);
+}
+
+// ---- selection ----
+
+fn ap(adr: u32, connectable: Option<bool>, conn_type: Option<u8>, visible: Option<bool>) -> AcpiPort {
+    AcpiPort { adr, name: *b"PRT0", connectable, conn_type, visible }
+}
+
+fn run(protos: &[ProtoRange], acpi: &[AcpiPort], keep: Option<&[u8]>) -> (Option<Vec<MapPort>>, Vec<String>) {
+    let mut log = Vec::new();
+    let r = select_ports(protos, acpi, keep, &mut |s| log.push(s.to_string()));
+    (r, log)
+}
+
+fn nums(r: &Option<Vec<MapPort>>) -> Vec<u8> {
+    r.as_ref().unwrap().iter().map(|p| p.port).collect()
+}
+
+const LYNX: [ProtoRange; 2] = [ProtoRange { major: 2, first: 1, count: 15 }, ProtoRange { major: 3, first: 16, count: 6 }];
+
+#[test]
+fn lynx_point_keeps_all_usb2_and_one_superspeed() {
+    let acpi: Vec<AcpiPort> = (1..=21u32)
+        .map(|p| {
+            let c = if p == 15 { Some(false) } else { Some(true) };
+            ap(p, c, Some(if p >= 16 { 3 } else if p == 9 { 9 } else { 0 }), None)
+        })
+        .collect();
+    let (r, log) = run(&LYNX, &acpi, None);
+    let mut want: Vec<u8> = (1..=14).collect();
+    want.push(16);
+    assert_eq!(nums(&r), want);
+    let ports = r.unwrap();
+    assert!(!ports[0].usb3 && ports[14].usb3);
+    assert_eq!(ports[0].connector, Some(0));
+    assert_eq!(ports[8].connector, None, "type-c style connector is not passed on");
+    assert_eq!(ports[14].connector, Some(3));
+    assert_eq!(ports[0].acpi_name, Some(*b"PRT0"));
+    assert!(log.iter().any(|l| l.contains("port 15") && l.contains("not connectable")));
+    assert_eq!(log.iter().filter(|l| l.contains("dropped")).count(), 6);
+    assert!(log.last().unwrap().contains("keeping 15 of 21"));
+}
+
+#[test]
+fn ports_without_acpi_node_go_first() {
+    // 20 ports, ACPI knows ports 1-10 and 16-20 only
+    let protos = [ProtoRange { major: 2, first: 1, count: 15 }, ProtoRange { major: 3, first: 16, count: 5 }];
+    let acpi: Vec<AcpiPort> = (1..=20u32).filter(|p| !(11..=15).contains(p)).map(|p| ap(p, None, None, None)).collect();
+    let (r, _) = run(&protos, &acpi, None);
+    let mut want: Vec<u8> = (1..=10).collect();
+    want.extend(16..=20);
+    assert_eq!(nums(&r), want);
+}
+
+
+#[test]
+fn hidden_ports_go_before_usb3_unless_internal() {
+    // 17 ports: usb2 1-12, usb3 13-17. Port 5 hidden, port 6 hidden but internal (0xff): only port 5 ranks lower
+    let protos = [ProtoRange { major: 2, first: 1, count: 12 }, ProtoRange { major: 3, first: 13, count: 5 }];
+    let acpi: Vec<AcpiPort> = (1..=17u32)
+        .map(|p| match p {
+            5 => ap(p, Some(true), Some(0), Some(false)),
+            6 => ap(p, Some(true), Some(0xff), Some(false)),
+            _ => ap(p, Some(true), None, None),
+        })
+        .collect();
+    let (r, log) = run(&protos, &acpi, None);
+    // 17 candidates, 2 over: port 5 first, then usb3 17
+    let want: Vec<u8> = (1..=17u8).filter(|p| *p != 5 && *p != 17).collect();
+    assert_eq!(nums(&r), want);
+    assert!(log.iter().any(|l| l.contains("port 5 dropped") && l.contains("hidden")));
+}
+
+#[test]
+fn no_acpi_thirty_ports_drops_usb3_first() {
+    // QEMU shape without ACPI info: usb3 ports 1-15, usb2 ports 16-30
+    let protos = [ProtoRange { major: 3, first: 1, count: 15 }, ProtoRange { major: 2, first: 16, count: 15 }];
+    let (r, log) = run(&protos, &[], None);
+    assert_eq!(nums(&r), (16..=30).collect::<Vec<u8>>());
+    assert_eq!(log.iter().filter(|l| l.contains("dropped")).count(), 15);
+    assert!(r.unwrap().iter().all(|p| p.connector.is_none() && p.acpi_name.is_none()));
+}
+
+#[test]
+fn usb2_goes_last_when_only_usb2_remains() {
+    let protos = [ProtoRange { major: 2, first: 1, count: 18 }];
+    let (r, _) = run(&protos, &[], None);
+    assert_eq!(nums(&r), (1..=15).collect::<Vec<u8>>());
+}
+
+#[test]
+fn keep_list_overrides_acpi() {
+    let acpi = vec![ap(2, Some(false), None, None)];
+    let (r, log) = run(&LYNX, &acpi, Some(&[2, 3, 16, 99]));
+    assert_eq!(nums(&r), vec![2, 3, 16]);
+    assert!(log.iter().any(|l| l.contains("port 1 dropped")));
+    let (r, _) = run(&LYNX, &[], Some(&[99]));
+    assert!(r.is_none());
+}
+
+#[test]
+fn nothing_to_change_is_none() {
+    let protos = [ProtoRange { major: 2, first: 1, count: 8 }, ProtoRange { major: 3, first: 9, count: 4 }];
+    let acpi: Vec<AcpiPort> = (1..=12u32).map(|p| ap(p, Some(true), None, None)).collect();
+    assert!(run(&protos, &acpi, None).0.is_none());
+    assert!(run(&[], &acpi, None).0.is_none());
+    // 15 ports exactly
+    assert!(run(&[ProtoRange { major: 3, first: 1, count: 15 }], &[], None).0.is_none());
+    // a not connectable port is a change even under the limit
+    let acpi = vec![ap(1, Some(false), None, None)];
+    assert_eq!(nums(&run(&protos, &acpi, None).0), (2..=12).collect::<Vec<u8>>());
+}
+
+#[test]
+fn keep_list_parsing() {
+    let text = "# my board\n00:14.0 1-6,9,16-21  # xhci\n 00:1d.0 3\nbogus line\n01:00.0 x-y\n";
+    assert_eq!(parse_keep_list(text, 0, 0x14, 0), Some(vec![1, 2, 3, 4, 5, 6, 9, 16, 17, 18, 19, 20, 21]));
+    assert_eq!(parse_keep_list(text, 0, 0x1d, 0), Some(vec![3]));
+    assert_eq!(parse_keep_list(text, 0, 0x14, 1), None);
+    assert_eq!(parse_keep_list(text, 1, 0, 0), None);
+    assert_eq!(parse_keep_list("0a:1F.7 5,5,2", 0xa, 0x1f, 7), Some(vec![2, 5]));
+    assert_eq!(fmt_ports(&[1, 2, 3, 5, 7, 8]), "1-3,5,7-8");
+}
+
+// ---- device tree node ----
+
+struct Dt {
+    props: Vec<(String, Vec<u8>)>,
+    kids: Vec<Dt>,
+}
+
+impl Dt {
+    fn prop(&self, n: &str) -> Option<&[u8]> {
+        self.props.iter().find(|p| p.0 == n).map(|p| p.1.as_slice())
+    }
+}
+
+fn parse(b: &[u8], p: &mut usize) -> Dt {
+    let rd = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    let (np, nc) = (rd(*p), rd(*p + 4));
+    *p += 8;
+    let mut props = Vec::new();
+    for _ in 0..np {
+        let name = String::from_utf8(b[*p..*p + 32].iter().copied().take_while(|c| *c != 0).collect()).unwrap();
+        let len = rd(*p + 32);
+        props.push((name, b[*p + 36..*p + 36 + len].to_vec()));
+        *p += 36 + (len + 3) / 4 * 4;
+    }
+    let kids = (0..nc).map(|_| parse(b, p)).collect();
+    Dt { props, kids }
+}
+
+#[test]
+fn usb_map_node_layout() {
+    let ports = vec![
+        MapPort { port: 1, usb3: false, connector: Some(0), acpi_name: Some(*b"HS01") },
+        MapPort { port: 16, usb3: true, connector: None, acpi_name: None },
+    ];
+    let b = usb_map_node(&[(0x0001_1400, ports)]);
+    let mut p = 0;
+    let root = parse(&b, &mut p);
+    assert_eq!(p, b.len());
+    assert_eq!(root.prop("name").unwrap(), b"anathema-usb\0");
+    let x = &root.kids[0];
+    assert_eq!(x.prop("name").unwrap(), b"xhci@1,14,0\0");
+    assert_eq!(x.prop("pci-location").unwrap(), 0x0001_1400u32.to_le_bytes());
+    let (a, c) = (&x.kids[0], &x.kids[1]);
+    assert_eq!(a.prop("name").unwrap(), b"port@1\0");
+    assert_eq!(a.prop("usb-port-number").unwrap(), 1u32.to_le_bytes());
+    assert_eq!(a.prop("UsbConnector").unwrap(), 0u32.to_le_bytes());
+    assert_eq!(a.prop("acpi-name").unwrap(), b"HS01\0");
+    assert_eq!(c.prop("name").unwrap(), b"port@16\0");
+    assert_eq!(c.prop("usb-port-number").unwrap(), 16u32.to_le_bytes());
+    assert!(c.prop("UsbConnector").is_none() && c.prop("acpi-name").is_none());
+}
