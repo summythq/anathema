@@ -406,8 +406,49 @@ void aot_enter_c(eframe *f) {
 /* arm -> x86 with no signature knowledge: integer/pointer args in x0..x7 and the arm
  * stack, FP args in v0..v7, Swift context registers passed through. */
 /* Debug: if /usr/local/aot/trace.<name> holds "lo hi" (hex image offsets of lifted x86
- * code), log every generic import call made from that range, before the call. */
+ * code), log every generic import call made from that range, before the call (with the
+ * C strings its first arguments point to) and its return value after it. The lines go to
+ * /dev/console as well, so jobs with no stderr (xpcproxy, daemons) are visible on a serial console. */
+extern int *_NSGetArgc(void);
+extern char ***_NSGetArgv(void);
 static u64 trace_lo = 1, trace_hi = 0;
+static int trace_fd = -2;
+static void trace_out(const char *b, int n) {
+    if (trace_fd == -2) trace_fd = getenv("M27AOT_TRACE_STDERR") ? 2 : open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+    if (trace_fd >= 0) write(trace_fd, b, n);
+    else write(2, b, n);
+}
+static void trace_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void trace_log(const char *fmt, ...) {
+    char b[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    b[n++] = '\n';
+    trace_out(b, n);
+}
+/* Short printable C string at a, or NULL (the read is checked by the kernel, so a wild pointer is harmless). */
+static const char *trace_str(u64 a, char *out, size_t cap) {
+    if (a < 0x10000 || (a >> 47)) return NULL;
+    char tmp[64];
+    mach_vm_size_t got = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), a, 48, (mach_vm_address_t)tmp, &got) != KERN_SUCCESS) {
+        if (mach_vm_read_overwrite(mach_task_self(), a, 8, (mach_vm_address_t)tmp, &got) != KERN_SUCCESS) return NULL;
+    }
+    size_t i = 0;
+    for (; i < got && i + 1 < cap; i++) {
+        unsigned char ch = (unsigned char)tmp[i];
+        if (ch == 0) break;
+        if (ch < 0x20 || ch > 0x7e) return NULL;
+        out[i] = (char)ch;
+    }
+    if (i < 2) return NULL;
+    out[i] = 0;
+    return out;
+}
 static void trace_init(void) {
     static int done;
     if (done) return;
@@ -415,26 +456,48 @@ static void trace_init(void) {
     const char *e = getenv("M27AOT_TRACE"); /* "lo hi": image offsets of the calling code to trace */
     if (e) {
         sscanf(e, "%llx %llx", &trace_lo, &trace_hi);
-        return;
+    } else {
+        char path[128];
+        snprintf(path, sizeof path, "/usr/local/aot/trace.%s", aot_name);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) return;
+        char b[64] = {0};
+        if (read(fd, b, sizeof b - 1) > 0) sscanf(b, "%llx %llx", &trace_lo, &trace_hi);
+        close(fd);
     }
-    char path[128];
-    snprintf(path, sizeof path, "/usr/local/aot/trace.%s", aot_name);
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return;
-    char b[64] = {0};
-    if (read(fd, b, sizeof b - 1) > 0) sscanf(b, "%llx %llx", &trace_lo, &trace_hi);
-    close(fd);
+    if (trace_hi) {
+        int *argc = _NSGetArgc();
+        char ***argv = _NSGetArgv();
+        char a1[64] = "", a2[64] = "";
+        if (argc && argv && *argc > 1) {
+            trace_str((u64)(*argv)[1], a1, sizeof a1);
+            if (*argc > 2) trace_str((u64)(*argv)[2], a2, sizeof a2);
+        }
+        trace_log("m27aot-trace-start p%d pp%d %s argc %d '%s' '%s'", getpid(), getppid(), aot_name, argc ? *argc : 0, a1, a2);
+    }
 }
-static void trace_call(cpu_t *c, u64 target, u64 ret) {
+/* returns 1 if this call was traced (the caller logs the result after the call) */
+static int trace_call(cpu_t *c, u64 target, u64 ret) {
     u64 off = ret - IMG(0);
-    if (off < trace_lo || off >= trace_hi) return;
+    if (off < trace_lo || off >= trace_hi) return 0;
     Dl_info di;
     const char *nm = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "?";
-    u64 tid = 0;
-    pthread_threadid_np(NULL, &tid);
-    aot_err("m27aot-trace t%llx +0x%llx %s x0 %llx x1 %llx x2 %llx x3 %llx x4 %llx x5 %llx x8 %llx x20 %llx x21 %llx x22 %llx lr %llx\n",
-            (unsigned long long)tid, (unsigned long long)off, nm, c->x[0], c->x[1], c->x[2], c->x[3], c->x[4], c->x[5], c->x[8], c->x[20], c->x[21],
-            c->x[22], c->x[30]);
+    char s[4][64], line[900];
+    int k = snprintf(line, sizeof line, "m27aot-trace p%d +0x%llx %s x0 %llx x1 %llx x2 %llx x3 %llx x4 %llx x5 %llx lr %llx", getpid(),
+                     (unsigned long long)off, nm, c->x[0], c->x[1], c->x[2], c->x[3], c->x[4], c->x[5], c->x[30]);
+    for (int i = 0; i < 4 && k < (int)sizeof line - 80; i++)
+        if (trace_str(c->x[i], s[i], sizeof s[i])) k += snprintf(line + k, sizeof line - k, " s%d \"%s\"", i, s[i]);
+    trace_out(line, k);
+    trace_out("\n", 1);
+    return 1;
+}
+static void trace_ret(cpu_t *c, u64 target, u64 ret) {
+    u64 off = ret - IMG(0);
+    Dl_info di;
+    const char *nm = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "?";
+    char s[64];
+    if (trace_str(c->x[0], s, sizeof s)) trace_log("m27aot-ret p%d +0x%llx %s -> %llx \"%s\"", getpid(), (unsigned long long)off, nm, c->x[0], s);
+    else trace_log("m27aot-ret p%d +0x%llx %s -> %llx", getpid(), (unsigned long long)off, nm, c->x[0]);
 }
 
 /* About to call a process-ending import (__stack_chk_fail, abort, ...): say who called it. */
@@ -487,6 +550,18 @@ void aot_chkstk(cpu_t *c) {
 static const aot_fent *aot_lookup(u64 off);
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n);
 
+/* aot_call_generic with the call trace on: the same call, logged before and after (kept out of the normal path) */
+static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n);
+__attribute__((noinline)) static void aot_call_generic_traced(cpu_t *c, u64 target, u64 ret) {
+    int traced = trace_call(c, target, ret);
+    u64 st[18];
+    st[0] = c->x[6];
+    st[1] = c->x[7];
+    memcpy(&st[2], (void *)c->sp, 16 * 8);
+    xcall_words(c, target, st, 18);
+    if (traced) trace_ret(c, target, ret);
+}
+
 void aot_call_generic(cpu_t *c, u64 target) {
     /* An import can bind back into this image (a symbol the binary exports itself):
      * that is arm code, so run the lifted function instead. */
@@ -504,7 +579,10 @@ void aot_call_generic(cpu_t *c, u64 target) {
         }
     }
     trace_init();
-    if (trace_hi) trace_call(c, target, (u64)__builtin_return_address(0));
+    if (trace_hi) {
+        aot_call_generic_traced(c, target, (u64)__builtin_return_address(0));
+        return;
+    }
     u64 st[18];
     st[0] = c->x[6];
     st[1] = c->x[7];
