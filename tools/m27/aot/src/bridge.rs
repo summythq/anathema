@@ -243,6 +243,42 @@ pub enum Kind {
     Chkstk,
     /// a TLV descriptor's thunk: call the one dyld installed in the descriptor, not __tlv_bootstrap itself
     Tlv,
+    /// `objc_release_x8` and friends: the plain function with its argument in register `reg` (see `reg_arg`)
+    RegArg(RegArg),
+}
+
+/// The reference counting calls the arm64 libobjc and libswiftCore export once per argument register
+/// (`objc_retain_x8`, `swift_release_x19`, `swift_bridgeObjectRetain_x2` ...), for x0-x15 and x19-x28. Each is the plain
+/// function with the object in xN instead of x0, so a compiler can skip the `mov x0, xN`; it clobbers what a call
+/// clobbers and a retain returns the object in x0. No x86_64 library has them, and an x86_64 import of the plain name
+/// takes its argument in rdi, which is where the bridge puts the value of xN.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegArg {
+    /// the plain function (no leading underscore)
+    pub func: &'static str,
+    pub reg: usize,
+    /// returns the object (retain), else nothing
+    pub ret: bool,
+}
+
+const REG_ARG_FUNCS: [(&str, bool); 6] = [
+    ("objc_retain", true),
+    ("objc_release", false),
+    ("swift_retain", true),
+    ("swift_release", false),
+    ("swift_bridgeObjectRetain", true),
+    ("swift_bridgeObjectRelease", false),
+];
+
+/// `name` (an import name, the leading underscore optional) as a register-argument entry point.
+pub fn reg_arg(name: &str) -> Option<RegArg> {
+    if name.contains('$') {
+        return None; // a variant suffix: not one of Apple's names, and the name goes into an asm label
+    }
+    let (stem, digits) = base(name).rsplit_once("_x")?;
+    let reg: usize = digits.parse::<usize>().ok().filter(|r| (*r < 16 || (19..29).contains(r)) && r.to_string() == digits)?;
+    let &(func, ret) = REG_ARG_FUNCS.iter().find(|f| f.0 == stem)?;
+    Some(RegArg { func, reg, ret })
 }
 
 /// name (no leading underscore) -> index of its va_list argument
@@ -335,6 +371,9 @@ pub fn classify(name: &str) -> Kind {
     }
     if name == "__tlv_bootstrap" {
         return Kind::Tlv;
+    }
+    if let Some(r) = reg_arg(name) {
+        return Kind::RegArg(r);
     }
     if returns_string(name) {
         return Kind::SretX8;
@@ -439,6 +478,9 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
             Kind::Tlv => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ aot_tlv(c); }}");
+            }
+            Kind::RegArg(r) => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ {} }}", regarg_call(&format!("f_{i}"), &r));
             }
             Kind::Generic => {
                 let _ = writeln!(
@@ -548,6 +590,35 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     (s, c)
 }
 
+/// The statement that calls the plain x86_64 function of `r` with xN as its argument. `f` names the declaration, which
+/// has file scope whatever block it sits in, so each call site needs a name of its own.
+fn regarg_call(f: &str, r: &RegArg) -> String {
+    let (ret, set) = if r.ret { ("u64", format!("c->x[0] = {f}")) } else { ("void", f.to_string()) };
+    format!("extern {ret} {f}(u64) __asm__(\"_{}\"); {set}(c->x[{}]);", r.func, r.reg)
+}
+
+/// The register-argument entry points among `names` (every import of the binary, not only the ones lifted code calls:
+/// the arm GOT slots of its stubs bind them too, and those binds would be strong imports no x86_64 library satisfies).
+/// Returns (asm, c): a definition for each, so the link step points the binds at it, and `aot_regarg_call`, which the
+/// runtime asks before calling a function pointer (aot_icall) so that a pointer taken from such a slot still works.
+/// The definitions are never run: they only give each name its own address.
+pub fn emit_regarg(names: &[&str]) -> (String, String) {
+    let found: std::collections::BTreeMap<&str, RegArg> = names.iter().filter_map(|&n| reg_arg(n).map(|r| (n, r))).collect();
+    let mut s = String::new();
+    let mut c = String::from("int aot_regarg_call(cpu_t *c, u64 target) {\n");
+    for (k, (name, r)) in found.iter().enumerate() {
+        let _ = writeln!(s, "\t.globl {name}\n\t.p2align 4\n{name}:\n\tud2");
+        let _ = writeln!(
+            c,
+            "  {{ extern char a_{k}[] __asm__({}); if (target == (u64)a_{k}) {{ {} return 1; }} }}",
+            quote(name),
+            regarg_call(&format!("rf_{k}"), r)
+        );
+    }
+    c.push_str("  return 0;\n}\n");
+    (s, c)
+}
+
 #[cfg(test)]
 mod csig_db_tests {
     #[test]
@@ -592,6 +663,58 @@ mod csig_db_tests {
             assert!(pk.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 + w[0].2 <= w[1].1), "{n}");
             assert!(matches!(super::classify(&format!("_{n}")), super::Kind::SwiftPk(_)));
         }
+    }
+}
+
+#[cfg(test)]
+mod regarg_tests {
+    use super::*;
+    #[test]
+    fn names() {
+        assert_eq!(reg_arg("_objc_release_x8"), Some(RegArg { func: "objc_release", reg: 8, ret: false }));
+        assert_eq!(reg_arg("_objc_retain_x28"), Some(RegArg { func: "objc_retain", reg: 28, ret: true }));
+        assert_eq!(reg_arg("_swift_release_x19"), Some(RegArg { func: "swift_release", reg: 19, ret: false }));
+        assert_eq!(reg_arg("_swift_bridgeObjectRetain_x2"), Some(RegArg { func: "swift_bridgeObjectRetain", reg: 2, ret: true }));
+        // every name the 27.3 libobjc (x0-x15, x19-x28) and libswiftCore (the same without x0) export
+        for r in (0..16).chain(19..29) {
+            for f in ["objc_retain", "objc_release", "swift_retain", "swift_release", "swift_bridgeObjectRetain", "swift_bridgeObjectRelease"] {
+                assert_eq!(reg_arg(&format!("_{f}_x{r}")).map(|a| (a.func, a.reg)), Some((f, r)));
+            }
+        }
+        // not Apple's: x16-x18 and above x28, leading zeros, other functions, a variant suffix, the plain functions
+        for n in [
+            "_objc_release_x16", "_objc_release_x17", "_objc_release_x18", "_objc_release_x29", "_objc_release_x08", "_objc_release_x",
+            "_objc_release_x99", "_objc_release", "_objc_retain", "_swift_release", "_objc_autorelease_x8", "_objc_release_x8$stub",
+            "_objc_retainBlock_x8", "_foo_x8", "_x8",
+        ] {
+            assert!(reg_arg(n).is_none(), "{n}");
+        }
+    }
+    #[test]
+    fn bridged_to_the_plain_function() {
+        let Kind::RegArg(r) = classify("_objc_release_x20") else { panic!("not a register-argument call") };
+        assert_eq!((r.func, r.reg, r.ret), ("objc_release", 20, false));
+        // never the generic bridge (whose x8 handling would take the object for a result buffer)
+        assert!(!is_generic("_objc_release_x8"));
+        let c = emit(&[(0, "_objc_retain_x8".into()), (1, "_swift_release_x19".into()), (2, "_objc_release".into())]).1;
+        assert!(c.contains("void B_0(cpu_t *c) { extern u64 f_0(u64) __asm__(\"_objc_retain\"); c->x[0] = f_0(c->x[8]); }"), "{c}");
+        assert!(c.contains("void B_1(cpu_t *c) { extern void f_1(u64) __asm__(\"_swift_release\"); f_1(c->x[19]); }"), "{c}");
+        // the entry point itself is never referenced (no import for it); the plain function keeps its generic bridge
+        assert!(!c.contains("_x8\"") && !c.contains("_x19\""), "{c}");
+        assert!(matches!(classify("_objc_release"), Kind::Generic));
+    }
+    #[test]
+    fn definitions_and_pointer_calls() {
+        let (s, c) = emit_regarg(&["_memcpy", "_objc_release_x8", "_swift_retain_x2", "_objc_release_x8"]);
+        // each name once, as a global definition (the link step points the binds that name at it)
+        assert_eq!(s.matches(".globl _objc_release_x8\n").count(), 1, "{s}");
+        assert_eq!(s.matches("_objc_release_x8:\n").count(), 1, "{s}");
+        assert!(s.contains(".globl _swift_retain_x2\n") && !s.contains("_memcpy"), "{s}");
+        assert!(c.contains("if (target == (u64)a_0) { extern void rf_0(u64) __asm__(\"_objc_release\"); rf_0(c->x[8]); return 1; }"), "{c}");
+        assert!(c.contains("extern u64 rf_1(u64) __asm__(\"_swift_retain\"); c->x[0] = rf_1(c->x[2]);"), "{c}");
+        // a binary without any still gets the function the runtime calls
+        let (s, c) = emit_regarg(&["_memcpy"]);
+        assert!(s.is_empty() && c.contains("int aot_regarg_call(cpu_t *c, u64 target) {") && c.contains("return 0;"), "{c}");
     }
 }
 

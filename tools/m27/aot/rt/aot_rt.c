@@ -726,6 +726,7 @@ void aot_icall(cpu_t *c, u64 target) {
         aot_err("m27aot[%s]: call through NULL, lr=arm+0x%llx\n", aot_name, (unsigned long long)(c->x[30] - IMG(0)));
         aot_die();
     }
+    if (aot_regarg_call(c, target)) return;
     int sw;
     csig_cache *cc = icsig_for(target, &sw);
     if (cc) {
@@ -746,6 +747,7 @@ void aot_icall_sret(cpu_t *c, u64 target) {
         aot_icall(c, target);
         return;
     }
+    if (aot_regarg_call(c, target)) return;
     int sw;
     csig_cache *cc = icsig_for(target, &sw);
     if (cc) {

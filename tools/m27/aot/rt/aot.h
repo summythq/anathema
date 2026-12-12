@@ -136,6 +136,9 @@ static inline v2u64 SPLAT_u64(u64 x) { return (v2u64){x,x}; }
 /* runtime entry points used by lifted code */
 void aot_icall(cpu_t *c, u64 target);
 void aot_icall_sret(cpu_t *c, u64 target);
+/* generated per binary (bridge.rs emit_regarg): runs the call if target is one of the register-argument entry points
+ * (objc_release_x8 ...) the binary imports, else returns 0 */
+int aot_regarg_call(cpu_t *c, u64 target);
 void aot_unsup(cpu_t *c, u64 pc, u32 word, const char *what) __attribute__((cold));
 void aot_bad_branch(cpu_t *c, u64 pc, u64 target) __attribute__((cold));
 void aot_fell(cpu_t *c, u64 pc) __attribute__((cold));

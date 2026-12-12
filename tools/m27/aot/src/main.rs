@@ -365,7 +365,11 @@ fn real_main() -> Result<(), String> {
         let _ = writeln!(decls, "void B_{i}(cpu_t *c);");
     }
     std::fs::write(work.join("decls.h"), &decls).map_err(|e| e.to_string())?;
-    let (bs, bc) = bridge::emit(&imps);
+    let (mut bs, mut bc) = bridge::emit(&imps);
+    let all_names: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).collect();
+    let (rs, rc) = bridge::emit_regarg(&all_names);
+    bs.push_str(&rs);
+    bc.push_str(&rc);
     std::fs::write(work.join("bridges.s"), bs).map_err(|e| e.to_string())?;
     std::fs::write(work.join("vbridges.c"), bc).map_err(|e| e.to_string())?;
     files.push(work.join("vbridges.c"));
