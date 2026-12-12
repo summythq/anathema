@@ -245,6 +245,8 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         roots,
         strip: ["com.apple.security.AppleImage4", "com.apple.kext.CoreTrust"].map(|b| (b.to_string(), "AppleSecurityExtension".to_string())).to_vec(),
         // these wait for an Apple SMC whenever ACPI has an embedded controller, so USB never starts on laptops
+        // declared by apfs and IOUSBHostFamily, kexts 27.3 does not ship for x86 (and no Tahoe ones are linked)
+        drop_lib: ["com.apple.driver.AppleEFINVRAM", "com.apple.driver.AppleBusPowerController"].map(str::to_string).to_vec(),
         drop_personality: [
             ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeC"),
             ("com.apple.iokit.IOUSBHostFamily", "AppleUSBHostResourcesTypeCBPC"),
