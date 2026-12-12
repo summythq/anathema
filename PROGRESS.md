@@ -40,6 +40,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-11
 
+- Repo cleanup: main is the trunk again (the 27.3 work merged in), 11 community pull requests landed, the old arm64 translator crates and about 330 stale files are gone, and CI is green on Linux, macOS and Windows.
 - Zero-Tahoe kext collection: USB fixed (xHCI was stuck in power state 0), sleep and wake work, and MSI interrupts are set up (NVMe on MSI-X, Ethernet on MSI).
 - Zero-Tahoe kext collection: sound plays in QEMU, with HDA output matching the source.
 - m27aot: all 1,008 Tahoe stand-ins now translate. launchd translated from 27.3 survives as pid 1. The jobs it spawns do not run yet.
