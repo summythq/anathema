@@ -6,7 +6,7 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-11.
+Updated 2026-12-12.
 
 Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
@@ -28,7 +28,7 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 Notes:
 
 - QEMU audio plays correctly but can take up to about two minutes to start.
-- Zero Tahoe userspace: m27aot translates all 1,008 former Tahoe stand-ins. A clean install with the first 20 translated reaches the full desktop. The full set is still being debugged.
+- Zero Tahoe userspace: m27aot translates all 1,008 former Tahoe stand-ins, and a clean install with the full set reaches the desktop in QEMU (menu bar, Finder, Dock). The Dock shows no app icons yet and `mds` still crashes.
 - The Dell reached the desktop with autologin. Password login and the other rows have not been checked natively yet.
 - The Dell boots the 27.3 stick, which still uses the older kext collection. The new zero-Tahoe collection has not been booted on real hardware yet.
 - The HP ProDesk results come from the Coffee Lake work (pull request #57): macOS recovery on the 27 kernel with Metal on the UHD 630, not yet the 27.3 desktop.
@@ -40,6 +40,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-12
 
+- Zero Tahoe userspace: a clean install with all 1,008 m27aot translations (launchd included) and no hand-made fixes boots to the desktop in QEMU (the test harness sends a key every 20 seconds to wake the display). A new pipeline step (`importcheck`) weakens imports and libraries the shipped x86 cache lacks. Open: the Dock draws no app icons, and `mds` crashes.
 - Drivers: the ethernet, USB, audio, iGPU, Wi-Fi and laptop branches are merged into main with AnathemaACPIPlatform. The merged zero-Tahoe collection boots in QEMU to WindowServer and loginwindow. Open: AnathemaFB (`anfb=1` or `3`) leaves the framebuffer at power state 0 in QEMU, so keep `anfb` off for now. USB ports numbered above 15 do not start, which may matter on the OptiPlex 9020. Install notes: `tools/m27/drivers/OPTIPLEX-9020.md`.
 
 ### 2026-12-11

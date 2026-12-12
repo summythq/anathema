@@ -7,8 +7,9 @@ universal binaries 27.3 still ships) or 27.3's own arm64e code recompiled to x86
 Audit made 2026-12-10 on the 27.3 (26C5056a) arm64e Mac, from the pipeline work dir of the last full run
 (`build_root.log`, `tahoe_x86`, `tahoe_x86b`) and a fresh m27aot batch over every stand-in
 (`tools/m27/aot/batch_standins.py`, `ORDER=size`). The per-file table is `no_tahoe_inventory.tsv`, made by
-`no_tahoe_inventory.py` (rerun it after a pipeline or m27aot change). Nothing here has been booted since the audit:
-debian-lan was off the network, so every conversion below is build-verified only.
+`no_tahoe_inventory.py` (rerun it after a pipeline or m27aot change). Sections 3 to 5 are the state of that audit,
+when debian-lan was off the network and every conversion was build-verified only. Since then all 1,008 targets
+(sbin/launchd included) have been built and booted together: see the full3 boot in section 2c.
 
 ## 1. Where Tahoe came in
 
@@ -111,7 +112,96 @@ reach the guest or do not wake the display.
 Leftover Tahoe inputs, not in the product: anathema-setup still downloads the Tahoe KDK (unused now; remove the
 download), and the install helper (`mk_helper_stick.sh`) is a Tahoe recovery boot until the apfs-writer path replaces it.
 
-## 3. Conversions done (build-verified, not booted)
+## 2c. The host is newer than the cache the root ships (2026-12-12)
+
+Thin slices of 27.3's universal binaries and every m27aot build come from this Mac, which is now 26C60. The x86
+shared cache the root ships is still 26C5056a (made on an earlier host, `CACHE_SRC`), so a binary can import a symbol
+or a whole dylib the guest's cache does not have, and dyld refuses to start it. The first full-set boot (full2) reached
+the login window only after two such files were fixed by hand in an overlay: securityd (a thin slice) imports
+`_SecCoreAnalyticsSendLegacyKeychainEntitlementRejectedEvent` from Security, and suhelperd (an aot build) hard-links
+`OAHSoftwareUpdate.framework`, which no x86 cache has.
+
+`tools/m27/importcheck.py` is the pipeline step that does this for everything, with the shipped cache as the source of
+truth (the payload's `cache/` if step 50 made it, else `$CACHE_SRC`, else the host's Rosetta cryptex; `$M27_CACHE`
+overrides; `M27_IMPORTCHECK=0` skips it):
+
+- It reads the cache files directly (image table, per-image export trie, re-exports followed), the system cache and the
+  DriverKit one (dexts link their own set).
+- For each thin x86_64 slice `build_root.py` puts in the root (4,228 slices, the Rosetta cryptex's own files included)
+  and each m27aot build (`40-aot.sh` runs it over `$WORK/aot/list.tsv`), an LC_LOAD_DYLIB whose install name is neither a
+  cache image nor a file the root ships becomes LC_LOAD_WEAK_DYLIB, and a non-weak import that the dylib it comes
+  from (per bind ordinal) does not export is bound weak. Dylibs on disk in the root are not checked symbol by symbol, and
+  @rpath names, weak and re-exported ones are left alone (a missing re-exported dylib is logged as `unfixable`).
+- A changed binary is re-signed ad hoc with its own identifier and entitlements (read from the original signature),
+  like `build_signed.py` always did for stand-ins. Binaries that need nothing are not touched, so they keep Apple's
+  signature. Each change is a line in `build_root.log` and `$WORK/aot/importcheck.log` (`weakdylib`, `weakimport`,
+  `unfixable`).
+- `test_importcheck.py` (`cd tools/m27 && python3 -m unittest test_importcheck`) builds Mach-O files and a one-file dyld
+  cache in memory and covers the trie lookup, re-exports, bind ordinals (chained fixups and opcodes), the weakening, the
+  re-sign call and the file lookup.
+
+What it found (full3, 26C60 host, 26C5056a cache):
+
+| | Binaries changed | Dylibs made weak | Imports made weak |
+|---|---|---|---|
+| thin slices in the root | 9 of 4,228 | 9 | 36 |
+| m27aot builds | 111 of 1,008 | 8 | 3,605 |
+
+The thin slices are securityd, wallpaperexportd (two `NSFileManager` Swift extension symbols from WallpaperFoundation)
+and seven files that link a dylib neither the cache nor the root has: `/AppleInternal` frameworks
+(SearchToolDiagnosticExtension, MLCompilerOSXPC, PeriodicSystemMetricsCore), `libimg4` (CryptexKitHost), `libgcc_s`
+(`usr/local/bin/sdb`, which build_root takes from this Mac's `/usr/local`), `/usr/local/lib/libIOACIPCBB` (ApplePDPHelper)
+and `UHASHelloExtensionPoint-macOS` (HelloWorldMacHelper).
+
+Most of the m27aot imports (3,518 of 3,605, in 90 builds) are not version skew: the arm64 libobjc and libswiftCore export
+register-specific entry points (`_objc_release_x20`, `_objc_retain_x8`, `_swift_release_x19` ...: 41 + 39 names) that no
+x86_64 cache has, and the translated Swift and ObjC apps (Books, Maps, FindMy, Journal, Clock, Home ...) import them as
+strong binds. Weak, those apps get past dyld, but the first call through such an entry would fault (not booted). m27aot
+should provide them in its runtime (a `mov x0, xN` and a jump to the plain function), see section 5. The other 87 imports
+are arm-only API (SpatialPreview, SPMirrorEntities, SPOwner, FMIPCore and ScreenSharingKit Swift symbols), IO80211DriverKit
+C++ symbols and the OAHSoftwareUpdate framework (4 builds link it, among them suhelperd). The 8 dylibs are OAHSoftwareUpdate
+(4), SPMirrorEntities (2), CPMS and SpatialPreview.
+
+**The alternative (not done): refresh the guest cache to the host's 26C60.** The same check against the host's own Rosetta
+cache still changes 7 of the 9 thin slices (only securityd and wallpaperexportd go away) and 109 of the 111 aot builds
+with 3,591 imports (the `_xN` entry points, SpatialPreview and OAHSoftwareUpdate are not in the 26C60 x86 cache either),
+so a refresh would not remove the need for this step. It would also mean porting the 13 build specific cache patches
+(`gen_cache.py`, `cacheport.py`) and running a 26C60 userspace cache on the 26C5056a kernel and KDK kexts, the same skew
+the other way round. Keep the cache at 26C5056a until a 26C60 KDK is in use, then move both together.
+
+**Boot of the whole set (full3, 2026-12-12, QEMU on debian-lan):** `30-root` to `80-install` with the current m27aot and all 1,008
+aot targets (sbin/launchd and xpcproxy included) into a blank target, then `vm.sh boot` with the stick from `70-stick`
+(it has the lockdown-mode patch, a03a40e). Nothing was added to the root by hand: no overlay file, no hand-made
+weak-import or re-sign fix (only `importcheck`'s), no test job. The steps took 6 min (30), 38 (40, all 1,008 rebuilt),
+4 (50), 3.5 (60), 15 s (70) and 42 (80). The boot sent a shift key every 20 s (`WAKE=1`, the display wake from section
+2b) and nothing else.
+
+- `IOConsoleUsers`: `lin 0, llk 1` in the first minutes, then `lin 1, llk 0`, which stays to the end of the 40 minute run.
+- The Dock is up at about 7 minutes. The full desktop (menu bar with Finder menus, wifi, Control Center and the clock,
+  the Golden Gate wallpaper, the Dock) is there at about 10 minutes and unchanged at 40 (screenshots
+  `full3-dock-7min.png`, `full3-desktop-10min.png`, `full3-desktop-end.png` in `nt-evidence` on debian-lan). No panic.
+- Serial: the only m27aot fault report is `init_featureflags` (signal 6, CarbonCore `FSNode_VolumeMounted`, the known one
+  that is ignored). No securityd, suhelperd, logind or launchd fault, and no dyld "symbol" or "library not found".
+- A second boot of the same target with a read-only test job that dumped `launchctl list` over the console (a throwaway
+  overlay, not part of the root) lists the jobs that exit badly at about 15 minutes. System domain: `mds` (-11),
+  `endpointsecurityd` (35), `msrpc.netlogon` (-13, SIGPIPE) and a few that never start on a PC (`appleh13camerad`,
+  `iomfb_*`, `corerepaird`, `centaurid`, exit 78). User domain: `photolibraryd`, `AXVisualSupportAgent`,
+  `CoreLocationAgent`, `rapportd`, `icdd` and `corespotlightd` (all -11), `Siri.agent` (-6), `sharingd` (1). The first
+  `mds` fault is the known one: objc_msgSend on a bad object under `TCCAccessCheckAuditToken`, address 0x100000010.
+  Finder, Dock, SystemUIServer, NotificationCenter, iconservicesd and iconservicesagent stay up.
+- The Dock tiles are empty outlines (a `?` and blank squares; the folder and the Trash do draw) the whole time. The
+  earlier desktop of the 20-target build drew the app icons. `iconservicesd`, `iconservicesagent`, `Dock` and `Finder`
+  are all running and sit idle in their run loops (sampled), so it is not a hang. A third boot with a diagnostic job
+  (`osascript -l JavaScript`, `NSWorkspace iconForFile:`) gives the same image for Calculator.app, Safari.app, Finder.app
+  and `/Users` (one 32x32 image with 32 representations: the generic placeholder), and the icon store is empty
+  (`/Library/Caches/com.apple.iconservices.store` holds only `store-info.plist`, the user cache only `__cache_info__`), so
+  no icon has ever been rendered and stored. The bundles have their art (Calculator and Notes carry `AppIcon.icns` and
+  `Assets.car`). Likely cause, not proven: `iconservicesd` and `iconservicesagent` became aot targets in 196e425 (before that the
+  desktop ran Tahoe's x86 builds), and the agent links Metal, RenderBox and IconRendering while QEMU has no GPU. `log show` and `lsregister -dump` did not finish inside 150
+  and 60 s in the guest, so there is no log line for it yet. Next probe: read the agent's own stderr and `m27aot.log`
+  lines while a JXA icon request is in flight, then try the same root on hardware with a GPU.
+
+## 3. Conversions done at the time of the audit (build-verified, not booted)
 
 Each is one commit; m27aot carries the original's identifier and entitlements.
 
@@ -159,12 +249,20 @@ build is not: `aot/standin_keep.tsv`). The 9 Intel platform kexts are dropped (2
 
 ## 5. Next steps
 
-1. Boot what is committed (r273 QEMU flow on debian, `pipeline/debian/vm.sh`), one VM at a time: the KC flip and the 8
-   conversions. If the desktop breaks, bisect by commit; each conversion is its own.
-2. Tier 1 in batches of about 100 paths by directory (`usr/bin`, `usr/sbin`, `usr/libexec`, bundles), each batch a
-   commit after a boot plus a `launchctl print system` / `gui/501` sweep for jobs with bad last exits.
-3. `40-aot.sh` builds one binary at a time; with hundreds of targets it needs the batch script's parallelism
-   (`PAR` processes), and the payload grows (the 1,064 builds are 2.8 GB of x86_64 code before compression).
-4. Tiers 2 to 6, then launchd with a fallback boot, then the setuid four from the 27.3 payload.
-5. Fix whatever the boot needs without the 9 Intel platform kexts (2b); drop the Tahoe input (`10-tahoe*.sh`, `TAHOE=`, the 25G342 KDK) from
-   the pipeline entirely, and the 13 Tahoe template data files with them (they come from the 27.3 payload instead).
+Done since the audit (2026-12-12): every stand-in is an m27aot build (1,008 targets), the root goes through
+`importcheck` (2c), and a blank-target install of the whole set boots to the desktop (full3, 2c). What is open:
+
+1. m27aot should provide the register-argument entry points `_objc_release_x0` ... `_objc_release_x28` and the
+   `_swift_release_xN` / `_swift_retain_xN` family in its runtime (3,518 of the weakened imports, 90 builds, 80 names).
+   Today a weak bind leaves them NULL, so a build that really calls one faults at that call. None did on the login path.
+2. Dock icons: see the Dock paragraph in 2c. The cause is not proven yet.
+3. Crashes on the desktop that remain (2c): mds (`TCCAccessCheckAuditToken`, objc_msgSend on a bad object) and a few
+   agents that depend on it or on iCloud, plus the ignored `init_featureflags` abort.
+4. Fix whatever the boot needs without the 9 Intel platform kexts (2b); drop the Tahoe input (`10-tahoe*.sh`, `TAHOE=`,
+   the 25G342 KDK) from the pipeline entirely, and the 13 Tahoe template data files with them (they come from the 27.3
+   payload instead).
+5. The four unreadable setuid binaries (sudo, visudo, security_authtrampoline, cupsd) still need the 27.3 installer
+   payload (inputs session).
+6. `build_root.py` copies this Mac's `/usr/local` (for example `usr/local/bin/sdb`, `cleanly`) into the root. The
+   importcheck run counts `usr/local/bin/sdb` among the nine thin slices it had to fix. It is a pre-existing leak of the
+   build machine's files, not part of the 27.3 root, and should be dropped from the layers.
