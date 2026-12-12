@@ -1010,7 +1010,10 @@ mod tests {
         assert_eq!(t.meta["d"]["mode"], 0o555);
         assert_eq!(t.meta["d/a"]["mode"], 0o4755);
         assert_eq!((t.meta["d/b"]["uid"].as_u64(), t.meta["d/b"]["gid"].as_u64(), t.meta["d/b"]["mode"].as_u64()), (Some(308), Some(308), Some(0o400)));
-        assert!(!t.meta.contains_key("d/l") && !t.meta.contains_key("d/h"));
+        // unix hosts keep link modes on disk; elsewhere every mode goes to the meta (HOST_MODES)
+        if HOST_MODES {
+            assert!(!t.meta.contains_key("d/l") && !t.meta.contains_key("d/h"));
+        }
         assert_eq!(fs::read_link(t.p("d/l")).unwrap().to_str(), Some("a"));
         assert_eq!(t.mode_of("d").unwrap(), 0o555);
     }
