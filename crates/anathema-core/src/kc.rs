@@ -47,8 +47,11 @@ const OVERRIDES: [&str; 7] = [
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
+const LINK_REV: u32 = 2;
+
 pub fn stamp() -> String {
-    format!("{} {}", KDK_27.sha256, env!("CARGO_PKG_VERSION"))
+    // bump LINK_REV whenever the link options in `build` change
+    format!("{} {} r{}", KDK_27.sha256, env!("CARGO_PKG_VERSION"), LINK_REV)
 }
 
 /// Downloads and unpacks one pinned Kernel Debug Kit, reusing an earlier one.
