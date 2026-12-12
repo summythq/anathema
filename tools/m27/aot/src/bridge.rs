@@ -106,6 +106,10 @@ const CSIGS: &[(&str, &str)] = &[
     ("CGRectGetMidY", "dR"), ("CGRectGetMaxY", "dR"), ("CGRectGetWidth", "dR"), ("CGRectGetHeight", "dR"),
     // ImageIO SPI: (image, color, transform, w, h, bpc, bpp, bpr, space, bitmapInfo, flag, intent)
     ("CGImageCreateCopyWithParameters", "^v^v^vAQQQQQ^vIBi"),
+    // mach/mach_vm.h is not among gen_csig_db.py's headers (csig_db.rs has vm_map with the same shape): the last
+    // three arguments of mach_vm_map (vm_prot_t, vm_prot_t, vm_inherit_t) are 4-byte ints packed on the arm64
+    // stack, one 8-byte slot each on x86_64 (logd's firehose buffers failed to map with KERN_INVALID_ARGUMENT)
+    ("mach_vm_map", "iI^QQQiIQiiiI"),
     ("CGRectApplyAffineTransform", "RRA"), ("CGRectCreateDictionaryRepresentation", "^vR"),
     ("CGPointEqualToPoint", "CPP"), ("CGSizeEqualToSize", "CSS"),
     ("CGContextFillRect", "v^vR"), ("CGContextStrokeRect", "v^vR"), ("CGContextClearRect", "v^vR"),
@@ -562,6 +566,15 @@ mod csig_db_tests {
         assert!(matches!(super::classify("_NodeCreateNewNodeQuery"), super::Kind::Csig(e) if e == want));
         let want = "^v^v^v^v^v^v{NodeClientContext=^v^v^v}";
         assert!(matches!(super::classify("_NodeCreateSemanticNodeQuery"), super::Kind::Csig(e) if e == want));
+    }
+    #[test]
+    fn mach_vm_map() {
+        // 11 arguments, the last three 4-byte ints: the typed bridge repacks them, the generic one copies whole words
+        let want = "iI^QQQiIQiiiI";
+        assert_eq!(super::csig("mach_vm_map").as_deref(), Some(want));
+        assert_eq!(super::csig("vm_map").as_deref(), Some(want));
+        assert!(matches!(super::classify("_mach_vm_map"), super::Kind::Csig(e) if e == want));
+        assert!(super::emit(&[(0, "_mach_vm_map".into())]).1.contains("aot_call_csig(c, (u64)t_0, &cs_0)"));
     }
     #[test]
     fn sorted() {
