@@ -40,7 +40,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-12
 
-- Drivers: the ethernet, USB, audio, iGPU, Wi-Fi and laptop branches are merged into main with AnathemaACPIPlatform. The merged zero-Tahoe collection boots in QEMU to WindowServer and loginwindow. Open: AnathemaFB (`anfb=1` or `3`) leaves the framebuffer at power state 0 in QEMU, so keep `anfb` off for now. USB ports numbered above 15 do not start, which may matter on the OptiPlex 9020. Install notes: `tools/m27/drivers/OPTIPLEX-9020.md`.
+- Drivers: the ethernet, USB, audio, iGPU, Wi-Fi and laptop branches are merged into main with AnathemaACPIPlatform. The merged zero-Tahoe collection boots in QEMU to WindowServer and loginwindow. AnathemaFB never registered for power management, so its display stayed off: fixed, and in QEMU with `anfb=1` the display comes online (blue desktop and cursor seen, login window not yet). USB ports numbered above 15 do not start, which may matter on the OptiPlex 9020. Install notes: `tools/m27/drivers/OPTIPLEX-9020.md`.
 
 ### 2026-12-11
 
