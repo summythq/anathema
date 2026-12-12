@@ -238,6 +238,42 @@ pub struct LinkInput<'a> {
     pub data: Vec<(u64, u64)>,
 }
 
+/// One LC_LAZY_LOAD_DYLIB_INFO blob: u32 offset of the dylib path (the header size), image offset of the word
+/// `_dyld_lazy_load` sets once the dylib is loaded, u16 flags + u16 chained pointer format of the slots, image offset
+/// of the first slot, u32 symbol count, symbol name offsets, then the path and names. The slots (`__DATA,
+/// __lazy_load_got`) are a chain outside the image's own fixup chains: the binds name a symbol by its index, and dyld
+/// stores the resolved pointers there when the lazy helper calls it. On arm64e they are signed pointers (formats 9 and
+/// 12); x86_64 dyld refuses those ("arm64e signing on non-arm64e"), so the chain and the format field are rewritten
+/// to DYLD_CHAINED_PTR_64_OFFSET, the format of the image's own fixups, in `out` (the file image so far).
+fn lazy_load_for_x86(m: &Macho, blob: &mut [u8], out: &mut [u8]) -> Result<(), String> {
+    if blob.len() < 20 {
+        return Err("lazy load dylib info: blob too short".into());
+    }
+    let fmt = rd16(blob, 10);
+    let mask = match fmt {
+        9 => 0xffff,
+        12 => 0xff_ffff,
+        f => return Err(format!("lazy load dylib info: pointer format {f}")),
+    };
+    let (got, count) = (rd32(blob, 12) as u64, rd32(blob, 16) as u64);
+    blob[10..12].copy_from_slice(&6u16.to_le_bytes());
+    let mut a = m.base + got;
+    for _ in 0..count {
+        let fo = m.off_of(a).ok_or_else(|| format!("lazy load slot {a:#x} outside the file"))?;
+        let v = rd64(out, fo);
+        if (v >> 62) & 1 == 0 || v & mask >= count {
+            return Err(format!("lazy load slot {a:#x}: {v:#x} is not a bind of one of {count} symbols"));
+        }
+        let next = (v >> 51) & 0x7ff; // 8-byte steps; the new format counts 4-byte steps
+        out[fo..fo + 8].copy_from_slice(&((1u64 << 63) | (next * 2) << 51 | (v & mask)).to_le_bytes());
+        if next == 0 {
+            return Ok(());
+        }
+        a += next * 8;
+    }
+    Err(format!("lazy load dylib info: chain at {got:#x} is longer than its {count} symbols"))
+}
+
 pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     let m = li.m;
     let obj = &li.obj;
@@ -899,6 +935,23 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     let exp = m.exports_trie.map(|(o, s)| m.data[o as usize..(o + s) as usize].to_vec()).unwrap_or_default();
     let exp_off = linkedit_file + le.len() as u64;
     le.extend_from_slice(&exp);
+    // LC_LAZY_LOAD_DYLIB_INFO (one per lazily loaded dylib; 27.3's xpcproxy, nsurlsessiond, Preview): a blob in the
+    // input's __LINKEDIT that dyld reads back through the load command (`_dyld_lazy_load` asserts its file offset lies
+    // inside __LINKEDIT), moved to the new __LINKEDIT.
+    let mut lazy_off: HashMap<usize, u64> = HashMap::new();
+    for (ci, lc) in m.cmds.iter().enumerate() {
+        if lc.cmd != macho::LC_LAZY_LOAD_DYLIB_INFO {
+            continue;
+        }
+        let (o, n) = (rd32(&lc.raw, 8) as usize, rd32(&lc.raw, 12) as usize);
+        let mut blob = m.data.get(o..o + n).ok_or_else(|| format!("lazy load dylib info {o:#x}+{n:#x} outside the file"))?.to_vec();
+        lazy_load_for_x86(m, &mut blob, &mut out)?;
+        while le.len() % 8 != 0 {
+            le.push(0);
+        }
+        lazy_off.insert(ci, linkedit_file + le.len() as u64);
+        le.extend_from_slice(&blob);
+    }
     while le.len() % 8 != 0 {
         le.push(0);
     }
@@ -967,8 +1020,13 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
         c[4..8].copy_from_slice(&80u32.to_le_bytes());
         cmds.push(c);
     }
-    for lc in &m.cmds {
+    for (ci, lc) in m.cmds.iter().enumerate() {
         match lc.cmd {
+            macho::LC_LAZY_LOAD_DYLIB_INFO => {
+                let mut r = lc.raw.clone();
+                r[8..12].copy_from_slice(&(lazy_off[&ci] as u32).to_le_bytes());
+                cmds.push(r);
+            }
             macho::LC_SEGMENT_64
             | macho::LC_DYLD_CHAINED_FIXUPS
             | macho::LC_DYLD_EXPORTS_TRIE
@@ -1037,4 +1095,95 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     out[..hdr.len()].copy_from_slice(&hdr);
     let _ = rd16;
     Ok(out)
+}
+
+#[cfg(test)]
+mod lazy_load_tests {
+    use super::*;
+    use crate::macho::Seg;
+
+    /// An image whose __DATA (0x100008000, file offset 0x8000) holds the slots `lazy_load_for_x86` rewrites.
+    fn image() -> (Macho, Vec<u8>) {
+        let seg = |name: &str, vmaddr: u64, fileoff: u64| Seg {
+            name: name.into(),
+            vmaddr,
+            vmsize: 0x4000,
+            fileoff,
+            filesize: 0x4000,
+            maxprot: 3,
+            initprot: 3,
+            flags: 0,
+            sects: vec![],
+        };
+        let m = Macho {
+            data: vec![],
+            ncmds: 0,
+            flags: 0,
+            filetype: 2,
+            cpusubtype: 0,
+            segs: vec![seg("__TEXT", 0x1_0000_0000, 0), seg("__DATA", 0x1_0000_8000, 0x8000)],
+            cmds: vec![],
+            entryoff: None,
+            func_starts: vec![],
+            data_in_code: vec![],
+            imports: vec![],
+            fixups: BTreeMap::new(),
+            syms: vec![],
+            indirect: vec![],
+            undef_names: vec![],
+            exports_trie: None,
+            base: 0x1_0000_0000,
+        };
+        (m, vec![0u8; 0xc000])
+    }
+
+    /// xpcproxy's first blob, trimmed: header size, "loaded" word, flags 1 + format 9, first slot, 2 symbols.
+    fn blob(fmt: u16) -> Vec<u8> {
+        let mut b = vec![];
+        for w in [0x20u32, 0x8058, 1 | (fmt as u32) << 16, 0x8020, 2, 0x18, 0x6d, 0x8b] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        b.extend_from_slice(b"/usr/lib/libx.dylib\0_a\0_b\0");
+        b
+    }
+
+    fn put(out: &mut [u8], at: usize, v: u64) {
+        out[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    fn get(out: &[u8], at: usize) -> u64 {
+        rd64(out, at)
+    }
+
+    #[test]
+    fn arm64e_chain_becomes_plain_binds() {
+        for fmt in [9u16, 12] {
+            let (m, mut out) = image();
+            // auth binds (key IB, address diversified): symbol 0 then symbol 1, one 8-byte step apart; the chain ends there
+            put(&mut out, 0x8020, 0xc00b_0000_0000_0000 | 0);
+            put(&mut out, 0x8028, 0xc003_0000_0000_0001);
+            let mut b = blob(fmt);
+            lazy_load_for_x86(&m, &mut b, &mut out).unwrap();
+            assert_eq!(rd16(&b, 8), 1, "flags kept");
+            assert_eq!(rd16(&b, 10), 6, "DYLD_CHAINED_PTR_64_OFFSET");
+            assert_eq!(&b[12..], &blob(fmt)[12..], "offsets, names and the rest untouched");
+            // bind | next (4-byte steps) | ordinal
+            assert_eq!(get(&out, 0x8020), (1 << 63) | (2 << 51));
+            assert_eq!(get(&out, 0x8028), (1 << 63) | 1);
+        }
+    }
+
+    #[test]
+    fn rejects_what_x86_dyld_cannot_take() {
+        let (m, mut out) = image();
+        put(&mut out, 0x8020, 0xc003_0000_0000_0000);
+        assert!(lazy_load_for_x86(&m, &mut blob(1), &mut out).is_err(), "unknown pointer format");
+        put(&mut out, 0x8020, 0x8003_0000_0000_0000); // an auth rebase, not a bind
+        assert!(lazy_load_for_x86(&m, &mut blob(9), &mut out).is_err());
+        put(&mut out, 0x8020, 0xc003_0000_0000_0005); // symbol 5 of 2
+        assert!(lazy_load_for_x86(&m, &mut blob(9), &mut out).is_err());
+        put(&mut out, 0x8020, 0xc00b_0000_0000_0000); // chain never ends
+        put(&mut out, 0x8028, 0xc00b_0000_0000_0001);
+        put(&mut out, 0x8030, 0xc00b_0000_0000_0001);
+        assert!(lazy_load_for_x86(&m, &mut blob(9), &mut out).is_err());
+    }
 }
