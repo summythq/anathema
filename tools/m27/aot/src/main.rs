@@ -164,6 +164,7 @@ fn rust_sign(path: &str, ident: Option<String>, ents: Option<&str>, like: Option
 }
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
+/// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
 /// The first two read the slice m27aot itself translates (the arm64e one of a fat file).
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -191,6 +192,19 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         return Ok(());
     }
     let m = macho::Macho::parse(data)?;
+    if what == "--dump-resolved" {
+        // every indirect call/jump the CFG pass resolved: an import name, or the targets of a jump table
+        let p = cfg::Program::build(&m);
+        let mut v: Vec<_> = p.resolved.iter().collect();
+        v.sort_by_key(|(a, _)| **a);
+        for (a, r) in v {
+            match r {
+                cfg::Resolved::Import(i) => println!("{a:x}\t{}", m.imports[*i].name),
+                cfg::Resolved::Table(ts) => println!("{a:x}\ttable {}", ts.iter().map(|t| format!("{t:x}")).collect::<Vec<_>>().join(",")),
+            }
+        }
+        return Ok(());
+    }
     let id = codesign::read_identity(&m.data);
     if what == "--dump-ident" {
         println!("{}", id.ident.unwrap_or_default());
@@ -253,7 +267,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
