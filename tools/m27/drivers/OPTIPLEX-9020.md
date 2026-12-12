@@ -21,9 +21,10 @@ the device tree). Verified in QEMU on this collection:
   numbered 16-21, so they may not work at SuperSpeed or at all. USB 2 ports are 1-14. Plug the keyboard and mouse
   into USB 2 (black) ports. The 9020 test has no other input path if USB fails.
 - `AnathemaACPIPlatform` has never run on real hardware. The collection has zero Tahoe kexts and boots with `cpus=1`.
-- **`AnathemaFB` with `anfb=3` breaks the desktop in QEMU.** `system_profiler` lists no display, the screen stays on
-  early boot text and nobody logs in. The same build without `anfb` logs the test user in with an online 1280x800
-  display. One run each, cause not investigated. Do not add `anfb=3` on the 9020 until this is fixed.
+- **`AnathemaFB` on the QEMU VGA now comes online, one run.** It used to leave the framebuffer at power state 0 (it never
+  registered as a power driver), so no display appeared. Fixed: it registers in `enableController` like
+  `IONDRVFramebuffer`. In QEMU the framebuffer reaches state 2, `system_profiler` lists a 1280x800 display and the screen
+  shows the blue background and cursor. Not seen yet: the login window with `anfb` set, and any run on the HD 4600.
 - Wi-Fi: the kext is in the collection but has never matched a device.
 - Not verified: a screenshot of a drawn desktop, shutdown, system sleep.
 
@@ -48,7 +49,7 @@ overlays go stale when it is written):
 Nothing needs installing on the macOS volume: every driver is inside `xkc.bin`.
 
 First boot: no `anfb=` in `xargs.txt` (the firmware framebuffer stays in charge). Later boots, one change each:
-`anfb=5`, then `anfb=1`. Leave `anfb=3` out (see the known gaps). A black screen means deleting `anfb=...` again.
+`anfb=5`, then `anfb=1`, then `anfb=3`. A black screen means deleting `anfb=...` again.
 
 Roll back by restoring the two backup files.
 
