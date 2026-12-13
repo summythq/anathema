@@ -104,14 +104,13 @@ impl App {
 }
 
 const RED: egui::Color32 = egui::Color32::from_rgb(176, 26, 30);
-const INK: egui::Color32 = egui::Color32::from_rgb(10, 10, 12);
+const INK: egui::Color32 = egui::Color32::from_rgb(2, 2, 2);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(214, 214, 220);
 
 pub fn install_theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    let panel = egui::Color32::from_rgb(8, 8, 10);
-    v.panel_fill = panel;
-    v.window_fill = panel;
+    v.panel_fill = INK;
+    v.window_fill = INK;
     v.faint_bg_color = egui::Color32::from_rgb(20, 20, 24);
     v.extreme_bg_color = egui::Color32::from_rgb(16, 16, 19);
     v.override_text_color = Some(TEXT);
