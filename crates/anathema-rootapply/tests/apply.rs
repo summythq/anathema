@@ -53,9 +53,8 @@ fn names(v: &Value, key: &str) -> Vec<String> {
     v.as_dictionary().unwrap().get(key).unwrap().as_array().unwrap().iter().map(|x| x.as_string().unwrap().to_string()).collect()
 }
 
-#[test]
-fn applies_like_apply_sh() {
-    let work = tmpdir("t");
+/// The tree, payload and dslocal source the test applies.
+fn fixture(work: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let (tree, pay, ds) = (work.join("tree"), work.join("pay"), work.join("ds"));
     let ld = "System/Library/LaunchDaemons";
     let nd = "private/var/db/dslocal/nodes/Default";
@@ -96,6 +95,15 @@ fn applies_like_apply_sh() {
         fs::set_permissions(tree.join(nd), fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    (tree, pay, ds)
+}
+
+#[test]
+fn applies_like_apply_sh() {
+    let work = tmpdir("t");
+    let (tree, pay, ds) = fixture(&work);
+    let ld = "System/Library/LaunchDaemons";
+    let nd = "private/var/db/dslocal/nodes/Default";
     let base = work.join("base.jsonl");
     fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
     let mf = work.join("out.jsonl");
@@ -195,5 +203,78 @@ fn applies_like_apply_sh() {
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);
     let _ = uuid;
+    let _ = fs::remove_dir_all(&work);
+}
+
+fn dump(fs: &dyn anathema_vtree::ReadFs, key: &str, out: &mut Vec<(String, String)>) {
+    use anathema_vtree::Kind;
+    for n in fs.list(key).unwrap() {
+        let k = anathema_vtree::join(key, &n);
+        let st = fs.lstat(&k).unwrap();
+        let what = match st.kind {
+            Kind::Dir => "dir".to_string(),
+            Kind::Symlink => format!("link {}", fs.read_link(&k).unwrap()),
+            _ => format!("file {:?}", fs.read(&k).unwrap()),
+        };
+        out.push((k.clone(), what));
+        if st.kind == Kind::Dir {
+            dump(fs, &k, out);
+        }
+    }
+}
+
+/// The same payload applied to a directory and to an in-memory copy of it gives the same tree and the same manifest.
+#[test]
+fn vtree_matches_disk() {
+    use anathema_vtree::{DiskFs, VTree};
+    let work = tmpdir("v");
+    // two copies of the fixture: the memory tree reads its files from the first, the disk run edits the second
+    fs::create_dir_all(work.join("m")).unwrap();
+    fs::create_dir_all(work.join("d")).unwrap();
+    let (mtree, mpay, mds) = fixture(&work.join("m"));
+    let (tree, pay, ds) = fixture(&work.join("d"));
+    let base_text = "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0}\n";
+    // the memory copy first: the disk run changes the host modes. The fixture locks a folder (0600) and a program
+    // (0111) as Apple's tar does; a memory tree keeps those modes, a disk has to be opened up
+    let nd = "/private/var/db/dslocal/nodes/Default";
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(mtree.join(nd.trim_start_matches('/')), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(mtree.join("usr/sbin/visudo"), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let mut mem = VTree::from_fs(&DiskFs::new(&mtree)).unwrap();
+    anathema_vtree::Fs::chmod(&mut mem, nd, 0o600);
+    anathema_vtree::Fs::chmod(&mut mem, "/usr/sbin/visudo", 0o111);
+
+    let mem_pay = VTree::from_fs(&DiskFs::new(&mpay)).unwrap();
+    let mem_ds = VTree::from_fs(&DiskFs::new(&mds)).unwrap();
+    let (mem_manifest, mem_n) = anathema_rootapply::apply(&mut mem, &mem_pay, Some(&mem_ds), anathema_rootapply::parse_base(base_text).unwrap(), true).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tree.join(nd.trim_start_matches('/')), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mf = work.join("out.jsonl");
+    let base = work.join("base.jsonl");
+    fs::write(&base, base_text).unwrap();
+    let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap(), "--base-manifest", base.to_str().unwrap(), "--dslocal-src", ds.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+    anathema_rootapply::run(&args).unwrap();
+
+    // on a disk, opening up records the real mode of the program; a memory tree has it in the base manifest already
+    let m2: String = fs::read_to_string(&mf).unwrap().lines().filter(|l| !l.contains("/usr/sbin/visudo")).map(|l| format!("{l}\n")).collect();
+    let m1 = mem_manifest.clone();
+    let (l1, l2): (Vec<&str>, Vec<&str>) = (m1.lines().collect(), m2.lines().collect());
+    let only = |a: &[&str], b: &[&str]| a.iter().filter(|x| !b.contains(x)).map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!((only(&l1, &l2), only(&l2, &l1)), (vec![], vec![]));
+    assert_eq!(mem_n, mem_manifest.lines().count());
+    assert_eq!(m1, m2);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    dump(&DiskFs::new(&tree), "/", &mut a);
+    dump(&mem, "/", &mut b);
+    // the new user's record holds a random uuid and a time
+    let skip = |v: Vec<(String, String)>| v.into_iter().filter(|(k, _)| !k.ends_with("/users/alice.plist")).collect::<Vec<_>>();
+    assert_eq!(skip(a), skip(b));
     let _ = fs::remove_dir_all(&work);
 }

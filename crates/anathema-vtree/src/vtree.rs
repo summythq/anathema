@@ -48,6 +48,34 @@ impl VTree {
         Ok(t)
     }
 
+    /// A copy of everything in `src`, with the modes `src` reports (a [`DiskFs`](crate::DiskFs) reports host modes).
+    pub fn from_fs(src: &dyn ReadFs) -> io::Result<VTree> {
+        fn walk(src: &dyn ReadFs, t: &mut VTree, key: &str) -> io::Result<()> {
+            for n in src.list(key)? {
+                let k = crate::join(key, &n);
+                let Some(st) = src.lstat(&k) else { continue };
+                let (kind, target, data) = match st.kind {
+                    Kind::Dir => (Kind::Dir, None, Data::Empty),
+                    Kind::File => (Kind::File, None, src.data(&k)?),
+                    Kind::Symlink => (Kind::Symlink, Some(src.read_link(&k)?), Data::Empty),
+                    Kind::Special(_) => continue,
+                };
+                let path = k.trim_start_matches('/').to_string();
+                t.insert(Entry { path, kind, mode: st.mode, uid: 0, gid: 0, flags: 0, target, data, ident: st.ident })?;
+                if st.kind == Kind::Dir {
+                    walk(src, t, &k)?;
+                }
+            }
+            Ok(())
+        }
+        let mut t = VTree::new();
+        if let Some(st) = src.lstat("/") {
+            t.root.mode = st.mode;
+        }
+        walk(src, &mut t, "/")?;
+        Ok(t)
+    }
+
     pub fn insert(&mut self, e: Entry) -> io::Result<()> {
         let key = format!("/{}", e.path);
         let body = match e.kind {
@@ -61,6 +89,7 @@ impl VTree {
             Body::File(d) => file_mtime(d).unwrap_or(now),
             _ => now,
         };
+        self.mkdir_p_parents(&key);
         let (parent, name) = self.parent_mut(&key)?;
         match parent.get(&name) {
             // a directory listed twice (a mount point the layers also have): keep what is under it
@@ -74,6 +103,17 @@ impl VTree {
             }
         }
         Ok(())
+    }
+
+    /// The folders above `key` that are not there yet (the layers do not list every one), as root-owned 0755.
+    fn mkdir_p_parents(&mut self, key: &str) {
+        let cs = comps(key);
+        let now = self.now;
+        let mut cur = &mut self.root;
+        for c in &cs[..cs.len().saturating_sub(1)] {
+            let Body::Dir(m) = &mut cur.body else { return };
+            cur = m.entry(c.to_string()).or_insert_with(|| Node { body: Body::Dir(BTreeMap::new()), mode: 0o755, mtime: now, ident: None });
+        }
     }
 
     fn walk(&self, key: &str) -> Option<&Node> {
