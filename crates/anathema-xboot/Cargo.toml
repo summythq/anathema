@@ -8,6 +8,9 @@ license = "MIT"
 name = "anathema_xboot"
 path = "src/lib.rs"
 
+[dependencies]
+crc32fast = { version = "1", default-features = false }
+
 [[bin]]
 name = "anathema-xboot"
 path = "src/main.rs"

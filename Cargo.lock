@@ -139,6 +139,7 @@ dependencies = [
 name = "anathema-xboot"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "uefi",
 ]
 

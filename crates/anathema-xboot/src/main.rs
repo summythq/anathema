@@ -1137,6 +1137,29 @@ mod uefi_app {
             Err(_) => return fail("cannot open the boot file system"),
         };
         let mut fs = FileSystem::new(fs_proto);
+        // Stay on the filesystem that loaded us. The UEFI filesystem writer flushes
+        // each checkpoint. Never switch to a raw disk or write after ExitBootServices.
+        let paths = [
+            cstr16!("\\anathema\\early0.log"),
+            cstr16!("\\anathema\\early1.log"),
+            cstr16!("\\anathema\\early2.log"),
+        ];
+        let mut early = if fs.try_exists(cstr16!("\\anathema\\xbootlog")).unwrap_or(false) {
+            let files = paths.map(|path| fs.read(path).unwrap_or_default());
+            Some(anathema_xboot::early::Journal::new(files.each_ref().map(Vec::as_slice)))
+        } else {
+            None
+        };
+        macro_rules! checkpoint {
+            ($($arg:tt)*) => {
+                if let Some(journal) = &mut early {
+                    if !journal.checkpoint(format_args!($($arg)*), |i, bytes| fs.write(paths[i], bytes).is_ok()) {
+                        println!("early log: checkpoint write failed");
+                    }
+                }
+            };
+        }
+        checkpoint!("ESP open; previous trail: {}; previous kernel log: {} bytes", prev_trail, prev_log.len());
         let note: &[u8] = b"no kernel log from a previous run found in RAM\n";
         let _ = fs.write(
             cstr16!("\\anathema\\kernel-prev.log"),
@@ -1184,6 +1207,7 @@ mod uefi_app {
         if !poweroff_note.is_empty() {
             println!("{}", poweroff_note.trim_end());
         }
+        checkpoint!("reading kernel");
         let kernel_file: Vec<u8> = match fs.read(cstr16!("\\anathema\\xkernel")) {
             Ok(d) => d,
             Err(_) => return fail("cannot read \\anathema\\xkernel"),
@@ -1196,6 +1220,7 @@ mod uefi_app {
         }
         let (trial_args, trial_kc) = (args_try.is_some(), kc_try.is_some());
         let test_boot = trial_args || trial_kc;
+        checkpoint!("kernel read: {} bytes; trial args: {}; trial kexts: {}", kernel_file.len(), trial_args, trial_kc);
         let args: String = match args_try.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
@@ -1301,6 +1326,7 @@ mod uefi_app {
             }
         }
         let xkc = parse_xkc_header(&kext_blob);
+        checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
         let have_kext = xkc.is_some();
         let cp_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp.bin")).unwrap_or_default();
         let cp2_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp2.bin")).unwrap_or_default();
@@ -1338,6 +1364,7 @@ mod uefi_app {
             }
         }
         println!("patches left out ({}): {}", skip_n, skip_text.trim());
+        checkpoint!("kernel parsed: {} segments; patches left out: {}", kern.segs.len(), skip_n);
         // bisect aid without screen or serial: \anathema\xstop holds whitespace-separated tokens.
         //   <va>    `jmp $` at that kernel VA (hex): machine hangs = it got that far, powers off = died before
         //   R<va>   reset there: machine reboots = it got that far; the next start saves the kernel's log
@@ -1519,6 +1546,7 @@ mod uefi_app {
         }
         // usb port map: AppleUSBXHCI creates at most 15 root ports per xhci, so pick the ones to keep from ACPI _UPC/_PLD
         let mut usb_log: Vec<String> = Vec::new();
+        checkpoint!("checking USB controllers; report checkpoints prepared: {}", cp_sites.len());
         let mut usb_maps: Vec<(u32, Vec<usbmap::MapPort>)> = Vec::new();
         let fw_aml = acpi_aml_tables();
         // on real hardware keep a copy of the firmware's AML for later analysis
@@ -1739,6 +1767,7 @@ mod uefi_app {
         );
 
         let mut fb_note = String::from("framebuffer: no graphics output protocol found");
+        checkpoint!("memory layout ready; querying graphics");
         let mut gop_note = String::new();
         // uefi framebuffer -> boot_args.Video so the kernel's console draws on the real screen
         if let Ok(h) = boot::get_handle_for_protocol::<uefi::proto::console::gop::GraphicsOutput>()
@@ -1936,6 +1965,7 @@ mod uefi_app {
         }
         hw.push_str(poweroff_note);
         let context = boot_context(&ba, trial_args, trial_kc);
+        checkpoint!("{}; before USB handoff", fb_note);
         if let Some(p) = prev.as_ref() {
             let report = build_report(p, &cp_status, &extra_names, &reset_names);
             match fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes()) {
@@ -2003,6 +2033,8 @@ mod uefi_app {
         if test_boot {
             let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), blog.as_bytes());
         }
+        checkpoint!("USB handoff stage complete; leaving boot services next");
+        drop(early);
         println!("leaving boot services (pausing 4 s)");
         boot::stall(4_000_000);
         com1("anathema-xboot: exiting boot services\n");
