@@ -95,7 +95,7 @@ entry:focus-within { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #111111; }
   font-size: 12px;
   min-width: 82px;
 }
-.chip.works { background-color: #141A04; color: #C6F04E; border-color: #141A04; }
+.chip.works { background-color: #C6F04E; color: #141A04; border-color: #141A04; }
 .chip.partial { background-color: #FFFFFF; color: #111111; }
 .chip.untested { background-color: #FFFFFF; color: #6B6B6E; border-color: #6B6B6E; }
 .chip.notyet { background-color: #4C070B; color: #FFDAD6; border-color: #4C070B; }
