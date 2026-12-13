@@ -26,6 +26,17 @@ mkdir -p "$WORK"
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+# A missing line in aot_targets.txt can also mean that 27.3 already has an Intel slice.
+bootlog_targets() {
+	local extras rel
+	[ "${M27_BOOTLOG:-0}" = 1 ] || return 0
+	extras=$(python3 -IB "$P/bootlog_tools.py" "$1") || die "bootlog utility check failed"
+	while IFS= read -r rel; do
+		[ -n "$rel" ] || continue
+		grep -Fxq "$rel" "$P/aot_targets.txt" || TARGETS+=("$rel")
+	done <<< "$extras"
+}
+
 # Step 50 reuses the payload directory. Never carry a diagnostic daemon into an ordinary build.
 stage_bootlog() {
 	local dir=$1 bin=$WORK/prebuilt/anathema-bootlog

@@ -121,6 +121,8 @@ jobs:
         run: bash tools/m27/r273/pipeline/test-kdk.sh
       - name: Boot log comparison
         run: python3 -B tools/test_boot_compare.py
+      - name: Boot logger utility selection
+        run: python3 -B tools/m27/r273/pipeline/test_bootlog_tools.py
       - name: python scripts
         shell: python
         run: |
