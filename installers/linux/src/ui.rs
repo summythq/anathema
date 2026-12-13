@@ -1041,7 +1041,7 @@ impl Ui {
         self.refresh_nav();
     }
 
-    pub fn refresh_nav(&self) {
+    pub fn refresh_nav(self: &Rc<Self>) {
         let (cur, build, write) = {
             let s = self.st.borrow();
             (s.screen, s.run(false), s.run(true))
