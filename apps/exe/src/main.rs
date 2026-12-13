@@ -1,3 +1,4 @@
+mod app;
 mod core;
 mod events;
 mod session;
@@ -36,13 +37,43 @@ fn render(ev: &Event) {
     }
 }
 
+fn default_cache() -> String {
+    if cfg!(windows) {
+        format!("{}\\Anathema\\cache", std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into()))
+    } else {
+        format!("{}/anathema/cache", std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{}/.cache", std::env::var("HOME").unwrap_or_else(|_| ".".into()))))
+    }
+}
+
+fn default_out() -> String {
+    if cfg!(windows) {
+        format!("{}\\Anathema\\out", std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into()))
+    } else {
+        format!("{}/anathema/out", std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", std::env::var("HOME").unwrap_or_else(|_| ".".into()))))
+    }
+}
+
+fn run_gui() {
+    let core_path = std::env::var("ANATHEMA_CORE")
+        .unwrap_or_else(|_| "apps/shared/mock/anathema-core".into());
+    let cache = std::env::var("ANATHEMA_CACHE").unwrap_or_else(|_| default_cache());
+    let out = std::env::var("ANATHEMA_OUT").unwrap_or_else(|_| default_out());
+    let options = eframe::NativeOptions::default();
+    let _ = eframe::run_native(
+        "Anathema installer",
+        options,
+        Box::new(move |_cc| Ok(Box::new(app::App::new(core_path, cache, out)))),
+    );
+}
+
 fn main() {
     let core_path =
         std::env::var("ANATHEMA_CORE").unwrap_or_else(|_| "apps/shared/mock/anathema-core".into());
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        eprintln!("usage: anathema-exe <core-subcommand> [args...]  (core path via ANATHEMA_CORE)");
-        std::process::exit(2);
+    // No args, or `gui`: launch the window. Otherwise run one core command headless (for testing).
+    if args.is_empty() || args[0] == "gui" {
+        run_gui();
+        return;
     }
     let argref: Vec<&str> = args.iter().map(String::as_str).collect();
     let password = std::env::var("ANATHEMA_PW").ok();

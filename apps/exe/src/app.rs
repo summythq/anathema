@@ -1,0 +1,463 @@
+use crate::core;
+use crate::session::{DiskInfo, Session};
+use eframe::egui;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Welcome,
+    Check,
+    License,
+    Account,
+    Build,
+    Pick,
+    Confirm,
+    Writing,
+    Done,
+}
+
+#[derive(Default)]
+struct Shared {
+    session: Session,
+    running: bool,
+    finished_exit: Option<i32>,
+}
+
+pub struct App {
+    core_path: String,
+    cache: String,
+    out: String,
+    stage: Stage,
+    shared: Arc<Mutex<Shared>>,
+    show_fixed: bool,
+    different_pc: bool,
+    user: String,
+    pw1: String,
+    pw2: String,
+    selected: Option<DiskInfo>,
+    confirm_text: String,
+    agreed: bool,
+    launched: bool,
+}
+
+impl App {
+    pub fn new(core_path: String, cache: String, out: String) -> Self {
+        Self {
+            core_path,
+            cache,
+            out,
+            stage: Stage::Welcome,
+            shared: Arc::new(Mutex::new(Shared::default())),
+            show_fixed: false,
+            different_pc: false,
+            user: String::new(),
+            pw1: String::new(),
+            pw2: String::new(),
+            selected: None,
+            confirm_text: String::new(),
+            agreed: false,
+            launched: false,
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.shared.lock().map(|s| s.running).unwrap_or(false)
+    }
+
+    fn finished(&self) -> Option<i32> {
+        self.shared.lock().ok().and_then(|s| s.finished_exit)
+    }
+
+    fn spawn(&mut self, ctx: &egui::Context, args: Vec<String>, password: Option<String>) {
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.session = Session::default();
+            s.running = true;
+            s.finished_exit = None;
+        }
+        let shared = self.shared.clone();
+        let ctx = ctx.clone();
+        let core_path = self.core_path.clone();
+        thread::spawn(move || {
+            let argref: Vec<&str> = args.iter().map(String::as_str).collect();
+            let res = core::run(&core_path, &argref, password.as_deref(), |ev| {
+                if let Ok(mut s) = shared.lock() {
+                    s.session.apply(ev);
+                }
+                ctx.request_repaint();
+            });
+            let code = res.map(|o| o.exit_code).unwrap_or(-1);
+            if let Ok(mut s) = shared.lock() {
+                s.running = false;
+                s.finished_exit = Some(code);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn password_ok(&self) -> bool {
+        let name_ok = self.user.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+            && self.user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        name_ok && self.pw1.len() >= 4 && self.pw1 == self.pw2
+    }
+}
+
+fn progress_bar(ui: &mut egui::Ui, s: &Session) {
+    if let Some((id, title)) = &s.step {
+        ui.label(format!("{title}  ({id})"));
+    }
+    if let Some((done, total, unit)) = &s.progress {
+        let frac = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+        ui.add(egui::ProgressBar::new(frac).show_percentage());
+        ui.small(format!("{done} / {total} {unit}"));
+    }
+    if let Some((code, text, hint)) = &s.last_error {
+        ui.colored_label(egui::Color32::LIGHT_RED, format!("Error [{code}]: {text}"));
+        if !hint.is_empty() {
+            ui.small(hint);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.running() {
+            ctx.request_repaint();
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Anathema installer");
+            ui.separator();
+            let stage = self.stage;
+            match stage {
+                Stage::Welcome => self.welcome(ui, ctx),
+                Stage::Check => self.check(ui, ctx),
+                Stage::License => self.license(ui, ctx),
+                Stage::Account => self.account(ui, ctx),
+                Stage::Build => self.build(ui, ctx),
+                Stage::Pick => self.pick(ui, ctx),
+                Stage::Confirm => self.confirm(ui, ctx),
+                Stage::Writing => self.writing(ui, ctx),
+                Stage::Done => self.done(ui),
+            }
+        });
+    }
+}
+
+impl App {
+    fn welcome(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            "Anathema boots macOS 27 on a regular PC. This app downloads macOS from Apple, \
+             builds an installer stick and writes it. It is early research software.",
+        );
+        ui.hyperlink("https://github.com/summythq/anathema/blob/main/FAQ.md");
+        if !self.launched {
+            self.launched = true;
+            self.spawn(ctx, vec!["check".into()], None);
+        }
+        let s = self.shared.lock().unwrap();
+        if !s.session.limitations.is_empty() {
+            ui.separator();
+            ui.label("Known limitations:");
+            for l in &s.session.limitations {
+                ui.small(format!("• {l}"));
+            }
+        }
+        drop(s);
+        if ui.button("Start").clicked() {
+            self.stage = Stage::Check;
+        }
+    }
+
+    fn check(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.finished().is_none() && !self.running() {
+            self.spawn(ctx, vec!["check".into()], None);
+        }
+        let s = self.shared.lock().unwrap();
+        ui.label("This PC:");
+        egui::Grid::new("checks").striped(true).show(ui, |ui| {
+            for c in &s.session.checks {
+                let color = match c.status.as_str() {
+                    "supported" => egui::Color32::LIGHT_GREEN,
+                    "partial" => egui::Color32::YELLOW,
+                    "unsupported" => egui::Color32::LIGHT_RED,
+                    _ => egui::Color32::GRAY,
+                };
+                ui.label(&c.item);
+                ui.label(&c.name);
+                ui.colored_label(color, &c.status);
+                ui.small(&c.detail);
+                ui.end_row();
+            }
+        });
+        let blocks = s.session.check_blocks();
+        drop(s);
+        ui.separator();
+        ui.checkbox(&mut self.different_pc, "I'm building the stick for a different PC");
+        let can_next = self.different_pc || !blocks;
+        if blocks && !self.different_pc {
+            ui.colored_label(egui::Color32::LIGHT_RED, "This PC's CPU or firmware is unsupported.");
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() {
+                self.stage = Stage::Welcome;
+            }
+            if ui.add_enabled(can_next, egui::Button::new("Next")).clicked() {
+                self.launched = false;
+                self.stage = Stage::License;
+            }
+        });
+    }
+
+    fn license(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.finished().is_none() && !self.running() {
+            let cache = self.cache.clone();
+            self.spawn(ctx, vec!["fetch".into(), "--cache".into(), cache], None);
+        }
+        let s = self.shared.lock().unwrap();
+        ui.label("Apple software license");
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            if let Some(t) = &s.session.license_text {
+                ui.monospace(t);
+            } else {
+                ui.small("Fetching the license from Apple…");
+            }
+        });
+        drop(s);
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() {
+                self.stage = Stage::Check;
+            }
+            // Agree is not the default button; Return never accepts.
+            if ui.button("Agree").clicked() {
+                self.agreed = true;
+                self.stage = Stage::Account;
+            }
+        });
+    }
+
+    fn account(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        ui.label("Create the macOS account (you log in with this; there is no autologin).");
+        ui.horizontal(|ui| {
+            ui.label("User name");
+            ui.text_edit_singleline(&mut self.user);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Password");
+            ui.add(egui::TextEdit::singleline(&mut self.pw1).password(true));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Repeat");
+            ui.add(egui::TextEdit::singleline(&mut self.pw2).password(true));
+        });
+        ui.small("Letters, digits or _, starting with a letter. Password at least 4 characters.");
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() {
+                self.stage = Stage::License;
+            }
+            if ui.add_enabled(self.password_ok(), egui::Button::new("Next")).clicked() {
+                self.launched = false;
+                self.stage = Stage::Build;
+            }
+        });
+    }
+
+    fn build(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.launched {
+            self.launched = true;
+            let cache = self.cache.clone();
+            let out = self.out.clone();
+            // accept license + build; password to stdin
+            let steps: Vec<Vec<String>> = vec![
+                vec!["fetch".into(), "--accept-license".into(), "--cache".into(), cache.clone()],
+                vec![
+                    "build".into(),
+                    "--cache".into(),
+                    cache,
+                    "--out".into(),
+                    out,
+                    "--user".into(),
+                    self.user.clone(),
+                    "--password-stdin".into(),
+                ],
+            ];
+            // run fetch then build sequentially in one thread
+            self.spawn_sequence(ctx, steps, Some(self.pw1.clone()));
+        }
+        let s = self.shared.lock().unwrap();
+        ui.label("Downloading macOS from Apple and building the stick image. This is slow.");
+        progress_bar(ui, &s.session);
+        let built = s.session.built_out.is_some();
+        drop(s);
+        if let Some(code) = self.finished() {
+            if code == 0 && built {
+                ui.colored_label(egui::Color32::LIGHT_GREEN, "Build complete.");
+                if ui.button("Next: choose the stick").clicked() {
+                    self.launched = false;
+                    self.stage = Stage::Pick;
+                }
+            } else {
+                ui.colored_label(egui::Color32::LIGHT_RED, "Build failed.");
+                if ui.button("Back").clicked() {
+                    self.launched = false;
+                    self.stage = Stage::Account;
+                }
+            }
+        }
+    }
+
+    fn pick(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.finished().is_none() && !self.running() {
+            self.spawn(ctx, vec!["disks".into()], None);
+        }
+        ui.checkbox(&mut self.show_fixed, "Show fixed disks (advanced)");
+        let s = self.shared.lock().unwrap();
+        let disks: Vec<DiskInfo> = s.session.disks.clone();
+        drop(s);
+        ui.separator();
+        for d in &disks {
+            let eligible = d.eligible(self.show_fixed);
+            ui.horizontal(|ui| {
+                let label = format!(
+                    "{}  {:.0} GB  {}{}",
+                    d.label(),
+                    d.size as f64 / 1e9,
+                    d.bus,
+                    if d.system { "  (system disk)" } else { "" }
+                );
+                if eligible {
+                    if ui.selectable_label(self.selected.as_ref().map(|x| &x.id) == Some(&d.id), label).clicked() {
+                        self.selected = Some(d.clone());
+                    }
+                } else {
+                    ui.add_enabled(false, egui::Button::new(label).frame(false));
+                }
+            });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() {
+                self.stage = Stage::Build;
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Next")).clicked() {
+                self.confirm_text.clear();
+                self.stage = Stage::Confirm;
+            }
+        });
+    }
+
+    fn confirm(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        let Some(d) = self.selected.clone() else {
+            self.stage = Stage::Pick;
+            return;
+        };
+        ui.colored_label(
+            egui::Color32::LIGHT_RED,
+            "Warning: this erases the selected disk completely. Everything on it is lost.",
+        );
+        ui.label(format!("{}  —  {:.0} GB", d.label(), d.size as f64 / 1e9));
+        if !d.volumes.is_empty() {
+            ui.small(format!("Volumes: {}", d.volumes.join(", ")));
+        }
+        ui.label(format!("Type the disk name to confirm:  {}", d.label()));
+        ui.text_edit_singleline(&mut self.confirm_text);
+        let matches = self.confirm_text == d.label();
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() {
+                self.stage = Stage::Pick;
+            }
+            if ui.add_enabled(matches, egui::Button::new("Erase and write")).clicked() {
+                self.launched = false;
+                self.stage = Stage::Writing;
+            }
+        });
+    }
+
+    fn writing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.launched {
+            self.launched = true;
+            if let Some(d) = self.selected.clone() {
+                let out = self.out.clone();
+                let mut args = vec![
+                    "write-stick".into(),
+                    "--disk".into(),
+                    d.id.clone(),
+                    "--confirm".into(),
+                    d.id.clone(),
+                    "--out".into(),
+                    out,
+                ];
+                if !d.removable {
+                    args.push("--allow-fixed".into());
+                }
+                // NOTE: real hardware requires elevation (see write::elevated). The mock and
+                // ANATHEMA_NO_ELEVATE run directly.
+                self.spawn(ctx, args, None);
+            }
+        }
+        ui.label("Writing and verifying the stick. Do not remove it. This cannot be cancelled.");
+        let s = self.shared.lock().unwrap();
+        progress_bar(ui, &s.session);
+        let ok = s.session.done || !s.session.next_steps.is_empty();
+        drop(s);
+        if let Some(code) = self.finished() {
+            if code == 0 && ok {
+                self.stage = Stage::Done;
+            } else {
+                ui.colored_label(egui::Color32::LIGHT_RED, "Write failed.");
+                if ui.button("Back to disks").clicked() {
+                    self.launched = false;
+                    self.stage = Stage::Pick;
+                }
+            }
+        }
+    }
+
+    fn done(&mut self, ui: &mut egui::Ui) {
+        ui.colored_label(egui::Color32::LIGHT_GREEN, "The stick is ready.");
+        let s = self.shared.lock().unwrap();
+        ui.label("Next steps:");
+        for (i, step) in s.session.next_steps.iter().enumerate() {
+            ui.label(format!("{}. {step}", i + 1));
+        }
+        if s.session.next_steps.is_empty() {
+            ui.small("The live system is slow. Install to the internal disk, then remove the stick. Wi-Fi may not work.");
+        }
+    }
+
+    /// Run a sequence of core commands in one background thread (fetch then build).
+    fn spawn_sequence(&mut self, ctx: &egui::Context, steps: Vec<Vec<String>>, password: Option<String>) {
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.session = Session::default();
+            s.running = true;
+            s.finished_exit = None;
+        }
+        let shared = self.shared.clone();
+        let ctx = ctx.clone();
+        let core_path = self.core_path.clone();
+        thread::spawn(move || {
+            let mut last = 0;
+            for (i, args) in steps.iter().enumerate() {
+                let argref: Vec<&str> = args.iter().map(String::as_str).collect();
+                let pw = if i == steps.len() - 1 { password.as_deref() } else { None };
+                let res = core::run(&core_path, &argref, pw, |ev| {
+                    if let Ok(mut s) = shared.lock() {
+                        s.session.apply(ev);
+                    }
+                    ctx.request_repaint();
+                });
+                last = res.map(|o| o.exit_code).unwrap_or(-1);
+                if last != 0 {
+                    break;
+                }
+            }
+            if let Ok(mut s) = shared.lock() {
+                s.running = false;
+                s.finished_exit = Some(last);
+            }
+            ctx.request_repaint();
+        });
+    }
+}
