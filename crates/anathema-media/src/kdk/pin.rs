@@ -9,14 +9,6 @@ pub struct Kdk {
     pub sha256: &'static str,
 }
 
-/// macOS 26.7.3 (Tahoe): the platform drivers.
-pub const KDK_TAHOE: Kdk = Kdk {
-    build: "25G342",
-    url: "https://github.com/dortania/KdkSupportPkg/releases/download/25G342/Kernel_Debug_Kit_26.7.3_build_25G342.dmg",
-    size: 1_181_028_172,
-    sha256: "219f27c7e039b6ab3426496e0d5852d55a31d00b3d3984d855cba04377c5dba0",
-};
-
 /// macOS 27.3: the kernel, and corecrypto, Image4, pthread, Libm, Compression and friends.
 pub const KDK_27: Kdk = Kdk {
     build: "26C5056a",
@@ -25,7 +17,7 @@ pub const KDK_27: Kdk = Kdk {
     sha256: "4eabf294cc8f69b881a9d8292b5fbf2ac28765bae48db9a2a9591b077f7d07c7",
 };
 
-pub const ALL: [Kdk; 2] = [KDK_TAHOE, KDK_27];
+pub const ALL: [Kdk; 1] = [KDK_27];
 
 /// Where the kernel sits inside the KDK payload.
 pub const KERNEL_PATH: &str = "System/Library/Kernels/kernel";

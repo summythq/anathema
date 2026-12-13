@@ -1,6 +1,6 @@
 //! The kernel files anathema-xboot boots from: `xkernel` (the macOS 27.3 x86_64 kernel) and
 //! `xkc.bin` (the linked kext collection). Both are made on the user's machine from Apple's
-//! Kernel Debug Kits, downloaded from dortania's GitHub releases; nothing Apple-made ships
+//! 27.3 Kernel Debug Kit, downloaded from dortania's GitHub releases; nothing Apple-made ships
 //! with setup.
 
 use crate::fat32::FileSpec;
@@ -10,7 +10,7 @@ use anathema_kc::{link, Config};
 use anathema_media::download::download_verified;
 use anathema_media::hash::sha256;
 use anathema_media::kdk::extract::{extract, MARKER};
-use anathema_media::kdk::pin::{self, Kdk, KDK_27, KDK_TAHOE, KERNEL_PATH, KERNEL_SHA256, KERNEL_UUID};
+use anathema_media::kdk::pin::{Kdk, KDK_27, KERNEL_PATH, KERNEL_SHA256, KERNEL_UUID};
 use std::path::{Path, PathBuf};
 
 pub struct KernelFiles {
@@ -23,7 +23,7 @@ pub const PIN_FILE: &str = ".anathema-pin";
 /// About what one KDK's kexts and kernel take once unpacked (1.01 and 1.06 GB measured).
 const UNPACKED_BYTES: u64 = 1_100_000_000;
 /// Roughly what is downloaded, for the review page.
-pub const DOWNLOAD_BYTES: u64 = KDK_TAHOE.size + KDK_27.size;
+pub const DOWNLOAD_BYTES: u64 = KDK_27.size;
 
 const ROOTS: [&str; 8] = [
     "com.apple.kec.corecrypto",
@@ -84,10 +84,7 @@ pub fn kc_config(k27_ext: &Path, kernel: &Path) -> Config {
 /// Everything that decides the output: the pins, the link options, the linker's source and this
 /// version.
 pub fn stamp_inputs() -> String {
-    let mut text = String::new();
-    for k in pin::ALL {
-        text.push_str(&format!("{} {}\n", k.build, k.sha256));
-    }
+    let mut text = format!("{} {}\n", KDK_27.build, KDK_27.sha256);
     text.push_str(&format!("kernel {KERNEL_SHA256}\n"));
     text.push_str(&format!("{:?}\n", kc_config(Path::new("k27"), Path::new("kernel"))));
     text.push_str(&format!("apfs {APFS_PATCHES:?}\n"));
@@ -101,27 +98,20 @@ pub fn stamp() -> String {
 }
 
 /// An unpacked KDK folder is reused only when it is complete and came from the pinned dmg.
-fn tree_done(tree: &Path, k: &Kdk) -> bool {
-    tree.join(MARKER).exists() && std::fs::read_to_string(tree.join(PIN_FILE)).is_ok_and(|s| s.trim() == k.sha256)
+fn tree_done(tree: &Path) -> bool {
+    tree.join(MARKER).exists() && std::fs::read_to_string(tree.join(PIN_FILE)).is_ok_and(|s| s.trim() == KDK_27.sha256)
 }
 
-/// Free space still needed to finish: each missing KDK is downloaded (less what is already
-/// on disk), unpacked, and its dmg deleted before the next one, plus a margin for the outputs.
+/// The verified DMG and unpacked tree coexist until extraction completes.
 pub fn space_needed(cache: &Path) -> u64 {
-    const MARGIN: i128 = 200_000_000;
-    let (mut used, mut peak) = (0i128, 0i128);
-    for k in [KDK_TAHOE, KDK_27] {
-        if tree_done(&cache.join(k.build), &k) {
-            continue;
-        }
-        let dmg = cache.join(format!("{}.dmg", k.build));
-        let part = cache.join(format!("{}.dmg.part", k.build));
-        let have = [dmg, part].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).max().unwrap_or(0).min(k.size);
-        used += (k.size - have) as i128 + UNPACKED_BYTES as i128;
-        peak = peak.max(used);
-        used -= k.size as i128;
+    const MARGIN: u64 = 200_000_000;
+    if tree_done(&cache.join(KDK_27.build)) {
+        return MARGIN;
     }
-    (peak + MARGIN) as u64
+    let dmg = cache.join(format!("{}.dmg", KDK_27.build));
+    let part = cache.join(format!("{}.dmg.part", KDK_27.build));
+    let have = [dmg, part].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).max().unwrap_or(0);
+    DOWNLOAD_BYTES.saturating_sub(have) + UNPACKED_BYTES + MARGIN
 }
 
 pub fn space_check(free: u64, need: u64, cache: &Path) -> Result<(), String> {
@@ -181,27 +171,22 @@ pub fn prepare_with(
         progress(1.0, "Kernel files ready");
         return Ok(k);
     }
-    let kdks = [KDK_TAHOE, KDK_27];
-    if kdks.iter().any(|k| !tree_done(&cache.join(k.build), k)) {
+    let k = &KDK_27;
+    let tree = cache.join(k.build);
+    if tree_done(&tree) {
+        log(format!("Kernel Debug Kit {} already unpacked", k.build));
+    } else {
         space_check(free_bytes, space_needed(cache), cache)?;
-    }
-    std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-    for (i, k) in kdks.iter().enumerate() {
-        let tree = cache.join(k.build);
-        let (base, span) = (i as f32 * 0.4, 0.4f32);
-        if tree_done(&tree, k) {
-            log(format!("Kernel Debug Kit {} already unpacked", k.build));
-            continue;
-        }
+        std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
         let dmg = cache.join(format!("{}.dmg", k.build));
         log(format!("Downloading Kernel Debug Kit {} ({:.2} GB) from {}", k.build, k.size as f64 / 1e9, k.url));
         let stage = format!("Downloading Kernel Debug Kit {}", k.build);
-        fetch(k, &dmg, &mut |have, len| progress(base + span * 0.75 * (have as f32 / len.max(1) as f32), &stage))?;
+        fetch(k, &dmg, &mut |have, len| progress(0.6 * (have as f32 / len.max(1) as f32), &stage))?;
         if tree.exists() {
             std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot clear {}: {e}", tree.display()))?;
         }
         let stage = format!("Unpacking Kernel Debug Kit {}", k.build);
-        let r = extract(&dmg, &tree, &mut |done, total| progress(base + span * (0.75 + 0.25 * done as f32 / total.max(1) as f32), &stage))
+        let r = extract(&dmg, &tree, &mut |done, total| progress(0.6 + 0.2 * done as f32 / total.max(1) as f32, &stage))
             .map_err(|e| format!("unpacking {}: {e:#}", k.build))?;
         std::fs::write(tree.join(PIN_FILE), k.sha256).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
         log(format!("Unpacked {} files ({:.2} GB) from {}", r.files, r.bytes as f64 / 1e9, k.build));
@@ -209,8 +194,7 @@ pub fn prepare_with(
     }
 
     progress(0.8, "Checking the kernel");
-    let (tahoe, k27) = (cache.join(KDK_TAHOE.build), cache.join(KDK_27.build));
-    let kernel_path = k27.join(KERNEL_PATH);
+    let kernel_path = tree.join(KERNEL_PATH);
     let xkernel = std::fs::read(&kernel_path).map_err(|e| format!("cannot read {}: {e}", kernel_path.display()))?;
     if sha256(&xkernel) != KERNEL_SHA256 {
         return Err(format!("{} is not the kernel anathema-xboot is made for (sha256 differs)", kernel_path.display()));
@@ -220,9 +204,9 @@ pub fn prepare_with(
         return Err(format!("{} has the wrong UUID", kernel_path.display()));
     }
     progress(0.85, "Linking the kext collection");
-    let ext = |root: &Path| root.join("System").join("Library").join("Extensions");
-    log(apfs_no_aks_wait(&ext(&k27))?);
-    let linked = link(&kc_config(&ext(&k27), &kernel_path)).map_err(|e| format!("linking the kexts: {e:#}"))?;
+    let ext = tree.join("System").join("Library").join("Extensions");
+    log(apfs_no_aks_wait(&ext)?);
+    let linked = link(&kc_config(&ext, &kernel_path)).map_err(|e| format!("linking the kexts: {e:#}"))?;
     for line in &linked.report.lines {
         log(line.clone());
     }
@@ -231,9 +215,7 @@ pub fn prepare_with(
         std::fs::write(out.join(name), data).map_err(|e| format!("cannot write {name}: {e}"))?;
     }
     write_stamp(&out, &stamp(), &xkernel, &linked.xkc)?;
-    for tree in [tahoe, k27] {
-        let _ = std::fs::remove_dir_all(tree);
-    }
+    let _ = std::fs::remove_dir_all(tree);
     log(format!("Kernel files ready: xkernel {} bytes, xkc.bin {} bytes", xkernel.len(), linked.xkc.len()));
     progress(1.0, "Kernel files ready");
     Ok(KernelFiles { xkernel, xkc: linked.xkc })

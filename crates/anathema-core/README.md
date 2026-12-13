@@ -73,8 +73,8 @@ while its inputs are the same. `build` runs on Linux and macOS; Windows has `che
 
 ## Open points
 
-- Nine Intel platform kexts have no 27.3 x86_64 build and are linked from the 26.7.3 KDK.
-- The Kernel Debug Kits are downloaded from the pinned dortania mirror, not from Apple (Apple's needs a developer login).
+- 27.3 ships no x86_64 build of the nine Intel platform kexts (ACPI platform, APIC, HPET, RTC, SMBIOS, EFI runtime, EFI NVRAM, bus power controller, hfs encodings). They are not linked: our own AnathemaACPIPlatform replaces the platform ones and the rest are left out. Nothing comes from an older macOS.
+- The 27.3 Kernel Debug Kit is downloaded from the pinned dortania mirror, not from Apple (Apple's needs a developer login).
 - The installed system does not log in by itself: `--user NAME` and the password on stdin (`--password-stdin`) make
   the account. `--test-autologin` is for test VMs only. Typing a password at the login window currently hangs on this
   port (see `tools/m27/r273/RELEASE-NOTES.md`), which blocks a release.

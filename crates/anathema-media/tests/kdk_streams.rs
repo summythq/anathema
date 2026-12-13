@@ -188,8 +188,7 @@ mod task7 {
 
     #[test]
     fn pins_match_the_design() {
-        assert_eq!(pin::KDK_TAHOE.build, "25G342");
-        assert_eq!(pin::KDK_TAHOE.size, 1_181_028_172);
+        assert!(pin::by_build("25G342").is_none(), "only the 27.3 KDK is pinned");
         assert_eq!(pin::KDK_27.build, "26C5056a");
         assert_eq!(pin::KDK_27.url, "https://github.com/dortania/KdkSupportPkg/releases/download/26C5056a/Kernel_Debug_Kit_27.3_build_26C5056a.dmg");
         assert_eq!(pin::KDK_27.sha256, "4eabf294cc8f69b881a9d8292b5fbf2ac28765bae48db9a2a9591b077f7d07c7");
