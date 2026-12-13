@@ -3,6 +3,7 @@ import AnathemaKit
 
 let arguments = CommandLine.arguments
 let useMock = arguments.contains("--mock")
+let mockUpdate: MockUpdateMode? = arguments.contains("--mock-update=fail") ? .fail : (arguments.contains("--mock-update") ? .succeed : nil)
 var snapshotDir: String?
 if let i = arguments.firstIndex(of: "--snapshots"), i + 1 < arguments.count { snapshotDir = arguments[i + 1] }
 
@@ -35,7 +36,20 @@ MainActor.assumeIsolated {
     } else {
         backend = MissingCoreBackend()
     }
-    AppContext.model = InstallerModel(backend: backend, compatProvider: compat, limitsProvider: limits, host: host)
+    let version = AppVersion.current
+    let checker: UpdateChecker?
+    if mockUpdate != nil {
+        checker = MockUpdate.checker()
+    } else if useMock {
+        checker = nil
+    } else if let version, SemVer(version) != nil {
+        checker = UpdateChecker(appVersion: version, bundle: BundleInfo.load(from: AppVersion.bundleJSON, fallbackInstaller: version))
+    } else {
+        checker = nil
+    }
+    AppContext.model = InstallerModel(backend: backend, compatProvider: compat, limitsProvider: limits, host: host,
+                                      updateChecker: checker, mockUpdate: mockUpdate,
+                                      appVersionLabel: mockUpdate != nil ? MockUpdate.appVersion : (version ?? "dev"))
 }
 
 AnathemaApp.main()

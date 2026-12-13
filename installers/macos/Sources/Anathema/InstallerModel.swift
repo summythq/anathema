@@ -13,6 +13,14 @@ enum RunState: Equatable {
     case adminRefused
 }
 
+enum UpdateState: Equatable {
+    case idle, working
+    /// The update could not be done here, so the release page was opened in the browser.
+    case openedPage
+}
+
+enum MockUpdateMode { case succeed, fail }
+
 enum LicenseState: Equatable {
     case idle, loading, ready
     case failed(UserFailure)
@@ -23,6 +31,11 @@ final class InstallerModel: ObservableObject {
     let backend: CoreBackend
     let compatProvider: CompatProvider
     let limitsProvider: LimitsProvider
+    let updateChecker: UpdateChecker?
+    let updateInstaller: UpdateInstaller
+    /// `--mock-update`: the install is pretended. `--mock-update=fail` pretends it failed.
+    let mockUpdate: MockUpdateMode?
+    let appVersionLabel: String
     let host: HostCPU
 
     @Published var screen: Screen = .welcome
@@ -37,6 +50,12 @@ final class InstallerModel: ObservableObject {
     /// Snapshots only: the part whose Details start open.
     var openDetailsItem: String?
     @Published var compat: Compat?
+
+    // updates
+    @Published var availableUpdate: AvailableUpdate?
+    @Published var updateLater = false
+    @Published var updateState: UpdateState = .idle
+    private var updateChecksLeft = 2
 
     // license
     @Published var licenseText = ""
@@ -82,7 +101,12 @@ final class InstallerModel: ObservableObject {
     private var buildRun: CoreRun?
 
     init(backend: CoreBackend, compatProvider: CompatProvider, limitsProvider: LimitsProvider = LimitsProvider(),
-         host: HostCPU = SysctlHostCPU()) {
+         host: HostCPU = SysctlHostCPU(), updateChecker: UpdateChecker? = nil, updateInstaller: UpdateInstaller = UpdateInstaller(),
+         mockUpdate: MockUpdateMode? = nil, appVersionLabel: String = "dev") {
+        self.updateChecker = updateChecker
+        self.updateInstaller = updateInstaller
+        self.mockUpdate = mockUpdate
+        self.appVersionLabel = appVersionLabel
         self.backend = backend
         self.host = host
         self.compatProvider = compatProvider
@@ -133,6 +157,38 @@ final class InstallerModel: ObservableObject {
 
     var usernameProblem: String? { username.isEmpty ? nil : Safety.usernameProblem(username) }
     var passwordProblem: String? { password.isEmpty && passwordAgain.isEmpty ? nil : Safety.passwordProblem(password, again: passwordAgain) }
+
+    // MARK: updates
+
+    var showUpdateBanner: Bool { UpdateGate.showBanner(available: availableUpdate != nil, later: updateLater, busy: isBusy) }
+
+    /// At most one check at launch and one when Welcome shows (the second one is usually answered from the cache).
+    func checkForUpdate() async {
+        guard let updateChecker, updateChecksLeft > 0 else { return }
+        updateChecksLeft -= 1
+        if let found = await updateChecker.check() { availableUpdate = found }
+    }
+
+    func startUpdate() async {
+        guard let update = availableUpdate, UpdateGate.canStart(busy: isBusy, working: updateState == .working) else { return }
+        updateState = .working
+        let outcome: UpdateOutcome
+        switch mockUpdate {
+        case .some(.succeed): outcome = .relaunching
+        case .some(.fail): outcome = .openPage(update.page, reason: "this is a test of the fallback")
+        case .none:
+            outcome = await updateInstaller.install(update, appURL: Bundle.main.bundleURL, pid: ProcessInfo.processInfo.processIdentifier)
+        }
+        switch outcome {
+        case .relaunching:
+            if mockUpdate == nil { NSApp.terminate(nil) } else { availableUpdate = nil; updateState = .idle }
+        case .openPage(let url, _):
+            updateState = .openedPage
+            if mockUpdate == nil { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    func dismissUpdate() { updateLater = true }
 
     // MARK: navigation
 

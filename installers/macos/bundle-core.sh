@@ -41,5 +41,8 @@ fi
 chmod 755 "$stage/anathema-core"
 need_x86 "$stage/anathema-core"
 cp -R "$assets" "$stage/assets"
+# Optional version strings, for the installer's update check: PATH.version next to the core, VERSION in the assets.
+[ -f "${cores[0]}.version" ] && cp "${cores[0]}.version" "$stage/core.version"
+[ -f "$assets/VERSION" ] && cp "$assets/VERSION" "$stage/assets.version"
 
 echo "staged in $stage: anathema-core ($(lipo -archs "$stage/anathema-core")), assets/"

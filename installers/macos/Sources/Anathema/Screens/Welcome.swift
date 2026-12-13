@@ -6,7 +6,7 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(Texts.welcome).voice(23)
+            Text(Texts.welcome).voice(23).fixedSize(horizontal: false, vertical: true)
             if model.backend is MissingCoreBackend {
                 HazardBox { Text("A part of this app is missing. Download the installer again.").voice(19) }
             }
@@ -22,5 +22,6 @@ struct WelcomeView: View {
             }
             Spacer(minLength: 0)
         }
+        .task { await model.checkForUpdate() }
     }
 }

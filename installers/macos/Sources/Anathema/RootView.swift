@@ -20,6 +20,10 @@ struct RootView: View {
                         .minimumScaleFactor(0.6)
                         .padding(.trailing, 4)
                         .accessibilityHidden(true)
+                    if model.showUpdateBanner {
+                        UpdateBanner(state: model.updateState, update: { Task { await model.startUpdate() } },
+                                     later: { model.dismissUpdate() })
+                    }
                     WindowPanel(title: model.screen.title) {
                         VStack(spacing: 0) {
                             ScreenBody(model: model)
@@ -34,9 +38,15 @@ struct RootView: View {
             }
             .padding(.top, 40).padding(.leading, 26).padding(.trailing, 26).padding(.bottom, 22)
         }
+        .overlay(alignment: .bottomLeading) {
+            Text("Anathema \(model.appVersionLabel)").font(AppFonts.sys(12)).foregroundColor(Theme.ink3)
+                .padding(.leading, 26).padding(.bottom, 6)
+                .accessibilityLabel("Anathema version \(model.appVersionLabel)")
+        }
         .frame(minWidth: 760, minHeight: 560)
         .task {
             guard autoload else { return }
+            await model.checkForUpdate()
             await model.loadLimits()
             await model.loadCompat()
         }

@@ -444,3 +444,41 @@ struct ErrorPanel: View {
         }
     }
 }
+
+// MARK: update banner
+
+/// A small, calm note that a new version exists. Not a warning, so no hazard stripe.
+struct UpdateBanner: View {
+    var state: UpdateState
+    var update: () -> Void
+    var later: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(message).sysText(14, bold: true)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if state == .idle {
+                SysButton(title: "Update", action: update)
+            }
+            if state != .working {
+                SysButton(title: "Later", action: later)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 2)
+        .background(Theme.white)
+        .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line))
+        .background(Rectangle().fill(Theme.ink).offset(x: Theme.drop, y: Theme.drop))
+        .padding(.trailing, Theme.drop).padding(.bottom, Theme.drop)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Update")
+    }
+
+    var message: String {
+        switch state {
+        case .idle: return "A new version of Anathema is available."
+        case .working: return "Updating\u{2026} Anathema will restart."
+        case .openedPage: return "This update could not be installed here. The download page is open in your browser."
+        }
+    }
+}

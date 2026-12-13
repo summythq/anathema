@@ -7,11 +7,13 @@ import AnathemaKit
 enum Snapshots {
     static let size = CGSize(width: 880, height: 640)
 
-    static func model(_ scenario: MockScenario = .ok) -> InstallerModel {
+    static func model(_ scenario: MockScenario = .ok, mockUpdate: MockUpdateMode? = nil) -> InstallerModel {
         InstallerModel(backend: MockCore(scenario: scenario, speed: 0),
                        compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                        limitsProvider: LimitsProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
-                       host: MockData.hostCPU)
+                       host: MockData.hostCPU,
+                       updateChecker: mockUpdate == nil ? nil : MockUpdate.checker(), mockUpdate: mockUpdate,
+                       appVersionLabel: MockUpdate.appVersion)
     }
 
     static func account(_ m: InstallerModel) {
@@ -66,6 +68,14 @@ enum Snapshots {
             made.append(("09-done", .done, m, size))
 
             // extra states
+            m = model(mockUpdate: .succeed)
+            await m.loadLimits(); await m.checkForUpdate()
+            made.append(("18-update-banner", .welcome, m, size))
+
+            m = model(mockUpdate: .fail)
+            await m.loadLimits(); await m.checkForUpdate(); await m.startUpdate()
+            made.append(("19-update-fallback", .welcome, m, size))
+
             m = model(.badHardware); await m.loadCompat(); await m.runCheck()
             made.append(("10-check-bad-hardware", .check, m, size))
 

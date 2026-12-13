@@ -3,6 +3,7 @@
 #   ARCHS="x86_64 arm64"  architectures to build (default: both, a universal app)
 #   SCRATCH=DIR           SwiftPM build folder (default: .build)
 #   OUT=DIR               where Anathema.app goes (default: build)
+#   VERSION=1.2.3         the installer version, shown in the window and used for update checks (default: 0.1.0)
 #   STAGE=DIR             output of bundle-core.sh (default: stage), copied into Contents/Resources if present
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -32,6 +33,12 @@ if [ -d "$STAGE" ]; then
 else
   echo "note: no $STAGE folder, so this app has no anathema-core (run bundle-core.sh first)" >&2
 fi
+
+# What this app was built with. Versions of the core and assets come from optional files in the stage folder.
+core_version="unknown"; assets_version="unknown"
+[ -s "$STAGE/core.version" ] && core_version="$(head -n 1 "$STAGE/core.version" | tr -d '"\\\r')"
+[ -s "$STAGE/assets.version" ] && assets_version="$(head -n 1 "$STAGE/assets.version" | tr -d '"\\\r')"
+printf '{"installer":"%s","core":"%s","assets":"%s"}\n' "$VERSION" "$core_version" "$assets_version" > "$APP/Contents/Resources/bundle.json"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
