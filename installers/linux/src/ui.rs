@@ -989,15 +989,12 @@ impl Ui {
 
     fn fill_done(&self) {
         clear_children(&self.w.steps);
-        let (steps, user) = {
+        let (steps, _user) = {
             let s = self.st.borrow();
             (if s.next_steps.is_empty() { crate::mock::next_steps() } else { s.next_steps.clone() }, s.user.clone())
         };
         for (i, t) in steps.iter().enumerate() {
             self.w.steps.append(&label(&format!("{}.  {}", i + 1, t), &[]));
-        }
-        if !user.is_empty() {
-            self.w.steps.append(&label(&format!("Log in as {user} with the password you chose."), &["sub"]));
         }
         self.refresh_nav();
     }
