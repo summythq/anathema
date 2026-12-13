@@ -596,10 +596,14 @@ mod tests {
         (inputs, aot)
     }
 
-    /// path -> (what it is, mode, owner, content, which path holds the inode), from an APFS tree.
+    /// Everything about an APFS inode except its bytes: what it is, mode, owner, flags, the path that holds the inode
+    /// first (hard links share one), size, xattrs.
     #[cfg(unix)]
-    fn flatten(t: &anathema_media::apfs_tree_write::Tree) -> BTreeMap<String, (String, u16, u32, u32, Vec<u8>, String)> {
-        use anathema_media::apfs_tree_write::{Data as D, Kind as K};
+    type Light = (String, u16, u32, u32, u32, String, u64, Vec<(String, Vec<u8>)>);
+
+    #[cfg(unix)]
+    fn flatten_with(t: &anathema_media::apfs_tree_write::Tree) -> BTreeMap<String, (Light, anathema_media::apfs_tree_write::Data)> {
+        use anathema_media::apfs_tree_write::Kind as K;
         let mut paths: HashMap<usize, String> = HashMap::new();
         paths.insert(0, String::new());
         let mut first: HashMap<usize, String> = HashMap::new();
@@ -611,17 +615,32 @@ mod tests {
             paths.entry(e.ino).or_insert_with(|| path.clone());
             let ino = &t.inodes[e.ino];
             let group = first.entry(e.ino).or_insert_with(|| path.clone()).clone();
-            let (what, content) = match (&ino.kind, &ino.data) {
-                (K::Dir, _) => ("dir".to_string(), vec![]),
-                (K::Symlink(l), _) => (format!("link {l}"), vec![]),
-                (_, D::Path(p)) => ("file".to_string(), fs::read(p).unwrap()),
-                (_, D::Slice(p, off, len)) => ("file".to_string(), Data::Slice(p.clone(), *off, *len).read_all().unwrap()),
-                (_, D::Bytes(b)) => ("file".to_string(), b.clone()),
-                (_, D::None) => ("file".to_string(), vec![]),
+            let what = match &ino.kind {
+                K::Dir => "dir".to_string(),
+                K::Symlink(l) => format!("link {l}"),
+                _ => "file".to_string(),
             };
-            out.insert(path, (what, ino.perm, ino.uid, ino.gid, content, group));
+            out.insert(path, ((what, ino.perm, ino.uid, ino.gid, ino.flags, group, ino.size, ino.xattrs.clone()), ino.data.clone()));
         }
         out
+    }
+
+    /// path -> (what it is, mode, owner, content, which path holds the inode), from an APFS tree.
+    #[cfg(unix)]
+    fn flatten(t: &anathema_media::apfs_tree_write::Tree) -> BTreeMap<String, (String, u16, u32, u32, Vec<u8>, String)> {
+        use anathema_media::apfs_tree_write::Data as D;
+        flatten_with(t)
+            .into_iter()
+            .map(|(p, ((what, perm, uid, gid, _, group, _, _), d))| {
+                let bytes = match &d {
+                    D::Path(p) => fs::read(p).unwrap(),
+                    D::Slice(p, off, len) => Data::Slice(p.clone(), *off, *len).read_all().unwrap(),
+                    D::Bytes(b) => b.clone(),
+                    D::None => vec![],
+                };
+                (p, (what, perm, uid, gid, bytes, group))
+            })
+            .collect()
     }
 
     /// The root written to a directory and the same root kept as entries load into the same APFS tree.
@@ -654,5 +673,102 @@ mod tests {
         assert_eq!(a["usr/bin/plain"].1, 0o111);
         assert!(a.contains_key("System/Volumes/Data"), "mount points exist");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Reads two data sources and says whether they hold the same bytes.
+    #[cfg(unix)]
+    fn same_bytes(a: &anathema_media::apfs_tree_write::Data, b: &anathema_media::apfs_tree_write::Data) -> bool {
+        use anathema_media::apfs_tree_write::Data as D;
+        use std::os::unix::fs::MetadataExt;
+        let open = |d: &D| -> Box<dyn Read> {
+            match d {
+                D::Path(p) => Box::new(fs::File::open(p).unwrap()),
+                D::Slice(p, off, len) => Data::Slice(p.clone(), *off, *len).open().unwrap(),
+                D::Bytes(b) => Box::new(std::io::Cursor::new(b.clone())),
+                D::None => Box::new(std::io::empty()),
+            }
+        };
+        if let (D::Path(x), D::Path(y)) = (a, b) {
+            let (mx, my) = (fs::metadata(x).unwrap(), fs::metadata(y).unwrap());
+            if (mx.dev(), mx.ino()) == (my.dev(), my.ino()) {
+                return true;
+            }
+        }
+        let (mut x, mut y) = (open(a), open(b));
+        let (mut bx, mut by) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+        loop {
+            let nx = read_full(&mut x, &mut bx);
+            let ny = read_full(&mut y, &mut by);
+            if nx != ny || bx[..nx] != by[..ny] {
+                return false;
+            }
+            if nx == 0 {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> usize {
+        let mut n = 0;
+        while n < buf.len() {
+            match r.read(&mut buf[n..]).unwrap() {
+                0 => break,
+                k => n += k,
+            }
+        }
+        n
+    }
+
+    /// The whole thing on real data: the root built as files and applied by `rootapply::run`, against the same root
+    /// built in memory, compared as APFS trees and as manifests. Needs an extracted installer, so it only runs when
+    /// asked: `M27_EQ_INPUTS=.../inputs M27_EQ_AOT=.../aot M27_EQ_ACCOUNT=.../creds M27_EQ_WORK=NEWDIR cargo test --release
+    /// -p anathema-core --lib vtree_equals_disk -- --ignored --nocapture` (about 30 GB of scratch space).
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn vtree_equals_disk() {
+        use anathema_media::apfs_tree;
+        let var = |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+        let (inputs, aot, account, work) = (var("M27_EQ_INPUTS"), var("M27_EQ_AOT"), var("M27_EQ_ACCOUNT"), var("M27_EQ_WORK"));
+        assert!(!work.exists(), "{} must not exist yet", work.display());
+        fs::create_dir_all(&work).unwrap();
+
+        // as a directory
+        let (tree, pay, base, applied) = (work.join("tree"), work.join("payload-disk"), work.join("base.jsonl"), work.join("apply.jsonl"));
+        assemble(&inputs, &aot, &tree, &base).unwrap();
+        crate::payload::make(&inputs, &aot, &pay, &account).unwrap();
+        let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", applied.to_str().unwrap(), "--base-manifest", base.to_str().unwrap(), "--move-cache"].iter().map(|s| s.to_string()).collect();
+        anathema_rootapply::run(&args).unwrap();
+        let disk_manifest = fs::read_to_string(&base).unwrap() + &fs::read_to_string(&applied).unwrap();
+
+        // in memory
+        let (root, mem_manifest) = crate::build::vroot(&inputs, &aot, &work.join("v"), &account).unwrap();
+
+        let norm = |m: &str| {
+            let mut v: Vec<String> = m.lines().map(str::to_string).collect();
+            v.sort();
+            v
+        };
+        let (dm, vm) = (norm(&disk_manifest), norm(&mem_manifest));
+        let only = |a: &[String], b: &[String]| a.iter().filter(|x| b.binary_search(x).is_err()).take(10).cloned().collect::<Vec<_>>();
+        assert_eq!((only(&dm, &vm), only(&vm, &dm)), (vec![], vec![]), "manifests differ");
+
+        let m = apfs_tree::parse_manifest(&mem_manifest).unwrap();
+        let (a, sa) = apfs_tree::load(&tree, &m).unwrap();
+        let (b, sb) = apfs_tree::load_fs(&root, &m).unwrap();
+        eprintln!("disk: {} inodes {sa:?}\nmem:  {} inodes {sb:?}", a.inodes.len(), b.inodes.len());
+        assert_eq!(a.inodes.len(), b.inodes.len());
+        let (fa, fb) = (flatten_with(&a), flatten_with(&b));
+        assert_eq!(fa.len(), fb.len());
+        let mut bad = Vec::new();
+        for (path, (ka, da)) in &fa {
+            let (kb, db) = &fb[path];
+            if ka != kb || !same_bytes(da, db) {
+                bad.push(path.clone());
+            }
+        }
+        assert!(bad.is_empty(), "{} paths differ, first: {:?}", bad.len(), &bad[..bad.len().min(10)]);
+        eprintln!("{} paths identical", fa.len());
     }
 }

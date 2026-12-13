@@ -248,7 +248,7 @@ pub fn run(a: &Args) -> Result<()> {
 }
 
 /// The root with the payload applied, in memory, and its ownership manifest (base lines, then what the payload changed).
-fn vroot(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result<(anathema_vtree::VTree, String)> {
+pub(crate) fn vroot(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result<(anathema_vtree::VTree, String)> {
     let list = root::entries(inputs, aot_dir)?;
     let base = root::base_manifest(&list)?;
     let mut tree = anathema_vtree::VTree::from_entries(list)?;
