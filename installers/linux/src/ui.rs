@@ -888,7 +888,7 @@ impl Ui {
         (up, pp)
     }
 
-    fn account_changed(&self) {
+    fn account_changed(self: &Rc<Self>) {
         let (u, p) = self.account_problem();
         set_text(&self.user_problem, u.unwrap_or(" "), Face::Sys, 13.0, false, BLADE);
         set_text(&self.pass_problem, p.unwrap_or(" "), Face::Sys, 13.0, false, BLADE);
