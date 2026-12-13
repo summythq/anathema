@@ -1,5 +1,6 @@
 mod core;
 mod events;
+mod session;
 
 use events::Event;
 
