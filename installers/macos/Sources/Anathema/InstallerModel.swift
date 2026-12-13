@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 enum RunState: Equatable {
     case idle
@@ -11,12 +12,6 @@ enum RunState: Equatable {
     /// write only: the administrator prompt is open.
     case waitingAdmin
     case adminRefused
-}
-
-enum UpdateState: Equatable {
-    case idle, working
-    /// The update could not be done here, so the release page was opened in the browser.
-    case openedPage
 }
 
 enum MockUpdateMode { case succeed, fail }

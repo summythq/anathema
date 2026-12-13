@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 /// `Anathema --mock --snapshots DIR`: every screen, and a few extra states, as 2x PNGs for review.
 @MainActor

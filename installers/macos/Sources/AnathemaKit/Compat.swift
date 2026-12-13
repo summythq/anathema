@@ -55,6 +55,10 @@ public struct CheckRow: Equatable, Sendable {
     /// Ids and driver names: what the "Details" disclosure shows. Empty when there is nothing extra.
     public var technical: [String] = []
 
+    public init(item: String, name: String, detail: String, verdict: Verdict, part: PartVerdict?, technical: [String] = []) {
+        self.item = item; self.name = name; self.detail = detail; self.verdict = verdict; self.part = part; self.technical = technical
+    }
+
     private static let idSuffix = try! NSRegularExpression(pattern: "\\s*\\[[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\\]")
 
     /// The name without its trailing [vvvv:dddd].

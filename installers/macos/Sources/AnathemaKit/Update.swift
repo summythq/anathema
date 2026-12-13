@@ -287,3 +287,9 @@ public enum UpdateGate {
     public static func showBanner(available: Bool, later: Bool, busy: Bool) -> Bool { available && !later && !busy }
     public static func canStart(busy: Bool, working: Bool) -> Bool { !busy && !working }
 }
+
+public enum UpdateState: Equatable {
+    case idle, working
+    /// The update could not be done here, so the release page was opened in the browser.
+    case openedPage
+}

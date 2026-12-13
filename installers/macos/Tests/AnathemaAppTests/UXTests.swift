@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 import AnathemaKit
+@testable import AnathemaUI
 @testable import Anathema
 
 final class ContrastTests: XCTestCase {

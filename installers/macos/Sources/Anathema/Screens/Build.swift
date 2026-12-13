@@ -1,5 +1,6 @@
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 /// Steps, the bar, a few log lines and warnings. Shared by the build and the write screens.
 struct ActivityView: View {

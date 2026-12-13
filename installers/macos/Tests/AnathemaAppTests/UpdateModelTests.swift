@@ -1,5 +1,6 @@
 import XCTest
 import AnathemaKit
+@testable import AnathemaUI
 @testable import Anathema
 
 @MainActor

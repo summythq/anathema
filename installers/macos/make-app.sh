@@ -24,7 +24,7 @@ APP="$OUT/Anathema.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
 cp "$BIN/Anathema" "$APP/Contents/MacOS/Anathema"
-cp Sources/Anathema/Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
+cp Sources/AnathemaUI/Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
 cp Sources/AnathemaKit/Resources/compat.json "$APP/Contents/Resources/compat.json"
 
 if [ -d "$STAGE" ]; then

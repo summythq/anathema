@@ -1,7 +1,7 @@
 # Third party
 
 The app has no code dependencies. It bundles four font files (three families), all under the SIL Open Font License 1.1.
-The licence texts sit next to the fonts in `Sources/Anathema/Resources/Fonts/` and are copied into the app.
+The licence texts sit next to the fonts in `Sources/AnathemaUI/Resources/Fonts/` and are copied into the app.
 
 | Font | Used for | Licence text |
 |---|---|---|
@@ -11,7 +11,7 @@ The licence texts sit next to the fonts in `Sources/Anathema/Resources/Fonts/` a
 
 The fonts came from `anathema-web/public/fonts` as woff2 and were converted to TTF with fontTools (no other change). `fonts-from-site.sh` repeats that conversion and checks the source hashes.
 
-SHA-256 of the bundled TTFs (also in `Sources/Anathema/Resources/Fonts/FONTS.sha256`):
+SHA-256 of the bundled TTFs (also in `Sources/AnathemaUI/Resources/Fonts/FONTS.sha256`):
 
 | File | SHA-256 |
 |---|---|

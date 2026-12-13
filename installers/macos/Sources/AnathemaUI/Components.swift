@@ -1,26 +1,27 @@
+import AppKit
 import SwiftUI
 import AnathemaKit
 
 // MARK: text styles
 
 extension View {
-    func sysText(_ size: CGFloat = 15, bold: Bool = false, color: Color = Theme.ink) -> some View {
+    public func sysText(_ size: CGFloat = 15, bold: Bool = false, color: Color = Theme.ink) -> some View {
         font(AppFonts.sys(size, bold: bold)).foregroundColor(color)
     }
 
-    func voice(_ size: CGFloat = 21, color: Color = Theme.ink) -> some View {
+    public func voice(_ size: CGFloat = 21, color: Color = Theme.ink) -> some View {
         font(AppFonts.serif(size)).foregroundColor(color)
     }
 
-    func machine(_ size: CGFloat = 11, color: Color = Theme.ink2) -> some View {
+    public func machine(_ size: CGFloat = 11, color: Color = Theme.ink2) -> some View {
         font(AppFonts.mono(size)).foregroundColor(color)
     }
 }
 
 // MARK: diagonal stripes
 
-struct Hatch: View {
-    enum Lean { case slash, backslash }
+public struct Hatch: View {
+    public enum Lean { case slash, backslash }
     var lean: Lean
     var period: CGFloat
     /// Width of the `stripe` colour inside each period (perpendicular to the lines).
@@ -28,7 +29,11 @@ struct Hatch: View {
     var stripe: Color
     var gap: Color?
 
-    var body: some View {
+    public init(lean: Lean, period: CGFloat, band: CGFloat, stripe: Color, gap: Color? = nil) {
+        self.lean = lean; self.period = period; self.band = band; self.stripe = stripe; self.gap = gap
+    }
+
+    public var body: some View {
         Canvas { ctx, size in
             if let gap { ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(gap)) }
             let k = CGFloat(2).squareRoot()
@@ -57,11 +62,13 @@ struct Hatch: View {
 
 // MARK: window
 
-struct WindowPanel<Content: View>: View {
+public struct WindowPanel<Content: View>: View {
     var title: String
     @ViewBuilder var content: Content
 
-    var body: some View {
+    public init(title: String, @ViewBuilder content: () -> Content) { self.title = title; self.content = content() }
+
+    public var body: some View {
         VStack(spacing: 0) {
             TitleBar(title: title)
             content
@@ -74,10 +81,12 @@ struct WindowPanel<Content: View>: View {
     }
 }
 
-struct TitleBar: View {
+public struct TitleBar: View {
     var title: String
 
-    var body: some View {
+    public init(title: String) { self.title = title }
+
+    public var body: some View {
         ZStack {
             // Three thin ink lines, as in the kit's title bar.
             Canvas { ctx, size in
@@ -100,12 +109,13 @@ struct TitleBar: View {
 
 // MARK: buttons
 
-struct SysButtonStyle: ButtonStyle {
+public struct SysButtonStyle: ButtonStyle {
     var isDefault = false
+    public init(isDefault: Bool = false) { self.isDefault = isDefault }
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
 
-    func makeBody(configuration: Configuration) -> some View {
+    public func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed && enabled
         configuration.label
             .font(AppFonts.sys(17, bold: true))
@@ -128,14 +138,18 @@ struct SysButtonStyle: ButtonStyle {
 }
 
 /// `isDefault` also makes Return trigger it.
-struct SysButton: View {
+public struct SysButton: View {
     var title: String
     var isDefault = false
     /// Escape triggers it. Only for Back, and never where leaving is not safe.
     var isCancel = false
     var action: () -> Void
 
-    var body: some View {
+    public init(title: String, isDefault: Bool = false, isCancel: Bool = false, action: @escaping () -> Void) {
+        self.title = title; self.isDefault = isDefault; self.isCancel = isCancel; self.action = action
+    }
+
+    public var body: some View {
         if isDefault {
             Button(action: action) { Text(title) }
                 .buttonStyle(SysButtonStyle(isDefault: true))
@@ -156,12 +170,14 @@ struct SysButton: View {
 
 // MARK: chips
 
-struct VerdictChip: View {
+public struct VerdictChip: View {
     var verdict: Verdict
 
-    var label: String { verdict.label }
+    public init(verdict: Verdict) { self.verdict = verdict }
 
-    var body: some View {
+    public var label: String { verdict.label }
+
+    public var body: some View {
         Text(label)
             .font(AppFonts.sys(14, bold: true))
             .foregroundColor(textColor)
@@ -195,10 +211,12 @@ struct VerdictChip: View {
 
 // MARK: warning box
 
-struct HazardBox<Content: View>: View {
+public struct HazardBox<Content: View>: View {
     @ViewBuilder var content: Content
 
-    var body: some View {
+    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    public var body: some View {
         HStack(spacing: 0) {
             Hatch(lean: .slash, period: 12, band: 6, stripe: Theme.blade, gap: Theme.white)
                 .frame(width: 24)
@@ -217,12 +235,16 @@ struct HazardBox<Content: View>: View {
 
 // MARK: progress
 
-struct HardProgressBar: View {
+public struct HardProgressBar: View {
     var fraction: Double
     var failed = false
     var label: String
 
-    var body: some View {
+    public init(fraction: Double, failed: Bool = false, label: String) {
+        self.fraction = fraction; self.failed = failed; self.label = label
+    }
+
+    public var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Rectangle().fill(Theme.white)
@@ -241,8 +263,9 @@ struct HardProgressBar: View {
 
 // MARK: form controls
 
-struct CheckboxStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
+public struct CheckboxStyle: ToggleStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
@@ -267,13 +290,17 @@ struct CheckboxStyle: ToggleStyle {
 }
 
 /// A bordered field. Native fields cannot be drawn by ImageRenderer, so snapshots get a stand-in.
-struct FieldBox: View {
+public struct FieldBox: View {
     var label: String
     @Binding var text: String
     var secure = false
     @Environment(\.isSnapshot) private var snapshot
 
-    var body: some View {
+    public init(label: String, text: Binding<String>, secure: Bool = false) {
+        self.label = label; self._text = text; self.secure = secure
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).sysText(13, color: Theme.ink3)
             Group {
@@ -300,10 +327,12 @@ struct FieldBox: View {
 // MARK: marks
 
 /// The pixel mark from the brand kit (13 px grid): a ring cut by a red blade.
-struct PixelMark: View {
+public struct PixelMark: View {
     var size: CGFloat = 26
 
-    var body: some View {
+    public init(size: CGFloat = 26) { self.size = size }
+
+    public var body: some View {
         ZStack {
             SVGPath(d: "M4 1h5v1h2v2h1v5h-1v2h-2v1H4v-1H2V9H1V4h1V2h2zm0 2v1H3v5h1v1h5V9h1V4H9V3z")
                 .fill(Theme.ink, style: FillStyle(eoFill: true))
@@ -316,10 +345,12 @@ struct PixelMark: View {
 }
 
 /// Just enough of SVG path syntax for the mark: M m H h V v L l Z z, on a 13 unit grid.
-struct SVGPath: Shape {
+public struct SVGPath: Shape {
     var d: String
 
-    func path(in rect: CGRect) -> Path {
+    public init(d: String) { self.d = d }
+
+    public func path(in rect: CGRect) -> Path {
         let s = rect.width / 13
         var p = Path()
         var cur = CGPoint.zero, start = CGPoint.zero
@@ -367,11 +398,13 @@ struct SVGPath: Shape {
 }
 
 /// A ScrollView, except in snapshots where ImageRenderer cannot draw one: the content is shown unscrolled.
-struct Scroller<Content: View>: View {
+public struct Scroller<Content: View>: View {
     @Environment(\.isSnapshot) private var snapshot
     @ViewBuilder var content: Content
 
-    var body: some View {
+    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    public var body: some View {
         if snapshot {
             GeometryReader { geo in
                 content.frame(width: geo.size.width, height: geo.size.height, alignment: .top).clipped()
@@ -383,16 +416,16 @@ struct Scroller<Content: View>: View {
 }
 
 /// "Details": closed by default, a real button so Tab and Space work, and VoiceOver says collapsed or expanded.
-struct DetailsDisclosure: View {
+public struct DetailsDisclosure: View {
     var lines: [String]
     @State private var expanded: Bool
 
-    init(lines: [String], expanded: Bool = false) {
+    public init(lines: [String], expanded: Bool = false) {
         self.lines = lines
         _expanded = State(initialValue: expanded)
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 6) {
@@ -421,14 +454,19 @@ struct DetailsDisclosure: View {
 }
 
 /// A plain message, what to do, one button, and the raw text under "Details".
-struct ErrorPanel: View {
+public struct ErrorPanel: View {
     var failure: UserFailure
     var detailsOpen = false
     /// An extra way out, for example "Choose another stick" next to "Try again".
     var secondary: (title: String, run: () -> Void)?
     var action: () -> Void
 
-    var body: some View {
+    public init(failure: UserFailure, detailsOpen: Bool = false, secondary: (title: String, run: () -> Void)? = nil,
+                action: @escaping () -> Void) {
+        self.failure = failure; self.detailsOpen = detailsOpen; self.secondary = secondary; self.action = action
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HazardBox {
                 Text(failure.message).sysText(14, bold: true)
@@ -448,12 +486,16 @@ struct ErrorPanel: View {
 // MARK: update banner
 
 /// A small, calm note that a new version exists. Not a warning, so no hazard stripe.
-struct UpdateBanner: View {
+public struct UpdateBanner: View {
     var state: UpdateState
     var update: () -> Void
     var later: () -> Void
 
-    var body: some View {
+    public init(state: UpdateState, update: @escaping () -> Void, later: @escaping () -> Void) {
+        self.state = state; self.update = update; self.later = later
+    }
+
+    public var body: some View {
         HStack(spacing: 12) {
             Text(message).sysText(14, bold: true)
                 .fixedSize(horizontal: false, vertical: true)
@@ -474,11 +516,42 @@ struct UpdateBanner: View {
         .accessibilityLabel("Update")
     }
 
-    var message: String {
+    public var message: String {
         switch state {
         case .idle: return "A new version of Anathema is available."
         case .working: return "Updating\u{2026} Anathema will restart."
         case .openedPage: return "This update could not be installed here. The download page is open in your browser."
         }
+    }
+}
+
+// MARK: part rows
+
+public struct PartRow: View {
+    var row: CheckRow
+    var detailsOpen = false
+
+    public init(row: CheckRow, detailsOpen: Bool = false) { self.row = row; self.detailsOpen = detailsOpen }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(Texts.partTitle(row.item)).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading).padding(.top, 3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.displayName).voice(20).fixedSize(horizontal: false, vertical: true)
+                    if !row.detail.isEmpty { Text(row.detail).voice(17, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
+                }
+                Spacer(minLength: 8)
+                VerdictChip(verdict: row.verdict)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(row.spokenSummary)
+            if !row.technical.isEmpty {
+                DetailsDisclosure(lines: row.technical, expanded: detailsOpen).padding(.leading, 104)
+            }
+        }
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.rule).frame(height: 1) }
+        .accessibilityElement(children: .contain)
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 struct CheckView: View {
     @ObservedObject var model: InstallerModel
@@ -39,32 +40,5 @@ struct CheckView: View {
             }
             .padding(.trailing, 4)
         }
-    }
-}
-
-struct PartRow: View {
-    var row: CheckRow
-    var detailsOpen = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 12) {
-                Text(Texts.partTitle(row.item)).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading).padding(.top, 3)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.displayName).voice(20).fixedSize(horizontal: false, vertical: true)
-                    if !row.detail.isEmpty { Text(row.detail).voice(17, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
-                }
-                Spacer(minLength: 8)
-                VerdictChip(verdict: row.verdict)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(row.spokenSummary)
-            if !row.technical.isEmpty {
-                DetailsDisclosure(lines: row.technical, expanded: detailsOpen).padding(.leading, 104)
-            }
-        }
-        .padding(.vertical, 7)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.rule).frame(height: 1) }
-        .accessibilityElement(children: .contain)
     }
 }

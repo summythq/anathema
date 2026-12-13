@@ -1,5 +1,6 @@
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 struct AccountView: View {
     @ObservedObject var model: InstallerModel

@@ -4,14 +4,14 @@ import SwiftUI
 
 /// Pixelify Sans for everything the system says, condensed EB Garamond for everything we say,
 /// Martian Mono for machine text. Any failure falls back to system fonts with a warning.
-enum AppFonts {
+public enum AppFonts {
     private static var warned = Set<String>()
     /// The five font files, by name. Both Garamond files share a PostScript name, so every font is built from
     /// the descriptor of its own file rather than looked up by name.
     private static let files = ["PixelifySans-400", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek", "MartianMono"]
     private static var descriptors: [String: CTFontDescriptor] = [:]
 
-    static func register() {
+    public static func register() {
         for name in files {
             guard let url = fontURL(name) else { warn("font file \(name).ttf not found"); continue }
             var error: Unmanaged<CFError>?
@@ -33,7 +33,7 @@ enum AppFonts {
     private static func fontURL(_ name: String) -> URL? {
         if let u = Bundle.main.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts") { return u }
         // Bundle.module stops the program when its resource bundle is missing, so look first.
-        let bundle = "Anathema_Anathema.bundle"
+        let bundle = "Anathema_AnathemaUI.bundle"
         // Next to a test bundle is where SwiftPM puts it too.
         let dirs = ([Bundle.main] + Bundle.allBundles).flatMap { [$0.resourceURL, $0.bundleURL, $0.bundleURL.deletingLastPathComponent()].compactMap { $0 } }
         let found = dirs.contains {
@@ -76,18 +76,18 @@ enum AppFonts {
         make("EBGaramond", size, condensed: condensed, cascade: ["EBGaramond-Greek"])
     }
 
-    static func sys(_ size: CGFloat, bold: Bool = false) -> Font {
+    public static func sys(_ size: CGFloat, bold: Bool = false) -> Font {
         if let f = sysCT(size, bold: bold) { return Font(f) }
         return .system(size: size, weight: bold ? .semibold : .regular, design: .monospaced)
     }
 
     /// Everything we say goes through here, headlines included: always the condensed path.
-    static func serif(_ size: CGFloat) -> Font {
+    public static func serif(_ size: CGFloat) -> Font {
         if let f = serifCT(size) { return Font(f) }
         return .system(size: size, design: .serif)
     }
 
-    static func mono(_ size: CGFloat) -> Font {
+    public static func mono(_ size: CGFloat) -> Font {
         if let f = make("MartianMono", size, noLigatures: true) { return Font(f) }
         return .system(size: size, design: .monospaced)
     }

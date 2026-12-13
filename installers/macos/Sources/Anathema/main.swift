@@ -1,5 +1,6 @@
 import AppKit
 import AnathemaKit
+import AnathemaUI
 
 let arguments = CommandLine.arguments
 let useMock = arguments.contains("--mock")

@@ -1,5 +1,6 @@
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 struct LicenseView: View {
     @ObservedObject var model: InstallerModel

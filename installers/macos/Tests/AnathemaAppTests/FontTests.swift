@@ -1,5 +1,6 @@
 import CoreText
 import XCTest
+@testable import AnathemaUI
 @testable import Anathema
 
 final class FontTests: XCTestCase {

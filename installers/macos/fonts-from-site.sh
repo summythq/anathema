@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuilds Sources/Anathema/Resources/Fonts from the website's own font files.
+# Rebuilds Sources/AnathemaUI/Resources/Fonts from the website's own font files.
 #   fonts-from-site.sh /path/to/anathema-web/public/fonts
 # Every source file is checked against the sha1 below and the script refuses on a mismatch.
 # woff2 is only decompressed to a plain sfnt (fontTools woff2.decompress: no subsetting, no table or timestamp changes),
@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 SRC="${1:?usage: fonts-from-site.sh PATH_TO_anathema-web/public/fonts}"
-DEST="Sources/Anathema/Resources/Fonts"
+DEST="Sources/AnathemaUI/Resources/Fonts"
 
 # source woff2, source sha1, resulting ttf
 FONTS=(

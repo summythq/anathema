@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import AnathemaKit
+import AnathemaUI
 
 @MainActor
 enum AppContext {
