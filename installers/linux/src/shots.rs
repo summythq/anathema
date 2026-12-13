@@ -77,22 +77,7 @@ fn step(ui: Rc<Ui>, dir: String, i: usize) {
         move || {
             let path = format!("{dir}/{name}.png");
             let w = u.window().clone();
-            if save(w.upcast_ref::<gtk::Widget>(), &path).is_ok() {
-                eprintln!("saved {path}");
-                step(u, dir, i + 1);
-            } else {
-                // the first frame after a rebuild can be empty: try once more shortly after
-                Ui::delay(
-                    move || {
-                        match save(w.upcast_ref::<gtk::Widget>(), &path) {
-                            Ok(()) => eprintln!("saved {path}"),
-                            Err(e) => eprintln!("could not save {path}: {e}"),
-                        }
-                        step(u, dir, i + 1);
-                    },
-                    500,
-                );
-            }
+            attempt(u, w, dir, path, i, 0);
         },
         s.settle,
     );
@@ -110,4 +95,22 @@ fn save(w: &gtk::Widget, path: &str) -> Result<(), String> {
     let renderer = w.native().and_then(|n| n.renderer()).ok_or("no renderer")?;
     let texture = renderer.render_texture(&node, None);
     texture.save_to_png(path).map_err(|e| e.to_string())
+}
+
+/// The first frame after a rebuild can be empty: try a few times before giving up on a picture.
+fn attempt(u: Rc<Ui>, w: gtk::ApplicationWindow, dir: String, path: String, i: usize, n: u32) {
+    match save(w.upcast_ref::<gtk::Widget>(), &path) {
+        Ok(()) => {
+            eprintln!("saved {path}");
+            step(u, dir, i + 1);
+        }
+        Err(e) if n < 4 => {
+            let _ = e;
+            Ui::delay(move || attempt(u, w, dir, path, i, n + 1), 500);
+        }
+        Err(e) => {
+            eprintln!("could not save {path}: {e}");
+            step(u, dir, i + 1);
+        }
+    }
 }
