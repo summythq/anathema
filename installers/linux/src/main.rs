@@ -61,7 +61,7 @@ fn load_css() {
     // no hinting: stems keep the weight they have in the outlines, as on the mac
     if let Some(s) = gtk::Settings::default() {
         s.set_gtk_xft_hinting(0);
-        s.set_gtk_xft_hintstyle("hintnone");
+        s.set_gtk_xft_hintstyle(Some("hintnone"));
         s.set_gtk_xft_antialias(1);
         s.set_gtk_hint_font_metrics(false);
     }
