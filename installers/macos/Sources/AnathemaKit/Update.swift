@@ -254,12 +254,26 @@ public struct UpdateChecker: Sendable {
         try? data.write(to: cacheFile)
     }
 
+    public enum Outcome: Equatable, Sendable {
+        case available(AvailableUpdate)
+        case upToDate
+        /// No network, a rate limit, a bad answer: anything that stops the check.
+        case failed
+    }
+
     public func check() async -> AvailableUpdate? {
-        if let c = cached() { return c.update }
+        if case .available(let u) = await outcome() { return u }
+        return nil
+    }
+
+    /// Like `check`, but says whether there was simply nothing new or the check could not be done.
+    /// `useCache: false` is for a button the user pressed.
+    public func outcome(useCache: Bool = true) async -> Outcome {
+        if useCache, let c = cached() { return c.update.map(Outcome.available) ?? .upToDate }
         guard let app = SemVer(appVersion),
               let data = await fetch(UpdateLogic.releasesURL, accept: "application/vnd.github+json"),
-              let releases = try? JSONDecoder().decode([Release].self, from: data) else { return nil }
-        guard let (release, tag) = UpdateLogic.newest(releases, prefix: flavor.tagPrefix) else { store(nil); return nil }
+              let releases = try? JSONDecoder().decode([Release].self, from: data) else { return .failed }
+        guard let (release, tag) = UpdateLogic.newest(releases, prefix: flavor.tagPrefix) else { store(nil); return .upToDate }
 
         var manifest: InstallerManifest?
         if let manifestName = flavor.manifestName, let asset = release.assets.first(where: { $0.name == manifestName }), let url = UpdateLogic.isTrusted(asset.url),
@@ -267,7 +281,7 @@ public struct UpdateChecker: Sendable {
             manifest = try? JSONDecoder().decode(InstallerManifest.self, from: m)
         }
         guard UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: tag, manifest: manifest), let page = UpdateLogic.isTrusted(release.page) else {
-            store(nil); return nil
+            store(nil); return .upToDate
         }
         let name = flavor.assetName(version: tag.string)
         func link(_ n: String) -> URL? { release.assets.first { $0.name == n }.flatMap { UpdateLogic.isTrusted($0.url) } }
@@ -275,7 +289,7 @@ public struct UpdateChecker: Sendable {
                                      sumsURL: link(UpdateLogic.sumsName),
                                      notes: manifest?.notes ?? (release.body.isEmpty ? nil : release.body))
         store(update)
-        return update
+        return .available(update)
     }
 }
 

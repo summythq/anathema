@@ -218,9 +218,9 @@ public struct CompatProvider: Sendable {
         if let u = Bundle.main.url(forResource: "compat", withExtension: "json") { return u }
         // Bundle.module stops the program when its resource bundle is missing, so look first.
         let name = "Anathema_AnathemaKit.bundle"
-        let found = [Bundle.main.resourceURL, Bundle.main.bundleURL].contains {
-            $0.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(name).path) } ?? false
-        }
+        // Test bundles keep it next to themselves, so every loaded bundle is looked at.
+        let dirs = ([Bundle.main] + Bundle.allBundles).flatMap { [$0.resourceURL, $0.bundleURL, $0.bundleURL.deletingLastPathComponent()].compactMap { $0 } }
+        let found = dirs.contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent(name).path) }
         return found ? Bundle.module.url(forResource: "compat", withExtension: "json") : nil
     }
 
