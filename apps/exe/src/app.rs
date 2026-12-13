@@ -235,28 +235,18 @@ impl App {
             }
         });
         ui.add_space(22.0);
-        let caption = |ui: &mut egui::Ui, t: &str| {
+        let cap = |ui: &mut egui::Ui, t: &str| {
             ui.label(egui::RichText::new(t).color(egui::Color32::from_rgb(150, 150, 156)).size(13.0));
             ui.add_space(5.0);
         };
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                caption(ui, "Desktop");
-                ui.add(
-                    egui::Image::new(egui::include_image!("../assets/desktop.png"))
-                        .max_width(400.0)
-                        .corner_radius(8.0),
-                );
+        ui.columns(2, |cols| {
+            cols[0].vertical_centered(|ui| {
+                cap(ui, "Desktop");
+                ui.add(egui::Image::new(egui::include_image!("../assets/desktop.png")).max_width(440.0));
             });
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                caption(ui, "Lock screen");
-                ui.add(
-                    egui::Image::new(egui::include_image!("../assets/lockscreen.webp"))
-                        .max_width(400.0)
-                        .corner_radius(8.0),
-                );
+            cols[1].vertical_centered(|ui| {
+                cap(ui, "Lock screen");
+                ui.add(egui::Image::new(egui::include_image!("../assets/lockscreen.webp")).max_width(440.0));
             });
         });
         ui.add_space(16.0);
