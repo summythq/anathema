@@ -8,18 +8,14 @@ struct CheckView: View {
         Scroller {
             VStack(alignment: .leading, spacing: 12) {
                 if model.checkRunning && model.checkResults.isEmpty {
-                    Text("Checking this PC...").sysText(15)
+                    Text("Checking this PC\u{2026}").sysText(15)
                 }
                 if let error = model.checkError {
-                    HazardBox {
-                        Text("The check could not run.").sysText(14, bold: true)
-                        Text(error).voice(18)
-                    }
-                    SysButton(title: "Run the check again") { Task { await model.runCheck() } }
+                    ErrorPanel(failure: error) { Task { await model.runCheck() } }
                 }
                 VStack(spacing: 0) {
                     ForEach(model.checkRows, id: \.item) { row in
-                        PartRow(row: row)
+                        PartRow(row: row, detailsOpen: model.openDetailsItem == row.item)
                     }
                 }
                 if model.checkBlocked {
@@ -40,9 +36,6 @@ struct CheckView: View {
                             .voice(17, color: Theme.ink2)
                     }
                 }
-                if model.compat != nil {
-                    Text("Verdicts come from the Anathema hardware database.").sysText(12, color: Theme.ink3)
-                }
             }
             .padding(.trailing, 4)
         }
@@ -51,20 +44,27 @@ struct CheckView: View {
 
 struct PartRow: View {
     var row: CheckRow
+    var detailsOpen = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(Texts.partTitle(row.item)).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading).padding(.top, 3)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(row.name).voice(20).fixedSize(horizontal: false, vertical: true)
-                if !row.detail.isEmpty { Text(row.detail).voice(17, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(Texts.partTitle(row.item)).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading).padding(.top, 3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.displayName).voice(20).fixedSize(horizontal: false, vertical: true)
+                    if !row.detail.isEmpty { Text(row.detail).voice(17, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
+                }
+                Spacer(minLength: 8)
+                VerdictChip(verdict: row.verdict)
             }
-            Spacer(minLength: 8)
-            VerdictChip(verdict: row.verdict)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(row.spokenSummary)
+            if !row.technical.isEmpty {
+                DetailsDisclosure(lines: row.technical, expanded: detailsOpen).padding(.leading, 104)
+            }
         }
         .padding(.vertical, 7)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.rule).frame(height: 1) }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Texts.partTitle(row.item)), \(row.name), \(row.verdict.label). \(row.detail)")
+        .accessibilityElement(children: .contain)
     }
 }

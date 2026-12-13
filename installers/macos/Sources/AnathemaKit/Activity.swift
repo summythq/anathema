@@ -26,7 +26,7 @@ public struct Activity: Equatable, Sendable {
         switch event {
         case .step(let id, let title):
             for i in steps.indices { steps[i].done = true }
-            steps.append(StepInfo(id: id, title: title, done: false))
+            steps.append(StepInfo(id: id, title: StepNames.title(id: id, core: title), done: false))
             progress = nil
         case .progress(let done, let total, let unit):
             progress = (done, total, unit)

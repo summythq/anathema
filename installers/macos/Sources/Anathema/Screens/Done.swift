@@ -27,10 +27,10 @@ struct DoneView: View {
                         Text(path).machine(10).lineLimit(2).truncationMode(.middle)
                         if !model.backend.isMock { SysButton(title: "Show in Finder") { model.revealReport() } }
                     } else if model.reportRunning {
-                        Text("Making the report...").sysText(13, color: Theme.ink3)
+                        Text("Making the report\u{2026}").sysText(13, color: Theme.ink3)
                     }
                 }
-                if let e = model.reportError { Text(e).sysText(13, color: Theme.blade) }
+                if let e = model.reportError { ErrorPanel(failure: e) { Task { await model.makeReport() } } }
             }
             .padding(.trailing, 4)
         }

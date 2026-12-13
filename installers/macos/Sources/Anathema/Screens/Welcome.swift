@@ -8,7 +8,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(Texts.welcome).voice(23)
             if model.backend is MissingCoreBackend {
-                HazardBox { Text("The anathema-core program is missing from this app. Download the installer again.").voice(19) }
+                HazardBox { Text("A part of this app is missing. Download the installer again.").voice(19) }
             }
             Text("What does not work yet").sysText(14, bold: true).padding(.top, 4)
             VStack(alignment: .leading, spacing: 5) {
@@ -20,7 +20,6 @@ struct WelcomeView: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            TextLink(title: "Read the FAQ", url: Texts.faqURL)
             Spacer(minLength: 0)
         }
     }

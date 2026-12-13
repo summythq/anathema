@@ -25,7 +25,7 @@ struct AccountView: View {
                     Text("Building needs \(Safety.formatSize(Int(Safety.requiredFreeBytes))) free on the disk that holds your Anathema folder. This Mac has \(model.freeBytes.map { Safety.formatSize(Int($0)) } ?? "an unknown amount").")
                         .voice(18)
                 }
-                SysButton(title: "Check again") { model.refreshSpace() }
+                SysButton(title: "Check again", isDefault: true) { model.refreshSpace() }
             } else if let free = model.freeBytes {
                 Text("Free space: \(Safety.formatSize(Int(free))). That is enough.").sysText(13, color: Theme.ink3)
             }

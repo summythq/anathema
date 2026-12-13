@@ -131,6 +131,8 @@ struct SysButtonStyle: ButtonStyle {
 struct SysButton: View {
     var title: String
     var isDefault = false
+    /// Escape triggers it. Only for Back, and never where leaving is not safe.
+    var isCancel = false
     var action: () -> Void
 
     var body: some View {
@@ -138,6 +140,11 @@ struct SysButton: View {
             Button(action: action) { Text(title) }
                 .buttonStyle(SysButtonStyle(isDefault: true))
                 .keyboardShortcut(.defaultAction)
+                .accessibilityLabel(title)
+        } else if isCancel {
+            Button(action: action) { Text(title) }
+                .buttonStyle(SysButtonStyle())
+                .keyboardShortcut(.cancelAction)
                 .accessibilityLabel(title)
         } else {
             Button(action: action) { Text(title) }
@@ -162,7 +169,7 @@ struct VerdictChip: View {
             .background(background)
             .overlay(Rectangle().strokeBorder(border, lineWidth: Theme.line))
             .fixedSize()
-            .accessibilityLabel("Verdict: \(label)")
+            .accessibilityLabel(verdict.spokenLabel)
     }
 
     private var textColor: Color {
@@ -375,17 +382,65 @@ struct Scroller<Content: View>: View {
     }
 }
 
-/// A text-only link. Link itself cannot be drawn by ImageRenderer.
-struct TextLink: View {
-    var title: String
-    var url: URL
+/// "Details": closed by default, a real button so Tab and Space work, and VoiceOver says collapsed or expanded.
+struct DetailsDisclosure: View {
+    var lines: [String]
+    @State private var expanded: Bool
+
+    init(lines: [String], expanded: Bool = false) {
+        self.lines = lines
+        _expanded = State(initialValue: expanded)
+    }
 
     var body: some View {
-        Button { NSWorkspace.shared.open(url) } label: {
-            Text(title).font(AppFonts.sys(15, bold: true)).underline().foregroundColor(Theme.ink)
+        VStack(alignment: .leading, spacing: 6) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    Text(expanded ? "\u{25BE}" : "\u{25B8}").font(AppFonts.sys(14, bold: true)).frame(width: 12)
+                    Text("Details").font(AppFonts.sys(13, bold: true)).underline()
+                }
+                .foregroundColor(Theme.ink2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Details")
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
+            .accessibilityAddTraits(.isButton)
+            if expanded {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(line).machine(11).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: 1))
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(.isLink)
+    }
+}
+
+/// A plain message, what to do, one button, and the raw text under "Details".
+struct ErrorPanel: View {
+    var failure: UserFailure
+    var detailsOpen = false
+    /// An extra way out, for example "Choose another stick" next to "Try again".
+    var secondary: (title: String, run: () -> Void)?
+    var action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HazardBox {
+                Text(failure.message).sysText(14, bold: true)
+                Text(failure.todo).voice(18)
+            }
+            HStack {
+                SysButton(title: failure.action.label, isDefault: true, action: action)
+                if let secondary { SysButton(title: secondary.title, action: secondary.run) }
+            }
+            if !failure.details.isEmpty {
+                DetailsDisclosure(lines: failure.details.components(separatedBy: "\n"), expanded: detailsOpen)
+            }
+        }
     }
 }

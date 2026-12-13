@@ -6,6 +6,7 @@ struct ActivityView: View {
     var activity: Activity
     var failed = false
     var barLabel: String
+    var estimate: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -14,7 +15,9 @@ struct ActivityView: View {
             }
             if let fraction = activity.fraction {
                 HardProgressBar(fraction: fraction, failed: failed, label: barLabel)
-                if let text = activity.progressText { Text(text).sysText(13, color: Theme.ink3) }
+                if let text = [activity.progressText, estimate].compactMap({ $0 }).joined(separator: ", ") as String?, !text.isEmpty {
+                    Text(text).sysText(13, color: Theme.ink3)
+                }
             } else if activity.currentTitle != nil {
                 HardProgressBar(fraction: 0, failed: failed, label: barLabel)
             }
@@ -33,17 +36,10 @@ struct ActivityView: View {
                 }
             }
             if let warning = activity.warnings.last {
-                HazardBox { Text(warning).machine(11, color: Theme.ink) }
+                HazardBox { Text(warning).voice(17, color: Theme.ink) }
             }
             if !activity.logs.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(activity.logs.suffix(4).enumerated()), id: \.offset) { _, line in
-                        Text(line).machine(10).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: 1))
+                DetailsDisclosure(lines: Array(activity.logs.suffix(8)))
             }
         }
     }
@@ -57,23 +53,24 @@ struct BuildView: View {
             switch model.buildState {
             case .idle, .running:
                 Text("Downloading macOS from Apple and building the stick. This takes a while and needs about 40 GB.").voice(19)
+                Text("You can leave this running. Your Mac stays awake while it works.").voice(17, color: Theme.ink2)
             case .finished:
                 Text("The stick is built. Next you choose where to write it.").voice(19)
             case .cancelled:
                 HazardBox { Text(Texts.cancelledResumes).voice(19) }
-                SysButton(title: "Resume") { Task { await model.startBuild() } }
-            case .failed(let text, let hint):
-                HazardBox {
-                    Text("It stopped.").sysText(14, bold: true)
-                    Text(text).voice(18)
-                    if !hint.isEmpty { Text(hint).voice(17, color: Theme.ink2) }
-                    Text("Running it again resumes where it stopped.").voice(17, color: Theme.ink2)
+                SysButton(title: "Resume", isDefault: true) { Task { await model.startBuild() } }
+            case .failed(let failure):
+                ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error") {
+                    switch failure.action {
+                    case .tryAgain: Task { await model.startBuild() }
+                    case .goBack, .chooseAnotherStick: model.back()
+                    }
                 }
-                SysButton(title: "Try again") { Task { await model.startBuild() } }
             default:
                 EmptyView()
             }
-            ActivityView(activity: model.buildActivity, failed: isFailed, barLabel: "Download and build progress")
+            ActivityView(activity: model.buildActivity, failed: isFailed, barLabel: "Download and build progress",
+                         estimate: model.buildState == .running ? model.buildEstimate : nil)
             Spacer(minLength: 0)
         }
     }

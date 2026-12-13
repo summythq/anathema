@@ -6,7 +6,7 @@ enum RunState: Equatable {
     case idle
     case running
     case finished
-    case failed(text: String, hint: String)
+    case failed(UserFailure)
     case cancelled
     /// write only: the administrator prompt is open.
     case waitingAdmin
@@ -15,7 +15,7 @@ enum RunState: Equatable {
 
 enum LicenseState: Equatable {
     case idle, loading, ready
-    case failed(text: String, hint: String)
+    case failed(UserFailure)
 }
 
 @MainActor
@@ -32,8 +32,10 @@ final class InstallerModel: ObservableObject {
     @Published var checkResults: [CheckResult] = []
     @Published var checkRunning = false
     @Published var checkFinished = false
-    @Published var checkError: String?
+    @Published var checkError: UserFailure?
     @Published var skipCheck = false
+    /// Snapshots only: the part whose Details start open.
+    var openDetailsItem: String?
     @Published var compat: Compat?
 
     // license
@@ -50,12 +52,17 @@ final class InstallerModel: ObservableObject {
     // build
     @Published var buildState: RunState = .idle
     @Published var buildActivity = Activity()
+    /// "about N minutes left", or nil while there is not enough data to guess.
+    @Published var buildEstimate: String?
+    private var estimator = ETAEstimator()
+    private var buildStarted = Date()
+    private var awakeToken: NSObjectProtocol?
     private var builtUser: String?
 
     // stick
     @Published var allDisks: [Disk] = []
     @Published var disksLoading = false
-    @Published var disksError: String?
+    @Published var disksError: UserFailure?
     @Published var showFixed = false { didSet { dropSelectionIfNotOffered() } }
     @Published var selectedDiskID: String?
 
@@ -69,7 +76,7 @@ final class InstallerModel: ObservableObject {
 
     // done
     @Published var reportPath: String?
-    @Published var reportError: String?
+    @Published var reportError: UserFailure?
     @Published var reportRunning = false
 
     private var buildRun: CoreRun?
@@ -182,8 +189,8 @@ final class InstallerModel: ObservableObject {
             }
         }
         checkRunning = false
-        if let f = summary.failure(.check) {
-            checkError = f.hint.isEmpty ? f.text : "\(f.text) \(f.hint)"
+        if let f = summary.userFailure(.check) {
+            checkError = f
         } else {
             checkFinished = true
         }
@@ -202,10 +209,10 @@ final class InstallerModel: ObservableObject {
         if summary.succeeded(cmd), let text, !text.isEmpty {
             licenseText = text
             licenseState = .ready
-        } else if let f = summary.failure(cmd) {
-            licenseState = .failed(text: f.text, hint: f.hint)
+        } else if let f = summary.userFailure(cmd) {
+            licenseState = .failed(f)
         } else {
-            licenseState = .failed(text: "Apple's license text did not arrive.", hint: "Try again.")
+            licenseState = .failed(FailureMessages.failure(code: "license", text: "The license text did not arrive."))
         }
     }
 
@@ -221,6 +228,11 @@ final class InstallerModel: ObservableObject {
     func startBuild() async {
         buildState = .running
         buildActivity = Activity()
+        buildEstimate = nil
+        estimator = ETAEstimator()
+        buildStarted = Date()
+        keepAwake(true)
+        defer { keepAwake(false) }
         let fetch = CoreCommand.fetch(cache: paths.cache)
         let build = CoreCommand.build(cache: paths.cache, out: paths.out, user: username, assets: backend.assetsPath)
         for (command, pw) in [(fetch, nil), (build, password)] as [(CoreCommand, String?)] {
@@ -229,17 +241,39 @@ final class InstallerModel: ObservableObject {
             var summary = RunSummary()
             for await o in run.outputs {
                 summary.add(o)
-                if case .event(let e) = o { buildActivity.apply(e) }
+                if case .event(let e) = o { noteBuild(e) }
             }
             buildRun = nil
             if summary.exit?.cancelled == true { buildState = .cancelled; return }
-            if let f = summary.failure(command) { buildState = .failed(text: f.text, hint: f.hint); return }
+            if let f = summary.userFailure(command) { buildState = .failed(f); return }
         }
         buildActivity.finish()
         builtUser = username
         buildState = .finished
         // The password is not needed any more.
         password = ""; passwordAgain = ""
+    }
+
+    private func noteBuild(_ e: CoreEvent) {
+        buildActivity.apply(e)
+        let now = Date().timeIntervalSince(buildStarted)
+        switch e {
+        case .step: estimator.reset(); buildEstimate = nil
+        case .progress:
+            if let f = buildActivity.fraction { estimator.add(fraction: f, at: now) }
+            buildEstimate = estimator.text(at: now)
+        default: break
+        }
+    }
+
+    /// Stops idle sleep while the build runs.
+    private func keepAwake(_ on: Bool) {
+        if on, awakeToken == nil, !backend.isMock {
+            awakeToken = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
+                                                               reason: "Building the Anathema installer stick")
+        } else if !on, let token = awakeToken {
+            ProcessInfo.processInfo.endActivity(token); awakeToken = nil
+        }
     }
 
     func cancelBuild() { buildRun?.cancel() }
@@ -255,7 +289,7 @@ final class InstallerModel: ObservableObject {
             if case .event(.disk(let d)) = o { list.append(d) }
         }
         disksLoading = false
-        if let f = summary.failure(.disks) { disksError = f.text; return }
+        if let f = summary.userFailure(.disks) { disksError = f; return }
         allDisks = list
         dropSelectionIfNotOffered()
     }
@@ -283,7 +317,7 @@ final class InstallerModel: ObservableObject {
         let verdict = Safety.recheck(selected: disk, current: current)
         if let message = Safety.recheckMessage(verdict) {
             recheckMessage = message
-            writeState = .failed(text: message, hint: "")
+            writeState = .failed(UserFailure(message: message, todo: "Choose the stick again.", action: .chooseAnotherStick))
             return
         }
 
@@ -300,8 +334,8 @@ final class InstallerModel: ObservableObject {
         }
         if summary.lastError?.code == "admin" || summary.exit?.adminRefused == true {
             writeState = .adminRefused
-        } else if let f = summary.failure(command) {
-            writeState = .failed(text: f.text, hint: f.hint)
+        } else if let f = summary.userFailure(command) {
+            writeState = .failed(f)
         } else {
             writeActivity.finish()
             if nextSteps.isEmpty { nextSteps = Texts.nextSteps(storageUnsupported: Safety.storageUnsupported(checkResults)) }
@@ -322,7 +356,7 @@ final class InstallerModel: ObservableObject {
             if case .event(.report(let p, _)) = o { path = p }
         }
         reportRunning = false
-        if let f = summary.failure(cmd) { reportError = f.text } else { reportPath = path ?? zip }
+        if let f = summary.userFailure(cmd) { reportError = f } else { reportPath = path ?? zip }
     }
 
     func revealReport() {

@@ -8,14 +8,11 @@ struct ConfirmView: View {
         if let disk = model.selectedDisk {
             VStack(alignment: .leading, spacing: 12) {
                 HazardBox {
-                    Text(Texts.eraseWarning).sysText(14, bold: true)
-                    HStack(spacing: 10) {
-                        Text(Safety.confirmationName(for: disk)).sysText(17, bold: true)
-                        Text(Safety.formatSize(disk.size)).sysText(15)
-                    }
-                    Text("Volumes: " + (disk.volumes.isEmpty ? "none" : disk.volumes.joined(separator: ", "))).machine(11)
-                    Text("\(disk.id), \(disk.partitions.count) \(disk.partitions.count == 1 ? "partition" : "partitions")").machine(11, color: Theme.ink3)
+                    Text(Texts.eraseWarning(name: Safety.confirmationName(for: disk))).sysText(17, bold: true)
+                    Text("\(Safety.formatSize(disk.size)). On it now: " + (disk.volumes.isEmpty ? "nothing we can read" : disk.volumes.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")) + ".")
+                        .voice(18)
                 }
+                DetailsDisclosure(lines: ["Disk: \(disk.id)", "\(disk.partitions.count) \(disk.partitions.count == 1 ? "partition" : "partitions")"])
                 Toggle(isOn: $model.backupTicked) {
                     Text(Texts.eraseTick).voice(19)
                 }

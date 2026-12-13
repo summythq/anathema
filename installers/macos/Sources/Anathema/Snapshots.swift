@@ -32,7 +32,7 @@ enum Snapshots {
             m = model(); await m.loadCompat(); await m.runCheck()
             made.append(("02-check", .check, m, size))
             // The real window scrolls here: this one is tall enough to show everything.
-            made.append(("02-check-full", .check, m, CGSize(width: 880, height: 1500)))
+            made.append(("02-check-full", .check, m, CGSize(width: 880, height: 1900)))
 
             m = model(); await m.loadLicense()
             made.append(("03-license", .license, m, size))
@@ -46,6 +46,7 @@ enum Snapshots {
              .log(level: "info", text: "Apple product 142-68308: 18750000000 bytes"),
              .step(id: "download", title: "Downloading macOS 27.3 from Apple"),
              .progress(done: 8_437_500_000, total: 18_750_000_000, unit: "bytes")].forEach(m.applyBuild)
+            m.buildEstimate = "about 12 minutes left"
             made.append(("05-build", .build, m, size))
 
             m = model(); await m.loadDisks(); m.selectedDiskID = "disk4"
@@ -82,6 +83,12 @@ enum Snapshots {
 
             m = model(.buildError); account(m); await m.startBuild()
             made.append(("15-build-error", .build, m, size))
+
+            m = model(); await m.loadCompat(); await m.runCheck(); m.openDetailsItem = "network"
+            made.append(("16-check-details-open", .check, m, CGSize(width: 880, height: 1900)))
+
+            m = model(.buildError); account(m); await m.startBuild(); m.openDetailsItem = "error"
+            made.append(("17-build-error-details-open", .build, m, size))
         }
         for (name, screen, m, size) in made {
             m.screen = screen

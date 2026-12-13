@@ -8,7 +8,7 @@ struct WriteView: View {
         VStack(alignment: .leading, spacing: 12) {
             switch model.writeState {
             case .waitingAdmin:
-                Text("Waiting for administrator access...").sysText(15, bold: true)
+                Text("Waiting for administrator access\u{2026}").sysText(15, bold: true)
                 Text("macOS asks for your password so the stick can be written. Only the write is given those rights.").voice(19)
             case .running:
                 HazardBox {
@@ -16,20 +16,14 @@ struct WriteView: View {
                     Text(Texts.writeCannotCancel).voice(18)
                 }
             case .adminRefused:
-                HazardBox {
-                    Text(Texts.adminNeeded).sysText(14, bold: true)
-                    Text("Nothing was written. Press Retry and enter your password when macOS asks.").voice(18)
-                }
-                SysButton(title: "Retry", isDefault: true) { Task { await model.startWrite() } }
-            case .failed(let text, let hint):
-                HazardBox {
-                    Text(model.recheckMessage == nil ? "The write failed." : "Nothing was written.").sysText(14, bold: true)
-                    Text(text).voice(18)
-                    if !hint.isEmpty { Text(hint).voice(17, color: Theme.ink2) }
-                }
-                HStack {
-                    if model.recheckMessage == nil { SysButton(title: "Try again") { Task { await model.startWrite() } } }
-                    SysButton(title: "Choose another stick", isDefault: model.recheckMessage != nil) { model.backToStick() }
+                ErrorPanel(failure: FailureMessages.failure(code: "admin")) { Task { await model.startWrite() } }
+            case .failed(let failure):
+                ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error",
+                           secondary: failure.action == .tryAgain ? ("Choose another stick", { model.backToStick() }) : nil) {
+                    switch failure.action {
+                    case .tryAgain: Task { await model.startWrite() }
+                    case .chooseAnotherStick, .goBack: model.backToStick()
+                    }
                 }
             case .finished:
                 Text("The stick is written and checked. You can unplug it once you have read the next steps.").voice(20)

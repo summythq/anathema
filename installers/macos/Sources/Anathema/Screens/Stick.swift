@@ -10,10 +10,10 @@ struct StickView: View {
             Scroller {
                 VStack(spacing: 8) {
                     if model.disksLoading && model.offeredDisks.isEmpty {
-                        Text("Looking for disks...").sysText(15).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Looking for disks\u{2026}").sysText(15).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let e = model.disksError {
-                        HazardBox { Text(e).voice(18) }
+                        ErrorPanel(failure: e, detailsOpen: model.openDetailsItem == "error") { Task { await model.loadDisks() } }
                     }
                     if !model.disksLoading && model.offeredDisks.isEmpty && model.disksError == nil {
                         HazardBox {
@@ -62,7 +62,7 @@ struct DiskRow: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color(hex: 0xEFEFF0) : Theme.white)
+            .background(selected ? Theme.selectedRow : Theme.white)
             .overlay(Rectangle().strokeBorder(selected ? Theme.ink : Theme.rule, lineWidth: Theme.line))
             .contentShape(Rectangle())
         }

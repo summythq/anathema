@@ -12,6 +12,7 @@ struct RootView: View {
             HStack(alignment: .top, spacing: 26) {
                 StepList(current: model.screen)
                     .frame(width: 150)
+                    .allowsHitTesting(false)
                 VStack(alignment: .trailing, spacing: 14) {
                     Text(statement)
                         .voice(48)
@@ -104,11 +105,11 @@ struct Footer: View {
             FooterLeading(model: model)
             Spacer()
             if Flow.canGoBack(from: model.screen, running: false) {
-                SysButton(title: "Back") { model.back() }
+                SysButton(title: "Back", isCancel: true) { model.back() }
                     .disabled(!model.canGoBack)
             }
             if model.screen != .write || model.writeState == .finished {
-                SysButton(title: Flow.nextLabel(model.screen), isDefault: Flow.hasDefaultButton(model.screen)) { model.advance() }
+                SysButton(title: Flow.nextLabel(model.screen), isDefault: Flow.hasDefaultButton(model.screen) && model.canAdvance) { model.advance() }
                     .disabled(!model.canAdvance && model.screen != .done)
             }
         }

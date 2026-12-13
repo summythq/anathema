@@ -22,6 +22,17 @@ public enum Verdict: String, Sendable {
         }
     }
 
+    /// What VoiceOver says: the visible chip word is short, this one is a full phrase.
+    public var spokenLabel: String {
+        switch self {
+        case .works: return "Works"
+        case .partly: return "Partly works"
+        case .untested: return "Untested"
+        case .notYet: return "Not yet"
+        case .unknown: return "Unknown"
+        }
+    }
+
     public var label: String {
         switch self {
         case .works: return "works"
@@ -41,6 +52,23 @@ public struct CheckRow: Equatable, Sendable {
     public var verdict: Verdict
     /// The part as the hardware database judged it. Nil when the row shows the core's own status.
     public var part: PartVerdict?
+    /// Ids and driver names: what the "Details" disclosure shows. Empty when there is nothing extra.
+    public var technical: [String] = []
+
+    private static let idSuffix = try! NSRegularExpression(pattern: "\\s*\\[[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\\]")
+
+    /// The name without its trailing [vvvv:dddd].
+    public var displayName: String {
+        let ns = name as NSString
+        return Self.idSuffix.stringByReplacingMatches(in: name, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// One sentence for VoiceOver: the part, its name, the verdict, then the note.
+    public var spokenSummary: String {
+        let note = detail.isEmpty ? "" : " \(detail)"
+        return "\(Texts.partTitle(item)), \(displayName). \(verdict.spokenLabel).\(note)"
+    }
 }
 
 public protocol HardwareVerdicts {
@@ -61,7 +89,9 @@ public struct EventStatusVerdicts: HardwareVerdicts {
     public func rows(for checks: [CheckResult]) -> [CheckRow] { checks.map(Self.row) }
 
     static func row(_ c: CheckResult) -> CheckRow {
-        CheckRow(item: c.item, name: c.name, detail: c.detail, verdict: Verdict(c.status), part: nil)
+        var row = CheckRow(item: c.item, name: c.name, detail: c.detail, verdict: Verdict(c.status), part: nil)
+        if let id = HwdbVerdicts.pciID(in: c.name) { row.technical = ["Device ID: \(hex4(id.vendor)):\(hex4(id.device))"] }
+        return row
     }
 }
 
@@ -140,7 +170,10 @@ public struct HwdbVerdicts: HardwareVerdicts {
             }
             guard let detected else { return EventStatusVerdicts.row(c) }
             let p = compat.verdict(detected)
-            return CheckRow(item: c.item, name: c.name, detail: p.note, verdict: Verdict(p.verdict), part: p)
+            var tech: [String] = []
+            if let id = Self.pciID(in: c.name) { tech.append("Device ID: \(hex4(id.vendor)):\(hex4(id.device))") }
+            if let kext = p.kext { tech.append("Driver: \(kext)") }
+            return CheckRow(item: c.item, name: c.name, detail: p.note, verdict: Verdict(p.verdict), part: p, technical: tech)
         }
     }
 }

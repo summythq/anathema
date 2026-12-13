@@ -2,11 +2,9 @@ import Foundation
 
 /// Wording from apps/shared/CONTRACT.md.
 public enum Texts {
-    public static let faqURL = URL(string: "https://github.com/summythq/anathema/blob/main/FAQ.md")!
-
     public static let welcome = "Anathema boots macOS 27 on a regular PC. This app downloads macOS from Apple, builds an installer stick and writes it. It is early research software."
 
-    public static let eraseWarning = "Warning: this erases the selected disk completely. Everything on it is lost."
+    public static func eraseWarning(name: String) -> String { "This erases everything on \(name)." }
     public static let eraseTick = "Writing ERASES the disk I choose. Everything on it (files, other systems, and all its partitions) is permanently lost. I have a backup."
     public static func eraseType(name: String, size: String) -> String {
         "Type \(name) to confirm that \(name) (\(size)) will be erased:"
