@@ -38,7 +38,7 @@ fn family(f: Face) -> &'static str {
 pub fn attrs(face: Face, px: f64, bold: bool, color: u32) -> pango::AttrList {
     let l = pango::AttrList::new();
     l.insert(pango::AttrString::new_family(family(face)));
-    l.insert(pango::AttrSize::new_absolute((px * pango::SCALE as f64) as i32));
+    l.insert(pango::AttrSize::new_size_absolute((px * pango::SCALE as f64) as i32));
     if bold {
         l.insert(pango::AttrInt::new_weight(pango::Weight::Semibold));
     }
