@@ -18,14 +18,24 @@ window.anathema {
   border-radius: 0;
 }
 
+/* the kit's title bar: 1px ink rules every 5px behind a white label (hard stops, nothing blends) */
+.win-title-bar {
+  min-height: 30px;
+  border-bottom: 2px solid #111111;
+  background-color: #FFFFFF;
+  background-image: repeating-linear-gradient(to bottom, #FFFFFF 0px, #FFFFFF 4px, #111111 4px, #111111 5px);
+  background-size: 100% 19px;
+  background-position: 0 5px;
+  background-repeat: no-repeat;
+}
 .win-title {
   background-color: #FFFFFF;
-  border-bottom: 2px solid #111111;
-  padding: 6px 14px;
+  padding: 0 12px;
+  margin: 4px 0;
   font-family: "Pixelify Sans", monospace;
   font-weight: 600;
-  font-size: 15px;
-  letter-spacing: 1px;
+  font-size: 16px;
+  font-variant-ligatures: none;
 }
 
 .win-body { padding: 22px 28px; }
@@ -40,9 +50,11 @@ window.anathema {
 .rule { background-color: #BDBDBF; min-height: 1px; margin: 10px 0; }
 .dim { color: #6B6B6E; }
 .mono { font-family: "Martian Mono", monospace; font-size: 12px; }
+.sys { font-family: "Pixelify Sans", monospace; font-variant-ligatures: none; }
 
-label.ui, .ui label, button, .chip, .step-title {
+button, .chip, .step-title, button label {
   font-family: "Pixelify Sans", monospace;
+  font-variant-ligatures: none;
 }
 
 button {
@@ -83,10 +95,10 @@ entry:focus-within { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #111111; }
   font-size: 12px;
   min-width: 82px;
 }
-.chip.supported { background-color: #141A04; color: #C6F04E; border-color: #141A04; }
+.chip.works { background-color: #141A04; color: #C6F04E; border-color: #141A04; }
 .chip.partial { background-color: #FFFFFF; color: #111111; }
-.chip.untested, .chip.unknown { background-color: #FFFFFF; color: #6B6B6E; border-color: #6B6B6E; }
-.chip.unsupported { background-color: #4C070B; color: #FFDAD6; border-color: #4C070B; }
+.chip.untested { background-color: #FFFFFF; color: #6B6B6E; border-color: #6B6B6E; }
+.chip.notyet { background-color: #4C070B; color: #FFDAD6; border-color: #4C070B; }
 
 .part { background-color: #D7191F; min-width: 12px; min-height: 12px; box-shadow: 2px 2px 0 #111111; }
 
@@ -103,6 +115,8 @@ row:selected label { color: #FFFFFF; }
 
 textview, textview text { background-color: #FFFFFF; color: #111111; }
 scrolledwindow { border: 2px solid #111111; }
+scrollbar { background-color: #FFFFFF; border-left: 2px solid #111111; }
+scrollbar slider { background-color: #111111; border-radius: 0; min-width: 10px; min-height: 30px; }
 checkbutton check { border: 2px solid #111111; border-radius: 0; background-color: #FFFFFF; background-image: none; }
 checkbutton check:checked { background-color: #111111; color: #FFFFFF; }
 switch { border: 2px solid #111111; border-radius: 0; }

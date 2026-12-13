@@ -31,6 +31,25 @@ fn item_class(item: &str) -> Option<&'static str> {
     })
 }
 
+/// Kits the beta1 stick ships switched off. The row says so instead of calling the part supported or untested.
+/// Policy from the coordinator: drop an entry when beta1 turns that driver on.
+const BETA1_OFF: [&str; 1] = ["net.summyt.anathema.gbe"];
+
+/// (chip class and label, one line of explanation) for a part, always derived from the hwdb verdict.
+pub fn display(pv: &PartVerdict) -> (&'static str, String) {
+    let kext = pv.kext.clone().unwrap_or_default();
+    if BETA1_OFF.contains(&kext.as_str()) {
+        return ("notyet", "driver exists, off in beta1".to_string());
+    }
+    let class = match pv.verdict.as_str() {
+        "supported" => "works",
+        "partial" => "partial",
+        "untested" => "untested",
+        _ => "notyet",
+    };
+    (class, pv.note.clone())
+}
+
 /// A hwdb verdict for one `check` event, if it names a PCI device.
 pub fn for_check(c: &Compat, ev: &Value) -> Option<PartVerdict> {
     let item = ev.get("item")?.as_str()?;

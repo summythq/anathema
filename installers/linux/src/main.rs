@@ -5,6 +5,7 @@
 //!   anathema-installer --mock --shots DIR   saves a PNG of every screen into DIR and quits
 
 mod backend;
+mod fonts;
 mod mock;
 mod shots;
 mod ui;
@@ -29,10 +30,13 @@ fn main() -> glib::ExitCode {
         println!("usage: anathema-installer [--mock [--shots DIR]]");
         return glib::ExitCode::SUCCESS;
     }
+    fonts::register();
     let app = gtk::Application::builder().application_id("net.summyt.anathema.installer").flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_startup(|_| load_css());
     app.connect_activate(move |app| ui::build(app, mock, shots.clone()));
-    app.run_with_args(&[prog])
+    let code = app.run_with_args(&[prog]);
+    fonts::cleanup();
+    code
 }
 
 fn take_flag(args: &mut Vec<String>, name: &str) -> bool {

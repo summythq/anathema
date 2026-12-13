@@ -3,7 +3,7 @@
 
 use crate::backend::{self, Dirs, Job, Msg, Outcome};
 use crate::verdict;
-use anathema_hwdb::{compat, Compat, Detected, MachineInfo, PartVerdict, Verdict};
+use anathema_hwdb::{compat, Compat, MachineInfo, PartVerdict};
 use gtk::glib;
 use gtk::prelude::*;
 use serde_json::Value;
@@ -36,7 +36,6 @@ const DONE: usize = 8;
 const MIN_STICK: u64 = 30_500_000_000;
 /// A fresh build needs about this much free space.
 const MIN_FREE: u64 = 40_000_000_000;
-const FAQ: &str = "https://github.com/summythq/anathema/blob/main/FAQ.md";
 
 #[derive(Clone, Debug)]
 struct Disk {
@@ -164,14 +163,43 @@ fn hbox(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, spacing)
 }
 
-fn chip(status: &str) -> gtk::Label {
-    let l = gtk::Label::builder().label(status).css_classes(["chip".to_string(), status.to_string()]).valign(gtk::Align::Start).build();
-    l.set_width_chars(11);
+/// `class` is one of works / partial / untested / notyet; `text` is what the chip says.
+fn chip(class: &str, text: &str) -> gtk::Label {
+    let l = gtk::Label::builder().label(text).css_classes(["chip".to_string(), class.to_string()]).valign(gtk::Align::Start).build();
+    l.set_width_chars(10);
     l
 }
 
-fn statement(text: &str) -> gtk::Label {
-    label(text, &["statement"])
+/// Apple Garamond was ITC Garamond condensed to 80%: the line is set at 125% size and squeezed back to 80% width,
+/// which Pango cannot do on its own, so the headline is drawn with a cairo scale.
+fn statement(text: &str) -> gtk::DrawingArea {
+    const SQUEEZE: f64 = 0.8;
+    const SIZE_PX: f64 = 40.0 * 1.25;
+    let area = gtk::DrawingArea::new();
+    area.set_halign(gtk::Align::Start);
+    let text = text.to_string();
+    let layout_for = {
+        let text = text.clone();
+        move |w: &gtk::DrawingArea| {
+            let l = w.create_pango_layout(Some(&text));
+            let mut fd = gtk::pango::FontDescription::from_string("EB Garamond 500");
+            fd.set_absolute_size(SIZE_PX * gtk::pango::SCALE as f64);
+            l.set_font_description(Some(&fd));
+            l
+        }
+    };
+    let probe = layout_for(&area);
+    let (pw, ph) = probe.pixel_size();
+    area.set_content_width((pw as f64 * SQUEEZE).ceil() as i32 + 2);
+    area.set_content_height(ph + 4);
+    area.set_draw_func(move |w, cr, _, _| {
+        let l = layout_for(w);
+        cr.scale(SQUEEZE, 1.0);
+        cr.set_source_rgb(0.067, 0.067, 0.067);
+        cr.move_to(0.0, 0.0);
+        gtk::pangocairo::functions::show_layout(cr, &l);
+    });
+    area
 }
 
 fn page(children: &[&gtk::Widget]) -> gtk::Box {
@@ -184,7 +212,7 @@ fn page(children: &[&gtk::Widget]) -> gtk::Box {
 }
 
 fn scroller(child: &impl IsA<gtk::Widget>, min_h: i32) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder().child(child).min_content_height(min_h).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build()
+    gtk::ScrolledWindow::builder().child(child).min_content_height(min_h).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(false).build()
 }
 
 fn log_view() -> gtk::TextView {
@@ -221,29 +249,28 @@ fn fmt_progress(done: u64, total: u64, unit: &str) -> String {
 // ---------------------------------------------------------------- construction
 
 pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
-    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(860).default_height(660).build();
+    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(880).default_height(740).build();
     win.add_css_class("anathema");
 
     let title = label("", &["win-title"]);
+    title.set_wrap(false);
     let back = gtk::Button::with_label("Back");
     let next = gtk::Button::with_label("Next");
     let stack = gtk::Stack::builder().vexpand(true).hexpand(true).build();
 
     // 1 welcome
     let limits = vbox(4);
-    let faq = gtk::Button::with_label("Read the FAQ");
-    faq.add_css_class("link");
-    faq.set_halign(gtk::Align::Start);
-    {
-        let win = win.clone();
-        faq.connect_clicked(move |_| gtk::UriLauncher::new(FAQ).launch(Some(&win), gtk::gio::Cancellable::NONE, |_| {}));
+    let needs = vbox(4);
+    for t in ["A USB stick of 32 GB or more. It is erased completely.", "About 40 GB free on this computer for the build.", "An internet connection: macOS comes from Apple's servers."] {
+        needs.append(&label(&format!("·  {t}"), &[]));
     }
     let welcome = page(&[
         statement("Boot macOS 27 on a regular PC.").upcast_ref(),
         label("Anathema boots macOS 27 on a regular PC. This app downloads macOS from Apple, builds an installer stick and writes it. It is early research software.", &["sub"]).upcast_ref(),
+        label("What you need", &["step-title"]).upcast_ref(),
+        needs.upcast_ref(),
         label("What does not work yet", &["step-title"]).upcast_ref(),
         limits.upcast_ref(),
-        faq.upcast_ref(),
     ]);
     stack.add_named(&welcome, Some("welcome"));
 
@@ -253,7 +280,7 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
     let skip = gtk::CheckButton::with_label("I'm building the stick for a different PC (skip this check)");
     let add_hw = gtk::Button::with_label("Add my hardware");
     add_hw.set_halign(gtk::Align::Start);
-    let check = page(&[statement("What this PC can do.").upcast_ref(), scroller(&check_rows, 270).upcast_ref(), check_note.upcast_ref(), add_hw.upcast_ref(), skip.upcast_ref()]);
+    let check = page(&[statement("What this PC can do.").upcast_ref(), scroller(&check_rows, 300).upcast_ref(), check_note.upcast_ref(), add_hw.upcast_ref(), skip.upcast_ref()]);
     stack.add_named(&check, Some("check"));
 
     // 3 license
@@ -349,7 +376,13 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
     footer.append(&next);
     let window_box = vbox(0);
     window_box.add_css_class("win");
-    window_box.append(&title);
+    let title_bar = hbox(0);
+    title_bar.add_css_class("win-title-bar");
+    title.set_halign(gtk::Align::Center);
+    title.set_hexpand(true);
+    title.set_xalign(0.5);
+    title_bar.append(&title);
+    window_box.append(&title_bar);
     window_box.append(&stack);
     let desk = vbox(0);
     desk.add_css_class("desk");
@@ -636,15 +669,35 @@ impl Ui {
         let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or("");
         let item = v.get("item").and_then(|x| x.as_str()).unwrap_or("");
         let row = hbox(12);
-        row.append(&chip(status));
+        // the chip always comes from the hwdb verdict when the part has one, so the two can never disagree;
+        // parts hwdb does not cover (cpu, memory, firmware...) keep the core's own status
+        let pv = verdict::for_check(&self.compat, v);
+        let (class, chip_text, note) = match &pv {
+            Some(p) => {
+                let (c, n) = verdict::display(p);
+                (c, chip_label(c), short(&n))
+            }
+            None => {
+                let c = match status {
+                    "supported" => "works",
+                    "partial" => "partial",
+                    "unsupported" => "notyet",
+                    _ => "untested",
+                };
+                (c, chip_label(c), detail.to_string())
+            }
+        };
+        row.append(&chip(class, chip_text));
         let text = vbox(1);
         text.set_hexpand(true);
-        text.append(&label(&format!("{}  ·  {}", item_title(item), name), &["ui"]));
-        if !detail.is_empty() {
-            text.append(&label(detail, &["dim"]));
+        text.append(&label(&format!("{}  ·  {}", item_title(item), name), &["sys"]));
+        if !note.is_empty() {
+            text.append(&label(&note, &["dim"]));
         }
-        if let Some(pv) = verdict::for_check(&self.compat, v) {
-            text.append(&label(&format!("hwdb: {}{}. {}", pv.verdict.as_str(), pv.kext.as_ref().map(|k| format!(" ({k})")).unwrap_or_default(), short(&pv.note)), &["dim"]));
+        if let Some(k) = pv.as_ref().and_then(|p| p.kext.clone()) {
+            text.append(&label(&k, &["mono", "dim"]));
+        }
+        if let Some(pv) = pv {
             self.st.borrow_mut().verdicts.push(pv);
         }
         row.append(&text);
@@ -818,12 +871,12 @@ impl Ui {
             let row = hbox(12);
             let text = vbox(1);
             text.set_hexpand(true);
-            text.append(&label(&format!("{}  ·  {}", d.name(), gb(d.size)), &["ui"]));
+            text.append(&label(&format!("{}  ·  {}", d.name(), gb(d.size)), &["sys"]));
             let vols = if d.volumes.is_empty() { "no volumes".to_string() } else { d.volumes.join(", ") };
-            text.append(&label(&format!("{}  ·  {}  ·  {}", d.id, d.bus, vols), &["dim"]));
+            text.append(&label(&format!("{}  ·  {}  ·  {}", d.id, d.bus, vols), &["mono", "dim"]));
             row.append(&text);
             if !d.removable {
-                row.append(&chip("unsupported").tap(|c| c.set_label("fixed disk")));
+                row.append(&chip("partial", "fixed disk"));
             }
             self.w.disk_list.append(&row);
         }
@@ -842,7 +895,7 @@ impl Ui {
         self.w.backup.set_active(false);
         self.w.typed.set_text("");
         let Some(d) = self.st.borrow().selected.clone() else { return };
-        self.w.confirm_box.append(&label(&format!("{}  ·  {}  ·  {}", d.name(), gb(d.size), d.id), &["ui"]));
+        self.w.confirm_box.append(&label(&format!("{}  ·  {}  ·  {}", d.name(), gb(d.size), d.id), &["sys"]));
         let vols = if d.volumes.is_empty() { "No volumes".to_string() } else { format!("Volumes: {}", d.volumes.join(", ")) };
         self.w.confirm_box.append(&label(&vols, &["sub"]));
         self.w.type_prompt.set_label(&format!("Type {} to confirm that {} ({}) will be erased:", d.name(), d.name(), gb(d.size)));
@@ -1014,6 +1067,15 @@ impl Ui {
     }
 }
 
+fn chip_label(class: &str) -> &'static str {
+    match class {
+        "works" => "works",
+        "partial" => "partial",
+        "untested" => "untested",
+        _ => "not yet",
+    }
+}
+
 fn item_title(item: &str) -> &'static str {
     match item {
         "cpu" => "Processor",
@@ -1034,14 +1096,3 @@ fn short(note: &str) -> String {
     let n = note.split(';').next().unwrap_or(note);
     if n.chars().count() > 140 { format!("{}...", n.chars().take(137).collect::<String>()) } else { n.to_string() }
 }
-
-trait Tap: Sized {
-    fn tap(self, f: impl FnOnce(&Self)) -> Self {
-        f(&self);
-        self
-    }
-}
-impl Tap for gtk::Label {}
-
-#[allow(dead_code)]
-fn _unused(_: Verdict, _: Detected) {}

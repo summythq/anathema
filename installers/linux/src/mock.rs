@@ -53,7 +53,7 @@ pub fn check_json() -> Vec<Value> {
         c("firmware", "UEFI", "supported", ""),
         c("secure-boot", "Secure Boot off", "supported", ""),
         c("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports"),
-        c("network", "Intel I217-LM [8086:153a]", "unsupported", "no driver for this Ethernet controller yet"),
+        c("network", "Intel I217-LM [8086:153a]", "unsupported", "Ethernet will not work in beta1"),
         c("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "framebuffer only, the desktop is drawn in software"),
         c("storage", "Intel SATA RAID [8086:2822]", "supported", "Intel RAID mode, driven as AHCI"),
         c("audio", "Intel HD Audio [8086:8c20]", "unsupported", "no HD Audio codec driver yet: no sound"),
