@@ -4,11 +4,15 @@
 mod pl;
 mod tree;
 
+use anathema_vtree::{DiskFs, Fs, Kind, ReadFs};
 use anyhow::{bail, Context, Result};
 use plist::{Dictionary, Value};
-use std::fs;
-use std::path::{Path, PathBuf};
-use tree::{basename, dirname, join, load_manifest, Tree};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tree::{basename, dirname, join, load_manifest, Meta, Tree};
+
+pub use anathema_vtree;
+pub use tree::Meta as TreeMeta;
 
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
@@ -17,18 +21,9 @@ const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\
 
 const USAGE: &str = "usage: root-apply <TREE> <PAYLOAD> --manifest OUT.jsonl [--base-manifest BASE.jsonl] [--dslocal-src DIR] [--move-cache]";
 
-#[cfg(unix)]
-fn src_mode(p: &Path) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(p).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644)
-}
-#[cfg(not(unix))]
-fn src_mode(p: &Path) -> u32 {
-    if p.is_dir() {
-        0o755
-    } else {
-        0o644
-    }
+/// The mode a payload file carries (0644 when it has none).
+fn src_mode(fs: &dyn ReadFs, key: &str) -> u32 {
+    fs.lstat(key).map(|s| s.mode & 0o7777).unwrap_or(0o644)
 }
 
 /// The record `dscl -create /Local/Target/Users/U ...` leaves in the user's dslocal plist, in key order.
@@ -54,20 +49,15 @@ fn uuid_v4() -> Result<String> {
     Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
 }
 
-fn files_under(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    for n in names {
+/// Regular files below `dir` (a payload key), as paths relative to it, folders in sorted order.
+fn files_under(fs: &dyn ReadFs, dir: &str, rel: &str, out: &mut Vec<String>) -> Result<()> {
+    for n in fs.list(dir).with_context(|| format!("reading {dir}"))? {
         let r = if rel.is_empty() { n.clone() } else { format!("{rel}/{n}") };
-        let md = fs::symlink_metadata(dir.join(&n))?;
-        if md.is_dir() {
-            files_under(&dir.join(&n), &r, out)?;
-        } else if md.is_file() {
-            out.push(r);
+        let key = join(dir, &n);
+        match fs.lstat(&key).map(|s| s.kind) {
+            Some(Kind::Dir) => files_under(fs, &key, &r, out)?,
+            Some(Kind::File) => out.push(r),
+            _ => {}
         }
     }
     Ok(())
@@ -119,42 +109,59 @@ pub fn run(args: &[String]) -> Result<()> {
         Some(b) => load_manifest(b)?,
         None => Default::default(),
     };
-    let u = fs::read_to_string(o.payload.join("creds/user")).context("reading creds/user")?.trim().to_string();
+    let mut fs = DiskFs::new(&o.tree);
+    let pay = DiskFs::new(&o.payload);
+    let dslocal = o.dslocal.as_deref().map(DiskFs::new);
+    let (lines, n) = apply(&mut fs, &pay, dslocal.as_ref().map(|d| d as &dyn ReadFs), base, o.move_cache)?;
+    let tmp = o.manifest.with_file_name(format!("{}.tmp", o.manifest.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+    std::fs::write(&tmp, lines).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &o.manifest).with_context(|| format!("renaming into {}", o.manifest.display()))?;
+    println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
+    Ok(())
+}
+
+/// Applies the payload (a tree: creds/, cache/, aot/, Index.plist) to the root in `fs`. `base` is the ownership the
+/// root arrived with ([`parse_base`]). Returns the manifest lines for what changed and how many there are.
+pub fn apply(fs: &mut dyn Fs, pay: &dyn ReadFs, dslocal: Option<&dyn ReadFs>, base: HashMap<String, Meta>, move_cache: bool) -> Result<(String, usize)> {
+    let u = String::from_utf8(pay.read("/creds/user").context("reading creds/user")?).context("creds/user")?.trim().to_string();
     if u.is_empty() {
         bail!("creds/user is empty");
     }
     let mut a = Applier {
-        t: Tree::new(&o.tree, base),
-        pay: o.payload.clone(),
+        t: Tree::new(fs, base),
+        pay,
         uh: format!("/Users/{u}"),
         u,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
         cs: "/System/Library/CoreServices".to_string(),
-        dslocal: o.dslocal.clone(),
-        move_cache: o.move_cache,
+        dslocal,
+        move_cache,
     };
     let opened = a.t.open_up()?;
     if opened > 0 {
         println!("opened up {opened} paths on the host (u+rwx dirs, u+rw files; real modes stay in the manifest)");
     }
     a.go()?;
-    let n = a.t.write_manifest(&o.manifest)?;
-    println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
-    Ok(())
+    a.t.manifest()
 }
 
-struct Applier {
-    t: Tree,
-    pay: PathBuf,
+/// The ownership manifest (JSON lines, as `assemble` writes it) as the table `apply` wants.
+pub fn parse_base(text: &str) -> Result<HashMap<String, Meta>> {
+    tree::parse_manifest(text)
+}
+
+struct Applier<'a> {
+    t: Tree<'a>,
+    pay: &'a dyn ReadFs,
     u: String,
     uh: String,
     n: String,
     ld: String,
     la: String,
     cs: String,
-    dslocal: Option<PathBuf>,
+    dslocal: Option<&'a dyn ReadFs>,
     move_cache: bool,
 }
 
@@ -166,7 +173,7 @@ fn rel(p: &str) -> &str {
     p.trim_start_matches('/')
 }
 
-impl Applier {
+impl Applier<'_> {
     fn glob(&self, dir: &str, prefix: &str, suffix: &str) -> Vec<String> {
         self.t
             .list(dir)
@@ -185,11 +192,9 @@ impl Applier {
     }
 
     /// install a file over the existing one: new inode, given mode and owner
-    fn inst(&mut self, src: &Path, dst: &str, mode: u32, uid: u32, gid: u32) -> Result<()> {
-        self.t.place(dst, mode, uid, Some(gid), |tmp| {
-            fs::copy(src, tmp).with_context(|| format!("copying {}", src.display()))?;
-            Ok(())
-        })?;
+    fn inst(&mut self, src: &str, dst: &str, mode: u32, uid: u32, gid: u32) -> Result<()> {
+        let data = self.pay.data(src).with_context(|| format!("payload file {src}"))?;
+        self.t.place(dst, mode, uid, Some(gid), data, false)?;
         say(&format!("installed {}", rel(dst)));
         Ok(())
     }
@@ -230,21 +235,25 @@ impl Applier {
         }
     }
 
-    fn copy_tree(&mut self, src: &Path, dst: &str) -> Result<()> {
-        let mut names: Vec<String> = fs::read_dir(src)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        names.sort();
-        for n in names {
-            let s = src.join(&n);
+    fn copy_tree(&mut self, src: &str, dst: &str) -> Result<()> {
+        for n in self.pay.list(src)? {
+            let s = join(src, &n);
             let d = join(dst, &n);
-            let md = fs::symlink_metadata(&s)?;
-            if md.is_dir() {
-                self.t.mkdir_p(&d)?;
-                self.copy_tree(&s, &d)?;
-            } else if md.file_type().is_symlink() {
-                let target = fs::read_link(&s)?.to_string_lossy().into_owned();
-                self.t.symlink(&d, &target)?;
-            } else {
-                self.t.write_bytes(&d, &fs::read(&s)?, src_mode(&s) & !0o022, 0, None)?;
+            let Some(st) = self.pay.lstat(&s) else { continue };
+            match st.kind {
+                Kind::Dir => {
+                    self.t.mkdir_p(&d)?;
+                    self.copy_tree(&s, &d)?;
+                }
+                Kind::Symlink => {
+                    let target = self.pay.read_link(&s)?;
+                    self.t.symlink(&d, &target)?;
+                }
+                Kind::File => {
+                    let bytes = self.pay.read(&s)?;
+                    self.t.write_bytes(&d, &bytes, (st.mode & 0o7777) & !0o022, 0, None)?;
+                }
+                Kind::Special(_) => {}
             }
         }
         Ok(())
@@ -252,7 +261,7 @@ impl Applier {
 
     fn go(&mut self) -> Result<()> {
         let (u, uh, n, ld, la, cs) = (self.u.clone(), self.uh.clone(), self.n.clone(), self.ld.clone(), self.la.clone(), self.cs.clone());
-        let pay = self.pay.clone();
+        let pay = self.pay;
         let ll = "/Library/Preferences/com.apple.loginwindow";
 
         // inst.sh: the stock x86 caches go before the patched ones arrive
@@ -271,27 +280,14 @@ impl Applier {
 
         say("== dyld caches (11 patches, 4 KiB signatures, made on the host)");
         let mut cache = Vec::new();
-        let cdir = pay.join("cache");
-        if cdir.is_dir() {
-            files_under(&cdir, "", &mut cache)?;
+        if pay.lstat("/cache").is_some_and(|s| s.kind == Kind::Dir) {
+            files_under(pay, "/cache", "", &mut cache)?;
         }
         for r in cache {
-            let src = cdir.join(&r);
+            let data = pay.data(&format!("/cache/{r}"))?;
             let dst = format!("/{r}");
-            let mv = self.move_cache;
-            self.t.place(&dst, 0o755, 0, Some(0), |tmp| {
-                if mv {
-                    if fs::rename(&src, tmp).is_ok() {
-                        return Ok(());
-                    }
-                    fs::copy(&src, tmp)?;
-                    fs::remove_file(&src)?;
-                } else {
-                    fs::copy(&src, tmp)?;
-                }
-                Ok(())
-            })?;
-            let size = fs::metadata(self.t.host(&self.t.resolve(&dst, true))).map(|m| m.len()).unwrap_or(0);
+            self.t.place(&dst, 0o755, 0, Some(0), data, self.move_cache)?;
+            let size = self.t.size(&dst);
             say(&format!("installed {r} ({size} B)"));
         }
 
@@ -299,30 +295,19 @@ impl Applier {
         self.off(&format!("{ld}/com.apple.bluetoothd.plist"))?;
 
         say("== fix273b: system users and groups from the helper's dslocal");
-        if let Some(s) = self.dslocal.clone() {
+        if let Some(s) = self.dslocal {
             // Unreadable source entries are hard errors: a silent skip would leave the target without system users.
-            let ctx = |p: &Path| format!("--dslocal-src: cannot read {}", p.display());
-            let mut dirs: Vec<String> = Vec::new();
-            for e in fs::read_dir(&s).with_context(|| ctx(&s))? {
-                dirs.push(e.with_context(|| ctx(&s))?.file_name().to_string_lossy().into_owned());
-            }
-            dirs.sort();
             let mut total = 0;
-            for d in dirs {
-                if !fs::metadata(s.join(&d)).with_context(|| ctx(&s.join(&d)))?.is_dir() {
+            for d in s.list("/").context("--dslocal-src: cannot read the folder")? {
+                if !s.lstat(&join("/", &d)).is_some_and(|m| m.kind == Kind::Dir) {
                     continue;
                 }
                 let nd = join(&n, &d);
                 self.t.mkdir_p(&nd)?;
-                let mut files: Vec<String> = Vec::new();
-                for e in fs::read_dir(s.join(&d)).with_context(|| ctx(&s.join(&d)))? {
-                    files.push(e.with_context(|| ctx(&s.join(&d)))?.file_name().to_string_lossy().into_owned());
-                }
-                files.sort();
                 let mut count = 0;
-                for b in files {
-                    let f = s.join(&d).join(&b);
-                    if b.starts_with('.') || !b.ends_with(".plist") || !fs::metadata(&f).with_context(|| ctx(&f))?.is_file() {
+                for b in s.list(&join("/", &d)).with_context(|| format!("--dslocal-src: cannot read {d}"))? {
+                    let f = join(&join("/", &d), &b);
+                    if b.starts_with('.') || !b.ends_with(".plist") || !s.lstat(&f).is_some_and(|m| m.kind == Kind::File) {
                         continue;
                     }
                     let dst = join(&nd, &b);
@@ -331,7 +316,8 @@ impl Applier {
                         continue;
                     }
                     if d == "users" {
-                        let uid = fs::read(&f)
+                        let uid = s
+                            .read(&f)
                             .ok()
                             .and_then(|bytes| pl::load(&bytes).ok())
                             .and_then(|(v, _)| v.as_dictionary().and_then(|d| pl::first_string(d, "uid")))
@@ -342,18 +328,16 @@ impl Applier {
                             continue;
                         }
                     }
-                    let mode = src_mode(&f);
-                    self.t.place(&dst, mode, 0, Some(0), |tmp| {
-                        fs::copy(&f, tmp)?;
-                        Ok(())
-                    })?;
+                    let mode = src_mode(s, &f);
+                    let data = s.data(&f)?;
+                    self.t.place(&dst, mode, 0, Some(0), data, false)?;
                     count += 1;
                 }
                 total += count;
                 say(&format!("dslocal {d}: +{count}"));
             }
             if total == 0 {
-                bail!("--dslocal-src {}: no records copied (wrong directory? it should hold users/ and groups/)", s.display());
+                bail!("--dslocal-src: no records copied (wrong directory? it should hold users/ and groups/)");
             }
         }
         let g = format!("{n}/groups/admin.plist");
@@ -466,7 +450,7 @@ impl Applier {
 
         say("== fix37");
         let un = u.clone();
-        let shd = pl::b64_decode(&fs::read_to_string(pay.join("creds/shd.b64")).context("reading creds/shd.b64")?)?;
+        let shd = pl::b64_decode(&String::from_utf8(pay.read("/creds/shd.b64").context("reading creds/shd.b64")?).context("creds/shd.b64")?)?;
         self.edit(&p, |d| {
             d.insert("ShadowHashData".to_string(), Value::Array(vec![Value::Data(shd)]));
             d.insert("authentication_authority".to_string(), pl::strings(&[";ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>"]));
@@ -534,10 +518,10 @@ impl Applier {
         self.off(&format!("{ld}/com.apple.InstallerProgress.plist"))?;
 
         // installed systems stop at the login window; autologin is only for test VMs (--test-autologin)
-        if pay.join("creds/kcpassword").is_file() {
+        if pay.lstat("/creds/kcpassword").is_some_and(|s| s.kind == Kind::File) {
             say("== fix89: autologin (test VM)");
             self.defaults(ll, "autoLoginUser", Value::String(u.clone()))?;
-            self.inst(&pay.join("creds/kcpassword"), "/private/etc/kcpassword", 0o600, 0, 0)?;
+            self.inst("/creds/kcpassword", "/private/etc/kcpassword", 0o600, 0, 0)?;
         }
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");
@@ -580,11 +564,11 @@ impl Applier {
         let m = format!("{cs}/MenuBarAgent.app");
         if !self.t.is_dir(&m) {
             self.t.mkdir_p(&m)?;
-            self.copy_tree(&pay.join("aot/MenuBarAgent.app"), &m)?;
+            self.copy_tree("/aot/MenuBarAgent.app", &m)?;
             self.t.chown_r(&m, 0, 0);
             say("added MenuBarAgent.app");
         }
-        let list = fs::read_to_string(pay.join("aot/list.tsv")).context("reading aot/list.tsv")?;
+        let list = String::from_utf8(pay.read("/aot/list.tsv").context("reading aot/list.tsv")?).context("aot/list.tsv")?;
         for line in list.split('\n') {
             let line = line.trim_end_matches('\r');
             if line.trim().is_empty() {
@@ -594,7 +578,7 @@ impl Applier {
                 eprintln!("warning: list.tsv line without a tab: {line:?}");
                 continue;
             };
-            self.inst(&pay.join("aot").join(file.trim()), &format!("/{}", r.trim().trim_start_matches('/')), 0o755, 0, 0)?;
+            self.inst(&format!("/aot/{}", file.trim()), &format!("/{}", r.trim().trim_start_matches('/')), 0o755, 0, 0)?;
         }
 
         say("== fix273c: init_featureflags: run the 27.3 build, exit 0");
@@ -608,7 +592,7 @@ impl Applier {
         say("== fix273wn: wallpaper = Golden Gate still");
         let s = format!("{uh}/Library/Application Support/com.apple.wallpaper/Store");
         self.t.mkdir_p(&s)?;
-        let idx = fs::read(pay.join("Index.plist")).context("reading Index.plist")?;
+        let idx = pay.read("/Index.plist").context("reading Index.plist")?;
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, None)?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
@@ -695,14 +679,13 @@ impl Applier {
     /// `find START -maxdepth 4 -name 'BTAudioHALPlugin*'`: START is depth 0, symlinks are not followed
     fn find_bt(&self, p: &str, depth: u32, out: &mut Vec<String>) {
         let key = self.t.resolve(p, false);
-        if std::fs::symlink_metadata(self.t.host(&key)).is_err() {
+        if !self.t.key_exists(&key) {
             return;
         }
         if basename(&key).starts_with("BTAudioHALPlugin") {
             out.push(key.clone());
         }
-        let is_dir = std::fs::symlink_metadata(self.t.host(&key)).map(|m| m.is_dir()).unwrap_or(false);
-        if is_dir && depth < 4 {
+        if self.t.key_dir(&key) && depth < 4 {
             for n in self.t.list(&key) {
                 self.find_bt(&join(&key, &n), depth + 1, out);
             }

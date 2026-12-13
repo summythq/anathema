@@ -133,6 +133,7 @@ dependencies = [
 name = "anathema-rootapply"
 version = "0.1.0"
 dependencies = [
+ "anathema-vtree",
  "anyhow",
  "getrandom 0.2.17",
  "plist",
@@ -157,6 +158,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
 ]
+
+[[package]]
+name = "anathema-vtree"
+version = "0.1.0"
 
 [[package]]
 name = "anathema-xboot"

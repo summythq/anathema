@@ -1,0 +1,13 @@
+[package]
+name = "anathema-vtree"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "A macOS root as a tree of entries (path, kind, mode, owner, data source) behind a small fs-like trait, on disk or in memory"
+
+[lib]
+name = "anathema_vtree"
+path = "src/lib.rs"
+
+[dependencies]

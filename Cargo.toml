@@ -7,6 +7,7 @@ members = [
     "crates/anathema-rootapply",
     "crates/anathema-setup",
     "crates/anathema-test",
+    "crates/anathema-vtree",
     "crates/anathema-xboot",
 ]
 # the UEFI loader only builds for x86_64-unknown-uefi; plain `cargo test` / `cargo build` use
