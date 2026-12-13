@@ -109,6 +109,42 @@ fn main() {
         run_gui();
         return;
     }
+    if args[0] == "write-image" {
+        let image = std::path::PathBuf::from(args.get(1).cloned().unwrap_or_default());
+        let num: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(u32::MAX);
+        if !image.exists() || num == u32::MAX {
+            eprintln!("usage: write-image <image> <physical-drive-number>");
+            std::process::exit(2);
+        }
+        eprintln!("writing {} to PhysicalDrive{num} ...", image.display());
+        let mut last = 0u64;
+        if let Err(e) = writestick::write_image(&image, num, |d, t| {
+            if d - last >= (2u64 << 30) || d == t {
+                eprintln!("  write  {:.1}/{:.1} GB", d as f64 / 1e9, t as f64 / 1e9);
+                last = d;
+            }
+        }) {
+            eprintln!("WRITE FAILED: {e}");
+            std::process::exit(1);
+        }
+        eprintln!("verifying ...");
+        last = 0;
+        match writestick::verify_image(&image, num, |d, t| {
+            if d - last >= (2u64 << 30) || d == t {
+                eprintln!("  verify {:.1}/{:.1} GB", d as f64 / 1e9, t as f64 / 1e9);
+                last = d;
+            }
+        }) {
+            Ok(()) => {
+                eprintln!("OK: written and verified");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("VERIFY FAILED: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let argref: Vec<&str> = args.iter().map(String::as_str).collect();
     let password = std::env::var("ANATHEMA_PW").ok();
     match core::run(&core_path, &argref, password.as_deref(), render) {

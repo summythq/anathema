@@ -26,15 +26,67 @@ pub fn verify_target(sel: &DiskInfo, allow_fixed: bool) -> Result<u32, String> {
 }
 
 #[cfg(windows)]
-fn set_offline(num: u32, offline: bool) -> Result<(), String> {
-    let v = if offline { "$true" } else { "$false" };
-    let out = crate::platform::powershell(&format!(
-        "try {{ Set-Disk -Number {num} -IsReadOnly $false -ErrorAction SilentlyContinue; Set-Disk -Number {num} -IsOffline {v} -ErrorAction Stop; 'ok' }} catch {{ \"err: $($_.Exception.Message)\" }}"
-    ));
-    if out.trim() == "ok" {
-        Ok(())
-    } else {
-        Err(format!("could not take disk {num} offline: {}", out.trim()))
+mod win {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Ioctl::{FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    pub struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn open(path: &str) -> Option<Handle> {
+        let h = unsafe {
+            CreateFileW(
+                wide(path).as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ptr::null(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Handle(h))
+        }
+    }
+
+    fn fsctl(h: &Handle, code: u32) -> bool {
+        let mut ret = 0u32;
+        unsafe { DeviceIoControl(h.0, code, ptr::null(), 0, ptr::null_mut(), 0, &mut ret, ptr::null_mut()) != 0 }
+    }
+
+    /// Lock + dismount every lettered volume on the disk. Keep the returned handles alive for the
+    /// whole raw write: dropping them unlocks and Windows remounts. Works on removable media, which
+    /// `Set-Disk -IsOffline` refuses.
+    pub fn lock_disk_volumes(num: u32) -> Vec<Handle> {
+        let letters = crate::platform::powershell(&format!(
+            "Get-Partition -DiskNumber {num} -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object {{ $_.DriveLetter }}"
+        ));
+        let mut handles = Vec::new();
+        for l in letters.split_whitespace() {
+            if l.len() != 1 {
+                continue;
+            }
+            if let Some(h) = open(&format!("\\\\.\\{l}:")) {
+                fsctl(&h, FSCTL_LOCK_VOLUME);
+                fsctl(&h, FSCTL_DISMOUNT_VOLUME);
+                handles.push(h);
+            }
+        }
+        handles
     }
 }
 
@@ -45,7 +97,7 @@ pub fn write_image(image: &Path, num: u32, mut on_progress: impl FnMut(u64, u64)
     use std::io::{Read, Write};
     use std::os::windows::fs::OpenOptionsExt;
     let total = std::fs::metadata(image).map_err(|e| e.to_string())?.len();
-    set_offline(num, true)?;
+    let locks = win::lock_disk_volumes(num);
     let res = (|| -> Result<(), String> {
         let mut src = std::fs::File::open(image).map_err(|e| format!("open image: {e}"))?;
         let mut dst = std::fs::OpenOptions::new()
@@ -74,7 +126,7 @@ pub fn write_image(image: &Path, num: u32, mut on_progress: impl FnMut(u64, u64)
         dst.sync_all().ok();
         Ok(())
     })();
-    set_offline(num, false).ok();
+    drop(locks);
     res
 }
 
@@ -83,7 +135,7 @@ pub fn write_image(image: &Path, num: u32, mut on_progress: impl FnMut(u64, u64)
 pub fn verify_image(image: &Path, num: u32, mut on_progress: impl FnMut(u64, u64)) -> Result<(), String> {
     use std::io::Read;
     let total = std::fs::metadata(image).map_err(|e| e.to_string())?.len();
-    set_offline(num, true)?;
+    let locks = win::lock_disk_volumes(num);
     let res = (|| -> Result<(), String> {
         let mut src = std::fs::File::open(image).map_err(|e| e.to_string())?;
         let mut dst = std::fs::File::open(format!(r"\\.\PhysicalDrive{num}")).map_err(|e| format!("open drive: {e}"))?;
@@ -105,7 +157,7 @@ pub fn verify_image(image: &Path, num: u32, mut on_progress: impl FnMut(u64, u64
         }
         Ok(())
     })();
-    set_offline(num, false).ok();
+    drop(locks);
     res
 }
 
