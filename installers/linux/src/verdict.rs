@@ -47,9 +47,24 @@ pub fn display(pv: &PartVerdict) -> (Verdict, String) {
 pub fn for_check(c: &Compat, ev: &Value) -> Option<PartVerdict> {
     let item = ev.get("item")?.as_str()?;
     let name = ev.get("name")?.as_str()?;
+    if item == "cpu" {
+        let (vendor, family, model) = host_cpu()?;
+        return Some(c.verdict(&Detected::Cpu { vendor, family, model, name: Some(name.to_string()) }));
+    }
     let (vendor, device) = bracket_id(name)?;
     let d = Detected::Pci { vendor, device, subsys: None, class: item_class(item).map(String::from), name: Some(name.to_string()) };
     Some(c.verdict(&d))
+}
+
+/// Vendor, family and model of the first logical cpu, as /proc/cpuinfo has them.
+/// The mock run reports the Haswell the canned check events describe, so pictures do not depend on the machine.
+fn host_cpu() -> Option<(String, u32, u32)> {
+    if std::env::var_os("ANATHEMA_MOCK_SCENARIO").is_some() {
+        return Some(("GenuineIntel".into(), 6, 60));
+    }
+    let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    let field = |k: &str| info.lines().find(|l| l.starts_with(k)).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string());
+    Some((field("vendor_id")?, field("cpu family")?.parse().ok()?, field("model")?.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -69,6 +84,6 @@ mod tests {
         let c = load();
         let v = for_check(&c, &json!({"event": "check", "item": "network", "name": "Intel I217-LM [8086:153a]"})).unwrap();
         assert_eq!(v.kext.as_deref(), Some("net.summyt.anathema.gbe"));
-        assert!(for_check(&c, &json!({"event": "check", "item": "cpu", "name": "Intel(R) Core(TM) i5"})).is_none());
+        assert!(for_check(&c, &json!({"event": "check", "item": "memory", "name": "15.9 GB"})).is_none());
     }
 }
