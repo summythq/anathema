@@ -31,7 +31,7 @@ enum Snapshots {
             m = model(); await m.loadCompat(); await m.runCheck()
             made.append(("02-check", .check, m, size))
             // The real window scrolls here: this one is tall enough to show everything.
-            made.append(("02-check-full", .check, m, CGSize(width: 880, height: 1010)))
+            made.append(("02-check-full", .check, m, CGSize(width: 880, height: 1500)))
 
             m = model(); await m.loadLicense()
             made.append(("03-license", .license, m, size))

@@ -56,8 +56,8 @@ struct PartRow: View {
         HStack(alignment: .top, spacing: 12) {
             Text(Texts.partTitle(row.item)).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading).padding(.top, 3)
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.name).voice(20)
-                if !row.detail.isEmpty { Text(row.detail).voice(17, color: Theme.ink2) }
+                Text(row.name).voice(20).fixedSize(horizontal: false, vertical: true)
+                if !row.detail.isEmpty { Text(row.detail).voice(17, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 8)
             VerdictChip(verdict: row.verdict)
