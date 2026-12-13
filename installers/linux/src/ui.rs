@@ -3,6 +3,7 @@
 
 use crate::backend::{self, Dirs, Job, Msg, Outcome};
 use crate::failures::{self, Act, UserFail};
+use crate::update::{self, AvailableUpdate};
 use crate::verdict;
 use crate::widgets::*;
 use anathema_hwdb::{compat, Compat, MachineInfo, PartVerdict};
@@ -99,6 +100,16 @@ enum Run {
     AdminRefused,
     Failed(UserFail),
     Finished,
+}
+
+/// The self-update banner's state.
+#[derive(Default)]
+struct Upd {
+    available: Option<AvailableUpdate>,
+    later: bool,
+    working: bool,
+    opened_page: bool,
+    checks: u32,
 }
 
 #[derive(Default)]
@@ -276,6 +287,11 @@ pub struct Ui {
     title: gtk::Label,
     body: gtk::Box,
     foot_left: gtk::Box,
+    banner: gtk::Box,
+    version: gtk::Label,
+    upd: RefCell<Upd>,
+    checker: Option<update::Checker>,
+    mock_update_fail: bool,
     back: gtk::Button,
     next: gtk::Button,
     cancel: gtk::Button,
@@ -377,7 +393,7 @@ fn field(label: &str, entry: &impl IsA<gtk::Widget>) -> gtk::Box {
     b
 }
 
-pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
+pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>, mock_update: Option<bool>) {
     let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(880).default_height(640).build();
     win.add_css_class("anathema");
     let ui = Rc::new(Ui {
@@ -387,6 +403,16 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
         title: gtk::Label::new(None),
         body: vbox(0),
         foot_left: hbox(0),
+        banner: hbox(12),
+        version: text(&format!("Anathema {}", env!("CARGO_PKG_VERSION")), Face::Sys, 12.0, false, INK3),
+        upd: RefCell::new(Upd::default()),
+        // a mock run never touches the network unless --mock-update asks for the canned release
+        checker: match (mock, mock_update) {
+            (_, Some(_)) => Some(update::mock::checker()),
+            (true, None) => None,
+            (false, None) => Some(update::Checker::new(env!("CARGO_PKG_VERSION"), update::BundleInfo::built(), update::curl_get(), update::default_cache_file())),
+        },
+        mock_update_fail: mock_update == Some(true),
         back: btn("Back", false),
         next: btn("Next", true),
         cancel: btn("Cancel", false),
@@ -409,6 +435,7 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
     ui.wire();
     ui.refresh();
     ui.ensure_check();
+    ui.check_for_update();
     win.present();
     if let Some(dir) = shots {
         crate::shots::run(ui.clone(), dir);
@@ -441,7 +468,10 @@ impl Ui {
         footer.set_size_request(-1, 56);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        for w in [self.foot_left.upcast_ref::<gtk::Widget>(), spacer.upcast_ref(), self.back.upcast_ref(), self.next.upcast_ref()] {
+        self.version.set_valign(gtk::Align::Center);
+        self.version.set_margin_end(10);
+        self.version.set_wrap(false);
+        for w in [self.version.upcast_ref::<gtk::Widget>(), self.foot_left.upcast_ref::<gtk::Widget>(), spacer.upcast_ref(), self.back.upcast_ref(), self.next.upcast_ref()] {
             footer.append(w);
         }
         self.back.set_valign(gtk::Align::Center);
@@ -462,6 +492,11 @@ impl Ui {
         let right = vbox(0);
         right.set_hexpand(true);
         right.append(&self.head);
+        self.banner.add_css_class("banner");
+        self.banner.set_visible(false);
+        self.banner.set_margin_end(4);
+        self.banner.set_margin_bottom(12);
+        right.append(&self.banner);
         right.append(&window);
 
         self.sidebar.set_size_request(150, -1);
@@ -891,7 +926,12 @@ impl Ui {
     pub fn go(self: &Rc<Self>, i: usize) {
         self.st.borrow_mut().screen = i;
         match i {
-            CHECK | WELCOME => self.ensure_check(),
+            CHECK | WELCOME => {
+                self.ensure_check();
+                if i == WELCOME {
+                    self.check_for_update();
+                }
+            }
             LICENSE => {
                 if !matches!(self.st.borrow().license, Some(Lic::Ready(_)) | Some(Lic::Loading)) {
                     self.load_license();
@@ -1029,6 +1069,143 @@ impl Ui {
         if cur == BUILD && build == Run::Running {
             self.foot_left.append(&self.cancel);
         }
+        self.refresh_update();
+    }
+
+    // ------------------------------------------------------------ installer updates
+
+    fn busy(&self) -> bool {
+        let s = self.st.borrow();
+        s.run(false) == Run::Running || matches!(s.run(true), Run::Running | Run::WaitingAdmin)
+    }
+
+    /// At most two checks per launch (start, and the Welcome screen once more). Every problem is silent.
+    fn check_for_update(self: &Rc<Self>) {
+        let Some(checker) = self.checker.clone() else { return };
+        {
+            let mut u = self.upd.borrow_mut();
+            if u.checks >= 2 || u.available.is_some() {
+                return;
+            }
+            u.checks += 1;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(checker.check());
+        });
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(Some(found)) = rx.recv().await {
+                ui.upd.borrow_mut().available = Some(found);
+                ui.refresh_update();
+            }
+        });
+    }
+
+    fn refresh_update(self: &Rc<Self>) {
+        let (avail, later, working, opened) = {
+            let u = self.upd.borrow();
+            (u.available.is_some(), u.later, u.working, u.opened_page)
+        };
+        // held back while a build or a write runs; an update already under way keeps its message
+        let show = update::show_banner(avail, later, self.busy()) || ((working || opened) && avail && !later);
+        self.banner.set_visible(show);
+        if !show {
+            return;
+        }
+        clear(&self.banner);
+        let msg = if working {
+            "Updating\u{2026} Anathema will restart."
+        } else if opened {
+            "This update could not be installed here. The download page is open in your browser."
+        } else {
+            "A new version of Anathema is available."
+        };
+        let l = sys(msg, 14.0, true);
+        l.set_hexpand(true);
+        l.set_valign(gtk::Align::Center);
+        self.banner.append(&l);
+        if !working && !opened {
+            let go = btn("Update", false);
+            let u = self.clone();
+            go.connect_clicked(move |_| u.start_update());
+            self.banner.append(&go);
+        }
+        if !working {
+            let later_b = btn("Later", false);
+            let u = self.clone();
+            later_b.connect_clicked(move |_| {
+                u.upd.borrow_mut().later = true;
+                u.refresh_update();
+            });
+            self.banner.append(&later_b);
+        }
+    }
+
+    fn start_update(self: &Rc<Self>) {
+        let Some(found) = self.upd.borrow().available.clone() else { return };
+        if !update::can_start(self.busy(), self.upd.borrow().working) {
+            return;
+        }
+        self.upd.borrow_mut().working = true;
+        self.refresh_update();
+        let open_page = |ui: &Rc<Ui>, page: &str| {
+            gtk::UriLauncher::new(page).launch(Some(&ui.win), gtk::gio::Cancellable::NONE, |_| {});
+            let mut u = ui.upd.borrow_mut();
+            u.working = false;
+            u.opened_page = true;
+            drop(u);
+            ui.refresh_update();
+        };
+        if self.checker.is_some() && self.mock && !self.shots && !self.mock_update_fail {
+            // --mock-update: show the working state, then behave as if the restart happened
+            let ui = self.clone();
+            Ui::delay(move || {
+                let mut u = ui.upd.borrow_mut();
+                u.working = false;
+                u.available = None;
+                drop(u);
+                ui.refresh_update();
+            }, 1500);
+            return;
+        }
+        if self.mock_update_fail {
+            let (ui, page) = (self.clone(), found.page.clone());
+            Ui::delay(move || open_page(&ui, &page), 800);
+            return;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        let f2 = found.clone();
+        std::thread::spawn(move || {
+            let out = match update::Installer::target() {
+                Some(t) => update::Installer::real().install(&f2, &t),
+                None => update::Outcome::OpenPage(f2.page.clone(), "the program's own file was not found".into()),
+            };
+            let _ = tx.send_blocking(out);
+        });
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            match rx.recv().await {
+                Ok(update::Outcome::Relaunch(path)) => {
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    let started = std::process::Command::new(&path).args(args).spawn().is_ok();
+                    if started {
+                        if let Some(app) = ui.win.application() {
+                            app.quit();
+                        }
+                        std::process::exit(0);
+                    }
+                    open_page(&ui, &found.page);
+                }
+                Ok(update::Outcome::OpenPage(page, _why)) => open_page(&ui, &page),
+                Err(_) => open_page(&ui, &found.page),
+            }
+        });
+    }
+
+    pub fn shots_update(self: &Rc<Self>) {
+        self.upd.borrow_mut().available = update::mock::checker().check();
+        self.refresh_update();
     }
 
     // ------------------------------------------------------------ screens
@@ -1480,6 +1657,8 @@ impl Ui {
     pub fn shots_reset(self: &Rc<Self>) {
         self.gen.set(self.gen.get() + 1);
         *self.st.borrow_mut() = State::default();
+        *self.upd.borrow_mut() = Upd::default();
+        self.banner.set_visible(false);
         self.user.set_text("");
         self.typed.set_text("");
         self.pass.set_text("");

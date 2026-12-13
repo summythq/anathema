@@ -10,6 +10,7 @@ mod fonts;
 mod mock;
 mod shots;
 mod ui;
+mod update;
 mod widgets;
 mod verdict;
 
@@ -24,18 +25,26 @@ fn main() -> glib::ExitCode {
     let prog = args.remove(0);
     let mock = take_flag(&mut args, "--mock");
     let shots = take_value(&mut args, "--shots");
+    // --mock-update replays a canned newer release; --mock-update=fail makes the update itself fail
+    let mock_update = if take_flag(&mut args, "--mock-update=fail") {
+        Some(true)
+    } else if take_flag(&mut args, "--mock-update") {
+        Some(false)
+    } else {
+        None
+    };
     if shots.is_some() && !mock {
         eprintln!("--shots only works with --mock: it must not touch real disks");
         return glib::ExitCode::from(2);
     }
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("usage: anathema-installer [--mock [--shots DIR]]");
+        println!("usage: anathema-installer [--mock [--shots DIR]] [--mock-update[=fail]]");
         return glib::ExitCode::SUCCESS;
     }
     fonts::register();
     let app = gtk::Application::builder().application_id("net.summyt.anathema.installer").flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_startup(|_| load_css());
-    app.connect_activate(move |app| ui::build(app, mock, shots.clone()));
+    app.connect_activate(move |app| ui::build(app, mock, shots.clone(), mock_update));
     let code = app.run_with_args(&[prog]);
     fonts::cleanup();
     code

@@ -17,7 +17,7 @@ const fn sc(name: &'static str, scenario: &'static str, speed: &'static str, scr
     Scene { name, scenario, speed, screen, settle }
 }
 
-const SCENES: [Scene; 15] = [
+const SCENES: [Scene; 16] = [
     sc("01-welcome", "ok", "0.6", 0, 1600),
     sc("02-check", "ok", "0.6", 1, 1600),
     sc("03-license", "ok", "0.6", 2, 1300),
@@ -33,6 +33,7 @@ const SCENES: [Scene; 15] = [
     sc("13-write-admin-refused", "admin", "0.1", 7, 1800),
     sc("14-license-error", "fetch-network", "0.1", 2, 1500),
     sc("15-build-error", "build-error", "0.1", 4, 4500),
+    sc("16-update-banner", "ok", "0.6", 0, 1600),
 ];
 
 pub fn run(ui: Rc<Ui>, dir: String) {
@@ -64,6 +65,9 @@ fn step(ui: Rc<Ui>, dir: String, i: usize) {
         _ => {}
     }
     ui.go(s.screen);
+    if s.name == "16-update-banner" {
+        ui.shots_update();
+    }
     if s.screen == 5 && s.scenario == "ok" {
         let u = ui.clone();
         Ui::delay(move || {

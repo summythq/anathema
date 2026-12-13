@@ -83,3 +83,5 @@ checkbutton:focus-visible check { box-shadow: 0 0 0 2px #D7191F; }
 
 expander.details title { padding: 2px 0; }
 expander.details title arrow { color: #111111; min-width: 14px; min-height: 14px; }
+
+.banner { background-color: #FFFFFF; border: 2px solid #111111; box-shadow: 4px 4px 0 #111111; padding: 0 14px; }
