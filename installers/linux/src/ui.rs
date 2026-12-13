@@ -1053,15 +1053,9 @@ impl Ui {
             row.append(&voice(&t, 20.0));
             list.append(&row);
         }
-        let faq = gtk::Button::with_label("Read the FAQ");
-        faq.add_css_class("plain-link");
-        faq.set_halign(gtk::Align::Start);
-        let win = self.win.clone();
-        faq.connect_clicked(move |_| gtk::UriLauncher::new(FAQ).launch(Some(&win), gtk::gio::Cancellable::NONE, |_| {}));
         let head = sys("What does not work yet", 14.0, true);
         head.set_margin_top(4);
         self.page(vec![voice(WELCOME_TEXT, 23.0).upcast(), head.upcast(), list.upcast()])
-        // the FAQ link returns when a FAQ URL exists
     }
 
     fn page_check(self: &Rc<Self>) -> gtk::Box {
