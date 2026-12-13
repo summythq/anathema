@@ -227,7 +227,7 @@ impl ActView {
                 }
             }
             Some("log") => st.logs.push(s("text")),
-            Some("warn") => st.warnings.push(s("text")),
+            Some("warn") => st.logs.push(format!("warning: {}", s("text"))),
             _ => return,
         }
         drop(st);
@@ -260,9 +260,6 @@ impl ActView {
         }
         while let Some(c) = self.warn.first_child() {
             self.warn.remove(&c);
-        }
-        if let Some(w) = st.warnings.last() {
-            self.warn.append(&hazard(&[voice(w, 17.0).upcast_ref()]));
         }
         self.logbox.set_visible(!st.logs.is_empty());
         let tail: Vec<&str> = st.logs.iter().rev().take(4).map(|s| s.as_str()).collect::<Vec<_>>().into_iter().rev().collect();
@@ -1289,7 +1286,10 @@ impl Ui {
             })),
         }
         b.append(&self.build_act.root);
-        b
+        b.set_margin_end(10);
+        let o = vbox(0);
+        o.append(&scroll(&b));
+        o
     }
 
     fn page_stick(self: &Rc<Self>) -> gtk::Box {
@@ -1409,7 +1409,10 @@ impl Ui {
             Run::Idle => {}
         }
         b.append(&self.write_act.root);
-        b
+        b.set_margin_end(10);
+        let o = vbox(0);
+        o.append(&scroll(&b));
+        o
     }
 
     fn page_done(self: &Rc<Self>) -> gtk::Box {
