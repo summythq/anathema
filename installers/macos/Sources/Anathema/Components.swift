@@ -152,14 +152,7 @@ struct SysButton: View {
 struct VerdictChip: View {
     var verdict: Verdict
 
-    var label: String {
-        switch verdict {
-        case .works: return "works"
-        case .partly: return "partly"
-        case .notYet: return "not yet"
-        case .unknown: return "unknown"
-        }
-    }
+    var label: String { verdict.label }
 
     var body: some View {
         Text(label)
@@ -177,7 +170,7 @@ struct VerdictChip: View {
         case .works: return Theme.signalInk
         case .partly: return Theme.ink
         case .notYet: return Theme.noInk
-        case .unknown: return Theme.ink2
+        case .unknown, .untested: return Theme.ink2
         }
     }
 
@@ -188,7 +181,7 @@ struct VerdictChip: View {
         case .works: Theme.signal
         case .partly: Hatch(lean: .backslash, period: 6, band: 3, stripe: Theme.hatch, gap: Theme.white)
         case .notYet: Theme.no
-        case .unknown: Theme.rule
+        case .unknown, .untested: Theme.rule
         }
     }
 }

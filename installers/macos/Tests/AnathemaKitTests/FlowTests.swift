@@ -15,9 +15,9 @@ final class FlowTests: XCTestCase {
         var c = FlowContext()
         XCTAssertFalse(Flow.canAdvance(from: .check, c), "blocked while the check runs")
         c.checkFinished = true
-        c.checkResults = MockData.checks(bad: false)
+        c.checkRows = EventStatusVerdicts().rows(for: MockData.checks(bad: false))
         XCTAssertTrue(Flow.canAdvance(from: .check, c))
-        c.checkResults = MockData.checks(bad: true)
+        c.checkRows = EventStatusVerdicts().rows(for: MockData.checks(bad: true))
         XCTAssertFalse(Flow.canAdvance(from: .check, c))
         c.skipCheck = true
         XCTAssertTrue(Flow.canAdvance(from: .check, c))

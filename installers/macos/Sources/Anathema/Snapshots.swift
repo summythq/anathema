@@ -9,7 +9,8 @@ enum Snapshots {
 
     static func model(_ scenario: MockScenario = .ok) -> InstallerModel {
         InstallerModel(backend: MockCore(scenario: scenario, speed: 0),
-                       compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil))
+                       compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
+                       host: MockData.hostCPU)
     }
 
     static func account(_ m: InstallerModel) {
@@ -27,7 +28,7 @@ enum Snapshots {
             await m.runWelcomeCheck(); await m.loadCompat()
             made.append(("01-welcome", .welcome, m, size))
 
-            m = model(); await m.runCheck(); await m.loadCompat()
+            m = model(); await m.loadCompat(); await m.runCheck()
             made.append(("02-check", .check, m, size))
             // The real window scrolls here: this one is tall enough to show everything.
             made.append(("02-check-full", .check, m, CGSize(width: 880, height: 1010)))
@@ -63,7 +64,7 @@ enum Snapshots {
             made.append(("09-done", .done, m, size))
 
             // extra states
-            m = model(.badHardware); await m.runCheck()
+            m = model(.badHardware); await m.loadCompat(); await m.runCheck()
             made.append(("10-check-bad-hardware", .check, m, size))
 
             m = model(.noDisks); await m.loadDisks()

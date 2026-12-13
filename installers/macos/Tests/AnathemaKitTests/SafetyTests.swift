@@ -54,11 +54,12 @@ final class SafetyTests: XCTestCase {
 
     func testCheckBlocking() {
         func r(_ item: String, _ s: CheckStatus) -> CheckResult { .init(item: item, name: "n", status: s, detail: "") }
-        XCTAssertTrue(Safety.checkBlocksNext([r("cpu", .unsupported)]))
-        XCTAssertTrue(Safety.checkBlocksNext([r("ram", .supported), r("firmware", .unsupported)]))
-        XCTAssertFalse(Safety.checkBlocksNext([r("secure-boot", .partial), r("network", .unsupported), r("audio", .unsupported)]))
-        XCTAssertFalse(Safety.checkBlocksNext(MockData.checks(bad: false)))
-        XCTAssertTrue(Safety.checkBlocksNext(MockData.checks(bad: true)))
+        func blocks(_ list: [CheckResult]) -> Bool { Safety.checkBlocksNext(EventStatusVerdicts().rows(for: list)) }
+        XCTAssertTrue(blocks([r("cpu", .unsupported)]))
+        XCTAssertTrue(blocks([r("ram", .supported), r("firmware", .unsupported)]))
+        XCTAssertFalse(blocks([r("secure-boot", .partial), r("network", .unsupported), r("audio", .unsupported)]))
+        XCTAssertFalse(blocks(MockData.checks(bad: false)))
+        XCTAssertTrue(blocks(MockData.checks(bad: true)))
         XCTAssertTrue(Safety.storageUnsupported([r("storage", .unsupported)]))
     }
 

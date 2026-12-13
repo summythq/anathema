@@ -1,7 +1,8 @@
 import Foundation
 
+/// How a part looks to the user. `untested` shares the grey style with `unknown` but says so in words.
 public enum Verdict: String, Sendable {
-    case works, partly, notYet, unknown
+    case works, partly, untested, notYet, unknown
 
     public init(_ s: CheckStatus) {
         switch s {
@@ -11,38 +12,147 @@ public enum Verdict: String, Sendable {
         case .unknown: self = .unknown
         }
     }
+
+    public init(_ v: HwVerdict) {
+        switch v {
+        case .supported: self = .works
+        case .partial: self = .partly
+        case .untested: self = .untested
+        case .unsupported: self = .notYet
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .works: return "works"
+        case .partly: return "partly"
+        case .untested: return "untested"
+        case .notYet: return "not yet"
+        case .unknown: return "unknown"
+        }
+    }
 }
 
-/// TODO: the real check comes from anathema-hwdb and will replace `EventStatusVerdicts`. Keep this protocol small.
+/// One row of the Check screen.
+public struct CheckRow: Equatable, Sendable {
+    public var item: String
+    public var name: String
+    public var detail: String
+    public var verdict: Verdict
+    /// The part as the hardware database judged it. Nil when the row shows the core's own status.
+    public var part: PartVerdict?
+}
+
 public protocol HardwareVerdicts {
-    func verdict(for part: CheckResult) -> Verdict
+    func rows(for checks: [CheckResult]) -> [CheckRow]
 }
 
-/// For now the verdict is the status the core's own `check` event carries.
+extension HardwareVerdicts {
+    /// What "Add my hardware" reports: only database verdicts, the cpu first.
+    public func parts(for checks: [CheckResult]) -> [PartVerdict] {
+        let all = rows(for: checks).compactMap(\.part)
+        return all.filter { $0.kind == .cpu } + all.filter { $0.kind != .cpu }
+    }
+}
+
+/// The core's own status and detail, used before the database is loaded and for rows it does not cover.
 public struct EventStatusVerdicts: HardwareVerdicts {
     public init() {}
-    public func verdict(for part: CheckResult) -> Verdict { Verdict(part.status) }
+    public func rows(for checks: [CheckResult]) -> [CheckRow] { checks.map(Self.row) }
+
+    static func row(_ c: CheckResult) -> CheckRow {
+        CheckRow(item: c.item, name: c.name, detail: c.detail, verdict: Verdict(c.status), part: nil)
+    }
 }
 
-public struct CompatData: Decodable, Equatable, Sendable {
-    public var source: String?
-    public var notWorking: [String]
+public struct HostCPUInfo: Equatable, Sendable {
+    public var vendor: String
+    public var family: Int
+    public var model: Int
+    public init(vendor: String, family: Int, model: Int) { self.vendor = vendor; self.family = family; self.model = model }
+}
 
-    enum CodingKeys: String, CodingKey { case source; case notWorking = "not_working" }
+public protocol HostCPU {
+    func read() -> HostCPUInfo?
+}
 
-    public init(source: String?, notWorking: [String]) { self.source = source; self.notWorking = notWorking }
+public struct FixedHostCPU: HostCPU {
+    public var info: HostCPUInfo?
+    public init(_ info: HostCPUInfo?) { self.info = info }
+    public func read() -> HostCPUInfo? { info }
+}
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        source = try c.decodeIfPresent(String.self, forKey: .source)
-        notWorking = try c.decodeIfPresent([String].self, forKey: .notWorking) ?? []
+/// machdep.cpu.vendor, family and model. Nil where they do not exist (Apple silicon).
+public struct SysctlHostCPU: HostCPU {
+    public init() {}
+
+    public func read() -> HostCPUInfo? {
+        guard let vendor = Self.string("machdep.cpu.vendor"), let family = Self.int("machdep.cpu.family"),
+              let model = Self.int("machdep.cpu.model") else { return nil }
+        return HostCPUInfo(vendor: vendor, family: family, model: model)
     }
+
+    static func string(_ name: String) -> String? {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+        return String(cString: buf)
+    }
+
+    static func int(_ name: String) -> Int? {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+        return Int(value)
+    }
+}
+
+/// Verdicts from compat.json. The check events carry no class code, so each kind of part gets a coarse class prefix.
+public struct HwdbVerdicts: HardwareVerdicts {
+    public var compat: Compat
+    public var host: HostCPU
+
+    public init(compat: Compat, host: HostCPU) { self.compat = compat; self.host = host }
+
+    public static let classPrefix = ["storage": "01", "network": "02", "gpu": "03", "audio": "0403", "usb": "0c03"]
+
+    private static let idRegex = try! NSRegularExpression(pattern: "[0-9a-fA-F]{4}:[0-9a-fA-F]{4}")
+
+    /// The last vvvv:dddd in a name: "Intel I217-LM [8086:153a]" or just "8086:153a".
+    public static func pciID(in name: String) -> (vendor: UInt16, device: UInt16)? {
+        let ns = name as NSString
+        guard let m = idRegex.matches(in: name, range: NSRange(location: 0, length: ns.length)).last else { return nil }
+        let parts = ns.substring(with: m.range).split(separator: ":")
+        guard parts.count == 2, let v = UInt16(parts[0], radix: 16), let d = UInt16(parts[1], radix: 16) else { return nil }
+        return (v, d)
+    }
+
+    public func rows(for checks: [CheckResult]) -> [CheckRow] {
+        checks.map { c in
+            let detected: Detected?
+            if c.item == "cpu" {
+                detected = host.read().map { .cpu(vendor: $0.vendor, family: $0.family, model: $0.model, name: c.name) }
+            } else if let prefix = Self.classPrefix[c.item], let id = Self.pciID(in: c.name) {
+                detected = .pci(vendor: id.vendor, device: id.device, subsys: nil, cls: prefix, name: c.name)
+            } else {
+                detected = nil
+            }
+            guard let detected else { return EventStatusVerdicts.row(c) }
+            let p = compat.verdict(detected)
+            return CheckRow(item: c.item, name: c.name, detail: p.note, verdict: Verdict(p.verdict), part: p)
+        }
+    }
+}
+
+/// The one place the database URL lives. It is the hwdb PR #5 branch for now:
+/// after the merge it becomes https://raw.githubusercontent.com/summythq/anathema-hwdb/main/data/compat.json
+public enum CompatSource {
+    public static let url = URL(string: "https://raw.githubusercontent.com/summythq/anathema-hwdb/agent/hwdb-rust/data/compat.json")!
 }
 
 /// Online copy first (short timeout, the last good one is cached), then the cache, then the copy in the app.
 public struct CompatProvider: Sendable {
-    public static let remoteURL = URL(string: "https://raw.githubusercontent.com/summythq/anathema/main/crates/anathema-core/data/compat.json")!
-
     public var fetch: @Sendable (URL) async throws -> Data
     public var cacheFile: URL?
     public var bundledFile: URL?
@@ -77,8 +187,14 @@ public struct CompatProvider: Sendable {
         return found ? Bundle.module.url(forResource: "compat", withExtension: "json") : nil
     }
 
-    public func load() async -> CompatData? {
-        if let data = try? await fetch(Self.remoteURL), let parsed = try? JSONDecoder().decode(CompatData.self, from: data) {
+    /// Only schema 1 is understood: anything else counts as unreadable.
+    static func parse(_ data: Data) -> Compat? {
+        guard let c = try? Compat.decode(data), c.meta.schema == 1 else { return nil }
+        return c
+    }
+
+    public func load() async -> Compat? {
+        if let data = try? await fetch(CompatSource.url), let parsed = Self.parse(data) {
             if let cacheFile {
                 try? FileManager.default.createDirectory(at: cacheFile.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? data.write(to: cacheFile)
@@ -86,9 +202,7 @@ public struct CompatProvider: Sendable {
             return parsed
         }
         for file in [cacheFile, bundledFile] {
-            if let file, let data = try? Data(contentsOf: file), let parsed = try? JSONDecoder().decode(CompatData.self, from: data) {
-                return parsed
-            }
+            if let file, let data = try? Data(contentsOf: file), let parsed = Self.parse(data) { return parsed }
         }
         return nil
     }

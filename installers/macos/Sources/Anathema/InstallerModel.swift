@@ -22,7 +22,7 @@ enum LicenseState: Equatable {
 final class InstallerModel: ObservableObject {
     let backend: CoreBackend
     let compatProvider: CompatProvider
-    let verdicts: HardwareVerdicts = EventStatusVerdicts()
+    let host: HostCPU
 
     @Published var screen: Screen = .welcome
 
@@ -33,7 +33,7 @@ final class InstallerModel: ObservableObject {
     @Published var checkFinished = false
     @Published var checkError: String?
     @Published var skipCheck = false
-    @Published var compat: CompatData?
+    @Published var compat: Compat?
 
     // license
     @Published var licenseText = ""
@@ -73,8 +73,9 @@ final class InstallerModel: ObservableObject {
 
     private var buildRun: CoreRun?
 
-    init(backend: CoreBackend, compatProvider: CompatProvider) {
+    init(backend: CoreBackend, compatProvider: CompatProvider, host: HostCPU = SysctlHostCPU()) {
         self.backend = backend
+        self.host = host
         self.compatProvider = compatProvider
         if !backend.isMock { backend.paths.ensureExists() }
     }
@@ -86,7 +87,7 @@ final class InstallerModel: ObservableObject {
     var context: FlowContext {
         var c = FlowContext()
         c.checkFinished = checkFinished
-        c.checkResults = checkResults
+        c.checkRows = checkRows
         c.skipCheck = skipCheck
         c.licenseLoaded = licenseState == .ready
         c.username = username; c.password = password; c.passwordAgain = passwordAgain
@@ -113,8 +114,13 @@ final class InstallerModel: ObservableObject {
             (CheckResult.partOrder.firstIndex(of: $0.item) ?? 99) < (CheckResult.partOrder.firstIndex(of: $1.item) ?? 99)
         }
     }
-    var shownLimitations: [String] { limitations.isEmpty ? (compat?.notWorking ?? []) : limitations }
-    var checkBlocked: Bool { checkFinished && Safety.checkBlocksNext(checkResults) }
+    var shownLimitations: [String] { limitations }
+    /// Verdicts from the hardware database once it is loaded, the core's own status until then.
+    var verdicts: HardwareVerdicts {
+        compat.map { HwdbVerdicts(compat: $0, host: host) } ?? EventStatusVerdicts()
+    }
+    var checkRows: [CheckRow] { verdicts.rows(for: orderedChecks) }
+    var checkBlocked: Bool { checkFinished && Safety.checkBlocksNext(checkRows) }
 
     var usernameProblem: String? { username.isEmpty ? nil : Safety.usernameProblem(username) }
     var passwordProblem: String? { password.isEmpty && passwordAgain.isEmpty ? nil : Safety.passwordProblem(password, again: passwordAgain) }
@@ -332,6 +338,7 @@ final class InstallerModel: ObservableObject {
     }
 
     func openAddHardware() {
-        NSWorkspace.shared.open(IssueURL.make(results: orderedChecks, version: AppInfo.version))
+        let url = Hwdb.issueURL(repo: Hwdb.repoURL, machine: MachineInfo(), parts: verdicts.parts(for: orderedChecks))
+        if let u = URL(string: url) { NSWorkspace.shared.open(u) }
     }
 }

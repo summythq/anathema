@@ -47,6 +47,9 @@ public enum MockData {
              partitions: [.init(id: "disk6s1", size: 8_000_000_000)], volumes: ["/Volumes/OLD"]),
     ]
 
+    /// The mock machine: an Intel Haswell (family 6, model 60), like the mock check's i5-4570.
+    public static let hostCPU = FixedHostCPU(HostCPUInfo(vendor: "GenuineIntel", family: 6, model: 60))
+
     public static let licenseText = MockLicense.text
 }
 

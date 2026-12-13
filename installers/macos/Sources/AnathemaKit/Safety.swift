@@ -57,8 +57,9 @@ public enum Safety {
 
     // MARK: check step
 
-    public static func checkBlocksNext(_ results: [CheckResult]) -> Bool {
-        results.contains { ($0.item == "cpu" || $0.item == "firmware") && $0.status == .unsupported }
+    /// The cpu or firmware row saying "not yet" blocks Next.
+    public static func checkBlocksNext(_ rows: [CheckRow]) -> Bool {
+        rows.contains { ($0.item == "cpu" || $0.item == "firmware") && $0.verdict == .notYet }
     }
 
     public static func storageUnsupported(_ results: [CheckResult]) -> Bool {

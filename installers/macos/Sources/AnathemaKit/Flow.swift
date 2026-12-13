@@ -24,7 +24,7 @@ public enum Screen: Int, CaseIterable, Sendable {
 /// Everything the Next button depends on, so the rules can be tested without UI.
 public struct FlowContext: Equatable, Sendable {
     public var checkFinished = false
-    public var checkResults: [CheckResult] = []
+    public var checkRows: [CheckRow] = []
     public var skipCheck = false
     public var licenseLoaded = false
     public var username = ""
@@ -53,7 +53,7 @@ public enum Flow {
             return true
         case .check:
             if c.skipCheck { return true }
-            return c.checkFinished && !Safety.checkBlocksNext(c.checkResults)
+            return c.checkFinished && !Safety.checkBlocksNext(c.checkRows)
         case .license:
             return c.licenseLoaded
         case .account:
