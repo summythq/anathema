@@ -39,6 +39,8 @@ pub struct App {
     confirm_text: String,
     agreed: bool,
     launched: bool,
+    native: Arc<Mutex<Option<Vec<crate::session::CheckItem>>>>,
+    detect_started: bool,
 }
 
 impl App {
@@ -58,7 +60,25 @@ impl App {
             confirm_text: String::new(),
             agreed: false,
             launched: false,
+            native: Arc::new(Mutex::new(None)),
+            detect_started: false,
         }
+    }
+
+    fn start_detect(&mut self, ctx: &egui::Context) {
+        if self.detect_started {
+            return;
+        }
+        self.detect_started = true;
+        let native = self.native.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let checks = crate::detect::checks();
+            if let Ok(mut n) = native.lock() {
+                *n = Some(checks);
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn running(&self) -> bool {
@@ -224,10 +244,7 @@ impl App {
             ui.add_space(4.0);
             ui.hyperlink_to("Read the FAQ", "https://github.com/summythq/anathema/blob/main/FAQ.md");
         });
-        if !self.launched {
-            self.launched = true;
-            self.spawn(ctx, vec!["check".into()], None);
-        }
+        self.start_detect(ctx);
         ui.add_space(26.0);
         ui.vertical_centered(|ui| {
             if accent_button(ui, "Begin", true).clicked() {
@@ -254,34 +271,44 @@ impl App {
     }
 
     fn check(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.finished().is_none() && !self.running() {
-            self.spawn(ctx, vec!["check".into()], None);
-        }
-        let s = self.shared.lock().unwrap();
-        ui.label("This PC:");
-        egui::Grid::new("checks").striped(true).show(ui, |ui| {
-            for c in &s.session.checks {
-                let color = match c.status.as_str() {
-                    "supported" => egui::Color32::LIGHT_GREEN,
-                    "partial" => egui::Color32::YELLOW,
-                    "unsupported" => egui::Color32::LIGHT_RED,
-                    _ => egui::Color32::GRAY,
-                };
-                ui.label(&c.item);
-                ui.label(&c.name);
-                ui.colored_label(color, &c.status);
-                ui.small(&c.detail);
-                ui.end_row();
+        self.start_detect(ctx);
+        ui.label(egui::RichText::new("This PC").size(16.0).strong());
+        ui.add_space(8.0);
+        let native = self.native.lock().unwrap().clone();
+        let blocks = match &native {
+            None => {
+                ui.add_space(6.0);
+                ui.label("Detecting this PC…");
+                false
             }
-        });
-        let blocks = s.session.check_blocks();
-        drop(s);
-        ui.separator();
+            Some(checks) => {
+                egui::Grid::new("checks").striped(true).num_columns(4).spacing([16.0, 7.0]).show(ui, |ui| {
+                    for c in checks {
+                        let color = match c.status.as_str() {
+                            "supported" => egui::Color32::from_rgb(120, 200, 120),
+                            "partial" => egui::Color32::from_rgb(222, 198, 90),
+                            "unsupported" => egui::Color32::from_rgb(210, 90, 90),
+                            _ => egui::Color32::from_rgb(140, 140, 146),
+                        };
+                        ui.label(egui::RichText::new(&c.item).color(egui::Color32::from_rgb(150, 150, 156)));
+                        ui.label(egui::RichText::new(&c.name).strong());
+                        ui.colored_label(color, &c.status);
+                        ui.label(egui::RichText::new(&c.detail).color(egui::Color32::from_rgb(150, 150, 156)).size(12.0));
+                        ui.end_row();
+                    }
+                });
+                crate::detect::blocks(checks)
+            }
+        };
+        ui.add_space(10.0);
+        red_rule(ui);
+        ui.add_space(10.0);
         ui.checkbox(&mut self.different_pc, "I'm building the stick for a different PC");
         let can_next = self.different_pc || !blocks;
         if blocks && !self.different_pc {
-            ui.colored_label(egui::Color32::LIGHT_RED, "This PC's CPU or firmware is unsupported.");
+            ui.colored_label(egui::Color32::from_rgb(210, 90, 90), "This PC's CPU or firmware is unsupported.");
         }
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Back").clicked() {
                 self.stage = Stage::Welcome;

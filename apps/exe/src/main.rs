@@ -2,7 +2,10 @@
 
 mod app;
 mod core;
+mod detect;
 mod events;
+mod hwdetect;
+mod platform;
 mod session;
 
 use events::Event;
