@@ -206,9 +206,10 @@ impl eframe::App for App {
 
 impl App {
     fn welcome(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.add_space(26.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(20.0);
         ui.vertical_centered(|ui| {
-            let w = ui.available_width().min(760.0);
+            let w = ui.available_width().min(520.0);
             ui.add(egui::Image::new(egui::include_image!("../assets/banner.png")).max_width(w));
         });
         ui.add_space(22.0);
@@ -233,7 +234,7 @@ impl App {
                 self.stage = Stage::Check;
             }
         });
-        ui.add_space(34.0);
+        ui.add_space(22.0);
         let caption = |ui: &mut egui::Ui, t: &str| {
             ui.label(egui::RichText::new(t).color(egui::Color32::from_rgb(150, 150, 156)).size(13.0));
             ui.add_space(5.0);
@@ -244,29 +245,21 @@ impl App {
                 caption(ui, "Desktop");
                 ui.add(
                     egui::Image::new(egui::include_image!("../assets/desktop.png"))
-                        .max_width(430.0)
+                        .max_width(400.0)
                         .corner_radius(8.0),
                 );
             });
-            ui.add_space(26.0);
+            ui.add_space(24.0);
             ui.vertical(|ui| {
                 caption(ui, "Lock screen");
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(430.0, 266.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 8.0, egui::Color32::from_rgb(14, 14, 16));
-                ui.painter().rect_stroke(
-                    rect,
-                    8.0,
-                    egui::Stroke::new(1.0, egui::Color32::from_rgb(34, 34, 38)),
-                    egui::StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "coming soon",
-                    egui::FontId::proportional(14.0),
-                    egui::Color32::from_rgb(90, 90, 96),
+                ui.add(
+                    egui::Image::new(egui::include_image!("../assets/lockscreen.webp"))
+                        .max_width(400.0)
+                        .corner_radius(8.0),
                 );
             });
+        });
+        ui.add_space(16.0);
         });
     }
 
