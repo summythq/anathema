@@ -197,7 +197,7 @@ fn statement(text: &str) -> gtk::DrawingArea {
         cr.scale(SQUEEZE, 1.0);
         cr.set_source_rgb(0.067, 0.067, 0.067);
         cr.move_to(0.0, 0.0);
-        gtk::pangocairo::functions::show_layout(cr, &l);
+        pangocairo::functions::show_layout(cr, &l);
     });
     area
 }
@@ -690,7 +690,7 @@ impl Ui {
         row.append(&chip(class, chip_text));
         let text = vbox(1);
         text.set_hexpand(true);
-        text.append(&label(&format!("{}  ·  {}", item_title(item), name), &["sys"]));
+        text.append(&label(&format!("{}  ·  {}", item_title(item), name), &[]));
         if !note.is_empty() {
             text.append(&label(&note, &["dim"]));
         }
@@ -871,7 +871,7 @@ impl Ui {
             let row = hbox(12);
             let text = vbox(1);
             text.set_hexpand(true);
-            text.append(&label(&format!("{}  ·  {}", d.name(), gb(d.size)), &["sys"]));
+            text.append(&label(&format!("{}  ·  {}", d.name(), gb(d.size)), &[]));
             let vols = if d.volumes.is_empty() { "no volumes".to_string() } else { d.volumes.join(", ") };
             text.append(&label(&format!("{}  ·  {}  ·  {}", d.id, d.bus, vols), &["mono", "dim"]));
             row.append(&text);
@@ -895,7 +895,7 @@ impl Ui {
         self.w.backup.set_active(false);
         self.w.typed.set_text("");
         let Some(d) = self.st.borrow().selected.clone() else { return };
-        self.w.confirm_box.append(&label(&format!("{}  ·  {}  ·  {}", d.name(), gb(d.size), d.id), &["sys"]));
+        self.w.confirm_box.append(&label(&format!("{}  ·  {}  ·  {}", d.name(), gb(d.size), d.id), &[]));
         let vols = if d.volumes.is_empty() { "No volumes".to_string() } else { format!("Volumes: {}", d.volumes.join(", ")) };
         self.w.confirm_box.append(&label(&vols, &["sub"]));
         self.w.type_prompt.set_label(&format!("Type {} to confirm that {} ({}) will be erased:", d.name(), d.name(), gb(d.size)));
