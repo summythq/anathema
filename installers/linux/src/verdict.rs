@@ -48,7 +48,10 @@ pub fn display(pv: &PartVerdict) -> (Verdict, String) {
         "untested" => Verdict::Unknown,
         _ => Verdict::NotYet,
     };
-    (v, pv.note.clone())
+    // the first clause only: the full note is for the hardware database, not for a row
+    let first = pv.note.split(';').next().unwrap_or(&pv.note).trim();
+    let short = if first.chars().count() > 96 { format!("{}...", first.chars().take(93).collect::<String>()) } else { first.to_string() };
+    (v, short)
 }
 
 /// A hwdb verdict for one `check` event, if it names a PCI device.

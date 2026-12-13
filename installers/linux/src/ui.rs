@@ -333,7 +333,11 @@ fn btn(label: &str, default: bool) -> gtk::Button {
 }
 
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder().child(child).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(false).build()
+    let sc = gtk::ScrolledWindow::builder().child(child).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(false).build();
+    // a focused control further down must not scroll a fresh page away from its top
+    let adj = sc.vadjustment();
+    glib::idle_add_local_once(move || adj.set_value(0.0));
+    sc
 }
 
 fn checkbox(label: &gtk::Label, active: bool) -> gtk::CheckButton {
@@ -976,6 +980,7 @@ impl Ui {
             _ => self.page_done(),
         };
         self.body.append(&page);
+        self.win.set_focus(None::<&gtk::Widget>);
         self.refresh_nav();
     }
 
