@@ -77,11 +77,22 @@ fn step(ui: Rc<Ui>, dir: String, i: usize) {
         move || {
             let path = format!("{dir}/{name}.png");
             let w = u.window().clone();
-            match save(w.upcast_ref::<gtk::Widget>(), &path) {
-                Ok(()) => eprintln!("saved {path}"),
-                Err(e) => eprintln!("could not save {path}: {e}"),
+            if save(w.upcast_ref::<gtk::Widget>(), &path).is_ok() {
+                eprintln!("saved {path}");
+                step(u, dir, i + 1);
+            } else {
+                // the first frame after a rebuild can be empty: try once more shortly after
+                Ui::delay(
+                    move || {
+                        match save(w.upcast_ref::<gtk::Widget>(), &path) {
+                            Ok(()) => eprintln!("saved {path}"),
+                            Err(e) => eprintln!("could not save {path}: {e}"),
+                        }
+                        step(u, dir, i + 1);
+                    },
+                    500,
+                );
             }
-            step(u, dir, i + 1);
         },
         s.settle,
     );

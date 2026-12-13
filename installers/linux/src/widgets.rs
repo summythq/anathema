@@ -174,7 +174,6 @@ pub fn hazard(children: &[&gtk::Widget]) -> gtk::Box {
     outer.set_valign(gtk::Align::Start);
     let strip = gtk::DrawingArea::new();
     strip.set_content_width(24);
-    strip.set_vexpand(true);
     strip.set_margin_end(2);
     strip.set_draw_func(|_, cr, w, h| {
         let (w, h) = (w as f64, h as f64);
