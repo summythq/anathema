@@ -1,0 +1,61 @@
+//! Anathema installer for Linux: GTK4, with anathema-core and anathema-hwdb linked in as libraries.
+//!
+//!   anathema-installer            the real thing (downloads from Apple, builds, writes a stick)
+//!   anathema-installer --mock     replays canned events: nothing is downloaded, built or written
+//!   anathema-installer --mock --shots DIR   saves a PNG of every screen into DIR and quits
+
+mod backend;
+mod mock;
+mod shots;
+mod ui;
+mod verdict;
+
+use gtk::gdk;
+use gtk::glib;
+use gtk::prelude::*;
+
+const CSS: &str = include_str!("style.css");
+
+fn main() -> glib::ExitCode {
+    let mut args: Vec<String> = std::env::args().collect();
+    let prog = args.remove(0);
+    let mock = take_flag(&mut args, "--mock");
+    let shots = take_value(&mut args, "--shots");
+    if shots.is_some() && !mock {
+        eprintln!("--shots only works with --mock: it must not touch real disks");
+        return glib::ExitCode::from(2);
+    }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("usage: anathema-installer [--mock [--shots DIR]]");
+        return glib::ExitCode::SUCCESS;
+    }
+    let app = gtk::Application::builder().application_id("net.summyt.anathema.installer").flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
+    app.connect_startup(|_| load_css());
+    app.connect_activate(move |app| ui::build(app, mock, shots.clone()));
+    app.run_with_args(&[prog])
+}
+
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    match args.iter().position(|a| a == name) {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+fn take_value(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    args.remove(i);
+    (i < args.len()).then(|| args.remove(i))
+}
+
+#[allow(deprecated)]
+fn load_css() {
+    let p = gtk::CssProvider::new();
+    p.load_from_data(CSS);
+    if let Some(d) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
