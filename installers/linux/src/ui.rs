@@ -980,7 +980,7 @@ impl Ui {
             _ => self.page_done(),
         };
         self.body.append(&page);
-        self.win.set_focus(None::<&gtk::Widget>);
+        GtkWindowExt::set_focus(&self.win, None::<&gtk::Widget>);
         self.refresh_nav();
     }
 
