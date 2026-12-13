@@ -1,0 +1,398 @@
+import SwiftUI
+import AnathemaKit
+
+// MARK: text styles
+
+extension View {
+    func sysText(_ size: CGFloat = 15, bold: Bool = false, color: Color = Theme.ink) -> some View {
+        font(AppFonts.sys(size, bold: bold)).foregroundColor(color)
+    }
+
+    func voice(_ size: CGFloat = 21, color: Color = Theme.ink) -> some View {
+        font(AppFonts.serif(size)).foregroundColor(color)
+    }
+
+    func machine(_ size: CGFloat = 11, color: Color = Theme.ink2) -> some View {
+        font(AppFonts.mono(size)).foregroundColor(color)
+    }
+}
+
+// MARK: diagonal stripes
+
+struct Hatch: View {
+    enum Lean { case slash, backslash }
+    var lean: Lean
+    var period: CGFloat
+    /// Width of the `stripe` colour inside each period (perpendicular to the lines).
+    var band: CGFloat
+    var stripe: Color
+    var gap: Color?
+
+    var body: some View {
+        Canvas { ctx, size in
+            if let gap { ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(gap)) }
+            let k = CGFloat(2).squareRoot()
+            let step = period * k, width = band * k
+            let h = size.height
+            var c = -h
+            while c < size.width + h {
+                var p = Path()
+                switch lean {
+                case .slash:
+                    p.move(to: CGPoint(x: c, y: 0)); p.addLine(to: CGPoint(x: c + width, y: 0))
+                    p.addLine(to: CGPoint(x: c + width - h, y: h)); p.addLine(to: CGPoint(x: c - h, y: h))
+                case .backslash:
+                    p.move(to: CGPoint(x: c, y: 0)); p.addLine(to: CGPoint(x: c + width, y: 0))
+                    p.addLine(to: CGPoint(x: c + width + h, y: h)); p.addLine(to: CGPoint(x: c + h, y: h))
+                }
+                p.closeSubpath()
+                ctx.fill(p, with: .color(stripe))
+                c += step
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: window
+
+struct WindowPanel<Content: View>: View {
+    var title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TitleBar(title: title)
+            content
+        }
+        .background(Theme.white)
+        .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line))
+        .background(Rectangle().fill(Theme.ink).offset(x: Theme.drop, y: Theme.drop))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+}
+
+struct TitleBar: View {
+    var title: String
+
+    var body: some View {
+        ZStack {
+            // Three thin ink lines, as in the kit's title bar.
+            Canvas { ctx, size in
+                for y in [9, 14, 19] as [CGFloat] {
+                    ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)), with: .color(Theme.ink))
+                }
+            }
+            Text(title).sysText(16, bold: true)
+                .padding(.horizontal, 12)
+                .background(Theme.white)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .frame(height: 28)
+        .background(Theme.white)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.ink).frame(height: Theme.line) }
+        .frame(height: 30, alignment: .top)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: buttons
+
+struct SysButtonStyle: ButtonStyle {
+    var isDefault = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && enabled
+        configuration.label
+            .font(AppFonts.sys(17, bold: true))
+            .foregroundColor(pressed ? Theme.white : (enabled ? Theme.ink : Theme.ink3))
+            .padding(.horizontal, 20).padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: 10).fill(pressed ? Theme.ink : Theme.white))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(enabled ? Theme.ink : Theme.rule, lineWidth: Theme.line))
+            .background {
+                if isDefault {
+                    // The thick ring: 2px white gap, then 3px ink.
+                    RoundedRectangle(cornerRadius: 15).strokeBorder(enabled ? Theme.ink : Theme.rule, lineWidth: 3).padding(-5)
+                }
+            }
+            .overlay {
+                if focused { RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.blade, lineWidth: 2).padding(-7) }
+            }
+            .padding(6)
+    }
+}
+
+/// `isDefault` also makes Return trigger it.
+struct SysButton: View {
+    var title: String
+    var isDefault = false
+    var action: () -> Void
+
+    var body: some View {
+        if isDefault {
+            Button(action: action) { Text(title) }
+                .buttonStyle(SysButtonStyle(isDefault: true))
+                .keyboardShortcut(.defaultAction)
+                .accessibilityLabel(title)
+        } else {
+            Button(action: action) { Text(title) }
+                .buttonStyle(SysButtonStyle())
+                .accessibilityLabel(title)
+        }
+    }
+}
+
+// MARK: chips
+
+struct VerdictChip: View {
+    var verdict: Verdict
+
+    var label: String {
+        switch verdict {
+        case .works: return "works"
+        case .partly: return "partly"
+        case .notYet: return "not yet"
+        case .unknown: return "unknown"
+        }
+    }
+
+    var body: some View {
+        Text(label)
+            .font(AppFonts.sys(14, bold: true))
+            .foregroundColor(textColor)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(background)
+            .overlay(Rectangle().strokeBorder(border, lineWidth: Theme.line))
+            .fixedSize()
+            .accessibilityLabel("Verdict: \(label)")
+    }
+
+    private var textColor: Color {
+        switch verdict {
+        case .works: return Theme.signalInk
+        case .partly: return Theme.ink
+        case .notYet: return Theme.noInk
+        case .unknown: return Theme.ink2
+        }
+    }
+
+    private var border: Color { verdict == .notYet ? Theme.no : Theme.ink }
+
+    @ViewBuilder private var background: some View {
+        switch verdict {
+        case .works: Theme.signal
+        case .partly: Hatch(lean: .backslash, period: 6, band: 3, stripe: Theme.hatch, gap: Theme.white)
+        case .notYet: Theme.no
+        case .unknown: Theme.rule
+        }
+    }
+}
+
+// MARK: warning box
+
+struct HazardBox<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Hatch(lean: .slash, period: 12, band: 6, stripe: Theme.blade, gap: Theme.white)
+                .frame(width: 24)
+                .overlay(alignment: .trailing) { Rectangle().fill(Theme.ink).frame(width: Theme.line) }
+                .padding(.trailing, 2)
+            VStack(alignment: .leading, spacing: 6) { content }
+                .padding(.vertical, 14).padding(.leading, 14).padding(.trailing, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Theme.white)
+        .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: progress
+
+struct HardProgressBar: View {
+    var fraction: Double
+    var failed = false
+    var label: String
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Theme.white)
+                Rectangle().fill(failed ? Theme.blade : Theme.ink)
+                    .frame(width: max(0, (geo.size.width - 4) * CGFloat(min(1, max(0, fraction)))))
+                    .padding(2)
+            }
+        }
+        .frame(height: 24)
+        .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line))
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityValue("\(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
+    }
+}
+
+// MARK: form controls
+
+struct CheckboxStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Rectangle().fill(Theme.white)
+                    Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line)
+                    if configuration.isOn {
+                        Path { p in
+                            p.move(to: CGPoint(x: 5, y: 11)); p.addLine(to: CGPoint(x: 9, y: 15)); p.addLine(to: CGPoint(x: 16, y: 6))
+                        }.stroke(Theme.ink, style: StrokeStyle(lineWidth: 3, lineCap: .butt, lineJoin: .miter))
+                    }
+                }
+                .frame(width: 22, height: 22)
+                configuration.label.multilineTextAlignment(.leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(configuration.isOn ? "ticked" : "not ticked")
+    }
+}
+
+/// A bordered field. Native fields cannot be drawn by ImageRenderer, so snapshots get a stand-in.
+struct FieldBox: View {
+    var label: String
+    @Binding var text: String
+    var secure = false
+    @Environment(\.isSnapshot) private var snapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).sysText(13, color: Theme.ink3)
+            Group {
+                if snapshot {
+                    Text(secure ? String(repeating: "\u{2022}", count: text.count) : text)
+                        .font(AppFonts.sys(17)).foregroundColor(Theme.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if secure {
+                    SecureField("", text: $text).textFieldStyle(.plain).font(AppFonts.sys(17)).foregroundColor(Theme.ink)
+                } else {
+                    TextField("", text: $text).textFieldStyle(.plain).font(AppFonts.sys(17)).foregroundColor(Theme.ink)
+                        .disableAutocorrection(true)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .frame(minHeight: 38)
+            .background(Theme.white)
+            .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line))
+            .accessibilityLabel(label)
+        }
+    }
+}
+
+// MARK: marks
+
+/// The pixel mark from the brand kit (13 px grid): a ring cut by a red blade.
+struct PixelMark: View {
+    var size: CGFloat = 26
+
+    var body: some View {
+        ZStack {
+            SVGPath(d: "M4 1h5v1h2v2h1v5h-1v2h-2v1H4v-1H2V9H1V4h1V2h2zm0 2v1H3v5h1v1h5V9h1V4H9V3z")
+                .fill(Theme.ink, style: FillStyle(eoFill: true))
+            SVGPath(d: "M11 0h2v2h-1v1h-1v1h-1v1H9v1H8v1H7v1H6v1H5v1H4v1H3v1H2v1H0v-2h1v-1h1V9h1V8h1V7h1V6h1V5h1V4h1V3h1V2h1V1h1z")
+                .fill(Theme.blade)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Just enough of SVG path syntax for the mark: M m H h V v L l Z z, on a 13 unit grid.
+struct SVGPath: Shape {
+    var d: String
+
+    func path(in rect: CGRect) -> Path {
+        let s = rect.width / 13
+        var p = Path()
+        var cur = CGPoint.zero, start = CGPoint.zero
+        var cmd: Character = "M"
+        var nums: [CGFloat] = []
+
+        func flush() {
+            switch cmd {
+            case "M", "m", "L", "l":
+                var i = 0
+                while i + 1 < nums.count {
+                    let rel = cmd == "m" || cmd == "l"
+                    let pt = CGPoint(x: (rel ? cur.x : 0) + nums[i], y: (rel ? cur.y : 0) + nums[i + 1])
+                    if (cmd == "M" || cmd == "m") && i == 0 { p.move(to: CGPoint(x: pt.x * s, y: pt.y * s)); start = pt } else { p.addLine(to: CGPoint(x: pt.x * s, y: pt.y * s)) }
+                    cur = pt; i += 2
+                }
+            case "H", "h":
+                for n in nums { cur.x = cmd == "h" ? cur.x + n : n; p.addLine(to: CGPoint(x: cur.x * s, y: cur.y * s)) }
+            case "V", "v":
+                for n in nums { cur.y = cmd == "v" ? cur.y + n : n; p.addLine(to: CGPoint(x: cur.x * s, y: cur.y * s)) }
+            case "Z", "z":
+                p.closeSubpath(); cur = start
+            default: break
+            }
+            nums = []
+        }
+
+        var token = ""
+        func endToken() { if !token.isEmpty, let v = Double(token) { nums.append(CGFloat(v)) }; token = "" }
+        for ch in d {
+            if ch.isLetter {
+                endToken(); flush(); cmd = ch
+                if ch == "Z" || ch == "z" { flush() }
+            } else if ch == " " || ch == "," {
+                endToken()
+            } else if ch == "-" {
+                endToken(); token = "-"
+            } else {
+                token.append(ch)
+            }
+        }
+        endToken(); flush()
+        return p
+    }
+}
+
+/// A ScrollView, except in snapshots where ImageRenderer cannot draw one: the content is shown unscrolled.
+struct Scroller<Content: View>: View {
+    @Environment(\.isSnapshot) private var snapshot
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if snapshot {
+            GeometryReader { geo in
+                content.frame(width: geo.size.width, height: geo.size.height, alignment: .top).clipped()
+            }
+        } else {
+            ScrollView { content }
+        }
+    }
+}
+
+/// A text-only link. Link itself cannot be drawn by ImageRenderer.
+struct TextLink: View {
+    var title: String
+    var url: URL
+
+    var body: some View {
+        Button { NSWorkspace.shared.open(url) } label: {
+            Text(title).font(AppFonts.sys(15, bold: true)).underline().foregroundColor(Theme.ink)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isLink)
+    }
+}

@@ -1,0 +1,42 @@
+{
+  "source": "docs/hardware.md, 2026-12-10",
+  "cpu": [
+    {"match": {"vendor": "GenuineIntel", "family": 6, "model": [60, 69, 70, 63, 61, 71, 79, 86, 78, 94, 142, 158, 85, 165, 166]}, "status": "supported", "detail": "Haswell to Cascade Lake boot to the desktop in QEMU"},
+    {"match": {"vendor": "GenuineIntel"}, "status": "unknown", "detail": "only Haswell to Cascade Lake have been tried"},
+    {"match": {"vendor": "AuthenticAMD", "family": [23, 25, 26]}, "status": "partial", "detail": "boots with one core; the desktop has not been reached on real hardware"},
+    {"match": {"vendor": "Apple"}, "status": "unsupported", "detail": "Anathema boots PCs; a Mac only builds the stick"}
+  ],
+  "storage": [
+    {"match": {"class": 262, "progif": 1}, "status": "supported", "detail": "AHCI"},
+    {"match": {"class": 262}, "status": "supported", "detail": "AHCI"},
+    {"match": {"class": 260, "vendor": 32902, "device": [10274, 10278, 10282]}, "status": "supported", "detail": "Intel RAID mode, driven as AHCI"},
+    {"match": {"class": 260}, "status": "unsupported", "detail": "switch the SATA mode to AHCI in the firmware setup"},
+    {"match": {"class": 264}, "status": "partial", "detail": "NVMe driver is Apple's; not tried on real hardware"}
+  ],
+  "network": [
+    {"match": {"vendor": 6900, "device": [4096, 4161]}, "status": "supported", "detail": "virtio-net"},
+    {"match": {"class": 640}, "status": "unsupported", "detail": "no Wi-Fi"},
+    {"match": {"class": 512}, "status": "unsupported", "detail": "no driver for this Ethernet controller yet"}
+  ],
+  "gpu": [
+    {"match": {"vendor": 32902}, "status": "partial", "detail": "framebuffer only, the desktop is drawn in software"},
+    {"match": {"vendor": 4318}, "status": "partial", "detail": "framebuffer only, no acceleration yet"},
+    {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
+  ],
+  "audio": [
+    {"match": {"vendor": 6900}, "status": "supported", "detail": "virtio-sound"},
+    {"match": {"class": 1027}, "status": "unsupported", "detail": "no HD Audio codec driver yet: no sound"}
+  ],
+  "usb": [
+    {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
+    {"match": {"class": 3075}, "status": "unknown", "detail": "older USB controller, not tried"}
+  ],
+  "not_working": [
+    "No GPU acceleration",
+    "No Wi-Fi or Bluetooth",
+    "No driver for most Ethernet controllers",
+    "No sound on real hardware",
+    "Spotlight has no search window and `say` is silent",
+    "Apple Account services do not work"
+  ]
+}
