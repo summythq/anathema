@@ -333,7 +333,7 @@ fn btn(label: &str, default: bool) -> gtk::Button {
 }
 
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    let sc = gtk::ScrolledWindow::builder().child(child).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(false).build();
+    let sc = gtk::ScrolledWindow::builder().child(child).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(true).build();
     // a focused control further down must not scroll a fresh page away from its top
     let adj = sc.vadjustment();
     glib::idle_add_local_once(move || adj.set_value(0.0));
@@ -361,7 +361,7 @@ fn field(label: &str, entry: &impl IsA<gtk::Widget>) -> gtk::Box {
 }
 
 pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
-    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(900).default_height(700).build();
+    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(880).default_height(640).build();
     win.add_css_class("anathema");
     let ui = Rc::new(Ui {
         win: win.clone(),
@@ -441,7 +441,7 @@ impl Ui {
 
         self.head.set_halign(gtk::Align::End);
         self.head.set_margin_end(4);
-        self.head.set_margin_bottom(10);
+        self.head.set_margin_bottom(14);
         let right = vbox(0);
         right.set_hexpand(true);
         right.append(&self.head);
@@ -449,7 +449,7 @@ impl Ui {
 
         self.sidebar.set_size_request(150, -1);
         let desk = hbox(26);
-        desk.set_margin_top(34);
+        desk.set_margin_top(40);
         desk.set_margin_start(26);
         desk.set_margin_end(26);
         desk.set_margin_bottom(22);
@@ -1097,7 +1097,7 @@ impl Ui {
             row.append(&add);
             row.append(&voice2("Opens a GitHub issue in your browser with these parts filled in. Nothing is sent automatically, and you decide whether to post it.", 17.0));
             col.append(&row);
-            col.append(&sys_dim("Hardware data: built into this app (anathema-hwdb)", 12.0));
+            col.append(&sys_dim("Verdicts come from the Anathema hardware database.", 12.0));
         }
         col.set_margin_end(10);
         let b = vbox(0);

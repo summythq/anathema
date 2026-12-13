@@ -94,3 +94,29 @@ The install onto the internal disk happens from the booted stick, not in this ap
 
 Release builds run only the `anathema-core` shipped with the app. Debug builds also honour `ANATHEMA_CORE=/path`
 (the mock), and then never elevate.
+
+
+## Design tokens (every front end copies these exactly)
+
+Taken from the SwiftUI installer (`installers/macos`). Sizes are points on macOS and CSS pixels elsewhere (1 pt = 1 px, no extra scaling). Faces: **voice** = EB Garamond squeezed to 80% in the outlines (so advances shrink with the glyphs; Linux ships `EBGaramondCond.ttf` made that way), **sys** = Pixelify Sans with ligatures off (bold = SemiBold 600), **mono** = Martian Mono SemiExpanded. Turn font hinting off wherever the toolkit hints.
+
+| Token | Value |
+|---|---|
+| Window default / minimum | 880 x 640 / 760 x 560 |
+| Desk padding | top 40, left 26, right 26, bottom 22 |
+| Columns | step list 150 wide, gap 26, right column fills the rest |
+| Headline | voice 48, right-aligned, gap 14 below it, 4 from the right edge |
+| Panel | 2 border ink, 4 hard drop shadow, panel inset right 4 and bottom 4 |
+| Title bar | 30 high, three 1 px ink lines at y 9, 14, 19, title sys 16 bold on white, 2 ink line below |
+| Body padding | left/right 22, top 18, bottom 8 |
+| Footer | 1 px rule (`#BDBDBF`) then 68 high, padding 16 x 6, buttons gap 6 |
+| Button | sys 17 bold, padding 20 x 10, min height 44, radius 10, 2 border, margin 6; default adds a 3 ring, 2 gap, radius 15 |
+| Step list | mark 26 + "Anathema" sys 17 bold, 18 below; steps sys 14, row padding 5, marker 12 (current solid ink, done 8 solid ink3, ahead 2 ink3 outline), gap 10; current bold, ahead ink3 |
+| Part row | label sys 13 ink3, 92 wide, 3 down; name voice 20; note voice 17 ink2 (hwdb note verbatim); gap 12; row padding 7 top and bottom; 1 px rule under |
+| Verdict chip | sys 14 bold, padding 12 x 6, 2 border; works `#C6F04E` / text `#141A04`; partly backslash hatch period 6 band 3 `#FFB4AB` on white, ink text; not yet `#4C070B` / text `#FFDAD6`; unknown `#BDBDBF` / `#3A3A3C` |
+| Hazard box | 24 wide slash hatch (red `#D7191F`, period 12, band 6, white gap) + 2 ink line + 2 white; text padding 14 / 14 / 18 / 14, line gap 6; headline sys 14 bold, body voice 18 |
+| Body text | voice 23 (welcome lead), 20 (bullets), 18 (box text), 17 (notes, hints); labels sys 15; small print sys 12 ink3 |
+| Checkbox | 22 square, 2 ink border, 3 px tick, gap 12 to the label |
+| Field | label sys 13 ink3, 4 above; box padding 10 x 8, min 38 high, 2 border, text sys 17 |
+| Progress bar | 24 high, 2 border, 2 inner padding, fill ink (failed: blade) |
+| Scrollbar | thin overlay, never a fat track |

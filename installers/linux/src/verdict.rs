@@ -32,26 +32,15 @@ fn item_class(item: &str) -> Option<&'static str> {
     })
 }
 
-/// Kits the beta1 stick ships switched off. The row says so instead of calling the part supported or untested.
-/// Policy from the coordinator: drop an entry when beta1 turns that driver on.
-const BETA1_OFF: [&str; 1] = ["net.summyt.anathema.gbe"];
-
-/// The chip and one line of explanation for a part, always derived from the hwdb verdict.
+/// The chip and the note for a part, straight from the hwdb verdict. The note is shown verbatim.
 pub fn display(pv: &PartVerdict) -> (Verdict, String) {
-    let kext = pv.kext.clone().unwrap_or_default();
-    if BETA1_OFF.contains(&kext.as_str()) {
-        return (Verdict::NotYet, "driver exists, off in beta1".to_string());
-    }
     let v = match pv.verdict.as_str() {
         "supported" => Verdict::Works,
         "partial" => Verdict::Partly,
         "untested" => Verdict::Unknown,
         _ => Verdict::NotYet,
     };
-    // the first clause only: the full note is for the hardware database, not for a row
-    let first = pv.note.split(';').next().unwrap_or(&pv.note).trim();
-    let short = if first.chars().count() > 96 { format!("{}...", first.chars().take(93).collect::<String>()) } else { first.to_string() };
-    (v, short)
+    (v, pv.note.clone())
 }
 
 /// A hwdb verdict for one `check` event, if it names a PCI device.

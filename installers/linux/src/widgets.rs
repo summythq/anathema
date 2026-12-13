@@ -30,7 +30,8 @@ pub enum Face {
 fn family(f: Face) -> &'static str {
     match f {
         Face::Sys => "Pixelify Sans",
-        Face::Voice => "EB Garamond",
+        // EB Garamond squeezed to 80% in the outlines (fonts/EBGaramondCond.ttf), as the mac app does
+        Face::Voice => "EB Garamond Cond",
         Face::Mono => "Martian Mono, Martian Mono SemiExpanded",
     }
 }
@@ -255,18 +256,15 @@ pub fn radio(selected: bool) -> gtk::DrawingArea {
     a
 }
 
-/// The headline: Apple Garamond was ITC Garamond condensed to 80%, so it is set at 125% size and squeezed back.
-/// Pango cannot squeeze, so the line is drawn through a cairo scale. Right-anchored by the caller.
+/// The headline: condensed Garamond, right-anchored by the caller.
 pub fn statement(s: &str, px: f64) -> gtk::DrawingArea {
-    const SQUEEZE: f64 = 0.8;
     let area = gtk::DrawingArea::new();
     let layout = area.create_pango_layout(Some(s));
-    layout.set_attributes(Some(&attrs(Face::Voice, px * 1.25, false, INK)));
+    layout.set_attributes(Some(&attrs(Face::Voice, px, false, INK)));
     let (pw, ph) = layout.pixel_size();
-    area.set_content_width((pw as f64 * SQUEEZE).ceil() as i32 + 4);
+    area.set_content_width(pw + 4);
     area.set_content_height(ph + 4);
     area.set_draw_func(move |_, cr, _, _| {
-        cr.scale(SQUEEZE, 1.0);
         rgb(cr, INK);
         cr.move_to(0.0, 0.0);
         pangocairo::functions::show_layout(cr, &layout);

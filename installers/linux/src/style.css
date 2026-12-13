@@ -73,9 +73,10 @@ progressbar.failed progress { background-color: #D7191F; }
 
 textview, textview text { background-color: #FFFFFF; color: #111111; }
 scrolledwindow { border: none; }
-scrollbar { background-color: #FFFFFF; border-left: 2px solid #111111; }
-scrollbar slider { background-color: #111111; border-radius: 0; min-width: 10px; min-height: 30px; }
+scrollbar { background-color: transparent; border: none; }
+scrollbar slider { background-color: rgba(17,17,17,0.55); border-radius: 3px; min-width: 6px; min-height: 30px; border: none; margin: 2px; }
+scrollbar slider:hover { background-color: #111111; }
 
 checkbutton check { border: 2px solid #111111; border-radius: 0; background-color: #FFFFFF; background-image: none; min-width: 18px; min-height: 18px; box-shadow: none; }
 checkbutton check:checked { background-color: #111111; color: #FFFFFF; }
-checkbutton:focus-within check { box-shadow: 0 0 0 2px #D7191F; }
+checkbutton:focus-visible check { box-shadow: 0 0 0 2px #D7191F; }

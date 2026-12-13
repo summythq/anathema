@@ -9,7 +9,8 @@ extern "C" {
     fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
 }
 
-const FONTS: [(&str, &[u8]); 4] = [
+const FONTS: [(&str, &[u8]); 5] = [
+    ("EBGaramondCond.ttf", include_bytes!("../fonts/EBGaramondCond.ttf")),
     ("EBGaramond.ttf", include_bytes!("../fonts/EBGaramond.ttf")),
     ("PixelifySans.ttf", include_bytes!("../fonts/PixelifySans.ttf")),
     ("PixelifySans-600.ttf", include_bytes!("../fonts/PixelifySans-600.ttf")),

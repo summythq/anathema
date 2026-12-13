@@ -58,6 +58,13 @@ fn take_value(args: &mut Vec<String>, name: &str) -> Option<String> {
 
 #[allow(deprecated)]
 fn load_css() {
+    // no hinting: stems keep the weight they have in the outlines, as on the mac
+    if let Some(s) = gtk::Settings::default() {
+        s.set_gtk_xft_hinting(0);
+        s.set_gtk_xft_hintstyle("hintnone");
+        s.set_gtk_xft_antialias(1);
+        s.set_gtk_hint_font_metrics(false);
+    }
     let p = gtk::CssProvider::new();
     p.load_from_data(CSS);
     if let Some(d) = gdk::Display::default() {
