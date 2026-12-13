@@ -97,8 +97,45 @@ fn check() {
     }
 }
 
+fn real_disks() -> bool {
+    let ps = r#"Get-Disk | ForEach-Object { $n=$_.Number; $vols=(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):" }) -join ','; "$n|$($_.FriendlyName)|$($_.Size)|$($_.BusType)|$($_.IsSystem -or $_.IsBoot)|$vols" }"#;
+    let out = match std::process::Command::new("powershell.exe").args(["-NoProfile", "-Command", ps]).output() {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut emitted = false;
+    for line in text.lines() {
+        let f: Vec<&str> = line.trim().split('|').collect();
+        if f.len() < 5 || f[0].trim().is_empty() {
+            continue;
+        }
+        let n = f[0].trim();
+        let size: u64 = f[2].trim().parse().unwrap_or(0);
+        let bus = f[3].trim();
+        let system = f[4].trim().eq_ignore_ascii_case("true");
+        let removable = bus.eq_ignore_ascii_case("usb");
+        let vols = f.get(5).copied().unwrap_or("").trim();
+        let volumes = if vols.is_empty() {
+            "[]".to_string()
+        } else {
+            format!("[{}]", vols.split(',').filter(|v| !v.trim().is_empty()).map(|v| esc(v.trim())).collect::<Vec<_>>().join(","))
+        };
+        ev("disk", &[
+            ("id", esc(&format!("disk{n}"))), ("model", esc(f[1].trim())), ("size", size.to_string()),
+            ("bus", esc(bus)), ("removable", b(removable)), ("system", b(system)),
+            ("partitions", "[]".into()), ("volumes", volumes),
+        ]);
+        emitted = true;
+    }
+    emitted
+}
+
 fn disks() {
     if std::env::var("ANATHEMA_MOCK_SCENARIO").ok().as_deref() == Some("no-disks") {
+        return;
+    }
+    if cfg!(windows) && real_disks() {
         return;
     }
     let list: Vec<(&str, &str, u64, &str, bool, bool, Vec<&str>)> = vec![
