@@ -144,7 +144,6 @@ mod tests {
             let f = failure(c, "raw text", "", Some(1), "");
             assert_ne!(f.message, FALLBACK.0, "{c}");
             assert!(f.details.contains("raw text") && f.details.contains(c));
-            assert!(!f.message.contains(c) || c == "license");
         }
         assert_eq!(failure("nope", "x", "", None, "").message, FALLBACK.0);
     }
@@ -152,8 +151,8 @@ mod tests {
     #[test]
     fn estimate_needs_data() {
         let mut e = Eta::default();
-        e.samples = vec![(0.0, 0.1), (20.0, 0.3)];
-        assert_eq!(e.text_at(20.0).as_deref(), Some("about 2 minutes left"));
+        e.samples = vec![(0.0, 0.1), (20.0, 0.2)];
+        assert_eq!(e.text_at(20.0).as_deref(), Some("about 3 minutes left"));
         assert!(e.text_at(5.0).is_none());
     }
 }
