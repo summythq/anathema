@@ -120,3 +120,18 @@ Taken from the SwiftUI installer (`installers/macos`). Sizes are points on macOS
 | Field | label sys 13 ink3, 4 above; box padding 10 x 8, min 38 high, 2 border, text sys 17 |
 | Progress bar | 24 high, 2 border, 2 inner padding, fill ink (failed: blade) |
 | Scrollbar | thin overlay, never a fat track |
+
+### Font files (identical on every platform)
+
+Source of truth: `anathema-web/public/fonts`. Native toolkits that cannot read woff2 convert it losslessly with fonttools (`TTFont(f).flavor=None`). Hinting off, grayscale antialiasing, no subpixel.
+
+| Role | woff2 | sha1 of the woff2 |
+|---|---|---|
+| voice (EB Garamond, variable wght 400-800, use 400) | `garamond.woff2` | `5f1a1f17...` (full: 5f1a1f1750099acd21d38c2294b6732191a767a9) |
+| voice, greek | `garamond-greek.woff2` | 98223b77354550ab1d0ad19ef0b8410c3cae4663 |
+| sys regular | `pixelify.woff2` | 9734fd7ed1deb5c5d40fa25275a4c57954988045 |
+| sys 600 | `pixelify-600.woff2` | 875a6b0911f6e299b6516ce0769033fca1996e02 |
+| mono | `martian-mono.woff2` | 136b23ee8e027b717cdbe67c30f3d07b20daed3b |
+| licences | `OFL-eb-garamond.txt` etc. | copy next to the fonts |
+
+Condense: the site sets voice text at 125% width and scales X by 0.8 (`.cond`). Toolkits without a width transform use a face whose outlines and advances are scaled x0.8 (Linux: `EBGaramondCond.ttf`, made from `garamond.woff2` at wght 400 by scaling glyphs, advances and kerning by 0.8); the point size stays the table's size.
