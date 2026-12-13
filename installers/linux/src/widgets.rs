@@ -31,7 +31,7 @@ fn family(f: Face) -> &'static str {
     match f {
         Face::Sys => "Pixelify Sans",
         Face::Voice => "EB Garamond",
-        Face::Mono => "Martian Mono",
+        Face::Mono => "Martian Mono, Martian Mono SemiExpanded",
     }
 }
 
@@ -171,6 +171,7 @@ pub fn chip(v: Verdict) -> gtk::DrawingArea {
 pub fn hazard(children: &[&gtk::Widget]) -> gtk::Box {
     let outer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     outer.add_css_class("hazard");
+    outer.set_valign(gtk::Align::Start);
     let strip = gtk::DrawingArea::new();
     strip.set_content_width(24);
     strip.set_vexpand(true);

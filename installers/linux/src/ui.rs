@@ -341,6 +341,10 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 }
 
 fn checkbox(label: &gtk::Label, active: bool) -> gtk::CheckButton {
+    // single-line labels stay on one line; the long erase tick still wraps in its own wide column
+    if label.label().chars().count() < 60 {
+        label.set_wrap(false);
+    }
     let c = gtk::CheckButton::new();
     c.set_child(Some(label));
     c.set_active(active);
