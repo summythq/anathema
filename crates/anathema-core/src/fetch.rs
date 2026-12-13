@@ -248,19 +248,48 @@ fn verify_chunks(path: &Path, list: &[(u32, [u8; 32])], mut refetch: impl FnMut(
     Ok(())
 }
 
-/// Free bytes on the file system holding `dir`, where the platform says without extra dependencies.
+/// Free bytes (for an ordinary user) on the file system holding `dir`.
+#[cfg(unix)]
 pub fn free_space(dir: &Path) -> Option<u64> {
-    if cfg!(windows) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `c` is a NUL-terminated path and `st` is a statvfs the call fills in
+    if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
         return None;
     }
-    let o = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    text.lines().last()?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
+    let st = unsafe { st.assume_init() };
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+#[cfg(windows)]
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+    // SAFETY: `wide` is NUL-terminated and the three out values are valid u64s
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn free_space(_dir: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]
 mod chunk_tests {
     use super::*;
+
+    #[test]
+    fn free_space_of_the_temp_folder() {
+        assert!(free_space(&std::env::temp_dir()).is_some_and(|n| n > 0));
+        assert!(free_space(Path::new("/definitely/not/here/anathema")).is_none() || cfg!(windows));
+    }
+
     use sha2::{Digest, Sha256};
 
     #[test]

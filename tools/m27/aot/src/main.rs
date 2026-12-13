@@ -32,6 +32,17 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(unix)]
+fn make_executable(path: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod {path}: {e}"))
+}
+/// A file has no execute bit here: the mode is set where the file ends up (the manifest holds it).
+#[cfg(not(unix))]
+fn make_executable(_path: &str) -> Result<(), String> {
+    Ok(())
+}
+
 fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
     if !out.status.success() {
@@ -77,9 +88,19 @@ fn cc_command(cc: &str, file: &Path, obj: &Path, opt: &str, rtdir: &Path, work: 
     cmd
 }
 
-/// Find a clang for the portable path (M27AOT_CC, then clang, clang-NN) and its builtin header dir.
+/// Where a clang shipped with m27aot may be: next to the executable, or in `llvm/bin` next to it (then LLVM's own
+/// `llvm/lib/clang/<version>/include` sits where clang looks for it). See WINDOWS.md.
+fn bundled_clangs() -> Vec<PathBuf> {
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return vec![] };
+    let name = format!("clang{}", std::env::consts::EXE_SUFFIX);
+    [dir.join(&name), dir.join("llvm").join("bin").join(&name)].into_iter().filter(|p| p.is_file()).collect()
+}
+
+/// Find a clang for the portable path and its builtin header dir: a clang bundled next to m27aot first (the Windows
+/// build ships one), then M27AOT_CC, then clang, clang-NN on the PATH.
 fn find_cc() -> Result<(String, PathBuf), String> {
-    let mut cands: Vec<String> = std::env::var("M27AOT_CC").ok().into_iter().collect();
+    let mut cands: Vec<String> = bundled_clangs().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    cands.extend(std::env::var("M27AOT_CC").ok());
     cands.extend(["clang", "clang-21", "clang-20", "clang-19", "clang-18", "clang-17"].map(String::from));
     for c in cands {
         if let Ok(o) = Command::new(&c).arg("-print-resource-dir").output() {
@@ -89,7 +110,7 @@ fn find_cc() -> Result<(String, PathBuf), String> {
             }
         }
     }
-    Err("no clang found (set M27AOT_CC)".into())
+    Err("no clang found (put clang next to m27aot, or set M27AOT_CC)".into())
 }
 
 /// `--build-rt DIR`: compile the runtime once into x86_64 objects. Needs macOS and its SDK, or with
@@ -464,6 +485,9 @@ fn real_main() -> Result<(), String> {
         }
     }
 
+    // the generated C includes aot.h; carry it in the program so a copy of m27aot without the source tree (the
+    // Windows bundle) still compiles
+    std::fs::write(work.join("aot.h"), include_str!("../rt/aot.h")).map_err(|e| e.to_string())?;
     // Compile in parallel.
     eprintln!("m27aot: compiling {} files with {jobs} jobs", files.len());
     let objs: Vec<PathBuf> = files.iter().map(|f| work.join(format!("{}.o", f.file_name().unwrap().to_string_lossy()))).collect();
@@ -516,7 +540,7 @@ fn real_main() -> Result<(), String> {
         .collect();
     let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, data: p.data.clone() })?;
     std::fs::write(&output, out).map_err(|e| e.to_string())?;
-    run(Command::new("chmod").args(["755", &output]))?;
+    make_executable(&output)?;
     if no_sign {
         eprintln!("m27aot: wrote {output} (unsigned)");
         return Ok(());
