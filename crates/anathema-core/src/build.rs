@@ -67,9 +67,8 @@ fn executable(name: &str) -> String {
 }
 
 pub fn run(a: &Args) -> Result<()> {
-    if !cfg!(unix) {
-        return fail("platform", "`build` needs symbolic links and Unix file modes", "build the stick on Linux or macOS");
-    }
+    // the root as files needs symbolic links and Unix modes; in memory it needs neither
+    let vtree = a.flag("vtree") || !cfg!(unix);
     let assets = match a.path("assets") {
         Some(p) => p,
         None => std::env::current_exe()?.parent().context("no program folder")?.join("assets"),
@@ -163,7 +162,11 @@ pub fn run(a: &Args) -> Result<()> {
 
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
-    steps.run("root", "Assembling and patching the system", &account_stamp, || {
+    steps.run("root", "Assembling and patching the system", &format!("{account_stamp} {vtree}"), || {
+        if vtree {
+            // the tree lives in memory and goes straight into the volume: the next step does the work
+            return Ok(());
+        }
         let _ = std::fs::remove_dir_all(&tree);
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
@@ -190,11 +193,20 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
-    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto"), || {
-        let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-        let (t, stats) = apfs_tree::load(&tree, &m)?;
+    let apfs_params = format!("{} {}", size_arg.as_deref().unwrap_or("auto"), if vtree { format!("vtree {account_stamp}") } else { String::new() });
+    steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
+        let (t, stats, bytes) = if vtree {
+            let (root, text) = vroot(&inputs, &aot_dir, &ctx.out, &account)?;
+            std::fs::write(&manifest, &text)?;
+            let m = apfs_tree::parse_manifest(&text)?;
+            let (t, stats) = apfs_tree::load_fs(&root, &m)?;
+            (t, stats, fs_bytes(&root, "/")?)
+        } else {
+            let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
+            let (t, stats) = apfs_tree::load(&tree, &m)?;
+            (t, stats, dir_bytes(&tree)?)
+        };
         ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
-        let bytes: u64 = dir_bytes(&tree)?;
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(bytes),
@@ -233,6 +245,30 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
+}
+
+/// The root with the payload applied, in memory, and its ownership manifest (base lines, then what the payload changed).
+fn vroot(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result<(anathema_vtree::VTree, String)> {
+    let list = root::entries(inputs, aot_dir)?;
+    let base = root::base_manifest(&list)?;
+    let mut tree = anathema_vtree::VTree::from_entries(list)?;
+    let pay = payload::build(inputs, aot_dir, &out.join("payload"), account)?;
+    let (applied, _) = anathema_rootapply::apply(&mut tree, &pay, None, anathema_rootapply::parse_base(&base)?, false)?;
+    Ok((tree, base + &applied))
+}
+
+/// Disk space the files of `key` take in 4 KiB blocks, as `dir_bytes` counts a directory.
+fn fs_bytes(fs: &dyn anathema_vtree::ReadFs, key: &str) -> Result<u64> {
+    let mut n = 0;
+    for name in fs.list(key)? {
+        let k = anathema_vtree::join(key, &name);
+        match fs.lstat(&k) {
+            Some(st) if st.kind == anathema_vtree::Kind::Dir => n += fs_bytes(fs, &k)?,
+            Some(st) => n += st.size.div_ceil(4096) * 4096,
+            None => {}
+        }
+    }
+    Ok(n)
 }
 
 fn dir_bytes(p: &Path) -> Result<u64> {

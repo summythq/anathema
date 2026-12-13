@@ -28,7 +28,7 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--cache DIR]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt] [--vtree]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
 disk ids come from `disks`; image:PATH writes a stick image file instead of a disk";
@@ -110,7 +110,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "vtree"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
@@ -203,6 +203,9 @@ pub struct BuildOptions {
     pub test_autologin: bool,
     /// Development only: accept a runtime that is not a pinned Mac/CI build (see `rt.rs`).
     pub allow_dev_rt: bool,
+    /// Assemble the root in memory instead of as files on disk (always on where the host cannot store Unix modes and
+    /// symlinks, so on Windows).
+    pub vtree: bool,
 }
 
 impl BuildOptions {
@@ -220,6 +223,7 @@ impl BuildOptions {
             user: None,
             test_autologin: false,
             allow_dev_rt: false,
+            vtree: false,
         }
     }
 }
@@ -252,7 +256,7 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     if let Some(v) = &o.user {
         a.set("user", v.clone());
     }
-    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt")] {
+    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.vtree, "vtree")] {
         if on {
             a.flags.push(name.into());
         }

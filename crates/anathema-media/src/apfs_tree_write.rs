@@ -83,6 +83,8 @@ pub enum Kind {
 pub enum Data {
     None,
     Path(PathBuf),
+    /// `len` bytes at an offset of a host file
+    Slice(PathBuf, u64, u64),
     Bytes(Vec<u8>),
 }
 
@@ -983,6 +985,13 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
                     let len = fh.metadata()?.len();
                     ensure!(len == ino.size, "{}: size changed ({} != {})", path.display(), len, ino.size);
                     copy_stream(&out, &mut alloc, &mut fh, ino.size, true, &mut p)?
+                }
+                Data::Slice(path, off, len) => {
+                    use std::io::{Read, Seek, SeekFrom};
+                    ensure!(*len == ino.size, "inode {i}: data size mismatch");
+                    let mut fh = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+                    fh.seek(SeekFrom::Start(*off))?;
+                    copy_stream(&out, &mut alloc, &mut fh.take(*len), ino.size, true, &mut p)?
                 }
                 Data::Bytes(b) => {
                     ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");

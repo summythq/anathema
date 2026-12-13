@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 anathema-rootapply = { path = "../anathema-rootapply" }
+anathema-vtree = { path = "../anathema-vtree" }
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"

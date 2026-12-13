@@ -7,6 +7,7 @@ use crate::apfs_tree_write::{Data, Ent, Ino, Kind, Tree};
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use std::collections::HashMap;
+use anathema_vtree::{Data as VData, Kind as VKind, ReadFs, Stat};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
@@ -131,6 +132,54 @@ pub fn parse_manifest(text: &str) -> Result<HashMap<String, MEntry>> {
         }
     }
     Ok(m)
+}
+
+/// What is left after the walk: entries only in the manifest (dirs, symlinks, devices, empty files) and hard links.
+fn finish(tree: &mut Tree, by_path: &mut HashMap<String, usize>, manifest: &HashMap<String, MEntry>, pending_hard: &mut Vec<(String, String)>, st: &mut LoadStats) -> Result<()> {
+    // entries only in the manifest (dirs, symlinks, devices, empty files, hard links)
+    let mut extra: Vec<(&String, &MEntry)> = manifest.iter().filter(|(p, _)| !by_path.contains_key(*p)).collect();
+    extra.sort_by_key(|(p, _)| (p.matches('/').count(), (*p).clone()));
+    for (p, m) in extra {
+        if pending_hard.iter().any(|(h, _)| h == p) {
+            continue;
+        }
+        if let Some(h) = &m.hard {
+            pending_hard.push((p.clone(), h.clone()));
+            continue;
+        }
+        let (dir, name) = match p.rsplit_once('/') {
+            Some((d, n)) => (d.to_string(), n.to_string()),
+            None => (String::new(), p.clone()),
+        };
+        let Some(t) = m.t else {
+            st.ignored += 1;
+            continue;
+        };
+        let parent = *by_path.get(&dir).with_context(|| format!("{p}: parent directory {dir:?} is missing"))?;
+        ensure!(t != 'f', "{p}: regular file listed in the manifest is missing from the tree");
+        let mut ino = Ino::new(kind_of(t, m.link.clone(), m.rdev.unwrap_or(0))?);
+        let r = &tree.inodes[0];
+        (ino.mtime, ino.ctime, ino.btime, ino.atime) = (r.mtime, r.ctime, r.btime, r.atime);
+        apply(&mut ino, m, st);
+        st.manifest_only += 1;
+        let idx = tree.inodes.len();
+        tree.inodes.push(ino);
+        tree.ents.push(Ent { parent, name, ino: idx });
+        by_path.insert(p.clone(), idx);
+    }
+    pending_hard.sort();
+    for (p, target) in std::mem::take(pending_hard) {
+        let ino = *by_path.get(&target).with_context(|| format!("{p}: hard link target {target:?} not found"))?;
+        ensure!(!tree.inodes[ino].is_dir_pub(), "{p}: hard link to a directory");
+        let (dir, name) = match p.rsplit_once('/') {
+            Some((d, n)) => (d.to_string(), n.to_string()),
+            None => (String::new(), p.clone()),
+        };
+        let parent = *by_path.get(&dir).with_context(|| format!("{p}: parent directory {dir:?} is missing"))?;
+        tree.ents.push(Ent { parent, name, ino });
+        by_path.insert(p, ino);
+    }
+    Ok(())
 }
 
 fn kind_of(t: char, link: Option<String>, rdev: u32) -> Result<Kind> {
@@ -295,49 +344,115 @@ pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, Lo
         }
     }
 
-    // entries only in the manifest (dirs, symlinks, devices, empty files, hard links)
-    let mut extra: Vec<(&String, &MEntry)> = manifest.iter().filter(|(p, _)| !by_path.contains_key(*p)).collect();
-    extra.sort_by_key(|(p, _)| (p.matches('/').count(), (*p).clone()));
-    for (p, m) in extra {
-        if pending_hard.iter().any(|(h, _)| h == p) {
-            continue;
+    finish(&mut tree, &mut by_path, manifest, &mut pending_hard, &mut st)?;
+    Ok((tree, st))
+}
+
+fn from_stat(ino: &mut Ino, st: &Stat) {
+    ino.mtime = st.mtime;
+    ino.ctime = st.mtime;
+    ino.atime = st.atime.max(st.mtime);
+    ino.btime = if st.btime == 0 || st.btime > st.mtime { st.mtime } else { st.btime };
+    ino.perm = (st.mode & 0o7777) as u16;
+}
+
+/// `load`, over any tree behind `ReadFs`: a directory ([`anathema_vtree::DiskFs`]) or one in memory
+/// ([`anathema_vtree::VTree`]). Same rules: the manifest wins for metadata, the tree supplies the content.
+pub fn load_fs(src: &dyn ReadFs, manifest: &HashMap<String, MEntry>) -> Result<(Tree, LoadStats)> {
+    let mut st = LoadStats::default();
+    let mut tree = Tree::default();
+    let mut by_path: HashMap<String, usize> = HashMap::new();
+    let mut by_ident: HashMap<(u64, u64), usize> = HashMap::new();
+    let mut pending_hard: Vec<(String, String)> = Vec::new();
+
+    let rstat = src.lstat("/").context("the root of the tree is missing")?;
+    ensure!(rstat.kind == VKind::Dir, "the root of the tree is not a directory");
+    let mut rino = Ino::new(Kind::Dir);
+    from_stat(&mut rino, &rstat);
+    match manifest.get("") {
+        Some(m) => {
+            apply(&mut rino, m, &mut st);
+            st.from_manifest += 1;
         }
-        if let Some(h) = &m.hard {
-            pending_hard.push((p.clone(), h.clone()));
-            continue;
+        None => st.defaulted += 1,
+    }
+    tree.inodes.push(rino);
+    by_path.insert(String::new(), 0);
+
+    // walk the tree, parents before children
+    let mut stack: Vec<(String, String)> = vec![("/".to_string(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let mut names = src.list(&dir).with_context(|| format!("reading {dir}"))?;
+        names.sort();
+        let parent = by_path[&rel];
+        for name in names {
+            let relp = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            let key = anathema_vtree::join(&dir, &name);
+            let fst = src.lstat(&key).with_context(|| format!("stat {key}"))?;
+            let m = manifest.get(&relp);
+            if let Some(h) = m.and_then(|m| m.hard.clone()) {
+                pending_hard.push((relp, h));
+                continue;
+            }
+            if fst.kind == VKind::File {
+                if let Some(id) = fst.ident {
+                    if let Some(&ino) = by_ident.get(&id) {
+                        tree.ents.push(Ent { parent, name, ino });
+                        by_path.insert(relp, ino);
+                        continue;
+                    }
+                }
+            }
+            let t = match fst.kind {
+                VKind::Dir => 'd',
+                VKind::Symlink => 'l',
+                VKind::File => 'f',
+                VKind::Special(c) => c,
+            };
+            if let Some(mt) = m.and_then(|m| m.t) {
+                ensure!(mt == t, "{relp}: manifest says type {mt:?} but the tree has {t:?}");
+            }
+            let link = if t == 'l' {
+                match m.and_then(|m| m.link.clone()) {
+                    Some(l) => Some(l),
+                    None => Some(src.read_link(&key)?),
+                }
+            } else {
+                None
+            };
+            let mut ino = Ino::new(kind_of(t, link, m.and_then(|m| m.rdev).unwrap_or(fst.rdev))?);
+            from_stat(&mut ino, &fst);
+            if t == 'f' {
+                ino.size = fst.size;
+                ino.data = match src.data(&key)? {
+                    VData::Empty => Data::None,
+                    VData::Mem(b) => Data::Bytes(b.as_ref().clone()),
+                    VData::File(p) => Data::Path(p),
+                    VData::Slice(p, off, len) => Data::Slice(p, off, len),
+                };
+            }
+            match m {
+                Some(m) => {
+                    apply(&mut ino, m, &mut st);
+                    st.from_manifest += 1;
+                }
+                None => st.defaulted += 1,
+            }
+            let idx = tree.inodes.len();
+            tree.inodes.push(ino);
+            tree.ents.push(Ent { parent, name, ino: idx });
+            if fst.kind == VKind::File {
+                if let Some(id) = fst.ident {
+                    by_ident.insert(id, idx);
+                }
+            }
+            if t == 'd' {
+                stack.push((key, relp.clone()));
+            }
+            by_path.insert(relp, idx);
         }
-        let (dir, name) = match p.rsplit_once('/') {
-            Some((d, n)) => (d.to_string(), n.to_string()),
-            None => (String::new(), p.clone()),
-        };
-        let Some(t) = m.t else {
-            st.ignored += 1;
-            continue;
-        };
-        let parent = *by_path.get(&dir).with_context(|| format!("{p}: parent directory {dir:?} is missing"))?;
-        ensure!(t != 'f', "{p}: regular file listed in the manifest is missing from the tree");
-        let mut ino = Ino::new(kind_of(t, m.link.clone(), m.rdev.unwrap_or(0))?);
-        let r = &tree.inodes[0];
-        (ino.mtime, ino.ctime, ino.btime, ino.atime) = (r.mtime, r.ctime, r.btime, r.atime);
-        apply(&mut ino, m, &mut st);
-        st.manifest_only += 1;
-        let idx = tree.inodes.len();
-        tree.inodes.push(ino);
-        tree.ents.push(Ent { parent, name, ino: idx });
-        by_path.insert(p.clone(), idx);
     }
-    pending_hard.sort();
-    for (p, target) in pending_hard {
-        let ino = *by_path.get(&target).with_context(|| format!("{p}: hard link target {target:?} not found"))?;
-        ensure!(!tree.inodes[ino].is_dir_pub(), "{p}: hard link to a directory");
-        let (dir, name) = match p.rsplit_once('/') {
-            Some((d, n)) => (d.to_string(), n.to_string()),
-            None => (String::new(), p.clone()),
-        };
-        let parent = *by_path.get(&dir).with_context(|| format!("{p}: parent directory {dir:?} is missing"))?;
-        tree.ents.push(Ent { parent, name, ino });
-        by_path.insert(p, ino);
-    }
+    finish(&mut tree, &mut by_path, manifest, &mut pending_hard, &mut st)?;
     Ok((tree, st))
 }
 

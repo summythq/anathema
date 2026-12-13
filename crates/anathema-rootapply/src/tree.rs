@@ -374,14 +374,6 @@ impl<'a> Tree<'a> {
         }
         Ok((s, n))
     }
-
-    pub fn write_manifest(&self, out: &Path) -> Result<usize> {
-        let (s, n) = self.manifest()?;
-        let tmp = out.with_file_name(format!("{}.tmp", out.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
-        fs::write(&tmp, s).with_context(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, out).with_context(|| format!("renaming into {}", out.display()))?;
-        Ok(n)
-    }
 }
 
 pub fn load_manifest(path: &Path) -> Result<HashMap<String, Meta>> {

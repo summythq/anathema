@@ -3,6 +3,7 @@
 
 use crate::build::Ctx;
 use crate::ev;
+use anathema_vtree::{Data, Entry, Kind as VKind};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -50,7 +51,7 @@ const MOUNT_POINTS: [&str; 15] = [
     "System/Library/dyld",
 ];
 
-struct Entry {
+struct Row {
     kind: char,
     mode: u32,
     uid: u32,
@@ -65,7 +66,7 @@ fn unesc(s: &str) -> String {
 }
 
 /// Reads one part's TSV into `out` under root-relative names. `prefix` selects and strips (the Data template).
-fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
+fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Row>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
     let dir = inputs.join(part);
     let tsv = inputs.join(format!("{part}.tsv"));
     let text = fs::read_to_string(&tsv).with_context(|| format!("reading {}", tsv.display()))?;
@@ -85,7 +86,7 @@ fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Entry>, map: 
             'h' => ('f', dir.join(target.trim_start_matches('/'))),
             k => (k, dir.join(path)),
         };
-        let e = Entry { kind, mode: u32::from_str_radix(c[2], 8)?, uid: c[3].parse()?, gid: c[4].parse()?, src, target };
+        let e = Row { kind, mode: u32::from_str_radix(c[2], 8)?, uid: c[3].parse()?, gid: c[4].parse()?, src, target };
         out.insert(rel, e);
     }
     Ok(())
@@ -118,7 +119,7 @@ fn open_up(root: &Path) {
 #[cfg(not(unix))]
 fn open_up(_root: &Path) {}
 
-fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
+fn layers(inputs: &Path) -> Result<BTreeMap<String, Row>> {
     open_up(inputs);
     let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
     let mut out = BTreeMap::new();
@@ -393,42 +394,37 @@ fn set_mode(_p: &Path, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes the tree under `tree` and its ownership manifest `base`.
-pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Result<()> {
+/// The root as a list of entries: path, kind, mode, owner, symlink target and where the content comes from. Nothing is
+/// written. Installer-backed files are `Data::File`, the x86_64 slice of a fat Mach-O is a `Data::Slice`, hard links
+/// share an `ident`. Parents come before what is in them. Also the stats line `assemble` prints.
+pub fn entries(inputs: &Path, aot_dir: &Path) -> Result<Vec<Entry>> {
     let mut all = layers(inputs)?;
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new() });
+            all.insert(d.into(), Row { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new() });
         }
     }
     // the stock x86 caches stay out: the payload brings the patched ones
     all.retain(|p, _| !p.starts_with("System/Library/dyld/dyld_shared_cache_x86_64"));
-    fs::create_dir_all(tree)?;
-    let mut manifest = std::io::BufWriter::new(fs::File::create(base)?);
+    let mut out = Vec::with_capacity(all.len());
     let mut stats: HashMap<&str, u64> = HashMap::new();
-    let mut dir_modes = Vec::new();
+    let mut idents: HashMap<PathBuf, u64> = HashMap::new();
     let total = all.len() as u64;
     let mut prog = ev::Progress::new("files");
     // BTreeMap order: a folder comes before what is in it
     for (i, (rel, e)) in all.iter().enumerate() {
         prog.at(i as u64 + 1, total);
-        let dst = tree.join(rel);
-        if let Some(parent) = dst.parent() {
-            if !parent.is_dir() {
-                fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-            }
-        }
+        let mut ent = Entry { path: rel.clone(), kind: VKind::Dir, mode: e.mode & 0o7777, uid: e.uid, gid: e.gid, flags: 0, target: None, data: Data::Empty, ident: None };
         match e.kind {
-            'd' => {
-                if !dst.is_dir() {
-                    fs::create_dir(&dst).with_context(|| format!("creating {}", dst.display()))?;
-                }
-                dir_modes.push((dst.clone(), e.mode));
+            'd' => {}
+            'l' => {
+                ent.kind = VKind::Symlink;
+                ent.target = Some(e.target.clone());
             }
-            'l' => symlink(&e.target, &dst).with_context(|| format!("linking {}", dst.display()))?,
             'f' => {
                 let head = head_of(&e.src)?;
+                ent.kind = VKind::File;
                 match slice_of(&head) {
                     Slice::ArmOnly => {
                         *stats.entry(if rebuilt.contains(rel) { "recompiled" } else { "dropped" }).or_default() += 1;
@@ -436,34 +432,81 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
                         continue;
                     }
                     Slice::X86(off, len) => {
-                        let mut data = Vec::new();
-                        open_readable(&e.src)?.read_to_end(&mut data)?;
-                        let (off, len) = (off as usize, len as usize);
-                        let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
-                        fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
+                        let size = open_readable(&e.src)?.metadata()?.len();
+                        ensure!(off.checked_add(len).is_some_and(|end| end <= size), "{rel}: bad fat header");
+                        ent.data = Data::Slice(e.src.clone(), off, len);
                         *stats.entry("thinned").or_default() += 1;
                     }
                     Slice::No | Slice::AsIs => {
-                        // a hard link costs no space; fall back where the file system refuses
-                        if fs::hard_link(&e.src, &dst).is_err() {
-                            fs::copy(&e.src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
-                        }
+                        // the same extracted file under several names is one inode
+                        let next = idents.len() as u64 + 1;
+                        ent.ident = Some((0, *idents.entry(e.src.clone()).or_insert(next)));
+                        ent.data = Data::File(e.src.clone());
                         *stats.entry("copied").or_default() += 1;
+                    }
+                }
+            }
+            _ => continue,
+        }
+        out.push(ent);
+    }
+    ev::log(format!("root: {stats:?}"));
+    Ok(out)
+}
+
+/// The ownership manifest of `entries`: what the pipeline calls base.jsonl.
+pub fn base_manifest(entries: &[Entry]) -> Result<String> {
+    let mut s = Vec::new();
+    for e in entries {
+        serde_json::to_writer(&mut s, &serde_json::json!({"path": format!("/{}", e.path), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": e.flags}))?;
+        s.push(b'\n');
+    }
+    Ok(String::from_utf8(s)?)
+}
+
+/// Writes the tree under `tree` and its ownership manifest `base`.
+pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Result<()> {
+    let list = entries(inputs, aot_dir)?;
+    fs::create_dir_all(tree)?;
+    fs::write(base, base_manifest(&list)?)?;
+    let mut dir_modes = Vec::new();
+    for e in &list {
+        let dst = tree.join(&e.path);
+        if let Some(parent) = dst.parent() {
+            if !parent.is_dir() {
+                fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            }
+        }
+        match e.kind {
+            VKind::Dir => {
+                if !dst.is_dir() {
+                    fs::create_dir(&dst).with_context(|| format!("creating {}", dst.display()))?;
+                }
+                dir_modes.push((dst.clone(), e.mode));
+                continue;
+            }
+            VKind::Symlink => symlink(e.target.as_deref().unwrap_or_default(), &dst).with_context(|| format!("linking {}", dst.display()))?,
+            _ => {
+                match &e.data {
+                    Data::File(src) => {
+                        // a hard link costs no space; fall back where the file system refuses
+                        if fs::hard_link(src, &dst).is_err() {
+                            fs::copy(src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
+                        }
+                    }
+                    d => {
+                        let mut f = fs::File::create(&dst).with_context(|| format!("writing {}", dst.display()))?;
+                        std::io::copy(&mut d.open()?, &mut f).with_context(|| format!("writing {}", dst.display()))?;
                     }
                 }
                 set_mode(&dst, e.mode)?;
             }
-            _ => continue,
         }
-        serde_json::to_writer(&mut manifest, &serde_json::json!({"path": format!("/{rel}"), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": 0}))?;
-        manifest.write_all(b"\n")?;
     }
     // last, so that a read-only folder does not stop its own content
     for (d, mode) in dir_modes.iter().rev() {
         set_mode(d, *mode)?;
     }
-    manifest.flush()?;
-    ev::log(format!("root: {stats:?}"));
     Ok(())
 }
 
@@ -497,5 +540,119 @@ mod tests {
         assert!(aot_list("all").len() > 900);
         assert!(!aot_list("all").contains("usr/bin/shortcuts"));
         assert!(aot_list("none").is_empty());
+    }
+
+    /// A small installer-shaped input: the layers' TSVs and extracted files, with a fat Mach-O to thin, an arm-only
+    /// program to drop, a hard link and a symlink. No Apple data.
+    #[cfg(unix)]
+    fn fixture(dir: &Path) -> (PathBuf, PathBuf) {
+        let inputs = dir.join("inputs");
+        let sys = inputs.join("system");
+        let put = |rel: &str, data: &[u8]| {
+            let p = sys.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        };
+        let mut fat = 0xCAFE_BABEu32.to_be_bytes().to_vec();
+        fat.extend(2u32.to_be_bytes());
+        for (cpu, off) in [(CPU_ARM64, 4096u32), (CPU_X86_64, 64)] {
+            for w in [cpu, 0, off, 100, 14] {
+                fat.extend(w.to_be_bytes());
+            }
+        }
+        fat.resize(4096 + 100, 0x5A);
+        for (i, b) in fat[64..164].iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        put("usr/lib/fat", &fat);
+        put("usr/lib/armonly", &[0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1, 1, 2, 3]);
+        put("usr/bin/hl1", b"hard linked");
+        put("usr/bin/plain", b"#!/bin/sh\n");
+        put("System/Library/CoreServices/empty", b"");
+        let mut tsv = String::from("path\ttype\tmode\tuid\tgid\ta\tb\tc\ttarget\n");
+        for (p, t, mode, uid, gid, target) in [
+            ("usr", 'd', "755", 0, 0, ""),
+            ("usr/lib", 'd', "755", 0, 0, ""),
+            ("usr/lib/fat", 'f', "755", 0, 0, ""),
+            ("usr/lib/armonly", 'f', "755", 0, 0, ""),
+            ("usr/bin", 'd', "755", 0, 0, ""),
+            ("usr/bin/hl1", 'f', "4755", 0, 80, ""),
+            ("usr/bin/hl2", 'h', "4755", 0, 80, "usr/bin/hl1"),
+            ("usr/bin/plain", 'f', "111", 0, 0, ""),
+            ("usr/bin/link", 'l', "755", 0, 0, "plain"),
+            ("System", 'd', "755", 0, 0, ""),
+            ("System/Library", 'd', "755", 0, 0, ""),
+            ("System/Library/CoreServices", 'd', "700", 501, 20, ""),
+            ("System/Library/CoreServices/empty", 'f', "644", 501, 20, ""),
+        ] {
+            tsv.push_str(&format!("{p}\t{t}\t{mode}\t{uid}\t{gid}\t0\t0\t0\t{target}\n"));
+        }
+        fs::write(inputs.join("system.tsv"), tsv).unwrap();
+        fs::write(inputs.join("cryptex-rosetta.tsv"), "path\ttype\tmode\tuid\tgid\ta\tb\tc\ttarget\n").unwrap();
+        fs::create_dir_all(inputs.join("cryptex-rosetta")).unwrap();
+        let aot = dir.join("aot");
+        fs::create_dir_all(&aot).unwrap();
+        fs::write(aot.join("list.tsv"), "").unwrap();
+        (inputs, aot)
+    }
+
+    /// path -> (what it is, mode, owner, content, which path holds the inode), from an APFS tree.
+    #[cfg(unix)]
+    fn flatten(t: &anathema_media::apfs_tree_write::Tree) -> BTreeMap<String, (String, u16, u32, u32, Vec<u8>, String)> {
+        use anathema_media::apfs_tree_write::{Data as D, Kind as K};
+        let mut paths: HashMap<usize, String> = HashMap::new();
+        paths.insert(0, String::new());
+        let mut first: HashMap<usize, String> = HashMap::new();
+        let mut out = BTreeMap::new();
+        // parents come before children in `ents`
+        for e in &t.ents {
+            let base = &paths[&e.parent];
+            let path = if base.is_empty() { e.name.clone() } else { format!("{base}/{}", e.name) };
+            paths.entry(e.ino).or_insert_with(|| path.clone());
+            let ino = &t.inodes[e.ino];
+            let group = first.entry(e.ino).or_insert_with(|| path.clone()).clone();
+            let (what, content) = match (&ino.kind, &ino.data) {
+                (K::Dir, _) => ("dir".to_string(), vec![]),
+                (K::Symlink(l), _) => (format!("link {l}"), vec![]),
+                (_, D::Path(p)) => ("file".to_string(), fs::read(p).unwrap()),
+                (_, D::Slice(p, off, len)) => ("file".to_string(), Data::Slice(p.clone(), *off, *len).read_all().unwrap()),
+                (_, D::Bytes(b)) => ("file".to_string(), b.clone()),
+                (_, D::None) => ("file".to_string(), vec![]),
+            };
+            out.insert(path, (what, ino.perm, ino.uid, ino.gid, content, group));
+        }
+        out
+    }
+
+    /// The root written to a directory and the same root kept as entries load into the same APFS tree.
+    #[test]
+    #[cfg(unix)]
+    fn entries_match_the_directory() {
+        use anathema_media::apfs_tree;
+        let dir = std::env::temp_dir().join(format!("anathema-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (inputs, aot) = fixture(&dir);
+        let list = entries(&inputs, &aot).unwrap();
+        let base = base_manifest(&list).unwrap();
+        assert!(list.iter().all(|e| e.path != "usr/lib/armonly"), "arm-only programs are left to rootapply");
+        let thin = list.iter().find(|e| e.path == "usr/lib/fat").unwrap();
+        assert!(matches!(&thin.data, Data::Slice(_, 64, 100)));
+        let (h1, h2) = (list.iter().find(|e| e.path == "usr/bin/hl1").unwrap(), list.iter().find(|e| e.path == "usr/bin/hl2").unwrap());
+        assert!(h1.ident.is_some() && h1.ident == h2.ident);
+
+        let tree = dir.join("tree");
+        assemble(&inputs, &aot, &tree, &dir.join("base.jsonl")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("base.jsonl")).unwrap(), base);
+        let m = apfs_tree::parse_manifest(&base).unwrap();
+        let (disk, _) = apfs_tree::load(&tree, &m).unwrap();
+        let mem = anathema_vtree::VTree::from_entries(list).unwrap();
+        let (vt, _) = apfs_tree::load_fs(&mem, &m).unwrap();
+        let (a, b) = (flatten(&disk), flatten(&vt));
+        assert_eq!(a, b);
+        assert_eq!(a["usr/lib/fat"].4, (0..100u8).collect::<Vec<_>>());
+        assert_eq!(a["usr/bin/hl1"].5, a["usr/bin/hl2"].5, "hard links share an inode");
+        assert_eq!(a["usr/bin/plain"].1, 0o111);
+        assert!(a.contains_key("System/Volumes/Data"), "mount points exist");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

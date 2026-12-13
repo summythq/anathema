@@ -85,6 +85,7 @@ dependencies = [
  "anathema-media",
  "anathema-rootapply",
  "anathema-setup",
+ "anathema-vtree",
  "anyhow",
  "flate2",
  "getrandom 0.2.17",
@@ -111,6 +112,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "anathema-rootapply",
+ "anathema-vtree",
  "anyhow",
  "base64 0.22.1",
  "caseless",

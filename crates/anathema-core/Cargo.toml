@@ -18,6 +18,7 @@ path = "src/main.rs"
 anathema-kc = { path = "../anathema-kc" }
 anathema-media = { path = "../anathema-media" }
 anathema-rootapply = { path = "../anathema-rootapply" }
+anathema-vtree = { path = "../anathema-vtree" }
 anathema-setup = { path = "../anathema-setup", default-features = false }
 anyhow = "1"
 flate2 = "1"
