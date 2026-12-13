@@ -1,61 +1,89 @@
-//! `--mock --shots DIR`: walks the nine screens with the mock backend and saves a PNG of each (no screenshot tool needed,
-//! the widget tree is rendered by GTK itself, so it works on a headless broadway or X display).
+//! `--mock --shots DIR`: walks the nine screens and the error states with the mock backend and saves a PNG of each (the
+//! widget tree is rendered by GTK itself, so it works on a headless X display).
 
 use crate::ui::Ui;
 use gtk::prelude::*;
 use std::rc::Rc;
 
-const NAMES: [&str; 9] = ["1-welcome", "2-check", "3-license", "4-account", "5-build", "6-disk", "7-confirm", "8-write", "9-done"];
-/// how long each screen settles before its picture (ms)
-const SETTLE: [u64; 9] = [1800, 1500, 1200, 600, 2600, 1200, 600, 2200, 600];
+struct Scene {
+    name: &'static str,
+    scenario: &'static str,
+    speed: &'static str,
+    screen: usize,
+    settle: u64,
+}
+
+const fn sc(name: &'static str, scenario: &'static str, speed: &'static str, screen: usize, settle: u64) -> Scene {
+    Scene { name, scenario, speed, screen, settle }
+}
+
+const SCENES: [Scene; 15] = [
+    sc("01-welcome", "ok", "0.6", 0, 1600),
+    sc("02-check", "ok", "0.6", 1, 1600),
+    sc("03-license", "ok", "0.6", 2, 1300),
+    sc("04-account", "ok", "0.6", 3, 700),
+    sc("05-build", "ok", "0.6", 4, 2600),
+    sc("06-stick", "ok", "0.6", 5, 1200),
+    sc("07-confirm", "ok", "0.6", 6, 700),
+    sc("08-write", "ok", "0.6", 7, 2200),
+    sc("09-done", "ok", "0.6", 8, 700),
+    sc("10-check-bad-hardware", "bad-hardware", "0.6", 1, 1600),
+    sc("11-stick-no-disks", "no-disks", "0.6", 5, 1200),
+    sc("12-write-error", "write-error", "0.1", 7, 3200),
+    sc("13-write-admin-refused", "admin", "0.1", 7, 1800),
+    sc("14-license-error", "fetch-network", "0.1", 2, 1500),
+    sc("15-build-error", "build-error", "0.1", 4, 4500),
+];
 
 pub fn run(ui: Rc<Ui>, dir: String) {
     let _ = std::fs::create_dir_all(&dir);
-    step(ui, dir, 0);
+    // the first frames of the window need a moment before a picture is meaningful
+    Ui::delay(move || step(ui, dir, 0), 600);
 }
 
 fn step(ui: Rc<Ui>, dir: String, i: usize) {
-    if i >= NAMES.len() {
+    let Some(s) = SCENES.get(i) else {
         if let Some(app) = ui.window().application() {
             app.quit();
         }
         return;
+    };
+    std::env::set_var("ANATHEMA_MOCK_SCENARIO", s.scenario);
+    std::env::set_var("ANATHEMA_MOCK_SPEED", s.speed);
+    ui.shots_reset();
+    match s.screen {
+        3 | 4 => ui.shots_account(),
+        6 => ui.shots_confirm(),
+        7 | 8 => {
+            ui.shots_account();
+            ui.shots_pick_disk();
+            if s.screen == 8 {
+                ui.shots_finish_write();
+            }
+        }
+        _ => {}
     }
-    ui.shots_pre(i);
-    if i == 8 {
-        ui.shots_force_done();
-    } else if i > 0 {
-        ui.go(i);
-    }
-    ui.shots_prepare(i);
-    if i == 5 {
+    ui.go(s.screen);
+    if s.screen == 5 && s.scenario == "ok" {
         let u = ui.clone();
-        Ui::delay(move || u.shots_select_first_disk(), SETTLE[i] - 200);
+        Ui::delay(move || {
+            u.shots_pick_disk();
+            u.refresh();
+        }, s.settle - 300);
     }
     let u = ui.clone();
+    let name = s.name;
     Ui::delay(
         move || {
-            let path = format!("{dir}/{}.png", NAMES[i]);
+            let path = format!("{dir}/{name}.png");
             let w = u.window().clone();
-            let r = save(w.upcast_ref::<gtk::Widget>(), &path);
-            if r.is_err() {
-                // the first frame after a list rebuild can be empty: try once more shortly after
-                Ui::delay(
-                    move || {
-                        match save(w.upcast_ref::<gtk::Widget>(), &path) {
-                            Ok(()) => eprintln!("saved {path}"),
-                            Err(e) => eprintln!("could not save {path}: {e}"),
-                        }
-                        step(u, dir, i + 1);
-                    },
-                    500,
-                );
-            } else {
-                eprintln!("saved {path}");
-                step(u, dir, i + 1);
+            match save(w.upcast_ref::<gtk::Widget>(), &path) {
+                Ok(()) => eprintln!("saved {path}"),
+                Err(e) => eprintln!("could not save {path}: {e}"),
             }
+            step(u, dir, i + 1);
         },
-        SETTLE[i],
+        s.settle,
     );
 }
 

@@ -9,6 +9,12 @@ use std::time::Duration;
 const LICENSE: &str = include_str!("../../../apps/shared/mock/license.txt");
 const LIMITATIONS: &str = include_str!("../../../apps/shared/mock/limitations.json");
 
+/// ANATHEMA_MOCK_SCENARIO, as in apps/shared/mock/anathema-core: ok, no-disks, bad-hardware, fetch-network, space,
+/// build-error, write-error, admin.
+pub fn scenario() -> String {
+    std::env::var("ANATHEMA_MOCK_SCENARIO").unwrap_or_else(|_| "ok".into())
+}
+
 fn speed() -> f64 {
     std::env::var("ANATHEMA_MOCK_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0)
 }
@@ -31,6 +37,20 @@ fn progress(tx: &Sender<Msg>, total: u64, unit: &str, secs: f64) {
     }
 }
 
+fn error(tx: &Sender<Msg>, code: &str, text: &str, hint: &str) {
+    ev(tx, json!({"event": "error", "code": code, "text": text, "hint": hint}));
+}
+
+fn progress_to(tx: &Sender<Msg>, total: u64, unit: &str, secs: f64, stop_at: f64) {
+    for i in 1..=20u64 {
+        if i as f64 / 20.0 > stop_at {
+            return;
+        }
+        pause(secs / 20.0);
+        ev(tx, json!({"event": "progress", "done": total * i / 20, "total": total, "unit": unit}));
+    }
+}
+
 pub fn disks_json() -> Vec<Value> {
     let d = |id: &str, model: &str, size: u64, bus: &str, removable: bool, system: bool, parts: &[(&str, u64)], vols: &[&str]| {
         json!({"event": "disk", "id": id, "model": model, "size": size, "bus": bus, "removable": removable, "system": system,
@@ -46,17 +66,20 @@ pub fn disks_json() -> Vec<Value> {
 }
 
 pub fn check_json() -> Vec<Value> {
+    let bad = scenario() == "bad-hardware";
     let c = |item: &str, name: &str, status: &str, detail: &str| json!({"event": "check", "item": item, "name": name, "status": status, "detail": detail});
+    let cpu = if bad { c("cpu", "Intel(R) Pentium(R) 4", "unsupported", "too old for macOS 27") } else { c("cpu", "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz", "supported", "Haswell to Cascade Lake boot to the desktop in QEMU") };
+    let fw = if bad { c("firmware", "legacy BIOS", "unsupported", "boot in UEFI mode and turn CSM off") } else { c("firmware", "UEFI", "supported", "") };
     vec![
-        c("cpu", "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz", "supported", "Haswell to Cascade Lake boot to the desktop in QEMU"),
+        cpu,
         c("ram", "15.9 GB", "supported", ""),
-        c("firmware", "UEFI", "supported", ""),
+        fw,
         c("secure-boot", "Secure Boot off", "supported", ""),
-        c("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports"),
+        c("storage", "Intel SATA RAID [8086:2822]", "supported", "Intel RAID mode, driven as AHCI"),
         c("network", "Intel I217-LM [8086:153a]", "unsupported", "Ethernet will not work in beta1"),
         c("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "framebuffer only, the desktop is drawn in software"),
-        c("storage", "Intel SATA RAID [8086:2822]", "supported", "Intel RAID mode, driven as AHCI"),
         c("audio", "Intel HD Audio [8086:8c20]", "unsupported", "no HD Audio codec driver yet: no sound"),
+        c("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports"),
     ]
 }
 
@@ -88,7 +111,11 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
         }
         Job::Disks => {
             pause(0.2);
-            for v in disks_json() {
+            for (i, v) in disks_json().into_iter().enumerate() {
+                // no-disks: only the system disk and a fixed one, nothing a stick could be
+                if scenario() == "no-disks" && i >= 2 {
+                    break;
+                }
                 ev(tx, v);
             }
             ok
@@ -96,6 +123,10 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
         Job::Fetch { accept } => {
             ev(tx, json!({"event": "step", "id": "catalog", "title": "Finding macOS 27.3 in Apple's catalog"}));
             pause(0.3);
+            if scenario() == "fetch-network" {
+                error(tx, "failed", "error sending request for url (https://swscan.apple.com/...)", "check the internet connection and try again");
+                return Outcome { code: 1, detail: String::new() };
+            }
             ev(tx, json!({"event": "step", "id": "license", "title": "Apple's software license"}));
             ev(tx, json!({"event": "license", "sha256": "0".repeat(64), "text": LICENSE}));
             if !accept {
@@ -124,6 +155,12 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
             ];
             for (id, title, total, unit) in steps {
                 ev(tx, json!({"event": "step", "id": id, "title": title}));
+                if id == "root" && matches!(scenario().as_str(), "build-error" | "space") {
+                    progress_to(tx, total, unit, 1.5, 0.4);
+                    let space = scenario() == "space";
+                    error(tx, "failed", if space { "step root: No space left on device (os error 28)" } else { "step root: the dyld cache has an unexpected layout" }, if space { "free some space and run it again" } else { "" });
+                    return Outcome { code: 1, detail: String::new() };
+                }
                 if total > 0 {
                     progress(tx, total, unit, 1.5);
                 } else {
@@ -137,7 +174,16 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
             ok
         }
         Job::WriteStick { disk, .. } => {
+            if scenario() == "admin" {
+                error(tx, "admin", &format!("cannot open /dev/{disk}: Permission denied"), "writing a disk needs administrator rights");
+                return Outcome { code: 1, detail: String::new() };
+            }
             ev(tx, json!({"event": "step", "id": "write", "title": "Writing the stick"}));
+            if scenario() == "write-error" {
+                progress_to(tx, 30_279_000_000, "bytes", 2.5, 0.6);
+                error(tx, "failed", "writing at byte 18253611008: Input/output error", "");
+                return Outcome { code: 1, detail: String::new() };
+            }
             progress(tx, 30_279_000_000, "bytes", 2.5);
             ev(tx, json!({"event": "step", "id": "verify", "title": "Reading the stick back"}));
             progress(tx, 30_279_000_000, "bytes", 2.0);

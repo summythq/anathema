@@ -1,15 +1,8 @@
-/* Brand kit edition 3, "The Screen" (anathema-web DESIGN.md): the 1-bit desk, white windows with 2px ink borders and
-   hard 4px shadows, classic rounded-rect buttons, signal green only for what works, blade red in small doses.
-   No gradients, no soft shadows, no pills. Fonts fall back when the brand faces are not installed. */
+/* Brand kit edition 3, laid out like the macOS installer: grey desk, a step list on the left, the headline on the bare
+   desk, one white window with a striped title bar and a hard 4px shadow. Hard edges only. Text faces and sizes are set
+   in code (widgets.rs); this file does the boxes. */
 
-window.anathema {
-  background-color: #D1D1D2;
-  color: #111111;
-  font-family: "EB Garamond", "Apple Garamond", Garamond, serif;
-  font-size: 17px;
-}
-
-.desk { padding: 28px 36px 24px 36px; }
+window.anathema { background-color: #D1D1D2; color: #111111; }
 
 .win {
   background-color: #FFFFFF;
@@ -28,97 +21,61 @@ window.anathema {
   background-position: 0 5px;
   background-repeat: no-repeat;
 }
-.win-title {
-  background-color: #FFFFFF;
-  padding: 0 12px;
-  margin: 4px 0;
-  font-family: "Pixelify Sans", monospace;
-  font-weight: 600;
-  font-size: 16px;
-  font-variant-ligatures: none;
-}
+.win-title { background-color: #FFFFFF; padding: 0 12px; margin: 3px 0; }
 
-.win-body { padding: 22px 28px; }
-
-.statement {
-  font-size: 40px;
-  font-weight: 500;
-  color: #111111;
-  margin-bottom: 4px;
-}
-.sub { color: #3A3A3C; }
-.rule { background-color: #BDBDBF; min-height: 1px; margin: 10px 0; }
-.dim { color: #6B6B6E; }
-.mono { font-family: "Martian Mono", monospace; font-size: 12px; }
-.sys { font-family: "Pixelify Sans", monospace; font-variant-ligatures: none; }
-
-button, .chip, .step-title, button label {
-  font-family: "Pixelify Sans", monospace;
-  font-variant-ligatures: none;
-}
+.rule { background-color: #BDBDBF; min-height: 1px; }
 
 button {
   background-color: #FFFFFF;
-  color: #111111;
   background-image: none;
+  color: #111111;
   border: 2px solid #111111;
   border-radius: 10px;
   box-shadow: none;
-  padding: 5px 16px;
-  min-height: 24px;
-  font-weight: 400;
+  padding: 6px 18px;
+  min-height: 30px;
+  font-family: "Pixelify Sans", monospace;
+  font-weight: 600;
+  font-size: 17px;
+  font-variant-ligatures: none;
+  text-shadow: none;
 }
 button:hover { background-color: #EDEDED; }
 button:active { background-color: #111111; color: #FFFFFF; }
-button:disabled { color: #6B6B6E; border-color: #6B6B6E; background-color: #FFFFFF; }
-button.default-action {
-  box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #111111;
-  margin: 3px;
-}
-button.danger { background-color: #D7191F; color: #FFF6F3; }
-button.danger:disabled { background-color: #FFFFFF; color: #6B6B6E; }
-button.link { border: none; padding: 0; text-decoration: underline; background-color: transparent; }
+button:disabled { color: #6B6B6E; border-color: #BDBDBF; background-color: #FFFFFF; }
+button.default-action { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 5px #111111; margin: 6px 8px; }
+button.default-action:disabled { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 5px #BDBDBF; }
+button.plain-link { border: none; border-radius: 0; padding: 0; min-height: 0; text-decoration: underline; background-color: transparent; font-size: 15px; }
+button.diskrow { border: 2px solid #BDBDBF; border-radius: 0; background-color: #FFFFFF; padding: 10px; font-weight: 400; }
+button.diskrow.selected { border-color: #111111; background-color: #EFEFF0; }
+button.diskrow:hover { background-color: #EFEFF0; }
 
-entry {
+entry, entry text {
   background-color: #FFFFFF;
-  border: 2px solid #111111;
   border-radius: 0;
   box-shadow: none;
-  min-height: 28px;
-  font-family: "EB Garamond", serif;
+  font-family: "Pixelify Sans", monospace;
+  font-size: 17px;
+  font-variant-ligatures: none;
+  color: #111111;
 }
+entry { border: 2px solid #111111; min-height: 34px; padding: 0 6px; }
 entry:focus-within { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #111111; }
 
-.chip {
-  border: 2px solid #111111;
-  padding: 1px 8px;
-  font-size: 12px;
-  min-width: 82px;
-}
-.chip.works { background-color: #C6F04E; color: #141A04; border-color: #141A04; }
-.chip.partial { background-color: #FFFFFF; color: #111111; }
-.chip.untested { background-color: #FFFFFF; color: #6B6B6E; border-color: #6B6B6E; }
-.chip.notyet { background-color: #4C070B; color: #FFDAD6; border-color: #4C070B; }
+.hazard { border: 2px solid #111111; background-color: #FFFFFF; }
+.logbox { border: 1px solid #BDBDBF; padding: 8px; }
+.licbox { border: 2px solid #BDBDBF; background-color: #FFFFFF; }
+.num { border: 2px solid #111111; min-width: 24px; min-height: 24px; }
 
-.part { background-color: #D7191F; min-width: 12px; min-height: 12px; box-shadow: 2px 2px 0 #111111; }
-
-.warn-box { border: 2px solid #D7191F; padding: 10px 14px; color: #D7191F; }
-.warn-title { font-family: "Pixelify Sans", monospace; font-weight: 600; color: #D7191F; }
-
-progressbar trough { background-color: #FFFFFF; border: 2px solid #111111; border-radius: 0; min-height: 14px; }
-progressbar progress { background-color: #111111; border-radius: 0; background-image: none; min-height: 14px; }
-
-list, listview { background-color: #FFFFFF; }
-row { border-bottom: 1px solid #BDBDBF; padding: 8px 10px; }
-row:selected { background-color: #111111; color: #FFFFFF; }
-row:selected label { color: #FFFFFF; }
+progressbar trough { background-color: #FFFFFF; border: 2px solid #111111; border-radius: 0; min-height: 20px; padding: 2px; }
+progressbar progress { background-color: #111111; border-radius: 0; background-image: none; min-height: 20px; border: none; }
+progressbar.failed progress { background-color: #D7191F; }
 
 textview, textview text { background-color: #FFFFFF; color: #111111; }
-scrolledwindow { border: 2px solid #111111; }
+scrolledwindow { border: none; }
 scrollbar { background-color: #FFFFFF; border-left: 2px solid #111111; }
 scrollbar slider { background-color: #111111; border-radius: 0; min-width: 10px; min-height: 30px; }
-checkbutton check { border: 2px solid #111111; border-radius: 0; background-color: #FFFFFF; background-image: none; }
-checkbutton check:checked { background-color: #111111; color: #FFFFFF; }
-switch { border: 2px solid #111111; border-radius: 0; }
 
-.footer { padding-top: 14px; }
+checkbutton check { border: 2px solid #111111; border-radius: 0; background-color: #FFFFFF; background-image: none; min-width: 18px; min-height: 18px; box-shadow: none; }
+checkbutton check:checked { background-color: #111111; color: #FFFFFF; }
+checkbutton:focus-within check { box-shadow: 0 0 0 2px #D7191F; }

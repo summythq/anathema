@@ -9,6 +9,7 @@ mod fonts;
 mod mock;
 mod shots;
 mod ui;
+mod widgets;
 mod verdict;
 
 use gtk::gdk;

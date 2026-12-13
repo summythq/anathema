@@ -3,6 +3,7 @@
 //! The core's `check` events carry a display name like "Intel HD Graphics 4600 [8086:0412]". When the name has a
 //! `[vvvv:dddd]` id, hwdb says what its database knows about that device (exact id first, then the class of the item).
 
+use crate::widgets::Verdict;
 use anathema_hwdb::{Compat, Db, Detected, PartVerdict};
 use serde_json::Value;
 
@@ -35,19 +36,19 @@ fn item_class(item: &str) -> Option<&'static str> {
 /// Policy from the coordinator: drop an entry when beta1 turns that driver on.
 const BETA1_OFF: [&str; 1] = ["net.summyt.anathema.gbe"];
 
-/// (chip class and label, one line of explanation) for a part, always derived from the hwdb verdict.
-pub fn display(pv: &PartVerdict) -> (&'static str, String) {
+/// The chip and one line of explanation for a part, always derived from the hwdb verdict.
+pub fn display(pv: &PartVerdict) -> (Verdict, String) {
     let kext = pv.kext.clone().unwrap_or_default();
     if BETA1_OFF.contains(&kext.as_str()) {
-        return ("notyet", "driver exists, off in beta1".to_string());
+        return (Verdict::NotYet, "driver exists, off in beta1".to_string());
     }
-    let class = match pv.verdict.as_str() {
-        "supported" => "works",
-        "partial" => "partial",
-        "untested" => "untested",
-        _ => "notyet",
+    let v = match pv.verdict.as_str() {
+        "supported" => Verdict::Works,
+        "partial" => Verdict::Partly,
+        "untested" => Verdict::Unknown,
+        _ => Verdict::NotYet,
     };
-    (class, pv.note.clone())
+    (v, pv.note.clone())
 }
 
 /// A hwdb verdict for one `check` event, if it names a PCI device.
