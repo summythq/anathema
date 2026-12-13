@@ -6,14 +6,14 @@ struct ThisMacView: View {
     @ObservedObject var model: CompanionModel
 
     var body: some View {
-        Scroller {
+        Scrolling {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Anathema \(model.appVersion), \(model.info.header)").voice(23)
                     .accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) {
-                    versionLine("Loader", model.info.loader)
+                    versionLine("Startup", model.info.loader)
                     versionLine("Drivers", model.info.drivers)
-                    versionLine("Core files", model.info.core)
+                    versionLine("System files", model.info.core)
                 }
                 Text("Hardware").sysText(14, bold: true).padding(.top, 4)
                 VStack(spacing: 0) {
@@ -23,14 +23,14 @@ struct ThisMacView: View {
                 }
                 Text("This list is made on this Mac. Nothing is sent anywhere.").sysText(12, color: Theme.ink3)
             }
-            .padding(.trailing, 4)
+            .padding(.trailing, 4).padding(.bottom, 12)
         }
     }
 
     private func versionLine(_ title: String, _ value: String) -> some View {
         HStack(spacing: 12) {
             Text(title).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading)
-            Text(value).voice(19)
+            Text(value == SystemInfo.unknown ? "Not known" : value).voice(19)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title), \(value == SystemInfo.unknown ? "not known" : value)")

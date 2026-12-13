@@ -100,7 +100,9 @@ enum HardwareParsing {
 
     static func parts(devices: [PCIDevice]) -> [CheckResult] {
         devices.compactMap { d in
-            item(forClass: d.classCode).map { CheckResult(item: $0, name: name(d, item: $0), status: .unknown, detail: "") }
+            item(forClass: d.classCode).map {
+                CheckResult(item: $0, name: name(d, item: $0), status: .unknown, detail: "", classCode: String(format: "%06x", d.classCode))
+            }
         }
     }
 

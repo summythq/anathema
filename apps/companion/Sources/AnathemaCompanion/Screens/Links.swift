@@ -5,6 +5,7 @@ struct LinksView: View {
     @ObservedObject var model: CompanionModel
 
     var body: some View {
+        Scrolling {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Links.all, id: \.title) { link in
                 Button { model.openLink(link.url) } label: {
@@ -21,7 +22,9 @@ struct LinksView: View {
                 .accessibilityLabel("\(link.title). \(link.detail) Opens in your browser.")
                 .accessibilityAddTraits(.isLink)
             }
-            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 12)
         }
     }
 }

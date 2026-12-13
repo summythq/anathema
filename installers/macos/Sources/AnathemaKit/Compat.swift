@@ -167,15 +167,18 @@ public struct HwdbVerdicts: HardwareVerdicts {
             let detected: Detected?
             if c.item == "cpu" {
                 detected = host.read().map { .cpu(vendor: $0.vendor, family: $0.family, model: $0.model, name: c.name) }
-            } else if let prefix = Self.classPrefix[c.item], let id = Self.pciID(in: c.name) {
+            } else if let prefix = c.classCode ?? Self.classPrefix[c.item], let id = Self.pciID(in: c.name) {
                 detected = .pci(vendor: id.vendor, device: id.device, subsys: nil, cls: prefix, name: c.name)
             } else {
                 detected = nil
             }
             guard let detected else { return EventStatusVerdicts.row(c) }
             let p = compat.verdict(detected)
+            // Details: the technical text first, then the ids and the driver.
             var tech: [String] = []
+            if let d = p.detail, !d.isEmpty { tech.append(d) }
             if let id = Self.pciID(in: c.name) { tech.append("Device ID: \(hex4(id.vendor)):\(hex4(id.device))") }
+            if let cls = c.classCode { tech.append("Class: \(cls)") }
             if let kext = p.kext { tech.append("Driver: \(kext)") }
             return CheckRow(item: c.item, name: c.name, detail: p.note, verdict: Verdict(p.verdict), part: p, technical: tech)
         }

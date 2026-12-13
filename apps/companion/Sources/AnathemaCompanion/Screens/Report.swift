@@ -6,8 +6,9 @@ struct ReportView: View {
     @ObservedObject var model: CompanionModel
 
     var body: some View {
+        Scrolling {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Something wrong, or a part that works or does not? Tell us.").voice(21)
+            Text("Something not working? Or a part that works well? Tell us.").voice(21)
             HStack(spacing: 8) {
                 SysButton(title: "Report a problem", isDefault: true) { model.reportProblem() }
                 SysButton(title: "Report my hardware") { model.reportHardware() }
@@ -18,7 +19,9 @@ struct ReportView: View {
             Text("Logs can help us find a problem. You choose which ones, and they only go into a folder on your Desktop. You attach them to your report yourself.")
                 .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
             SysButton(title: "Attach logs\u{2026}") { model.prepareAttachLogs() }
-            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 4).padding(.bottom, 12)
         }
     }
 }
@@ -48,7 +51,7 @@ struct AttachLogsView: View {
                     Text("Nothing is uploaded.").sysText(13, color: Theme.ink3)
                     Spacer()
                     SysButton(title: model.collectedFolder == nil ? "Cancel" : "Close", isCancel: true) { model.showAttachLogs = false }
-                    SysButton(title: "Collect", isDefault: model.collectedFolder == nil) { model.collect() }
+                    SysButton(title: "Copy to Desktop", isDefault: model.collectedFolder == nil) { model.collect() }
                         .disabled(model.ticked.isEmpty)
                 }
             }

@@ -15,7 +15,7 @@ struct CompanionApp: App {
             RootView(model: AppContext.model)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 880, height: 640)
+        .defaultSize(width: 900, height: 680)
         .windowResizability(.contentMinSize)
     }
 }

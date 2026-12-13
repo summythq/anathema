@@ -6,7 +6,7 @@ struct UpdatesView: View {
     @ObservedObject var model: CompanionModel
 
     var body: some View {
-        Scroller {
+        Scrolling {
             VStack(alignment: .leading, spacing: 14) {
                 status
                 Toggle(isOn: $model.autoCheck) {
@@ -23,7 +23,7 @@ struct UpdatesView: View {
                     }
                 }
             }
-            .padding(.trailing, 4)
+            .padding(.trailing, 4).padding(.bottom, 12)
         }
     }
 
@@ -34,7 +34,7 @@ struct UpdatesView: View {
             Text("Version \(u.version)").sysText(14, bold: true)
             if let notes = u.notes { Text(notes).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                SysButton(title: "Open the release page", isDefault: true) { model.openReleasePage() }
+                SysButton(title: "Open the update page", isDefault: true) { model.openReleasePage() }
                 SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
             }
         case .upToDate:

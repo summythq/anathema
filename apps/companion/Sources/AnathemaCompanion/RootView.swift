@@ -32,7 +32,7 @@ struct RootView: View {
                 .padding(.leading, 26).padding(.bottom, 6)
                 .accessibilityLabel("Anathema version \(model.appVersion)")
         }
-        .frame(minWidth: 760, minHeight: 560)
+        .frame(minWidth: 900, minHeight: 640)
         .sheet(isPresented: $model.showAttachLogs) { AttachLogsView(model: model).frame(minWidth: 560, minHeight: 420) }
         .task {
             guard autoload else { return }

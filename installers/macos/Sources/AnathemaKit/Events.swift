@@ -32,9 +32,11 @@ public struct CheckResult: Equatable, Hashable, Sendable {
     public var name: String
     public var status: CheckStatus
     public var detail: String
+    /// The full PCI class code when the reader knows it (6 hex digits). Otherwise a coarse prefix is used per kind of part.
+    public var classCode: String?
 
-    public init(item: String, name: String, status: CheckStatus, detail: String) {
-        self.item = item; self.name = name; self.status = status; self.detail = detail
+    public init(item: String, name: String, status: CheckStatus, detail: String, classCode: String? = nil) {
+        self.item = item; self.name = name; self.status = status; self.detail = detail; self.classCode = classCode
     }
 
     /// The order the parts are shown in.

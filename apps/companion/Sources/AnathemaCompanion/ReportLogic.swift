@@ -11,7 +11,7 @@ enum Links {
 
     static let all: [(title: String, detail: String, url: URL)] = [
         ("Discord", "Chat with other people running Anathema.", discord),
-        ("GitHub", "The project and its issues.", github),
+        ("GitHub", "The project and where to report problems.", github),
         ("Release notes", "What changed in each version.", releaseNotes),
         ("FAQ", "Answers to common questions.", faq),
     ]
@@ -67,7 +67,7 @@ struct LogFile: Equatable, Identifiable {
     var modified: Date
     var kind: Kind
     var id: String { kind == .hardwareText ? "hardware.txt" : path }
-    var location: String { kind == .hardwareText ? "made from this screen" : (path as NSString).deletingLastPathComponent }
+    var location: String { kind == .hardwareText ? "A summary of this Mac, made just now" : (path as NSString).deletingLastPathComponent }
 }
 
 enum AttachLogs {

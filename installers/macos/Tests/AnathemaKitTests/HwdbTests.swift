@@ -28,7 +28,7 @@ final class HwdbTests: XCTestCase {
         XCTAssertEqual(v.kext, "net.summyt.anathema.gbe")
         XCTAssertEqual(v.id, "8086:15b8")
         XCTAssertEqual(c.verdict(pci(0x1af4, 0x1000, nil)).verdict, .partial)
-        XCTAssertTrue(c.verdict(pci(0x10ec, 0x8168, nil)).note.contains("RealtekRTL8111"))
+        XCTAssertTrue(c.verdict(pci(0x10ec, 0x8168, nil)).detail?.contains("RealtekRTL8111") == true)
         XCTAssertEqual(c.verdict(pci(0x8086, 0x15f3, nil)).verdict, .unsupported)
     }
 
@@ -37,15 +37,16 @@ final class HwdbTests: XCTestCase {
         let v = c.verdict(pci(0x1022, 0x149c, "0c03"))
         XCTAssertEqual(v.verdict, .partial)
         XCTAssertEqual(v.kext, "com.apple.driver.usb.AppleUSBXHCIPCI")
-        XCTAssertTrue(v.note.hasSuffix(" (class code only partly known, may not apply)"), v.note)
+        XCTAssertTrue(v.detail?.contains("class code only partly known, may not apply") == true, v.detail ?? "")
+        XCTAssertFalse(v.note.contains("partly known"), "the sentence for users stays plain")
         // a full class code is not flagged
         let full = c.verdict(pci(0x1022, 0x149c, "0c0330"))
         XCTAssertEqual(full.verdict, .partial)
-        XCTAssertFalse(full.note.contains("partly known"))
+        XCTAssertFalse(full.detail?.contains("partly known") == true)
         // the best 4-digit rule wins over longer-than-known guesses: audio is an exact 4 digit rule
         let audio = c.verdict(pci(0x8086, 0x8c20, "0403"))
         XCTAssertEqual(audio.kext, "net.summyt.anathema.hda")
-        XCTAssertFalse(audio.note.contains("partly known"))
+        XCTAssertFalse(audio.detail?.contains("partly known") == true)
         // display: a hand-written partial rule beats the generic untested one
         XCTAssertEqual(c.verdict(pci(0x8086, 0x0412, "03")).kext, "net.summyt.anathema.fb")
     }
@@ -54,14 +55,16 @@ final class HwdbTests: XCTestCase {
         let v = c.verdict(pci(0x1234, 0xabcd, nil))
         XCTAssertEqual(v.verdict, .unsupported)
         XCTAssertNil(v.kext)
-        XCTAssertEqual(v.note, "no kext in Anathema's kernel collection matches this device")
+        XCTAssertEqual(v.note, "No driver for this yet")
+        XCTAssertEqual(v.detail, "no kext in Anathema's kernel collection matches this device")
         XCTAssertEqual(c.verdict(pci(0x15ad, 0x07b0, "02")).verdict, .unsupported)
     }
 
     func testUsbMissIsUntested() {
         let v = c.verdict(.usb(vid: 0x1234, pid: 0x5678, name: nil))
         XCTAssertEqual(v.verdict, .untested)
-        XCTAssertTrue(v.note.contains("class drivers"))
+        XCTAssertTrue(v.detail?.contains("class drivers") == true)
+        XCTAssertEqual(v.note, "Not tested yet. Keyboards, mice and drives may still work")
         let hit = c.verdict(.usb(vid: 0x03f0, pid: 0xb140, name: nil))
         XCTAssertEqual(hit.id, "03f0:b140")
         XCTAssertEqual(hit.verdict, c.usb["03f0:b140"]?.v)
@@ -75,7 +78,8 @@ final class HwdbTests: XCTestCase {
         XCTAssertEqual(c.verdict(.cpu(vendor: "AuthenticAMD", family: 23, model: 8, name: nil)).verdict, .untested)
         let other = c.verdict(.cpu(vendor: "GenuineIntel", family: 15, model: 1, name: "P4"))
         XCTAssertEqual(other.verdict, .untested)
-        XCTAssertEqual(other.note, "this cpu family and model are not in the database")
+        XCTAssertEqual(other.note, "Not tested yet")
+        XCTAssertEqual(other.detail, "this cpu family and model are not in the database")
         XCTAssertEqual(other.name, "P4")
         XCTAssertEqual(c.verdict(.cpu(vendor: "GenuineIntel", family: 6, model: 61, name: nil)).verdict, .untested, "model 61 is not a listed Haswell")
     }
@@ -122,7 +126,7 @@ final class HwdbTests: XCTestCase {
         XCTAssertEqual(r["audio"]?.detail, c.classes.first { $0.cls == "0403" }?.note)
         XCTAssertEqual(r["audio"]?.part?.kext, "net.summyt.anathema.hda")
         XCTAssertEqual(r["storage"]?.verdict, .partly)
-        XCTAssertTrue(r["usb"]?.detail.hasSuffix("(class code only partly known, may not apply)") == true)
+        XCTAssertTrue(r["usb"]?.technical.first?.hasSuffix("class code only partly known, may not apply)") == true)
         XCTAssertEqual(r["gpu"]?.part?.kext, "net.summyt.anathema.fb")
     }
 
@@ -271,5 +275,78 @@ final class CompatLoadingTests: XCTestCase {
             XCTAssertNil(loaded)
             XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
         }
+    }
+}
+
+final class NoteAndDetailTests: XCTestCase {
+    var c: Compat { HwdbTests.bundled }
+
+    func testBundledDatabaseIsTheNewShape() {
+        XCTAssertEqual(c.meta.schema, 1)
+        XCTAssertEqual(c.meta.kdk, "26C5056a")
+        XCTAssertTrue(c.pci.values.allSatisfy { $0.detail != nil })
+        XCTAssertTrue(c.classes.allSatisfy { $0.detail != nil })
+        XCTAssertTrue(c.cpu.allSatisfy { $0.detail != nil })
+    }
+
+    func testNotesAreFreeOfDeveloperWords() {
+        let notes = c.pci.values.map(\.note) + c.usb.values.map(\.note) + c.classes.map(\.note) + c.cpu.map(\.note)
+        for w in ["kext", "qemu", "xhci", "hub #", "smp", "pipeline", "kdk", "0x"] {
+            XCTAssertFalse(notes.contains { $0.lowercased().contains(w) }, "a note contains \(w)")
+        }
+    }
+
+    func testRowShowsTheNoteOnlyAndDetailGoesToDetails() {
+        let engine = HwdbVerdicts(compat: c, host: FixedHostCPU(HostCPUInfo(vendor: "GenuineIntel", family: 6, model: 60)))
+        let rows = engine.rows(for: MockData.checks(bad: false))
+        let cpu = rows.first { $0.item == "cpu" }!
+        XCTAssertEqual(cpu.detail, "Your processor is supported. It runs on one core for now")
+        XCTAssertFalse(cpu.detail.contains("hub #"))
+        XCTAssertTrue(cpu.technical.first?.contains("hub #541") == true, "the technical text is the first line under Details")
+        let net = rows.first { $0.item == "network" }!
+        XCTAssertEqual(net.technical.first, c.pci["8086:153a"]?.detail)
+        XCTAssertTrue(net.technical.contains("Device ID: 8086:153a"))
+        XCTAssertTrue(net.technical.contains { $0.hasPrefix("Driver: ") })
+        XCTAssertFalse(net.spokenSummary.contains("kext"))
+    }
+
+    func testFullClassCodeIsUsedWhenTheReaderKnowsIt() {
+        var check = CheckResult(item: "usb", name: "Some controller [1022:149c]", status: .unknown, detail: "", classCode: "0c0330")
+        let engine = HwdbVerdicts(compat: c, host: FixedHostCPU(nil))
+        let row = engine.rows(for: [check])[0]
+        XCTAssertTrue(row.technical.contains("Class: 0c0330"))
+        XCTAssertFalse(row.technical.first?.contains("partly known") == true)
+        check.classCode = nil
+        XCTAssertTrue(engine.rows(for: [check])[0].technical.first?.contains("partly known") == true, "the coarse prefix is flagged")
+    }
+
+    func testEntriesWithoutDetailStillDecodeAndKeepWorking() throws {
+        let json = #"""
+        {"classes":[{"class":"0c0330","kext":"k","note":"old technical note","v":"partial"}],
+         "cpu":[{"vendor":"intel","family":6,"name":"x","note":"cpu note","verdict":"supported"}],
+         "pci":{"8086:153a":{"kext":"k","note":"pci note","v":"untested"}},
+         "usb":{"1234:5678":{"note":"usb note","v":"partial"}},
+         "meta":{"kdk":"x","note":"","schema":1}}
+        """#
+        let old = try Compat.decode(Data(json.utf8))
+        XCTAssertNil(old.pci["8086:153a"]?.detail)
+        XCTAssertNil(old.cpu[0].detail)
+        let v = old.verdict(.pci(vendor: 0x8086, device: 0x153a, subsys: nil, cls: nil, name: nil))
+        XCTAssertEqual(v.note, "pci note")
+        XCTAssertNil(v.detail)
+        let row = HwdbVerdicts(compat: old, host: FixedHostCPU(nil)).rows(for: [CheckResult(item: "network", name: "N [8086:153a]", status: .unknown, detail: "")])[0]
+        XCTAssertEqual(row.detail, "pci note")
+        XCTAssertEqual(row.technical, ["Device ID: 8086:153a", "Driver: k"])
+        XCTAssertEqual(old.verdict(.usb(vid: 0x1234, pid: 0x5678, name: nil)).detail, nil)
+    }
+
+    func testHardwareIssueCarriesBothNoteAndDetail() {
+        let parts = [PartVerdict(id: "8086:153a", kext: "k", kind: .pci, name: "NIC", note: "Not tested on real hardware yet",
+                                 detail: "kext is in the default kernel collection", verdict: .untested)]
+        let body = Hwdb.body(machine: MachineInfo(), cpu: nil, parts: parts, n: 1)
+        XCTAssertTrue(body.contains("pci 8086:153a NIC: hwdb says untested (k); note: Not tested on real hardware yet; detail: kext is in the default kernel collection\n"), body)
+        let url = Hwdb.issueURL(repo: Hwdb.repoURL, machine: MachineInfo(), parts: parts)
+        XCTAssertTrue(url.contains(Hwdb.urlEncode("detail: kext is in the default kernel collection")))
+        XCTAssertTrue(url.contains(Hwdb.urlEncode("note: Not tested on real hardware yet")))
     }
 }
