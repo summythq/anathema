@@ -1106,6 +1106,19 @@ mod uefi_app {
         None
     }
 
+    /// Appends one line to \anathema\boot-progress.log on the ESP, written through at once, so that a machine that
+    /// dies or powers off mid-boot still shows the last stage it reached (the kernel's own log is only in RAM).
+    fn crumb(fs: &mut FileSystem, what: &str) {
+        let path = cstr16!("\\anathema\\boot-progress.log");
+        let mut log = fs.read(path).unwrap_or_default();
+        log.extend_from_slice(what.as_bytes());
+        log.push(b'\n');
+        let _ = fs.write(path, &log);
+        com1("crumb: ");
+        com1(what);
+        com1("\n");
+    }
+
     pub(super) fn run() -> Status {
         let _ = boot::set_watchdog_timer(0, 0x10000, None);
         com1_init();
@@ -1143,6 +1156,8 @@ mod uefi_app {
         // a) \anathema\xpoweroff: deleted first, so a failed delete never turns into a power-off on every start;
         // b) the last run was a shutdown: halt_all_cpus(reboot = 0) set HDR_HALT (only its reset hook does), no panic.
         // Right after kernel-prev.log is saved and before anything else reads the ESP.
+        let _ = fs.remove_file(cstr16!("\\anathema\\boot-progress.log"));
+        crumb(&mut fs, "1 loader started, previous kernel log saved");
         let off = cstr16!("\\anathema\\xpoweroff");
         let halted = prev.as_ref().is_some_and(|p| {
             p.hdr.get(anathema_xboot::report::HDR_HALT as usize) == Some(&1) && !p.panic.windows(6).any(|w| w == b"panic(")
@@ -1185,6 +1200,7 @@ mod uefi_app {
             Ok(d) => d,
             Err(_) => return fail("cannot read \\anathema\\xkernel"),
         };
+        crumb(&mut fs, "2 xkernel read");
         let mut try_note = String::new();
         let kc_try = take_try(&mut fs, cstr16!("\\anathema\\xkc-try.bin"), cstr16!("\\anathema\\xkc-tried.bin"), &mut try_note);
         let args_try = take_try(&mut fs, cstr16!("\\anathema\\xargs-try.txt"), cstr16!("\\anathema\\xargs-tried.txt"), &mut try_note);
@@ -1298,6 +1314,7 @@ mod uefi_app {
         }
         let xkc = parse_xkc_header(&kext_blob);
         let have_kext = xkc.is_some();
+        crumb(&mut fs, "3 kext collection read and parsed");
         let cp_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp.bin")).unwrap_or_default();
         let cp2_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp2.bin")).unwrap_or_default();
         let cp3_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp3.bin")).unwrap_or_default();
@@ -1505,6 +1522,7 @@ mod uefi_app {
             }
         };
 
+        crumb(&mut fs, "4 kernel parsed, patches and device tree built, starting acpi work");
         let base = align_up(kern.end_pa, 4096);
         let nosmt_note = if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() { madt_without_smt_threads() } else { String::new() };
         if !nosmt_note.is_empty() {
@@ -1539,6 +1557,7 @@ mod uefi_app {
                 Err(e) => note(&alloc::format!("cannot create \\anathema\\acpi: {}", e)),
             }
         }
+        crumb(&mut fs, "5 acpi tables read, firmware aml dump done, usb map next");
         if fs.read(cstr16!("\\anathema\\no-usb-map")).is_ok() {
             println!("usb map: skipped, \\anathema\\no-usb-map exists");
             usb_log.push(String::from("usb map: skipped by marker"));
@@ -1926,6 +1945,7 @@ mod uefi_app {
                 ));
             }
         }
+        crumb(&mut fs, "6 usb map and the rest of the setup done, usb handoff next");
         hw.push_str(poweroff_note);
         if let Some(p) = prev.as_ref() {
             let report = build_report(p, &cp_status, &extra_names, &reset_names, &args, &fb_note);
@@ -1955,6 +1975,7 @@ mod uefi_app {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
         }
+        crumb(&mut fs, "7 usb handoff done");
         // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
         match fs.read(cstr16!("\\anathema\\watchdog")) {
             Ok(content) => {
@@ -1988,12 +2009,14 @@ mod uefi_app {
             prev_trail, prev_log.len(), args, fb_note, alloc::format!("{}\nkext collection: {}\n{}", dp_note, kc_name, igpu_note), skip_text.trim(), kern.entry_pa, stops, stop_stage, hw
         );
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), blog.as_bytes());
+        crumb(&mut fs, "8 boot.log written, leaving boot services in 4 s");
         // the next (stable) boot overwrites boot.log; this copy keeps what the test boot did
         if test_boot {
             let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), blog.as_bytes());
         }
         println!("leaving boot services (pausing 4 s)");
         boot::stall(4_000_000);
+        crumb(&mut fs, "9 calling exit_boot_services");
         com1("anathema-xboot: exiting boot services\n");
 
         // nothing may allocate after exit_boot_services
