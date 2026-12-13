@@ -554,7 +554,7 @@ mod tests {
             *calls.lock().unwrap() += 1;
             if url.contains("/releases?") {
                 Some(r.clone().into_bytes())
-            } else if url.ends_with(MANIFEST_NAME) {
+            } else if url.ends_with("m.json") {
                 m.clone().map(String::into_bytes)
             } else {
                 None
