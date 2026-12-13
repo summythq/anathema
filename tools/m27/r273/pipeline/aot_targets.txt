@@ -1023,3 +1023,6 @@ System/Applications/Freeform.app/Contents/MacOS/Freeform
 System/Applications/Music.app/Contents/MacOS/Music
 
 sbin/launchd
+# Anathema.app (apps/companion): ours, arm64 only, built on a Mac and added by core's root step, not part of Apple's root.
+# See docs/companion-app.md "How it gets into the image".
+Applications/Anathema.app/Contents/MacOS/Anathema
