@@ -8,5 +8,5 @@ description = "Link Intel kexts from a Kernel Debug Kit into the prelinked block
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 anathema-media = { path = "../anathema-media" }
