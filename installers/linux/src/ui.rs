@@ -345,6 +345,7 @@ fn checkbox(label: &gtk::Label, active: bool) -> gtk::CheckButton {
     if label.label().chars().count() < 60 {
         label.set_wrap(false);
     }
+    label.set_hexpand(true);
     let c = gtk::CheckButton::new();
     c.set_child(Some(label));
     c.set_active(active);
