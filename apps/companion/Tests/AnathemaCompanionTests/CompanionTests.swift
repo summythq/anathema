@@ -124,12 +124,10 @@ final class IssueURLTests: XCTestCase {
 
     func testHardwareIssueGoesToTheHwdbRepoWithTheParts() async throws {
         let m = await model()
-        var opened: [URL] = []
         let model = CompanionModel(appVersion: "1.0.0", provider: MockSystemInfo(), compatProvider: m.compatProvider, checker: nil,
-                                   prefs: m.prefs, open: { opened.append($0) })
+                                   prefs: m.prefs)
         await model.loadHardware()
-        model.reportHardware()
-        let s = try XCTUnwrap(opened.first?.absoluteString)
+        let s = model.hardwareIssueURL.absoluteString
         XCTAssertTrue(s.hasPrefix("https://github.com/summythq/anathema-hwdb/issues/new?template=hardware-report.md"))
         let body = try XCTUnwrap(URLComponents(string: s)?.queryItems?.first { $0.name == "body" }?.value)
         XCTAssertTrue(body.contains("8086:153a"))
@@ -201,11 +199,10 @@ final class UpdateBehaviourTests: XCTestCase {
     }
 
     func testOpenReleasePageUsesTheReleasesPage() async {
-        var opened: [URL] = []
-        let m = CompanionBuild.make(mock: .available, defaults: defaults(), open: { opened.append($0) })
+        let m = CompanionBuild.make(mock: .available, defaults: defaults())
+        XCTAssertEqual(m.releasePageURL, Links.releaseNotes, "nothing found yet: the plain releases page")
         await m.checkForUpdates(manual: true)
-        m.openReleasePage()
-        XCTAssertEqual(opened.map(\.absoluteString), ["https://github.com/summythq/anathema/releases/tag/system-v1.1.0"])
+        XCTAssertEqual(m.releasePageURL.absoluteString, "https://github.com/summythq/anathema/releases/tag/system-v1.1.0")
     }
 
     func testMockModeNeverTouchesTheRealNetwork() async {
@@ -284,7 +281,7 @@ final class AttachLogsTests: XCTestCase {
         let desktop = home.appendingPathComponent("Desktop")
         let folder = try AttachLogs.collect(c.filter { $0.name != "a.log" }, hardwareText: "hw text", into: desktop, date: Date())
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path).sorted(), ["Anathema_now.ips", "hardware.txt"])
-        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("hardware.txt")), "hw text")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("hardware.txt"), encoding: .utf8), "hw text")
         XCTAssertTrue(fm.fileExists(atPath: diag.appendingPathComponent("Anathema_now.ips").path), "the original stays where it was")
         let second = try AttachLogs.collect(c, hardwareText: "hw", into: desktop, date: Date())
         XCTAssertNotEqual(second, folder)
@@ -301,7 +298,7 @@ final class AttachLogsTests: XCTestCase {
                                checker: nil, prefs: Preferences(defaults: UserDefaults(suiteName: "t-\(UUID())")!),
                                reveal: { revealed.append($0) }, home: home, desktop: home.appendingPathComponent("Desktop"))
         m.prepareAttachLogs()
-        XCTAssertTrue(m.showAttachLogs)
+        XCTAssertNotNil(m.attachLogs)
         XCTAssertEqual(m.logFiles.map(\.name), ["hardware.txt"])
         XCTAssertEqual(m.ticked.count, 1, "all on by default")
         m.toggle(m.logFiles[0])
@@ -327,7 +324,7 @@ final class RulesTests: XCTestCase {
         let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
         XCTAssertGreaterThan(files.count, 8, "found the sources")
         for f in files {
-            let text = try String(contentsOf: f)
+            let text = try String(contentsOf: f, encoding: .utf8)
             checked += 1
             for (label, pattern) in forbidden {
                 let re = try NSRegularExpression(pattern: pattern)
@@ -336,6 +333,20 @@ final class RulesTests: XCTestCase {
             }
         }
         XCTAssertEqual(checked, files.count)
+    }
+
+    /// The companion uses Observation only. The old Combine based wrappers must not come back.
+    func testNoObservableObjectWrappersInTheSources() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let old = ["ObservableObject", "@Published", "@StateObject", "@ObservedObject", "@EnvironmentObject", "import Combine"]
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 8, "found the sources")
+        for f in files {
+            let text = try String(contentsOf: f, encoding: .utf8)
+            for word in old { XCTAssertFalse(text.contains(word), "\(f.lastPathComponent) uses \(word)") }
+        }
+        XCTAssertTrue(try String(contentsOf: sources.appendingPathComponent("AnathemaCompanion/Model.swift"), encoding: .utf8).contains("@Observable"))
     }
 
     func testTheScannerWouldCatchAHit() throws {

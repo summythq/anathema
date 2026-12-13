@@ -3,15 +3,16 @@ import AnathemaKit
 import AnathemaUI
 
 struct ReportView: View {
-    @ObservedObject var model: CompanionModel
+    @Environment(CompanionModel.self) private var model
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Scrolling {
         VStack(alignment: .leading, spacing: 14) {
             Text("Something not working? Or a part that works well? Tell us.").voice(21)
             HStack(spacing: 8) {
-                SysButton(title: "Report a problem", isDefault: true) { model.reportProblem() }
-                SysButton(title: "Report my hardware") { model.reportHardware() }
+                SysButton(title: "Report a problem", isDefault: true) { openURL(model.problemURL) }
+                SysButton(title: "Report my hardware") { openURL(model.hardwareIssueURL) }
             }
             Text("Both open a page in your browser with the details filled in. You can read and change all of it there. This app sends nothing.")
                 .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
@@ -28,7 +29,7 @@ struct ReportView: View {
 
 /// The exact files that would be copied, each with its own checkbox.
 struct AttachLogsView: View {
-    @ObservedObject var model: CompanionModel
+    @Environment(CompanionModel.self) private var model
 
     var body: some View {
         WindowPanel(title: "Attach logs") {
@@ -50,7 +51,7 @@ struct AttachLogsView: View {
                 HStack {
                     Text("Nothing is uploaded.").sysText(13, color: Theme.ink3)
                     Spacer()
-                    SysButton(title: model.collectedFolder == nil ? "Cancel" : "Close", isCancel: true) { model.showAttachLogs = false }
+                    SysButton(title: model.collectedFolder == nil ? "Cancel" : "Close", isCancel: true) { model.attachLogs = nil }
                     SysButton(title: "Copy to Desktop", isDefault: model.collectedFolder == nil) { model.collect() }
                         .disabled(model.ticked.isEmpty)
                 }

@@ -1,8 +1,8 @@
 import AppKit
-import SwiftUI
+import Observation
 import AnathemaKit
 
-enum Pane: Int, CaseIterable, Identifiable {
+enum Pane: Int, CaseIterable, Identifiable, Hashable, Sendable {
     case thisMac, updates, report, links
     var id: Int { rawValue }
 
@@ -25,7 +25,7 @@ enum Pane: Int, CaseIterable, Identifiable {
     }
 }
 
-enum UpdateStatus: Equatable {
+enum UpdateStatus: Equatable, Sendable {
     case unchecked, checking, upToDate
     case available(AvailableUpdate)
     case couldNotCheck
@@ -42,55 +42,65 @@ struct Preferences {
     }
 }
 
-@MainActor
-final class CompanionModel: ObservableObject {
+/// Asks for the attach-logs sheet. A new value each time, so `.sheet(item:)` shows it fresh.
+struct AttachLogsRequest: Identifiable {
+    let id = UUID()
+}
+
+@Observable @MainActor
+final class CompanionModel {
     let appVersion: String
-    let provider: SystemInfoProvider
+    let provider: any SystemInfoProvider
     let compatProvider: CompatProvider
     let checker: UpdateChecker?
     let prefs: Preferences
-    let open: (URL) -> Void
+    /// AppKit: SwiftUI has no "show this file in Finder" action (openURL only opens). Replaceable in tests.
     let reveal: (URL) -> Void
     let home: URL
     let desktop: URL
     let now: () -> Date
 
-    @Published var section: Pane = .thisMac
-    @Published var info: SystemInfo
-    @Published var compat: Compat?
-    @Published var update: UpdateStatus = .unchecked
-    @Published var autoCheck: Bool { didSet { prefs.autoCheck = autoCheck } }
-    @Published var showAttachLogs = false
-    @Published var logFiles: [LogFile] = []
-    @Published var unticked: Set<String> = []
-    @Published var collectedFolder: URL?
-    @Published var collectError: String?
+    var section: Pane = .thisMac
+    var info: SystemInfo = .empty
+    var compat: Compat?
+    var update: UpdateStatus = .unchecked
+    var attachLogs: AttachLogsRequest?
+    var logFiles: [LogFile] = []
+    var unticked: Set<String> = []
+    var collectedFolder: URL?
+    var collectError: String?
     /// Snapshots only: the row whose Details start open.
-    var openDetails: String?
+    @ObservationIgnored var openDetails: String?
 
-    init(appVersion: String, provider: SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
-         prefs: Preferences, open: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+    /// Stored in UserDefaults, so it is computed. The two calls tell Observation when it is read and changed.
+    var autoCheck: Bool {
+        get { access(keyPath: \.autoCheck); return prefs.autoCheck }
+        set { withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue } }
+    }
+
+    init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
+         prefs: Preferences,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
          now: @escaping () -> Date = { Date() }) {
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
-        self.prefs = prefs; self.open = open; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now
-        self.info = provider.read()
-        self.autoCheck = prefs.autoCheck
+        self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now
     }
 
     // MARK: hardware
 
-    var verdicts: HardwareVerdicts {
+    var verdicts: any HardwareVerdicts {
         compat.map { HwdbVerdicts(compat: $0, host: FixedHostCPU(info.host)) } ?? EventStatusVerdicts()
     }
     var rows: [CheckRow] { verdicts.rows(for: info.parts) }
     var hardwareText: String { Summary.hardware(info: info, appVersion: appVersion, rows: rows) }
 
+    /// The registry and sysctl reads run off the main actor, so the window never waits for them.
     func loadHardware() async {
-        info = provider.read()
+        let provider = provider
+        info = await Task.detached(priority: .userInitiated) { provider.read() }.value
         compat = await compatProvider.load()
     }
 
@@ -112,15 +122,14 @@ final class CompanionModel: ObservableObject {
         }
     }
 
-    func openReleasePage() {
-        if case .available(let u) = update { open(u.page) } else { open(Links.releaseNotes) }
+    // MARK: pages to open (the views open them with the openURL action)
+
+    var releasePageURL: URL {
+        if case .available(let u) = update { return u.page }
+        return Links.releaseNotes
     }
-
-    // MARK: report
-
-    func reportProblem() { open(IssueURLs.problem(appVersion: appVersion, info: info, rows: rows)) }
-    func reportHardware() { open(IssueURLs.hardware(info: info, parts: verdicts.parts(for: info.parts))) }
-    func openLink(_ url: URL) { open(url) }
+    var problemURL: URL { IssueURLs.problem(appVersion: appVersion, info: info, rows: rows) }
+    var hardwareIssueURL: URL { IssueURLs.hardware(info: info, parts: verdicts.parts(for: info.parts)) }
 
     // MARK: attach logs
 
@@ -129,7 +138,7 @@ final class CompanionModel: ObservableObject {
         logFiles = AttachLogs.candidates(diagnostics: found.diagnostics, anathemaLogs: found.logs, hardwareText: hardwareText, now: now())
         unticked = []
         collectedFolder = nil; collectError = nil
-        showAttachLogs = true
+        attachLogs = AttachLogsRequest()
     }
 
     var ticked: [LogFile] { logFiles.filter { !unticked.contains($0.id) } }

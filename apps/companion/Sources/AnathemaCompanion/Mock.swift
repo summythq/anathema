@@ -33,14 +33,12 @@ enum MockUpdates {
 enum CompanionBuild {
     /// The one place the model is put together. In mock mode `network` is never used.
     static func make(mock: MockUpdateVariant?, defaults: UserDefaults = .standard,
-                     network: UpdateTransport = .network, version: String? = AppVersion.current,
-                     open: ((URL) -> Void)? = nil) -> CompanionModel {
+                     network: UpdateTransport = .network, version: String? = AppVersion.current) -> CompanionModel {
         // The hardware list is read from the copy inside the app: the app itself never downloads it.
         let offline = CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil)
         let prefs = Preferences(defaults: defaults)
-        func model(_ v: String, _ p: SystemInfoProvider, _ c: UpdateChecker?) -> CompanionModel {
-            if let open { return CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, prefs: prefs, open: open) }
-            return CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, prefs: prefs)
+        func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?) -> CompanionModel {
+            CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, prefs: prefs)
         }
         if let mock {
             let checker = UpdateChecker(appVersion: MockUpdates.appVersion, bundle: BundleInfo(installer: MockUpdates.appVersion),

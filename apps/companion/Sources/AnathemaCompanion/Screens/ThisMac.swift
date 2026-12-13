@@ -3,7 +3,7 @@ import AnathemaKit
 import AnathemaUI
 
 struct ThisMacView: View {
-    @ObservedObject var model: CompanionModel
+    @Environment(CompanionModel.self) private var model
 
     var body: some View {
         Scrolling {

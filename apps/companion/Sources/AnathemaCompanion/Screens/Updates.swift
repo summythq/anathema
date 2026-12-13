@@ -3,14 +3,16 @@ import AnathemaKit
 import AnathemaUI
 
 struct UpdatesView: View {
-    @ObservedObject var model: CompanionModel
+    @Environment(CompanionModel.self) private var model
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
+        @Bindable var model = model
         Scrolling {
             VStack(alignment: .leading, spacing: 14) {
                 status
                 Toggle(isOn: $model.autoCheck) {
-                    Text("Check for updates automatically").font(AppFonts.sys(15, bold: true)).foregroundColor(Theme.ink)
+                    Text("Check for updates automatically").font(AppFonts.sys(15, bold: true)).foregroundStyle(Theme.ink)
                 }
                 .toggleStyle(CheckboxStyle())
                 Text("When this is on, Anathema asks GitHub once when it opens whether a new version exists. GitHub can see your IP address, like any website you visit. Nothing else is sent: no name, no list of your hardware, no identifier.")
@@ -34,7 +36,7 @@ struct UpdatesView: View {
             Text("Version \(u.version)").sysText(14, bold: true)
             if let notes = u.notes { Text(notes).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                SysButton(title: "Open the update page", isDefault: true) { model.openReleasePage() }
+                SysButton(title: "Open the update page", isDefault: true) { openURL(model.releasePageURL) }
                 SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
             }
         case .upToDate:

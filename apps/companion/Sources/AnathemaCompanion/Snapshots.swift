@@ -1,9 +1,10 @@
-import AppKit
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 import AnathemaKit
 import AnathemaUI
 
-/// `AnathemaCompanion --mock --snapshots DIR`: every screen as a 2x PNG.
+/// `Anathema --mock --snapshots DIR`: every screen as a 2x PNG.
 @MainActor
 enum Snapshots {
     static let width: CGFloat = 900
@@ -22,75 +23,71 @@ enum Snapshots {
         ]
     }()
 
-    static func renderAll(to dir: String) {
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        var made: [(String, AnyView, CGSize?)] = []
-        let runner = Runner()
-        runner.run {
-            @MainActor func shot(_ name: String, _ m: CompanionModel, _ section: Pane) {
-                m.section = section
-                made.append((name, AnyView(RootView(model: m, autoload: false)), nil))
-            }
-            var m = model(); await m.loadHardware()
-            shot("01-this-mac", m, .thisMac)
-
-            m = model(); await m.loadHardware(); await m.checkForUpdates(manual: true)
-            shot("02-updates-available", m, .updates)
-
-            m = model(.current); await m.loadHardware(); await m.checkForUpdates(manual: true)
-            shot("03-updates-current", m, .updates)
-
-            m = model(.current); await m.loadHardware(); m.autoCheck = false
-            shot("04-updates-off-warning", m, .updates)
-
-            m = model(); await m.loadHardware()
-            shot("05-report", m, .report)
-
-            m = model(); await m.loadHardware()
-            m.logFiles = canned; m.unticked = [canned[3].id]
-            made.append(("06-attach-logs", AnyView(AttachLogsView(model: m)), CGSize(width: 640, height: 480)))
-
-            m = model(); await m.loadHardware()
-            shot("07-links", m, .links)
-
-            m = model(); await m.loadHardware(); m.openDetails = "2"
-            shot("08-this-mac-details-open", m, .thisMac)
-        }
-        for (name, view, fixed) in made { write(view, size: fixed, to: dir + "/" + name + ".png") }
+    /// A screen to draw, at a fixed size or (nil) the window's width and the content's own height.
+    struct Shot {
+        var name: String
+        var view: AnyView
+        var size: CGSize?
     }
 
-    /// A fixed size, or nil: the width of the window and whatever height the content needs.
-    static func write<V: View>(_ view: V, size: CGSize?, to path: String) {
+    static func renderAll(to dir: String) async {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var made: [Shot] = []
+        func window(_ name: String, _ m: CompanionModel, _ section: Pane) {
+            m.section = section
+            made.append(Shot(name: name, view: AnyView(RootView(autoload: false).environment(m)), size: nil))
+        }
+        var m = model(); await m.loadHardware()
+        window("01-this-mac", m, .thisMac)
+
+        m = model(); await m.loadHardware(); await m.checkForUpdates(manual: true)
+        window("02-updates-available", m, .updates)
+
+        m = model(.current); await m.loadHardware(); await m.checkForUpdates(manual: true)
+        window("03-updates-current", m, .updates)
+
+        m = model(.current); await m.loadHardware(); m.autoCheck = false
+        window("04-updates-off-warning", m, .updates)
+
+        m = model(); await m.loadHardware()
+        window("05-report", m, .report)
+
+        m = model(); await m.loadHardware()
+        m.logFiles = canned; m.unticked = [canned[3].id]
+        made.append(Shot(name: "06-attach-logs", view: AnyView(AttachLogsView().environment(m)), size: CGSize(width: 640, height: 480)))
+
+        m = model(); await m.loadHardware()
+        window("07-links", m, .links)
+
+        m = model(); await m.loadHardware(); m.openDetails = "2"
+        window("08-this-mac-details-open", m, .thisMac)
+
+        for shot in made { write(shot, to: dir + "/" + shot.name + ".png") }
+    }
+
+    static func write(_ shot: Shot, to path: String) {
         let content: AnyView
         let proposed: ProposedViewSize
-        if let size {
-            content = AnyView(view.frame(width: size.width, height: size.height).environment(\.isSnapshot, true))
+        if let size = shot.size {
+            content = AnyView(shot.view.frame(width: size.width, height: size.height).environment(\.isSnapshot, true))
             proposed = ProposedViewSize(size)
         } else {
-            content = AnyView(view.frame(width: width).environment(\.isSnapshot, true))
+            content = AnyView(shot.view.frame(width: width).environment(\.isSnapshot, true))
             proposed = ProposedViewSize(width: width, height: nil)
         }
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2
         renderer.proposedSize = proposed
         guard let cg = renderer.cgImage,
-              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+              let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             FileHandle.standardError.write(Data("could not render \(path)\n".utf8))
             return
         }
-        try? png.write(to: URL(fileURLWithPath: path))
-        print("wrote \(path) (\(cg.width / 2)x\(cg.height / 2))")
-    }
-}
-
-@MainActor
-final class Runner {
-    func run(_ work: @escaping @MainActor () async -> Void) {
-        var finished = false
-        Task { @MainActor in
-            await work()
-            finished = true
+        CGImageDestinationAddImage(dest, cg, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            FileHandle.standardError.write(Data("could not write \(path)\n".utf8))
+            return
         }
-        while !finished { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+        print("wrote \(path) (\(cg.width / 2)x\(cg.height / 2))")
     }
 }

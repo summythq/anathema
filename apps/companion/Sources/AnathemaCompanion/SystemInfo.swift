@@ -3,7 +3,7 @@ import IOKit
 import AnathemaKit
 
 /// What the This Mac screen shows, before any hardware verdicts.
-struct SystemInfo: Equatable {
+struct SystemInfo: Equatable, Sendable {
     var macOSVersion: String
     var macOSBuild: String
     var loader: String
@@ -17,14 +17,18 @@ struct SystemInfo: Equatable {
     static let unknown = "unknown"
 
     var header: String { "macOS \(macOSVersion) (\(macOSBuild))" }
+
+    /// Shown until the first read finishes.
+    static let empty = SystemInfo(macOSVersion: unknown, macOSBuild: unknown, loader: unknown, drivers: unknown, core: unknown,
+                                  parts: [], machine: MachineInfo(), host: nil)
 }
 
-protocol SystemInfoProvider {
+protocol SystemInfoProvider: Sendable {
     func read() -> SystemInfo
 }
 
 /// One PCI device as the registry reports it.
-struct PCIDevice: Equatable {
+struct PCIDevice: Equatable, Sendable {
     var vendor: UInt16
     var device: UInt16
     /// The 24 bit class code: base class, subclass, interface.
@@ -122,7 +126,7 @@ enum Native {
         guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
         var buf = [CChar](repeating: 0, count: size)
         guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
-        return String(cString: buf)
+        return String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     static func sysctlInt64(_ name: String) -> Int64? {
@@ -173,7 +177,7 @@ struct RealSystemInfo: SystemInfoProvider {
 }
 
 /// The versions of the loader, drivers and core files, from Resources/bundle.json.
-struct BundleFacts: Equatable {
+struct BundleFacts: Equatable, Sendable {
     var loader = SystemInfo.unknown
     var drivers = SystemInfo.unknown
     var core = SystemInfo.unknown

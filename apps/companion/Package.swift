@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "AnathemaCompanion",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "AnathemaCompanion", targets: ["AnathemaCompanion"]),
     ],
@@ -23,5 +23,5 @@ let package = Package(
             dependencies: ["AnathemaCompanion"]
         ),
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

@@ -11,7 +11,8 @@ struct Scrolling<Content: View>: View {
         if snapshot {
             content.fixedSize(horizontal: false, vertical: true)
         } else {
-            ScrollView(.vertical, showsIndicators: true) { content }
+            ScrollView(.vertical) { content }
+                .scrollIndicators(.visible)
         }
     }
 }

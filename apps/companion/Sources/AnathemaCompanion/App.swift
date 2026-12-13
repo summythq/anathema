@@ -8,11 +8,14 @@ enum AppContext {
 }
 
 struct CompanionApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    /// AppKit: SwiftUI has no way to quit the app when its last window closes.
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var model = AppContext.model!
 
     var body: some Scene {
         WindowGroup("Anathema") {
-            RootView(model: AppContext.model)
+            RootView()
+                .environment(model)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 900, height: 680)

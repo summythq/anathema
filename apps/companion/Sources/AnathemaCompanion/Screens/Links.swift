@@ -2,13 +2,13 @@ import SwiftUI
 import AnathemaUI
 
 struct LinksView: View {
-    @ObservedObject var model: CompanionModel
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Scrolling {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Links.all, id: \.title) { link in
-                Button { model.openLink(link.url) } label: {
+                Button { openURL(link.url) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 14) {
                         Text(link.title).sysText(16, bold: true).frame(width: 130, alignment: .leading)
                         Text(link.detail).voice(19, color: Theme.ink2)

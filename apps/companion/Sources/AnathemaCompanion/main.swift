@@ -1,30 +1,39 @@
 import AppKit
 import AnathemaUI
 
-let arguments = CommandLine.arguments
 /// --mock and --mock-update=none|available|fail. Mock mode never touches the network.
-var mockVariant: MockUpdateVariant?
-if arguments.contains("--mock") { mockVariant = .available }
-for a in arguments where a.hasPrefix("--mock-update=") {
-    mockVariant = MockUpdateVariant(rawValue: String(a.dropFirst("--mock-update=".count))) ?? .available
-}
-var snapshotDir: String?
-if let i = arguments.firstIndex(of: "--snapshots"), i + 1 < arguments.count { snapshotDir = arguments[i + 1] }
+/// --snapshots DIR (with --mock) writes every screen as a PNG and quits.
+struct LaunchOptions {
+    var mock: MockUpdateVariant?
+    var snapshotDir: String?
 
+    init(_ arguments: [String]) {
+        if arguments.contains("--mock") { mock = .available }
+        for a in arguments where a.hasPrefix("--mock-update=") {
+            mock = MockUpdateVariant(rawValue: String(a.dropFirst("--mock-update=".count))) ?? .available
+        }
+        if let i = arguments.firstIndex(of: "--snapshots"), i + 1 < arguments.count { snapshotDir = arguments[i + 1] }
+    }
+}
+
+let options = LaunchOptions(CommandLine.arguments)
+
+// CoreText through the shared UI library: the brand fonts ship inside the app and SwiftUI cannot register font files.
 AppFonts.register()
 
-if snapshotDir != nil && mockVariant == nil {
-    FileHandle.standardError.write(Data("--snapshots only works together with --mock\n".utf8))
-    exit(2)
-}
-
-MainActor.assumeIsolated {
-    if let dir = snapshotDir {
+if let dir = options.snapshotDir {
+    guard options.mock != nil else {
+        FileHandle.standardError.write(Data("--snapshots only works together with --mock\n".utf8))
+        exit(2)
+    }
+    Task { @MainActor in
+        // AppKit: ImageRenderer needs an application object to exist before it can draw.
         _ = NSApplication.shared
-        Snapshots.renderAll(to: dir)
+        await Snapshots.renderAll(to: dir)
         exit(0)
     }
-    AppContext.model = CompanionBuild.make(mock: mockVariant)
+    RunLoop.main.run()
+} else {
+    AppContext.model = CompanionBuild.make(mock: options.mock)
+    CompanionApp.main()
 }
-
-if snapshotDir == nil { CompanionApp.main() }
