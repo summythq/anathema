@@ -10,6 +10,7 @@ enum Snapshots {
     static func model(_ scenario: MockScenario = .ok) -> InstallerModel {
         InstallerModel(backend: MockCore(scenario: scenario, speed: 0),
                        compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
+                       limitsProvider: LimitsProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                        host: MockData.hostCPU)
     }
 
@@ -25,7 +26,7 @@ enum Snapshots {
         runner.run {
             // 01 welcome
             var m = model()
-            await m.runWelcomeCheck(); await m.loadCompat()
+            await m.loadLimits(); await m.loadCompat()
             made.append(("01-welcome", .welcome, m, size))
 
             m = model(); await m.loadCompat(); await m.runCheck()

@@ -22,12 +22,13 @@ enum LicenseState: Equatable {
 final class InstallerModel: ObservableObject {
     let backend: CoreBackend
     let compatProvider: CompatProvider
+    let limitsProvider: LimitsProvider
     let host: HostCPU
 
     @Published var screen: Screen = .welcome
 
     // welcome and check
-    @Published var limitations: [String] = []
+    @Published var limitations: [LimitItem] = []
     @Published var checkResults: [CheckResult] = []
     @Published var checkRunning = false
     @Published var checkFinished = false
@@ -73,10 +74,12 @@ final class InstallerModel: ObservableObject {
 
     private var buildRun: CoreRun?
 
-    init(backend: CoreBackend, compatProvider: CompatProvider, host: HostCPU = SysctlHostCPU()) {
+    init(backend: CoreBackend, compatProvider: CompatProvider, limitsProvider: LimitsProvider = LimitsProvider(),
+         host: HostCPU = SysctlHostCPU()) {
         self.backend = backend
         self.host = host
         self.compatProvider = compatProvider
+        self.limitsProvider = limitsProvider
         if !backend.isMock { backend.paths.ensureExists() }
     }
 
@@ -114,7 +117,6 @@ final class InstallerModel: ObservableObject {
             (CheckResult.partOrder.firstIndex(of: $0.item) ?? 99) < (CheckResult.partOrder.firstIndex(of: $1.item) ?? 99)
         }
     }
-    var shownLimitations: [String] { limitations }
     /// Verdicts from the hardware database once it is loaded, the core's own status until then.
     var verdicts: HardwareVerdicts {
         compat.map { HwdbVerdicts(compat: $0, host: host) } ?? EventStatusVerdicts()
@@ -165,17 +167,10 @@ final class InstallerModel: ObservableObject {
 
     func loadCompat() async { compat = await compatProvider.load() }
 
-    func runWelcomeCheck() async {
-        var found: [String] = []
-        for await o in backend.start(.check, password: nil).outputs {
-            if case .event(.limitation(let t)) = o { found.append(t) }
-        }
-        limitations = found
-    }
+    func loadLimits() async { limitations = await limitsProvider.load() }
 
     func runCheck() async {
         checkRunning = true; checkFinished = false; checkError = nil; checkResults = []
-        var found: [String] = []
         var summary = RunSummary()
         for await o in backend.start(.check, password: nil).outputs {
             summary.add(o)
@@ -183,11 +178,9 @@ final class InstallerModel: ObservableObject {
             case .event(.check(let c)):
                 checkResults.removeAll { $0.item == c.item }
                 checkResults.append(c)
-            case .event(.limitation(let t)): found.append(t)
             default: break
             }
         }
-        if !found.isEmpty { limitations = found }
         checkRunning = false
         if let f = summary.failure(.check) {
             checkError = f.hint.isEmpty ? f.text : "\(f.text) \(f.hint)"

@@ -12,10 +12,10 @@ struct WelcomeView: View {
             }
             Text("What does not work yet").sysText(14, bold: true).padding(.top, 4)
             VStack(alignment: .leading, spacing: 5) {
-                ForEach(model.shownLimitations, id: \.self) { item in
+                ForEach(model.limitations, id: \.text) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Rectangle().fill(Theme.ink).frame(width: 6, height: 6).offset(y: -3)
-                        Text(item.replacingOccurrences(of: "`", with: "")).voice(20)
+                        Text(item.text).voice(20)
                     }
                     .accessibilityElement(children: .combine)
                 }

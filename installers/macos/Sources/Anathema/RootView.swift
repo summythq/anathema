@@ -36,7 +36,7 @@ struct RootView: View {
         .frame(minWidth: 760, minHeight: 560)
         .task {
             guard autoload else { return }
-            await model.runWelcomeCheck()
+            await model.loadLimits()
             await model.loadCompat()
         }
     }
