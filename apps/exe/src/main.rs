@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod core;
 mod events;
@@ -53,22 +55,47 @@ fn default_out() -> String {
     }
 }
 
+fn core_default() -> String {
+    if let Ok(p) = std::env::var("ANATHEMA_CORE") {
+        return p;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["anathema-core.exe", "anathema-core", "anathema-core-mock.exe"] {
+                let c = dir.join(name);
+                if c.exists() {
+                    return c.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    "anathema-core".into()
+}
+
 fn run_gui() {
-    let core_path = std::env::var("ANATHEMA_CORE")
-        .unwrap_or_else(|_| "apps/shared/mock/anathema-core".into());
+    let core_path = core_default();
     let cache = std::env::var("ANATHEMA_CACHE").unwrap_or_else(|_| default_cache());
     let out = std::env::var("ANATHEMA_OUT").unwrap_or_else(|_| default_out());
-    let options = eframe::NativeOptions::default();
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 680.0])
+            .with_min_inner_size([760.0, 560.0])
+            .with_title("Anathema"),
+        ..Default::default()
+    };
     let _ = eframe::run_native(
-        "Anathema installer",
+        "Anathema",
         options,
-        Box::new(move |_cc| Ok(Box::new(app::App::new(core_path, cache, out)))),
+        Box::new(move |cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            app::install_theme(&cc.egui_ctx);
+            Ok(Box::new(app::App::new(core_path, cache, out)))
+        }),
     );
 }
 
 fn main() {
-    let core_path =
-        std::env::var("ANATHEMA_CORE").unwrap_or_else(|_| "apps/shared/mock/anathema-core".into());
+    let core_path = core_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // No args, or `gui`: launch the window. Otherwise run one core command headless (for testing).
     if args.is_empty() || args[0] == "gui" {

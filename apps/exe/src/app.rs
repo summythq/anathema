@@ -103,6 +103,66 @@ impl App {
     }
 }
 
+const RED: egui::Color32 = egui::Color32::from_rgb(176, 26, 30);
+const INK: egui::Color32 = egui::Color32::from_rgb(10, 10, 12);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(214, 214, 220);
+
+pub fn install_theme(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    let panel = egui::Color32::from_rgb(8, 8, 10);
+    v.panel_fill = panel;
+    v.window_fill = panel;
+    v.faint_bg_color = egui::Color32::from_rgb(20, 20, 24);
+    v.extreme_bg_color = egui::Color32::from_rgb(16, 16, 19);
+    v.override_text_color = Some(TEXT);
+    v.hyperlink_color = egui::Color32::from_rgb(200, 90, 90);
+    v.selection.bg_fill = egui::Color32::from_rgb(90, 24, 26);
+    v.selection.stroke = egui::Stroke::new(1.0, RED);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(34, 34, 38));
+    v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(26, 26, 30);
+    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(30, 30, 34);
+    v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(60, 22, 24);
+    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(70, 24, 26);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, RED);
+    v.widgets.active.weak_bg_fill = RED;
+    v.widgets.active.bg_fill = RED;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, RED);
+    ctx.set_visuals(v);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(9.0, 11.0);
+    style.spacing.button_padding = egui::vec2(16.0, 9.0);
+    style.spacing.window_margin = egui::Margin::same(0);
+    ctx.set_style(style);
+}
+
+fn dark_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::central_panel(&ctx.style())
+        .fill(INK)
+        .inner_margin(egui::Margin::symmetric(28, 22))
+}
+
+fn red_rule(ui: &mut egui::Ui) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 2.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, RED);
+}
+
+fn slim_header(ui: &mut egui::Ui) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new("A N A T H E M A").size(21.0).strong().color(egui::Color32::from_rgb(228, 228, 233)));
+    ui.add_space(6.0);
+    red_rule(ui);
+    ui.add_space(14.0);
+}
+
+fn accent_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).strong()).fill(RED),
+    )
+}
+
 fn progress_bar(ui: &mut egui::Ui, s: &Session) {
     if let Some((id, title)) = &s.step {
         ui.label(format!("{title}  ({id})"));
@@ -125,9 +185,10 @@ impl eframe::App for App {
         if self.running() {
             ctx.request_repaint();
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Anathema installer");
-            ui.separator();
+        egui::CentralPanel::default().frame(dark_frame(ctx)).show(ctx, |ui| {
+            if self.stage != Stage::Welcome {
+                slim_header(ui);
+            }
             let stage = self.stage;
             match stage {
                 Stage::Welcome => self.welcome(ui, ctx),
@@ -146,27 +207,33 @@ impl eframe::App for App {
 
 impl App {
     fn welcome(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            "Anathema boots macOS 27 on a regular PC. This app downloads macOS from Apple, \
-             builds an installer stick and writes it. It is early research software.",
-        );
-        ui.hyperlink("https://github.com/summythq/anathema/blob/main/FAQ.md");
+        ui.add_space(26.0);
+        ui.vertical_centered(|ui| {
+            let w = ui.available_width().min(760.0);
+            ui.add(egui::Image::new(egui::include_image!("../assets/banner.png")).max_width(w));
+        });
+        ui.add_space(22.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Boots macOS 27 on a regular PC. This downloads macOS from Apple, builds an \
+                     installer stick and writes it. Early research software.",
+                )
+                .size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.hyperlink_to("Read the FAQ", "https://github.com/summythq/anathema/blob/main/FAQ.md");
+        });
         if !self.launched {
             self.launched = true;
             self.spawn(ctx, vec!["check".into()], None);
         }
-        let s = self.shared.lock().unwrap();
-        if !s.session.limitations.is_empty() {
-            ui.separator();
-            ui.label("Known limitations:");
-            for l in &s.session.limitations {
-                ui.small(format!("• {l}"));
+        ui.add_space(26.0);
+        ui.vertical_centered(|ui| {
+            if accent_button(ui, "Begin", true).clicked() {
+                self.stage = Stage::Check;
             }
-        }
-        drop(s);
-        if ui.button("Start").clicked() {
-            self.stage = Stage::Check;
-        }
+        });
     }
 
     fn check(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -202,7 +269,7 @@ impl App {
             if ui.button("Back").clicked() {
                 self.stage = Stage::Welcome;
             }
-            if ui.add_enabled(can_next, egui::Button::new("Next")).clicked() {
+            if accent_button(ui, "Next", can_next).clicked() {
                 self.launched = false;
                 self.stage = Stage::License;
             }
@@ -367,7 +434,7 @@ impl App {
             if ui.button("Back").clicked() {
                 self.stage = Stage::Pick;
             }
-            if ui.add_enabled(matches, egui::Button::new("Erase and write")).clicked() {
+            if accent_button(ui, "Erase and write", matches).clicked() {
                 self.launched = false;
                 self.stage = Stage::Writing;
             }
