@@ -29,8 +29,18 @@ pub fn run<F: FnMut(&Event)>(
     password: Option<&str>,
     mut on_event: F,
 ) -> std::io::Result<Outcome> {
-    let mut cmd = Command::new(core);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // The real core is a native executable. A dev mock may be a .cmd/.bat, which on Windows
+    // must be run through cmd.exe (CreateProcess won't launch a batch file directly).
+    let mut cmd = if cfg!(windows) && (core.ends_with(".cmd") || core.ends_with(".bat")) {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/c").arg(core).args(args);
+        c
+    } else {
+        let mut c = Command::new(core);
+        c.args(args);
+        c
+    };
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if password.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = cmd.spawn()?;
 
