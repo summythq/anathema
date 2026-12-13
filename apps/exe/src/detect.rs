@@ -115,3 +115,41 @@ pub fn checks() -> Vec<CheckItem> {
 pub fn blocks(checks: &[CheckItem]) -> bool {
     checks.iter().any(|c| (c.item == "cpu" || c.item == "firmware") && c.status == "unsupported")
 }
+
+#[cfg(target_os = "windows")]
+pub fn disks() -> Vec<crate::session::DiskInfo> {
+    use crate::session::DiskInfo;
+    let ps = r#"Get-Disk | ForEach-Object { $n=$_.Number; $vols=(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):" }) -join ','; "$n|$($_.FriendlyName)|$($_.Size)|$($_.BusType)|$($_.IsSystem -or $_.IsBoot)|$vols" }"#;
+    let out = crate::platform::powershell(ps);
+    let mut v = Vec::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.trim().split('|').collect();
+        if f.len() < 5 || f[0].trim().is_empty() {
+            continue;
+        }
+        let bus = f[3].trim();
+        let volumes: Vec<String> = f
+            .get(5)
+            .copied()
+            .unwrap_or("")
+            .split(',')
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .collect();
+        v.push(DiskInfo {
+            id: format!("disk{}", f[0].trim()),
+            model: f[1].trim().to_string(),
+            size: f[2].trim().parse().unwrap_or(0),
+            bus: bus.to_string(),
+            removable: bus.eq_ignore_ascii_case("usb"),
+            system: f[4].trim().eq_ignore_ascii_case("true"),
+            volumes,
+        });
+    }
+    v
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn disks() -> Vec<crate::session::DiskInfo> {
+    Vec::new()
+}

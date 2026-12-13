@@ -41,6 +41,8 @@ pub struct App {
     launched: bool,
     native: Arc<Mutex<Option<Vec<crate::session::CheckItem>>>>,
     detect_started: bool,
+    disks: Arc<Mutex<Option<Vec<DiskInfo>>>>,
+    disks_scanning: Arc<Mutex<bool>>,
 }
 
 impl App {
@@ -62,7 +64,32 @@ impl App {
             launched: false,
             native: Arc::new(Mutex::new(None)),
             detect_started: false,
+            disks: Arc::new(Mutex::new(None)),
+            disks_scanning: Arc::new(Mutex::new(false)),
         }
+    }
+
+    fn scan_disks(&mut self, ctx: &egui::Context) {
+        {
+            let mut busy = self.disks_scanning.lock().unwrap();
+            if *busy {
+                return;
+            }
+            *busy = true;
+        }
+        let disks = self.disks.clone();
+        let busy = self.disks_scanning.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let found = crate::detect::disks();
+            if let Ok(mut d) = disks.lock() {
+                *d = Some(found);
+            }
+            if let Ok(mut b) = busy.lock() {
+                *b = false;
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn start_detect(&mut self, ctx: &egui::Context) {
@@ -419,39 +446,76 @@ impl App {
     }
 
     fn pick(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.finished().is_none() && !self.running() {
-            self.spawn(ctx, vec!["disks".into()], None);
+        if self.disks.lock().unwrap().is_none() {
+            self.scan_disks(ctx);
         }
-        ui.checkbox(&mut self.show_fixed, "Show fixed disks (advanced)");
-        let s = self.shared.lock().unwrap();
-        let disks: Vec<DiskInfo> = s.session.disks.clone();
-        drop(s);
-        ui.separator();
-        for d in &disks {
-            let eligible = d.eligible(self.show_fixed);
-            ui.horizontal(|ui| {
-                let label = format!(
-                    "{}  {:.0} GB  {}{}",
-                    d.label(),
-                    d.size as f64 / 1e9,
-                    d.bus,
-                    if d.system { "  (system disk)" } else { "" }
-                );
-                if eligible {
-                    if ui.selectable_label(self.selected.as_ref().map(|x| &x.id) == Some(&d.id), label).clicked() {
-                        self.selected = Some(d.clone());
-                    }
-                } else {
-                    ui.add_enabled(false, egui::Button::new(label).frame(false));
+        ui.label(egui::RichText::new("Choose the USB stick to install to").size(16.0).strong());
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.show_fixed, "Show fixed disks (advanced)");
+            ui.add_space(12.0);
+            if ui.button("Rescan").clicked() {
+                *self.disks.lock().unwrap() = None;
+                self.selected = None;
+                self.scan_disks(ctx);
+            }
+        });
+        ui.add_space(6.0);
+        red_rule(ui);
+        ui.add_space(10.0);
+
+        let disks = self.disks.lock().unwrap().clone();
+        let scanning = *self.disks_scanning.lock().unwrap();
+        match disks {
+            None => {
+                ui.label("Scanning disks…");
+            }
+            Some(list) => {
+                if !list.iter().any(|d| d.eligible(self.show_fixed)) {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(222, 198, 90),
+                        "No eligible USB stick found. Plug in a USB stick of at least 32 GB, then Rescan.",
+                    );
+                    ui.add_space(8.0);
                 }
-            });
+                for d in &list {
+                    let eligible = d.eligible(self.show_fixed);
+                    let letters = if d.volumes.is_empty() { String::new() } else { format!("  ({})", d.volumes.join(" ")) };
+                    let reason = if d.system {
+                        "  — system disk"
+                    } else if d.size < crate::events::MIN_STICK_BYTES {
+                        "  — too small (needs 32 GB)"
+                    } else if !d.removable && !self.show_fixed {
+                        "  — not removable"
+                    } else {
+                        ""
+                    };
+                    let label = format!("{}   {:.0} GB   {}{}{}", d.label(), d.size as f64 / 1e9, d.bus, letters, reason);
+                    if eligible {
+                        let selected = self.selected.as_ref().map(|x| &x.id) == Some(&d.id);
+                        if ui.selectable_label(selected, egui::RichText::new(label).strong()).clicked() {
+                            self.selected = Some(d.clone());
+                        }
+                    } else {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(egui::RichText::new(label).color(egui::Color32::from_rgb(110, 110, 116))).frame(false),
+                        );
+                    }
+                }
+            }
         }
-        ui.separator();
+        if scanning {
+            ctx.request_repaint();
+        }
+        ui.add_space(12.0);
+        red_rule(ui);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Back").clicked() {
                 self.stage = Stage::Build;
             }
-            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Next")).clicked() {
+            if accent_button(ui, "Next", self.selected.is_some()).clicked() {
                 self.confirm_text.clear();
                 self.stage = Stage::Confirm;
             }
