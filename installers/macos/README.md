@@ -45,4 +45,5 @@ The core and assets go to `Contents/Resources/anathema-core` and `Contents/Resou
 - Only `write-stick` runs with administrator rights, through the macOS authorization prompt.
 - The password goes to the core's stdin and nowhere else.
 
-Fonts and licences: see `THIRD_PARTY.md`.
+Fonts and licences: see `THIRD_PARTY.md`. To rebuild the bundled TTFs from the site's woff2 files, run `./fonts-from-site.sh`
+(it checks the source hashes and rewrites `FONTS.sha256`).

@@ -21,6 +21,10 @@ let package = Package(
             name: "AnathemaKitTests",
             dependencies: ["AnathemaKit"]
         ),
+        .testTarget(
+            name: "AnathemaAppTests",
+            dependencies: ["Anathema"]
+        ),
     ],
     swiftLanguageModes: [.v5]
 )
