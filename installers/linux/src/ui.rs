@@ -253,7 +253,7 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
     let skip = gtk::CheckButton::with_label("I'm building the stick for a different PC (skip this check)");
     let add_hw = gtk::Button::with_label("Add my hardware");
     add_hw.set_halign(gtk::Align::Start);
-    let check = page(&[statement("What this PC can do.").upcast_ref(), scroller(&check_rows, 220).upcast_ref(), check_note.upcast_ref(), add_hw.upcast_ref(), skip.upcast_ref()]);
+    let check = page(&[statement("What this PC can do.").upcast_ref(), scroller(&check_rows, 270).upcast_ref(), check_note.upcast_ref(), add_hw.upcast_ref(), skip.upcast_ref()]);
     stack.add_named(&check, Some("check"));
 
     // 3 license

@@ -21,12 +21,12 @@ fn step(ui: Rc<Ui>, dir: String, i: usize) {
         }
         return;
     }
-    ui.shots_prepare(i);
     if i == 8 {
         ui.shots_force_done();
     } else if i > 0 {
         ui.go(i);
     }
+    ui.shots_prepare(i);
     if i == 5 {
         let u = ui.clone();
         Ui::delay(move || u.shots_select_first_disk(), SETTLE[i] - 200);
@@ -35,11 +35,24 @@ fn step(ui: Rc<Ui>, dir: String, i: usize) {
     Ui::delay(
         move || {
             let path = format!("{dir}/{}.png", NAMES[i]);
-            match save(u.window().upcast_ref::<gtk::Widget>(), &path) {
-                Ok(()) => eprintln!("saved {path}"),
-                Err(e) => eprintln!("could not save {path}: {e}"),
+            let w = u.window().clone();
+            let r = save(w.upcast_ref::<gtk::Widget>(), &path);
+            if r.is_err() {
+                // the first frame after a list rebuild can be empty: try once more shortly after
+                Ui::delay(
+                    move || {
+                        match save(w.upcast_ref::<gtk::Widget>(), &path) {
+                            Ok(()) => eprintln!("saved {path}"),
+                            Err(e) => eprintln!("could not save {path}: {e}"),
+                        }
+                        step(u, dir, i + 1);
+                    },
+                    500,
+                );
+            } else {
+                eprintln!("saved {path}");
+                step(u, dir, i + 1);
             }
-            step(u, dir, i + 1);
         },
         SETTLE[i],
     );
