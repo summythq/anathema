@@ -421,7 +421,7 @@ impl Ui {
         footer.set_margin_end(16);
         footer.set_margin_top(6);
         footer.set_margin_bottom(6);
-        footer.set_size_request(-1, 68);
+        footer.set_size_request(-1, 56);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         for w in [self.foot_left.upcast_ref::<gtk::Widget>(), spacer.upcast_ref(), self.back.upcast_ref(), self.next.upcast_ref()] {
@@ -441,7 +441,7 @@ impl Ui {
 
         self.head.set_halign(gtk::Align::End);
         self.head.set_margin_end(4);
-        self.head.set_margin_bottom(14);
+        self.head.set_margin_bottom(9);
         let right = vbox(0);
         right.set_hexpand(true);
         right.append(&self.head);

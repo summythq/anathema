@@ -78,5 +78,5 @@ scrollbar slider { background-color: rgba(17,17,17,0.55); border-radius: 3px; mi
 scrollbar slider:hover { background-color: #111111; }
 
 checkbutton check { border: 2px solid #111111; border-radius: 0; background-color: #FFFFFF; background-image: none; min-width: 18px; min-height: 18px; box-shadow: none; }
-checkbutton check:checked { background-color: #111111; color: #FFFFFF; }
+checkbutton check:checked { background-color: #FFFFFF; color: #111111; }
 checkbutton:focus-visible check { box-shadow: 0 0 0 2px #D7191F; }
