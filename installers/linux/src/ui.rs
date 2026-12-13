@@ -2,6 +2,7 @@
 //! window, the window's footer holding Back and Next. Wording comes from apps/shared/CONTRACT.md.
 
 use crate::backend::{self, Dirs, Job, Msg, Outcome};
+use crate::failures::{self, Act, UserFail};
 use crate::verdict;
 use crate::widgets::*;
 use anathema_hwdb::{compat, Compat, MachineInfo, PartVerdict};
@@ -29,12 +30,9 @@ const PART_ORDER: [&str; 9] = ["cpu", "ram", "firmware", "secure-boot", "storage
 const MIN_STICK: u64 = 30_500_000_000;
 /// A fresh build needs about this much free space.
 const MIN_FREE: u64 = 40_000_000_000;
-const FAQ: &str = "https://github.com/summythq/anathema/blob/main/FAQ.md";
 
 const WELCOME_TEXT: &str = "Anathema boots macOS 27 on a regular PC. This app downloads macOS from Apple, builds an installer stick and writes it. It is early research software.";
-const ERASE_WARNING: &str = "Warning: this erases the selected disk completely. Everything on it is lost.";
 const ERASE_TICK: &str = "Writing ERASES the disk I choose. Everything on it (files, other systems, and all its partitions) is permanently lost. I have a backup.";
-const ADMIN_NEEDED: &str = "Administrator access is needed to write the stick";
 
 #[derive(Clone, Debug)]
 pub struct Disk {
@@ -90,7 +88,7 @@ enum Lic {
     Idle,
     Loading,
     Ready(String),
-    Failed(String, String),
+    Failed(UserFail),
 }
 
 #[derive(Clone, PartialEq)]
@@ -99,7 +97,7 @@ enum Run {
     WaitingAdmin,
     Running,
     AdminRefused,
-    Failed(String, String),
+    Failed(UserFail),
     Finished,
 }
 
@@ -145,6 +143,7 @@ struct ActState {
     title: Option<String>,
     fraction: Option<f64>,
     ptext: Option<String>,
+    eta: failures::Eta,
     warnings: Vec<String>,
     logs: Vec<String>,
 }
@@ -157,7 +156,7 @@ struct ActView {
     steps: gtk::Box,
     warn: gtk::Box,
     logs: gtk::Label,
-    logbox: gtk::Box,
+    logbox: gtk::Expander,
     st: RefCell<ActState>,
 }
 
@@ -172,9 +171,10 @@ impl ActView {
         let logs = text("", Face::Mono, 10.0, false, INK2);
         logs.set_wrap(false);
         logs.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let logbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        logbox.add_css_class("logbox");
-        logbox.append(&logs);
+        let logbox = gtk::Expander::new(None);
+        logbox.set_label_widget(Some(&sys_dim("Details", 13.0)));
+        logbox.add_css_class("details");
+        logbox.set_child(Some(&logs));
         for w in [title.upcast_ref::<gtk::Widget>(), bar.upcast_ref(), ptext.upcast_ref(), steps.upcast_ref(), warn.upcast_ref(), logbox.upcast_ref()] {
             root.append(w);
         }
@@ -205,17 +205,25 @@ impl ActView {
                 if let Some(last) = st.steps.last_mut() {
                     last.1 = true;
                 }
-                st.steps.push((s("title"), false));
-                st.title = Some(s("title"));
+                let title = failures::step_title(&s("id"), &s("title"));
+                st.steps.push((title.clone(), false));
+                st.title = Some(title);
+                st.eta.reset();
                 st.fraction = Some(0.0);
                 st.ptext = None;
             }
             Some("progress") => {
                 let (d, t) = (v.get("done").and_then(|x| x.as_u64()).unwrap_or(0), v.get("total").and_then(|x| x.as_u64()).unwrap_or(0));
                 if t > 0 {
-                    st.fraction = Some((d as f64 / t as f64).min(1.0));
+                    let f = (d as f64 / t as f64).min(1.0);
+                    st.fraction = Some(f);
+                    st.eta.add(f);
                     let unit = s("unit");
-                    st.ptext = Some(if unit == "bytes" { format!("{} of {}", size_text(d), size_text(t)) } else { format!("{d} of {t} {unit}") });
+                    let base = if unit == "bytes" { format!("{} of {}", size_text(d), size_text(t)) } else { format!("{d} of {t} {unit}") };
+                    st.ptext = Some(match st.eta.text() {
+                        Some(e) => format!("{base}, {e}"),
+                        None => base,
+                    });
                 }
             }
             Some("log") => st.logs.push(s("text")),
@@ -254,7 +262,7 @@ impl ActView {
             self.warn.remove(&c);
         }
         if let Some(w) = st.warnings.last() {
-            self.warn.append(&hazard(&[text(w, Face::Mono, 11.0, false, INK).upcast_ref()]));
+            self.warn.append(&hazard(&[voice(w, 17.0).upcast_ref()]));
         }
         self.logbox.set_visible(!st.logs.is_empty());
         let tail: Vec<&str> = st.logs.iter().rev().take(4).map(|s| s.as_str()).collect::<Vec<_>>().into_iter().rev().collect();
@@ -338,6 +346,18 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     let adj = sc.vadjustment();
     glib::idle_add_local_once(move || adj.set_value(0.0));
     sc
+}
+
+/// A closed "Details" disclosure holding technical text for people who want it.
+fn details_box(body: &str) -> gtk::Expander {
+    let e = gtk::Expander::new(None);
+    e.set_label_widget(Some(&sys_dim("Details", 13.0)));
+    e.add_css_class("details");
+    let l = text(body, Face::Mono, 11.0, false, INK2);
+    l.set_selectable(true);
+    l.set_margin_top(4);
+    e.set_child(Some(&l));
+    e
 }
 
 fn checkbox(label: &gtk::Label, active: bool) -> gtk::CheckButton {
@@ -529,18 +549,17 @@ impl Ui {
         });
     }
 
-    /// What to show when a job failed: the last `error` event, else the exit code and the end of stderr.
-    fn failure(&self, o: &Outcome) -> (String, String) {
+    /// What to show when a job failed: a plain message and one button, the raw text kept for Details.
+    fn failure(&self, o: &Outcome) -> UserFail {
         match self.st.borrow().last_error.clone() {
-            Some((_, t, h)) => (t, h),
-            None if !o.detail.is_empty() => (o.detail.clone(), String::new()),
-            None => (format!("The core stopped with exit code {}.", o.code), String::new()),
+            Some((c, t, h)) => failures::failure(&c, &t, &h, Some(o.code), &o.detail),
+            None => failures::failure("", "", "", Some(o.code), &o.detail),
         }
     }
 
     fn failure_text(&self, o: &Outcome) -> String {
-        let (t, h) = self.failure(o);
-        if h.is_empty() { t } else { format!("{t} {h}") }
+        let f = self.failure(o);
+        format!("{} {}", f.message, f.todo)
     }
 
     fn last_error_code(&self) -> String {
@@ -558,16 +577,12 @@ impl Ui {
             s.check_error = None;
             s.checks.clear();
             s.verdicts.clear();
-            s.limitations.clear();
+            // the list comes from the hardware database (the copy built into the app); the core's own list is not used
+            s.limitations = anathema_hwdb::Limits::embedded().limits.into_iter().map(|l| l.text).collect();
         }
         self.run(
             Job::Check,
             |ui, v| match v.get("event").and_then(|e| e.as_str()) {
-                Some("limitation") => {
-                    if let Some(t) = v.get("text").and_then(|x| x.as_str()) {
-                        ui.st.borrow_mut().limitations.push(t.to_string());
-                    }
-                }
                 Some("check") => {
                     let pv = verdict::for_check(&ui.compat, v);
                     let mut s = ui.st.borrow_mut();
@@ -608,8 +623,8 @@ impl Ui {
             |ui, o| {
                 // exit code 3 with the license shown is the expected outcome here
                 if !matches!(ui.st.borrow().license, Some(Lic::Ready(_))) {
-                    let (t, h) = ui.failure(&o);
-                    ui.st.borrow_mut().license = Some(Lic::Failed(t, h));
+                    let f = ui.failure(&o);
+                    ui.st.borrow_mut().license = Some(Lic::Failed(f));
                 }
                 ui.refresh_screens(&[LICENSE]);
             },
@@ -647,9 +662,9 @@ impl Ui {
         let (user, password) = (self.user.text().to_string(), self.pass.text().to_string());
         self.refresh();
         let fail = |ui: &Rc<Ui>, o: Outcome| {
-            let (t, h) = ui.failure(&o);
+            let f = ui.failure(&o);
             ui.build_act.set_failed(true);
-            ui.st.borrow_mut().build = Some(Run::Failed(t, h));
+            ui.st.borrow_mut().build = Some(Run::Failed(f));
             ui.refresh();
         };
         self.run(
@@ -747,15 +762,15 @@ impl Ui {
             move |ui, _| {
                 let now = found.borrow().clone();
                 let problem = match &now {
-                    None => Some("The stick is no longer connected. Nothing was written."),
-                    Some(d) if d.system => Some("That disk now holds the running system. Nothing was written."),
-                    Some(d) if d.model != sel.model || d.size != sel.size => Some("The disk changed (another model or size). Nothing was written. Choose the stick again."),
+                    None => Some(("The stick is no longer connected.", "Nothing was written. Plug it back in or choose another stick.")),
+                    Some(d) if d.system => Some(("That disk is the one this PC runs from.", "Nothing was written. Choose another stick.")),
+                    Some(d) if d.model != sel.model || d.size != sel.size => Some(("The stick changed since you chose it.", "Nothing was written. Choose the stick again.")),
                     _ => None,
                 };
                 if let Some(p) = problem {
                     let mut s = ui.st.borrow_mut();
-                    s.recheck = Some(p.to_string());
-                    s.write = Some(Run::Failed(p.to_string(), String::new()));
+                    s.recheck = Some(p.0.to_string());
+                    s.write = Some(Run::Failed(UserFail::plain(p.0, p.1, Act::ChooseStick)));
                     drop(s);
                     ui.refresh();
                     return;
@@ -780,9 +795,9 @@ impl Ui {
                         } else if ui.last_error_code() == "admin" {
                             ui.st.borrow_mut().write = Some(Run::AdminRefused);
                         } else {
-                            let (t, h) = ui.failure(&o);
+                            let f = ui.failure(&o);
                             ui.write_act.set_failed(true);
-                            ui.st.borrow_mut().write = Some(Run::Failed(t, h));
+                            ui.st.borrow_mut().write = Some(Run::Failed(f));
                         }
                         ui.refresh();
                     },
@@ -1112,8 +1127,12 @@ impl Ui {
         let detail = c.get("detail").and_then(|v| v.as_str()).unwrap_or("");
         let status = c.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
         // the chip comes from the hwdb verdict when the part has one, so chip and note can never disagree
+        let mut tech = String::new();
         let (v, note) = match verdict::for_check(&self.compat, c) {
-            Some(p) => verdict::display(&p),
+            Some(p) => {
+                tech = format!("{}\n{}{}", p.id, p.kext.as_ref().map(|k| format!("{k}\n")).unwrap_or_default(), p.detail);
+                verdict::display(&p)
+            }
             None => (
                 match status {
                     "supported" => Verdict::Works,
@@ -1134,9 +1153,24 @@ impl Ui {
         row.append(&lab);
         let mid = vbox(1);
         mid.set_hexpand(true);
-        mid.append(&voice(name, 20.0));
+        // the pci id is for the Details line, not for the person
+        let shown = match name.rfind(" [") {
+            Some(i) if name.ends_with(']') => &name[..i],
+            _ => name,
+        };
+        mid.append(&voice(shown, 20.0));
         if !note.is_empty() {
             mid.append(&voice2(&note, 17.0));
+        }
+        if !tech.is_empty() || name != shown || !detail.is_empty() {
+            let mut body = tech.clone();
+            if name != shown {
+                body = format!("{name}\n{body}");
+            }
+            if !detail.is_empty() && tech.is_empty() {
+                body.push_str(detail);
+            }
+            mid.append(&details_box(body.trim()));
         }
         row.append(&mid);
         row.append(&chip(v));
@@ -1146,6 +1180,33 @@ impl Ui {
         rule.add_css_class("rule");
         outer.append(&rule);
         outer
+    }
+
+    /// A failure as a hazard box with a Details disclosure and its one button.
+    fn error_panel(self: &Rc<Self>, f: &UserFail, retry: impl Fn(&Rc<Ui>) + 'static) -> gtk::Box {
+        let b = vbox(10);
+        b.append(&hazard(&[sys(&f.message, 14.0, true).upcast_ref(), voice(&f.todo, 18.0).upcast_ref()]));
+        if !f.details.is_empty() {
+            b.append(&details_box(&f.details));
+        }
+        let go = btn(f.action.label(), true);
+        go.set_halign(gtk::Align::Start);
+        let (u, act) = (self.clone(), f.action);
+        go.connect_clicked(move |_| match act {
+            Act::TryAgain => retry(&u),
+            Act::ChooseStick => {
+                {
+                    let mut s = u.st.borrow_mut();
+                    s.write = None;
+                    s.recheck = None;
+                }
+                u.write_act.reset();
+                u.go(STICK);
+            }
+            Act::GoBack => u.go_back(),
+        });
+        b.append(&go);
+        b
     }
 
     fn open_issue(&self) {
@@ -1159,19 +1220,7 @@ impl Ui {
         let b = vbox(12);
         match s.license.clone().unwrap_or(Lic::Idle) {
             Lic::Idle | Lic::Loading => b.append(&sys("Asking Apple for its license...", 15.0, false)),
-            Lic::Failed(t, h) => {
-                let mut kids: Vec<gtk::Widget> = vec![sys("Could not get Apple's license.", 14.0, true).upcast(), voice(&t, 18.0).upcast()];
-                if !h.is_empty() {
-                    kids.push(voice2(&h, 17.0).upcast());
-                }
-                let refs: Vec<&gtk::Widget> = kids.iter().collect();
-                b.append(&hazard(&refs));
-                let again = btn("Try again", true);
-                again.set_halign(gtk::Align::Start);
-                let u = self.clone();
-                again.connect_clicked(move |_| u.load_license());
-                b.append(&again);
-            }
+            Lic::Failed(f) => b.append(&self.error_panel(&f, |u| u.load_license())),
             Lic::Ready(body) => {
                 b.append(&voice("Apple's license for macOS. Read it, then press Agree if you accept it.", 19.0));
                 let tv = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::Word).build();
@@ -1235,25 +1284,15 @@ impl Ui {
         let b = vbox(12);
         let run = self.st.borrow().run(false);
         match &run {
-            Run::Idle | Run::Running | Run::WaitingAdmin | Run::AdminRefused => b.append(&voice("Downloading macOS from Apple and building the stick. This takes a while and needs about 40 GB.", 19.0)),
-            Run::Finished => b.append(&voice("The stick is built. Next you choose where to write it.", 19.0)),
-            Run::Failed(t, h) => {
-                let mut kids: Vec<gtk::Widget> = vec![sys("It stopped.", 14.0, true).upcast(), voice(t, 18.0).upcast()];
-                if !h.is_empty() {
-                    kids.push(voice2(h, 17.0).upcast());
-                }
-                kids.push(voice2("Running it again resumes where it stopped.", 17.0).upcast());
-                let refs: Vec<&gtk::Widget> = kids.iter().collect();
-                b.append(&hazard(&refs));
-                let again = btn("Try again", false);
-                again.set_halign(gtk::Align::Start);
-                let u = self.clone();
-                again.connect_clicked(move |_| {
-                    u.st.borrow_mut().build = Some(Run::Idle);
-                    u.start_build();
-                });
-                b.append(&again);
+            Run::Idle | Run::Running | Run::WaitingAdmin | Run::AdminRefused => {
+                b.append(&voice("Downloading macOS from Apple and building the stick. This takes a while and needs about 40 GB.", 19.0));
+                b.append(&voice2("You can leave this running. Keep this PC plugged in and awake.", 17.0));
             }
+            Run::Finished => b.append(&voice("The stick is built. Next you choose where to write it.", 19.0)),
+            Run::Failed(f) => b.append(&self.error_panel(f, |u| {
+                u.st.borrow_mut().build = Some(Run::Idle);
+                u.start_build();
+            })),
         }
         b.append(&self.build_act.root);
         b
@@ -1273,7 +1312,7 @@ impl Ui {
             list.append(&sys("Looking for disks...", 15.0, false));
         }
         if let Some(e) = &err {
-            list.append(&hazard(&[voice(e, 18.0).upcast_ref()]));
+            list.append(&hazard(&[sys("The disks could not be listed.", 14.0, true).upcast_ref(), voice(e, 18.0).upcast_ref()]));
         }
         if !loading && offered.is_empty() && err.is_none() {
             list.append(&hazard(&[sys("No suitable stick found", 14.0, true).upcast_ref(), voice("Plug in a USB stick of 32 GB or more, then press Refresh.", 18.0).upcast_ref()]));
@@ -1338,16 +1377,12 @@ impl Ui {
             b.append(&voice("No stick is chosen. Go back and choose one.", 20.0));
             return b;
         };
-        let top = hbox(10);
-        top.append(&sys(&d.name(), 17.0, true));
-        top.append(&sys(&size_text(d.size), 15.0, false));
-        let vols = format!("Volumes: {}", if d.volumes.is_empty() { "none".to_string() } else { d.volumes.join(", ") });
+        let on_it = if d.volumes.is_empty() { "nothing we can read".to_string() } else { d.volumes.iter().map(|v| v.rsplit('/').next().unwrap_or(v).to_string()).collect::<Vec<_>>().join(", ") };
         b.append(&hazard(&[
-            sys(ERASE_WARNING, 14.0, true).upcast_ref(),
-            top.upcast_ref(),
-            mono(&vols, 11.0).upcast_ref(),
-            text(&format!("{}, {} {}", d.id, d.partitions, if d.partitions == 1 { "partition" } else { "partitions" }), Face::Mono, 11.0, false, INK3).upcast_ref(),
+            sys(&format!("This erases everything on {}.", d.name()), 17.0, true).upcast_ref(),
+            voice(&format!("{}. On it now: {}.", size_text(d.size), on_it), 18.0).upcast_ref(),
         ]));
+        b.append(&details_box(&format!("Disk: {}\n{} {}", d.id, d.partitions, if d.partitions == 1 { "partition" } else { "partitions" })));
         let tick = checkbox(&voice(ERASE_TICK, 19.0), self.st.borrow().backup);
         {
             let u = self.clone();
@@ -1364,10 +1399,7 @@ impl Ui {
 
     fn page_write(self: &Rc<Self>) -> gtk::Box {
         let b = vbox(12);
-        let (run, recheck) = {
-            let s = self.st.borrow();
-            (s.run(true), s.recheck.clone())
-        };
+        let run = self.st.borrow().run(true);
         match &run {
             Run::WaitingAdmin => {
                 b.append(&sys("Waiting for administrator access...", 15.0, true));
@@ -1375,42 +1407,10 @@ impl Ui {
             }
             Run::Running => b.append(&hazard(&[sys("Do not unplug the stick or quit the app.", 14.0, true).upcast_ref(), voice("The write cannot be cancelled once it has started.", 18.0).upcast_ref()])),
             Run::AdminRefused => {
-                b.append(&hazard(&[sys(ADMIN_NEEDED, 14.0, true).upcast_ref(), voice("Nothing was written. Press Retry and approve the prompt when your system asks.", 18.0).upcast_ref()]));
-                let retry = btn("Retry", true);
-                retry.set_halign(gtk::Align::Start);
-                let u = self.clone();
-                retry.connect_clicked(move |_| u.start_write());
-                b.append(&retry);
+                let f = failures::failure("admin", "", "", None, "");
+                b.append(&self.error_panel(&f, |u| u.start_write()));
             }
-            Run::Failed(t, h) => {
-                let head = if recheck.is_none() { "The write failed." } else { "Nothing was written." };
-                let mut kids: Vec<gtk::Widget> = vec![sys(head, 14.0, true).upcast(), voice(t, 18.0).upcast()];
-                if !h.is_empty() {
-                    kids.push(voice2(h, 17.0).upcast());
-                }
-                let refs: Vec<&gtk::Widget> = kids.iter().collect();
-                b.append(&hazard(&refs));
-                let row = hbox(8);
-                if recheck.is_none() {
-                    let again = btn("Try again", false);
-                    let u = self.clone();
-                    again.connect_clicked(move |_| u.start_write());
-                    row.append(&again);
-                }
-                let other = btn("Choose another stick", recheck.is_some());
-                let u = self.clone();
-                other.connect_clicked(move |_| {
-                    {
-                        let mut s = u.st.borrow_mut();
-                        s.write = None;
-                        s.recheck = None;
-                    }
-                    u.write_act.reset();
-                    u.go(STICK);
-                });
-                row.append(&other);
-                b.append(&row);
-            }
+            Run::Failed(f) => b.append(&self.error_panel(f, |u| u.start_write())),
             Run::Finished => b.append(&voice("The stick is written and checked. You can unplug it once you have read the next steps.", 20.0)),
             Run::Idle => {}
         }

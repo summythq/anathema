@@ -135,3 +135,25 @@ Source of truth: `anathema-web/public/fonts`. Native toolkits that cannot read w
 | licences | `OFL-eb-garamond.txt` etc. | copy next to the fonts |
 
 Condense: the site sets voice text at 125% width and scales X by 0.8 (`.cond`). Toolkits without a width transform use a face whose outlines and advances are scaled x0.8 (Linux: `EBGaramondCond.ttf`, made from `garamond.woff2` at wght 400 by scaling glyphs, advances and kerning by 0.8); the point size stays the table's size.
+
+## limits.json (what does not work yet)
+
+`anathema-hwdb/data/limits.json`, fetched by every installer from `https://raw.githubusercontent.com/summythq/anathema-hwdb/main/data/limits.json` with the copy bundled in the app as the fallback (same as compat.json).
+
+```json
+{ "schema": 1,
+  "limits": [ { "text": "No Wi-Fi or Bluetooth", "detail": "optional longer plain sentence", "since": "optional release that added the line", "link": "optional page with more" } ] }
+```
+
+Only `text` is required, plain words for a person, no backticks. Unknown fields are ignored. The Rust type is `anathema_hwdb::Limits` (`Limits::embedded()` is the fallback copy).
+
+## compat.json notes
+
+Every `note` is a plain outcome ("Works on at least one PC like yours, not widely tested"). Ids, kext bundle ids, qemu results and other technical text live in the separate `detail` field, which installers show under a closed "Details" disclosure and the "Add my hardware" issue includes.
+
+## Errors, waits and accessibility
+
+- Every error shows a plain message, one thing to do, and one button (Try again / Choose another stick / Go back). The 13 core codes map in `installers/*/failures`; the code, raw text, hint, exit code and stderr tail go under Details.
+- Long steps show a bar, a plain step name (`catalog` "Looking for macOS on Apple's servers...", `download` "Downloading macOS from Apple...", `aot` "Preparing macOS for this PC...", ...), a time estimate once ten seconds of data exist ("about N minutes left") and "You can leave this running."
+- Confirm says "This erases everything on <stick>." and has no default button. No FAQ link until a URL exists.
+- Text colors reach 4.5:1: ink3 is `#55555A`. Steps ahead of the current one are not clickable.

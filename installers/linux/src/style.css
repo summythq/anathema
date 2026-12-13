@@ -80,3 +80,6 @@ scrollbar slider:hover { background-color: #111111; }
 checkbutton check { border: 2px solid #111111; border-radius: 0; background-color: #FFFFFF; background-image: none; min-width: 18px; min-height: 18px; box-shadow: none; }
 checkbutton check:checked { background-color: #FFFFFF; color: #111111; }
 checkbutton:focus-visible check { box-shadow: 0 0 0 2px #D7191F; }
+
+expander.details title { padding: 2px 0; }
+expander.details title arrow { color: #111111; min-width: 14px; min-height: 14px; }

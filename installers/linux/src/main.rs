@@ -5,6 +5,7 @@
 //!   anathema-installer --mock --shots DIR   saves a PNG of every screen into DIR and quits
 
 mod backend;
+mod failures;
 mod fonts;
 mod mock;
 mod shots;
