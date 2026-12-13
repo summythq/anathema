@@ -249,7 +249,7 @@ fn fmt_progress(done: u64, total: u64, unit: &str) -> String {
 // ---------------------------------------------------------------- construction
 
 pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>) {
-    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(880).default_height(740).build();
+    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(880).default_height(820).build();
     win.add_css_class("anathema");
 
     let title = label("", &["win-title"]);
@@ -1026,17 +1026,21 @@ impl Ui {
 
     // ------------------------------------------------------------ for --shots
 
+    /// before the screen opens: state its start-up work reads
+    pub fn shots_pre(self: &Rc<Self>, screen: usize) {
+        if screen == BUILD {
+            let mut s = self.st.borrow_mut();
+            s.user = "aiyan".into();
+            s.password = "correct horse".into();
+        }
+    }
+
     pub fn shots_prepare(self: &Rc<Self>, screen: usize) {
         match screen {
             ACCOUNT => {
                 self.w.user.set_text("aiyan");
                 self.w.pass.set_text("correct horse");
                 self.w.pass2.set_text("correct horse");
-            }
-            BUILD => {
-                let mut s = self.st.borrow_mut();
-                s.user = "aiyan".into();
-                s.password = "correct horse".into();
             }
             DISK => self.st.borrow_mut().built = true,
             CONFIRM => {

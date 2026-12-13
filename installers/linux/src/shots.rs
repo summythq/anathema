@@ -21,6 +21,7 @@ fn step(ui: Rc<Ui>, dir: String, i: usize) {
         }
         return;
     }
+    ui.shots_pre(i);
     if i == 8 {
         ui.shots_force_done();
     } else if i > 0 {
