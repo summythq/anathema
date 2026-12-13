@@ -4,6 +4,10 @@ Every Anathema install of macOS 27 has `/Applications/Anathema.app` on it. It is
 
 The app is required, because Anathema ships every update itself and Apple Software Update is never used. Everything else in it is opt-in.
 
+## Native only
+
+The companion is fully native: 100% Swift, SwiftUI plus AppKit where needed. No WKWebView or embedded HTML for any screen, no Rust or C bridge, and no shelling out to a command line tool for its core features (no `ioreg`, `sysctl`, `codesign`, `ditto`, `shasum` or `open` run as a process). It reads hardware with IOKit and `sysctlbyname`, talks to the network with URLSession, hashes with CryptoKit, checks signatures with the Security framework, opens links with `NSWorkspace`, and reveals files with `NSWorkspace.activateFileViewerSelecting`. A test scans the app's sources for the forbidden patterns so the rule stays true.
+
 ## What it is not
 
 - Not a telemetry client. It sends nothing about the machine unless the user presses a button that opens a page they can read and edit first.
@@ -45,10 +49,10 @@ The ESP and the collection need root and a reboot. The design:
 
 1. The app (as the user) downloads the bundle to a private folder, verifies sha256 against `SHA256SUMS` and the code signature, and unpacks to `~/Library/Application Support/Anathema/staged/<ver>/`.
 2. "Update now" asks for confirmation in plain words: what changes, that the Mac will restart, that the previous version is kept.
-3. A small privileged helper (one-shot, run through the system authorization prompt, no resident daemon) does the root work:
-   - mounts the ESP (`diskutil mount`) and checks free space,
-   - runs the bundled core's `kernel` step to link the new collection (it needs the KDK, which the helper fetches from the pinned source and verifies, the same as at install time),
-   - writes the new files to `anathema.next/` on the ESP and verifies them by hash,
+3. A small privileged helper, written in Swift, does the root work. It is a launchd daemon inside the app bundle (`Contents/Library/LaunchDaemons/<id>.plist`, binary in `Contents/MacOS` or `Contents/Library/LaunchServices`), registered through `SMAppService` only when the user confirms the update, and approved by the user in the system's Login Items settings. It talks to the app over XPC, and both sides check the other's code requirement (signing identity) before accepting a message. launchd starts it on demand and it exits when idle, so nothing is resident. It does, all in Swift:
+   - mounts the ESP with the DiskArbitration framework (not `diskutil`) and checks free space,
+   - links the new collection (see the open question below about how),
+   - writes the new files to `anathema.next/` on the ESP and verifies them by hash with CryptoKit,
    - swaps with renames: `anathema/` becomes `anathema.prev/`, `anathema.next/` becomes `anathema/`, and the loader likewise (`BOOTX64.EFI` keeps a `BOOTX64.EFI.prev`),
    - writes a `pending` marker with the new version and asks for a restart.
 4. After the restart the system boots the new set. A login item sees `pending`, confirms the machine reached the desktop, writes `confirmed`, and removes `anathema.prev` only after a second clean boot.
@@ -95,3 +99,4 @@ Dashboard, Report (prefilled issues and the attach-logs preview), Links, and an 
 - Who signs release bundles. A project key held offline would make the signature check a real gate and not just a validity check.
 - Whether the KDK can be cached from install time so updates do not download it again.
 - The loader fallback to `anathema.prev/` and its boot counter need an owner.
+- How the root helper links the kernel collection. Today that is the Rust `anathema-kc` / core `kernel` step, and "no shelling out to a command line tool" conflicts with the helper running the bundled core. Options: a Swift port of the linker step, or an explicit, documented exception where only the root helper runs the signed bundled core for that one step, never the UI. Not decided: this is for the coordinator.
