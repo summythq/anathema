@@ -13,7 +13,7 @@ window.anathema { background-color: #D1D1D2; color: #111111; }
 
 /* the kit's title bar: 1px ink rules every 5px behind a white label (hard stops, nothing blends) */
 .win-title-bar {
-  min-height: 30px;
+  min-height: 28px;
   border-bottom: 2px solid #111111;
   background-color: #FFFFFF;
   background-image: repeating-linear-gradient(to bottom, #FFFFFF 0px, #FFFFFF 4px, #111111 4px, #111111 5px);
