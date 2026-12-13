@@ -764,7 +764,9 @@ mod tests {
         let mut bad = Vec::new();
         for (path, (ka, da)) in &fa {
             let (kb, db) = &fb[path];
-            if ka != kb || !same_bytes(da, db) {
+            // the new account's record holds a random uuid and the creation time: the same size, not the same bytes
+            let fresh = path.starts_with("private/var/db/dslocal/nodes/Default/users/") && path.ends_with("/anathema.plist") || path == "private/var/db/dslocal/nodes/Default/users/anathema.plist";
+            if ka != kb || (!fresh && !same_bytes(da, db)) {
                 bad.push(path.clone());
             }
         }
