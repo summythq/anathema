@@ -6,14 +6,140 @@ pub fn lzfse_stream(data: &[u8], expected: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+#[derive(Copy, Clone, PartialEq)]
+enum Vop {
+    SmlL,
+    LrgL,
+    SmlM,
+    LrgM,
+    PreD,
+    SmlD,
+    MedD,
+    LrgD,
+    Eos,
+    Udef,
+    Nop,
+}
+
+const VOP: [Vop; 256] = {
+    use Vop::*;
+    [
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Eos, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Nop, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Nop, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Udef, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Udef, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Udef, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Udef, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, Udef, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD,
+        Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD,
+        MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD,
+        MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD, MedD,
+        SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD, SmlD, SmlD, SmlD, SmlD, SmlD, SmlD, PreD, LrgD,
+        Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef, Udef,
+        LrgL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL, SmlL,
+        LrgM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM, SmlM,
+    ]
+};
+
+fn vn_byte(d: &[u8], i: usize) -> Result<usize> {
+    d.get(i).map(|&b| b as usize).ok_or_else(|| anyhow!("lzvn: opcode truncated at {i}"))
+}
+
+fn vn_literals(out: &mut Vec<u8>, d: &[u8], start: usize, n: usize) -> Result<()> {
+    let end = start.checked_add(n).ok_or_else(|| anyhow!("lzvn: literal length overflow"))?;
+    let s = d.get(start..end).ok_or_else(|| anyhow!("lzvn: literal run past end of stream"))?;
+    out.extend_from_slice(s);
+    Ok(())
+}
+
+fn vn_match(out: &mut Vec<u8>, dist: usize, n: usize) -> Result<()> {
+    if dist == 0 || dist > out.len() {
+        bail!("lzvn: bad match distance {dist} with {} bytes out", out.len());
+    }
+    let mut sp = out.len() - dist;
+    for _ in 0..n {
+        let b = out[sp];
+        out.push(b);
+        sp += 1;
+    }
+    Ok(())
+}
+
 pub fn lzvn_raw(data: &[u8], raw: usize) -> Result<Vec<u8>> {
-    let mut wrapped = Vec::with_capacity(data.len() + 16);
-    wrapped.extend_from_slice(b"bvxn");
-    wrapped.extend_from_slice(&(raw as u32).to_le_bytes());
-    wrapped.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    wrapped.extend_from_slice(data);
-    wrapped.extend_from_slice(b"bvx$");
-    lzfse_stream(&wrapped, raw)
+    let mut out: Vec<u8> = Vec::with_capacity(raw);
+    let mut p = 0usize;
+    let mut dist = 0usize;
+    while out.len() < raw {
+        let b0 = vn_byte(data, p)?;
+        match VOP[b0] {
+            Vop::SmlL => {
+                let ll = b0 & 0x0f;
+                vn_literals(&mut out, data, p + 1, ll)?;
+                p += 1 + ll;
+            }
+            Vop::LrgL => {
+                let ll = vn_byte(data, p + 1)? + 0x10;
+                vn_literals(&mut out, data, p + 2, ll)?;
+                p += 2 + ll;
+            }
+            Vop::SmlM => {
+                vn_match(&mut out, dist, b0 & 0x0f)?;
+                p += 1;
+            }
+            Vop::LrgM => {
+                let ml = vn_byte(data, p + 1)? + 0x10;
+                vn_match(&mut out, dist, ml)?;
+                p += 2;
+            }
+            Vop::PreD => {
+                let ll = (b0 >> 6) & 0x03;
+                let ml = ((b0 >> 3) & 0x07) + 3;
+                vn_literals(&mut out, data, p + 1, ll)?;
+                vn_match(&mut out, dist, ml)?;
+                p += 1 + ll;
+            }
+            Vop::SmlD => {
+                let b1 = vn_byte(data, p + 1)?;
+                let ll = (b0 >> 6) & 0x03;
+                let ml = ((b0 >> 3) & 0x07) + 3;
+                dist = ((b0 & 0x07) << 8) | b1;
+                vn_literals(&mut out, data, p + 2, ll)?;
+                vn_match(&mut out, dist, ml)?;
+                p += 2 + ll;
+            }
+            Vop::MedD => {
+                let b1 = vn_byte(data, p + 1)?;
+                let b2 = vn_byte(data, p + 2)?;
+                let ll = (b0 >> 3) & 0x03;
+                let ml = (((b0 & 0x07) << 2) | (b1 & 0x03)) + 3;
+                dist = (b1 >> 2) | (b2 << 6);
+                vn_literals(&mut out, data, p + 3, ll)?;
+                vn_match(&mut out, dist, ml)?;
+                p += 3 + ll;
+            }
+            Vop::LrgD => {
+                let b1 = vn_byte(data, p + 1)?;
+                let b2 = vn_byte(data, p + 2)?;
+                let ll = (b0 >> 6) & 0x03;
+                let ml = ((b0 >> 3) & 0x07) + 3;
+                dist = b1 | (b2 << 8);
+                vn_literals(&mut out, data, p + 3, ll)?;
+                vn_match(&mut out, dist, ml)?;
+                p += 3 + ll;
+            }
+            Vop::Nop => {
+                p += 1;
+            }
+            Vop::Eos => break,
+            Vop::Udef => bail!("lzvn: undefined opcode {b0:#04x} at {p}"),
+        }
+    }
+    if out.len() != raw {
+        bail!("lzvn: produced {} bytes, expected {raw}", out.len());
+    }
+    Ok(out)
 }
 
 pub fn has_bvx_magic(data: &[u8]) -> bool {
