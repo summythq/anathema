@@ -247,3 +247,45 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(u?.notes, "A canned release for testing.")
     }
 }
+
+final class SystemFlavorTests: XCTestCase {
+    func rel(_ tag: String, pre: Bool = false) -> Release {
+        Release(tag: tag, prerelease: pre, page: "https://github.com/summythq/anathema/releases/tag/\(tag)", body: "Notes for \(tag)")
+    }
+
+    func testPrefixSelectsOnlyItsOwnTags() {
+        let list = [rel("installer-v5.0.0"), rel("system-v1.2.0"), rel("system-v1.10.0"), rel("system-v2.0.0", pre: true), rel("system-1.0.0")]
+        XCTAssertEqual(UpdateLogic.newest(list, prefix: "system-v")?.release.tag, "system-v1.10.0")
+        XCTAssertEqual(UpdateLogic.newest(list)?.release.tag, "installer-v5.0.0", "the default is still the installer")
+        XCTAssertEqual(SemVer(tag: "system-v3.2.1", prefix: "system-v"), SemVer(3, 2, 1))
+        XCTAssertNil(SemVer(tag: "installer-v3.2.1", prefix: "system-v"))
+    }
+
+    func testFlavorsNameTheirAssets() {
+        XCTAssertEqual(UpdateFlavor.installer.assetName(version: "1.2.3"), "Anathema-macos-1.2.3.zip")
+        XCTAssertEqual(UpdateFlavor.system.assetName(version: "1.2.3"), "Anathema-system-1.2.3.zip")
+        XCTAssertNil(UpdateFlavor.system.manifestName)
+    }
+
+    func testSystemCheckerDecidesByTagAndUsesTheReleaseNotes() async {
+        let json = """
+        [{"tag_name":"system-v1.1.0","html_url":"https://github.com/summythq/anathema/releases/tag/system-v1.1.0","body":"Fixes the loader.",
+          "assets":[{"name":"Anathema-system-1.1.0.zip","browser_download_url":"https://github.com/summythq/anathema/releases/download/system-v1.1.0/Anathema-system-1.1.0.zip"}]},
+         {"tag_name":"installer-v9.0.0","html_url":"https://github.com/summythq/anathema/releases/tag/installer-v9.0.0","assets":[]}]
+        """
+        let hits = Counter()
+        let t = UpdateTransport { req in hits.hit(req.url?.lastPathComponent ?? ""); return (Data(json.utf8), 200) }
+        func checker(_ v: String) -> UpdateChecker {
+            UpdateChecker(appVersion: v, bundle: BundleInfo(installer: v), transport: t, cacheFile: nil, flavor: .system)
+        }
+        let newer = await checker("1.0.0").check()
+        XCTAssertEqual(newer?.version, "1.1.0")
+        XCTAssertEqual(newer?.notes, "Fixes the loader.")
+        XCTAssertEqual(newer?.assetName, "Anathema-system-1.1.0.zip")
+        XCTAssertEqual(hits.seen, ["releases"], "no manifest is fetched for the system flavor")
+        let same = await checker("1.1.0").check()
+        XCTAssertNil(same)
+        let ahead = await checker("1.2.0").check()
+        XCTAssertNil(ahead)
+    }
+}

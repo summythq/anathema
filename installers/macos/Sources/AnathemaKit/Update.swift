@@ -15,9 +15,8 @@ public struct SemVer: Comparable, Equatable, Hashable, Sendable {
         self.init(nums[0], nums[1], nums[2])
     }
 
-    /// "installer-v1.2.3" only.
-    public init?(tag: String) {
-        let prefix = "installer-v"
+    /// "installer-v1.2.3" only (or another prefix, such as "system-v").
+    public init?(tag: String, prefix: String = "installer-v") {
         guard tag.hasPrefix(prefix) else { return nil }
         self.init(String(tag.dropFirst(prefix.count)))
     }
@@ -43,10 +42,12 @@ public struct Release: Codable, Equatable, Sendable {
     public var prerelease: Bool
     public var page: String
     public var assets: [ReleaseAsset]
-    enum CodingKeys: String, CodingKey { case tag = "tag_name"; case draft, prerelease; case page = "html_url"; case assets }
+    /// The release notes the author wrote on GitHub.
+    public var body: String
+    enum CodingKeys: String, CodingKey { case tag = "tag_name"; case draft, prerelease; case page = "html_url"; case assets, body }
 
-    public init(tag: String, draft: Bool = false, prerelease: Bool = false, page: String, assets: [ReleaseAsset] = []) {
-        self.tag = tag; self.draft = draft; self.prerelease = prerelease; self.page = page; self.assets = assets
+    public init(tag: String, draft: Bool = false, prerelease: Bool = false, page: String, assets: [ReleaseAsset] = [], body: String = "") {
+        self.tag = tag; self.draft = draft; self.prerelease = prerelease; self.page = page; self.assets = assets; self.body = body
     }
 
     public init(from d: Decoder) throws {
@@ -56,6 +57,7 @@ public struct Release: Codable, Equatable, Sendable {
         prerelease = (try? c.decode(Bool.self, forKey: .prerelease)) ?? false
         page = (try? c.decode(String.self, forKey: .page)) ?? ""
         assets = (try? c.decode([ReleaseAsset].self, forKey: .assets)) ?? []
+        body = ((try? c.decodeIfPresent(String.self, forKey: .body)) ?? nil) ?? ""
     }
 }
 
@@ -108,6 +110,23 @@ public struct AvailableUpdate: Codable, Equatable, Sendable {
     }
 }
 
+/// Which releases a checker looks at and which files it expects: the installer and the companion differ only here.
+public struct UpdateFlavor: Equatable, Sendable {
+    public var tagPrefix: String
+    public var assetStem: String
+    /// nil: there is no manifest, the tag alone decides.
+    public var manifestName: String?
+
+    public init(tagPrefix: String, assetStem: String, manifestName: String?) {
+        self.tagPrefix = tagPrefix; self.assetStem = assetStem; self.manifestName = manifestName
+    }
+
+    public static let installer = UpdateFlavor(tagPrefix: "installer-v", assetStem: "Anathema-macos", manifestName: "installer-manifest.json")
+    public static let system = UpdateFlavor(tagPrefix: "system-v", assetStem: "Anathema-system", manifestName: nil)
+
+    public func assetName(version: String) -> String { "\(assetStem)-\(version).zip" }
+}
+
 /// The pure rules: which release, which assets, whether to offer it.
 public enum UpdateLogic {
     public static let releasesURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases?per_page=30")!
@@ -116,9 +135,9 @@ public enum UpdateLogic {
     public static let sumsName = "SHA256SUMS"
 
     /// The newest release that is not a draft or a prerelease and has an `installer-vX.Y.Z` tag. Other tags are ignored.
-    public static func newest(_ releases: [Release]) -> (release: Release, version: SemVer)? {
+    public static func newest(_ releases: [Release], prefix: String = "installer-v") -> (release: Release, version: SemVer)? {
         releases.compactMap { r -> (Release, SemVer)? in
-            guard !r.draft, !r.prerelease, let v = SemVer(tag: r.tag) else { return nil }
+            guard !r.draft, !r.prerelease, let v = SemVer(tag: r.tag, prefix: prefix) else { return nil }
             return (r, v)
         }.max { $0.1 < $1.1 }.map { (release: $0.0, version: $0.1) }
     }
@@ -189,10 +208,13 @@ public struct UpdateChecker: Sendable {
     public var transport: UpdateTransport
     public var now: @Sendable () -> Date
     public var cacheFile: URL?
+    public var flavor: UpdateFlavor
 
     public init(appVersion: String, bundle: BundleInfo, transport: UpdateTransport = .network,
-                now: @escaping @Sendable () -> Date = { Date() }, cacheFile: URL? = UpdateChecker.defaultCacheFile) {
+                now: @escaping @Sendable () -> Date = { Date() }, cacheFile: URL? = UpdateChecker.defaultCacheFile,
+                flavor: UpdateFlavor = .installer) {
         self.appVersion = appVersion; self.bundle = bundle; self.transport = transport; self.now = now; self.cacheFile = cacheFile
+        self.flavor = flavor
     }
 
     public static var defaultCacheFile: URL? {
@@ -237,20 +259,21 @@ public struct UpdateChecker: Sendable {
         guard let app = SemVer(appVersion),
               let data = await fetch(UpdateLogic.releasesURL, accept: "application/vnd.github+json"),
               let releases = try? JSONDecoder().decode([Release].self, from: data) else { return nil }
-        guard let (release, tag) = UpdateLogic.newest(releases) else { store(nil); return nil }
+        guard let (release, tag) = UpdateLogic.newest(releases, prefix: flavor.tagPrefix) else { store(nil); return nil }
 
         var manifest: InstallerManifest?
-        if let asset = release.assets.first(where: { $0.name == UpdateLogic.manifestName }), let url = UpdateLogic.isTrusted(asset.url),
+        if let manifestName = flavor.manifestName, let asset = release.assets.first(where: { $0.name == manifestName }), let url = UpdateLogic.isTrusted(asset.url),
            let m = await fetch(url, accept: "application/octet-stream") {
             manifest = try? JSONDecoder().decode(InstallerManifest.self, from: m)
         }
         guard UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: tag, manifest: manifest), let page = UpdateLogic.isTrusted(release.page) else {
             store(nil); return nil
         }
-        let name = UpdateLogic.assetName(version: tag.string)
+        let name = flavor.assetName(version: tag.string)
         func link(_ n: String) -> URL? { release.assets.first { $0.name == n }.flatMap { UpdateLogic.isTrusted($0.url) } }
         let update = AvailableUpdate(version: tag.string, page: page, assetName: name, assetURL: link(name),
-                                     sumsURL: link(UpdateLogic.sumsName), notes: manifest?.notes)
+                                     sumsURL: link(UpdateLogic.sumsName),
+                                     notes: manifest?.notes ?? (release.body.isEmpty ? nil : release.body))
         store(update)
         return update
     }
