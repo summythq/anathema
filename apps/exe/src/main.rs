@@ -7,6 +7,7 @@ mod events;
 mod hwdetect;
 mod platform;
 mod session;
+mod writestick;
 
 use events::Event;
 

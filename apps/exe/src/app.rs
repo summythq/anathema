@@ -549,26 +549,111 @@ impl App {
         });
     }
 
+    fn start_native_write(&mut self, ctx: &egui::Context, image: std::path::PathBuf, sel: DiskInfo) {
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.session = Session::default();
+            s.running = true;
+            s.finished_exit = None;
+        }
+        let shared = self.shared.clone();
+        let ctx = ctx.clone();
+        let allow_fixed = self.show_fixed || !sel.removable;
+        thread::spawn(move || {
+            use crate::events::Event;
+            let apply = |ev: Event| {
+                if let Ok(mut s) = shared.lock() {
+                    s.session.apply(&ev);
+                }
+                ctx.request_repaint();
+            };
+            let fail = |e: String| {
+                apply(Event::Error { code: "failed".into(), text: e, hint: String::new() });
+                if let Ok(mut s) = shared.lock() {
+                    s.running = false;
+                    s.finished_exit = Some(1);
+                }
+                ctx.request_repaint();
+            };
+            let num = match crate::writestick::verify_target(&sel, allow_fixed) {
+                Ok(n) => n,
+                Err(e) => {
+                    fail(e);
+                    return;
+                }
+            };
+            apply(Event::Step { id: "write".into(), title: "Writing the stick".into() });
+            let (s2, c2) = (shared.clone(), ctx.clone());
+            let on_w = move |done, total| {
+                if let Ok(mut s) = s2.lock() {
+                    s.session.apply(&Event::Progress { done, total, unit: "bytes".into() });
+                }
+                c2.request_repaint();
+            };
+            if let Err(e) = crate::writestick::write_image(&image, num, on_w) {
+                fail(e);
+                return;
+            }
+            apply(Event::Step { id: "verify".into(), title: "Reading the stick back".into() });
+            let (s3, c3) = (shared.clone(), ctx.clone());
+            let on_v = move |done, total| {
+                if let Ok(mut s) = s3.lock() {
+                    s.session.apply(&Event::Progress { done, total, unit: "bytes".into() });
+                }
+                c3.request_repaint();
+            };
+            if let Err(e) = crate::writestick::verify_image(&image, num, on_v) {
+                fail(e);
+                return;
+            }
+            apply(Event::Next {
+                steps: vec![
+                    "Leave the stick in and restart this PC.".into(),
+                    "At startup press the boot-menu key (often F12, F8, Esc or F2) and choose the Anathema USB.".into(),
+                    "The live macOS is slow because the CPU draws everything. Be patient.".into(),
+                    "Open Install macOS and install to an internal disk, then remove the stick.".into(),
+                    "Wi-Fi may not work; use Ethernet. Log in with the name and password you set.".into(),
+                ],
+            });
+            if let Ok(mut s) = shared.lock() {
+                s.session.done = true;
+                s.running = false;
+                s.finished_exit = Some(0);
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn writing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if !self.launched {
             self.launched = true;
             if let Some(d) = self.selected.clone() {
-                let out = self.out.clone();
-                let mut args = vec![
-                    "write-stick".into(),
-                    "--disk".into(),
-                    d.id.clone(),
-                    "--confirm".into(),
-                    d.id.clone(),
-                    "--out".into(),
-                    out,
-                ];
-                if !d.removable {
-                    args.push("--allow-fixed".into());
+                let image = std::env::var("ANATHEMA_STICK_IMAGE")
+                    .ok()
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.exists())
+                    .or_else(|| {
+                        let p = std::path::Path::new(&self.out).join("stick.img");
+                        p.exists().then_some(p)
+                    });
+                match image {
+                    Some(img) => self.start_native_write(ctx, img, d),
+                    None => {
+                        let mut args = vec![
+                            "write-stick".into(),
+                            "--disk".into(),
+                            d.id.clone(),
+                            "--confirm".into(),
+                            d.id.clone(),
+                            "--out".into(),
+                            self.out.clone(),
+                        ];
+                        if !d.removable {
+                            args.push("--allow-fixed".into());
+                        }
+                        self.spawn(ctx, args, None);
+                    }
                 }
-                // NOTE: real hardware requires elevation (see write::elevated). The mock and
-                // ANATHEMA_NO_ELEVATE run directly.
-                self.spawn(ctx, args, None);
             }
         }
         ui.label("Writing and verifying the stick. Do not remove it. This cannot be cancelled.");
