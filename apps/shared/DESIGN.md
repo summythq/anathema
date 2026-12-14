@@ -263,8 +263,8 @@ bottom. Minimum height 38, minimum width 78 (primary 104). States per 2.5.
 
 ### 5.2 Link
 
-`sys-label`, `ink2`, underlined. Hover `ink`. Pressed `red`. Padding 2 and 4, minimum height 28. On the dark Preview
-page links are `paper`. The accessible name equals the visible text.
+`sys-label`, `ink2`, underlined. Hover `ink`. Pressed `red`. Padding 2 and 4, minimum height 28.
+The accessible name equals the visible text.
 
 ### 5.3 Notice
 
@@ -374,7 +374,7 @@ Separator in compound lines is two spaces, a slash, two spaces (`  /  `).
 
 | n | Names | Headline | Footer buttons (left link first) |
 |---|---|---|---|
-| 1 | Welcome | macOS 27, on a PC. | links: Preview desktop, USB drives. Primary: **Begin** |
+| 1 | Welcome | macOS 27, on a PC. | links: USB drives. Primary: **Begin** |
 | 2 | Check this PC | Will it run here? | link: Rescan, Add my hardware. Back, **Next** |
 | 3 | License | Apple’s terms. | Back, **Agree** (no ring) |
 | 4 | Account | Choose a login. | link: Check space again. Back, **Download & build** |
@@ -417,7 +417,7 @@ Layout, top to bottom in the body:
    boot.**
 7. Links row (16 apart): **Known limitations**, **Project FAQ**.
 
-Footer links: **Preview desktop**, **USB drives**. Primary: **Begin**.
+Footer link: **USB drives**. Primary: **Begin**.
 
 `{BUILD_ITEM}`:
 
@@ -447,11 +447,6 @@ backticks removed). If none is available use this list **(merged from the three 
 
 Then a warning notice: **Use a test account and keep personal data off this system. The loader is unsigned, and some
 macOS protections are incomplete.** Button: Close.
-
-**Preview desktop** is a link, not a page. It opens the screenshots page on the Anathema website in the default
-browser (URL: `PREVIEW_URL` in CONTRACT.md; until that page exists, the link is hidden). The installer ships no
-screenshots: they go stale with every macOS or theme change, they add megabytes, and macOS screenshots carry Apple's
-wallpaper and icons, which we don't redistribute. No `desktop.png`, `lockscreen.*` or `scene` page in any installer.
 
 **USB drives** (read-only list, same page as Choose a USB drive in 6.6 with these changes): caption `USB drives`,
 headline `Your USB drives.`, intro **This is a read-only list. You’ll choose the destination after the installer is
@@ -818,8 +813,7 @@ The brand is light only on all three systems. Reasons:
 
 What light only requires: force the light appearance on the whole process (9.1 to 9.3), so native controls such as
 scrollbars, context menus, text selection and OS dialogs opened by the app are light too. **High contrast and Increase
-Contrast override the brand**: those users get stronger borders and system colours (section 8 and 9). The Preview
-desktop page is dark because it is a picture of the product, and it is the only exception.
+Contrast override the brand**: those users get stronger borders and system colours (section 8 and 9).
 
 ### 9.6 Scaling and size
 
