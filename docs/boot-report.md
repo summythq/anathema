@@ -48,7 +48,8 @@ the installer that uses this bridge. Use the normal WSL2 probe and build flow. C
 for a standard build. This option is specific to the diagnostic bridge.
 
 The bridge checks the original bundle and runtime, then verifies a separate SHA-256 for the add-on
-before extracting it into the temporary build directory. A diagnostic build uses a separate WSL
+before extracting it into the temporary build directory. The add-on includes the current
+AnathemaACPIPlatform driver so Disk Arbitration can resolve disk bus paths. A diagnostic build uses a separate WSL
 `out-bootlog` cache and produces an image 64 MiB larger for the same APFS container. The Windows
 writer still checks the completed image size and both GPT copies. No completed stick is repartitioned.
 The [beta1 source changes](../tools/m27/r273/beta1) apply to isolated checkouts of core `8b13168`
