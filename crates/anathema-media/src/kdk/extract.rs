@@ -32,6 +32,12 @@ pub fn wanted(name: &str) -> bool {
     if name == KERNEL_PATH {
         return true;
     }
+    // ANATHEMA_KDK_DSYM=1 also keeps the kernel's debug symbols and xnu's lldb macros, for debugging a
+    // running kernel through QEMU's gdbstub (lldb: target create kernel; gdb-remote 1234). Off by default:
+    // the build needs neither, and they are most of the KDK.
+    if std::env::var_os("ANATHEMA_KDK_DSYM").is_some_and(|v| v == "1") && name.starts_with("System/Library/Kernels/") {
+        return true;
+    }
     let Some(rest) = name.strip_prefix(EXTENSIONS) else { return false };
     let parts: Vec<&str> = rest.split('/').collect();
     let dirs = &parts[..parts.len() - 1];

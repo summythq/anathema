@@ -3,7 +3,7 @@ use crate::http;
 use anyhow::{bail, Context, Result};
 use reqwest::{header, StatusCode};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -131,10 +131,16 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
         have = 0;
     }
     std::fs::write(meta, &etag)?;
-    let mut out = OpenOptions::new().create(true).append(true).open(part)?;
+    let mut out = OpenOptions::new().create(true).write(true).truncate(false).open(part)?;
     let mut failures = 0u32;
+    let mut rewinds = 0u32;
     progress(have, head.len);
+    // Bytes up to `good` were checked against the file's real length; a mismatch rewinds to here.
+    let mut good = have;
+    let mut next_checkpoint = have + CHECKPOINT_BYTES;
     while have < head.len {
+        // Not append mode: after a rewind the next write must land at `have`, and truncating needs write access on Windows.
+        out.seek(SeekFrom::Start(have))?;
         let mut req = client.get(url).header(header::ACCEPT_ENCODING, "identity").header(header::RANGE, format!("bytes={have}-"));
         if !etag.is_empty() {
             req = req.header(header::IF_RANGE, &etag);
@@ -151,11 +157,23 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
                 continue;
             }
         };
-        if resp.status() != StatusCode::PARTIAL_CONTENT {
-            bail!("server answered {} to a ranged request", resp.status());
+        let content_range = resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+        match check_range_response(resp.status().as_u16(), content_range.as_deref(), have) {
+            RangeCheck::Ok => {}
+            RangeCheck::Retry(why) => {
+                failures += 1;
+                if failures > 20 {
+                    bail!("download failed: {why}");
+                }
+                eprintln!("\nretrying: {why}");
+                std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
+                continue;
+            }
+            RangeCheck::Fatal(why) => bail!("{why}"),
         }
         let mut resp = resp;
         let mut buf = vec![0u8; 1 << 20];
+        let mut rewound = false;
         loop {
             match resp.read(&mut buf) {
                 Ok(0) => break,
@@ -164,6 +182,15 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
                     have += n as u64;
                     failures = 0;
                     progress(have, head.len);
+                    if have >= next_checkpoint {
+                        if let Checkpoint::Rewound(to) = checkpoint(&mut out, have, &mut good, head.len, &mut rewinds)? {
+                            have = to;
+                            rewound = true;
+                            progress(have, head.len);
+                            break;
+                        }
+                        next_checkpoint = good + CHECKPOINT_BYTES;
+                    }
                 }
                 Err(e) => {
                     failures += 1;
@@ -176,10 +203,205 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
                 }
             }
         }
-        out.flush()?;
+        if rewound {
+            next_checkpoint = good + CHECKPOINT_BYTES;
+            continue;
+        }
+        // End of the response: the same check, so a lost write never survives into the next request.
+        if let Checkpoint::Rewound(to) = checkpoint(&mut out, have, &mut good, head.len, &mut rewinds)? {
+            have = to;
+            progress(have, head.len);
+        }
+        next_checkpoint = good + CHECKPOINT_BYTES;
     }
     out.sync_all()?;
     Ok(head.len)
+}
+
+/// How much is written between length checks.
+const CHECKPOINT_BYTES: u64 = 64 << 20;
+
+/// Rewinds allowed before a download gives up.
+const MAX_REWINDS: u32 = 5;
+
+/// What a checkpoint needs from the file being written.
+trait Sink {
+    fn flush_to_disk(&mut self) -> std::io::Result<()>;
+    fn len(&self) -> std::io::Result<u64>;
+    fn truncate(&mut self, len: u64) -> std::io::Result<()>;
+}
+
+impl Sink for File {
+    fn flush_to_disk(&mut self) -> std::io::Result<()> {
+        self.flush()?;
+        self.sync_data()
+    }
+    fn len(&self) -> std::io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.set_len(len)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Checkpoint {
+    /// The file's length is what the byte counter says; `good` moved up to it.
+    Verified,
+    /// The file is not the length that was written. It was cut back to this offset, the last verified one.
+    Rewound(u64),
+}
+
+/// A filesystem can drop a write in the middle of a stream (drvfs lost 32 KiB) while the byte counter still counts it,
+/// and everything after the gap is then shifted. So every so often the file's real length is compared with `have`. On a
+/// mismatch the file is truncated to `good`, the last offset where the two agreed, and the caller fetches again from there.
+fn checkpoint(file: &mut impl Sink, have: u64, good: &mut u64, total: u64, rewinds: &mut u32) -> Result<Checkpoint> {
+    file.flush_to_disk()?;
+    let real = file.len()?;
+    if real > total {
+        bail!("file is {real} bytes but the server's object is {total}; refusing to keep it");
+    }
+    if real == have {
+        *good = have;
+        return Ok(Checkpoint::Verified);
+    }
+    *rewinds += 1;
+    if *rewinds > MAX_REWINDS {
+        bail!("the file keeps coming out the wrong length ({real} bytes on disk, {have} written); the filesystem is dropping writes");
+    }
+    eprintln!("\nfile is {real} bytes but {have} were written, going back to {good} and fetching again", good = *good);
+    file.truncate(*good)?;
+    Ok(Checkpoint::Rewound(*good))
+}
+
+#[derive(Debug, PartialEq)]
+enum RangeCheck {
+    Ok,
+    Retry(String),
+    Fatal(String),
+}
+
+/// Parses `bytes START-END/TOTAL` into (start, end, total); the total is None when the server sends `*`.
+fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = v.trim().strip_prefix("bytes")?.trim_start();
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse().ok()?),
+    };
+    Some((start.trim().parse().ok()?, end.trim().parse().ok()?, total))
+}
+
+/// A ranged request must come back as 206 with a Content-Range that starts where it was asked to.
+fn check_range_response(status: u16, content_range: Option<&str>, want_start: u64) -> RangeCheck {
+    if status != StatusCode::PARTIAL_CONTENT.as_u16() {
+        return RangeCheck::Fatal(format!("server answered {status} to a ranged request"));
+    }
+    match content_range.and_then(parse_content_range) {
+        Some((start, _, _)) if start == want_start => RangeCheck::Ok,
+        Some((start, _, _)) => RangeCheck::Retry(format!("server sent bytes from {start} when {want_start} was asked for")),
+        None => RangeCheck::Retry(format!("server sent no usable Content-Range ({})", content_range.unwrap_or("missing"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that can lose bytes: `len` is what is really there.
+    struct Fake {
+        len: u64,
+        truncated_to: Vec<u64>,
+    }
+
+    impl Sink for Fake {
+        fn flush_to_disk(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn len(&self) -> std::io::Result<u64> {
+            Ok(self.len)
+        }
+        fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+            self.len = len;
+            self.truncated_to.push(len);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn matching_length_moves_the_checkpoint_up() {
+        let mut f = Fake { len: 128, truncated_to: vec![] };
+        let (mut good, mut rewinds) = (64, 0);
+        assert_eq!(checkpoint(&mut f, 128, &mut good, 1000, &mut rewinds).unwrap(), Checkpoint::Verified);
+        assert_eq!(good, 128);
+        assert!(f.truncated_to.is_empty());
+    }
+
+    #[test]
+    fn lost_write_rewinds_to_the_last_good_checkpoint() {
+        // 32 KiB vanished mid-stream: everything after it is shifted, so the tail cannot just be resumed.
+        let mut f = Fake { len: 200 - 32, truncated_to: vec![] };
+        let (mut good, mut rewinds) = (100, 0);
+        assert_eq!(checkpoint(&mut f, 200, &mut good, 1000, &mut rewinds).unwrap(), Checkpoint::Rewound(100));
+        assert_eq!((f.len, good, rewinds), (100, 100, 1));
+    }
+
+    #[test]
+    fn gives_up_after_too_many_rewinds() {
+        let mut f = Fake { len: 90, truncated_to: vec![] };
+        let (mut good, mut rewinds) = (50, 0);
+        for _ in 0..MAX_REWINDS {
+            f.len = 90;
+            assert!(matches!(checkpoint(&mut f, 100, &mut good, 1000, &mut rewinds).unwrap(), Checkpoint::Rewound(50)));
+        }
+        f.len = 90;
+        let e = checkpoint(&mut f, 100, &mut good, 1000, &mut rewinds).unwrap_err().to_string();
+        assert!(e.contains("dropping writes"), "{e}");
+    }
+
+    #[test]
+    fn oversized_file_is_an_error() {
+        let mut f = Fake { len: 1001, truncated_to: vec![] };
+        let (mut good, mut rewinds) = (0, 0);
+        assert!(checkpoint(&mut f, 1001, &mut good, 1000, &mut rewinds).is_err());
+        assert!(f.truncated_to.is_empty());
+    }
+
+    #[test]
+    fn real_file_is_cut_back() {
+        let dir = std::env::temp_dir().join(format!("anathema-dl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.part");
+        let mut f = OpenOptions::new().create(true).write(true).truncate(true).open(&path).unwrap();
+        f.write_all(&[0u8; 68]).unwrap();
+        // The counter says 100 were written, only 68 landed, the last verified offset was 40.
+        let (mut good, mut rewinds) = (40, 0);
+        assert_eq!(checkpoint(&mut f, 100, &mut good, 1000, &mut rewinds).unwrap(), Checkpoint::Rewound(40));
+        assert_eq!(f.metadata().unwrap().len(), 40);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_range_parses() {
+        assert_eq!(parse_content_range("bytes 100-199/1000"), Some((100, 199, Some(1000))));
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, 0, None)));
+        assert_eq!(parse_content_range(" bytes 5-9/10 "), Some((5, 9, Some(10))));
+        assert_eq!(parse_content_range("bytes */1000"), None);
+        assert_eq!(parse_content_range("items 1-2/3"), None);
+        assert_eq!(parse_content_range("bytes a-b/c"), None);
+        assert_eq!(parse_content_range(""), None);
+    }
+
+    #[test]
+    fn range_response_must_start_at_the_offset() {
+        assert_eq!(check_range_response(206, Some("bytes 100-999/1000"), 100), RangeCheck::Ok);
+        assert!(matches!(check_range_response(206, Some("bytes 0-999/1000"), 100), RangeCheck::Retry(_)));
+        assert!(matches!(check_range_response(206, None, 100), RangeCheck::Retry(_)));
+        assert!(matches!(check_range_response(206, Some("garbage"), 100), RangeCheck::Retry(_)));
+        assert!(matches!(check_range_response(200, Some("bytes 100-999/1000"), 100), RangeCheck::Fatal(_)));
+        assert!(matches!(check_range_response(416, None, 100), RangeCheck::Fatal(_)));
+    }
 }
 
 /// True when the file's sha256 is `expected`; otherwise the file is deleted and false returned.
