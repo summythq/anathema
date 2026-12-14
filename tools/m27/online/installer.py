@@ -53,9 +53,12 @@ def output(*cmd):
     return sp.check_output(cmd, text=True).strip()
 
 
-def check_assets():
-    for tool in ("clang-19", "nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
-                 "cryptsetup", "wipefs", "lsblk", "udevadm", "less", "curl", "nm-online"):
+def check_assets(live=True):
+    tools = ("clang-19", "less")
+    if live:
+        tools += ("nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
+                  "cryptsetup", "wipefs", "lsblk", "udevadm", "curl", "nm-online")
+    for tool in tools:
         require(shutil.which(tool), f"Missing {tool}")
     for tool in (CORE, ASSETS / "m27aot"):
         require(os.access(tool, os.X_OK), f"Missing executable {tool.name}")
@@ -552,6 +555,27 @@ def populate(efi, out, disk, seq):
     note(f"boot partition written and read back in {time.monotonic() - t:.0f} s")
 
 
+def review(terms):
+    print("This experimental system relaxes macOS security checks. Use a disposable PC.")
+    run("less", "-E", "-", input=terms, text=True, env=dict(os.environ, LESSSECURE="1"))
+    require(input("Type AGREE to accept Apple's displayed license > ") == "AGREE", "License declined")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("New password for the anathema account > ")
+        require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
+        require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
+    return password
+
+
+def build(cache, out, size, terms, password):
+    digest = hashlib.sha256(terms.encode()).hexdigest()
+    seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
+    require(seen == terms, "License changed. Installation stopped.")
+    engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
+           "--size", str(size), "--aot", "all", "--jobs", "2", "--password-stdin",
+           password=password)
+
+
 def install(usb=False, tail=False, beside=False):
     check_assets()
     require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
@@ -564,7 +588,6 @@ def install(usb=False, tail=False, beside=False):
     else:
         disk = select_disk(usb)
     seq = generation(disk)
-    print("This experimental system relaxes macOS security checks. Use a disposable PC.")
     if beside:
         print("Only the chosen free space (or empty partition) is used. Other partitions are not touched.")
     else:
@@ -578,13 +601,7 @@ def install(usb=False, tail=False, beside=False):
     wait_online()
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         terms = engine("fetch", "--cache", tmp, preview=True)
-    run("less", "-E", "-", input=terms, text=True, env=dict(os.environ, LESSSECURE="1"))
-    require(input("Type AGREE to accept Apple's displayed license > ") == "AGREE", "License declined")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        password = getpass.getpass("New password for the anathema account > ")
-        require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
-        require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
+    password = review(terms)
     root = choose_root({"size": sysfs(target["name"], "size") * 512} if tail
                        else {"size": region["sectors"] * SECTOR} if beside else disk)
     if beside:
