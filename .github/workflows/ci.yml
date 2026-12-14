@@ -144,6 +144,9 @@ jobs:
           cp loader/anathema-xboot.efi addon/assets/BOOTX64.EFI
           cp tools/m27/r273/pipeline/guest/com.anathema.bootlog.plist addon/assets/
           test -s addon/assets/AnathemaACPIPlatform.kext/Contents/MacOS/AnathemaACPIPlatform
+          mkdir -p beta1-source/crates/anathema-core/tests
+          cp tools/m27/r273/beta1/logger_stage.rs beta1-source/crates/anathema-core/tests/
+          TEST_ASSETS="$PWD/addon/assets" cargo test --locked --release --manifest-path beta1-source/Cargo.toml -p anathema-core --test logger_stage
           python3 -B tools/m27/r273/beta1/test_image.py addon/anathema-core target/debug/anathema-bootlog
           tar -C addon -cf bootlog-beta1.tar anathema-core assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -173,13 +176,15 @@ jobs:
       - shell: bash
         run: |
           git -C bridge-source apply --ignore-space-change "$PWD/tools/m27/r273/beta1/bridge.patch"
+          package="$PWD/package"
           cd bridge-source/installers/windows/Bridge
           bash -n src/wsl.sh
-          export BOOTLOG_ADDON_SHA256=$(sha256sum "$GITHUB_WORKSPACE/package/bootlog-beta1.tar" | cut -d' ' -f1)
+          # With a Windows path, sha256sum can prefix the digest with a backslash.
+          export BOOTLOG_ADDON_SHA256=$(sha256sum < "$package/bootlog-beta1.tar" | cut -d' ' -f1)
           [[ $BOOTLOG_ADDON_SHA256 =~ ^[a-f0-9]{64}$ ]]
           cargo test --locked
           cargo build --locked --release
-          cp target/release/anathema-bridge.exe "$GITHUB_WORKSPACE/package/"
+          cp target/release/anathema-bridge.exe "$package/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-beta1-bootlog
