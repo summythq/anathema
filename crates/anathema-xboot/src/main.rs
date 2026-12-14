@@ -1332,6 +1332,9 @@ mod uefi_app {
         } else {
             Some(read_amd_topology())
         };
+        // Build the vectors before ExitBootServices. The kernel patch loop
+        // runs after the UEFI allocator is gone and must only borrow them.
+        let topo_patches = topo.as_ref().map(amd_topology_patches).unwrap_or_default();
         if let Some(t) = topo {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
@@ -2249,9 +2252,9 @@ mod uefi_app {
             if !mark_blob.is_empty() {
                 install_markers(&mark_blob);
             }
-            for pt in topo.iter().flat_map(|t| amd_topology_patches(t)) {
+            for pt in &topo_patches {
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
-                match apply_dyn_patch_in_buf(dst, pt.va, &pt) {
+                match apply_dyn_patch_in_buf(dst, pt.va, pt) {
                     PatchOutcome::Applied => com1("anathema-xboot: patched "),
                     _ => com1("anathema-xboot: patch skipped (bytes differ): "),
                 }
