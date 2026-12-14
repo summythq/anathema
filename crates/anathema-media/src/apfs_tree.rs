@@ -258,7 +258,13 @@ pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, Lo
             apply(&mut rino, m, &mut st);
             st.from_manifest += 1;
         }
-        None => st.defaulted += 1,
+        None => {
+            // like a real macOS volume root: root:wheel 0755, never the host directory's mode
+            rino.uid = 0;
+            rino.gid = 0;
+            rino.perm = 0o755;
+            st.defaulted += 1;
+        }
     }
     tree.inodes.push(rino);
     by_path.insert(String::new(), 0);
@@ -513,5 +519,39 @@ fn from_fs(ino: &mut Ino, md: &std::fs::Metadata) {
             Kind::Symlink(_) => 0o755,
             _ => 0o644,
         };
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("apfs_tree_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn root_without_manifest_entry_is_root_wheel_0755() {
+        let d = tmp("root0700");
+        std::fs::write(d.join("f"), b"x").unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (tree, _) = load(&d, &HashMap::new()).unwrap();
+        let r = &tree.inodes[0];
+        assert_eq!((r.uid, r.gid, r.perm), (0, 0, 0o755));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn root_manifest_entry_still_wins() {
+        let d = tmp("rootmanifest");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let m = parse_manifest("/\t0\t80\t40775\n").unwrap();
+        let (tree, _) = load(&d, &m).unwrap();
+        assert_eq!((tree.inodes[0].gid, tree.inodes[0].perm), (80, 0o775));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
