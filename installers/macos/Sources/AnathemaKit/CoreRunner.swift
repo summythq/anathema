@@ -42,8 +42,7 @@ public final class CoreRunner: CoreBackend {
                     proc.closeStdin()
                 }
                 let group = DispatchGroup()
-                var stderrTail = ""
-                let tailLock = NSLock()
+                let tailBox = TailBox()
                 group.enter()
                 Thread {
                     proc.readLines(fd: proc.stdoutFD) { line in
@@ -54,16 +53,14 @@ public final class CoreRunner: CoreBackend {
                 group.enter()
                 Thread {
                     proc.readChunks(fd: proc.stderrFD) { chunk in
-                        tailLock.lock()
-                        stderrTail = String((stderrTail + chunk).suffix(2000))
-                        tailLock.unlock()
+                        tailBox.append(chunk)
                     }
                     group.leave()
                 }.start()
                 let status = proc.wait()
                 // A grandchild may keep the pipes open: do not wait for ever.
                 _ = group.wait(timeout: .now() + 1)
-                tailLock.lock(); let tail = stderrTail; tailLock.unlock()
+                let tail = tailBox.value
                 continuation.yield(.exited(ExitInfo(code: status, stderrTail: tail, cancelled: box.cancelled)))
                 continuation.finish()
             }
@@ -73,6 +70,14 @@ public final class CoreRunner: CoreBackend {
             box.cancel()
         }
     }
+}
+
+/// The end of stderr, written by a reader thread and read once after it.
+final class TailBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+    func append(_ chunk: String) { lock.lock(); text = String((text + chunk).suffix(2000)); lock.unlock() }
+    var value: String { lock.lock(); defer { lock.unlock() }; return text }
 }
 
 final class ProcessBox: @unchecked Sendable {

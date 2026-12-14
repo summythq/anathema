@@ -32,13 +32,28 @@ public final class CoreRun: @unchecked Sendable {
     }
 }
 
-public protocol CoreBackend: AnyObject {
+public protocol CoreBackend: AnyObject, Sendable {
     var paths: AppPaths { get }
     var isMock: Bool { get }
     func start(_ command: CoreCommand, password: String?) -> CoreRun
     func freeBytes(atOrAbove path: String) -> Int64?
     func doneEspExists(out: String) -> Bool
     var assetsPath: String? { get }
+    /// How big the finished installer is, for "Installer ready / 30.3 GB". Nil when it cannot be measured.
+    func installerBytes(out: String) -> Int?
+}
+
+extension CoreBackend {
+    /// The size of everything in the out folder, which is what gets written to the USB drive.
+    public func installerBytes(out: String) -> Int? {
+        guard let files = FileManager.default.enumerator(at: URL(fileURLWithPath: out), includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return nil }
+        var total = 0
+        for case let url as URL in files {
+            guard let v = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), v.isRegularFile == true else { continue }
+            total += v.fileSize ?? 0
+        }
+        return total > 0 ? total : nil
+    }
 }
 
 /// What a finished command means for the user.

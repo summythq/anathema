@@ -22,24 +22,23 @@ public enum Verdict: String, Sendable {
         }
     }
 
-    /// What VoiceOver says: the visible chip word is short, this one is a full phrase.
+    /// What VoiceOver says (DESIGN.md 5.6).
     public var spokenLabel: String {
         switch self {
-        case .works: return "Works"
-        case .partly: return "Partly works"
-        case .untested: return "Untested"
-        case .notYet: return "Not yet"
-        case .unknown: return "Unknown"
+        case .works: return "works"
+        case .partly: return "partly works"
+        case .untested, .unknown: return "untested"
+        case .notYet: return "not supported yet"
         }
     }
 
+    /// The word on the chip. Always the word, never colour alone.
     public var label: String {
         switch self {
-        case .works: return "works"
-        case .partly: return "partly"
-        case .untested: return "untested"
-        case .notYet: return "not yet"
-        case .unknown: return "unknown"
+        case .works: return "Works"
+        case .partly: return "Partly"
+        case .untested, .unknown: return "Untested"
+        case .notYet: return "Not yet"
         }
     }
 }
@@ -64,10 +63,10 @@ public struct CheckRow: Equatable, Sendable {
             .trimmingCharacters(in: .whitespaces)
     }
 
-    /// One sentence for VoiceOver: the part, its name, the verdict, then the note.
+    /// One sentence for VoiceOver: `{label}, {name}, {detail}. {spoken verdict}.`
     public var spokenSummary: String {
-        let note = detail.isEmpty ? "" : " \(detail)"
-        return "\(Texts.partTitle(item)), \(displayName). \(verdict.spokenLabel).\(note)"
+        let note = detail.isEmpty ? "" : ", \(detail)"
+        return "\(Texts.partTitle(item)), \(displayName)\(note). \(verdict.spokenLabel)."
     }
 }
 
@@ -102,7 +101,7 @@ public struct HostCPUInfo: Equatable, Sendable {
     public init(vendor: String, family: Int, model: Int) { self.vendor = vendor; self.family = family; self.model = model }
 }
 
-public protocol HostCPU {
+public protocol HostCPU: Sendable {
     func read() -> HostCPUInfo?
 }
 

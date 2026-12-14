@@ -2,29 +2,26 @@ import SwiftUI
 import AnathemaKit
 
 struct LicenseView: View {
-    @ObservedObject var model: InstallerModel
+    var model: InstallerModel
+    @Environment(\.windowSize) private var window
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             switch model.licenseState {
             case .idle, .loading:
-                Text("Asking Apple for its license\u{2026}").sysText(15)
-                Spacer()
+                Text(Texts.licenseLoading).voice(.item)
+                HardProgressBar(fraction: nil, label: "License progress")
+                Text(Texts.fewSeconds).voice(.small, color: Theme.muted)
             case .failed(let failure):
                 ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error") { Task { await model.loadLicense() } }
-                Spacer()
             case .ready:
-                Text("Apple's license for macOS. Read it, then press Agree if you accept it.").voice(19)
-                Scroller {
-                    Text(model.licenseText)
-                        .voice(17, color: Theme.ink2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .textSelection(.enabled)
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("macOS 27.3").sys(.body, bold: true)
+                    if let build = model.licenseBuild { Text(build).machine(color: Theme.muted) }
                 }
-                .background(Theme.white)
-                .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: Theme.line))
-                .accessibilityLabel("Apple's license text")
+                Text(Texts.licenseLead).voice(.title, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                LicenseBox(text: model.licenseText, height: min(306, max(160, window.height - 376)))
+                Text(Texts.licenseAfter).voice(.small, color: Theme.muted)
             }
         }
     }

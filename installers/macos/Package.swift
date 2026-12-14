@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Anathema",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v14)],
     products: [
         .executable(name: "Anathema", targets: ["Anathema"]),
     ],
@@ -15,7 +15,7 @@ let package = Package(
         .executableTarget(
             name: "Anathema",
             dependencies: ["AnathemaKit"],
-            resources: [.copy("Resources/Fonts")]
+            resources: [.copy("Resources/Fonts"), .copy("Resources/Art")]
         ),
         .testTarget(
             name: "AnathemaKitTests",
@@ -26,5 +26,5 @@ let package = Package(
             dependencies: ["Anathema"]
         ),
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

@@ -1,7 +1,7 @@
 import XCTest
 @testable import AnathemaKit
 
-private let fm = FileManager.default
+private var fm: FileManager { .default }
 
 private func temp(_ name: String = "t") -> URL {
     let u = fm.temporaryDirectory.appendingPathComponent("anaupd-\(name)-\(UUID().uuidString)")

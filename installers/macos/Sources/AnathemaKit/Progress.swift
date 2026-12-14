@@ -1,6 +1,6 @@
 import Foundation
 
-/// Plain names for the core's step ids. Unknown ids keep the core's own title.
+/// Plain names for the core's step ids. Unknown ids show `Working\u{2026}`, never the core's own text (DESIGN.md 7.2).
 public enum StepNames {
     public static let names: [String: String] = [
         "catalog": "Looking for macOS on Apple's servers\u{2026}",
@@ -13,9 +13,12 @@ public enum StepNames {
         "apfs": "Writing the macOS volume\u{2026}",
         "kernel": "Preparing the startup files\u{2026}",
         "esp": "Setting up the boot partition\u{2026}",
+        "validate": "Checking the installer\u{2026}",
+        "write": "Writing the USB drive\u{2026}",
+        "verify": "Reading the USB drive back\u{2026}",
     ]
 
-    public static func title(id: String, core: String) -> String { names[id] ?? core }
+    public static func title(id: String, core: String) -> String { names[id] ?? Texts.working }
 }
 
 /// A rough time-left guess from a moving average of how fast the current step is going.

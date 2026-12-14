@@ -2,7 +2,7 @@ import Foundation
 
 /// The safety rules from apps/shared/CONTRACT.md as pure functions.
 public enum Safety {
-    /// A "32 GB" stick, decimal.
+    /// A "32 GB" USB drive, decimal.
     public static let minStickBytes = 30_500_000_000
     /// Free space needed on the volume holding the out folder.
     public static let requiredFreeBytes: Int64 = 40_000_000_000
@@ -18,6 +18,35 @@ public enum Safety {
 
     public static func eligibleDisks(_ disks: [Disk], showFixed: Bool) -> [Disk] {
         disks.filter { isEligible($0, showFixed: showFixed) }
+    }
+
+    /// Why a listed drive cannot be chosen (DESIGN.md 7.3), or nil when it can.
+    public static func unavailableReason(_ d: Disk, showFixed: Bool) -> String? {
+        if !d.removable && !showFixed { return "This isn\u{2019}t a removable USB drive." }
+        if d.size < minStickBytes { return "Use a drive of 32 GB or larger." }
+        return nil
+    }
+
+    /// Every drive worth listing: the drive this PC runs from is never shown. Sorted by drive number.
+    public static func listedDisks(_ disks: [Disk], showFixed: Bool) -> [Disk] {
+        disks.filter { !$0.system }.sorted { (driveNumber($0.id) ?? Int.max, $0.id) < (driveNumber($1.id) ?? Int.max, $1.id) }
+    }
+
+    /// 4 for "disk4" and for "disk4s2"; nil when the id has no number.
+    public static func driveNumber(_ id: String) -> Int? {
+        let digits = id.drop { !$0.isNumber }.prefix { $0.isNumber }
+        return Int(digits)
+    }
+
+    /// "Disk 4", with ", Internal" for a drive that is not removable.
+    public static func locationText(_ d: Disk) -> String {
+        let base = driveNumber(d.id).map { "Disk \($0)" } ?? d.id
+        return d.removable ? base : base + ", Internal"
+    }
+
+    /// Volume names for a drive card, "No volumes" when there are none.
+    public static func volumeNames(_ d: Disk) -> [String] {
+        d.volumes.map { ($0 as NSString).lastPathComponent }
     }
 
     /// What the user has to type: the model, or the id when the model is empty.
@@ -46,12 +75,21 @@ public enum Safety {
         return .ok
     }
 
+    /// The error code of the failure table that explains a failed recheck.
+    public static func recheckCode(_ r: Recheck) -> String? {
+        switch r {
+        case .ok: return nil
+        case .gone, .changed: return "drive-gone"
+        case .nowSystem: return "system-disk"
+        }
+    }
+
     public static func recheckMessage(_ r: Recheck) -> String? {
         switch r {
         case .ok: return nil
-        case .gone: return "The stick is no longer connected. Nothing was written."
-        case .changed: return "The disk changed (another model or size). Nothing was written. Choose the stick again."
-        case .nowSystem: return "That disk now holds the running system. Nothing was written."
+        case .gone: return "The USB drive is no longer connected. Nothing was written."
+        case .changed: return "The drive changed (another model or size). Nothing was written. Choose the drive again."
+        case .nowSystem: return "That drive now holds the running system. Nothing was written."
         }
     }
 
@@ -69,7 +107,7 @@ public enum Safety {
     // MARK: account
 
     public static func isValidUsername(_ s: String) -> Bool {
-        guard let first = s.unicodeScalars.first, isAsciiLetter(first) else { return false }
+        guard s.count <= 31, let first = s.unicodeScalars.first, isAsciiLetter(first) else { return false }
         return s.unicodeScalars.allSatisfy { isAsciiLetter($0) || ($0.value >= 48 && $0.value <= 57) || $0 == "_" }
     }
 
@@ -78,20 +116,18 @@ public enum Safety {
     }
 
     public static func usernameProblem(_ s: String) -> String? {
-        if s.isEmpty { return "Choose a user name." }
-        if isValidUsername(s) { return nil }
-        return "Use letters, digits and _ only, starting with a letter."
+        isValidUsername(s) ? nil : Texts.userProblem
     }
 
     public static func passwordProblem(_ password: String, again: String) -> String? {
-        if password.count < 4 { return "The password needs at least 4 characters." }
-        if password != again { return "The two passwords are different." }
+        if password.count < 4 { return Texts.passwordShort }
+        if password != again { return Texts.passwordMismatch }
         return nil
     }
 
     // MARK: disk space
 
-    /// `doneEspExists` is true when a stick was already built (`O/.done/esp`), which skips the check.
+    /// `doneEspExists` is true when an installer was already built (`O/.done/esp`), which skips the check.
     public static func enoughSpace(freeBytes: Int64?, doneEspExists: Bool) -> Bool {
         if doneEspExists { return true }
         guard let freeBytes else { return false }

@@ -74,6 +74,8 @@ public final class MockCore: CoreBackend {
 
     public func freeBytes(atOrAbove path: String) -> Int64? { 120_000_000_000 }
     public func doneEspExists(out: String) -> Bool { false }
+    /// The same size the mock write reports.
+    public func installerBytes(out: String) -> Int? { 30_279_000_000 }
 
     public func start(_ command: CoreCommand, password: String?) -> CoreRun {
         let scenario = self.scenario, speed = self.speed

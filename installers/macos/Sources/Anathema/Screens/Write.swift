@@ -2,41 +2,37 @@ import SwiftUI
 import AnathemaKit
 
 struct WriteView: View {
-    @ObservedObject var model: InstallerModel
+    var model: InstallerModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let disk = model.selectedDisk {
+                Text("\(Safety.confirmationName(for: disk))\(Texts.separator)\(Safety.locationText(disk))").sys(.body, bold: true)
+            }
             switch model.writeState {
             case .waitingAdmin:
-                Text("Waiting for administrator access\u{2026}").sysText(15, bold: true)
-                Text("macOS asks for your password so the stick can be written. Only the write is given those rights.").voice(19)
-            case .running:
-                HazardBox {
-                    Text("Do not unplug the stick or quit the app.").sysText(14, bold: true)
-                    Text(Texts.writeCannotCancel).voice(18)
-                }
+                Text(Texts.waitingAdmin).voice(.state)
+                Text(Texts.waitingAdminBody).voice(.body, color: Theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
             case .adminRefused:
                 ErrorPanel(failure: FailureMessages.failure(code: "admin")) { Task { await model.startWrite() } }
             case .failed(let failure):
-                ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error",
-                           secondary: failure.action == .tryAgain ? ("Choose another stick", { model.backToStick() }) : nil) {
+                ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error", extra: Texts.writeIncomplete,
+                           secondary: failure.action == .tryAgain ? ("Choose another USB drive", { model.backToStick() }) : nil) {
                     switch failure.action {
                     case .tryAgain: Task { await model.startWrite() }
                     case .chooseAnotherStick, .goBack: model.backToStick()
                     }
                 }
-            case .finished:
-                Text("The stick is written and checked. You can unplug it once you have read the next steps.").voice(20)
+                ActivityView(activity: model.writeActivity, failed: true, barLabel: "Write progress")
+            case .running, .finished:
+                ActivityView(activity: model.writeActivity, finished: model.writeState == .finished, barLabel: "Write progress")
             case .idle, .cancelled:
                 EmptyView()
             }
-            ActivityView(activity: model.writeActivity, failed: isFailed, barLabel: "Write progress")
-            Spacer(minLength: 0)
+            if model.writeState != .adminRefused {
+                Notice(Texts.writeNotice)
+            }
         }
-    }
-
-    private var isFailed: Bool {
-        if case .failed = model.writeState { return true }
-        return false
     }
 }

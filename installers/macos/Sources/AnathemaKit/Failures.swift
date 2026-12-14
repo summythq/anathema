@@ -7,7 +7,7 @@ public enum ErrorAction: Equatable, Sendable {
     public var label: String {
         switch self {
         case .tryAgain: return "Try again"
-        case .chooseAnotherStick: return "Choose another stick"
+        case .chooseAnotherStick: return "Choose another USB drive"
         case .goBack: return "Go back"
         }
     }
@@ -27,23 +27,29 @@ public struct UserFailure: Equatable, Sendable {
 }
 
 public enum FailureMessages {
-    public static let fallback = (message: "Something went wrong.", todo: "Try again. If it keeps happening, make a report on the last screen.",
+    public static let fallback = (message: "Something went wrong.",
+                                  todo: "Try again. If it keeps happening, copy the details below and ask on the Anathema Discord.",
                                   action: ErrorAction.tryAgain)
 
-    /// Every error code the core sends, in one table.
+    /// Every error code the core sends, in one table (DESIGN.md 7.1). Apostrophes are typographic.
     public static let table: [String: (message: String, todo: String, action: ErrorAction)] = [
-        "license": ("Apple's license could not be checked.", "Check your internet connection, then try again.", .tryAgain),
-        "space": ("There is not enough free space on this Mac.", "Free up some space, then come back to this step.", .goBack),
+        "license": ("Apple\u{2019}s license couldn\u{2019}t be checked.", "Check your internet connection, then try again.", .tryAgain),
+        "network": ("You appear to be offline.", "Connect to the internet, then try again.", .tryAgain),
+        "timeout": ("This step is taking too long.", "Check your connection, then try again.", .tryAgain),
+        "space": ("There isn\u{2019}t enough free space.", "Free up some space, then come back to this step.", .goBack),
         "assets": ("This app is missing some files it needs.", "Download the installer again.", .goBack),
-        "fetch": ("macOS could not be downloaded from Apple.", "Check your internet connection, then try again.", .tryAgain),
-        "args": ("The app asked for something it could not do.", "Try again. If it keeps happening, download the installer again.", .tryAgain),
-        "platform": ("This Mac cannot do this step.", "Go back and check your choices.", .goBack),
-        "confirm": ("The safety check did not pass, so nothing was written.", "Go back and confirm the stick again.", .goBack),
-        "disk": ("That disk could not be used.", "Choose another stick.", .chooseAnotherStick),
-        "system-disk": ("That is the disk this Mac runs from.", "Choose another stick. Nothing was written.", .chooseAnotherStick),
-        "fixed-disk": ("That disk is built into a computer, not a removable stick.", "Choose another stick. Nothing was written.", .chooseAnotherStick),
-        "too-small": ("That stick is too small.", "Choose a stick of 32 GB or more. Nothing was written.", .chooseAnotherStick),
-        "admin": ("Administrator access is needed to write the stick.", "Nothing was written. Try again and enter your password when macOS asks.", .tryAgain),
+        "fetch": ("macOS couldn\u{2019}t be downloaded from Apple.",
+                  "Check your internet connection, then try again. What was already downloaded is kept.", .tryAgain),
+        "args": ("The app asked for something it couldn\u{2019}t do.", "Try again. If it keeps happening, download the installer again.", .tryAgain),
+        "platform": ("This PC can\u{2019}t do this step.", "Go back and check your choices.", .goBack),
+        "confirm": ("The safety check didn\u{2019}t pass, so nothing was written.", "Go back and confirm the USB drive again.", .goBack),
+        "disk": ("That drive couldn\u{2019}t be used.", "Choose another USB drive.", .chooseAnotherStick),
+        "system-disk": ("That is the drive this PC runs from.", "Choose another USB drive. Nothing was written.", .chooseAnotherStick),
+        "fixed-disk": ("That drive is built into a computer, not a removable USB drive.", "Choose another USB drive. Nothing was written.", .chooseAnotherStick),
+        "too-small": ("That USB drive is too small.", "Choose a drive of 32 GB or more. Nothing was written.", .chooseAnotherStick),
+        "drive-gone": ("The USB drive was removed or changed.", "Nothing was written. Choose the drive again.", .chooseAnotherStick),
+        "admin": ("Administrator access is needed to write the USB drive.",
+                  "Nothing was written. Try again and approve the prompt when macOS asks.", .tryAgain),
         "failed": ("It stopped before it finished.", "Try again. It picks up where it stopped.", .tryAgain),
     ]
 

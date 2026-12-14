@@ -25,6 +25,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
 cp "$BIN/Anathema" "$APP/Contents/MacOS/Anathema"
 cp Sources/Anathema/Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
+mkdir -p "$APP/Contents/Resources/Art"
+cp Sources/Anathema/Resources/Art/*.json "$APP/Contents/Resources/Art/"
+# The app icon is the mark from the shared art, drawn at whole pixels per cell.
+ICONSET="$SCRATCH/AppIcon.iconset"
+rm -rf "$ICONSET"
+python3 make-icon.py "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 cp Sources/AnathemaKit/Resources/compat.json "$APP/Contents/Resources/compat.json"
 
 if [ -d "$STAGE" ]; then
@@ -48,11 +55,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>net.summyt.anathema.installer</string>
   <key>CFBundleName</key><string>Anathema</string>
   <key>CFBundleDisplayName</key><string>Anathema</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleExecutable</key><string>Anathema</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>

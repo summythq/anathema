@@ -32,7 +32,9 @@ public enum Elevation {
 
     /// `administrator: false` exists so the tests can run the whole quoting chain without a prompt.
     public static func osascriptArguments(shellCommand: String, administrator: Bool = true) -> [String] {
-        let script = "do shell script " + appleScriptLiteral(shellCommand) + (administrator ? " with administrator privileges" : "")
+        // `with prompt` is the sentence macOS shows in its own password dialog. The dialog itself is the system's.
+        let script = "do shell script " + appleScriptLiteral(shellCommand)
+            + (administrator ? " with prompt " + appleScriptLiteral(Texts.authorizationPrompt) + " with administrator privileges" : "")
         return ["-e", script]
     }
 }
@@ -44,7 +46,7 @@ enum ElevatedRunner {
                 run(core: core, arguments: arguments, continuation: continuation)
             }.start()
         }
-        // The elevated process is not ours to kill, and half a stick is useless.
+        // The elevated process is not ours to kill, and half a written drive is useless.
         return CoreRun(outputs: stream, canCancel: false) {}
     }
 

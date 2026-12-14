@@ -2,41 +2,44 @@ import SwiftUI
 import AnathemaKit
 
 struct AccountView: View {
-    @ObservedObject var model: InstallerModel
+    @Bindable var model: InstallerModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("The installed Mac never logs in by itself. Choose the name and password you will use at its login window.").voice(20)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(Texts.accountTitle).voice(.title).fixedSize(horizontal: false, vertical: true)
+                Text(Texts.accountSub).voice(.body, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 640, alignment: .leading)
+            FieldBox(label: Texts.userName, placeholder: Texts.userNamePlaceholder, text: $model.username, maxLength: 31,
+                     onBlur: { model.accountBlurred(.user) })
+                .frame(maxWidth: 420)
             HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldBox(label: "User name", text: $model.username)
-                    Problem(text: model.usernameProblem)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldBox(label: "Password", text: $model.password, secure: true)
-                    FieldBox(label: "Password again", text: $model.passwordAgain, secure: true)
-                    Problem(text: model.passwordProblem)
-                }
+                FieldBox(label: Texts.password, text: $model.password, secure: true, onBlur: { model.accountBlurred(.password) })
+                FieldBox(label: Texts.repeatPassword, text: $model.passwordAgain, secure: true, onBlur: { model.accountBlurred(.repeatPassword) })
             }
-            Text("The password stays in this app's memory while the stick is built. It is never saved or logged.").voice(17, color: Theme.ink2)
-            if !model.spaceOK {
-                HazardBox {
-                    Text("Not enough free space").sysText(14, bold: true)
-                    Text("Building needs \(Safety.formatSize(Int(Safety.requiredFreeBytes))) free on the disk that holds your Anathema folder. This Mac has \(model.freeBytes.map { Safety.formatSize(Int($0)) } ?? "an unknown amount").")
-                        .voice(18)
-                }
-                SysButton(title: "Check again", isDefault: true) { model.refreshSpace() }
-            } else if let free = model.freeBytes {
-                Text("Free space: \(Safety.formatSize(Int(free))). That is enough.").sysText(13, color: Theme.ink3)
-            }
-            Spacer(minLength: 0)
+            Problem(text: model.accountLine.text, good: model.accountLine.isGood)
+            Rule()
+            spaceBlock
         }
+        .onChange(of: model.username) { model.accountEdited(.user) }
+        .onChange(of: model.password) { model.accountEdited(.password) }
+        .onChange(of: model.passwordAgain) { model.accountEdited(.repeatPassword) }
     }
-}
 
-struct Problem: View {
-    var text: String?
-    var body: some View {
-        if let text { Text(text).sysText(13, color: Theme.blade) } else { Text(" ").sysText(13) }
+    @ViewBuilder private var spaceBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.freeBytes == nil && !model.spaceChecked {
+                Text(Texts.checkingSpace).voice(.body, color: Theme.muted)
+            } else if !model.spaceOK {
+                Notice(kind: .warning) {
+                    Text(Texts.spaceShort(free: model.freeText, need: model.needText)).voice(.body, color: Theme.ink2)
+                    Text("Free up some space, then choose Check space again.").voice(.body, color: Theme.ink2)
+                }
+            } else {
+                Text(Texts.spaceEnough(free: model.freeText, need: model.needText)).voice(.small, color: Theme.ink2)
+            }
+            Text(Texts.spaceMostly).voice(.small, color: Theme.ink2)
+        }
     }
 }

@@ -2,37 +2,30 @@ import SwiftUI
 import AnathemaKit
 
 struct DoneView: View {
-    @ObservedObject var model: InstallerModel
+    var model: InstallerModel
 
     var body: some View {
-        Scroller {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Next steps").sysText(14, bold: true)
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(model.nextSteps.enumerated()), id: \.offset) { i, step in
-                        HStack(alignment: .top, spacing: 12) {
-                            Text("\(i + 1)").font(AppFonts.sys(15, bold: true)).foregroundColor(Theme.ink)
-                                .frame(width: 28, height: 28)
-                                .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: Theme.line))
-                            Text(step).voice(20).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Step \(i + 1). \(step)")
-                    }
-                }
-                HStack(spacing: 12) {
-                    SysButton(title: "Make a report") { Task { await model.makeReport() } }
-                        .disabled(model.reportRunning)
-                    if let path = model.reportPath {
-                        Text(path).machine(10).lineLimit(2).truncationMode(.middle)
-                        if !model.backend.isMock { SysButton(title: "Show in Finder") { model.revealReport() } }
-                    } else if model.reportRunning {
-                        Text("Making the report\u{2026}").sysText(13, color: Theme.ink3)
-                    }
-                }
-                if let e = model.reportError { ErrorPanel(failure: e) { Task { await model.makeReport() } } }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(Texts.doneState(name: model.selectedDisk.map(Safety.confirmationName(for:)) ?? "The USB drive"))
+                    .voice(.state).fixedSize(horizontal: false, vertical: true)
+                Text(Texts.doneSub(user: model.builtUsername)).voice(.title, color: Theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
             }
-            .padding(.trailing, 4)
+            Rule()
+            NumberedSteps(steps: model.nextSteps)
+            Notice(Texts.notTestedBooting, kind: .note)
+            HStack(spacing: 12) {
+                SysButton(title: Texts.makeReport) { Task { await model.makeReport() } }
+                    .disabled(model.reportRunning)
+                if let path = model.reportPath {
+                    Text(path).machine().lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    SysLink(title: Texts.showInFinder) { model.revealReport() }
+                } else if model.reportRunning {
+                    Text(Texts.makingReport).sys(.label, color: Theme.muted)
+                }
+            }
+            if let e = model.reportError { ErrorPanel(failure: e) { Task { await model.makeReport() } } }
         }
     }
 }

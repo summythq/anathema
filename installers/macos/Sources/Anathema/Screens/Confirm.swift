@@ -2,27 +2,36 @@ import SwiftUI
 import AnathemaKit
 
 struct ConfirmView: View {
-    @ObservedObject var model: InstallerModel
+    @Bindable var model: InstallerModel
 
     var body: some View {
         if let disk = model.selectedDisk {
+            let name = Safety.confirmationName(for: disk)
             VStack(alignment: .leading, spacing: 12) {
-                HazardBox {
-                    Text(Texts.eraseWarning(name: Safety.confirmationName(for: disk))).sysText(17, bold: true)
-                    Text("\(Safety.formatSize(disk.size)). On it now: " + (disk.volumes.isEmpty ? "nothing we can read" : disk.volumes.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")) + ".")
-                        .voice(18)
+                Notice(Texts.eraseNotice)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(name).voice(.state).fixedSize(horizontal: false, vertical: true)
+                    Text("\(Safety.formatSize(disk.size))\(Texts.separator)\(Safety.locationText(disk))").sys(.body, bold: true)
+                    Text(Texts.onItNow(Safety.volumeNames(disk))).voice(.small, color: Theme.ink2)
                 }
-                DetailsDisclosure(lines: ["Disk: \(disk.id)", "\(disk.partitions.count) \(disk.partitions.count == 1 ? "partition" : "partitions")"])
-                Toggle(isOn: $model.backupTicked) {
-                    Text(Texts.eraseTick).voice(19)
+                if !disk.removable { Notice(Texts.internalWarning) }
+                Rule()
+                Tick(isOn: $model.backupTicked, label: Texts.eraseTick)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(Texts.eraseType(name: name, size: Safety.formatSize(disk.size))).voice(.body)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
+                    FieldBox(label: "Drive name", placeholder: Texts.exactDriveName, text: $model.typedName)
+                        .frame(maxWidth: 420)
+                    Text(Texts.typeExactly).voice(.small, color: Theme.muted)
                 }
-                .toggleStyle(CheckboxStyle())
-                Text(Texts.eraseType(name: Safety.confirmationName(for: disk), size: Safety.formatSize(disk.size))).voice(19)
-                FieldBox(label: "Type the name here", text: $model.typedName)
-                Spacer(minLength: 0)
+                Text("\(Texts.adminPrompt) \(Texts.cantCancel)").voice(.small, color: Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            Text("No stick is chosen. Go back and choose one.").voice(20)
+            Notice(kind: .warning) {
+                Text(FailureMessages.failure(code: "drive-gone").message).sys(.label, bold: true)
+                Text(FailureMessages.failure(code: "drive-gone").todo).voice(.body, color: Theme.ink2)
+            }
         }
     }
 }

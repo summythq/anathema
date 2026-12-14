@@ -1,7 +1,7 @@
 # Anathema installer for macOS
 
 A SwiftUI app that runs `anathema-core` and walks you through building and writing the install stick.
-It follows `apps/shared/CONTRACT.md`. Needs macOS 13 or newer, runs on Intel and Apple silicon, no dependencies.
+It follows `apps/shared/CONTRACT.md`. Needs macOS 14 or newer, runs on Intel and Apple silicon, no dependencies.
 
 ## Build and test
 

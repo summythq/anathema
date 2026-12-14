@@ -57,7 +57,7 @@ final class ElevationTests: XCTestCase {
     func testAdminScriptShape() {
         let a = Elevation.osascriptArguments(shellCommand: "echo \"hi\"")
         XCTAssertEqual(a[0], "-e")
-        XCTAssertEqual(a[1], #"do shell script "echo \"hi\"" with administrator privileges"#)
+        XCTAssertEqual(a[1], #"do shell script "echo \"hi\"" with prompt "Anathema needs to write the installer to your USB drive." with administrator privileges"#)
         XCTAssertFalse(Elevation.osascriptArguments(shellCommand: "x", administrator: false)[1].contains("administrator"))
     }
 
