@@ -205,7 +205,7 @@ pub fn kcpassword(pw: &[u8]) -> Vec<u8> {
 }
 
 fn pbkdf2_sha512(pw: &[u8], salt: &[u8], iters: u32, dklen: usize) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut out = vec![];
     let mut block = 1u32;
     while out.len() < dklen {

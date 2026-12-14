@@ -1085,7 +1085,7 @@ mod uefi_app {
         com1("anathema-xboot: ");
         com1(msg);
         com1("\n");
-        boot::stall(10_000_000);
+        boot::stall(core::time::Duration::from_micros(10_000_000));
         Status::LOAD_ERROR
     }
 
@@ -1174,7 +1174,7 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
             println!("{}", line.trim_end());
             com1(&line);
-            boot::stall(2_000_000);
+            boot::stall(core::time::Duration::from_micros(2_000_000));
             uefi::runtime::reset(uefi::runtime::ResetType::SHUTDOWN, Status::SUCCESS, None);
         }
         let poweroff_note = if fs.try_exists(off).unwrap_or(false) {
@@ -1255,7 +1255,7 @@ mod uefi_app {
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
         let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
-        boot::stall(100_000);
+        boot::stall(core::time::Duration::from_micros(100_000));
         let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
             let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
@@ -1967,7 +1967,7 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
-            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(us), &mut note) };
+            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
             let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
@@ -2013,7 +2013,7 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), blog.as_bytes());
         }
         println!("leaving boot services (pausing 4 s)");
-        boot::stall(4_000_000);
+        boot::stall(core::time::Duration::from_micros(4_000_000));
         com1("anathema-xboot: exiting boot services\n");
 
         // nothing may allocate after exit_boot_services
