@@ -37,9 +37,12 @@ def output(*cmd):
     return sp.check_output(cmd, text=True).strip()
 
 
-def check_assets():
-    for tool in ("clang-19", "nmcli", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
-                 "cryptsetup", "wipefs", "lsblk", "udevadm", "less", "curl"):
+def check_assets(live=True):
+    tools = ("clang-19", "less")
+    if live:
+        tools += ("nmcli", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
+                  "cryptsetup", "wipefs", "lsblk", "udevadm", "curl")
+    for tool in tools:
         require(shutil.which(tool), f"Missing {tool}")
     for tool in (CORE, ASSETS / "m27aot"):
         require(os.access(tool, os.X_OK), f"Missing executable {tool.name}")
@@ -185,16 +188,8 @@ def populate(efi, apfs, out, disk, seq):
     copy_verified(fat, efi, ESP)
 
 
-def install():
-    check_assets()
-    require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
-    require(not Path(MAPPER).exists() and not WORK.is_mount(), "Workspace already in use")
-    disk = select_disk()
-    seq = generation(disk)
+def review(terms):
     print("This experimental system relaxes macOS security checks. Use a disposable PC.")
-    print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
-    with tempfile.TemporaryDirectory(dir="/run") as tmp:
-        terms = engine("fetch", "--cache", tmp, preview=True)
     run("less", "-E", "-", input=terms, text=True, env=dict(os.environ, LESSSECURE="1"))
     require(input("Type AGREE to accept Apple's displayed license > ") == "AGREE", "License declined")
     with warnings.catch_warnings():
@@ -202,6 +197,28 @@ def install():
         password = getpass.getpass("New password for the anathema account > ")
         require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
         require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
+    return password
+
+
+def build(cache, out, size, terms, password):
+    digest = hashlib.sha256(terms.encode()).hexdigest()
+    seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
+    require(seen == terms, "License changed. Installation stopped.")
+    engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
+           "--size", str(size), "--aot", "all", "--jobs", "2", "--password-stdin",
+           password=password)
+
+
+def install():
+    check_assets()
+    require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
+    require(not Path(MAPPER).exists() and not WORK.is_mount(), "Workspace already in use")
+    disk = select_disk()
+    seq = generation(disk)
+    print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
+    with tempfile.TemporaryDirectory(dir="/run") as tmp:
+        terms = engine("fetch", "--cache", tmp, preview=True)
+    password = review(terms)
     phrase = f"ERASE {disk['name']} {disk['serial'][-6:]}"
     print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
@@ -215,12 +232,7 @@ def install():
         try:
             os.environ["TMPDIR"] = str(WORK)
             cache, out = WORK / "cache", WORK / "out"
-            digest = hashlib.sha256(terms.encode()).hexdigest()
-            seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
-            require(seen == terms, "License changed. Installation stopped.")
-            engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
-                   "--size", str(ROOT), "--aot", "all", "--jobs", "2", "--password-stdin",
-                   password=password)
+            build(cache, out, ROOT, terms, password)
             populate(efi, apfs, out, disk, seq)
         finally:
             os.environ.pop("TMPDIR", None)
