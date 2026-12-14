@@ -187,7 +187,18 @@ fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()
         // the catalog's Digest does not match a good copy of this package, so only the chunk list is used
         let client = http::client()?;
         let list = chunklist(&http::get_bytes(&client, url)?, p.size).with_context(|| format!("reading {url}"))?;
-        verify_chunks(target, &list, |start, end| http::fetch_range(&client, &p.url, start, end, None))?;
+        let mut fetch = |start, end| http::fetch_range(&client, &p.url, start, end, None);
+        if !repair_chunks(target, &list, &mut fetch)? {
+            // patching did not work: one clean download, then the file has to be right
+            ev::warn("the download is damaged beyond patching, downloading it again from the start");
+            std::fs::remove_file(target)?;
+            download::download(&p.url, cache, None)?;
+            anyhow::ensure!(target.metadata()?.len() == p.size, "{} has the wrong size after downloading it again", target.display());
+            if !repair_chunks(target, &list, &mut fetch)? {
+                std::fs::remove_file(target)?;
+                bail!("the download is still damaged after downloading it again and was deleted; check the disk and the connection, then fetch again");
+            }
+        }
     } else if let Some(want) = &p.sha1 {
         if !download::verify_sha1(target, want)? {
             std::fs::remove_file(target)?;
@@ -212,40 +223,95 @@ fn chunklist(d: &[u8], size: u64) -> Result<Vec<(u32, [u8; 32])>> {
     Ok(list)
 }
 
-/// Checks `path` chunk by chunk and downloads damaged chunks again with `refetch(first, last)`.
-fn verify_chunks(path: &Path, list: &[(u32, [u8; 32])], mut refetch: impl FnMut(u64, u64) -> Result<Vec<u8>>) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    let good = |data: &[u8], want: &[u8; 32]| <sha2::Sha256 as sha2::Digest>::digest(data)[..] == want[..];
-    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let total: u64 = list.iter().map(|c| c.0 as u64).sum();
-    let (mut at, mut buf, mut bad) = (0u64, Vec::new(), Vec::new());
-    let mut prog = ev::Progress::new("bytes");
-    for (len, want) in list {
-        buf.resize(*len as usize, 0);
-        f.read_exact(&mut buf)?;
-        if !good(&buf, want) {
-            bad.push((at, *len, want));
+/// Biggest range asked for in one request when neighbouring bad chunks are merged.
+const MAX_REPAIR_RANGE: u64 = 64 << 20;
+
+/// Repair rounds tried before the whole file is downloaded again.
+const REPAIR_ROUNDS: u32 = 2;
+
+/// True when so many chunks are bad that patching them is not worth it.
+fn mostly_bad(bad: usize, total: usize) -> bool {
+    bad * 2 > total
+}
+
+/// Turns bad chunks, as (offset, length) in file order, into the byte ranges (first, last inclusive) to download:
+/// neighbouring chunks share one request, up to `MAX_REPAIR_RANGE` bytes each.
+fn plan_repair(bad: &[(u64, u32)]) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for &(at, len) in bad {
+        let last = at + len as u64 - 1;
+        match out.last_mut() {
+            Some((first, end)) if *end + 1 == at && last - *first < MAX_REPAIR_RANGE => *end = last,
+            _ => out.push((at, last)),
         }
-        at += *len as u64;
-        prog.at(at, total);
+    }
+    out
+}
+
+/// Checks `path` chunk by chunk and downloads damaged chunks again with `refetch(first, last)`, writing them at
+/// their own offsets. Returns false when the file cannot be patched (over half the chunks are wrong, or two repair
+/// rounds did not fix everything) and the caller should download it again from scratch.
+fn repair_chunks(path: &Path, list: &[(u32, [u8; 32])], mut refetch: impl FnMut(u64, u64) -> Result<Vec<u8>>) -> Result<bool> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let offsets: Vec<u64> = list
+        .iter()
+        .scan(0u64, |at, c| {
+            let o = *at;
+            *at += c.0 as u64;
+            Some(o)
+        })
+        .collect();
+    let total: u64 = list.iter().map(|c| c.0 as u64).sum();
+    let mut buf = Vec::new();
+    let mut good = |f: &mut std::fs::File, i: usize| -> Result<bool> {
+        buf.resize(list[i].0 as usize, 0);
+        f.seek(SeekFrom::Start(offsets[i]))?;
+        f.read_exact(&mut buf)?;
+        Ok(<sha2::Sha256 as sha2::Digest>::digest(&buf)[..] == list[i].1[..])
+    };
+    let mut bad = Vec::new();
+    let mut prog = ev::Progress::new("bytes");
+    for i in 0..list.len() {
+        if !good(&mut f, i)? {
+            bad.push(i);
+        }
+        prog.at(offsets[i] + list[i].0 as u64, total);
     }
     if bad.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
-    // a few bad chunks are line noise or a bad sector, many mean the file is something else
-    if bad.len() > list.len() / 20 + 4 {
-        drop(f);
-        std::fs::remove_file(path)?;
-        bail!("{} of {} chunks of the download are wrong, it was deleted: fetch again", bad.len(), list.len());
+    if mostly_bad(bad.len(), list.len()) {
+        ev::warn(format!("{} of {} chunks of the download are wrong", bad.len(), list.len()));
+        return Ok(false);
     }
-    ev::warn(format!("{} of {} chunks are damaged, downloading them again", bad.len(), list.len()));
-    for (at, len, want) in bad {
-        let data = refetch(at, at + len as u64 - 1)?;
-        anyhow::ensure!(good(&data, want), "the bytes at {at} are still wrong after downloading them again");
-        f.seek(SeekFrom::Start(at))?;
-        f.write_all(&data)?;
+    for round in 1..=REPAIR_ROUNDS {
+        ev::warn(format!("{} of {} chunks are damaged, downloading them again (try {round} of {REPAIR_ROUNDS})", bad.len(), list.len()));
+        let wanted: Vec<(u64, u32)> = bad.iter().map(|&i| (offsets[i], list[i].0)).collect();
+        for (first, last) in plan_repair(&wanted) {
+            match refetch(first, last) {
+                Ok(data) if data.len() as u64 == last - first + 1 => {
+                    f.seek(SeekFrom::Start(first))?;
+                    f.write_all(&data)?;
+                }
+                Ok(data) => ev::warn(format!("bytes {first}-{last} came back as {} bytes", data.len())),
+                Err(e) => ev::warn(format!("bytes {first}-{last} could not be downloaded again: {e:#}")),
+            }
+        }
+        f.sync_data()?;
+        let mut still = Vec::new();
+        for &i in &bad {
+            if !good(&mut f, i)? {
+                still.push(i);
+            }
+        }
+        bad = still;
+        if bad.is_empty() {
+            return Ok(true);
+        }
     }
-    Ok(())
+    ev::warn(format!("{} chunks are still wrong after {REPAIR_ROUNDS} tries", bad.len()));
+    Ok(false)
 }
 
 /// Free bytes on the file system holding `dir`, where the platform says without extra dependencies.
@@ -263,12 +329,10 @@ mod chunk_tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
-    #[test]
-    fn damaged_chunks_are_fetched_again() {
-        let good: Vec<u8> = (0..2500u32).map(|i| (i % 251) as u8).collect();
+    fn chunk_list(data: &[u8], chunk: usize) -> Vec<u8> {
         let mut d = b"CNKL".to_vec();
         d.extend([36, 0, 0, 0, 1, 1, 2, 0]);
-        let chunks: Vec<&[u8]> = good.chunks(1000).collect();
+        let chunks: Vec<&[u8]> = data.chunks(chunk).collect();
         for n in [chunks.len() as u64, 36, 36 + 36 * chunks.len() as u64] {
             d.extend(n.to_le_bytes());
         }
@@ -276,21 +340,117 @@ mod chunk_tests {
             d.extend((c.len() as u32).to_le_bytes());
             d.extend(Sha256::digest(c));
         }
+        d
+    }
+
+    fn sample(len: u32) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn temp(name: &str, data: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("anathema-chunks-{name}-{}", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    #[test]
+    fn damaged_chunks_are_fetched_again() {
+        let good = sample(2500);
+        let d = chunk_list(&good, 1000);
         let list = chunklist(&d, 2500).unwrap();
         assert!(chunklist(&d, 2501).is_err());
         assert!(chunklist(&d[..50], 2500).is_err());
-        let path = std::env::temp_dir().join(format!("anathema-chunks-{}", std::process::id()));
+        let path = temp("one", &good);
         let mut broken = good.clone();
         broken[1500] ^= 1;
         std::fs::write(&path, &broken).unwrap();
         let mut asked = Vec::new();
-        verify_chunks(&path, &list, |a, b| {
+        let ok = repair_chunks(&path, &list, |a, b| {
             asked.push((a, b));
             Ok(good[a as usize..=b as usize].to_vec())
         })
         .unwrap();
+        assert!(ok);
         assert_eq!(asked, [(1000, 1999)]);
         assert_eq!(std::fs::read(&path).unwrap(), good);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn neighbouring_bad_chunks_share_a_request() {
+        // 10 chunks of 100 bytes, chunks 2, 3, 4 and 7 damaged: two requests, written at their own offsets.
+        let good = sample(1000);
+        let list = chunklist(&chunk_list(&good, 100), 1000).unwrap();
+        let mut broken = good.clone();
+        for i in [250, 350, 450, 750] {
+            broken[i] ^= 0xff;
+        }
+        let path = temp("merge", &broken);
+        let mut asked = Vec::new();
+        assert!(repair_chunks(&path, &list, |a, b| {
+            asked.push((a, b));
+            Ok(good[a as usize..=b as usize].to_vec())
+        })
+        .unwrap());
+        assert_eq!(asked, [(200, 499), (700, 799)]);
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repair_gives_up_after_two_rounds() {
+        let good = sample(1000);
+        let list = chunklist(&chunk_list(&good, 100), 1000).unwrap();
+        let mut broken = good.clone();
+        broken[150] ^= 1;
+        let path = temp("fail", &broken);
+        let mut calls = 0;
+        // the server keeps sending the damaged bytes
+        let ok = repair_chunks(&path, &list, |a, b| {
+            calls += 1;
+            Ok(broken[a as usize..=b as usize].to_vec())
+        })
+        .unwrap();
+        assert!(!ok);
+        assert_eq!(calls, 2);
+        assert!(path.exists());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn failed_requests_count_as_failed_rounds() {
+        let good = sample(1000);
+        let list = chunklist(&chunk_list(&good, 100), 1000).unwrap();
+        let mut broken = good.clone();
+        broken[150] ^= 1;
+        let path = temp("err", &broken);
+        let ok = repair_chunks(&path, &list, |_, _| anyhow::bail!("offline")).unwrap();
+        assert!(!ok);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mostly_wrong_file_is_not_patched() {
+        let good = sample(1000);
+        let list = chunklist(&chunk_list(&good, 100), 1000).unwrap();
+        let path = temp("most", &vec![0u8; 1000]);
+        let ok = repair_chunks(&path, &list, |_, _| panic!("must not refetch")).unwrap();
+        assert!(!ok);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repair_thresholds_and_plan() {
+        assert!(!mostly_bad(5, 10));
+        assert!(mostly_bad(6, 10));
+        assert_eq!(plan_repair(&[]), []);
+        assert_eq!(plan_repair(&[(0, 10), (10, 10), (30, 5)]), [(0, 19), (30, 34)]);
+        // a long run of neighbours is cut into requests of at most MAX_REPAIR_RANGE
+        let step = 16u32 << 20;
+        let run: Vec<(u64, u32)> = (0..6).map(|i| (i as u64 * step as u64, step)).collect();
+        let plan = plan_repair(&run);
+        assert_eq!(plan.len(), 2);
+        assert!(plan.iter().all(|(a, b)| b - a < MAX_REPAIR_RANGE + step as u64));
+        assert_eq!(plan[0].1 + 1, plan[1].0);
     }
 }
