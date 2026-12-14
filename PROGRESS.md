@@ -36,8 +36,14 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-14
+
+- [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
+
 ### 2026-12-13
 
+- [Bootlog integration PR #103](https://github.com/summythq/anathema/pull/103) checks 27.3 utility slices, journals loader stages on the ESP and adds an opt-in beta1 Windows build. UEFI release and synthetic staging passed CI. After the Windows bridge copied a 270 MiB image to a 300 MiB file, the reader recovered the previous save during a torn write and the latest after completion. Windows packaging reads the patch from Git to avoid CRLF corruption and hashes via stdin to avoid escaped digests. No 27.3 boot, physical USB write or complete WSL installation.
+- Sandbox stand-in (`xcp3`) keeps per-process state: it records processes that sandboxed themselves or carry an embedded profile, answers `sandbox_check(pid, NULL)` from that, and returns a placeholder extension token and handle. This changes sandbox behaviour; nothing is enforced before or after. QEMU: sharingd went from 25 restarts in 5 minutes to none and wifip2pd stayed up for 32 minutes. siriactionsd still exits, since it tests real enforcement.
 - 2026-12-13 The public SDK names two platform methods as padding. Resolve them to the IODTPlatformExpert overrides for Anathema ACPI so hw.target succeeds during ignition on 27.3.
 - [Single-stick diagnostic logs](docs/boot-report.md#persistent-single-stick-logs) are opt-in for the r273 pipeline. Linux image creation and synthetic Windows recovery passed, including a torn save. Staging now checks the Mach-O header because `file` described the same Intel CI binary in different word orders. Opt-in and opt-out passed with the artifact. No physical USB write or boot test.
 - [Boot log comparison](docs/boot-report.md#compare-saved-boots-offline) now checks selected trial settings against an optional warm-reset report before showing its checkpoint. Seven synthetic tests passed and a Windows CLI check left all three input files unchanged. No hardware boot.

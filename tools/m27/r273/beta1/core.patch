@@ -1,0 +1,93 @@
+--- a/crates/anathema-core/src/build.rs
++++ b/crates/anathema-core/src/build.rs
+@@ -136,5 +136,6 @@
+         }
+     }
+-    let mut steps = Steps { done: ctx.out.join(".done"), key: env!("CARGO_PKG_VERSION").into() };
++    crate::bootlog::verify(&ctx.assets.join("anathema-bootlog"))?;
++    let mut steps = Steps { done: ctx.out.join(".done"), key: format!("{}-bootlog1", env!("CARGO_PKG_VERSION")) };
+
+     let inputs = ctx.out.join("inputs");
+@@ -164,5 +165,7 @@
+     let tree = ctx.out.join("tree");
+     let manifest = ctx.out.join("manifest.jsonl");
+-    steps.run("root", "Assembling and patching the system", &account_stamp, || {
++    let root_stamp = format!("{account_stamp} {} {}", fingerprint(&ctx.assets.join("anathema-bootlog")),
++        fingerprint(&ctx.assets.join("com.anathema.bootlog.plist")));
++    steps.run("root", "Assembling and patching the system", &root_stamp, || {
+         let _ = std::fs::remove_dir_all(&tree);
+         let base = ctx.out.join("base.jsonl");
+@@ -184,4 +187,5 @@
+         let mut all = std::fs::read(&base)?;
+         all.extend(std::fs::read(&applied)?);
++        crate::bootlog::install(&tree, &ctx.assets, &mut all)?;
+         std::fs::write(&manifest, all)?;
+         Ok(())
+--- a/crates/anathema-core/src/kc.rs
++++ b/crates/anathema-core/src/kc.rs
+@@ -336,4 +336,6 @@
+     fs::write(a.join("xargs.txt"), args)?;
+     fs::write(a.join("xpatch-amd"), "1")?;
++    fs::write(a.join("xbootlog"), "1")?;
++    fs::write(a.join("xreport"), "1")?;
+     Ok(())
+ }
+--- a/crates/anathema-core/src/lib.rs
++++ b/crates/anathema-core/src/lib.rs
+@@ -7,4 +7,5 @@
+ //! never emits `done` or `error` itself ([`run_cli`] does).
+
++mod bootlog;
+ mod build;
+ mod check;
+--- a/crates/anathema-core/src/root.rs
++++ b/crates/anathema-core/src/root.rs
+@@ -225,4 +225,5 @@
+     }
+     out.extend(lines(AOT_TARGETS).map(str::to_string));
++    out.extend(crate::bootlog::TOOLS.iter().map(|p| p.to_string()));
+     if mode == "all" {
+         let keep: HashSet<&str> = lines(KEEP).filter_map(|l| l.split('\t').next()).collect();
+--- a/crates/anathema-core/src/stick.rs
++++ b/crates/anathema-core/src/stick.rs
+@@ -18,4 +18,6 @@
+ const ESP_BYTES: u64 = 200 * MIB;
+ const APFS_START: u64 = ESP_START + ESP_BYTES;
++const LOG_BYTES: u64 = 64 * MIB;
++const LOG_MARKER: &[u8] = b"ANATHEMA-BOOTLOG-V1";
+ const CHUNK: usize = 4 << 20;
+
+@@ -43,5 +45,6 @@
+     let mut entries = vec![0u8; 128 * 128];
+     for (i, (ty, start, bytes, name)) in
+-        [(ESP_TYPE, ESP_START, ESP_BYTES, "ESP"), (APFS_TYPE, APFS_START, apfs_bytes, "Anathema")].into_iter().enumerate()
++        [(ESP_TYPE, ESP_START, ESP_BYTES, "ESP"), (APFS_TYPE, APFS_START, apfs_bytes, "Anathema"),
++         (*b"olvn-gnaathema01", APFS_START + apfs_bytes, LOG_BYTES, "ANATHEMA-LOG")].into_iter().enumerate()
+     {
+         let e = &mut entries[i * 128..(i + 1) * 128];
+@@ -170,6 +173,8 @@
+     let esp = fat32::build(ESP_BYTES / SECTOR, (ESP_START / SECTOR) as u32, "ESP", &specs).map_err(|e| anyhow::anyhow!(e))?;
+
+-    let need = APFS_START + apfs_bytes + MIB;
++    let log_start = APFS_START.checked_add(apfs_bytes).context("image size overflow")?;
++    let need = log_start.checked_add(LOG_BYTES + MIB).context("image size overflow")?;
+     let (target, size) = pick(a, need)?;
++    anyhow::ensure!(matches!(target, Target::Image(_)), "the diagnostic builder only produces image files");
+     let table = gpt(size / SECTOR, apfs_bytes)?;
+
+@@ -226,4 +231,7 @@
+     }
+     anyhow::ensure!(done == apfs_bytes, "{} changed while being written", apfs.display());
++    for at in [log_start, log_start + LOG_BYTES / 2] {
++        put(&mut dev, at, LOG_MARKER)?;
++    }
+     dev.sync_all()?;
+     for (lba, data) in &table {
+@@ -254,4 +262,7 @@
+     check(ESP_START, ESP_BYTES, esp_hash.finalize().into(), "the EFI partition", false)?;
+     check(APFS_START, apfs_bytes, apfs_hash.finalize().into(), "the macOS volume", true)?;
++    for at in [log_start, log_start + LOG_BYTES / 2] {
++        check(at, LOG_MARKER.len() as u64, Sha256::digest(LOG_MARKER).into(), "bootlog marker", false)?;
++    }
+     for (lba, data) in &table {
+         check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;

@@ -118,6 +118,12 @@ fi
 TMPX=$(mktemp); trap 'rc=$?; rm -f "$TMPX"; [ $rc -eq 0 ] || { rm -f "$OUT"; echo "make_stick: failed (rc=$rc), removed partial $OUT" >&2; }' EXIT
 printf '%s' "$ARGS" >"$TMPX"
 mcopy -o -i "$IMG" "$TMPX" ::/anathema/xargs.txt
+if [ "${M27_BOOTLOG:-0}" = 1 ]; then
+  for marker in xbootlog xreport; do
+    printf '1\n' | mcopy -o -i "$IMG" - "::/anathema/$marker"
+    mdir -i "$IMG" "::/anathema/$marker" >/dev/null
+  done
+fi
 
 # summary + read-back verification
 echo

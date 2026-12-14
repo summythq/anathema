@@ -32,6 +32,7 @@ fi
 CS=System/Library/CoreServices
 # the targets: aot_targets.txt (shared with build_root.py, which puts no Tahoe stand-in at these paths)
 TARGETS=(); while IFS= read -r l; do case $l in ''|'#'*) ;; *) TARGETS+=("$l");; esac; done < "$P/aot_targets.txt"
+bootlog_targets "$SRC_ROOT"
 : > "$O/list.tsv.tmp"
 for rel in "${TARGETS[@]}"; do
 	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=$SRC_ROOT/$rel

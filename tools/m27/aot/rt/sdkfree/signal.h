@@ -20,6 +20,9 @@ extern "C" {
 #define SS_DISABLE 0x0004
 #define SIG_DFL ((void (*)(int))0)
 typedef unsigned int sigset_t;
+/* as Darwin's <signal.h> defines them: one bit per signal, signal n at bit n-1 */
+#define sigemptyset(set) (*(set) = 0, 0)
+#define sigaddset(set, signo) (*(set) |= 1u << ((signo) - 1), 0)
 union sigval { int sival_int; void *sival_ptr; };
 typedef struct __siginfo {
     int si_signo;

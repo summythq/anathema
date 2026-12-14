@@ -7,34 +7,155 @@ typedef unsigned long u64;
 #define SYSCTL_REGISTER_OID 0xffffff8000816d40ul
 #define SYSCTL_HANDLE_STRING 0xffffff80008175a0ul
 #define SYSCTL_SECURITY_MAC_CHILDREN 0xffffff80011885c8ul
+#define COPYIN 0xffffff80003f57d0ul
+#define COPYOUT 0xffffff80003f5980ul
+#define PROC_FIND 0xffffff80007f8460ul
+#define PROC_RELE 0xffffff80007f8720ul
+#define PROC_UNIQUEID 0xffffff80007f8050ul
+#define PROC_PID 0xffffff80007f8e30ul
+#define PROC_TASK 0xffffff80007fb050ul
+#define IOTASK_GET_ENTITLEMENT 0xffffff8000a8cf60ul
+#define KFREE_EXT 0xffffff8000284d70ul
+#define KHEAP_DATA_PRIVATE 0xffffff8001188e00ul
+#define STRLEN 0xffffff80003b5910ul
 
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
 typedef int (*reg_t)(void *, void *, void *);
 
-static const char k1[] __attribute__((section(".text"))) = "com.apple.filesystems.tmpfs";
-static const char k2[] __attribute__((section(".text"))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib";
-static const char k3[] __attribute__((section(".text"))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeDataless";
+/* aligned(1): clang pads each string array to 16 bytes otherwise, which the 0x700 bytes cannot spare */
+static const char k1[] __attribute__((section(".text"), aligned(1))) = "com.apple.filesystems.tmpfs";
+static const char k2[] __attribute__((section(".text"), aligned(1))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib";
+static const char k3[] __attribute__((section(".text"), aligned(1))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeDataless";
 /* fskitd refuses to start without the LiveFS kext, and diskarbitrationd then blocks waiting for it */
-static const char k4[] __attribute__((section(".text"))) = "com.apple.filesystems.lifs";
-static const char fmt[] __attribute__((section(".text"))) = "anx loadkext %s: %d\n";
-static const char fmt2[] __attribute__((section(".text"))) = "anx sandbox stand-in registered: %d\n";
-static const char nm[] __attribute__((section(".text"))) = "Sandbox";
-static const char fn[] __attribute__((section(".text"))) = "Sandbox stand-in";
+static const char k4[] __attribute__((section(".text"), aligned(1))) = "com.apple.filesystems.lifs";
+static const char fmt[] __attribute__((section(".text"), aligned(1))) = "anx loadkext %s: %d\n";
+static const char fmt2[] __attribute__((section(".text"), aligned(1))) = "anx sandbox stand-in registered: %d\n";
+static const char fmt3[] __attribute__((section(".text"), aligned(1))) = "anx sandbox: pid %d entered, slot %d\n";
+static const char nm[] __attribute__((section(".text"), aligned(1))) = "Sandbox";
+static const char fn[] __attribute__((section(".text"), aligned(1))) = "Sandbox stand-in";
 /* the policy names libquarantine and the entitlement checks look for */
-static const char qn[] __attribute__((section(".text"))) = "Quarantine";
-static const char qfn[] __attribute__((section(".text"))) = "Quarantine stand-in";
+static const char qn[] __attribute__((section(".text"), aligned(1))) = "Quarantine";
+static const char qfn[] __attribute__((section(".text"), aligned(1))) = "Quarantine stand-in";
 /* security.mac.sandbox.sentinel: libsandbox reads it to build extension tokens (cfprefsd exits 254 without it) */
-static const char sn[] __attribute__((section(".text"))) = "sandbox";
-static const char sen[] __attribute__((section(".text"))) = "sentinel";
-static const char fmt_n[] __attribute__((section(".text"))) = "N";
-static const char fmt_a[] __attribute__((section(".text"))) = "A";
-static const char sentinel[] __attribute__((section(".text"))) = "anathema-sandbox-sentinel-0001";
+static const char sn[] __attribute__((section(".text"), aligned(1))) = "sandbox";
+static const char sen[] __attribute__((section(".text"), aligned(1))) = "sentinel";
+static const char fmt_n[] __attribute__((section(".text"), aligned(1))) = "N";
+static const char fmt_a[] __attribute__((section(".text"), aligned(1))) = "A";
+/* a string entitlement, which IOTaskGetEntitlement reads through the AMFI stand-in's XML lookup (its boolean
+ * IOTaskHasEntitlement answers yes to everything) and returns as a KHEAP_DATA_PRIVATE copy the caller frees */
+static const char emb[] __attribute__((section(".text"), aligned(1))) = "com.apple.private.sandbox.profile:embedded";
+static const char sentinel[] __attribute__((section(".text"), aligned(1))) = "anathema-sandbox-sentinel-0001";
 
-static int sbx_syscall(void *p, int call, void *arg)
+/* sandbox_check(pid, NULL, ...) asks whether a process is sandboxed at all, and daemons exit when the answer to
+ * "did my sandbox take effect?" is no. this table remembers who entered one through sandbox_init (calls 0 and 1):
+ * 8-byte keys pid << 40 | low 40 bits of the unique id, which the kernel never reuses, so a recycled pid misses and
+ * an exec (same proc, same unique id) keeps it, as the real sandbox does. it lives in the zeroed sandbox reserve,
+ * after the sysctl nodes and before the Quarantine conf (conf+0x1800).
+ * two ways the answer differs from a real sandbox:
+ *  - "sandboxed" is only a record that sandbox_init was called: no profile is applied and every operation is still
+ *    allowed, so a process that reads "sandboxed" is not confined (the same holds for every process; only the
+ *    answer changed)
+ *  - a fork child has a new unique id and is not recorded, so it reads as unsandboxed, where the real sandbox
+ *    carries the parent's profile across fork; a child that checks itself and exits on "no" would stop here */
+#define SBX_TAB 0xc00
+#define SBX_SLOTS 384
+#define UID_MASK ((1ul << 40) - 1)
+
+static u64 *sbx_table(void)
 {
-	(void)p;
-	(void)arg;
-	return call == 4 ? 22 : 0;
+	unsigned char *volatile base = (unsigned char *)SBXBASE;
+	return (u64 *)(base + SBX_TAB);
+}
+
+/* noinline here and below: the inlined copies push the blob past the loader's 0x700 bytes */
+__attribute__((noinline)) static u64 key_of(void *p)
+{
+	u64 pid = (u64)((int (*)(void *))PROC_PID)(p);
+	return pid << 40 | (((u64(*)(void *))PROC_UNIQUEID)(p) & UID_MASK);
+}
+
+/* the key of the process that has this pid now, 0 if none */
+__attribute__((noinline)) static u64 live_key(int pid)
+{
+	void *p = ((void *(*)(int))PROC_FIND)(pid);
+	if (!p)
+		return 0;
+	u64 k = key_of(p);
+	((int (*)(void *))PROC_RELE)(p);
+	return k;
+}
+
+/* the first pass takes a free slot; when the table is full the second takes one whose process has exited.
+ * no lock: a slot only changes by compare-and-swap, so two CPUs never take the same one */
+static void sbx_record(void *p)
+{
+	u64 *t = sbx_table(), k = key_of(p);
+	for (int pass = 0; pass < 2; pass++)
+		for (int i = 0; i < SBX_SLOTS; i++) {
+			u64 old = t[i];
+			if (old == k)
+				return;
+			if (old && (!pass || live_key((int)(old >> 40)) == old))
+				continue;
+			if (__sync_bool_compare_and_swap(&t[i], old, k)) {
+				((int (*)(const char *, ...))KPRINTF)(fmt3, (int)(k >> 40), i);
+				return;
+			}
+		}
+	((int (*)(const char *, ...))KPRINTF)(fmt3, (int)(k >> 40), -1);
+}
+
+/* libsandbox's __mac_syscall("Sandbox", call, arg): 0 applies a compiled profile, 1 a named builtin one, 2 is
+ * sandbox_check, 4 the container path lookup by audit token, 5 and 6 issue and consume extensions. for call 2 arg
+ * points at libsandbox's check request:
+ * +0x00 where the answer goes (u64, nonzero = denied), +0x08 pid, +0x10 operation (NULL = is it sandboxed at all),
+ * +0x18 filter type, +0x20 filter value, +0x28 flags (0x80000000: +0x30 is a unique id, 0x40000000: a pidversion).
+ * libsandbox reads the answer only when the call returns 0. every operation stays allowed as before; only the
+ * NULL-operation question about a recorded process now gets the true answer */
+static int sbx_syscall(void *p, int call, u64 arg)
+{
+	if (call == 0 || call == 1) {
+		sbx_record(p);
+		return 0;
+	}
+	u64 a[7], one = 1;
+	if (call == 4)
+		return 22;
+	/* calls 2 and 5 pass 0x38 bytes, call 6 only 0x18: copy in no more than was passed */
+	if ((call != 2 && call != 5 && call != 6) || ((int (*)(u64, void *, u64))COPYIN)(arg, a, call == 6 ? 0x18 : sizeof a))
+		return 0;
+	/* sharingd issues itself an extension for its mds cache, consumes it and gives up when the token is empty or the
+	 * handle 0. call 5 (sandbox_extension_issue_*) gets a token in its buffer at +0x20 (the sentinel string serves);
+	 * call 6 (sandbox_extension_consume: token, length, where the handle goes) gets handle 1. nothing is enforced,
+	 * so the access an extension would grant is already there.
+	 * the call 5 request has no length field: libsandbox (27.3) always passes a malloc(0x3ff0) buffer there, the
+	 * size the real kext writes its much longer tokens into, and our token is 31 bytes. copyout only reaches the
+	 * caller's own address space and fails on an address it can't write, which goes back as EFAULT (a NULL buffer
+	 * as EINVAL) so libsandbox reports the failure instead of using a buffer we never filled */
+	if (call == 5)
+		return !a[4] ? 22 : ((int (*)(const void *, u64, u64))COPYOUT)(sentinel, a[4], sizeof sentinel) ? 14 : 0;
+	if (call == 6)
+		return !a[2] ? 22 : ((int (*)(const void *, u64, u64))COPYOUT)(&one, a[2], 8) ? 14 : 0;
+	if (a[2])
+		return 0;
+	void *q = ((void *(*)(int))PROC_FIND)((int)a[1]);
+	if (!q)
+		return 0;
+	u64 k = key_of(q), hit = 0, *t = sbx_table();
+	if (!((a[5] & 0x80000000) && ((a[6] ^ k) & UID_MASK))) {
+		for (int i = 0; i < SBX_SLOTS && !hit; i++)
+			hit = t[i] == k;
+		/* wifip2pd never enters one itself: the real kext sandboxes it at exec, from the profile its signature names */
+		char *s = hit ? 0 : ((char *(*)(void *, const char *))IOTASK_GET_ENTITLEMENT)(((void *(*)(void *))PROC_TASK)(q), emb);
+		if (s) {
+			((void (*)(void *, void *, u64))KFREE_EXT)((void *)KHEAP_DATA_PRIVATE, s, ((u64(*)(const char *))STRLEN)(s) + 1);
+			hit = 1;
+		}
+	}
+	((int (*)(void *))PROC_RELE)(q);
+	if (hit)
+		((int (*)(const void *, u64, u64))COPYOUT)(&one, a[0], 8);
+	return 0;
 }
 
 static void register_sandbox(void)
@@ -82,7 +203,8 @@ static void register_sandbox(void)
 	((void (*)(void *))SYSCTL_REGISTER_OID)(leaf);
 }
 
-static void one(const char *id)
+/* noinline: four inlined copies do not fit */
+__attribute__((noinline)) static void one(const char *id)
 {
 	int r = ((load_t)LOAD_KEXT)(id, 0, 0, 0, 2, 0);
 	((int (*)(const char *, ...))KPRINTF)(fmt, id, r);
