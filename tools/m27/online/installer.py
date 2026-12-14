@@ -67,6 +67,11 @@ def engine(*args, password=None, preview=False):
             kind = event["event"]
             if kind == "license":
                 license_text = event["text"]
+                if preview:
+                    require(hashlib.sha256(license_text.encode()).hexdigest() == event["sha256"],
+                            "License digest mismatch")
+            elif kind == "log" and preview and event["text"].startswith("Apple product "):
+                print(event["text"])
             elif kind == "check":
                 print(event["name"], event["status"], event["detail"])
             elif kind == "progress":
@@ -195,7 +200,8 @@ def install():
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         password = getpass.getpass("New password for the anathema account > ")
-        require(password and password == getpass.getpass("Repeat password > "), "Passwords did not match")
+        require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
+        require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
     phrase = f"ERASE {disk['name']} {disk['serial'][-6:]}"
     print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
@@ -234,7 +240,7 @@ def main():
     while True:
         try:
             print("\n1  Hardware check     2  Configure network     3  Test HTTPS")
-            print("4  Install on blank SSD                       0  Power off")
+            print("4  Install on blank SSD    5  Check Apple package    0  Power off")
             choice = input("Choose > ").strip()
             if choice == "1":
                 engine("check")
@@ -247,6 +253,10 @@ def main():
                 print("Apple HTTPS reachable")
             elif choice == "4":
                 install()
+            elif choice == "5":
+                with tempfile.TemporaryDirectory(dir="/run") as tmp:
+                    engine("fetch", "--cache", tmp, preview=True)
+                print("27.3 package found. License not accepted. Full download not started.")
             elif choice == "0":
                 run("systemctl", "poweroff")
                 return

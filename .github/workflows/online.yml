@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: online-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   assets:
     strategy:
@@ -42,6 +46,8 @@ jobs:
       - name: Build the Linux engine, recompiler and loader
         if: runner.os == 'Linux'
         run: |
+          python3 -B tools/m27/online/test_installer.py
+          for script in tools/m27/online/*.sh; do bash -n "$script"; done
           mkdir -p bundle/assets
           git -C engine apply "$PWD/tools/m27/online/license.patch"
           cargo build --release --locked --manifest-path engine/Cargo.toml -p anathema-core

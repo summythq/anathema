@@ -11,6 +11,7 @@ The [27.3 pipeline](../tools/m27/r273/pipeline/) lives on `main`. Identify your 
 
 | Producer | Output | What it can test |
 | --- | --- | --- |
+| [Online installer](../tools/m27/online/README.md) | 1,536 MiB Debian UEFI image for a 2 GB USB | Network and 27.3 catalog checks without a target. Installation requires a dedicated blank SATA or NVMe drive of at least 220 GiB. |
 | `cargo build` for `anathema-xboot` | UEFI executable | Loader compilation. No kernel or root filesystem is included. |
 | `anathema-setup` / `anathema-esp` | EFI partition or GPT image, depending on options | Media preparation. The desktop root is a separate input. |
 | [Pipeline step 70](../tools/m27/r273/pipeline/70-stick.sh) | `$WORK/stick/stick.img`, a FAT32 EFI image | QEMU with a separate APFS target disk. The loader's `boot-uuid` must match that volume. |

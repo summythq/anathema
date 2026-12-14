@@ -42,6 +42,9 @@ def interact(proc, serial, online):
         send(b"3\r")
         expect(b"Apple HTTPS reachable", 45)
         expect(b"Choose > ")
+        send(b"5\r")
+        expect(b"27.3 package found.", 150)
+        expect(b"Choose > ")
     send(b"0\r")
     if proc.wait(timeout=60):
         raise RuntimeError("guest did not power off cleanly")

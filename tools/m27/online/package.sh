@@ -11,10 +11,12 @@ for f in anathema-core assets/{m27aot,BOOTX64.EFI,rt/rt.manifest,Anathema{Accel,
     test -s "$bundle/$f" || { echo "missing $f" >&2; exit 1; }
 done
 grep -Fxq 'commit 8b13168b541ddfb2ff9c352060b411e0fc1ab288' "$bundle/assets/rt/rt.manifest"
+grep -aq 'license-sha256' "$bundle/anathema-core" ||
+    { echo "engine lacks the reviewed-license check" >&2; exit 1; }
 (cd "$bundle/assets/rt"; awk '$1=="sha256" {print $2 "  " $3}' rt.manifest | sha256sum -c -)
 dest=$root/opt/anathema
 mkdir -p "$dest" "$root/etc/systemd/system/multi-user.target.wants"
-cp -a "$bundle/anathema-core" "$bundle/assets" "$dest/"
+cp -a --no-preserve=ownership "$bundle/anathema-core" "$bundle/assets" "$dest/"
 install -m 755 "$here/installer.py" "$dest/"
 install -m 644 "$here/online.service" "$root/etc/systemd/system/"
 ln -sfn ../online.service "$root/etc/systemd/system/multi-user.target.wants/online.service"
