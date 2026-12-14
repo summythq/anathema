@@ -6,16 +6,33 @@ mod esp;
 mod gpt;
 
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+
+fn read_early(path: &std::path::Path) -> io::Result<Vec<u8>> {
+    const LIMIT: u64 = 4 << 20;
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(io::Error::other("expected a regular file of at most 4 MiB"));
+    }
+    let mut data = Vec::new();
+    File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > LIMIT {
+        return Err(io::Error::other("early log exceeds 4 MiB"));
+    }
+    Ok(data)
+}
 
 fn recover_early(dir: &std::path::Path) -> io::Result<Vec<u8>> {
     let mut newest = None;
     for slot in 0..3 {
         let path = dir.join(format!("early{slot}.log"));
-        let bytes = match std::fs::read(path) {
+        let bytes = match read_early(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                eprintln!("Skipping early{slot}.log: {e}");
+                continue;
+            }
         };
         if let Some(n) = anathema_xboot::early::sequence(&bytes) {
             if newest.as_ref().is_none_or(|(prev, _)| n > *prev) {

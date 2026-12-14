@@ -38,6 +38,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-14
 
+- [Damaged media recovery](docs/boot-report.md#reading-damaged-media) reads bootlog slots independently, skips unreadable early files and checks the backup GPT when primary reads fail. Reproduced one bad marker hiding a good save and verified recovery on disposable Windows images, including a beta1 image with a damaged GPT header. The recorder still requires both markers. No physical drive test.
 - [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
 
 ### 2026-12-13

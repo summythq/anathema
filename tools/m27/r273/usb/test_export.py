@@ -66,6 +66,20 @@ def check(exe):
         disk = root / "test stick.img"
         image(disk, False)
 
+        early = root / "journal"
+        early.mkdir()
+        (early / "early0.log").mkdir()
+        with (early / "early1.log").open("wb") as f:
+            f.truncate(4 * MIB + 1)
+        journal = [exe, "recover-early", early]
+        assert subprocess.run(journal, capture_output=True).returncode
+        save = b"xboot early v1 save 9\nreading kernel\n"
+        save += f"crc32 {zlib.crc32(save):08x}\n".encode()
+        (early / "early2.log").write_bytes(save)
+        recovered = subprocess.run(journal, capture_output=True, check=True)
+        assert recovered.stdout == save
+        assert b"early0.log" in recovered.stderr and b"early1.log" in recovered.stderr
+
         def export(folder, expected=None):
             dest = root / folder
             result = subprocess.run([exe, "export-disk", disk, dest], capture_output=True, timeout=20)
