@@ -43,6 +43,11 @@ def check(core, reader):
             f.seek(start * 512 + (32 << 20) - 4096)
             f.write(stamp)
         assert subprocess.check_output([reader, "recover-disk", image]) == b"boot"
+        previous = b"xboot early v1 save 12\nreading kernel\n"
+        previous += f"crc32 {zlib.crc32(previous):08x}\n".encode()
+        (root / "early0.log").write_bytes(previous)
+        (root / "early1.log").write_bytes(b"xboot early v1 save 13\ninterrupted")
+        assert subprocess.check_output([reader, "recover-early", root]) == previous
 
 
 if __name__ == "__main__":

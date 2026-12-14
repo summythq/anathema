@@ -18,22 +18,56 @@ stops at `kdp_core zlib memory`).
 
 ## Persistent single-stick logs
 
-This experimental 27.3 option starts at launchd. It cannot capture a freeze before the daemon starts.
-Keep using the ESP's `xreport` and loader logs for early failures. No second drive is needed.
+The experimental 27.3 option saves loader checkpoints on the EFI partition and userspace snapshots
+on a dedicated partition on the same stick. A warm reset can also recover kernel checkpoints using
+`xreport`. A hard power cut between the end of firmware boot services and the first userspace save
+can still lose the kernel log. The EFI journal shows the last loader stage in that case.
 
 ### Build the diagnostic image
 
 1. Put the Intel macOS executable from the CI artifact `intel-bootlog` at
    `$WORK/prebuilt/anathema-bootlog`. CI builds it from `crates/anathema-bootlog` and signs it ad hoc.
-2. Export `M27_BOOTLOG=1` in the build shell before step 50 of the r273 pipeline. Rebuild the payload
-   and target so the root contains the daemon. Both the host and guest apply paths install it.
+2. Export `M27_BOOTLOG=1` in the build shell before step 40 of the r273 pipeline. The build checks
+   `26C5056a` and adds ARM-only logger utilities to m27aot. Step 50 checks for Intel executable
+   slices in the staged translations or the 27.3 source. Rebuild the payload and target. Both
+   the host and guest apply paths install the daemon. A binary check cannot establish runtime compatibility.
 3. Keep that variable exported for `usb/make_stick.sh` (also used by `usb/build_stick.sh`).
    Only the newly generated whole-disk image grows, to the next MiB boundary plus 65 MiB.
    Check the final file size against the stick. The new partition holds 64 MiB, with room after it for the backup GPT.
-   The standalone ESP and the separate beta1 Windows image builder do not add this partition.
+   Use the matching loader from the same CI run. The standalone ESP image has no extra partition.
 
 Leave the variable unset for ordinary builds. Existing sticks, including older diagnostic layouts, are not upgraded
 in place. The USB installer excludes the logger and its LaunchDaemon when copying the root to a target.
+
+### Windows beta1 diagnostic build
+
+Use the `windows-beta1-bootlog` PR artifact in a separate installer testing directory. Keep its
+`anathema-bridge.exe` and `bootlog-beta1.tar` together beside the original
+`anathema-beta1-linux-x86_64.tar.gz`. Set `$env:M27_BOOTLOG = '1'` in PowerShell **before** launching
+the installer that uses this bridge. Use the normal WSL2 probe and build flow. Clear the variable
+for a standard build. This option is specific to the diagnostic bridge.
+
+The bridge checks the original bundle and runtime, then verifies a separate SHA-256 for the add-on
+before extracting it into the temporary build directory. A diagnostic build uses a separate WSL
+`out-bootlog` cache and produces an image 64 MiB larger for the same APFS container. The Windows
+writer still checks the completed image size and both GPT copies. No completed stick is repartitioned.
+The [beta1 source changes](../tools/m27/r273/beta1) apply to isolated checkouts of core `8b13168`
+and bridge `ae201df` in CI. Recheck those changes when updating either pin.
+
+### Early boot recovery
+
+Both diagnostic builders add `xbootlog` and `xreport` under `\anathema` on the EFI partition.
+The latter enables the panic reset hooks described above. The loader flushes each stage to
+`early0.log`, `early1.log` or `early2.log` on that same filesystem. It reserves the previous boot's
+last valid file and alternates the other two. The journal stops before `ExitBootServices`.
+
+Copy the early files from the EFI partition into one folder and run the reader on that folder.
+It checks each file's CRC32 and prints the complete record with the highest save number.
+
+    anathema-bootlog recover-early saved-efi-logs
+
+The last line describes how far the loader got. It cannot confirm the kernel started.
+Use `report.txt` for warm-reset kernel checkpoints and the commands below for later userspace logs.
 
 ### Recover before booting the diagnostic stick again
 
