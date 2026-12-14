@@ -56,6 +56,47 @@ fn rt_stamp(rtdir: &Path) -> String {
     format!("{h:016x}")
 }
 
+/// Headers of rt/ that the generated code includes: aot.h and, recursively, any local header
+/// it includes with quotes. These ship next to the prebuilt objects so a portable install needs no source tree.
+fn rt_headers(rtdir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    let mut todo = vec!["aot.h".to_string()];
+    while let Some(h) = todo.pop() {
+        if found.contains(&h) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(rtdir.join(&h)) else { continue };
+        for line in text.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("#include \"") {
+                if let Some(name) = rest.split('"').next() {
+                    todo.push(name.to_string());
+                }
+            }
+        }
+        found.push(h);
+    }
+    found.sort();
+    found
+}
+
+/// The include directory for generated code: in portable mode the rt-objs dir when it holds aot.h,
+/// else the baked source dir, else an error naming both.
+fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, String> {
+    if let Some(d) = rt_objs_dir {
+        if d.join("aot.h").exists() {
+            return Ok(d.to_path_buf());
+        }
+    }
+    if baked.join("aot.h").exists() {
+        return Ok(baked.to_path_buf());
+    }
+    Err(format!(
+        "aot.h not found in {} (runtime objects dir) or {} (build-time rt dir)",
+        rt_objs_dir.map(|d| d.display().to_string()).unwrap_or_else(|| "<none>".into()),
+        baked.display()
+    ))
+}
+
 const RT_FILES: [&str; 4] = ["aot_rt.c", "aot_abi.c", "aot_x86.s", "aot_cxx.cpp"];
 
 /// The compiler command for one source file. `portable_inc` is the compiler's own header
@@ -138,6 +179,9 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     let errs = errs.into_inner().unwrap();
     if !errs.is_empty() {
         return Err(errs.join("\n"));
+    }
+    for h in rt_headers(&rtdir) {
+        std::fs::copy(rtdir.join(&h), out.join(&h)).map_err(|e| format!("{h}: {e}"))?;
     }
     std::fs::write(out.join("rt.stamp"), rt_stamp(&rtdir)).map_err(|e| e.to_string())?;
     eprintln!("m27aot: runtime objects in {outdir}");
@@ -441,10 +485,12 @@ fn real_main() -> Result<(), String> {
     if need_cxx && !portable {
         files.push(rtdir.join("aot_cxx.cpp"));
     }
+    let mut inc_dir = rtdir.clone();
     let portable_cc = if portable { Some(find_cc()?) } else { None };
     let mut rt_prebuilt: Vec<PathBuf> = vec![];
     if portable {
         let dir = PathBuf::from(rt_objs.or_else(|| std::env::var("M27AOT_RT_OBJS").ok()).unwrap_or_else(|| rtdir.join("prebuilt").to_string_lossy().into_owned()));
+        inc_dir = resolve_inc_dir(Some(&dir), &rtdir)?;
         for f in RT_FILES {
             if f == "aot_cxx.cpp" && !need_cxx {
                 continue;
@@ -477,7 +523,7 @@ fn real_main() -> Result<(), String> {
                     break;
                 }
                 let mut cmd = match &portable_cc {
-                    Some((cc, inc)) => cc_command(cc, &files[k], &objs[k], &opt, &rtdir, &work, Some(inc)),
+                    Some((cc, inc)) => cc_command(cc, &files[k], &objs[k], &opt, &inc_dir, &work, Some(inc)),
                     None => cc_command("clang", &files[k], &objs[k], &opt, &rtdir, &work, None),
                 };
                 if let Err(e) = run(&mut cmd) {
@@ -549,4 +595,35 @@ fn real_main() -> Result<(), String> {
     run(&mut cs)?;
     eprintln!("m27aot: wrote {output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod rt_inc_tests {
+    use std::path::PathBuf;
+    fn tmp(n: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("m27aot-inc-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    #[test]
+    fn inc_dir_prefers_rt_objs() {
+        let (objs, baked) = (tmp("objs"), tmp("baked"));
+        std::fs::write(objs.join("aot.h"), "").unwrap();
+        std::fs::write(baked.join("aot.h"), "").unwrap();
+        assert_eq!(super::resolve_inc_dir(Some(&objs), &baked).unwrap(), objs);
+    }
+    #[test]
+    fn inc_dir_falls_back_then_errors() {
+        let (objs, baked) = (tmp("objs2"), tmp("baked2"));
+        let e = super::resolve_inc_dir(Some(&objs), &baked).unwrap_err();
+        assert!(e.contains(&objs.display().to_string()) && e.contains(&baked.display().to_string()));
+        std::fs::write(baked.join("aot.h"), "").unwrap();
+        assert_eq!(super::resolve_inc_dir(Some(&objs), &baked).unwrap(), baked);
+    }
+    #[test]
+    fn rt_headers_has_aot_h() {
+        let rt = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rt");
+        assert!(super::rt_headers(&rt).contains(&"aot.h".to_string()));
+    }
 }
