@@ -36,6 +36,10 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-14
+
+- [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
+
 ### 2026-12-13
 
 - [Single-stick diagnostic logs](docs/boot-report.md#persistent-single-stick-logs) are opt-in for the r273 pipeline. Linux image creation and synthetic Windows recovery passed, including a torn save. Staging now checks the Mach-O header because `file` described the same Intel CI binary in different word orders. Opt-in and opt-out passed with the artifact. No physical USB write or boot test.

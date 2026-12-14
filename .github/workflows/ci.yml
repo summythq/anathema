@@ -54,14 +54,18 @@ jobs:
       - name: Check diagnostic image and interrupted saves
         if: runner.os == 'Linux'
         run: |
-          if ! command -v sgdisk || ! command -v sfdisk; then
-            sudo apt-get update && sudo apt-get install -y gdisk fdisk
+          if ! command -v sgdisk || ! command -v sfdisk || ! command -v mkfs.vfat || ! command -v mcopy; then
+            sudo apt-get update && sudo apt-get install -y gdisk fdisk dosfstools mtools
           fi
           cargo build --locked -p anathema-bootlog
           python3 -B tools/m27/r273/usb/test_bootlog.py target/debug/anathema-bootlog --with-sgdisk
+          python3 -B tools/m27/r273/usb/test_export.py target/debug/anathema-bootlog --with-mtools
       - name: Build Windows log reader
         if: runner.os == 'Windows'
         run: cargo build --locked -p anathema-bootlog --release
+      - name: Check Windows report export on disposable images
+        if: runner.os == 'Windows'
+        run: python -B tools/m27/r273/usb/test_export.py target/release/anathema-bootlog.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows'
         with:

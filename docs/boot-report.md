@@ -67,6 +67,34 @@ hold matching little-endian sequence, byte count and CRC32 fields. The daemon sy
 the final stamp and syncs again afterwards. Recovery selects the highest complete sequence with a valid checksum.
 An interrupted write can lose the newest sample. Flash or controller failures can still damage both slots.
 
+### Export a whole stick without mounting the EFI partition
+
+Use `export-disk` to collect loader reports and the latest complete userspace save in one
+new folder. Standard sticks can supply EFI reports even if they have no diagnostic partition.
+Use a folder on the host with a name you haven't used before. The reader opens the source
+read-only, refuses an existing destination and never uploads anything.
+
+On Windows, get the `windows-bootlog` CI artifact. In an elevated PowerShell window, identify
+the stick by model and capacity. Replace `N` with its disk number. No drive letter is needed.
+
+    Get-Disk | Where-Object BusType -eq USB | Select-Object Number,FriendlyName,Size
+    .\anathema-bootlog.exe export-disk \\.\PhysicalDriveN .\boot-01
+
+For a whole-disk image, run the same reader without elevation from the repository root.
+
+    cargo run --quiet -p anathema-bootlog -- export-disk stick.img boot-01
+
+The reader only copies `boot.log`, `boot-try.log`, `report.txt`, `kernel-prev.log` and
+`early0.log` through `early2.log` when present in `\anathema`. It preserves the raw early
+files, including interrupted writes. `bootlog.txt` contains the newest verified userspace
+snapshot. Files can come from different boots. Check them for private information before sharing.
+
+This command expects a GPT disk with 512-byte logical sectors and at most one FAT32 EFI
+partition and one diagnostic partition. It rejects ambiguous or overlapping partitions.
+It skips unreadable EFI files and files larger than 4 MiB. A warning with a successful exit
+means it recovered a partial set. If nothing was recoverable it exits with an error and
+creates no folder. If writing fails, keep any files already saved and retry in a fresh folder.
+
 ## What the report contains
 
 - CPU model, family and x2APIC state, firmware vendor and revision, and RAM size observed when writing the report.
