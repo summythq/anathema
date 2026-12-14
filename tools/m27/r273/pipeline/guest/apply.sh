@@ -158,7 +158,8 @@ while IFS='	' read -r R F; do inst "$W/aot/$F" "$MP/$R" 755 root:wheel; done < $
 
 say "== fix273c: init_featureflags (the Tahoe stand-in aborted and launchd panicked): run the 27.3 build, exit 0"
 F=$MP/usr/libexec/init_featureflags
-/bin/mv -f $F $F.real
+# a second run must not move the wrapper itself to .real (it would call itself forever at boot)
+/usr/bin/grep -q init_featureflags.real $F 2>/dev/null || /bin/mv -f $F $F.real
 /bin/cat > $F <<'X'
 #!/bin/sh
 /usr/libexec/init_featureflags.real "$@"
