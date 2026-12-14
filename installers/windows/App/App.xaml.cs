@@ -9,7 +9,10 @@ public partial class App : Application
 
     public App()
     {
+        Log("ctor");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log("domain " + e.ExceptionObject);
         InitializeComponent();
+        Log("initialized");
         UnhandledException += (_, e) => { Log(e.Exception?.ToString() ?? e.Message); };
     }
 
@@ -26,10 +29,13 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        Log("launched");
         try
         {
             shell = new Shell();
+            Log("shell built");
             shell.Activate();
+            Log("activated");
         }
         catch (Exception e) { Log(e.ToString()); throw; }
     }
