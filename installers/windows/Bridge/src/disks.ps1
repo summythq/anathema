@@ -11,9 +11,13 @@ function Get-BackingFile($d) {
 $devices = @(Get-Disk | ForEach-Object {
     $d = $_
     $vfile = ''
-    if ($d.BusType -eq 'USB') { }
-    elseif ($testVirtual -and $d.BusType -eq 'File Backed Virtual') { $vfile = Get-BackingFile $d; if (-not $vfile) { return } }
-    else { return }
+    # Every disk is described. The app lists only USB disks unless "Show internal drives" is on, and the writer refuses
+    # anything that is not removable unless the request says so.
+    if ($d.BusType -eq 'File Backed Virtual') {
+        if (-not $testVirtual) { return }
+        $vfile = Get-BackingFile $d
+        if (-not $vfile) { return }
+    }
     $n = $d.Number
     $device = $physical | Where-Object Index -eq $n | Select-Object -First 1
     $parts = @()
@@ -39,6 +43,7 @@ $devices = @(Get-Disk | ForEach-Object {
         volumes=$volumes
         paths=$paths
         virtualTest=[bool]$vfile
+        bus=if ($vfile) { 'USB' } else { [string]$d.BusType }
     }
 })
 ConvertTo-Json -InputObject $devices -Compress -Depth 4

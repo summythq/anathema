@@ -42,6 +42,9 @@ struct Disk {
     paths: Vec<String>,
     #[serde(default, rename = "virtualTest")]
     virtual_test: bool,
+    /// The storage bus as Windows names it (`USB`, `SATA`, `NVMe`...). Missing means USB.
+    #[serde(default)]
+    bus: String,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +56,9 @@ struct Request {
     backup: bool,
     size: u64,
     digest: String,
+    /// Set only when the person turned on "Show internal drives (advanced)". Never lets a system disk through.
+    #[serde(default)]
+    allow_fixed: bool,
 }
 
 impl Disk {
@@ -77,21 +83,34 @@ impl Disk {
         format!("{:x}", Sha256::digest(bytes.to_string()))
     }
 
-    fn blocked(&self, bytes: u64) -> Option<&'static str> {
+    fn bus(&self) -> &str {
+        if self.bus.is_empty() {
+            "USB"
+        } else {
+            &self.bus
+        }
+    }
+
+    /// The reasons are the texts of DESIGN.md 7.3. `allow_fixed` lifts only the removable rule: the disk Windows runs
+    /// from is never allowed.
+    fn blocked(&self, bytes: u64, allow_fixed: bool) -> Option<&'static str> {
         if self.system {
             Some("This disk contains Windows.")
-        } else if !self.removable && !(self.virtual_test && test_virtual_enabled()) {
-            Some("Only removable USB media can be selected.")
+        } else if !self.removable
+            && !allow_fixed
+            && !(self.virtual_test && test_virtual_enabled())
+        {
+            Some("This isn’t a removable USB drive.")
         } else if self.unavailable {
-            Some("Offline, read-only, unhealthy, or still being detected.")
+            Some("Windows can’t write to this drive right now. It may be read-only or still starting up.")
         } else if self.identity.trim().is_empty() {
-            Some("Windows cannot identify this drive reliably.")
+            Some("Windows can’t identify this drive reliably.")
         } else if self.sector != SECTOR || !self.size.is_multiple_of(SECTOR) {
-            Some("This image requires 512-byte logical sectors.")
+            Some("This drive uses a sector size the installer can’t write.")
         } else if self.size < MIN_BYTES {
-            Some("Use a USB drive of 32 GB or larger.")
+            Some("Use a drive of 32 GB or larger.")
         } else if self.size < bytes {
-            Some("The finished image is too large for this USB drive.")
+            Some("The installer is larger than this drive.")
         } else {
             None
         }
@@ -106,7 +125,7 @@ impl Disk {
             self.number == r.number && self.fingerprint() == r.fingerprint,
             "The USB drive changed. Rescan and select it again."
         );
-        if let Some(reason) = self.blocked(r.size) {
+        if let Some(reason) = self.blocked(r.size, r.allow_fixed) {
             bail!("{reason}");
         }
         Ok(())
@@ -122,7 +141,7 @@ pub fn list() -> Result<()> {
         emit(
             json!({"event":"disk","id":format!("disk{}",d.number),"number":d.number,
             "model":d.label(),"size":d.size,"volumes":d.volumes,"removable":d.removable,
-            "system":false,"bus":"USB","blocked":d.blocked(0),"fingerprint":d.fingerprint()}),
+            "system":false,"bus":d.bus(),"blocked":d.blocked(0,true),"fingerprint":d.fingerprint()}),
         );
     }
     Ok(())
@@ -325,6 +344,7 @@ mod tests {
             volumes: vec!["F:".into()],
             paths: vec![],
             virtual_test: false,
+            bus: "USB".into(),
         };
         let request = Request {
             number: d.number,
@@ -333,6 +353,7 @@ mod tests {
             backup: true,
             size: 30_000_000_000,
             digest: "test".into(),
+            allow_fixed: false,
         };
         (d, request)
     }
@@ -361,13 +382,23 @@ mod tests {
                 "size" => bad.size = 16_000_000_000,
                 _ => bad.unavailable = true,
             }
-            assert!(bad.blocked(0).is_some());
+            assert!(bad.blocked(0, false).is_some());
         }
         // A fixed disk is never allowed, and the virtual flag alone does nothing without the env var.
         let (mut fixed, _) = selected();
         fixed.removable = false;
         fixed.virtual_test = true;
-        assert!(fixed.blocked(0).is_some() || test_virtual_enabled());
+        assert!(fixed.blocked(0, false).is_some() || test_virtual_enabled());
+        // Internal drives are only written when the request carries the advanced flag, and a system disk never is.
+        let (mut internal, mut internal_request) = selected();
+        internal.removable = false;
+        internal.bus = "SATA".into();
+        internal_request.fingerprint = internal.fingerprint();
+        assert!(internal.authorize(&internal_request).is_err());
+        internal_request.allow_fixed = true;
+        internal.authorize(&internal_request).unwrap();
+        internal.system = true;
+        assert!(internal.authorize(&internal_request).is_err());
         r.backup = false;
         assert!(d.authorize(&r).is_err());
         r.backup = true;

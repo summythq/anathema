@@ -1,0 +1,33 @@
+{
+  "name": "mark",
+  "palette": {
+    "K": "#111111",
+    "W": "#FFFFFF",
+    "L": "#BDBDBF",
+    "R": "#D7191F",
+    "D": "#9A1012"
+  },
+  "transparent": ".",
+  "width": 13,
+  "height": 13,
+  "rows": [
+    "...........RR",
+    "....KKKKK.RRR",
+    "..KKKKKKKRRR.",
+    "..KK....RRR..",
+    ".KK....RRRKK.",
+    ".KK...RRR.KK.",
+    ".KK..RRR..KK.",
+    ".KK.RRR...KK.",
+    ".KKRRR....KK.",
+    "..RRR....KK..",
+    ".RRRKKKKKKK..",
+    "RRR.KKKKK....",
+    "RR..........."
+  ],
+  "displaySizes": {
+    "sidebar": 26,
+    "welcome": 13
+  },
+  "note": "Draw each cell as a whole number of device pixels. Sidebar: 2 points per cell."
+}
