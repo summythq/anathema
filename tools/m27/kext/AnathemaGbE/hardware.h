@@ -211,12 +211,14 @@ struct GbeHardware {
     }
 
     uint32_t claimInterrupt(bool msi) {
+        /* A shared IRQ can arrive while our work loop has interrupts masked. Leave
+         * latched causes alone then. Reading ICR can acknowledge them. */
+        uint32_t mask = msi ? 0xFFFFFFFFu : (rr(R_IMS) & INT_ENABLE_MASK);
+        if (!mask) return 0;
         uint32_t icr = rr(R_ICR);   /* reading clears */
-        if (icr == 0 || icr == 0xFFFFFFFF) return 0;
-        /* 82540 has no INT_ASSERTED bit. On a shared line only claim unmasked causes we handle. */
-        if (mac == kMac82540) {
-            if (!(icr & rr(R_IMS) & INT_ENABLE_MASK)) return 0;
-        } else if (!msi && !(icr & ICR_INT_ASSERTED)) return 0;
+        if (icr == 0xFFFFFFFF || !(icr & mask)) return 0;
+        /* 82540 has no INT_ASSERTED. QEMU's 82574 can set it even for masked causes. */
+        if (!msi && mac != kMac82540 && !(icr & ICR_INT_ASSERTED)) return 0;
         wr(R_IMC, 0xFFFFFFFF);
         return icr;
     }
