@@ -41,6 +41,7 @@ fn main() -> glib::ExitCode {
         println!("usage: anathema-installer [--mock [--shots DIR]] [--mock-update[=fail]]");
         return glib::ExitCode::SUCCESS;
     }
+    force_light();
     fonts::register();
     let app = gtk::Application::builder().application_id("net.summyt.anathema.installer").flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_startup(|_| load_css());
@@ -48,6 +49,21 @@ fn main() -> glib::ExitCode {
     let code = app.run_with_args(&[prog]);
     fonts::cleanup();
     code
+}
+
+/// Light only (DESIGN.md 9.5): the light variant is asked for whatever the desktop's colour scheme is, unless the desktop
+/// asks for high contrast, which overrides the brand.
+fn force_light() {
+    if std::env::var_os("GTK_THEME").is_some() {
+        return;
+    }
+    let hc = gtk::gio::SettingsSchemaSource::default()
+        .and_then(|src| src.lookup("org.gnome.desktop.a11y.interface", true))
+        .map(|schema| gtk::gio::Settings::new_full(&schema, None::<&gtk::gio::SettingsBackend>, None).boolean("high-contrast"))
+        .unwrap_or(false);
+    if !hc {
+        std::env::set_var("GTK_THEME", "Adwaita:light");
+    }
 }
 
 fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
@@ -75,7 +91,9 @@ fn load_css() {
         s.set_gtk_xft_antialias(1);
         s.set_gtk_xft_rgba(Some("none"));
         s.set_gtk_hint_font_metrics(false);
+        s.set_gtk_application_prefer_dark_theme(false);
     }
+    gtk::Window::set_default_icon_name("net.summyt.anathema.installer");
     let p = gtk::CssProvider::new();
     p.load_from_data(CSS);
     if let Some(d) = gdk::Display::default() {

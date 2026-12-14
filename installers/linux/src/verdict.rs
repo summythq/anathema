@@ -59,8 +59,9 @@ pub fn for_check(c: &Compat, ev: &Value) -> Option<PartVerdict> {
 /// Vendor, family and model of the first logical cpu, as /proc/cpuinfo has them.
 /// The mock run reports the Haswell the canned check events describe, so pictures do not depend on the machine.
 fn host_cpu() -> Option<(String, u32, u32)> {
-    if std::env::var_os("ANATHEMA_MOCK_SCENARIO").is_some() {
-        return Some(("GenuineIntel".into(), 6, 60));
+    if let Some(sc) = std::env::var_os("ANATHEMA_MOCK_SCENARIO") {
+        // bad-hardware describes a Pentium 4
+        return Some(if sc == "bad-hardware" { ("GenuineIntel".into(), 15, 2) } else { ("GenuineIntel".into(), 6, 60) });
     }
     let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
     let field = |k: &str| info.lines().find(|l| l.starts_with(k)).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string());

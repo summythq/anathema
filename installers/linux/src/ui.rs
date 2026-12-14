@@ -1,5 +1,6 @@
-//! The nine screens, laid out like the macOS installer: a step list on the left, the headline on the bare desk above one
-//! window, the window's footer holding Back and Next. Wording comes from apps/shared/CONTRACT.md.
+//! The nine screens (apps/shared/DESIGN.md): a step list on the left, the headline on the bare desk above one window,
+//! the window's footer holding links and buttons. Wording is the design's; behaviour is the core's contract
+//! (apps/shared/CONTRACT.md).
 
 use crate::backend::{self, Dirs, Job, Msg, Outcome};
 use crate::failures::{self, Act, UserFail};
@@ -14,8 +15,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-const TITLES: [&str; 9] = ["Welcome", "Check this PC", "License", "Account", "Download and build", "Choose the stick", "Confirm", "Write", "Done"];
-const STATEMENTS: [&str; 9] = ["macOS 27, on a PC.", "Will it run here?", "Apple's terms.", "Pick a login.", "Getting macOS.", "Pick a stick.", "This erases it.", "Writing the stick.", "Now boot it."];
+const TITLES: [&str; 9] = ["Welcome", "Check this PC", "License", "Account", "Download & build", "Choose a USB drive", "Confirm", "Write & verify", "Done"];
+const STATEMENTS: [&str; 9] = [
+    "macOS 27, on a PC.",
+    "Will it run here?",
+    "Apple\u{2019}s terms.",
+    "Choose a login.",
+    "Building the installer.",
+    "Choose a USB drive.",
+    "This erases it.",
+    "Writing the USB drive.",
+    "Ready to boot.",
+];
 const WELCOME: usize = 0;
 const CHECK: usize = 1;
 const LICENSE: usize = 2;
@@ -26,14 +37,28 @@ const CONFIRM: usize = 6;
 const WRITE: usize = 7;
 const DONE: usize = 8;
 
-const PART_ORDER: [&str; 9] = ["cpu", "ram", "firmware", "secure-boot", "storage", "network", "gpu", "audio", "usb"];
-/// A "32 GB" stick is at least this many bytes (decimal).
+/// The display order of the parts (DESIGN.md 6.2).
+const PART_ORDER: [&str; 9] = ["cpu", "ram", "gpu", "storage", "firmware", "secure-boot", "audio", "network", "usb"];
+/// A "32 GB" drive is at least this many bytes (decimal).
 const MIN_STICK: u64 = 30_500_000_000;
 /// A fresh build needs about this much free space.
 const MIN_FREE: u64 = 40_000_000_000;
+/// The build id of the macOS the core downloads (crates/anathema-core fetch.rs `BUILD`).
+const LICENSE_BUILD: &str = "26C5056a";
 
-const WELCOME_TEXT: &str = "Anathema boots macOS 27 on a regular PC. This app downloads macOS from Apple, builds an installer stick and writes it. It is early research software.";
-const ERASE_TICK: &str = "Writing ERASES the disk I choose. Everything on it (files, other systems, and all its partitions) is permanently lost. I have a backup.";
+const FAQ_URL: &str = "https://github.com/summythq/anathema/blob/main/FAQ.md";
+const GUIDE_URL: &str = "https://github.com/summythq/anathema/blob/main/docs/install.md";
+const DOWNLOAD_URL: &str = "https://github.com/summythq/anathema/releases";
+
+const FALLBACK_LIMITS: [&str; 5] = [
+    "The desktop uses software rendering, so graphics are slow.",
+    "Wi-Fi, Bluetooth and sound do not work on most PCs.",
+    "Most Ethernet adapters are untested.",
+    "Spotlight has no search window and speech is silent.",
+    "Apple Account services do not work.",
+];
+
+const SEP: &str = "  /  ";
 
 #[derive(Clone, Debug)]
 pub struct Disk {
@@ -65,6 +90,14 @@ impl Disk {
     pub fn name(&self) -> String {
         if self.model.trim().is_empty() { self.id.clone() } else { self.model.trim().to_string() }
     }
+
+    fn location(&self, with_internal: bool) -> String {
+        if !self.removable && with_internal { format!("/dev/{} (Internal)", self.id) } else { format!("/dev/{}", self.id) }
+    }
+
+    fn volume_names(&self) -> Vec<String> {
+        self.volumes.iter().map(|v| v.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(v).to_string()).collect()
+    }
 }
 
 fn size_text(bytes: u64) -> String {
@@ -81,6 +114,19 @@ fn size_text(bytes: u64) -> String {
         format!("{} MB", trim(b / 1e6))
     } else {
         format!("{bytes} B")
+    }
+}
+
+/// Why a drive cannot be chosen, in the words of DESIGN.md 7.3. `None` means it can.
+fn unavailable_reason(d: &Disk, show_fixed: bool, image: Option<u64>) -> Option<&'static str> {
+    if !d.removable && !show_fixed {
+        Some("This isn\u{2019}t a removable USB drive.")
+    } else if d.size < MIN_STICK {
+        Some("Use a drive of 32 GB or larger.")
+    } else if image.is_some_and(|i| i > d.size) {
+        Some("The installer is larger than this drive.")
+    } else {
+        None
     }
 }
 
@@ -115,28 +161,29 @@ struct Upd {
 #[derive(Default)]
 struct State {
     screen: usize,
+    /// the read-only "USB drives" page, opened from the Welcome footer
+    drives_view: bool,
     limitations: Vec<String>,
     checks: Vec<Value>,
     verdicts: Vec<PartVerdict>,
     check_started: bool,
     check_running: bool,
-    check_error: Option<String>,
+    check_error: Option<UserFail>,
     skip_check: bool,
     license: Option<Lic>,
     free: Option<u64>,
     build: Option<Run>,
     disks: Vec<Disk>,
     disks_loading: bool,
-    disks_error: Option<String>,
+    disks_error: Option<UserFail>,
     show_fixed: bool,
     selected: Option<String>,
     backup: bool,
     write: Option<Run>,
-    recheck: Option<String>,
     next_steps: Vec<String>,
     report_path: Option<String>,
     report_running: bool,
-    report_error: Option<String>,
+    report_error: Option<UserFail>,
     last_error: Option<(String, String, String)>,
 }
 
@@ -153,75 +200,72 @@ struct ActState {
     steps: Vec<(String, bool)>,
     title: Option<String>,
     fraction: Option<f64>,
-    ptext: Option<String>,
+    done: u64,
+    total: u64,
+    unit: String,
     eta: failures::Eta,
-    warnings: Vec<String>,
     logs: Vec<String>,
+    bucket: i32,
 }
 
 struct ActView {
     root: gtk::Box,
     title: gtk::Label,
-    bar: gtk::ProgressBar,
+    bar: Bar,
     ptext: gtk::Label,
     steps: gtk::Box,
-    warn: gtk::Box,
-    logs: gtk::Label,
-    logbox: gtk::Expander,
+    logs: gtk::Box,
+    open: Rc<Cell<bool>>,
     st: RefCell<ActState>,
 }
 
 impl ActView {
-    fn new() -> ActView {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        let title = text("", Face::Sys, 15.0, true, INK);
-        let bar = gtk::ProgressBar::new();
-        let ptext = text("", Face::Sys, 13.0, false, INK3);
-        let steps = gtk::Box::new(gtk::Orientation::Vertical, 3);
-        let warn = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let logs = text("", Face::Mono, 10.0, false, INK2);
-        logs.set_wrap(false);
-        logs.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let logbox = gtk::Expander::new(None);
-        logbox.set_label_widget(Some(&sys_dim("Details", 13.0)));
-        logbox.add_css_class("details");
-        logbox.set_child(Some(&logs));
-        for w in [title.upcast_ref::<gtk::Widget>(), bar.upcast_ref(), ptext.upcast_ref(), steps.upcast_ref(), warn.upcast_ref(), logbox.upcast_ref()] {
+    fn new(bar_name: &str) -> ActView {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let title = text("", Face::Voice, V_STATE, false, INK);
+        title.set_wrap(true);
+        let bar = Bar::new(bar_name);
+        let ptext = text("", Face::Sys, SYS_LABEL, false, MUTED);
+        let steps = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let logs = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for w in [title.upcast_ref::<gtk::Widget>(), bar.area.upcast_ref(), ptext.upcast_ref(), steps.upcast_ref(), logs.upcast_ref()] {
             root.append(w);
         }
-        let a = ActView { root, title, bar, ptext, steps, warn, logs, logbox, st: RefCell::new(ActState::default()) };
-        a.render();
+        let a = ActView { root, title, bar, ptext, steps, logs, open: Rc::new(Cell::new(false)), st: RefCell::new(ActState { bucket: -1, ..Default::default() }) };
+        a.render(true);
         a
     }
 
     fn reset(&self) {
-        *self.st.borrow_mut() = ActState::default();
-        self.set_failed(false);
-        self.render();
+        *self.st.borrow_mut() = ActState { bucket: -1, ..Default::default() };
+        self.open.set(false);
+        self.bar.set_failed(false);
+        self.render(true);
     }
 
     fn set_failed(&self, f: bool) {
-        if f {
-            self.bar.add_css_class("failed")
-        } else {
-            self.bar.remove_css_class("failed")
-        }
+        self.bar.set_failed(f);
     }
 
     fn apply(&self, v: &Value) {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let mut st = self.st.borrow_mut();
+        let mut logs_changed = false;
+        let mut say: Option<String> = None;
         match v.get("event").and_then(|e| e.as_str()) {
             Some("step") => {
                 if let Some(last) = st.steps.last_mut() {
                     last.1 = true;
                 }
-                let title = failures::step_title(&s("id"), &s("title"));
+                let title = failures::step_title(&s("id"));
                 st.steps.push((title.clone(), false));
+                say = Some(title.clone());
                 st.title = Some(title);
                 st.eta.reset();
-                st.fraction = Some(0.0);
-                st.ptext = None;
+                st.fraction = None;
+                st.done = 0;
+                st.total = 0;
+                st.bucket = -1;
             }
             Some("progress") => {
                 let (d, t) = (v.get("done").and_then(|x| x.as_u64()).unwrap_or(0), v.get("total").and_then(|x| x.as_u64()).unwrap_or(0));
@@ -229,52 +273,94 @@ impl ActView {
                     let f = (d as f64 / t as f64).min(1.0);
                     st.fraction = Some(f);
                     st.eta.add(f);
-                    let unit = s("unit");
-                    let base = if unit == "bytes" { format!("{} of {}", size_text(d), size_text(t)) } else { format!("{d} of {t} {unit}") };
-                    st.ptext = Some(match st.eta.text() {
-                        Some(e) => format!("{base}, {e}"),
-                        None => base,
-                    });
+                    st.done = d;
+                    st.total = t;
+                    st.unit = s("unit");
+                    let b = (f * 10.0).floor() as i32;
+                    if b != st.bucket {
+                        st.bucket = b;
+                        if b > 0 {
+                            say = Some(format!("{} percent", b * 10));
+                        }
+                    }
                 }
             }
-            Some("log") => st.logs.push(s("text")),
-            Some("warn") => st.logs.push(format!("warning: {}", s("text"))),
+            Some("log") => {
+                st.logs.push(s("text"));
+                logs_changed = true;
+            }
+            Some("warn") => {
+                st.logs.push(format!("warning: {}", s("text")));
+                logs_changed = true;
+            }
             _ => return,
         }
         drop(st);
-        self.render();
+        self.render(logs_changed);
+        if let Some(m) = say {
+            self.root.announce(&m, gtk::AccessibleAnnouncementPriority::Medium);
+        }
     }
 
     fn finish(&self) {
-        if let Some(l) = self.st.borrow_mut().steps.last_mut() {
-            l.1 = true;
+        {
+            let mut st = self.st.borrow_mut();
+            if let Some(l) = st.steps.last_mut() {
+                l.1 = true;
+            }
+            st.fraction = Some(1.0);
         }
-        self.render();
+        self.render(false);
     }
 
-    fn render(&self) {
+    fn progress_line(st: &ActState) -> Option<String> {
+        let f = st.fraction?;
+        let mut parts: Vec<String> = Vec::new();
+        if st.total > 0 {
+            parts.push(match st.unit.as_str() {
+                "bytes" => format!("{} of {}", size_text(st.done), size_text(st.total)),
+                "binaries" => format!("{} of {} programs", st.done, st.total),
+                "files" => format!("{} of {} files", st.done, st.total),
+                u => format!("{} of {} {u}", st.done, st.total),
+            });
+        }
+        parts.push(format!("{:.0}%", f * 100.0));
+        if f < 1.0 {
+            parts.push(st.eta.text().unwrap_or_else(|| "Estimating the time\u{2026}".into()));
+        }
+        Some(parts.join(SEP))
+    }
+
+    fn render(&self, rebuild_logs: bool) {
         let st = self.st.borrow();
-        self.title.set_visible(st.title.is_some());
-        set_text(&self.title, st.title.as_deref().unwrap_or(""), Face::Sys, 15.0, true, INK);
-        self.bar.set_visible(st.title.is_some());
-        self.bar.set_fraction(st.fraction.unwrap_or(0.0));
-        self.ptext.set_visible(st.ptext.is_some());
-        set_text(&self.ptext, st.ptext.as_deref().unwrap_or(""), Face::Sys, 13.0, false, INK3);
+        let running = st.title.is_some();
+        self.title.set_visible(running);
+        set_text(&self.title, st.title.as_deref().unwrap_or(""), Face::Voice, V_STATE, false, INK);
+        self.bar.area.set_visible(running);
+        self.bar.set(st.fraction);
+        let mut line = Self::progress_line(&st);
+        if line.is_none() && running && reduce_motion() {
+            line = Some("Working\u{2026}".into());
+        }
+        self.ptext.set_visible(line.is_some());
+        set_text(&self.ptext, line.as_deref().unwrap_or(""), Face::Sys, SYS_LABEL, false, MUTED);
         while let Some(c) = self.steps.first_child() {
             self.steps.remove(&c);
         }
         for (t, done) in &st.steps {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.append(&square(8, *done));
-            row.append(&text(t, Face::Sys, 13.0, false, if *done { INK3 } else { INK }));
+            row.append(&text(t, Face::Sys, SYS_LABEL, false, if *done { MUTED } else { INK }));
             self.steps.append(&row);
         }
-        while let Some(c) = self.warn.first_child() {
-            self.warn.remove(&c);
+        if rebuild_logs {
+            while let Some(c) = self.logs.first_child() {
+                self.logs.remove(&c);
+            }
+            if !st.logs.is_empty() {
+                self.logs.append(&details_open(&st.logs.join("\n"), Some(st.logs.len()), self.open.clone()));
+            }
         }
-        self.logbox.set_visible(!st.logs.is_empty());
-        let tail: Vec<&str> = st.logs.iter().rev().take(4).map(|s| s.as_str()).collect::<Vec<_>>().into_iter().rev().collect();
-        self.logs.set_label(&tail.join("\n"));
     }
 }
 
@@ -282,27 +368,39 @@ impl ActView {
 
 pub struct Ui {
     win: gtk::ApplicationWindow,
+    desk: gtk::Box,
     sidebar: gtk::Box,
-    head: gtk::Box,
+    side_steps: gtk::Box,
+    head: gtk::Label,
     title: gtk::Label,
     body: gtk::Box,
     foot_left: gtk::Box,
+    foot_right: gtk::Box,
     banner: gtk::Box,
-    version: gtk::Label,
+    scrim: gtk::Box,
     upd: RefCell<Upd>,
     checker: Option<update::Checker>,
     mock_update_fail: bool,
     back: gtk::Button,
     next: gtk::Button,
-    cancel: gtk::Button,
     user: gtk::Entry,
     pass: gtk::PasswordEntry,
     pass2: gtk::PasswordEntry,
     typed: gtk::Entry,
-    user_problem: gtk::Label,
-    pass_problem: gtk::Label,
+    problem: gtk::Label,
+    touched: [Cell<bool>; 3],
+    acct_gen: Cell<u32>,
     build_act: ActView,
     write_act: ActView,
+    lic_scroll: RefCell<Option<gtk::ScrolledWindow>>,
+    err_focus: FocusSlot,
+    err_msg: RefCell<String>,
+    err_key: RefCell<String>,
+    err_seen: Cell<bool>,
+    focus_err: Cell<bool>,
+    last_screen: Cell<Option<(usize, bool)>>,
+    inhibit: Cell<u32>,
+    dialog: Rc<RefCell<Option<gtk::Window>>>,
     st: RefCell<State>,
     dirs: Dirs,
     mock: bool,
@@ -333,24 +431,25 @@ fn voice2(s: &str, px: f64) -> gtk::Label {
     text(s, Face::Voice, px, false, INK2)
 }
 
+fn voice_muted(s: &str, px: f64) -> gtk::Label {
+    text(s, Face::Voice, px, false, MUTED)
+}
+
 fn sys(s: &str, px: f64, bold: bool) -> gtk::Label {
     text(s, Face::Sys, px, bold, INK)
 }
 
-fn sys_dim(s: &str, px: f64) -> gtk::Label {
-    text(s, Face::Sys, px, false, INK3)
+fn sys_muted(s: &str, px: f64) -> gtk::Label {
+    text(s, Face::Sys, px, false, MUTED)
 }
 
-fn mono(s: &str, px: f64) -> gtk::Label {
-    text(s, Face::Mono, px, false, INK2)
+fn mono(s: &str) -> gtk::Label {
+    text(s, Face::Mono, MONO, false, INK2)
 }
 
-fn btn(label: &str, default: bool) -> gtk::Button {
-    let b = gtk::Button::with_label(label);
-    if default {
-        b.add_css_class("default-action");
-    }
-    b
+/// The body text of a screen: capped width, `voice-body`.
+fn body_text(s: &str) -> gtk::Widget {
+    clamped(&voice2(s, V_BODY)).upcast()
 }
 
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -361,50 +460,62 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     sc
 }
 
-/// A closed "Details" disclosure holding technical text for people who want it.
-fn details_box(body: &str) -> gtk::Expander {
-    let e = gtk::Expander::new(None);
-    e.set_label_widget(Some(&sys_dim("Details", 13.0)));
-    e.add_css_class("details");
-    let l = text(body, Face::Mono, 11.0, false, INK2);
-    l.set_selectable(true);
-    l.set_margin_top(4);
-    e.set_child(Some(&l));
-    e
-}
-
-fn checkbox(label: &gtk::Label, active: bool) -> gtk::CheckButton {
-    // single-line labels stay on one line; the long erase tick still wraps in its own wide column
-    if label.label().chars().count() < 60 {
-        label.set_wrap(false);
+fn open_link(win: &gtk::ApplicationWindow, url: &str) {
+    // only github.com pages are opened from the app
+    let ok = url.strip_prefix("https://").map(|r| r.split('/').next().unwrap_or("")).is_some_and(|h| h == "github.com");
+    if ok {
+        gtk::UriLauncher::new(url).launch(Some(win), gtk::gio::Cancellable::NONE, |_| {});
     }
-    label.set_hexpand(true);
-    let c = gtk::CheckButton::new();
-    c.set_child(Some(label));
-    c.set_active(active);
-    c
 }
 
-fn field(label: &str, entry: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let b = vbox(4);
-    b.append(&sys_dim(label, 13.0));
-    entry.unparent();
-    b.append(entry);
-    b
+fn high_contrast_wanted() -> bool {
+    let mut theme = gtk::Settings::default().and_then(|s| s.gtk_theme_name()).map(|t| t.to_string()).unwrap_or_default();
+    theme.push_str(&std::env::var("GTK_THEME").unwrap_or_default());
+    if theme.to_lowercase().contains("highcontrast") || theme.to_lowercase().contains("-hc") {
+        return true;
+    }
+    match gtk::gio::SettingsSchemaSource::default().and_then(|src| src.lookup("org.gnome.desktop.a11y.interface", true)) {
+        Some(schema) => gtk::gio::Settings::new_full(&schema, None::<&gtk::gio::SettingsBackend>, None).boolean("high-contrast"),
+        None => false,
+    }
+}
+
+fn machine_name(mock: bool) -> String {
+    if mock {
+        return "Dell OptiPlex 9020".into();
+    }
+    let read = |f: &str| std::fs::read_to_string(format!("/sys/class/dmi/id/{f}")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.to_lowercase().contains("to be filled") && !s.to_lowercase().contains("system product") && !s.to_lowercase().contains("default string"));
+    let product = read("product_name").or_else(|| read("board_name"));
+    match (read("sys_vendor").or_else(|| read("board_vendor")), product) {
+        (Some(v), Some(p)) if p.starts_with(&v) => p,
+        (Some(v), Some(p)) => format!("{v} {p}"),
+        (None, Some(p)) => p,
+        _ => "This PC".into(),
+    }
 }
 
 pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>, mock_update: Option<bool>) {
-    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema").default_width(880).default_height(640).build();
+    let win = gtk::ApplicationWindow::builder().application(app).title("Anathema USB Installer").build();
     win.add_css_class("anathema");
+    let hc = high_contrast_wanted();
+    set_high_contrast(hc);
+    if hc {
+        win.add_css_class("hc");
+    }
+    let head = gtk::Label::builder().accessible_role(gtk::AccessibleRole::Heading).build();
+    head.update_property(&[gtk::accessible::Property::Level(1)]);
     let ui = Rc::new(Ui {
         win: win.clone(),
+        desk: hbox(24),
         sidebar: vbox(0),
-        head: vbox(0),
+        side_steps: gtk::Box::builder().orientation(gtk::Orientation::Vertical).accessible_role(gtk::AccessibleRole::List).build(),
+        head,
         title: gtk::Label::new(None),
         body: vbox(0),
-        foot_left: hbox(0),
+        foot_left: hbox(16),
+        foot_right: hbox(12),
         banner: hbox(12),
-        version: text(&format!("Anathema {}", env!("CARGO_PKG_VERSION")), Face::Sys, 12.0, false, INK3),
+        scrim: vbox(0),
         upd: RefCell::new(Upd::default()),
         // a mock run never touches the network unless --mock-update asks for the canned release
         checker: match (mock, mock_update) {
@@ -413,17 +524,26 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>, mock_upd
             (false, None) => Some(update::Checker::new(env!("CARGO_PKG_VERSION"), update::BundleInfo::built(), update::curl_get(), update::default_cache_file())),
         },
         mock_update_fail: mock_update == Some(true),
-        back: btn("Back", false),
-        next: btn("Next", true),
-        cancel: btn("Cancel", false),
+        back: btn("Back", Kind::Plain),
+        next: btn("Next", Kind::Primary),
         user: gtk::Entry::new(),
         pass: gtk::PasswordEntry::new(),
         pass2: gtk::PasswordEntry::new(),
         typed: gtk::Entry::new(),
-        user_problem: text(" ", Face::Sys, 13.0, false, BLADE),
-        pass_problem: text(" ", Face::Sys, 13.0, false, BLADE),
-        build_act: ActView::new(),
-        write_act: ActView::new(),
+        problem: text(" ", Face::Sys, SYS_LABEL, false, RED),
+        touched: [Cell::new(false), Cell::new(false), Cell::new(false)],
+        acct_gen: Cell::new(0),
+        build_act: ActView::new("Download and build progress"),
+        write_act: ActView::new("Write progress"),
+        lic_scroll: RefCell::new(None),
+        err_focus: RefCell::new(None),
+        err_msg: RefCell::new(String::new()),
+        err_key: RefCell::new(String::new()),
+        err_seen: Cell::new(false),
+        focus_err: Cell::new(false),
+        last_screen: Cell::new(None),
+        inhibit: Cell::new(0),
+        dialog: Rc::new(RefCell::new(None)),
         st: RefCell::new(State::default()),
         dirs: Dirs::linux(),
         mock,
@@ -436,6 +556,7 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>, mock_upd
     ui.refresh();
     ui.ensure_check();
     ui.check_for_update();
+    ui.watch_drives();
     win.present();
     if let Some(dir) = shots {
         crate::shots::run(ui.clone(), dir);
@@ -443,71 +564,121 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>, mock_upd
 }
 
 impl Ui {
-    fn layout(&self) {
-        // window: striped title bar, body, rule, footer
-        let title_bar = hbox(0);
-        title_bar.add_css_class("win-title-bar");
-        self.title.add_css_class("win-title");
-        self.title.set_halign(gtk::Align::Center);
-        self.title.set_hexpand(true);
-        title_bar.append(&self.title);
+    fn layout(self: &Rc<Self>) {
+        // window: title bar, body, hairline, footer
+        let title_bar = title_bar(&self.title);
 
         self.body.set_vexpand(true);
-        self.body.set_margin_top(18);
-        self.body.set_margin_bottom(8);
-        self.body.set_margin_start(22);
-        self.body.set_margin_end(22);
 
-        let rule = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        rule.add_css_class("rule");
-        let footer = hbox(6);
-        footer.set_margin_start(16);
-        footer.set_margin_end(16);
-        footer.set_margin_top(6);
-        footer.set_margin_bottom(6);
-        footer.set_size_request(-1, 56);
+        let footer = hbox(12);
+        footer.add_css_class("footer");
+        footer.set_size_request(-1, 48);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        self.version.set_valign(gtk::Align::Center);
-        self.version.set_margin_end(10);
-        self.version.set_wrap(false);
-        for w in [self.version.upcast_ref::<gtk::Widget>(), self.foot_left.upcast_ref::<gtk::Widget>(), spacer.upcast_ref(), self.back.upcast_ref(), self.next.upcast_ref()] {
+        self.foot_left.set_valign(gtk::Align::Center);
+        self.foot_right.set_valign(gtk::Align::Center);
+        for w in [self.foot_left.upcast_ref::<gtk::Widget>(), spacer.upcast_ref(), self.foot_right.upcast_ref()] {
             footer.append(w);
         }
-        self.back.set_valign(gtk::Align::Center);
-        self.next.set_valign(gtk::Align::Center);
+        self.foot_right.append(&self.back);
+        self.foot_right.append(&self.next);
 
         let window = vbox(0);
         window.add_css_class("win");
         window.set_vexpand(true);
         window.set_margin_end(4);
         window.set_margin_bottom(4);
+        let rule = hairline();
         for w in [title_bar.upcast_ref::<gtk::Widget>(), self.body.upcast_ref(), rule.upcast_ref(), footer.upcast_ref()] {
             window.append(w);
         }
 
         self.head.set_halign(gtk::Align::End);
+        self.head.set_xalign(1.0);
+        self.head.set_wrap(false);
+        self.head.set_focusable(true);
+        self.head.add_css_class("headline");
         self.head.set_margin_end(4);
-        self.head.set_margin_bottom(9);
+        self.head.set_margin_bottom(16);
         let right = vbox(0);
         right.set_hexpand(true);
         right.append(&self.head);
         self.banner.add_css_class("banner");
         self.banner.set_visible(false);
+        self.banner.set_margin_bottom(8);
         self.banner.set_margin_end(4);
-        self.banner.set_margin_bottom(12);
         right.append(&self.banner);
         right.append(&window);
 
-        self.sidebar.set_size_request(150, -1);
-        let desk = hbox(26);
-        desk.set_margin_top(40);
-        desk.set_margin_start(26);
-        desk.set_margin_end(26);
-        desk.set_margin_bottom(22);
-        desk.append(&self.sidebar);
-        desk.append(&right);
-        self.win.set_child(Some(&desk));
+        self.sidebar.set_size_request(208, -1);
+        self.sidebar.set_vexpand(true);
+        self.side_steps.set_vexpand(true);
+        name_it(&self.side_steps, "Steps");
+
+        self.desk.set_margin_top(3);
+        self.desk.set_margin_start(30);
+        self.desk.set_margin_end(29);
+        self.desk.set_margin_bottom(23);
+        self.desk.set_size_request(760, 560);
+        self.desk.append(&self.sidebar);
+        self.desk.append(&right);
+
+        self.scrim.add_css_class("scrim");
+        self.scrim.set_visible(false);
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&self.desk));
+        overlay.add_overlay(&self.scrim);
+        self.win.set_child(Some(&overlay));
+
+        // the toolkit's own title bar, close and minimise only
+        let hb = gtk::HeaderBar::new();
+        hb.set_decoration_layout(Some(":minimize,close"));
+        self.win.set_titlebar(Some(&hb));
+        let (_, nat_h, _, _) = hb.measure(gtk::Orientation::Vertical, -1);
+        let (mut w, mut h) = (982, 704 + nat_h.max(37));
+        if let Some(mon) = gtk::gdk::Display::default().and_then(|d| d.monitors().item(0)).and_downcast::<gtk::gdk::Monitor>() {
+            let g = mon.geometry();
+            w = w.min(g.width() - 24);
+            h = h.min(g.height() - 24);
+        }
+        self.win.set_default_size(w, h);
+
+        // size dependent parts: the sidebar width, the headline size, the license box
+        let ui = self.clone();
+        let key = Cell::new((0, 0, 0usize, false));
+        self.win.add_tick_callback(move |_, _| {
+            let (dw, dh) = (ui.desk.width(), ui.desk.height());
+            let k = (dw, dh, ui.screen(), ui.st.borrow().drives_view);
+            if key.get() != k {
+                key.set(k);
+                ui.sidebar.set_size_request(if dw + 59 >= 875 { 208 } else { 176 }, -1);
+                ui.fit_headline();
+                if let Some(sc) = ui.lic_scroll.borrow().as_ref() {
+                    sc.set_min_content_height((dh - 376).clamp(160, 306));
+                    sc.set_max_content_height((dh - 376).clamp(160, 306));
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn fit_headline(&self) {
+        let s = self.headline_text();
+        let avail = (self.desk.width() - self.sidebar.width() - 24 - 4 - 59).max(200);
+        let mut px = if self.desk.height() > 0 && self.desk.height() < 610 { V_HEADLINE_SMALL } else { V_HEADLINE };
+        if px == V_HEADLINE {
+            let l = self.head.create_pango_layout(Some(&s));
+            l.set_attributes(Some(&attrs(Face::Voice, px, false, INK)));
+            if l.pixel_size().0 > avail {
+                px = V_HEADLINE_SMALL;
+            }
+        }
+        set_text(&self.head, &s, Face::Voice, px, false, INK);
+    }
+
+    fn headline_text(&self) -> String {
+        let s = self.st.borrow();
+        if s.drives_view { "Your USB drives.".into() } else { STATEMENTS[s.screen].into() }
     }
 
     fn wire(self: &Rc<Self>) {
@@ -519,13 +690,22 @@ impl Ui {
             let u = self.clone();
             self.back.connect_clicked(move |_| u.go_back());
         }
-        {
+        for (i, e) in [self.user.clone().upcast::<gtk::Editable>(), self.pass.clone().upcast(), self.pass2.clone().upcast()].into_iter().enumerate() {
             let u = self.clone();
-            self.cancel.connect_clicked(move |_| u.confirm_cancel());
+            e.connect_changed(move |_| u.account_changed(i));
+            let leave = gtk::EventControllerFocus::new();
+            let u = self.clone();
+            leave.connect_leave(move |_| {
+                u.touched[i].set(true);
+                u.show_problem();
+            });
+            e.upcast_ref::<gtk::Widget>().add_controller(leave);
         }
-        for e in [self.user.clone().upcast::<gtk::Editable>(), self.pass.clone().upcast(), self.pass2.clone().upcast()] {
-            let u = self.clone();
-            e.connect_changed(move |_| u.account_changed());
+        self.user.set_max_length(31);
+        self.user.set_placeholder_text(Some("e.g. alex"));
+        self.typed.set_placeholder_text(Some("Exact drive name"));
+        for e in [self.user.upcast_ref::<gtk::Widget>(), self.pass.upcast_ref(), self.pass2.upcast_ref(), self.typed.upcast_ref()] {
+            e.add_css_class("pfield");
         }
         {
             let u = self.clone();
@@ -534,19 +714,126 @@ impl Ui {
         {
             let u = self.clone();
             self.win.connect_close_request(move |_| {
-                if u.st.borrow().run(true) == Run::Running {
-                    let d = gtk::AlertDialog::builder().message("The stick is being written").detail("Closing now would leave it half written and useless. Wait for it to finish.").buttons(["Keep waiting"]).build();
-                    d.choose(Some(&u.win), gtk::gio::Cancellable::NONE, |_| {});
+                let (writing, building) = {
+                    let s = u.st.borrow();
+                    (s.run(true) == Run::Running, s.run(false) == Run::Running)
+                };
+                if writing {
+                    u.dlg_keep_writing();
+                    glib::Propagation::Stop
+                } else if building {
+                    u.dlg_stop_build();
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
                 }
             });
         }
+        // Escape is Back, Ctrl+Q and Ctrl+W close (through the same guard as the close button), F1 opens the FAQ
+        let keys = gtk::ShortcutController::new();
+        keys.set_scope(gtk::ShortcutScope::Global);
+        let add = |trigger: &str, f: Box<dyn Fn() + 'static>| {
+            if let Some(t) = gtk::ShortcutTrigger::parse_string(trigger) {
+                keys.add_shortcut(gtk::Shortcut::new(Some(t), Some(gtk::CallbackAction::new(move |_, _| {
+                    f();
+                    glib::Propagation::Stop
+                }))));
+            }
+        };
+        let u = self.clone();
+        add("Escape", Box::new(move || u.escape()));
+        let u = self.clone();
+        add("<Control>q", Box::new(move || u.win.close()));
+        let u = self.clone();
+        add("<Control>w", Box::new(move || u.win.close()));
+        let u = self.clone();
+        add("F1", Box::new(move || open_link(&u.win, FAQ_URL)));
+        self.win.add_controller(keys);
+    }
+
+    fn escape(self: &Rc<Self>) {
+        let drives = self.st.borrow().drives_view;
+        if drives {
+            self.st.borrow_mut().drives_view = false;
+            self.refresh();
+        } else if !matches!(self.screen(), BUILD | WRITE | DONE) {
+            self.go_back();
+        }
     }
 
     fn screen(&self) -> usize {
         self.st.borrow().screen
+    }
+
+    // ------------------------------------------------------------ dialogs (5.13)
+
+    fn show_dialog(&self, title: &str, body: Vec<gtk::Widget>, buttons: Vec<DlgButton>, must_answer: bool) {
+        let d = dialog(&self.win, self.scrim.upcast_ref(), title, body, buttons, must_answer);
+        let slot = self.dialog.clone();
+        *self.dialog.borrow_mut() = Some(d.clone());
+        d.connect_close_request(move |_| {
+            slot.borrow_mut().take();
+            glib::Propagation::Proceed
+        });
+    }
+
+    fn dlg_keep_writing(&self) {
+        self.show_dialog(
+            "The USB drive is still being written",
+            vec![clamped(&voice2("Closing now would leave it half written, and it won\u{2019}t start up. Keep this window open until it finishes.", V_BODY)).upcast()],
+            vec![dlg_button("Keep writing", Kind::Primary, || {})],
+            true,
+        );
+    }
+
+    fn dlg_stop_build(self: &Rc<Self>) {
+        let u = self.clone();
+        self.show_dialog(
+            "Stop building?",
+            vec![clamped(&voice2("What was downloaded and finished is kept, so you can carry on later.", V_BODY)).upcast()],
+            vec![
+                dlg_button("Stop build", Kind::Plain, move || {
+                    // the build runs in this process: leaving is the way to stop it
+                    let _ = &u;
+                    std::process::exit(0);
+                }),
+                dlg_button("Keep building", Kind::Primary, || {}),
+            ],
+            false,
+        );
+    }
+
+    fn dlg_limits(self: &Rc<Self>) {
+        let mut items: Vec<String> = self.st.borrow().limitations.iter().map(|t| t.replace('`', "")).collect();
+        if items.is_empty() {
+            items = FALLBACK_LIMITS.iter().map(|s| s.to_string()).collect();
+        }
+        let list = vbox(8);
+        for t in &items {
+            let row = hbox(12);
+            let sq = square(7, true);
+            sq.set_valign(gtk::Align::Start);
+            sq.set_margin_top(8);
+            row.append(&sq);
+            row.append(&clamped(&voice2(t, V_BODY)));
+            list.append(&row);
+        }
+        let warn = notice(true, &notice_text(None, "Use a test account and keep personal data off this system. The loader is unsigned, and some macOS protections are incomplete.").iter().collect::<Vec<_>>());
+        self.show_dialog("What does not work yet", vec![list.upcast(), warn.upcast()], vec![dlg_button("Close", Kind::Primary, || {})], false);
+    }
+
+    fn dlg_hardware(self: &Rc<Self>) {
+        let u = self.clone();
+        let body: Vec<gtk::Widget> = vec![
+            clamped(&voice2("Open a GitHub issue draft with the board, CPU, device names and PCI IDs shown here. You can edit the draft before posting it publicly.", V_BODY)).upcast(),
+            clamped(&voice_muted("GitHub receives the draft text when you open the link. Nothing else is sent, and nothing is posted until you post it on GitHub.", V_SMALL)).upcast(),
+        ];
+        self.show_dialog(
+            "Add my hardware",
+            body,
+            vec![dlg_button("Cancel", Kind::Plain, || {}), dlg_button("Open draft", Kind::Primary, move || u.open_issue())],
+            false,
+        );
     }
 
     // ------------------------------------------------------------ jobs
@@ -589,11 +876,6 @@ impl Ui {
         }
     }
 
-    fn failure_text(&self, o: &Outcome) -> String {
-        let f = self.failure(o);
-        format!("{} {}", f.message, f.todo)
-    }
-
     fn last_error_code(&self) -> String {
         self.st.borrow().last_error.as_ref().map(|e| e.0.clone()).unwrap_or_default()
     }
@@ -632,12 +914,45 @@ impl Ui {
                     let mut s = ui.st.borrow_mut();
                     s.check_running = false;
                     if o.code != 0 {
-                        s.check_error = Some(ui.failure_text(&o));
+                        drop(s);
+                        let f = ui.failure(&o);
+                        ui.st.borrow_mut().check_error = Some(f);
                     }
                 }
                 ui.refresh_screens(&[WELCOME, CHECK]);
             },
         );
+    }
+
+    /// The read-only "USB drives" page. The drive list waits for the hardware check, which owns the core's event sink.
+    fn open_drives_view(self: &Rc<Self>) {
+        self.st.borrow_mut().drives_view = true;
+        self.st.borrow_mut().disks_loading = true;
+        self.st.borrow_mut().disks.clear();
+        self.refresh();
+        let u = self.clone();
+        let gen = self.gen.get();
+        fn when_idle(u: Rc<Ui>, gen: u32) {
+            if u.gen.get() != gen || !u.st.borrow().drives_view {
+                return;
+            }
+            if u.st.borrow().check_running {
+                Ui::delay(move || when_idle(u, gen), 300);
+            } else {
+                u.load_disks();
+            }
+        }
+        when_idle(u, gen);
+    }
+
+    fn rescan_check(self: &Rc<Self>) {
+        // the core's event sink is process wide: never start a second job while the first still talks
+        if self.st.borrow().check_running {
+            return;
+        }
+        self.st.borrow_mut().check_started = false;
+        self.ensure_check();
+        self.refresh();
     }
 
     fn load_license(self: &Rc<Self>) {
@@ -670,6 +985,15 @@ impl Ui {
         std::fs::create_dir_all(&self.dirs.out).ok()?;
         let out = std::process::Command::new("df").args(["--output=avail", "-B1"]).arg(&self.dirs.out).output().ok()?;
         String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
+    }
+
+    /// What the finished installer takes on a drive: the APFS image plus the boot partition (stick.rs layout).
+    fn installer_size(&self) -> Option<u64> {
+        if self.mock {
+            return Some(30_279_000_000);
+        }
+        let apfs = std::fs::metadata(self.dirs.out.join("apfs.img")).ok()?.len();
+        Some(apfs + (201 << 20) + (1 << 20))
     }
 
     fn done_esp_exists(&self) -> bool {
@@ -730,7 +1054,7 @@ impl Ui {
             s.disks_loading = true;
             s.disks_error = None;
         }
-        self.refresh_screens(&[STICK]);
+        self.refresh_screens(&[STICK, WELCOME]);
         self.run(
             Job::Disks,
             |ui, v| {
@@ -741,25 +1065,26 @@ impl Ui {
                 }
             },
             |ui, o| {
+                let failed = if o.code != 0 { Some(ui.failure(&o)) } else { None };
                 {
                     let mut s = ui.st.borrow_mut();
                     s.disks_loading = false;
-                    if o.code != 0 {
-                        s.disks_error = Some(ui.failure_text(&o));
-                    }
+                    s.disks_error = failed;
                     // a selection that is no longer offered is dropped
                     let offered: Vec<String> = ui.offered_in(&s).iter().map(|d| d.id.clone()).collect();
                     if s.selected.as_ref().is_some_and(|id| !offered.contains(id)) {
                         s.selected = None;
                     }
                 }
-                ui.refresh_screens(&[STICK]);
+                ui.refresh_screens(&[STICK, WELCOME]);
             },
         );
     }
 
+    /// The drives that can be chosen (the system drive is never in `disks` here).
     fn offered_in(&self, s: &State) -> Vec<Disk> {
-        s.disks.iter().filter(|d| !d.system && d.size >= MIN_STICK && (d.removable || s.show_fixed)).cloned().collect()
+        let image = self.installer_size();
+        s.disks.iter().filter(|d| !d.system && unavailable_reason(d, s.show_fixed, image).is_none()).cloned().collect()
     }
 
     fn offered(&self) -> Vec<Disk> {
@@ -772,16 +1097,45 @@ impl Ui {
         s.disks.iter().find(|d| d.id == id).cloned()
     }
 
+    /// The list refreshes by itself when a drive is plugged in or taken out (a watch on /dev).
+    fn watch_drives(self: &Rc<Self>) {
+        if self.mock {
+            return;
+        }
+        let dev = gtk::gio::File::for_path("/dev");
+        let Ok(mon) = dev.monitor_directory(gtk::gio::FileMonitorFlags::NONE, gtk::gio::Cancellable::NONE) else { return };
+        let ui = self.clone();
+        let pending = Rc::new(Cell::new(false));
+        mon.connect_changed(move |_, f, _, _| {
+            let name = f.basename().map(|b| b.to_string_lossy().to_string()).unwrap_or_default();
+            if !["sd", "nvme", "mmcblk", "vd"].iter().any(|p| name.starts_with(p)) || pending.replace(true) {
+                return;
+            }
+            let (u, p) = (ui.clone(), pending.clone());
+            Ui::delay(move || {
+                p.set(false);
+                let (on_list, loading) = {
+                    let s = u.st.borrow();
+                    ((s.screen == STICK || s.drives_view) && u.dialog.borrow().is_none(), s.disks_loading)
+                };
+                if on_list && !loading {
+                    u.load_disks();
+                }
+            }, 600);
+        });
+        // the monitor lives as long as the window
+        std::mem::forget(mon);
+    }
+
     fn start_write(self: &Rc<Self>) {
         let Some(sel) = self.selected_disk() else { return };
         {
             let mut s = self.st.borrow_mut();
             s.write = Some(Run::WaitingAdmin);
-            s.recheck = None;
         }
         self.write_act.reset();
         self.refresh();
-        // list the disks again right before writing: the disk must still be the one the user saw
+        // list the drives again right before writing: the drive must still be the one the user saw
         let found: Rc<RefCell<Option<Disk>>> = Rc::new(RefCell::new(None));
         let (f2, want) = (found.clone(), sel.clone());
         self.run(
@@ -793,17 +1147,14 @@ impl Ui {
             },
             move |ui, _| {
                 let now = found.borrow().clone();
-                let problem = match &now {
-                    None => Some(("The stick is no longer connected.", "Nothing was written. Plug it back in or choose another stick.")),
-                    Some(d) if d.system => Some(("That disk is the one this PC runs from.", "Nothing was written. Choose another stick.")),
-                    Some(d) if d.model != sel.model || d.size != sel.size => Some(("The stick changed since you chose it.", "Nothing was written. Choose the stick again.")),
-                    _ => None,
+                let gone = match &now {
+                    None => true,
+                    Some(d) => d.system || d.model != sel.model || d.size != sel.size,
                 };
-                if let Some(p) = problem {
-                    let mut s = ui.st.borrow_mut();
-                    s.recheck = Some(p.0.to_string());
-                    s.write = Some(Run::Failed(UserFail::plain(p.0, p.1, Act::ChooseStick)));
-                    drop(s);
+                if gone {
+                    let mut f = failures::failure("drive-gone", "", "", None, "");
+                    f.details.clear();
+                    ui.st.borrow_mut().write = Some(Run::Failed(f));
                     ui.refresh();
                     return;
                 }
@@ -824,6 +1175,17 @@ impl Ui {
                         if o.code == 0 {
                             ui.write_act.finish();
                             ui.st.borrow_mut().write = Some(Run::Finished);
+                            ui.refresh();
+                            // the bar shows 100 percent for a second, then the screen moves on by itself
+                            Ui::delay({
+                                let u = ui.clone();
+                                move || {
+                                    if u.screen() == WRITE && u.st.borrow().run(true) == Run::Finished {
+                                        u.go(DONE);
+                                    }
+                                }
+                            }, 1000);
+                            return;
                         } else if ui.last_error_code() == "admin" {
                             ui.st.borrow_mut().write = Some(Run::AdminRefused);
                         } else {
@@ -838,8 +1200,14 @@ impl Ui {
         );
     }
 
+    fn report_zip(&self) -> std::path::PathBuf {
+        let dir = glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads"));
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join("anathema-report.zip")
+    }
+
     fn make_report(self: &Rc<Self>) {
-        let zip = self.dirs.out.parent().map(|p| p.join("anathema-report.zip")).unwrap_or_else(|| "anathema-report.zip".into());
+        let zip = self.report_zip();
         {
             let mut s = self.st.borrow_mut();
             s.report_running = true;
@@ -854,45 +1222,98 @@ impl Ui {
                 }
             },
             |ui, o| {
+                let failed = if o.code != 0 { Some(ui.failure(&o)) } else { None };
                 {
                     let mut s = ui.st.borrow_mut();
                     s.report_running = false;
-                    if o.code != 0 {
-                        s.report_error = Some(ui.failure_text(&o));
-                    }
+                    s.report_error = failed;
                 }
                 ui.refresh();
             },
         );
     }
 
+    /// `Show in Files`: ask the file manager over D-Bus, fall back to opening the folder.
+    fn show_in_files(&self, path: &str) {
+        let file = gtk::gio::File::for_path(path);
+        let uri = file.uri().to_string();
+        let folder = file.parent();
+        let win = self.win.clone();
+        let fallback = move || {
+            if let Some(f) = &folder {
+                gtk::FileLauncher::new(Some(f)).launch(Some(&win), gtk::gio::Cancellable::NONE, |_| {});
+            }
+        };
+        let fb = fallback.clone();
+        gtk::gio::bus_get(gtk::gio::BusType::Session, gtk::gio::Cancellable::NONE, move |conn| {
+            let Ok(conn) = conn else { return fallback() };
+            conn.call(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1",
+                "ShowItems",
+                Some(&(vec![uri], "").to_variant()),
+                None,
+                gtk::gio::DBusCallFlags::NONE,
+                2000,
+                gtk::gio::Cancellable::NONE,
+                move |r| {
+                    if r.is_err() {
+                        fb()
+                    }
+                },
+            );
+        });
+    }
+
     // ------------------------------------------------------------ navigation
 
-    fn account_problem(&self) -> (Option<&'static str>, Option<&'static str>) {
+    /// (user name problem, password problem, which password field the second belongs to)
+    fn account_problem(&self) -> (Option<&'static str>, Option<(&'static str, usize)>) {
         let u = self.user.text();
-        let up = if u.is_empty() {
-            Some("Choose a user name.")
-        } else if !(u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
-            Some("Use letters, digits and _ only, starting with a letter.")
+        let up = if !(u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.chars().count() <= 31 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+            Some("Start with a letter. Use up to 31 letters, numbers or underscores.")
         } else {
             None
         };
         let (p, p2) = (self.pass.text(), self.pass2.text());
         let pp = if p.chars().count() < 4 {
-            Some("The password needs at least 4 characters.")
+            Some(("Use at least 4 characters.", 1))
         } else if p != p2 {
-            Some("The two passwords are different.")
+            Some(("The two passwords don\u{2019}t match.", 2))
         } else {
             None
         };
         (up, pp)
     }
 
-    fn account_changed(self: &Rc<Self>) {
-        let (u, p) = self.account_problem();
-        set_text(&self.user_problem, u.unwrap_or(" "), Face::Sys, 13.0, false, BLADE);
-        set_text(&self.pass_problem, p.unwrap_or(" "), Face::Sys, 13.0, false, BLADE);
+    fn account_changed(self: &Rc<Self>, field: usize) {
+        self.touched[field].set(true);
+        // a mid-word problem is never shown: wait for 600 ms of quiet
+        let gen = self.acct_gen.get().wrapping_add(1);
+        self.acct_gen.set(gen);
+        let u = self.clone();
+        Ui::delay(move || {
+            if u.acct_gen.get() == gen {
+                u.show_problem();
+            }
+        }, 600);
         self.refresh_nav();
+    }
+
+    fn show_problem(&self) {
+        let (u, p) = self.account_problem();
+        let shown = match (u, p) {
+            (Some(m), _) if self.touched[0].get() => Some((m, true)),
+            (_, Some((m, f))) if self.touched[f].get() => Some((m, true)),
+            (None, None) => Some(("Your password stays on this PC. It is never saved or logged.", false)),
+            _ => None,
+        };
+        match shown {
+            Some((m, true)) => set_text(&self.problem, m, Face::Sys, SYS_LABEL, false, RED),
+            Some((m, false)) => set_text(&self.problem, m, Face::Sys, SYS_LABEL, false, MUTED),
+            None => set_text(&self.problem, " ", Face::Sys, SYS_LABEL, false, RED),
+        }
     }
 
     fn check_blocks_in(&self, s: &State) -> bool {
@@ -905,7 +1326,7 @@ impl Ui {
     fn can_advance(&self) -> bool {
         let s = self.st.borrow();
         match s.screen {
-            WELCOME => true,
+            WELCOME => backend::core_present(self.mock),
             CHECK => s.skip_check || (!s.check_running && s.check_error.is_none() && !s.checks.is_empty() && !self.check_blocks_in(&s)),
             LICENSE => matches!(s.license, Some(Lic::Ready(_))),
             ACCOUNT => {
@@ -918,13 +1339,17 @@ impl Ui {
                 let sel = s.selected.as_ref().and_then(|id| s.disks.iter().find(|d| &d.id == id));
                 s.backup && sel.is_some_and(|d| self.typed.text() == d.name())
             }
-            WRITE => s.run(true) == Run::Finished,
+            WRITE => false,
             _ => true,
         }
     }
 
     pub fn go(self: &Rc<Self>, i: usize) {
-        self.st.borrow_mut().screen = i;
+        {
+            let mut s = self.st.borrow_mut();
+            s.screen = i;
+            s.drives_view = false;
+        }
         match i {
             CHECK | WELCOME => {
                 self.ensure_check();
@@ -939,7 +1364,7 @@ impl Ui {
             }
             ACCOUNT => {
                 self.refresh_space();
-                self.account_changed();
+                self.show_problem();
             }
             BUILD => {
                 if matches!(self.st.borrow().run(false), Run::Idle) {
@@ -954,7 +1379,9 @@ impl Ui {
                 }
             }
             WRITE => {
-                if matches!(self.st.borrow().run(true), Run::Idle | Run::Failed(..) | Run::AdminRefused) {
+                let run = self.st.borrow().run(true);
+                // the pictures show a failed or refused write as it is instead of trying again
+                if matches!(run, Run::Idle) || (!self.shots && matches!(run, Run::Failed(..) | Run::AdminRefused)) {
                     self.start_write();
                 }
             }
@@ -964,6 +1391,11 @@ impl Ui {
     }
 
     fn advance(self: &Rc<Self>) {
+        if self.st.borrow().drives_view {
+            self.st.borrow_mut().drives_view = false;
+            self.refresh();
+            return;
+        }
         match self.screen() {
             DONE => self.win.close(),
             i if i + 1 < TITLES.len() => self.go(i + 1),
@@ -974,19 +1406,13 @@ impl Ui {
     fn go_back(self: &Rc<Self>) {
         let i = self.screen();
         if i > 0 && i != WRITE && i != DONE {
+            if i == ACCOUNT {
+                // the password is wiped when the person leaves the account screen backwards
+                self.pass.set_text("");
+                self.pass2.set_text("");
+            }
             self.go(i - 1);
         }
-    }
-
-    /// Cancelling a build is safe: finished steps are kept and running again resumes.
-    fn confirm_cancel(self: &Rc<Self>) {
-        let d = gtk::AlertDialog::builder().message("Stop building?").detail("Cancelled. Running it again resumes where it stopped.").buttons(["Keep building", "Stop and quit"]).cancel_button(0).default_button(0).build();
-        d.choose(Some(&self.win), gtk::gio::Cancellable::NONE, |r| {
-            if matches!(r, Ok(1)) {
-                // the build runs in this process: leaving is the way to stop it
-                std::process::exit(0);
-            }
-        });
     }
 
     // ------------------------------------------------------------ drawing the window
@@ -998,78 +1424,182 @@ impl Ui {
     }
 
     pub fn refresh(self: &Rc<Self>) {
-        let cur = self.screen();
+        let (cur, drives_view) = {
+            let s = self.st.borrow();
+            (s.screen, s.drives_view)
+        };
         // sidebar
         clear(&self.sidebar);
-        let brand = hbox(8);
-        brand.set_margin_bottom(18);
-        brand.append(&pixel_mark(26));
-        brand.append(&text("Anathema", Face::Sys, 17.0, true, INK));
+        clear(&self.side_steps);
+        let brand = hbox(10);
+        brand.set_margin_top(8);
+        brand.set_margin_bottom(24);
+        let mark = art_view(mark_art(), None);
+        mark.set_valign(gtk::Align::Center);
+        brand.append(&mark);
+        let name = text("Anathema", Face::Sys, SYS_BRAND, true, INK);
+        name.set_wrap(false);
+        hide_from_at(&name);
+        brand.append(&name);
         self.sidebar.append(&brand);
         for (i, t) in TITLES.iter().enumerate() {
-            let row = hbox(10);
-            row.set_margin_top(5);
-            row.set_margin_bottom(5);
-            row.append(&step_marker(if i == cur { 0 } else if i < cur { -1 } else { 1 }));
-            let l = text(t, Face::Sys, 14.0, i == cur, if i > cur { INK3 } else { INK });
+            let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).accessible_role(gtk::AccessibleRole::ListItem).build();
+            row.set_size_request(-1, 37);
+            let state = if i == cur { "current" } else if i < cur { "complete" } else { "later" };
+            name_it(&row, &format!("Step {} of 9, {t}, {state}", i + 1));
+            let m = step_marker(if i == cur { 0 } else if i < cur { -1 } else { 1 });
+            let mc = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            mc.set_size_request(12, -1);
+            mc.append(&m);
+            row.append(&mc);
+            let l = text(t, Face::Sys, SYS_BODY, i == cur, if i == cur { INK } else { MUTED });
             l.set_wrap(false);
+            l.set_valign(gtk::Align::Center);
+            hide_from_at(&l);
             row.append(&l);
-            self.sidebar.append(&row);
+            self.side_steps.append(&row);
         }
-        // headline, right-anchored above the window
-        clear(&self.head);
-        self.head.append(&statement(STATEMENTS[cur], 48.0));
-        set_text(&self.title, TITLES[cur], Face::Sys, 16.0, true, INK);
+        self.sidebar.append(&self.side_steps);
+        let foot = vbox(2);
+        foot.append(&text("Linux  /  Beta 1", Face::Sys, SYS_SMALL, false, MUTED));
+        foot.append(&text(&format!("Version {}", env!("CARGO_PKG_VERSION")), Face::Sys, SYS_SMALL, false, MUTED));
+        self.sidebar.append(&foot);
+
+        // headline and caption
+        let caption = if drives_view { "USB drives" } else { TITLES[cur] };
+        set_text(&self.title, caption, Face::Sys, SYS_CAPTION, true, INK);
+        self.fit_headline();
+
         // body: the persistent widgets are taken out of the old page before it is thrown away
-        for e in [self.user.upcast_ref::<gtk::Widget>(), self.pass.upcast_ref(), self.pass2.upcast_ref(), self.typed.upcast_ref(), self.build_act.root.upcast_ref(), self.write_act.root.upcast_ref(), self.user_problem.upcast_ref(), self.pass_problem.upcast_ref()] {
+        for e in [self.user.upcast_ref::<gtk::Widget>(), self.pass.upcast_ref(), self.pass2.upcast_ref(), self.typed.upcast_ref(), self.build_act.root.upcast_ref(), self.write_act.root.upcast_ref(), self.problem.upcast_ref()] {
             e.unparent();
         }
+        self.err_seen.set(false);
+        *self.err_focus.borrow_mut() = None;
+        *self.lic_scroll.borrow_mut() = None;
         clear(&self.body);
-        let page = match cur {
-            WELCOME => self.page_welcome(),
-            CHECK => self.page_check(),
-            LICENSE => self.page_license(),
-            ACCOUNT => self.page_account(),
-            BUILD => self.page_build(),
-            STICK => self.page_stick(),
-            CONFIRM => self.page_confirm(),
-            WRITE => self.page_write(),
-            _ => self.page_done(),
+        let page = if drives_view {
+            self.page_stick(true)
+        } else {
+            match cur {
+                WELCOME => self.page_welcome(),
+                CHECK => self.page_check(),
+                LICENSE => self.page_license(),
+                ACCOUNT => self.page_account(),
+                BUILD => self.page_build(),
+                STICK => self.page_stick(false),
+                CONFIRM => self.page_confirm(),
+                WRITE => self.page_write(),
+                _ => self.page_done(),
+            }
         };
         self.body.append(&page);
-        GtkWindowExt::set_focus(&self.win, None::<&gtk::Widget>);
+        if !self.err_seen.get() {
+            self.err_key.borrow_mut().clear();
+        }
         self.refresh_nav();
+        // a new screen: the headline takes focus so a screen reader reads it, and the first Tab reaches the first control
+        let key = (cur, drives_view);
+        if self.last_screen.get() != Some(key) {
+            self.last_screen.set(Some(key));
+            GtkWindowExt::set_focus(&self.win, Some(&self.head));
+        } else if GtkWindowExt::focus(&self.win).is_none() {
+            GtkWindowExt::set_focus(&self.win, Some(&self.head));
+        }
+        if self.focus_err.replace(false) {
+            if let Some(w) = self.err_focus.borrow().clone() {
+                w.grab_focus();
+                // errors are announced at once, and focus is on the button that fixes them
+                w.announce(&self.err_msg.borrow(), gtk::AccessibleAnnouncementPriority::High);
+            }
+        }
     }
 
     pub fn refresh_nav(self: &Rc<Self>) {
-        let (cur, build, write) = {
+        let (cur, build, drives_view) = {
             let s = self.st.borrow();
-            (s.screen, s.run(false), s.run(true))
+            (s.screen, s.run(false), s.drives_view)
         };
-        let label = match cur {
-            LICENSE => "Agree",
-            CONFIRM => "Erase and write",
-            DONE => "Finish",
-            _ => "Next",
+        let label = if drives_view {
+            "Back to steps"
+        } else {
+            match cur {
+                WELCOME => "Begin",
+                LICENSE => "Agree",
+                ACCOUNT => "Download & build",
+                BUILD => "Choose a USB drive",
+                CONFIRM => "Erase and write",
+                DONE => "Finish",
+                _ => "Next",
+            }
         };
         self.next.set_label(label);
+        let kind = match (cur, drives_view) {
+            (_, true) => Kind::Primary,
+            (LICENSE, _) => Kind::Quiet,
+            (CONFIRM, _) => Kind::Danger,
+            _ => Kind::Primary,
+        };
+        set_kind(&self.next, kind);
         // only the license and erase screens have no default button: Return must never accept or erase
-        let default = cur != LICENSE && cur != CONFIRM;
-        if default {
-            self.next.add_css_class("default-action")
-        } else {
-            self.next.remove_css_class("default-action")
-        }
+        let default = (cur != LICENSE && cur != CONFIRM) || drives_view;
         self.win.set_default_widget(if default { Some(self.next.upcast_ref::<gtk::Widget>()) } else { None });
-        self.back.set_visible(!matches!(cur, WELCOME | WRITE | DONE));
+        self.back.set_visible(!drives_view && !matches!(cur, WELCOME | WRITE | DONE));
         self.back.set_sensitive(!(cur == BUILD && build == Run::Running));
-        self.next.set_visible(cur != WRITE || write == Run::Finished);
-        self.next.set_sensitive(self.can_advance());
-        self.cancel.unparent();
-        if cur == BUILD && build == Run::Running {
-            self.foot_left.append(&self.cancel);
+        self.next.set_visible(drives_view || cur != WRITE);
+        self.next.set_sensitive(drives_view || self.can_advance());
+
+        // links on the left
+        clear(&self.foot_left);
+        let add = |l: gtk::Button, f: Box<dyn Fn(&Rc<Ui>) + 'static>| {
+            let u = self.clone();
+            l.connect_clicked(move |_| f(&u));
+            self.foot_left.append(&l);
+        };
+        if drives_view {
+            // nothing on the left
+        } else {
+            match cur {
+                WELCOME => add(link("USB drives"), Box::new(|u| u.open_drives_view())),
+                CHECK => {
+                    add(link("Rescan"), Box::new(|u| u.rescan_check()));
+                    if !self.st.borrow().checks.is_empty() {
+                        add(link("Add my hardware"), Box::new(|u| u.dlg_hardware()));
+                    }
+                }
+                ACCOUNT => {
+                    if !self.space_ok() {
+                        add(link("Check space again"), Box::new(|u| {
+                            u.refresh_space();
+                            u.refresh();
+                        }));
+                    }
+                }
+                BUILD => {
+                    if build == Run::Running {
+                        add(link("Cancel"), Box::new(|u| u.dlg_stop_build()));
+                    }
+                }
+                STICK => add(link("Rescan"), Box::new(|u| u.load_disks())),
+                DONE => add(link("Installation guide"), Box::new(|u| open_link(&u.win, GUIDE_URL))),
+                _ => {}
+            }
         }
+        self.update_inhibit();
         self.refresh_update();
+    }
+
+    /// Keep the PC awake while building and writing (DESIGN.md 9.3).
+    fn update_inhibit(&self) {
+        let want = self.busy();
+        let Some(app) = self.win.application() else { return };
+        if want && self.inhibit.get() == 0 && !self.shots {
+            let c = app.inhibit(Some(&self.win), gtk::ApplicationInhibitFlags::IDLE | gtk::ApplicationInhibitFlags::SUSPEND, Some("Anathema is working on your USB drive"));
+            self.inhibit.set(c);
+        } else if !want && self.inhibit.get() != 0 {
+            app.uninhibit(self.inhibit.get());
+            self.inhibit.set(0);
+        }
     }
 
     // ------------------------------------------------------------ installer updates
@@ -1117,22 +1647,22 @@ impl Ui {
         let msg = if working {
             "Updating\u{2026} Anathema will restart."
         } else if opened {
-            "This update could not be installed here. The download page is open in your browser."
+            "We couldn\u{2019}t install the update here, so the download page is open in your browser."
         } else {
             "A new version of Anathema is available."
         };
-        let l = sys(msg, 14.0, true);
+        let l = sys(msg, SYS_LABEL, true);
         l.set_hexpand(true);
         l.set_valign(gtk::Align::Center);
         self.banner.append(&l);
         if !working && !opened {
-            let go = btn("Update", false);
+            let go = btn("Update", Kind::Plain);
             let u = self.clone();
             go.connect_clicked(move |_| u.start_update());
             self.banner.append(&go);
         }
         if !working {
-            let later_b = btn("Later", false);
+            let later_b = btn("Later", Kind::Plain);
             let u = self.clone();
             later_b.connect_clicked(move |_| {
                 u.upd.borrow_mut().later = true;
@@ -1208,88 +1738,202 @@ impl Ui {
         self.refresh_update();
     }
 
+    pub fn shots_update_fell_back(self: &Rc<Self>) {
+        {
+            let mut u = self.upd.borrow_mut();
+            u.available = update::mock::checker().check();
+            u.opened_page = true;
+        }
+        self.refresh_update();
+    }
+
+    pub fn shots_update_working(self: &Rc<Self>) {
+        {
+            let mut u = self.upd.borrow_mut();
+            u.available = update::mock::checker().check();
+            u.working = true;
+        }
+        self.refresh_update();
+    }
+
     // ------------------------------------------------------------ screens
 
-    fn page(&self, rows: Vec<gtk::Widget>) -> gtk::Box {
+    /// A screen's body: padding 24 / 20, 12 between blocks, scrolls when it does not fit.
+    fn page(&self, rows: Vec<gtk::Widget>) -> gtk::Widget {
         let b = vbox(12);
+        b.set_margin_start(24);
+        b.set_margin_end(24);
+        b.set_margin_top(20);
+        b.set_margin_bottom(20);
         for r in rows {
             b.append(&r);
+        }
+        scroll(&b).upcast()
+    }
+
+    /// A failure: warning notice, one primary button, an optional plain one, then Details (DESIGN.md 5.10).
+    fn error_panel(self: &Rc<Self>, f: &UserFail, retry: impl Fn(&Rc<Ui>) + 'static, extra: Option<(&str, Box<dyn Fn(&Rc<Ui>)>)>) -> gtk::Box {
+        self.err_seen.set(true);
+        let key = format!("{}:{}:{}", self.screen(), f.message, self.st.borrow().drives_view);
+        if *self.err_key.borrow() != key {
+            *self.err_key.borrow_mut() = key;
+            self.focus_err.set(true);
+            *self.err_msg.borrow_mut() = format!("{} {}", f.message, f.todo);
+        }
+        let b = vbox(12);
+        let n = notice(true, &notice_text(Some(&f.message), &f.todo).iter().collect::<Vec<_>>());
+        n.update_property(&[gtk::accessible::Property::Label(&format!("{} {}", f.message, f.todo))]);
+        b.append(&n);
+        let row = hbox(12);
+        let go = btn(f.action.label(), Kind::Primary);
+        go.set_halign(gtk::Align::Start);
+        let (u, act) = (self.clone(), f.action);
+        go.connect_clicked(move |_| match act {
+            Act::TryAgain => retry(&u),
+            Act::ChooseDrive => {
+                {
+                    let mut s = u.st.borrow_mut();
+                    s.write = None;
+                }
+                u.write_act.reset();
+                u.go(STICK);
+            }
+            Act::GoBack => u.go_back(),
+        });
+        row.append(&go);
+        *self.err_focus.borrow_mut() = Some(go.upcast());
+        if let Some((label, act)) = extra {
+            let e = btn(label, Kind::Plain);
+            let u = self.clone();
+            e.connect_clicked(move |_| act(&u));
+            row.append(&e);
+        }
+        b.append(&row);
+        if !f.details.is_empty() {
+            b.append(&details(&f.details, None));
         }
         b
     }
 
-    fn page_welcome(&self) -> gtk::Box {
-        let s = self.st.borrow();
-        let list = vbox(5);
-        for t in s.limitations.iter().map(|t| t.replace('`', "")) {
-            let row = hbox(10);
-            row.append(&square(6, true));
-            row.append(&voice(&t, 20.0));
-            list.append(&row);
+    fn page_welcome(self: &Rc<Self>) -> gtk::Widget {
+        let present = backend::core_present(self.mock);
+        let col = vbox(12);
+        col.set_hexpand(true);
+        col.append(&clamped(&voice("Make an installer USB.", V_LEAD)));
+        col.append(&clamped(&voice2("Anathema checks your PC, downloads macOS 27.3 from Apple and builds a USB drive you can start up from.", V_TITLE)));
+        let top = hbox(24);
+        top.append(&col);
+        let art = art_view(welcome_art(), Some("A desktop computer and a red USB drive"));
+        let art_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        art_col.set_size_request(155, -1);
+        art_col.set_valign(gtk::Align::Center);
+        art_col.append(&art);
+        top.append(&art_col);
+
+        let items = vbox(9);
+        for t in [
+            "A 32 GB or larger USB drive. Back it up first. Writing erases it.",
+            "An administrator account. Your system asks for your password once, when the drive is written.",
+            "A fast connection and room to build. The download is about 19 GB.",
+        ] {
+            let row = hbox(0);
+            let sq = square(7, true);
+            sq.set_valign(gtk::Align::Start);
+            sq.set_margin_top(8);
+            let sc = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            sc.set_size_request(22, -1);
+            sc.set_valign(gtk::Align::Start);
+            sc.append(&sq);
+            row.append(&sc);
+            row.append(&clamped(&voice2(t, V_BODY)));
+            items.append(&row);
         }
-        let head = sys("What does not work yet", 14.0, true);
-        head.set_margin_top(4);
-        self.page(vec![voice(WELCOME_TEXT, 23.0).upcast(), head.upcast(), list.upcast()])
+        let mut rows: Vec<gtk::Widget> = vec![top.upcast(), hairline().upcast(), sys("Before you begin", SYS_CAPTION, true).upcast(), items.upcast(), hairline().upcast()];
+        if present {
+            rows.push(notice(true, &notice_text(None, "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won\u{2019}t boot.").iter().collect::<Vec<_>>()).upcast());
+        } else {
+            let n = notice(true, &notice_text(None, "A part of this app is missing. Download the installer again.").iter().collect::<Vec<_>>());
+            rows.push(n.upcast());
+            let l = link("Open the download page");
+            let u = self.clone();
+            l.connect_clicked(move |_| open_link(&u.win, DOWNLOAD_URL));
+            rows.push(l.upcast());
+        }
+        let links = hbox(16);
+        let lim = link("Known limitations");
+        let u = self.clone();
+        lim.connect_clicked(move |_| u.dlg_limits());
+        let faq = link("Project FAQ");
+        let u = self.clone();
+        faq.connect_clicked(move |_| open_link(&u.win, FAQ_URL));
+        links.append(&lim);
+        links.append(&faq);
+        rows.push(links.upcast());
+        self.page(rows)
     }
 
-    fn page_check(self: &Rc<Self>) -> gtk::Box {
+    fn page_check(self: &Rc<Self>) -> gtk::Widget {
         let s = self.st.borrow();
-        let col = vbox(12);
-        if s.check_running && s.checks.is_empty() {
-            col.append(&sys("Checking this PC...", 15.0, false));
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        let reading = s.check_running && s.checks.is_empty();
+        rows.push(sys(&machine_name(self.mock), SYS_BODY, true).upcast());
+        if reading {
+            rows.push(voice("Reading this PC\u{2019}s hardware\u{2026}", V_ITEM).upcast());
+            rows.push(Bar::new("Reading hardware").area.upcast());
+            rows.push(voice_muted(if reduce_motion() { "Working\u{2026}" } else { "This takes a few seconds." }, V_SMALL).upcast());
+            drop(s);
+            return self.page(rows);
         }
-        if let Some(e) = &s.check_error {
-            col.append(&hazard(&[sys("The check could not run.", 14.0, true).upcast_ref(), voice(e, 18.0).upcast_ref()]));
-            let again = btn("Run the check again", false);
-            again.set_halign(gtk::Align::Start);
-            let u = self.clone();
-            again.connect_clicked(move |_| {
-                u.st.borrow_mut().check_started = false;
-                u.ensure_check();
-            });
-            col.append(&again);
+        if let Some(f) = s.check_error.clone() {
+            rows.push(self.error_panel(&f, |u| u.rescan_check(), None).upcast());
+            drop(s);
+            return self.page(rows);
         }
-        let mut checks = s.checks.clone();
-        checks.sort_by_key(|c| PART_ORDER.iter().position(|p| Some(*p) == c.get("item").and_then(|v| v.as_str())).unwrap_or(99));
-        let rows = vbox(0);
-        for c in &checks {
-            rows.append(&self.part_row(c));
+        if !s.check_running && s.checks.is_empty() {
+            let f = UserFail::plain("We couldn\u{2019}t read this PC\u{2019}s hardware.", "Try again, or build for another PC.", Act::TryAgain);
+            let skip_u = self.clone();
+            rows.push(self.error_panel(&f, |u| u.rescan_check(), Some(("Build for another PC", Box::new(move |_| {
+                skip_u.st.borrow_mut().skip_check = true;
+                skip_u.refresh();
+            })))).upcast());
+            drop(s);
+            return self.page(rows);
         }
-        col.append(&rows);
-        if self.check_blocks_in(&s) {
-            col.append(&hazard(&[
-                sys("This PC cannot run macOS 27 yet.", 14.0, true).upcast_ref(),
-                voice("The processor or the firmware is not supported. You can still build the stick here for a different PC.", 18.0).upcast_ref(),
-            ]));
-        }
-        let skip = checkbox(&text("I'm building the stick for a different PC", Face::Sys, 15.0, false, INK), s.skip_check);
-        skip.set_margin_top(4);
+        let skip = tick(&voice("I\u{2019}m building the USB drive for another PC.", V_BODY), s.skip_check);
         {
             let u = self.clone();
             skip.connect_toggled(move |c| {
                 u.st.borrow_mut().skip_check = c.is_active();
-                u.refresh_nav();
+                u.refresh();
             });
         }
-        col.append(&skip);
-        if !checks.is_empty() {
-            let row = hbox(12);
-            let add = btn("Add my hardware", false);
-            add.set_valign(gtk::Align::Center);
-            let u = self.clone();
-            add.connect_clicked(move |_| u.open_issue());
-            row.append(&add);
-            row.append(&voice2("Opens a GitHub issue in your browser with these parts filled in. Nothing is sent automatically, and you decide whether to post it.", 17.0));
-            col.append(&row);
-            col.append(&sys_dim("Verdicts come from the Anathema hardware database.", 12.0));
+        rows.push(skip.upcast());
+        // parts, repeats folded into one row
+        let mut checks = s.checks.clone();
+        checks.sort_by_key(|c| PART_ORDER.iter().position(|p| Some(*p) == c.get("item").and_then(|v| v.as_str())).unwrap_or(99));
+        let mut grouped: Vec<(Value, usize)> = Vec::new();
+        for c in checks {
+            let key = |v: &Value| (v.get("item").cloned(), v.get("name").cloned(), v.get("status").cloned());
+            match grouped.iter_mut().find(|(g, _)| key(g) == key(&c)) {
+                Some(g) => g.1 += 1,
+                None => grouped.push((c, 1)),
+            }
         }
-        col.set_margin_end(10);
-        let b = vbox(0);
-        b.append(&scroll(&col));
-        b
+        let list = vbox(0);
+        for (c, n) in &grouped {
+            list.append(&hairline());
+            list.append(&self.part_row(c, *n));
+        }
+        list.append(&hairline());
+        rows.push(list.upcast());
+        if self.check_blocks_in(&s) && !s.skip_check {
+            rows.push(notice(true, &notice_text(Some("This PC can\u{2019}t run macOS 27 yet."), "The processor or the firmware isn\u{2019}t supported. You can still build the USB drive here for another PC.").iter().collect::<Vec<_>>()).upcast());
+        }
+        drop(s);
+        self.page(rows)
     }
 
-    fn part_row(&self, c: &Value) -> gtk::Box {
+    fn part_row(&self, c: &Value, count: usize) -> gtk::Box {
         let item = c.get("item").and_then(|v| v.as_str()).unwrap_or("");
         let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let detail = c.get("detail").and_then(|v| v.as_str()).unwrap_or("");
@@ -1312,23 +1956,27 @@ impl Ui {
             ),
         };
         let row = hbox(12);
-        row.set_margin_top(7);
-        row.set_margin_bottom(7);
-        let lab = sys_dim(part_title(item), 13.0);
-        lab.set_size_request(92, -1);
-        lab.set_valign(gtk::Align::Start);
-        lab.set_margin_top(3);
-        row.append(&lab);
-        let mid = vbox(1);
+        row.set_margin_top(12);
+        row.set_margin_bottom(12);
+        let lab = text(part_title(item), Face::Sys, SYS_LABEL, true, MUTED);
+        lab.set_wrap(false);
+        let labc = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        labc.set_size_request(104, -1);
+        labc.set_valign(gtk::Align::Start);
+        labc.set_margin_top(4);
+        labc.append(&lab);
+        row.append(&labc);
+        let mid = vbox(4);
         mid.set_hexpand(true);
-        // the pci id is for the Details line, not for the person
+        // the pci id is for Details, not for the person
         let shown = match name.rfind(" [") {
             Some(i) if name.ends_with(']') => &name[..i],
             _ => name,
         };
-        mid.append(&voice(shown, 20.0));
+        let title = if count > 1 { format!("{shown}  \u{00D7}{count}") } else { shown.to_string() };
+        mid.append(&voice(&title, V_TITLE));
         if !note.is_empty() {
-            mid.append(&voice2(&note, 17.0));
+            mid.append(&voice2(&note, V_SMALL));
         }
         if !tech.is_empty() || name != shown || !detail.is_empty() {
             let mut body = tech.clone();
@@ -1338,185 +1986,208 @@ impl Ui {
             if !detail.is_empty() && tech.is_empty() {
                 body.push_str(detail);
             }
-            mid.append(&details_box(body.trim()));
+            mid.append(&details(body.trim(), None));
         }
         row.append(&mid);
-        row.append(&chip(v));
-        let outer = vbox(0);
-        outer.append(&row);
-        let rule = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        rule.add_css_class("rule");
-        outer.append(&rule);
-        outer
-    }
-
-    /// A failure as a hazard box with a Details disclosure and its one button.
-    fn error_panel(self: &Rc<Self>, f: &UserFail, retry: impl Fn(&Rc<Ui>) + 'static) -> gtk::Box {
-        let b = vbox(10);
-        b.append(&hazard(&[sys(&f.message, 14.0, true).upcast_ref(), voice(&f.todo, 18.0).upcast_ref()]));
-        if !f.details.is_empty() {
-            b.append(&details_box(&f.details));
-        }
-        let go = btn(f.action.label(), true);
-        go.set_halign(gtk::Align::Start);
-        let (u, act) = (self.clone(), f.action);
-        go.connect_clicked(move |_| match act {
-            Act::TryAgain => retry(&u),
-            Act::ChooseStick => {
-                {
-                    let mut s = u.st.borrow_mut();
-                    s.write = None;
-                    s.recheck = None;
-                }
-                u.write_act.reset();
-                u.go(STICK);
-            }
-            Act::GoBack => u.go_back(),
-        });
-        b.append(&go);
-        b
+        let chipc = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        chipc.set_size_request(102, -1);
+        chipc.set_valign(gtk::Align::Start);
+        chipc.set_margin_top(2);
+        chipc.append(&chip(v));
+        row.append(&chipc);
+        name_it(&row, &format!("{}, {}, {}. {}.", part_title(item), title, note, v.spoken()));
+        row.update_property(&[gtk::accessible::Property::Description("")]);
+        row
     }
 
     fn open_issue(&self) {
         let parts = self.st.borrow().verdicts.clone();
         let url = compat::issue_url(compat::REPO_URL, &MachineInfo::default(), &parts);
-        gtk::UriLauncher::new(&url).launch(Some(&self.win), gtk::gio::Cancellable::NONE, |_| {});
+        open_link(&self.win, &url);
     }
 
-    fn page_license(self: &Rc<Self>) -> gtk::Box {
+    fn page_license(self: &Rc<Self>) -> gtk::Widget {
         let s = self.st.borrow();
-        let b = vbox(12);
+        let mut rows: Vec<gtk::Widget> = Vec::new();
         match s.license.clone().unwrap_or(Lic::Idle) {
-            Lic::Idle | Lic::Loading => b.append(&sys("Asking Apple for its license...", 15.0, false)),
-            Lic::Failed(f) => b.append(&self.error_panel(&f, |u| u.load_license())),
+            Lic::Idle | Lic::Loading => {
+                rows.push(voice("Getting Apple\u{2019}s license\u{2026}", V_ITEM).upcast());
+                rows.push(Bar::new("Loading the license").area.upcast());
+                rows.push(voice_muted(if reduce_motion() { "Working\u{2026}" } else { "This takes a few seconds." }, V_SMALL).upcast());
+            }
+            Lic::Failed(f) => {
+                drop(s);
+                let p = self.error_panel(&f, |u| u.load_license(), None);
+                return self.page(vec![p.upcast()]);
+            }
             Lic::Ready(body) => {
-                b.append(&voice("Apple's license for macOS. Read it, then press Agree if you accept it.", 19.0));
-                let tv = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::Word).build();
-                tv.set_left_margin(12);
-                tv.set_right_margin(12);
-                tv.set_top_margin(10);
-                tv.set_bottom_margin(10);
-                let buf = tv.buffer();
-                buf.set_text(&body);
-                let tag = buf.create_tag(Some("lic"), &[("family", &"EB Garamond"), ("size-points", &13.0f64), ("foreground", &"#3A3A3C")]);
-                if let Some(tag) = tag {
-                    buf.apply_tag(&tag, &buf.start_iter(), &buf.end_iter());
-                }
-                let sc = scroll(&tv);
+                let id = hbox(12);
+                id.append(&sys("macOS 27.3", SYS_BODY, true));
+                let b = mono(LICENSE_BUILD);
+                b.set_attributes(Some(&attrs(Face::Mono, MONO, false, MUTED)));
+                b.set_valign(gtk::Align::Center);
+                id.append(&b);
+                rows.push(id.upcast());
+                rows.push(clamped(&voice("Read Apple\u{2019}s terms before continuing. Choose Agree only if you accept them.", V_TITLE)).upcast());
+                let tv = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::Word).accepts_tab(false).build();
+                tv.add_css_class("license");
+                tv.buffer().set_text(&body);
+                name_it(&tv, "Apple software license");
+                let focus = gtk::EventControllerFocus::new();
+                let tv_win = self.win.clone();
+                let e = Rc::new(RefCell::new(None::<gtk::ScrolledWindow>));
+                let slot = e.clone();
+                focus.connect_enter(move |_| {
+                    if let Some(sc) = slot.borrow().as_ref() {
+                        if tv_win.property::<bool>("focus-visible") {
+                            sc.add_css_class("kbfocus");
+                        }
+                    }
+                });
+                let slot = e.clone();
+                focus.connect_leave(move |_| {
+                    if let Some(sc) = slot.borrow().as_ref() {
+                        sc.remove_css_class("kbfocus");
+                    }
+                });
+                tv.add_controller(focus);
+                let sc = gtk::ScrolledWindow::builder().child(&tv).hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Always).overlay_scrolling(false).build();
                 sc.add_css_class("licbox");
-                b.append(&sc);
+                *e.borrow_mut() = Some(sc.clone());
+                let h = (self.desk.height() - 376).clamp(160, 306);
+                sc.set_min_content_height(h);
+                sc.set_max_content_height(h);
+                *self.lic_scroll.borrow_mut() = Some(sc.clone());
+                rows.push(sc.upcast());
+                rows.push(voice_muted("The download starts after you set up your local account.", V_SMALL).upcast());
             }
         }
-        b
+        drop(s);
+        self.page(rows)
     }
 
-    fn page_account(self: &Rc<Self>) -> gtk::Box {
-        let b = vbox(12);
-        b.append(&voice("The installed system never logs in by itself. Choose the name and password you will use at its login window.", 20.0));
-        let cols = hbox(16);
-        let left = vbox(4);
-        left.set_hexpand(true);
-        left.append(&field("User name", &self.user));
-        left.append(&self.user_problem);
-        let right = vbox(4);
-        right.set_hexpand(true);
-        right.append(&field("Password", &self.pass));
-        right.append(&field("Password again", &self.pass2));
-        right.append(&self.pass_problem);
-        cols.append(&left);
-        cols.append(&right);
-        b.append(&cols);
-        b.append(&voice2("The password stays in this app's memory while the stick is built. It is never saved or logged.", 17.0));
+    fn page_account(self: &Rc<Self>) -> gtk::Widget {
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        rows.push(clamped(&voice("Choose a login for the installed Mac.", V_TITLE)).upcast());
+        rows.push(body_text("Keep it separate from your Apple Account and use a password you don\u{2019}t use anywhere else."));
+        rows.push(field("User name", &self.user).upcast());
+        let two = hbox(16);
+        let a = field("Password", &self.pass);
+        a.set_hexpand(true);
+        let b = field("Repeat password", &self.pass2);
+        b.set_hexpand(true);
+        two.append(&a);
+        two.append(&b);
+        rows.push(two.upcast());
+        self.problem.set_wrap(true);
+        self.problem.set_valign(gtk::Align::Start);
+        self.problem.set_size_request(-1, 22);
+        rows.push(self.problem.clone().upcast());
+        rows.push(hairline().upcast());
         let free = self.st.borrow().free;
         if !self.space_ok() {
             let have = free.map(size_text).unwrap_or_else(|| "an unknown amount".into());
-            b.append(&hazard(&[
-                sys("Not enough free space", 14.0, true).upcast_ref(),
-                voice(&format!("Building needs {} free on the disk that holds your Anathema folder. This PC has {have}.", size_text(MIN_FREE)), 18.0).upcast_ref(),
-            ]));
-            let again = btn("Check again", false);
-            again.set_halign(gtk::Align::Start);
-            let u = self.clone();
-            again.connect_clicked(move |_| {
-                u.refresh_space();
-                u.refresh();
-            });
-            b.append(&again);
+            rows.push(notice(true, &notice_text(None, &format!("The build needs {} free. You have {have}.", size_text(MIN_FREE))).iter().collect::<Vec<_>>()).upcast());
         } else if let Some(f) = free {
-            b.append(&sys_dim(&format!("Free space: {}. That is enough.", size_text(f)), 13.0));
+            rows.push(clamped(&voice2(&format!("You have {} free. The build needs about {}.", size_text(f), size_text(MIN_FREE)), V_SMALL)).upcast());
+        } else {
+            rows.push(sys_muted("Checking free space\u{2026}", SYS_LABEL).upcast());
         }
-        b
+        rows.push(clamped(&voice2("Most of it is the macOS download from Apple.", V_SMALL)).upcast());
+        self.page(rows)
     }
 
-    fn page_build(self: &Rc<Self>) -> gtk::Box {
-        let b = vbox(12);
+    fn page_build(self: &Rc<Self>) -> gtk::Widget {
         let run = self.st.borrow().run(false);
+        let mut rows: Vec<gtk::Widget> = Vec::new();
         match &run {
-            Run::Idle | Run::Running | Run::WaitingAdmin | Run::AdminRefused => {
-                b.append(&voice("Downloading macOS from Apple and building the stick. This takes a while and needs about 40 GB.", 19.0));
-                b.append(&voice2("You can leave this running. Keep this PC plugged in and awake.", 17.0));
+            Run::Failed(f) => {
+                rows.push(self.error_panel(f, |u| {
+                    u.st.borrow_mut().build = Some(Run::Idle);
+                    u.start_build();
+                }, None).upcast());
+                rows.push(self.build_act.root.clone().upcast());
             }
-            Run::Finished => b.append(&voice("The stick is built. Next you choose where to write it.", 19.0)),
-            Run::Failed(f) => b.append(&self.error_panel(f, |u| {
-                u.st.borrow_mut().build = Some(Run::Idle);
-                u.start_build();
-            })),
+            Run::Finished => {
+                let size = self.installer_size().map(size_text).unwrap_or_default();
+                let sizes = if size.is_empty() { String::new() } else { format!("{SEP}{size}") };
+                rows.push(voice(&format!("Installer ready{sizes}"), V_STATE).upcast());
+                rows.push(Bar::finished("Download and build progress").upcast());
+                rows.push(body_text("Next, choose the USB drive to write it to."));
+                rows.push(self.build_act.root.clone().upcast());
+                self.build_act.title.set_visible(false);
+                self.build_act.bar.area.set_visible(false);
+                self.build_act.ptext.set_visible(false);
+            }
+            _ => {
+                if self.build_act.st.borrow().title.is_none() {
+                    set_text(&self.build_act.title, "Getting ready\u{2026}", Face::Voice, V_STATE, false, INK);
+                    self.build_act.title.set_visible(true);
+                    self.build_act.bar.area.set_visible(true);
+                }
+                rows.push(self.build_act.root.clone().upcast());
+                rows.push(body_text("Keep this PC awake and plugged in. You can cancel and carry on later. Nothing is written to your USB drive during this step."));
+                rows.push(clamped(&voice_muted("The first download is about 19 GB. This can take a while.", V_SMALL)).upcast());
+            }
         }
-        b.append(&self.build_act.root);
-        b.set_margin_end(10);
-        let o = vbox(0);
-        o.append(&scroll(&b));
-        o
+        self.page(rows)
     }
 
-    fn page_stick(self: &Rc<Self>) -> gtk::Box {
-        let b = vbox(12);
-        b.append(&voice("Choose the USB stick to write. Only removable disks of 32 GB or more are listed. The disk this PC runs from is never listed.", 19.0));
-        let list = vbox(8);
-        list.set_margin_end(10);
-        let (loading, err, sel, show_fixed) = {
+    /// Every non-system drive, available ones first as radio cards, unavailable ones with the reason.
+    fn page_stick(self: &Rc<Self>, read_only: bool) -> gtk::Widget {
+        let (loading, err, sel, show_fixed, disks) = {
             let s = self.st.borrow();
-            (s.disks_loading, s.disks_error.clone(), s.selected.clone(), s.show_fixed)
+            (s.disks_loading, s.disks_error.clone(), s.selected.clone(), s.show_fixed, s.disks.clone())
         };
-        let offered = self.offered();
-        if loading && offered.is_empty() {
-            list.append(&sys("Looking for disks...", 15.0, false));
+        let image = self.installer_size();
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        if read_only {
+            rows.push(clamped(&voice("This is a read-only list. You\u{2019}ll choose the destination after the installer is ready.", V_TITLE)).upcast());
+        } else {
+            let what = match self.installer_size() {
+                Some(b) => format!("the {} installer", size_text(b)),
+                None => "the installer".into(),
+            };
+            rows.push(clamped(&voice(&format!("Choose the USB drive for {what}. Only removable drives of 32 GB or more can be chosen. Nothing is erased until you confirm."), V_TITLE)).upcast());
         }
-        if let Some(e) = &err {
-            list.append(&hazard(&[sys("The disks could not be listed.", 14.0, true).upcast_ref(), voice(e, 18.0).upcast_ref()]));
+        let mut list: Vec<Disk> = disks.into_iter().filter(|d| !d.system).collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        if loading && list.is_empty() {
+            rows.push(voice("Looking for USB drives\u{2026}", V_ITEM).upcast());
+            rows.push(Bar::new("Looking for USB drives").area.upcast());
         }
-        if !loading && offered.is_empty() && err.is_none() {
-            list.append(&hazard(&[sys("No suitable stick found", 14.0, true).upcast_ref(), voice("Plug in a USB stick of 32 GB or more, then press Refresh.", 18.0).upcast_ref()]));
+        if let Some(f) = &err {
+            rows.push(self.error_panel(f, |u| u.load_disks(), None).upcast());
         }
-        for d in &offered {
-            let selected = sel.as_ref() == Some(&d.id);
-            let row = hbox(12);
-            row.append(&radio(selected));
-            let info = vbox(3);
-            let top = hbox(10);
-            top.append(&sys(&d.name(), 16.0, true));
-            top.append(&sys(&size_text(d.size), 15.0, false));
-            top.append(&sys_dim(&format!("{}{}", d.bus.to_uppercase(), if d.removable { "" } else { ", fixed" }), 13.0));
-            info.append(&top);
-            info.append(&mono(&if d.volumes.is_empty() { "No volumes".to_string() } else { d.volumes.join(", ") }, 11.0));
-            row.append(&info);
-            let button = gtk::Button::new();
-            button.set_child(Some(&row));
-            button.add_css_class("diskrow");
-            if selected {
-                button.add_css_class("selected");
+        if !loading && list.is_empty() && err.is_none() {
+            rows.push(notice(false, &notice_text(None, "No USB drives found. Plug in a USB drive of 32 GB or more. This list updates by itself, or choose Rescan.").iter().collect::<Vec<_>>()).upcast());
+        }
+        let cards = vbox(8);
+        for d in &list {
+            let reason = unavailable_reason(d, show_fixed, if read_only { None } else { image });
+            let selected = !read_only && sel.as_ref() == Some(&d.id);
+            let vols = d.volume_names();
+            let mut meta = format!("{}{SEP}{}", size_text(d.size), d.location(show_fixed));
+            if !vols.is_empty() {
+                meta.push_str(SEP);
+                meta.push_str(&vols.join(", "));
             }
-            let (u, id) = (self.clone(), d.id.clone());
-            button.connect_clicked(move |_| {
-                u.st.borrow_mut().selected = Some(id.clone());
-                u.refresh();
-            });
-            list.append(&button);
+            let status = if reason.is_some() { "Unavailable" } else if read_only { "Eligible" } else if selected { "Selected" } else { "Select" };
+            let u = self.clone();
+            let id = d.id.clone();
+            let card = drive_card(
+                &CardInfo { name: &d.name(), meta: &meta, reason, selected, available: reason.is_none() && !read_only, status },
+                move || {
+                    u.st.borrow_mut().selected = Some(id.clone());
+                    u.refresh();
+                },
+            );
+            cards.append(&card);
         }
-        b.append(&scroll(&list));
-        let foot = hbox(14);
-        let fixed = checkbox(&text("Show fixed disks (advanced)", Face::Sys, 14.0, false, INK), show_fixed);
-        {
+        rows.push(cards.upcast());
+        rows.push(clamped(&voice_muted("This PC\u{2019}s own drives are hidden. The list updates when you plug a drive in or take it out.", V_SMALL)).upcast());
+        if !read_only {
+            let fixed = tick(&voice("Show internal drives (advanced)", V_BODY), show_fixed);
             let u = self.clone();
             fixed.connect_toggled(move |c| {
                 {
@@ -1529,122 +2200,129 @@ impl Ui {
                 }
                 u.refresh();
             });
+            rows.push(fixed.upcast());
         }
-        let sp = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        sp.set_hexpand(true);
-        let refresh = btn("Refresh", false);
-        let u = self.clone();
-        refresh.connect_clicked(move |_| u.load_disks());
-        foot.append(&fixed);
-        foot.append(&sp);
-        foot.append(&refresh);
-        b.append(&foot);
-        b
+        self.page(rows)
     }
 
-    fn page_confirm(self: &Rc<Self>) -> gtk::Box {
-        let b = vbox(12);
+    fn page_confirm(self: &Rc<Self>) -> gtk::Widget {
         let Some(d) = self.selected_disk() else {
-            b.append(&voice("No stick is chosen. Go back and choose one.", 20.0));
-            return b;
+            return self.page(vec![body_text("No USB drive is chosen. Go back and choose one.")]);
         };
-        let on_it = if d.volumes.is_empty() { "nothing we can read".to_string() } else { d.volumes.iter().map(|v| v.rsplit('/').next().unwrap_or(v).to_string()).collect::<Vec<_>>().join(", ") };
-        b.append(&hazard(&[
-            sys(&format!("This erases everything on {}.", d.name()), 17.0, true).upcast_ref(),
-            voice(&format!("{}. On it now: {}.", size_text(d.size), on_it), 18.0).upcast_ref(),
-        ]));
-        b.append(&details_box(&format!("Disk: {}\n{} {}", d.id, d.partitions, if d.partitions == 1 { "partition" } else { "partitions" })));
-        let tick = checkbox(&voice(ERASE_TICK, 19.0), self.st.borrow().backup);
+        let internal = !d.removable;
+        let on_it = if d.volumes.is_empty() { "nothing we can read".to_string() } else { d.volume_names().join(", ") };
+        let mut rows: Vec<gtk::Widget> = vec![
+            notice(true, &notice_text(None, "Warning. This erases the selected drive completely. Everything on it will be lost.").iter().collect::<Vec<_>>()).upcast(),
+            clamped(&voice(&d.name(), V_STATE)).upcast(),
+            sys(&format!("{}{SEP}{}", size_text(d.size), d.location(true)), SYS_BODY, true).upcast(),
+            clamped(&voice2(&format!("On it now: {on_it}."), V_SMALL)).upcast(),
+        ];
+        if internal {
+            rows.push(notice(true, &notice_text(None, "This is a drive inside a computer, not a USB drive. Check that it is the right one.").iter().collect::<Vec<_>>()).upcast());
+        }
+        rows.push(hairline().upcast());
+        let t = tick(&voice("Writing erases the drive I choose. All files, other systems and partitions on it will be permanently lost. I have a backup.", V_BODY), self.st.borrow().backup);
         {
             let u = self.clone();
-            tick.connect_toggled(move |c| {
+            t.connect_toggled(move |c| {
                 u.st.borrow_mut().backup = c.is_active();
                 u.refresh_nav();
             });
         }
-        b.append(&tick);
-        b.append(&voice(&format!("Type {} to confirm that {} ({}) will be erased:", d.name(), d.name(), size_text(d.size)), 19.0));
-        b.append(&field("Type the name here", &self.typed));
-        b
+        rows.push(t.upcast());
+        let prompt = format!("Type {} to confirm you want to erase this {} drive.", d.name(), size_text(d.size));
+        rows.push(clamped(&voice2(&prompt, V_BODY)).upcast());
+        self.typed.unparent();
+        name_it(&self.typed, &prompt);
+        rows.push(self.typed.clone().upcast());
+        rows.push(clamped(&voice_muted("Type it exactly, including capitals and spaces.", V_SMALL)).upcast());
+        rows.push(clamped(&voice_muted("Your system will ask you to approve this. You can\u{2019}t cancel once writing starts.", V_SMALL)).upcast());
+        self.page(rows)
     }
 
-    fn page_write(self: &Rc<Self>) -> gtk::Box {
-        let b = vbox(12);
+    fn page_write(self: &Rc<Self>) -> gtk::Widget {
         let run = self.st.borrow().run(true);
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        if let Some(d) = self.selected_disk() {
+            rows.push(sys(&format!("{}{SEP}{}", d.name(), d.location(true)), SYS_BODY, true).upcast());
+        }
+        let warning = notice(true, &notice_text(None, "Keep the USB drive connected and the PC awake until checking finishes. You can\u{2019}t cancel a write once it has started.").iter().collect::<Vec<_>>());
         match &run {
-            Run::WaitingAdmin => {
-                b.append(&sys("Waiting for administrator access...", 15.0, true));
-                b.append(&voice("Your system asks for your password so the stick can be written. Only the write is given those rights.", 19.0));
+            Run::WaitingAdmin | Run::Idle => {
+                rows.push(voice("Waiting for administrator access\u{2026}", V_STATE).upcast());
+                rows.push(body_text("Linux asks for your approval so the USB drive can be written. Only the write is given that access."));
+                rows.push(warning.upcast());
             }
-            Run::Running => b.append(&hazard(&[sys("Do not unplug the stick or quit the app.", 14.0, true).upcast_ref(), voice("The write cannot be cancelled once it has started.", 18.0).upcast_ref()])),
+            Run::Running | Run::Finished => {
+                rows.push(self.write_act.root.clone().upcast());
+                rows.push(warning.upcast());
+            }
             Run::AdminRefused => {
                 let f = failures::failure("admin", "", "", None, "");
-                b.append(&self.error_panel(&f, |u| u.start_write()));
+                rows.push(self.error_panel(&f, |u| u.start_write(), None).upcast());
             }
-            Run::Failed(f) => b.append(&self.error_panel(f, |u| u.start_write())),
-            Run::Finished => b.append(&voice("The stick is written and checked. You can unplug it once you have read the next steps.", 20.0)),
-            Run::Idle => {}
+            Run::Failed(f) => {
+                rows.push(self.error_panel(f, |u| u.start_write(), Some(("Choose another USB drive", Box::new(|u| {
+                    u.st.borrow_mut().write = None;
+                    u.write_act.reset();
+                    u.go(STICK);
+                })))).upcast());
+                rows.push(body_text("If writing had started, the drive may be incomplete. Unplug it, plug it back in and confirm again before trying again."));
+                rows.push(self.write_act.root.clone().upcast());
+            }
         }
-        b.append(&self.write_act.root);
-        b.set_margin_end(10);
-        let o = vbox(0);
-        o.append(&scroll(&b));
-        o
+        self.page(rows)
     }
 
-    fn page_done(self: &Rc<Self>) -> gtk::Box {
+    fn page_done(self: &Rc<Self>) -> gtk::Widget {
         let s = self.st.borrow();
-        let col = vbox(12);
-        col.append(&sys("Next steps", 14.0, true));
+        let name = self.selected_name_for_done(&s);
+        let mut rows: Vec<gtk::Widget> = vec![
+            clamped(&voice(&format!("{name} is written and checked."), V_STATE)).upcast(),
+            clamped(&voice2(&format!("You can unplug it now. Use your PC\u{2019}s boot menu to start from it. Your login on the new system is \u{201C}{}\u{201D}.", self.user.text()), V_TITLE)).upcast(),
+            hairline().upcast(),
+        ];
         let steps = if s.next_steps.is_empty() {
             let storage_unsupported = s.checks.iter().any(|c| c.get("item").and_then(|v| v.as_str()) == Some("storage") && c.get("status").and_then(|v| v.as_str()) == Some("unsupported"));
             fallback_steps(storage_unsupported)
         } else {
             s.next_steps.clone()
         };
-        let list = vbox(10);
-        for (i, t) in steps.iter().enumerate() {
-            let row = hbox(12);
-            let num = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            num.add_css_class("num");
-            num.set_valign(gtk::Align::Start);
-            let n = text(&(i + 1).to_string(), Face::Sys, 15.0, true, INK);
-            n.set_halign(gtk::Align::Center);
-            n.set_valign(gtk::Align::Center);
-            n.set_vexpand(true);
-            num.append(&n);
-            row.append(&num);
-            let l = voice(t, 20.0);
-            l.set_hexpand(true);
-            row.append(&l);
-            list.append(&row);
-        }
-        col.append(&list);
-        let row = hbox(12);
-        let rep = btn("Make a report", false);
-        rep.set_sensitive(!s.report_running);
+        rows.push(numbered_steps(&steps).upcast());
+        rows.push(notice(false, &notice_text(None, "The drive was checked, but we haven\u{2019}t tested booting on your hardware yet.").iter().collect::<Vec<_>>()).upcast());
+        let rep = hbox(12);
+        let b = btn("Make a report", Kind::Plain);
+        b.set_sensitive(!s.report_running);
         let u = self.clone();
-        rep.connect_clicked(move |_| u.make_report());
-        row.append(&rep);
-        if let Some(p) = &s.report_path {
-            let l = mono(p, 10.0);
+        b.connect_clicked(move |_| u.make_report());
+        rep.append(&b);
+        if let Some(p) = s.report_path.clone() {
+            let l = mono(&p);
             l.set_wrap(false);
             l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             l.set_valign(gtk::Align::Center);
-            row.append(&l);
+            l.set_hexpand(true);
+            l.set_max_width_chars(48);
+            rep.append(&l);
+            let show = link("Show in Files");
+            let u = self.clone();
+            show.connect_clicked(move |_| u.show_in_files(&p));
+            rep.append(&show);
         } else if s.report_running {
-            let l = sys_dim("Making the report...", 13.0);
+            let l = sys_muted("Making the report\u{2026}", SYS_LABEL);
             l.set_valign(gtk::Align::Center);
-            row.append(&l);
+            rep.append(&l);
         }
-        col.append(&row);
-        if let Some(e) = &s.report_error {
-            col.append(&text(e, Face::Sys, 13.0, false, BLADE));
+        rows.push(rep.upcast());
+        if let Some(f) = s.report_error.clone() {
+            drop(s);
+            rows.push(self.error_panel(&f, |u| u.make_report(), None).upcast());
         }
-        col.set_margin_end(10);
-        let b = vbox(0);
-        b.append(&scroll(&col));
-        b
+        self.page(rows)
+    }
+
+    fn selected_name_for_done(&self, s: &State) -> String {
+        s.selected.as_ref().and_then(|id| s.disks.iter().find(|d| &d.id == id)).map(|d| d.name()).unwrap_or_else(|| "The USB drive".into())
     }
 
     // ------------------------------------------------------------ for --shots
@@ -1653,8 +2331,21 @@ impl Ui {
         &self.win
     }
 
+    pub fn open_dialog(&self) -> Option<gtk::Window> {
+        self.dialog.borrow().clone()
+    }
+
+    pub fn close_dialog(&self) {
+        let d = self.dialog.borrow_mut().take();
+        if let Some(d) = d {
+            d.close();
+        }
+        self.scrim.set_visible(false);
+    }
+
     /// A fresh run: all state and fields cleared, as if the app had just started.
     pub fn shots_reset(self: &Rc<Self>) {
+        self.close_dialog();
         self.gen.set(self.gen.get() + 1);
         *self.st.borrow_mut() = State::default();
         *self.upd.borrow_mut() = Upd::default();
@@ -1663,8 +2354,12 @@ impl Ui {
         self.typed.set_text("");
         self.pass.set_text("");
         self.pass2.set_text("");
+        for t in &self.touched {
+            t.set(false);
+        }
         self.build_act.reset();
         self.write_act.reset();
+        self.last_screen.set(None);
         self.go(WELCOME);
     }
 
@@ -1672,6 +2367,18 @@ impl Ui {
         self.user.set_text("aiyan");
         self.pass.set_text("hunter22");
         self.pass2.set_text("hunter22");
+    }
+
+    /// Fields as typed, with the problems shown at once.
+    pub fn shots_account_text(self: &Rc<Self>, user: &str, p1: &str, p2: &str) {
+        self.user.set_text(user);
+        self.pass.set_text(p1);
+        self.pass2.set_text(p2);
+        for t in &self.touched {
+            t.set(true);
+        }
+        self.show_problem();
+        self.refresh_nav();
     }
 
     pub fn shots_pick_disk(&self) {
@@ -1694,8 +2401,158 @@ impl Ui {
         self.st.borrow_mut().write = Some(Run::Finished);
     }
 
+    /// Direct state for the pictures: `f` edits the state, then the screen is shown.
+    pub fn shots_state(self: &Rc<Self>, screen: usize, f: impl FnOnce(&mut StateHandle)) {
+        {
+            let mut s = self.st.borrow_mut();
+            let mut h = StateHandle { s: &mut s };
+            f(&mut h);
+        }
+        self.go(screen);
+    }
+
+    pub fn shots_build_events(&self, w: bool, events: &[Value]) {
+        let a = if w { &self.write_act } else { &self.build_act };
+        for e in events {
+            a.apply(e);
+        }
+    }
+
+    pub fn shots_build_finish(&self, w: bool) {
+        (if w { &self.write_act } else { &self.build_act }).finish();
+    }
+
+    pub fn shots_set_failed(&self, w: bool) {
+        (if w { &self.write_act } else { &self.build_act }).set_failed(true);
+    }
+
+    pub fn shots_open_dialog(self: &Rc<Self>, which: &str) {
+        match which {
+            "limits" => self.dlg_limits(),
+            "hardware" => self.dlg_hardware(),
+            "stop" => self.dlg_stop_build(),
+            _ => self.dlg_keep_writing(),
+        }
+    }
+
+    pub fn shots_drives_view(self: &Rc<Self>) {
+        self.open_drives_view();
+    }
+
+    pub fn shots_disk_name(&self, id: &str) -> Option<String> {
+        crate::mock::disks_json().iter().filter_map(Disk::from_event).find(|d| d.id == id).map(|d| d.name())
+    }
+
+    pub fn shots_type(&self, s: &str) {
+        self.typed.set_text(s);
+    }
+
+    pub fn shots_focus(&self, w: &str) {
+        self.win.set_focus_visible(true);
+        let target = match w {
+            "next" => Some(self.next.clone().upcast::<gtk::Widget>()),
+            "back" => Some(self.back.clone().upcast()),
+            "user" => Some(self.user.clone().upcast()),
+            _ => None,
+        };
+        if let Some(t) = target {
+            t.grab_focus();
+        }
+    }
+
+    pub fn shots_focus_first_card_or_link(&self) {
+        self.win.set_focus_visible(true);
+        let mut c = self.body.first_child();
+        // walk to the first focusable descendant (the first card or the first tick)
+        fn find(w: &gtk::Widget) -> Option<gtk::Widget> {
+            if w.is_focusable() && w.is_visible() && w.is::<gtk::Button>() || w.is::<gtk::CheckButton>() {
+                return Some(w.clone());
+            }
+            let mut ch = w.first_child();
+            while let Some(x) = ch {
+                if let Some(f) = find(&x) {
+                    return Some(f);
+                }
+                ch = x.next_sibling();
+            }
+            None
+        }
+        while let Some(w) = c {
+            if let Some(f) = find(&w) {
+                f.grab_focus();
+                return;
+            }
+            c = w.next_sibling();
+        }
+    }
+
     pub fn delay(f: impl FnOnce() + 'static, ms: u64) {
         glib::timeout_add_local_once(Duration::from_millis(ms), f);
+    }
+}
+
+/// What the picture code may change in the state.
+pub struct StateHandle<'a> {
+    s: &'a mut State,
+}
+
+impl StateHandle<'_> {
+    pub fn check_reading(&mut self) {
+        self.s.check_started = true;
+        self.s.check_running = true;
+        self.s.checks.clear();
+    }
+    pub fn check_empty(&mut self) {
+        self.s.check_started = true;
+        self.s.check_running = false;
+        self.s.checks.clear();
+    }
+    pub fn check_error(&mut self) {
+        self.s.check_started = true;
+        self.s.check_running = false;
+        self.s.check_error = Some(failures::failure("failed", "the hardware read stopped", "", Some(1), ""));
+    }
+    pub fn license_loading(&mut self) {
+        self.s.license = Some(Lic::Loading);
+    }
+    pub fn build_running(&mut self) {
+        self.s.build = Some(Run::Running);
+    }
+    pub fn build_finished(&mut self) {
+        self.s.build = Some(Run::Finished);
+    }
+    pub fn build_failed(&mut self, code: &str) {
+        self.s.build = Some(Run::Failed(failures::failure(code, "step root: the dyld cache has an unexpected layout", "", Some(1), "")));
+    }
+    pub fn disks_loading(&mut self) {
+        self.s.disks_loading = true;
+    }
+    pub fn show_fixed(&mut self, on: bool) {
+        self.s.show_fixed = on;
+    }
+    pub fn disks(&mut self, v: Vec<Value>, select: Option<&str>) {
+        self.s.disks = v.iter().filter_map(Disk::from_event).collect();
+        self.s.selected = select.map(String::from);
+    }
+    pub fn backup(&mut self, on: bool) {
+        self.s.backup = on;
+    }
+    pub fn write(&mut self, w: u8, code: &str) {
+        self.s.write = Some(match w {
+            0 => Run::WaitingAdmin,
+            1 => Run::Running,
+            2 => Run::AdminRefused,
+            3 => Run::Failed(failures::failure(code, "writing at byte 18253611008: Input/output error", "", Some(1), "")),
+            _ => Run::Finished,
+        });
+    }
+    pub fn report(&mut self, path: Option<&str>, running: bool, failed: bool) {
+        self.s.report_path = path.map(String::from);
+        self.s.report_running = running;
+        self.s.report_error = failed.then(|| failures::failure("failed", "the report could not be written", "", Some(1), ""));
+    }
+    pub fn skip_check(&mut self, on: bool) {
+        self.s.skip_check = on;
     }
 }
 
@@ -1714,18 +2571,50 @@ fn part_title(item: &str) -> &'static str {
     }
 }
 
-/// Used when the core sends no `next` event.
+/// Used when the core sends no `next` event (DESIGN.md 7.5).
 fn fallback_steps(storage_unsupported: bool) -> Vec<String> {
     let sata = if storage_unsupported {
-        "Switch the SATA mode to AHCI. This PC's storage controller is not supported in its current mode."
+        "Switch the SATA mode to AHCI. This PC\u{2019}s storage controller isn\u{2019}t supported in its current mode."
     } else {
         "SATA mode: AHCI. Intel RAID mode works as it is."
     };
     vec![
         "Restart the PC and open the firmware setup (Del or F2). Set UEFI boot, Secure Boot off and CSM off.".into(),
         sata.into(),
-        "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the stick.".into(),
-        "If it fails: plug the stick back into this computer, make the report here, and post the zip in #hardware-reports on the Discord.".into(),
-        "The install onto the internal disk happens from the booted stick, not in this app.".into(),
+        "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.".into(),
+        "If it fails: plug the USB drive back into this computer, make the report here, and post the zip in #hardware-reports on the Discord.".into(),
+        "The install onto the internal drive happens from the booted USB drive, not in this app.".into(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disk(removable: bool, size: u64) -> Disk {
+        Disk { id: "sdx".into(), model: "X".into(), size, bus: "usb".into(), removable, system: false, volumes: vec![], partitions: 0 }
+    }
+
+    #[test]
+    fn reasons_follow_the_design() {
+        assert_eq!(unavailable_reason(&disk(false, 1_000_000_000_000), false, None), Some("This isn\u{2019}t a removable USB drive."));
+        assert_eq!(unavailable_reason(&disk(false, 1_000_000_000_000), true, None), None);
+        assert_eq!(unavailable_reason(&disk(true, 8_000_000_000), false, None), Some("Use a drive of 32 GB or larger."));
+        assert_eq!(unavailable_reason(&disk(true, 31_000_000_000), false, Some(32_000_000_000)), Some("The installer is larger than this drive."));
+        assert_eq!(unavailable_reason(&disk(true, 61_000_000_000), false, Some(30_000_000_000)), None);
+    }
+
+    #[test]
+    fn sizes_are_decimal_with_one_decimal() {
+        assert_eq!(size_text(31_900_000_000), "31.9 GB");
+        assert_eq!(size_text(32_000_000_000), "32 GB");
+    }
+
+    #[test]
+    fn the_design_strings_are_typographic() {
+        for s in STATEMENTS.iter().chain(TITLES.iter()) {
+            assert!(!s.contains('\''), "{s}");
+        }
+        assert!(TITLES.iter().all(|t| !t.to_lowercase().contains("stick")));
+    }
 }

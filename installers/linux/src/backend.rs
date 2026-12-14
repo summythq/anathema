@@ -95,6 +95,14 @@ fn core_binary() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("anathema-core"))).unwrap_or_else(|| PathBuf::from("anathema-core"))
 }
 
+/// Whether the shipped `anathema-core` (the writer) is in the app. A mock run always has it, except the `core-missing` scenario.
+pub fn core_present(mock: bool) -> bool {
+    if mock {
+        return crate::mock::scenario() != "core-missing";
+    }
+    core_binary().is_file()
+}
+
 fn is_root() -> bool {
     Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
 }
@@ -133,7 +141,7 @@ fn write_stick(disk: &str, allow_fixed: bool, dirs: &Dirs, tx: &Sender<Msg>) -> 
         Ok(s) if s.success() => Outcome { code: 0, detail: String::new() },
         // pkexec: 126 = the user dismissed the prompt, 127 = not authorized
         Ok(s) if matches!(s.code(), Some(126) | Some(127)) => {
-            send(tx, serde_json::json!({"event": "error", "code": "admin", "text": "Administrator access is needed to write the stick", "hint": "approve the prompt and retry"}));
+            send(tx, serde_json::json!({"event": "error", "code": "admin", "text": "Administrator access is needed to write the USB drive", "hint": "approve the prompt and retry"}));
             Outcome { code: s.code().unwrap_or(1), detail: String::new() }
         }
         Ok(s) => Outcome { code: s.code().unwrap_or(1), detail: tail.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n") },

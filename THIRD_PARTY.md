@@ -13,3 +13,16 @@ Changes from the release: only `include/platform/acmacosx.h` is replaced, with a
 kernel. The compiler, tools, debugger, disassembler and `resources/rsdump.c` are not included.
 
 The binary built from it must be distributed with the notice and disclaimer in `acpica/LICENSE.BSD-3-Clause`.
+
+## Installer fonts
+
+The installer apps (`installers/linux/fonts/`) ship three typefaces, each under the SIL Open Font License 1.1 with its
+licence text beside the font file:
+
+- EB Garamond, Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12),
+  `OFL-eb-garamond.txt`. `EBGaramondCond.ttf` is the same outlines scaled to 80 percent in width and renamed
+  "EB Garamond Cond", as the licence requires for a modified version.
+- Pixelify Sans, Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans),
+  `OFL-pixelify-sans.txt`.
+- Martian Mono, Copyright 2020 The Martian Mono Project Authors (https://github.com/evilmartians/mono),
+  `OFL-martian-mono.txt`.

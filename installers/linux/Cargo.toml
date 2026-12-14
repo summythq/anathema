@@ -14,7 +14,7 @@ name = "anathema-installer"
 path = "src/main.rs"
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.9", features = ["v4_10"] }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
 anathema-core = { path = "../../crates/anathema-core" }
 anathema-hwdb = { git = "https://github.com/summythq/anathema-hwdb", branch = "agent/hwdb-rust" }
 pangocairo = "0.20"

@@ -6,7 +6,7 @@ use std::time::Instant;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     TryAgain,
-    ChooseStick,
+    ChooseDrive,
     GoBack,
 }
 
@@ -14,7 +14,7 @@ impl Act {
     pub fn label(self) -> &'static str {
         match self {
             Act::TryAgain => "Try again",
-            Act::ChooseStick => "Choose another stick",
+            Act::ChooseDrive => "Choose another USB drive",
             Act::GoBack => "Go back",
         }
     }
@@ -34,23 +34,30 @@ impl UserFail {
     }
 }
 
-const FALLBACK: (&str, &str, Act) = ("Something went wrong.", "Try again. If it keeps happening, make a report on the last screen.", Act::TryAgain);
+const FALLBACK: (&str, &str, Act) = (
+    "Something went wrong.",
+    "Try again. If it keeps happening, copy the details below and ask on the Anathema Discord.",
+    Act::TryAgain,
+);
 
-/// Every error code the core sends.
+/// Every error code the core sends, and the ones the app raises itself (DESIGN.md 7.1).
 fn entry(code: &str) -> Option<(&'static str, &'static str, Act)> {
     Some(match code {
-        "license" => ("Apple's license could not be checked.", "Check your internet connection, then try again.", Act::TryAgain),
-        "space" => ("There is not enough free space on this PC.", "Free up some space, then come back to this step.", Act::GoBack),
+        "license" => ("Apple\u{2019}s license couldn\u{2019}t be checked.", "Check your internet connection, then try again.", Act::TryAgain),
+        "network" => ("You appear to be offline.", "Connect to the internet, then try again.", Act::TryAgain),
+        "timeout" => ("This step is taking too long.", "Check your connection, then try again.", Act::TryAgain),
+        "space" => ("There isn\u{2019}t enough free space.", "Free up some space, then come back to this step.", Act::GoBack),
         "assets" => ("This app is missing some files it needs.", "Download the installer again.", Act::GoBack),
-        "fetch" => ("macOS could not be downloaded from Apple.", "Check your internet connection, then try again.", Act::TryAgain),
-        "args" => ("The app asked for something it could not do.", "Try again. If it keeps happening, download the installer again.", Act::TryAgain),
-        "platform" => ("This PC cannot do this step.", "Go back and check your choices.", Act::GoBack),
-        "confirm" => ("The safety check did not pass, so nothing was written.", "Go back and confirm the stick again.", Act::GoBack),
-        "disk" => ("That disk could not be used.", "Choose another stick.", Act::ChooseStick),
-        "system-disk" => ("That is the disk this PC runs from.", "Choose another stick. Nothing was written.", Act::ChooseStick),
-        "fixed-disk" => ("That disk is built into a computer, not a removable stick.", "Choose another stick. Nothing was written.", Act::ChooseStick),
-        "too-small" => ("That stick is too small.", "Choose a stick of 32 GB or more. Nothing was written.", Act::ChooseStick),
-        "admin" => ("Administrator access is needed to write the stick.", "Nothing was written. Try again and approve the prompt when your system asks.", Act::TryAgain),
+        "fetch" => ("macOS couldn\u{2019}t be downloaded from Apple.", "Check your internet connection, then try again. What was already downloaded is kept.", Act::TryAgain),
+        "args" => ("The app asked for something it couldn\u{2019}t do.", "Try again. If it keeps happening, download the installer again.", Act::TryAgain),
+        "platform" => ("This PC can\u{2019}t do this step.", "Go back and check your choices.", Act::GoBack),
+        "confirm" => ("The safety check didn\u{2019}t pass, so nothing was written.", "Go back and confirm the USB drive again.", Act::GoBack),
+        "disk" => ("That drive couldn\u{2019}t be used.", "Choose another USB drive.", Act::ChooseDrive),
+        "system-disk" => ("That is the drive this PC runs from.", "Choose another USB drive. Nothing was written.", Act::ChooseDrive),
+        "fixed-disk" => ("That drive is built into a computer, not a removable USB drive.", "Choose another USB drive. Nothing was written.", Act::ChooseDrive),
+        "too-small" => ("That USB drive is too small.", "Choose a drive of 32 GB or more. Nothing was written.", Act::ChooseDrive),
+        "drive-gone" => ("The USB drive was removed or changed.", "Nothing was written. Choose the drive again.", Act::ChooseDrive),
+        "admin" => ("Administrator access is needed to write the USB drive.", "Nothing was written. Try again and approve the prompt when Linux asks.", Act::TryAgain),
         "failed" => ("It stopped before it finished.", "Try again. It picks up where it stopped.", Act::TryAgain),
         _ => return None,
     })
@@ -74,11 +81,11 @@ pub fn failure(code: &str, text: &str, hint: &str, exit: Option<i32>, tail: &str
     UserFail { message: message.into(), todo: todo.into(), action, details: lines.join("\n") }
 }
 
-/// Plain names for the core's step ids. Unknown ids keep the core's own title.
-pub fn step_title(id: &str, core: &str) -> String {
+/// Plain names for the core's step ids (DESIGN.md 7.2). An unknown id is `Working\u{2026}`, never the core's own text.
+pub fn step_title(id: &str) -> String {
     match id {
-        "catalog" => "Looking for macOS on Apple's servers\u{2026}",
-        "license" => "Checking Apple's license\u{2026}",
+        "catalog" => "Looking for macOS on Apple\u{2019}s servers\u{2026}",
+        "license" => "Checking Apple\u{2019}s license\u{2026}",
         "download" => "Downloading macOS from Apple\u{2026}",
         "checksum" => "Checking the download\u{2026}",
         "extract" => "Unpacking macOS\u{2026}",
@@ -87,9 +94,10 @@ pub fn step_title(id: &str, core: &str) -> String {
         "apfs" => "Writing the macOS volume\u{2026}",
         "kernel" => "Preparing the startup files\u{2026}",
         "esp" => "Setting up the boot partition\u{2026}",
-        "write" => "Writing the stick\u{2026}",
-        "verify" => "Reading the stick back\u{2026}",
-        _ => return core.to_string(),
+        "validate" => "Checking the installer\u{2026}",
+        "write" => "Writing the USB drive\u{2026}",
+        "verify" => "Reading the USB drive back\u{2026}",
+        _ => "Working\u{2026}",
     }
     .to_string()
 }
@@ -114,7 +122,8 @@ impl Eta {
         self.samples.retain(|(s, _)| t - s <= 30.0);
     }
 
-    /// "about N minutes left", or None until ten seconds of data and the guess is sensible.
+    /// "about N minutes left", or None until ten seconds of data and the guess is sensible (the caller then says
+    /// "Estimating the time\u{2026}").
     pub fn text(&self) -> Option<String> {
         self.text_at(self.start?.elapsed().as_secs_f64())
     }
@@ -140,12 +149,23 @@ mod tests {
 
     #[test]
     fn every_core_code_has_words_and_a_button() {
-        for c in ["license", "space", "assets", "fetch", "args", "platform", "confirm", "disk", "system-disk", "fixed-disk", "too-small", "admin", "failed"] {
+        for c in ["license", "network", "timeout", "space", "assets", "fetch", "args", "platform", "confirm", "disk", "system-disk", "fixed-disk", "too-small", "drive-gone", "admin", "failed"] {
             let f = failure(c, "raw text", "", Some(1), "");
             assert_ne!(f.message, FALLBACK.0, "{c}");
             assert!(f.details.contains("raw text") && f.details.contains(c));
         }
         assert_eq!(failure("nope", "x", "", None, "").message, FALLBACK.0);
+    }
+
+    #[test]
+    fn no_message_has_developer_words() {
+        for c in ["license", "network", "timeout", "space", "assets", "fetch", "args", "platform", "confirm", "disk", "system-disk", "fixed-disk", "too-small", "drive-gone", "admin", "failed", ""] {
+            let f = failure(c, "x", "", None, "");
+            for w in ["stick", "disk", "exception", "stderr", "stdin", "timeout", "exit code"] {
+                assert!(!f.message.to_lowercase().contains(w) && !f.todo.to_lowercase().replace("chosen", "").contains(w), "{c}: {w}");
+            }
+        }
+        assert_eq!(step_title("nope"), "Working\u{2026}");
     }
 
     #[test]

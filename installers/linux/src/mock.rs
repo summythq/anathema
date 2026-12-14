@@ -10,7 +10,7 @@ const LICENSE: &str = include_str!("../../../apps/shared/mock/license.txt");
 const LIMITATIONS: &str = include_str!("../../../apps/shared/mock/limitations.json");
 
 /// ANATHEMA_MOCK_SCENARIO, as in apps/shared/mock/anathema-core: ok, no-disks, bad-hardware, fetch-network, space,
-/// build-error, write-error, admin.
+/// build-error, write-error, admin, no-drives (only the system disk), core-missing.
 pub fn scenario() -> String {
     std::env::var("ANATHEMA_MOCK_SCENARIO").unwrap_or_else(|_| "ok".into())
 }
@@ -89,10 +89,11 @@ pub fn limitations() -> Vec<String> {
 
 pub fn next_steps() -> Vec<String> {
     vec![
-        "Restart the PC and open its firmware setup (Del or F2). Set UEFI boot, Secure Boot off, CSM off.".into(),
-        "SATA mode: AHCI, except Intel RAID mode, which works as it is.".into(),
-        "Open the boot menu (F12 Dell/Lenovo, F11 MSI/ASRock, F8 ASUS, F9 HP) and pick the stick.".into(),
-        "If it fails, plug the stick back into this computer, make the report, and post the zip in #hardware-reports on the Discord.".into(),
+        "Restart the PC and open the firmware setup (Del or F2). Set UEFI boot, Secure Boot off and CSM off.".into(),
+        "SATA mode: AHCI. Intel RAID mode works as it is.".into(),
+        "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.".into(),
+        "If it fails: plug the USB drive back into this computer, make the report here, and post the zip in #hardware-reports on the Discord.".into(),
+        "The install onto the internal drive happens from the booted USB drive, not in this app.".into(),
     ]
 }
 
@@ -113,7 +114,7 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
             pause(0.2);
             for (i, v) in disks_json().into_iter().enumerate() {
                 // no-disks: only the system disk and a fixed one, nothing a stick could be
-                if scenario() == "no-disks" && i >= 2 {
+                if (scenario() == "no-disks" && i >= 2) || (scenario() == "no-drives" && i >= 1) {
                     break;
                 }
                 ev(tx, v);
@@ -178,16 +179,16 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
                 error(tx, "admin", &format!("cannot open /dev/{disk}: Permission denied"), "writing a disk needs administrator rights");
                 return Outcome { code: 1, detail: String::new() };
             }
-            ev(tx, json!({"event": "step", "id": "write", "title": "Writing the stick"}));
+            ev(tx, json!({"event": "step", "id": "write", "title": "Writing the USB drive"}));
             if scenario() == "write-error" {
                 progress_to(tx, 30_279_000_000, "bytes", 2.5, 0.6);
                 error(tx, "failed", "writing at byte 18253611008: Input/output error", "");
                 return Outcome { code: 1, detail: String::new() };
             }
             progress(tx, 30_279_000_000, "bytes", 2.5);
-            ev(tx, json!({"event": "step", "id": "verify", "title": "Reading the stick back"}));
+            ev(tx, json!({"event": "step", "id": "verify", "title": "Reading the USB drive back"}));
             progress(tx, 30_279_000_000, "bytes", 2.0);
-            ev(tx, json!({"event": "log", "level": "info", "text": format!("stick {disk} written and verified")}));
+            ev(tx, json!({"event": "log", "level": "info", "text": format!("USB drive {disk} written and verified")}));
             ev(tx, json!({"event": "next", "steps": next_steps()}));
             ok
         }
