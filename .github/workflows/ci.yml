@@ -175,10 +175,12 @@ jobs:
           path: package
       - shell: bash
         run: |
-          git -C bridge-source apply --ignore-space-change "$PWD/tools/m27/r273/beta1/bridge.patch"
+          # CRLF checkout corrupts blank context lines. Read the LF patch from Git.
+          git show HEAD:tools/m27/r273/beta1/bridge.patch | git -C bridge-source apply -
           package="$PWD/package"
           cd bridge-source/installers/windows/Bridge
-          bash -n src/wsl.sh
+          # Match the bridge's script.replace('\r', "") before passing it to Bash.
+          tr -d '\r' < src/wsl.sh | bash -n
           # With a Windows path, sha256sum can prefix the digest with a backslash.
           export BOOTLOG_ADDON_SHA256=$(sha256sum < "$package/bootlog-beta1.tar" | cut -d' ' -f1)
           [[ $BOOTLOG_ADDON_SHA256 =~ ^[a-f0-9]{64}$ ]]
