@@ -2,10 +2,49 @@
 mod collect;
 #[cfg(any(target_os = "macos", test))]
 mod device;
+mod esp;
 mod gpt;
 
 use std::fs::File;
 use std::io::{self, Write};
+
+fn export_disk(mut disk: File, out: &std::path::Path) -> io::Result<()> {
+    let layout = gpt::layout(&mut disk)?;
+    let mut reports = Vec::new();
+    if let Some(region) = layout.esp {
+        match esp::reports(&mut disk, region) {
+            Ok(files) => reports = files,
+            Err(e) => eprintln!("Skipping EFI reports: {e}"),
+        }
+    }
+    if let Some(region) = layout.log {
+        match gpt::snapshot(&mut disk, region) {
+            Ok(Some(s)) => {
+                eprintln!("Found userspace save {}", s.sequence);
+                reports.push(("bootlog.txt", s.data));
+            }
+            Ok(None) => eprintln!("No complete userspace snapshot"),
+            Err(e) => eprintln!("Skipping userspace snapshot: {e}"),
+        }
+    }
+    if reports.is_empty() {
+        return Err(io::Error::other("no boot reports found"));
+    }
+    // Never merge runs or overwrite a previous export. Restrict private logs
+    // to the current user where Unix directory permissions are available.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(out)?;
+    #[cfg(not(unix))]
+    std::fs::create_dir(out)?;
+    for (name, data) in reports {
+        let mut file = File::create_new(out.join(name))?;
+        file.write_all(&data)?;
+        file.sync_all()?;
+        eprintln!("Exported {name} ({} bytes)", data.len());
+    }
+    eprintln!("Reports can span different boots. Review private logs before sharing.");
+    Ok(())
+}
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
@@ -13,14 +52,18 @@ fn main() -> io::Result<()> {
         args.next().as_deref().and_then(|s| s.to_str()),
         args.next(),
         args.next(),
+        args.next(),
     ) {
         #[cfg(target_os = "macos")]
-        (Some("record"), None, None) => {
+        (Some("record"), None, None, None) => {
             let mut file = device::open()?;
             anathema_bootlog::latest(&mut file)?;
             collect::run(&mut file)
         }
-        (Some(mode @ ("recover" | "recover-disk")), Some(path), None) => {
+        (Some("export-disk"), Some(path), Some(dir), None) => {
+            export_disk(File::open(path)?, std::path::Path::new(&dir))
+        }
+        (Some(mode @ ("recover" | "recover-disk")), Some(path), None, None) => {
             let mut file = File::open(path)?;
             let snapshot = if mode == "recover-disk" {
                 gpt::recover(&mut file)?
@@ -40,7 +83,7 @@ fn main() -> io::Result<()> {
             io::stdout().lock().write_all(&snapshot.data)
         }
         _ => Err(io::Error::other(
-            "usage: anathema-bootlog recover PARTITION | recover-disk GPT_DISK",
+            "usage: anathema-bootlog recover PARTITION | recover-disk GPT_DISK | export-disk GPT_DISK NEW_DIR",
         )),
     }
 }
