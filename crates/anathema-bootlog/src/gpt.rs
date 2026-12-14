@@ -24,6 +24,10 @@ fn invalid() -> io::Error {
 }
 
 pub fn layout(disk: &mut (impl Read + Seek)) -> io::Result<Layout> {
+    read_layout(disk, true)
+}
+
+fn read_layout(disk: &mut (impl Read + Seek), include_esp: bool) -> io::Result<Layout> {
     let mut header = [0; 512];
     disk.seek(SeekFrom::Start(512))?;
     disk.read_exact(&mut header)?;
@@ -76,7 +80,7 @@ pub fn layout(disk: &mut (impl Read + Seek)) -> io::Result<Layout> {
             if region.bytes != PARTITION_SIZE || result.log.replace(region).is_some() {
                 return Err(invalid());
             }
-        } else if entry[..16] == ESP && result.esp.replace(region).is_some() {
+        } else if include_esp && entry[..16] == ESP && result.esp.replace(region).is_some() {
             return Err(invalid());
         }
     }
@@ -88,7 +92,8 @@ pub fn layout(disk: &mut (impl Read + Seek)) -> io::Result<Layout> {
 }
 
 pub fn recover(disk: &mut (impl Read + Seek)) -> io::Result<Option<Snapshot>> {
-    let region = layout(disk)?
+    // Snapshot-only recovery does not need to choose between EFI partitions.
+    let region = read_layout(disk, false)?
         .log
         .ok_or_else(|| io::Error::other("no bootlog partition"))?;
     snapshot(disk, region)

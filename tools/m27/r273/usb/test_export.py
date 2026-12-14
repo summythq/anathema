@@ -84,6 +84,9 @@ def check(exe):
                 return h.digest()
 
         export("empty")
+        assert subprocess.run([exe, "export-disk", disk, root / "unused", "extra"],
+                              capture_output=True).returncode
+        assert not (root / "unused").exists()
         with disk.open("r+b") as f:
             make_esp(f)
             snapshot(f, 1, b"good")
@@ -124,6 +127,7 @@ def check(exe):
         table[384:512] = gpt.entry(gpt.ESP_TYPE, 34, 39, "second ESP")
         set_table()
         export("ambiguous")
+        assert subprocess.check_output([exe, "recover-disk", disk]) == b"good"
         table[384:512] = gpt.entry(gpt.APFS_TYPE, 39, 45, "overlap")
         set_table()
         export("overlap")
