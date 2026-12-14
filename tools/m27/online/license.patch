@@ -1,0 +1,12 @@
+diff --git a/crates/anathema-core/src/fetch.rs b/crates/anathema-core/src/fetch.rs
+--- a/crates/anathema-core/src/fetch.rs
++++ b/crates/anathema-core/src/fetch.rs
+@@ -141,5 +141,8 @@ pub fn run(a: &Args) -> Result<i32> {
+         ev::error("license", "Apple's license has not been accepted", "show it to the user, then run again with --accept-license");
+         return Ok(3);
+     }
++    if a.opt("license-sha256") != Some(digest.as_str()) {
++        bail!("Apple's license has changed. Review the current terms before downloading.");
++    }
+     std::fs::write(cache.join("license.txt"), &text)?;
+     std::fs::write(cache.join("license-accepted.txt"), format!("build {BUILD}\nproduct {}\nsha256 {digest}\n", p.id))?;

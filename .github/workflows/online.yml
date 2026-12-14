@@ -43,6 +43,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p bundle/assets
+          git -C engine apply "$PWD/tools/m27/online/license.patch"
           cargo build --release --locked --manifest-path engine/Cargo.toml -p anathema-core
           cargo build --release --locked --manifest-path engine/tools/m27/aot/Cargo.toml
           cargo build --release --locked -p anathema-xboot --target x86_64-unknown-uefi

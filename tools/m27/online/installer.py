@@ -10,6 +10,7 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import warnings
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
@@ -105,6 +106,14 @@ def blank(d):
     return path
 
 
+def generation(d):
+    return (Path("/sys/class/block") / d["name"] / "diskseq").read_text().strip()
+
+
+def confirm_drive(d, seq):
+    require(generation(d) == seq, "Drive was removed or replaced")
+
+
 def select_disk():
     candidates = [d for d in disks() if eligible(d)]
     for d in candidates:
@@ -121,9 +130,10 @@ def partition(path, n):
     return path + ("p" if path[-1].isdigit() else "") + str(n)
 
 
-def prepare(d):
+def prepare(d, seq):
     require(d in disks() and eligible(d), "Drive changed, cancelled")
     path = blank(d)
+    confirm_drive(d, seq)
     # Reserve the final partitions before building. Keep them unbootable until verification.
     run("sgdisk", "-o", "-n", "1:2048:+200M", "-t", "1:8300",
         "-n", "2:0:+64G", "-t", "2:8300", "-n", "3:0:0", "-t", "3:8309", path)
@@ -150,11 +160,12 @@ def copy_verified(image, device, size):
         require(hashlib.file_digest(src, "sha256").digest() == want.digest(), "Read-back failed")
 
 
-def populate(efi, apfs, out):
+def populate(efi, apfs, out, disk, seq):
     uuid = (out / "volume-uuid").read_text().strip()
     tree = out / "esp"
     args = (tree / "anathema/xargs.txt").read_text().split()
-    require(re.fullmatch(r"[0-9A-Fa-f-]{36}", uuid) and "boot-uuid=" + uuid in args, "Root UUID mismatch")
+    require(re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", uuid)
+            and "boot-uuid=" + uuid in args, "Root UUID mismatch")
     for f in ("EFI/BOOT/BOOTX64.EFI", "anathema/xkernel", "anathema/xkc.bin"):
         require((tree / f).stat().st_size, "Incomplete ESP")
     fat = out / "esp.img"
@@ -163,7 +174,9 @@ def populate(efi, apfs, out):
     run("mkfs.fat", "-F", "32", "-h", "2048", "-n", "ESP", fat)
     run("mcopy", "-s", "-i", fat, tree / "EFI", tree / "anathema", "::/")
     print("Writing and verifying APFS and EFI. Do not interrupt.")
+    confirm_drive(disk, seq)
     copy_verified(out / "apfs.img", apfs, ROOT)
+    confirm_drive(disk, seq)
     copy_verified(fat, efi, ESP)
 
 
@@ -172,18 +185,21 @@ def install():
     require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
     require(not Path(MAPPER).exists() and not WORK.is_mount(), "Workspace already in use")
     disk = select_disk()
+    seq = generation(disk)
     print("This experimental system relaxes macOS security checks. Use a disposable PC.")
     print("The selected drive will be erased. A failed installation can leave an incomplete partition table.")
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         terms = engine("fetch", "--cache", tmp, preview=True)
     run("less", "-E", "-", input=terms, text=True, env=dict(os.environ, LESSSECURE="1"))
     require(input("Type AGREE to accept Apple's displayed license > ") == "AGREE", "License declined")
-    password = getpass.getpass("New password for the anathema account > ")
-    require(password and password == getpass.getpass("Repeat password > "), "Passwords did not match")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("New password for the anathema account > ")
+        require(password and password == getpass.getpass("Repeat password > "), "Passwords did not match")
     phrase = f"ERASE {disk['name']} {disk['serial'][-6:]}"
     print(f"Erase {disk['model']} ({disk['size'] // GIB} GiB), including all data.")
     require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
-    efi, apfs, scratch = prepare(disk)
+    efi, apfs, scratch = prepare(disk, seq)
     WORK.mkdir(mode=0o700, exist_ok=True)
     run("cryptsetup", "open", "--type", "plain", "--cipher", "aes-xts-plain64",
         "--key-size", "512", "--key-file", "-", scratch, "ana-build", input=os.urandom(64))
@@ -193,17 +209,19 @@ def install():
         try:
             os.environ["TMPDIR"] = str(WORK)
             cache, out = WORK / "cache", WORK / "out"
-            seen = engine("fetch", "--cache", cache, "--accept-license")
+            digest = hashlib.sha256(terms.encode()).hexdigest()
+            seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
             require(seen == terms, "License changed. Installation stopped.")
             engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
                    "--size", str(ROOT), "--aot", "all", "--jobs", "2", "--password-stdin",
                    password=password)
-            populate(efi, apfs, out)
+            populate(efi, apfs, out, disk, seq)
         finally:
             os.environ.pop("TMPDIR", None)
             run("umount", WORK)
     finally:
         run("cryptsetup", "close", "ana-build")
+    confirm_drive(disk, seq)
     run("sgdisk", "-d", "3", "-t", "2:af0a", "-t", "1:ef00", "/dev/" + disk["name"])
     run("sync")
     print("Verified. Shut down, remove the USB and select the new UEFI disk.")
@@ -232,7 +250,7 @@ def main():
             elif choice == "0":
                 run("systemctl", "poweroff")
                 return
-        except (OSError, ValueError, RuntimeError, sp.CalledProcessError, KeyboardInterrupt) as err:
+        except (OSError, ValueError, RuntimeError, sp.CalledProcessError, getpass.GetPassWarning, KeyboardInterrupt) as err:
             print("\nStopped.", err)
 
 
