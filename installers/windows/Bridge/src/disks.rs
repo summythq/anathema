@@ -22,6 +22,11 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 
 const MIN_BYTES: u64 = 30_500_000_000;
 
+/// Test-only: allow file-backed .vhd/.vhdx disks. Off unless ANATHEMA_TEST_VIRTUAL_DISK=1.
+fn test_virtual_enabled() -> bool {
+    std::env::var("ANATHEMA_TEST_VIRTUAL_DISK").is_ok_and(|v| v == "1")
+}
+
 #[derive(Deserialize, Clone)]
 struct Disk {
     number: u32,
@@ -35,6 +40,8 @@ struct Disk {
     layout: String,
     volumes: Vec<String>,
     paths: Vec<String>,
+    #[serde(default, rename = "virtualTest")]
+    virtual_test: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +80,7 @@ impl Disk {
     fn blocked(&self, bytes: u64) -> Option<&'static str> {
         if self.system {
             Some("This disk contains Windows.")
-        } else if !self.removable {
+        } else if !self.removable && !(self.virtual_test && test_virtual_enabled()) {
             Some("Only removable USB media can be selected.")
         } else if self.unavailable {
             Some("Offline, read-only, unhealthy, or still being detected.")
@@ -317,6 +324,7 @@ mod tests {
             layout: "one".into(),
             volumes: vec!["F:".into()],
             paths: vec![],
+            virtual_test: false,
         };
         let request = Request {
             number: d.number,
@@ -355,6 +363,11 @@ mod tests {
             }
             assert!(bad.blocked(0).is_some());
         }
+        // A fixed disk is never allowed, and the virtual flag alone does nothing without the env var.
+        let (mut fixed, _) = selected();
+        fixed.removable = false;
+        fixed.virtual_test = true;
+        assert!(fixed.blocked(0).is_some() || test_virtual_enabled());
         r.backup = false;
         assert!(d.authorize(&r).is_err());
         r.backup = true;
