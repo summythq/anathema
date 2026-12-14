@@ -40,6 +40,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 - [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
 
+- [Setup cache recovery](docs/install.md#retrying-kernel-preparation) rechecks the 27.3 kernel before trusting extraction markers. Windows tests reproduced stale markers hiding a missing kernel and underestimating free space. Repairs now preserve the old extraction on fetch or unpack failure. All 36 setup tests passed using fixtures. No KDK download or boot.
+
 ### 2026-12-13
 
 - [Bootlog integration PR #103](https://github.com/summythq/anathema/pull/103) checks 27.3 utility slices, journals loader stages on the ESP and adds an opt-in beta1 Windows build. UEFI release and synthetic staging passed CI. After the Windows bridge copied a 270 MiB image to a 300 MiB file, the reader recovered the previous save during a torn write and the latest after completion. Windows packaging reads the patch from Git to avoid CRLF corruption and hashes via stdin to avoid escaped digests. No 27.3 boot, physical USB write or complete WSL installation.
