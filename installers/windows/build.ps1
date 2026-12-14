@@ -1,9 +1,9 @@
-# Builds the Windows installer: Bridge (Rust) + App (WinUI 3), zipped to dist\AnathemaInstaller-win-x64.zip.
-# Usage: powershell -File build.ps1 [-SingleFile] [-Dotnet path\to\dotnet.exe]
-param([switch]$SingleFile, [string]$Dotnet = "dotnet")
+# Builds the Windows installer: Bridge (Rust) + App (WinUI 3), zipped to <OutDir>\AnathemaInstaller-win-x64.zip.
+# Usage: powershell -File build.ps1 [-SingleFile] [-Dotnet path\to\dotnet.exe] [-OutDir dist]
+param([switch]$SingleFile, [string]$Dotnet = "dotnet", [string]$OutDir = "dist")
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
-$dist = Join-Path $root "dist"
+$dist = Join-Path $root $OutDir
 $stage = Join-Path $dist "Anathema"
 $version = ([xml](Get-Content (Join-Path $root "App\AnathemaInstaller.csproj"))).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 
