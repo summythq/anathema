@@ -190,14 +190,19 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
                     log(&format!("{}: no usable bar0 (bar {:#x}, command {:#06x}), skipped", name, bar0, cmd));
                     continue;
                 }
+                log(&format!("{}: bar0 {:#x}, reading capabilities", name, base));
                 if progif == 0x30 {
                     let xecp = rd32(base + 0x10) >> 16;
                     let mut read = |o: u32| rd32(base + o as u64);
                     match xhci_legacy_cap(xecp, &mut read) {
-                        Some(off) => take_ownership(base + off as u64, XHCI_SMI_ENABLES, stall_us, log, &name),
+                        Some(off) => {
+                            log(&format!("{}: legacy support capability at bar0+{:#x}, taking ownership", name, off));
+                            take_ownership(base + off as u64, XHCI_SMI_ENABLES, stall_us, log, &name)
+                        }
                         None => log(&format!("{}: xhci, no legacy cap (xecp {:#x})", name, xecp)),
                     }
                     if is_intel_pch_xhci(vendor, device) {
+                        log(&format!("{}: intel pch xhci, routing ports", name));
                         let (pssen, usb3prm, xusb2pr, xusb2prm) = (rd32(c + 0xd8), rd32(c + 0xdc), rd32(c + 0xd0), rd32(c + 0xd4));
                         wr32(c + 0xd8, usb3prm);
                         wr32(c + 0xd0, xusb2prm);

@@ -1119,6 +1119,62 @@ mod uefi_app {
         com1("\n");
     }
 
+    /// Guard files: written just before a step that touches hardware the loader has never met (the usb map's xHCI
+    /// registers, the usb handoff) and deleted right after it. One still there at the next start means that boot died
+    /// inside the step (a panic, a cpu exception the firmware turned into a reset, a hung bus read), so the step is
+    /// skipped from then on until the file is deleted.
+    const GUARD_USBMAP: &uefi::CStr16 = cstr16!("\\anathema\\guard-usbmap");
+    const GUARD_USBHANDOFF: &uefi::CStr16 = cstr16!("\\anathema\\guard-usbhandoff");
+
+    /// The ESP without owning it: `run` holds the exclusive file system protocol, a panic must still reach the disk
+    fn esp_fs_shared() -> Option<FileSystem> {
+        use uefi::proto::loaded_image::LoadedImage;
+        use uefi::proto::media::fs::SimpleFileSystem;
+        let image = boot::image_handle();
+        let device = {
+            let li = unsafe {
+                boot::open_protocol::<LoadedImage>(
+                    boot::OpenProtocolParams { handle: image, agent: image, controller: None },
+                    boot::OpenProtocolAttributes::GetProtocol,
+                )
+            }
+            .ok()?;
+            li.device()?
+        };
+        let p = unsafe {
+            boot::open_protocol::<SimpleFileSystem>(
+                boot::OpenProtocolParams { handle: device, agent: image, controller: None },
+                boot::OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        p.ok().map(FileSystem::new)
+    }
+
+    #[panic_handler]
+    fn panic(info: &core::panic::PanicInfo) -> ! {
+        let msg = alloc::format!("PANIC: {}", info);
+        println!("[{}]", msg);
+        com1(&msg);
+        com1("\n");
+        let mut guarded = false;
+        let boot_services = uefi::table::system_table_raw().is_some_and(|st| !unsafe { st.as_ref().boot_services }.is_null());
+        if boot_services {
+            if let Some(mut fs) = esp_fs_shared() {
+                crumb(&mut fs, &msg);
+                guarded = fs.read(GUARD_USBMAP).is_ok() || fs.read(GUARD_USBHANDOFF).is_ok();
+            }
+            // time to read it on the screen
+            boot::stall(10_000_000);
+            // a panic inside a guarded step: reset, the next start skips the step. Any other panic: power off, as the
+            // uefi crate's handler does, so a panic never turns into a boot loop
+            let how = if guarded { uefi::runtime::ResetType::COLD } else { uefi::runtime::ResetType::SHUTDOWN };
+            uefi::runtime::reset(how, Status::ABORTED, None);
+        }
+        loop {
+            unsafe { asm!("hlt", options(nomem, nostack)) };
+        }
+    }
+
     pub(super) fn run() -> Status {
         let _ = boot::set_watchdog_timer(0, 0x10000, None);
         com1_init();
@@ -1156,6 +1212,9 @@ mod uefi_app {
         // a) \anathema\xpoweroff: deleted first, so a failed delete never turns into a power-off on every start;
         // b) the last run was a shutdown: halt_all_cpus(reboot = 0) set HDR_HALT (only its reset hook does), no panic.
         // Right after kernel-prev.log is saved and before anything else reads the ESP.
+        if let Ok(old) = fs.read(cstr16!("\\anathema\\boot-progress.log")) {
+            let _ = fs.write(cstr16!("\\anathema\\boot-progress-prev.log"), &old);
+        }
         let _ = fs.remove_file(cstr16!("\\anathema\\boot-progress.log"));
         crumb(&mut fs, "1 loader started, previous kernel log saved");
         let off = cstr16!("\\anathema\\xpoweroff");
@@ -1558,10 +1617,20 @@ mod uefi_app {
             }
         }
         crumb(&mut fs, "5 acpi tables read, firmware aml dump done, usb map next");
-        if fs.read(cstr16!("\\anathema\\no-usb-map")).is_ok() {
-            println!("usb map: skipped, \\anathema\\no-usb-map exists");
-            usb_log.push(String::from("usb map: skipped by marker"));
+        let map_died = fs.read(GUARD_USBMAP).is_ok();
+        if map_died {
+            crumb(&mut fs, "5! guard-usbmap exists: an earlier boot died inside the usb map, skipping it (delete \\anathema\\guard-usbmap to try again)");
+        }
+        if map_died || fs.read(cstr16!("\\anathema\\no-usb-map")).is_ok() {
+            println!("usb map: skipped, a guard or \\anathema\\no-usb-map exists");
+            usb_log.push(String::from("usb map: skipped by marker or guard"));
         } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            let _ = fs.write(GUARD_USBMAP, b"the usb map was running when this file was written\n");
+            if fs.read(cstr16!("\\anathema\\test-panic")).is_ok() {
+                // proves the guard: panic inside the usb map, reset, next start skips it
+                panic!("test panic requested by \\anathema\\test-panic");
+            }
+            crumb(&mut fs, &alloc::format!("5a usb map: ecam {:#x} buses {}..={}", ecam, first, last));
             let tables: Vec<&[u8]> = fw_aml.iter().map(|t| t.1).collect();
             let keep_text: Option<String> = fs.read(cstr16!("\\anathema\\usbmap.txt")).ok().and_then(|v| String::from_utf8(v).ok());
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
@@ -1577,19 +1646,27 @@ mod uefi_app {
                 let bar0 = u32::from_le_bytes(cfg[0x10..0x14].try_into().unwrap());
                 let bar1 = u32::from_le_bytes(cfg[0x14..0x18].try_into().unwrap());
                 let base = if bar0 & 6 == 4 { (bar0 as u64 & !0xf) | (bar1 as u64) << 32 } else { bar0 as u64 & !0xf };
+                crumb(&mut fs, &alloc::format!(
+                    "5b usb map {:02x}:{:02x}.{} id {:02x}{:02x}:{:02x}{:02x} command {:#06x} bar0 {:#x} bar1 {:#x} base {:#x}",
+                    b, d, f, cfg[1], cfg[0], cfg[3], cfg[2], cmd, bar0, bar1, base
+                ));
                 if bar0 & 1 != 0 || base == 0 || cmd & 2 == 0 {
                     say(&alloc::format!("no usable bar0 (bar {:#x}, command {:#06x}), skipped", bar0, cmd));
                     continue;
                 }
                 let rd = |o: u64| unsafe { core::ptr::read_volatile((base + o) as *const u32) };
+                crumb(&mut fs, "5c reading HCSPARAMS1 and HCCPARAMS1 from the bar");
                 let max_ports = rd(4) >> 24;
                 let xecp = rd(0x10) >> 16;
+                crumb(&mut fs, &alloc::format!("5d maxports {} xecp {:#x}, walking the extended capabilities", max_ports, xecp));
                 let protos = usbmap::xhci_protocols(xecp, &mut |o| rd(o as u64));
+                crumb(&mut fs, &alloc::format!("5e {} protocol range(s), parsing acpi port objects", protos.len()));
                 let ranges: Vec<String> =
                     protos.iter().map(|r| alloc::format!("usb{} {}+{}", r.major, r.first, r.count)).collect();
                 say(&alloc::format!("MaxPorts {}, protocols [{}]", max_ports, ranges.join(", ")));
                 let acpi = if b == first { usbmap::acpi_ports(&tables, (d as u32) << 16 | f as u32) } else { Vec::new() };
                 say(&alloc::format!("{} ACPI port node(s)", acpi.len()));
+                crumb(&mut fs, &alloc::format!("5f {} acpi port node(s)", acpi.len()));
                 let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f));
                 if let Some(k) = keep.as_ref() {
                     say(&alloc::format!("override from usbmap.txt: {}", usbmap::fmt_ports(k)));
@@ -1603,8 +1680,14 @@ mod uefi_app {
             println!("usb map: no MCFG, skipped");
             usb_log.push(String::from("usb map: no MCFG, skipped"));
         }
+        if !map_died {
+            let _ = fs.remove_file(GUARD_USBMAP);
+        }
+        crumb(&mut fs, &alloc::format!("5g usb map step done, {} controller(s) mapped", usb_maps.len()));
         let usb_extra: Vec<Vec<u8>> = if usb_maps.is_empty() { Vec::new() } else { alloc::vec![usb_map_node(&usb_maps)] };
+        crumb(&mut fs, "5i adding acpi tables from files");
         let acpi_note = add_file_acpi_tables(&mut fs);
+        crumb(&mut fs, "5j looking up the display device path");
         let display_dp = gop_display_path();
         let dp_note = match &display_dp {
             Some(dp) => {
@@ -1635,10 +1718,12 @@ mod uefi_app {
             None => String::from("AAPL,ig-platform-id: none"),
         };
         println!("{}", igpu_note);
+        crumb(&mut fs, "5k building the device tree");
         let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra);
         // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
         // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
         let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
+        crumb(&mut fs, "5l device tree built, checking for S3");
         let s3 = aml_tables().map(|t| anathema_xboot::acpi::aml_names_s3(&t));
         let sleep_note = alloc::format!("sleep: {}\n", match (force_nosleep, s3) {
             (true, _) => "\\anathema\\xnosleep: /defaults/sleep-disabled = 1",
@@ -1660,6 +1745,7 @@ mod uefi_app {
             Some(ref h) => (h.base_va + h.plist_off, h.plist_len),
             None => (0, 0),
         };
+        crumb(&mut fs, "5m placing kernel and boot data in memory");
         let kc = fake_kc(kc_plist_va, kc_plist_len);
         let est_pa = kc_pa + 0x1000;
         let rt_va = match xkc {
@@ -1707,6 +1793,7 @@ mod uefi_app {
             }
         }
 
+        crumb(&mut fs, "5n staging identity tables and trampoline");
         // identity map of the first 4 GB with 2 MB pages, plus a small GDT, both below 4 GB
         let table_ptr = match boot::allocate_pages(
             AllocateType::MaxAddress(0xffff_ffff),
@@ -1743,6 +1830,7 @@ mod uefi_app {
         let gdtr_pa = tables + 6 * 4096 + 0x40;
 
         // boot_args staged in memory, patched with the memory map after boot services end
+        crumb(&mut fs, "5o initialising boot args");
         let mut ba = init_boot_args(
             &args,
             dt_pa,
@@ -1753,6 +1841,7 @@ mod uefi_app {
             est_pa,
         );
 
+        crumb(&mut fs, "5p boot args staged, framebuffer next");
         let mut fb_note = String::from("framebuffer: no graphics output protocol found");
         let mut gop_note = String::new();
         // uefi framebuffer -> boot_args.Video so the kernel's console draws on the real screen
@@ -1840,6 +1929,7 @@ mod uefi_app {
         if !args.is_empty() {
             println!("command line: {}", args);
         }
+        crumb(&mut fs, "5q framebuffer and gop done, hardware report next");
         let mut hw = String::new();
         for l in &usb_log {
             hw.push_str(l);
@@ -1849,6 +1939,7 @@ mod uefi_app {
         hw.push_str(&try_note);
         hw.push_str(&watchdog_note);
         unsafe {
+        crumb(&mut fs, "5r hw report: reading cr and msrs");
             let rdm = |msr: u32| -> u64 {
                 let lo: u32;
                 let hi: u32;
@@ -1903,6 +1994,7 @@ mod uefi_app {
                 ksize_end,
                 (cr0 >> 16) & 1
             ));
+        crumb(&mut fs, "5s hw report: cpuid done, walking the firmware page tables");
             let mut run: Option<(u64, Option<bool>)> = None;
             let mut bad = 0u32;
             let mut page = kaddr & !0xfff;
@@ -1932,6 +2024,7 @@ mod uefi_app {
                 hw.push_str("  every page is mapped writable\n");
             }
         }
+        crumb(&mut fs, "5t hw report: page walk done");
         hw.push_str(&sleep_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             hw.push_str(&alloc::format!("memory map entries: {}\n", mm.entries().count()));
@@ -1953,12 +2046,19 @@ mod uefi_app {
             println!("report about the previous run: \\anathema\\report.txt ({} bytes)", report.len());
         }
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
-        if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
-            println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
-            hw.push_str("usb handoff: skipped by marker\n");
+        let handoff_died = fs.read(GUARD_USBHANDOFF).is_ok();
+        if handoff_died {
+            crumb(&mut fs, "6! guard-usbhandoff exists: an earlier boot died inside the usb handoff, skipping it (delete \\anathema\\guard-usbhandoff to try again)");
+        }
+        if handoff_died || fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
+            println!("usb handoff: skipped, a guard or \\anathema\\no-usb-handoff exists");
+            hw.push_str("usb handoff: skipped by marker or guard\n");
         } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            let _ = fs.write(GUARD_USBHANDOFF, b"the usb handoff was running when this file was written\n");
+            crumb(&mut fs, "6a usb handoff started");
             let t0 = unsafe { core::arch::x86_64::_rdtsc() };
             let mut note = |s: &str| {
+                crumb(&mut fs, &alloc::format!("6b {}", s));
                 println!("{}", s);
                 com1("usb handoff: ");
                 com1(s);
@@ -1971,6 +2071,9 @@ mod uefi_app {
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
             let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
+            if !handoff_died {
+                let _ = fs.remove_file(GUARD_USBHANDOFF);
+            }
         } else {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
