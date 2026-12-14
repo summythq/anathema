@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const PROBE: &str = "206 Partial Content\r\nContent-Range: bytes 0-0/8\r\nContent-Length: 1\r\n\r\na";
-const REST: &str = "206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh";
+const REST: (u64, &str) = (
+    3,
+    "206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh",
+);
 
 struct Cache(PathBuf);
 
@@ -19,18 +22,18 @@ impl Cache {
         Self(dir)
     }
 
-    fn fetch(&self, replies: Vec<&'static str>) -> anyhow::Result<()> {
+    fn fetch(&self, replies: Vec<(u64, &'static str)>) -> anyhow::Result<()> {
         let server = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/media", server.local_addr()?);
         server.set_nonblocking(true)?;
         let worker = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(20);
-            for (i, reply) in std::iter::once(PROBE).chain(replies).enumerate() {
+            for (offset, reply) in std::iter::once((0, PROBE)).chain(replies) {
                 let mut stream = loop {
                     match server.accept() {
                         Ok((s, _)) => break s,
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            assert!(Instant::now() < deadline, "missing request {i}");
+                            assert!(Instant::now() < deadline, "missing request for offset {offset}");
                             std::thread::sleep(Duration::from_millis(5));
                         }
                         Err(e) => panic!("{e}"),
@@ -43,15 +46,24 @@ impl Cache {
                     assert_ne!(reader.read_line(&mut request).unwrap(), 0);
                 }
                 let request = request.to_ascii_lowercase();
-                assert!(request.contains(if i == 0 { "range: bytes=0-0\r\n" } else { "range: bytes=3-\r\n" }));
-                if i != 0 {
+                if offset == 0 {
+                    assert!(request.contains("range: bytes=0-0\r\n"));
+                } else {
+                    assert!(request.contains(&format!("range: bytes={offset}-\r\n")));
                     assert!(request.contains("if-range: \"v1\""));
                 }
-                write!(stream, "HTTP/1.1 {}\r\n", reply.split_once("\r\n").unwrap().0).unwrap();
-                write!(stream, "Connection: close\r\nETag: \"v1\"\r\n{}", reply.split_once("\r\n").unwrap().1).unwrap();
+                let (status, body) = reply.split_once("\r\n").unwrap();
+                let tag = if body.contains("ETag:") { "" } else { "ETag: \"v1\"\r\n" };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n{tag}{body}");
             }
         });
-        let result = download_verified(&url, &self.0.join("media"), 8, &hash::sha256(b"abcdefgh"), &mut |_, _| {});
+        let result = download_verified(
+            &url,
+            &self.0.join("media"),
+            8,
+            &hash::sha256(b"abcdefgh"),
+            &mut |_, _| {},
+        );
         worker.join().unwrap();
         result
     }
@@ -64,17 +76,54 @@ impl Drop for Cache {
 }
 
 #[test]
-fn changed_total_preserves_partial_download() {
-    let cache = Cache::new("changed");
-    let result = cache.fetch(vec!["206 Partial Content\r\nContent-Range: bytes 3-7/9\r\nContent-Length: 5\r\n\r\ndefgh"]);
-    assert!(result.is_err(), "accepted a different total");
-    assert!(!cache.0.join("media").exists());
-    assert_eq!(std::fs::read(cache.0.join("media.part")).unwrap(), b"abc");
+fn inconsistent_responses_preserve_partial_download() {
+    for (name, reply, reason) in [
+        ("changed", "206 Partial Content\r\nContent-Range: bytes 3-7/9\r\nContent-Length: 5\r\n\r\ndefgh", "object size changed"),
+        ("etag", "206 Partial Content\r\nETag: \"v2\"\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh", "ETag mismatch"),
+        ("length", "206 Partial Content\r\nContent-Range: bytes 3-5/8\r\nContent-Length: 5\r\n\r\ndefgh", "Content-Length"),
+        ("chunked", "206 Partial Content\r\nContent-Range: bytes 3-5/8\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ndef\r\n2\r\ngh\r\n0\r\n\r\n", "exceeded"),
+    ] {
+        let cache = Cache::new(name);
+        let error = cache.fetch(vec![(3, reply)]).unwrap_err().to_string();
+        assert!(error.contains(reason), "{name}: {error}");
+        assert!(!cache.0.join("media").exists());
+        assert_eq!(std::fs::read(cache.0.join("media.part")).unwrap(), b"abc");
+    }
 }
 
 #[test]
 fn temporary_server_failure_resumes_at_same_offset() {
     let cache = Cache::new("retry");
-    cache.fetch(vec!["503 Service Unavailable\r\nContent-Length: 0\r\n\r\n", REST]).unwrap();
+    cache
+        .fetch(vec![(3, "503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"), REST])
+        .unwrap();
     assert_eq!(std::fs::read(cache.0.join("media")).unwrap(), b"abcdefgh");
+}
+
+#[test]
+fn empty_range_retries_then_advances_by_actual_bytes() {
+    let cache = Cache::new("empty");
+    cache
+        .fetch(vec![
+            (
+                3,
+                "206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            ),
+            (
+                3,
+                "206 Partial Content\r\nContent-Range: bytes 3-4/8\r\nContent-Length: 2\r\n\r\nde",
+            ),
+            (
+                5,
+                "206 Partial Content\r\nContent-Range: bytes 5-7/8\r\nContent-Length: 0\r\n\r\n",
+            ),
+            (
+                5,
+                "206 Partial Content\r\nContent-Range: bytes 5-7/8\r\nContent-Length: 3\r\n\r\nfgh",
+            ),
+        ])
+        .unwrap();
+    assert_eq!(std::fs::read(cache.0.join("media")).unwrap(), b"abcdefgh");
+    assert!(!cache.0.join("media.part").exists());
+    assert!(!cache.0.join("media.part.etag").exists());
 }

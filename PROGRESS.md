@@ -39,6 +39,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 ### 2026-12-14
 
 - [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
+- [Media downloads](crates/anathema-media/src/download.rs) now retry empty range responses and temporary HTTP failures with bounded backoff. A local server reproduced a changed total being accepted. Windows tests verified that inconsistent responses leave the previous partial download intact and a retry resumes at the correct byte. No Apple download.
 
 ### 2026-12-13
 

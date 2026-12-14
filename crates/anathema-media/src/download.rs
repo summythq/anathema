@@ -168,6 +168,11 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
             }
         }
         if let Some(len) = resp.content_length() {
+            if len == 0 {
+                drop(resp);
+                retry(&mut failures, "empty range response")?;
+                continue;
+            }
             if len != end - have {
                 bail!("Content-Length {len} disagrees with Content-Range (expected {} bytes)", end - have);
             }
