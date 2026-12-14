@@ -134,52 +134,138 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
     let mut out = OpenOptions::new().create(true).append(true).open(part)?;
     let mut failures = 0u32;
     progress(have, head.len);
-    while have < head.len {
-        let mut req = client.get(url).header(header::ACCEPT_ENCODING, "identity").header(header::RANGE, format!("bytes={have}-"));
-        if !etag.is_empty() {
-            req = req.header(header::IF_RANGE, &etag);
-        }
-        let resp = match req.send() {
-            Ok(r) => r,
-            Err(e) => {
-                failures += 1;
-                if failures > 20 {
-                    return Err(e).context("download failed");
-                }
-                eprintln!("\nretrying: {e}");
-                std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
-                continue;
+    let mut short_tails = 0u32;
+    loop {
+        while have < head.len {
+            // The file's real length is the truth: a filesystem can drop writes (drvfs did, 32 KiB at
+            // the tail) while the byte counter says everything was written.
+            have = out.metadata()?.len();
+            if have >= head.len {
+                break;
             }
-        };
-        if resp.status() != StatusCode::PARTIAL_CONTENT {
-            bail!("server answered {} to a ranged request", resp.status());
-        }
-        let mut resp = resp;
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            match resp.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    out.write_all(&buf[..n])?;
-                    have += n as u64;
-                    failures = 0;
-                    progress(have, head.len);
-                }
+            let mut req = client.get(url).header(header::ACCEPT_ENCODING, "identity").header(header::RANGE, format!("bytes={have}-"));
+            if !etag.is_empty() {
+                req = req.header(header::IF_RANGE, &etag);
+            }
+            let resp = match req.send() {
+                Ok(r) => r,
                 Err(e) => {
                     failures += 1;
                     if failures > 20 {
                         return Err(e).context("download failed");
                     }
-                    eprintln!("\nconnection dropped: {e}");
+                    eprintln!("\nretrying: {e}");
                     std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
-                    break;
+                    continue;
+                }
+            };
+            if resp.status() != StatusCode::PARTIAL_CONTENT {
+                bail!("server answered {} to a ranged request", resp.status());
+            }
+            let mut resp = resp;
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                match resp.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        out.write_all(&buf[..n])?;
+                        have += n as u64;
+                        failures = 0;
+                        progress(have, head.len);
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        if failures > 20 {
+                            return Err(e).context("download failed");
+                        }
+                        eprintln!("\nconnection dropped: {e}");
+                        std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
+                        break;
+                    }
                 }
             }
+            out.flush()?;
         }
-        out.flush()?;
+        out.sync_all()?;
+        match check_tail(out.metadata()?.len(), head.len, &mut short_tails)? {
+            Some(real) => {
+                eprintln!("\nfile is {} bytes short after writing, resuming", head.len - real);
+                have = real;
+                progress(have, head.len);
+            }
+            None => break,
+        }
     }
-    out.sync_all()?;
     Ok(head.len)
+}
+
+/// Short-tail retries allowed before a download gives up.
+const MAX_SHORT_TAILS: u32 = 3;
+
+/// Compares the file's real length with the expected one. `Ok(None)` means complete,
+/// `Ok(Some(real))` means short and worth another ranged request, errors are an oversized file
+/// or too many short tails in a row.
+fn check_tail(real: u64, want: u64, short_tails: &mut u32) -> Result<Option<u64>> {
+    if real > want {
+        bail!("file is {real} bytes but the server's object is {want}; refusing to keep it");
+    }
+    if real == want {
+        return Ok(None);
+    }
+    *short_tails += 1;
+    if *short_tails > MAX_SHORT_TAILS {
+        bail!("file is still {} bytes short after {MAX_SHORT_TAILS} resume attempts; the filesystem keeps dropping writes", want - real);
+    }
+    Ok(Some(real))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_file_is_done() {
+        let mut n = 0;
+        assert_eq!(check_tail(100, 100, &mut n).unwrap(), None);
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn dropped_tail_resumes_from_real_length() {
+        let mut n = 0;
+        let want = 18_754_553_255;
+        assert_eq!(check_tail(want - 32_768, want, &mut n).unwrap(), Some(want - 32_768));
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn gives_up_after_three_short_tails() {
+        let mut n = 0;
+        for _ in 0..3 {
+            assert!(check_tail(90, 100, &mut n).unwrap().is_some());
+        }
+        let e = check_tail(90, 100, &mut n).unwrap_err().to_string();
+        assert!(e.contains("10 bytes short"), "{e}");
+    }
+
+    #[test]
+    fn oversized_file_is_an_error() {
+        let mut n = 0;
+        assert!(check_tail(101, 100, &mut n).is_err());
+    }
+
+    #[test]
+    fn real_file_length_is_what_the_check_sees() {
+        let dir = std::env::temp_dir().join(format!("anathema-dl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.part");
+        let mut f = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        // The counter would say 100 bytes written; only 68 landed.
+        f.write_all(&[0u8; 68]).unwrap();
+        let mut n = 0;
+        assert_eq!(check_tail(f.metadata().unwrap().len(), 100, &mut n).unwrap(), Some(68));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// True when the file's sha256 is `expected`; otherwise the file is deleted and false returned.
