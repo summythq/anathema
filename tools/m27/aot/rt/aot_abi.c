@@ -623,11 +623,14 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
     const char *fs = (const char *)c->x[fmtreg];
     char tmp[4096];
     if (objc_fmt == 1 && fs) {
+        /* Lazy init shared by all threads: publish the dependent pointer first, the flag last (release/acquire). */
         static const char *(*getptr)(const void *, u32);
         static int (*getcs)(const void *, char *, long, u32);
-        if (!getptr) {
+        static int cf_ready;
+        if (!__atomic_load_n(&cf_ready, __ATOMIC_ACQUIRE)) {
             getptr = rt_sym("CFStringGetCStringPtr");
             getcs = rt_sym("CFStringGetCString");
+            __atomic_store_n(&cf_ready, 1, __ATOMIC_RELEASE);
         }
         const char *p = getptr ? getptr(fs, 0x08000100) : NULL;
         if (!p && getcs && getcs(fs, tmp, sizeof tmp, 0x08000100)) p = tmp;
@@ -793,11 +796,14 @@ static void ret_ext(cpu_t *c, const aty *t) {
 
 /* objc_msgSend / objc_msgSendSuper2 from lifted code. */
 void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
+    /* Lazy init shared by all threads: both pointers are written before the flag is released. */
     static u64 (*getclass)(u64);
     static u64 (*superclass)(u64);
-    if (!getclass) {
+    static int cls_ready;
+    if (!__atomic_load_n(&cls_ready, __ATOMIC_ACQUIRE)) {
         getclass = rt_sym("object_getClass");
         superclass = rt_sym("class_getSuperclass");
+        __atomic_store_n(&cls_ready, 1, __ATOMIC_RELEASE);
     }
     u64 self, cls;
     if (super2) {
@@ -824,8 +830,12 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
      * class_replaceMethod can change what the selector means. */
     static u64 (*getimp)(u64, u64);
     static u64 (*getblock)(u64);
-    if (!getimp) getimp = rt_sym("class_getMethodImplementation");
-    if (!getblock) getblock = rt_sym("imp_getBlock");
+    static int imp_ready;
+    if (!__atomic_load_n(&imp_ready, __ATOMIC_ACQUIRE)) {
+        getimp = rt_sym("class_getMethodImplementation");
+        getblock = rt_sym("imp_getBlock");
+        __atomic_store_n(&imp_ready, 1, __ATOMIC_RELEASE);
+    }
     void (*own_fn)(cpu_t *, u32) = NULL;
     u32 own_entry = 0;
     u64 blk = 0;

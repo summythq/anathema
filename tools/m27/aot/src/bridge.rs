@@ -58,6 +58,9 @@ const VA_INT: &[(&str, usize)] = &[
     ("MGIsDeviceOneOfType", 1),
     // private (libsandbox): sandbox_check(pid, operation, filter type, filter argument...)
     ("sandbox_check", 3),
+    // same shape (reference or unique id instead of the pid; by_uniqueid has one more fixed argument)
+    ("sandbox_check_by_reference", 3),
+    ("sandbox_check_by_uniqueid", 4),
 ];
 
 const RECT: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -173,6 +176,22 @@ const CSIGS: &[(&str, &str)] = &[
     ("MSVBundleIDForAuditToken", "@K"), ("NEUIDForAuditToken", "IK"), ("CP_GetPathForAuditToken", "@K"),
     // returns the 32-byte token: through x8 on arm64, a hidden rdi on x86_64 (as T and M above)
     ("SIUserCtxGetAuditToken", "K^v"),
+    // found by find_byvalue.py (x86 callee reads a by-value aggregate from [rbp+0x10]; argument shapes read from the
+    // x86 code and, for the proc_* pair, the arm64 libsystem_kernel: x0/x1 point at the two tokens, w2 is the signal
+    // or the result pointer). launchd calls the proc_* pair.
+    ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
+    ("proc_signal_delegate", "iKKi"),
+    ("proc_terminate_delegate", "iKK^v"),
+    ("CAColorMatrixConcat", "MMM"),
+    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "B^v^vK"),
+    // SkyLight (WindowManager, ControlCenter): the transaction setters take their matrix or rect by value, a memory-class
+    // copy on the x86_64 stack (6 doubles, 16 doubles, 4 doubles) but a pointer (CGAffineTransform, CATransform3D) or
+    // d0..d3 (CGRect, an HFA) on arm64. Shapes from the 27.3 x86 SkyLight: (txn, int window, int, int, affine),
+    // (txn, uint64 space, int, affine), (txn, int window, transform3d), (txn, int window, int, rect); all return void.
+    ("SLSTransactionSetWindowTransform", "v^viiiA"),
+    ("SLSTransactionSetSpaceTransform", "v^vqiA"),
+    ("SLSTransactionSetWindowTransform3D", "v^viT"),
+    ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^viiR"),
     // Swift explodes a uuid_t tuple into 16 UInt8 arguments: arm64 puts 8 in x0..x7 and packs the
     // other 8 into consecutive stack bytes, x86_64 gives 6 registers and 8-byte stack slots.
     // The 16-byte result is indirect: '>' passes arm x8 as the x86 swiftcc result register rax.
@@ -959,6 +978,31 @@ mod va_tests {
         assert!(matches!(classify("_sandbox_check"), Kind::VaInt(3)));
         let Kind::CsigVa(enc, 3) = classify("_sandbox_check_by_audit_token") else { panic!("not a typed variadic") };
         assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
+        assert!(matches!(classify("_sandbox_check_by_reference"), Kind::VaInt(3)));
+        assert!(matches!(classify("_sandbox_check_by_uniqueid"), Kind::VaInt(4)));
+        // the audit token by value FIRST (arm64 x0 is a pointer to it, x86_64 a stack copy): a typed call, not the generic
+        // bridge. Settled from the 27.3 arm64e and x86_64 callee bodies and arm64e callers (see the comment on the table).
+        let k = "{audit_token_t=[8I]}";
+        for (n, rest) in [("network", "^v^vi^v"), ("finder_automation_for_path", "^ci"), ("asr_parser", "^vI^v"),
+                          ("message_filter_string", "^v^vi^v"), ("message_filter_integer", "^v^viI")] {
+            let sig = csig(&format!("sandbox_check_{n}")).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert_eq!(sig, format!("i{k}{rest}"), "{n}");
+        }
+        for (n, pre) in [("TCCAccessCheckAuditToken", "C^v{audit_token_t=[8I]}^v"), ("TCCAccessPreflightWithAuditToken", "i^v{audit_token_t=[8I]}^v")] {
+            let sig = csig(n).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert_eq!(sig, pre, "{n}");
+        }
+        for (n, sig) in [("SLSTransactionSetWindowTransform", "v^viii"), ("SLSTransactionSetSpaceTransform", "v^vqi"),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(sig), "{n}");
+        }
+        // TCC (service, token, options) and IOHID (type, token): the token is a pointer in x1 on arm64e and a stack copy on
+        // x86_64 (the TCC pair is pinned above); the Preflight body reads no third argument, callers pass x2 = 0; B and C
+        // returns are the same zero-extended byte
+        assert_eq!(csig("IOHIDAccessCheckAuditToken").unwrap(), format!("Ci{k}"));
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
