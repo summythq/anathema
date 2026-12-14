@@ -40,7 +40,7 @@ function Get-AnathemaPlan([char]$Letter) {
         }
     }
     $system = @(Get-Partition | Where-Object { $_.IsSystem -and
-        $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' })
+        [guid]$_.GptType -eq [guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' })
     if ($system.Count -ne 1) { throw 'Cannot identify one Windows system ESP.' }
     $esp = Get-Volume -Partition $system[0] -ErrorAction Stop
     if ($esp.FileSystem -ne 'FAT32' -or $esp.Path -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$' -or
@@ -100,12 +100,19 @@ function Assert-EspSpace($Plan, $Files) {
     if ($Plan.Free -lt $needed) { throw "EFI needs $needed free bytes including headroom. No partitions changed." }
 }
 
+function Get-BootFileHash([string]$Path) {
+    # Extended volume GUID paths need no drive letter or temporary Windows mount.
+    $stream = [IO.File]::OpenRead($Path)
+    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+    finally { $stream.Dispose() }
+}
+
 function Copy-AnathemaBootFiles($Files, [string]$Root) {
     foreach ($entry in $Files.GetEnumerator()) {
         $dest = [IO.Path]::Combine($Root, $entry.Key)
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
         [IO.File]::Copy($entry.Value, $dest, $false)
-        if ((Get-FileHash -LiteralPath $entry.Value).Hash -ne (Get-FileHash -LiteralPath $dest).Hash) {
+        if ((Get-BootFileHash $entry.Value) -ne (Get-BootFileHash $dest)) {
             throw "Boot file verification failed for $($entry.Key)"
         }
     }
