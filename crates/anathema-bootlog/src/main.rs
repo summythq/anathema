@@ -58,7 +58,7 @@ fn main() -> io::Result<()> {
                 if meta.is_file() && meta.len() != anathema_bootlog::PARTITION_SIZE {
                     return Err(io::Error::other("expected a 64 MiB partition image"));
                 }
-                anathema_bootlog::latest(&mut file)?
+                gpt::snapshot(&mut file, 0)?
             }
             .ok_or_else(|| io::Error::other("no complete bootlog snapshot"))?;
             eprintln!(
@@ -84,7 +84,7 @@ fn export_disk(mut disk: File, out: &std::path::Path) -> io::Result<()> {
         }
     }
     if let Some(region) = layout.log {
-        match gpt::snapshot(&mut disk, region) {
+        match gpt::snapshot(&mut disk, region.offset) {
             Ok(Some(s)) => {
                 eprintln!("Found userspace save {}", s.sequence);
                 reports.push(("bootlog.txt", s.data));

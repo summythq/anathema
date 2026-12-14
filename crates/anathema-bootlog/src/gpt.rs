@@ -1,6 +1,6 @@
 //! Read-only export from make_stick's 512-byte-sector GPT, including Windows PhysicalDrive handles.
-use anathema_bootlog::{latest, Snapshot, PARTITION_SIZE};
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use anathema_bootlog::{recover_at, Snapshot, PARTITION_SIZE};
+use std::io::{self, Read, Seek, SeekFrom};
 
 // GPT stores the first three UUID fields little-endian.
 const TYPE: &[u8; 16] = b"olvn-gnaathema01";
@@ -96,12 +96,11 @@ pub fn recover(disk: &mut (impl Read + Seek)) -> io::Result<Option<Snapshot>> {
     let region = read_layout(disk, false)?
         .log
         .ok_or_else(|| io::Error::other("no bootlog partition"))?;
-    snapshot(disk, region)
+    snapshot(disk, region.offset)
 }
 
-pub fn snapshot(disk: &mut (impl Read + Seek), region: Region) -> io::Result<Option<Snapshot>> {
-    disk.seek(SeekFrom::Start(region.offset))?;
-    let mut partition = vec![0; PARTITION_SIZE as usize];
-    disk.read_exact(&mut partition)?;
-    latest(&mut Cursor::new(partition))
+pub fn snapshot(disk: &mut (impl Read + Seek), offset: u64) -> io::Result<Option<Snapshot>> {
+    recover_at(disk, offset, |slot, e| {
+        eprintln!("Skipping bootlog slot {slot}: {e}")
+    })
 }

@@ -100,7 +100,15 @@ def check(exe):
         assert subprocess.run([exe, "export-disk", disk, existing], capture_output=True).returncode
         assert (existing / "boot.log").read_bytes() == b"keep" and digest() == before
 
+        # A bad marker in the other slot must not hide a verified snapshot.
         with disk.open("r+b") as f:
+            put(f, START + 32 * MIB, b"bad marker")
+        before = digest()
+        assert b"slot 2" in export("one slot", {**logs, "bootlog.txt": b"good"})
+        assert subprocess.check_output([exe, "recover-disk", disk]) == b"good"
+        assert digest() == before
+        with disk.open("r+b") as f:
+            put(f, START + 32 * MIB, b"ANATHEMA-BOOTLOG-V1")
             put(f, START, b"bad marker")
         assert b"Skipping userspace" in export("only EFI", logs)
         with disk.open("r+b") as f:
