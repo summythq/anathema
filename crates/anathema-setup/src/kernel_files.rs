@@ -11,6 +11,7 @@ use anathema_media::download::download_verified;
 use anathema_media::hash::sha256;
 use anathema_media::kdk::extract::{extract, MARKER};
 use anathema_media::kdk::pin::{Kdk, KDK_27, KERNEL_PATH, KERNEL_SHA256, KERNEL_UUID};
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub struct KernelFiles {
@@ -97,17 +98,47 @@ pub fn stamp() -> String {
     sha256(stamp_inputs().as_bytes())
 }
 
-/// An unpacked KDK folder is reused only when it is complete and came from the pinned dmg.
-fn tree_done(tree: &Path) -> bool {
-    tree.join(MARKER).exists() && std::fs::read_to_string(tree.join(PIN_FILE)).is_ok_and(|s| s.trim() == KDK_27.sha256)
+/// Keep the bytes we verified for linking and the output cache.
+fn checked_kernel(tree: &Path) -> io::Result<Vec<u8>> {
+    let kernel_path = tree.join(KERNEL_PATH);
+    let xkernel = std::fs::read(&kernel_path)?;
+    if sha256(&xkernel) != KERNEL_SHA256 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "kernel sha256 differs from the pinned kernel"));
+    }
+    let uuid = x86_64_slice(&xkernel).and_then(|s| Macho::parse(s).ok()).and_then(|m| m.uuid());
+    if uuid != Some(KERNEL_UUID) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "kernel has the wrong UUID"));
+    }
+    Ok(xkernel)
 }
+
+/// The completion markers can outlive the extracted files. Transient I/O errors
+/// must not cause a reinstall over a potentially good tree.
+fn cached_kernel(tree: &Path) -> io::Result<Option<Vec<u8>>> {
+    let check = || -> io::Result<Option<Vec<u8>>> {
+        if !std::fs::metadata(tree.join(MARKER))?.is_file() || std::fs::read_to_string(tree.join(PIN_FILE))?.trim() != KDK_27.sha256 {
+            return Ok(None);
+        }
+        checked_kernel(tree).map(Some)
+    };
+    match check() {
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Ok(None),
+        result => result,
+    }
+}
+
+const MARGIN: u64 = 200_000_000;
 
 /// The verified DMG and unpacked tree coexist until extraction completes.
 pub fn space_needed(cache: &Path) -> u64 {
-    const MARGIN: u64 = 200_000_000;
-    if tree_done(&cache.join(KDK_27.build)) {
-        return MARGIN;
+    if matches!(cached_kernel(&cache.join(KDK_27.build)), Ok(Some(_))) {
+        MARGIN
+    } else {
+        unpack_space(cache)
     }
+}
+
+fn unpack_space(cache: &Path) -> u64 {
     let dmg = cache.join(format!("{}.dmg", KDK_27.build));
     let part = cache.join(format!("{}.dmg.part", KDK_27.build));
     let have = [dmg, part].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).max().unwrap_or(0);
@@ -173,10 +204,15 @@ pub fn prepare_with(
     }
     let k = &KDK_27;
     let tree = cache.join(k.build);
-    if tree_done(&tree) {
+    let cached = cached_kernel(&tree).map_err(|e| format!("cannot check {}: {e}", tree.display()))?;
+    let xkernel = if let Some(kernel) = cached {
         log(format!("Kernel Debug Kit {} already unpacked", k.build));
+        kernel
     } else {
-        space_check(free_bytes, space_needed(cache), cache)?;
+        if tree.exists() {
+            log(format!("Cached Kernel Debug Kit {} is incomplete or outdated, preparing a replacement", k.build));
+        }
+        space_check(free_bytes, unpack_space(cache), cache)?;
         std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
         let dmg = cache.join(format!("{}.dmg", k.build));
         log(format!("Downloading Kernel Debug Kit {} ({:.2} GB) from {}", k.build, k.size as f64 / 1e9, k.url));
@@ -188,21 +224,15 @@ pub fn prepare_with(
         let stage = format!("Unpacking Kernel Debug Kit {}", k.build);
         let r = extract(&dmg, &tree, &mut |done, total| progress(0.6 + 0.2 * done as f32 / total.max(1) as f32, &stage))
             .map_err(|e| format!("unpacking {}: {e:#}", k.build))?;
+        progress(0.8, "Checking the kernel");
+        let kernel = checked_kernel(&tree).map_err(|e| format!("checking {}: {e}", tree.join(KERNEL_PATH).display()))?;
         std::fs::write(tree.join(PIN_FILE), k.sha256).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
         log(format!("Unpacked {} files ({:.2} GB) from {}", r.files, r.bytes as f64 / 1e9, k.build));
         let _ = std::fs::remove_file(&dmg);
-    }
+        kernel
+    };
 
-    progress(0.8, "Checking the kernel");
     let kernel_path = tree.join(KERNEL_PATH);
-    let xkernel = std::fs::read(&kernel_path).map_err(|e| format!("cannot read {}: {e}", kernel_path.display()))?;
-    if sha256(&xkernel) != KERNEL_SHA256 {
-        return Err(format!("{} is not the kernel anathema-xboot is made for (sha256 differs)", kernel_path.display()));
-    }
-    let uuid = x86_64_slice(&xkernel).and_then(|s| Macho::parse(s).ok()).and_then(|m| m.uuid());
-    if uuid != Some(KERNEL_UUID) {
-        return Err(format!("{} has the wrong UUID", kernel_path.display()));
-    }
     progress(0.85, "Linking the kext collection");
     let ext = tree.join("System").join("Library").join("Extensions");
     log(apfs_no_aks_wait(&ext)?);

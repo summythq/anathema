@@ -182,7 +182,7 @@ fn kc_config_matches_mkkc() {
 mod review_fixes {
     use super::*;
     use anathema_media::kdk::extract::MARKER;
-    use anathema_media::kdk::pin::{KDK_27, KDK_TAHOE};
+    use anathema_media::kdk::pin::{KDK_27, KDK_TAHOE, KERNEL_PATH};
     use anathema_setup::kernel_files::{space_needed, stamp_inputs, update_order, PIN_FILE};
     use anathema_setup::stick::{same_stick, StickId};
 
@@ -216,10 +216,34 @@ mod review_fixes {
         assert_eq!(space_needed(&cache), KDK_27.size + 1_100_000_000 + 200_000_000);
         assert!(stamp_inputs().contains(KDK_27.sha256));
         assert!(!stamp_inputs().contains(KDK_TAHOE.sha256));
+    }
+
+    #[test]
+    fn pinned_tree_with_missing_or_corrupt_kernel_retries_the_fetch() {
+        let cache = temp("damaged-kernel");
+        let tree = cache.join(KDK_27.build);
+        let kernel = tree.join(KERNEL_PATH);
+        mark(&tree, KDK_27.sha256);
+        std::fs::create_dir_all(kernel.parent().unwrap()).unwrap();
+        for contents in [None, Some(b"truncated kernel".as_slice())] {
+            if let Some(data) = contents {
+                std::fs::write(&kernel, data).unwrap();
+            }
+            let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+            assert_eq!(err, "fetch called for 26C5056a");
+            assert_eq!(std::fs::read(&kernel).ok().as_deref(), contents);
+            assert!(tree.join(PIN_FILE).exists());
+        }
+    }
+
+    #[test]
+    fn damaged_tree_requires_space_for_a_replacement() {
+        let cache = temp("damaged-space");
+        let fresh = space_needed(&cache);
         mark(&cache.join(KDK_27.build), KDK_27.sha256);
-        assert_eq!(space_needed(&cache), 200_000_000);
-        let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert!(err.contains("cannot read") && err.contains(KDK_27.build), "{err}");
+        assert_eq!(space_needed(&cache), fresh);
+        let err = prepare_with(&cache, fresh - 1, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+        assert!(err.contains("Not enough free space"), "{err}");
     }
 
     #[test]
