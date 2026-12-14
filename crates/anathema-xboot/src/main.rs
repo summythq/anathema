@@ -24,7 +24,8 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-        without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS, DEFAULT_ARGS,
+        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
+        DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
     use anathema_xboot::usbmap;
@@ -1233,6 +1234,14 @@ mod uefi_app {
         } else {
             args
         };
+        // the kernel can't see the hypervisor bit (xmark's cpuid cave clears it), so it would keep its bare-metal
+        // 0.5 s lock and TLB-shootdown timeouts in a VM and panic whenever the host holds up a vcpu that long
+        #[allow(unused_unsafe)]
+        let hypervisor = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0;
+        let args = with_vm_lock_timeout(&args, hypervisor);
+        if hypervisor {
+            println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
+        }
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a

@@ -691,7 +691,7 @@ static int own_imp(u64 imp, void (**fn)(cpu_t *, u32), u32 *entry) {
     return 0;
 }
 
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_RETEXT, P_TAKESVA };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -705,7 +705,8 @@ static plan *buckets[NBUCKET];
 static pthread_mutex_t plan_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* selector tables generated from the SDK (aot_variadic_sel). */
-typedef struct { const char *sel; u8 fixed, fmt; } varsel;
+/* kind: 1 C-string format, 2 NSString format (older programs' tables leave it 0 = NSString) */
+typedef struct { const char *sel; u8 fixed, fmt, kind; } varsel;
 extern const varsel aot_variadic_sel[] __attribute__((weak, visibility("hidden")));
 extern const u64 aot_nvariadic_sel __attribute__((weak, visibility("hidden")));
 
@@ -737,7 +738,7 @@ static plan *make_plan(u64 cls, u64 sel) {
     const char *sn = selname ? selname(sel) : NULL;
     const varsel *vs = sn ? find_varsel(sn) : NULL;
     if (vs) {
-        p->kind = vs->fmt ? P_VAFMT : P_VAINT;
+        p->kind = !vs->fmt ? P_VAINT : vs->kind == 1 ? P_VACFMT : P_VAFMT;
         p->a = 2 + vs->fixed;
         p->b = vs->fmt ? 1 + vs->fmt : 0;
         return p;
@@ -884,6 +885,9 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
     }
     case P_VAFMT:
         aot_call_fmt(c, target, (u32)p->a, (u32)p->b, 1);
+        return;
+    case P_VACFMT:
+        aot_call_fmt(c, target, (u32)p->a, (u32)p->b, 0);
         return;
     case P_TAKESVA: {
         struct { u32 gp, fp; void *ov, *rs; } va = { 48, 304, (void *)c->x[p->a], 0 };

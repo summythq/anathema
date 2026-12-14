@@ -186,6 +186,16 @@ CPU=host SECS=900 ./90-boot.sh      # stick + target in QEMU (target snapshot=on
 `vm.sh` serves VNC on `127.0.0.1:5901` and writes `$DEBDIR/pipe273-boot.log` (serial) and `$WORK/shots/pipe273-boot/`.
 It runs with `-smp 1` (27.3 panics with more CPUs here). On an AMD host `CPU=EPYC-Rome,kvm=on` was tested.
 
+On an Intel host, `CPU=host` can panic before the first kernel line. The 27.3 kernel takes Skylake and later
+families (Comet Lake, an i9-10850K here) to `tsc_init`'s CPUID leaf 0x15 path, and KVM leaves that leaf zero, so
+it divides by zero (`Kernel trap at 0xffffff8000403d89, type 0=divide error`). Give a Haswell model instead, with
+stepping 3, because QEMU's Haswell is stepping 1 and 27.3 panics on it (`Haswell pre-C0 steppings are not
+supported`):
+
+```
+CPU=Haswell-noTSX,stepping=3 SECS=900 ./90-boot.sh
+```
+
 ## Disk space
 
 | what | size |

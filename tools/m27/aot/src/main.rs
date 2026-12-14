@@ -415,13 +415,14 @@ fn real_main() -> Result<(), String> {
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_lo = 0x{lo:x};");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_hi = 0x{hi:x};");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const char aot_name[] = \"{name}\";");
-    let _ = writeln!(ft, "typedef struct {{ const char *sel; u8 fixed, fmt; }} varsel;");
+    let _ = writeln!(ft, "typedef struct {{ const char *sel; u8 fixed, fmt, kind; }} varsel;");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const varsel aot_variadic_sel[] = {{");
-    for (sel, n, f, _) in variadic_db::OBJC_VARIADIC {
-        let _ = writeln!(ft, "  {{ \"{sel}\", {n}, {f} }},");
+    let vsel = objc_variadic_table();
+    for (sel, n, f, k) in &vsel {
+        let _ = writeln!(ft, "  {{ \"{sel}\", {n}, {f}, {k} }},");
     }
     let _ = writeln!(ft, "}};");
-    let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_nvariadic_sel = {};", variadic_db::OBJC_VARIADIC.len());
+    let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_nvariadic_sel = {};", vsel.len());
     std::fs::write(work.join("ftab.c"), ft).map_err(|e| e.to_string())?;
     std::fs::write(work.join("entries.s"), ents_s).map_err(|e| e.to_string())?;
     files.push(work.join("ftab.c"));
@@ -549,4 +550,23 @@ fn real_main() -> Result<(), String> {
     run(&mut cs)?;
     eprintln!("m27aot: wrote {output}");
     Ok(())
+}
+
+/// The SDK's variadic selectors plus the private ones, sorted by byte order (the runtime's strcmp search).
+fn objc_variadic_table() -> Vec<(&'static str, u8, u8, u8)> {
+    let mut v: Vec<_> = variadic_db::OBJC_VARIADIC.iter().chain(bridge::OBJC_VARIADIC_PRIVATE).copied().collect();
+    v.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    v.dedup_by(|a, b| a.0 == b.0);
+    v
+}
+
+#[cfg(test)]
+mod objc_variadic_tests {
+    #[test]
+    fn private_selectors_merged_sorted() {
+        let v = super::objc_variadic_table();
+        assert!(v.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
+        assert_eq!(v.iter().find(|e| e.0 == "format:"), Some(&("format:", 1, 1, 1)));
+        assert_eq!(v.iter().find(|e| e.0 == "appendFormat:").map(|e| e.3), Some(2));
+    }
 }
