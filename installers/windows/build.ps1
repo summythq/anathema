@@ -25,7 +25,13 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 Copy-Item (Join-Path $root "Bridge\target\x86_64-pc-windows-msvc\release\anathema-bridge.exe") (Join-Path $stage "bridge.exe") -Force
 # The pinned Linux bundle the bridge hands to WSL is not tracked in git. Ship it when it is present.
 $bundle = Join-Path $root "App\anathema-beta1-linux-x86_64.tar.gz"
-if (Test-Path $bundle) { Copy-Item $bundle $stage -Force } else { Write-Warning "Linux bundle not found: building the stick will say a part is missing." }
+# Its SHA-256 is pinned in Bridge\src\wsl.rs (const SHA). Build a new bundle, then update that constant.
+if (Test-Path $bundle) {
+    $pinned = ([regex]::Match((Get-Content (Join-Path $root "Bridge\src\wsl.rs") -Raw), 'const SHA: &str = "([0-9a-f]{64})"')).Groups[1].Value
+    $actual = (Get-FileHash $bundle -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $pinned) { throw "Linux bundle sha256 $actual does not match the SHA pinned in wsl.rs ($pinned)" }
+    Copy-Item $bundle $stage -Force
+} else { Write-Warning "Linux bundle not found: place anathema-beta1-linux-x86_64.tar.gz in App\ (building the stick will say a part is missing)." }
 @{ installer = $version; core = "unknown"; assets = "unknown" } | ConvertTo-Json | Set-Content (Join-Path $stage "bundle.json") -Encoding ascii
 Get-ChildItem $stage -Filter *.pdb | Remove-Item -Force
 
