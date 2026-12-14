@@ -323,7 +323,7 @@ sealed class Shell : Window
             if (!r.Ok) { msg.Text = r.Describe(); next.IsEnabled = true; return; }
             if (!resume && free < Texts.RequiredFree)
             {
-                msg.Text = $"Not enough free space. Building needs {Texts.Size(Texts.RequiredFree)} free on the disk that holds your Anathema folder. This PC has {Texts.Size(free)}.";
+                msg.Text = $"Not enough free space. Building needs {Texts.Size(Texts.RequiredFree)} free in your Linux (WSL) disk. This PC has {Texts.Size(free)}.";
                 next.IsEnabled = true; return;
             }
             Go(4);

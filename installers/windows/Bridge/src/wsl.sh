@@ -27,7 +27,8 @@ bundle=$(wslpath -u "$3")
 windows=$(wslpath -u "$4")
 expected=$5
 value=$6
-cache="$windows/cache"
+# The download cache stays on the WSL filesystem: whole write() calls are silently lost on drvfs (/mnt/c).
+cache="$HOME/.cache/anathema"
 out="$root/out"
 mkdir -p "$cache" "$out" "$windows/out"
 cp -- "$bundle" "$stage/bundle.tar.gz"
