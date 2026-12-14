@@ -10,5 +10,3 @@ App/anathema-bridge.exe
 App/anathema-beta1-linux-x86_64.tar.gz
 
 # macOS screenshot (Apple wallpaper and icons): keep out of the public repo
-App/Assets/desktop.png
-App/Assets/lockscreen.webp

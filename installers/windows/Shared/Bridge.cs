@@ -7,11 +7,15 @@ using System.Text.Json;
 
 namespace Anathema;
 
-internal sealed class Bridge
+internal class Bridge
 {
     private readonly string path = Path.Combine(AppContext.BaseDirectory,"anathema-bridge.exe");
     private static readonly UTF8Encoding Utf8 = new(false);
     private static readonly TimeSpan QuickTimeout = TimeSpan.FromMinutes(2);
+
+    /// False when the helper program or the Linux bundle is not next to the app (the Welcome "core missing" state).
+    internal virtual bool Available =>
+        File.Exists(path) && File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-linux-x86_64.tar.gz"));
 
     private ProcessStartInfo StartInfo(string command, string[] args)
     {
@@ -57,7 +61,7 @@ internal sealed class Bridge
         }
     }
 
-    internal async Task<Phase> Run(string command, CancellationToken ct = default,
+    internal virtual async Task<Phase> Run(string command, CancellationToken ct = default,
         Action<JsonElement>? progress = null, string? argument = null, char[]? password = null)
     {
         ct.ThrowIfCancellationRequested();
@@ -88,7 +92,7 @@ internal sealed class Bridge
         catch (OperationCanceledException) {
             await CancelAsync(child,session);
             if (ct.IsCancellationRequested) throw;
-            throw new TimeoutException("This step took too long. Check WSL and your network, then try again.");
+            throw new TimeoutException("A step took longer than " + QuickTimeout.TotalMinutes + " minutes and was stopped.");
         }
         catch {
             await CancelAsync(child,session);
@@ -100,13 +104,17 @@ internal sealed class Bridge
     [DllImport("kernel32.dll",SetLastError=true)]
     private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
 
-    internal async Task Write(UsbDrive selected, BuiltImage image, bool backup, string typed, Action<JsonElement> progress)
+    /// Writes the image. `allowFixed` is true only when the person turned on "Show internal drives (advanced)".
+    /// `onApproved` runs once the administrator prompt was approved and the writer connected.
+    internal virtual async Task Write(UsbDrive selected, BuiltImage image, bool backup, string typed,
+        Action<JsonElement> progress, bool allowFixed = false, Action? onApproved = null)
     {
-        if (!Rules.CanConfirm(selected,image,backup,typed)) throw new InvalidOperationException("Confirm the selected USB drive first.");
+        if (!Rules.CanConfirm(selected,image,backup,typed,allowFixed))
+            throw new CoreFailure("confirm", "Confirm the selected USB drive first.");
         var fresh = await Run("disks");
         if (!fresh.Disks.Any(d => d.Number == selected.Number && d.Fingerprint == selected.Fingerprint &&
-            d.Name == selected.Name && d.Size == selected.Size && d.Problem(image.Size) == ""))
-            throw new IOException("The USB drive changed. Rescan and select it again.");
+            d.Name == selected.Name && d.Size == selected.Size && d.Problem(image.Size,allowFixed) == ""))
+            throw new CoreFailure("drive-gone", "The USB drive changed since it was chosen.");
         var session = Guid.NewGuid().ToString("N");
         await using var pipe = new NamedPipeServerStream("Anathema-"+session, PipeDirection.InOut,1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -114,24 +122,26 @@ internal sealed class Bridge
         try {
             child = Process.Start(new ProcessStartInfo(path) {
                 Verb = "runas", UseShellExecute = true, Arguments = "write " + session, WindowStyle = ProcessWindowStyle.Hidden
-            }) ?? throw new IOException("The USB writer could not start.");
+            }) ?? throw new CoreFailure("failed", "The USB writer could not start.");
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223) {
-            throw new InvalidOperationException("Administrator access is needed to write the stick.");
+            throw new CoreFailure("admin", "Windows reported that the administrator prompt was declined (error 1223).");
         }
         using (child) {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var connected = pipe.WaitForConnectionAsync(deadline.Token);
             var exited = child.WaitForExitAsync();
             if (await Task.WhenAny(connected,exited) != connected)
-                throw new IOException("The writer stopped before connecting. Reopen the installer and try again.");
+                throw new CoreFailure("failed", "The writer stopped before connecting. Nothing was sent.");
             await connected;
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var client) || client != child.Id)
-                throw new IOException("The writer could not be identified. Nothing was sent.");
+                throw new CoreFailure("failed", "The writer could not be identified. Nothing was sent.");
+            onApproved?.Invoke();
             await using var writer = new StreamWriter(pipe,Utf8,4096,leaveOpen:true) { AutoFlush = true, NewLine = "\n" };
             using var reader = new StreamReader(pipe,Utf8,false,4096,leaveOpen:true);
             var request = JsonSerializer.Serialize(new {
-                number=selected.Number, fingerprint=selected.Fingerprint, typed, backup, size=image.Size, digest=image.Digest
+                number=selected.Number, fingerprint=selected.Fingerprint, typed, backup, size=image.Size, digest=image.Digest,
+                allow_fixed=allowFixed
             });
             var phase = new Phase();
             await writer.WriteLineAsync(request);
@@ -140,7 +150,7 @@ internal sealed class Bridge
                 while (await reader.ReadLineAsync() is { } line) phase.Read(line,progress);
             }
             finally { await exited; }
-            phase.Require("write",child.ExitCode,"The USB writer stopped before confirming readback.");
+            phase.Require("write",child.ExitCode,phase.Error.Length > 0 ? "" : "The USB writer stopped before confirming readback.");
         }
     }
 }

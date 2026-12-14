@@ -22,17 +22,24 @@ internal sealed record Part(string Kind, string Name, string Status, string Deta
 }
 
 internal sealed record UsbDrive(uint Number, string Name, long Size, string[] Volumes,
-    string Fingerprint, string Blocked, bool Removable, bool SystemDisk)
+    string Fingerprint, string Blocked, bool Removable, bool SystemDisk, string Bus = "USB")
 {
-    internal string Location => $"Disk {Number}   /   {Rules.GB(Size)}" +
-        (Volumes.Length == 0 ? "   /   No drive letter" : "   /   " + string.Join("  ", Volumes));
+    /// A drive inside the computer (not on the USB bus). Only listed when the advanced tick is on.
+    internal bool Internal => !string.Equals(Bus, "USB", StringComparison.OrdinalIgnoreCase);
+    internal string Location => $"Disk {Number}" + (Internal ? ", " + Texts.InternalWord : "");
+    internal string VolumeText => Volumes.Length == 0 ? Texts.NoVolumes : string.Join(", ", Volumes);
+    /// `{size}  /  {location}  /  {volumes}`
+    internal string Detail => string.Join(Texts.Separator, Rules.GB(Size), Location, VolumeText);
 
-    internal string Problem(long bytes)
+    /// Why this drive cannot be chosen (DESIGN.md 7.3), or an empty string when it can.
+    internal string Problem(long bytes, bool showInternal = false)
     {
-        if (SystemDisk || !Removable || !Rules.Hash(Fingerprint)) return "This device is protected.";
+        if (SystemDisk) return Texts.ReasonNotRemovable;
+        if (!Removable && !showInternal) return Texts.ReasonNotRemovable;
+        if (!Rules.Hash(Fingerprint)) return Texts.ReasonCannotIdentify;
         if (Blocked != "") return Blocked;
-        if (Size < 30_500_000_000) return "Use a drive of 32 GB or larger.";
-        return Size < bytes ? "This image does not fit." : "";
+        if (Size < 30_500_000_000) return Texts.ReasonTooSmall;
+        return Size < bytes ? Texts.ReasonImageTooBig : "";
     }
 }
 
@@ -52,13 +59,11 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
 
     internal string Problem()
     {
-        if (Clang < 17) return "Install Clang 17 or later in your default WSL 2 distribution, then check again.";
-        if (LinuxFree < WorkingMinimum && !Resume)
-            return "Free at least 40 GiB in your WSL distribution before starting the build.";
-        if (WindowsFree < WindowsNeed)
-            return $"The download and finished image need about {Rules.GB(WindowsNeed)} in your Windows profile. You have {Rules.GB(WindowsFree)}.";
+        if (Clang < 17) return Texts.ClangShort;
+        if (LinuxFree < WorkingMinimum && !Resume) return Texts.WslFreeShort;
+        if (WindowsFree < WindowsNeed) return Texts.WindowsProfileShort(Rules.GB(WindowsNeed), Rules.GB(WindowsFree));
         if (VirtualDiskFree is long physical && !Resume && physical < WorkingMinimum + (SameDrive ? WindowsNeed : 0))
-            return $"WSL is stored on {VirtualDiskDrive}. It has {Rules.GB(physical)} free. Allow at least {Rules.GB(WorkingMinimum + (SameDrive ? WindowsNeed : 0))} there before starting.";
+            return Texts.WslHostShort(VirtualDiskDrive, Rules.GB(physical), Rules.GB(WorkingMinimum + (SameDrive ? WindowsNeed : 0)));
         return "";
     }
 
@@ -94,15 +99,14 @@ internal static class Rules
     {
         if (name.Length is 0 or > 31 || !char.IsAsciiLetter(name[0]) ||
             name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_'))
-            return "Start with a letter. Use up to 31 letters, numbers or underscores.";
-        if (password.EnumerateRunes().Count() < 4 || password.Any(char.IsControl))
-            return "Choose a password of at least four characters without control characters.";
-        if (password != again) return "The two passwords do not match.";
+            return Texts.UserProblem;
+        if (password.EnumerateRunes().Count() < 4 || password.Any(char.IsControl)) return Texts.PasswordShort;
+        if (password != again) return Texts.PasswordMismatch;
         return "";
     }
 
-    internal static bool CanConfirm(UsbDrive? disk, BuiltImage? image, bool backup, string typed) =>
-        backup && image is { Valid: true } && disk != null && disk.Problem(image.Size) == ""
+    internal static bool CanConfirm(UsbDrive? disk, BuiltImage? image, bool backup, string typed, bool showInternal = false) =>
+        backup && image is { Valid: true } && disk != null && disk.Problem(image.Size, showInternal) == ""
             && disk.Name.Length > 0 && string.Equals(disk.Name, typed, StringComparison.Ordinal);
 
     internal static bool LicenseMatches(string text, string digest) =>
@@ -144,6 +148,11 @@ internal sealed class Phase
     internal string[] Next { get; private set; } = [];
     internal BuiltImage? Image { get; private set; }
 
+    // Used by the mock helper in `--mock` and snapshots, which never reads the registry or a disk.
+    internal void SetEnvironment(EnvironmentInfo e) => Environment = e;
+    internal void ForceLicense(string text,string digest) { License = text; Digest = digest; }
+    internal void SetImage(BuiltImage image) => Image = image;
+
     internal void Read(string line, Action<JsonElement>? progress = null)
     {
         if (!line.StartsWith('{')) return;
@@ -157,11 +166,12 @@ internal sealed class Phase
                     break;
                 case "machine": Issue = e.Text("issue"); Board = e.Text("board"); break;
                 case "disk":
-                    if (e.Text("bus") == "USB" && e.TryGetProperty("system",out var system) &&
+                    if (e.TryGetProperty("system",out var system) &&
                         system.ValueKind == JsonValueKind.False && e.TryGetProperty("number", out var n) &&
                         n.ValueKind == JsonValueKind.Number && n.TryGetUInt32(out var number))
                         Disks.Add(new(number,e.Text("model"),e.Number("size"),e.Strings("volumes"),
-                            e.Text("fingerprint"),e.Text("blocked"),e.Flag("removable"),false));
+                            e.Text("fingerprint"),e.Text("blocked"),e.Flag("removable"),false,
+                            e.Text("bus") is { Length: > 0 } bus ? bus : "USB"));
                     break;
                 case "license": License = e.Text("text"); Digest = e.Text("sha256"); break;
                 case "error": ErrorCode = e.Text("code"); Error = e.Text("text"); Hint = e.Text("hint"); break;
@@ -181,9 +191,9 @@ internal sealed class Phase
     {
         if (command == "license" && exit == 3 && ErrorCode == "license" && Rules.LicenseMatches(License,Digest)) return;
         if (exit != 0 || Error != "" || !Done) {
-            var details = Error == "" ? stderr.Trim() : Error + (Hint == "" ? "" : "\n" + Hint);
-            if (details.Length > 650) details = details[^650..];
-            throw new InvalidOperationException(details.Length > 0 ? details : $"The installer stopped during {command} (exit {exit}).");
+            var tail = stderr.Trim();
+            if (tail.Length > 650) tail = tail[^650..];
+            throw new CoreFailure(ErrorCode == "" ? "failed" : ErrorCode, Error, Hint, exit, tail);
         }
         if (command switch {
             "license" => true,
@@ -192,6 +202,6 @@ internal sealed class Phase
             "fetch" => !Fetched || !Rules.LicenseMatches(License,Digest),
             "build" => !Built || Image is not { Valid: true } || Next.Length == 0,
             _ => false
-        }) throw new InvalidOperationException($"The {command} step returned an incomplete response. Please retry.");
+        }) throw new CoreFailure("failed", $"The {command} step returned an incomplete response.",incomplete:true);
     }
 }
