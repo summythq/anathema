@@ -1,5 +1,5 @@
 /* AnathemaGbE: Anathema's own Ethernet driver for Intel's PCH-integrated gigabit LAN (I217/I218 on Lynx Point,
- * I219 on Sunrise/Cannon Point) and the 82574L (QEMU's -device e1000e). Written against Intel's public datasheets; the
+ * I219 on Sunrise/Cannon Point) and the 82540EM / 82574L (QEMU e1000 / e1000e). Written against Intel's public datasheets; the
  * PCH hardware workarounds follow the errata that Intel's open Linux driver documents (no code taken from it).
  *
  * Design: legacy descriptors, one TX and one RX ring, frames copied through preallocated contiguous DMA buffers
@@ -24,10 +24,11 @@
 
 enum { kNumTx = 256, kNumRx = 256, kBufSize = 2048, kRingBytes = 4096, kMaxFrame = 1522, kMaxMulticast = 64 };
 
-enum Mac { kMac82574, kMacLPT, kMacSPT, kMacCNP };
+enum Mac { kMac82540, kMac82574, kMacLPT, kMacSPT, kMacCNP };
 
 struct DevId { uint16_t id; Mac mac; const char *name; };
 static const DevId kDevices[] = {
+    {0x100e, kMac82540, "82540EM"},
     {0x10d3, kMac82574, "82574L"}, {0x10f6, kMac82574, "82574LA"},
     {0x153a, kMacLPT, "I217-LM"}, {0x153b, kMacLPT, "I217-V"}, {0x155a, kMacLPT, "I218-LM"}, {0x1559, kMacLPT, "I218-V"},
     {0x15a0, kMacLPT, "I218-LM"}, {0x15a1, kMacLPT, "I218-V"}, {0x15a2, kMacLPT, "I218-LM"}, {0x15a3, kMacLPT, "I218-V"},
@@ -108,7 +109,7 @@ private:
     uint32_t linkSpeed;
     bool linkFull;
 
-    bool isPch() const { return mac != kMac82574; }
+    bool isPch() const { return mac != kMac82540 && mac != kMac82574; }
     uint32_t rr(uint32_t r) const { return *(volatile uint32_t *)(regs + r); }
     void wr(uint32_t r, uint32_t v) { *(volatile uint32_t *)(regs + r) = v; }
     void flush() { (void)rr(R_STATUS); }
@@ -230,7 +231,7 @@ bool AnathemaGbE::mdicWrite(uint32_t addr, uint32_t reg, uint16_t val) {
     return (v & MDIC_READY) && !(v & MDIC_ERROR);
 }
 
-/* reg is PHY_REG(page, offset). The 82574's registers used here are all on page 0. */
+/* reg is PHY_REG(page, offset). Both discrete controllers use page 0 here. */
 bool AnathemaGbE::phyRead(uint32_t reg, uint16_t *val) {
     uint32_t page = PHY_PAGE(reg), off = PHY_OFF(reg), addr = phyAddr;
     if (isPch()) {
@@ -286,6 +287,14 @@ void AnathemaGbE::resetMac() {
     flush();
     IOSleep(10);
 
+    if (mac == kMac82540) {
+        /* Conventional PCI has no PCIe master-disable handshake, SWFLAG or EECD.AUTO_RD.
+         * Keep CTRL a single 32-bit write and allow time for the automatic EEPROM reload. */
+        wr(R_CTRL, rr(R_CTRL) | CTRL_RST);
+        IOSleep(20);
+        disableInterrupts();
+        return;
+    }
     wr(R_CTRL, rr(R_CTRL) | CTRL_GIO_MASTER_DIS);
     if (!poll(R_STATUS, STATUS_GIO_MASTER_EN, 0, 100)) LOG("PCIe master did not go idle");
 
@@ -293,7 +302,7 @@ void AnathemaGbE::resetMac() {
     wr(R_CTRL, rr(R_CTRL) | CTRL_RST);   /* MAC only: the PHY keeps the firmware's configuration */
     IOSleep(20);                         /* the PCH parts must not be touched while the reset runs */
     if (flag && (rr(R_EXTCNF_CTRL) & EXTCNF_SWFLAG)) releaseSwflag();
-    if (!isPch() && !poll(R_EECD, R_EECD_AUTO_RD, R_EECD_AUTO_RD, 200)) LOG("EEPROM auto read did not finish");
+    if (mac == kMac82574 && !poll(R_EECD, R_EECD_AUTO_RD, R_EECD_AUTO_RD, 200)) LOG("EEPROM auto read did not finish");
 
     disableInterrupts();
 }
@@ -406,11 +415,11 @@ void AnathemaGbE::clearLowPower() {
 
 void AnathemaGbE::setupLink() {
     wr(R_CTRL, (rr(R_CTRL) | CTRL_SLU) & ~(CTRL_FRCSPD | CTRL_FRCDPX));
-    if (!acquireSwflag()) return;
+    if (mac != kMac82540 && !acquireSwflag()) return;
     phyWrite(MII_ANAR, advertise | ANAR_SEL_8023);   /* no PAUSE: flow control stays off */
     phyWrite(MII_GTCR, advertise1000);
     if (!phyWrite(MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART)) LOG("could not restart autonegotiation");
-    releaseSwflag();
+    if (mac != kMac82540) releaseSwflag();
 }
 
 /* K1 is the Kumeran link's power saving state. On Lynx Point it drops packets at gigabit, so keep it off there.
@@ -436,10 +445,12 @@ bool AnathemaGbE::readMac() {
     uint8_t a[6] = {(uint8_t)lo, (uint8_t)(lo >> 8), (uint8_t)(lo >> 16), (uint8_t)(lo >> 24),
                     (uint8_t)hi, (uint8_t)(hi >> 8)};
     bool valid = (hi & RAH_AV) && !(a[0] & 1) && (a[0] | a[1] | a[2] | a[3] | a[4] | a[5]);
-    if (!valid && !isPch()) {   /* 82574: read the EEPROM words directly */
+    if (!valid && !isPch()) {
+        const uint32_t shift = mac == kMac82540 ? EERD_82540_ADDR_SHIFT : EERD_ADDR_SHIFT;
+        const uint32_t done = mac == kMac82540 ? EERD_82540_DONE : EERD_DONE;
         for (uint32_t i = 0; i < 3; i++) {
-            wr(R_EERD, (i << EERD_ADDR_SHIFT) | EERD_START);
-            if (!poll(R_EERD, EERD_DONE, EERD_DONE, 10)) return false;
+            wr(R_EERD, (i << shift) | EERD_START);
+            if (!poll(R_EERD, done, done, 10)) return false;
             uint16_t w = (uint16_t)(rr(R_EERD) >> EERD_DATA_SHIFT);
             a[i * 2] = (uint8_t)w;
             a[i * 2 + 1] = (uint8_t)(w >> 8);
@@ -487,7 +498,7 @@ void AnathemaGbE::initRings() {
 
 void AnathemaGbE::startHardware() {
     resetMac();
-    wr(R_CTRL_EXT, rr(R_CTRL_EXT) | CTRL_EXT_DRV_LOAD);   /* tell the management engine a driver owns the port */
+    if (mac != kMac82540) wr(R_CTRL_EXT, rr(R_CTRL_EXT) | CTRL_EXT_DRV_LOAD);
     if (isPch()) {
         exitUlp();
         makePhyAccessible();
@@ -511,7 +522,9 @@ void AnathemaGbE::startHardware() {
     wr(R_TXDCTL0, (rr(R_TXDCTL0) & ~(TXDCTL_WTHRESH_MASK | TXDCTL_PTHRESH_MASK)) | TXDCTL_GRAN | (1u << 16) | 31 |
                   (isPch() ? TXDCTL_BIT22 : 0));
     wr(R_TIPG, 8 | (8 << 10) | (6 << 20));   /* IEEE 802.3 copper inter-packet gap */
-    wr(R_TCTL, TCTL_EN | TCTL_PSP | TCTL_RTLC | TCTL_MULR | (15 << TCTL_CT_SHIFT) | (63 << TCTL_COLD_SHIFT));
+    uint32_t tctl = TCTL_EN | TCTL_PSP | TCTL_RTLC | (15 << TCTL_CT_SHIFT) | (63 << TCTL_COLD_SHIFT);
+    if (mac != kMac82540) tctl |= TCTL_MULR;   /* reserved on 82540 */
+    wr(R_TCTL, tctl);
 
     wr(R_RCTL, 0);
     wr(R_RDBAL, (uint32_t)rxRing.pa);
@@ -536,7 +549,7 @@ void AnathemaGbE::stopHardware() {
     enabled = false;
     disableInterrupts();
     resetMac();
-    wr(R_CTRL_EXT, rr(R_CTRL_EXT) & ~CTRL_EXT_DRV_LOAD);
+    if (mac != kMac82540) wr(R_CTRL_EXT, rr(R_CTRL_EXT) & ~CTRL_EXT_DRV_LOAD);
     linkUp = false;
 }
 
@@ -666,7 +679,10 @@ void AnathemaGbE::receive() {
 bool AnathemaGbE::interruptFilter(IOFilterInterruptEventSource *) {
     uint32_t icr = rr(R_ICR);   /* reading clears */
     if (icr == 0 || icr == 0xFFFFFFFF) return false;
-    if (!msi && !(icr & 0x80000000u)) return false;   /* shared line, not ours */
+    /* 82540 has no INT_ASSERTED bit. On a shared line only claim unmasked causes we handle. */
+    if (mac == kMac82540) {
+        if (!(icr & rr(R_IMS) & INT_ENABLE_MASK)) return false;
+    } else if (!msi && !(icr & ICR_INT_ASSERTED)) return false;
     wr(R_IMC, 0xFFFFFFFF);
     __sync_fetch_and_or(&pendingCause, icr);
     return true;
@@ -873,7 +889,7 @@ IOReturn AnathemaGbE::setMulticastMode(bool active) {
 IOReturn AnathemaGbE::setMulticastList(IOEthernetAddress *addrs, UInt32 count) {
     bzero(mta, sizeof(mta));
     allMulti = count > kMaxMulticast;
-    /* the table is indexed by the top 10 (PCH, 32 registers) or 12 (82574, 128) bits of the last two address bytes */
+    /* the table is indexed by the top 10 (PCH, 32 registers) or 12 (discrete, 128) bits of the last two address bytes */
     uint32_t shift = mtaRegs == 32 ? 2 : 4;
     for (uint32_t i = 0; i < count && !allMulti; i++) {
         const uint8_t *a = addrs[i].bytes;
