@@ -592,17 +592,32 @@ pub fn patch_pci_10bit_tags(kext_blob: &mut [u8]) -> usize {
     hits.len()
 }
 
-/// Makes `AppleUSBXHCIPCI::start` skip its MSI interrupt and take the INTx one, when both sites match exactly once in
+/// Makes `AppleUSBXHCIPCI::start` skip its MSI interrupt and take the INTx one, when its sites match exactly once in
 /// `xkc.bin` (see xhci.rs for why). Returns 1 when patched, otherwise the larger hit count (0 or 2 and up).
+///
+/// Two layouts of the driver are known. 27.3 (26C5056a) walks the interrupt indexes, takes the first whose type has
+/// kIOInterruptTypePCIMessaged and creates the source for it; when none is taken it falls back to creating the source
+/// for the last index it saw, the log text of that failure says `_interruptSource[0]`. Skipping the MSI branch and
+/// making the fallback use index 0 gives the INTx pin:
+///   f6 45 ce 01 | 75 2a | 41 8d 77 02   testb $1, -0x32(%rbp); jne MSI path; leal 2(%r15), %esi
+///   48 8b b0 20 0b 00 00 4c 89 ef 4c 89 f1 | 45 89 f8 | e8   ... movl %r15d, %r8d; call createInterruptSource
+/// The earlier layout is kept below.
 pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {
+    const JNE: [u8; 10] = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x2a, 0x41, 0x8d, 0x77, 0x02];
+    const FALLBACK: [u8; 17] = [0x48, 0x8b, 0xb0, 0x20, 0x0b, 0, 0, 0x4c, 0x89, 0xef, 0x4c, 0x89, 0xf1, 0x45, 0x89, 0xf8, 0xe8];
+    let find = |blob: &[u8], sig: &[u8]| -> Vec<usize> {
+        blob.windows(sig.len()).enumerate().filter(|(_, w)| *w == sig).map(|(i, _)| i).collect()
+    };
+    let (jne, fallback) = (find(kext_blob, &JNE), find(kext_blob, &FALLBACK));
+    if jne.len() == 1 && fallback.len() == 1 {
+        kext_blob[jne[0] + 4..jne[0] + 6].copy_from_slice(&[0x66, 0x90]);
+        kext_blob[fallback[0] + 13..fallback[0] + 16].copy_from_slice(&[0x45, 0x31, 0xc0]); // xorl %r8d, %r8d
+        return 1;
+    }
+    // earlier layout
     // testb $1, -0x32(%rbp) (type has kIOInterruptTypePCIMessaged); jne to the MSI path; leal 1(%r12), %r14d
     const SIG: [u8; 11] = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x37, 0x45, 0x8d, 0x74, 0x24, 0x01];
-    let hits: Vec<usize> = kext_blob
-        .windows(SIG.len())
-        .enumerate()
-        .filter(|(_, w)| *w == SIG)
-        .map(|(i, _)| i)
-        .collect();
+    let hits: Vec<usize> = find(kext_blob, &SIG);
     // the fallback then takes the last index it saw, the MSI one: make it index 0, the INTx pin.
     // movl %ebx, %r8d; call createInterruptSource; movq %rax, 0xe80(%r13); testq %rax, %rax
     let index_sites: Vec<usize> = (0..kext_blob.len().saturating_sub(18))
@@ -613,7 +628,7 @@ pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {
         kext_blob[index_sites[0]..index_sites[0] + 3].copy_from_slice(&[0x45, 0x31, 0xc0]); // xorl %r8d, %r8d
         return 1;
     }
-    hits.len().max(index_sites.len()).max(2)
+    hits.len().max(index_sites.len()).max(jne.len()).max(fallback.len()).max(2)
 }
 
 /// Patches `tsc_init`'s `mov rcx, [rip + ...]` to `mov ecx, tsc_ratio; nop; nop`.

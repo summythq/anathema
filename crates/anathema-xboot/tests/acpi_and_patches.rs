@@ -396,3 +396,24 @@ fn kputc_cave_and_site_point_where_they_should() {
     assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fbeb, 0xc4_d200, 0x105_c990));
     assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
 }
+
+#[test]
+fn xhci_intx_patch_matches_the_27_3_driver_layout() {
+    // AppleUSBXHCIPCI::start of 26C5056a: the msi branch test, and the fallback's createInterruptSource call
+    let jne = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x2a, 0x41, 0x8d, 0x77, 0x02];
+    let fb = [0x48, 0x8b, 0xb0, 0x20, 0x0b, 0, 0, 0x4c, 0x89, 0xef, 0x4c, 0x89, 0xf1, 0x45, 0x89, 0xf8, 0xe8, 1, 2, 3, 4];
+    let mut one = vec![0u8; 128];
+    one[20..30].copy_from_slice(&jne);
+    one[60..81].copy_from_slice(&fb);
+    assert_eq!(patch_xhci_intx(&mut one), 1);
+    assert_eq!(&one[24..26], &[0x66, 0x90]);
+    assert_eq!(&one[73..76], &[0x45, 0x31, 0xc0]);
+    assert_eq!(&one[76..81], &[0xe8, 1, 2, 3, 4]);
+    // twice: refused, nothing changes
+    let mut two = vec![0u8; 200];
+    two[10..20].copy_from_slice(&jne);
+    two[40..50].copy_from_slice(&jne);
+    two[100..121].copy_from_slice(&fb);
+    assert_ne!(patch_xhci_intx(&mut two), 1);
+    assert_eq!(&two[14..16], &[0x75, 0x2a]);
+}

@@ -15,6 +15,28 @@ fn main() {}
 
 #[cfg(target_os = "uefi")]
 mod uefi_app {
+    // Console output that cannot panic: uefi's print!/println! panic when ConOut's OutputString fails, and some firmware
+    // consoles do (a Zenbook died mid-line on an acpi message, a Dell somewhere after the acpi dump). A failed write is
+    // dropped and the text goes to the serial port instead.
+    macro_rules! print {
+        ($($a:tt)*) => { con_write(&alloc::format!($($a)*)) };
+    }
+    macro_rules! println {
+        () => { con_write("\n") };
+        ($($a:tt)*) => {{ con_write(&alloc::format!($($a)*)); con_write("\n"); }};
+    }
+
+    fn con_write(s: &str) {
+        let usable = uefi::table::system_table_raw().is_some_and(|st| {
+            let st = unsafe { st.as_ref() };
+            !st.boot_services.is_null() && !st.stdout.is_null()
+        });
+        let sent = usable && uefi::system::with_stdout(|o| core::fmt::Write::write_str(o, s).is_ok());
+        if !sent {
+            com1(s);
+        }
+    }
+
     use alloc::string::String;
     use alloc::vec::Vec;
     use anathema_xboot::acpi::{
@@ -54,7 +76,7 @@ mod uefi_app {
     use uefi::fs::FileSystem;
     use uefi::mem::memory_map::MemoryMap;
     use uefi::prelude::*;
-    use uefi::{cstr16, print, println};
+    use uefi::cstr16;
 
     #[target_feature(enable = "rdrand")]
     unsafe fn rdrand64() -> u64 {
@@ -1216,6 +1238,8 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\boot-progress-prev.log"), &old);
         }
         let _ = fs.remove_file(cstr16!("\\anathema\\boot-progress.log"));
+        // a boot.log left from an earlier run must not pass for this one when the loader dies before it writes its own
+        let _ = fs.write(cstr16!("\\anathema\\boot.log"), b"this boot has not reached the end of the loader's setup: see boot-progress.log (and panic text in it)\n");
         crumb(&mut fs, "1 loader started, previous kernel log saved");
         let off = cstr16!("\\anathema\\xpoweroff");
         let halted = prev.as_ref().is_some_and(|p| {
@@ -1369,7 +1393,8 @@ mod uefi_app {
         // \anathema\xintx: take intx on every xhci even when another one has more than one vector (a laptop whose boot
         // disk hangs off a one-vector xhci next to a multi-vector one, where every transfer otherwise waits 2 s for the
         // next MFINDEX wrap). \anathema\no-xintx: never.
-        let force_intx = fs.read(cstr16!("\\anathema\\xintx")).is_ok();
+        // XBOOT_FORCE_INTX at build time: the Zenbook variant forces intx without the marker file
+        let force_intx = option_env!("XBOOT_FORCE_INTX").is_some() || fs.read(cstr16!("\\anathema\\xintx")).is_ok();
         let never_intx = fs.read(cstr16!("\\anathema\\no-xintx")).is_ok();
         let _ = writeln!(xhci_note, "xhci vectors {:?}, IVRS {}", vectors, if acpi_find(b"IVRS").is_some() { "present" } else { "absent" });
         if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
