@@ -1,0 +1,59 @@
+name: Online installer assets
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/online.yml'
+      - 'tools/m27/online/**'
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # Same 27-only engine as Beta1. Keep the SDK runtime and Linux recompiler in sync.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8b13168b541ddfb2ff9c352060b411e0fc1ab288
+          path: engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.99.1"
+          targets: x86_64-unknown-uefi
+      - name: Build the SDK runtime and platform drivers
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p bundle/assets
+          bash engine/tools/m27/rt-manifest.sh "$PWD/bundle/assets/rt"
+          for kext in AnathemaAccel AnathemaACPIPlatform; do
+            bash "tools/m27/kext/$kext/build.sh"
+            cp -R "tools/m27/kext/$kext/$kext.kext" bundle/assets/
+          done
+      - name: Build the Linux engine, recompiler and loader
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p bundle/assets
+          cargo build --release --locked --manifest-path engine/Cargo.toml -p anathema-core
+          cargo build --release --locked --manifest-path engine/tools/m27/aot/Cargo.toml
+          cargo build --release --locked -p anathema-xboot --target x86_64-unknown-uefi
+          cp engine/target/release/anathema-core bundle/
+          cp engine/tools/m27/aot/target/release/m27aot bundle/assets/
+          cp target/x86_64-unknown-uefi/release/anathema-xboot.efi bundle/assets/BOOTX64.EFI
+          strip bundle/anathema-core bundle/assets/m27aot
+          bundle/anathema-core check
+      - run: tar -C bundle -czf online-${{ runner.os }}.tar.gz .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: online-${{ runner.os }}
+          path: online-${{ runner.os }}.tar.gz
+          if-no-files-found: error
