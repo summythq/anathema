@@ -49,7 +49,7 @@ try {
         Copy-AnathemaBootFiles $files $temp
         Assert-SamePlan $plan (Get-AnathemaPlan $letter)
         Write-Host 'Writing and verifying the selected partition. Do not interrupt.'
-        [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $hash)
+        [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
 
         $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
         if ($p.Guid -ne $plan.PartitionId -or $p.Size -ne $plan.Bytes -or $p.Offset -ne $plan.Offset -or

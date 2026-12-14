@@ -1,0 +1,55 @@
+# Only the Windows CI runner's newly created throwaway disk is used here.
+#requires -Version 7.3
+#requires -RunAsAdministrator
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Media)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'This VHD integration test is for a disposable GitHub-hosted Windows runner.'
+}
+Add-Type -Path "$PSScriptRoot\Partition.cs"
+$folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
+$path = Join-Path $folder.FullName 'empty.vhdx'
+$tree = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'tree')
+Set-Content -LiteralPath (Join-Path $tree.FullName 'proof') -Value 'APFS validation'
+$img = Join-Path $folder.FullName 'test.img'
+$id = & $Media apfs-mkimage $tree.FullName - $img --size 128M --container-only 1
+if ($LASTEXITCODE -ne 0) { throw 'APFS generation failed' }
+$hash = (Get-FileHash -LiteralPath $img).Hash
+
+# Diskpart creates a new file only. Resolve the attached VHDX by its unique image path.
+$create = Join-Path $folder.FullName 'create.txt'
+Set-Content -LiteralPath $create -Encoding ascii -Value ('create vdisk file="' + $path + '" maximum=512 type=expandable')
+diskpart.exe /s $create
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $path)) { throw 'Could not create test VHDX' }
+Mount-DiskImage -ImagePath $path -NoDriveLetter | Out-Null
+try {
+    $disk = Get-DiskImage -ImagePath $path | Get-Disk
+    if ($disk.IsSystem -or $disk.IsBoot -or $disk.PartitionStyle -ne 'RAW' -or
+        $disk.Size -ne 512MB -or [string]$disk.BusType -notin @('File Backed Virtual','15')) {
+        throw "Unexpected VHDX identity (bus $($disk.BusType))"
+    }
+    $disk | Initialize-Disk -PartitionStyle GPT
+    $other = New-Partition -DiskNumber $disk.Number -Size 96MB -AssignDriveLetter
+    $other | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'PRESERVE' -Confirm:$false | Out-Null
+    $proof = "$($other.DriveLetter):\proof"
+    Set-Content -LiteralPath $proof -Value 'adjacent volume'
+    $prior = (Get-FileHash -LiteralPath $proof).Hash
+    $part = New-Partition -DiskNumber $disk.Number -Size 128MB -AssignDriveLetter
+    $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
+    $vol = Get-Volume -DriveLetter $part.DriveLetter
+    $src = [IO.File]::OpenRead($img)
+    try {
+        [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
+            $part.Offset, $part.Size, $src, $id, $hash)
+    } finally { $src.Dispose() }
+    $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
+    Set-Partition -InputObject $part -GptType $apfs
+    $after = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
+    if ([guid]$after.GptType -ne [guid]$apfs -or $after.Guid -ne $part.Guid -or
+        $prior -ne (Get-FileHash -LiteralPath $proof).Hash) { throw 'Unexpected partition change' }
+    'APFS readback and GPT type verified. Adjacent NTFS file unchanged.'
+} finally {
+    Dismount-DiskImage -ImagePath $path
+}
