@@ -9,6 +9,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'This VHD integration test is for a disposable GitHub-hosted Windows runner.'
 }
 Add-Type -Path "$PSScriptRoot\Partition.cs"
+. "$PSScriptRoot\Plan.ps1"
 $folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
 $path = Join-Path $folder.FullName 'empty.vhdx'
 $tree = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'tree')
@@ -36,6 +37,14 @@ try {
     $proof = "$($other.DriveLetter):\proof"
     Set-Content -LiteralPath $proof -Value 'adjacent volume'
     $prior = (Get-FileHash -LiteralPath $proof).Hash
+    # Exercise FAT32 by volume GUID on this VHDX alone. Never open the runner's system ESP.
+    $efiPart = New-Partition -DiskNumber $disk.Number -Size 200MB -AssignDriveLetter
+    $efiPart | Format-Volume -FileSystem FAT32 -NewFileSystemLabel 'EFITEST' -Confirm:$false | Out-Null
+    $efi = (Get-Volume -Partition $efiPart).Path
+    $dummy = Join-Path $tree.FullName 'proof'
+    Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi
+    $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
+    Copy-AnathemaBootFiles @{'EFI\Anathema\BOOTX64.EFI'=$dummy; 'anathema\xkernel'=$dummy} $efi
     $part = New-Partition -DiskNumber $disk.Number -Size 128MB -AssignDriveLetter
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter
@@ -48,6 +57,7 @@ try {
     Set-Partition -InputObject $part -GptType $apfs
     $after = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
     if ([guid]$after.GptType -ne [guid]$apfs -or $after.Guid -ne $part.Guid -or
+        $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')) -or
         $prior -ne (Get-FileHash -LiteralPath $proof).Hash) { throw 'Unexpected partition change' }
     'APFS readback and GPT type verified. Adjacent NTFS file unchanged.'
 } finally {
