@@ -1,0 +1,15 @@
+[Unit]
+Description=Anathema online installer
+After=NetworkManager.service systemd-user-sessions.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/bin/python3 -Bu /opt/anathema/installer.py
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TTYReset=yes
+Environment=TERM=linux
+Restart=on-failure
+RestartSec=3
