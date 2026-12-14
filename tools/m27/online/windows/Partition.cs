@@ -88,9 +88,9 @@ namespace Anathema {
             return buffer;
         }
 
-        public static void Install(Guid volume, uint disk, long start, long size, Stream src, string hash) {
-            Check(Environment.Is64BitProcess && size >= 32L << 30 && size % Block == 0 &&
-                  start > 0 && src.Length == size && src.Position == 0, "Invalid partition bounds");
+        public static void Install(Guid volume, uint disk, long start, long size, Stream src, string uuid, string hash) {
+            Check(Environment.Is64BitProcess && start > 0 && start % Block == 0, "Invalid partition bounds");
+            CheckImage(src, size, uuid, hash);
             // Construct a volume GUID path only. Never open PhysicalDrive or address the GPT.
             using var h = CreateFile(@"\\?\Volume" + volume.ToString("B"), 0xc0000000, 3,
                                      IntPtr.Zero, 3, 0x80000000, IntPtr.Zero);
