@@ -57,7 +57,6 @@ All sRGB. Text must reach 4.5 to 1 on the surface it sits on (checked below).
 | `on-red` | `#FFF6F3` | text on the danger button |
 | `works` / `works-ink` | `#C6F04E` / `#141A04` | "Works" chip |
 | `no` / `no-ink` | `#4C070B` / `#FFDAD6` | "Not yet" chip |
-| `scene` | `#020202` | Preview desktop page background |
 
 Contrast (measured): `ink` on `paper` 18.9, `ink2` on `paper` 11.3, `muted` on `paper` 7.4, `muted` on `desk` 4.9
 (the smallest margin, so never go lighter), `ink` on `pale` 16.4, `muted` on `pale` 6.5, `red` on `paper` 5.2,
@@ -449,15 +448,10 @@ backticks removed). If none is available use this list **(merged from the three 
 Then a warning notice: **Use a test account and keep personal data off this system. The loader is unsigned, and some
 macOS protections are incomplete.** Button: Close.
 
-**Preview desktop** (a read-only page, replaces the desk and panel):
-
-- Window background `scene`. The caption buttons switch to light on dark.
-- Banner image centred (`banner.png`, the one in `.github/assets/anathema-banner.png`).
-- Primary danger-styled **Begin** (red fill, `red` border, 148 wide, `sys-brand`) under the banner.
-- Two pictures side by side, 22 apart: **Desktop** and **Lock screen**, each with its label under it in `paper`,
-  `sys-body`. Real screenshots, shipped as `desktop.png` and `lockscreen.png` (WebP is not required).
-- Link `Back to steps` in `paper`.
-- Alt text of each picture is its label. Esc returns to the steps.
+**Preview desktop** is a link, not a page. It opens the screenshots page on the Anathema website in the default
+browser (URL: `PREVIEW_URL` in CONTRACT.md; until that page exists, the link is hidden). The installer ships no
+screenshots: they go stale with every macOS or theme change, they add megabytes, and macOS screenshots carry Apple's
+wallpaper and icons, which we don't redistribute. No `desktop.png`, `lockscreen.*` or `scene` page in any installer.
 
 **USB drives** (read-only list, same page as Choose a USB drive in 6.6 with these changes): caption `USB drives`,
 headline `Your USB drives.`, intro **This is a read-only list. You’ll choose the destination after the installer is

@@ -14,9 +14,7 @@ DESIGN.md that defines the result. Items marked **(copy)** are string changes on
 
 - **S1** Commit the shared art (`apps/shared/art/mark.json`, `welcome.json`) and each app loads or generates from it.
   A small test per app compares its drawn grid with the JSON. [4]
-- **S2** Real screenshots for Preview desktop: `desktop.png`, `lockscreen.png` (the Windows code refers to
-  `desktop.png` and `lockscreen.webp`, which are not in the repository). Put them in `apps/shared/assets/` and copy
-  into each app. Banner: `.github/assets/anathema-banner.png`. [6.1]
+- **S2** Preview desktop is a website link (DESIGN 6.1). Remove any bundled screenshots and the preview page.
 - **S3** A polkit policy file for the Linux writer, and the prompt sentence for the macOS authorisation. [9.2, 9.3]
 - **S4** `apps/shared/CONTRACT.md` "Text" section still says "stick" and quotes the old erase text. Update it to the
   strings in DESIGN.md sections 6 and 7 (the contract keeps behaviour, DESIGN.md owns wording).
@@ -75,8 +73,7 @@ States that are missing
 - **W25** Auto refresh of the drive list when a drive is plugged in or removed (device change notification), and
   the empty state wording at `Usb.cs:33`. [6.6]
 - **W26** Debounce account validation (`Preparation.cs:172-174` currently validates per keystroke). [6.4]
-- **W27** Preview assets: `Welcome.cs:83` loads `desktop.png` and `lockscreen.webp`, which do not exist in
-  `App/Assets/`. Ship the S2 files and rename to `.png`. [6.1]
+- **W27** `Welcome.cs:83`: delete the Preview desktop page and its `desktop.png`/`lockscreen.webp` loads; make Preview desktop open `PREVIEW_URL` in the browser (hidden while unset).
 - **W28** Confirm screen has no `Esc` handling, and `Agree` and `Erase and write` must not be the Return default
   (already true, add a test). Esc as Back on the other screens. [6]
 - **W29** Keep the screen from sleeping during build and write (`SetThreadExecutionState`). [9.1]
@@ -166,7 +163,7 @@ Screens
 - **M27** Welcome `Screens/Welcome.swift` (27 lines): rebuild to 6.1 (illustration, lead, Before you begin, notice,
   Known limitations dialog, Project FAQ, Preview desktop, USB drives, Begin). The inline limitation list at
   `Welcome.swift:13-22` moves into the dialog. [6.1]
-- **M28** Preview desktop page and read-only USB drives page (new). [6.1]
+- **M28** Preview desktop link (opens `PREVIEW_URL`, hidden while unset) and read-only USB drives page (new). [6.1]
 - **M29** Check: tick text, blocked notice string (`Screens/Check.swift:22-25`), `Add my hardware` becomes a link
   with the consent dialog (`Check.swift:33-38`), reading text and time hint (`Check.swift:11`). Add `Rescan`
   (missing). [6.2]
