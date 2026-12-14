@@ -1353,23 +1353,44 @@ mod uefi_app {
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
         // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
         let mut vectors = Vec::new();
+        let mut xhci_note = String::new();
         if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
                 let n = xhci::msi_vectors(cfg);
                 println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
+                let _ = writeln!(
+                    xhci_note,
+                    "xhci {:02x}:{:02x}.{} {:02x}{:02x}:{:02x}{:02x}: {} msi/msi-x vector(s)",
+                    b, d, f, cfg[1], cfg[0], cfg[3], cfg[2], n
+                );
                 vectors.push(n);
             }
         }
+        // \anathema\xintx: take intx on every xhci even when another one has more than one vector (a laptop whose boot
+        // disk hangs off a one-vector xhci next to a multi-vector one, where every transfer otherwise waits 2 s for the
+        // next MFINDEX wrap). \anathema\no-xintx: never.
+        let force_intx = fs.read(cstr16!("\\anathema\\xintx")).is_ok();
+        let never_intx = fs.read(cstr16!("\\anathema\\no-xintx")).is_ok();
+        let _ = writeln!(xhci_note, "xhci vectors {:?}, IVRS {}", vectors, if acpi_find(b"IVRS").is_some() { "present" } else { "absent" });
         if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
             println!("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi");
         }
-        if xhci::intx_wanted(&vectors) {
+        if never_intx {
+            xhci_note.push_str("xhci: \\anathema\\no-xintx exists, AppleUSBXHCIPCI keeps msi\n");
+        } else if xhci::intx_wanted(&vectors) || (force_intx && !vectors.is_empty()) {
             let hits = patch_xhci_intx(&mut kext_blob);
+            let why = if xhci::intx_wanted(&vectors) { "single msi vector" } else { "forced by \\anathema\\xintx" };
             if hits == 1 {
-                println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");
+                println!("xhci: {}, AppleUSBXHCIPCI takes intx", why);
+                let _ = writeln!(xhci_note, "xhci: {}, AppleUSBXHCIPCI takes intx", why);
             } else {
-                println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
+                println!("xhci: {}, but the AppleUSBXHCIPCI sites matched {} times, not patched", why, hits);
+                let _ = writeln!(xhci_note, "xhci: {}, but the AppleUSBXHCIPCI sites matched {} times, NOT patched", why, hits);
             }
+        } else if vectors.contains(&1) {
+            xhci_note.push_str("xhci: one xhci has a single msi vector but another has more, so AppleUSBXHCIPCI keeps msi (\\anathema\\xintx forces intx)\n");
+        } else {
+            xhci_note.push_str("xhci: every xhci has more than one msi vector, AppleUSBXHCIPCI keeps msi\n");
         }
         let xkc = parse_xkc_header(&kext_blob);
         let have_kext = xkc.is_some();
@@ -2097,6 +2118,7 @@ mod uefi_app {
             }
             Err(_) => {}
         }
+        hw.push_str(&xhci_note);
         hw.push_str(&acpi_note);
         hw.push_str(&nosmt_note);
         hw.push_str(&gop_note);
