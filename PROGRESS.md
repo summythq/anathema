@@ -36,6 +36,10 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-14
+
+- [Windows](installers/windows/README.md) ships the WinUI guide and desktop preview in one EXE. The older WSL bundle omitted aot.h and failed on required programs. The portable bundle translated ptpcamerad and a synthetic arm64 fixture. All 11 Rust and 28 app checks passed. No full build, physical write or boot with this EXE.
+
 ### 2026-12-13
 
 - The Windows installer branch connects native PCI checks to hwdb and stages the pinned beta1 core in WSL 2. Ten tests passed, including a real core image written to a larger file and a deliberately invalid package stopped at extraction. License preview returned exit 3. No full build, physical write with this code or boot.

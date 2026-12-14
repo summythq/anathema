@@ -8,3 +8,6 @@ dist/
 *.tar.gz
 App/anathema-bridge.exe
 App/anathema-beta1-linux-x86_64.tar.gz
+App/aot.h
+/Anathema.exe
+/Anathema.exe.sha256

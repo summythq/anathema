@@ -42,23 +42,25 @@ internal sealed record BuiltImage(long Size, string Digest, string[] Instruction
 }
 
 internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? VirtualDiskFree,
-    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume)
+    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume, bool Busy = false)
 {
     internal const long GiB = 1L << 30;
     internal const long WorkingMinimum = 40 * GiB;
     internal const long PackageApprox = 19_000_000_000;
     internal const long OutputMinimum = 31_000_000_000;
-    internal long WindowsNeed => OutputMinimum + Math.Max(0, PackageApprox - Cached);
+    internal long WindowsNeed => OutputMinimum;
+    internal long LinuxNeed => (Resume ? 0 : WorkingMinimum) + Math.Max(0, PackageApprox - Cached);
 
     internal string Problem()
     {
+        if (Busy) return "Anathema is already building in WSL. Finish or cancel that build before starting another.";
         if (Clang < 17) return "Install Clang 17 or later in your default WSL 2 distribution, then check again.";
-        if (LinuxFree < WorkingMinimum && !Resume)
-            return "Free at least 40 GiB in your WSL distribution before starting the build.";
+        if (LinuxFree < LinuxNeed)
+            return $"The Linux workspace needs at least {Rules.GB(LinuxNeed)} free before starting.";
         if (WindowsFree < WindowsNeed)
-            return $"The download and finished image need about {Rules.GB(WindowsNeed)} in your Windows profile. You have {Rules.GB(WindowsFree)}.";
-        if (VirtualDiskFree is long physical && !Resume && physical < WorkingMinimum + (SameDrive ? WindowsNeed : 0))
-            return $"WSL is stored on {VirtualDiskDrive}. It has {Rules.GB(physical)} free. Allow at least {Rules.GB(WorkingMinimum + (SameDrive ? WindowsNeed : 0))} there before starting.";
+            return $"The finished image needs about {Rules.GB(WindowsNeed)} in your Windows profile. You have {Rules.GB(WindowsFree)}.";
+        if (VirtualDiskFree is long physical && physical < LinuxNeed + (SameDrive ? WindowsNeed : 0))
+            return $"Your WSL drive ({VirtualDiskDrive}) has {Rules.GB(physical)} free. Allow at least {Rules.GB(LinuxNeed + (SameDrive ? WindowsNeed : 0))} there before starting.";
         return "";
     }
 
@@ -81,7 +83,7 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
         return new(ev.Number("free"), new DriveInfo(profile).AvailableFreeSpace, hostFree,
             host?.TrimEnd('\\') ?? "the WSL host", string.Equals(profile,host,StringComparison.OrdinalIgnoreCase),
-            ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"));
+            ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"), ev.Flag("busy"));
     }
 }
 

@@ -48,7 +48,9 @@ Refuses(()=>early.Require("build",0,""),"Do not mistake an intermediate done for
 Refuses(()=>new Phase().Require("write",0,""),"Require readback completion");
 var free = new EnvironmentInfo(650_000_000_000,80_000_000_000,28_000_000_000,"E:",false,0,21,false);
 Check(free.Problem().Contains("E:"),"Host storage limits take precedence over virtual capacity");
-Check((free with {VirtualDiskFree=60_000_000_000}).Problem()=="","Enough space on both physical drives");
+Check((free with {VirtualDiskFree=65_000_000_000}).Problem()=="","Enough space on both physical drives");
+Check((free with {VirtualDiskFree=50_000_000_000,Cached=18_754_553_255}).Problem()=="","Use the existing WSL download");
+Check((free with {Busy=true}).Problem().Contains("already building"),"A running build blocks a second download");
 Check((free with {VirtualDiskFree=80_000_000_000,SameDrive=true}).Problem()!="","Count shared-drive space once");
 Check((free with {Resume=true}).Problem()=="","Recognize a complete cached build");
 if (args.Contains("--live")) {

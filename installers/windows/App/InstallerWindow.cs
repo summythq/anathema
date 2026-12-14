@@ -50,7 +50,7 @@ internal sealed partial class InstallerWindow : Window
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
 
-    public InstallerWindow()
+    public InstallerWindow(bool loadLimits = true)
     {
         Title = "Anathema USB Installer";
         Content = root;
@@ -124,7 +124,27 @@ internal sealed partial class InstallerWindow : Window
         host.Closing += Closing;
         Closed += (_,_) => { closing=true; pending?.Cancel(); };
         ShowWelcome();
-        _ = LoadLimits();
+        if (loadLimits) _ = LoadLimits();
+    }
+
+    internal async Task TestWelcome(bool wsl)
+    {
+        if (current != Step.Welcome || body.Children.Count == 0 || rail.Children.Count != Names.Length)
+            throw new InvalidDataException("The welcome screen is incomplete.");
+        ShowPreview();
+        if (previewView == null || desk.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("The desktop preview is unavailable.");
+        HidePreview();
+        if (previewView != null || desk.Visibility != Visibility.Visible)
+            throw new InvalidDataException("The step list did not return.");
+        if ((await bridge.Run("limits")).Limits.Count == 0)
+            throw new InvalidDataException("The hardware database is unavailable.");
+        if (wsl) {
+            await bridge.Run("check");
+            await bridge.Run("disks");
+            if ((await bridge.Run("probe")).Environment is not { LinuxFree: > 0, Clang: >= 17 })
+                throw new InvalidDataException("The WSL compiler check failed.");
+        }
     }
 
     private void Caption(bool dark)

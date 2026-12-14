@@ -16,7 +16,15 @@ if ! grep -qi 'microsoft.*WSL2' /proc/sys/kernel/osrelease; then
     exit 1
 fi
 exec 8>"$root/run.lock"
-flock -n 8 || { echo 'Another Anathema build is still running in WSL.' >&2; exit 1; }
+busy=false
+if ! flock -n 8; then
+    if [[ $action == probe || $action == license ]]; then
+        busy=true
+    else
+        echo 'Another Anathema build is still running in WSL.' >&2
+        exit 1
+    fi
+fi
 stage=$(mktemp -d "$root/stage.XXXXXXXX")
 cleanup() {
     rm -f -- "$cancel"
@@ -27,7 +35,9 @@ bundle=$(wslpath -u "$3")
 windows=$(wslpath -u "$4")
 expected=$5
 value=$6
-cache="$windows/cache"
+# Keep the package on ext4. Large downloads through drvfs can lose writes.
+cache="$HOME/.cache/anathema"
+if [[ $action == license ]]; then cache="$stage/terms-cache"; fi
 out="$root/out"
 mkdir -p "$cache" "$out" "$windows/out"
 cp -- "$bundle" "$stage/bundle.tar.gz"
@@ -39,6 +49,11 @@ tar --no-same-owner -xzf "$stage/bundle.tar.gz" -C "$stage"
 home="$stage/anathema-beta1"
 core="$home/anathema-core"
 assets="$home/assets"
+if ! "$core" check >"$stage/host-check" 2>"$stage/core-error"; then
+    echo 'The core cannot run in the default WSL 2 distribution. Check its glibc version.' >&2
+    tail -c 512 "$stage/core-error" >&2
+    exit 1
+fi
 (
     cd "$assets/rt"
     grep -qx 'built macos-sdk' rt.manifest
@@ -46,6 +61,14 @@ assets="$home/assets"
     [[ $(grep -c '^sha256 ' rt.manifest) == 5 ]]
     awk '$1=="sha256"{print $2"  "$3}' rt.manifest | sha256sum -c --status -
 ) || { echo 'The Mac runtime manifest or a checksum is invalid.' >&2; exit 1; }
+
+# Portable m27aot reads its header from --rt-objs. The five-file runtime
+# manifest predates that header, so check it separately before the download.
+if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != c24e845d1bc002a5da29804ef11f6baec59eb444d74f60c5eaee3eb446c3e020 ]]; then
+    echo 'The compiler header does not match m27aot. Reinstall Anathema.' >&2
+    exit 1
+fi
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
 
 if [[ $action == probe || $action == build ]]; then
     version=0
@@ -59,6 +82,13 @@ if [[ $action == probe || $action == build ]]; then
             fi
         fi
     done
+    if (( version >= 17 )); then
+        inc=$("$M27AOT_CC" -print-resource-dir)/include
+        printf '#include "aot.h"\n' | "$M27AOT_CC" -target x86_64-apple-macos14.0 -mcx16 -nostdinc -isystem "$inc" -I"$assets/rt" -fsyntax-only -x c - || {
+            echo 'Clang could not include the Anathema runtime header.' >&2
+            exit 1
+        }
+    fi
     free=$(df -B1 --output=avail "$out" | tail -1 | tr -d ' ')
     cached=0
     if [[ -s $cache/InstallAssistant.sha256 && -f $cache/InstallAssistant.pkg ]]; then
@@ -67,7 +97,7 @@ if [[ $action == probe || $action == build ]]; then
     resume=false
     if [[ -s $out/.done/esp && -s $out/apfs.img && -s $out/esp/anathema/xargs.txt ]]; then resume=true; fi
     if [[ $action == probe ]]; then
-        printf '{"event":"probe","free":%s,"clang":%s,"cached":%s,"resume":%s}\n' "$free" "$version" "$cached" "$resume"
+        printf '{"event":"probe","free":%s,"clang":%s,"cached":%s,"resume":%s,"busy":%s}\n' "$free" "$version" "$cached" "$resume" "$busy"
         printf '{"event":"done"}\n'
         exit 0
     fi

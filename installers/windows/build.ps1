@@ -1,0 +1,84 @@
+[CmdletBinding()]
+param(
+    [string]$Bundle,
+    [string]$Dotnet = 'dotnet',
+    [switch]$Test,
+    [switch]$Live
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Invoke-CheckedTool([string]$Program, [string[]]$Arguments) {
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE." }
+}
+
+function Copy-BuildInput([string]$Source, [string]$Destination) {
+    if ([IO.Path]::GetFullPath($Source) -ne [IO.Path]::GetFullPath($Destination)) {
+        Copy-Item -LiteralPath $Source -Destination $Destination -Force
+    }
+}
+
+$root = $PSScriptRoot
+$app = Join-Path $root 'App'
+$dist = Join-Path $root 'dist'
+$archive = Join-Path $app 'anathema-beta1-linux-x86_64.tar.gz'
+if (!$Bundle) { $Bundle = $archive }
+if (!(Test-Path -LiteralPath $Bundle -PathType Leaf)) { throw 'Provide the pinned Linux archive using -Bundle.' }
+$Bundle = (Resolve-Path -LiteralPath $Bundle).Path
+$rust = [IO.File]::ReadAllText((Join-Path $root 'Bridge\src\wsl.rs'))
+$expected = [regex]::Match($rust, 'const SHA: &str = "([0-9a-f]{64})"').Groups[1].Value
+if (!$expected -or $expected -ne (Get-FileHash -LiteralPath $Bundle -Algorithm SHA256).Hash) {
+    throw 'The Linux archive does not match the SHA-256 pinned in wsl.rs.'
+}
+$utf8 = [Text.UTF8Encoding]::new($false)
+Copy-BuildInput $Bundle $archive
+
+Push-Location -LiteralPath $root
+try {
+    $manifest = @('--locked', '--manifest-path', 'Bridge\Cargo.toml')
+    if ($Test -or $Live) {
+        Invoke-CheckedTool 'cargo' (@('fmt', '--manifest-path', 'Bridge\Cargo.toml', '--', '--check'))
+        Invoke-CheckedTool 'cargo' (@('clippy','--all-targets') + $manifest + @('--','-D','warnings'))
+        $flags = @('test') + $manifest
+        if ($Live) { $flags += @('--', '--include-ignored', '--test-threads=1') }
+        Invoke-CheckedTool 'cargo' $flags
+    }
+    $target = Join-Path $root 'Bridge\target'
+    Invoke-CheckedTool 'cargo' (@('build','--release','--target-dir',$target) + $manifest)
+    $helper = Join-Path $app 'anathema-bridge.exe'
+    Copy-BuildInput (Join-Path $target 'release\anathema-bridge.exe') $helper
+    if ($Test -or $Live) {
+        $checks = Join-Path $root 'Tests\bin\Release\checks'
+        Invoke-CheckedTool $Dotnet @('build','Tests\Checks.csproj','-c','Release','-o',$checks)
+        Copy-Item -LiteralPath $archive,$helper -Destination $checks -Force
+        $flags = @((Join-Path $checks 'Checks.dll'))
+        if ($Live) { $flags += '--live' }
+        Invoke-CheckedTool $Dotnet $flags
+    }
+
+    $stage = Join-Path $dist ('publish-' + [Guid]::NewGuid().ToString('N'))
+    Invoke-CheckedTool $Dotnet @('publish','App\Anathema.csproj','-c','Release','-r','win-x64','-o',$stage,
+        '-p:DebugType=None','-p:DebugSymbols=false')
+    $file = Join-Path $stage 'Anathema.exe'
+    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or @(Get-ChildItem -LiteralPath $stage -Recurse -File).Count -ne 1) {
+        throw 'Unexpected publish output. Expected one self-contained Anathema.exe.'
+    }
+    $mode = if ($Live) { '--self-test-wsl' } else { '--self-test' }
+    $process = Start-Process -FilePath $file -ArgumentList $mode -PassThru -Wait -WindowStyle Hidden
+    if ($process.ExitCode -ne 0) { throw "Packaged self-test failed with exit code $($process.ExitCode)." }
+
+    $result = Join-Path $dist 'Anathema.exe'
+    if (Test-Path -LiteralPath $result -PathType Leaf) {
+        $previous = Join-Path $stage 'previous.exe'
+        [IO.File]::Replace($file, $result, $previous)
+        Remove-Item -LiteralPath $previous
+    } else {
+        [IO.File]::Move($file, $result)
+    }
+    [IO.Directory]::Delete($stage, $false)
+    $hash = (Get-FileHash -LiteralPath $result -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$result.sha256","$hash  Anathema.exe" + [char]10, $utf8)
+    Write-Host "Verified $result"
+    Write-Host "SHA-256 $hash"
+} finally { Pop-Location }
