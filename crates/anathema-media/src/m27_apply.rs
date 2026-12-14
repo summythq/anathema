@@ -604,6 +604,10 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     for f in glob_dir(t, LA, "com.apple.ReportCrash", ".plist") {
         t.off(&f)?;
     }
+    t.say("== no SMC: PerfPowerServices spins");
+    // with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
+    // KeepAlive would relaunch it, so take it out. Costs the power and energy history in Settings.
+    t.off(&ld("com.apple.PerfPowerServices.plist"))?;
     for d in [LD, LA] {
         for f in glob_dir(t, d, "com.apple.mediaremoted", ".plist").into_iter().chain(glob_dir(t, d, "com.apple.mediaremoteagent", ".plist")) {
             t.off(&f)?;

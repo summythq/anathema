@@ -93,6 +93,11 @@ for j in com.apple.AirPlayXPCHelper com.apple.ReportCrash.Root com.apple.analyti
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
 for f in $LA/com.apple.ReportCrash*.plist; do off "$f"; done
 
+say "== no SMC: PerfPowerServices spins"
+# with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
+# KeepAlive would relaunch it, so take it out. Costs the power and energy history in Settings.
+off $LD/com.apple.PerfPowerServices.plist
+
 say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
 for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
 
