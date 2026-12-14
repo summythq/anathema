@@ -28,7 +28,7 @@ def image(path, real):
         add_bootlog.append(path)
         subprocess.run(["sgdisk", "-v", str(path)], check=True)
     else:
-        # A primary table for platforms without Linux's GPT utilities.
+        # Matching GPT copies for platforms without Linux's GPT utilities.
         with path.open("r+b") as f:
             f.truncate(START + 65 * MIB)
             f.seek(1024)
@@ -37,8 +37,12 @@ def image(path, real):
                                       (START + 64 * MIB) // 512 - 1, "ANATHEMA-LOG")
             n = (START + 65 * MIB) // 512
             f.seek(512)
-            f.write(gpt.header(1, n-1, 34, n-34, uuid.uuid4(), 2, zlib.crc32(table)))
+            disk_id = uuid.uuid4()
+            f.write(gpt.header(1, n-1, 34, n-34, disk_id, 2, zlib.crc32(table)))
             f.write(table)
+            f.seek(-33 * 512, 2)
+            f.write(table)
+            f.write(gpt.header(n-1, 1, 34, n-34, disk_id, n-33, zlib.crc32(table)))
             for base in (START, START + 32 * MIB):
                 f.seek(base)
                 f.write(b"ANATHEMA-BOOTLOG-V1")
@@ -74,6 +78,11 @@ def check_recovery(exe, real):
         with path.open("r+b") as f:
             f.seek(1024)
             f.write(b"bad table")
+        recovered = subprocess.run(command, capture_output=True, check=True)
+        assert recovered.stdout == b"complete" and b"backup GPT" in recovered.stderr
+        with path.open("r+b") as f:
+            f.seek(-33 * 512, 2)
+            f.write(b"bad backup")
         assert subprocess.run(command, capture_output=True).returncode != 0
 
 
