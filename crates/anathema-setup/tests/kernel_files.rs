@@ -247,6 +247,28 @@ mod review_fixes {
     }
 
     #[test]
+    fn failed_replacement_extraction_preserves_the_previous_tree() {
+        let cache = temp("repair-extract");
+        let tree = cache.join(KDK_27.build);
+        mark(&tree, KDK_27.sha256);
+        let kernel = tree.join(KERNEL_PATH);
+        std::fs::create_dir_all(kernel.parent().unwrap()).unwrap();
+        std::fs::write(&kernel, b"old bytes").unwrap();
+        let err = prepare_with(
+            &cache,
+            u64::MAX,
+            &mut |_, dmg, _| std::fs::write(dmg, b"not a dmg").map_err(|e| e.to_string()),
+            &mut |_, _| {},
+            &mut |_| {},
+        ).err().unwrap();
+        assert!(err.contains("unpacking"), "{err}");
+        assert_eq!(std::fs::read(kernel).unwrap(), b"old bytes");
+        assert_eq!(std::fs::read_to_string(tree.join(PIN_FILE)).unwrap(), KDK_27.sha256);
+        assert!(tree.join(MARKER).is_file());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2, "only the original tree and the dmg remain");
+    }
+
+    #[test]
     fn space_needed_counts_what_is_already_cached() {
         let cache = temp("space-resume");
         let part = std::fs::File::create(cache.join(format!("{}.dmg.part", KDK_27.build))).unwrap();

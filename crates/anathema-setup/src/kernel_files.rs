@@ -203,32 +203,41 @@ pub fn prepare_with(
         return Ok(k);
     }
     let k = &KDK_27;
-    let tree = cache.join(k.build);
-    let cached = cached_kernel(&tree).map_err(|e| format!("cannot check {}: {e}", tree.display()))?;
+    let original = cache.join(k.build);
+    let cached = cached_kernel(&original).map_err(|e| format!("cannot check {}: {e}", original.display()))?;
+    let dmg = cache.join(format!("{}.dmg", k.build));
+    let mut repair = None;
+    let mut tree = original.as_path();
     let xkernel = if let Some(kernel) = cached {
         log(format!("Kernel Debug Kit {} already unpacked", k.build));
         kernel
     } else {
-        if tree.exists() {
+        let replacing = tree.try_exists().map_err(|e| format!("cannot check {}: {e}", tree.display()))?;
+        if replacing {
             log(format!("Cached Kernel Debug Kit {} is incomplete or outdated, preparing a replacement", k.build));
         }
         space_check(free_bytes, unpack_space(cache), cache)?;
         std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-        let dmg = cache.join(format!("{}.dmg", k.build));
         log(format!("Downloading Kernel Debug Kit {} ({:.2} GB) from {}", k.build, k.size as f64 / 1e9, k.url));
         let stage = format!("Downloading Kernel Debug Kit {}", k.build);
         fetch(k, &dmg, &mut |have, len| progress(0.6 * (have as f32 / len.max(1) as f32), &stage))?;
-        if tree.exists() {
-            std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot clear {}: {e}", tree.display()))?;
+        // Keep the previous tree and the verified DMG until the replacement
+        // links and both outputs have been written. Drop failed staging trees.
+        if replacing {
+            let stage = tempfile::Builder::new().prefix("repair-").tempdir_in(cache)
+                .map_err(|e| format!("cannot stage a replacement in {}: {e}", cache.display()))?;
+            tree = repair.insert(stage).path();
         }
         let stage = format!("Unpacking Kernel Debug Kit {}", k.build);
-        let r = extract(&dmg, &tree, &mut |done, total| progress(0.6 + 0.2 * done as f32 / total.max(1) as f32, &stage))
+        let r = extract(&dmg, tree, &mut |done, total| progress(0.6 + 0.2 * done as f32 / total.max(1) as f32, &stage))
             .map_err(|e| format!("unpacking {}: {e:#}", k.build))?;
         progress(0.8, "Checking the kernel");
-        let kernel = checked_kernel(&tree).map_err(|e| format!("checking {}: {e}", tree.join(KERNEL_PATH).display()))?;
-        std::fs::write(tree.join(PIN_FILE), k.sha256).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
+        let kernel = checked_kernel(tree).map_err(|e| format!("checking {}: {e}", tree.join(KERNEL_PATH).display()))?;
+        if !replacing {
+            std::fs::write(tree.join(PIN_FILE), k.sha256).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
+            let _ = std::fs::remove_file(&dmg);
+        }
         log(format!("Unpacked {} files ({:.2} GB) from {}", r.files, r.bytes as f64 / 1e9, k.build));
-        let _ = std::fs::remove_file(&dmg);
         kernel
     };
 
@@ -245,7 +254,10 @@ pub fn prepare_with(
         std::fs::write(out.join(name), data).map_err(|e| format!("cannot write {name}: {e}"))?;
     }
     write_stamp(&out, &stamp(), &xkernel, &linked.xkc)?;
-    let _ = std::fs::remove_dir_all(tree);
+    if repair.is_some() {
+        let _ = std::fs::remove_file(&dmg);
+    }
+    let _ = std::fs::remove_dir_all(original);
     log(format!("Kernel files ready: xkernel {} bytes, xkc.bin {} bytes", xkernel.len(), linked.xkc.len()));
     progress(1.0, "Kernel files ready");
     Ok(KernelFiles { xkernel, xkc: linked.xkc })

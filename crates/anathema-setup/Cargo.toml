@@ -26,6 +26,7 @@ anathema-kc = { path = "../anathema-kc" }
 anathema-media = { path = "../anathema-media" }
 crossterm = "0.29"
 ratatui = "0.30"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
