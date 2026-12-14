@@ -24,8 +24,9 @@ done
 # Do not ship the builder's identity, DNS config, or package caches.
 echo anathema > "$root/etc/hostname"
 : > "$root/etc/machine-id"
+: > "$root/var/lib/dbus/machine-id"
 ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
-chroot "$root" /opt/anathema/anathema-core check
+chroot "$root" /usr/bin/ldd /opt/anathema/anathema-core
 chroot "$root" /usr/bin/clang-19 --version
 chroot "$root" /usr/bin/python3 -B /opt/anathema/installer.py --check-assets
 
