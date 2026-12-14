@@ -156,7 +156,7 @@ log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
-  --override com.apple.filesystems.lifs="$O/lifs.kext" --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
+  --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" \

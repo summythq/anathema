@@ -209,7 +209,8 @@ fn rust_sign(path: &str, ident: Option<String>, ents: Option<&str>, like: Option
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
-/// The first two read the slice m27aot itself translates (the arm64e one of a fat file).
+/// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
+/// The translator and CFG inspection still only accept ARM input.
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     if data.len() < 32 {
@@ -235,8 +236,8 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         println!("{}", archs.join(" "));
         return Ok(());
     }
-    let m = macho::Macho::parse(data)?;
     if what == "--dump-resolved" {
+        let m = macho::Macho::parse(data)?;
         // every indirect call/jump the CFG pass resolved: an import name, or the targets of a jump table
         let p = cfg::Program::build(&m);
         let mut v: Vec<_> = p.resolved.iter().collect();
@@ -249,7 +250,14 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    let id = codesign::read_identity(&m.data);
+    // Inspection is architecture-independent; do not send a translated x86_64 file
+    // through the ARM instruction and fixup parser. Preserve ARM slice selection for FAT input.
+    let data = if data[..4] == 0xfeed_facfu32.to_le_bytes() && data[4..8] == 0x0100_0007u32.to_le_bytes() {
+        data
+    } else {
+        macho::Macho::parse(data)?.data
+    };
+    let id = codesign::read_identity(&data);
     if what == "--dump-ident" {
         println!("{}", id.ident.unwrap_or_default());
     } else if let Some(x) = id.ents_xml {

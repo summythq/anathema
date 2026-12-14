@@ -292,6 +292,20 @@ pub fn link(cfg: &Config) -> Result<Output> {
                 .iter()
                 .find_map(|bid| exports_index.get(bid.as_str()).and_then(|&j| exports_by[j].1.get(&name).copied()))
                 .or_else(|| ksyms.get(&name).copied())
+                // The public SDK predates these IODTPlatformExpert overrides.
+                // The base IOPlatformExpert implementations return false, which
+                // makes hw.target fail with EINVAL during ignition.
+                .or_else(|| {
+                    if e.bid != "net.summyt.anathema.acpi" {
+                        return None;
+                    }
+                    let target = match name.as_str() {
+                        "__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert5Ev" => "__ZN18IODTPlatformExpert13getTargetNameEPci",
+                        "__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert6Ev" => "__ZN18IODTPlatformExpert14getProductNameEPci",
+                        _ => return None,
+                    };
+                    ksyms.get(target).copied()
+                })
                 .or_else(|| exports_by.iter().find_map(|(_, ex)| ex.get(&name).copied()));
             let addr = match addr {
                 Some(a) => a,

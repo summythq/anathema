@@ -38,6 +38,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-13
 
+- 2026-12-13 The public SDK names two platform methods as padding. Resolve them to the IODTPlatformExpert overrides for Anathema ACPI so hw.target succeeds during ignition on 27.3.
 - [Single-stick diagnostic logs](docs/boot-report.md#persistent-single-stick-logs) are opt-in for the r273 pipeline. Linux image creation and synthetic Windows recovery passed, including a torn save. Staging now checks the Mach-O header because `file` described the same Intel CI binary in different word orders. Opt-in and opt-out passed with the artifact. No physical USB write or boot test.
 - [Boot log comparison](docs/boot-report.md#compare-saved-boots-offline) now checks selected trial settings against an optional warm-reset report before showing its checkpoint. Seven synthetic tests passed and a Windows CLI check left all three input files unchanged. No hardware boot.
 - xboot called UEFI's framebuffer accessor in `BltOnly` mode, which triggers an assertion. It now skips the video handoff and [logs the active mode](docs/boot-report.md). The UEFI release built and 84 xboot host tests passed. No QEMU or hardware boot.

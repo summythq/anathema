@@ -171,6 +171,8 @@ fn render_boot_details(md: &mut String, b: &BootResult, heading_prefix: &str) {
     md.push_str(&format!("- **kernel jumped**: {}\n", b.milestones.kernel_jumped));
     md.push_str(&format!("- **waiting for root device**: {}\n", b.milestones.waiting_for_root));
     md.push_str(&format!("- **userspace reached**: {}\n", b.milestones.userspace_reached));
+    md.push_str(&format!("- **launchd completed early boot**: {}\n", b.milestones.launchd_early_boot_complete));
+    md.push_str(&format!("- **PID 1 exited**: {}\n", b.milestones.init_exited));
     md.push_str(&format!("- **kernel panic detected**: {}\n", b.milestones.kernel_panic));
     if let Some(p) = &b.milestones.panic_line {
         md.push_str(&format!("- **Panic line**: `{p}`\n"));

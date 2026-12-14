@@ -275,6 +275,18 @@ Waiting on <dict ID=\"0\"><key>IOProviderClass</key></dict>
 }
 
 #[test]
+fn distinguishes_ignition_from_later_init_failure() {
+    let early = analyze_boot_output("libignition: 1: arguments", "");
+    assert!(!early.launchd_early_boot_complete);
+    let later = analyze_boot_output(
+        "Early boot complete. Continuing system boot.\nDebugger called: <panic>\n",
+        "panic(cpu 0): initproc exited",
+    );
+    assert!(later.launchd_early_boot_complete && later.init_exited && later.kernel_panic);
+    assert_eq!(later.panic_line.as_deref(), Some("panic(cpu 0): initproc exited"));
+}
+
+#[test]
 fn strips_ansi_and_prompt_from_monitor_output() {
     let raw = "(qemu) \x1b[Ki\x1b[Dinfo registers\r\nRAX=0000000000000001 RBX=0000000000000002\r\n(qemu) ";
     assert_eq!(
@@ -365,6 +377,8 @@ fn renders_markdown_report_and_parallel_matrix() {
                     kernel_jumped: false,
                     waiting_for_root: false,
                     userspace_reached: true,
+                    launchd_early_boot_complete: false,
+                    init_exited: false,
                     kernel_panic: false,
                     panic_line: None,
                 },
@@ -393,6 +407,8 @@ fn renders_markdown_report_and_parallel_matrix() {
                     kernel_jumped: false,
                     waiting_for_root: false,
                     userspace_reached: false,
+                    launchd_early_boot_complete: false,
+                    init_exited: false,
                     kernel_panic: true,
                     panic_line: Some("panic(cpu 0): div0".into()),
                 },
