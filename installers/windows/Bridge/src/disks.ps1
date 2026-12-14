@@ -1,6 +1,19 @@
 $physical = @(Get-CimInstance Win32_DiskDrive)
-$devices = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object {
+$testVirtual = $env:ANATHEMA_TEST_VIRTUAL_DISK -eq '1'
+function Get-BackingFile($d) {
+    $f = ''
+    if ($d.Location -match '(?i)\.vhdx?$') { $f = [string]$d.Location }
+    elseif (Get-Command Get-VHD -ErrorAction SilentlyContinue) {
+        try { $f = [string](Get-VHD -DiskNumber $d.Number -ErrorAction Stop).Path } catch { }
+    }
+    if ($f -match '(?i)\.vhdx?$') { $f } else { '' }
+}
+$devices = @(Get-Disk | ForEach-Object {
     $d = $_
+    $vfile = ''
+    if ($d.BusType -eq 'USB') { }
+    elseif ($testVirtual -and $d.BusType -eq 'File Backed Virtual') { $vfile = Get-BackingFile $d; if (-not $vfile) { return } }
+    else { return }
     $n = $d.Number
     $device = $physical | Where-Object Index -eq $n | Select-Object -First 1
     $parts = @()
@@ -15,7 +28,7 @@ $devices = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object {
     })
     [pscustomobject]@{
         number=[uint32]$n
-        model=([string]$d.FriendlyName).Trim()
+        model=if ($vfile) { "Virtual test disk ($([IO.Path]::GetFileName($vfile)))" } else { ([string]$d.FriendlyName).Trim() }
         size=[uint64]$d.Size
         sector=[uint32]$d.LogicalSectorSize
         removable=[bool]($device -and $device.MediaType -eq 'Removable Media')
@@ -25,6 +38,7 @@ $devices = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object {
         layout=(@($parts | Sort-Object PartitionNumber | ForEach-Object { "$($_.Offset)/$($_.Size)/$($_.Guid)" }) -join ',')
         volumes=$volumes
         paths=$paths
+        virtualTest=[bool]$vfile
     }
 })
 ConvertTo-Json -InputObject $devices -Compress -Depth 4

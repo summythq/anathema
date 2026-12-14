@@ -33,7 +33,7 @@ sealed class Shell : Window
     string user = "", pass = "", pass2 = "";
     bool buildDone; ActivityView? buildActivity; BridgeResult? buildFailure; long imageSize; string imageDigest = "";
     CancellationTokenSource? buildCts;
-    readonly List<Disk> disks = new(); bool showFixed, disksLoading; Disk? selected; string? disksError;
+    readonly List<Disk> disks = new(); bool disksLoading; Disk? selected; string? disksError;
     string typed = ""; bool backup;
     bool writeDone; string? writeError; ActivityView? writeActivity;
 
@@ -42,6 +42,8 @@ sealed class Shell : Window
         Title = "Anathema";
         Updater.LoadBundle();
         Bridge.Mock = App.Args.Contains("--mock");
+        // Test-only: lets the Bridge (and the elevated writer, which inherits this) list file-backed .vhd/.vhdx disks.
+        if (App.Args.Contains("--test-virtual-disk")) Environment.SetEnvironmentVariable("ANATHEMA_TEST_VIRTUAL_DISK", "1");
         Updater.MockUpdate = App.Args.Any(a => a.StartsWith("--mock-update"));
         Updater.MockFail = App.Args.Contains("--mock-update=fail");
 
@@ -375,12 +377,11 @@ sealed class Shell : Window
     {
         p.Children.Add(Txt(Texts.StickIntro, 15));
         var list = Stack(8); var info = Stack(6);
-        var toggle = new ToggleSwitch { Header = "Show fixed disks (advanced)", IsOn = showFixed, OnContent = "On", OffContent = "Off" };
         var refresh = Btn("Refresh", () => _ = LoadDisks(Render));
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        bar.Children.Add(refresh); bar.Children.Add(toggle);
+        bar.Children.Add(refresh);
         p.Children.Add(bar); p.Children.Add(list); p.Children.Add(info);
-        IEnumerable<Disk> Eligible() => disks.Where(d => !d.System && d.Blocked == null && d.Size >= Texts.MinStick && (d.Removable || showFixed));
+        IEnumerable<Disk> Eligible() => disks.Where(d => !d.System && d.Blocked == null && d.Size >= Texts.MinStick);
         void Render()
         {
             list.Children.Clear(); info.Children.Clear();
@@ -405,7 +406,6 @@ sealed class Shell : Window
             }
             next.IsEnabled = selected != null;
         }
-        toggle.Toggled += (_, _) => { showFixed = toggle.IsOn; Render(); };
         nextAction = () => { typed = ""; backup = false; Go(6); };
         Render();
         if (disks.Count == 0 && !disksLoading) _ = LoadDisks(Render);
