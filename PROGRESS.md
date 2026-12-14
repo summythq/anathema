@@ -38,6 +38,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-14
 
+- [AnathemaGbE](tools/m27/drivers/handoff/ethernet.md) adds 82540EM (8086:100e) and preserves masked shared interrupts. A diskless QEMU guest running the driver's hardware code verified EEPROM fallback, PCI INTx and 260 ARP replies per NIC on e1000 and e1000e. The new kext still needs a 27.3 boot and physical testing.
 - [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
 
 ### 2026-12-13
