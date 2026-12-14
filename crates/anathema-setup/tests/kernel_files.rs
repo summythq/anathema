@@ -116,8 +116,11 @@ fn kexts_xcp3_starts_are_linked() {
     let c = kc_config(Path::new("S"), Path::new("K"));
     let ids: Vec<String> = anathema_setup::XCP3
         .split(|&b| b == 0)
-        .filter_map(|s| std::str::from_utf8(s).ok())
-        .filter_map(|s| s.find("com.apple.").map(|i| s[i..].to_string()))
+        // the strings are packed, so one can follow code bytes with no NUL between: look for the id in the raw bytes
+        .filter_map(|s| s.windows(10).position(|w| w == b"com.apple.").map(|i| &s[i..]))
+        .filter_map(|s| std::str::from_utf8(s).ok().map(str::to_string))
+        // the sandbox stand-in also names an entitlement (com.apple.private.sandbox.profile:embedded); ids have no ':'
+        .filter(|s| !s.contains(':'))
         .collect();
     assert_eq!(
         ids,

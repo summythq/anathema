@@ -3,6 +3,10 @@
 Audit of macOS 27.3 (26C5056a) and the state of Anathema's own driver. Made 2026-12-10.
 Nothing here has run on real Wi-Fi hardware.
 
+**2026-12-13:** stages 2 to 6 are done for the AX200 and work on an emulated card in QEMU (still no real
+hardware): `tools/m27/kext/AnathemaWiFi` (stage 5) and `tools/m27/kext/AnxWiFi80211` (stage 6). Their
+[README](../kext/AnxWiFi80211/README.md) has the build, the tests and the limits. The table below is the original plan.
+
 ## 1. Kernel side (27.3 Intel KDK)
 
 All of these have an x86_64 slice.
@@ -117,9 +121,18 @@ dongle does not avoid the transport work.
 
 ## 7. Code and how to test
 
-- `tools/m27/kext/AnathemaWiFi/`: stage 1 kext. `./test.sh [file.ucode]` runs the parser test.
-- `M27_WIFI=1 tools/m27/r273/pipeline/70-stick.sh` adds the kext. `M27_WIFI_FAMILY=1` also links 27.3's
-  IO80211Family, IOSkywalkFamily and corecapture. `WIFI_MOCK=1` makes the kext also match QEMU's `pci-testdev`.
+- `tools/m27/kext/AnxWiFi80211/` (native Wi-Fi interface) and `tools/m27/kext/AnathemaWiFi/` (chip backend, and the
+  Ethernet-style front end: the bring-up and fallback driver, and the smallest example for porting another card).
+  `tools/m27/kext/AnathemaWiFi/test/run.sh` runs the WPA2 and firmware parser host tests.
+- Passwords: boot-args are plain text on the stick and readable by every local user (`sysctl kern.bootargs`), so
+  `anxwifi_psk=` and `anx80211_testjoin=SSID:PASSWORD` expose the Wi-Fi password; prefer
+  `sudo sysctl -w net.anxwifi.psk=...` after boot, or the native driver's UI. `anxwifi_ctl_anybody=1` lets any local
+  user join, leave, power the card and change its MAC. All are opt-in, and the drivers log a warning when they are
+  set (details: `tools/m27/kext/AnxWiFi80211/README.md`).
+- Stick: `M27_NET=1 M27_WIFI=native` (or `intel`; `1` still means `intel`) on `70-stick.sh` (Mac) or
+  `70-stick-portable.sh` (Linux, with `M27_KEXT_LINUX=1` to build the kexts there). Both download the pinned firmware and Intel's licence with
+  `wifi/fetch_firmware.py` unless `IWL_FW` names a file, and put the licence next to the stick.
+- `tools/qemu/ax200` builds QEMU with an emulated AX200 for testing without a card.
 
 ## 8. Hardware to test on
 

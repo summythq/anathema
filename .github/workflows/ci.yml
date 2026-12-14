@@ -234,3 +234,20 @@ jobs:
                   print(f"{path}: {e}")
                   failed = True
           sys.exit(failed)
+
+  xcp3:
+    name: xcp3.bin matches its source
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the blob is compiled code, so the compiler is pinned to the major version it is built with (clang 23):
+      # 23.1.5 and apt.llvm.org's 23.1.8 give the same bytes; Ubuntu's own clang 18 makes it 0x704 bytes, over the
+      # loader's 0x700. apt.llvm.org keeps only the newest 23.x, so a later point release that changes the code
+      # shows up here as a failure, and the blob is rebuilt with tools/xcp/mkxcp.sh
+      - name: clang 23
+        run: |
+          sudo wget -qO /etc/apt/trusted.gpg.d/apt.llvm.org.asc https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "deb [signed-by=/etc/apt/trusted.gpg.d/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-23
+      - run: CC=clang-23 tools/xcp/check_xcp3.sh
