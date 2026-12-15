@@ -2,7 +2,7 @@
 
 A driver for Broadcom's BCM57765 family of gigabit Ethernet controllers (BCM57761, 57762, 57765, 57766, 57781, 57782,
 57785, 57786; the BCM57762 is the chip in Thunderbolt Ethernet adapters), ported from OpenBSD's `bge(4)` and
-`brgphy(4)`. Built by step 70 with `M27_NET_BGE=1` (needs `M27_NET=1`).
+`brgphy(4)`. On every `M27_NET=1` stick, in place of Apple's driver (`M27_NET_BGE=0` puts Apple's back, for testing it).
 
 macOS 27.3 ships Apple's own `AppleBCM5701Ethernet` for these chips, and `M27_NET=1` already puts it in the stick, but
 on Anathema it cannot start: it attaches, then fails in `start()` with "MyAllocIOBuffer - failed to get physical
