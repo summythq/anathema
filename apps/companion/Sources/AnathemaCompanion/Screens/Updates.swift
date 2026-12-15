@@ -29,18 +29,24 @@ struct UpdatesView: View {
             }
             .padding(.trailing, 4).padding(.bottom, 12)
         }
-        .confirmationDialog("Go back to Anathema \(model.undoVersion ?? "the previous version")?", isPresented: $confirmUndo, titleVisibility: .visible) {
-            Button("Undo update") { Task { await model.undoLastUpdate() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your files are not touched. Your Mac needs to restart to finish.")
-        }
     }
 
     private var undo: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Something wrong with the latest update?").voice(18, color: Theme.ink2)
-            SysButton(title: "Undo last update") { confirmUndo = true }
+            // inline, not .confirmationDialog: m27aot gets that call's stacked generic arguments wrong and the app crashes
+            if confirmUndo {
+                HazardBox {
+                    Text("Go back to Anathema \(model.undoVersion ?? "the previous version")?").sysText(14, bold: true)
+                    Text("Your files are not touched. Your Mac needs to restart to finish.").voice(18)
+                    HStack {
+                        SysButton(title: "Undo update") { confirmUndo = false; Task { await model.undoLastUpdate() } }
+                        SysButton(title: "Cancel") { confirmUndo = false }
+                    }
+                }
+            } else {
+                SysButton(title: "Undo last update") { confirmUndo = true }
+            }
         }
     }
 
