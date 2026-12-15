@@ -223,7 +223,11 @@ class AnathemaI2CHID : public IOService {
         if (OSData *crs = OSDynamicCast(OSData, o))
             address = crs_i2c_address((const uint8_t *)crs->getBytesNoCopy(), crs->getLength());
         OSSafeReleaseNULL(o);
-        if (!address || count >= kMaxDevices || !descriptorRegister(child, &reg)) return;
+        if (!address || count >= kMaxDevices) return;
+        if (!descriptorRegister(child, &reg)) {
+            IOLog("AnathemaI2CHID: %s at 0x%x: no HID descriptor register (_DSM)\n", child->getName(), address);
+            return;
+        }
         run(child, "_PS0");
         IOSleep(60);
         AnathemaI2CDevice *h = OSTypeAlloc(AnathemaI2CDevice);
@@ -237,11 +241,17 @@ class AnathemaI2CHID : public IOService {
         }
         h->startUp();
         if (!h->init()) { h->release(); return; }
+        const char *failed = nullptr;
         // 27's IOHIDEventDriver matches this property, which IOHIDInterface takes from the device: without it nothing
         // turns the reports into events
         h->setProperty("HIDDefaultBehavior", "");
-        if (!h->attach(this)) { h->release(); return; }
-        if (!h->start(this)) { h->detach(this); h->release(); return; }
+        if (!h->attach(this)) failed = "attach";
+        else if (!h->start(this)) { h->detach(this); failed = "start (report descriptor)"; }
+        if (failed) {
+            IOLog("AnathemaI2CHID: %04x:%04x at 0x%x: %s failed\n", h->hid.vendor, h->hid.product, address, failed);
+            h->release();
+            return;
+        }
         h->registerService();
         devices[count++] = h;
         child->retain();
