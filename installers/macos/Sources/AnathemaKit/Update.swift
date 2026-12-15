@@ -104,9 +104,12 @@ public struct AvailableUpdate: Codable, Equatable, Sendable {
     public var assetURL: URL?
     public var sumsURL: URL?
     public var notes: String?
-    public init(version: String, page: URL, assetName: String, assetURL: URL?, sumsURL: URL?, notes: String? = nil) {
+    /// Every file of the release, for signed system updates (manifest.json and the files it names).
+    public var assets: [ReleaseAsset]?
+    public init(version: String, page: URL, assetName: String, assetURL: URL?, sumsURL: URL?, notes: String? = nil,
+                assets: [ReleaseAsset]? = nil) {
         self.version = version; self.page = page; self.assetName = assetName
-        self.assetURL = assetURL; self.sumsURL = sumsURL; self.notes = notes
+        self.assetURL = assetURL; self.sumsURL = sumsURL; self.notes = notes; self.assets = assets
     }
 }
 
@@ -209,12 +212,23 @@ public struct UpdateChecker: Sendable {
     public var now: @Sendable () -> Date
     public var cacheFile: URL?
     public var flavor: UpdateFlavor
+    /// GitHub, unless a test feed was set (`SystemUpdate.feedOverrideKey`). A test feed may be plain http and point anywhere:
+    /// trust then comes from the signature on the manifest, not from the transport.
+    public var feedURL: URL
 
     public init(appVersion: String, bundle: BundleInfo, transport: UpdateTransport = .network,
                 now: @escaping @Sendable () -> Date = { Date() }, cacheFile: URL? = UpdateChecker.defaultCacheFile,
-                flavor: UpdateFlavor = .installer) {
+                flavor: UpdateFlavor = .installer, feedURL: URL = UpdateLogic.releasesURL) {
         self.appVersion = appVersion; self.bundle = bundle; self.transport = transport; self.now = now; self.cacheFile = cacheFile
-        self.flavor = flavor
+        self.flavor = flavor; self.feedURL = feedURL
+    }
+
+    var isOverridden: Bool { feedURL != UpdateLogic.releasesURL }
+
+    func trusted(_ s: String) -> URL? {
+        if !isOverridden { return UpdateLogic.isTrusted(s) }
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https", u.host != nil else { return nil }
+        return u
     }
 
     public static var defaultCacheFile: URL? {
@@ -269,25 +283,29 @@ public struct UpdateChecker: Sendable {
     /// Like `check`, but says whether there was simply nothing new or the check could not be done.
     /// `useCache: false` is for a button the user pressed.
     public func outcome(useCache: Bool = true) async -> Outcome {
-        if useCache, let c = cached() { return c.update.map(Outcome.available) ?? .upToDate }
+        // A test feed is never cached, and an older cache entry without the release's files cannot be installed.
+        if useCache, !isOverridden, let c = cached(), flavor.manifestName != nil || c.update == nil || c.update?.assets != nil {
+            return c.update.map(Outcome.available) ?? .upToDate
+        }
         guard let app = SemVer(appVersion),
-              let data = await fetch(UpdateLogic.releasesURL, accept: "application/vnd.github+json"),
+              let data = await fetch(feedURL, accept: "application/vnd.github+json"),
               let releases = try? JSONDecoder().decode([Release].self, from: data) else { return .failed }
         guard let (release, tag) = UpdateLogic.newest(releases, prefix: flavor.tagPrefix) else { store(nil); return .upToDate }
 
         var manifest: InstallerManifest?
-        if let manifestName = flavor.manifestName, let asset = release.assets.first(where: { $0.name == manifestName }), let url = UpdateLogic.isTrusted(asset.url),
+        if let manifestName = flavor.manifestName, let asset = release.assets.first(where: { $0.name == manifestName }), let url = trusted(asset.url),
            let m = await fetch(url, accept: "application/octet-stream") {
             manifest = try? JSONDecoder().decode(InstallerManifest.self, from: m)
         }
-        guard UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: tag, manifest: manifest), let page = UpdateLogic.isTrusted(release.page) else {
+        guard UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: tag, manifest: manifest), let page = trusted(release.page) else {
             store(nil); return .upToDate
         }
         let name = flavor.assetName(version: tag.string)
-        func link(_ n: String) -> URL? { release.assets.first { $0.name == n }.flatMap { UpdateLogic.isTrusted($0.url) } }
+        func link(_ n: String) -> URL? { release.assets.first { $0.name == n }.flatMap { trusted($0.url) } }
         let update = AvailableUpdate(version: tag.string, page: page, assetName: name, assetURL: link(name),
                                      sumsURL: link(UpdateLogic.sumsName),
-                                     notes: manifest?.notes ?? (release.body.isEmpty ? nil : release.body))
+                                     notes: manifest?.notes ?? (release.body.isEmpty ? nil : release.body),
+                                     assets: release.assets.filter { trusted($0.url) != nil })
         store(update)
         return .available(update)
     }
