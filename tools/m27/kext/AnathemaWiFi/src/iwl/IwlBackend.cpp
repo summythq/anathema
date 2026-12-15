@@ -54,6 +54,7 @@ enum {
 	kCmdQueueSize = 32,       /* TFDs in the command queue */
 	kCmdBufSize = 4096,       /* per command slot: header + payload */
 	kDataQueueSize = 256,     /* TFDs in the data queue */
+	kWritePtrMod = 256,       /* where the device's TX write pointers wrap (22000 family) */
 	kTxBufSize = 2048,        /* per data slot: command header, TX command, MAC header, payload */
 	kMaxScan = 32,            /* scan results kept */
 	kStaId = 0,               /* the AP station */
@@ -790,7 +791,8 @@ int IwlBackend::sendCmd(uint16_t id, uint8_t version, const void *data, uint32_t
 
 	cmdWrite++;
 	__sync_synchronize();
-	wr(HBUS_TARG_WRPTR, (0u << 16) | (cmdWrite & (kCmdQueueSize - 1)));
+	/* the device's write pointers wrap at 256 whatever the ring's size (iwlwifi max_tfd_queue_size) */
+	wr(HBUS_TARG_WRPTR, (0u << 16) | (cmdWrite & (kWritePtrMod - 1)));
 
 	int ret = kWiFiOK;
 	if (!(waitEvents(EV_CMD_DONE, ms) & EV_CMD_DONE)) {
@@ -1200,8 +1202,9 @@ int IwlBackend::sendFrame(const uint8_t *hdr, uint32_t hdrLen, const uint8_t *bo
 	tfd->num_tbs = 1;
 	tfd->tbs[0].tb_len = (uint16_t)total;
 	tfd->tbs[0].addr = dataBuf.pa + (uint64_t)idx * kTxBufSize;
-	/* byte count table entry (22000: length in dwords, fetch chunks in the top bits) */
-	((uint16_t *)dataBc.va)[idx] = (uint16_t)(((total + 3) / 4) | (((total + 63) / 64 - 1) << 12));
+	/* byte count table entry: the scheduler sizes the transmission from it, so a wrong one shows only on a card (or
+	 * on a model that checks it) */
+	((uint16_t *)dataBc.va)[idx] = iwl_gen2_bc_entry(hdrLen + bodyLen, tfd->num_tbs);
 	dataWrite++;
 	__sync_synchronize();
 	wr(HBUS_TARG_WRPTR, ((uint32_t)dataQueue << 16) | (dataWrite & (kDataQueueSize - 1)));

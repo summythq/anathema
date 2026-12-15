@@ -148,6 +148,16 @@ struct iwl_tfh_tfd {
 	uint32_t __pad;
 } IWL_PACKED;
 
+/* pcie tx-gen2.c: iwl_pcie_gen2_update_byte_tbl, before the AX210. A data queue's byte-count table has one le16 per
+ * TFD. Bits 0-11: the length of the 802.11 frame, the TX command's len (header and payload; not the command, its
+ * header or the padding), in dwords rounded up. Bits 12-15: the 64-byte chunks of the TFD itself (not of the frame)
+ * that are in use, minus one: 0 for up to 6 TBs. */
+static inline uint16_t iwl_gen2_bc_entry(uint32_t frameLen, uint32_t numTbs)
+{
+	uint32_t tfd = (uint32_t)sizeof(uint16_t) + numTbs * (uint32_t)sizeof(struct iwl_tfh_tb);
+	return (uint16_t)(((frameLen + 3) / 4) | (((tfd + 63) / 64 - 1) << 12));
+}
+
 /* struct iwl_rb_status */
 struct iwl_rb_status {
 	uint16_t closed_rb_num;

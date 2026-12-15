@@ -1,5 +1,5 @@
 #!/bin/bash
-# host tests: the firmware file parser, the device table and firmware names, the WPA2 station logic (with the OpenBSD crypto it uses) and the CCMP
+# host tests: the firmware file parser, the device table and firmware names, the byte-count table entry, the WPA2 station logic (with the OpenBSD crypto it uses) and the CCMP
 # replay counters
 set -e
 cd "$(dirname "$0")/.."
@@ -13,3 +13,5 @@ clang $CF src/iwl/fw.c src/iwl/test_fw.c -o "$t/test_fw"
 "$t/test_fw" "$@"
 clang $CF src/iwl/iwl_devices.c test/test_devices.c -o "$t/test_devices"
 "$t/test_devices"
+clang++ -std=gnu++17 $CF test/test_bc_entry.cpp -o "$t/test_bc_entry"
+"$t/test_bc_entry"
