@@ -35,6 +35,10 @@ Setup credits an existing download toward that estimate and keeps the old
 extraction until it saves the new outputs. A permissions error still needs to
 be resolved before retrying.
 
+If a replacement was cut off by a power loss or a killed process, its staging
+folder (`repair-*` in the cache, about 1 GB) is left behind. The next run
+removes it before it checks free space and counts the space that frees.
+
 ## Booting the stick
 
 Use the firmware's UEFI boot menu to select the test device. The loader expects UEFI mode with Secure Boot off. Check the [storage notes](hardware.md#sata-ahci-and-raid-mode) before changing any firmware settings. The Dell result only covers specific Intel controllers.

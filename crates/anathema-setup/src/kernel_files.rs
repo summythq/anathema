@@ -185,6 +185,75 @@ fn read_cache(out: &Path) -> Option<KernelFiles> {
     (sha256(&xkernel) == want_kernel && sha256(&xkc) == want_kc).then_some(KernelFiles { xkernel, xkc })
 }
 
+/// Replacement trees are staged in `<cache>/repair-XXXXXX` and removed when the run ends, whether it
+/// succeeds or fails. A run that was cut off (power loss, a killed process) cannot do that, and its
+/// staging tree of about 1 GB would stay forever.
+const REPAIR_PREFIX: &str = "repair-";
+
+fn tree_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => tree_bytes(&e.path()),
+            // (symlinks are counted as links, never followed)
+            _ => std::fs::symlink_metadata(e.path()).map(|m| m.len()).unwrap_or(0),
+        })
+        .sum()
+}
+
+/// Removes every `repair-*` directory directly in `cache` and returns the bytes that freed. The
+/// caller has to know that no other run is using one (see [`enter_cache`]).
+fn remove_stale_repairs(cache: &Path, log: &mut dyn FnMut(String)) -> u64 {
+    let Ok(entries) = std::fs::read_dir(cache) else { return 0 };
+    let mut freed = 0;
+    for e in entries.flatten() {
+        let stale = e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().starts_with(REPAIR_PREFIX);
+        if !stale {
+            continue;
+        }
+        let path = e.path();
+        let bytes = tree_bytes(&path);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {
+                freed += bytes;
+                log(format!("Removed an unfinished replacement left by an interrupted run ({:.2} GB): {}", bytes as f64 / 1e9, path.display()));
+            }
+            Err(err) => log(format!("Could not remove the unfinished replacement {}: {err}", path.display())),
+        }
+    }
+    freed
+}
+
+/// The file in the cache that running preparations hold a lock on.
+pub const LOCK_FILE: &str = ".anathema-lock";
+
+/// Marks this run as using `cache`, and first removes what interrupted runs left there. Returns the
+/// lock to hold until the run ends, and the bytes freed.
+///
+/// Every run holds a shared lock while it works, and the system drops it when the process dies,
+/// however it dies. So an exclusive lock can be had only when no run is alive, and then every
+/// staging tree is a leftover. While another run is alive nothing is removed: deleting a tree that
+/// is being linked loses kexts from that run's collection without an error. Where files cannot be
+/// locked (some network drives) nothing is removed either.
+fn enter_cache(cache: &Path, log: &mut dyn FnMut(String)) -> (Option<std::fs::File>, u64) {
+    if std::fs::create_dir_all(cache).is_err() {
+        return (None, 0); // the caller reports an unusable cache
+    }
+    let open = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(cache.join(LOCK_FILE));
+    let Ok(lock) = open else { return (None, 0) };
+    let mut freed = 0;
+    if lock.try_lock().is_ok() {
+        freed = remove_stale_repairs(cache, log);
+        let _ = lock.unlock();
+    }
+    // (another run may clean up between the two locks: this one has no staging tree yet)
+    match lock.lock_shared() {
+        Ok(()) => (Some(lock), freed),
+        Err(_) => (None, freed),
+    }
+}
+
 type Fetch<'a> = dyn FnMut(&Kdk, &Path, &mut dyn FnMut(u64, u64)) -> Result<(), String> + 'a;
 
 /// Makes (or reuses) the kernel files in `cache`, downloading through `fetch`. `free_bytes` is
@@ -196,6 +265,10 @@ pub fn prepare_with(
     progress: &mut dyn FnMut(f32, &str),
     log: &mut dyn FnMut(String),
 ) -> Result<KernelFiles, String> {
+    // Before the early return below: a run cut off after it saved the outputs leaves its tree as well.
+    // The caller measured `free_bytes` with any leftover still there.
+    let (_lock, freed) = enter_cache(cache, log);
+    let free_bytes = free_bytes.saturating_add(freed);
     let out = cache.join("out");
     if let Some(k) = read_cache(&out) {
         log(format!("Kernel files already prepared in {}", out.display()));
@@ -224,7 +297,7 @@ pub fn prepare_with(
         // Keep the previous tree and the verified DMG until the replacement
         // links and both outputs have been written. Drop failed staging trees.
         if replacing {
-            let stage = tempfile::Builder::new().prefix("repair-").tempdir_in(cache)
+            let stage = tempfile::Builder::new().prefix(REPAIR_PREFIX).tempdir_in(cache)
                 .map_err(|e| format!("cannot stage a replacement in {}: {e}", cache.display()))?;
             tree = repair.insert(stage).path();
         }
