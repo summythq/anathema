@@ -30,7 +30,7 @@ start)
 	OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}; OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
 	[ -f "$N.vars.fd" ] || cp "$OVMF_VARS" "$N.vars.fd"
 	export TMPDIR=$PWD/tmp; mkdir -p "$TMPDIR"
-	exec qemu-system-x86_64 -name "m27pipe-$N-comp" -machine q35,accel=kvm -cpu "${CPU:-host}" -m "${MEM:-6G}" -smp 1 -vga std \
+	exec qemu-system-x86_64 -name "m27pipe-$N-comp" -machine q35,accel=kvm -cpu "${CPU:-host}" -m "${MEM:-6G}" -smp "${SMP:-1}" -vga std \
 		-display vnc=127.0.0.1:"${VNC:-1}" -monitor unix:"$MON",server,nowait -qmp unix:"$QMP",server,nowait \
 		-serial file:"$N-comp.log" -no-reboot \
 		-drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" -drive if=pflash,format=raw,file="$N.vars.fd" \
