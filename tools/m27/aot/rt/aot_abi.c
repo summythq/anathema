@@ -633,12 +633,9 @@ void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
     c->x[0] = (u8)c->x[0];
 }
 
-/* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
- * fmtreg: index of the format argument; objc_fmt: 1 the format is an NSString/CFString, 2 a CoreUtils C format,
- * 3 an XPC one. */
-void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
-    char kinds[64];
-    const char *fs = (const char *)c->x[fmtreg];
+/* The argument kinds a format string asks for, 0 if there is none. objc_fmt: 0 a C format, 1 an NSString/CFString,
+ * 2 a CoreUtils C format, 3 an XPC one. kinds holds 64. */
+static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
     char tmp[4096];
     if (objc_fmt == 1 && fs) {
         static const char *(*getptr)(const void *, u32);
@@ -657,6 +654,14 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
     /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
      * words are harmless, missing ones are not. */
     for (int i = 0; cu && fs && i < 8; i++) kinds[n++] = 'i';
+    return n;
+}
+
+/* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
+ * fmtreg: index of the format argument; objc_fmt: see fmt_args. */
+void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
+    char kinds[64];
+    int n = fmt_args((const char *)c->x[fmtreg], objc_fmt, kinds);
     call_va(c, target, fixed, kinds, n);
 }
 
@@ -709,7 +714,7 @@ static int own_imp(u64 imp, void (**fn)(cpu_t *, u32), u32 *entry) {
     return 0;
 }
 
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -738,6 +743,27 @@ static const varsel *find_varsel(const char *name) {
         if (r < 0) lo = mid + 1; else hi = mid;
     }
     return NULL;
+}
+
+/* A method no table knows whose selector ends in "format:" and whose last argument is an object or a C string may take
+ * variadic arguments for it: @encode does not say (storeuid: -[SSLogManager logLevel:inFunction:inFile:atLine:
+ * withFormat:]). Whether this call has any shows in the format itself, see P_MAYFMT. Only for integer and pointer
+ * arguments that all travel in registers on arm64, which puts the variadic ones at the top of the arm stack. */
+static void maybe_fmt(plan *p, const char *sel, const char *enc) {
+    size_t n = strlen(sel);
+    if (n < 7 || strcmp(sel + n - 6, "ormat:") || (sel[n - 7] != 'f' && sel[n - 7] != 'F')) return;
+    const asig *s = &p->sig;
+    if (s->nargs < 3 || s->nargs > 8) return;
+    const char *q = skip_digits(parse_type(enc, &(aty){0})), *last = q;
+    for (int i = 0; i < s->nargs; i++) {
+        if (s->args[i].kind != K_INT) return;
+        last = skip_quals(q);
+        q = skip_digits(parse_type(q, &(aty){0}));
+    }
+    if (*last != '*' && (*last != '@' || last[1] == '?')) return;
+    p->kind = P_MAYFMT;
+    p->a = s->nargs;
+    p->b = *last == '@';
 }
 
 static plan *make_plan(u64 cls, u64 sel) {
@@ -785,6 +811,7 @@ static plan *make_plan(u64 cls, u64 sel) {
             if (getenv("M27AOT_PLANLOG")) aot_err("m27aot: packed plan %s %s\n", sn ? sn : "?", enc);
         }
         else if (p->sig.ret.kind == K_INT && p->sig.ret.size < 4) p->kind = P_RETEXT;
+        if (simple && sn && p->kind != P_TYPED) maybe_fmt(p, sn, enc);
     }
     return p;
 }
@@ -899,6 +926,24 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
     case P_VAINT: {
         extern void aot_call_vaint(cpu_t * c, u64 target, u32 nfixed);
         aot_call_vaint(c, target, (u32)p->a);
+        return;
+    }
+    case P_MAYFMT: {
+        /* the format may also be an NSNumberFormatter's, an AVAudioFormat or the like: only a string with conversions
+         * in it makes this a variadic call, and then the extra arguments do no harm to a method that ignores them */
+        static u64 (*iskind)(u64, u64);
+        static u64 nsstring;
+        if (!__atomic_load_n(&nsstring, __ATOMIC_ACQUIRE)) {
+            u64 (*getcls)(const char *) = rt_sym("objc_getClass");
+            __atomic_store_n(&iskind, rt_sym("objc_opt_isKindOfClass"), __ATOMIC_RELAXED);
+            __atomic_store_n(&nsstring, getcls ? getcls("NSString") : 0, __ATOMIC_RELEASE);
+        }
+        u64 f = c->x[p->a - 1];
+        char kinds[64];
+        int n = f && (!p->b || (nsstring && (u8)iskind(f, nsstring))) ? fmt_args((const char *)f, (u32)p->b, kinds) : 0;
+        if (n) call_va(c, target, (u32)p->a, kinds, n);
+        else aot_call_generic(c, target);
+        ret_ext(c, &p->sig.ret);
         return;
     }
     case P_VAFMT:
