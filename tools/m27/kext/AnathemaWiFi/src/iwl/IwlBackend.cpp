@@ -441,11 +441,16 @@ public:
 	void wrUmacPrph(uint32_t a, uint32_t v) { wrPrph(a + (gen3 ? IWL_GEN3_UMAC_PRPH_OFFSET : 0), v); }
 	void rxPut(uint32_t slot, uint32_t vid);
 	uint32_t rxVid(uint32_t slot) const;
+	bool gen3RxSkip(uint32_t slot, uint32_t off);
+	bool rxJoined = false;                /* the last buffer's packet goes on in the next one */
+	uint32_t rdPrph24(uint32_t a);
+	uint32_t crfRfId();
 	void gen3PutTxCmd(uint8_t *at, const iwl_tx_cmd_gen2 &g2);
 	bool allocFwSections();
 	bool gen3LoadFirmware();
 	int gen3LoadPnvm();
 	void gen3StopHandshake();
+	void gen3RxStop();
 	/* firmware with the MLD API only (the Ma parts): gen3/IwlMld.inc */
 	bool mld;
 	int mldMacConfig(uint32_t action, bool assoc);
@@ -626,8 +631,9 @@ bool IwlBackend::readRfId()
 	if (!poll(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000))
 		LOG("MAC clock not ready at probe (GP_CNTRL 0x%08x)", rd(CSR_GP_CNTRL));
 	rfId = rd(CSR_HW_RF_ID);
+	if (!IWL_HW_RFID_TYPE(rfId))
+		rfId = crfRfId();               /* a blank OTP: the radio module says what it is */
 	if (!IWL_HW_RFID_TYPE(rfId)) {
-		/* a blank OTP: Linux then maps the CRF id from a peripheral register (map_crf_id); not done here */
 		LOG("CSR_HW_RF_ID reads 0x%08x (no RF type): cannot pick a firmware", rfId);
 		return false;
 	}
@@ -991,7 +997,7 @@ void IwlBackend::rxHandle()
 		}
 		const uint8_t *rb = rxBufs.va + (size_t)(vid - 1) * kRbSize;
 		uint32_t off = 0;
-		while (off + 8 <= kRbSize) {
+		while (off + 8 <= kRbSize && !(gen3 && gen3RxSkip(slot, off))) {
 			uint32_t lnf = le32(rb + off);
 			uint32_t len = lnf & FH_RSCSR_FRAME_SIZE_MSK;
 			if (lnf == FH_RSCSR_FRAME_INVALID || len == 0 || off + 4 + len > kRbSize)

@@ -32,6 +32,28 @@
 #define UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE (IWL_BIT(0) | IWL_BIT(1))
 #define UREG_DOORBELL_TO_ISR6_PNVM      IWL_BIT(20)
 
+/* the receive DMA, stopped before a reset (iwl_pcie_rx_stop; at the UMAC offset) */
+#define RFH_GEN_STATUS_AX210            0xa07824
+#define RFH_RXF_DMA_CFG_AX210           0xa07880
+#define RXF_DMA_IDLE                    IWL_BIT(31)
+
+/* the radio module's (CRF) own id, for a card whose OTP leaves the RF type of CSR_HW_RF_ID zero (iwl-prph.h) */
+#define SD_REG_VER                      0xa29600        /* 22000 family */
+#define SD_REG_VER_GEN2                 0xa2b800        /* AX210 generation */
+#define WFPM_CTRL_REG                   0xa03030        /* this one and the next at the UMAC offset */
+#define WFPM_OTP_CFG1_ADDR              0xa03098
+#define WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK IWL_BIT(31)
+#define WFPM_OTP_CFG1_IS_CDB(v)         (((v) >> 4) & 1)
+#define REG_CRF_ID_TYPE(v)              ((v) & 0xfff)
+#define REG_CRF_ID_SLAVE(v)             (((v) >> 19) & 1)
+#define REG_CRF_ID_STEP(v)              (((v) >> 24) & 0xf)
+#define REG_CRF_ID_TYPE_JF_1            0x201
+#define REG_CRF_ID_TYPE_JF_2            0x202
+#define REG_CRF_ID_TYPE_GF              0x410
+#define REG_CRF_ID_TYPE_HR_NONE_CDB_1X1 0x501
+#define REG_CRF_ID_TYPE_HR_CDB          0x503
+#define REG_CRF_ID_TYPE_HR_NONE_CDB     0x504
+
 /* prph scratch control flags */
 #define IWL_PRPH_SCRATCH_IMR_DEBUG_EN   IWL_BIT(1)
 #define IWL_PRPH_SCRATCH_RB_SIZE_4K     IWL_BIT(16)
@@ -100,6 +122,7 @@ static_assert(sizeof(struct iwl_context_info_v2) == 104, "context info layout");
 /* receive: a free buffer (the tag is our 1-based id) and a filled one */
 struct iwl_rx_transfer_desc { uint16_t rbid; uint16_t reserved[3]; uint64_t addr; } IWL_PACKED;
 struct iwl_rx_completion_desc { uint32_t reserved1; uint16_t rbid; uint8_t flags; uint8_t reserved2[25]; } IWL_PACKED;
+#define IWL_RX_CD_FLAGS_FRAGMENTED      IWL_BIT(0)      /* the packet goes on in the next buffer */
 static_assert(sizeof(struct iwl_rx_transfer_desc) == 16 && sizeof(struct iwl_rx_completion_desc) == 32, "rx desc");
 
 /* TX_CMD v10 */

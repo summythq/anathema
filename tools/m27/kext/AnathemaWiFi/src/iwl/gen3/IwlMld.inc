@@ -41,7 +41,8 @@ int IwlBackend::mldLinkConfig(uint32_t action, uint32_t changes, bool active)
 		l.ofdm_rates = 0xff;
 		l.short_slot = (cur.r.capability & 0x0400) ? 1 : 0;
 		for (int i = 0; i < 4; i++) {
-			l.ac[i].cw_min = 15; l.ac[i].cw_max = 1023; l.ac[i].aifsn = 2; l.ac[i].fifos_mask = 1u << i;
+			/* BK, BE, VI, VO, whose transmit FIFOs are 1 to 4 (enum iwl_gen2_tx_fifo; 0 is the command FIFO) */
+			l.ac[i].cw_min = 15; l.ac[i].cw_max = 1023; l.ac[i].aifsn = 2; l.ac[i].fifos_mask = 2u << i;
 		}
 		l.bi = cur.r.beaconInterval;
 		l.dtim_interval = cur.r.beaconInterval;

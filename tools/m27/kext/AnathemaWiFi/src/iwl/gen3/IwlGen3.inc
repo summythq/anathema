@@ -38,6 +38,23 @@ uint32_t IwlBackend::rxVid(uint32_t slot) const
 	return ((uint32_t *)rxUsed.va)[slot] & 0xfff;
 }
 
+/* whether to stop looking for packets in the buffer at ring position `slot`, at byte `off`. A buffer of this
+ * generation holds one packet (Linux rx.c breaks after the first, iwx likewise): what follows is whatever an earlier,
+ * longer packet left there, and since a neighbour chooses the bytes of the frames he sends, it could read as a packet
+ * from the firmware, a "decrypted" data frame included. A packet that spans buffers (nothing we ask for does) is
+ * dropped whole: its second buffer does not begin with a packet. */
+bool IwlBackend::gen3RxSkip(uint32_t slot, uint32_t off)
+{
+	if (off)
+		return true;
+	bool more = ((iwl_rx_completion_desc *)rxUsed.va)[slot].flags & IWL_RX_CD_FLAGS_FRAGMENTED;
+	bool skip = more || rxJoined;
+	rxJoined = more;
+	if (skip)
+		stats.rxDropped++;
+	return skip;
+}
+
 /* ---- transmit ------------------------------------------------------------------------------------------- */
 
 /* the TX command fields in the v10 layout (from the 22000 one sendFrame fills) */
@@ -110,7 +127,7 @@ bool IwlBackend::gen3LoadFirmware()
 	memcpy(iml.va, fw.iml, fw.iml_len);
 
 	alive = false;
-	imlDone = resetDone = false;
+	imlDone = resetDone = rxJoined = false;
 	skuId[0] = skuId[1] = skuId[2] = 0;
 	__sync_synchronize();
 	wr(CSR_CTXT_INFO_ADDR, (uint32_t)ctxt.pa);
@@ -217,11 +234,53 @@ int IwlBackend::gen3LoadPnvm()
 	return kWiFiOK;
 }
 
+/* iwl_read_prph with this generation's 24-bit addresses (the 22000 family ignores the upper four). 0xa5a5a5a2 or
+ * the like is what the card answers where the driver has no access */
+uint32_t IwlBackend::rdPrph24(uint32_t a)
+{
+	uint32_t v = 0xffffffff;
+	if (grabNic()) {
+		wr(HBUS_TARG_PRPH_RADDR, (a & 0x00ffffff) | (3 << 24));
+		v = rd(HBUS_TARG_PRPH_RDAT);
+		releaseNic();
+	}
+	return v;
+}
+
+/* get_crf_id + map_crf_id: CSR_HW_RF_ID as it would read if the card's OTP had it, from the radio module's own
+ * version register; 0 when that says nothing we know. The MAC has to own the auxiliary interface first. */
+uint32_t IwlBackend::crfRfId()
+{
+	const uint32_t off = gen3 ? IWL_GEN3_UMAC_PRPH_OFFSET : 0;
+	wrUmacPrph(WFPM_CTRL_REG, rdPrph24(WFPM_CTRL_REG + off) | WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK);
+	uint32_t crf = rdPrph24(gen3 ? SD_REG_VER_GEN2 : SD_REG_VER), cfg = rdPrph24(WFPM_OTP_CFG1_ADDR + off), type;
+	switch (REG_CRF_ID_TYPE(crf)) {
+	case REG_CRF_ID_TYPE_GF: type = IWL_RF_TYPE_GF; break;
+	case REG_CRF_ID_TYPE_HR_NONE_CDB_1X1: type = IWL_RF_TYPE_HR1; break;
+	case REG_CRF_ID_TYPE_HR_NONE_CDB:
+	case REG_CRF_ID_TYPE_HR_CDB: type = IWL_RF_TYPE_HR2; break;
+	case REG_CRF_ID_TYPE_JF_1: type = 0x108; break;         /* known, and refused by name: no firmware for it */
+	case REG_CRF_ID_TYPE_JF_2: type = 0x105; break;
+	default:
+		LOG("the OTP has no RF type and the radio's id 0x%08x is none we know", crf);
+		return 0;
+	}
+	uint32_t id = type << 12 | REG_CRF_ID_STEP(crf) << 8;
+	if (WFPM_OTP_CFG1_IS_CDB(cfg) || REG_CRF_ID_SLAVE(crf))
+		id |= IWL_BIT(28);
+	LOG("the OTP has no RF type: 0x%08x from the radio's own id 0x%08x", id, crf);
+	return id;
+}
+
 /* iwl_trans_pcie_fw_reset_handshake: let the running firmware come to rest before the device reset */
 void IwlBackend::gen3StopHandshake()
 {
-	if (!alive || fwDead)
+	if (!alive)
 		return;
+	if (fwDead) {
+		gen3RxStop();
+		return;
+	}
 	resetDone = false;
 	wrUmacPrph(UREG_DOORBELL_TO_ISR6, UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE);
 	for (int i = 0; i < 200 && !resetDone; i++) {
@@ -233,4 +292,17 @@ void IwlBackend::gen3StopHandshake()
 	}
 	if (!resetDone)
 		LOG("the firmware did not acknowledge the stop");
+	gen3RxStop();
+}
+
+/* iwl_pcie_rx_stop: the card stops writing receive buffers before it is reset */
+void IwlBackend::gen3RxStop()
+{
+	wrUmacPrph(RFH_RXF_DMA_CFG_AX210, 0);
+	for (int i = 0; i < 100; i++) {
+		if (rdPrph24(RFH_GEN_STATUS_AX210 + IWL_GEN3_UMAC_PRPH_OFFSET) & RXF_DMA_IDLE)
+			return;
+		IODelay(10);
+	}
+	LOG("the receive DMA did not come to rest");
 }
