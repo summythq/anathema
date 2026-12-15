@@ -67,6 +67,10 @@ void AnathemaPlatform::publishTables() {
     tables = OSDictionary::withCapacity(24);
     OSDictionary *visible = OSDictionary::withCapacity(24);
     ACPI_TABLE_HEADER *h;
+    // anvtd=1 (experimental, with QEMU's intel-iommu and without dart=0): leave DMAR visible so IOPCIFamily turns
+    // VT-d DMA remapping on. Apple's Aquantia driver needs an IOMapper: it treats a multi-page DMA buffer as one range.
+    uint32_t vtd = 0;
+    PE_parse_boot_argn("anvtd", &vtd, sizeof(vtd));
     for (UINT32 i = 0; ACPI_SUCCESS(AcpiGetTableByIndex(i, &h)); i++) {
         char key[12];
         char sig[5] = { 0 };
@@ -76,7 +80,7 @@ void AnathemaPlatform::publishTables() {
         if (OSData *d = OSData::withBytes(h, h->Length)) {
             tables->setObject(key, d);
             // IOPCIFamily turns VT-d on when it sees DMAR; there is no interrupt remapping support here
-            if (strcmp(sig, "DMAR")) visible->setObject(key, d);
+            if (strcmp(sig, "DMAR") || vtd) visible->setObject(key, d);
             d->release();
         }
         if (!strcmp(sig, "MCFG") && h->Length >= 60) {
