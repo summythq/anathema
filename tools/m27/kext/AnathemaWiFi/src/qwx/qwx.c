@@ -5648,8 +5648,12 @@ qwx_ce_intr(void *arg)
 	struct qwx_ce_pipe *pipe = arg;
 	struct qwx_softc *sc = pipe->sc;
 
-	if (!test_bit(ATH11K_FLAG_CE_IRQ_ENABLED, sc->sc_flags) ||
-	    ((sc->msi_ce_irqmask & (1 << pipe->pipe_num)) == 0)) {
+	if (!test_bit(ATH11K_FLAG_CE_IRQ_ENABLED, sc->sc_flags))
+		return 0;
+	/* (the mask is kept only with one vector per pipe; with one vector for
+	 * everything OpenBSD's check of it would leave every pipe unserved) */
+	if (test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags) &&
+	    (sc->msi_ce_irqmask & (1 << pipe->pipe_num)) == 0) {
 		DPRINTF("%s: unexpected interrupt on pipe %d\n",
 		    __func__, pipe->pipe_num);
 		return 1;
