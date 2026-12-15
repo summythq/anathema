@@ -27,7 +27,7 @@
 			<key>IOClass</key>
 			<string>AnathemaEM</string>
 			<key>IOPCIMatch</key>
-			<string>0x15338086 0x15348086 0x15358086 0x157b8086 0x15398086</string>
+			<string>0x15338086 0x15348086 0x15358086 0x157b8086 0x15398086 0x15218086 0x10c98086 0x10e88086 0x15268086 0x150a8086</string>
 			<key>IOProbeScore</key>
 			<integer>1000</integer>
 			<key>IOProviderClass</key>

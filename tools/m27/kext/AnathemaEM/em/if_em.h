@@ -130,6 +130,8 @@ typedef uint64_t	bus_addr_t;
 
 #define EM_RXBUFFER_2048	2048
 
+#define SPEED_MODE_BIT (1<<21)		/* On PCI-E MACs only */
+
 #define FOREACH_QUEUE(_sc, _que)				\
 	for ((_que) = (_sc)->queues;				\
 	     (_que) < ((_sc)->queues + (_sc)->num_queues);	\

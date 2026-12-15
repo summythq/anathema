@@ -1,8 +1,8 @@
-/* AnathemaEM: a macOS driver for Intel's I210 and I211 gigabit Ethernet controllers, ported from OpenBSD's em(4).
- * The hardware code (em/if_em_hw.c) is OpenBSD's shared code, compiled as it is; this file is the IOKit side,
- * written after OpenBSD's if_em.c (revision 1.389), whose attach, hardware init, transmit and receive unit setup,
- * MSI-X queue mapping, interrupt, link and filter routines it follows for the I210 (em_i210, which also covers the
- * I211). Functions carried over keep their OpenBSD names in the comments above them.
+/* AnathemaEM: a macOS driver for Intel's I210, I211, I350 and 82576 gigabit Ethernet controllers, ported from
+ * OpenBSD's em(4). The hardware code (em/if_em_hw.c) is OpenBSD's shared code, compiled as it is; this file is the
+ * IOKit side, written after OpenBSD's if_em.c (revision 1.389), whose attach, hardware init, transmit and receive
+ * unit setup, MSI-X queue mapping, interrupt, link and filter routines it follows for em_i210 (which also covers the
+ * I211), em_i350 and em_82576. Functions carried over keep their OpenBSD names in the comments above them.
  *
  * $OpenBSD: if_em.c,v 1.389 2026/12/07 20:13:43 jan Exp $
  *
@@ -36,7 +36,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * Differences from OpenBSD, to keep the first version simple:
- * - only the copper I210/I211 parts are matched (the shared code also drives the rest of the em family)
+ * - only the copper I210/I211, I350 and 82576 parts are matched (the shared code also drives the rest of the em
+ *   family, and the fibre/SerDes/SGMII variants of these)
  * - one transmit and one receive queue, and one MSI-X vector for the queue pair and link events (OpenBSD: a vector
  *   for the queue and one for the link); MSI or a legacy line when MSI-X cannot be had
  * - frames are copied through preallocated, physically contiguous 2 KB buffers instead of mapping mbufs for DMA,
@@ -71,6 +72,9 @@ static const DevId kDevices[] = {
     {E1000_DEV_ID_I210_COPPER, "I210"}, {E1000_DEV_ID_I210_COPPER_OEM1, "I210 (OEM)"},
     {E1000_DEV_ID_I210_COPPER_IT, "I210-IT"}, {E1000_DEV_ID_I210_COPPER_FLASHLESS, "I210 (flashless)"},
     {E1000_DEV_ID_I211_COPPER, "I211"},
+    {E1000_DEV_ID_I350_COPPER, "I350"},
+    {E1000_DEV_ID_82576, "82576"}, {E1000_DEV_ID_82576_QUAD_COPPER, "82576 (quad copper)"},
+    {E1000_DEV_ID_82576_QUAD_CU_ET2, "82576 (quad copper ET2)"}, {E1000_DEV_ID_82576_NS, "82576NS"},
 };
 
 /* the PHY semaphore of each LAN function (em_attach) */
@@ -277,7 +281,7 @@ int AnathemaEM::hardwareInit() {
     return 0;
 }
 
-/* em_initialize_transmit_unit, for queue 0 of an I210 */
+/* em_initialize_transmit_unit, for queue 0 of an I210, I350 or 82576 */
 void AnathemaEM::initTransmitUnit() {
     struct em_hw *hw = &sc.hw;
     E1000_WRITE_REG(hw, TDLEN(0), kNumTx * sizeof(struct em_tx_desc));
@@ -293,7 +297,7 @@ void AnathemaEM::initTransmitUnit() {
     E1000_WRITE_REG(hw, TIDV, EM_TIDV);
     E1000_WRITE_REG(hw, TADV, EM_TADV);
 
-    /* the I210 needs its Tx queue enabled and lacks the IDE bit */
+    /* the 82575 and later need their Tx queue enabled and lack the IDE bit */
     E1000_WRITE_REG(hw, TXDCTL(0), E1000_READ_REG(hw, TXDCTL(0)) | E1000_TXDCTL_QUEUE_ENABLE);
 
     uint32_t tctl = E1000_TCTL_PSP | E1000_TCTL_EN | (E1000_COLLISION_THRESHOLD << E1000_CT_SHIFT) | E1000_TCTL_MULR;
@@ -302,7 +306,7 @@ void AnathemaEM::initTransmitUnit() {
     E1000_WRITE_REG(hw, TCTL, tctl);
 }
 
-/* em_initialize_receive_unit, for queue 0 of an I210 and 2 KB buffers */
+/* em_initialize_receive_unit, for queue 0 of an I210, I350 or 82576 and 2 KB buffers */
 void AnathemaEM::initReceiveUnit() {
     struct em_hw *hw = &sc.hw;
     E1000_WRITE_REG(hw, RCTL, 0);
@@ -311,8 +315,10 @@ void AnathemaEM::initReceiveUnit() {
 
     uint32_t rctl = E1000_RCTL_EN | E1000_RCTL_BAM | E1000_RCTL_LBM_NO | E1000_RCTL_RDMTS_HALF |
                     (hw->mc_filter_type << E1000_RCTL_MO_SHIFT);
-    /* the I210 strips the CRC whether asked to or not, so ask for it (OpenBSD) */
-    rctl |= E1000_RCTL_SECRC | E1000_RCTL_SZ_2048;
+    /* the I210 and I350 strip the CRC whether asked to or not, so ask for it (OpenBSD); the 82576 keeps it and
+     * rxeof takes it off */
+    if (hw->mac_type == em_i210 || hw->mac_type == em_i350) rctl |= E1000_RCTL_SECRC;
+    rctl |= E1000_RCTL_SZ_2048;
     if (hw->max_frame_size != ETHER_MAX_LEN) rctl |= E1000_RCTL_LPE;
 
     E1000_WRITE_REG(hw, RXCSUM, E1000_READ_REG(hw, RXCSUM) | E1000_RXCSUM_IPOFL | E1000_RXCSUM_TUOFL);
@@ -327,12 +333,14 @@ void AnathemaEM::initReceiveUnit() {
     E1000_WRITE_REG(hw, RDT(0), 0);
 }
 
-/* em_setup_queues_msix for the I210, with queue 0's Rx, Tx and the link cause all on vector 0 */
+/* em_setup_queues_msix for queue 0, with its Rx, Tx and the link cause all on vector 0 */
 void AnathemaEM::setupQueuesMsix() {
     struct em_hw *hw = &sc.hw;
     if (intrMode != kIntrMSIX) return;
     E1000_WRITE_REG(hw, GPIE, E1000_GPIE_MSIX_MODE | E1000_GPIE_EIAME | E1000_GPIE_PBA | E1000_GPIE_NSICR);
 
+    /* the 82580/I350/I210 (IVAR0 + (q >> 1)) and the 82576 (IVAR0 + (q & 7), queues 8-15 in the upper half) lay
+     * IVAR out differently, but both put queue 0's Rx entry in byte 0 of IVAR0 and its Tx entry in byte 1 */
     uint32_t ivar = E1000_READ_REG_ARRAY(hw, IVAR0, 0);
     ivar &= 0xFFFF0000;
     ivar |= 0 | E1000_IVAR_VALID;          /* Rx queue 0 */
@@ -390,6 +398,9 @@ void AnathemaEM::updateLinkStatus() {
     if (up == linkActive) return;
     if (up) {
         em_get_speed_and_duplex(hw, &linkSpeed, &linkDuplex);
+        /* check if we may set SPEED_MODE bit on PCI-E (OpenBSD, for the 82576 among others) */
+        if (linkSpeed == SPEED_1000 && hw->mac_type == em_82576)
+            E1000_WRITE_REG(hw, TARC0, E1000_READ_REG(hw, TARC0) | SPEED_MODE_BIT);
         linkActive = true;
         bool full = linkDuplex == FULL_DUPLEX;
         const IONetworkMedium *m = linkSpeed == SPEED_1000 ? medium1000 :
@@ -411,8 +422,8 @@ void AnathemaEM::hwInit() {
     struct em_hw *hw = &sc.hw;
     hwStop();
 
-    /* the I210's packet buffer: 34K for Rx */
-    E1000_WRITE_REG(hw, PBA, E1000_PBA_34K);
+    /* em_init's packet buffer split: 34K for Rx on the I210, 32K (16K for Tx) on the I350 and 82576 */
+    E1000_WRITE_REG(hw, PBA, hw->mac_type == em_i210 ? E1000_PBA_34K : E1000_PBA_32K);
 
     /* the address may have been changed (setHardwareAddress) */
     memcpy(hw->mac_addr, enaddr, ETHER_ADDR_LEN);
@@ -580,7 +591,7 @@ void AnathemaEM::txeof() {
     }
 }
 
-/* em_rxeof and em_receive_checksum, for the legacy receive descriptors OpenBSD uses on the I210 */
+/* em_rxeof and em_receive_checksum, for the legacy receive descriptors OpenBSD uses on the I210, I350 and 82576 */
 void AnathemaEM::rxeof() {
     struct em_hw *hw = &sc.hw;
     uint32_t done = 0, last = 0, queued = 0, bytes = 0, errs = 0;
@@ -589,8 +600,10 @@ void AnathemaEM::rxeof() {
         uint8_t status = d->status;
         if (!(status & E1000_RXD_STAT_DD)) break;
         __sync_synchronize();
-        /* the I210 has already stripped the CRC (RCTL.SECRC) */
+        /* the I210 and I350 have already stripped the CRC (RCTL.SECRC); the 82576 leaves it on. A frame over several
+         * buffers is dropped below, so the CRC never straddles two of them here */
         uint32_t len = d->length;
+        if (hw->mac_type == em_82576) len = len >= ETHER_CRC_LEN ? len - ETHER_CRC_LEN : 0;
         uint8_t errors = d->errors;
         bool eop = (status & E1000_RXD_STAT_EOP) != 0;
         const uint8_t *data = rxBuf.va + rxNext * kBufSize;
@@ -765,7 +778,11 @@ bool AnathemaEM::start(IOService *provider) {
     hw->revision_id = pci->configRead8(kIOPCIConfigRevisionID);
     hw->subsystem_vendor_id = pci->configRead16(kIOPCIConfigSubSystemVendorID);
     hw->subsystem_id = pci->configRead16(kIOPCIConfigSubSystemID);
-    if (em_set_mac_type(hw) || hw->mac_type != em_i210) { LOG("unknown MAC type"); goto fail; }
+    if (em_set_mac_type(hw) ||
+        (hw->mac_type != em_i210 && hw->mac_type != em_i350 && hw->mac_type != em_82576)) {
+        LOG("unknown MAC type");
+        goto fail;
+    }
 
     /* em_attach's parameters */
     hw->autoneg = DO_AUTO_NEG;
@@ -792,6 +809,8 @@ bool AnathemaEM::start(IOService *provider) {
     rx = (struct em_rx_desc *)rxRing.va;
 
     if (hardwareInit() != 0) { LOG("unable to initialise the hardware"); goto fail; }
+    /* em_init_hw found the media from CTRL_EXT's link mode: only the internal copper PHY is driven here */
+    if (hw->media_type != em_media_type_copper) { LOG("not a copper port (media type %d)", hw->media_type); goto fail; }
 
     {
         uint32_t reg = E1000_READ_REG(hw, STATUS);
@@ -839,7 +858,7 @@ bool AnathemaEM::start(IOService *provider) {
     hw->get_link_status = 1;
 
     if (em_check_phy_reset_block(hw)) LOG("PHY reset is blocked due to SOL/IDER session");
-    {
+    if (hw->mac_type == em_i210 || hw->mac_type == em_i350) {
         uint32_t manc = E1000_READ_REG(hw, MANC);
         if ((manc & E1000_MANC_RCV_TCO_EN) && (manc & E1000_MANC_EN_BMC2NET))
             LOG("warning - BMC is enabled on this interface");
@@ -851,7 +870,7 @@ bool AnathemaEM::start(IOService *provider) {
     netif->registerService();
     registerService();
     LOG("%s (8086:%04x rev %u), %s, phy 0x%08x, MAC %02x:%02x:%02x:%02x:%02x:%02x, %s", model, dev, hw->revision_id,
-        hw->eeprom.type == em_eeprom_invm ? "iNVM" : "flash NVM", hw->phy_id, enaddr[0], enaddr[1], enaddr[2],
+        hw->eeprom.type == em_eeprom_invm ? "iNVM" : hw->mac_type == em_i210 ? "flash NVM" : "EEPROM", hw->phy_id, enaddr[0], enaddr[1], enaddr[2],
         enaddr[3], enaddr[4], enaddr[5],
         intrMode == kIntrMSIX ? "MSI-X" : intrMode == kIntrMSI ? "MSI" : "legacy interrupt");
     return true;
