@@ -98,6 +98,10 @@ enum : uint32_t {
 
 enum Req { REQ_NONE, REQ_SCAN, REQ_JOIN, REQ_DISCONNECT };
 
+/* the transmit FIFO of an access category, as the firmware's EDCA tables name it. ac[] goes BK, BE, VI, VO and the FIFOs
+ * of these devices are 1 to 4 for them (enum iwl_gen2_tx_fifo): FIFO 0 is the command queue's */
+static inline uint8_t acFifoMask(int ac) { return (uint8_t)(2u << ac); }
+
 static inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static inline uint32_t le32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static inline void wle16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -215,6 +219,7 @@ public:
 	Bss cur{};
 	uint16_t aid = 0;
 	bool staAdded = false, macAdded = false, phyAdded = false, bound = false;
+	uint8_t phyChannel = 0;
 	bool keysSet = false, externalSupplicant = false;
 	volatile bool ctlBusy = false;        /* the control thread is running a request */
 	volatile bool tlcSet = false;         /* TLC_MNG_CONFIG accepted: data frames use the firmware's rates */
@@ -300,6 +305,8 @@ public:
 	int doJoin(const WiFiJoinParams &p);
 	void doDisconnect(uint16_t reason, bool sendDeauth);
 	int addContexts(const Bss &b);
+	int addPhyContext(uint8_t channel);
+	void removePhyContext();
 	void removeContexts();
 	int addStation(bool assoc);
 	int addDataQueue();
@@ -1452,10 +1459,8 @@ int IwlBackend::fwInit()
 
 	iwl_tx_ant_cfg_cmd ant = { validTx };
 	sendCmd(TX_ANT_CONFIGURATION_CMD, 0, &ant, sizeof ant);
-	iwl_phy_cfg_cmd_v3 phy;
-	bzero(&phy, sizeof phy);
-	phy.phy_cfg = fw.phy_sku;
-	sendCmd(PHY_CONFIGURATION_CMD, 0, &phy, sizeof phy);
+	/* no PHY_CONFIGURATION_CMD: this firmware does its own calibrations at init, and neither iwlmvm (only without
+	 * unified firmware) nor iwx (only for SISO diversity parts) sends it one */
 
 	/* The rest of the runtime set-up that iwlmvm's iwl_mvm_up() and OpenBSD's iwx_init_hw() send after the
 	 * firmware is up. The model accepts these without needing them; real firmware expects them. BT coex goes
@@ -1687,21 +1692,57 @@ int IwlBackend::doScan(const WiFiScanRequest &q)
 
 /* ---- join ------------------------------------------------------------------------------------------------- */
 
-int IwlBackend::addContexts(const Bss &b)
+/* The PHY context (the channel) lives from a join to the leaving, so a join never moves one to another band by MODIFY:
+ * this firmware (capability BINDING_CDB_SUPPORT) wants it removed and added for that (iwl_mvm_phy_ctxt_changed,
+ * iwx_phy_ctxt_update). RLC_CONFIG_CMD then says which antennas to receive on and how many chains to keep on
+ * (iwx_phy_send_rlc, iwl_mvm_phy_send_rlc); without it the firmware is never told. As iwlmvm does for a one-stream
+ * link: every chain the card has, all the time, so it can combine them (maximum ratio combining); iwx keeps one on. */
+int IwlBackend::addPhyContext(uint8_t channel)
 {
 	int r;
+	removePhyContext();
 	iwl_phy_context_cmd phy;
 	bzero(&phy, sizeof phy);
 	phy.id_and_color = kPhyId;
-	phy.action = phyAdded ? FW_CTXT_ACTION_MODIFY : FW_CTXT_ACTION_ADD;
-	phy.ci.channel = b.r.channel;
-	phy.ci.band = b.r.channel <= 14 ? PHY_BAND_24 : PHY_BAND_5;
+	phy.action = FW_CTXT_ACTION_ADD;
+	phy.ci.channel = channel;
+	phy.ci.band = channel <= 14 ? PHY_BAND_24 : PHY_BAND_5;
 	phy.ci.width = IWL_PHY_CHANNEL_MODE20;
 	phy.ci.ctrl_pos = IWL_PHY_CTRL_POS_ABOVE;
-	phy.lmac_id = b.r.channel <= 14 ? 0 : 1;   /* LMAC 0 serves 2.4 GHz on CDB devices; one LMAC here anyway */
-	phy.lmac_id = 0;
+	phy.lmac_id = 0;                        /* the only one, but for CDB parts (AX411), which we do not drive */
 	if ((r = sendCmd(PHY_CONTEXT_CMD, 4, &phy, sizeof phy))) return r;
 	phyAdded = true;
+	phyChannel = channel;
+
+	iwl_rlc_config_cmd rlc;
+	bzero(&rlc, sizeof rlc);
+	rlc.phy_id = kPhyId;
+	uint32_t chains = (uint32_t)__builtin_popcount(validRx & 7);
+	rlc.rx_chain_info = (validRx & 7) << PHY_RX_CHAIN_VALID_POS | chains << PHY_RX_CHAIN_CNT_POS |
+	    chains << PHY_RX_CHAIN_MIMO_CNT_POS;
+	return sendCmd(WIDE_ID(DATA_PATH_GROUP, RLC_CONFIG_CMD), 2, &rlc, sizeof rlc);
+}
+
+void IwlBackend::removePhyContext()
+{
+	if (!phyAdded)
+		return;
+	iwl_phy_context_cmd phy;
+	bzero(&phy, sizeof phy);
+	phy.id_and_color = kPhyId;
+	phy.action = FW_CTXT_ACTION_REMOVE;
+	phy.ci.channel = phyChannel;
+	phy.ci.band = phyChannel <= 14 ? PHY_BAND_24 : PHY_BAND_5;
+	phy.ci.width = IWL_PHY_CHANNEL_MODE20;
+	phy.ci.ctrl_pos = IWL_PHY_CTRL_POS_ABOVE;
+	sendCmd(PHY_CONTEXT_CMD, 4, &phy, sizeof phy);
+	phyAdded = false;
+}
+
+int IwlBackend::addContexts(const Bss &b)
+{
+	int r;
+	if ((r = addPhyContext(b.r.channel))) return r;
 
 	iwl_mac_ctx_cmd m;
 	bzero(&m, sizeof m);
@@ -1715,7 +1756,7 @@ int IwlBackend::addContexts(const Bss &b)
 	m.short_slot = (b.r.capability & 0x0400) ? MAC_FLG_SHORT_SLOT : 0;
 	m.filter_flags = MAC_FILTER_IN_BEACON | MAC_FILTER_ACCEPT_GRP;
 	for (int i = 0; i < 4; i++) {
-		m.ac[i].cw_min = 15; m.ac[i].cw_max = 1023; m.ac[i].aifsn = 2; m.ac[i].fifos_mask = 1u << i;
+		m.ac[i].cw_min = 15; m.ac[i].cw_max = 1023; m.ac[i].aifsn = 2; m.ac[i].fifos_mask = acFifoMask(i);
 	}
 	m.sta.bi = b.r.beaconInterval;
 	m.sta.dtim_interval = b.r.beaconInterval;
@@ -2062,7 +2103,7 @@ int IwlBackend::doJoin(const WiFiJoinParams &p)
 		m.ofdm_rates = 0xff;
 		m.filter_flags = MAC_FILTER_IN_BEACON | MAC_FILTER_ACCEPT_GRP;
 		for (int i = 0; i < 4; i++) {
-			m.ac[i].cw_min = 15; m.ac[i].cw_max = 1023; m.ac[i].aifsn = 2; m.ac[i].fifos_mask = 1u << i;
+			m.ac[i].cw_min = 15; m.ac[i].cw_max = 1023; m.ac[i].aifsn = 2; m.ac[i].fifos_mask = acFifoMask(i);
 		}
 		m.sta.is_assoc = 1;
 		m.sta.bi = cur.r.beaconInterval;
@@ -2226,6 +2267,7 @@ void IwlBackend::removeContexts()
 		sendCmd(MAC_CONTEXT_CMD, 0, &m, sizeof m);
 		macAdded = false;
 	}
+	removePhyContext();
 }
 
 /* ---- the control thread: runs scans and joins so the front end never waits on the firmware ---------------- */

@@ -290,6 +290,7 @@ static_assert(sizeof(iwl_beacon_filter_cmd) == 60, "beacon filter v4");
 #define SESSION_PROTECTION_NOTIF        0xfb    /* MAC_CONF_GROUP */
 #define SCD_QUEUE_CONFIG_CMD            0x17    /* DATA_PATH_GROUP */
 #define SEC_KEY_CMD                     0x18    /* DATA_PATH_GROUP */
+#define RLC_CONFIG_CMD                  0x08    /* DATA_PATH_GROUP */
 #define TLC_MNG_CONFIG_CMD              0x0f    /* DATA_PATH_GROUP; cc-a0-77 has v4 */
 #define NVM_ACCESS_COMPLETE             0x00    /* REGULATORY_AND_NVM_GROUP */
 #define NVM_GET_INFO                    0x02    /* REGULATORY_AND_NVM_GROUP */
@@ -357,6 +358,18 @@ struct iwl_phy_context_cmd {
 	uint8_t secondary_ctrl_chnl_loc;
 	uint8_t reserved[3];
 } IWL_PACKED;
+/* RLC_CONFIG_CMD_API_S_VER_2 (fw/api/datapath.h): the receive chains of a PHY context, which on firmware that has this
+ * version are not in PHY_CONTEXT_CMD any more. rx_chain_info as in fw/api/phy-ctxt.h */
+#define PHY_RX_CHAIN_VALID_POS          1
+#define PHY_RX_CHAIN_CNT_POS            10
+#define PHY_RX_CHAIN_MIMO_CNT_POS       12
+struct iwl_rlc_config_cmd {
+	uint32_t phy_id;
+	uint32_t rx_chain_info, reserved;               /* struct iwl_rlc_properties */
+	uint32_t sad[4];                                /* struct iwl_sad_properties: antenna diversity, not used */
+	uint8_t flags, reserved2[3];
+} IWL_PACKED;
+static_assert(sizeof(struct iwl_rlc_config_cmd) == 32, "RLC_CONFIG_CMD v2");
 #define MAX_MACS_IN_BINDING             3
 #define FW_CTXT_INVALID                 0xffffffffu
 struct iwl_binding_cmd {
