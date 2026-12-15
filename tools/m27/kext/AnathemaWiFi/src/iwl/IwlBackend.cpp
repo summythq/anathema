@@ -176,7 +176,7 @@ public:
 	DmaBlock rxFree{}, rxUsed{}, rxStatus{}, rxBufs{};
 	DmaBlock cmdTfd{}, cmdBuf{};
 	DmaBlock dataTfd{}, dataBc{}, dataBuf{};
-	uint32_t rxRead = 0;      /* RBs processed (12-bit running count, like closed_rb_num) */
+	uint32_t rxRead = 0;      /* ring position of the next filled RB */
 	uint32_t rxWrite = 0;     /* free RBDs handed to the device */
 	uint32_t cmdWrite = 0;
 	int dataQueue = -1;
@@ -282,6 +282,8 @@ public:
 	bool transInit();
 	void transStop();
 	bool loadFirmware();
+	/* where the device may fill to: inside the ring, in steps of 8 (iwl_pcie_rxq_inc_wr_ptr, iwm, iwx) */
+	uint32_t rxWidx() const { return rxWrite & (kRxQueueSize - 1) & ~7u; }
 	void rxRestock();
 	void rxHandle();
 	void handlePacket(const uint8_t *pkt, uint32_t len);
@@ -762,7 +764,7 @@ bool IwlBackend::loadFirmware()
 	wrPrph(UREG_CPU_INIT_RUN, 1);
 	/* hand the device its free RBs (the write index must be a multiple of 8 on the 22000 family) */
 	rxWrite = kRxQueueSize - 8;
-	wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWrite & ~7u);
+	wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWidx());
 	return true;
 }
 
@@ -796,7 +798,7 @@ void IwlBackend::rxHandle()
 		return;
 	}
 	__sync_synchronize();
-	uint32_t closed = ((iwl_rb_status *)rxStatus.va)->closed_rb_num & 0xfff;
+	uint32_t closed = ((iwl_rb_status *)rxStatus.va)->closed_rb_num & (kRxQueueSize - 1);
 	uint32_t n = 0;
 	while (rxRead != closed && n < kRxQueueSize) {
 		uint32_t slot = rxRead & (kRxQueueSize - 1);
@@ -818,12 +820,12 @@ void IwlBackend::rxHandle()
 		/* give the same buffer back at the write position */
 		((uint64_t *)rxFree.va)[rxWrite & (kRxQueueSize - 1)] = (rxBufs.pa + (uint64_t)(vid - 1) * kRbSize) | vid;
 		rxWrite++;
-		rxRead = (rxRead + 1) & 0xfff;
+		rxRead = (rxRead + 1) & (kRxQueueSize - 1);
 		n++;
 	}
 	if (n) {
 		__sync_synchronize();
-		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWrite & ~7u);
+		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWidx());
 	}
 }
 
@@ -833,7 +835,7 @@ void IwlBackend::interrupt(IOInterruptEventSource *, int)
 	wr(CSR_MSIX_FH_INT_CAUSES_AD, fh);
 	wr(CSR_MSIX_HW_INT_CAUSES_AD, hw);
 	if (hw & MSIX_HW_INT_CAUSES_REG_ALIVE)
-		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWrite & ~7u);   /* the RFH is configured now: restock (rx.c) */
+		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWidx());   /* the RFH is configured now: restock (rx.c) */
 	if (hw & (MSIX_HW_INT_CAUSES_REG_SW_ERR | MSIX_HW_INT_CAUSES_REG_HW_ERR)) {
 		LOG("firmware error (hw causes 0x%08x)", hw);
 		post(EV_FW_ERROR);
