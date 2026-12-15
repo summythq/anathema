@@ -29,6 +29,8 @@ pub const VOL_OID: u64 = 1026;
 pub const FQ_IP_OID: u64 = 1027;
 pub const FS_ROOT_OID: u64 = 1028;
 pub const FQ_MAIN_OID: u64 = 1029;
+/// apfs_role of a Preboot volume (APFS_VOL_ROLE_PREBOOT)
+pub const ROLE_PREBOOT: u16 = 0x10;
 /// Reference container of the M27 target disk (plan, variant A).
 pub const REF_BLOCKS: u64 = 8_861_686;
 
@@ -236,6 +238,11 @@ pub struct Params {
     pub time_ns: u64,
     /// Skip all-zero data blocks (the sink is a fresh, zeroed/sparse file). Metadata blocks are always written.
     pub sparse: bool,
+    /// UUID of a second, empty volume with the Preboot role. Every Mac has one, and apfs_boot_util mounts it on
+    /// /System/Volumes/Preboot at boot. Without it that path is a directory of the root volume, and code that
+    /// takes it for a volume of its own breaks: CarbonCore's FileIDTree registers `/` and `/System/Volumes/Preboot/`
+    /// and aborts on the duplicate device id (init_featureflags at every boot).
+    pub preboot: Option<[u8; 16]>,
 }
 
 /// Writer state: sink, layout and a bump allocator behind the fixed areas. Everything in
@@ -1246,55 +1253,40 @@ fn prefix_bits(b: &mut [u8], n: u64) {
     }
 }
 
-/// Create a fresh container on `w` holding the tree `tree`.
-pub fn mkfs<W: Write + Seek, T: Tree>(w: W, p: &Params, tree: &mut T) -> Result<(W, Summary)> {
-    let lay = Layout::new(p.blocks)?;
-    let xid = 1u64;
-    let mut ctx = Ctx { w, lay: lay.clone(), xid, next: lay.ip_end, next_oid: 1030, fs_alloc: 0, sparse: p.sparse };
-    // plan 6.4: container omap, its root (allocated by the tree builder), volume superblock
-    let comap = ctx.alloc(1)?;
-    let mut k = VOL_OID.to_le_bytes().to_vec();
-    k.extend_from_slice(&xid.to_le_bytes());
-    let mut v = vec![0u8; 16];
-    p32(&mut v, 4, BS as u32);
-    p64(&mut v, 8, comap + 2);
-    let root = build_tree(&mut ctx, omap_spec(false), 0, [(k, v)])?;
-    write_omap(&mut ctx, comap, root.root_oid, 1)?;
-    let vsb = ctx.alloc(1)?;
-    ensure!(vsb == comap + 2 && root.root_oid == comap + 1, "internal: container omap placement");
-    let FsOut { vomap, fs_root, extref, snapmeta, next_obj, st } = write_fs(&mut ctx, tree, p.time_ns)?;
-    let (files, dirs, symlinks) = (st.files, st.dirs, st.symlinks);
-
-    // volume superblock
+/// A volume superblock (APSB) for the trees `fs` wrote; `index` is its slot in nx_fs_oid.
+#[allow(clippy::too_many_arguments)]
+fn volume_sb(p: &Params, name: &str, uuid: &[u8; 16], index: u32, role: u16, oid: u64, fs_alloc: u64, fs: &FsOut, xid: u64) -> Result<Vec<u8>> {
     let mut b = vec![0u8; BS];
     p32(&mut b, 0x20, 0x4253_5041); // APSB
     p64(&mut b, 0x28, 0x6);
     p64(&mut b, 0x38, 0x1); // CASE_INSENSITIVE
-    p64(&mut b, 0x58, ctx.fs_alloc);
+    p64(&mut b, 0x58, fs_alloc);
     p16(&mut b, 0x60, 5); // meta crypto: major 5, persistent class F, revision 1
     p32(&mut b, 0x68, 6);
     p16(&mut b, 0x70, 1);
     p32(&mut b, 0x74, 2);
     p32(&mut b, 0x78, PHYS | 2);
     p32(&mut b, 0x7C, PHYS | 2);
-    p64(&mut b, 0x80, vomap);
-    p64(&mut b, 0x88, fs_root);
-    p64(&mut b, 0x90, extref);
-    p64(&mut b, 0x98, snapmeta);
-    p64(&mut b, 0xB0, next_obj);
-    p64(&mut b, 0xB8, files);
-    p64(&mut b, 0xC0, dirs);
-    p64(&mut b, 0xC8, symlinks);
-    b[0xF0..0x100].copy_from_slice(&p.vol_uuid);
+    p32(&mut b, 0x24, index);
+    p64(&mut b, 0x80, fs.vomap);
+    p64(&mut b, 0x88, fs.fs_root);
+    p64(&mut b, 0x90, fs.extref);
+    p64(&mut b, 0x98, fs.snapmeta);
+    p64(&mut b, 0xB0, fs.next_obj);
+    p64(&mut b, 0xB8, fs.st.files);
+    p64(&mut b, 0xC0, fs.st.dirs);
+    p64(&mut b, 0xC8, fs.st.symlinks);
+    b[0xF0..0x100].copy_from_slice(uuid);
     p64(&mut b, 0x100, p.time_ns);
     p64(&mut b, 0x108, 1); // UNENCRYPTED
     let id = b"anathema-media apfs_write";
     b[0x110..0x110 + id.len()].copy_from_slice(id);
     p64(&mut b, 0x130, p.time_ns);
     p64(&mut b, 0x138, xid);
-    ensure!(p.name.len() < 256, "volume name too long");
-    b[0x2C0..0x2C0 + p.name.len()].copy_from_slice(p.name.as_bytes());
+    ensure!(name.len() < 256, "volume name too long");
+    b[0x2C0..0x2C0 + name.len()].copy_from_slice(name.as_bytes());
     p32(&mut b, 0x3C0, 3);
+    p16(&mut b, 0x3C4, role);
     p64(&mut b, 0x3D8, 16);
     p64(&mut b, 0x3E0, xid);
     p32(&mut b, 0x410, PHYS | 2);
@@ -1304,8 +1296,54 @@ pub fn mkfs<W: Write + Seek, T: Tree>(w: W, p: &Params, tree: &mut T) -> Result<
     p32(&mut b, 0x450, 2);
     p64(&mut b, 0x460, xid); // unknown Apple fields, mirrored from the reference
     p32(&mut b, 0x468, 12);
-    seal(&mut b, VOL_OID, xid, 0xD, 0);
+    seal(&mut b, oid, xid, 0xD, 0);
+    Ok(b)
+}
+
+/// Create a fresh container on `w` holding the tree `tree`.
+pub fn mkfs<W: Write + Seek, T: Tree>(w: W, p: &Params, tree: &mut T) -> Result<(W, Summary)> {
+    let lay = Layout::new(p.blocks)?;
+    let xid = 1u64;
+    let mut ctx = Ctx { w, lay: lay.clone(), xid, next: lay.ip_end, next_oid: 1030, fs_alloc: 0, sparse: p.sparse };
+    // plan 6.4: container omap, its root (allocated by the tree builder), volume superblock
+    let comap = ctx.alloc(1)?;
+    // the volume superblocks follow the omap root: comap + 2 (main), comap + 3 (preboot)
+    let preboot_oid = p.preboot.map(|_| {
+        ctx.next_oid += 1;
+        ctx.next_oid - 1
+    });
+    let vols = [Some(VOL_OID), preboot_oid];
+    let nvols = vols.iter().flatten().count();
+    ensure!(nvols <= lay.max_fs as usize, "a container of {} blocks holds {} volume(s) (one per 512 MiB), {nvols} asked for", lay.n, lay.max_fs);
+    let recs = vols.iter().flatten().enumerate().map(|(i, &oid)| {
+        let mut k = oid.to_le_bytes().to_vec();
+        k.extend_from_slice(&xid.to_le_bytes());
+        let mut v = vec![0u8; 16];
+        p32(&mut v, 4, BS as u32);
+        p64(&mut v, 8, comap + 2 + i as u64);
+        (k, v)
+    });
+    let root = build_tree(&mut ctx, omap_spec(false), 0, recs)?;
+    write_omap(&mut ctx, comap, root.root_oid, 1)?;
+    let vsb = ctx.alloc(1)?;
+    ensure!(vsb == comap + 2 && root.root_oid == comap + 1, "internal: container omap placement");
+    let pre_vsb = match preboot_oid {
+        Some(_) => Some(ctx.alloc(1)?),
+        None => None,
+    };
+    let fs = write_fs(&mut ctx, tree, p.time_ns)?;
+    let st = fs.st.clone();
+    let main_alloc = ctx.fs_alloc;
+    let b = volume_sb(p, &p.name, &p.vol_uuid, 0, 0, VOL_OID, main_alloc, &fs, xid)?;
     ctx.put(vsb, &b)?;
+    if let (Some(oid), Some(at), Some(uuid)) = (preboot_oid, pre_vsb, p.preboot) {
+        ctx.fs_alloc = 0;
+        let pfs = write_fs(&mut ctx, &mut MemTree::new(p.time_ns), p.time_ns)?;
+        let b = volume_sb(p, "Preboot", &uuid, 1, ROLE_PREBOOT, oid, ctx.fs_alloc, &pfs, xid)?;
+        ctx.put(at, &b)?;
+        ctx.fs_alloc = main_alloc;
+    }
+
 
     // space manager, chunks, cibs, bitmaps
     let used = ctx.next;
@@ -1449,7 +1487,9 @@ pub fn mkfs<W: Write + Seek, T: Tree>(w: W, p: &Params, tree: &mut T) -> Result<
     p64(&mut nx, 0xA0, comap);
     p64(&mut nx, 0xA8, REAPER_OID);
     p32(&mut nx, 0xB4, lay.max_fs);
-    p64(&mut nx, 0xB8, VOL_OID);
+    for (i, oid) in vols.iter().flatten().enumerate() {
+        p64(&mut nx, 0xB8 + 8 * i, *oid);
+    }
     let min = if lay.n * (BS as u64) < 128 << 20 { lay.main_fq_limit as u64 } else { 8 };
     p64(&mut nx, 0x520, (min << 32) | (4 << 16) | 1);
     seal(&mut nx, 1, xid, EPH | 1, 0);
@@ -1479,7 +1519,7 @@ mod tests {
     const T0: u64 = 1_700_000_000_000_000_000;
 
     fn params(blocks: u64) -> Params {
-        Params { blocks, name: "M27".into(), vol_uuid: [7; 16], cont_uuid: [9; 16], time_ns: T0, sparse: true }
+        Params { blocks, name: "M27".into(), vol_uuid: [7; 16], cont_uuid: [9; 16], time_ns: T0, sparse: true, preboot: None }
     }
 
     /// Strict apfsck (apfsprogs, built outside the repo) when it is installed.
@@ -1869,6 +1909,31 @@ mod tests {
         let comp = v.lookup("/a/comp.bin", true).unwrap();
         assert_eq!(v.xattr(comp.id, "com.apple.ResourceFork").unwrap().unwrap(), rsrc_stored(b"0123456789"));
         assert_eq!(v.read_file(&comp).unwrap(), b"0123456789");
+    }
+
+    #[test]
+    fn preboot_volume_is_a_second_empty_volume() {
+        let mut p = params(4096);
+        p.preboot = Some([5; 16]);
+        assert!(mkfs(Cursor::new(Vec::new()), &p, &mut demo_tree(T0)).is_err(), "16 MiB has room for one volume only");
+        // 1 GiB, two volume slots; a sparse file, so it costs only the metadata
+        let blocks = (1u64 << 30) / BS as u64;
+        p.blocks = blocks;
+        let path = std::env::temp_dir().join(format!("apfs-write-preboot-{}.img", std::process::id()));
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(blocks * BS as u64).unwrap();
+        let (_, s) = mkfs(f, &p, &mut demo_tree(T0)).unwrap();
+        let c = Container::open(Box::new(crate::readat::FileAt::open(&path).unwrap())).unwrap();
+        let _ = std::fs::remove_file(&path); // still open: unix keeps it until the reader is dropped
+        let vols = c.volumes().unwrap();
+        assert_eq!(vols.iter().map(|v| (v.name.as_str(), v.role)).collect::<Vec<_>>(), [("M27", 0), ("Preboot", ROLE_PREBOOT)]);
+        // the system volume is untouched by the second one
+        let v = c.open_volume(0).unwrap();
+        assert_eq!(v.read_file(&v.lookup("/Demo/hello.txt", true).unwrap()).unwrap(), b"Hallo APFS\n");
+        assert_eq!(s.stats.files, 2);
+        let pre = c.open_volume(1).unwrap();
+        let names: Vec<String> = pre.list_dir(2).unwrap().into_iter().map(|e| e.name).collect();
+        assert!(names.is_empty(), "preboot root not empty: {names:?}");
     }
 
     #[cfg(unix)]

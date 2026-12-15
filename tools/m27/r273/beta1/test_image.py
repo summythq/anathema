@@ -43,6 +43,11 @@ def check(core, reader):
             f.seek(start * 512 + (32 << 20) - 4096)
             f.write(stamp)
         assert subprocess.check_output([reader, "recover-disk", image]) == b"boot"
+        with image.open("r+b") as f:
+            f.seek(512)
+            f.write(b"broken")
+        fallback = subprocess.run([reader, "recover-disk", image], capture_output=True, check=True)
+        assert fallback.stdout == b"boot" and b"backup GPT" in fallback.stderr
         previous = b"xboot early v1 save 12\nreading kernel\n"
         previous += f"crc32 {zlib.crc32(previous):08x}\n".encode()
         (root / "early0.log").write_bytes(previous)
