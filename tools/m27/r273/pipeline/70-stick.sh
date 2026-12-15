@@ -104,7 +104,7 @@ fi
 # only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
 # not linked at all (NO_TAHOE.md).
 # M27_HDA=1 (experimental, off by default): onboard audio through Anathema's own HDA driver (kext/AnathemaHDA,
-# analog outputs only, 48 kHz 16-bit stereo). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
+# see its README). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
 if [ "${M27_HDA:-0}" = 1 ]; then
   log "AnathemaHDA"
   rm -rf "$S/hda_src"

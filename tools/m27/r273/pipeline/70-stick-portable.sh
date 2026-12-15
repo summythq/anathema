@@ -240,6 +240,16 @@ if [ "${M27_NET_URE:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.usb.realtek8153patcher com.apple.driver.usb.cdc.ncm"
 fi
 
+# M27_HDA=1 (experimental, off by default; as in 70-stick.sh): onboard audio through Anathema's own HDA driver
+# (kext/AnathemaHDA). 27 ships no AppleHDA; IOAudioFamily comes from the 27.3 KDK, with the entitlement shim from
+# gen_kext_overrides.py: its user client wants com.apple.private.audio.driver-host, which the AMFI stand-in cannot see.
+if [ "${M27_HDA:-0}" = 1 ]; then
+  [ -n "$KEXT_BUILD" ] || die "M27_HDA=1 builds AnathemaHDA from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
+  log "AnathemaHDA ($KEXT_BUILD build)"; kext_build AnathemaHDA
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.hda"
+  NET_OVR="$NET_OVR --override com.apple.iokit.IOAudioFamily=$S/ext_ovr/IOAudioFamily.kext"
+fi
+
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
 # driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built here with kextld. Intel's firmware is embedded at build
 # time and never committed: unless IWL_FW names one iwlwifi-*.ucode[.zst], drivers/wifi/fetch_firmware.py downloads the
