@@ -1,12 +1,13 @@
 /*
  * AnathemaAQ: a macOS driver for Aquantia (Marvell) Atlantic Ethernet controllers, AQC100/107/108/109/111/112 and
- * their S variants, ported from OpenBSD's aq(4). This file is the IOKit side, written after OpenBSD's if_aq_pci.c
- * (revision 1.42, below), whose firmware reboot, MAC reset, firmware mailbox, hardware init, filter, ring setup,
- * interrupt and link routines it follows; the functions carried over keep their OpenBSD names in the comments above
- * them. The register definitions are OpenBSD's (aq_regs.h). OpenBSD's file header and licence notices follow.
+ * their S variants (AQ1), and the Atlantic 2 AQC113/113C/113CA/113CS/114CS/115C/116C (AQ2), ported from OpenBSD's
+ * aq(4). This file is the IOKit side, written after OpenBSD's if_aq_pci.c (revision 1.42, below), whose firmware
+ * reboot, MAC reset, firmware mailbox and AQ2 shared-buffer interface, hardware init, filter (and AQ2 action
+ * resolver), ring setup, interrupt and link routines it follows; the functions carried over keep their OpenBSD names
+ * in the comments above them. The register definitions are OpenBSD's (aq_regs.h). OpenBSD's file header and licence
+ * notices follow.
  *
  * Differences from OpenBSD, to keep the first version simple:
- * - AQ1 (Atlantic A0/B0/B1) only: no AQ2 (AQC113 family), which has a different firmware interface
  * - one transmit and one receive queue, no RSS; queue and link events share one interrupt (MSI-X vector 0, else MSI,
  *   else the legacy line); OpenBSD gives the link its own vector when it has more than one
  * - frames are copied through preallocated, physically contiguous 2 KB buffers instead of mapping mbufs for DMA (this
@@ -161,6 +162,14 @@ static inline void aqWait(unsigned us) {
 #define FEATURES_AQ1_REV_B0	0x02000000
 #define FEATURES_AQ1_REV_B1	0x04000000
 #define FEATURES_AQ1_REV_B	(FEATURES_AQ1_REV_B0 | FEATURES_AQ1_REV_B1)
+#define FEATURES_AQ2		0x10000000
+#define FEATURES_AQ2_IFACE_A0	0x20000000
+#define FEATURES_AQ2_IFACE_B0	0x40000000
+
+/* OpenBSD's index of aq2_filter_art_set() entries */
+#define AQ2_RPF_INDEX_L2_PROMISC_OFF	0
+#define AQ2_RPF_INDEX_VLAN_PROMISC_OFF	1
+#define AQ2_RPF_INDEX_PCP_TO_TC		56
 
 enum aq_fw_bootloader_mode { FW_BOOT_MODE_UNKNOWN = 0, FW_BOOT_MODE_FLB, FW_BOOT_MODE_RBL_FLASH,
 	FW_BOOT_MODE_RBL_HOST_BOOTLOAD };
@@ -172,8 +181,8 @@ enum aq_link_fc { AQ_FC_NONE = 0, AQ_FC_RX = 1 << 0, AQ_FC_TX = 1 << 1, AQ_FC_AL
 /* the start of the FW 2.x mailbox (OpenBSD's struct aq_fw2x_mailbox): the capabilities are at byte 132 */
 #define AQ_FW2X_MBOX_CAPS 132
 
-/* OpenBSD's aq_products[] for the AQ1 (Atlantic) chips */
-struct AqProduct { uint16_t id; const char *name; uint32_t rates; };
+/* OpenBSD's aq_products[] */
+struct AqProduct { uint16_t id; const char *name; uint32_t rates; bool aq2; };
 static const AqProduct kProducts[] = {
 	{0x00b1, "AQC100", AQ_LINK_ALL},
 	{0x07b1, "AQC107", AQ_LINK_ALL},
@@ -191,6 +200,13 @@ static const AqProduct kProducts[] = {
 	{0xd107, "AQC107 (D107)", AQ_LINK_ALL},
 	{0xd108, "AQC108 (D108)", AQ_LINK_100M | AQ_LINK_1G | AQ_LINK_2G5 | AQ_LINK_5G},
 	{0xd109, "AQC109 (D109)", AQ_LINK_100M | AQ_LINK_1G | AQ_LINK_2G5},
+	{0x04c0, "AQC113", AQ_LINK_ALL | AQ_LINK_10M, true},
+	{0x14c0, "AQC113C", AQ_LINK_ALL | AQ_LINK_10M, true},
+	{0x34c0, "AQC113CA", AQ_LINK_ALL | AQ_LINK_10M, true},
+	{0x94c0, "AQC113CS", AQ_LINK_ALL | AQ_LINK_10M, true},
+	{0x93c0, "AQC114CS", AQ_LINK_10M | AQ_LINK_100M | AQ_LINK_1G | AQ_LINK_2G5 | AQ_LINK_5G, true},
+	{0x12c0, "AQC115C", AQ_LINK_10M | AQ_LINK_100M | AQ_LINK_1G | AQ_LINK_2G5, true},
+	{0x11c0, "AQC116C", AQ_LINK_10M | AQ_LINK_100M | AQ_LINK_1G, true},
 };
 
 /* ring sizes are multiples of 8 (the length field counts eights) */
@@ -252,12 +268,13 @@ private:
 	IOMemoryMap *map;
 	const AqProduct *product;
 
-	/* OpenBSD softc state for the AQ1 firmware interface */
+	/* OpenBSD softc state for the firmware interfaces */
 	uint32_t fwVersion;
 	uint32_t features;
 	uint32_t mboxAddr;
 	uint64_t fwCaps;
-	bool rblEnabled, fastStart, fw2x;
+	bool rblEnabled, fastStart, fw2x, aq2;
+	int artFilterBaseIndex;     /* AQ2: action resolver entries before this one belong to the firmware */
 	uint8_t enaddr[ETHER_ADDR_LEN];
 
 	IOWorkLoop *workLoop;
@@ -267,7 +284,7 @@ private:
 	IOOutputQueue *queue;
 	IONetworkStats *stats;
 	OSDictionary *media;
-	const IONetworkMedium *mediumAuto, *medium100, *medium1000, *medium2500, *medium5000, *medium10000;
+	const IONetworkMedium *mediumAuto, *medium10, *medium100, *medium1000, *medium2500, *medium5000, *medium10000;
 	uint32_t linkRequest;       /* AQ_LINK_* asked of the firmware */
 
 	DmaBlock txRing, rxRing, txBuf, rxBuf;
@@ -300,6 +317,12 @@ private:
 	int fwDownloadDwords(uint32_t addr, uint32_t *p, uint32_t cnt);
 	int hwReset();
 	int getMacAddr();
+	int aq2InterfaceBufferRead(uint32_t reg0, uint32_t *data0, uint32_t size0);
+	int aq2FwReboot();
+	int aq2FwWaitSharedAck();
+	int aq2FwReset();
+	int aq2GetMacAddr();
+	int aq2FilterArtSet(uint32_t idx, uint32_t tag, uint32_t mask, uint32_t action);
 	int hwInit(int irqmode);
 	void hwInitTxPath();
 	void hwInitRxPath();
@@ -661,6 +684,8 @@ int AnathemaAQ::hwReset() {
 		return error;
 	}
 
+	if (aq2)
+		return aq2FwReset();
 	if (!fw2x)
 		return 0;   /* aq_fw1x_reset: nothing to do */
 
@@ -674,11 +699,14 @@ int AnathemaAQ::hwReset() {
 	return 0;
 }
 
-/* aq1_get_mac_addr */
+/* aq1_get_mac_addr (or aq2_get_mac_addr, through OpenBSD's fw_ops) */
 int AnathemaAQ::getMacAddr() {
 	uint32_t mac_addr[2] = { 0, 0 };
 	uint32_t efuse_shadow_addr;
 	int err;
+
+	if (aq2)
+		return aq2GetMacAddr();
 
 	if ((fwVersion >> 24) >= 2)
 		efuse_shadow_addr = AQ_READ_REG(SC, FW2X_MPI_EFUSEADDR_REG);
@@ -701,16 +729,206 @@ int AnathemaAQ::getMacAddr() {
 	return 0;
 }
 
+/* ---- AQ2 (Atlantic 2) firmware interface, after OpenBSD */
+
+/* aq2_interface_buffer_read: a consistent copy of firmware output, between two equal transaction counters */
+int AnathemaAQ::aq2InterfaceBufferRead(uint32_t reg0, uint32_t *data0, uint32_t size0) {
+	uint32_t tid0, tid1, reg, *data, size;
+	int timo;
+
+	for (timo = 10000; timo > 0; timo--) {
+		tid0 = AQ_READ_REG(SC, AQ2_FW_INTERFACE_OUT_TRANSACTION_ID_REG);
+		if (((tid0 & AQ2_FW_INTERFACE_OUT_TRANSACTION_ID_A) >> AQ2_FW_INTERFACE_OUT_TRANSACTION_ID_A_S) !=
+		    ((tid0 & AQ2_FW_INTERFACE_OUT_TRANSACTION_ID_B) >> AQ2_FW_INTERFACE_OUT_TRANSACTION_ID_B_S)) {
+			IODelay(10);
+			continue;
+		}
+		for (reg = reg0, data = data0, size = size0; size >= 4; reg += 4, data++, size -= 4)
+			*data = AQ_READ_REG(SC, reg);
+		tid1 = AQ_READ_REG(SC, AQ2_FW_INTERFACE_OUT_TRANSACTION_ID_REG);
+		if (tid0 == tid1)
+			break;
+	}
+	if (timo == 0) {
+		LOG("interface buffer read timeout");
+		return ETIMEDOUT;
+	}
+	return 0;
+}
+
+/* aq2_fw_reboot; the waits (2 s for the boot to start, 20 s for the firmware) sleep in 1 ms steps */
+int AnathemaAQ::aq2FwReboot() {
+	uint32_t v;
+	int timo, err;
+	uint32_t filter_caps[3];
+
+	aq2 = true;
+	features = FEATURES_AQ2;
+
+	AQ_WRITE_REG(SC, AQ2_MCP_HOST_REQ_INT_CLR_REG, 1);
+	AQ_WRITE_REG(SC, AQ2_MIF_BOOT_REG, 1);      /* reboot request */
+	for (timo = 2000; timo > 0; timo--) {
+		v = AQ_READ_REG(SC, AQ2_MIF_BOOT_REG);
+		if ((v & AQ2_MIF_BOOT_BOOT_STARTED) && v != 0xffffffff)
+			break;
+		IOSleep(1);
+	}
+	if (timo <= 0) {
+		LOG("FW reboot timeout");
+		return ETIMEDOUT;
+	}
+
+	for (timo = 20000; timo > 0; timo--) {
+		v = AQ_READ_REG(SC, AQ2_MIF_BOOT_REG);
+		if ((v & AQ2_MIF_BOOT_FW_INIT_FAILED) || (v & AQ2_MIF_BOOT_FW_INIT_COMP_SUCCESS))
+			break;
+		v = AQ_READ_REG(SC, AQ2_MCP_HOST_REQ_INT_REG);
+		if (v & AQ2_MCP_HOST_REQ_INT_READY)
+			break;
+		IOSleep(1);
+	}
+	if (timo <= 0) {
+		LOG("FW restart timeout");
+		return ETIMEDOUT;
+	}
+
+	v = AQ_READ_REG(SC, AQ2_MIF_BOOT_REG);
+	if (v & AQ2_MIF_BOOT_FW_INIT_FAILED) {
+		LOG("FW restart failed");
+		return ETIMEDOUT;
+	}
+
+	v = AQ_READ_REG(SC, AQ2_MCP_HOST_REQ_INT_REG);
+	if (v & AQ2_MCP_HOST_REQ_INT_READY) {
+		LOG("firmware required (a card without flash: host-loaded firmware is not implemented, as in OpenBSD)");
+		return ENXIO;
+	}
+
+	/* the AQ2 firmware version: the bit layout and its meaning differ from the AQ1's */
+	err = aq2InterfaceBufferRead(AQ2_FW_INTERFACE_OUT_VERSION_BUNDLE_REG, &v, sizeof(v));
+	if (err != 0)
+		return err;
+	fwVersion = (((v & AQ2_FW_INTERFACE_OUT_VERSION_MAJOR) >> AQ2_FW_INTERFACE_OUT_VERSION_MAJOR_S) << 24) |
+	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MINOR) >> AQ2_FW_INTERFACE_OUT_VERSION_MINOR_S) << 16) |
+	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_BUILD) >> AQ2_FW_INTERFACE_OUT_VERSION_BUILD_S));
+
+	err = aq2InterfaceBufferRead(AQ2_FW_INTERFACE_OUT_VERSION_IFACE_REG, &v, sizeof(v));
+	if (err != 0)
+		return err;
+	switch (v & AQ2_FW_INTERFACE_OUT_VERSION_IFACE_VER) {
+	case AQ2_FW_INTERFACE_OUT_VERSION_IFACE_VER_A0:
+		features |= FEATURES_AQ2_IFACE_A0;
+		break;
+	case AQ2_FW_INTERFACE_OUT_VERSION_IFACE_VER_B0:
+		features |= FEATURES_AQ2_IFACE_B0;
+		break;
+	default:
+		LOG("unknown firmware interface version 0x%08x", v);
+		break;
+	}
+
+	aq2InterfaceBufferRead(AQ2_FW_INTERFACE_OUT_FILTER_CAPS_REG, filter_caps, sizeof(filter_caps));
+	artFilterBaseIndex = ((filter_caps[2] & AQ2_FW_INTERFACE_OUT_FILTER_CAPS3_RESOLVER_BASE_INDEX) >>
+	    AQ2_FW_INTERFACE_OUT_FILTER_CAPS3_RESOLVER_BASE_INDEX_SHIFT) * 8;
+	return 0;
+}
+
+/* aq2_fw_wait_shared_ack: hand the input buffer over and wait until the firmware has taken it */
+int AnathemaAQ::aq2FwWaitSharedAck() {
+	int error;
+
+	AQ_WRITE_REG(SC, AQ2_MIF_HOST_FINISHED_STATUS_WRITE_REG, AQ2_MIF_HOST_FINISHED_STATUS_ACK);
+	WAIT_FOR((AQ_READ_REG(SC, AQ2_MIF_HOST_FINISHED_STATUS_READ_REG) & AQ2_MIF_HOST_FINISHED_STATUS_ACK) == 0,
+	    100, 100000, &error);
+	return error;
+}
+
+/* aq2_fw_reset */
+int AnathemaAQ::aq2FwReset() {
+	uint32_t v;
+	int error;
+
+	AQ_WRITE_REG_BIT(SC, AQ2_FW_INTERFACE_IN_LINK_CONTROL_REG, AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE,
+	    AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE_ACTIVE);
+
+	/* OpenBSD's MCLBYTES + an Ethernet header; this driver never takes more than its 2 KB buffers either */
+	AQ_WRITE_REG(SC, AQ2_FW_INTERFACE_IN_MTU_REG, kBufSize + ETHER_HDR_LEN);
+
+	v = AQ_READ_REG(SC, AQ2_FW_INTERFACE_IN_REQUEST_POLICY_REG);
+	v |= AQ2_FW_INTERFACE_IN_REQUEST_POLICY_MCAST_QUEUE_OR_TC;
+	v &= ~AQ2_FW_INTERFACE_IN_REQUEST_POLICY_MCAST_RX_QUEUE_TC_INDEX;
+	v |= AQ2_FW_INTERFACE_IN_REQUEST_POLICY_MCAST_ACCEPT;
+	v |= AQ2_FW_INTERFACE_IN_REQUEST_POLICY_BCAST_QUEUE_OR_TC;
+	/* OpenBSD 1.42 has "v &= ...BCAST_RX_QUEUE_TC_INDEX" here, without the ~, which also clears the multicast bits
+	 * just set; the neighbouring lines show the intent, so the index is cleared as for multicast and promiscuous */
+	v &= ~AQ2_FW_INTERFACE_IN_REQUEST_POLICY_BCAST_RX_QUEUE_TC_INDEX;
+	v |= AQ2_FW_INTERFACE_IN_REQUEST_POLICY_BCAST_ACCEPT;
+	v |= AQ2_FW_INTERFACE_IN_REQUEST_POLICY_PROMISC_QUEUE_OR_TC;
+	v &= ~AQ2_FW_INTERFACE_IN_REQUEST_POLICY_PROMISC_RX_QUEUE_TX_INDEX;
+	AQ_WRITE_REG(SC, AQ2_FW_INTERFACE_IN_REQUEST_POLICY_REG, v);
+
+	error = aq2FwWaitSharedAck();
+	if (error != 0)
+		LOG("reset timed out");
+	return error;
+}
+
+/* aq2_get_mac_addr: the firmware leaves the permanent address in the input buffer */
+int AnathemaAQ::aq2GetMacAddr() {
+	uint32_t mac_addr[2];
+
+	mac_addr[0] = AQ_READ_REG(SC, AQ2_FW_INTERFACE_IN_MAC_ADDRESS_REG);
+	mac_addr[1] = AQ_READ_REG(SC, AQ2_FW_INTERFACE_IN_MAC_ADDRESS_REG + 4);
+	if (mac_addr[0] == 0 && mac_addr[1] == 0) {
+		LOG("mac address not found");
+		return ENXIO;
+	}
+	mac_addr[0] = OSSwapHostToLittleInt32(mac_addr[0]);
+	mac_addr[1] = OSSwapHostToLittleInt32(mac_addr[1]);
+	memcpy(enaddr, mac_addr, ETHER_ADDR_LEN);
+	return 0;
+}
+
+/* aq2_filter_art_set: one action resolver entry, under the semaphore the firmware shares */
+int AnathemaAQ::aq2FilterArtSet(uint32_t idx, uint32_t tag, uint32_t mask, uint32_t action) {
+	int error;
+
+	WAIT_FOR(AQ_READ_REG(SC, AQ2_ART_SEM_REG) == 1, 10, 1000, &error);
+	if (error != 0) {
+		LOG("AQ2_ART_SEM_REG timeout");
+		return error;
+	}
+	idx += artFilterBaseIndex;
+	AQ_WRITE_REG(SC, AQ2_RPF_ACT_ART_REQ_TAG_REG(idx), tag);
+	AQ_WRITE_REG(SC, AQ2_RPF_ACT_ART_REQ_MASK_REG(idx), mask);
+	AQ_WRITE_REG(SC, AQ2_RPF_ACT_ART_REQ_ACTION_REG(idx), action);
+	AQ_WRITE_REG(SC, AQ2_ART_SEM_REG, 1);
+	return 0;
+}
+
 /* aq_hw_init, for one queue pair on one interrupt (multivec 0) */
 int AnathemaAQ::hwInit(int irqmode) {
 	uint32_t v;
 
-	/* force limit MRRS on RDM/TDM to 2K */
-	v = AQ_READ_REG(SC, AQ_PCI_REG_CONTROL_6_REG);
-	AQ_WRITE_REG(SC, AQ_PCI_REG_CONTROL_6_REG, (v & ~0x0707) | 0x0404);
+	if (!aq2) {
+		/* force limit MRRS on RDM/TDM to 2K */
+		v = AQ_READ_REG(SC, AQ_PCI_REG_CONTROL_6_REG);
+		AQ_WRITE_REG(SC, AQ_PCI_REG_CONTROL_6_REG, (v & ~0x0707) | 0x0404);
 
-	/* TX DMA total request limit: B0 cannot take more than (8K-MRRS) of incoming DMA data; 24 x 256 bytes */
-	AQ_WRITE_REG(SC, AQ_HW_TX_DMA_TOTAL_REQ_LIMIT_REG, 24);
+		/* TX DMA total request limit: B0 cannot take more than (8K-MRRS) of incoming DMA data; 24 x 256 bytes */
+		AQ_WRITE_REG(SC, AQ_HW_TX_DMA_TOTAL_REQ_LIMIT_REG, 24);
+	} else {
+		uint32_t fpgaver, speed;
+
+		fpgaver = AQ_READ_REG(SC, AQ2_HW_FPGA_VERSION_REG);
+		if (fpgaver < 0x01000000)
+			speed = AQ2_LAUNCHTIME_CTRL_RATIO_SPEED_FULL;
+		else if (fpgaver >= 0x01008502)
+			speed = AQ2_LAUNCHTIME_CTRL_RATIO_SPEED_HALF;
+		else
+			speed = AQ2_LAUNCHTIME_CTRL_RATIO_SPEED_QUARTER;
+		AQ_WRITE_REG_BIT(SC, AQ2_LAUNCHTIME_CTRL_REG, AQ2_LAUNCHTIME_CTRL_RATIO, speed);
+	}
 
 	hwInitTxPath();
 	hwInitRxPath();
@@ -720,6 +938,9 @@ int AnathemaAQ::hwInit(int irqmode) {
 	setLinkMode(AQ_LINK_NONE, AQ_FC_NONE);
 
 	hwQosSet();
+
+	if (aq2)
+		AQ_WRITE_REG_BIT(SC, AQ2_RPF_NEW_CTRL_REG, AQ2_RPF_NEW_CTRL_ENABLE, 1);
 
 	/* enable interrupt */
 	AQ_WRITE_REG(SC, AQ_INTR_CTRL_REG, AQ_INTR_CTRL_RESET_DIS);
@@ -752,7 +973,7 @@ void AnathemaAQ::hwInitTxPath() {
 
 	AQ_WRITE_REG_BIT(SC, TPB_TX_BUF_REG, TPB_TX_BUF_SCP_INS_EN, 1);
 
-	if (features & FEATURES_AQ1_REV_B)
+	if ((features & FEATURES_AQ1_REV_B) || aq2)
 		AQ_WRITE_REG_BIT(SC, TPB_TX_BUF_REG, TPB_TX_BUF_CLK_GATE_EN, 0);
 }
 
@@ -763,10 +984,16 @@ void AnathemaAQ::hwInitRxPath() {
 	/* clear setting */
 	AQ_WRITE_REG_BIT(SC, RPB_RPF_RX_REG, RPB_RPF_RX_TC_MODE, 0);
 	AQ_WRITE_REG_BIT(SC, RPB_RPF_RX_REG, RPB_RPF_RX_FC_MODE, 0);
+
+	if (aq2)
+		AQ_WRITE_REG_BIT(SC, AQ2_RPF_REDIR2_REG, AQ2_RPF_REDIR2_HASHTYPE, AQ2_RPF_REDIR2_HASHTYPE_ALL);
+
 	AQ_WRITE_REG(SC, RX_FLR_RSS_CONTROL1_REG, 0);
 
-	for (i = 0; i < 32; i++)
-		AQ_WRITE_REG_BIT(SC, RPF_ETHERTYPE_FILTER_REG(i), RPF_ETHERTYPE_FILTER_EN, 0);
+	if (!aq2) {
+		for (i = 0; i < 32; i++)
+			AQ_WRITE_REG_BIT(SC, RPF_ETHERTYPE_FILTER_REG(i), RPF_ETHERTYPE_FILTER_EN, 0);
+	}
 
 	/* L2 and multicast filters */
 	for (i = 0; i < AQ_HW_MAC_NUM; i++) {
@@ -781,17 +1008,34 @@ void AnathemaAQ::hwInitRxPath() {
 	AQ_WRITE_REG_BIT(SC, RPF_VLAN_TPID_REG, RPF_VLAN_TPID_INNER, 0x8100);   /* ETHERTYPE_VLAN */
 	AQ_WRITE_REG_BIT(SC, RPF_VLAN_MODE_REG, RPF_VLAN_MODE_PROMISC, 1);
 
-	if (features & FEATURES_AQ1_REV_B) {
+	if ((features & FEATURES_AQ1_REV_B) || aq2) {
 		AQ_WRITE_REG_BIT(SC, RPF_VLAN_MODE_REG, RPF_VLAN_MODE_ACCEPT_UNTAGGED, 1);
 		AQ_WRITE_REG_BIT(SC, RPF_VLAN_MODE_REG, RPF_VLAN_MODE_UNTAGGED_ACTION, RPF_ACTION_HOST);
 	}
 
-	if (features & FEATURES_RPF2)
-		AQ_WRITE_REG(SC, RX_TCP_RSS_HASH_REG, RX_TCP_RSS_HASH_RPF2);
-	else
-		AQ_WRITE_REG(SC, RX_TCP_RSS_HASH_REG, 0);
-	/* "we might want to figure out what this magic number does" (OpenBSD) */
-	AQ_WRITE_REG_BIT(SC, RX_TCP_RSS_HASH_REG, RX_TCP_RSS_HASH_TYPE, 0x001e);
+	if (aq2) {
+		/* our address and broadcast get tag 1; the action resolver drops frames with neither that tag nor the
+		 * all-multicast one, and VLAN-tagged frames no VLAN filter took, and sends the rest to traffic class 0 */
+		AQ_WRITE_REG_BIT(SC, AQ2_RPF_REC_TAB_ENABLE_REG, AQ2_RPF_REC_TAB_ENABLE_MASK, 0xffff);
+		AQ_WRITE_REG_BIT(SC, RPF_L2UC_MSW_REG(0), RPF_L2UC_MSW_TAG, 1);
+		AQ_WRITE_REG_BIT(SC, AQ2_RPF_L2BC_TAG_REG, AQ2_RPF_L2BC_TAG_MASK, 1);
+
+		aq2FilterArtSet(AQ2_RPF_INDEX_L2_PROMISC_OFF, 0, AQ2_RPF_TAG_UC_MASK | AQ2_RPF_TAG_ALLMC_MASK,
+		    AQ2_ART_ACTION_DROP);
+		aq2FilterArtSet(AQ2_RPF_INDEX_VLAN_PROMISC_OFF, 0, AQ2_RPF_TAG_VLAN_MASK | AQ2_RPF_TAG_UNTAG_MASK,
+		    AQ2_ART_ACTION_DROP);
+		/* one queue: every priority to traffic class 0 (OpenBSD: i % nqueues) */
+		for (i = 0; i < 8; i++)
+			aq2FilterArtSet(AQ2_RPF_INDEX_PCP_TO_TC + i, (i << AQ2_RPF_TAG_PCP_SHIFT), AQ2_RPF_TAG_PCP_MASK,
+			    AQ2_ART_ACTION_ASSIGN_TC(0));
+	} else {
+		if (features & FEATURES_RPF2)
+			AQ_WRITE_REG(SC, RX_TCP_RSS_HASH_REG, RX_TCP_RSS_HASH_RPF2);
+		else
+			AQ_WRITE_REG(SC, RX_TCP_RSS_HASH_REG, 0);
+		/* "we might want to figure out what this magic number does" (OpenBSD) */
+		AQ_WRITE_REG_BIT(SC, RX_TCP_RSS_HASH_REG, RX_TCP_RSS_HASH_TYPE, 0x001e);
+	}
 
 	AQ_WRITE_REG_BIT(SC, RPF_L2BC_REG, RPF_L2BC_EN, 1);
 	AQ_WRITE_REG_BIT(SC, RPF_L2BC_REG, RPF_L2BC_ACTION, RPF_ACTION_HOST);
@@ -801,7 +1045,7 @@ void AnathemaAQ::hwInitRxPath() {
 	AQ_WRITE_REG_BIT(SC, RX_DMA_DCA_REG, RX_DMA_DCA_MODE, 0);
 }
 
-/* aq_hw_qos_set, AQ1 part */
+/* aq_hw_qos_set */
 void AnathemaAQ::hwQosSet() {
 	uint32_t tc = 0, buff_size;
 
@@ -816,19 +1060,24 @@ void AnathemaAQ::hwQosSet() {
 	AQ_WRITE_REG_BIT(SC, TPS_DESC_TC_ARB_MODE_REG, TPS_DESC_TC_ARB_MODE, 0);
 	AQ_WRITE_REG_BIT(SC, TPS_DATA_TC_ARB_MODE_REG, TPS_DATA_TC_ARB_MODE, 0);
 
-	AQ_WRITE_REG_BIT(SC, TPS_DATA_TCT_REG(tc), TPS_DATA_TCT_CREDIT_MAX, 0xfff);
-	AQ_WRITE_REG_BIT(SC, TPS_DATA_TCT_REG(tc), TPS_DATA_TCT_WEIGHT, 0x64);
+	if (aq2) {
+		AQ_WRITE_REG_BIT(SC, TPS_DATA_TCT_REG(tc), TPS2_DATA_TCT_CREDIT_MAX, 0xfff0);
+		AQ_WRITE_REG_BIT(SC, TPS_DATA_TCT_REG(tc), TPS2_DATA_TCT_WEIGHT, 0x640);
+	} else {
+		AQ_WRITE_REG_BIT(SC, TPS_DATA_TCT_REG(tc), TPS_DATA_TCT_CREDIT_MAX, 0xfff);
+		AQ_WRITE_REG_BIT(SC, TPS_DATA_TCT_REG(tc), TPS_DATA_TCT_WEIGHT, 0x64);
+	}
 	AQ_WRITE_REG_BIT(SC, TPS_DESC_TCT_REG(tc), TPS_DESC_TCT_CREDIT_MAX, 0x50);
 	AQ_WRITE_REG_BIT(SC, TPS_DESC_TCT_REG(tc), TPS_DESC_TCT_WEIGHT, 0x1e);
 
 	/* Tx buf size */
-	buff_size = AQ_HW_TXBUF_MAX;
+	buff_size = aq2 ? AQ2_HW_TXBUF_MAX : AQ_HW_TXBUF_MAX;
 	AQ_WRITE_REG_BIT(SC, TPB_TXB_BUFSIZE_REG(tc), TPB_TXB_BUFSIZE, buff_size);
 	AQ_WRITE_REG_BIT(SC, TPB_TXB_THRESH_REG(tc), TPB_TXB_THRESH_HI, (buff_size * (1024 / 32) * 66) / 100);
 	AQ_WRITE_REG_BIT(SC, TPB_TXB_THRESH_REG(tc), TPB_TXB_THRESH_LO, (buff_size * (1024 / 32) * 50) / 100);
 
 	/* QoS Rx buf size per TC */
-	buff_size = AQ_HW_RXBUF_MAX;
+	buff_size = aq2 ? AQ2_HW_RXBUF_MAX : AQ_HW_RXBUF_MAX;
 	AQ_WRITE_REG_BIT(SC, RPB_RXB_BUFSIZE_REG(tc), RPB_RXB_BUFSIZE, buff_size);
 	AQ_WRITE_REG_BIT(SC, RPB_RXB_XOFF_REG(tc), RPB_RXB_XOFF_EN, 0);
 	AQ_WRITE_REG_BIT(SC, RPB_RXB_XOFF_REG(tc), RPB_RXB_XOFF_THRESH_HI, (buff_size * (1024 / 32) * 66) / 100);
@@ -837,6 +1086,25 @@ void AnathemaAQ::hwQosSet() {
 	/* QoS 802.1p priority -> TC mapping */
 	for (int i = 0; i < 8; i++)
 		AQ_WRITE_REG_BIT(SC, RPF_RPB_RX_TC_UPT_REG, RPF_RPB_RX_TC_UPT_MASK(i), 0);
+
+	/* ring to TC mapping */
+	if (aq2) {
+		AQ_WRITE_REG_BIT(SC, TPB_TX_BUF_REG, TPB_TX_BUF_TC_Q_RAND_MAP_EN, 1);
+
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(0), 0x00000000);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(1), 0x00000000);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(2), 0x01010101);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(3), 0x01010101);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(4), 0x02020202);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(5), 0x02020202);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(6), 0x03030303);
+		AQ_WRITE_REG(SC, AQ2_TX_Q_TC_MAP_REG(7), 0x03030303);
+
+		AQ_WRITE_REG(SC, AQ2_RX_Q_TC_MAP_REG(0), 0x00000000);
+		AQ_WRITE_REG(SC, AQ2_RX_Q_TC_MAP_REG(1), 0x11111111);
+		AQ_WRITE_REG(SC, AQ2_RX_Q_TC_MAP_REG(2), 0x22222222);
+		AQ_WRITE_REG(SC, AQ2_RX_Q_TC_MAP_REG(3), 0x33333333);
+	}
 }
 
 /* aq_set_mac_addr: filter index 0 is our own address, the rest are multicast addresses */
@@ -857,11 +1125,61 @@ void AnathemaAQ::setMacAddr(int index, const uint8_t *addr) {
 	AQ_WRITE_REG(SC, RPF_L2UC_LSW_REG(index), l);
 	AQ_WRITE_REG_BIT(SC, RPF_L2UC_MSW_REG(index), RPF_L2UC_MSW_MACADDR_HI, h);
 	AQ_WRITE_REG_BIT(SC, RPF_L2UC_MSW_REG(index), RPF_L2UC_MSW_ACTION, RPF_ACTION_HOST);
+	if (aq2)
+		AQ_WRITE_REG_BIT(SC, RPF_L2UC_MSW_REG(index), RPF_L2UC_MSW_TAG, 1);
 	AQ_WRITE_REG_BIT(SC, RPF_L2UC_MSW_REG(index), RPF_L2UC_MSW_EN, 1);
 }
 
-/* aq_fw2x_set_mode with MPI_INIT; FW 1.x: OpenBSD's aq_fw1x_set_mode does nothing either */
+/* aq2_fw_set_mode: rates, pause, and link up (mode active) or shut down for AQ_LINK_NONE */
+static uint32_t aq2LinkOptions(uint32_t v, uint32_t speed, uint32_t fc) {
+	v &= ~(AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_10G | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_N5G |
+	    AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_5G | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_N2G5 |
+	    AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_2G5 | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_1G |
+	    AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_100M | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_10M |
+	    AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_1G_HD | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_100M_HD |
+	    AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_10M_HD);
+	v &= ~AQ2_FW_INTERFACE_IN_LINK_OPTIONS_LINK_UP;
+
+	if (speed & AQ_LINK_10G)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_10G;
+	if (speed & AQ_LINK_5G)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_N5G | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_5G;
+	if (speed & AQ_LINK_2G5)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_N2G5 | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_2G5;
+	if (speed & AQ_LINK_1G)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_1G | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_1G_HD;
+	if (speed & AQ_LINK_100M)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_100M | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_100M_HD;
+	if (speed & AQ_LINK_10M)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_10M | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_RATE_10M_HD;
+
+	/* flow control */
+	v &= ~(AQ2_FW_INTERFACE_IN_LINK_OPTIONS_PAUSE_TX | AQ2_FW_INTERFACE_IN_LINK_OPTIONS_PAUSE_RX);
+	if (fc & AQ_FC_TX)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_PAUSE_TX;
+	if (fc & AQ_FC_RX)
+		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_PAUSE_RX;
+	return v;
+}
+
+/* aq_fw2x_set_mode with MPI_INIT, or aq2_fw_set_mode; FW 1.x: OpenBSD's aq_fw1x_set_mode does nothing either */
 void AnathemaAQ::setLinkMode(uint32_t speed, uint32_t fc) {
+	if (aq2) {
+		uint32_t v = aq2LinkOptions(AQ_READ_REG(SC, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG), speed, fc);
+
+		if (speed == AQ_LINK_NONE) {
+			AQ_WRITE_REG_BIT(SC, AQ2_FW_INTERFACE_IN_LINK_CONTROL_REG, AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE,
+			    AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE_SHUTDOWN);
+		} else {
+			AQ_WRITE_REG_BIT(SC, AQ2_FW_INTERFACE_IN_LINK_CONTROL_REG, AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE,
+			    AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE_ACTIVE);
+			v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_LINK_UP;
+		}
+		AQ_WRITE_REG(SC, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG, v);
+		if (aq2FwWaitSharedAck() != 0)
+			LOG("link mode: firmware did not take the request");
+		return;
+	}
 	if (!fw2x)
 		return;
 	uint64_t mpi_ctrl = AQ_READ64_REG(SC, FW2X_MPI_CONTROL_REG);
@@ -890,8 +1208,42 @@ void AnathemaAQ::setLinkMode(uint32_t speed, uint32_t fc) {
 	AQ_WRITE64_REG(SC, FW2X_MPI_CONTROL_REG, mpi_ctrl);
 }
 
-/* aq_fw2x_get_mode: the link speed in Mbit/s, 0 when down */
+/* aq_fw2x_get_mode or aq2_fw_get_mode: the link speed in Mbit/s, 0 when down */
 uint32_t AnathemaAQ::getLinkSpeed(uint32_t *fc) {
+	if (aq2) {
+		uint32_t v = AQ_READ_REG(SC, AQ2_FW_INTERFACE_OUT_LINK_STATUS_REG);
+		uint32_t speed;
+
+		switch ((v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE) >> AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_S) {
+		case AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_10G:
+			speed = 10000;
+			break;
+		case AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_5G:
+			speed = 5000;
+			break;
+		case AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_2G5:
+			speed = 2500;
+			break;
+		case AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_1G:
+			speed = 1000;
+			break;
+		case AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_100M:
+			speed = 100;
+			break;
+		case AQ2_FW_INTERFACE_OUT_LINK_STATUS_RATE_10M:
+			speed = 10;
+			break;
+		default:
+			speed = 0;
+			break;
+		}
+		*fc = AQ_FC_NONE;
+		if (v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_PAUSE_TX)
+			*fc |= AQ_FC_TX;
+		if (v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_PAUSE_RX)
+			*fc |= AQ_FC_RX;
+		return speed;
+	}
 	if (!fw2x) {
 		*fc = AQ_FC_NONE;
 		return 0;
@@ -999,6 +1351,12 @@ void AnathemaAQ::enableIntr(bool link, bool txrx) {
 
 /* aq_iff */
 void AnathemaAQ::iff() {
+	if (aq2) {
+		uint32_t action = promisc ? AQ2_ART_ACTION_DISABLE : AQ2_ART_ACTION_DROP;
+
+		aq2FilterArtSet(AQ2_RPF_INDEX_L2_PROMISC_OFF, 0, AQ2_RPF_TAG_UC_MASK | AQ2_RPF_TAG_ALLMC_MASK, action);
+		aq2FilterArtSet(AQ2_RPF_INDEX_VLAN_PROMISC_OFF, 0, AQ2_RPF_TAG_VLAN_MASK | AQ2_RPF_TAG_UNTAG_MASK, action);
+	}
 	if (promisc) {
 		AQ_WRITE_REG_BIT(SC, RPF_L2BC_REG, RPF_L2BC_PROMISC, 1);
 	} else if (allMulti) {
@@ -1030,7 +1388,7 @@ void AnathemaAQ::updateLinkStatus() {
 	linkSpeed = speed;
 	if (up) {
 		const IONetworkMedium *m = speed == 10000 ? medium10000 : speed == 5000 ? medium5000 :
-		    speed == 2500 ? medium2500 : speed == 1000 ? medium1000 : medium100;
+		    speed == 2500 ? medium2500 : speed == 1000 ? medium1000 : speed == 100 ? medium100 : medium10;
 		setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, m, (uint64_t)speed * 1000000);
 		LOG("link up, %u Mbit/s full duplex%s", speed, fc ? ", flow control" : "");
 		if (queue)
@@ -1314,7 +1672,7 @@ bool AnathemaAQ::start(IOService *provider) {
 	irqmode = intrMode == kIntrMSIX ? AQ_INTR_CTRL_IRQMODE_MSIX :
 	    intrMode == kIntrMSI ? AQ_INTR_CTRL_IRQMODE_MSI : AQ_INTR_CTRL_IRQMODE_LEGACY;
 
-	if (fwReboot() != 0) goto fail;
+	if ((product->aq2 ? aq2FwReboot() : fwReboot()) != 0) goto fail;
 	if (hwReset() != 0) goto fail;
 	if (getMacAddr() != 0) goto fail;
 	if (hwInit(irqmode) != 0) goto fail;
@@ -1324,10 +1682,11 @@ bool AnathemaAQ::start(IOService *provider) {
 	if (!timer || workLoop->addEventSource(timer) != kIOReturnSuccess) { LOG("cannot create the timer"); goto fail; }
 
 	{
-		media = OSDictionary::withCapacity(6);
+		media = OSDictionary::withCapacity(7);
 		if (!media) goto fail;
 		struct { const IONetworkMedium **slot; IOMediumType type; uint64_t speed; uint32_t rate; } list[] = {
 			{&mediumAuto, kIOMediumEthernetAuto, 0, AQ_LINK_ALL},
+			{&medium10, kIOMediumEthernet10BaseT | kIOMediumOptionFullDuplex, 10000000, AQ_LINK_10M},
 			{&medium100, kIOMediumEthernet100BaseTX | kIOMediumOptionFullDuplex, 100000000, AQ_LINK_100M},
 			{&medium1000, kIOMediumEthernet1000BaseT | kIOMediumOptionFullDuplex, 1000000000, AQ_LINK_1G},
 			{&medium2500, kIOMediumEthernet2500BaseT | kIOMediumOptionFullDuplex, 2500000000ULL, AQ_LINK_2G5},
@@ -1348,9 +1707,15 @@ bool AnathemaAQ::start(IOService *provider) {
 	}
 
 	/* interrupt moderation, as OpenBSD's attach: up to 20k interrupts a second, in 2 us units */
-	AQ_WRITE_REG_BIT(SC, TX_INTR_MODERATION_CTL_REG(0), TX_INTR_MODERATION_CTL_MIN, 20);
-	AQ_WRITE_REG_BIT(SC, TX_INTR_MODERATION_CTL_REG(0), TX_INTR_MODERATION_CTL_MAX, 200);
-	AQ_WRITE_REG_BIT(SC, TX_INTR_MODERATION_CTL_REG(0), TX_INTR_MODERATION_CTL_EN, 1);
+	if (aq2) {
+		AQ_WRITE_REG_BIT(SC, AQ2_TX_INTR_MODERATION_CTL_REG(0), AQ2_TX_INTR_MODERATION_CTL_MIN, 20);
+		AQ_WRITE_REG_BIT(SC, AQ2_TX_INTR_MODERATION_CTL_REG(0), AQ2_TX_INTR_MODERATION_CTL_MAX, 200);
+		AQ_WRITE_REG_BIT(SC, AQ2_TX_INTR_MODERATION_CTL_REG(0), AQ2_TX_INTR_MODERATION_CTL_EN, 1);
+	} else {
+		AQ_WRITE_REG_BIT(SC, TX_INTR_MODERATION_CTL_REG(0), TX_INTR_MODERATION_CTL_MIN, 20);
+		AQ_WRITE_REG_BIT(SC, TX_INTR_MODERATION_CTL_REG(0), TX_INTR_MODERATION_CTL_MAX, 200);
+		AQ_WRITE_REG_BIT(SC, TX_INTR_MODERATION_CTL_REG(0), TX_INTR_MODERATION_CTL_EN, 1);
+	}
 	AQ_WRITE_REG_BIT(SC, RX_INTR_MODERATION_CTL_REG(0), RX_INTR_MODERATION_CTL_MIN, 6);
 	AQ_WRITE_REG_BIT(SC, RX_INTR_MODERATION_CTL_REG(0), RX_INTR_MODERATION_CTL_MAX, 60);
 	AQ_WRITE_REG_BIT(SC, RX_INTR_MODERATION_CTL_REG(0), RX_INTR_MODERATION_CTL_EN, 1);
@@ -1359,8 +1724,9 @@ bool AnathemaAQ::start(IOService *provider) {
 	AQ_WRITE_REG_BIT(SC, RX_DMA_INT_DESC_WRWB_EN_REG, RX_DMA_INT_DESC_WRWB_EN, 0);
 	AQ_WRITE_REG_BIT(SC, RX_DMA_INT_DESC_WRWB_EN_REG, RX_DMA_INT_DESC_MODERATE_EN, 1);
 
-	/* the link is negotiated from attach on, as OpenBSD does (aq_set_linkmode(AQ_LINK_AUTO)) */
-	linkRequest = product->rates;
+	/* the link is negotiated from attach on, as OpenBSD does (aq_set_linkmode(AQ_LINK_AUTO): 100M to 10G, so 10M
+	 * only when asked for) */
+	linkRequest = product->rates & AQ_LINK_ALL;
 	setLinkMode(linkRequest, AQ_FC_NONE);
 	enableIntr(true, false);
 
@@ -1370,9 +1736,12 @@ bool AnathemaAQ::start(IOService *provider) {
 	netif->registerService();
 	registerService();
 	timer->setTimeoutMS(1000);
-	LOG("%s (1d6a:%04x rev %u), Atlantic %s, F/W %u.%u.%u, MAC %02x:%02x:%02x:%02x:%02x:%02x, %s", product->name, dev,
+	LOG("%s (1d6a:%04x rev %u), %s, F/W %u.%u.%u, MAC %02x:%02x:%02x:%02x:%02x:%02x, %s", product->name, dev,
 	    pci->configRead8(kIOPCIConfigRevisionID),
-	    (features & FEATURES_AQ1_REV_B1) ? "B1" : (features & FEATURES_AQ1_REV_B0) ? "B0" : "A0",
+	    aq2 ? ((features & FEATURES_AQ2_IFACE_B0) ? "Atlantic2 B0" : (features & FEATURES_AQ2_IFACE_A0) ?
+	    "Atlantic2 A0" : "Atlantic2") :
+	    (features & FEATURES_AQ1_REV_B1) ? "Atlantic B1" : (features & FEATURES_AQ1_REV_B0) ? "Atlantic B0" :
+	    "Atlantic A0",
 	    fwVersion >> 24, (fwVersion >> 16) & 0xff, fwVersion & 0xffff,
 	    enaddr[0], enaddr[1], enaddr[2], enaddr[3], enaddr[4], enaddr[5],
 	    intrMode == kIntrMSIX ? "MSI-X" : intrMode == kIntrMSI ? "MSI" : "legacy interrupt");
@@ -1478,7 +1847,7 @@ IOReturn AnathemaAQ::selectMedium(const IONetworkMedium *medium) {
 	if (!medium) medium = mediumAuto;
 	linkRequest = medium == medium10000 ? AQ_LINK_10G : medium == medium5000 ? AQ_LINK_5G :
 	    medium == medium2500 ? AQ_LINK_2G5 : medium == medium1000 ? AQ_LINK_1G :
-	    medium == medium100 ? AQ_LINK_100M : product->rates;
+	    medium == medium100 ? AQ_LINK_100M : medium == medium10 ? AQ_LINK_10M : product->rates & AQ_LINK_ALL;
 	setLinkMode(linkRequest, AQ_FC_NONE);
 	setSelectedMedium(medium);
 	return kIOReturnSuccess;
