@@ -189,6 +189,36 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     Ok(())
 }
 
+/// The output is a program for macOS: on a Unix build host it gets 0755 here; elsewhere (Windows) the host has no
+/// modes and the image writer takes the mode from the entry lists.
+fn set_executable(path: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{path}: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod set_executable_tests {
+    #[test]
+    fn output_mode() {
+        let p = std::env::temp_dir().join(format!("m27aot-mode-{}", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        super::set_executable(p.to_str().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755);
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert!(super::set_executable(p.to_str().unwrap()).is_err());
+    }
+}
+
 /// Sign `path` with the built-in signer. `like` supplies identifier and entitlements to keep.
 fn rust_sign(path: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, linker_signed: bool) -> Result<(), String> {
     let buf = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -581,7 +611,7 @@ fn real_main() -> Result<(), String> {
         .collect();
     let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, data: p.data.clone() })?;
     std::fs::write(&output, out).map_err(|e| e.to_string())?;
-    run(Command::new("chmod").args(["755", &output]))?;
+    set_executable(&output)?;
     if no_sign {
         eprintln!("m27aot: wrote {output} (unsigned)");
         return Ok(());
