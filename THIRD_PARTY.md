@@ -290,10 +290,11 @@ From OpenBSD src, each file with its ISC header and `$OpenBSD$` revision kept:
 - `tools/m27/kext/AnathemaRGE/rge.cpp`: ported from `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
 - `tools/m27/kext/AnathemaRGE/if_rgereg.h`: `sys/dev/pci/if_rgereg.h` 1.23 (ISC, Kevin Lo).
 - `tools/m27/kext/AnathemaRGE/rge_var.h`: portions of `if_rgereg.h` (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge_r26.cpp`: the RTL8126-only functions of `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
 
 `AnathemaRGE.cpp`, `fetch_firmware.py`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
 
 Realtek's RTL8125 MAC and PHY microcode is not in this repository. `fetch_firmware.py` downloads OpenBSD's
 `sys/dev/microcode/rge/rgemcode.h` at a pinned revision when the kext is built, checks its SHA-256, and compiles the
-RTL8125 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which step 70 copies
+RTL8125 and RTL8126 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which step 70 copies
 next to the stick as `LICENCE.rge_firmware`.
