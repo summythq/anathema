@@ -213,6 +213,9 @@ fi
 #           readable by every local user, so anxwifi_psk exposes the Wi-Fi password (sudo sysctl -w net.anxwifi.psk=...
 #           after boot does not); anxwifi_ctl_anybody=1 lets any local user join, leave, power and re-MAC the card.
 #           It is the bring-up and fallback driver.
+# M27_WIFI_QWX=1 (with M27_WIFI) adds the Qualcomm backend to whichever driver it is: WCN6855 (17cb:1103, QCNFA765) and
+# QCA6390 (17cb:1101). Tested only on an emulated card too. Qualcomm's firmware (17 MB) is fetched and embedded the same way,
+# and its licence and notices are copied next to the stick.
 [ "${M27_WIFI:-}" = 1 ] && M27_WIFI=intel   # as 70-stick.sh and the docs: 1 means intel
 case ${M27_WIFI:-} in
   "") ;;
@@ -227,6 +230,13 @@ case ${M27_WIFI:-} in
       [ -f "$IWL_FW" ] || die "IWL_FW=$IWL_FW: no such file"
       log "Intel Wi-Fi firmware only from IWL_FW=$IWL_FW: hand the stick out only with Intel's LICENCE.iwlwifi_firmware"
       export IWL_FW
+    fi
+    if [ "${M27_WIFI_QWX:-0}" = 1 ]; then
+      log "Qualcomm WCN6855/QCA6390 firmware (linux-firmware, pinned)"
+      python3 -I "$M27T/drivers/wifi/fetch_firmware_ath11k.py" "$WORK/fw/ath11k" >&2 || die "Qualcomm firmware download failed"
+      export QWX_FW_DIR=$WORK/fw/ath11k
+      cp "$QWX_FW_DIR/LICENSE.QualcommAtheros_ath10k" "$S/LICENSE.QualcommAtheros_ath10k"
+      for c in WCN6855 QCA6390; do cp "$QWX_FW_DIR/$c/hw2.0/Notice.txt" "$S/Notice.ath11k-$c.txt"; done
     fi
     if [ "$M27_WIFI" = native ]; then
       log "AnxWiFi80211 ($KEXT_BUILD build)"; ANX_INTEL_SRC=$M27T/kext/AnathemaWiFi kext_build AnxWiFi80211

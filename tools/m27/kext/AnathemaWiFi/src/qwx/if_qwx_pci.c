@@ -50,32 +50,7 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "bpfilter.h"
-
-#include <sys/param.h>
-#include <sys/mbuf.h>
-#include <sys/lock.h>
-#include <sys/socket.h>
-#include <sys/systm.h>
-#include <sys/malloc.h>
-#include <sys/device.h>
-#include <sys/endian.h>
-
-#include <machine/bus.h>
-#include <machine/intr.h>
-
-#include <net/if.h>
-#include <net/if_media.h>
-
-#include <netinet/in.h>
-#include <netinet/if_ether.h>
-
-#include <net80211/ieee80211_var.h>
-#include <net80211/ieee80211_radiotap.h>
-
-#include <dev/pci/pcireg.h>
-#include <dev/pci/pcivar.h>
-#include <dev/pci/pcidevs.h>
+#include "qwx_compat.h"
 
 /* XXX linux porting goo */
 #ifdef __LP64__
@@ -93,18 +68,11 @@
 
 /* #define QWX_DEBUG */
 
-#include <dev/ic/qwxreg.h>
-#include <dev/ic/qwxvar.h>
+#include "qwxreg.h"
+#include "qwxvar.h"
+#include "qwx_glue.h"
 
-#ifdef QWX_DEBUG 
-/* Headers needed for RDDM dump */
-#include <sys/namei.h>
-#include <sys/pledge.h>
-#include <sys/vnode.h>
-#include <sys/fcntl.h>
-#include <sys/stat.h>
-#include <sys/proc.h>
-#endif
+
 
 #define ATH11K_PCI_IRQ_CE0_OFFSET	3
 #define ATH11K_PCI_IRQ_DP_OFFSET	14
@@ -269,7 +237,8 @@ struct qwx_xfer_data {
 	struct mbuf	*m;
 };
 
-#define QWX_PCI_XFER_MAX_DATA_SIZE	0xffff
+/* (OpenBSD: 0xffff; only QRTR messages come this way, none near 8 KiB) */
+#define QWX_PCI_XFER_MAX_DATA_SIZE	0x2000
 #define QWX_PCI_XFER_RING_MAX_ELEMENTS	64
 
 struct qwx_pci_xfer_ring {
@@ -328,19 +297,12 @@ struct qwx_msi_config;
 
 struct qwx_pci_softc {
 	struct qwx_softc	sc_sc;
-	pci_chipset_tag_t	sc_pc;
-	pcitag_t		sc_tag;
-	int			sc_cap_off;
-	int			sc_msi_off;
+	int			sc_cap_off;	/* PCIe capability */
+	int			sc_msi_off;	/* MSI capability */
 	pcireg_t		sc_msi_cap;
-	void			*sc_ih[QWX_NUM_MSI_VEC];
-	char			sc_ivname[QWX_NUM_MSI_VEC][16];
-	struct qwx_ext_irq_grp	ext_irq_grp[ATH11K_EXT_IRQ_GRP_NUM_MAX];
 	int			mhi_irq[2];
-	bus_space_tag_t		sc_st;
-	bus_space_handle_t	sc_sh;
-	bus_addr_t		sc_map;
-	bus_size_t		sc_mapsize;
+	volatile uint8_t	*sc_regs;	/* BAR0 */
+	size_t			sc_mapsize;
 
 	pcireg_t		sc_lcsr;
 	uint32_t		sc_flags;
@@ -368,7 +330,6 @@ struct qwx_pci_softc {
 	struct qwx_dmamem	 *rddm_vec;
 	struct qwx_dmamem	 *rddm_data;
 	int			 rddm_triggered;
-	struct task		 rddm_task;
 #define	QWX_RDDM_DUMP_SIZE	0x420000
 
 	struct qwx_dmamem	*chan_ctxt;
@@ -383,10 +344,6 @@ struct qwx_pci_softc {
 	struct qwx_pci_cmd_ring cmd_ring;
 };
 
-int	qwx_pci_match(struct device *, void *, void *);
-void	qwx_pci_attach(struct device *, struct device *, void *);
-int	qwx_pci_detach(struct device *, int);
-void	qwx_pci_attach_hook(struct device *);
 void	qwx_pci_free_xfer_rings(struct qwx_pci_softc *);
 int	qwx_pci_alloc_xfer_ring(struct qwx_softc *, struct qwx_pci_xfer_ring *,
 	    uint32_t, uint32_t, uint32_t, size_t);
@@ -407,7 +364,6 @@ void	 qwx_pcic_write32(struct qwx_softc *, uint32_t, uint32_t);
 
 void	qwx_pcic_ext_irq_enable(struct qwx_softc *);
 void	qwx_pcic_ext_irq_disable(struct qwx_softc *);
-int	qwx_pcic_config_irq(struct qwx_softc *, struct pci_attach_args *);
 
 int	qwx_pci_start(struct qwx_softc *);
 void	qwx_pci_stop(struct qwx_softc *);
@@ -454,9 +410,6 @@ void	qwx_mhi_init_mmio(struct qwx_pci_softc *);
 int	qwx_mhi_fw_load_bhi(struct qwx_pci_softc *, uint8_t *, size_t);
 int	qwx_mhi_fw_load_bhie(struct qwx_pci_softc *, uint8_t *, size_t);
 void	qwx_rddm_prepare(struct qwx_pci_softc *);
-#ifdef QWX_DEBUG
-void	qwx_rddm_task(void *);
-#endif
 void *	qwx_pci_event_ring_get_elem(struct qwx_pci_event_ring *, uint64_t);
 void	qwx_pci_intr_ctrl_event_mhi(struct qwx_pci_softc *, uint32_t);
 void	qwx_pci_intr_ctrl_event_ee(struct qwx_pci_softc *, uint32_t);
@@ -504,31 +457,28 @@ static const struct qwx_pci_ops qwx_pci_ops_qcn9074 = {
 	.alloc_xfer_rings = qwx_pci_alloc_xfer_rings_qcn9074,
 };
 
-const struct cfattach qwx_pci_ca = {
-	sizeof(struct qwx_pci_softc),
-	qwx_pci_match,
-	qwx_pci_attach,
-	qwx_pci_detach,
-	qwx_activate
-};
-
-/* XXX pcidev */
 #define PCI_PRODUCT_QUALCOMM_QCA6390	0x1101
-#define PCI_PRODUCT_QUALCOMM_QCN9074	0x1104
+#define PCI_PRODUCT_QUALCOMM_QCNFA765	0x1103
 
-static const struct pci_matchid qwx_pci_devices[] = {
-#if notyet
-	{ PCI_VENDOR_QUALCOMM, PCI_PRODUCT_QUALCOMM_QCA6390 },
-	{ PCI_VENDOR_QUALCOMM, PCI_PRODUCT_QUALCOMM_QCN9074 },
-#endif
-	{ PCI_VENDOR_QUALCOMM, PCI_PRODUCT_QUALCOMM_QCNFA765 }
-};
+/* PCI capabilities, as <dev/pci/pcireg.h> names them */
+#define PCI_COMMAND_STATUS_REG		0x04
+#define PCI_CAPLISTPTR_REG		0x34
+#define PCI_SUBSYS_ID_REG		0x2c
+#define PCI_CAP_MSI			0x05
+#define PCI_CAP_PCIEXPRESS		0x10
+#define PCI_MSI_MC			0x00
+#define PCI_MSI_MC_C64			0x00800000
+#define PCI_MSI_MC_MSIE			0x00010000
+#define PCI_MSI_MA			0x04
+#define PCI_MSI_MAU32			0x08
+#define PCI_MSI_MD32			0x08
+#define PCI_MSI_MD64			0x0c
+#define PCI_PCIE_LCSR			0x10
+#define PCI_PCIE_LCSR_ASPM_L0S		0x00000001
+#define PCI_PCIE_LCSR_ASPM_L1		0x00000002
 
-int
-qwx_pci_match(struct device *parent, void *match, void *aux)
-{
-	return pci_matchbyid(aux, qwx_pci_devices, nitems(qwx_pci_devices));
-}
+#define pci_conf_read(pc, tag, off)	qwx_os_pci_read(sc->sc_os, (off))
+#define pci_conf_write(pc, tag, off, v)	qwx_os_pci_write(sc->sc_os, (off), (v))
 
 void
 qwx_pci_init_qmi_ce_config(struct qwx_softc *sc)
@@ -749,498 +699,6 @@ qwx_pcic_get_user_msi_vector(struct qwx_softc *sc, char *user_name,
 }
 
 void
-qwx_pci_attach(struct device *parent, struct device *self, void *aux)
-{
-	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)self;
-	struct qwx_softc *sc = &psc->sc_sc;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &ic->ic_if;
-	uint32_t soc_hw_version_major, soc_hw_version_minor, sub_version;
-	struct pci_attach_args *pa = aux;
-	pci_intr_handle_t ih;
-	pcireg_t memtype, reg;
-	const char *intrstr;
-	int error;
-	pcireg_t sreg;
-
-	sc->sc_dmat = pa->pa_dmat;
-	psc->sc_pc = pa->pa_pc;
-	psc->sc_tag = pa->pa_tag;
-
-#ifdef __HAVE_FDT
-	sc->sc_node = PCITAG_NODE(pa->pa_tag);
-#endif
-
-	rw_init(&sc->ioctl_rwl, "qwxioctl");
-
-	sreg = pci_conf_read(psc->sc_pc, psc->sc_tag, PCI_SUBSYS_ID_REG);
-	sc->id.bdf_search = ATH11K_BDF_SEARCH_DEFAULT;
-	sc->id.vendor = PCI_VENDOR(pa->pa_id);
-	sc->id.device = PCI_PRODUCT(pa->pa_id);
-	sc->id.subsystem_vendor = PCI_VENDOR(sreg);
-	sc->id.subsystem_device = PCI_PRODUCT(sreg);
-
-	strlcpy(sc->sc_bus_str, "pci", sizeof(sc->sc_bus_str));
-
-	sc->ops.read32 = qwx_pcic_read32;
-	sc->ops.write32 = qwx_pcic_write32;
-	sc->ops.start = qwx_pci_start;
-	sc->ops.stop = qwx_pci_stop;
-	sc->ops.power_up = qwx_pci_power_up;
-	sc->ops.power_down = qwx_pci_power_down;
-	sc->ops.submit_xfer = qwx_mhi_submit_xfer;
-	sc->ops.irq_enable = qwx_pcic_ext_irq_enable;
-	sc->ops.irq_disable = qwx_pcic_ext_irq_disable;
-	sc->ops.map_service_to_pipe = qwx_pcic_map_service_to_pipe;
-	sc->ops.get_user_msi_vector = qwx_pcic_get_user_msi_vector;
-
-	if (pci_get_capability(psc->sc_pc, psc->sc_tag, PCI_CAP_PCIEXPRESS,
-	    &psc->sc_cap_off, NULL) == 0) {
-		printf(": can't find PCIe capability structure\n");
-		return;
-	}
-
-	if (pci_get_capability(psc->sc_pc, psc->sc_tag, PCI_CAP_MSI,
-	    &psc->sc_msi_off, &psc->sc_msi_cap) == 0) {
-		printf(": can't find MSI capability structure\n");
-		return;
-	}
-
-	reg = pci_conf_read(pa->pa_pc, pa->pa_tag, PCI_COMMAND_STATUS_REG);
-	reg |= PCI_COMMAND_MASTER_ENABLE;
-	pci_conf_write(pa->pa_pc, pa->pa_tag, PCI_COMMAND_STATUS_REG, reg);
-
-	memtype = pci_mapreg_type(pa->pa_pc, pa->pa_tag, PCI_MAPREG_START);
-	if (pci_mapreg_map(pa, PCI_MAPREG_START, memtype, 0,
-	    &psc->sc_st, &psc->sc_sh, &psc->sc_map, &psc->sc_mapsize, 0)) {
-		printf(": can't map mem space\n");
-		return;
-	}
-
-	sc->mem = psc->sc_map;
-
-	sc->num_msivec = 32;
-	if (pci_intr_enable_msivec(pa, sc->num_msivec) != 0) {
-		sc->num_msivec = 1;
-		if (pci_intr_map_msi(pa, &ih) != 0) {
-			printf(": can't map interrupt\n");
-			return;
-		}
-		clear_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags);
-	} else {
-		if (pci_intr_map_msivec(pa, 0, &ih) != 0 &&
-		    pci_intr_map_msi(pa, &ih) != 0) {
-			printf(": can't map interrupt\n");
-			return;
-		}
-		set_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags);
-		psc->mhi_irq[MHI_ER_CTRL] = 1;
-		psc->mhi_irq[MHI_ER_DATA] = 2;
-	}
-
-	intrstr = pci_intr_string(psc->sc_pc, ih);
-	snprintf(psc->sc_ivname[0], sizeof(psc->sc_ivname[0]), "%s:bhi",
-	    sc->sc_dev.dv_xname);
-	psc->sc_ih[0] = pci_intr_establish(psc->sc_pc, ih, IPL_NET,
-	    qwx_pci_intr, psc, psc->sc_ivname[0]);
-	if (psc->sc_ih[0] == NULL) {
-		printf(": can't establish interrupt");
-		if (intrstr != NULL)
-			printf(" at %s", intrstr);
-		printf("\n");
-		return;
-	}
-	printf(": %s\n", intrstr);
-
-	if (test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags)) {
-		int msivec;
-
-		msivec = psc->mhi_irq[MHI_ER_CTRL];
-		if (pci_intr_map_msivec(pa, msivec, &ih) != 0 &&
-		    pci_intr_map_msi(pa, &ih) != 0) {
-			printf(": can't map interrupt\n");
-			return;
-		}
-		snprintf(psc->sc_ivname[msivec],
-		    sizeof(psc->sc_ivname[msivec]),
-		    "%s:mhic", sc->sc_dev.dv_xname);
-		psc->sc_ih[msivec] = pci_intr_establish(psc->sc_pc, ih,
-		    IPL_NET, qwx_pci_intr_mhi_ctrl, psc,
-		    psc->sc_ivname[msivec]);
-		if (psc->sc_ih[msivec] == NULL) {
-			printf("%s: can't establish interrupt\n",
-			    sc->sc_dev.dv_xname);
-			return;
-		}
-
-		msivec = psc->mhi_irq[MHI_ER_DATA];
-		if (pci_intr_map_msivec(pa, msivec, &ih) != 0 &&
-		    pci_intr_map_msi(pa, &ih) != 0) {
-			printf(": can't map interrupt\n");
-			return;
-		}
-		snprintf(psc->sc_ivname[msivec],
-		    sizeof(psc->sc_ivname[msivec]),
-		    "%s:mhid", sc->sc_dev.dv_xname);
-		psc->sc_ih[msivec] = pci_intr_establish(psc->sc_pc, ih,
-		    IPL_NET, qwx_pci_intr_mhi_data, psc,
-		    psc->sc_ivname[msivec]);
-		if (psc->sc_ih[msivec] == NULL) {
-			printf("%s: can't establish interrupt\n",
-			    sc->sc_dev.dv_xname);
-			return;
-		}
-	}
-
-	pci_set_powerstate(pa->pa_pc, pa->pa_tag, PCI_PMCSR_STATE_D0);
-
-	/* register PCI ops */
-	psc->sc_pci_ops = &qwx_pci_ops_qca6390;
-
-	switch (PCI_PRODUCT(pa->pa_id)) {
-	case PCI_PRODUCT_QUALCOMM_QCA6390:
-		qwx_pci_read_hw_version(sc, &soc_hw_version_major,
-		    &soc_hw_version_minor);
-		switch (soc_hw_version_major) {
-		case 2:
-			sc->sc_hw_rev = ATH11K_HW_QCA6390_HW20;
-			break;
-		default:
-			printf(": unsupported QCA6390 SOC version: %d %d\n",
-				soc_hw_version_major, soc_hw_version_minor);
-			return;
-		}
-
-		psc->max_chan = QWX_MHI_CONFIG_QCA6390_MAX_CHANNELS;
-		break;
-	case PCI_PRODUCT_QUALCOMM_QCN9074:
-		psc->sc_pci_ops = &qwx_pci_ops_qcn9074;
-		sc->sc_hw_rev = ATH11K_HW_QCN9074_HW10;
-		psc->max_chan = QWX_MHI_CONFIG_QCA9074_MAX_CHANNELS;
-		break;
-	case PCI_PRODUCT_QUALCOMM_QCNFA765:
-		sc->id.bdf_search = ATH11K_BDF_SEARCH_BUS_AND_BOARD;
-		qwx_pci_read_hw_version(sc, &soc_hw_version_major,
-		    &soc_hw_version_minor);
-		switch (soc_hw_version_major) {
-		case 2:
-			switch (soc_hw_version_minor) {
-			case 0x00:
-			case 0x01:
-				sc->sc_hw_rev = ATH11K_HW_WCN6855_HW20;
-				break;
-			case 0x10:
-			case 0x11:
-				sub_version =
-				    qwx_pcic_read32(sc, TCSR_SOC_HW_SUB_VER);
-				switch (sub_version) {
-				case 0x1019a0e1:
-				case 0x1019b0e1:
-				case 0x1019c0e1:
-				case 0x1019d0e1:
-					sc->sc_hw_rev = ATH11K_HW_QCA2066_HW21;
-					break;
-				default:
-					sc->sc_hw_rev = ATH11K_HW_WCN6855_HW21;
-				}
-				break;
-			default:
-				goto unsupported_wcn6855_soc;
-			}
-			break;
-		default:
-unsupported_wcn6855_soc:
-			printf(": unsupported WCN6855 SOC version: %d %d\n",
-				soc_hw_version_major, soc_hw_version_minor);
-			return;
-		}
-
-		psc->max_chan = QWX_MHI_CONFIG_QCA6390_MAX_CHANNELS;
-		break;
-	default:
-		printf(": unsupported chip\n");
-		return;
-	}
-
-	error = qwx_pcic_init_msi_config(sc);
-	if (error)
-		goto err_pci_free_region;
-
-	error = qwx_pci_alloc_msi(sc);
-	if (error) {
-		printf("%s: failed to enable msi: %d\n", sc->sc_dev.dv_xname,
-		    error);
-		goto err_pci_free_region;
-	}
-
-	error = qwx_init_hw_params(sc);
-	if (error)
-		goto err_pci_disable_msi;
-
-	error = qwx_vif_alloc(sc);
-	if (error)
-		goto err_pci_disable_msi;
-
-	psc->chan_ctxt = qwx_dmamem_alloc(sc->sc_dmat,
-	    sizeof(struct qwx_mhi_chan_ctxt) * psc->max_chan, 0);
-	if (psc->chan_ctxt == NULL) {
-		printf("%s: could not allocate channel context array\n",
-		    sc->sc_dev.dv_xname);
-		goto err_pci_disable_msi;
-	}
-
-	if (psc->sc_pci_ops->alloc_xfer_rings(psc)) {
-		printf("%s: could not allocate transfer rings\n",
-		    sc->sc_dev.dv_xname);
-		goto err_pci_free_chan_ctxt;
-	}
-
-	psc->event_ctxt = qwx_dmamem_alloc(sc->sc_dmat,
-	    sizeof(struct qwx_mhi_event_ctxt) * QWX_NUM_EVENT_CTX, 0);
-	if (psc->event_ctxt == NULL) {
-		printf("%s: could not allocate event context array\n",
-		    sc->sc_dev.dv_xname);
-		goto err_pci_free_xfer_rings;
-	}
-
-	if (qwx_pci_alloc_event_rings(psc)) {
-		printf("%s: could not allocate event rings\n",
-		    sc->sc_dev.dv_xname);
-		goto err_pci_free_event_ctxt;
-	}
-
-	psc->cmd_ctxt = qwx_dmamem_alloc(sc->sc_dmat,
-	    sizeof(struct qwx_mhi_cmd_ctxt), 0);
-	if (psc->cmd_ctxt == NULL) {
-		printf("%s: could not allocate command context array\n",
-		    sc->sc_dev.dv_xname);
-		goto err_pci_free_event_rings;
-	}
-
-	if (qwx_pci_init_cmd_ring(sc, &psc->cmd_ring))  {
-		printf("%s: could not allocate command ring\n",
-		    sc->sc_dev.dv_xname);
-		goto err_pci_free_cmd_ctxt;
-	}
-
-	error = qwx_mhi_register(sc);
-	if (error) {
-		printf(": failed to register mhi: %d\n", error);
-		goto err_pci_free_cmd_ring;
-	}
-
-	error = qwx_hal_alloc_cont_rdp(sc);
-	if (error)
-		goto err_mhi_unregister;
-
-	error = qwx_hal_alloc_cont_wrp(sc);
-	if (error)
-		goto err_free_hal_cont_rdp;
-
-	error = qwx_hal_srng_init(sc);
-	if (error)
-		goto err_free_hal_cont_wrp;
-
-	error = qwx_ce_alloc_pipes(sc);
-	if (error) {
-		printf(": failed to allocate ce pipes: %d\n", error);
-		goto err_free_hal_cont_wrp;
-	}
-
-	sc->sc_nswq = taskq_create("qwxns", 1, IPL_NET, 0);
-	if (sc->sc_nswq == NULL)
-		goto err_ce_free;
-
-	qwx_pci_init_qmi_ce_config(sc);
-
-	error = qwx_pcic_config_irq(sc, pa);
-	if (error) {
-		printf("%s: failed to config irq: %d\n",
-		    sc->sc_dev.dv_xname, error);
-		goto err_ce_free;
-	}
-#if notyet
-	ret = ath11k_pci_set_irq_affinity_hint(ab_pci, cpumask_of(0));
-	if (ret) {
-		ath11k_err(ab, "failed to set irq affinity %d\n", ret);
-		goto err_free_irq;
-	}
-
-	/* kernel may allocate a dummy vector before request_irq and
-	 * then allocate a real vector when request_irq is called.
-	 * So get msi_data here again to avoid spurious interrupt
-	 * as msi_data will configured to srngs.
-	 */
-	ret = ath11k_pci_config_msi_data(ab_pci);
-	if (ret) {
-		ath11k_err(ab, "failed to config msi_data: %d\n", ret);
-		goto err_irq_affinity_cleanup;
-	}
-#endif
-#ifdef QWX_DEBUG
-	task_set(&psc->rddm_task, qwx_rddm_task, psc);
-#endif
-	ic->ic_phytype = IEEE80211_T_OFDM;	/* not only, but not used */
-	ic->ic_opmode = IEEE80211_M_STA;	/* default to BSS mode */
-	ic->ic_state = IEEE80211_S_INIT;
-
-	/* Set device capabilities. */
-	ic->ic_caps =
-	    IEEE80211_C_QOS | IEEE80211_C_TX_AMPDU | /* A-MPDU */
-	    IEEE80211_C_ADDBA_OFFLOAD | /* device sends ADDBA/DELBA frames */
-	    IEEE80211_C_WEP |		/* WEP */
-	    IEEE80211_C_RSN |		/* WPA/RSN */
-	    IEEE80211_C_SCANALL |	/* device scans all channels at once */
-	    IEEE80211_C_SCANALLBAND |	/* device scans all bands at once */
-#if 0
-	    IEEE80211_C_MONITOR |	/* monitor mode supported */
-#endif
-	    IEEE80211_C_SHSLOT |	/* short slot time supported */
-	    IEEE80211_C_SHPREAMBLE |	/* short preamble supported */
-	    IEEE80211_C_MFP;		/* management frame protection */
-
-	ic->ic_sup_rates[IEEE80211_MODE_11A] = ieee80211_std_rateset_11a;
-	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
-	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
-
-	ic->ic_htcaps = IEEE80211_HTCAP_SGI20 | IEEE80211_HTCAP_SGI40 |
-	    IEEE80211_HTCAP_CBW20_40 | IEEE80211_HTCAP_AMSDU7935 |
-	    (IEEE80211_HTCAP_SMPS_DIS << IEEE80211_HTCAP_SMPS_SHIFT);
-	ic->ic_htxcaps = 0;
-	ic->ic_txbfcaps = 0;
-	ic->ic_aselcaps = 0;
-	ic->ic_ampdu_params = (IEEE80211_AMPDU_PARAM_SS_NONE | 0x3 /* 64k */);
-
-	memset(ic->ic_sup_mcs, 0, sizeof(ic->ic_sup_mcs));
-	ic->ic_sup_mcs[0] = 0xff;		/* MCS 0-7 */
-
-	/* IBSS channel undefined for now. */
-	ic->ic_ibss_chan = &ic->ic_channels[1];
-
-	ifp->if_softc = sc;
-	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
-	ifp->if_ioctl = qwx_ioctl;
-	ifp->if_start = qwx_start;
-	ifp->if_watchdog = qwx_watchdog;
-	memcpy(ifp->if_xname, sc->sc_dev.dv_xname, IFNAMSIZ);
-	if_attach(ifp);
-	ieee80211_ifattach(ifp);
-	ieee80211_media_init(ifp, ieee80211_media_change,
-	    ieee80211_media_status);
-
-	ic->ic_node_alloc = qwx_node_alloc;
-
-	/* Override 802.11 state transition machine. */
-	sc->sc_newstate = ic->ic_newstate;
-	ic->ic_newstate = qwx_newstate;
-	ic->ic_set_key = qwx_set_key;
-	ic->ic_delete_key = qwx_delete_key;
-	ic->ic_updatechan = qwx_updatechan;
-#if 0
-	ic->ic_updateprot = qwx_updateprot;
-	ic->ic_updateslot = qwx_updateslot;
-	ic->ic_updateedca = qwx_updateedca;
-	ic->ic_updatedtim = qwx_updatedtim;
-#endif
-	ic->ic_ampdu_rx_start = qwx_ampdu_rx_start;
-	ic->ic_ampdu_rx_stop = qwx_ampdu_rx_stop;
-	ic->ic_ampdu_tx_start = qwx_ampdu_tx_start;
-	ic->ic_ampdu_tx_stop = NULL;
-	ic->ic_bgscan_start = qwx_bgscan;
-	ic->ic_bgscan_done = qwx_bgscan_done;
-
-	/*
-	 * We cannot read the MAC address without loading the
-	 * firmware from disk. Postpone until mountroot is done.
-	 */
-	config_mountroot(self, qwx_pci_attach_hook);
-	return;
-
-err_ce_free:
-	qwx_ce_free_pipes(sc);
-err_free_hal_cont_wrp:
-	qwx_hal_free_cont_wrp(sc);
-err_free_hal_cont_rdp:
-	qwx_hal_free_cont_rdp(sc);
-err_mhi_unregister:
-err_pci_free_cmd_ring:
-	qwx_pci_free_cmd_ring(psc);
-err_pci_free_cmd_ctxt:
-	qwx_dmamem_free(sc->sc_dmat, psc->cmd_ctxt);
-	psc->cmd_ctxt = NULL;
-err_pci_free_event_rings:
-	qwx_pci_free_event_rings(psc);
-err_pci_free_event_ctxt:
-	qwx_dmamem_free(sc->sc_dmat, psc->event_ctxt);
-	psc->event_ctxt = NULL;
-err_pci_free_xfer_rings:
-	qwx_pci_free_xfer_rings(psc);
-err_pci_free_chan_ctxt:
-	qwx_dmamem_free(sc->sc_dmat, psc->chan_ctxt);
-	psc->chan_ctxt = NULL;
-err_pci_disable_msi:
-err_pci_free_region:
-	pci_intr_disestablish(psc->sc_pc, psc->sc_ih[0]);
-	return;
-}
-
-int
-qwx_pci_detach(struct device *self, int flags)
-{
-	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)self;
-	struct qwx_softc *sc = &psc->sc_sc;
-
-	if (psc->sc_ih[0]) {
-		pci_intr_disestablish(psc->sc_pc, psc->sc_ih[0]);
-		psc->sc_ih[0] = NULL;
-	}
-
-	qwx_detach(sc);
-	qwx_vif_free(sc);
-
-	qwx_pci_free_event_rings(psc);
-	qwx_pci_free_xfer_rings(psc);
-	qwx_hal_free_cont_rdp(sc);
-	qwx_hal_free_cont_wrp(sc);
-	qwx_pci_free_cmd_ring(psc);
-
-	if (psc->event_ctxt) {
-		qwx_dmamem_free(sc->sc_dmat, psc->event_ctxt);
-		psc->event_ctxt = NULL;
-	}
-	if (psc->chan_ctxt) {
-		qwx_dmamem_free(sc->sc_dmat, psc->chan_ctxt);
-		psc->chan_ctxt = NULL;
-	}
-	if (psc->cmd_ctxt) {
-		qwx_dmamem_free(sc->sc_dmat, psc->cmd_ctxt);
-		psc->cmd_ctxt = NULL;
-	}
-
-	if (psc->amss_data) {
-		qwx_dmamem_free(sc->sc_dmat, psc->amss_data);
-		psc->amss_data = NULL;
-	}
-	if (psc->amss_vec) {
-		qwx_dmamem_free(sc->sc_dmat, psc->amss_vec);
-		psc->amss_vec = NULL;
-	}
-
-	return 0;
-}
-
-void
-qwx_pci_attach_hook(struct device *self)
-{
-	struct qwx_softc *sc = (void *)self;
-	int s = splnet();
-
-	qwx_attach(sc);
-
-	splx(s);
-}
-
-void
 qwx_pci_free_xfer_rings(struct qwx_pci_softc *psc)
 {
 	struct qwx_softc *sc = &psc->sc_sc;
@@ -1248,6 +706,15 @@ qwx_pci_free_xfer_rings(struct qwx_pci_softc *psc)
 
 	for (i = 0; i < nitems(psc->xfer_rings); i++) {
 		struct qwx_pci_xfer_ring *ring = &psc->xfer_rings[i];
+		int j;
+
+		for (j = 0; j < ring->num_elements; j++) {
+			struct qwx_xfer_data *xfer = &ring->data[j];
+
+			m_freem(xfer->m);
+			if (xfer->map)
+				bus_dmamap_destroy(sc->sc_dmat, xfer->map);
+		}
 		if (ring->dmamem) {
 			qwx_dmamem_free(sc->sc_dmat, ring->dmamem);
 			ring->dmamem = NULL;
@@ -1486,7 +953,7 @@ qwx_pci_read(struct qwx_softc *sc, uint32_t addr)
 {
 	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)sc;
 
-	return (bus_space_read_4(psc->sc_st, psc->sc_sh, addr));
+	return *(volatile uint32_t *)(psc->sc_regs + addr);
 }
 
 void
@@ -1494,7 +961,8 @@ qwx_pci_write(struct qwx_softc *sc, uint32_t addr, uint32_t val)
 {
 	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)sc;
 
-	bus_space_write_4(psc->sc_st, psc->sc_sh, addr, val);
+	__asm__ volatile("" ::: "memory");	/* rings before doorbells (x86 keeps stores in order) */
+	*(volatile uint32_t *)(psc->sc_regs + addr) = val;
 }
 
 void
@@ -1524,7 +992,7 @@ qwx_pcic_read32(struct qwx_softc *sc, uint32_t offset)
 	wakeup_required = test_bit(ATH11K_FLAG_DEVICE_INIT_DONE, sc->sc_flags)
 	    && offset >= ATH11K_PCI_ACCESS_ALWAYS_OFF;
 	if (wakeup_required && psc->sc_pci_ops->wakeup)
-		ret = psc->sc_pci_ops->wakeup(sc);
+		ret = (psc->sc_pci_ops->wakeup)(sc);
 
 	if (offset < ATH11K_PCI_WINDOW_START)
 		val = qwx_pci_read(sc, offset);
@@ -1550,7 +1018,7 @@ qwx_pcic_write32(struct qwx_softc *sc, uint32_t offset, uint32_t value)
 	wakeup_required = test_bit(ATH11K_FLAG_DEVICE_INIT_DONE, sc->sc_flags)
 	    && offset >= ATH11K_PCI_ACCESS_ALWAYS_OFF;
 	if (wakeup_required && psc->sc_pci_ops->wakeup)
-		ret = psc->sc_pci_ops->wakeup(sc);
+		ret = (psc->sc_pci_ops->wakeup)(sc);
 
 	if (offset < ATH11K_PCI_WINDOW_START)
 		qwx_pci_write(sc, offset, value);
@@ -1613,143 +1081,6 @@ qwx_pcic_ce_irq_disable(struct qwx_softc *sc, uint16_t ce_id)
 
 	/* OpenBSD PCI stack does not yet implement MSI interrupt masking. */
 	sc->msi_ce_irqmask &= ~(1U << ce_id);
-}
-
-void
-qwx_pcic_ext_grp_disable(struct qwx_ext_irq_grp *irq_grp)
-{
-	struct qwx_softc *sc = irq_grp->sc;
-
-	/* In case of one MSI vector, we handle irq enable/disable
-	 * in a uniform way since we only have one irq
-	 */
-	if (!test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags))
-		return;
-}
-
-int
-qwx_pcic_ext_irq_config(struct qwx_softc *sc, struct pci_attach_args *pa)
-{
-	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)sc;
-	int i, ret, num_vectors = 0;
-	uint32_t msi_data_start = 0;
-	uint32_t base_vector = 0;
-
-	if (!test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags))
-		return 0;
-
-	ret = qwx_pcic_get_user_msi_vector(sc, "DP", &num_vectors,
-	    &msi_data_start, &base_vector);
-	if (ret < 0)
-		return ret;
-
-	for (i = 0; i < nitems(sc->ext_irq_grp); i++) {
-		struct qwx_ext_irq_grp *irq_grp = &sc->ext_irq_grp[i];
-		uint32_t num_irq = 0;
-
-		irq_grp->sc = sc;
-		irq_grp->grp_id = i;
-#if 0	
-		init_dummy_netdev(&irq_grp->napi_ndev);
-		netif_napi_add(&irq_grp->napi_ndev, &irq_grp->napi,
-			       ath11k_pcic_ext_grp_napi_poll);
-#endif
-		if (sc->hw_params.ring_mask->tx[i] ||
-		    sc->hw_params.ring_mask->rx[i] ||
-		    sc->hw_params.ring_mask->rx_err[i] ||
-		    sc->hw_params.ring_mask->rx_wbm_rel[i] ||
-		    sc->hw_params.ring_mask->reo_status[i] ||
-		    sc->hw_params.ring_mask->rxdma2host[i] ||
-		    sc->hw_params.ring_mask->host2rxdma[i] ||
-		    sc->hw_params.ring_mask->rx_mon_status[i]) {
-			num_irq = 1;
-		}
-
-		irq_grp->num_irq = num_irq;
-		irq_grp->irqs[0] = ATH11K_PCI_IRQ_DP_OFFSET + i;
-
-		if (num_irq) {
-			int irq_idx = irq_grp->irqs[0];
-			pci_intr_handle_t ih;
-
-			if (pci_intr_map_msivec(pa, irq_idx, &ih) != 0 &&
-			    pci_intr_map(pa, &ih) != 0) {
-				printf("%s: can't map interrupt\n",
-				    sc->sc_dev.dv_xname);
-				return EIO;
-			}
-
-			snprintf(psc->sc_ivname[irq_idx], sizeof(psc->sc_ivname[0]),
-			    "%s:ex%d", sc->sc_dev.dv_xname, i);
-			psc->sc_ih[irq_idx] = pci_intr_establish(psc->sc_pc, ih,
-			    IPL_NET, qwx_ext_intr, irq_grp, psc->sc_ivname[irq_idx]);
-			if (psc->sc_ih[irq_idx] == NULL) {
-				printf("%s: failed to request irq %d\n",
-				    sc->sc_dev.dv_xname, irq_idx);
-				return EIO;
-			}
-		}
-
-		qwx_pcic_ext_grp_disable(irq_grp);
-	}
-
-	return 0;
-}
-
-int
-qwx_pcic_config_irq(struct qwx_softc *sc, struct pci_attach_args *pa)
-{
-	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)sc;
-	struct qwx_ce_pipe *ce_pipe;
-	uint32_t msi_data_start;
-	uint32_t msi_data_count, msi_data_idx;
-	uint32_t msi_irq_start;
-	int i, ret, irq_idx;
-	pci_intr_handle_t ih;
-
-	if (!test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags))
-		return 0;
-
-	ret = qwx_pcic_get_user_msi_vector(sc, "CE", &msi_data_count,
-	    &msi_data_start, &msi_irq_start);
-	if (ret)
-		return ret;
-
-	/* Configure CE irqs */
-	for (i = 0, msi_data_idx = 0; i < sc->hw_params.ce_count; i++) {
-		if (qwx_ce_get_attr_flags(sc, i) & CE_ATTR_DIS_INTR)
-			continue;
-
-		ce_pipe = &sc->ce.ce_pipe[i];
-		irq_idx = ATH11K_PCI_IRQ_CE0_OFFSET + i;
-
-		if (pci_intr_map_msivec(pa, irq_idx, &ih) != 0 &&
-		    pci_intr_map(pa, &ih) != 0) {
-			printf("%s: can't map interrupt\n",
-			    sc->sc_dev.dv_xname);
-			return EIO;
-		}
-
-		snprintf(psc->sc_ivname[irq_idx], sizeof(psc->sc_ivname[0]),
-		    "%s:ce%d", sc->sc_dev.dv_xname, ce_pipe->pipe_num);
-		psc->sc_ih[irq_idx] = pci_intr_establish(psc->sc_pc, ih,
-		    IPL_NET, qwx_ce_intr, ce_pipe, psc->sc_ivname[irq_idx]);
-		if (psc->sc_ih[irq_idx] == NULL) {
-			printf("%s: failed to request irq %d\n",
-			    sc->sc_dev.dv_xname, irq_idx);
-			return EIO;
-		}
-
-		msi_data_idx++;
-
-		qwx_pcic_ce_irq_disable(sc, i);
-	}
-
-	ret = qwx_pcic_ext_irq_config(sc, pa);
-	if (ret)
-		return ret;
-
-	return 0;
 }
 
 void
@@ -3128,35 +2459,17 @@ qwx_mhi_fw_load_handler(struct qwx_pci_softc *psc)
 {
 	struct qwx_softc *sc = &psc->sc_sc;
 	int ret;
-	char amss_path[PATH_MAX];
+	const char *amss_path = ATH11K_AMSS_FILE;
 	u_char *data;
 	size_t len;
 
-	ret = snprintf(amss_path, sizeof(amss_path), "%s-%s-%s",
-	    ATH11K_FW_DIR, sc->hw_params.fw.dir, ATH11K_AMSS_FILE);
-	if (ret < 0 || ret >= sizeof(amss_path))
-		return ENOSPC;
-
-	if (sc->fw_img[QWX_FW_AMSS].data) {
-		data = sc->fw_img[QWX_FW_AMSS].data;
-		len = sc->fw_img[QWX_FW_AMSS].size;
-	} else {
-		ret = loadfirmware(amss_path, &data, &len);
-		if (ret) {
-			printf("%s: could not read %s (error %d)\n",
-			    sc->sc_dev.dv_xname, amss_path, ret);
-			return ret;
-		}
-
-		if (len < MHI_DMA_VEC_CHUNK_SIZE) {
-			printf("%s: %s is too short, have only %zu bytes\n",
-			    sc->sc_dev.dv_xname, amss_path, len);
-			free(data, M_DEVBUF, len);
-			return EINVAL;
-		}
-
-		sc->fw_img[QWX_FW_AMSS].data = data;
-		sc->fw_img[QWX_FW_AMSS].size = len;
+	ret = qwx_loadfirmware(sc, QWX_FW_AMSS, ATH11K_AMSS_FILE, &data, &len);
+	if (ret)
+		return ret;
+	if (len < MHI_DMA_VEC_CHUNK_SIZE) {
+		printf("%s: %s is too short, have only %zu bytes\n",
+		    sc->sc_dev.dv_xname, amss_path, len);
+		return EINVAL;
 	}
 
 	/* Second-stage boot loader sits in the first 512 KB of image. */
@@ -3608,103 +2921,6 @@ qwx_rddm_prepare(struct qwx_pci_softc *psc)
 	psc->rddm_vec = vec_adm;
 }
 
-#ifdef QWX_DEBUG
-void
-qwx_rddm_task(void *arg)
-{
-	struct qwx_pci_softc *psc = arg;
-	struct qwx_softc *sc = &psc->sc_sc;
-	uint32_t reg, state = MHI_BHIE_RXVECSTATUS_STATUS_RESET;
-	const size_t len = QWX_RDDM_DUMP_SIZE;
-	int i, timeout;
-	const uint32_t msecs = 100, retries = 20;
-	uint8_t *rddm;
-	struct nameidata nd;
-	struct vnode *vp = NULL;
-	struct iovec iov[3];
-	struct uio uio;
-	char path[PATH_MAX];
-	int error = 0;
-
-	if (psc->rddm_data == NULL) {
-		DPRINTF("%s: RDDM not prepared\n", __func__);
-		return;
-	}
-
-	/* Poll for completion */
-	timeout = retries;
-	while (timeout > 0 && state != MHI_BHIE_RXVECSTATUS_STATUS_XFER_COMPL) {
-		reg = qwx_pci_read(sc,
-		    psc->bhie_off + MHI_BHIE_RXVECSTATUS_OFFS);
-		state = (reg & MHI_BHIE_RXVECSTATUS_STATUS_BMSK) >>
-		    MHI_BHIE_RXVECSTATUS_STATUS_SHFT;
-		DPRINTF("%s: txvec state is 0x%x\n", __func__, state);
-		DELAY((msecs / retries) * 1000);
-		timeout--;
-	}
-
-	if (timeout == 0) {
-		DPRINTF("%s: RDDM dump failed\n", sc->sc_dev.dv_xname);
-		return;
-	}
-
-	rddm = QWX_DMA_KVA(psc->rddm_data);
-	DPRINTF("%s: RDDM snippet:\n", __func__);
-	for (i = 0; i < MIN(64, len); i++) {
-		DPRINTF("%s %.2x", i % 16 == 0 ? "\n" : "", rddm[i]);
-	}
-	DPRINTF("\n");
-
-	DPRINTF("%s: sleeping for 30 seconds to allow userland to boot\n", __func__);
-	tsleep_nsec(&psc->rddm_data, 0, "qwxrddm", SEC_TO_NSEC(30));
-
-	snprintf(path, sizeof(path), "/root/%s-rddm.bin", sc->sc_dev.dv_xname);
-	DPRINTF("%s: saving RDDM to %s\n", __func__, path);
-	NDINIT(&nd, 0, 0, UIO_SYSSPACE, path, curproc);
-	nd.ni_pledge = PLEDGE_CPATH | PLEDGE_WPATH;
-	nd.ni_unveil = UNVEIL_CREATE | UNVEIL_WRITE;
-	error = vn_open(&nd, FWRITE | O_CREAT | O_NOFOLLOW | O_TRUNC,
-	    S_IRUSR | S_IWUSR);
-	if (error) {
-		DPRINTF("%s: vn_open: error %d\n", __func__, error);
-		goto done;
-	}
-	vp = nd.ni_vp;
-	VOP_UNLOCK(vp);
-
-	iov[0].iov_base = (void *)rddm;
-	iov[0].iov_len = len;
-	iov[1].iov_len = 0;
-	uio.uio_iov = &iov[0];
-	uio.uio_offset = 0;
-	uio.uio_segflg = UIO_SYSSPACE;
-	uio.uio_rw = UIO_WRITE;
-	uio.uio_resid = len;
-	uio.uio_iovcnt = 1;
-	uio.uio_procp = curproc;
-	error = vget(vp, LK_EXCLUSIVE | LK_RETRY);
-	if (error) {
-		DPRINTF("%s: vget: error %d\n", __func__, error);
-		goto done;
-	}
-	error = VOP_WRITE(vp, &uio, IO_UNIT|IO_APPEND, curproc->p_ucred);
-	vput(vp);
-	if (error)
-		DPRINTF("%s: VOP_WRITE: error %d\n", __func__, error);
-	#if 0
-	error = vn_close(vp, FWRITE, curproc->p_ucred, curproc);
-	if (error)
-		DPRINTF("%s: vn_close: error %d\n", __func__, error);
-	#endif
-done:
-	qwx_dmamem_free(sc->sc_dmat, psc->rddm_data);
-	qwx_dmamem_free(sc->sc_dmat, psc->rddm_vec);
-	psc->rddm_data = NULL;
-	psc->rddm_vec = NULL;
-	DPRINTF("%s: done, error %d\n", __func__, error);
-}
-#endif
-
 void *
 qwx_pci_event_ring_get_elem(struct qwx_pci_event_ring *ring, uint64_t rp)
 {
@@ -4043,7 +3259,6 @@ qwx_pci_intr_data_event_tx(struct qwx_pci_softc *psc, struct qwx_mhi_ring_elemen
 				qwx_qrtr_recv_msg(sc, xfer->m);
 
 				/* Reset RX mbuf instead of free/alloc */
-				KASSERT(xfer->m->m_next == NULL);
 				xfer->m->m_data = o_data;
 				xfer->m->m_len = xfer->m->m_pkthdr.len =
 				    QWX_PCI_XFER_MAX_DATA_SIZE;
@@ -4228,23 +3443,12 @@ qwx_pci_intr(void *arg)
 	if (ee == MHI_EE_RDDM) {
 		/* Firmware crash, e.g. due to invalid DMA memory access. */
 		psc->bhi_ee = ee;
-#ifdef QWX_DEBUG
-		if (!psc->rddm_triggered) {
-			/* Write fw memory dump to root's home directory. */
-			task_add(systq, &psc->rddm_task);
-			psc->rddm_triggered = 1;
-		}
-#else
-		printf("%s: fatal firmware error\n",
-		   sc->sc_dev.dv_xname);
-		if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags) &&
-		    (sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING)) ==
-		    (IFF_UP | IFF_RUNNING)) {
-			/* Try to reset the device. */
+		if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags)) {
+			printf("%s: fatal firmware error\n",
+			    sc->sc_dev.dv_xname);
 			set_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-			task_add(systq, &sc->init_task);
+			qwx_glue_fw_crash(sc->sc_os);
 		}
-#endif
 		return 1;
 	} else if (psc->bhi_ee == MHI_EE_PBL || psc->bhi_ee == MHI_EE_SBL) {
 		int new_ee = -1, new_mhi_state = -1;
@@ -4285,4 +3489,188 @@ qwx_pci_intr(void *arg)
 	}
 
 	return ret;
+}
+
+/*
+ * What qwx_pci_attach() and qwx_pci_detach() do in OpenBSD, without its autoconf: the capabilities, the chip's
+ * revision, the MHI rings and contexts, the ring pointer memory and the copy engine pipes.
+ */
+static int
+qwx_pci_find_cap(struct qwx_softc *sc, int id, pcireg_t *value)
+{
+	uint32_t off = pci_conf_read(0, 0, PCI_CAPLISTPTR_REG) & 0xfc;
+	int n;
+
+	for (n = 0; off >= 0x40 && n < 48; n++) {
+		pcireg_t v = pci_conf_read(0, 0, off);
+
+		if ((v & 0xff) == id) {
+			if (value)
+				*value = v;
+			return off;
+		}
+		off = (v >> 8) & 0xfc;
+	}
+	return 0;
+}
+
+void
+qwx_card_detach(struct qwx_softc *sc)
+{
+	struct qwx_pci_softc *psc = (struct qwx_pci_softc *)sc;
+
+	qwx_detach(sc);
+	qwx_ce_free_pipes(sc);
+	qwx_vif_free(sc);
+
+	qwx_pci_free_event_rings(psc);
+	qwx_pci_free_xfer_rings(psc);
+	qwx_hal_free_cont_rdp(sc);
+	qwx_hal_free_cont_wrp(sc);
+	qwx_pci_free_cmd_ring(psc);
+	qwx_dmamem_free(sc->sc_dmat, psc->event_ctxt);
+	qwx_dmamem_free(sc->sc_dmat, psc->chan_ctxt);
+	qwx_dmamem_free(sc->sc_dmat, psc->cmd_ctxt);
+	qwx_dmamem_free(sc->sc_dmat, psc->amss_data);
+	qwx_dmamem_free(sc->sc_dmat, psc->amss_vec);
+	qwx_dmamem_free(sc->sc_dmat, psc->rddm_data);
+	qwx_dmamem_free(sc->sc_dmat, psc->rddm_vec);
+	free(psc, M_DEVBUF, sizeof(*psc));
+}
+
+struct qwx_softc *
+qwx_card_attach(void *os, volatile void *bar0, size_t bar0_len, uint64_t bar0_phys)
+{
+	struct qwx_pci_softc *psc;
+	struct qwx_softc *sc;
+	uint32_t major, minor, sub_version;
+	pcireg_t reg;
+	int i;
+
+	psc = malloc(sizeof(*psc), M_DEVBUF, M_WAITOK | M_ZERO);
+	if (psc == NULL)
+		return NULL;
+	sc = &psc->sc_sc;
+	sc->sc_os = os;
+	strlcpy(sc->sc_dev.dv_xname, "qwx0", sizeof(sc->sc_dev.dv_xname));
+	strlcpy(sc->sc_bus_str, "pci", sizeof(sc->sc_bus_str));
+	TAILQ_INIT(&sc->peers);
+	for (i = 0; i < nitems(sc->pdevs); i++)
+		sc->pdevs[i].sc = sc;
+	psc->sc_regs = bar0;
+	psc->sc_mapsize = bar0_len;
+	sc->mem = bar0_phys;
+
+	reg = pci_conf_read(0, 0, PCI_SUBSYS_ID_REG);
+	sc->id.bdf_search = ATH11K_BDF_SEARCH_DEFAULT;
+	sc->id.subsystem_vendor = reg & 0xffff;
+	sc->id.subsystem_device = reg >> 16;
+	reg = pci_conf_read(0, 0, 0);
+	sc->id.vendor = reg & 0xffff;
+	sc->id.device = reg >> 16;
+
+	sc->ops.read32 = qwx_pcic_read32;
+	sc->ops.write32 = qwx_pcic_write32;
+	sc->ops.start = qwx_pci_start;
+	sc->ops.stop = qwx_pci_stop;
+	sc->ops.power_up = qwx_pci_power_up;
+	sc->ops.power_down = qwx_pci_power_down;
+	sc->ops.submit_xfer = qwx_mhi_submit_xfer;
+	sc->ops.irq_enable = qwx_pcic_ext_irq_enable;
+	sc->ops.irq_disable = qwx_pcic_ext_irq_disable;
+	sc->ops.map_service_to_pipe = qwx_pcic_map_service_to_pipe;
+	sc->ops.get_user_msi_vector = qwx_pcic_get_user_msi_vector;
+
+	psc->sc_cap_off = qwx_pci_find_cap(sc, PCI_CAP_PCIEXPRESS, NULL);
+	psc->sc_msi_off = qwx_pci_find_cap(sc, PCI_CAP_MSI, &psc->sc_msi_cap);
+	if (psc->sc_cap_off == 0 || psc->sc_msi_off == 0) {
+		printf("%s: can't find the PCIe or MSI capability\n",
+		    sc->sc_dev.dv_xname);
+		goto fail;
+	}
+	/* one vector: the 32-vector layout needs contiguous vectors, which IOPCIFamily does not promise */
+	sc->num_msivec = 1;
+	clear_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, sc->sc_flags);
+
+	psc->sc_pci_ops = &qwx_pci_ops_qca6390;
+	psc->max_chan = QWX_MHI_CONFIG_QCA6390_MAX_CHANNELS;
+	qwx_pci_read_hw_version(sc, &major, &minor);
+	switch (sc->id.device) {
+	case PCI_PRODUCT_QUALCOMM_QCA6390:
+		if (major != 2)
+			goto unsupported;
+		sc->sc_hw_rev = ATH11K_HW_QCA6390_HW20;
+		break;
+	case PCI_PRODUCT_QUALCOMM_QCNFA765:
+		sc->id.bdf_search = ATH11K_BDF_SEARCH_BUS_AND_BOARD;
+		if (major != 2)
+			goto unsupported;
+		switch (minor) {
+		case 0x00:
+		case 0x01:
+			sc->sc_hw_rev = ATH11K_HW_WCN6855_HW20;
+			break;
+		case 0x10:
+		case 0x11:
+			sub_version = qwx_pcic_read32(sc, TCSR_SOC_HW_SUB_VER);
+			switch (sub_version) {
+			case 0x1019a0e1:
+			case 0x1019b0e1:
+			case 0x1019c0e1:
+			case 0x1019d0e1:
+				printf("%s: this is a QCA2066, whose firmware "
+				    "is not included\n", sc->sc_dev.dv_xname);
+				goto fail;
+			default:
+				sc->sc_hw_rev = ATH11K_HW_WCN6855_HW21;
+			}
+			break;
+		default:
+			goto unsupported;
+		}
+		break;
+	default:
+unsupported:
+		printf("%s: unsupported chip %04x:%04x SOC version %d 0x%x\n",
+		    sc->sc_dev.dv_xname, sc->id.vendor, sc->id.device, major,
+		    minor);
+		goto fail;
+	}
+
+	if (qwx_pcic_init_msi_config(sc) || qwx_pci_alloc_msi(sc) ||
+	    qwx_init_hw_params(sc) || qwx_vif_alloc(sc))
+		goto fail;
+
+	psc->chan_ctxt = qwx_dmamem_alloc(sc->sc_dmat,
+	    sizeof(struct qwx_mhi_chan_ctxt) * psc->max_chan, 0);
+	psc->event_ctxt = qwx_dmamem_alloc(sc->sc_dmat,
+	    sizeof(struct qwx_mhi_event_ctxt) * QWX_NUM_EVENT_CTX, 0);
+	psc->cmd_ctxt = qwx_dmamem_alloc(sc->sc_dmat,
+	    sizeof(struct qwx_mhi_cmd_ctxt), 0);
+	if (psc->chan_ctxt == NULL || psc->event_ctxt == NULL ||
+	    psc->cmd_ctxt == NULL || psc->sc_pci_ops->alloc_xfer_rings(psc) ||
+	    qwx_pci_alloc_event_rings(psc) ||
+	    qwx_pci_init_cmd_ring(sc, &psc->cmd_ring) ||
+	    qwx_mhi_register(sc) || qwx_hal_alloc_cont_rdp(sc) ||
+	    qwx_hal_alloc_cont_wrp(sc) || qwx_hal_srng_init(sc) ||
+	    qwx_ce_alloc_pipes(sc)) {
+		printf("%s: could not allocate the device's memory\n",
+		    sc->sc_dev.dv_xname);
+		goto fail;
+	}
+	qwx_pci_init_qmi_ce_config(sc);
+	printf("%s: %s, subsystem %04x:%04x, MSI 0x%x%08x/0x%x\n",
+	    sc->sc_dev.dv_xname, sc->hw_params.name, sc->id.subsystem_vendor,
+	    sc->id.subsystem_device, sc->msi_addr_hi, sc->msi_addr_lo,
+	    sc->msi_data_start);
+	return sc;
+fail:
+	qwx_card_detach(sc);
+	return NULL;
+}
+
+int
+qwx_card_intr(struct qwx_softc *sc)
+{
+	return qwx_pci_intr((struct qwx_pci_softc *)sc);
 }

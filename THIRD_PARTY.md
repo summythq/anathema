@@ -58,6 +58,28 @@ Intel's firmware (`iwlwifi-cc-a0-77.ucode`, `iwlwifi-Qu-b0-hr-b0-77.ucode`, `iwl
 linux-firmware) is not in this repository. The build embeds it in the kext; a built
 kext or stick that is handed out must carry Intel's firmware licence (`LICENCE.iwlwifi_firmware`).
 
+## OpenBSD qwx(4) (Wi-Fi drivers, Qualcomm WCN6855 and QCA6390)
+
+From OpenBSD src (revision 60b29d91b53a54609601fe927cb77f36a9b6e47d), in `tools/m27/kext/AnathemaWiFi/src/qwx/`, each
+file with its own header kept. The first commit of each is OpenBSD's text unmodified, so git shows what was changed:
+
+- `qwx.c` (`sys/dev/ic/qwx.c` 1.153) and `if_qwx_pci.c` (`sys/dev/pci/if_qwx_pci.c` 1.41): ISC, Copyright 2023 Stefan
+  Sperling; and, for what OpenBSD ported from Linux's ath11k, BSD-3-Clause-Clear, Copyright (c) 2018-2021 The Linux
+  Foundation and (c) 2021-2022 Qualcomm Innovation Center, Inc. Their net80211, autoconf and bpf parts were removed.
+- `qwxreg.h` and `qwxvar.h` (`sys/dev/ic`): BSD-3-Clause-Clear, the same two owners.
+- `ieee80211.h` (`sys/net80211` 1.69): BSD-2-Clause, Copyright (c) 2001 Atsushi Onoe, (c) 2002, 2003 Sam Leffler.
+- `qwx_compat.h` (ours) has the few structures, names and conversion functions of `ieee80211_var.h`,
+  `ieee80211_node.h` and `ieee80211_crypto.h` that the driver uses (BSD-2-Clause and ISC, the notices are in it), and
+  `qwx_xnu.c` (ours) follows the start, stop and key sequences of `qwx.c` (ISC).
+
+BSD-3-Clause-Clear is BSD-3-Clause with an explicit statement that no patent licence is granted. Nothing was taken
+from Linux directly.
+
+Qualcomm's firmware (`ath11k/WCN6855/hw2.0` and `ath11k/QCA6390/hw2.0` in linux-firmware 20261124) is not in this
+repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or stick that is handed out must carry
+Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
+of each chip.
+
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
 From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file with its own header kept:

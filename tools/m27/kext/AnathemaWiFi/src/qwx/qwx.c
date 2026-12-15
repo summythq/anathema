@@ -54,37 +54,7 @@
  * Driver for Qualcomm Technologies 802.11ax chipset.
  */
 
-#include "bpfilter.h"
-
-#include <sys/types.h>
-#include <sys/param.h>
-#include <sys/device.h>
-#include <sys/rwlock.h>
-#include <sys/systm.h>
-#include <sys/socket.h>
-#include <sys/sockio.h>
-
-#include <sys/refcnt.h>
-#include <sys/task.h>
-
-#include <machine/bus.h>
-#include <machine/intr.h>
-
-#ifdef __HAVE_FDT
-#include <dev/ofw/openfirm.h>
-#endif
-
-#if NBPFILTER > 0
-#include <net/bpf.h>
-#endif
-#include <net/if.h>
-#include <net/if_media.h>
-
-#include <netinet/in.h>
-#include <netinet/if_ether.h>
-
-#include <net80211/ieee80211_var.h>
-#include <net80211/ieee80211_radiotap.h>
+#include "qwx_compat.h"
 
 /* XXX linux porting goo */
 #ifdef __LP64__
@@ -116,8 +86,9 @@ hweight8(uint8_t x)
 
 /* #define QWX_DEBUG */
 
-#include <dev/ic/qwxreg.h>
-#include <dev/ic/qwxvar.h>
+#include "qwxreg.h"
+#include "qwxvar.h"
+#include "qwx_glue.h"
 
 #ifdef QWX_DEBUG
 uint32_t	qwx_debug = 0
@@ -183,17 +154,6 @@ int qwx_assoc(struct qwx_softc *);
 int qwx_run(struct qwx_softc *);
 int qwx_run_stop(struct qwx_softc *);
 
-struct ieee80211_node *
-qwx_node_alloc(struct ieee80211com *ic)
-{
-	struct qwx_node *nq;
-
-	nq = malloc(sizeof(struct qwx_node), M_DEVBUF, M_NOWAIT | M_ZERO);
-	if (nq != NULL)
-		nq->peer_id = HAL_INVALID_PEERID;
-	return (struct ieee80211_node *)nq;
-}
-
 void
 qwx_node_clear_peer_id(struct qwx_softc *sc, struct ath11k_peer *peer)
 {
@@ -206,12 +166,6 @@ qwx_node_clear_peer_id(struct qwx_softc *sc, struct ath11k_peer *peer)
 
 	if (nq->peer_id == peer->peer_id)
 		nq->peer_id = HAL_INVALID_PEERID;
-
-	RBT_FOREACH(ni, ieee80211_tree, &ic->ic_tree) {
-		nq = (struct qwx_node *)ni;
-		if (nq->peer_id == peer->peer_id)
-			nq->peer_id = HAL_INVALID_PEERID;
-	}
 
 	splx(s);
 }
@@ -232,192 +186,6 @@ qwx_free_peers(struct qwx_softc *sc)
 	}
 }
 
-int
-qwx_init(struct ifnet *ifp)
-{
-	int error;
-	struct qwx_softc *sc = ifp->if_softc;
-	struct ieee80211com *ic = &sc->sc_ic;
-	int s = splnet();
-
-	sc->fw_mode = ATH11K_FIRMWARE_MODE_NORMAL;
-	/*
-	 * There are several known hardware/software crypto issues
-	 * on wcn6855 devices, firmware 0x1106196e. It is unclear
-	 * if these are driver or firmware bugs.
-	 *
-	 * 1) Broadcast/Multicast frames will only be received on
-	 *    encrypted networks if hardware crypto is used and a
-	 *    CCMP/TKIP group key is used. Otherwise such frames never
-	 *    even trigger an interrupt. This breaks ARP and IPv6.
-	 *    This issue is known to affect the Linux ath11k vendor
-	 *    driver when software crypto mode is selected.
-	 *    Workaround: Use hardware crypto on WPA2 networks.
-	 *
-	 * 2) Adding WEP keys for hardware crypto crashes the firmware.
-	 *    Presumably, lack of WEP support is deliberate because the
-	 *    Linux ath11k vendor driver rejects attempts to install
-	 *    WEP keys to hardware.
-	 *    Workaround: Use software crypto if WEP is enabled.
-	 *    This suffers from the broadcast issues mentioned above.
-	 */
-	if (ic->ic_flags & IEEE80211_F_WEPON)
-		sc->crypto_mode = ATH11K_CRYPT_MODE_SW;
-	else
-		sc->crypto_mode = ATH11K_CRYPT_MODE_HW;
-	sc->frame_mode = ATH11K_HW_TXRX_NATIVE_WIFI;
-	ic->ic_state = IEEE80211_S_INIT;
-	sc->ns_nstate = IEEE80211_S_INIT;
-	sc->scan.state = ATH11K_SCAN_IDLE;
-	sc->vdev_id_11d_scan = QWX_11D_INVALID_VDEV_ID;
-
-	memset(&sc->qrtr_server, 0, sizeof(sc->qrtr_server));
-	sc->qrtr_server.node = QRTR_NODE_BCAST;
-
-	/* This flag will be cleared if firmware starts up successfully. */
-	set_bit(ATH11K_FLAG_QMI_FAIL, sc->sc_flags);
-
-	error = qwx_core_init(sc);
-	if (error) {
-		splx(s);
-		return error;
-	}
-
-	/* wait for QRTR init to be done */
-	while (sc->qrtr_server.node == QRTR_NODE_BCAST) {
-		error = tsleep_nsec(&sc->qrtr_server, 0, "qwxqrtr",
-		    SEC_TO_NSEC(5));
-		if (error) {
-			printf("%s: qrtr init timeout\n", sc->sc_dev.dv_xname);
-			splx(s);
-			return error;
-		}
-	}
-
-	error = qwx_qmi_event_server_arrive(sc);
-	if (error) {
-		splx(s);
-		return error;
-	}
-
-	if (sc->attached) {
-		/* Update MAC in case the upper layers changed it. */
-		IEEE80211_ADDR_COPY(ic->ic_myaddr,
-		    ((struct arpcom *)ifp)->ac_enaddr);
-	} else {
-		sc->attached = 1;
-
-		/* Configure channel information obtained from firmware. */
-		ieee80211_channel_init(ifp);
-
-		/* Configure initial MAC address. */
-		error = if_setlladdr(ifp, ic->ic_myaddr);
-		if (error)
-			printf("%s: could not set MAC address %s: %d\n",
-			    sc->sc_dev.dv_xname, ether_sprintf(ic->ic_myaddr),
-			    error);
-
-		ieee80211_media_init(ifp, ieee80211_media_change,
-		    ieee80211_media_status);
-	}
-
-	if (ifp->if_flags & IFF_UP) {
-		error = qwx_mac_start(sc);
-		if (error) {
-			splx(s);
-			return error;
-		}
-
-		refcnt_init(&sc->task_refs);
-		ifq_clr_oactive(&ifp->if_snd);
-
-		ifp->if_flags |= IFF_RUNNING;
-		sc->ops.irq_enable(sc);
-		ieee80211_begin_scan(ifp);
-	}
-
-	splx(s);
-	return 0;
-}
-
-void
-qwx_add_task(struct qwx_softc *sc, struct taskq *taskq, struct task *task)
-{
-	int s = splnet();
-
-	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags)) {
-		splx(s);
-		return;
-	}
-
-	refcnt_take(&sc->task_refs);
-	if (!task_add(taskq, task))
-		refcnt_rele_wake(&sc->task_refs);
-	splx(s);
-}
-
-void
-qwx_del_task(struct qwx_softc *sc, struct taskq *taskq, struct task *task)
-{
-	if (task_del(taskq, task))
-		refcnt_rele(&sc->task_refs);
-}
-
-void
-qwx_mfp_leave_done(struct ieee80211com *ic, struct ieee80211_node *ni)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-	struct ifnet *ifp = &ic->ic_if;
-
-	if ((ifp->if_flags & IFF_RUNNING) &&
-	    ic->ic_state == IEEE80211_S_RUN &&
-	    (ni->ni_flags & IEEE80211_NODE_MFP)) {
-		sc->deauth_sent = 1;
-		wakeup(&sc->deauth_sent);
-	}
-}
-
-void
-qwx_mfp_leave(struct qwx_softc *sc)
-{
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ieee80211_node *ni = (void *)ic->ic_bss;
-
-	ic->ic_xflags |= IEEE80211_F_TX_MGMT_ONLY;
-	sc->deauth_sent = 0;
-
-	ni->ni_unref_cb = qwx_mfp_leave_done;
-	ni->ni_unref_arg = NULL;
-	ni->ni_unref_arg_size = 0;
-
-	/*
-	 * Send an authenticated deauth frame in order to let our AP know we
-	 * are leaving. This allows our AP to tear down MFP state cleanly.
-	 * Otherwise we would remain locked out of this AP until a timeout
-	 * of stale MFP state occurs at the AP, which might take a while.
-	 */
-	if (IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
-	    IEEE80211_REASON_AUTH_LEAVE) != 0) {
-		ni->ni_unref_cb = NULL;
-		return;
-	}
-
-	if (tsleep_nsec(&sc->deauth_sent, 0, "qwxlv", MSEC_TO_NSEC(500)) != 0)
-		ni->ni_unref_cb = NULL;
-}
-
-void
-qwx_del_task_all(struct qwx_softc *sc)
-{
-	qwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
-	qwx_del_task(sc, systq, &sc->setkey_task);
-	qwx_setkey_clear(sc);
-	qwx_del_task(sc, systq, &sc->ba_task);
-	qwx_del_task(sc, systq, &sc->bgscan_task);
-	qwx_del_task(sc, systq, &sc->bgscan_done_task);
-	qwx_del_task(sc, systq, &sc->set_cc_task);
-}
-
 void
 qwx_vif_purge(struct qwx_softc *sc)
 {
@@ -434,358 +202,6 @@ qwx_vif_purge(struct qwx_softc *sc)
 			tx_data->m = NULL;
 		}
 	}
-}
-
-void
-qwx_stop(struct ifnet *ifp)
-{
-	struct qwx_softc *sc = ifp->if_softc;
-	struct ieee80211com *ic = &sc->sc_ic;
-	int s = splnet();
-	int was_running;
-
-	rw_assert_wrlock(&sc->ioctl_rwl);
-
-	was_running = (ifp->if_flags & IFF_RUNNING) != 0;
-	if (was_running && ic->ic_opmode == IEEE80211_M_STA &&
-	    ic->ic_state == IEEE80211_S_RUN &&
-	    (ic->ic_bss->ni_flags & IEEE80211_NODE_MFP) &&
-	    ic->ic_bss->ni_port_valid)
-		qwx_mfp_leave(sc);
-
-	timeout_del(&sc->mon_reap_timer);
-	qwx_dp_stop_shadow_timers(sc);
-	qwx_ce_stop_shadow_timers(sc);
-
-	/* Disallow new tasks. */
-	set_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-
-	/* Cancel scheduled tasks and let any stale tasks finish up. */
-	task_del(systq, &sc->init_task);
-	qwx_del_task_all(sc);
-	if (was_running)
-		refcnt_finalize(&sc->task_refs, "qwxstop");
-
-	ifp->if_timer = sc->sc_tx_timer = 0;
-
-	ifp->if_flags &= ~IFF_RUNNING;
-	ifq_clr_oactive(&ifp->if_snd);
-
-	free(sc->bgscan_unref_arg, M_DEVBUF, sc->bgscan_unref_arg_size);
-	sc->bgscan_unref_arg = NULL;
-	sc->bgscan_unref_arg_size = 0;
-
-	/*
-	 * Manually run the newstate task's code for switching to INIT state.
-	 * This reconfigures firmware state to stop scanning, or disassociate
-	 * from our current AP, and/or stop the VIF, etc.
-	 */
-	if (was_running && ic->ic_state != IEEE80211_S_INIT) {
-		sc->ns_nstate = IEEE80211_S_INIT;
-		sc->ns_arg = -1; /* do not send management frames */
-		refcnt_init(&sc->task_refs);
-		refcnt_take(&sc->task_refs);
-		clear_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-		qwx_newstate_task(sc);
-		set_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-		if (ic->ic_state != IEEE80211_S_INIT) {
-			/* task code failed */
-			task_del(systq, &sc->init_task);
-			sc->sc_newstate(ic, IEEE80211_S_INIT, -1);
-		}
-		refcnt_finalize(&sc->task_refs, "qwxstop");
-		qwx_free_peers(sc);
-		sc->bss_peer_id = HAL_INVALID_PEERID;
-	}
-
-	sc->sc_flags &= ~QWX_FLAG_ROAMING;
-
-	sc->scan.state = ATH11K_SCAN_IDLE;
-	sc->vdev_id_11d_scan = QWX_11D_INVALID_VDEV_ID;
-	sc->pdevs_active = 0;
-
-	/*
-	 * If we were running then allow commands to be sent to
-	 * firmware during core_deinit().
-	 */
-	if (was_running)
-		clear_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-
-	/* free some DMA allocations and power off hardware */
-	qwx_core_deinit(sc);
-
-	qwx_vif_purge(sc);
-
-	splx(s);
-}
-
-void
-qwx_free_firmware(struct qwx_softc *sc)
-{
-	int i;
-
-	for (i = 0; i < nitems(sc->fw_img); i++) {
-		free(sc->fw_img[i].data, M_DEVBUF, sc->fw_img[i].size);
-		sc->fw_img[i].data = NULL;
-		sc->fw_img[i].size = 0;
-	}
-}
-
-int
-qwx_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
-{
-	struct qwx_softc *sc = ifp->if_softc;
-	int s, err = 0;
-
-	/*
-	 * Prevent processes from entering this function while another
-	 * process is tsleep'ing in it.
-	 */
-	err = rw_enter(&sc->ioctl_rwl, RW_WRITE | RW_INTR);
-	if (err)
-		return err;
-	s = splnet();
-
-	switch (cmd) {
-	case SIOCSIFADDR:
-		ifp->if_flags |= IFF_UP;
-		/* FALLTHROUGH */
-	case SIOCSIFFLAGS:
-		if (ifp->if_flags & IFF_UP) {
-			if (!(ifp->if_flags & IFF_RUNNING)) {
-				/* Force reload of firmware image from disk. */
-				qwx_free_firmware(sc);
-				err = qwx_init(ifp);
-				if (err) {
-					KASSERT(!(ifp->if_flags & IFF_RUNNING));
-					qwx_stop(ifp);
-				}
-			}
-		} else {
-			if (ifp->if_flags & IFF_RUNNING)
-				qwx_stop(ifp);
-		}
-		break;
-
-	default:
-		err = ieee80211_ioctl(ifp, cmd, data);
-	}
-
-	if (err == ENETRESET) {
-		err = 0;
-		if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
-		    (IFF_UP | IFF_RUNNING)) {
-			qwx_stop(ifp);
-			err = qwx_init(ifp);
-		}
-	}
-
-	splx(s);
-	rw_exit(&sc->ioctl_rwl);
-
-	return err;
-}
-
-int
-qwx_tx(struct qwx_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
-{
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ieee80211_frame *wh;
-	struct qwx_vif *arvif = &sc->sc_vif;
-	uint8_t pdev_id = 0; /* TODO: derive pdev ID somehow? */
-	uint8_t frame_type;
-
-	wh = mtod(m, struct ieee80211_frame *);
-	frame_type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
-
-#if NBPFILTER > 0
-	if (sc->sc_drvbpf != NULL) {
-		struct qwx_tx_radiotap_header *tap = &sc->sc_txtap;
-		uint16_t chan_flags;
-
-		tap->wt_flags = 0;
-		tap->wt_chan_freq = htole16(ni->ni_chan->ic_freq);
-		chan_flags = ni->ni_chan->ic_flags;
-		if (ic->ic_curmode != IEEE80211_MODE_11N &&
-		    ic->ic_curmode != IEEE80211_MODE_11AC) {
-			chan_flags &= ~IEEE80211_CHAN_HT;
-			chan_flags &= ~IEEE80211_CHAN_40MHZ;
-		}
-		if (ic->ic_curmode != IEEE80211_MODE_11AC)
-			chan_flags &= ~IEEE80211_CHAN_VHT;
-		tap->wt_chan_flags = htole16(chan_flags);
-		if ((ni->ni_flags & IEEE80211_NODE_HT) &&
-		    !IEEE80211_IS_MULTICAST(wh->i_addr1) &&
-		    frame_type == IEEE80211_FC0_TYPE_DATA) {
-			tap->wt_rate = (0x80 | ni->ni_txmcs);
-		} else {
-			struct ieee80211_rateset *rs = &ni->ni_rates;
-			uint8_t rate = rs->rs_rates[ni->ni_txrate];
-
-			tap->wt_rate = rate & IEEE80211_RATE_VAL;
-		}
-		if ((ic->ic_flags & IEEE80211_F_WEPON) &&
-		    (wh->i_fc[1] & IEEE80211_FC1_PROTECTED))
-			tap->wt_flags |= IEEE80211_RADIOTAP_F_WEP;
-
-		bpf_mtap_hdr(sc->sc_drvbpf, tap, sc->sc_txtap_len,
-		    m, BPF_DIRECTION_OUT);
-	}
-#endif
-
-	if (frame_type == IEEE80211_FC0_TYPE_MGT)
-		return qwx_mac_mgmt_tx_wmi(sc, arvif, pdev_id, ni, m);
-
-	return qwx_dp_tx(sc, arvif, pdev_id, ni, m);
-}
-
-void
-qwx_start(struct ifnet *ifp)
-{
-	struct qwx_softc *sc = ifp->if_softc;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ieee80211_node *ni;
-	struct ether_header *eh;
-	struct mbuf *m;
-
-	if (!(ifp->if_flags & IFF_RUNNING) || ifq_is_oactive(&ifp->if_snd))
-		return;
-
-	for (;;) {
-		/* why isn't this done per-queue? */
-		if (sc->qfullmsk != 0) {
-			ifq_set_oactive(&ifp->if_snd);
-			break;
-		}
-
-		/* need to send management frames even if we're not RUNning */
-		m = mq_dequeue(&ic->ic_mgtq);
-		if (m) {
-			ni = m->m_pkthdr.ph_cookie;
-			goto sendit;
-		}
-
-		if (ic->ic_state != IEEE80211_S_RUN ||
-		    (ic->ic_xflags & IEEE80211_F_TX_MGMT_ONLY))
-			break;
-
-		m = ifq_dequeue(&ifp->if_snd);
-		if (!m)
-			break;
-		if (m->m_len < sizeof (*eh) &&
-		    (m = m_pullup(m, sizeof (*eh))) == NULL) {
-			ifp->if_oerrors++;
-			continue;
-		}
-#if NBPFILTER > 0
-		if (ifp->if_bpf != NULL)
-			bpf_mtap(ifp->if_bpf, m, BPF_DIRECTION_OUT);
-#endif
-		if ((m = ieee80211_encap(ifp, m, &ni)) == NULL) {
-			ifp->if_oerrors++;
-			continue;
-		}
-
- sendit:
-#if NBPFILTER > 0
-		if (ic->ic_rawbpf != NULL)
-			bpf_mtap(ic->ic_rawbpf, m, BPF_DIRECTION_OUT);
-#endif
-		if (qwx_tx(sc, m, ni) != 0) {
-			ieee80211_release_node(ic, ni);
-			ifp->if_oerrors++;
-			continue;
-		}
-
-		if (ifp->if_flags & IFF_UP)
-			ifp->if_timer = 1;
-	}
-}
-
-void
-qwx_watchdog(struct ifnet *ifp)
-{
-	struct qwx_softc *sc = ifp->if_softc;
-
-	ifp->if_timer = 0;
-
-	if (sc->sc_tx_timer > 0) {
-		if (--sc->sc_tx_timer == 0) {
-			printf("%s: device timeout\n", sc->sc_dev.dv_xname);
-			if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags))
-				task_add(systq, &sc->init_task);
-			ifp->if_oerrors++;
-			return;
-		}
-		ifp->if_timer = 1;
-	}
-
-	ieee80211_watchdog(ifp);
-}
-
-int
-qwx_queue_setkey_cmd(struct ieee80211com *ic, struct ieee80211_node *ni,
-    struct ieee80211_key *k, int cmd)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-	struct qwx_setkey_task_arg *a;
-
-	if (sc->setkey_nkeys >= nitems(sc->setkey_arg) ||
-	    k->k_id > WMI_MAX_KEY_INDEX)
-		return ENOSPC;
-
-	a = &sc->setkey_arg[sc->setkey_cur];
-	a->ni = ieee80211_ref_node(ni);
-	a->k = k;
-	a->cmd = cmd;
-	sc->setkey_cur = (sc->setkey_cur + 1) % nitems(sc->setkey_arg);
-	sc->setkey_nkeys++;
-	qwx_add_task(sc, systq, &sc->setkey_task);
-	return EBUSY;
-}
-
-int
-qwx_set_key(struct ieee80211com *ic, struct ieee80211_node *ni,
-    struct ieee80211_key *k)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-
-	if (test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, sc->sc_flags) ||
-	    k->k_cipher == IEEE80211_CIPHER_WEP40 ||
-	    k->k_cipher == IEEE80211_CIPHER_WEP104 ||
-	    k->k_cipher == IEEE80211_CIPHER_BIP)
-		return ieee80211_set_key(ic, ni, k);
-
-	return qwx_queue_setkey_cmd(ic, ni, k, QWX_ADD_KEY);
-}
-
-void
-qwx_delete_key(struct ieee80211com *ic, struct ieee80211_node *ni,
-    struct ieee80211_key *k)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-
-	if (test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, sc->sc_flags) ||
-	    k->k_cipher == IEEE80211_CIPHER_WEP40 ||
-	    k->k_cipher == IEEE80211_CIPHER_WEP104 ||
-	    k->k_cipher == IEEE80211_CIPHER_BIP) {
-		ieee80211_delete_key(ic, ni, k);
-		return;
-	}
-
-	if (ic->ic_state != IEEE80211_S_RUN) {
-		/* Keys removed implicitly when firmware station is removed. */
-		return;
-	}
-	
-	/*
-	 * net80211 calls us with a NULL node when deleting group keys,
-	 * but firmware expects a MAC address in the command.
-	 */
-	if (ni == NULL)
-		ni = ic->ic_bss;
-
-	qwx_queue_setkey_cmd(ic, ni, k, QWX_DEL_KEY);
 }
 
 int
@@ -890,7 +306,8 @@ qwx_dp_tx_get_encrypt_type(enum ieee80211_cipher cipher)
 		return HAL_ENCRYPT_TYPE_AES_GCMP_256;
 #endif
 	default:
-		panic("unknown cipher 0x%x", cipher);
+		printf("qwx: unknown cipher 0x%x\n", cipher);
+		return HAL_ENCRYPT_TYPE_OPEN;
 	}
 }
 
@@ -905,8 +322,6 @@ qwx_add_sta_key(struct qwx_softc *sc, struct ieee80211_node *ni,
 	uint8_t pdev_id = 0; /* TODO: derive pdev ID somehow? */
 	int ret = 0;
 	uint32_t flags = 0;
-	const int want_keymask = (QWX_NODE_FLAG_HAVE_PAIRWISE_KEY |
-	    QWX_NODE_FLAG_HAVE_GROUP_KEY);
 
 	peer = qwx_peer_find_by_id(sc, nq->peer_id);
 	if (peer == NULL)
@@ -951,13 +366,6 @@ qwx_add_sta_key(struct qwx_softc *sc, struct ieee80211_node *ni,
 	} else
 		nq->flags |= QWX_NODE_FLAG_HAVE_PAIRWISE_KEY;
 
-	if ((nq->flags & want_keymask) == want_keymask) {
-		DPRINTF("marking port %s valid\n",
-		    ether_sprintf(ni->ni_macaddr));
-		ni->ni_port_valid = 1;
-		ieee80211_set_link_state(ic, LINK_STATE_UP);
-	}
-
 	return 0;
 }
 
@@ -989,37 +397,6 @@ qwx_del_sta_key(struct qwx_softc *sc, struct ieee80211_node *ni,
 		nq->flags &= ~QWX_NODE_FLAG_HAVE_PAIRWISE_KEY;
 
 	return 0;
-}
-
-void
-qwx_setkey_task(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct qwx_setkey_task_arg *a;
-	int err = 0, s = splnet();
-
-	while (sc->setkey_nkeys > 0) {
-		if (err || test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags))
-			break;
-		a = &sc->setkey_arg[sc->setkey_tail];
-		KASSERT(a->cmd == QWX_ADD_KEY || a->cmd == QWX_DEL_KEY);
-		if (ic->ic_state == IEEE80211_S_RUN) {
-			if (a->cmd == QWX_ADD_KEY)
-				err = qwx_add_sta_key(sc, a->ni, a->k);
-			else
-				err = qwx_del_sta_key(sc, a->ni, a->k);
-		}
-		ieee80211_release_node(ic, a->ni);
-		a->ni = NULL;
-		a->k = NULL;
-		sc->setkey_tail = (sc->setkey_tail + 1) %
-		    nitems(sc->setkey_arg);
-		sc->setkey_nkeys--;
-	}
-
-	refcnt_rele_wake(&sc->task_refs);
-	splx(s);
 }
 
 void
@@ -1055,6 +432,7 @@ qwx_clear_hwkeys(struct qwx_softc *sc, struct ath11k_peer *peer)
 			if (ret) {
 				printf("%s: delete key %d timeout\n",
 				    sc->sc_dev.dv_xname, k_id);
+				return;	/* the firmware is not answering */
 			}
 		}
 	}
@@ -1091,190 +469,6 @@ qwx_clear_pn_replay_config(struct qwx_softc *sc, struct ath11k_peer *peer)
 		}
 	}
 }
-
-void
-qwx_setkey_clear(struct qwx_softc *sc)
-{
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct qwx_setkey_task_arg *a;
-
-	while (sc->setkey_nkeys > 0) {
-		a = &sc->setkey_arg[sc->setkey_tail];
-		ieee80211_release_node(ic, a->ni);
-		a->ni = NULL;
-		sc->setkey_tail = (sc->setkey_tail + 1) %
-		    nitems(sc->setkey_arg);
-		sc->setkey_nkeys--;
-	}
-	memset(sc->setkey_arg, 0, sizeof(sc->setkey_arg));
-	sc->setkey_cur = sc->setkey_tail = sc->setkey_nkeys = 0;
-}
-
-int
-qwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
-{
-	struct ifnet *ifp = &ic->ic_if;
-	struct qwx_softc *sc = ifp->if_softc;
-
-	/* We may get triggered by received frames during qwx_stop(). */
-	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags) ||
-	    !(ifp->if_flags & IFF_RUNNING))
-		return 0;
-
-	/*
-	 * Prevent attempts to transition towards the same state, unless
-	 * we are scanning in which case a SCAN -> SCAN transition
-	 * triggers another scan iteration. And AUTH -> AUTH is needed
-	 * to support band-steering.
-	 */
-	if (sc->ns_nstate == nstate && nstate != IEEE80211_S_SCAN &&
-	    nstate != IEEE80211_S_AUTH)
-		return 0;
-	if (ic->ic_state == IEEE80211_S_RUN) {
-		qwx_del_task(sc, systq, &sc->ba_task);
-		qwx_del_task(sc, systq, &sc->setkey_task);
-		qwx_setkey_clear(sc);
-
-		qwx_del_task(sc, systq, &sc->bgscan_task);
-		qwx_del_task(sc, systq, &sc->bgscan_done_task);
-		qwx_del_task(sc, systq, &sc->set_cc_task);
-	}
-
-	sc->ns_nstate = nstate;
-	sc->ns_arg = arg;
-
-	qwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
-
-	return 0;
-}
-
-void
-qwx_newstate_task(void *arg)
-{
-	struct qwx_softc *sc = (struct qwx_softc *)arg;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &ic->ic_if;
-	enum ieee80211_state nstate = sc->ns_nstate;
-	enum ieee80211_state ostate = ic->ic_state;
-	int err = 0, s = splnet();
-
-	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags)) {
-		/* qwx_stop() is waiting for us. */
-		refcnt_rele_wake(&sc->task_refs);
-		splx(s);
-		return;
-	}
-
-	if (ostate == IEEE80211_S_SCAN) {
-		if (nstate == ostate) {
-			if (sc->scan.state != ATH11K_SCAN_IDLE) {
-				refcnt_rele_wake(&sc->task_refs);
-				splx(s);
-				return;
-			}
-			/* Firmware is no longer scanning. Do another scan. */
-			goto next_scan;
-		}
-	}
-
-	if (nstate <= ostate) {
-		switch (ostate) {
-		case IEEE80211_S_RUN:
-			if (sc->sc_flags & QWX_FLAG_ROAMING) {
-				/*
-				 * Previous association state has already
-				 * been torn down. Don't try do to it again.
-				 */
-				sc->sc_flags &= ~QWX_FLAG_ROAMING;
-				break;
-			}
-
-			if (ic->ic_opmode == IEEE80211_M_STA &&
-			    (ifp->if_flags & IFF_RUNNING) &&
-			    (ic->ic_bss->ni_flags & IEEE80211_NODE_MFP) &&
-			    ic->ic_bss->ni_port_valid &&
-			    (nstate != IEEE80211_S_AUTH ||
-			     sc->ns_arg != IEEE80211_FC0_SUBTYPE_DEAUTH))
-				qwx_mfp_leave(sc);
-
-			err = qwx_run_stop(sc);
-			if (err)
-				goto out;
-			/* FALLTHROUGH */
-		case IEEE80211_S_ASSOC:
-		case IEEE80211_S_AUTH:
-			if (nstate <= IEEE80211_S_AUTH) {
-				err = qwx_deauth(sc);
-				if (err)
-					goto out;
-			}
-			/* FALLTHROUGH */
-		case IEEE80211_S_SCAN:
-			if (sc->scan.state == ATH11K_SCAN_RUNNING)
-				qwx_scan_abort(sc);
-			if (nstate == IEEE80211_S_SCAN)
-				ieee80211_free_allnodes(ic, 0);
-			break;
-		case IEEE80211_S_INIT:
-			break;
-		}
-
-		/* Die now if qwx_stop() was called while we were sleeping. */
-		if (test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags)) {
-			refcnt_rele_wake(&sc->task_refs);
-			splx(s);
-			return;
-		}
-	}
-
-	switch (nstate) {
-	case IEEE80211_S_INIT:
-		break;
-
-	case IEEE80211_S_SCAN:
-next_scan:
-		err = qwx_scan(sc, 0);
-		if (err)
-			break;
-		if (ifp->if_flags & IFF_DEBUG)
-			printf("%s: %s -> %s\n", ifp->if_xname,
-			    ieee80211_state_name[ic->ic_state],
-			    ieee80211_state_name[IEEE80211_S_SCAN]);
-		ieee80211_set_link_state(ic, LINK_STATE_DOWN);
-		ieee80211_node_cleanup(ic, ic->ic_bss);
-		ic->ic_state = IEEE80211_S_SCAN;
-		refcnt_rele_wake(&sc->task_refs);
-		splx(s);
-		return;
-
-	case IEEE80211_S_AUTH:
-		err = qwx_auth(sc);
-		break;
-
-	case IEEE80211_S_ASSOC:
-		err = qwx_assoc(sc);
-		break;
-
-	case IEEE80211_S_RUN:
-		err = qwx_run(sc);
-		break;
-	}
-out:
-	if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags) &&
-	    (ifp->if_flags & IFF_RUNNING)) {
-		if (err)
-			task_add(systq, &sc->init_task);
-		else
-			sc->sc_newstate(ic, nstate, sc->ns_arg);
-	} else if (err == 0)
-		sc->sc_newstate(ic, nstate, sc->ns_arg);
-	refcnt_rele_wake(&sc->task_refs);
-	splx(s);
-}
-
-struct cfdriver qwx_cd = {
-	NULL, "qwx", DV_IFNET
-};
 
 void
 qwx_init_wmi_config_qca6390(struct qwx_softc *sc,
@@ -8640,33 +7834,6 @@ qwx_qmi_mem_seg_send(struct qwx_softc *sc)
 }
 
 int
-qwx_loadfirmware(struct qwx_softc *sc, int type, const char *filename,
-    u_char **data, size_t *len)
-{
-	char path[PATH_MAX];
-	int ret;
-
-	if (!sc->fw_img[type].data) {
-		ret = snprintf(path, sizeof(path), "%s-%s-%s",
-		    ATH11K_FW_DIR, sc->hw_params.fw.dir, filename);
-		if (ret < 0 || ret >= sizeof(path))
-			return ENOSPC;
-
-		ret = loadfirmware(path, &sc->fw_img[type].data,
-		    &sc->fw_img[type].size);
-		if (ret) {
-			printf("%s: could not read %s (error %d)\n",
-			    sc->sc_dev.dv_xname, path, ret);
-			return ret;
-		}
-	}
-
-	*data = sc->fw_img[type].data;
-	*len = sc->fw_img[type].size;
-	return 0;
-}
-
-int
 qwx_core_check_smbios(struct qwx_softc *sc)
 {
 	return 0; /* TODO */
@@ -13833,66 +13000,12 @@ qwx_mgmt_rx_event(struct qwx_softc *sc, struct mbuf *m)
 	status->rate_idx = ath11k_mac_bitrate_to_idx(sband, rx_ev.rate / 100);
 #endif
 
-	wh = mtod(m, struct ieee80211_frame *);
-	ni = ieee80211_find_rxnode(ic, wh);
-
-	/* In case of PMF, FW delivers decrypted frames with Protected Bit set.
-	 * Don't clear that. Also, FW delivers broadcast management frames
-	 * (ex: group privacy action frames in mesh) as encrypted payload.
-	 */
-	if ((wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
-	    !IEEE80211_IS_MULTICAST(wh->i_addr1)) {
-		rxi.rxi_flags |= IEEE80211_RXI_HWDEC;
-#if 0
-		if (!ieee80211_is_robust_mgmt_frame(skb)) {
-			status->flag |= RX_FLAG_IV_STRIPPED |
-					RX_FLAG_MMIC_STRIPPED;
-			hdr->frame_control = __cpu_to_le16(fc &
-					     ~IEEE80211_FCTL_PROTECTED);
-		}
-#endif
-	}
-
-#if 0
-	if (ieee80211_is_beacon(hdr->frame_control))
-		ath11k_mac_handle_beacon(ar, skb);
-#endif
-
-	DNPRINTF(QWX_D_MGMT,
-	    "%s: event mgmt rx skb %p len %d ftype %02x stype %02x\n",
-	    __func__, m, m->m_pkthdr.len,
-	    wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK,
-	    wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK);
-
 	DNPRINTF(QWX_D_MGMT, "%s: event mgmt rx freq %d chan %d snr %d\n",
 	    __func__, rx_ev.chan_freq, rx_ev.channel, rx_ev.snr);
 
-#if NBPFILTER > 0
-	if (sc->sc_drvbpf != NULL) {
-		struct qwx_rx_radiotap_header *tap = &sc->sc_rxtap;
-		uint16_t chan_flags;
-		uint32_t freq;
-
-		tap->wr_flags = 0;
-		freq = le32toh(rx_ev.chan_freq);
-		tap->wr_chan_freq = htole16(freq);
-		chan_flags = ic->ic_channels[rx_ev.channel & 0xff].ic_flags;
-		if (ic->ic_curmode != IEEE80211_MODE_11N &&
-		    ic->ic_curmode != IEEE80211_MODE_11AC) {
-			chan_flags &= ~IEEE80211_CHAN_HT;
-			chan_flags &= ~IEEE80211_CHAN_VHT;
-			chan_flags &= ~IEEE80211_CHAN_40MHZ;
-		}
-		tap->wr_rate = rx_ev.rate / 500;
-		tap->wr_chan_flags = htole16(chan_flags);
-		tap->wr_dbm_antsignal = rxi.rxi_rssi;
-
-		bpf_mtap_hdr(sc->sc_drvbpf, tap, sc->sc_rxtap_len,
-		    m, BPF_DIRECTION_IN);
-	}
-#endif
-	ieee80211_input(ifp, m, ni, &rxi);
-	ieee80211_release_node(ic, ni);
+	/* (above 5950 MHz the channel number is one of the 6 GHz band) */
+	qwx_glue_mgmt_rx(sc->sc_os, m, rxi.rxi_rssi,
+	    rx_ev.chan_freq > 5950 ? 0 : rx_ev.channel);
 exit:
 #ifdef notyet
 	rcu_read_unlock();
@@ -13960,7 +13073,6 @@ qwx_wmi_process_mgmt_tx_comp(struct qwx_softc *sc,
 	m_freem(tx_data->m);
 	tx_data->m = NULL;
 
-	ieee80211_release_node(ic, tx_data->ni);
 	tx_data->ni = NULL;
 
 	if (arvif->txmgmt.queued > 0) {
@@ -13974,10 +13086,8 @@ qwx_wmi_process_mgmt_tx_comp(struct qwx_softc *sc,
 
 	if (arvif->txmgmt.queued < nitems(arvif->txmgmt.data) - 1) {
 		sc->qfullmsk &= ~(1U << QWX_MGMT_QUEUE_ID);
-		if (sc->qfullmsk == 0 && ifq_is_oactive(&ifp->if_snd)) {
-			ifq_clr_oactive(&ifp->if_snd);
-			(*ifp->if_start)(ifp);
-		}
+		if (sc->qfullmsk == 0)
+			qwx_glue_tx_done(sc->sc_os);
 	}
 }
 
@@ -14041,21 +13151,7 @@ qwx_mac_handle_beacon_miss(struct qwx_softc *sc, uint32_t vdev_id)
 	    (ic->ic_state != IEEE80211_S_RUN))
 		return;
 
-	if (ic->ic_mgt_timer == 0) {
-		if (ic->ic_if.if_flags & IFF_DEBUG)
-			printf("%s: receiving no beacons from %s; checking if "
-			    "this AP is still responding to probe requests\n",
-			    sc->sc_dev.dv_xname,
-			    ether_sprintf(ic->ic_bss->ni_macaddr));
-		/*
-		 * Rather than go directly to scan state, try to send a
-		 * directed probe request first. If that fails then the
-		 * state machine will drop us into scanning after timing
-		 * out waiting for a probe response.
-		 */
-		IEEE80211_SEND_MGMT(ic, ic->ic_bss,
-		    IEEE80211_FC0_SUBTYPE_PROBE_REQ, 0);
-	}
+	qwx_glue_beacon_miss(sc->sc_os);
 }
 
 void
@@ -14194,7 +13290,7 @@ qwx_reg_11d_new_cc_event(struct qwx_softc *sc, struct mbuf *m)
 	sc->completed_11d_scan = 1;
 	wakeup(&sc->completed_11d_scan);
 
-	qwx_add_task(sc, systq, &sc->set_cc_task);
+	sc->set_cc_pending = 1;	/* qwx_card_timeouts() sends it */
 
 	return 0;
 }
@@ -15069,8 +14165,6 @@ qwx_peer_map_event(struct qwx_softc *sc, uint8_t vdev_id, uint16_t peer_id,
 	    IEEE80211_ADDR_EQ(ic->ic_bss->ni_macaddr, mac_addr))
 		ni = ic->ic_bss;
 	else
-		ni = ieee80211_find_node(ic, mac_addr);
-	if (ni == NULL)
 		return;
 	nq = (struct qwx_node *)ni;
 
@@ -16236,10 +15330,7 @@ qwx_dp_tx_free_txbuf(struct qwx_softc *sc, int msdu_id,
 		}
 	}
 
-	if (tx_data->ni) {
-		ieee80211_release_node(ic, tx_data->ni);
-		tx_data->ni = NULL;
-	}
+	tx_data->ni = NULL;
 }
 
 void
@@ -16403,7 +15494,7 @@ qwx_dp_tx_complete_msdu(struct qwx_softc *sc, struct dp_tx_ring *tx_ring,
 		    &rateidx, &rate) == 0)
 			tx_data->ni->ni_txrate = rateidx;
 	} else if (pkt_type == HAL_TX_RATE_STATS_PKT_TYPE_11N)
-		tx_data->ni->ni_txmcs = mcs;
+		tx_data->ni->ni_txrate = mcs;
 
 	/*
 	 * Update RSSI from ACK frames. The ack_rssi field contains
@@ -16420,7 +15511,6 @@ qwx_dp_tx_complete_msdu(struct qwx_softc *sc, struct dp_tx_ring *tx_ring,
 		tx_data->ni->ni_rssi = rssi_dbm;
 	}
 
-	ieee80211_release_node(ic, tx_data->ni);
 	tx_data->ni = NULL;
 }
 
@@ -16509,10 +15599,8 @@ qwx_dp_tx_completion_handler(struct qwx_softc *sc, int ring_id)
 
 	if (tx_ring->queued < sc->hw_params.tx_ring_size - 1) {
 		sc->qfullmsk &= ~(1 << ring_id);
-		if (sc->qfullmsk == 0 && ifq_is_oactive(&ifp->if_snd)) {
-			ifq_clr_oactive(&ifp->if_snd);
-			(*ifp->if_start)(ifp);
-		}
+		if (sc->qfullmsk == 0)
+			qwx_glue_tx_done(sc->sc_os);
 	}
 
 	return 0;
@@ -17591,6 +16679,19 @@ qwx_dp_rx_h_mpdu(struct qwx_softc *sc, struct qwx_rx_msdu *msdu,
 #if 0
 	ath11k_dp_rx_h_csum_offload(ar, msdu);
 #endif
+	if (is_decrypted && msdu->is_mcbc) {
+		/*
+		 * The packet number of a group frame is the host's to check
+		 * (pairwise ones REO has checked). The frame's start as it was
+		 * on the air is in the descriptor: keep its CCMP header for
+		 * qwx_glue_data_rx().
+		 */
+		uint8_t *hdr = qwx_dp_rx_h_80211_hdr(sc, rx_desc);
+
+		memcpy(&msdu->m->m_aux[0], hdr +
+		    ieee80211_get_hdrlen((struct ieee80211_frame *)hdr), 8);
+		msdu->m->m_aux[1] = 1;
+	}
 	ret = qwx_dp_rx_h_undecap(sc, msdu, rx_desc, enctype, is_decrypted);
 	if (ret)
 		return ret;
@@ -17775,59 +16876,8 @@ qwx_dp_rx_process_msdu(struct qwx_softc *sc, struct qwx_rx_msdu *msdu,
 void
 qwx_dp_rx_deliver_msdu(struct qwx_softc *sc, struct qwx_rx_msdu *msdu)
 {
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &ic->ic_if;
-	struct ieee80211_frame *wh;
-	struct ieee80211_node *ni;
-
-	wh = mtod(msdu->m, struct ieee80211_frame *);
-	ni = ieee80211_find_rxnode(ic, wh);
-
-#if NBPFILTER > 0
-	if (sc->sc_drvbpf != NULL) {
-		struct qwx_rx_radiotap_header *tap = &sc->sc_rxtap;
-		uint8_t sgi, mcs, rx_bw, pkt_type, nss;
-		uint16_t chan_flags;
-		uint32_t freq;
-
-		sgi = qwx_dp_rx_h_msdu_start_sgi(sc, msdu->rx_desc);
-		mcs = qwx_dp_rx_h_msdu_start_rate_mcs(sc, msdu->rx_desc);
-		rx_bw = qwx_dp_rx_h_msdu_start_rx_bw(sc, msdu->rx_desc);
-		pkt_type = qwx_dp_rx_h_msdu_start_pkt_type(sc, msdu->rx_desc);
-		nss = qwx_dp_rx_h_msdu_start_nss(sc, msdu->rx_desc);
-		freq = qwx_dp_rx_h_msdu_start_freq(sc, msdu->rx_desc);
-
-		tap->wr_flags = 0;
-		tap->wr_chan_freq = ic->ic_channels[freq & 0xff].ic_freq;
-		chan_flags = ic->ic_channels[freq & 0xff].ic_flags;
-		if (pkt_type == HAL_TX_RATE_STATS_PKT_TYPE_11N &&
-		    !msdu->is_mcbc) {
-			if (nss > 1)
-				mcs += 8 * (nss - 1);
-			tap->wr_rate = (0x80 | mcs);
-		} else {
-			uint8_t rateidx;
-			uint16_t rate;
-
-			if (qwx_mac_hw_ratecode_to_legacy_rate(ni, mcs,
-			    pkt_type, &rateidx, &rate) == 0)
-				tap->wr_rate = rate;
-			else
-				tap->wr_rate = 0;
-
-			chan_flags &= ~IEEE80211_CHAN_HT;
-			chan_flags &= ~IEEE80211_CHAN_VHT;
-			chan_flags &= ~IEEE80211_CHAN_40MHZ;
-		}
-		tap->wr_chan_flags = htole16(chan_flags);
-		tap->wr_dbm_antsignal = msdu->rxi.rxi_rssi;
-
-		bpf_mtap_hdr(sc->sc_drvbpf, tap, sc->sc_rxtap_len,
-		    msdu->m, BPF_DIRECTION_IN);
-	}
-#endif
-	ieee80211_input(ifp, msdu->m, ni, &msdu->rxi);
-	ieee80211_release_node(ic, ni);
+	qwx_glue_data_rx(sc->sc_os, msdu->m, msdu->rxi.rxi_rssi,
+	    msdu->rxi.rxi_flags);
 }
 
 void
@@ -18282,7 +17332,7 @@ qwx_dp_service_mon_ring(void *arg)
 	for (i = 0; i < sc->hw_params.num_rxmda_per_pdev; i++)
 		qwx_dp_rx_process_mon_rings(sc, i);
 
-	timeout_add(&sc->mon_reap_timer, ATH11K_MON_TIMER_INTERVAL);
+	timeout_add_msec(&sc->mon_reap_timer, ATH11K_MON_TIMER_INTERVAL);
 }
 
 int
@@ -19289,41 +18339,6 @@ qwx_wmi_send_init_country_cmd(struct qwx_softc *sc, int pdev_id,
 err:
 	m_freem(m);
 	return ret;
-}
-
-void
-qwx_set_cc_task(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	struct ifnet *ifp = &sc->sc_ic.ic_if;
-	struct wmi_set_current_country_params set_current_param = {};
-	struct wmi_init_country_params init_country_param = {};
-	int i;
-
-	if (ifp->if_flags & IFF_DEBUG) {
-		printf("%s: firmware has detected regulatory domain '%c%c' "
-		    "(0x%x)\n", sc->sc_dev.dv_xname,
-		    sc->new_alpha2[0], sc->new_alpha2[1],
-		    (uint32_t)((sc->new_alpha2[0] << 8) | sc->new_alpha2[1]));
-	}
-
-	if (sc->hw_params.current_cc_support) {
-		memcpy(&set_current_param.alpha2, sc->new_alpha2, 2);
-		for (i = 0; i < sc->num_radios; i++) {
-			qwx_wmi_send_set_current_country_cmd(sc, i,
-			    &set_current_param);
-		}
-	} else {
-		init_country_param.flags = ALPHA_IS_SET;
-		memcpy(&init_country_param.cc_info.alpha2, sc->new_alpha2, 2);
-		init_country_param.cc_info.alpha2[2] = 0;
-		for (i = 0; i < sc->num_radios; i++) {
-			qwx_wmi_send_init_country_cmd(sc, i,
-			    &init_country_param);
-		}
-	}
-
-	refcnt_rele_wake(&sc->task_refs);
 }
 
 
@@ -22576,20 +21591,13 @@ out:
 void
 qwx_ce_free_ring(struct qwx_softc *sc, struct qwx_ce_ring *ring)
 {
-	bus_size_t dsize;
 	size_t size;
 	
 	if (ring == NULL)
 		return;
 
-	if (ring->base_addr) {
-		dsize = ring->nentries * ring->desc_sz;
-		bus_dmamem_unmap(sc->sc_dmat, ring->base_addr, dsize);
-	}
-	if (ring->nsegs)
-		bus_dmamem_free(sc->sc_dmat, &ring->dsegs, ring->nsegs);
-	if (ring->dmap)
-		bus_dmamap_destroy(sc->sc_dmat, ring->dmap);
+	if (ring->dmamem)
+		qwx_dmamem_free(sc->sc_dmat, ring->dmamem);
 
 	size = sizeof(*ring) + (ring->nentries *
 	    sizeof(ring->per_transfer_context[0]));
@@ -22729,30 +21737,14 @@ qwx_ce_alloc_ring(struct qwx_softc *sc, int nentries, size_t desc_sz)
 	ce_ring->desc_sz = desc_sz;
 
 	dsize = nentries * desc_sz;
-	if (bus_dmamap_create(sc->sc_dmat, dsize, 1, dsize, 0,
-	    BUS_DMA_WAITOK | BUS_DMA_ALLOCNOW, &ce_ring->dmap)) {
-		free(ce_ring, M_DEVBUF, size);
-		return NULL;
-	}
-
-	if (bus_dmamem_alloc(sc->sc_dmat, dsize, CE_DESC_RING_ALIGN, 0,
-	    &ce_ring->dsegs, 1, &ce_ring->nsegs,
-	    BUS_DMA_WAITOK | BUS_DMA_ZERO)) {
+	ce_ring->dmamem = qwx_dmamem_alloc(sc->sc_dmat, dsize,
+	    CE_DESC_RING_ALIGN);
+	if (ce_ring->dmamem == NULL) {
 		qwx_ce_free_ring(sc, ce_ring);
 		return NULL;
 	}
-
-	if (bus_dmamem_map(sc->sc_dmat, &ce_ring->dsegs, 1, dsize,
-	    &ce_ring->base_addr, BUS_DMA_WAITOK | BUS_DMA_COHERENT)) {
-		qwx_ce_free_ring(sc, ce_ring);
-		return NULL;
-	}
-
-	if (bus_dmamap_load_raw(sc->sc_dmat, ce_ring->dmap, &ce_ring->dsegs,
-	    ce_ring->nsegs, dsize, BUS_DMA_WAITOK)) {
-		qwx_ce_free_ring(sc, ce_ring);
-		return NULL;
-	}
+	ce_ring->dmap = QWX_DMA_MAP(ce_ring->dmamem);
+	ce_ring->base_addr = QWX_DMA_KVA(ce_ring->dmamem);
 
 	return ce_ring;
 }
@@ -23514,19 +22506,6 @@ qwx_reg_update_chan_list(struct qwx_softc *sc, uint8_t pdev_id)
 	if (ar->state == ATH11K_STATE_RESTARTING)
 		return 0;
 #endif
-	/*
-	 * Scan an appropriate subset of channels if we are running
-	 * in a fixed, user-specified phy mode.
-	 */
-	if (IFM_MODE(ic->ic_media.ifm_cur->ifm_media) != IFM_AUTO) {
-		if (ic->ic_curmode == IEEE80211_MODE_11A ||
-		    ic->ic_curmode == IEEE80211_MODE_11AC)
-			scan_2ghz = 0;
-		if (ic->ic_curmode == IEEE80211_MODE_11B ||
-		    ic->ic_curmode == IEEE80211_MODE_11G)
-			scan_5ghz = 0;
-	}
-
 	lastc = &ic->ic_channels[IEEE80211_CHAN_MAX];
 	for (channel = &ic->ic_channels[1]; channel <= lastc; channel++) {
 		if (channel->ic_flags == 0)
@@ -23581,24 +22560,10 @@ qwx_reg_update_chan_list(struct qwx_softc *sc, uint8_t pdev_id)
 		ch->maxregpower = ch->maxpower; 
 		ch->antennamax = 0;
 
-		switch (IFM_MODE(ic->ic_media.ifm_cur->ifm_media)) {
-		case IFM_IEEE80211_11A:
-			ch->phy_mode = MODE_11A;
-			break;
-		case IFM_IEEE80211_11G:
-			ch->phy_mode = MODE_11G;
-			break;
-		case IFM_IEEE80211_11B:
-			ch->phy_mode = MODE_11B;
-			break;
-		case IFM_IEEE80211_11N:
-		default:
-			if (IEEE80211_IS_CHAN_A(channel))
-				ch->phy_mode = MODE_11NA_HT20;
-			else
-				ch->phy_mode = MODE_11NG_HT20;
-			break;
-		}
+		if (IEEE80211_IS_CHAN_A(channel))
+			ch->phy_mode = MODE_11NA_HT20;
+		else
+			ch->phy_mode = MODE_11NG_HT20;
 #ifdef notyet
 		if (channel->band == NL80211_BAND_6GHZ &&
 		    cfg80211_channel_is_psc(channel))
@@ -24484,33 +23449,6 @@ qwx_mac_start(struct qwx_softc *sc)
 }
 
 void
-qwx_init_task(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	struct ifnet *ifp = &sc->sc_ic.ic_if;
-	int s = splnet();
-
-	/*
-	 * Do not sleep for this lock. The init task is a one-shot
-	 * recovery mechanism. If the ioctl handler is busy then
-	 * we are being reconfigured or reset already.
-	 */
-	if (rw_enter(&sc->ioctl_rwl, RW_WRITE | RW_NOSLEEP) != 0) {
-		splx(s);
-		return;
-	}
-
-	if (ifp->if_flags & IFF_RUNNING)
-		qwx_stop(ifp);
-
-	if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == IFF_UP)
-		qwx_init(ifp);
-
-	rw_exit(&sc->ioctl_rwl);
-	splx(s);
-}
-
-void
 qwx_mac_11d_scan_start(struct qwx_softc *sc, struct qwx_vif *arvif)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
@@ -24591,7 +23529,8 @@ qwx_mac_scan_finish(struct qwx_softc *sc)
 
 		timeout_del(&sc->scan.timeout);
 		if (!sc->scan.is_roc)
-			ieee80211_end_scan(ifp);
+			qwx_glue_scan_done(sc->sc_os,
+			    ostate == ATH11K_SCAN_STARTING);
 
 		wakeup(&sc->scan.state);
 		break;
@@ -25083,7 +24022,7 @@ qwx_dp_rx_tid_del_func(struct qwx_dp *dp, void *ctx,
 		return;
 	}
 
-	now = getnsecuptime();
+	now = qwx_os_uptime_ns();
 	elem->ts = now;
 	memcpy(&elem->data, rx_tid, sizeof(*rx_tid));
 
@@ -25702,45 +24641,6 @@ qwx_dp_tx(struct qwx_softc *sc, struct qwx_vif *arvif, uint8_t pdev_id,
 
 	ti.meta_data_flags = arvif->tcl_metadata;
 
-	if ((wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
-	    ti.encap_type == HAL_TCL_ENCAP_TYPE_RAW) {
-		k = ieee80211_get_txkey(ic, wh, ni);
-		if (test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, sc->sc_flags)) {
-			ti.encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
-		} else {
-			switch (k->k_cipher) {
-			case IEEE80211_CIPHER_CCMP:
-				ti.encrypt_type = HAL_ENCRYPT_TYPE_CCMP_128;
-				if (m_makespace(m, m->m_pkthdr.len,
-				    IEEE80211_CCMP_MICLEN, &off) == NULL) {
-					m_freem(m);
-					return ENOSPC;
-				}
-				break;
-			case IEEE80211_CIPHER_TKIP:
-				ti.encrypt_type = HAL_ENCRYPT_TYPE_TKIP_MIC;
-				if (m_makespace(m, m->m_pkthdr.len,
-				    IEEE80211_TKIP_MICLEN, &off) == NULL) {
-					m_freem(m);
-					return ENOSPC;
-				}
-				break;
-			case IEEE80211_CIPHER_BIP:
-			default:
-				ti.encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
-				break;
-			}
-		}
-
-		if (ti.encrypt_type == HAL_ENCRYPT_TYPE_OPEN) {
-			/* Using software crypto. */
-			if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
-				return ENOBUFS;
-			/* 802.11 header may have moved. */
-			wh = mtod(m, struct ieee80211_frame *);
-		}
-	}
-
 	ti.addr_search_flags = arvif->hal_addr_search_flags;
 	ti.search_type = arvif->search_type;
 	ti.type = HAL_TCL_DESC_TYPE_BUFFER;
@@ -25944,37 +24844,6 @@ qwx_mac_mgmt_tx_wmi(struct qwx_softc *sc, struct qwx_vif *arvif,
 
 	wh = mtod(m, struct ieee80211_frame *);
 	subtype = wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
-
-	if ((ni->ni_flags & IEEE80211_NODE_MFP) &&
-	    (wh->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
-	    (subtype == IEEE80211_FC0_SUBTYPE_DISASSOC ||
-	     subtype == IEEE80211_FC0_SUBTYPE_DEAUTH ||
-	     subtype == IEEE80211_FC0_SUBTYPE_ACTION)) {
-		if (IEEE80211_IS_MULTICAST(wh->i_addr1)) {
-			struct ieee80211_key *k;
-
-			/* BIP needs to be done in software crypto. */
-			k = ieee80211_get_txkey(ic, wh, ni);
-			if ((m = ieee80211_encrypt(ic, m, k)) == NULL)
-				return ENOBUFS;
-		} else {
-			int off;
-
-			/* Make space for CCMP header. */
-			if (m_makespace(m, ieee80211_get_hdrlen(wh),
-			    IEEE80211_CCMP_HDRLEN, &off) == NULL) {
-				m_freem(m);
-				return ENOMEM;
-			}
-
-			/* Add trailing space for CCMP MIC. */
-			if (m_makespace(m, m->m_pkthdr.len,
-			    IEEE80211_CCMP_MICLEN, &off) == NULL) {
-				m_freem(m);
-				return ENOMEM;
-			}
-		}
-	}
 
 	ret = bus_dmamap_load_mbuf(sc->sc_dmat, tx_data->map,
 	    m, BUS_DMA_WRITE | BUS_DMA_NOWAIT);
@@ -26211,23 +25080,6 @@ out:
 	return ret;
 }
 
-void
-qwx_scan_timeout(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	int s = splnet();
-
-#ifdef notyet
-	mutex_lock(&ar->conf_mutex);
-#endif
-	printf("%s\n", __func__);
-	qwx_scan_abort(sc);
-#ifdef notyet
-	mutex_unlock(&ar->conf_mutex);
-#endif
-	splx(s);
-}
-
 int
 qwx_start_scan(struct qwx_softc *sc, struct scan_req_params *arg)
 {
@@ -26279,7 +25131,6 @@ qwx_scan(struct qwx_softc *sc, int bgscan)
 	struct ieee80211_channel *chan, *lastc;
 	int ret = 0, num_channels, i;
 	uint32_t scan_timeout;
-	int scan_2ghz = 1, scan_5ghz = 1;
 
 	/*
 	 * TODO Will we need separate scan iterations on devices with
@@ -26334,7 +25185,9 @@ qwx_scan(struct qwx_softc *sc, int bgscan)
 	arg->vdev_id = arvif->vdev_id;
 	arg->scan_id = ATH11K_SCAN_ID;
 
-	if (ic->ic_des_esslen != 0) {
+	/* (no name asked for, but not a passive scan: one empty name, which
+	 * makes the firmware send wildcard probe requests) */
+	if (!sc->scan_passive) {
 		arg->num_ssids = 1;
 		arg->ssid[0].length  = ic->ic_des_esslen;
 		memcpy(&arg->ssid[0].ssid, ic->ic_des_essid,
@@ -26342,28 +25195,21 @@ qwx_scan(struct qwx_softc *sc, int bgscan)
 	} else
 		arg->scan_flags |= WMI_SCAN_FLAG_PASSIVE;
 
-	/*
-	 * Scan an appropriate subset of channels if we are running
-	 * in a fixed, user-specified phy mode.
-	 */
-	if (IFM_MODE(ic->ic_media.ifm_cur->ifm_media) != IFM_AUTO) {
-		if (ic->ic_curmode == IEEE80211_MODE_11A ||
-		    ic->ic_curmode == IEEE80211_MODE_11AC)
-			scan_2ghz = 0;
-		if (ic->ic_curmode == IEEE80211_MODE_11B ||
-		    ic->ic_curmode == IEEE80211_MODE_11G)
-			scan_5ghz = 0;
-	}
-
 	lastc = &ic->ic_channels[IEEE80211_CHAN_MAX];
 	num_channels = 0;
 	for (chan = &ic->ic_channels[1]; chan <= lastc; chan++) {
 		if (chan->ic_flags == 0)
 			continue;
-		if ((!scan_2ghz && IEEE80211_IS_CHAN_2GHZ(chan)) ||
-		    (!scan_5ghz && IEEE80211_IS_CHAN_5GHZ(chan)))
+		if (sc->scan_subset &&
+		    isclr(sc->scan_chans, ieee80211_chan2ieee(ic, chan)))
 			continue;
 		num_channels++;
+	}
+	if (num_channels == 0) {
+		/* (zero channels in the command would mean every channel) */
+		sc->scan.state = ATH11K_SCAN_IDLE;
+		ret = EINVAL;
+		goto exit;
 	}
 	if (num_channels) {
 		arg->num_chan = num_channels;
@@ -26379,8 +25225,8 @@ qwx_scan(struct qwx_softc *sc, int bgscan)
 		for (chan = &ic->ic_channels[1]; chan <= lastc; chan++) {
 			if (chan->ic_flags == 0)
 				continue;
-			if ((!scan_2ghz && IEEE80211_IS_CHAN_2GHZ(chan)) ||
-			    (!scan_5ghz && IEEE80211_IS_CHAN_5GHZ(chan)))
+			if (sc->scan_subset && isclr(sc->scan_chans,
+			    ieee80211_chan2ieee(ic, chan)))
 				continue;
 			if (isset(sc->wmi.svc_map,
 			    WMI_TLV_SERVICE_SCAN_CONFIG_PER_CHANNEL)) {
@@ -26430,13 +25276,6 @@ qwx_scan(struct qwx_softc *sc, int bgscan)
 #ifdef notyet
 		spin_unlock_bh(&ar->data_lock);
 #endif
-	} else if (!bgscan) {
-		/*
-		 * The current mode might have been fixed during association.
-		 * Ensure all channels get scanned.
-		 */
-		if (IFM_MODE(ic->ic_media.ifm_cur->ifm_media) == IFM_AUTO)
-			ieee80211_setmode(ic, IEEE80211_MODE_AUTO);
 	}
 #if 0
 	timeout_add_msec(&sc->scan.timeout, scan_timeout);
@@ -26498,194 +25337,6 @@ qwx_scan_abort(struct qwx_softc *sc)
 #endif
 }
 
-void
-qwx_bgscan_task(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	struct ieee80211com *ic = &sc->sc_ic;
-
-	if (ic->ic_state == IEEE80211_S_RUN &&
-	    sc->scan.state == ATH11K_SCAN_IDLE &&
-	    !test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags))
-		qwx_scan(sc, 1);
-
-	refcnt_rele_wake(&sc->task_refs);
-}
-
-int
-qwx_bgscan(struct ieee80211com *ic)
-{
-	struct ifnet *ifp = &ic->ic_if;
-	struct qwx_softc *sc = ifp->if_softc;
-
-	qwx_add_task(sc, systq, &sc->bgscan_task);
-
-	return 0;
-}
-
-
-void
-qwx_bgscan_done_task(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	struct qwx_dp *dp = &sc->dp;
-	struct qwx_vif *arvif = &sc->sc_vif;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &ic->ic_if;
-	struct ieee80211_node *ni = ic->ic_bss;
-	struct qwx_node *nq = (struct qwx_node *)ni;
-	int err = 0, s, i;
-
-	s = splnet();
-
-	/* Prevent races with ifconfig commands. */
-	if (rw_enter(&sc->ioctl_rwl, RW_WRITE | RW_NOSLEEP) != 0) {
-		refcnt_rele_wake(&sc->task_refs);
-		splx(s);
-		return;
-	}
-
-	/* Ensure that we start in expected state. */
-	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags) ||
-	    (ifp->if_flags & IFF_RUNNING) == 0 ||
-	    (ic->ic_flags & IEEE80211_F_BGSCAN) == 0 ||
-	    (ic->ic_xflags & IEEE80211_F_TX_MGMT_ONLY) == 0 ||
-	    (sc->sc_flags & QWX_FLAG_ROAMING) ||
-	    ic->ic_state != IEEE80211_S_RUN) {
-		/* Don't touch the device, just return. */
-		rw_exit(&sc->ioctl_rwl);
-		refcnt_rele_wake(&sc->task_refs);
-		splx(s);
-		return;
-	}
-
-	/* Send a DEAUTH frame to our old AP. */
-	err = IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH,
-	    IEEE80211_REASON_AUTH_LEAVE);
-	if (err)
-		goto done;
-
-	/* Prevent state changes due to received frames. */
-	ifp->if_flags &= ~IFF_RUNNING;
-
-	/* Disallow new tasks. */
-	set_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-
-	qwx_del_task_all(sc);
-
-	/* Wait for Tx queues to drain. */
-	for (i = 0; i < sc->hw_params.max_tx_ring; i++) {
-		struct dp_tx_ring *tx_ring = &dp->tx_ring[i];
-
-		while (tx_ring->queued > 0) {
-			err = tsleep_nsec(&tx_ring->queued, 0, "qwxtxdr",
-			    SEC_TO_NSEC(1));
-			if (err) {
-				if (tx_ring->queued == 0) {
-					err = 0;
-					break;
-				}
-				DPRINTF("%s: Tx ring %d has %d frames queued\n",
-				    __func__, i, tx_ring->queued);
-				goto done;
-			}
-		}
-	}
-	while (arvif->txmgmt.queued > 0) {
-		err = tsleep_nsec(&arvif->txmgmt.queued, 0, "qwxtxdr",
-		    MSEC_TO_NSEC(500));
-		if (err) {
-			if (arvif->txmgmt.queued == 0) {
-				err = 0;
-				break;
-			}
-			DPRINTF("%s: %d management frames still queued\n",
-			    __func__, arvif->txmgmt.queued);
-			goto done;
-		}
-	}
-
-	/*
-	 * Remove installed crypto keys while we still have access to them.
-	 * Once qwx_newstate() is entered ic_bss will already contain
-	 * information about our next AP.
-	 */
-	if (ic->ic_flags & IEEE80211_F_RSNON) {
-		struct ieee80211_key *k;
-	
-		if (nq->flags & QWX_NODE_FLAG_HAVE_PAIRWISE_KEY)
-			(*ic->ic_delete_key)(ic, ni, &ni->ni_pairwise_key);
-
-		if ((nq->flags & QWX_NODE_FLAG_HAVE_GROUP_KEY) &&
-		    (ic->ic_def_txkey == 1 || ic->ic_def_txkey == 2)) {
-			k = &ic->ic_nw_keys[ic->ic_def_txkey];
-			if ((k->k_flags & IEEE80211_KEY_GROUP) &&
-			    k->k_cipher == IEEE80211_CIPHER_CCMP)
-				(*ic->ic_delete_key)(ic, ni, k);
-		}
-
-		if (ic->ic_igtk_kid == 4 || ic->ic_igtk_kid == 5) {
-			k = &ic->ic_nw_keys[ic->ic_igtk_kid];
-			if (k->k_flags & IEEE80211_KEY_IGTK)
-				(*ic->ic_delete_key)(ic, ni, k);
-		}
-
-		ni->ni_port_valid = 0;
-		ni->ni_flags &= ~IEEE80211_NODE_TXRXPROT;
-		ni->ni_flags &= ~IEEE80211_NODE_TXMGMTPROT;
-		ni->ni_flags &= ~IEEE80211_NODE_RXMGMTPROT;
-		ni->ni_rsn_supp_state = RSNA_SUPP_INITIALIZE;
-	}
-
-	/*
-	 * XXX: This needs to be unset for vdev shutdown to work.
-	 * Perhaps we need a separate flag?
-	 */
-	clear_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
-
-	/* Clear association to our old AP in firmware. */
-	err = qwx_run_stop(sc);
-	if (err)
-		goto done;
-
-	err = qwx_deauth(sc);
-	if (err)
-		goto done;
-
-	/* Allow roaming to proceed. */
-	sc->sc_flags |= QWX_FLAG_ROAMING;
-	ifp->if_flags |= IFF_RUNNING;
-	ni->ni_unref_arg = sc->bgscan_unref_arg;
-	ni->ni_unref_arg_size = sc->bgscan_unref_arg_size;
-	sc->bgscan_unref_arg = NULL;
-	sc->bgscan_unref_arg_size = 0;
-	ieee80211_node_switch_bss(ic, ni);
-done:
-	if (err) {
-		free(sc->bgscan_unref_arg, M_DEVBUF, sc->bgscan_unref_arg_size);
-		sc->bgscan_unref_arg = NULL;
-		sc->bgscan_unref_arg_size = 0;
-
-		ifp->if_flags |= IFF_RUNNING;
-		task_add(systq, &sc->init_task);
-	}
-
-	rw_exit(&sc->ioctl_rwl);
-	refcnt_rele_wake(&sc->task_refs);
-	splx(s);
-}
-
-void
-qwx_bgscan_done(struct ieee80211com *ic,
-    struct ieee80211_node_switch_bss_arg *arg, size_t arg_size)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-
-	free(sc->bgscan_unref_arg, M_DEVBUF, sc->bgscan_unref_arg_size);
-	sc->bgscan_unref_arg = arg;
-	sc->bgscan_unref_arg_size = arg_size;
-	qwx_add_task(sc, systq, &sc->bgscan_done_task);
-}
 
 /*
  * Find a pdev which corresponds to a given channel.
@@ -27108,206 +25759,6 @@ qwx_peer_assoc_prepare(struct qwx_softc *sc, struct qwx_vif *arvif,
 	/* TODO: amsdu_disable req? */
 }
 
-void
-qwx_updatechan(struct ieee80211com *ic)
-{
-	struct ifnet *ifp = &ic->ic_if;
-	struct qwx_softc *sc = ifp->if_softc;
-	struct qwx_vif *arvif = &sc->sc_vif;
-	struct ieee80211_node *ni = ic->ic_bss;
-	struct qwx_node *nq = (struct qwx_node *)ic->ic_bss;
-	int pdev_id = 0; /* TODO: derive pdev ID somehow? */
-	struct peer_assoc_params peer_arg;
-	uint32_t old_phymode;
-	enum wmi_peer_chwidth chwidth;
-	int ret;
-
-	old_phymode = nq->phymode;
-
-	qwx_peer_assoc_h_phymode(sc, ni, &peer_arg);
-	qwx_peer_assoc_h_ht(sc, arvif, ni, &peer_arg);
-
-	if (peer_arg.bw_40)
-		chwidth = WMI_PEER_CHWIDTH_40MHZ;
-	else
-		chwidth = WMI_PEER_CHWIDTH_20MHZ;
-
-	if (nq->chwidth == chwidth)
-		return;
-
-	if (nq->chwidth < chwidth) {
-		/*
-		 * BW is upgraded. In this case we send WMI_PEER_PHYMODE
-		 * followed by WMI_PEER_CHWIDTH.
-		 */
-		ret = qwx_wmi_set_peer_param(sc, ni->ni_macaddr,
-		    arvif->vdev_id, pdev_id, WMI_PEER_PHYMODE,
-		    peer_arg.peer_phymode);
-		if (ret) {
-			printf("%s: failed to update phymode for peer %s "
-			    "vdev_id %d\n",
-			    sc->sc_dev.dv_xname,
-			    ether_sprintf(ni->ni_macaddr),
-			    arvif->vdev_id);
-			return;
-		}
-
-		ret = qwx_wmi_set_peer_param(sc, ni->ni_macaddr,
-		    arvif->vdev_id, pdev_id, WMI_PEER_CHWIDTH, chwidth);
-		if (ret) {
-			printf("%s: failed to update channel width for peer %s "
-			    "vdev_id %d\n",
-			    sc->sc_dev.dv_xname,
-			    ether_sprintf(ni->ni_macaddr),
-			    arvif->vdev_id);
-			return;
-		}
-	} else {
-		/*
-		 * BW is downgraded. In this case we send WMI_PEER_CHWIDTH
-		 * followed by WMI_PEER_PHYMODE.
-		 */
-		ret = qwx_wmi_set_peer_param(sc, ni->ni_macaddr,
-		    arvif->vdev_id, pdev_id, WMI_PEER_CHWIDTH, chwidth);
-		if (ret) {
-			printf("%s: failed to update channel width for peer %s "
-			    "vdev_id %d\n",
-			    sc->sc_dev.dv_xname,
-			    ether_sprintf(ni->ni_macaddr),
-			    arvif->vdev_id);
-			return;
-		}
-
-		ret = qwx_wmi_set_peer_param(sc, ni->ni_macaddr,
-		    arvif->vdev_id, pdev_id, WMI_PEER_PHYMODE,
-		    peer_arg.peer_phymode);
-		if (ret) {
-			printf("%s: failed to update phymode for peer %s "
-			    "vdev_id %d\n",
-			    sc->sc_dev.dv_xname,
-			    ether_sprintf(ni->ni_macaddr),
-			    arvif->vdev_id);
-			return;
-		}
-
-	}
-
-	nq->phymode = peer_arg.peer_phymode;
-	nq->chwidth = chwidth;
-}
-
-void
-qwx_rx_agg_start(struct qwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
-    uint16_t ssn, uint16_t winsize)
-{
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct qwx_vif *arvif = &sc->sc_vif;
-	uint8_t pdev_id = 0; /* TODO: derive pdev ID somehow? */
-	enum hal_pn_type pn_type;
-
-	if (!test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, sc->sc_flags) &&
-	    (ic->ic_flags & IEEE80211_F_RSNON))
-		pn_type = HAL_PN_TYPE_WPA;
-	else
-		pn_type = HAL_PN_TYPE_NONE;
-
-	if (qwx_peer_rx_tid_setup(sc, ni, arvif->vdev_id, pdev_id, tid,
-	    winsize, ssn, pn_type))
-		ieee80211_addba_req_refuse(ic, ni, tid);
-	else 
-		ieee80211_addba_req_accept(ic, ni, tid);
-}
-
-void
-qwx_rx_agg_stop(struct qwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
-    uint16_t ssn, uint16_t winsize, int timeout_val, int start)
-{
-	struct qwx_vif *arvif = &sc->sc_vif;
-	uint8_t pdev_id = 0; /* TODO: derive pdev ID somehow? */
-	struct qwx_node *nq = (struct qwx_node *)ni;
-	struct ath11k_peer *peer;
-	uint64_t paddr;
-	int ret;
-
-	peer = qwx_peer_find_by_id(sc, nq->peer_id);
-	if (peer == NULL)
-		return;
-
-	if (!peer->rx_tid[tid].active)
-		return;
-
-	ret = qwx_peer_rx_tid_reo_update(sc, peer,
-	    &peer->rx_tid[tid], 1, 0, false);
-	if (ret) {
-		printf("%s: failed to update reo for rx tid %d: %d\n",
-		    sc->sc_dev.dv_xname, tid, ret);
-	}
-
-	paddr = peer->rx_tid[tid].paddr;
-	ret = qwx_wmi_peer_rx_reorder_queue_setup(sc, arvif->vdev_id, pdev_id,
-	    ni->ni_macaddr, paddr, tid, 1, 1);
-	if (ret) {
-		printf("%s: failed to send wmi to delete rx tid %d\n",
-		    sc->sc_dev.dv_xname, ret);
-	}
-}
-
-void
-qwx_ba_task(void *arg)
-{
-	struct qwx_softc *sc = arg;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ieee80211_node *ni = ic->ic_bss;
-	int s = splnet();
-	int tid;
-
-	for (tid = 0; tid < IEEE80211_NUM_TID; tid++) {
-		if (test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags))
-			break;
-		if (sc->ba_rx.start_tidmask & (1 << tid)) {
-			struct ieee80211_rx_ba *ba = &ni->ni_rx_ba[tid];
-			qwx_rx_agg_start(sc, ni, tid, ba->ba_winstart,
-			    ba->ba_winsize);
-			sc->ba_rx.start_tidmask &= ~(1 << tid);
-		} else if (sc->ba_rx.stop_tidmask & (1 << tid)) {
-			qwx_rx_agg_stop(sc, ni, tid, 0, 0, 0, 0);
-			sc->ba_rx.stop_tidmask &= ~(1 << tid);
-		}
-	}
-
-	refcnt_rele_wake(&sc->task_refs);
-	splx(s);
-}
-
-int
-qwx_ampdu_rx_start(struct ieee80211com *ic, struct ieee80211_node *ni,
-    uint8_t tid)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-
-	sc->ba_rx.start_tidmask |= (1 << tid);
-	qwx_add_task(sc, systq, &sc->ba_task);
-	return EBUSY;
-}
-
-void
-qwx_ampdu_rx_stop(struct ieee80211com *ic, struct ieee80211_node *ni,
-    uint8_t tid)
-{
-	struct qwx_softc *sc = ic->ic_softc;
-
-	sc->ba_rx.stop_tidmask |= (1 << tid);
-	qwx_add_task(sc, systq, &sc->ba_task);
-}
-
-int
-qwx_ampdu_tx_start(struct ieee80211com *ic, struct ieee80211_node *ni,
-    uint8_t tid)
-{
-	/* Firmware handles Tx aggregation internally. */
-	return 0;
-}
-
 int
 qwx_setup_peer_smps(struct qwx_softc *sc, uint8_t pdev_id, struct qwx_vif *arvif,
     uint8_t *addr, uint16_t htcaps)
@@ -27524,37 +25975,6 @@ qwx_radiotap_attach(struct qwx_softc *sc)
 #endif
 
 void
-qwx_attach(struct qwx_softc *sc)
-{
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &ic->ic_if;
-	int error, i;
-
-	task_set(&sc->init_task, qwx_init_task, sc);
-	task_set(&sc->newstate_task, qwx_newstate_task, sc);
-	task_set(&sc->setkey_task, qwx_setkey_task, sc);
-	task_set(&sc->ba_task, qwx_ba_task, sc);
-	task_set(&sc->bgscan_task, qwx_bgscan_task, sc);
-	task_set(&sc->bgscan_done_task, qwx_bgscan_done_task, sc);
-	task_set(&sc->set_cc_task, qwx_set_cc_task, sc);
-	timeout_set_proc(&sc->scan.timeout, qwx_scan_timeout, sc);
-#if NBPFILTER > 0
-	qwx_radiotap_attach(sc);
-#endif
-	for (i = 0; i < nitems(sc->pdevs); i++)
-		sc->pdevs[i].sc = sc;
-
-	TAILQ_INIT(&sc->peers);
-
-	error = qwx_init(ifp);
-	if (error)
-		return;
-
-	/* Turn device off until interface comes up. */
-	qwx_core_deinit(sc);
-}
-
-void
 qwx_detach(struct qwx_softc *sc)
 {
 	int i;
@@ -27575,92 +25995,5 @@ qwx_detach(struct qwx_softc *sc)
 		sc->m3_mem = NULL;
 	}
 
-	qwx_free_firmware(sc);
 }
 
-struct qwx_dmamem *
-qwx_dmamem_alloc(bus_dma_tag_t dmat, bus_size_t size, bus_size_t align)
-{
-	struct qwx_dmamem *adm;
-	int nsegs;
-
-	adm = malloc(sizeof(*adm), M_DEVBUF, M_WAITOK | M_ZERO);
-	adm->size = size;
-
-	if (bus_dmamap_create(dmat, size, 1, size, 0,
-	    BUS_DMA_WAITOK | BUS_DMA_ALLOCNOW, &adm->map) != 0)
-		goto admfree;
-
-	if (bus_dmamem_alloc_range(dmat, size, align, 0, &adm->seg, 1,
-	    &nsegs, BUS_DMA_WAITOK | BUS_DMA_ZERO, 0, 0xffffffff) != 0)
-		goto destroy;
-
-	if (bus_dmamem_map(dmat, &adm->seg, nsegs, size,
-	    &adm->kva, BUS_DMA_WAITOK | BUS_DMA_COHERENT) != 0)
-		goto free;
-
-	if (bus_dmamap_load_raw(dmat, adm->map, &adm->seg, nsegs, size,
-	    BUS_DMA_WAITOK) != 0)
-		goto unmap;
-
-	bzero(adm->kva, size);
-
-	return adm;
-
-unmap:
-	bus_dmamem_unmap(dmat, adm->kva, size);
-free:
-	bus_dmamem_free(dmat, &adm->seg, 1);
-destroy:
-	bus_dmamap_destroy(dmat, adm->map);
-admfree:
-	free(adm, M_DEVBUF, sizeof(*adm));
-
-	return NULL;
-}
-
-void
-qwx_dmamem_free(bus_dma_tag_t dmat, struct qwx_dmamem *adm)
-{
-	bus_dmamap_unload(dmat, adm->map);
-	bus_dmamem_unmap(dmat, adm->kva, adm->size);
-	bus_dmamem_free(dmat, &adm->seg, 1);
-	bus_dmamap_destroy(dmat, adm->map);
-	free(adm, M_DEVBUF, sizeof(*adm));
-}
-
-int
-qwx_activate(struct device *self, int act)
-{
-	struct qwx_softc *sc = (struct qwx_softc *)self;
-	struct ifnet *ifp = &sc->sc_ic.ic_if;
-	int err = 0;
-
-	switch (act) {
-	case DVACT_QUIESCE:
-		rw_enter_write(&sc->ioctl_rwl);
-		if (ifp->if_flags & IFF_RUNNING) {
-			qwx_stop(ifp);
-		}
-		rw_exit(&sc->ioctl_rwl);
-		break;
-	case DVACT_RESUME:
-		err = qwx_hal_srng_init(sc);
-		if (err)
-			printf("%s: could not initialize hal\n",
-			    sc->sc_dev.dv_xname);
-		break;
-	case DVACT_WAKEUP:
-		rw_enter_write(&sc->ioctl_rwl);
-		if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == IFF_UP) {
-			err = qwx_init(ifp);
-			if (err)
-				printf("%s: could not initialize hardware\n",
-				    sc->sc_dev.dv_xname);
-		}
-		rw_exit(&sc->ioctl_rwl);
-		break;
-	}
-
-	return 0;
-}

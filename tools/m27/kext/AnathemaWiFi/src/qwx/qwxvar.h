@@ -464,12 +464,15 @@ struct qwx_ops {
 
 struct qwx_dmamem {
 	bus_dmamap_t		map;
-	bus_dma_segment_t	seg;
+	struct qwx_dmamap	map_storage;
+	void			*handle;
 	size_t			size;
 	caddr_t			kva;
 };
 
 struct qwx_dmamem *qwx_dmamem_alloc(bus_dma_tag_t, bus_size_t, bus_size_t);
+int	qwx_loadfirmware(struct qwx_softc *, int, const char *, u_char **,
+	    size_t *);
 void qwx_dmamem_free(bus_dma_tag_t, struct qwx_dmamem *);
 
 #define QWX_DMA_MAP(_adm)	((_adm)->map)
@@ -902,8 +905,7 @@ struct qwx_ce_ring {
 
 	/* DMA map for Tx/Rx descriptors. */
 	bus_dmamap_t		dmap;
-	bus_dma_segment_t	dsegs;
-	int			nsegs;
+	struct qwx_dmamem	*dmamem;
 	size_t			desc_sz;
 
 	/* HAL ring id */
@@ -1739,6 +1741,7 @@ struct qwx_ext_irq_grp {
 #endif
 };
 
+#if NBPFILTER > 0
 struct qwx_rx_radiotap_header {
 	struct ieee80211_radiotap_header wr_ihdr;
 	uint64_t	wr_tsft;
@@ -1771,13 +1774,7 @@ struct qwx_tx_radiotap_header {
 	 (1 << IEEE80211_RADIOTAP_RATE) |				\
 	 (1 << IEEE80211_RADIOTAP_CHANNEL))
 
-struct qwx_setkey_task_arg {
-	struct ieee80211_node *ni;
-	struct ieee80211_key *k;
-	int cmd;
-#define QWX_ADD_KEY	1
-#define QWX_DEL_KEY	2
-};
+#endif
 
 struct ath11k_peer {
 	TAILQ_ENTRY(ath11k_peer) entry;
@@ -1822,49 +1819,35 @@ struct qwx_ba_task_data {
 	uint32_t		stop_tidmask;
 };
 
+struct qwx_node {
+	struct ieee80211_node ni;
+	int peer_id;
+	unsigned int flags;
+#define QWX_NODE_FLAG_HAVE_PAIRWISE_KEY	0x01
+#define QWX_NODE_FLAG_HAVE_GROUP_KEY	0x02
+	uint32_t phymode;
+	enum wmi_peer_chwidth chwidth;
+};
+
 struct qwx_softc {
 	struct device			sc_dev;
 	struct ieee80211com		sc_ic;
 	uint32_t			sc_flags;
-	int				sc_node;
-
-	int (*sc_newstate)(struct ieee80211com *, enum ieee80211_state, int);
-
-	struct rwlock ioctl_rwl;
-
-	struct task		init_task; /* NB: not reference-counted */
-	struct refcnt		task_refs;
-	struct taskq		*sc_nswq;
-	struct task		newstate_task;
-	enum ieee80211_state	ns_nstate;
-	int			ns_arg;
-
-	int			deauth_sent;
-
-	/* Task for setting encryption keys and its arguments. */
-	struct task		setkey_task;
-	/*
-	 * At present we need to process at most two keys at once:
-	 * Our pairwise key and a group key.
-	 * When hostap mode is implemented this array needs to grow or
-	 * it might become a bottleneck for associations that occur at
-	 * roughly the same time.
-	 */
-	struct qwx_setkey_task_arg setkey_arg[2];
-	int setkey_cur;
-	int setkey_tail;
-	int setkey_nkeys;
+	void				*sc_os;		/* the backend (QwxBackend.cpp) */
+	struct timeout			*sc_timeouts;	/* every timeout_set() one */
+	int				sc_running;	/* the virtual interface is up: frames and scans may go */
+	int				sc_joined;	/* how far qwx_card_auth/assoc/run got: 0..3 */
+	struct qwx_node			sc_bss;		/* the one node: the AP we are with */
+	int				scan_subset;	/* scan only the channels in scan_chans */
+	int				scan_passive;
+	uint8_t				scan_chans[howmany(IEEE80211_CHAN_MAX + 1, NBBY)];
 
 	int install_key_done;
 	int install_key_status;
 
-	/* Task for firmware BlockAck setup/teardown and its arguments. */
-	struct task		ba_task;
-	struct qwx_ba_task_data	ba_rx;
-
 	/* Task for firmware country code updates. */
 	uint8_t new_alpha2[3];
-	struct task set_cc_task;
+	int set_cc_pending;
 
 	enum ath11k_11d_state	state_11d;
 	int			completed_11d_scan;
@@ -1882,11 +1865,6 @@ struct qwx_softc {
 	} scan;
 	u_int			scan_channel;
 	struct qwx_survey_info	survey[IEEE80211_CHAN_MAX];
-	struct task		bgscan_task;
-	struct task		bgscan_done_task;
-	struct ieee80211_node_switch_bss_arg *bgscan_unref_arg;
-	size_t bgscan_unref_arg_size;
-
 	int			attached;
 	struct {
 		u_char *data;
@@ -1994,22 +1972,6 @@ struct qwx_softc {
 	uint32_t			msi_ce_irqmask;
 
 	struct qmi_wlanfw_request_mem_ind_msg_v01 *sc_req_mem_ind;
-
-	caddr_t			sc_drvbpf;
-
-	union {
-		struct qwx_rx_radiotap_header th;
-		uint8_t	pad[IEEE80211_RADIOTAP_HDRLEN];
-	} sc_rxtapu;
-#define sc_rxtap	sc_rxtapu.th
-	int			sc_rxtap_len;
-
-	union {
-		struct qwx_tx_radiotap_header th;
-		uint8_t	pad[IEEE80211_RADIOTAP_HDRLEN];
-	} sc_txtapu;
-#define sc_txtap	sc_txtapu.th
-	int			sc_txtap_len;
 };
 
 int	qwx_ce_intr(void *);
@@ -2019,46 +1981,11 @@ int	qwx_dp_service_srng(struct qwx_softc *, int);
 int	qwx_init_hw_params(struct qwx_softc *);
 int	qwx_vif_alloc(struct qwx_softc *);
 void	qwx_vif_free(struct qwx_softc *);
-void	qwx_attach(struct qwx_softc *);
 void	qwx_detach(struct qwx_softc *);
-int	qwx_activate(struct device *, int);
 
 void	qwx_core_deinit(struct qwx_softc *);
 void	qwx_ce_cleanup_pipes(struct qwx_softc *);
 
-int	qwx_ioctl(struct ifnet *, u_long, caddr_t);
-void	qwx_start(struct ifnet *);
-void	qwx_watchdog(struct ifnet *);
-int	qwx_media_change(struct ifnet *);
-void	qwx_init_task(void *);
-int	qwx_newstate(struct ieee80211com *, enum ieee80211_state, int);
-void	qwx_newstate_task(void *);
-int	qwx_bgscan(struct ieee80211com *);
-void	qwx_bgscan_done(struct ieee80211com *,
-	    struct ieee80211_node_switch_bss_arg *, size_t);
-void	qwx_updatechan(struct ieee80211com *);
-
-struct qwx_node {
-	struct ieee80211_node ni;
-	int peer_id;
-	unsigned int flags;
-#define QWX_NODE_FLAG_HAVE_PAIRWISE_KEY	0x01
-#define QWX_NODE_FLAG_HAVE_GROUP_KEY	0x02
-	uint32_t phymode;
-	enum wmi_peer_chwidth chwidth;
-};
-
-struct ieee80211_node *qwx_node_alloc(struct ieee80211com *);
-int	qwx_set_key(struct ieee80211com *, struct ieee80211_node *,
-    struct ieee80211_key *);
-void	qwx_delete_key(struct ieee80211com *, struct ieee80211_node *,
-    struct ieee80211_key *);
-int	qwx_ampdu_rx_start(struct ieee80211com *, struct ieee80211_node *,
-	    uint8_t);
-void	qwx_ampdu_rx_stop(struct ieee80211com *, struct ieee80211_node *,
-	    uint8_t);
-int	qwx_ampdu_tx_start(struct ieee80211com *, struct ieee80211_node *,
-	    uint8_t);
 
 void	qwx_qrtr_recv_msg(struct qwx_softc *, struct mbuf *);
 
