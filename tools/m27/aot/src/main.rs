@@ -432,14 +432,21 @@ fn real_main() -> Result<(), String> {
     let mut starts: Vec<(u64, usize, usize)> = p.entry_of.iter().map(|(&s, &(u, e))| (s, u, e)).collect();
     starts.sort();
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const aot_fent aot_ftab[] = {{");
+    let mut nplain = 0;
     for &(s, u, e) in &starts {
         let first = p.units[u].entries[0];
         let _ = writeln!(ft, "  {{ 0x{:x}, U_{first:x}, {e} }},", s - m.base);
+        // bit 32 of the entry word: the function is not async, so aot_enter returns with a plain `ret` whatever
+        // follows the caller's call (see Program::returns_plainly)
+        let plain = p.returns_plainly(&m.imports, s);
+        nplain += plain as usize;
+        let ew = e as u64 | (plain as u64) << 32;
         let _ = writeln!(
             ents_s,
-            "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10d, {e}\n\tjmp _aot_enter"
+            "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10, {ew}\n\tjmp _aot_enter"
         );
     }
+    eprintln!("m27aot: {} entries, {nplain} return plainly (never `ret 8`)", starts.len());
     let _ = writeln!(ft, "}};");
     // typed entries for ObjC methods whose signature the register mapping can't carry
     let mtypes = objc::method_types(&m);
