@@ -103,6 +103,50 @@ repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or
 Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
 of each chip.
 
+## Linux mt76 (Wi-Fi drivers, MediaTek MT7921 and MT7922)
+
+`tools/m27/kext/AnathemaWiFi/src/mt76/` drives MediaTek's connac2 PCIe chips. It was ported from **Linux v6.18.67**
+(commit 18432203ad73), `drivers/net/wireless/mediatek/mt76`, the last series where those files are ISC: newer kernels
+(7.x) carry them as BSD-3-Clause-Clear, and only the two fixes listed separately below come from there. Every file used
+for the rest says `SPDX-License-Identifier: ISC` in v6.18.67:
+
+- `mt76_regs.h`: registers, the BAR0 address map and the DMA descriptor, from `mt792x_regs.h`, `mt7921/regs.h`,
+  `mt7921/pci.c` and `dma.h`;
+- `mt76_mcu.h`: TX/RX descriptors, command and event headers, firmware image formats and command structures, from
+  `mt76_connac_mcu.h`, `mt76_connac.h`, `mt76_connac2_mac.h`, `mt7921/mcu.h`, `mt7921/mt7921.h`, `mt7921/mcu.c`,
+  `mt76_connac_mcu.c` and `mt76_connac_mac.c`;
+- `mt76_fw.c`, `mt76_fw.h`: the firmware file reader, after `mt76_connac_mcu.c` and `mt76_connac_mcu.h`;
+- `mt76_air.c`, `mt76_air.h`: the power command's channel lists and layout, the CLC record walk and the rate numbers,
+  after `mt76_connac_mcu.c`, `mt7921/mcu.c`, `mt76_connac_mac.c` and `mac80211.c` (mt76's own, not mac80211). The
+  channel and power **limits** in it are this project's own table (the public rules it cites), not Linux's: there they
+  come from cfg80211 and wireless-regdb, which were not used;
+- `Mt76Backend.cpp`: start-up, rings, firmware download, commands and descriptors follow `mt792x_dma.c`,
+  `mt792x_core.c`, `mt792x_mac.c`, `mt7921/pci.c`, `mt7921/pci_mcu.c`, `mt7921/pci_mac.c`, `mt7921/mcu.c`,
+  `mt7921/mac.c`, `mt7921/main.c`, `mt7921/init.c`, `mt76_connac_mcu.c`, `mt76_connac_mac.c` and `dma.c`, rewritten for
+  IOKit. The station MLME around them is this project's own (the AX200 backend's design).
+
+Copyright (C) 2016 Felix Fietkau <nbd@nbd.name>; Copyright (C) 2020-2023 MediaTek Inc. The ISC terms are in
+`mt76_regs.h`, `mt76_mcu.h` and `mt76_fw.c`. Not used: `util.h` (GPL-2.0-only), and nothing from mac80211 or cfg80211
+(GPL-only). Two numbers of cfg80211's channel flags were read from what Linux sends the card (QEMU model log).
+
+**From Linux v7.3.8** (commit 5c9866169944), the same directory, under **BSD-3-Clause-Clear** (The Clear BSD License:
+BSD-3-Clause with an explicit statement that no patent licence is granted), in `mt76_clear.h`, which has its notice and
+full terms:
+
+- `mt76_fixed_rate_spe()`: the antennas of fixed-rate (management) frames on a two-path card, from
+  `mt76_connac2_mac_write_txwi()` in `mt76_connac_mac.c`. The table it starts from, `mt76_connac_spe_idx()` in
+  `mt76_connac.h`, is the same in v6.18.67;
+- `MT76_POWER_TABLE_SYNC_REG` and its use in `Mt76Backend.cpp` (`syncPowerTable()`): a register read after each power
+  table, from `mt76_connac_mcu_rate_txpower_band()` in `mt76_connac_mcu.c`, with `MT_PSE_BASE` from `mt792x_regs.h`.
+
+Copyright (C) 2020, 2023 MediaTek Inc. A built kext contains both, so a copy that is handed out must come with that
+notice, its conditions and its disclaimer: step 70 writes them next to the stick (`NOTICE.mt76-BSD-3-Clause-Clear`).
+
+MediaTek's firmware (`WIFI_MT7961_patch_mcu_1_2_hdr.bin`, `WIFI_RAM_CODE_MT7961_1.bin`,
+`WIFI_MT7922_patch_mcu_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7922_1.bin` in linux-firmware 20261124) is not in this
+repository. A build with `M27_WIFI_MT76=1` embeds it in the kext; a built kext or stick that is handed out must carry
+MediaTek's licence (`LICENCE.mediatek`, for use only with MediaTek chipsets).
+
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
 From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file with its own header kept:
