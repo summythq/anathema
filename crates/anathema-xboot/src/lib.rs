@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod acpi;
 pub mod boot_data;
 pub mod dt;
+pub mod ivrs;
 pub mod macho;
 pub mod patches;
 pub mod report;

@@ -43,6 +43,7 @@ mod uefi_app {
         append_table_to_xsdt, build_amd_cpu_ssdt, check_file_table, scan_aml_for_cpus, update_rsdp_xsdt,
         xsdt_block_len, xsdt_with_tables,
     };
+    use anathema_xboot::ivrs::{self, Iommu};
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
@@ -105,6 +106,45 @@ mod uefi_app {
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
         let len = core::ptr::read_unaligned((at + 4) as *const u32) as usize;
         core::slice::from_raw_parts(at as *const u8, len.min(0x40_0000))
+    }
+
+    unsafe fn mmio64(at: u64) -> u64 {
+        core::ptr::read_volatile(at as *const u64)
+    }
+
+    unsafe fn iommu_log(out: &mut String, when: &str, u: &Iommu) {
+        let (c, st) = (mmio64(u.mmio_base + ivrs::REG_CONTROL), mmio64(u.mmio_base + ivrs::REG_STATUS));
+        let _ = writeln!(
+            out,
+            "iommu {:#x} {}: control {:#x} [{}], status {:#x} [{}], devtab {:#x}, efr {:#x}",
+            u.mmio_base,
+            when,
+            c,
+            ivrs::control_names(c),
+            st,
+            ivrs::status_names(st),
+            mmio64(u.mmio_base + ivrs::REG_DEVTAB),
+            mmio64(u.mmio_base + ivrs::REG_EXT_FEATURE)
+        );
+    }
+
+    /// Turns one IOMMU off and waits (bounded) for its engines to stop. No boot services, no allocation: also runs
+    /// after exit_boot_services. A unit that reads all ones is not there and is left alone.
+    unsafe fn iommu_off(base: u64) {
+        let control = mmio64(base + ivrs::REG_CONTROL);
+        if control == u64::MAX {
+            return;
+        }
+        for v in ivrs::disable_steps(control) {
+            core::ptr::write_volatile((base + ivrs::REG_CONTROL) as *mut u64, v);
+            for _ in 0..100_000 {
+                // the log and command engines take a moment to drain; each status read is about a microsecond
+                if v & ivrs::CTRL_IOMMU_EN != 0 || mmio64(base + ivrs::REG_STATUS) & ivrs::STATUS_RUNNING == 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
     }
 
     // the first ACPI table with this signature, through the 2.0 root pointer in the uefi configuration table
@@ -1147,6 +1187,7 @@ mod uefi_app {
     /// skipped from then on until the file is deleted.
     const GUARD_USBMAP: &uefi::CStr16 = cstr16!("\\anathema\\guard-usbmap");
     const GUARD_USBHANDOFF: &uefi::CStr16 = cstr16!("\\anathema\\guard-usbhandoff");
+    const GUARD_IOMMU: &uefi::CStr16 = cstr16!("\\anathema\\guard-iommu");
 
     /// The ESP without owning it: `run` holds the exclusive file system protocol, a panic must still reach the disk
     fn esp_fs_shared() -> Option<FileSystem> {
@@ -2146,6 +2187,40 @@ mod uefi_app {
             }
             Err(_) => {}
         }
+        // AMD IOMMU. Firmware with pre-boot DMA protection leaves it on, and macos has no driver that would take it
+        // over. Read only, unless \anathema\no-iommu exists. A machine without IVRS skips all of it.
+        let no_iommu = fs.read(cstr16!("\\anathema\\no-iommu")).is_ok();
+        let mut iommus: Vec<Iommu> = Vec::new();
+        if let Some(v) = acpi_find(b"IVRS").and_then(ivrs::parse) {
+            let _ = writeln!(
+                hw,
+                "iommu: IVRS ivinfo {:#x} (pre-boot dma remap {}), {} unit(s)",
+                v.ivinfo,
+                v.preboot_dma_remap(),
+                v.iommus.len()
+            );
+            if fs.read(GUARD_IOMMU).is_ok() {
+                hw.push_str("iommu: \\anathema\\guard-iommu exists (an earlier boot died reading the registers), skipped\n");
+            } else {
+                crumb(&mut fs, "7a reading iommu registers");
+                let _ = fs.write(GUARD_IOMMU, b"the iommu registers were being read when this file was written\n");
+                for u in &v.iommus {
+                    let _ = writeln!(
+                        hw,
+                        "iommu {:#x}: ivhd type {:#x} flags {:#x} device {:#x} segment {}",
+                        u.mmio_base, u.kind, u.flags, u.device_id, u.segment
+                    );
+                    unsafe { iommu_log(&mut hw, "before", u) };
+                }
+                let _ = fs.remove_file(GUARD_IOMMU);
+                iommus = v.iommus;
+                hw.push_str(if no_iommu {
+                    "iommu: \\anathema\\no-iommu exists, turning off before exit_boot_services. IVRS stays in ACPI (macos has no amd-vi driver and does not read it)\n"
+                } else {
+                    "iommu: left as the firmware set it (\\anathema\\no-iommu turns it off)\n"
+                });
+            }
+        }
         hw.push_str(&xhci_note);
         hw.push_str(&acpi_note);
         hw.push_str(&nosmt_note);
@@ -2169,6 +2244,22 @@ mod uefi_app {
         }
         println!("leaving boot services (pausing 4 s)");
         boot::stall(4_000_000);
+        // as late as possible: everything before this ran with the firmware's own setup
+        if no_iommu && !iommus.is_empty() {
+            crumb(&mut fs, "8a turning the iommu off");
+            let mut after = String::from(blog.as_str());
+            for u in &iommus {
+                unsafe {
+                    iommu_off(u.mmio_base);
+                    iommu_log(&mut after, "after disable", u);
+                }
+            }
+            let _ = fs.write(cstr16!("\\anathema\\boot.log"), after.as_bytes());
+            if test_boot {
+                let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), after.as_bytes());
+            }
+            crumb(&mut fs, "8b iommu off, boot.log updated");
+        }
         crumb(&mut fs, "9 calling exit_boot_services");
         com1("anathema-xboot: exiting boot services\n");
 
@@ -2182,6 +2273,19 @@ mod uefi_app {
         );
         let mmap = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
         probe(1);
+        // a firmware exit_boot_services hook may turn dma protection back on: check again, red band if it did
+        if no_iommu {
+            for u in &iommus {
+                unsafe {
+                    let c = mmio64(u.mmio_base + ivrs::REG_CONTROL);
+                    if c != u64::MAX && c & ivrs::CTRL_IOMMU_EN != 0 {
+                        iommu_off(u.mmio_base);
+                        paint_band(4, 0x00ff_0000);
+                        com1("anathema-xboot: the firmware turned the iommu back on at exit_boot_services, turned off again\n");
+                    }
+                }
+            }
+        }
         let raw = mmap.buffer();
         let meta = mmap.meta();
         let mut phys: u64 = 0;
