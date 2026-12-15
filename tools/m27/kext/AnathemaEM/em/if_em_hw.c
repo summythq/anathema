@@ -37,14 +37,13 @@
  */
 
 /*
- * AnathemaEM: OpenBSD's kernel headers replaced by the macOS shim in if_em.h;
- * everything below this block is OpenBSD's file as it is.
+ * AnathemaEM: OpenBSD's kernel headers replaced by the macOS shim in if_em.h
+ * (which also has the RTL8211 register numbers OpenBSD takes from
+ * dev/mii/rgephyreg.h); everything below this block is OpenBSD's file as it is.
  */
 #include "if_em.h"
 #include "if_em_hw.h"
 #include "if_em_soc.h"
-
-#include "rgephyreg.h"
 
 #define STATIC
 

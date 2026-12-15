@@ -86,6 +86,24 @@ typedef uint64_t	bus_addr_t;
 #define ETHER_MAX_LEN		1518
 #define ETHERTYPE_VLAN		0x8100
 
+/*
+ * The RTL8211 PHY registers the shared code uses for the EP80579 (not a part
+ * AnathemaEM matches), as OpenBSD's dev/mii/rgephyreg.h numbers them; that
+ * header itself is not carried here.
+ */
+#define RGEPHY_CR		0x10	/* PHY specific control */
+#define RGEPHY_CR_ASSERT_CRS	0x0800
+#define RGEPHY_CR_MDI_MASK	0x0060
+#define RGEPHY_SR		0x11	/* PHY specific status */
+#define RGEPHY_LC		0x18	/* LED control */
+#define RGEPHY_LC_RX		0x0002
+#define RGEPHY_LC_DUPLEX	0x0004
+#define RGEPHY_LC_LINK		0x0008
+#define RGEPHY_LC_P2		0x1A	/* LED control, page 2 */
+#define RGEPHY_LC_PULSE_42MS	0x2000
+#define RGEPHY_PS		0x1F	/* page select */
+#define RGEPHY_PS_PAGE_2	0x0002
+
 /* ---- OpenBSD: if_em.h */
 
 #define FALSE			0
