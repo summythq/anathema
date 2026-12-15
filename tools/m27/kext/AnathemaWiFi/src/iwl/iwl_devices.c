@@ -34,6 +34,15 @@ static const struct iwl_pci_dev iwl_pci_devs[] = {
 	{ 0x7a70, IWL_GEN3, 1, IWL_LTR_DELAY_2500US, 1, 0, 77, 12000, IWL_DEV_IMR },
 	{ 0x7e40, IWL_GEN3, 1, IWL_LTR_DELAY_NONE,   0, 0, 89, 0, IWL_DEV_MLD },
 	{ 0x2729, IWL_GEN3, 1, IWL_LTR_DELAY_NONE,   0, 0, 89, 0, IWL_DEV_MLD },
+	/* the 9000 family (cfg/9000.c, all that pcie/drv.c lists): the 9260 card, and the CNVi of Cannon/Whiskey/Coffee
+	 * Lake (9df0, a370) and Gemini Lake (30dc, 31dc) with a 9560, 9462 or 9461 radio module */
+	{ 0x2526, IWL_GEN1, 0, IWL_LTR_DELAY_NONE,   0, 0, 46, 0, 0 },
+	{ 0x271b, IWL_GEN1, 0, IWL_LTR_DELAY_NONE,   0, 0, 46, 0, 0 },
+	{ 0x271c, IWL_GEN1, 0, IWL_LTR_DELAY_NONE,   0, 0, 46, 0, 0 },
+	{ 0x30dc, IWL_GEN1, 1, IWL_LTR_DELAY_NONE,   0, 0, 46, 2820, 0 },
+	{ 0x31dc, IWL_GEN1, 1, IWL_LTR_DELAY_NONE,   0, 0, 46, 670, 0 },
+	{ 0x9df0, IWL_GEN1, 1, IWL_LTR_DELAY_NONE,   0, 0, 46, 650, 0 },
+	{ 0xa370, IWL_GEN1, 1, IWL_LTR_DELAY_NONE,   0, 0, 46, 650, 0 },
 };
 
 const struct iwl_pci_dev *iwl_pci_lookup(uint16_t device)
@@ -62,6 +71,18 @@ static size_t fwname_pre(const struct iwl_pci_dev *d, uint32_t hw_rev, uint32_t 
 	if (!d || !buf || len < 48)
 		return 0;
 	step[0] = (char)('a' + IWL_HW_REV_STEP(hw_rev));
+	if (d->gen == IWL_GEN1) {
+		/* one file per MAC, whatever its step; iwlwifi refuses steps other than B and C, and these firmware files
+		 * are for the JF radio only */
+		uint32_t rf = IWL_HW_RFID_TYPE(hw_rf_id), st = IWL_HW_REV_STEP(hw_rev);
+		if ((st != 1 && st != 2) || (rf != IWL_RF_TYPE_JF1 && rf != IWL_RF_TYPE_JF2) || d->ucode_api != 46)
+			return 0;
+		switch (IWL_HW_REV_TYPE(hw_rev)) {
+		case IWL_MAC_TYPE_TH: return put(buf, len, 0, "iwlwifi-9260-th-b0-jf-b0");
+		case IWL_MAC_TYPE_PU: return put(buf, len, 0, "iwlwifi-9000-pu-b0-jf-b0");
+		}
+		return 0;
+	}
 	switch (IWL_HW_REV_TYPE(hw_rev)) {
 	case IWL_MAC_TYPE_CC:
 		/* discrete, the radio is fixed: no RF part in the name */
@@ -159,8 +180,19 @@ const char *iwl_dev_name(uint16_t device, uint16_t subdevice, uint32_t hw_rf_id)
 		return "Killer Wi-Fi 6 AX1650s";
 	if (subdevice == 0x1652)
 		return "Killer Wi-Fi 6 AX1650i";
+	if (subdevice == 0x1550)
+		return "Killer Wireless-AC 1550";
+	if (subdevice == 0x1551)
+		return "Killer Wireless-AC 1550s";
+	if (subdevice == 0x1552)
+		return "Killer Wireless-AC 1550i";
 	if (device == 0x2723)
 		return "Intel Wi-Fi 6 AX200";
+	if (rf == IWL_RF_TYPE_JF2)
+		return IWL_SUBDEVICE_RF_ID(subdevice) == IWL_RF_ID_JF ? "Intel Wireless-AC 9560" : "Intel Wireless-AC 9260";
+	if (rf == IWL_RF_TYPE_JF1)
+		return IWL_SUBDEVICE_RF_ID(subdevice) == IWL_RF_ID_JF1_DIV ? "Intel Wireless-AC 9462" :
+		    "Intel Wireless-AC 9461";
 	if (rf == IWL_RF_TYPE_GF) {
 		switch (subdevice) {
 		case 0x1671: return "Killer Wi-Fi 6E AX1675s";

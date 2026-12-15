@@ -27,6 +27,9 @@ NAMES = [
     "iwlwifi-so-a0-hr-b0-77.ucode",
     "iwlwifi-ma-b0-gf-a0-89.ucode",
     "iwlwifi-ma-b0-gf-a0.pnvm",
+    # 9000 family (gen1): the 9260 card; the CNVi 9560/9462/9461
+    "iwlwifi-9260-th-b0-jf-b0-46.ucode",
+    "iwlwifi-9000-pu-b0-jf-b0-46.ucode",
 ]
 
 

@@ -45,6 +45,7 @@
 #include "rx_frame.h"
 #include "gen3/iwl_gen3.h"
 #include "gen3/iwl_mld.h"
+#include "amrr.h"
 #include "../wpa/wpa.h"
 #include "../wpa/ccmp_replay.h"
 
@@ -3318,6 +3319,8 @@ void IwlBackend::getStats(WiFiStats *s) const
 	*s = stats;
 }
 
+#include "gen1/IwlGen1.inc"
+
 } /* namespace */
 
 anxwifi::WiFiBackend *anxwifi_intel_create(IOService *owner, void *pciv, anxwifi::WiFiBackendClient *client)
@@ -3331,12 +3334,13 @@ anxwifi::WiFiBackend *anxwifi_intel_create(IOService *owner, void *pciv, anxwifi
 		IOLog("AnathemaWiFi: 8086:%04x is not supported by the Intel backend\n", id);
 		return nullptr;
 	}
-	if (d->gen != IWL_GEN2 && d->gen != IWL_GEN3) {
+	if (d->gen != IWL_GEN1 && d->gen != IWL_GEN2 && d->gen != IWL_GEN3) {
 		/* other transport generations have their own backends; none is wired here */
 		IOLog("AnathemaWiFi: 8086:%04x needs the gen%u transport, not in this backend\n", id, d->gen);
 		return nullptr;
 	}
-	IwlBackend *b = new IwlBackend(owner, pci, client, d);
+	IwlBackend *b = d->gen == IWL_GEN1 ? new IwlGen1Backend(owner, pci, client, d) :
+	    new IwlBackend(owner, pci, client, d);
 	if (!b)
 		return nullptr;
 	if (!b->attach()) {

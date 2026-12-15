@@ -107,6 +107,24 @@ int main(void)
 	name(0xa0f0, 0x1651, 0x10a100, "Killer Wi-Fi 6 AX1650s");
 	name(0x4df0, 0x0244, 0x10c100, "Intel Wi-Fi 6 AX101");
 	name(0x06f0, 0x0274, 0x10a100, "Intel Wi-Fi 6 AX203");
+	static const uint16_t g1[] = { 0x2526, 0x271b, 0x271c, 0x30dc, 0x31dc, 0x9df0, 0xa370 };
+	for (unsigned i = 0; i < sizeof g1 / sizeof g1[0]; i++) {
+		const struct iwl_pci_dev *d = iwl_pci_lookup(g1[i]);
+		if (!d || d->gen != IWL_GEN1 || d->integrated != (i > 2) || !d->xtal_latency != (i <= 2)) {
+			printf("FAIL table %04x\n", g1[i]);
+			fails++;
+		}
+		fw(g1[i], 0x321, 0x105110, "iwlwifi-9260-th-b0-jf-b0-46.ucode");
+		fw(g1[i], 0x312, 0x105110, "iwlwifi-9000-pu-b0-jf-b0-46.ucode");
+		fw(g1[i], 0x312, 0x108110, "iwlwifi-9000-pu-b0-jf-b0-46.ucode");
+		fw(g1[i], 0x310, 0x105110, NULL);                               /* A step: iwlwifi refuses it */
+		fw(g1[i], 0x312, 0x10a100, NULL);                               /* HR radio: no such firmware */
+	}
+	name(0x2526, 0x0014, 0x105110, "Intel Wireless-AC 9260");
+	name(0x9df0, 0x0034, 0x105110, "Intel Wireless-AC 9560");
+	name(0x9df0, 0x00a4, 0x108110, "Intel Wireless-AC 9462");
+	name(0x31dc, 0x0064, 0x108110, "Intel Wireless-AC 9461");
+	name(0xa370, 0x1552, 0x105110, "Killer Wireless-AC 1550i");
 	printf("%s: device table and firmware names\n", fails ? "FAILED" : "ok");
 	return fails != 0;
 }
