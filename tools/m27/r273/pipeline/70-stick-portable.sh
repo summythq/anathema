@@ -278,13 +278,14 @@ if [ "${M27_NET_BGE:-${M27_NET:-0}}" = 1 ]; then
   log "AnathemaBGE ($KEXT_BUILD build)"; kext_build AnathemaBGE
   NET_ROOTS="${NET_ROOTS/ com.apple.iokit.AppleBCM5701Ethernet/} net.summyt.anathema.bge"
 fi
-# M27_NET_AQ=1 (needs M27_NET=1): AnathemaAQ, an Aquantia Atlantic driver (AQC100-112, and the AQ2 AQC113 family) ported from
-# OpenBSD's aq(4), built here with kextld. It outbids Apple's AppleEthernetAquantiaAqtion, which M27_NET roots but which
-# needs an IOMapper (VT-d) that this platform does not have (see the kext's README). Tested only on QEMU's model.
-if [ "${M27_NET_AQ:-0}" = 1 ]; then
+# AnathemaAQ, an Aquantia Atlantic driver (AQC100-112, and the AQ2 AQC113 family) ported from OpenBSD's aq(4), built here
+# with kextld. On every M27_NET=1 stick, in place of Apple's AppleEthernetAquantiaAqtion: that one needs an IOMapper
+# (VT-d), which this platform does not have, and corrupts traffic without it (see the kext's README). M27_NET_AQ=0
+# puts Apple's back, for testing it. Tested only on QEMU's model.
+if [ "${M27_NET_AQ:-${M27_NET:-0}}" = 1 ]; then
   [ "${M27_NET:-0}" = 1 ] || die "M27_NET_AQ needs M27_NET=1 (AnathemaAQ sits on IONetworkingFamily)"
   log "AnathemaAQ ($KEXT_BUILD build)"; kext_build AnathemaAQ
-  NET_ROOTS="$NET_ROOTS net.summyt.anathema.aq"
+  NET_ROOTS="${NET_ROOTS/ com.apple.driver.AppleEthernetAquantiaAqtion/} net.summyt.anathema.aq"
 fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real

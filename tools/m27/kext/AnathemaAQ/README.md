@@ -34,6 +34,6 @@ Its AQC113 class (`AppleEthernetAquantiaAqtion113`, matching 1d6a:00c0/04c0/94c0
 model as a black box: it attaches and reports a 10G link, but gets no DHCP lease; it lays its TX buffers out the same
 way (base + 2 KiB x k) and leaves receive filter state to the firmware that the model does not know. Not pursued.
 
-Built by the stick with `M27_NET_AQ=1` (needs `M27_NET=1`). Tested only on QEMU's emulated AQC107 and AQC113 family
+On every `M27_NET=1` stick, in place of Apple's driver (`M27_NET_AQ=0` puts Apple's back, for testing it). Tested only on QEMU's emulated AQC107 and AQC113 family
 (Anthem's `nic=aqc107`, with `qemu_args="-global aqc107.device-id=0x04c0"` and the other AQ2 ids for the AQ2), no real
 card yet. The AQC113 development id 0x00c0 (Linux and Apple match it, OpenBSD does not) is left out, as in OpenBSD.
