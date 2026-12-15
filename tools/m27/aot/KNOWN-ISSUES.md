@@ -1,0 +1,80 @@
+# Known problems of m27aot
+
+The one list of what the recompiler gets wrong or can't do. Started 2026-12-15 from PROGRESS.md, the handoffs, open pull
+requests and the hub.
+
+**Keeping it true**
+- Found something? Add a row, even without a cause. Say what was seen and where.
+- Fixed? Move the row to "Fixed" with the commit or pull request and the test, once it is on `main`.
+- A crash of a recompiled program belongs here until its cause is known to be elsewhere.
+- "Likely" means read from a crash report, not proven.
+
+## Open
+
+### Cause known
+
+| Id | What goes wrong | Seen in | State |
+|---|---|---|---|
+| A1 | Functions of 4 bytes (a single `b`) in long runs get no jump to their translation. An address the code computes itself (`adr`, `adrp`+`add`, closures for Combine or SwiftUI) then runs the arm64 bytes: SIGILL | NotificationCenter, searchpartyuseragent at login. 97 of the 1,008 programs have such functions, 21,225 in all | being fixed, `agent/aot-gaps` |
+| A2 | `aot_enter` returned with `ret 8` to callers that were not async, so the caller's stack moved by 8 | SwiftUI `.confirmationDialog`, Anathema.app | fixed in #151, not merged. Left over: plain functions whose only exits are jumps through a register |
+| A3 | By-value structs and `bool` results without a bridge entry, so every later argument is one register off: `CAColorMatrixConcat`, `SLSTransactionSet{SpaceTransform, WindowTransform, WindowTransform3D, WindowLockedBoundsAtPlace}`, `proc_signal_delegate`, `proc_terminate_delegate`, `sandbox_check_by_reference`, `sandbox_check_by_uniqueid`, `TCCCreateIndirectObjectIdentityFromAuditToken`, `CPCopyBundleIdentifierAndTeamFromAuditToken` | used by Dock, WindowManager, Control Center, NotificationCenter, launchd | fixed in #77, which conflicts with `main` since #119. **Has to be brought over** |
+| A4 | Function pointer caches in the runtime are published without release/acquire, so a second thread can see them half set | by reading only | fixed in #77, as above |
+| A5 | Classic `LC_DYLD_INFO` binding: `__stub_helper`, lazy pointers, rebase and bind opcodes | Anathema's Rust helper, "Automator Application Stub" | being worked on, `agent/aot-gaps` |
+| A6 | NEON `sqdmulh` by element is not translated. The rest of the "by element" group is to be checked | serde_json's float formatting. None of Apple's 1,008 programs reports an unsupported instruction | being worked on, `agent/aot-gaps` |
+| A7 | Instructions translated as traps: 2 load/store forms, SVE and SME, `mrs`/`msr` | `afscexpand` (left out of the image), `DumpPanicRecoveryOS`, Rosetta's `runtime` | nobody; nothing needs them at boot |
+| A8 | Arguments narrower than 8 bytes beyond the eighth register, in the arm64 packed layout, outside the calls in the tables | none known | open since #151 |
+
+### Likely cause
+
+| Id | Seen | Likely |
+|---|---|---|
+| B1 | icdd, signal 11 in `_LSGetVersionFromString` | a struct returned by value without a bridge entry |
+| B2 | rapportd, signal 11 in CoreUtils' `NSErrorV` | a `va_list` that isn't converted (a private function) |
+| B3 | storeuid, signal 11 in `-[SSLogManager logLevel:inFunction:inFile:atLine:withFormat:]` | a private variadic method missing from the table |
+| B4 | Finder crashes when it goes to Documents | libc++ `std::regex` together with `aot_cxx.cpp`; a small test program shows the same crash |
+
+### No cause yet
+
+| Id | Seen |
+|---|---|
+| C1 | Control Center crashes when one of its menus opens, Sound included |
+| C2 | sharingd, signal 11, a jump to address 0 |
+| C3 | CoreLocationAgent and corespotlightd, signal 6, an uncaught Objective-C exception |
+| C4 | modelmanagerd, mds (rarely), BackgroundShortcutRunner, and widgets (world clock, weather, shortcuts) |
+
+C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was not: the loader refused an entitlement.
+
+### Can't be solved by translating
+
+| Id | What |
+|---|---|
+| D1 | Symbols the x86_64 shared cache doesn't have. `importcheck` makes those imports weak (about 90 in 22 programs); a call to one is a jump to 0. Programs that can't live with it are switched off in m27-apply (centaurid) |
+| D2 | A translated program has no valid signature of Apple's. `usr/bin/shortcuts` asks to be a platform binary, `SMAppService.register` gives -67056 (cause being looked into), saved keychain items of some programs can't be read back |
+| D3 | After rebuilding a single program `importcheck` has to run on it again, or it won't start |
+
+## Kinds of bugs to think of first
+
+1. **Calls into x86_64 libraries.** Variadic functions and `va_list`, structs by value, narrow results (`bool`), packed stack
+   arguments, extra registers (x8, x20, x19). A missing table entry means a plain call with wrong arguments and no warning.
+   `byvalue_candidates.tsv` in #77 lists 230 imports to look at.
+2. **Addresses.** Code that computes, signs or compares addresses of functions; fixed arm64 addresses (the comm page).
+3. **Exceptions and unwinding** where translated code meets x86_64 code.
+4. **Mach-O details** dyld checks.
+
+Tables are the weak spot: what isn't in them fails silently. Whatever makes the translator notice by itself is worth
+more than another entry.
+
+## Fixed
+
+| What | Where | Test |
+|---|---|---|
+| C++ and Objective-C exceptions ended the process | #119 | `eh_test.mm` |
+| `va_list` for all 119 SDK functions that take one | #119 | `valist_test.c`, `simple_valist_test.c` |
+| by-value structs for mds (`SIOpenIndex`, `SIUserCtxCreate`, `MDPlist*`), TCC, `sandbox_check*` | #119 | `sandbox_check_test.c` |
+| `audit_token_t` by value, 16 private functions | `main` | |
+| `bool` results read as a whole register | #81 | `narrow_ret_test.c` |
+| private variadic Objective-C methods with a C format | #81 | `variadic_private_test.m` |
+| indirect results of C++ functions (x8) | `main` | `cxx_sret_test.cpp` |
+| register-argument entry points of libobjc and libswiftCore | `main` | `regarg_test.m`, `regarg_swift_test.swift` |
+| comm page reads, `mach_vm_map`'s packed arguments, lazy loading, saturating shifts | `main` | `commpage_test.c`, `mach_vm_map_test.c`, `lazy_load_test.c`, `satshift_test.c` |
+| crash reports could crash themselves | #82, #119 | |
