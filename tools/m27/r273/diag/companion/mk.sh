@@ -2,16 +2,21 @@
 # On the QEMU host, in $DEBDIR: make NAME.* (a writable overlay of BASE's target, a writable copy of its stick, and
 # NAME.inst.img for `vm.sh inst NAME`) holding $DEBDIR/$COMP.companion.tar (45-companion.sh) plus the comptest probe.
 #   mk.sh NAME COMP [BASE=full4]
-# BASE.target.qcow2 is only ever read. Delete NAME.* when done.
+# BASE.target.qcow2 is only ever read. KEEP=1: see below. Delete NAME.* when done.
 set -euo pipefail
 N=$1; COMP=$2; BASE=${3:-full4}
 H=$(cd "$(dirname "$0")" && pwd)
 cd "${DEBDIR:-/mnt/MediaLibrary/m27pipe}"
 [ -f "$COMP.companion.tar" ] || { echo "no $COMP.companion.tar (run 45-companion.sh)"; exit 1; }
 S=$(mktemp -d); trap 'rm -rf "$S"' EXIT
-rm -f "$N.target.qcow2" "$N.inst.img" "$N.vars.fd" "$N.stick.img"
-qemu-img create -q -f qcow2 -b "$BASE.target.qcow2" -F qcow2 "$N.target.qcow2"
-cp "$BASE.stick.img" "$N.stick.img"
+# KEEP=1 lays the files over NAME's existing target and stick (a booted overlay boots much faster the second time)
+if [ "${KEEP:-}" = 1 ] && [ -f "$N.target.qcow2" ]; then
+	rm -f "$N.inst.img"
+else
+	rm -f "$N.target.qcow2" "$N.inst.img" "$N.vars.fd" "$N.stick.img"
+	qemu-img create -q -f qcow2 -b "$BASE.target.qcow2" -F qcow2 "$N.target.qcow2"
+	cp "$BASE.stick.img" "$N.stick.img"
+fi
 mkdir -p "$S/root/usr/local/bin" "$S/root/Library/LaunchDaemons"
 cp "$H/comptest.sh" "$S/root/usr/local/bin/"; cp "$H/com.anathema.comptest.plist" "$S/root/Library/LaunchDaemons/"
 # the companion tar first (owners and modes from 45), then the probe on top
