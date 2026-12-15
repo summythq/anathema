@@ -1030,6 +1030,8 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
             macho::LC_SEGMENT_64
             | macho::LC_DYLD_CHAINED_FIXUPS
             | macho::LC_DYLD_EXPORTS_TRIE
+            | macho::LC_DYLD_INFO
+            | macho::LC_DYLD_INFO_ONLY
             | macho::LC_SYMTAB
             | macho::LC_DYSYMTAB
             | macho::LC_FUNCTION_STARTS

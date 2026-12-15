@@ -384,6 +384,14 @@ impl Program {
                         };
                         set(&mut r, rt, v)
                     }
+                    // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
+                    Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
+                        let v = match m.fixups.get(&((a as i64 + off) as u64)) {
+                            Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
+                            _ => V::Unk,
+                        };
+                        set(&mut r, rt, v)
+                    }
                     Insn::Ld { size, sext, rt, rn, addr: Addr::Reg { rm: _, ext: _, amt } } if size <= 2 && amt == size => {
                         let v = match get(&r, rn) {
                             V::Const(c) => V::Ent { tab: c, lg: size, signed: sext != 0 },
