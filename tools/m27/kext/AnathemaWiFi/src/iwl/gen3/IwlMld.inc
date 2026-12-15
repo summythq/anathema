@@ -37,14 +37,19 @@ int IwlBackend::mldLinkConfig(uint32_t action, uint32_t changes, bool active)
 	if (action == FW_CTXT_ACTION_MODIFY) {
 		l.modify_mask = changes;
 		l.active = active;
-		l.cck_rates = cur.r.channel > 14 ? 0 : 0xf;
-		l.ofdm_rates = 0xff;
-		l.short_slot = (cur.r.capability & 0x0400) ? 1 : 0;
+		/* what the access point's beacon asks for (iwl_mvm_link_changed); always the whole command, modify_mask says
+		 * which parts the firmware takes */
+		const anx_bss_params &bp = bssTold;
+		l.cck_rates = bp.ackCck;
+		l.ofdm_rates = bp.ackOfdm;
+		l.cck_short_preamble = bp.shortPreamble;
+		l.short_slot = bp.shortSlot;
+		l.protection_flags = bp.erpProtect ? LINK_PROT_FLG_TGG_PROTECT : 0;
 		for (int i = 0; i < 4; i++) {
 			l.ac[i].cw_min = 15; l.ac[i].cw_max = 1023; l.ac[i].aifsn = 2; l.ac[i].fifos_mask = acFifoMask(i);
 		}
-		l.bi = cur.r.beaconInterval;
-		l.dtim_interval = cur.r.beaconInterval;
+		l.bi = cur.r.beaconInterval ? cur.r.beaconInterval : 100;
+		l.dtim_interval = l.bi * bp.dtimPeriod;
 	}
 	return sendCmd(WIDE_ID(MAC_CONF_GROUP, LINK_CONFIG_CMD), 2, &l, sizeof l);
 }
