@@ -19,6 +19,7 @@
 /*
  * Copyright (c) 2018-2019 The Linux Foundation.
  * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without

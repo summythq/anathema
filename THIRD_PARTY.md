@@ -72,8 +72,12 @@ file with its own header kept. The first commit of each is OpenBSD's text unmodi
   `ieee80211_node.h` and `ieee80211_crypto.h` that the driver uses (BSD-2-Clause and ISC, the notices are in it), and
   `qwx_xnu.c` (ours) follows the start, stop and key sequences of `qwx.c` (ISC).
 
-BSD-3-Clause-Clear is BSD-3-Clause with an explicit statement that no patent licence is granted. Nothing was taken
-from Linux directly.
+- After Linux 7.3.8's ath11k (`drivers/net/wireless/ath/ath11k`, BSD-3-Clause-Clear, Copyright (c) 2018-2019 The Linux Foundation and (c) Qualcomm
+  Technologies, Inc. and/or its subsidiaries): the board
+  data variant and country from SMBIOS (`core.c`) in `qwx.c`; the country, channel list and channel switch sequences
+  (`reg.c`, `mac.c`) in `qwx_xnu.c`.
+
+BSD-3-Clause-Clear is BSD-3-Clause with an explicit statement that no patent licence is granted.
 
 Qualcomm's firmware (`ath11k/WCN6855/hw2.0` and `ath11k/QCA6390/hw2.0` in linux-firmware 20261124) is not in this
 repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or stick that is handed out must carry

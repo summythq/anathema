@@ -7,6 +7,10 @@
  * Parts follow OpenBSD sys/dev/ic/qwx.c 1.153, which is
  * Copyright 2023 Stefan Sperling <stsp@openbsd.org>
  *
+ * The order of commands for a country, its channel list and a channel switch is that of Linux's ath11k (reg.c, mac.c),
+ * Copyright (c) 2018-2019 The Linux Foundation, Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries,
+ * SPDX-License-Identifier: BSD-3-Clause-Clear (the terms are at the top of qwx.c).
+ *
  * Permission to use, copy, modify, and distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
  * copyright notice and this permission notice appear in all copies.
