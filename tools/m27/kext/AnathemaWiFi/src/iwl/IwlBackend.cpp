@@ -1852,7 +1852,7 @@ int IwlBackend::doJoin(const WiFiJoinParams &p)
 		}
 		read_random(wpa.snonce, sizeof wpa.snonce);
 		anx_wpa_default_ie(&wpa);
-		anx_wpa_reset(&wpa, cur.r.bssid);
+		anx_wpa_reset(&wpa, cur.r.bssid, cur.ies, cur.r.iesLen);
 	}
 	LOG("joining \"%.*s\" %02x:%02x:%02x:%02x:%02x:%02x on channel %u (%s)", cur.r.ssidLen, (const char *)cur.r.ssid,
 	    cur.r.bssid[0], cur.r.bssid[1], cur.r.bssid[2], cur.r.bssid[3], cur.r.bssid[4], cur.r.bssid[5], cur.r.channel,
@@ -2013,6 +2013,11 @@ int IwlBackend::doJoin(const WiFiJoinParams &p)
 			doDisconnect(15 /* 4-way handshake timeout */, true);
 			return kWiFiErrAuth;
 		}
+		if (ev & ANX_WPA_EV_BAD_IE) {
+			LOG("4-way handshake: message 3 does not repeat the RSN element of the AP's beacon: refused");
+			doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
+			return kWiFiErrAuth;
+		}
 		if (ev & ANX_WPA_EV_SEND)
 			sendEapol(out, outLen);
 		if (ev & ANX_WPA_EV_INSTALL_PTK) {
@@ -2116,15 +2121,20 @@ void IwlBackend::groupRekey()
 	inLen = eapolLen;
 	memcpy(in, eapolFrame, inLen);
 	IOLockUnlock(evLock);
-	/* key information (after the 4-byte 802.1X header and the descriptor type): pairwise without a MIC is message
-	 * 1 of a new 4-way handshake, a pairwise rekey. It needs a fresh SNonce (IEEE 802.11 12.7.6.2) */
-	uint16_t info = inLen >= 7 ? (uint16_t)(in[5] << 8 | in[6]) : 0;
-	if ((info & 0x0008) && !(info & 0x0100)) {
+	/* message 1 of a new 4-way handshake, a pairwise rekey, needs a fresh SNonce (IEEE 802.11 12.7.6.2) */
+	if (anx_wpa_wants_snonce(&wpa, in, inLen)) {
 		read_random(wpa.snonce, sizeof wpa.snonce);
 		LOG("pairwise rekey: message 1 from the AP");
 	}
 	int ev = anx_wpa_input(&wpa, in, inLen, out, &outLen);
 	LOG("EAPOL-Key from the AP while up (%zu bytes): events 0x%x", inLen, ev);
+	if (ev & ANX_WPA_EV_BAD_IE) {
+		LOG("message 3 does not repeat the RSN element of the AP's beacon: leaving");
+		doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
+		return;
+	}
+	if ((ev & ANX_WPA_EV_DONE) && !(ev & ANX_WPA_EV_INSTALL_PTK))
+		LOG("message 3 again: answered, the pairwise key stays as it is");
 	if (ev & ANX_WPA_EV_SEND)
 		sendEapol(out, outLen);
 	if (ev & ANX_WPA_EV_INSTALL_PTK) {

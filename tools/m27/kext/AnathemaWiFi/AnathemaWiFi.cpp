@@ -137,6 +137,8 @@ private:
 	uint32_t eapolHead = 0, eapolTail = 0;
 	volatile bool supReset = false;
 	uint8_t supAA[6] = {};
+	uint8_t supRsn[2 + 255];              /* that AP's RSN element, from the scan */
+	uint16_t supRsnLen = 0;
 	WiFiBackend *be = nullptr;
 	AnxWiFiClient client;
 	WiFiCapabilities caps{};
@@ -151,7 +153,7 @@ private:
 	uint64_t joinStarted = 0;
 	uint8_t txBuf[2048];
 	/* the networks seen (every scan result and beacon the backend reports), for net.anxwifi.scan */
-	struct Seen { WiFiScanResult r; uint64_t at; bool valid; };
+	struct Seen { WiFiScanResult r; uint64_t at; bool valid; uint8_t rsn[2 + 255]; uint16_t rsnLen; };
 	static constexpr int kMaxSeen = 32;
 	Seen seen[kMaxSeen] = {};
 	IOLock *seenLock = nullptr;
@@ -427,8 +429,19 @@ void AnathemaWiFi::linkChanged(uint32_t state, int reason)
 		/* a new key agreement with this AP: the supplicant starts over (on our work loop, before the next frame) */
 		WiFiLinkInfo li;
 		be->getLinkInfo(&li);
-		memcpy(supAA, li.bssid, 6);
+		uint8_t rsn[sizeof supRsn];
+		uint16_t rsnLen = 0;
+		IOLockLock(seenLock);
+		for (int i = 0; i < kMaxSeen; i++)
+			if (seen[i].valid && !memcmp(seen[i].r.bssid, li.bssid, 6)) {
+				rsnLen = seen[i].rsnLen;
+				memcpy(rsn, seen[i].rsn, rsnLen);
+			}
+		IOLockUnlock(seenLock);
 		IOLockLock(eapolLock);
+		memcpy(supAA, li.bssid, 6);
+		memcpy(supRsn, rsn, rsnLen);
+		supRsnLen = rsnLen;
 		eapolHead = eapolTail = 0;
 		supReset = true;
 		IOLockUnlock(eapolLock);
@@ -641,6 +654,13 @@ void AnathemaWiFi::scanResult(const WiFiScanResult &r)
 	seen[slot].r = r;
 	seen[slot].r.ies = nullptr;
 	seen[slot].r.iesLen = 0;
+	seen[slot].rsnLen = 0;
+	for (uint32_t i = 0; r.ies && i + 2 <= r.iesLen && i + 2 + r.ies[i + 1] <= r.iesLen; i += 2 + r.ies[i + 1])
+		if (r.ies[i] == 48) {
+			seen[slot].rsnLen = (uint16_t)(2 + r.ies[i + 1]);
+			memcpy(seen[slot].rsn, r.ies + i, seen[slot].rsnLen);
+			break;
+		}
 	seen[slot].at = now;
 	seen[slot].valid = true;
 	IOLockUnlock(seenLock);
@@ -810,7 +830,9 @@ void AnathemaWiFi::eapolTick(IOTimerEventSource *)
 		IOLockUnlock(eapolLock);
 		if (reset) {
 			read_random(sup.snonce, sizeof sup.snonce);
-			anx_wpa_reset(&sup, supAA);
+			IOLockLock(eapolLock);
+			anx_wpa_reset(&sup, supAA, supRsn, supRsnLen);
+			IOLockUnlock(eapolLock);
 		}
 		if (!have)
 			return;
@@ -820,6 +842,10 @@ void AnathemaWiFi::eapolTick(IOTimerEventSource *)
 		LOG("external supplicant: EAPOL-Key in (%u bytes), events 0x%x", f.len - 14, ev);
 		if (ev & ANX_WPA_EV_BAD_MIC)
 			LOG("external supplicant: bad MIC (wrong passphrase?)");
+		if (ev & ANX_WPA_EV_BAD_IE) {
+			LOG("external supplicant: message 3 does not repeat the RSN element of the AP's beacon: leaving");
+			be->disconnect(ANX_WPA_REASON_IE_DIFFERS);
+		}
 		if (ev & ANX_WPA_EV_SEND) {
 			memcpy(out, sup.aa, 6);
 			memcpy(out + 6, sup.spa, 6);
