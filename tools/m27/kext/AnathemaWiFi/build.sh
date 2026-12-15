@@ -27,6 +27,7 @@ for c in sha1 hmac aes key_wrap pkcs5_pbkdf2; do cc1 $SRC/crypto/$c.c c_$c; done
 cc1 $SRC/wpa/wpa.c wpa
 cc1 $SRC/iwl/fw.c fw
 cc1 $SRC/iwl/iwl_devices.c devices
+cc1 $SRC/iwl/bss_params.c bssparams
 cc1 $B/fw_blob.c fw_blob
 cxx1 $SRC/iwl/IwlBackend.cpp backend
 cxx1 AnathemaWiFi.cpp frontend
