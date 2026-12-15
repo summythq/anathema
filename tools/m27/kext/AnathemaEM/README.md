@@ -59,3 +59,41 @@ Built by the portable stick (`70-stick-portable.sh`) with `M27_NET=1`, in place 
 builds AnathemaGbE instead, never both, since they match the same cards. The Mac `70-stick.sh` still builds
 AnathemaGbE. Tested only in QEMU, no real card yet (below). The third-party AppleIGB (`M27_NET_3P`) matches the
 I210/I350/82576 IDs: do not build both.
+
+## Tested (QEMU models only, 2026-12-15)
+
+macOS 27.3 (26C5056a) headless guest, 3 GB, `-netdev user`. Each macOS run: the driver attaches (`AnathemaEM: <part>
+(8086:<id> ...), ..., MSI`), 1000baseT full duplex, DHCP 10.0.2.15, ping 5/5, a 32 MiB download and a 24 MiB upload
+with matching sha256, three `ifconfig en0 down/up` with the link back each time, the same traffic again, no panic, no
+guest errors from the model. "Reboot" adds a guest reboot after the first boot, the driver attaching again and the
+full list after it. Linux is the model checked against Linux's own e1000e/e1000 (probe, MSI or INTx, the same
+transfers, down/ups, no model warnings). Models: QEMU's `e1000`, `e1000e`, `igb`, and the I210/I350 and I219 models of
+[Anthem's QEMU](https://github.com/destinal/anthem-qemu) (`i219,device-id=...`; Tiger Point and later from its
+`wip/i219-new`).
+
+| Part | ID | Model options | Linux | macOS | Reboot |
+|---|---|---|---|---|---|
+| 82540EM | 100e | `e1000` | pass (INTx) | pass, legacy interrupt | pass |
+| 82574L | 10d3 | `e1000e` | pass | pass | pass |
+| 82577LM | 10ea | `i219,device-id=0x10ea` | pass | pass | pass |
+| 82577LC | 10eb | `...,me=off,smbus=on` (PHY in SMBus mode at boot) | not run | pass | not run |
+| 82578DM | 10ef | `i219,device-id=0x10ef` | pass | pass | pass |
+| 82578DC | 10f0 | `...,me=off,smbus=on` | not run | pass | not run |
+| 82579LM | 1502 | `i219,device-id=0x1502`; also `me=off,smbus=on` | pass | pass, both | pass |
+| 82579V | 1503 | `i219,device-id=0x1503` | not run | pass | not run |
+| I217-LM | 153a | `i219,device-id=0x153a` | pass | pass | pass |
+| I219-LM (Sunrise Point) | 156f | `i219,device-id=0x156f`; macOS with `x-flush-required=on` (ring flush asked for) | pass | pass | not run |
+| I219-LM (Cannon Point) | 15bb | `i219`; also `ulp=on` and `me=off,ulp=on` | pass | pass, all three | pass |
+| I219-LM (Tiger Point) | 15fb | `i219,device-id=0x15fb` | pass | pass | pass |
+| I219-LM (Alder Point) | 1a1e | `i219,device-id=0x1a1e` | pass | pass | not run |
+| I219-LM (Meteor Point) | 550a | `i219,device-id=0x550a` | pass | pass | not run |
+| I219-LM (Panther Point) | 57b3 | `i219,device-id=0x57b3`; also `me=off,ulp=on` | pass | pass, both | not run |
+| I210 | 1533 | `i210` | pass (igb, run for #141) | pass, MSI-X | pass |
+| I211 | 1539 | `i210,device-id=0x1539` | not run | pass, MSI-X | not run |
+| I350 | 1521 | `i210,device-id=0x1521` | not run | pass, MSI-X | not run |
+| 82576 | 10c9 | `igb` | not run | pass, MSI-X | not run |
+
+Also: the I219 (15bb) on macOS 27.3 build 26C62, reboot included; the 82540, 82574 and I219 (15bb) again on a QEMU build with the
+e1000 I/O BAR window and the e1000e FCS fix, Linux first. Without an ME and with the PHY in ULP at boot, one run
+power-cycled the PHY (LANPHYPC) 10 times; with the ME, never. With PHY revision 1 (the model's 82578) em(4)'s PHY
+workaround and `em_phy_reset` called each other until the stack ran out; that is the third marked fix above.
