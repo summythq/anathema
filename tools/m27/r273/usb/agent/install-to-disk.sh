@@ -263,6 +263,7 @@ else
       --exclude ./private/var/vm --exclude ./private/var/run --exclude ./private/tmp \
       --exclude ./private/var/folders --exclude ./Volumes --exclude ./dev \
       --exclude ./.fseventsd --exclude ./.Spotlight-V100 \
+      --exclude ./usr/local/bin/anathema-bootlog --exclude ./Library/LaunchDaemons/com.anathema.bootlog.plist \
       --exclude ./private/var/log/m27-install.log .
     echo $? >"$T/rc1"
   } | /usr/bin/tee "$T/cnt" | {

@@ -209,7 +209,7 @@ fn run() -> Result<bool> {
                             .map(|r| format!(", exit={r}"))
                             .unwrap_or_default();
                         println!(
-                            "      [{}] {:.1}s: xboot={}, kext_block={}, jumped={}, waiting_root={}, userspace={}, panic={}{}",
+                            "      [{}] {:.1}s: xboot={}, kext_block={}, jumped={}, waiting_root={}, userspace={}, early_boot_complete={}, init_exited={}, panic={}{}",
                             o.tag,
                             b.duration.as_secs_f64(),
                             b.milestones.xboot_started,
@@ -217,6 +217,8 @@ fn run() -> Result<bool> {
                             b.milestones.kernel_jumped,
                             b.milestones.waiting_for_root,
                             b.milestones.userspace_reached,
+                            b.milestones.launchd_early_boot_complete,
+                            b.milestones.init_exited,
                             b.milestones.kernel_panic,
                             extra
                         );

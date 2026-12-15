@@ -11,9 +11,124 @@ One failed boot is usually enough.
    You can switch the PC off after that.
 4. Attach `report.txt` to your issue.
 
-A hang without a panic does not restart the PC, and switching it off clears the RAM, so there is no report for it.
+A hang without a panic does not restart the PC, and switching it off clears the RAM used for this report.
+For hangs after userspace starts, a diagnostic build can also [save snapshots on the boot USB](#persistent-single-stick-logs).
 Take a photo of the screen instead (with `-v`, and without `serial=` on a PC that has no COM1 port, or the screen
 stops at `kdp_core zlib memory`).
+
+## Persistent single-stick logs
+
+The experimental 27.3 option saves loader checkpoints on the EFI partition and userspace snapshots
+on a dedicated partition on the same stick. A warm reset can also recover kernel checkpoints using
+`xreport`. A hard power cut between the end of firmware boot services and the first userspace save
+can still lose the kernel log. The EFI journal shows the last loader stage in that case.
+
+### Build the diagnostic image
+
+1. Put the Intel macOS executable from the CI artifact `intel-bootlog` at
+   `$WORK/prebuilt/anathema-bootlog`. CI builds it from `crates/anathema-bootlog` and signs it ad hoc.
+2. Export `M27_BOOTLOG=1` in the build shell before step 40 of the r273 pipeline. The build checks
+   `26C5056a` and adds ARM-only logger utilities to m27aot. Step 50 checks for Intel executable
+   slices in the staged translations or the 27.3 source. Rebuild the payload and target. Both
+   the host and guest apply paths install the daemon. A binary check cannot establish runtime compatibility.
+3. Keep that variable exported for `usb/make_stick.sh` (also used by `usb/build_stick.sh`).
+   Only the newly generated whole-disk image grows, to the next MiB boundary plus 65 MiB.
+   Check the final file size against the stick. The new partition holds 64 MiB, with room after it for the backup GPT.
+   Use the matching loader from the same CI run. The standalone ESP image has no extra partition.
+
+Leave the variable unset for ordinary builds. Existing sticks, including older diagnostic layouts, are not upgraded
+in place. The USB installer excludes the logger and its LaunchDaemon when copying the root to a target.
+
+### Windows beta1 diagnostic build
+
+Use the `windows-beta1-bootlog` PR artifact in a separate installer testing directory. Keep its
+`anathema-bridge.exe` and `bootlog-beta1.tar` together beside the original
+`anathema-beta1-linux-x86_64.tar.gz`. Set `$env:M27_BOOTLOG = '1'` in PowerShell **before** launching
+the installer that uses this bridge. Use the normal WSL2 probe and build flow. Clear the variable
+for a standard build. This option is specific to the diagnostic bridge.
+
+The bridge checks the original bundle and runtime, then verifies a separate SHA-256 for the add-on
+before extracting it into the temporary build directory. The add-on includes the current
+AnathemaACPIPlatform driver so Disk Arbitration can resolve disk bus paths. A diagnostic build uses a separate WSL
+`out-bootlog` cache and produces an image 64 MiB larger for the same APFS container. The Windows
+writer still checks the completed image size and both GPT copies. No completed stick is repartitioned.
+The [beta1 source changes](../tools/m27/r273/beta1) apply to isolated checkouts of core `8b13168`
+and bridge `ae201df` in CI. Recheck those changes when updating either pin.
+
+### Early boot recovery
+
+Both diagnostic builders add `xbootlog` and `xreport` under `\anathema` on the EFI partition.
+The latter enables the panic reset hooks described above. The loader flushes each stage to
+`early0.log`, `early1.log` or `early2.log` on that same filesystem. It reserves the previous boot's
+last valid file and alternates the other two. The journal stops before `ExitBootServices`.
+
+Copy the early files from the EFI partition into one folder and run the reader on that folder.
+It checks each file's CRC32 and prints the complete record with the highest save number.
+
+    anathema-bootlog recover-early saved-efi-logs
+
+The last line describes how far the loader got. It cannot confirm the kernel started.
+Use `report.txt` for warm-reset kernel checkpoints and the commands below for later userspace logs.
+
+### Recover before booting the diagnostic stick again
+
+After a freeze, return to the host OS first. Another diagnostic boot can overwrite both saves.
+The reader opens the source read-only. Use a **new output filename** for each export. On Windows, get
+`anathema-bootlog.exe` from the `windows-bootlog` artifact. In an elevated PowerShell window, identify
+the USB by its size and model and substitute its number for `N`.
+
+    Get-Disk | Where-Object BusType -eq USB | Select-Object Number,FriendlyName,Size
+    .\anathema-bootlog.exe recover-disk \\.\PhysicalDriveN > bootlog.txt
+
+For a captured whole-disk image or a copy of just the diagnostic partition, use the corresponding command
+from the repository root on any host with Rust.
+
+    cargo run --quiet -p anathema-bootlog -- recover-disk stick-after-test.img > bootlog.txt
+    cargo run --quiet -p anathema-bootlog -- recover partition.img > bootlog.txt
+
+The exported text is **private**. Kernel and system logs can contain identifiers, process names and paths.
+Review and redact it before sharing. The daemon never uploads the log.
+
+### What survives
+
+The daemon looks for a single APFS physical store backing the running root on an external USB disk.
+It requires a unique 64 MiB sibling of GPT type `6E766C6F-672D-616E-6174-68656D613031` and both
+`ANATHEMA-BOOTLOG-V1` markers. Missing disk metadata or markers stop writes.
+Every 15 seconds it attempts a snapshot of up to 512 KiB of recent kernel and unified logs, failed launchd
+jobs, uptime and busy processes. A missing source is reported in the snapshot. Console-only output may be absent.
+
+The two 32 MiB slots alternate. Each starts with a reserved 4 KiB marker. The next 4 KiB and the last 4 KiB
+hold matching little-endian sequence, byte count and CRC32 fields. The daemon syncs the body before writing
+the final stamp and syncs again afterwards. Recovery selects the highest complete sequence with a valid checksum.
+An interrupted write can lose the newest sample. Flash or controller failures can still damage both slots.
+
+### Export a whole stick without mounting the EFI partition
+
+Use `export-disk` to collect loader reports and the latest complete userspace save in one
+new folder. Standard sticks can supply EFI reports even if they have no diagnostic partition.
+Use a folder on the host with a name you haven't used before. The reader opens the source
+read-only, refuses an existing destination and never uploads anything.
+
+On Windows, get the `windows-bootlog` CI artifact. In an elevated PowerShell window, identify
+the stick by model and capacity. Replace `N` with its disk number. No drive letter is needed.
+
+    Get-Disk | Where-Object BusType -eq USB | Select-Object Number,FriendlyName,Size
+    .\anathema-bootlog.exe export-disk \\.\PhysicalDriveN .\boot-01
+
+For a whole-disk image, run the same reader without elevation from the repository root.
+
+    cargo run --quiet -p anathema-bootlog -- export-disk stick.img boot-01
+
+The reader only copies `boot.log`, `boot-try.log`, `report.txt`, `kernel-prev.log` and
+`early0.log` through `early2.log` when present in `\anathema`. It preserves the raw early
+files, including interrupted writes. `bootlog.txt` contains the newest verified userspace
+snapshot. Files can come from different boots. Check them for private information before sharing.
+
+This command expects a GPT disk with 512-byte logical sectors and at most one FAT32 EFI
+partition and one diagnostic partition. It rejects ambiguous or overlapping partitions.
+It skips unreadable EFI files and files larger than 4 MiB. A warning with a successful exit
+means it recovered a partial set. If nothing was recoverable it exits with an error and
+creates no folder. If writing fails, keep any files already saved and retry in a fresh folder.
 
 ## What the report contains
 

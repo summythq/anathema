@@ -1,5 +1,5 @@
 use anyhow::{bail, ensure, Context, Result};
-use hmac::Mac;
+use hmac::{KeyInit, Mac};
 use sha2::Digest;
 use std::io::{Read, Write};
 

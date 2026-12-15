@@ -205,6 +205,20 @@ fn drops_only_the_serial_boot_arg() {
 }
 
 #[test]
+fn gives_the_kernel_its_vm_lock_timeout_only_under_a_hypervisor() {
+    use anathema_xboot::boot_data::{with_vm_lock_timeout, VM_LOCK_TIMEOUT_US};
+    // 0.5 s << 6, what ml_init_lock_timeout gives itself when it sees the hypervisor bit
+    assert_eq!(VM_LOCK_TIMEOUT_US, 32_000_000);
+    assert_eq!(with_vm_lock_timeout("-v serial=3", true), "-v serial=3 slto_us=32000000");
+    assert_eq!(with_vm_lock_timeout("", true), "slto_us=32000000");
+    // real hardware: unchanged
+    assert_eq!(with_vm_lock_timeout("-v serial=3", false), "-v serial=3");
+    // a timeout already on the command line wins
+    assert_eq!(with_vm_lock_timeout("-v slto_us=1000", true), "-v slto_us=1000");
+    assert_eq!(with_vm_lock_timeout("-v tlbto_us=50000", true), "-v tlbto_us=50000 slto_us=32000000");
+}
+
+#[test]
 fn reads_the_kernel_log_ring_in_write_order() {
     // not wrapped: text then zeros
     assert_eq!(ring_text(b"abc\0\0\0", 3), b"abc");

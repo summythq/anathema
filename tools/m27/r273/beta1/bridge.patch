@@ -1,0 +1,39 @@
+--- a/installers/windows/Bridge/src/wsl.rs
++++ b/installers/windows/Bridge/src/wsl.rs
+@@ -46,5 +46,10 @@
+         .arg(bundle)
+         .arg(data)
+-        .args([SHA, value]);
++        .args([SHA, value])
++        .arg(if env::var("M27_BOOTLOG").as_deref() == Ok("1") {
++            env!("BOOTLOG_ADDON_SHA256")
++        } else {
++            "-"
++        });
+     if action != "build" {
+         cmd.stdin(Stdio::null());
+--- a/installers/windows/Bridge/src/wsl.sh
++++ b/installers/windows/Bridge/src/wsl.sh
+@@ -28,4 +28,5 @@
+ expected=$5
+ value=$6
++bootlog_sha=$7
+ cache="$windows/cache"
+ out="$root/out"
+@@ -49,4 +50,16 @@
+
+ if [[ $action == probe || $action == build ]]; then
++    if [[ $bootlog_sha != - ]]; then
++        # The original bundle and runtime checks above still apply. The optional
++        # archive is pinned separately in the bridge at packaging time.
++        cp -- "$(dirname "$bundle")/bootlog-beta1.tar" "$stage/bootlog.tar"
++        if [[ $(sha256sum "$stage/bootlog.tar" | cut -d' ' -f1) != "$bootlog_sha" ]]; then
++            echo 'Diagnostic add-on checksum mismatch.' >&2
++            exit 1
++        fi
++        tar --no-same-owner -xf "$stage/bootlog.tar" -C "$home"
++        out="$root/out-bootlog"
++        mkdir -p "$out"
++    fi
+     version=0
+     for tool in clang clang-21 clang-20 clang-19 clang-18 clang-17; do

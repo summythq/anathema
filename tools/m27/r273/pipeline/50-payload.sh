@@ -25,6 +25,10 @@ cut -f2 "$WORK/aot/list.tsv" | while read -r f; do cp -c "$WORK/aot/$f" "$D/aot/
 cp "$WORK/aot/list.tsv" "$D/aot/"; cp -R "$WORK/aot/MenuBarAgent.app" "$D/aot/"
 python3 "$P/gen_wallpaper_index.py" "$D/Index.plist" >&2
 cp "$P/guest/apply.sh" "$D/apply.sh"
+stage_bootlog "$D"
+if [ "${M27_BOOTLOG:-0}" = 1 ]; then
+	python3 -IB "$P/bootlog_tools.py" / --aot "$D/aot"
+fi
 if [ -n "${PAYLOAD_STREAM:-}" ]; then
 	# PAYLOAD_STREAM=1: no local copy of the tar (short of disk); it goes straight to the QEMU host, and
 	# payload.tar here is only a marker that 60-target.sh does not copy

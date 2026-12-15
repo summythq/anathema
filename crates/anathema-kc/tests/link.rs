@@ -300,3 +300,36 @@ fn reserved_vtable_slot_takes_the_parent_class_entry() {
     assert!(!text.contains("UNRESOLVED"), "{text}");
     assert!(text.contains("reserved vtable slots filled from the parent class: 1 (1 symbols)"), "{text}");
 }
+
+#[test]
+fn acpi_legacy_platform_slots_use_kernel_dt_overrides_only_for_anathema() {
+    let slots = [
+        "__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert5Ev",
+        "__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert6Ev",
+    ];
+    let methods = [
+        ("__ZN18IODTPlatformExpert13getTargetNameEPci", 0xffff_ff80_0010_0100),
+        ("__ZN18IODTPlatformExpert14getProductNameEPci", 0xffff_ff80_0010_0200),
+    ];
+    for id in ["net.summyt.anathema.acpi", "com.test.other"] {
+        let dir = temp_dir(id);
+        let ext = dir.join("ext");
+        let mut b = spec_b(slots.to_vec());
+        b.ext_relocs = vec![
+            (0x4008, b.import_index(slots[0]), 0, 3, false),
+            (0x4010, b.import_index(slots[1]), 0, 3, false),
+        ];
+        bundle(&ext, "B", id, Some(&build_kext(&b)), &[], "");
+        let cfg = cfg(&dir, vec![ext], &[id]);
+        fs::write(&cfg.kernel, build_kext(&KextSpec { exports: methods.to_vec(), ..Default::default() })).unwrap();
+        let out = link(&cfg).unwrap();
+        for (i, (_, addr)) in methods.iter().enumerate() {
+            let actual = rd64(&out.xkc, at(BASE, 0x4008 + i as u64 * 8));
+            if id == "net.summyt.anathema.acpi" {
+                assert_eq!(actual, *addr);
+            } else {
+                assert_ne!(actual, *addr);
+            }
+        }
+    }
+}

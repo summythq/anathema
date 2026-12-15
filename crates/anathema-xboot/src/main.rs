@@ -24,7 +24,8 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
-        without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS, DEFAULT_ARGS,
+        with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA, AMFI_SYMS,
+        DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
     use anathema_xboot::usbmap;
@@ -698,6 +699,30 @@ mod uefi_app {
         com1("anathema-xboot: early markers installed\n");
     }
 
+    // Optional local 128x128 grayscale boot graphic. GOP does the drawing,
+    // including on displays with no directly accessible linear framebuffer.
+    fn show_boot_graphic(mask: &[u8]) -> bool {
+        use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
+        const SIDE: usize = 128;
+        if mask.len() != SIDE * SIDE || mask.iter().all(|&v| v == 0) {
+            return false;
+        }
+        let Ok(handle) = boot::get_handle_for_protocol::<GraphicsOutput>() else { return false };
+        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        let Ok(mut gop) = (unsafe {
+            boot::open_protocol::<GraphicsOutput>(params, boot::OpenProtocolAttributes::GetProtocol)
+        }) else { return false };
+        let (w, h) = gop.current_mode_info().resolution();
+        if w < SIDE || h < SIDE { return false; }
+        let pixels: Vec<_> = mask.iter().map(|&v| BltPixel::new(v, v, v)).collect();
+        gop.blt(BltOp::VideoFill {
+            color: BltPixel::new(0, 0, 0), dest: (0, 0), dims: (w, h),
+        }).is_ok() && gop.blt(BltOp::BufferToVideo {
+            buffer: &pixels, src: BltRegion::Full,
+            dest: ((w - SIDE) / 2, (h - SIDE) / 2), dims: (SIDE, SIDE),
+        }).is_ok()
+    }
+
     unsafe fn paint_band(row: u64, color: u32) {
         if FB_BASE == 0 {
             return;
@@ -1084,7 +1109,7 @@ mod uefi_app {
         com1("anathema-xboot: ");
         com1(msg);
         com1("\n");
-        boot::stall(10_000_000);
+        boot::stall(core::time::Duration::from_micros(10_000_000));
         Status::LOAD_ERROR
     }
 
@@ -1137,6 +1162,29 @@ mod uefi_app {
             Err(_) => return fail("cannot open the boot file system"),
         };
         let mut fs = FileSystem::new(fs_proto);
+        // Stay on the filesystem that loaded us. The UEFI filesystem writer flushes
+        // each checkpoint. Never switch to a raw disk or write after ExitBootServices.
+        let paths = [
+            cstr16!("\\anathema\\early0.log"),
+            cstr16!("\\anathema\\early1.log"),
+            cstr16!("\\anathema\\early2.log"),
+        ];
+        let mut early = if fs.try_exists(cstr16!("\\anathema\\xbootlog")).unwrap_or(false) {
+            let files = paths.map(|path| fs.read(path).unwrap_or_default());
+            Some(anathema_xboot::early::Journal::new(files.each_ref().map(Vec::as_slice)))
+        } else {
+            None
+        };
+        macro_rules! checkpoint {
+            ($($arg:tt)*) => {
+                if let Some(journal) = &mut early {
+                    if !journal.checkpoint(format_args!($($arg)*), |i, bytes| fs.write(paths[i], bytes).is_ok()) {
+                        println!("early log: checkpoint write failed");
+                    }
+                }
+            };
+        }
+        checkpoint!("ESP open; previous trail: {}; previous kernel log: {} bytes", prev_trail, prev_log.len());
         let note: &[u8] = b"no kernel log from a previous run found in RAM\n";
         let _ = fs.write(
             cstr16!("\\anathema\\kernel-prev.log"),
@@ -1173,7 +1221,7 @@ mod uefi_app {
             let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
             println!("{}", line.trim_end());
             com1(&line);
-            boot::stall(2_000_000);
+            boot::stall(core::time::Duration::from_micros(2_000_000));
             uefi::runtime::reset(uefi::runtime::ResetType::SHUTDOWN, Status::SUCCESS, None);
         }
         let poweroff_note = if fs.try_exists(off).unwrap_or(false) {
@@ -1184,6 +1232,7 @@ mod uefi_app {
         if !poweroff_note.is_empty() {
             println!("{}", poweroff_note.trim_end());
         }
+        checkpoint!("reading kernel");
         let kernel_file: Vec<u8> = match fs.read(cstr16!("\\anathema\\xkernel")) {
             Ok(d) => d,
             Err(_) => return fail("cannot read \\anathema\\xkernel"),
@@ -1196,6 +1245,7 @@ mod uefi_app {
         }
         let (trial_args, trial_kc) = (args_try.is_some(), kc_try.is_some());
         let test_boot = trial_args || trial_kc;
+        checkpoint!("kernel read: {} bytes; trial args: {}; trial kexts: {}", kernel_file.len(), trial_args, trial_kc);
         let args: String = match args_try.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
@@ -1208,6 +1258,14 @@ mod uefi_app {
         } else {
             args
         };
+        // the kernel can't see the hypervisor bit (xmark's cpuid cave clears it), so it would keep its bare-metal
+        // 0.5 s lock and TLB-shootdown timeouts in a VM and panic whenever the host holds up a vcpu that long
+        #[allow(unused_unsafe)]
+        let hypervisor = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0;
+        let args = with_vm_lock_timeout(&args, hypervisor);
+        if hypervisor {
+            println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
+        }
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
@@ -1237,6 +1295,9 @@ mod uefi_app {
         } else {
             Some(read_amd_topology())
         };
+        // Build the vectors before ExitBootServices. The kernel patch loop
+        // runs after the UEFI allocator is gone and must only borrow them.
+        let topo_patches = topo.as_ref().map(amd_topology_patches).unwrap_or_default();
         if let Some(t) = topo {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
@@ -1246,7 +1307,7 @@ mod uefi_app {
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
         let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
-        boot::stall(100_000);
+        boot::stall(core::time::Duration::from_micros(100_000));
         let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
             let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
@@ -1301,6 +1362,7 @@ mod uefi_app {
             }
         }
         let xkc = parse_xkc_header(&kext_blob);
+        checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
         let have_kext = xkc.is_some();
         let cp_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp.bin")).unwrap_or_default();
         let cp2_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp2.bin")).unwrap_or_default();
@@ -1338,6 +1400,7 @@ mod uefi_app {
             }
         }
         println!("patches left out ({}): {}", skip_n, skip_text.trim());
+        checkpoint!("kernel parsed: {} segments; patches left out: {}", kern.segs.len(), skip_n);
         // bisect aid without screen or serial: \anathema\xstop holds whitespace-separated tokens.
         //   <va>    `jmp $` at that kernel VA (hex): machine hangs = it got that far, powers off = died before
         //   R<va>   reset there: machine reboots = it got that far; the next start saves the kernel's log
@@ -1519,6 +1582,7 @@ mod uefi_app {
         }
         // usb port map: AppleUSBXHCI creates at most 15 root ports per xhci, so pick the ones to keep from ACPI _UPC/_PLD
         let mut usb_log: Vec<String> = Vec::new();
+        checkpoint!("checking USB controllers; report checkpoints prepared: {}", cp_sites.len());
         let mut usb_maps: Vec<(u32, Vec<usbmap::MapPort>)> = Vec::new();
         let fw_aml = acpi_aml_tables();
         // on real hardware keep a copy of the firmware's AML for later analysis
@@ -1739,6 +1803,7 @@ mod uefi_app {
         );
 
         let mut fb_note = String::from("framebuffer: no graphics output protocol found");
+        checkpoint!("memory layout ready; querying graphics");
         let mut gop_note = String::new();
         // uefi framebuffer -> boot_args.Video so the kernel's console draws on the real screen
         if let Ok(h) = boot::get_handle_for_protocol::<uefi::proto::console::gop::GraphicsOutput>()
@@ -1936,6 +2001,7 @@ mod uefi_app {
         }
         hw.push_str(poweroff_note);
         let context = boot_context(&ba, trial_args, trial_kc);
+        checkpoint!("{}; before USB handoff", fb_note);
         if let Some(p) = prev.as_ref() {
             let report = build_report(p, &cp_status, &extra_names, &reset_names);
             match fs.write(cstr16!("\\anathema\\report.txt"), report.as_bytes()) {
@@ -1958,7 +2024,7 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
-            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(us), &mut note) };
+            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
             let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
@@ -2003,8 +2069,20 @@ mod uefi_app {
         if test_boot {
             let _ = fs.write(cstr16!("\\anathema\\boot-try.log"), blog.as_bytes());
         }
+        checkpoint!("USB handoff stage complete; leaving boot services next");
+        drop(early);
         println!("leaving boot services (pausing 4 s)");
-        boot::stall(4_000_000);
+        if !args.split_whitespace().any(|arg| arg == "-v") {
+            if let Ok(mask) = fs.read(cstr16!("\\anathema\\xlogo.raw")) {
+                if show_boot_graphic(&mask) {
+                    // Suppress only drawing markers. Keep the kernel's Video
+                    // description and serial diagnostics intact.
+                    unsafe { FB_BASE = 0; }
+                    com1("anathema-xboot: custom boot graphic displayed\n");
+                }
+            }
+        }
+        boot::stall(core::time::Duration::from_micros(4_000_000));
         com1("anathema-xboot: exiting boot services\n");
 
         // nothing may allocate after exit_boot_services
@@ -2087,9 +2165,9 @@ mod uefi_app {
             if !mark_blob.is_empty() {
                 install_markers(&mark_blob);
             }
-            for pt in topo.iter().flat_map(|t| amd_topology_patches(t)) {
+            for pt in &topo_patches {
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
-                match apply_dyn_patch_in_buf(dst, pt.va, &pt) {
+                match apply_dyn_patch_in_buf(dst, pt.va, pt) {
                     PatchOutcome::Applied => com1("anathema-xboot: patched "),
                     _ => com1("anathema-xboot: patch skipped (bytes differ): "),
                 }

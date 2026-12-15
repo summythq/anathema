@@ -93,6 +93,11 @@ for j in com.apple.AirPlayXPCHelper com.apple.ReportCrash.Root com.apple.analyti
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
 for f in $LA/com.apple.ReportCrash*.plist; do off "$f"; done
 
+say "== no SMC: PerfPowerServices spins"
+# with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
+# KeepAlive would relaunch it, so take it out. Costs the power and energy history in Settings.
+off $LD/com.apple.PerfPowerServices.plist
+
 say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
 for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
 
@@ -153,7 +158,8 @@ while IFS='	' read -r R F; do inst "$W/aot/$F" "$MP/$R" 755 root:wheel; done < $
 
 say "== fix273c: init_featureflags (the Tahoe stand-in aborted and launchd panicked): run the 27.3 build, exit 0"
 F=$MP/usr/libexec/init_featureflags
-/bin/mv -f $F $F.real
+# a second run must not move the wrapper itself to .real (it would call itself forever at boot)
+/usr/bin/grep -q init_featureflags.real $F 2>/dev/null || /bin/mv -f $F $F.real
 /bin/cat > $F <<'X'
 #!/bin/sh
 /usr/libexec/init_featureflags.real "$@"
@@ -198,6 +204,10 @@ say "== networking: NECP management drop off"
 # Measured on the M27_NET build (vmxnet3): before, no route to host for 127.0.0.1 and the gateway; after,
 # ping, tcp and http work. Harmless without an Ethernet driver.
 NP=$MP/Library/LaunchDaemons/com.anathema.necp.plist
+if [ -f "$W/anathema-bootlog" ]; then
+	inst "$W/anathema-bootlog" "$MP/usr/local/bin/anathema-bootlog" 755 root:wheel || exit 1
+	inst "$W/com.anathema.bootlog.plist" "$MP/Library/LaunchDaemons/com.anathema.bootlog.plist" 644 root:wheel || exit 1
+fi
 /bin/mkdir -p "$MP/Library/LaunchDaemons"
 /bin/cat > "$NP" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

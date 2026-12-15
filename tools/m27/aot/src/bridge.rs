@@ -148,6 +148,31 @@ const CSIGS: &[(&str, &str)] = &[
     ("audit_token_to_egid", "IK"), ("audit_token_to_ruid", "IK"), ("audit_token_to_rgid", "IK"),
     ("audit_token_to_pid", "iK"), ("audit_token_to_asid", "iK"), ("audit_token_to_pidversion", "iK"),
     ("SecTaskCreateWithAuditToken", "^v^vK"),
+    // Private SPI that gen_csig_db.py cannot see (no SDK header). Each one checked in 27.3's x86_64 cache:
+    // the token is read from 0x10(%rbp), the only stack argument. Without these, mds crashed in
+    // TCCAccessCheckAuditToken (objc_msgSend on a token word taken for the options dictionary).
+    // TCCAccessPreflightWithAuditToken(service, token, options): callers pass all three (NetAuthSysAgent, syspolicyd and
+    // bluetoothd set x2 = NULL); 27.3's bodies read only the first two (arm64e: x0, x1; x86_64: rdi, 16(%rbp), and
+    // x2/rsi are overwritten unread), so the third is passed through as declared and ignored
+    ("TCCAccessCheckAuditToken", "C^vK^v"), ("TCCAccessPreflightWithAuditToken", "i^vK^v"),
+    ("TCCAccessResetForBundleIdWithAuditToken", "C^v^vK"),
+    ("TCCCreateDesignatedRequirementIdentityFromAuditTokenForService", "^vK^v^v^v"),
+    ("tcc_credential_create_for_process_with_audit_token", "^vK"),
+    ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
+    ("sandbox_container_path_for_audit_token", "iK^v^v"),
+    ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
+    // no "audit" in the name: launchd calls it when a network interface appears, and died (pid 1, so a
+    // kernel panic) with its flags word taken for the sockaddr; x86 reads the token at 0x10(%rbp)
+    ("sandbox_check_network", "iK^v^vi^v"),
+    // its siblings take the token first too: every arm64e body reads pid/pidversion at [x0,#20]/[x0,#28], every x86_64
+    // body at 20/28(16(%rbp)), and the rest arrive in x1.. / rdi.. in the same order (27.3, 26C5056a caches)
+    ("sandbox_check_finder_automation_for_path", "iK^ci"), ("sandbox_check_asr_parser", "iK^vI^v"),
+    ("sandbox_check_message_filter_string", "iK^v^vi^v"), ("sandbox_check_message_filter_integer", "iK^v^viI"),
+    ("responsibility_get_attribution_for_audittoken", "^vKI"),
+    ("IOHIDAccessCheckAuditToken", "CiK"), ("_LSCopyLSASNForAuditToken", "^viK"),
+    ("MSVBundleIDForAuditToken", "@K"), ("NEUIDForAuditToken", "IK"), ("CP_GetPathForAuditToken", "@K"),
+    // returns the 32-byte token: through x8 on arm64, a hidden rdi on x86_64 (as T and M above)
+    ("SIUserCtxGetAuditToken", "K^v"),
     // Swift explodes a uuid_t tuple into 16 UInt8 arguments: arm64 puts 8 in x0..x7 and packs the
     // other 8 into consecutive stack bytes, x86_64 gives 6 registers and 8-byte stack slots.
     // The 16-byte result is indirect: '>' passes arm x8 as the x86 swiftcc result register rax.
@@ -165,6 +190,15 @@ const CSIGS: &[(&str, &str)] = &[
     ("NodeCreateNewNodeQuery", "^v^v^vi^v^v{NodeClientContext=^v^v^v}"),
     // same context by value, after five pointers (Finder's semantic search)
     ("NodeCreateSemanticNodeQuery", "^v^v^v^v^v^v{NodeClientContext=^v^v^v}"),
+];
+
+/// Private variadic Objective-C methods, missing from the SDK-generated variadic_db::OBJC_VARIADIC, in its
+/// layout (selector, fixed args after self/_cmd, 1-based format arg or 0, format kind: 1 C string, 2 NSString).
+/// Without an entry the generic bridge passes the arm64 stack slots of the variadic part in the wrong places.
+pub const OBJC_VARIADIC_PRIVATE: &[(&str, u8, u8, u8)] = &[
+    // LoggingSupport's OSLogTermDumper -format: (a C printf format); `log stream` and `log show` print their
+    // header through it and crashed in strlen on the first %-*s width
+    ("format:", 1, 1, 1),
 ];
 
 /// Variadic C functions with a typed fixed part: name, fixed arg count, signature. The signature lists the
@@ -434,6 +468,7 @@ const NARROW_RET: &[(&str, char)] = &[
     ("_mthid_isPathCollection", 'B'), // 5 calls: 5 cbz, 0 cmp/tbz, 0 saved; x86 setne al
     ("_mthid_pathIsTouching", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 sete al
     ("_mthid_pathWasRejected", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, 0x1
+    ("_os_feature_enabled_impl", 'B'), // airportd, log, identityservicesd and ~93 more (identityservicesd deadlocked on a stale-true feature: dispatch_sync on its own queue); x86 setle al, rax upper = a pointer from an earlier call
     ("_os_trace_basesystem_storage_available", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_kic_mode", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
     ("_os_trace_personas_in_oslog_enabled", 'B'), // 1 calls: 1 cbz, 0 cmp/tbz, 0 saved; x86 mov al, byte ptr [mem]
@@ -780,6 +815,19 @@ mod csig_db_tests {
         assert!(matches!(super::classify("_NodeCreateNewNodeQuery"), super::Kind::Csig(e) if e == want));
         let want = "^v^v^v^v^v^v{NodeClientContext=^v^v^v}";
         assert!(matches!(super::classify("_NodeCreateSemanticNodeQuery"), super::Kind::Csig(e) if e == want));
+    }
+    #[test]
+    fn sandbox_token_first() {
+        // 27.3's launchd builds the call as x0 = sp (its copy of the token), x1 = sandbox_checkattr_alloc's result,
+        // x2..x4 operation, type, sockaddr; the callee checks the sockaddr's family at [x4,#1] (arm64e) / 1(%rcx)
+        // (x86_64). With the token last, x86 dereferences the type word as the sockaddr and launchd (pid 1) faults.
+        let tok = "{audit_token_t=[8I]}";
+        for (n, rest) in [("sandbox_check_network", "^v^vi^v"), ("sandbox_check_finder_automation_for_path", "^ci"),
+            ("sandbox_check_asr_parser", "^vI^v"), ("sandbox_check_message_filter_string", "^v^vi^v"),
+            ("sandbox_check_message_filter_integer", "^v^viI")] {
+            assert_eq!(super::csig(n), Some(format!("i{tok}{rest}")), "{n}");
+        }
+        assert_eq!(super::csig("TCCAccessPreflightWithAuditToken"), Some(format!("i^v{tok}^v")));
     }
     #[test]
     fn mach_vm_map() {

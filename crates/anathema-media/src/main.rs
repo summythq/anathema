@@ -315,6 +315,27 @@ fn run(args: Vec<String>) -> Result<()> {
                 std::fs::write(mp, t.meta_json())?;
             }
         }
+        "m27-headless" => {
+            // M27_HEADLESS=1 in 81-install-host.sh, after m27-apply: GUI jobs off, boot marker, optional nocry-adbd
+            use anathema_media::m27_apply as m;
+            let root = a.pos.first().context("usage: m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]")?;
+            let mut t = m::Tree::new(Path::new(root));
+            if let Some(mp) = a.opt("meta") {
+                if Path::new(mp).exists() {
+                    t.load_meta(&std::fs::read_to_string(mp)?)?;
+                }
+            }
+            let args = match (a.opt("adbd"), a.opt("adbd-on")) {
+                (Some(_), Some(on)) => Some(m::adbd_args(on, a.opt("adbd-verbose") == Some("1"))?),
+                (None, None) => None,
+                _ => anyhow::bail!("--adbd and --adbd-on go together"),
+            };
+            let adbd = a.opt("adbd").zip(args.as_deref()).map(|(b, v)| (Path::new(b), v));
+            m::headless(&mut t, adbd)?;
+            if let Some(mp) = a.opt("meta") {
+                std::fs::write(mp, t.meta_json())?;
+            }
+        }
         "apfs-mkfs" => {
             use anathema_media::apfs_write as w;
             let out = a.pos.first().context("usage: apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]")?;
@@ -600,7 +621,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
             );
         }
     }

@@ -205,7 +205,7 @@ pub fn kcpassword(pw: &[u8]) -> Vec<u8> {
 }
 
 fn pbkdf2_sha512(pw: &[u8], salt: &[u8], iters: u32, dklen: usize) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut out = vec![];
     let mut block = 1u32;
     while out.len() < dklen {
@@ -542,7 +542,125 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StartInterval</key>\n\t<integer>30</integer>\n</dict>\n</plist>\n";
-const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.tahoe \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
+const MENUBAR_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MenuBarQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>LiveActivitiesQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
+pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
+
+// ------------------------------------------------------------------------------------------------ headless
+/// launchd jobs the headless variant turns off. Overrides in launchd's disabled.plist, nothing is removed:
+/// `launchctl enable system/LABEL` (or deleting the key) brings each back. Without loginwindow there is no console
+/// user, so no Aqua session and none of the per-user GUI agents (Dock, Finder, SystemUIServer, ControlCenter ...).
+pub const HEADLESS_OFF: &[&str] = &[
+    "com.apple.WindowServer",
+    "com.apple.loginwindow",
+];
+/// The line the headless image prints on the serial console once launchd runs jobs and the root volume is writable,
+/// with the seconds since the kernel started and the serial ttys there are (one of them is the daemon's line).
+pub const BOOTMARK: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.bootmark</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>b=$(/usr/sbin/sysctl -n kern.boottime | /usr/bin/sed 's/^{ sec = \\([0-9]*\\).*/\\1/'); n=$(/bin/date +%s); w=no; /usr/bin/touch /private/var/db/.anathema-rw 2&gt;/dev/null &amp;&amp; w=yes; echo \"anathema-booted: $((n-b))s after kernel start, root rw ${w}, ttys: $(/bin/ls /dev/cu.* 2&gt;/dev/null | /usr/bin/tr '\\n' ' ')\" &gt; /dev/console</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n";
+
+/// How nocry-adbd is reached, as `ProgramArguments`: a comma-separated list of serial lines (`/dev/cu.X`, its
+/// `--tty`) and addresses (`ADDR:PORT`, its `--tcp`). One serial line may be a glob (`/dev/cu.pci-serial*`): the job
+/// then serves the first device that matches, whatever PCI slot the port is in. Every endpoint is an unauthenticated
+/// root shell for whoever reaches it.
+pub fn adbd_args(on: &str, verbose: bool) -> Result<Vec<String>> {
+    const BIN: &str = "/usr/local/sbin/nocry-adbd";
+    let mut opts = Vec::new();
+    let mut glob = None;
+    for e in on.split(',') {
+        ensure!(!e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric() || "/._:-*[]".contains(c)), "bad adbd endpoint {e:?}");
+        if e.starts_with("/dev/") {
+            if e.contains(['*', '[']) {
+                ensure!(glob.replace(e).is_none(), "only one serial glob in {on:?}");
+                continue;
+            }
+            opts.extend(["--tty".to_string(), e.to_string()]);
+        } else {
+            ensure!(!e.contains(['*', '[']) && e.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()),
+                    "adbd endpoint {e:?} is neither /dev/X nor ADDR:PORT");
+            opts.extend(["--tcp".to_string(), e.to_string()]);
+        }
+    }
+    if verbose {
+        opts.extend(["-v".to_string(), "-v".to_string()]);
+    }
+    let Some(g) = glob else {
+        return Ok([vec![BIN.to_string()], opts].concat());
+    };
+    // no match yet: exit after a pause, and KeepAlive starts the job again
+    let script = format!("for d in {g}; do [ -e \"$d\" ] && exec {BIN} --tty \"$d\" {}; done; sleep 10", opts.join(" "));
+    Ok(vec!["/bin/sh".into(), "-c".into(), script])
+}
+
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The nocry-adbd job, run by launchd at boot and restarted when it exits; its stderr goes to /var/log/nocry-adbd.log.
+pub fn adbd_plist(args: &[String]) -> String {
+    let a: String = args.iter().map(|x| format!("\t\t<string>{}</string>\n", xml_text(x))).collect();
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{a}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n")
+}
+
+/// M27_HEADLESS / `m27-headless`: no GUI stack, a boot marker on the console, and optionally nocry-adbd
+/// (`adbd` = the binary and the arguments from [`adbd_args`]).
+pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
+    t.say("== headless: GUI jobs off, boot marker");
+    for j in HEADLESS_OFF {
+        t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
+    }
+    t.put("Library/LaunchDaemons/com.anathema.bootmark.plist", BOOTMARK.as_bytes(), 0o644)?;
+    if let Some((bin, args)) = adbd {
+        t.say(format!("== headless: nocry-adbd job {:?} (unauthenticated root shell there)", args.join(" ")));
+        t.install(bin, "usr/local/sbin/nocry-adbd", 0o755)?;
+        t.put("Library/LaunchDaemons/com.anathema.nocry-adbd.plist", adbd_plist(args).as_bytes(), 0o644)?;
+    }
+    Ok(())
+}
+
+/// fix273mb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center) from drawing.
+pub fn menu_bar(t: &mut Tree) -> Result<()> {
+    // With MenuBarQFA on, MenuBarAgent registers with _XRegisterMenuBarAgent and WindowServer drops every app's own
+    // menu bars, but the agent's own bar window never comes on screen here, so the bar stays blank. With both flags
+    // off WindowServer draws the apps' menu bars the classic way and MenuBarAgent is not started.
+    t.say("== fix273mb: legacy menu bar (MenuBar/MenuBarQFA and LiveActivitiesQFA off)");
+    for d in ["Library/Preferences/FeatureFlags", "Library/Preferences/FeatureFlags/Domain"] {
+        if !t.exists(d) {
+            t.mkdir(d)?;
+            t.set(d, None, None, Some(0o755)); // root's mkdir -p, not the host umask
+        }
+    }
+    t.put("Library/Preferences/FeatureFlags/Domain/MenuBar.plist", MENUBAR_FF.as_bytes(), 0o644)?;
+    // It opens for any keyboard macOS can't identify (QEMU's, most PC keyboards), takes the front without taking the
+    // activation and leaves the session with no active app: no menu bar. Moved aside, keyboards stay ANSI.
+    t.say("== fix273ksa: Keyboard Setup Assistant can't start");
+    if t.exists(KSA) {
+        t.rename(KSA, &format!("{KSA}.disabled-by-anathema"))?;
+        t.say(format!("moved {KSA} aside"));
+    }
+    // siriactionsd checks that its sandbox took effect and exits 1 when it didn't (always: the sandbox stand-in keeps
+    // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
+    // while building its main menu, so the clock and Control Center item never appear. Disabled, the lookup fails.
+    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, modelmanagerd, ...) are not here:
+    // this image has m27aot builds of the 27.3 binaries in their place.
+    t.say("== fix273sa: siriactionsd off for the user");
+    t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.501.plist", "com.apple.siriactionsd", Value::Bool(true), 0o644)?;
+    t.set("private/var/db/com.apple.xpc.launchd/disabled.501.plist", Some(0), Some(0), Some(0o644));
+    Ok(())
+}
+
+const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
+
+/// fix273c: put init_featureflags behind an exit-0 wrapper. A second run must not move the wrapper itself to
+/// `.real`: it would then call itself forever at boot.
+pub fn featureflags_wrapper(t: &mut Tree) -> Result<()> {
+    const F: &str = "usr/libexec/init_featureflags";
+    if fs::read(t.p(F)).map(|b| b == FEATUREFLAGS.as_bytes()).unwrap_or(false) {
+        t.say("== fix273c: init_featureflags wrapper already in place");
+        return Ok(());
+    }
+    t.say("== fix273c: init_featureflags wrapper (run the 27.3 build, exit 0)");
+    t.rename(F, &format!("{F}.real"))?;
+    t.put(F, FEATUREFLAGS.as_bytes(), 0o755)
+}
 
 /// Everything of apply.sh after the dyld caches, in its order. `now` = creation time for the new user.
 pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
@@ -571,15 +689,17 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     for f in glob_dir(t, LA, "com.apple.ReportCrash", ".plist") {
         t.off(&f)?;
     }
+    t.say("== no SMC: PerfPowerServices spins");
+    // with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
+    // KeepAlive would relaunch it, so take it out. Costs the power and energy history in Settings.
+    t.off(&ld("com.apple.PerfPowerServices.plist"))?;
     for d in [LD, LA] {
         for f in glob_dir(t, d, "com.apple.mediaremoted", ".plist").into_iter().chain(glob_dir(t, d, "com.apple.mediaremoteagent", ".plist")) {
             t.off(&f)?;
         }
     }
-    t.say("== fix21/61, fix74, fix88: stand-in binaries");
-    t.install(&pay("bin/WindowServer"), "System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer", 0o755)?;
-    t.install(&pay("bin/logind"), &format!("{CS}/logind"), 0o755)?;
-    t.install(&pay("bin/diskarbitrationd"), "usr/libexec/diskarbitrationd", 0o755)?;
+    // fix21/61, fix74, fix88 (Tahoe WindowServer, logind, diskarbitrationd) are gone: 50-payload no longer ships
+    // bin/, and m27aot builds of all three come in through aot/list.tsv below (aot_targets.txt NO_TAHOE 1-3)
     t.say("== fix37: password hash (ShadowHashData already in the record), fix89: kcpassword");
     t.put("private/etc/kcpassword", &c.kcpassword, 0o600)?;
     t.say("== fix39: CoreDisplay IOPresentment off");
@@ -633,11 +753,6 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.defaults_write(&format!("{home}/Library/Preferences/com.apple.loginwindow.plist"), "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
     t.defaults_write("Library/Preferences/com.apple.loginwindow.plist", "MiniBuddyLaunch", Value::Bool(false), 0o600)?;
     t.set("Library/Preferences/com.apple.loginwindow.plist", None, None, Some(0o600));
-    t.say("== fix273c: init_featureflags wrapper");
-    if t.exists("usr/libexec/init_featureflags") && !t.exists("usr/libexec/init_featureflags.tahoe") {
-        t.rename("usr/libexec/init_featureflags", "usr/libexec/init_featureflags.tahoe")?;
-    }
-    t.put("usr/libexec/init_featureflags", FEATUREFLAGS.as_bytes(), 0o755)?;
     t.say("== fix273h..wv: m27aot builds");
     t.mkdir("usr/local/aot")?;
     let app = pay("aot/MenuBarAgent.app");
@@ -652,6 +767,9 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
         let (r, f) = l.split_once('\t').with_context(|| format!("bad list.tsv line {l:?}"))?;
         t.install(&pay(&format!("aot/{f}")), r, 0o755)?;
     }
+    // after the aot builds, as guest/apply.sh does: the 27.3 init_featureflags (installed just above) still aborts in
+    // CarbonCore FSNode_VolumeMounted and launchd panics on that boot task, so it runs behind an exit-0 wrapper
+    featureflags_wrapper(t)?;
     t.say("== fix273wn: wallpaper");
     let idx = format!("{home}/Library/Application Support/com.apple.wallpaper/Store/Index.plist");
     t.put(&idx, &fs::read(pay("Index.plist"))?, 0o644)?;
@@ -677,6 +795,11 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.say("== networking");
     t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
     t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
+    menu_bar(t)?;
+    if pay("anathema-bootlog").is_file() {
+        t.install(&pay("anathema-bootlog"), "usr/local/bin/anathema-bootlog", 0o755)?;
+        t.install(&pay("com.anathema.bootlog.plist"), "Library/LaunchDaemons/com.anathema.bootlog.plist", 0o644)?;
+    }
     lock_dslocal(t)?;
     t.say("apply done");
     Ok(())
@@ -956,6 +1079,40 @@ mod tests {
     }
 
     #[test]
+    fn menu_bar_flags_ksa_and_siriactionsd() {
+        let tmp = Tmp::new("menubar");
+        let mut t = Tree::new(&tmp.0);
+        t.put(&format!("{KSA}/Contents/MacOS/KeyboardSetupAssistant"), b"x", 0o755).unwrap();
+        menu_bar(&mut t).unwrap();
+        let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
+        assert!(!bin);
+        for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
+            assert!(matches!(ff.get(k).and_then(|d| d.get("Enabled")), Some(Value::Bool(false))), "{k}");
+        }
+        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap(), 0o644);
+        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
+        assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
+        assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);
+        let du = "private/var/db/com.apple.xpc.launchd/disabled.501.plist";
+        let (d, _) = t.read_plist(du).unwrap();
+        assert!(matches!(d.get("com.apple.siriactionsd"), Some(Value::Bool(true))));
+        assert_eq!((t.meta[du]["uid"].as_u64(), t.meta[du]["gid"].as_u64(), t.meta[du]["mode"].as_u64()), (Some(0), Some(0), Some(0o644)));
+        // a second pass (KSA already moved) changes nothing and doesn't fail
+        menu_bar(&mut t).unwrap();
+    }
+
+    #[test]
+    fn featureflags_wrapper_twice_keeps_the_real_binary() {
+        let tmp = Tmp::new("ffwrap");
+        let mut t = Tree::new(&tmp.0);
+        t.put("usr/libexec/init_featureflags", b"real", 0o755).unwrap();
+        featureflags_wrapper(&mut t).unwrap();
+        featureflags_wrapper(&mut t).unwrap();
+        assert_eq!(fs::read(t.p("usr/libexec/init_featureflags.real")).unwrap(), b"real");
+        assert_eq!(fs::read(t.p("usr/libexec/init_featureflags")).unwrap(), FEATUREFLAGS.as_bytes());
+    }
+
+    #[test]
     fn dslocal_donor_skips_helper_users_and_locks() {
         let tmp = Tmp::new("donor");
         let mut t = Tree::new(&tmp.0.join("root"));
@@ -1051,5 +1208,38 @@ mod tests {
         let mut d = crate::apfs_write::DirTree::new(&tmp.0, Some((0, 0)));
         d.load_overrides(&t.meta_json()).unwrap();
         assert_eq!(d.overrides["a"].gid, Some(7));
+    }
+
+    #[test]
+    fn headless_disables_gui_and_installs_adbd() {
+        let tmp = Tmp::new("headless");
+        let bin = tmp.0.join("adbd.bin");
+        fs::write(&bin, b"\xcf\xfa\xed\xfe").unwrap();
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let args = adbd_args("/dev/cu.serial1", true).unwrap();
+        assert_eq!(args[1..], ["--tty", "/dev/cu.serial1", "-v", "-v"]);
+        assert_eq!(adbd_args("127.0.0.1:5555", false).unwrap()[1..], ["--tcp", "127.0.0.1:5555"]);
+        let g = adbd_args("/dev/cu.pci-serial*,0.0.0.0:5555", false).unwrap();
+        assert_eq!(g[..2], ["/bin/sh", "-c"]);
+        assert_eq!(g[2], "for d in /dev/cu.pci-serial*; do [ -e \"$d\" ] && exec /usr/local/sbin/nocry-adbd --tty \"$d\" --tcp 0.0.0.0:5555; done; sleep 10");
+        assert!(adbd_plist(&g).contains("&amp;&amp; exec"));
+        assert!(adbd_args("/dev/a*,/dev/b*", false).is_err());
+        assert!(adbd_args("cu.serial1", false).is_err());
+        assert!(adbd_args("/dev/x<y", false).is_err());
+        assert!(adbd_args("/dev/x;reboot", false).is_err());
+        headless(&mut t, Some((&bin, &args))).unwrap();
+        let r = tmp.0.join("root");
+        let pl = |rel: &str| parse_any(&fs::read(r.join(rel)).unwrap()).unwrap().0;
+        let d = pl("private/var/db/com.apple.xpc.launchd/disabled.plist");
+        for j in HEADLESS_OFF {
+            assert!(matches!(d.get(j), Some(Value::Bool(true))), "{j}");
+        }
+        let p = pl("Library/LaunchDaemons/com.anathema.nocry-adbd.plist");
+        let Some(Value::Array(pa)) = p.get("ProgramArguments") else { panic!("no ProgramArguments") };
+        let pa: Vec<_> = pa.iter().map(|v| match v { Value::Str(s) => s.as_str(), _ => panic!() }).collect();
+        assert_eq!(pa, args.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(matches!(p.get("KeepAlive"), Some(Value::Bool(true))));
+        assert_eq!(fs::read(r.join("usr/local/sbin/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
+        assert!(pl("Library/LaunchDaemons/com.anathema.bootmark.plist").get("RunAtLoad").is_some());
     }
 }

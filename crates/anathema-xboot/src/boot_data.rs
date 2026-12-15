@@ -22,6 +22,26 @@ pub fn without_serial_arg(args: &str) -> String {
     args.split_whitespace().filter(|t| !t.starts_with("serial=")).collect::<Vec<_>>().join(" ")
 }
 
+/// The spinlock and TLB-shootdown timeout, in microseconds, the kernel picks for itself under a hypervisor: its
+/// bare-metal 0.5 s shifted left by the default `vti` of 6 (ml_init_lock_timeout).
+pub const VM_LOCK_TIMEOUT_US: u32 = 500_000 << 6;
+
+/// `args` with `slto_us=VM_LOCK_TIMEOUT_US` added when running under a hypervisor and `args` set no `slto_us`.
+///
+/// The kernel inflates its lock and TLB-shootdown timeouts 64 times when CPUID.1:ECX bit 31 says it runs in a VM,
+/// because the host may not run a vcpu in time. The cpuid cave in xmark.bin clears that bit, so in a VM the kernel
+/// kept the bare-metal 0.5 s, and a vcpu the host held up that long (faulting in a never-touched guest page while
+/// the host was reclaiming memory) did not answer a TLB shootdown: "IPI timeout, unresponsive CPU bitmap" from
+/// pmap_flush_tlbs with more than one cpu. slto_us sets LockTimeOut, LockTimeOutTSC and LockTimeOutUsec, and
+/// TLBTimeOut follows LockTimeOut unless `tlbto_us` is given. Real hardware (no hypervisor bit) is left alone.
+pub fn with_vm_lock_timeout(args: &str, hypervisor: bool) -> String {
+    if !hypervisor || args.split_whitespace().any(|t| t.starts_with("slto_us=")) {
+        return args.into();
+    }
+    let sep = if args.is_empty() { "" } else { " " };
+    alloc::format!("{}{}slto_us={}", args, sep, VM_LOCK_TIMEOUT_US)
+}
+
 pub fn align_up(v: u64, a: u64) -> u64 {
     (v + a - 1) & !(a - 1)
 }

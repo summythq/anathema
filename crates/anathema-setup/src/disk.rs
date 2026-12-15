@@ -293,7 +293,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
             let product = string_at(&buf, d.ProductIdOffset);
             (
                 d.BusType as u32,
-                d.RemovableMedia,
+                d.RemovableMedia != 0,
                 format!("{vendor} {product}").trim().to_owned(),
             )
         } else {
@@ -547,7 +547,7 @@ pub fn write_gpt_layout(number: u32, bytes: u64, parts: &[NewPart]) -> Result<()
         entry.StartingOffset = p.offset as i64;
         entry.PartitionLength = p.length as i64;
         entry.PartitionNumber = i as u32 + 1;
-        entry.RewritePartition = true;
+        entry.RewritePartition = 1;
         let mut name = [0u16; 36];
         for (slot, ch) in name.iter_mut().zip(p.name.encode_utf16()) {
             *slot = ch;

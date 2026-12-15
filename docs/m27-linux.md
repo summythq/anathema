@@ -16,7 +16,7 @@ What runs on Linux, and what still needs something else:
 | 40 | `40-aot-portable.sh` | yes (already portable) |
 | 50 | `50-payload-portable.sh` | yes (new) |
 | 60 | `60-target-portable.sh` | yes (already portable) |
-| 70 | `70-stick-portable.sh` | yes, but needs a **prebuilt AnathemaAccel.kext** (see Limits) |
+| 70 | `70-stick-portable.sh` | yes: our kexts build with LLVM clang + `anathema-kextld` once the SDK's kernel headers are fetched (below) |
 | 81 + 82 | `81-install-host.sh`, `82-disk-host.sh` | yes, **default**: replaces 60 and 80, no macOS guest (see "Host path") |
 | 60 / 80 | install | only with `INSTALL=guest`: needs a macOS guest that runs `guest/inst.sh` (see step 80) |
 | 90 | `90-boot.sh` | yes, with `DEB=local` |
@@ -101,8 +101,15 @@ Step 40 reads runtime objects from `AOT_RT_OBJS` (default `$WORK/prebuilt/rt`). 
 ./40-aot-portable.sh        # recompile the paths in aot_targets.txt
 ./50-payload-portable.sh    # $WORK/payload.tar (6.7 GiB)                                   ~15 s
 ./60-target-portable.sh     # blank target qcow2 + the full install image                   ~15 s
-ACCEL_KEXT=/path/AnathemaAccel.kext ./70-stick-portable.sh   # $WORK/stick/stick.img        ~10 s
+../../kext/fetch_kernel_headers.py  # Apple's SDK license, then Kernel.framework headers -> $WORK/sdk  ~70 MB
+M27_KEXT_LINUX=1 ./70-stick-portable.sh   # builds our kexts (opt-in), $WORK/stick/stick.img   ~1 min
 ```
+
+`fetch_kernel_headers.py` shows the license of Apple's Command Line Tools SDK (from its distribution file in Apple's
+update catalog) and downloads nothing until you type AGREE; then it keeps only `Kernel.framework/Headers` from the SDK
+package. Step 70 builds AnathemaACPIPlatform, AnathemaAccel and AnathemaUSBMap from source against them: clang
+compiles with `-target x86_64-apple-macos`, and `anathema-kextld` (crates/anathema-kc) links the objects into a kext
+(what `ld -kext` does on a Mac). A prebuilt AnathemaAccel still works with `ACCEL_KEXT=`.
 
 Steps 60 and 70 above show the guest workflow. That path sets `boot-uuid` after step 80. The default host path skips step 60 and runs 70 after 82.
 
@@ -186,6 +193,16 @@ CPU=host SECS=900 ./90-boot.sh      # stick + target in QEMU (target snapshot=on
 `vm.sh` serves VNC on `127.0.0.1:5901` and writes `$DEBDIR/pipe273-boot.log` (serial) and `$WORK/shots/pipe273-boot/`.
 It runs with `-smp 1` (27.3 panics with more CPUs here). On an AMD host `CPU=EPYC-Rome,kvm=on` was tested.
 
+On an Intel host, `CPU=host` can panic before the first kernel line. The 27.3 kernel takes Skylake and later
+families (Comet Lake, an i9-10850K here) to `tsc_init`'s CPUID leaf 0x15 path, and KVM leaves that leaf zero, so
+it divides by zero (`Kernel trap at 0xffffff8000403d89, type 0=divide error`). Give a Haswell model instead, with
+stepping 3, because QEMU's Haswell is stepping 1 and 27.3 panics on it (`Haswell pre-C0 steppings are not
+supported`):
+
+```
+CPU=Haswell-noTSX,stepping=3 SECS=900 ./90-boot.sh
+```
+
 ## Disk space
 
 | what | size |
@@ -200,8 +217,11 @@ Copy-on-write filesystems (btrfs, xfs with reflink) need noticeably less.
 
 ## Limits
 
-- **AnathemaAccel.kext** is still built with Xcode (`tools/m27/kext/AnathemaAccel/package_prebuilt.sh` on a Mac);
-  `70-stick-portable.sh` takes it as `ACCEL_KEXT=` (kext dir or `.tar.gz`). Building it on Linux is a separate change.
+- **Our kexts** build on Linux with the SDK's Kernel.framework headers (`tools/m27/kext/fetch_kernel_headers.py`,
+  under Apple's SDK license) and `anathema-kextld`, when step 70 is run with `M27_KEXT_LINUX=1`. That is opt-in: the
+  Linux builds are not yet shown equivalent to the Mac-built ones (`tools/m27/kext/README.md`), so without it step 70
+  wants Mac-built kexts (`ACPI_KEXT=`, `ACCEL_KEXT=`, `USBMAP_KEXT=`). Only the kexts step 70 builds (ACPIPlatform, Accel, USBMap) are
+  wired up; the others' `build.sh` run the same way through `tools/m27/kext/portable/build.sh DIR`.
 - **Step 80** needs a Mac once for `ws_inst.img`, or a macOS VM of your own (above).
 - `xkc.bin` and `BOOTX64.EFI` differ from the Mac's build (directory order on non-APFS filesystems, PE timestamp;
   see `README-portable.md`). Everything else on the stick is byte-identical.

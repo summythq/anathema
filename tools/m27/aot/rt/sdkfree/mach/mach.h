@@ -11,6 +11,8 @@ typedef natural_t *thread_state_t;
 typedef int thread_state_flavor_t;
 typedef unsigned long vm_size_t;
 typedef unsigned long vm_address_t;
+typedef mach_port_t thread_act_t;
+typedef thread_act_t *thread_act_array_t;
 #define KERN_SUCCESS 0
 #define x86_THREAD_STATE64 4
 #define x86_THREAD_STATE64_COUNT ((mach_msg_type_number_t)(sizeof(x86_thread_state64_t) / sizeof(int)))
@@ -20,5 +22,8 @@ mach_port_t mach_thread_self(void);
 kern_return_t thread_suspend(mach_port_t);
 kern_return_t thread_resume(mach_port_t);
 kern_return_t thread_get_state(mach_port_t, thread_state_flavor_t, thread_state_t, mach_msg_type_number_t *);
+kern_return_t task_threads(mach_port_t, thread_act_array_t *, mach_msg_type_number_t *);
+kern_return_t mach_port_deallocate(mach_port_t, mach_port_t);
+kern_return_t vm_deallocate(mach_port_t, vm_address_t, vm_size_t);
 kern_return_t vm_read_overwrite(mach_port_t, vm_address_t, vm_size_t, vm_address_t, vm_size_t *);
 #endif

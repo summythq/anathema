@@ -103,6 +103,9 @@ pub fn read_identity(data: &[u8]) -> Identity {
         }
         let (cmd, sz) = (rd32(data, off), rd32(data, off + 4) as usize);
         if cmd == LC_CODE_SIGNATURE {
+            if sz < 16 || off + 16 > data.len() {
+                break;
+            }
             let (o, n) = (rd32(data, off + 8) as usize, rd32(data, off + 12) as usize);
             if let Some(sb) = data.get(o..o + n) {
                 parse_superblob(sb, &mut id);

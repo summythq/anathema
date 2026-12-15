@@ -12,6 +12,9 @@ int close(int);
 int access(const char *, int);
 int usleep(useconds_t);
 pid_t getpid(void);
+pid_t getppid(void);
+uid_t getuid(void);
+unsigned int alarm(unsigned int);
 void _exit(int) __attribute__((noreturn));
 #ifdef __cplusplus
 }

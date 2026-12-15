@@ -1,0 +1,10 @@
+[package]
+name = "anathema-bootlog"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+anathema-xboot = { path = "../anathema-xboot" }
+crc32fast = "1"
+serde_json = "1"
