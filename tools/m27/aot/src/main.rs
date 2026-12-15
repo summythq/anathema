@@ -436,7 +436,7 @@ fn real_main() -> Result<(), String> {
 
     // Lift.
     let mut lf = lift::Lifter::new(&m, &p);
-    lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
+    lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some(), &|i| m.imports[i].name.starts_with("__Z"));
     let mut decls = String::from("#include \"aot.h\"\n");
     for t in refs.sites.values().collect::<std::collections::BTreeSet<_>>() {
         if plan.noroom.contains(t) {

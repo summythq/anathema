@@ -623,7 +623,7 @@ pub fn may_sret(name: &str) -> bool {
     let n = name.trim_start_matches('_');
     (name.starts_with("__Z") || is_generic(name))
         && !returns_string(name)
-        && !["_Zdl", "_Zda", "_Znw", "_Zna", "Zdl", "Zda", "Znw", "Zna", "objc_", "str", "mem"].iter().any(|p| n.starts_with(p))
+        && !["_Zdl", "_Zda", "_Znw", "_Zna", "Zdl", "Zda", "Znw", "Zna", "objc_", "str", "mem", "cxa_"].iter().any(|p| n.starts_with(p))
         && !matches!(name, "__tlv_bootstrap" | "__Unwind_Resume")
 }
 
