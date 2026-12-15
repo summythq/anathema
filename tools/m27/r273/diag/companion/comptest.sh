@@ -30,6 +30,15 @@ while :; do
 	c "status $(/usr/bin/tr -d '\n' < /Library/Anathema/Updates/status.json 2>/dev/null)"
 	c "install $(/usr/bin/tr -d '\n ' < /Library/Anathema/install.json 2>/dev/null)"
 	c "requests $(/bin/ls -A /Library/Anathema/Updates/requests 2>&1 | /usr/bin/tr '\n' ' ')"
+	# the helper's whole stderr and stdout whenever they grow (the 3-line tails below cut a Rust panic off)
+	for f in err log; do
+		z=$(/usr/bin/stat -f %z /Library/Logs/Anathema/updater.$f 2>/dev/null || echo 0)
+		eval "w=\${seen_$f:-0}"
+		if [ "$z" -gt "$w" ]; then
+			/usr/bin/tail -c +$((w + 1)) /Library/Logs/Anathema/updater.$f | /usr/bin/head -n 60 | while IFS= read -r l; do c "updater-$f $l"; done
+			eval "seen_$f=$z"
+		fi
+	done
 	c "log $(/usr/bin/tail -n 3 /Library/Logs/Anathema/updater.log 2>/dev/null | /usr/bin/tr '\n' '|') err $(/usr/bin/tail -n 3 /Library/Logs/Anathema/updater.err 2>/dev/null | /usr/bin/tr '\n' '|')"
 	c "job $(t /bin/launchctl print system/net.summyt.anathema.updater | /usr/bin/grep -E 'state|path|last exit|runs' | /usr/bin/tr -s ' \n' ' ')"
 	c "crashes $(/bin/ls /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports 2>/dev/null | /usr/bin/grep -iE 'anathema' | /usr/bin/tr '\n' ' ')"
