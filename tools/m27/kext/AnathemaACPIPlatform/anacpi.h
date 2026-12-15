@@ -17,6 +17,7 @@ void     anacpiSetRsdp(uint64_t pa);
 uint32_t anacpiConfigRead(unsigned bus, unsigned dev, unsigned fn, unsigned reg, unsigned width);
 void     anacpiConfigWrite(unsigned bus, unsigned dev, unsigned fn, unsigned reg, uint64_t value, unsigned width);
 void     anacpiSetEcam(uint64_t base, unsigned startBus, unsigned endBus);
+bool     anacpiVTd(void);
 
 // ---- classes the SDK headers do not declare ----
 
@@ -144,6 +145,7 @@ class AnathemaIOAPIC : public IOInterruptController {
 public:
     struct Chip { volatile uint32_t *regs; IOMemoryMap *map; UInt32 gsiBase, pins; } chips[8];
     UInt32 nchips, count, destination;
+    bool remap;                        // anvtd=1: entries go through AppleVTD's interrupt remapping table
     uint8_t flags[kAnIOAPICMaxGSI];    // bit 0 level, bit 1 active low
     bool addChip(uint64_t pa, UInt32 gsiBase);
     bool setUp(IOService *platform, const OSSymbol *name, UInt32 lapicId);

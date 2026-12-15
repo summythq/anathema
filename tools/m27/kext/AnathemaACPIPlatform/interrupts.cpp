@@ -48,6 +48,13 @@ const OSSymbol *AnathemaCPU::getCPUName(void) {
 
 OSDefineMetaClassAndStructors(AnathemaIOAPIC, IOInterruptController);
 
+// IOPCIFamily (AppleVTD.cpp, published): with AppleVTD as the system mapper and interrupt remapping on (IOPCIFamily
+// sets kIOPCIConfiguratorMapInterrupts on ACPI machines), it writes an IRTE for the redirection entry's vector and
+// returns the entry in remappable format. A compatibility-format entry is blocked once remapping is on, so without
+// this every I/O APIC interrupt (the ACPI SCI, INTx devices) would be lost. Without AppleVTD it returns the entry as is.
+// The mask bit is not part of the IRTE, so masking from handleInterrupt never reaches AppleVTD's invalidation queue.
+extern uint64_t IOPCISetAPICInterrupt(uint64_t entry);
+
 static uint32_t apicRead(AnathemaIOAPIC::Chip &c, uint32_t reg) { c.regs[0] = reg; return c.regs[4]; }
 static void apicWrite(AnathemaIOAPIC::Chip &c, uint32_t reg, uint32_t v) { c.regs[0] = reg; c.regs[4] = v; }
 
@@ -93,7 +100,12 @@ void AnathemaIOAPIC::route(UInt32 gsi, bool masked) {
         if (flags[gsi] & 2) low |= 1u << 13;
         if (flags[gsi] & 1) low |= 1u << 15;
         if (masked) low |= 1u << 16;
-        apicWrite(c, 0x11 + 2 * pin, destination << 24);
+        uint32_t high = destination << 24;
+        if (remap) {
+            uint64_t entry = IOPCISetAPICInterrupt((uint64_t)high << 32 | low);
+            low = (uint32_t)entry; high = (uint32_t)(entry >> 32);
+        }
+        apicWrite(c, 0x11 + 2 * pin, high);
         apicWrite(c, 0x10 + 2 * pin, low);
         return;
     }
