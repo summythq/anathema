@@ -202,9 +202,8 @@ fn tree_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Removes staging trees an interrupted run left in `cache` and returns the bytes that freed.
-/// Only directories named `repair-*` directly in the cache are touched: nothing else there has
-/// that name.
+/// Removes every `repair-*` directory directly in `cache` and returns the bytes that freed. The
+/// caller has to know that no other run is using one (see [`enter_cache`]).
 fn remove_stale_repairs(cache: &Path, log: &mut dyn FnMut(String)) -> u64 {
     let Ok(entries) = std::fs::read_dir(cache) else { return 0 };
     let mut freed = 0;
@@ -226,6 +225,35 @@ fn remove_stale_repairs(cache: &Path, log: &mut dyn FnMut(String)) -> u64 {
     freed
 }
 
+/// The file in the cache that running preparations hold a lock on.
+pub const LOCK_FILE: &str = ".anathema-lock";
+
+/// Marks this run as using `cache`, and first removes what interrupted runs left there. Returns the
+/// lock to hold until the run ends, and the bytes freed.
+///
+/// Every run holds a shared lock while it works, and the system drops it when the process dies,
+/// however it dies. So an exclusive lock can be had only when no run is alive, and then every
+/// staging tree is a leftover. While another run is alive nothing is removed: deleting a tree that
+/// is being linked loses kexts from that run's collection without an error. Where files cannot be
+/// locked (some network drives) nothing is removed either.
+fn enter_cache(cache: &Path, log: &mut dyn FnMut(String)) -> (Option<std::fs::File>, u64) {
+    if std::fs::create_dir_all(cache).is_err() {
+        return (None, 0); // the caller reports an unusable cache
+    }
+    let open = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(cache.join(LOCK_FILE));
+    let Ok(lock) = open else { return (None, 0) };
+    let mut freed = 0;
+    if lock.try_lock().is_ok() {
+        freed = remove_stale_repairs(cache, log);
+        let _ = lock.unlock();
+    }
+    // (another run may clean up between the two locks: this one has no staging tree yet)
+    match lock.lock_shared() {
+        Ok(()) => (Some(lock), freed),
+        Err(_) => (None, freed),
+    }
+}
+
 type Fetch<'a> = dyn FnMut(&Kdk, &Path, &mut dyn FnMut(u64, u64)) -> Result<(), String> + 'a;
 
 /// Makes (or reuses) the kernel files in `cache`, downloading through `fetch`. `free_bytes` is
@@ -237,14 +265,16 @@ pub fn prepare_with(
     progress: &mut dyn FnMut(f32, &str),
     log: &mut dyn FnMut(String),
 ) -> Result<KernelFiles, String> {
+    // Before the early return below: a run cut off after it saved the outputs leaves its tree as well.
+    // The caller measured `free_bytes` with any leftover still there.
+    let (_lock, freed) = enter_cache(cache, log);
+    let free_bytes = free_bytes.saturating_add(freed);
     let out = cache.join("out");
     if let Some(k) = read_cache(&out) {
         log(format!("Kernel files already prepared in {}", out.display()));
         progress(1.0, "Kernel files ready");
         return Ok(k);
     }
-    // the caller measured `free_bytes` with any leftover staging tree still there
-    let free_bytes = free_bytes.saturating_add(remove_stale_repairs(cache, log));
     let k = &KDK_27;
     let original = cache.join(k.build);
     let cached = cached_kernel(&original).map_err(|e| format!("cannot check {}: {e}", original.display()))?;

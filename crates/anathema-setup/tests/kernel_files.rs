@@ -265,7 +265,7 @@ mod review_fixes {
         assert_eq!(std::fs::read(kernel).unwrap(), b"old bytes");
         assert_eq!(std::fs::read_to_string(tree.join(PIN_FILE)).unwrap(), KDK_27.sha256);
         assert!(tree.join(MARKER).is_file());
-        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2, "only the original tree and the dmg remain");
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 3, "only the original tree, the dmg and the lock file remain");
     }
 
     /// A run cut off in the middle of a repair (power loss, kill) leaves its staging tree: the next run
@@ -303,6 +303,37 @@ mod review_fixes {
         let err = prepare_with(&cache, need - 1001, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
         assert!(err.contains("Not enough free space"), "{err}");
         assert!(!stale.exists(), "removed even when the run then stops for space");
+    }
+
+    /// A second setup on the same cache must not take the first one's staging tree for a leftover.
+    #[test]
+    fn a_running_repair_is_not_a_leftover() {
+        let cache = temp("repair-live");
+        let live = cache.join("repair-Live01");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("kext"), b"in use").unwrap();
+        let open = || std::fs::File::options().write(true).create(true).truncate(false).open(cache.join(kernel_files::LOCK_FILE)).unwrap();
+        let other_run = open();
+        other_run.lock_shared().unwrap();
+        let run = || prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+        assert_eq!(run(), "fetch called for 26C5056a", "two runs at once still both work");
+        assert_eq!(std::fs::read(live.join("kext")).unwrap(), b"in use");
+        drop(other_run);
+        run();
+        assert!(!live.exists(), "removed once nobody uses the cache");
+        // and a run holds the lock itself while it works
+        let mut locked = false;
+        let _ = prepare_with(
+            &cache,
+            u64::MAX,
+            &mut |_, _, _| {
+                locked = open().try_lock().is_err();
+                Err("stop".into())
+            },
+            &mut |_, _| {},
+            &mut |_| {},
+        );
+        assert!(locked);
     }
 
     #[test]
