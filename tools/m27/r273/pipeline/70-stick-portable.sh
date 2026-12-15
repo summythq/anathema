@@ -208,6 +208,14 @@ if [ "${M27_NET_MSK:-0}" = 1 ]; then
   log "AnathemaMSK ($KEXT_BUILD build)"; kext_build AnathemaMSK
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.msk"
 fi
+# M27_NET_AXEN=1 (experimental, needs M27_NET=1; tested on QEMU's usb-ax88179 model): AnathemaAXEN, our port of
+# OpenBSD's axen(4) for the ASIX AX88179 USB 3.0 gigabit adapter (macOS has no driver for it), built here with kextld.
+# An IOUSBHost interface driver: IOUSBHostFamily and AppleUSBHostCompositeDevice are in every collection already.
+if [ "${M27_NET_AXEN:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_AXEN needs M27_NET=1 (AnathemaAXEN sits on IONetworkingFamily)"
+  log "AnathemaAXEN ($KEXT_BUILD build)"; kext_build AnathemaAXEN
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.axen"
+fi
 
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
 # driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built here with kextld. Intel's firmware is embedded at build
