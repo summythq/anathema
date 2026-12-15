@@ -479,10 +479,13 @@ bool IwlBackend::attach()
 	wl = IOWorkLoop::workLoop();
 	if (!wl)
 		return false;
-	/* MSI-X only on this device (the model has no MSI/INTx): take the first message-signalled source */
+	/* transInit() sets the device up for MSI-X. These cards offer plain MSI too, and macOS takes that unless told
+	 * otherwise: then no interrupt would ever come. So ask for MSI-X, and poll if we do not get it */
+	if (pci->configureInterrupts(kIOInterruptTypePCIMessagedX, 1, 1) != kIOReturnSuccess)
+		LOG("MSI-X refused");
 	for (int i = 0, type = 0; pci->getInterruptType(i, &type) == kIOReturnSuccess; i++) {
 		LOG("interrupt source %d: type 0x%x", i, type);
-		if ((type & kIOInterruptTypePCIMessaged) && irqIndex < 0)
+		if ((type & kIOInterruptTypePCIMessagedX) && irqIndex < 0)
 			irqIndex = i;
 	}
 	target = OSTypeAlloc(AnxIwlTarget);
@@ -497,7 +500,7 @@ bool IwlBackend::attach()
 			OSSafeReleaseNULL(irq);
 		}
 	} else {
-		LOG("no message-signalled interrupt: polling only");
+		LOG("no MSI-X interrupt: polling only");
 	}
 	/* a backstop for lost interrupts, and the only RX path when there is no interrupt */
 	poller = IOTimerEventSource::timerEventSource(target,
