@@ -160,3 +160,30 @@ static inline uint32_t crs_i2c_speed(const uint8_t *crs, size_t len) {
     return 0;
 }
 
+/* GpioInt flags, as the descriptor has them: bit 0 edge (else level), bits 2:1 active high, low, both */
+enum { GPIO_INT_EDGE = 1, GPIO_INT_POLARITY = 3 << 1, GPIO_INT_ACTIVE_LOW = 1 << 1, GPIO_INT_ACTIVE_BOTH = 2 << 1 };
+
+/* the first GpioInt (a GPIO connection of interrupt type) of a _CRS buffer: its first pin, its flags and the path of
+ * its controller, NUL-terminated in path[max]. 1 if there is one */
+static inline int crs_gpio_int(const uint8_t *crs, size_t len, uint16_t *pin, uint16_t *flags, char *path,
+                               size_t max) {
+    for (size_t i = 0; i < len;) {
+        uint8_t tag = crs[i];
+        size_t size = tag & 0x80 ? (i + 3 > len ? len : 3 + (size_t)le16(crs + i + 1)) : 1 + (size_t)(tag & 7);
+        if (i + size > len || (tag >> 3) == 0x0f) break;
+        if (tag == 0x8c && size >= 23 && crs[i + 4] == 0) {
+            const uint8_t *d = crs + i;
+            size_t pins = le16(d + 14), name = le16(d + 17), vendor = le16(d + 19), end = vendor ? vendor : size;
+            if (pins < 23 || pins + 2 > name || name >= end || end > size || !max) return 0;
+            size_t n = 0;
+            while (name + n < end && d[name + n] && n + 1 < max) { path[n] = (char)d[name + n]; n++; }
+            if (!n || name + n >= end || d[name + n]) return 0;      /* empty, unterminated or too long */
+            path[n] = 0;
+            *pin = le16(d + pins);
+            *flags = le16(d + 7);
+            return 1;
+        }
+        i += size;
+    }
+    return 0;
+}

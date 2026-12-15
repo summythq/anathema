@@ -206,7 +206,8 @@ the EAPD verb to control the amplifier. No Linux code was copied; the code is An
 
 `tools/m27/kext/AnathemaI2CHID` follows OpenBSD's `sys/dev/acpi/dwiic_acpi.c` (rev 1.23, ISC; Copyright (c) 2015,
 2016 joshua stein) for the Haswell and Broadwell controllers in ACPI mode (`INT33C2`, `INT33C3`, `INT3432`,
-`INT3433`), the clock gate at 0x800 and the bus timing from `SSCN` and `FMCN`; no code was copied from it.
+`INT3433`), the clock gate at 0x800, the bus timing from `SSCN` and `FMCN`, and a device's GpioInt
+interrupt; no code was copied from it.
 
 ## OpenBSD amdgpio (AMD GPIO controller)
 

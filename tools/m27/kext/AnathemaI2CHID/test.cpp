@@ -61,6 +61,21 @@ int main() {
     const uint8_t none[8] = {0, 0}, bad[8] = {0xff, 0xff};
     assert(!hid_input(none, 8) && !hid_input(bad, 8));
 
+    // GpioInt (Level, ActiveLow, ExclusiveAndWake, PullUp, 0, "\\_SB.GPIO") {8}, as an AMD laptop's touchpad has it
+    const uint8_t gpio[] = {0x8c, 32, 0, 1, 0, 1, 0, 0x12, 0, 1, 0, 0, 0, 0, 23, 0, 0, 25, 0, 35, 0, 0, 0,
+                            8, 0, '\\', '_', 'S', 'B', '.', 'G', 'P', 'I', 'O', 0, 0x79, 0};
+    uint16_t pin = 0, flags = 0;
+    char path[16];
+    assert(crs_gpio_int(gpio, sizeof(gpio), &pin, &flags, path, sizeof(path)));
+    assert(pin == 8 && (flags & GPIO_INT_POLARITY) == GPIO_INT_ACTIVE_LOW && !(flags & GPIO_INT_EDGE));
+    assert(!strcmp(path, "\\_SB.GPIO"));
+    assert(!crs_gpio_int(gpio, sizeof(gpio), &pin, &flags, path, 9));      // the path does not fit
+    assert(!crs_gpio_int(gpio, 30, &pin, &flags, path, sizeof(path)));     // cut short
+    uint8_t io[sizeof(gpio)];
+    memcpy(io, gpio, sizeof(io));
+    io[4] = 1;                                                           // GpioIo: not an interrupt
+    assert(!crs_gpio_int(io, sizeof(io), &pin, &flags, path, sizeof(path)));
+
     // the bus speed of an I2cSerialBus (100 kHz here)
     const uint8_t bus100k[] = {0x8e, 15, 0, 2, 0, 1, 0, 0, 0, 1, 6, 0, 0xa0, 0x86, 0x01, 0, 0x15, 0, 0x79, 0};
     assert(crs_i2c_speed(bus100k, sizeof(bus100k)) == 100000 && !crs_i2c_speed(bus100k, 12));
