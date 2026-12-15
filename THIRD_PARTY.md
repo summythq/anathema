@@ -181,6 +181,23 @@ From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (s
   the shared code names are defined in `if_em.h`.
 - `tools/m27/kext/AnathemaEM/AnathemaEM.cpp`: ported from `sys/dev/pci/if_em.c` 1.389 (BSD-3-Clause, Intel Corp).
 
+## OpenBSD azalia(4) (AnathemaHDA, onboard audio)
+
+`tools/m27/kext/AnathemaHDA/azalia/` is the codec half of OpenBSD's HD Audio driver, from OpenBSD src (revision
+60b29d91b53a54609601fe927cb77f36a9b6e47d), each file with its own header kept (two-clause BSD):
+
+- `azalia.h`: `sys/dev/pci/azalia.h` 1.69, with other includes and a few more prototypes.
+- `azalia_codec.c`: `sys/dev/pci/azalia_codec.c` 1.189, with other includes, otherwise unchanged.
+- `azalia_widget.c`: from `sys/dev/pci/azalia.c` 1.292, `azalia_codec_init` to `azalia_widget_check_conn` and
+  `azalia_params2fmt`; its changes are marked "Anathema:".
+- `azalia_compat.h` is ours: the names from OpenBSD's kernel and `audio(4)` that the three use.
+
+Copyright (c) 2005 The NetBSD Foundation, Inc. All rights reserved. This code is derived from software contributed to
+The NetBSD Foundation by TAMURA Kent.
+
+A binary built from it must be distributed with that copyright notice, the list of conditions and the disclaimer in
+the files' headers.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
