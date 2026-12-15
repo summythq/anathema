@@ -966,7 +966,7 @@ void IwlBackend::interrupt(IOInterruptEventSource *, int)
 	wr(CSR_MSIX_FH_INT_CAUSES_AD, fh);
 	wr(CSR_MSIX_HW_INT_CAUSES_AD, hw);
 	if (hw & MSIX_HW_INT_CAUSES_REG_ALIVE)
-		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWrite & ~7u);   /* the RFH is configured now: restock (rx.c) */
+		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWidx());   /* the RFH is configured now: restock (rx.c) */
 	if ((hw & (MSIX_HW_INT_CAUSES_REG_SW_ERR | MSIX_HW_INT_CAUSES_REG_HW_ERR)) || (fh & MSIX_FH_INT_CAUSES_FH_ERR)) {
 		LOG("firmware error (hw causes 0x%08x, fh causes 0x%08x)", hw, fh);
 		fwDead = true;
