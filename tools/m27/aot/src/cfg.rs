@@ -525,7 +525,7 @@ fn async_import(name: &str) -> bool {
 
 impl Program {
     /// The import a branch to `t` reaches when `t` is a stub (`adrp; ldr; br`).
-    fn stub_import(&self, t: u64) -> Option<usize> {
+    pub fn stub_import(&self, t: u64) -> Option<usize> {
         (0..4).map(|k| t + 4 * k).find_map(|a| match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
             (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
             _ => None,

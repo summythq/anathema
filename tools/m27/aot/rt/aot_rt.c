@@ -911,6 +911,19 @@ void aot_call_generic(cpu_t *c, u64 target) {
     xcall_words(c, target, st, 18);
 }
 
+/* Whether target is the entry of a lifted function, of this image or of another one m27aot made: the arm entry, patched
+ * to jump to its stub, or the stub itself (`lea r11, [rip + ..]`, see main.rs). */
+int aot_is_entry(u64 target) {
+    const u8 *p = (const u8 *)target;
+    if (p[0] == 0xeb) p += 2 + (i8)p[1];
+    if (p[0] == 0xe9) {
+        i32 d;
+        memcpy(&d, p + 1, 4);
+        p += 5 + d;
+    }
+    return p[0] == 0x4c && p[1] == 0x8d && p[2] == 0x1d;
+}
+
 /* Registers as aot_call_generic; x86 stack words st[0..n). */
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n) {
     xframe f;

@@ -20,9 +20,6 @@ fn probe_pcs() -> &'static std::collections::HashSet<u64> {
     })
 }
 
-/// x86 takes a by-value result's address as the first argument; arm in x8
-const SRET_SHIFT: &str = "for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; ";
-
 pub struct Lifter<'a> {
     pub m: &'a Macho,
     pub p: &'a Program,
@@ -31,6 +28,10 @@ pub struct Lifter<'a> {
     pub unsup: std::collections::BTreeMap<String, usize>,
     /// unsupported words no control flow inside their unit reaches (data in __text)
     pub dead_unsup: std::collections::BTreeMap<String, usize>,
+    /// what call sites say about imports no table knows (callsites.rs)
+    pub hints: std::collections::HashMap<u64, crate::callsites::Hint>,
+    /// the bridges that takes: import, and what to do before the plain call
+    pub hinted: BTreeSet<(usize, crate::bridge::Extra)>,
     /// entries with no room for a jump, and the addresses of them that code computes (entries.rs)
     pub noroom: BTreeSet<u64>,
     pub refs: crate::entries::CodeRefs,
@@ -259,7 +260,7 @@ const ST: [&str; 4] = ["i8", "i16", "i32", "i64"];
 
 impl<'a> Lifter<'a> {
     pub fn new(m: &'a Macho, p: &'a Program) -> Self {
-        Lifter { m, p, used_imports: BTreeSet::new(), unsup: Default::default(), dead_unsup: Default::default(), live: Default::default(), fl: false, refs: Default::default(), noroom: Default::default() }
+        Lifter { m, p, used_imports: BTreeSet::new(), unsup: Default::default(), dead_unsup: Default::default(), live: Default::default(), fl: false, refs: Default::default(), noroom: Default::default(), hints: Default::default(), hinted: Default::default() }
     }
 
     /// The C value of an address `adr`/`add` computes at `pc`, when entries.rs decided it: the stub of an entry that has
@@ -449,14 +450,6 @@ impl<'a> Lifter<'a> {
         format!("aot_unsup(c, 0x{pc:x}, 0x{word:08x}, \"{what}\");")
     }
 
-    /// The import a stub at `t` jumps to.
-    fn stub_import(&self, t: u64) -> Option<usize> {
-        (0..4).map(|k| t + 4 * k).find_map(|a| match (self.p.insns.get(&a).map(|x| &x.1), self.p.resolved.get(&a)) {
-            (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
-            _ => None,
-        })
-    }
-
     /// A call to C++ import `i` at `pc` that passes a result address in x8 (a class returned by
     /// value). arm64 passes that address in x8, x86_64 as a hidden first argument. The mangled
     /// name does not say, so look at the caller: x8 set to a stack or saved-register address in
@@ -549,6 +542,24 @@ impl<'a> Lifter<'a> {
             }
         }
         false
+    }
+
+    /// The bridge for the call at `pc` when its import is one the generic bridge would handle and the call site shows that
+    /// this is not enough.
+    fn hinted_call(&mut self, u: usize, pc: u64, i: usize) -> Option<String> {
+        let name = &self.m.imports[i].name;
+        let h = self.hints.get(&pc).copied().unwrap_or_default();
+        let plain = matches!(crate::bridge::classify(name), crate::bridge::Kind::Generic);
+        let x = crate::bridge::Extra {
+            sret: h.sret && crate::bridge::may_sret(name) || self.sret_call(u, pc, i),
+            va_list: h.va_list.filter(|_| plain && crate::callsites::named_for_va_list(name)),
+        };
+        if x == Default::default() {
+            return None;
+        }
+        self.used_imports.insert(i);
+        self.hinted.insert((i, x));
+        Some(format!("{}(c);", x.bridge(i)))
     }
 
     fn import_call(&mut self, i: usize) -> String {
@@ -910,15 +921,18 @@ impl<'a> Lifter<'a> {
             Prfm => String::new(),
             B { off } => {
                 let t = (pc as i64 + off) as u64;
-                self.jump_to(u, t, pc)
+                match self.p.stub_import(t).filter(|_| self.hints.contains_key(&pc)).and_then(|i| self.hinted_call(u, pc, i)) {
+                    Some(b) => format!("{}{b} return;", self.fsave()),
+                    None => self.jump_to(u, t, pc),
+                }
             }
             Bl { off } => {
                 let t = (pc as i64 + off) as u64;
-                let shift = match self.stub_import(t) {
-                    Some(i) if self.sret_call(u, pc, i) => SRET_SHIFT,
-                    _ => "",
+                let call = match self.p.stub_import(t).and_then(|i| self.hinted_call(u, pc, i)) {
+                    Some(b) => format!("{}{b}{}", self.fsave(), self.fload()),
+                    None => self.call_to(t, pc),
                 };
-                format!("{shift}c->x[30] = {}; {}{}", self.img(pc + 4), self.call_to(t, pc), self.eh_check(u, pc))
+                format!("c->x[30] = {}; {call}{}", self.img(pc + 4), self.eh_check(u, pc))
             }
             Bcond { cond: cc, off } => {
                 let t = (pc as i64 + off) as u64;
@@ -950,8 +964,7 @@ impl<'a> Lifter<'a> {
             },
             Blr { rn } => {
                 let call = match self.p.resolved.get(&pc).cloned() {
-                    Some(Resolved::Import(i)) if self.sret_call(u, pc, i) => format!("{SRET_SHIFT}{}", self.import_call(i)),
-                    Some(Resolved::Import(i)) => self.import_call(i),
+                    Some(Resolved::Import(i)) => self.hinted_call(u, pc, i).unwrap_or_else(|| self.import_call(i)),
                     _ if self.sret_indirect(u, pc) => format!("aot_icall_sret(c, t);"),
                     _ => format!("aot_icall(c, t);"),
                 };

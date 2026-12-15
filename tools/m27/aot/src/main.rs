@@ -16,6 +16,7 @@
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 
 mod bridge;
+mod callsites;
 mod csig_db;
 mod swiftpk_db;
 mod cfg;
@@ -435,6 +436,7 @@ fn real_main() -> Result<(), String> {
 
     // Lift.
     let mut lf = lift::Lifter::new(&m, &p);
+    lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
     let mut decls = String::from("#include \"aot.h\"\n");
     for t in refs.sites.values().collect::<std::collections::BTreeSet<_>>() {
         if plan.noroom.contains(t) {
@@ -483,12 +485,34 @@ fn real_main() -> Result<(), String> {
     for (i, _) in &imps {
         let _ = writeln!(decls, "void B_{i}(cpu_t *c);");
     }
+    let hinted: Vec<(usize, String, bridge::Extra)> = lf.hinted.iter().map(|&(i, x)| (i, m.imports[i].name.clone(), x)).collect();
+    for (i, name, x) in &hinted {
+        let _ = writeln!(decls, "void {}(cpu_t *c);", x.bridge(*i));
+        if !name.starts_with("__Z") {
+            let what = match (x.sret, x.va_list) {
+                (_, Some(k)) => format!("argument {k} is a va_list"),
+                _ => "returns a struct in memory".into(),
+            };
+            eprintln!("m27aot: {name}: {what} (no table entry; seen at its call)");
+        }
+    }
+    // not converted, so said: the caller hands over the address of its own stack arguments, and nothing knows the callee
+    let odd: std::collections::BTreeSet<(&str, u8)> = lf
+        .hints
+        .iter()
+        .filter_map(|(&pc, h)| h.va_list.and_then(|k| callsites::callee(&p, pc).map(|i| (m.imports[i].name.as_str(), k))))
+        .filter(|&(n, _)| bridge::is_generic(n) && !callsites::named_for_va_list(n))
+        .collect();
+    if !odd.is_empty() {
+        eprintln!("m27aot: note: these get the address of their caller's stack arguments, like a va_list would be; passed on as it is (import, argument): {odd:?}");
+    }
     std::fs::write(work.join("decls.h"), &decls).map_err(|e| e.to_string())?;
     let (mut bs, mut bc) = bridge::emit(&imps);
     let all_names: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).collect();
     let (rs, rc) = bridge::emit_regarg(&all_names);
     bs.push_str(&rs);
     bc.push_str(&rc);
+    bc.push_str(&bridge::emit_hinted(&hinted));
     std::fs::write(work.join("bridges.s"), bs).map_err(|e| e.to_string())?;
     std::fs::write(work.join("vbridges.c"), bc).map_err(|e| e.to_string())?;
     files.push(work.join("vbridges.c"));
