@@ -278,6 +278,14 @@ if [ "${M27_NET_BGE:-${M27_NET:-0}}" = 1 ]; then
   log "AnathemaBGE ($KEXT_BUILD build)"; kext_build AnathemaBGE
   NET_ROOTS="${NET_ROOTS/ com.apple.iokit.AppleBCM5701Ethernet/} net.summyt.anathema.bge"
 fi
+# M27_NET_AQ=1 (needs M27_NET=1): AnathemaAQ, an Aquantia Atlantic driver (AQC100/107/108/109/111/112) ported from
+# OpenBSD's aq(4), built here with kextld. It outbids Apple's AppleEthernetAquantiaAqtion, which M27_NET roots but which
+# needs an IOMapper (VT-d) that this platform does not have (see the kext's README). Tested only on QEMU's model.
+if [ "${M27_NET_AQ:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_AQ needs M27_NET=1 (AnathemaAQ sits on IONetworkingFamily)"
+  log "AnathemaAQ ($KEXT_BUILD build)"; kext_build AnathemaAQ
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.aq"
+fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
 # adapter yet): Realtek RTL8153 and RTL8156/8156B (2.5G) USB adapters through Apple's own drivers.
