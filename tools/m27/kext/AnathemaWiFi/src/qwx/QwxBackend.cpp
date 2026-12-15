@@ -374,6 +374,11 @@ void *qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle
 	    (UInt32)align);
 	IOReturn e1 = d->cmd ? d->cmd->setMemoryDescriptor(d->md) : kIOReturnNoMemory;
 	IOReturn e2 = e1 ? e1 : d->cmd->gen64IOVMSegments(&off, &seg, &n);
+	/* memory from above 4 GiB would be copied to a place below by IODMACommand: the card and we would look at
+	 * different pages */
+	IOByteCount whole = 0;
+	if (!e2 && d->md->getPhysicalSegment(0, &whole, kIOMemoryMapperNone) >> 32)
+		e2 = kIOReturnNotAligned;
 	if (e2 || n != 1 || seg.fLength < size || (seg.fIOVMAddr & (align - 1))) {
 		LOG("DMA memory of %zu bytes, alignment %zu: 0x%x 0x%x, %u segments, 0x%llx + 0x%llx", size, align, e1, e2,
 		    (unsigned)n, seg.fIOVMAddr, seg.fLength);
@@ -402,8 +407,16 @@ void qwx_os_dma_free(void *handle)
 	IOFree(d, sizeof *d);
 }
 
-uint32_t qwx_os_pci_read(void *ctx, uint32_t off) { return ((QwxBackend *)ctx)->pci->configRead32((UInt8)off); }
-void qwx_os_pci_write(void *ctx, uint32_t off, uint32_t v) { ((QwxBackend *)ctx)->pci->configWrite32((UInt8)off, v); }
+/* (the card's own 256 bytes; nothing here uses the extended ones) */
+uint32_t qwx_os_pci_read(void *ctx, uint32_t off)
+{
+	return off < 256 ? ((QwxBackend *)ctx)->pci->configRead32((UInt8)off) : ~0u;
+}
+void qwx_os_pci_write(void *ctx, uint32_t off, uint32_t v)
+{
+	if (off < 256)
+		((QwxBackend *)ctx)->pci->configWrite32((UInt8)off, v);
+}
 
 int qwx_os_firmware(const char *name, const uint8_t **data, size_t *len)
 {
