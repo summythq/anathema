@@ -202,4 +202,7 @@ fn amfi_stub_symbols_are_functions_of_this_kernel() {
     // OSDictionary::gMetaClass is built by a static constructor at boot (zeros in the image): only check it lies in
     // the kernel, the address itself is from the KDK symbol table
     assert!(((s.osdict_metaclass - KBASE) as usize) < img.len());
+    // kOSBooleanTrue is a reference: it holds the address of a variable in the kernel
+    let var = u64::from_le_bytes(img[(s.os_boolean_true - KBASE) as usize..][..8].try_into().unwrap());
+    assert!(var > KBASE && ((var - KBASE) as usize) < img.len(), "{var:#x}");
 }

@@ -15,6 +15,7 @@ pub const AMFI_SYMS: AmfiSyms = AmfiSyms {
     safe_meta_cast: 0xffffff800096c190,
     osdict_metaclass: 0xffffff8001051f08,
     osdict_get_object: 0xffffff80009732d0,
+    os_boolean_true: 0xffffff8001186e68,
 };
 
 /// `args` without its `serial=` boot-arg.
@@ -112,6 +113,8 @@ pub struct AmfiSyms {
     pub osdict_metaclass: u64,
     /// `OSDictionary::getObject(const char*) const`
     pub osdict_get_object: u64,
+    /// `_kOSBooleanTrue`, which holds the address of the variable (for the slot-`0x1c8` query, not this stub)
+    pub os_boolean_true: u64,
 }
 
 /// AMFI vtable slot `0x1e8` (`IOUserClient::copyClientEntitlement` / `IOTaskGet*Entitlement`).
@@ -178,13 +181,35 @@ const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
 /// AMFI vtable slot `0x1c8`: the boolean entitlement query behind `IOTaskHasEntitlement` (0 = the process has it).
 const AMFI_QUERY_BOOL_SLOT: usize = 0x1c8 / 8;
 const AMFI_DENY_OFF: usize = 0x9c0;
-/// Source: `tools/amfi_deny.s` (0 relocations, no kernel addresses). Hashes the key (FNV-1a 64) and answers 1 when
-/// the hash is in the zero-terminated table that follows these bytes, else 0.
-const AMFI_DENY_CODE: [u8; 80] = [
-    0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x46, 0x48, 0xba, 0x25, 0x23, 0x22, 0x84, 0xe4, 0x9c, 0xf2, 0xcb, 0x48, 0xb9, 0xb3,
-    0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x44, 0x0f, 0xb6, 0x06, 0x45, 0x85, 0xc0, 0x74, 0x0c, 0x4c, 0x31, 0xc2, 0x48,
-    0x0f, 0xaf, 0xd1, 0x48, 0xff, 0xc6, 0xeb, 0xeb, 0x48, 0x8d, 0x35, 0x19, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x0e, 0x48, 0x85,
-    0xc9, 0x74, 0x0e, 0x48, 0x83, 0xc6, 0x08, 0x48, 0x39, 0xd1, 0x75, 0xef, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xcc, 0xcc,
+/// Source: `tools/amfi_deny.s` (0 relocations, no kernel addresses). Hashes the key (FNV-1a 64). In the first of the
+/// two zero-terminated tables behind the code: the program's own entitlements decide (it calls the slot-`0x1e8`
+/// lookup and wants a real `true`). In the second: answers 1. Else 0. Two pointers sit between the code and the
+/// tables: the slot-`0x1e8` stub and the kernel's `_kOSBooleanTrue`, both 0 without kernel addresses (then nobody
+/// holds the first table's keys).
+const AMFI_DENY_CODE: [u8; 168] = [
+    0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x59, 0x48, 0xba, 0x25, 0x23, 0x22, 0x84, 0xe4, 0x9c, 0xf2, 0xcb, 0x48, 0xb9, 0xb3,
+    0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x49, 0x89, 0xf1, 0x45, 0x0f, 0xb6, 0x01, 0x45, 0x85, 0xc0, 0x74, 0x0c, 0x4c,
+    0x31, 0xc2, 0x48, 0x0f, 0xaf, 0xd1, 0x49, 0xff, 0xc1, 0xeb, 0xeb, 0x4c, 0x8d, 0x0d, 0x7e, 0x00, 0x00, 0x00, 0x49, 0x8b,
+    0x09, 0x49, 0x83, 0xc1, 0x08, 0x48, 0x85, 0xc9, 0x74, 0x07, 0x48, 0x39, 0xd1, 0x75, 0xef, 0xeb, 0x14, 0x49, 0x8b, 0x09,
+    0x48, 0x85, 0xc9, 0x74, 0x0b, 0x49, 0x83, 0xc1, 0x08, 0x48, 0x39, 0xd1, 0x75, 0xef, 0xff, 0xc0, 0xc3, 0x53, 0x48, 0x83,
+    0xec, 0x10, 0xbb, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05, 0x36, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x29, 0x48,
+    0x89, 0xe2, 0x48, 0x83, 0x22, 0x00, 0xff, 0xd0, 0x48, 0x8b, 0x3c, 0x24, 0x48, 0x85, 0xff, 0x74, 0x17, 0x48, 0x8b, 0x05,
+    0x20, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x00, 0x48, 0x3b, 0x38, 0x75, 0x02, 0x31, 0xdb, 0x48, 0x8b, 0x07, 0xff, 0x50, 0x28,
+    0x89, 0xd8, 0x48, 0x83, 0xc4, 0x10, 0x5b, 0xc3,
+];
+const AMFI_DENY_TABLES_OFF: usize = AMFI_DENY_OFF + AMFI_DENY_CODE.len() + 16;
+
+/// Boolean entitlements the stand-in looks up in the program's own (unverified) entitlements, as a real system does:
+/// capabilities that a handful of system services cannot work without and that would change every other process.
+/// `fileproviderd` exits when the kernel refuses it long paths (`setiopolicy_np` gives EPERM), and Finder then waits
+/// for it for ever with a lock its main thread needs.
+pub const AMFI_ASKED_ENTITLEMENTS: &[&str] = &[
+    // asked at every exec and by setiopolicy_np: fileproviderd, filecoordinationd, fileproviderctl, FPCKService
+    "com.apple.private.vfs.support-long-paths",
+    // files without content are handed over as they are instead of being fetched: filecoordinationd, usermanagerd,
+    // keybagd; the second also fileproviderd, bird and the APFS tools
+    "com.apple.private.vfs.dataless-resolver",
+    "com.apple.private.vfs.dataless-manipulation",
 ];
 
 /// Boolean entitlements the stand-in answers "not held" for every process. Every other key keeps the stand-in's
@@ -199,7 +224,6 @@ pub const AMFI_DENIED_ENTITLEMENTS: &[&str] = &[
     // asked at every exec: every non-platform thread is queued for an Arcade licence upcall
     "com.apple.developer.arcade-operations",
     // asked at every exec: per-process behaviour only a few programs opt into
-    "com.apple.private.vfs.support-long-paths",
     "com.apple.private.no-read-procargs",
     "com.apple.kernel.large-file-virtual-addressing",
     "com.apple.developer.kernel.extended-virtual-addressing",
@@ -234,9 +258,6 @@ pub const AMFI_DENIED_ENTITLEMENTS: &[&str] = &[
     "com.apple.developer.on-demand-install-capable",
     "com.apple.developer.CaptiveNetworkPlugin",
     "com.apple.developer.media-device-discovery-extension",
-    // files without content are handed over as they are instead of being fetched
-    "com.apple.private.vfs.dataless-resolver",
-    "com.apple.private.vfs.dataless-manipulation",
     // iOS memory accounting variants
     "com.apple.developer.memory.ios13extended_footprint",
     "com.apple.private.memory.legacy_footprint",
@@ -255,7 +276,7 @@ pub const fn amfi_key_hash(key: &str) -> u64 {
 }
 
 /// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the boolean entitlement
-/// query with its deny list at slot `0x1c8`, the validation-category setter at slot `0x1a8` and XML entitlement
+/// query with its two lists at slot `0x1c8`, the validation-category setter at slot `0x1a8` and XML entitlement
 /// lookup at slot `0x1e8`) into a 4 KiB page.
 ///
 /// `ext` = the kernel addresses for the slot-`0x1e8` stub (`AMFI_SYMS` for 27.3); `None` gives the plain table (every
@@ -269,15 +290,19 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     for i in 0..(0x800 / 8) {
         buf[i * 8..i * 8 + 8].copy_from_slice(&stub_va.to_le_bytes());
     }
-    // the boolean entitlement query: "held" for every key but the denied ones (no kernel addresses, so with or
-    // without `ext`)
-    let table = AMFI_DENY_OFF + AMFI_DENY_CODE.len();
-    assert!(table + (AMFI_DENIED_ENTITLEMENTS.len() + 1) * 8 <= 0x1000, "amfi deny table does not fit the page");
-    buf[AMFI_DENY_OFF..table].copy_from_slice(&AMFI_DENY_CODE);
-    for (i, key) in AMFI_DENIED_ENTITLEMENTS.iter().enumerate() {
-        let h = amfi_key_hash(key);
-        assert!(h != 0);
-        buf[table + i * 8..table + i * 8 + 8].copy_from_slice(&h.to_le_bytes());
+    // the boolean entitlement query: "held" for every key but the listed ones
+    let keys = AMFI_ASKED_ENTITLEMENTS.len() + AMFI_DENIED_ENTITLEMENTS.len();
+    assert!(AMFI_DENY_TABLES_OFF + (keys + 2) * 8 <= 0x1000, "amfi entitlement tables do not fit the page");
+    buf[AMFI_DENY_OFF..AMFI_DENY_OFF + AMFI_DENY_CODE.len()].copy_from_slice(&AMFI_DENY_CODE);
+    let mut at = AMFI_DENY_TABLES_OFF;
+    for list in [AMFI_ASKED_ENTITLEMENTS, AMFI_DENIED_ENTITLEMENTS] {
+        for key in list {
+            let h = amfi_key_hash(key);
+            assert!(h != 0);
+            buf[at..at + 8].copy_from_slice(&h.to_le_bytes());
+            at += 8;
+        }
+        at += 8; // the terminating zero
     }
     let deny_va = va + AMFI_DENY_OFF as u64;
     buf[AMFI_QUERY_BOOL_SLOT * 8..AMFI_QUERY_BOOL_SLOT * 8 + 8].copy_from_slice(&deny_va.to_le_bytes());
@@ -299,6 +324,8 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     let copy_va = va + AMFI_COPY_ENTITLEMENT_OFF as u64;
     buf[AMFI_COPY_ENTITLEMENT_SLOT * 8..AMFI_COPY_ENTITLEMENT_SLOT * 8 + 8]
         .copy_from_slice(&copy_va.to_le_bytes());
+    buf[AMFI_DENY_TABLES_OFF - 16..AMFI_DENY_TABLES_OFF - 8].copy_from_slice(&copy_va.to_le_bytes());
+    buf[AMFI_DENY_TABLES_OFF - 8..AMFI_DENY_TABLES_OFF].copy_from_slice(&syms.os_boolean_true.to_le_bytes());
     let val_cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
     buf[AMFI_VALIDATION_CAT_SLOT * 8..AMFI_VALIDATION_CAT_SLOT * 8 + 8]
         .copy_from_slice(&val_cat_va.to_le_bytes());

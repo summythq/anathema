@@ -19,7 +19,7 @@ UEFI firmware
 
 ## Security limitations
 
-The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
+The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. Three file system entitlements (`com.apple.private.vfs.support-long-paths`, `dataless-resolver`, `dataless-manipulation`) are granted to any program that declares them. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
 
 ## Build pipeline and installer
 

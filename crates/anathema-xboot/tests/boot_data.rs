@@ -59,22 +59,29 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
         // every slot answers 0 but the boolean entitlement query (0x1c8), which has a deny list
         assert_eq!(rd64(&amfi_page, i * 8), amfi_va + if i == 0x1c8 / 8 { 0x9c0 } else { 0x800 });
     }
-    // the deny stub, then one hash per denied key and a zero: the page must hold them all
+    // the query stub, its two pointers (0 without kernel addresses), then one hash per asked key, a zero, one hash
+    // per denied key and a zero: the page must hold them all
+    use anathema_xboot::boot_data::{amfi_key_hash, AMFI_ASKED_ENTITLEMENTS, AMFI_DENIED_ENTITLEMENTS};
     assert_eq!(&amfi_page[0x9c0..0x9c5], &[0x31, 0xc0, 0x48, 0x85, 0xf6]);
-    let table = 0x9c0 + 80;
-    let n = anathema_xboot::boot_data::AMFI_DENIED_ENTITLEMENTS.len();
-    assert!(table + (n + 1) * 8 <= 0x1000);
-    let hashes: Vec<u64> = (0..n).map(|i| rd64(&amfi_page, table + i * 8)).collect();
-    assert_eq!(rd64(&amfi_page, table + n * 8), 0);
+    let table = 0x9c0 + 184;
+    assert_eq!((rd64(&amfi_page, table - 16), rd64(&amfi_page, table - 8)), (0, 0));
+    let (asked, denied) = (AMFI_ASKED_ENTITLEMENTS.len(), AMFI_DENIED_ENTITLEMENTS.len());
+    assert!(table + (asked + denied + 2) * 8 <= 0x1000);
+    let hashes = |at: usize, n: usize| (0..n).map(|i| rd64(&amfi_page, at + i * 8)).collect::<Vec<u64>>();
+    let first = hashes(table, asked);
+    assert_eq!(rd64(&amfi_page, table + asked * 8), 0);
+    let second = hashes(table + (asked + 1) * 8, denied);
+    assert_eq!(rd64(&amfi_page, table + (asked + denied + 1) * 8), 0);
     // FNV-1a 64 of the key, as tools/amfi_deny.s computes it (value from an independent implementation)
-    assert_eq!(anathema_xboot::boot_data::amfi_key_hash(""), 0xcbf2_9ce4_8422_2325);
-    assert_eq!(anathema_xboot::boot_data::amfi_key_hash("a"), 0xaf63_dc4c_8601_ec8c);
-    assert!(hashes.contains(&anathema_xboot::boot_data::amfi_key_hash("com.apple.security.cs.single-jit")));
-    assert!(!hashes.contains(&anathema_xboot::boot_data::amfi_key_hash("com.apple.private.vfs.fsevents-watcher")));
-    let mut uniq = hashes.clone();
+    assert_eq!(amfi_key_hash(""), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(amfi_key_hash("a"), 0xaf63_dc4c_8601_ec8c);
+    assert!(first.contains(&amfi_key_hash("com.apple.private.vfs.support-long-paths")));
+    assert!(second.contains(&amfi_key_hash("com.apple.security.cs.single-jit")));
+    let mut uniq = [first, second].concat();
+    assert!(!uniq.contains(&amfi_key_hash("com.apple.private.vfs.fsevents-watcher")));
     uniq.sort_unstable();
     uniq.dedup();
-    assert_eq!(uniq.len(), n, "two denied keys share a hash");
+    assert_eq!(uniq.len(), asked + denied, "two keys share a hash");
     assert_eq!(&amfi_page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
 
     // Fake EFI system table
@@ -288,6 +295,7 @@ fn amfi_entitlement_stub_is_reencoded_for_the_kernel() {
         safe_meta_cast: 0xffffff8000964170,
         osdict_metaclass: 0xffffff8001050ef8,
         osdict_get_object: 0xffffff800096b2b0,
+        os_boolean_true: AMFI_SYMS.os_boolean_true, // not in this stub
     };
     let amfi_va = KBASE + 0x208_1000;
     let mut built = vec![0u8; 0x1000];
@@ -315,6 +323,9 @@ fn amfi_entitlement_stub_is_reencoded_for_the_kernel() {
         assert_eq!(rd64(page, 0x1e8), amfi_va + 0x810);
         assert_eq!(rd64(page, 0x1f0), amfi_va + 0x800);
         assert_eq!(&page[0x9a0..0x9a5], &[0x48, 0x85, 0xf6, 0x74, 0x0a]);
+        // the boolean query's pointers: this stub and kOSBooleanTrue
+        assert_eq!(rd64(page, 0x9c0 + 168), amfi_va + 0x810);
+        assert_eq!(rd64(page, 0x9c0 + 176), s.os_boolean_true);
     }
     // only the address bytes differ
     let diff: Vec<usize> = (0..0x1000).filter(|&i| built[i] != p273[i]).collect();
@@ -324,4 +335,69 @@ fn amfi_entitlement_stub_is_reencoded_for_the_kernel() {
             || [0x5d, 0xf3, 0x108, 0x11f, 0x126, 0x13f].iter().any(|&a| (a..a + 4).contains(&o))
     };
     assert!(!diff.is_empty() && diff.iter().all(|&i| addr_bytes(i)), "{diff:x?}");
+}
+
+/// Runs the boolean query's bytes against a made-up slot-0x1e8 lookup: asked keys follow the process's own
+/// entitlements, denied ones are held by nobody, the rest by everybody, and every value is released once.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn amfi_boolean_query_asks_the_program_for_the_vfs_keys() {
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    extern "C" {
+        fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
+    }
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    extern "sysv64" fn release(_: *const c_void) {
+        RELEASED.fetch_add(1, SeqCst);
+    }
+    #[repr(C)]
+    struct Object(*const [extern "sysv64" fn(*const c_void); 6]);
+    unsafe impl Sync for Object {}
+    static VTABLE: [extern "sysv64" fn(*const c_void); 6] = [release; 6];
+    static TRUE: Object = Object(&VTABLE);
+    static FALSE: Object = Object(&VTABLE);
+    // proc 1 holds long paths, proc 2 has the key with <false/>, proc 3 does not have it
+    extern "sysv64" fn lookup(proc_: usize, key: *const c_char, out: *mut *const Object) -> i32 {
+        assert_eq!(unsafe { CStr::from_ptr(key) }.to_str().unwrap(), "com.apple.private.vfs.support-long-paths");
+        let sp: usize;
+        unsafe { std::arch::asm!("mov {}, rsp", out(reg) sp) };
+        assert_eq!(sp % 16, 0);
+        let v = match proc_ {
+            1 => &TRUE,
+            2 => &FALSE,
+            _ => return 1,
+        };
+        unsafe { *out = v };
+        0
+    }
+    let mut page = vec![0u8; 0x1000];
+    let query = |page: &[u8], proc_: usize, key: &str| {
+        let key = CString::new(key).unwrap();
+        unsafe {
+            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0) as *mut u8; // rwx, private, anonymous
+            assert!(m as isize != -1);
+            m.copy_from(page.as_ptr(), 0x1000);
+            let f: extern "sysv64" fn(usize, *const c_char) -> i32 = std::mem::transmute(m.add(0x9c0));
+            f(proc_, key.as_ptr())
+        }
+    };
+    let paths = "com.apple.private.vfs.support-long-paths";
+    // without kernel addresses nobody holds it
+    write_amfi_standin(&mut page, 0x1000, None);
+    assert_eq!(query(&page, 1, paths), 1);
+    // kOSBooleanTrue is a reference to the variable that holds the object
+    let true_var: &'static *const Object = Box::leak(Box::new(&TRUE as *const Object));
+    let true_ref: &'static *const *const Object = Box::leak(Box::new(true_var as *const _));
+    write_amfi_standin(&mut page, 0x1000, Some(&AMFI_SYMS));
+    page[0x9c0 + 168..0x9c0 + 176].copy_from_slice(&(lookup as *const () as u64).to_le_bytes());
+    page[0x9c0 + 176..0x9c0 + 184].copy_from_slice(&(true_ref as *const _ as u64).to_le_bytes());
+    assert_eq!((query(&page, 1, paths), RELEASED.load(SeqCst)), (0, 1));
+    assert_eq!((query(&page, 2, paths), RELEASED.load(SeqCst)), (1, 2));
+    assert_eq!((query(&page, 3, paths), RELEASED.load(SeqCst)), (1, 2));
+    for p in 1..4 {
+        assert_eq!(query(&page, p, "com.apple.security.cs.single-jit"), 1);
+        assert_eq!(query(&page, p, "com.apple.private.vfs.fsevents-watcher"), 0);
+    }
+    assert_eq!(RELEASED.load(SeqCst), 2);
 }
