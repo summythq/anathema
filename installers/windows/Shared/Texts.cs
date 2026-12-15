@@ -78,9 +78,10 @@ internal static class Texts
     internal const string PasswordMismatch = "The two passwords don’t match.";
     internal const string PasswordStays = "Your password stays on this PC. It is never saved or logged.";
     internal const string CheckingSpace = "Checking free space…";
-    internal static string SpaceEnough(string free, string need) => $"You have {free} free. The build needs about {need}.";
-    internal const string SpaceMostly = "Most of it is the macOS download from Apple.";
-    internal const string SpaceAllow = "Allow about 90 GB across Windows and WSL.";
+    internal static string SpaceEnough(string free, string need) => $"Windows has {free} free. The finished image needs about {need}.";
+    internal static string SpaceWsl(string free, string need) =>
+        $"The macOS download and the build stay in WSL, which has {free} free and needs about {need}.";
+    internal const string SpaceWslReady = "A finished build is already in WSL, so it is reused.";
     internal const string CheckSpaceAgain = "Check space again";
 
     // build

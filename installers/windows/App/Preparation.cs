@@ -258,7 +258,8 @@ internal sealed partial class InstallerWindow
         spaceInfo.Children.Clear();
         if (space!.Problem()!="") spaceInfo.Children.Add(Notice(space.Problem()));
         else spaceInfo.Children.Add(Voice(Texts.SpaceEnough(Rules.GB(space.WindowsFree),Rules.GB(space.WindowsNeed)),18,Ink2));
-        spaceInfo.Children.Add(Voice(Texts.SpaceMostly+" "+Texts.SpaceAllow,18,Ink2));
+        spaceInfo.Children.Add(Voice(space.LinuxNeed == 0 ? Texts.SpaceWslReady
+            : Texts.SpaceWsl(Rules.GB(Math.Min(space.LinuxFree,space.VirtualDiskFree ?? long.MaxValue)),Rules.GB(space.LinuxNeed)),18,Ink2));
     }
 
     // ---- 5 Download & build ----
