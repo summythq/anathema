@@ -27,7 +27,7 @@ fn work() -> PathBuf {
 }
 
 fn params(blocks: u64) -> Params {
-    Params { blocks, name: "M27".into(), vol_uuid: [7; 16], cont_uuid: [9; 16], time_ns: T0, sparse: true }
+    Params { blocks, name: "M27".into(), vol_uuid: [7; 16], cont_uuid: [9; 16], time_ns: T0, sparse: true, preboot: None }
 }
 
 fn build<T: Tree>(tag: &str, blocks: u64, tree: &mut T) -> anyhow::Result<(PathBuf, Summary)> {

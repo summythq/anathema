@@ -137,7 +137,7 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
     progress(have, head.len);
     // Bytes up to `good` were checked against the file's real length; a mismatch rewinds to here.
     let mut good = have;
-    let mut next_checkpoint = have + CHECKPOINT_BYTES;
+    let mut next_checkpoint = have.saturating_add(CHECKPOINT_BYTES);
     while have < head.len {
         // Not append mode: after a rewind the next write must land at `have`, and truncating needs write access on Windows.
         out.seek(SeekFrom::Start(have))?;
@@ -148,36 +148,54 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
         let resp = match req.send() {
             Ok(r) => r,
             Err(e) => {
-                failures += 1;
-                if failures > 20 {
-                    return Err(e).context("download failed");
-                }
-                eprintln!("\nretrying: {e}");
-                std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
+                retry(&mut failures, e)?;
                 continue;
             }
         };
-        let content_range = resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
-        match check_range_response(resp.status().as_u16(), content_range.as_deref(), have) {
-            RangeCheck::Ok => {}
+        let content_range = resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
+        let end = match check_range_response(resp.status().as_u16(), content_range, have, head.len) {
+            RangeCheck::Ok(end) => end,
             RangeCheck::Retry(why) => {
-                failures += 1;
-                if failures > 20 {
-                    bail!("download failed: {why}");
-                }
-                eprintln!("\nretrying: {why}");
-                std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
+                drop(resp);
+                retry(&mut failures, why)?;
                 continue;
             }
             RangeCheck::Fatal(why) => bail!("{why}"),
+        };
+        if let Some(tag) = resp.headers().get(header::ETAG) {
+            if !etag.is_empty() && tag.as_bytes() != etag.as_bytes() {
+                bail!("object changed during download (ETag mismatch)");
+            }
         }
+        if let Some(len) = resp.content_length() {
+            if len == 0 {
+                drop(resp);
+                retry(&mut failures, "empty range response")?;
+                continue;
+            }
+            if len != end - have {
+                bail!("Content-Length {len} disagrees with Content-Range (expected {} bytes)", end - have);
+            }
+        }
+        let start = have;
         let mut resp = resp;
         let mut buf = vec![0u8; 1 << 20];
         let mut rewound = false;
         loop {
             match resp.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    if have == start {
+                        retry(&mut failures, "empty range response")?;
+                    }
+                    break;
+                }
                 Ok(n) => {
+                    if n as u64 > end - have {
+                        // A chunked response has no Content-Length to check up front.
+                        // Do not let a rejected response become a resumable prefix.
+                        out.set_len(start)?;
+                        bail!("download exceeded the advertised Content-Range");
+                    }
                     out.write_all(&buf[..n])?;
                     have += n as u64;
                     failures = 0;
@@ -189,22 +207,17 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
                             progress(have, head.len);
                             break;
                         }
-                        next_checkpoint = good + CHECKPOINT_BYTES;
+                        next_checkpoint = good.saturating_add(CHECKPOINT_BYTES);
                     }
                 }
                 Err(e) => {
-                    failures += 1;
-                    if failures > 20 {
-                        return Err(e).context("download failed");
-                    }
-                    eprintln!("\nconnection dropped: {e}");
-                    std::thread::sleep(Duration::from_secs((1u64 << failures.min(5)).min(30)));
+                    retry(&mut failures, e)?;
                     break;
                 }
             }
         }
         if rewound {
-            next_checkpoint = good + CHECKPOINT_BYTES;
+            next_checkpoint = good.saturating_add(CHECKPOINT_BYTES);
             continue;
         }
         // End of the response: the same check, so a lost write never survives into the next request.
@@ -212,10 +225,20 @@ fn resume_fetch(url: &str, part: &Path, meta: &Path, expect_len: Option<u64>, pr
             have = to;
             progress(have, head.len);
         }
-        next_checkpoint = good + CHECKPOINT_BYTES;
+        next_checkpoint = good.saturating_add(CHECKPOINT_BYTES);
     }
     out.sync_all()?;
     Ok(head.len)
+}
+
+fn retry(failures: &mut u32, why: impl std::fmt::Display) -> Result<()> {
+    *failures += 1;
+    if *failures > 20 {
+        bail!("download failed: {why}");
+    }
+    eprintln!("\nretrying: {why}");
+    std::thread::sleep(Duration::from_secs((1u64 << (*failures).min(5)).min(30)));
+    Ok(())
 }
 
 /// How much is written between length checks.
@@ -276,7 +299,8 @@ fn checkpoint(file: &mut impl Sink, have: u64, good: &mut u64, total: u64, rewin
 
 #[derive(Debug, PartialEq)]
 enum RangeCheck {
-    Ok,
+    /// Exclusive end of the response, which can be shorter than the entire object.
+    Ok(u64),
     Retry(String),
     Fatal(String),
 }
@@ -294,12 +318,17 @@ fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
 }
 
 /// A ranged request must come back as 206 with a Content-Range that starts where it was asked to.
-fn check_range_response(status: u16, content_range: Option<&str>, want_start: u64) -> RangeCheck {
+fn check_range_response(status: u16, content_range: Option<&str>, want_start: u64, len: u64) -> RangeCheck {
+    if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) {
+        return RangeCheck::Retry(format!("server answered {status} to a ranged request"));
+    }
     if status != StatusCode::PARTIAL_CONTENT.as_u16() {
         return RangeCheck::Fatal(format!("server answered {status} to a ranged request"));
     }
     match content_range.and_then(parse_content_range) {
-        Some((start, _, _)) if start == want_start => RangeCheck::Ok,
+        Some((_, _, Some(total))) if total != len => RangeCheck::Fatal(format!("object size changed from {len} to {total}")),
+        Some((start, end, _)) if end < start || end >= len => RangeCheck::Fatal(format!("invalid byte range {start}-{end} for {len} bytes")),
+        Some((start, end, _)) if start == want_start => RangeCheck::Ok(end + 1),
         Some((start, _, _)) => RangeCheck::Retry(format!("server sent bytes from {start} when {want_start} was asked for")),
         None => RangeCheck::Retry(format!("server sent no usable Content-Range ({})", content_range.unwrap_or("missing"))),
     }
@@ -395,12 +424,26 @@ mod tests {
 
     #[test]
     fn range_response_must_start_at_the_offset() {
-        assert_eq!(check_range_response(206, Some("bytes 100-999/1000"), 100), RangeCheck::Ok);
-        assert!(matches!(check_range_response(206, Some("bytes 0-999/1000"), 100), RangeCheck::Retry(_)));
-        assert!(matches!(check_range_response(206, None, 100), RangeCheck::Retry(_)));
-        assert!(matches!(check_range_response(206, Some("garbage"), 100), RangeCheck::Retry(_)));
-        assert!(matches!(check_range_response(200, Some("bytes 100-999/1000"), 100), RangeCheck::Fatal(_)));
-        assert!(matches!(check_range_response(416, None, 100), RangeCheck::Fatal(_)));
+        let check = |status, range| check_range_response(status, range, 100, 1000);
+        assert_eq!(check(206, Some("bytes 100-999/1000")), RangeCheck::Ok(1000));
+        assert_eq!(check(206, Some("bytes 100-200/*")), RangeCheck::Ok(201));
+        assert!(matches!(check(206, Some("bytes 0-999/1000")), RangeCheck::Retry(_)));
+        assert!(matches!(check(206, None), RangeCheck::Retry(_)));
+        assert!(matches!(check(206, Some("garbage")), RangeCheck::Retry(_)));
+        assert!(matches!(check(200, Some("bytes 100-999/1000")), RangeCheck::Fatal(_)));
+        assert!(matches!(check(416, None), RangeCheck::Fatal(_)));
+        for range in ["bytes 100-99/1000", "bytes 100-1000/*", "bytes 100-199/999"] {
+            assert!(matches!(check(206, Some(range)), RangeCheck::Fatal(_)));
+        }
+    }
+
+    #[test]
+    fn temporary_failures_share_a_bounded_retry_budget() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            assert!(matches!(check_range_response(status, None, 0, 100), RangeCheck::Retry(_)));
+        }
+        let mut failures = 20;
+        assert!(retry(&mut failures, "empty range response").is_err());
     }
 }
 

@@ -9,7 +9,9 @@
 // basic_istream/ostream, operator new) still come from the dylib.
 //
 // Built only for binaries that import one of these names (see main.rs), with -fno-exceptions:
-// exceptions do not cross lifted frames anyway, and a throw becomes an abort.
+// a throw from here (stoi on a non-number, string::at past the end) is an abort. Exceptions do pass
+// through lifted frames (aot_eh.c), but this file's own frames have no unwind tables, because
+// m27aot's linker carries none.
 #define _LIBCPP_ABI_ALTERNATE_STRING_LAYOUT 1
 #include <cstdio>
 #include <cstdlib>

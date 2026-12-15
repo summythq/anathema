@@ -56,8 +56,25 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
     let mut amfi_page = vec![0xffu8; 0x1000];
     write_amfi_standin(&mut amfi_page, amfi_va, None);
     for i in 0..256 {
-        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + 0x800);
+        // every slot answers 0 but the boolean entitlement query (0x1c8), which has a deny list
+        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + if i == 0x1c8 / 8 { 0x9c0 } else { 0x800 });
     }
+    // the deny stub, then one hash per denied key and a zero: the page must hold them all
+    assert_eq!(&amfi_page[0x9c0..0x9c5], &[0x31, 0xc0, 0x48, 0x85, 0xf6]);
+    let table = 0x9c0 + 80;
+    let n = anathema_xboot::boot_data::AMFI_DENIED_ENTITLEMENTS.len();
+    assert!(table + (n + 1) * 8 <= 0x1000);
+    let hashes: Vec<u64> = (0..n).map(|i| rd64(&amfi_page, table + i * 8)).collect();
+    assert_eq!(rd64(&amfi_page, table + n * 8), 0);
+    // FNV-1a 64 of the key, as tools/amfi_deny.s computes it (value from an independent implementation)
+    assert_eq!(anathema_xboot::boot_data::amfi_key_hash(""), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(anathema_xboot::boot_data::amfi_key_hash("a"), 0xaf63_dc4c_8601_ec8c);
+    assert!(hashes.contains(&anathema_xboot::boot_data::amfi_key_hash("com.apple.security.cs.single-jit")));
+    assert!(!hashes.contains(&anathema_xboot::boot_data::amfi_key_hash("com.apple.private.vfs.fsevents-watcher")));
+    let mut uniq = hashes.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(uniq.len(), n, "two denied keys share a hash");
     assert_eq!(&amfi_page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
 
     // Fake EFI system table
