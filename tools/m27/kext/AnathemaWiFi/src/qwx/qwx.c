@@ -13089,6 +13089,7 @@ qwx_wmi_process_mgmt_tx_comp(struct qwx_softc *sc,
 
 	if (arvif->txmgmt.queued > 0) {
 		arvif->txmgmt.queued--;
+		sc->sc_tx_done++;
 		if (arvif->txmgmt.queued == 0)
 			wakeup(&arvif->txmgmt.queued);
 	}
@@ -15337,6 +15338,7 @@ qwx_dp_tx_free_txbuf(struct qwx_softc *sc, int msdu_id,
 
 		if (tx_ring->queued > 0) {
 			tx_ring->queued--;
+			sc->sc_tx_done++;
 			if (tx_ring->queued == 0)
 				wakeup(&tx_ring->queued);
 		}
@@ -15490,10 +15492,14 @@ qwx_dp_tx_complete_msdu(struct qwx_softc *sc, struct dp_tx_ring *tx_ring,
 	
 		if (tx_ring->queued > 0) {
 			tx_ring->queued--;
+			sc->sc_tx_done++;
 			if (tx_ring->queued == 0)
 				wakeup(&tx_ring->queued);
 		}
 	}
+
+	if (ts->status != HAL_WBM_TQM_REL_REASON_FRAME_ACKED)
+		sc->sc_ic.ic_if.if_oerrors++;
 
 	if (tx_data->ni == NULL)
 		return;

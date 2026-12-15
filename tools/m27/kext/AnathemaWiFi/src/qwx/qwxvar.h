@@ -1879,7 +1879,9 @@ struct qwx_softc {
 #define QWX_FW_M3	2
 #define QWX_FW_REGDB	3
 
-	int			sc_tx_timer;
+	/* frames the chip is done with, and when that last moved (ms): the transmit watchdog in qwx_xnu.c */
+	uint32_t		sc_tx_done, sc_tx_done_seen;
+	uint64_t		sc_tx_done_at;
 	uint32_t		qfullmsk;
 #define	QWX_MGMT_QUEUE_ID	31
 

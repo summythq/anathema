@@ -331,6 +331,22 @@ qwx_card_timeouts(struct qwx_softc *sc, uint64_t now)
 			to->to_func(to->to_arg);
 		}
 	}
+	/*
+	 * The transmit watchdog: frames are waiting and the chip has finished none for five seconds (what Linux gives it
+	 * to empty its queues), or ten while it is away from the channel for a scan. A frame nobody acknowledges is
+	 * finished too, so this is not a matter of the access point.
+	 */
+	if (!sc->sc_running || sc->sc_tx_done != sc->sc_tx_done_seen ||
+	    (sc->dp.tx_ring[0].queued == 0 && sc->sc_vif.txmgmt.queued == 0)) {
+		sc->sc_tx_done_seen = sc->sc_tx_done;
+		sc->sc_tx_done_at = now;
+	} else if (now - sc->sc_tx_done_at > (sc->scan.state == ATH11K_SCAN_IDLE ? 5000 : 10000)) {
+		printf("%s: device timeout: %d data and %d management frames not sent\n", sc->sc_dev.dv_xname,
+		    sc->dp.tx_ring[0].queued, sc->sc_vif.txmgmt.queued);
+		sc->sc_tx_done_at = now;
+		qwx_card_dead(sc);
+		qwx_glue_fw_crash(sc->sc_os);
+	}
 	for (to = sc->sc_timeouts; to; to = to->to_next)
 		if (to->to_due && (next == 0 || to->to_due < next))
 			next = to->to_due;
@@ -447,6 +463,15 @@ qwx_card_down(struct qwx_softc *sc)
 	for (to = sc->sc_timeouts; to; to = to->to_next)
 		to->to_due = 0;
 }
+
+/* no more commands to this firmware, whose answers would be waited for in vain: until the next qwx_card_up() */
+void
+qwx_card_dead(struct qwx_softc *sc)
+{
+	set_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags);
+}
+
+uint64_t qwx_card_tx_errors(struct qwx_softc *sc) { return sc->sc_ic.ic_if.if_oerrors; }
 
 int
 qwx_card_scan(struct qwx_softc *sc, const uint8_t *ssid, uint8_t ssid_len, const uint8_t *chans, int nchans,

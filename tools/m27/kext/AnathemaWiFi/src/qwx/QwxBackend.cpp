@@ -141,7 +141,11 @@ public:
 	int setKey(const WiFiKey &k) override;
 	int tx(const void *frame, size_t len) override;
 	void getLinkInfo(WiFiLinkInfo *info) const override;
-	void getStats(WiFiStats *s) const override { *s = stats; }
+	void getStats(WiFiStats *s) const override
+	{
+		*s = stats;
+		s->txErrors += qwx_card_tx_errors(card);
+	}
 
 	IOService *owner;
 	IOPCIDevice *pci;
@@ -162,6 +166,9 @@ public:
 	uint32_t lateEvents = 0;                                /* to post once the queue has been handed on */
 	bool txFull = false, txSpace = false;
 	uint64_t pollAt = 0;                                    /* when the poller is due (ms) */
+	uint32_t irqs = 0, pollFinds = 0;                       /* interrupts; times the poller found work without one */
+	uint64_t heardAt = 0;                                   /* when the card last had something for us (ns) */
+	bool irqDead = false;
 
 	/* under evLock */
 	uint32_t events = 0;
@@ -289,13 +296,21 @@ void qwx_os_free(void *v, size_t)
 	}
 }
 
-int qwx_os_tsleep(void *ctx, void *chan, const char *, uint64_t ns)
+int qwx_os_tsleep(void *ctx, void *chan, const char *what, uint64_t ns)
 {
 	QwxBackend *be = (QwxBackend *)ctx;
 	uint64_t deadline, dt;
 	nanoseconds_to_absolutetime(ns, &dt);
 	clock_absolutetime_interval_to_deadline(dt, &deadline);
-	return IOLockSleepDeadline(be->cardLock, chan, deadline, THREAD_UNINT) == THREAD_TIMED_OUT ? EWOULDBLOCK : 0;
+	uint64_t since = nowNs();
+	if (IOLockSleepDeadline(be->cardLock, chan, deadline, THREAD_UNINT) != THREAD_TIMED_OUT)
+		return 0;
+	/* a second or more without the answer to a command, nor anything else: the firmware is gone */
+	if (be->up && ns >= 1000000000ULL && be->heardAt < since) {
+		LOG("no answer from the firmware (%s)", what);
+		be->post(EV_FW_ERROR);
+	}
+	return EWOULDBLOCK;
 }
 
 void qwx_os_wakeup(void *chan) { thread_wakeup((event_t)chan); }
@@ -556,10 +571,22 @@ void QwxBackend::service(bool timer)
 	inIntr = true;
 	/* the timer looks at the rings too: a backstop for a lost interrupt, and the only way without one. Several
 	 * passes while there is work: the one message covers every ring */
-	for (int i = 0; i < 8 && qwx_card_intr(card); i++)
-		;
+	int passes = 0;
+	while (passes < 8 && qwx_card_intr(card))
+		passes++;
+	if (passes)
+		heardAt = nowNs();
+	if (!timer)
+		irqs++;
+	else if (passes)
+		pollFinds++;
 	if (timer) {
-		uint32_t next = irq ? 100 : 5;
+		/* (an interrupt that never comes must not go unnoticed behind this) */
+		if (irq && !irqDead && irqs == 0 && pollFinds >= 20) {
+			irqDead = true;
+			LOG("the card has had work %u times and never interrupted: polling only", pollFinds);
+		}
+		uint32_t next = irq && !irqDead ? 100 : 5;
 		pollAt = now + next;
 		poller->setTimeoutMS(next);
 		qwx_card_timeouts(card, now);
@@ -976,7 +1003,8 @@ int QwxBackend::powerOn()
 		LOG("the Qualcomm card did not start (%d)", r);
 		return r == EWOULDBLOCK ? kWiFiErrTimeout : kWiFiErrIO;
 	}
-	LOG("%s up in %llu ms, interrupt %s", fwName, nowMs() - t0, irq ? "MSI" : "none (polling)");
+	LOG("%s up in %llu ms, %s: %u interrupts, %u times work found by polling", fwName, nowMs() - t0,
+	    irq ? "MSI" : "no MSI", irqs, pollFinds);
 	up = true;
 	return kWiFiOK;
 }
@@ -1003,6 +1031,7 @@ void QwxBackend::powerOff()
 	qwx_card_down(card);
 	unlock();
 	poller->cancelTimeout();
+	LOG("off: %u interrupts, %u times work found by polling", irqs, pollFinds);
 	scanning = keysSet = false;
 }
 
@@ -1273,7 +1302,7 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 	}
 	if (p.security == kWiFiSecOpen) {
 		setLink(kLinkUp, 0);
-		LOG("link up (open network)");
+		LOG("link up (open network), %u interrupts", irqs);
 		return kWiFiOK;
 	}
 	setLink(kLinkKeying, 0);
@@ -1345,7 +1374,7 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 	}
 	keysSet = true;
 	setLink(kLinkUp, 0);
-	LOG("link up (WPA2-PSK, CCMP keys in the firmware)");
+	LOG("link up (WPA2-PSK, CCMP keys in the firmware), %u interrupts", irqs);
 	return kWiFiOK;
 }
 
@@ -1448,6 +1477,7 @@ void QwxBackend::ctlLoop()
 			up = false;
 			scanning = keysSet = assocDone = false;
 			lock();
+			qwx_card_dead(card);
 			qwx_card_down(card);
 			unlock();
 			if (linkState != kLinkDown)

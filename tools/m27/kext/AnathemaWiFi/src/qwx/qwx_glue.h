@@ -24,6 +24,8 @@ struct qwx_softc *qwx_card_attach(void *os, volatile void *bar0, size_t bar0_len
 void	qwx_card_detach(struct qwx_softc *);
 int	qwx_card_up(struct qwx_softc *, const uint8_t *mac);	/* firmware boot up to a virtual interface; sleeps */
 void	qwx_card_down(struct qwx_softc *);
+void	qwx_card_dead(struct qwx_softc *);			/* the firmware no longer answers; qwx_card_down() is next */
+uint64_t qwx_card_tx_errors(struct qwx_softc *);		/* frames nobody acknowledged */
 int	qwx_card_intr(struct qwx_softc *);			/* non-zero: there was something */
 void	qwx_card_timeouts(struct qwx_softc *, uint64_t now_ms);
 int	qwx_card_scan(struct qwx_softc *, const uint8_t *ssid, uint8_t ssid_len, const uint8_t *chans, int nchans,
