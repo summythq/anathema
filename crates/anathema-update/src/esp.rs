@@ -58,6 +58,12 @@ pub fn gpt_esps(dev: &mut dyn Dev) -> Result<Vec<EspPart>, String> {
     Ok(out)
 }
 
+/// A FAT32 boot sector at LBA 0 of a whole disk.
+fn bare_fat32(dev: &mut dyn Dev) -> bool {
+    let mut bs = [0u8; SECTOR];
+    dev.seek(SeekFrom::Start(0)).is_ok() && dev.read_exact(&mut bs).is_ok() && bs[510..] == [0x55, 0xAA] && &bs[82..90] == b"FAT32   "
+}
+
 /// `boot-uuid=` value from a boot-args file, lowercased.
 pub fn boot_uuid_of(xargs: &str) -> Option<String> {
     xargs
@@ -81,13 +87,19 @@ pub fn discover(src: &dyn DiskSource, boot_uuid: &str) -> Result<(String, u64), 
     for disk in src.whole_disks() {
         let Ok(mut d) = src.open(&disk, false, None) else { continue };
         let Ok(parts) = gpt_esps(&mut *d) else { continue };
+        // a stick written as one bare FAT32 volume (no partition table, as QEMU test sticks are)
+        let bare = parts.is_empty() && bare_fat32(&mut *d);
         drop(d);
-        for p in parts {
-            let path = src.partition_path(&disk, p.number);
-            let Ok(dev) = src.open(&path, true, Some(p.len)) else { continue };
+        let mut cands: Vec<(String, Option<u64>)> =
+            parts.iter().map(|p| (src.partition_path(&disk, p.number), Some(p.len))).collect();
+        if bare {
+            cands.push((disk.clone(), None));
+        }
+        for (path, len) in cands {
+            let Ok(dev) = src.open(&path, true, len) else { continue };
             if let Some(x) = read_xargs(dev) {
                 if boot_uuid_of(&x).as_deref() == Some(want.as_str()) {
-                    found.push((path, p.len));
+                    found.push((path, len.unwrap_or(0)));
                 }
             }
         }
@@ -119,6 +131,6 @@ impl<S: DiskSource> EspOpener for Discovering<S> {
             *slot = Some(discover(&self.source, &self.boot_uuid)?);
         }
         let (path, len) = slot.clone().unwrap();
-        self.source.open(&path, true, Some(len)).map_err(|e| format!("Could not open the boot partition: {e}"))
+        self.source.open(&path, true, (len > 0).then_some(len)).map_err(|e| format!("Could not open the boot partition: {e}"))
     }
 }
