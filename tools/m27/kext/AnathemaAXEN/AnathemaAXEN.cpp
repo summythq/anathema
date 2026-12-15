@@ -84,7 +84,7 @@ struct UsbSlot {
     uint8_t *va;
     IOUSBHostCompletion done;
     UsbSlot *next;          /* tx free list */
-    bool armed;             /* rx/intr: a transfer is outstanding */
+    volatile uint32_t armed;    /* rx/intr: a transfer is outstanding; claimed with compare-and-swap */
 };
 
 class AnathemaAXEN : public IOEthernetController {
@@ -140,6 +140,9 @@ private:
     volatile bool linkHint;     /* the interrupt endpoint's view of the link */
     uint32_t rxErrors;          /* rate-limits the bulk-in error log, decays in tick() */
     uint32_t ctrlErrors;        /* rate-limits the control-request error log */
+    /* transfer counters, published as the "AXEN Counters" property once a second for ioreg */
+    volatile uint32_t nRxArm, nRxDone, nRxFail, nTxDone, nTxFail, nIntrDone, nIntrFail;
+    void publishCounters();
 
     IOEthernetAddress macAddr;
     uint8_t mcastHash[8];
@@ -378,7 +381,7 @@ bool AnathemaAXEN::allocSlot(UsbSlot &s, size_t bytes, IOUSBHostCompletionAction
     s.done.action = action;
     s.done.parameter = &s;
     s.next = NULL;
-    s.armed = false;
+    s.armed = 0;
     return true;
 }
 
@@ -388,25 +391,26 @@ void AnathemaAXEN::freeSlot(UsbSlot &s) {
 }
 
 void AnathemaAXEN::armRx(UsbSlot *s) {
-    if (!enabled || s->armed) return;
-    s->armed = true;
+    /* the completion and the tick both re-arm: only one of them may own the buffer */
+    if (!enabled || !__sync_bool_compare_and_swap(&s->armed, 0, 1)) return;
+    nRxArm++;
     IOReturn r = pipeIn->io(s->md, rxBufSize, &s->done, 0);
     if (r != kIOReturnSuccess) {
-        s->armed = false;   /* the tick tries again */
+        __sync_lock_release(&s->armed);    /* the tick tries again */
         if (rxErrors++ < 20) LOG("bulk-in io failed: 0x%x", r);
     }
 }
 
 void AnathemaAXEN::armIntr() {
-    if (!enabled || !pipeIntr || intr.armed) return;
-    intr.armed = true;
-    if (pipeIntr->io(intr.md, 16, &intr.done, 0) != kIOReturnSuccess) intr.armed = false;
+    if (!enabled || !pipeIntr || !__sync_bool_compare_and_swap(&intr.armed, 0, 1)) return;
+    if (pipeIntr->io(intr.md, 16, &intr.done, 0) != kIOReturnSuccess) __sync_lock_release(&intr.armed);
 }
 
 void AnathemaAXEN::abortPipes() {
-    if (pipeIn) pipeIn->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted, this);
-    if (pipeIntr) pipeIntr->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted, this);
-    if (pipeOut) pipeOut->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted, this);
+    /* no forClient: transfers from io() are not filed under our client, so naming it aborts nothing */
+    if (pipeIn) pipeIn->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
+    if (pipeIntr) pipeIntr->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
+    if (pipeOut) pipeOut->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
 }
 
 /* axen_rxeof's walk over one aggregated transfer, with every offset checked against the transfer */
@@ -474,10 +478,11 @@ out:
 void AnathemaAXEN::rxDone(void *owner, void *param, IOReturn status, uint32_t bytes) {
     AnathemaAXEN *me = (AnathemaAXEN *)owner;
     UsbSlot *s = (UsbSlot *)param;
-    s->armed = false;
+    if (status == kIOReturnSuccess) me->nRxDone++; else me->nRxFail++;
+    if (status == kIOReturnSuccess && me->enabled) me->parseRx(s->va, bytes);
+    __sync_lock_release(&s->armed);    /* the buffer is ours again only after parsing */
     if (!me->enabled) return;
     if (status == kIOReturnSuccess) {
-        me->parseRx(s->va, bytes);
         me->armRx(s);
     } else if (status != kIOReturnAborted) {
         /* leave it to the tick, so a dead device cannot spin us */
@@ -489,6 +494,7 @@ void AnathemaAXEN::rxDone(void *owner, void *param, IOReturn status, uint32_t by
 void AnathemaAXEN::txDone(void *owner, void *param, IOReturn status, uint32_t) {
     AnathemaAXEN *me = (AnathemaAXEN *)owner;
     UsbSlot *s = (UsbSlot *)param;
+    if (status == kIOReturnSuccess) me->nTxDone++; else me->nTxFail++;
     if (status != kIOReturnSuccess && status != kIOReturnAborted && me->stats) me->stats->outputErrors++;
     IOSimpleLockLock(me->txLock);
     s->next = me->txFree;
@@ -501,7 +507,8 @@ void AnathemaAXEN::txDone(void *owner, void *param, IOReturn status, uint32_t) {
 
 void AnathemaAXEN::intrDone(void *owner, void *, IOReturn status, uint32_t bytes) {
     AnathemaAXEN *me = (AnathemaAXEN *)owner;
-    me->intr.armed = false;
+    __sync_lock_release(&me->intr.armed);
+    if (status == kIOReturnSuccess) me->nIntrDone++; else me->nIntrFail++;
     if (!me->enabled) return;
     if (status == kIOReturnSuccess) {
         if (bytes >= 8) {
@@ -522,7 +529,23 @@ void AnathemaAXEN::tick(IOTimerEventSource *src) {
     for (UsbSlot &s : rx) armRx(&s);
     armIntr();
     if (rxErrors) rxErrors--;
+    publishCounters();
     src->setTimeoutMS(1000);
+}
+
+void AnathemaAXEN::publishCounters() {
+    const struct { const char *k; uint32_t v; } c[] = {
+        {"rx armed", nRxArm}, {"rx done", nRxDone}, {"rx failed", nRxFail}, {"tx done", nTxDone},
+        {"tx failed", nTxFail}, {"intr done", nIntrDone}, {"intr failed", nIntrFail},
+    };
+    OSDictionary *d = OSDictionary::withCapacity(8);
+    if (!d) return;
+    for (auto &e : c) {
+        OSNumber *n = OSNumber::withNumber(e.v, 32);
+        if (n) { d->setObject(e.k, n); n->release(); }
+    }
+    setProperty("AXEN Counters", d);
+    d->release();
 }
 
 /* called by the gated output queue, so on our work loop */
