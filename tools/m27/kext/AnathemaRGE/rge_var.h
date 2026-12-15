@@ -55,7 +55,7 @@
 #define RGE_MAX_MCAST		64
 
 /* media, standing in for ifmedia */
-enum rge_media { RGE_MEDIA_AUTO, RGE_MEDIA_10, RGE_MEDIA_100, RGE_MEDIA_1000, RGE_MEDIA_2500 };
+enum rge_media { RGE_MEDIA_AUTO, RGE_MEDIA_10, RGE_MEDIA_100, RGE_MEDIA_1000, RGE_MEDIA_2500, RGE_MEDIA_5000 };
 
 /* receive checksum results handed to the IOKit side */
 #define RGE_RXCSUM_IP4		0x01	/* IPv4 header checked */
@@ -85,6 +85,7 @@ struct rge_softc {
 	int			rge_nmac;
 	int			rge_nphy;
 	uint16_t		rge_rcodever;
+	uint64_t		rge_mcodever;	/* RTL8126: MAC microcode version (rge_mac_config_ext_mcu) */
 
 	uint32_t		rge_intrs;
 	int			rge_timerintr;

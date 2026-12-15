@@ -1,10 +1,10 @@
-/* AnathemaRGE: Anathema's driver for Realtek's RTL8125 2.5 gigabit family (RTL8125A, RTL8125B, RTL8125D), as an
- * IOEthernetController. This file is the IOKit side, written for Anathema after AnathemaGbE and the rtl8111 port's
- * AnathemaRE.cpp (same structure); the chip is handled by the port of OpenBSD's rge(4) in rge.cpp (ISC licence, see
- * its header).
+/* AnathemaRGE: Anathema's driver for Realtek's RTL8125 2.5 gigabit family (RTL8125A, RTL8125B, RTL8125D) and the
+ * RTL8126 5 gigabit chip, as an IOEthernetController. This file is the IOKit side, written for Anathema after
+ * AnathemaGbE and the rtl8111 port's AnathemaRE.cpp (same structure); the chip is handled by the port of OpenBSD's
+ * rge(4) in rge.cpp and rge_r26.cpp (ISC licence, see their headers).
  *
- * Design: one TX and one RX ring of 256 32-byte descriptors, each slot with a fixed 2 KB DMA buffer that frames are
- * copied through, so no mbuf is ever handed to the chip. Receive checksums are reported; transmit checksums are left
+ * Design: one TX and one RX ring of 256 32-byte descriptors (16-byte ones on the RTL8126), each slot with a fixed
+ * 2 KB DMA buffer that frames are copied through, so no mbuf is ever handed to the chip. Receive checksums are reported; transmit checksums are left
  * to the stack. No TSO, no jumbo frames, no hardware VLAN tagging, no wake-on-LAN.
  *
  * Revisions rge(4) does not know (the RTL8125CP, 0x708, and the 8125BP) make start() fail, so IOKit goes on to the
@@ -84,7 +84,8 @@ private:
     IONetworkStats *stats;
     IOEthernetStats *etherStats;
     OSDictionary *media;
-    const IONetworkMedium *mediumAuto, *medium10h, *medium10f, *medium100h, *medium100f, *medium1000, *medium2500;
+    const IONetworkMedium *mediumAuto, *medium10h, *medium10f, *medium100h, *medium100f, *medium1000, *medium2500,
+        *medium5000;
 
     DmaBlock txRing, rxRing, txBuf, rxBuf, statsBlock;
     uint32_t queued;
@@ -180,7 +181,7 @@ void AnathemaRGE::updateLink() {
         LOG("link down");
         return;
     }
-    const IONetworkMedium *m = speed == 2500 ? medium2500 : speed == 1000 ? medium1000 :
+    const IONetworkMedium *m = speed == 5000 ? medium5000 : speed == 2500 ? medium2500 : speed == 1000 ? medium1000 :
                                speed == 100 ? (fdx ? medium100f : medium100h) : (fdx ? medium10f : medium10h);
     setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, m, (uint64_t)speed * 1000000);
     LOG("link up, %d Mbit/s %s duplex", speed, fdx ? "full" : "half");
@@ -248,7 +249,8 @@ bool AnathemaRGE::start(IOService *provider) {
     pci = OSDynamicCast(IOPCIDevice, provider);
     if (!pci) return false;
     pci->retain();   /* released in free() */
-    if (pci->configRead16(kIOPCIConfigVendorID) != 0x10ec || pci->configRead16(kIOPCIConfigDeviceID) != 0x8125)
+    if (pci->configRead16(kIOPCIConfigVendorID) != 0x10ec ||
+        (pci->configRead16(kIOPCIConfigDeviceID) != 0x8125 && pci->configRead16(kIOPCIConfigDeviceID) != 0x8126))
         return false;
 
     /* rge(4) maps the 64-bit memory BAR at 0x18 first, else the 32-bit one at 0x14 */
@@ -322,7 +324,7 @@ bool AnathemaRGE::start(IOService *provider) {
     if (!timer || workLoop->addEventSource(timer) != kIOReturnSuccess) { LOG("cannot create the timer"); goto fail; }
 
     {
-        media = OSDictionary::withCapacity(7);
+        media = OSDictionary::withCapacity(8);
         if (!media) goto fail;
         struct { const IONetworkMedium **slot; IOMediumType type; uint64_t speed; } list[] = {
             {&mediumAuto, kIOMediumEthernetAuto, 0},
@@ -332,8 +334,10 @@ bool AnathemaRGE::start(IOService *provider) {
             {&medium100f, kIOMediumEthernet100BaseTX | kIOMediumOptionFullDuplex, 100000000},
             {&medium1000, kIOMediumEthernet1000BaseT | kIOMediumOptionFullDuplex, 1000000000},
             {&medium2500, kIOMediumEthernet2500BaseT | kIOMediumOptionFullDuplex, 2500000000ULL},
+            {&medium5000, kIOMediumEthernet5000BaseT | kIOMediumOptionFullDuplex, 5000000000ULL},
         };
         for (auto &e : list) {
+            if (e.slot == &medium5000 && !RGE_TYPE_R26(&sc)) continue;   /* 5GBASE-T: the RTL8126 only */
             IONetworkMedium *m = IONetworkMedium::medium(e.type, e.speed);
             if (!m) goto fail;
             IONetworkMedium::addMedium(media, m);
@@ -495,9 +499,11 @@ IOReturn AnathemaRGE::selectMedium(const IONetworkMedium *medium) {
     if (medium == mediumAuto) {
         sc.sc_media = RGE_MEDIA_AUTO;
     } else {
-        sc.sc_media = medium == medium2500 ? RGE_MEDIA_2500 : medium == medium1000 ? RGE_MEDIA_1000 :
+        sc.sc_media = medium == medium5000 ? RGE_MEDIA_5000 : medium == medium2500 ? RGE_MEDIA_2500 :
+                      medium == medium1000 ? RGE_MEDIA_1000 :
                       (medium == medium100h || medium == medium100f) ? RGE_MEDIA_100 : RGE_MEDIA_10;
-        sc.sc_media_fdx = medium == medium2500 || medium == medium1000 || medium == medium100f || medium == medium10f;
+        sc.sc_media_fdx = medium == medium5000 || medium == medium2500 || medium == medium1000 ||
+                          medium == medium100f || medium == medium10f;
     }
     setSelectedMedium(medium);
     if (enabled) {

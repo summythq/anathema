@@ -18,13 +18,16 @@
  */
 /*
  * AnathemaRGE: OpenBSD's sys/dev/pci/if_rge.c at the revision above, ported to macOS 27's kernel, for the RTL8125
- * family (RTL8125A, RTL8125B, RTL8125D: MAC_R25, MAC_R25B, MAC_R25D_1/2). The chip handling (reset, OOB exit,
- * MAC and PHY microcode, EPHY and PHY configuration, init, stop, filters, interrupt moderation with the timer,
+ * family (RTL8125A, RTL8125B, RTL8125D: MAC_R25, MAC_R25B, MAC_R25D_1/2) and the RTL8126 (MAC_R26_1/2: its own
+ * functions are in rge_r26.cpp, its branches of the shared ones are here as in if_rge.c). The chip handling
+ * (reset, OOB exit, MAC and PHY microcode, EPHY and PHY configuration, init, stop, filters, interrupt moderation
+ * with the timer,
  * descriptor handling, media) follows if_rge.c function by function; the first half of this file is if_rge.c's
- * text with only the 8126/8127 branches taken out. What changed:
+ * text with only the 8127 branches taken out. What changed:
  *  - mbufs and bus_dma maps: every ring slot owns a fixed 2 KB DMA buffer; frames are copied into it for transmit
  *    (by the IOKit side) and out of it on receive (sc_input). One descriptor per frame, 32-byte descriptors
- *    (rge(4)'s "v1" format for these chips), 256-entry rings.
+ *    (rge(4)'s "v1" format for these chips; the RTL8126 uses rge(4)'s 16-byte "v2" format, RGE_FLAG_DESCV2, in
+ *    the same DMA blocks), 256-entry rings.
  *  - the firmware file (rge_loadfirmware) is replaced by tables compiled in: rge_fw.h, which fetch_firmware.py
  *    makes at build time from OpenBSD's rgemcode.h (Realtek's data, pinned revision and hash, never committed).
  *  - ifnet/ifqueue/ifmedia/kstat/timeout calls become fields and callbacks in struct rge_softc that
@@ -94,6 +97,13 @@ void		rge_write_phy(struct rge_softc *, uint16_t, uint16_t, uint16_t);
 uint16_t	rge_read_phy(struct rge_softc *, uint16_t, uint16_t);
 void		rge_write_phy_ocp(struct rge_softc *, uint16_t, uint16_t);
 uint16_t	rge_read_phy_ocp(struct rge_softc *, uint16_t);
+int		rge_rxstatus_mask(struct rge_softc *, int);
+/* rge_r26.cpp */
+uint16_t	rge_get_rx_fifo_empty_r26(struct rge_softc *);
+uint16_t	rge_get_rx_fifo_full_r26(struct rge_softc *);
+void		rge_mac_config_ext_mcu(struct rge_softc *, enum rge_mac_type);
+void		rge_phy_config_mac_r26_1(struct rge_softc *);
+void		rge_phy_config_mac_r26_2(struct rge_softc *);
 
 /* MII registers rge(4) touches (OpenBSD dev/mii/mii.h) */
 #define MII_BMCR		0x00
@@ -418,8 +428,14 @@ rge_phy_config(struct rge_softc *sc)
 	case MAC_R25D_2:
 		rge_phy_config_mac_r25d_2(sc);
 		break;
+	case MAC_R26_1:
+		rge_phy_config_mac_r26_1(sc);
+		break;
+	case MAC_R26_2:
+		rge_phy_config_mac_r26_2(sc);
+		break;
 	default:
-		break;	/* Can't happen: rge_attach takes only the 8125 family. */
+		break;	/* Can't happen: rge_attach takes only the 8125 and 8126 families. */
 	}
 
 	RGE_PHY_CLRBIT(sc, 0xa5b4, 0x8000);
@@ -949,7 +965,10 @@ rge_hw_init(struct rge_softc *sc)
 	DELAY(3000);
 	rge_write_mac_ocp(sc, 0xfc26, 0);
 
-	rge_mac_config_mcu(sc, sc->rge_type);
+	if (RGE_TYPE_R26(sc))
+		rge_mac_config_ext_mcu(sc, sc->rge_type);
+	else
+		rge_mac_config_mcu(sc, sc->rge_type);
 
 	/* Disable PHY power saving. */
 	if (sc->rge_type == MAC_R25)
@@ -1137,8 +1156,13 @@ rge_exit_oob(struct rge_softc *sc)
 			break;
 	}
 
-	rge_write_mac_ocp(sc, 0xc0aa, 0x07d0);
-	rge_write_mac_ocp(sc, 0xc0a6, 0x01b5);
+	if (RGE_TYPE_R26(sc)) {
+		rge_write_mac_ocp(sc, 0xc0aa, rge_get_rx_fifo_empty_r26(sc));
+		rge_write_mac_ocp(sc, 0xc0a6, rge_get_rx_fifo_full_r26(sc));
+	} else {
+		rge_write_mac_ocp(sc, 0xc0aa, 0x07d0);
+		rge_write_mac_ocp(sc, 0xc0a6, 0x01b5);
+	}
 	rge_write_mac_ocp(sc, 0xc01e, 0x5555);
 
 	for (i = 0; i < 10; i++) {
@@ -1369,8 +1393,8 @@ rge_crc32_be(const uint8_t *buf, size_t len)
 
 /*
  * rge_attach: the revision probe and what the attach hook does before the interface exists. The firmware the
- * hook loads from disk comes from rge_fw.h instead; 8126/8127 revisions are refused (AnathemaRGE matches 10ec:8125
- * only).
+ * hook loads from disk comes from rge_fw.h instead; 8127 revisions are refused (AnathemaRGE matches 10ec:8125 and
+ * 10ec:8126 only).
  */
 int
 rge_attach(struct rge_softc *sc)
@@ -1397,6 +1421,24 @@ rge_attach(struct rge_softc *sc)
 		sc->rge_nmac = nitems(rtl8125b_mac_bps);
 		sc->rge_phyp = mac_r25b_mcu;
 		sc->rge_nphy = nitems(mac_r25b_mcu);
+		break;
+	case 0x64900000:
+		sc->rge_type = MAC_R26_1;
+		sc->rge_chipname = "RTL8126";
+		sc->rge_macp = rtl8126_1_mac_bps;
+		sc->rge_nmac = nitems(rtl8126_1_mac_bps);
+		sc->rge_phyp = mac_r26_1_mcu;
+		sc->rge_nphy = nitems(mac_r26_1_mcu);
+		sc->rge_flags |= RGE_FLAG_DESCV2;
+		break;
+	case 0x64a00000:
+		sc->rge_type = MAC_R26_2;
+		sc->rge_chipname = "RTL8126";
+		sc->rge_macp = rtl8126_2_mac_bps;
+		sc->rge_nmac = nitems(rtl8126_2_mac_bps);
+		sc->rge_phyp = mac_r26_2_mcu;
+		sc->rge_nphy = nitems(mac_r26_2_mcu);
+		sc->rge_flags |= RGE_FLAG_DESCV2;
 		break;
 	case 0x68800000:
 		sc->rge_type = MAC_R25D_1;
@@ -1445,10 +1487,18 @@ rge_rx_list_init(struct rge_softc *sc)
 	/* rge_newbuf for every slot: the buffer, its length, OWN; EOR on the last */
 	for (i = 0; i < RGE_RX_CNT; i++) {
 		struct rge_rx_desc *r = &sc->rge_rx_list[i];
+		struct rge_rx_desc_v2 *rv2 = &((struct rge_rx_desc_v2 *)sc->rge_rx_list)[i];
 		uint32_t cmdsts = RGE_BUF_SIZE;
 
 		if (i == RGE_RX_CNT - 1)
 			cmdsts |= RGE_RDCMDSTS_EOR;
+		if (sc->rge_flags & RGE_FLAG_DESCV2) {
+			rv2->rx_qword0.rge_extsts = 0;
+			rv2->qword0.rge_addr = htole64(sc->rge_rx_buf_pa + (uint64_t)i * RGE_BUF_SIZE);
+			__asm__ volatile("" ::: "memory");
+			rv2->rx_qword0.rge_cmdsts = htole32(cmdsts | RGE_RDCMDSTS_OWN);
+			continue;
+		}
 		r->hi_qword1.rx_qword4.rge_extsts = 0;
 		r->hi_qword0.rge_addr = htole64(sc->rge_rx_buf_pa + (uint64_t)i * RGE_BUF_SIZE);
 		__asm__ volatile("" ::: "memory");
@@ -1462,7 +1512,11 @@ static void
 rge_tx_list_init(struct rge_softc *sc)
 {
 	memset(sc->rge_tx_list, 0, RGE_TX_CNT * sizeof(struct rge_tx_desc));
-	sc->rge_tx_list[RGE_TX_CNT - 1].rge_cmdsts = htole32(RGE_TDCMDSTS_EOR);
+	if (sc->rge_flags & RGE_FLAG_DESCV2)
+		((struct rge_tx_desc_v2 *)sc->rge_tx_list)[RGE_TX_CNT - 1].rge_cmdsts =
+		    htole32(RGE_TDCMDSTS_EOR);
+	else
+		sc->rge_tx_list[RGE_TX_CNT - 1].rge_cmdsts = htole32(RGE_TDCMDSTS_EOR);
 	sc->rge_txq_prodidx = sc->rge_txq_considx = 0;
 }
 
@@ -1505,15 +1559,23 @@ rge_init(struct rge_softc *sc)
 		rxconf = RGE_RXCFG_CONFIG;
 	else if (sc->rge_type == MAC_R25B)
 		rxconf = RGE_RXCFG_CONFIG_8125B;
-	else
+	else if (RGE_TYPE_R25D(sc))
 		rxconf = RGE_RXCFG_CONFIG_8125D;
+	else
+		rxconf = RGE_RXCFG_CONFIG_8126;
+	if (sc->rge_flags & RGE_FLAG_DESCV2)
+		rxconf &= ~RGE_RXCFG_ENBDESCV1;
 	RGE_WRITE_4(sc, RGE_RXCFG, rxconf);
 	RGE_WRITE_4(sc, RGE_TXCFG, RGE_TXCFG_CONFIG);
 
 	val = rge_read_csi(sc, 0x70c) & ~0x3f000000;
 	rge_write_csi(sc, 0x70c, val | 0x27000000);
 
-	if (!RGE_TYPE_R25D(sc))
+	if (RGE_TYPE_R26(sc)) {
+		/* Disable L1 timeout. */
+		val = sc->sc_cfg_read32(sc->sc_cfg_ctx, 0x890) & ~0x00000001;
+		sc->sc_cfg_write32(sc->sc_cfg_ctx, 0x890, val);
+	} else if (!RGE_TYPE_R25D(sc))
 		RGE_WRITE_2(sc, 0x0382, 0x221b);
 
 	RGE_WRITE_4(sc, RGE_RSS_CTRL, 0);
@@ -1526,10 +1588,23 @@ rge_init(struct rge_softc *sc)
 	rge_write_mac_ocp(sc, 0xc140, 0xffff);
 	rge_write_mac_ocp(sc, 0xc142, 0xffff);
 
-	RGE_MAC_SETBIT(sc, 0xeb58, 0x0001);
+	if (sc->rge_flags & RGE_FLAG_DESCV2) {
+		val = rge_read_mac_ocp(sc, 0xeb58) & ~0x0003;
+		rge_write_mac_ocp(sc, 0xeb58, val | 0x0002);
+	} else
+		RGE_MAC_SETBIT(sc, 0xeb58, 0x0001);
+
+	if (RGE_TYPE_R26(sc)) {
+		if (sc->rge_flags & RGE_FLAG_DESCV2)
+			RGE_SETBIT_1(sc, RGE_RXDESC_TYPE_CTRL, 0x02);
+		else
+			RGE_CLRBIT_1(sc, RGE_RXDESC_TYPE_CTRL, 0x02);
+		RGE_CLRBIT_1(sc, RGE_RXDESC_TYPE_CTRL,
+		    RGE_RXDESC_TYPE_CTRL_DROP_CRC_EN);
+	}
 
 	val = rge_read_mac_ocp(sc, 0xe614) & ~0x0700;
-	if (sc->rge_type == MAC_R25 || RGE_TYPE_R25D(sc))
+	if (sc->rge_type == MAC_R25 || RGE_TYPE_R25D(sc) || RGE_TYPE_R26(sc))
 		rge_write_mac_ocp(sc, 0xe614, val | 0x0300);
 	else
 		rge_write_mac_ocp(sc, 0xe614, val | 0x0200);
@@ -1582,7 +1657,10 @@ rge_init(struct rge_softc *sc)
 		RGE_MAC_CLRBIT(sc, 0xe080, 0x0002);
 	}
 
-	RGE_MAC_CLRBIT(sc, 0xea1c, 0x0004);
+	if (RGE_TYPE_R26(sc))
+		RGE_MAC_CLRBIT(sc, 0xea1c, 0x0304);
+	else
+		RGE_MAC_CLRBIT(sc, 0xea1c, 0x0004);
 
 	/* Clear tcam entries. */
 	RGE_MAC_SETBIT(sc, 0xeb54, 0x0001);
@@ -1601,10 +1679,17 @@ rge_init(struct rge_softc *sc)
 	RGE_WRITE_4(sc, RGE_TIMERINT2, 0);
 	RGE_WRITE_4(sc, RGE_TIMERINT3, 0);
 
-	num_miti = (sc->rge_type == MAC_R25B) ? 32 : 64;
+	num_miti = (sc->rge_type == MAC_R25B || RGE_TYPE_R26(sc)) ? 32 : 64;
 	/* Clear interrupt moderation timer. */
 	for (i = 0; i < num_miti; i++)
 		RGE_WRITE_4(sc, RGE_INTMITI(i), 0);
+
+	if (RGE_TYPE_R26(sc)) {
+		RGE_CLRBIT_1(sc, RGE_INT_CFG0,
+		    RGE_INT_CFG0_TIMEOUT_BYPASS | RGE_INT_CFG0_RDU_BYPASS_8126 |
+		    RGE_INT_CFG0_MITIGATION_BYPASS);
+		RGE_WRITE_2(sc, RGE_INT_CFG1, 0);
+	}
 
 	RGE_MAC_SETBIT(sc, 0xc0ac, 0x1f80);
 
@@ -1685,15 +1770,27 @@ rge_ifmedia_upd(struct rge_softc *sc)
 
 	/* Disable Gigabit Lite. */
 	RGE_PHY_CLRBIT(sc, 0xa428, 0x0200);
-	RGE_PHY_CLRBIT(sc, 0xa5ea, 0x0001);
+	if (RGE_TYPE_R26(sc))
+		RGE_PHY_CLRBIT(sc, 0xa5ea, 0x0007);
+	else
+		RGE_PHY_CLRBIT(sc, 0xa5ea, 0x0001);
 
 	val = rge_read_phy_ocp(sc, 0xa5d4) & ~RGE_ADV_2500TFDX;
+	if (RGE_TYPE_R26(sc))
+		val &= ~RGE_ADV_5000TFDX;
 
 	anar = ANAR_TX_FD | ANAR_TX | ANAR_10_FD | ANAR_10;
 	gig = GTCR_ADV_1000TFDX | GTCR_ADV_1000THDX;
 
 	switch (sc->sc_media) {
 	case RGE_MEDIA_AUTO:
+		val |= RGE_ADV_2500TFDX;
+		if (RGE_TYPE_R26(sc))
+			val |= RGE_ADV_5000TFDX;
+		break;
+	case RGE_MEDIA_5000:
+		val |= RGE_ADV_5000TFDX;
+		break;
 	case RGE_MEDIA_2500:
 		val |= RGE_ADV_2500TFDX;
 		break;
@@ -1732,7 +1829,8 @@ rge_link_speed(struct rge_softc *sc, int *fdx)
 		return (0);
 	status = RGE_READ_2(sc, RGE_PHYSTAT);
 	*fdx = (status & RGE_PHYSTAT_FDX) ||
-	    (status & (RGE_PHYSTAT_1000MBPS | RGE_PHYSTAT_2500MBPS));
+	    (status & (RGE_PHYSTAT_1000MBPS | RGE_PHYSTAT_2500MBPS |
+	    RGE_PHYSTAT_5000MBPS));
 	if (status & RGE_PHYSTAT_10MBPS)
 		return (10);
 	if (status & RGE_PHYSTAT_100MBPS)
@@ -1741,6 +1839,8 @@ rge_link_speed(struct rge_softc *sc, int *fdx)
 		return (1000);
 	if (status & RGE_PHYSTAT_2500MBPS)
 		return (2500);
+	if (status & RGE_PHYSTAT_5000MBPS)
+		return (5000);
 	return (0);
 }
 
@@ -1787,11 +1887,49 @@ rge_iff(struct rge_softc *sc)
 	RGE_WRITE_4(sc, RGE_MAR4, swap32(hashes[0]));
 }
 
+int
+rge_rxstatus_mask(struct rge_softc *sc, int status)
+{
+	switch (status) {
+	case CMDSTS_EOF:
+		return (sc->rge_flags & RGE_FLAG_DESCV2) ?
+		    RGE_RDCMDSTS_EOF_V2 : RGE_RDCMDSTS_EOF;
+	case CMDSTS_SOF:
+		return (sc->rge_flags & RGE_FLAG_DESCV2) ?
+		    RGE_RDCMDSTS_SOF_V2 : RGE_RDCMDSTS_SOF;
+	default:
+		return (sc->rge_flags & RGE_FLAG_DESCV2) ?
+		    RGE_RDCMDSTS_RXERRSUM_V2 : RGE_RDCMDSTS_RXERRSUM;
+	}
+}
+
 /* rge_rxcsum, as flags for the IOKit side */
 static int
-rge_rxcsum(uint32_t extsts)
+rge_rxcsum(struct rge_softc *sc, uint32_t cmdsts, uint32_t extsts)
 {
 	int csum = 0;
+
+	if (sc->rge_flags & RGE_FLAG_DESCV2) {
+		if (extsts & RGE_RDEXTSTS_IPV4) {
+			csum |= RGE_RXCSUM_IP4;
+			if (!(cmdsts & RGE_RDCMDSTS_IPCSUMERR_V2))
+				csum |= RGE_RXCSUM_IP4_OK;
+		}
+		if (extsts & RGE_RDEXTSTS_IPV6)
+			csum |= RGE_RXCSUM_IP6;
+		if (extsts & (RGE_RDEXTSTS_IPV4 | RGE_RDEXTSTS_IPV6)) {
+			if (cmdsts & RGE_RDCMDSTS_TCPPKT_V2) {
+				csum |= RGE_RXCSUM_L4 | RGE_RXCSUM_TCP;
+				if (!(cmdsts & RGE_RDCMDSTS_TCPCSUMERR_V2))
+					csum |= RGE_RXCSUM_L4_OK;
+			} else if (cmdsts & RGE_RDCMDSTS_UDPPKT_V2) {
+				csum |= RGE_RXCSUM_L4 | RGE_RXCSUM_UDP;
+				if (!(cmdsts & RGE_RDCMDSTS_UDPCSUMERR_V2))
+					csum |= RGE_RXCSUM_L4_OK;
+			}
+		}
+		return (csum);
+	}
 
 	if (extsts & RGE_RDEXTSTS_IPV4) {
 		csum |= RGE_RXCSUM_IP4;
@@ -1826,26 +1964,31 @@ rge_rxeof(struct rge_softc *sc)
 	i = sc->rge_rxq_considx;
 	for (n = 0; n < RGE_RX_CNT; n++) {
 		struct rge_rx_desc *cur_rx = &sc->rge_rx_list[i];
+		struct rge_rx_desc_v2 *cur_rx_v2 = &((struct rge_rx_desc_v2 *)sc->rge_rx_list)[i];
+		int v2 = sc->rge_flags & RGE_FLAG_DESCV2;
 		uint32_t rxstat, extsts, cmdsts;
+		uint32_t sof = rge_rxstatus_mask(sc, CMDSTS_SOF), eof = rge_rxstatus_mask(sc, CMDSTS_EOF);
 		int mlen;
 
-		rxstat = letoh32(cur_rx->hi_qword1.rx_qword4.rge_cmdsts);
+		rxstat = v2 ? letoh32(cur_rx_v2->rx_qword0.rge_cmdsts) :
+		    letoh32(cur_rx->hi_qword1.rx_qword4.rge_cmdsts);
 		if (rxstat & RGE_RDCMDSTS_OWN)
 			break;
-		extsts = letoh32(cur_rx->hi_qword1.rx_qword4.rge_extsts);
+		extsts = v2 ? letoh32(cur_rx_v2->rx_qword0.rge_extsts) :
+		    letoh32(cur_rx->hi_qword1.rx_qword4.rge_extsts);
 		rx = 1;
 		mlen = rxstat & RGE_RDCMDSTS_FRAGLEN;
 
-		if (rxstat & RGE_RDCMDSTS_RXERRSUM) {
+		if (rxstat & rge_rxstatus_mask(sc, CMDSTS_RXERRSUM)) {
 			sc->sc_ierror(sc->sc_ctx);
-		} else if (!(rxstat & RGE_RDCMDSTS_SOF) || !(rxstat & RGE_RDCMDSTS_EOF) || sc->rge_rx_frag) {
+		} else if (!(rxstat & sof) || !(rxstat & eof) || sc->rge_rx_frag) {
 			/* part of a frame larger than one buffer */
-			if (rxstat & RGE_RDCMDSTS_SOF)
+			if (rxstat & sof)
 				sc->sc_ierror(sc->sc_ctx);
-			sc->rge_rx_frag = !(rxstat & RGE_RDCMDSTS_EOF);
+			sc->rge_rx_frag = !(rxstat & eof);
 		} else if (mlen > ETHER_CRC_LEN) {
 			sc->sc_input(sc->sc_ctx, sc->rge_rx_buf + (size_t)i * RGE_BUF_SIZE,
-			    mlen - ETHER_CRC_LEN, rge_rxcsum(extsts),
+			    mlen - ETHER_CRC_LEN, rge_rxcsum(sc, rxstat, extsts),
 			    (extsts & RGE_RDEXTSTS_VTAG) ?
 			    (int)swap16(extsts & RGE_RDEXTSTS_VLAN_MASK) : -1);
 		}
@@ -1854,6 +1997,15 @@ rge_rxeof(struct rge_softc *sc)
 		cmdsts = RGE_BUF_SIZE;
 		if (i == RGE_RX_CNT - 1)
 			cmdsts |= RGE_RDCMDSTS_EOR;
+		if (v2) {
+			/* the chip writes RSS information over the address: put it back every time */
+			cur_rx_v2->rx_qword0.rge_extsts = 0;
+			cur_rx_v2->qword0.rge_addr = htole64(sc->rge_rx_buf_pa + (uint64_t)i * RGE_BUF_SIZE);
+			__asm__ volatile("" ::: "memory");
+			cur_rx_v2->rx_qword0.rge_cmdsts = htole32(cmdsts | RGE_RDCMDSTS_OWN);
+			i = (i + 1) % RGE_RX_CNT;
+			continue;
+		}
 		cur_rx->hi_qword1.rx_qword4.rge_extsts = 0;
 		cur_rx->hi_qword0.rge_addr = htole64(sc->rge_rx_buf_pa + (uint64_t)i * RGE_BUF_SIZE);
 		__asm__ volatile("" ::: "memory");
@@ -1886,7 +2038,9 @@ rge_txeof(struct rge_softc *sc)
 
 	idx = cons;
 	while (idx != prod) {
-		uint32_t txstat = letoh32(sc->rge_tx_list[idx].rge_cmdsts);
+		uint32_t txstat = (sc->rge_flags & RGE_FLAG_DESCV2) ?
+		    letoh32(((struct rge_tx_desc_v2 *)sc->rge_tx_list)[idx].rge_cmdsts) :
+		    letoh32(sc->rge_tx_list[idx].rge_cmdsts);
 
 		if (txstat & RGE_TDCMDSTS_OWN) {
 			free = 2;
@@ -1960,6 +2114,16 @@ rge_encap(struct rge_softc *sc, int idx, int len)
 	if (idx == RGE_TX_CNT - 1)
 		cmdsts |= RGE_TDCMDSTS_EOR;
 
+	if (sc->rge_flags & RGE_FLAG_DESCV2) {
+		struct rge_tx_desc_v2 *dv2 = &((struct rge_tx_desc_v2 *)sc->rge_tx_list)[idx];
+
+		dv2->rge_extsts = 0;
+		dv2->rge_addr = htole64(sc->rge_tx_buf_pa + (uint64_t)idx * RGE_BUF_SIZE);
+		__asm__ volatile("" ::: "memory");
+		/* Transfer ownership of packet to the chip. */
+		dv2->rge_cmdsts = htole32(cmdsts | RGE_TDCMDSTS_OWN);
+		return (1);
+	}
 	d->rge_extsts = 0;
 	d->rge_addr = htole64(sc->rge_tx_buf_pa + (uint64_t)idx * RGE_BUF_SIZE);
 	__asm__ volatile("" ::: "memory");

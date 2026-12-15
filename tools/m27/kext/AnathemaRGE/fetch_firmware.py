@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fetch Realtek's RTL8125 MAC/PHY microcode tables at build time (never committed) and write them as a C header.
+"""Fetch Realtek's RTL8125/RTL8126 MAC/PHY microcode tables at build time (never committed), write them as a C header.
 
 The tables are OpenBSD's sys/dev/microcode/rge/rgemcode.h (Realtek's firmware data, "distribution in hexadecimal or
 equivalent format" permitted with its notice, see rge-license), at a pinned revision, checked by SHA-256. Only the
-RTL8125-family tables AnathemaRGE uses are kept: the MAC breakpoints (rtl8125*_mac_bps) and the PHY patches
-(mac_r25*_mcu).
+RTL8125- and RTL8126-family tables AnathemaRGE uses are kept: the MAC breakpoints (rtl8125*_mac_bps,
+rtl8126_*_mac_bps) and the PHY patches (mac_r25*_mcu, mac_r26_*_mcu).
 
 usage: fetch_firmware.py OUT_DIR      writes OUT_DIR/rge_fw.h and OUT_DIR/rge-license
        RGE_MCODE=path                 use a local copy of rgemcode.h (still checked against the pinned hash)
@@ -18,7 +18,8 @@ FILES = {
     "rge-license": None,   # filled below
 }
 KEEP = ["rtl8125_mac_bps", "rtl8125b_mac_bps", "rtl8125d_2_mac_bps",
-        "mac_r25_mcu", "mac_r25b_mcu", "mac_r25d_1_mcu", "mac_r25d_2_mcu"]
+        "mac_r25_mcu", "mac_r25b_mcu", "mac_r25d_1_mcu", "mac_r25d_2_mcu",
+        "rtl8126_1_mac_bps", "rtl8126_2_mac_bps", "mac_r26_1_mcu", "mac_r26_2_mcu"]
 
 
 def get(name):
