@@ -49,21 +49,23 @@ internal sealed record BuiltImage(long Size, string Digest, string[] Instruction
 }
 
 internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? VirtualDiskFree,
-    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume)
+    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume, bool Busy = false)
 {
     internal const long GiB = 1L << 30;
     internal const long WorkingMinimum = 40 * GiB;
     internal const long PackageApprox = 19_000_000_000;
     internal const long OutputMinimum = 31_000_000_000;
-    internal long WindowsNeed => OutputMinimum + Math.Max(0, PackageApprox - Cached);
+    internal long WindowsNeed => OutputMinimum;
+    internal long LinuxNeed => (Resume ? 0 : WorkingMinimum) + Math.Max(0, PackageApprox - Cached);
 
     internal string Problem()
     {
+        if (Busy) return Texts.BusyShort;
         if (Clang < 17) return Texts.ClangShort;
-        if (LinuxFree < WorkingMinimum && !Resume) return Texts.WslFreeShort;
+        if (LinuxFree < LinuxNeed) return Texts.WslFreeShort(Rules.GB(LinuxNeed));
         if (WindowsFree < WindowsNeed) return Texts.WindowsProfileShort(Rules.GB(WindowsNeed), Rules.GB(WindowsFree));
-        if (VirtualDiskFree is long physical && !Resume && physical < WorkingMinimum + (SameDrive ? WindowsNeed : 0))
-            return Texts.WslHostShort(VirtualDiskDrive, Rules.GB(physical), Rules.GB(WorkingMinimum + (SameDrive ? WindowsNeed : 0)));
+        if (VirtualDiskFree is long physical && physical < LinuxNeed + (SameDrive ? WindowsNeed : 0))
+            return Texts.WslHostShort(VirtualDiskDrive, Rules.GB(physical), Rules.GB(LinuxNeed + (SameDrive ? WindowsNeed : 0)));
         return "";
     }
 
@@ -79,19 +81,30 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
                 if (distro?.GetValue("BasePath") is string path) {
                     if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
                     host = Path.GetPathRoot(path);
-                    if (!string.IsNullOrEmpty(host)) hostFree = new DriveInfo(host).AvailableFreeSpace;
+                    if (!string.IsNullOrEmpty(host)) {
+                        hostFree = new DriveInfo(host).AvailableFreeSpace;
+                        // The virtual disk keeps blocks Linux has freed and reuses them before it grows,
+                        // so that slack counts as room on the host drive too.
+                        var vhdx = new FileInfo(Path.Combine(path,"ext4.vhdx"));
+                        if (vhdx.Exists && ev.Number("used") > 0)
+                            hostFree += Rules.VirtualSlack(vhdx.Length, ev.Number("used"));
+                    }
                 }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
         return new(ev.Number("free"), new DriveInfo(profile).AvailableFreeSpace, hostFree,
             host?.TrimEnd('\\') ?? "the WSL host", string.Equals(profile,host,StringComparison.OrdinalIgnoreCase),
-            ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"));
+            ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"), ev.Flag("busy"));
     }
 }
 
 internal static class Rules
 {
+    /// Space inside a dynamic virtual disk that Linux no longer uses. The file never shrinks on its own,
+    /// so those blocks are refilled before the disk grows on the host drive.
+    internal static long VirtualSlack(long fileSize, long used) => Math.Max(0, fileSize - used);
+
     internal static string GB(long bytes) => $"{bytes / 1e9:0.#} GB";
     internal static bool Hash(string s) => s.Length == 64 && s.All(char.IsAsciiHexDigit);
 

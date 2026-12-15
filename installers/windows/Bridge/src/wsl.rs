@@ -114,6 +114,26 @@ mod tests {
         )
     }
 
+    // Integration tests must never lock or write to a user's real build or cache.
+    fn test_init() -> String {
+        let (init, _) = include_str!("wsl.sh")
+            .split_once("case \"$action\" in")
+            .unwrap();
+        let script = init
+            .replace(
+                r#"root="$HOME/.local/share/anathema/windows""#,
+                r#"root=$(mktemp -d /tmp/anathema-check.XXXXXXXX)"#,
+            )
+            .replace(
+                r#"cache="$HOME/.cache/anathema""#,
+                r#"cache="$stage/test-cache""#,
+            )
+            .replace(r#"rm -rf -- "$stage""#, r#"rm -rf -- "$root""#);
+        assert!(!script.contains("$HOME/"));
+        assert!(script.contains("root=$(mktemp -d /tmp/anathema-check."));
+        script
+    }
+
     #[test]
     #[ignore = "requires WSL 2 and the pinned archive in App, never uses a physical drive"]
     fn real_core_image_and_host_round_trip() -> Result<()> {
@@ -125,9 +145,7 @@ mod tests {
             .join(BUNDLE);
         let dir = env::temp_dir().join(format!("Anathema image test {token}"));
         fs::create_dir(&dir)?;
-        let (init, _) = include_str!("wsl.sh")
-            .split_once("case \"$action\" in")
-            .unwrap();
+        let init = test_init();
         let script = format!(
             "{init}\n{}",
             r#"
@@ -174,6 +192,43 @@ phase "$core" write-stick --disk "$image" --confirm "$image" --out "$stage/test"
     }
 
     #[test]
+    #[ignore = "requires WSL 2, Clang, ld64.lld and the pinned archive in App"]
+    fn translate_sample_with_bundled_header() -> Result<()> {
+        let token = session();
+        let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("App")
+            .join(BUNDLE);
+        let dir = env::temp_dir().join(format!("Anathema compiler test {token}"));
+        fs::create_dir(&dir)?;
+        let init = test_init();
+        let script = format!(
+            "{init}\n{}",
+            r#"
+cd "$stage"
+linker="/usr/lib/llvm-$version/bin/ld64.lld"
+[[ -x $linker ]] || linker=$(command -v ld64.lld || command -v "ld64.lld-$version")
+printf '%s\n' 'int main(void) { return 0; }' | "$M27AOT_CC" -target arm64-apple-macos14.0 -nostdlib -x c -c - -o sample.o
+"$linker" -arch arm64 -platform_version macos 14.0 14.0 -e _main -o sample sample.o
+phase "$assets/m27aot" sample -o output.x86 --work tmp --jobs 1 --portable --rt-objs "$assets/rt"
+grep -Fq '#include "aot.h"' tmp/*.c
+file output.x86 | grep -q 'Mach-O 64-bit x86_64'
+"#
+        );
+        let result = invoke(&script, &bundle, &dir, "build", &token, "Tester")
+            .stdin(Stdio::null())
+            .output()?;
+        fs::remove_dir_all(dir)?;
+        ensure!(
+            result.status.success(),
+            "Sample translation failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires WSL 2 and the pinned archive in App, no Apple download"]
     fn verifies_runtime_and_passes_secret_only_on_stdin() -> Result<()> {
         let token = session();
@@ -184,9 +239,7 @@ phase "$core" write-stick --disk "$image" --confirm "$image" --out "$stage/test"
             .join(BUNDLE);
         let dir = env::temp_dir().join(format!("Anathema runtime test {token}"));
         fs::create_dir(&dir)?;
-        let (init, _) = include_str!("wsl.sh")
-            .split_once("case \"$action\" in")
-            .unwrap();
+        let init = test_init();
         let script = format!(
             "{init}\n{}",
             r#"
@@ -209,7 +262,8 @@ phase "$core" build --out "$stage/build" --assets "$assets" --cache "$cache" --s
         );
         assert!(
             stdout.contains("runtime objects: macOS build") && stdout.contains("\"extract\""),
-            "{stdout}"
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
         );
         fs::remove_dir_all(dir)?;
         Ok(())

@@ -48,9 +48,13 @@ Refuses(()=>early.Require("build",0,""),"Do not mistake an intermediate done for
 Refuses(()=>new Phase().Require("write",0,""),"Require readback completion");
 var free = new EnvironmentInfo(650_000_000_000,80_000_000_000,28_000_000_000,"E:",false,0,21,false);
 Check(free.Problem().Contains("E:"),"Host storage limits take precedence over virtual capacity");
-Check((free with {VirtualDiskFree=60_000_000_000}).Problem()=="","Enough space on both physical drives");
+Check((free with {VirtualDiskFree=65_000_000_000}).Problem()=="","Enough space on both physical drives");
+Check((free with {VirtualDiskFree=50_000_000_000,Cached=18_754_553_255}).Problem()=="","Use the existing WSL download");
+Check((free with {Busy=true}).Problem().Contains("already building"),"A running build blocks a second download");
 Check((free with {VirtualDiskFree=80_000_000_000,SameDrive=true}).Problem()!="","Count shared-drive space once");
 Check((free with {Resume=true}).Problem()=="","Recognize a complete cached build");
+Check(Rules.VirtualSlack(340_000_000_000,320_000_000_000)==20_000_000_000,"Count space freed inside the WSL virtual disk");
+Check(Rules.VirtualSlack(300_000_000_000,320_000_000_000)==0,"Never count negative virtual slack");
 
 // ---- design checks (DESIGN.md 2.1, 5.10, 6.4, 7). Colour tokens are repeated from App/Desk.cs. ----
 double Lum(uint rgb) {

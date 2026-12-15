@@ -198,11 +198,12 @@ internal static class Texts
     // 7.4 space and environment problems
     internal static string SpaceShort(string need, string free) => $"The build needs {need} free. You have {free}.";
     internal static string WindowsProfileShort(string need, string free) =>
-        $"The download and finished installer need about {need} in your Windows profile. You have {free}.";
-    internal const string WslFreeShort = "Free at least 40 GB in your WSL distribution before starting the build.";
+        $"The finished image needs about {need} in your Windows profile. You have {free}.";
+    internal static string WslFreeShort(string need) => $"The Linux workspace needs at least {need} free before starting.";
     internal static string WslHostShort(string drive, string free, string need) =>
-        $"WSL is stored on {drive}. It has {free} free. Allow at least {need} there before starting.";
-    internal const string ClangShort = "Install Clang 17 or newer in your default WSL 2 distribution, then check again.";
+        $"Your WSL drive ({drive}) has {free} free. Allow at least {need} there before starting.";
+    internal const string BusyShort = "Anathema is already building in WSL. Finish or cancel that build before starting another.";
+    internal const string ClangShort = "Install Clang 17 or later in your default WSL 2 distribution, then check again.";
 
     internal static string VerdictSpoken(string status) => status switch {
         "supported" => "works", "partial" => "partly works", "unsupported" => "not supported yet", _ => "untested"

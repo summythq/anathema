@@ -57,7 +57,7 @@ internal sealed partial class InstallerWindow : Window
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
 
-    public InstallerWindow(AppOptions options)
+    public InstallerWindow(AppOptions options, bool loadLimits = true)
     {
         this.options = options;
         bridge = options.Mock ? new MockBridge() : new Bridge();
@@ -158,8 +158,27 @@ internal sealed partial class InstallerWindow : Window
         Content = options.SnapshotScale is double shotScale ? WrapForSnapshot(shotScale) : root;
         if (options.Snapshot == null) {
             ShowWelcome();
-            _ = LoadLimits();
-            _ = CheckUpdates();
+            if (loadLimits) {
+                _ = LoadLimits();
+                _ = CheckUpdates();
+            }
+        }
+    }
+
+    /// Headless self-test hook (App.SelfTest): the welcome screen is built, the helper answers, and with `wsl`
+    /// the WSL check, the disk scan and the compiler preflight succeed. Nothing is written or downloaded.
+    internal async Task TestWelcome(bool wsl)
+    {
+        if (current != Step.Welcome || body.Children.Count == 0 || rail.Children.Count != Texts.Names.Length)
+            throw new InvalidDataException("The welcome screen is incomplete.");
+        if (coreMissing) throw new InvalidDataException("The installer helper is missing.");
+        if ((await bridge.Run("limits")).Limits.Count == 0)
+            throw new InvalidDataException("The hardware database is unavailable.");
+        if (wsl) {
+            await bridge.Run("check");
+            await bridge.Run("disks");
+            if ((await bridge.Run("probe")).Environment is not { LinuxFree: > 0, Clang: >= 17 })
+                throw new InvalidDataException("The WSL compiler check failed.");
         }
     }
 

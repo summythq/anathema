@@ -20,12 +20,16 @@
     <Description>Build an Anathema installer USB on Windows.</Description>
     <PublishTrimmed>false</PublishTrimmed>
     <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <PublishSingleFile Condition="'$(Configuration)'=='Release'">true</PublishSingleFile>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.251106002" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.6584" />
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
     <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="anathema-bridge.exe;anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest" Condition="Exists('anathema-bridge.exe') and Exists('anathema-beta1-linux-x86_64.tar.gz')" />
+    <Content Include="anathema-bridge.exe;anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
