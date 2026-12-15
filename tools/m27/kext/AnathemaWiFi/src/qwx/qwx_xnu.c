@@ -28,9 +28,9 @@
 #define clear_bit(i, a) ((a)) &= ~(1 << (i))
 #define set_bit(i, a)   ((a)) |= (1 << (i))
 
+#include "qwx_glue.h"
 #include "qwxreg.h"
 #include "qwxvar.h"
-#include "qwx_glue.h"
 
 int	qwx_core_init(struct qwx_softc *);
 int	qwx_qmi_event_server_arrive(struct qwx_softc *);
@@ -46,10 +46,17 @@ int	qwx_dp_tx(struct qwx_softc *, struct qwx_vif *, uint8_t, struct ieee80211_no
 int	qwx_mac_mgmt_tx_wmi(struct qwx_softc *, struct qwx_vif *, uint8_t, struct ieee80211_node *, struct mbuf *);
 int	qwx_add_sta_key(struct qwx_softc *, struct ieee80211_node *, struct ieee80211_key *);
 int	qwx_mac_vdev_stop(struct qwx_softc *, struct qwx_vif *, int);
+int	qwx_mac_vdev_restart(struct qwx_softc *, struct qwx_vif *, int);
+int	qwx_wmi_vdev_up(struct qwx_softc *, uint32_t, uint32_t, uint32_t, const uint8_t *, uint8_t *, uint32_t, uint32_t);
+void	qwx_recalculate_mgmt_rate(struct qwx_softc *, struct ieee80211_node *, uint32_t, uint32_t);
+int	qwx_mac_txpower_recalc(struct qwx_softc *, struct qwx_pdev *);
 void	qwx_free_peers(struct qwx_softc *);
 void	qwx_vif_purge(struct qwx_softc *);
 void	qwx_dp_stop_shadow_timers(struct qwx_softc *);
 void	qwx_ce_stop_shadow_timers(struct qwx_softc *);
+int	qwx_wmi_send_11d_scan_stop_cmd(struct qwx_softc *, uint32_t, uint8_t);
+int	qwx_wmi_vdev_set_param_cmd(struct qwx_softc *, uint32_t, uint8_t, uint32_t, uint32_t);
+int	qwx_reg_update_chan_list(struct qwx_softc *, uint8_t);
 int	qwx_wmi_send_set_current_country_cmd(struct qwx_softc *, int, struct wmi_set_current_country_params *);
 
 /* ---- mbufs ------------------------------------------------------------------------------------------------
@@ -426,6 +433,10 @@ qwx_card_up(struct qwx_softc *sc, const uint8_t *mac)
 		goto fail;
 	sc->ops.irq_enable(sc);
 	sc->sc_running = 1;
+	/* (the country of before a restart, or the user's) */
+	if (sc->user_alpha2[0] != 0 || sc->new_alpha2[0] != 0)
+		sc->set_cc_pending = 1;
+	qwx_card_reg_update(sc);
 	return 0;
 fail:
 	qwx_card_down(sc);
@@ -473,6 +484,105 @@ qwx_card_dead(struct qwx_softc *sc)
 
 uint64_t qwx_card_tx_errors(struct qwx_softc *sc) { return sc->sc_ic.ic_if.if_oerrors; }
 
+void
+qwx_card_set_country(struct qwx_softc *sc, const char cc[2])
+{
+	if (cc[0] == '0' && cc[1] == '0') {
+		if (sc->user_alpha2[0] == 0)
+			return;
+		memset(sc->user_alpha2, 0, sizeof(sc->user_alpha2));
+		/* the world's rules until the firmware has found out again */
+		memcpy(sc->new_alpha2, "00", 3);
+		if (sc->state_11d == ATH11K_11D_IDLE)
+			sc->state_11d = ATH11K_11D_PREPARING;
+	} else {
+		if (memcmp(sc->user_alpha2, cc, 2) == 0)
+			return;
+		memcpy(sc->user_alpha2, cc, 2);
+		sc->user_alpha2[2] = '\0';
+	}
+	sc->set_cc_pending = 1;
+}
+
+/* qwx_set_cc_task(), and ath11k's ath11k_reg_notifier() and channel_update_work */
+void
+qwx_card_reg_update(struct qwx_softc *sc)
+{
+	const uint8_t *cc = sc->user_alpha2[0] ? sc->user_alpha2 : sc->new_alpha2;
+
+	if (!sc->sc_running || test_bit(ATH11K_FLAG_CRASH_FLUSH, sc->sc_flags))
+		return;
+	if (sc->set_cc_pending) {
+		struct wmi_set_current_country_params param = {};
+
+		sc->set_cc_pending = 0;
+		if (sc->user_alpha2[0] && sc->vdev_id_11d_scan != QWX_11D_INVALID_VDEV_ID &&
+		    qwx_wmi_send_11d_scan_stop_cmd(sc, sc->vdev_id_11d_scan, 0) == 0) {
+			sc->vdev_id_11d_scan = QWX_11D_INVALID_VDEV_ID;
+			sc->state_11d = ATH11K_11D_IDLE;
+		}
+		memcpy(&param.alpha2, cc, 2);
+		if (sc->hw_params.current_cc_support &&
+		    qwx_wmi_send_set_current_country_cmd(sc, 0, &param) == 0) {
+			/* its rules come as an event (or not, when these are the ones it has) */
+			if (!sc->chan_list_pending)
+				tsleep_nsec(&sc->chan_list_pending, 0, "qwxcc", MSEC_TO_NSEC(500));
+		}
+	}
+	if (sc->chan_list_pending) {
+		sc->chan_list_pending = 0;
+		qwx_reg_update_chan_list(sc, 0);
+	}
+}
+
+/* as ath11k_mac_update_vif_chan(): an interface that is up is restarted on the new channel, and put up again */
+int
+qwx_card_switch(struct qwx_softc *sc, uint8_t channel)
+{
+	struct ieee80211_node *ni = &sc->sc_bss.ni;
+	struct qwx_vif *arvif = &sc->sc_vif;
+	int error;
+
+	if (!sc->sc_running || sc->sc_joined != 3)
+		return ENXIO;
+	if (!qwx_card_channel_ok(sc, channel))
+		return EINVAL;
+	ni->ni_chan = &sc->sc_ic.ic_channels[channel];
+	error = qwx_mac_vdev_restart(sc, arvif, 0);
+	if (error == 0)
+		error = qwx_wmi_vdev_up(sc, arvif->vdev_id, 0, arvif->aid, arvif->bssid, NULL, 0, 0);
+	if (error)
+		return error;
+	qwx_recalculate_mgmt_rate(sc, ni, arvif->vdev_id, 0);
+	arvif->txpower = ni->ni_chan->ic_power;
+	return qwx_mac_txpower_recalc(sc, &sc->pdevs[0]);
+}
+
+int
+qwx_card_bss(struct qwx_softc *sc, const struct qwx_bss_params *p)
+{
+	struct qwx_bss_params *now = &sc->bss_params;
+	uint32_t vdev = sc->sc_vif.vdev_id;
+	int error = 0;
+
+	if (!sc->sc_running || sc->sc_joined != 3)
+		return ENXIO;
+	if (p->short_slot != now->short_slot)
+		error |= qwx_wmi_vdev_set_param_cmd(sc, vdev, 0, WMI_VDEV_PARAM_SLOT_TIME,
+		    p->short_slot ? WMI_VDEV_SLOT_TIME_SHORT : WMI_VDEV_SLOT_TIME_LONG);
+	if (p->short_preamble != now->short_preamble)
+		error |= qwx_wmi_vdev_set_param_cmd(sc, vdev, 0, WMI_VDEV_PARAM_PREAMBLE,
+		    p->short_preamble ? WMI_VDEV_PREAMBLE_SHORT : WMI_VDEV_PREAMBLE_LONG);
+	if (p->protection != now->protection)
+		error |= qwx_wmi_vdev_set_param_cmd(sc, vdev, 0, WMI_VDEV_PARAM_PROTECTION_MODE, p->protection);
+	if (p->dtim_period && p->dtim_period != now->dtim_period)
+		error |= qwx_wmi_vdev_set_param_cmd(sc, vdev, 0, WMI_VDEV_PARAM_DTIM_PERIOD, p->dtim_period);
+	if (error)
+		return EIO;
+	*now = *p;
+	return 0;
+}
+
 int
 qwx_card_scan(struct qwx_softc *sc, const uint8_t *ssid, uint8_t ssid_len, const uint8_t *chans, int nchans,
     int passive)
@@ -482,15 +592,7 @@ qwx_card_scan(struct qwx_softc *sc, const uint8_t *ssid, uint8_t ssid_len, const
 
 	if (!sc->sc_running)
 		return ENXIO;
-	if (sc->set_cc_pending && sc->sc_joined == 0) {
-		/* qwx_set_cc_task(): tell the firmware the country it has found itself */
-		struct wmi_set_current_country_params param = {};
-
-		sc->set_cc_pending = 0;
-		memcpy(&param.alpha2, sc->new_alpha2, 2);
-		if (sc->hw_params.current_cc_support)
-			qwx_wmi_send_set_current_country_cmd(sc, 0, &param);
-	}
+	qwx_card_reg_update(sc);
 	if (ssid_len > sizeof(ic->ic_des_essid))
 		return EINVAL;
 	ic->ic_des_esslen = ssid_len;
@@ -545,6 +647,7 @@ qwx_card_auth(struct qwx_softc *sc, const struct qwx_join *j)
 	ic->ic_curmode = IEEE80211_IS_CHAN_5GHZ(ni->ni_chan) ? IEEE80211_MODE_11A :
 	    ni->ni_flags & IEEE80211_NODE_ERP ? IEEE80211_MODE_11G : IEEE80211_MODE_11B;
 
+	sc->sc_join_bss = j->bss;
 	sc->sc_joined = 1;
 	ic->ic_state = IEEE80211_S_AUTH;
 	error = qwx_auth(sc);
@@ -579,8 +682,13 @@ qwx_card_run(struct qwx_softc *sc, uint16_t aid)
 	sc->sc_vif.aid = IEEE80211_AID(aid);
 	error = qwx_run(sc);
 	if (error == 0) {
+		struct qwx_bss_params p = sc->sc_join_bss;
+
 		sc->sc_joined = 3;
 		sc->sc_ic.ic_state = IEEE80211_S_RUN;
+		/* (all of them: the interface keeps what the last network had) */
+		memset(&sc->bss_params, 0xff, sizeof(sc->bss_params));
+		qwx_card_bss(sc, &p);
 	}
 	return error;
 }

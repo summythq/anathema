@@ -31,12 +31,26 @@ void	qwx_card_timeouts(struct qwx_softc *, uint64_t now_ms);
 int	qwx_card_scan(struct qwx_softc *, const uint8_t *ssid, uint8_t ssid_len, const uint8_t *chans, int nchans,
 	    int passive);
 void	qwx_card_scan_abort(struct qwx_softc *);
+/* the country: two letters, or "00" for what the access points around and the firmware say. Kept over a restart.
+ * Sent by the next qwx_card_reg_update() */
+void	qwx_card_set_country(struct qwx_softc *, const char cc[2]);
+/* give the firmware a country and a list of channels that are waiting; sleeps. After qwx_glue_reg_changed(), and
+ * before a scan or a join */
+void	qwx_card_reg_update(struct qwx_softc *);
+/* what an AP's beacon asks of its stations */
+struct qwx_bss_params {
+	uint8_t short_slot, short_preamble, protection;	/* 2.4 GHz with 802.11b stations: long, long, yes */
+	uint8_t dtim_period;				/* 0: not known */
+};
+int	qwx_card_switch(struct qwx_softc *, uint8_t channel);	/* while associated: the AP is on another channel now */
+int	qwx_card_bss(struct qwx_softc *, const struct qwx_bss_params *);	/* while associated; nothing new: no-op */
 struct qwx_join {
 	uint8_t bssid[6];
 	uint8_t channel;		/* IEEE number */
 	uint16_t beacon_interval, capinfo;
 	uint8_t nrates, rates[16];
 	int rsn;			/* keys will follow */
+	struct qwx_bss_params bss;
 };
 int	qwx_card_auth(struct qwx_softc *, const struct qwx_join *);	/* vdev on the channel, the AP as a peer */
 int	qwx_card_assoc(struct qwx_softc *);			/* before the association request */
@@ -75,6 +89,7 @@ void	qwx_glue_data_rx(void *os, struct mbuf *m, int rssi, uint32_t rxi_flags);
 void	qwx_glue_scan_done(void *os, int failed);
 void	qwx_glue_tx_done(void *os);				/* the TX ring has room */
 void	qwx_glue_beacon_miss(void *os);
+void	qwx_glue_reg_changed(void *os);				/* qwx_card_reg_update() has something to do */
 void	qwx_glue_fw_crash(void *os);
 
 #ifdef __cplusplus

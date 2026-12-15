@@ -318,6 +318,8 @@ struct ieee80211_channel {
 	uint16_t	ic_freq;
 	uint16_t	ic_flags;
 	uint32_t	ic_xflags;
+	/* (not OpenBSD's) from the radio rule: most power (dBm), antenna gain (dBi), the reason for CHAN_PASSIVE */
+	uint8_t		ic_power, ic_antgain, ic_radar, ic_noir;
 };
 #define IEEE80211_CHAN_CCK	0x0020
 #define IEEE80211_CHAN_OFDM	0x0040
@@ -492,8 +494,21 @@ static const uint8_t etherbroadcastaddr[IEEE80211_ADDR_LEN] __attribute__((unuse
 	((ni)->ni_htcaps & IEEE80211_HTCAP_SGI20))
 #define ieee80211_node_supports_ht_sgi40(ni) (ieee80211_node_supports_ht(ni) && \
 	((ni)->ni_htcaps & IEEE80211_HTCAP_SGI40))
-/* (500 kb/s units) the lowest rate every network of the band has */
-#define ieee80211_min_basic_rate(ic)	(IEEE80211_IS_CHAN_5GHZ((ic)->ic_bss->ni_chan) ? 12 : 2)
+/* (500 kb/s units) the lowest rate the AP calls basic; with none, the lowest every network of the band has */
+static inline int ieee80211_min_basic_rate(struct ieee80211com *ic)
+{
+	const struct ieee80211_rateset *rs = &ic->ic_bss->ni_rates;
+	int i, rate, min = 0;
+
+	for (i = 0; i < rs->rs_nrates; i++) {
+		rate = rs->rs_rates[i] & IEEE80211_RATE_VAL;
+		if ((rs->rs_rates[i] & IEEE80211_RATE_BASIC) && (min == 0 || rate < min))
+			min = rate;
+	}
+	if (min)
+		return min;
+	return IEEE80211_IS_CHAN_5GHZ(ic->ic_bss->ni_chan) ? 12 : 2;
+}
 static inline u_int ieee80211_get_hdrlen(const struct ieee80211_frame *wh)
 {
 	u_int size = sizeof(*wh);

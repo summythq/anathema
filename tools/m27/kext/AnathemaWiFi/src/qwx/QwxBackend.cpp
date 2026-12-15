@@ -35,6 +35,7 @@
 #include "qwx_fw.h"
 #include "../wpa/wpa.h"
 #include "../wpa/ccmp_replay.h"
+#include "../iwl/bss_params.h"
 
 #define LOG(fmt, ...) IOLog("AnathemaWiFi: " fmt "\n", ##__VA_ARGS__)
 
@@ -69,6 +70,8 @@ enum : uint32_t {
 	EV_FW_ERROR = 1u << 10,
 	EV_BEACON_MISS = 1u << 11,
 	EV_AP_SEEN = 1u << 12,    /* a beacon or probe response from the AP we are with */
+	EV_REG = 1u << 13,        /* a country or radio rules to hand on */
+	EV_BSS = 1u << 14,        /* the AP's beacon asks for something new */
 	EV_QUIT = 1u << 31,
 };
 
@@ -76,6 +79,11 @@ enum Req { REQ_NONE, REQ_SCAN, REQ_JOIN, REQ_DISCONNECT };
 
 static inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static inline void wle16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static struct qwx_bss_params bssWants(const struct anx_bss_params &p)
+{
+	struct qwx_bss_params q = { p.shortSlot, p.shortPreamble, p.erpProtect, (uint8_t)(p.hasTim ? p.dtimPeriod : 0) };
+	return q;
+}
 static const uint8_t zeroMac[6] = {};
 static const uint8_t llcSnap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
 
@@ -139,6 +147,7 @@ public:
 	int setMacAddress(const uint8_t m[6]) override;
 	int disconnect(uint16_t reason) override;
 	int setKey(const WiFiKey &k) override;
+	int setCountry(const char cc[2]) override;
 	int tx(const void *frame, size_t len) override;
 	void getLinkInfo(WiFiLinkInfo *info) const override;
 	void getStats(WiFiStats *s) const override
@@ -183,6 +192,10 @@ public:
 	uint32_t eapolLen = 0;
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
+	struct anx_bss_params heard{};                          /* the AP's beacon, as last heard (EV_BSS) */
+	uint64_t csaAt = 0;                                     /* a channel switch the AP announced: when (ms), where to */
+	uint8_t csaChannel = 0;
+	volatile bool txQuiet = false;                          /* ... and nothing may be sent until then */
 
 	thread_t ctlThread = nullptr;
 	volatile bool quitting = false;
@@ -232,6 +245,8 @@ public:
 	int doScan(const WiFiScanRequest &q);
 	int doJoin(const WiFiJoinParams &p);
 	void doDisconnect(uint16_t reason, bool sendDeauth);
+	void apSays(const uint8_t *ies, uint32_t len, uint16_t capability);
+	void channelSwitch();
 	void checkAp();
 	void rekey();
 	int restartIfNeeded();
@@ -452,6 +467,7 @@ void qwx_glue_scan_done(void *os, int failed)
 	(void)failed;
 	report((QwxBackend *)os, EV_SCAN_DONE);
 }
+void qwx_glue_reg_changed(void *os) { report((QwxBackend *)os, EV_REG); }
 void qwx_glue_beacon_miss(void *os) { report((QwxBackend *)os, EV_BEACON_MISS); }
 void qwx_glue_fw_crash(void *os) { report((QwxBackend *)os, EV_FW_ERROR); }
 
@@ -696,6 +712,7 @@ void QwxBackend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint32_t c
 			stats.beacons++;
 			cur.r.rssi = (int8_t)rssi;
 			stats.rssi = (int8_t)rssi;
+			apSays(f + 36, len - 36, le16(f + 34));
 			post(EV_AP_SEEN);
 		}
 		if (!scanning)
@@ -762,7 +779,44 @@ void QwxBackend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint32_t c
 		LOG("%s from %02x:%02x:%02x:%02x:%02x:%02x, reason %u", sub == 0xc0 ? "deauthenticated" : "disassociated",
 		    f[10], f[11], f[12], f[13], f[14], f[15], deauthReason);
 		post(EV_DEAUTH);
+	} else if (sub == 0xd0 && len >= 26 && !memcmp(f + 10, cur.r.bssid, 6)) {
+		/* action frames that announce a channel switch: spectrum management (its elements follow), and the public one
+		 * without (mode, operating class, channel, count) */
+		if (f[24] == 0 && f[25] == 4) {
+			apSays(f + 26, len - 26, cur.r.capability);
+		} else if (f[24] == 4 && f[25] == 4 && len >= 30) {
+			uint8_t e[6] = { 60, 4, f[26], f[27], f[28], f[29] };
+			apSays(e, sizeof e, cur.r.capability);
+		}
 	}
+}
+
+/* a beacon, probe response or announcement of the AP we are with: what it wants of its stations may have changed */
+void QwxBackend::apSays(const uint8_t *ies, uint32_t len, uint16_t capability)
+{
+	struct anx_bss_params p;
+	if (linkState != kLinkUp)
+		return;
+	anx_bss_params_parse(&p, ies, len, capability, cur.r.channel);
+	uint32_t ev = 0;
+	IOLockLock(evLock);
+	if (p.csa && p.csaChannel != cur.r.channel) {
+		uint64_t at = nowMs() + (uint64_t)p.csaCount * (cur.r.beaconInterval ? cur.r.beaconInterval : 100) * 1024 / 1000 + 5;
+		if (!csaAt)
+			LOG("the AP goes to channel %u in %u beacons%s", p.csaChannel, p.csaCount, p.csaQuiet ? ", quiet until then" : "");
+		csaAt = at;
+		csaChannel = p.csaChannel;
+		txQuiet = p.csaQuiet;
+		ev = EV_BSS;                            /* (the control thread looks at the clock) */
+	}
+	/* (an announcement alone says nothing of the rest) */
+	if (len > 8 && p.hasTim && anx_bss_params_differ(&p, &heard)) {
+		heard = p;
+		ev = EV_BSS;
+	}
+	IOLockUnlock(evLock);
+	if (ev)
+		post(ev);
 }
 
 /* A data frame from the AP, decrypted by the chip: 802.11 header + LLC/SNAP -> Ethernet II. IV: the CCMP header as it
@@ -953,6 +1007,12 @@ int QwxBackend::tx(const void *frame, size_t len)
 	bool eapol = eth[12] == 0x88 && eth[13] == 0x8e;
 	if (!up || (linkState != kLinkUp && !(eapol && linkState == kLinkKeying)))
 		return kWiFiErrNotUp;
+	if (txQuiet) {
+		lock();
+		txFull = true;                  /* channelSwitch() takes it back */
+		unlock();
+		return kWiFiErrBusy;
+	}
 	int r = sendData(eth, eth + 12, len - 12);
 	if (r == kWiFiOK) {
 		stats.txPackets++;
@@ -1215,6 +1275,9 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 				if (v <= 108)
 					j.rates[j.nrates++] = cur.ies[i + 2 + k];
 			}
+	struct anx_bss_params says;
+	anx_bss_params_parse(&says, cur.ies, cur.r.iesLen, cur.r.capability, cur.r.channel);
+	j.bss = bssWants(says);
 	cur.r.ies = nullptr;
 
 	assocDone = false;
@@ -1223,10 +1286,14 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 	IOLockLock(evLock);
 	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS);
 	earlyEapolLen = 0;
+	heard = says;
+	csaAt = 0;
 	IOLockUnlock(evLock);
+	txQuiet = false;
 	setLink(kLinkAssociating, 0);
 
 	lock();
+	qwx_card_reg_update(card);
 	r = qwx_card_auth(card, &j);
 	unlock();
 	if (r) {
@@ -1404,9 +1471,46 @@ void QwxBackend::doDisconnect(uint16_t reason, bool sendDeauth)
 	lock();
 	qwx_card_leave(card);
 	unlock();
-	keysSet = false;
+	keysSet = txQuiet = false;
+	csaAt = 0;
 	bzero(inUse, sizeof inUse);
 	setLink(kLinkDown, reason);
+}
+
+/* The announced channel switch is due: go along when the new channel is one we may use in the same band, else leave,
+ * and the front end joins again */
+void QwxBackend::channelSwitch()
+{
+	IOLockLock(evLock);
+	uint8_t ch = csaChannel;
+	csaAt = 0;
+	IOLockUnlock(evLock);
+	if (linkState == kLinkUp && ch != cur.r.channel) {
+		int r = EINVAL;
+		if ((ch <= 14) == (cur.r.channel <= 14)) {
+			lock();
+			r = qwx_card_switch(card, ch);
+			unlock();
+		}
+		if (r == 0) {
+			LOG("followed the AP from channel %u to %u", cur.r.channel, ch);
+			cur.r.channel = ch;
+			for (auto &b : bss)
+				if (b.valid && !memcmp(b.r.bssid, cur.r.bssid, 6))
+					b.r.channel = ch;
+		} else {
+			LOG("the AP goes to channel %u, where we cannot follow (%d): leaving", ch, r);
+			forgetBss(cur.r.bssid);
+			doDisconnect(4 /* inactivity */, !txQuiet);
+		}
+	}
+	txQuiet = false;
+	lock();
+	bool space = txFull;
+	txFull = false;
+	unlock();
+	if (space)
+		client->wifiTxSpace();
 }
 
 /* The firmware has missed the AP's beacons (it does not hand them up while associated): ask the AP, as OpenBSD's and
@@ -1462,7 +1566,9 @@ void QwxBackend::rekey()
 void QwxBackend::ctlLoop()
 {
 	while (!quitting) {
-		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS, 1000);
+		uint64_t sw = csaAt, t = nowMs();
+		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_REG |
+		    EV_BSS, !sw || sw > t + 1000 ? 1000 : sw > t ? (uint32_t)(sw - t) : 1);
 		if (quitting || (got & EV_QUIT))
 			break;
 		/* busy before looking at up, powerOff clears up before waiting for !busy: one of the two sees the other */
@@ -1475,7 +1581,8 @@ void QwxBackend::ctlLoop()
 		if (got & EV_FW_ERROR) {
 			LOG("firmware error: the device is stopped");
 			up = false;
-			scanning = keysSet = assocDone = false;
+			scanning = keysSet = assocDone = txQuiet = false;
+			csaAt = 0;
 			lock();
 			qwx_card_dead(card);
 			qwx_card_down(card);
@@ -1490,6 +1597,26 @@ void QwxBackend::ctlLoop()
 			doDisconnect(deauthReason, false);
 		if ((got & EV_EAPOL) && linkState == kLinkUp && keysSet && !externalSupplicant)
 			rekey();
+		if (csaAt && nowMs() >= csaAt)
+			channelSwitch();
+		if ((got & EV_BSS) && linkState == kLinkUp) {
+			IOLockLock(evLock);
+			struct qwx_bss_params want = bssWants(heard);
+			IOLockUnlock(evLock);
+			lock();
+			qwx_card_bss(card, &want);
+			unlock();
+		}
+		if (got & EV_REG) {
+			lock();
+			qwx_card_reg_update(card);
+			bool ok = linkState == kLinkDown || qwx_card_channel_ok(card, cur.r.channel);
+			unlock();
+			if (!ok) {
+				LOG("channel %u is not allowed in this country: leaving", cur.r.channel);
+				doDisconnect(3 /* leaving */, true);
+			}
+		}
 		if ((got & EV_BEACON_MISS) && linkState == kLinkUp)
 			checkAp();
 		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kExtKeyingMs) {
@@ -1557,6 +1684,18 @@ int QwxBackend::abortScan()
 	lock();
 	qwx_card_scan_abort(card);
 	unlock();
+	return kWiFiOK;
+}
+
+int QwxBackend::setCountry(const char cc[2])
+{
+	bool world = cc[0] == '0' && cc[1] == '0';
+	if (!world && (cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z'))
+		return kWiFiErrInval;
+	lock();
+	qwx_card_set_country(card, cc);
+	unlock();
+	post(EV_REG);                                   /* (before power on: the start sends it) */
 	return kWiFiOK;
 }
 

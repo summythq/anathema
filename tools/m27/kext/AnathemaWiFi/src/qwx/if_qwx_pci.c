@@ -68,9 +68,9 @@
 
 /* #define QWX_DEBUG */
 
+#include "qwx_glue.h"
 #include "qwxreg.h"
 #include "qwxvar.h"
-#include "qwx_glue.h"
 
 
 

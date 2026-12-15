@@ -1852,6 +1852,10 @@ struct qwx_softc {
 	/* Task for firmware country code updates. */
 	uint8_t new_alpha2[3];
 	int set_cc_pending;
+	int chan_list_pending;		/* new radio rules, which the firmware's channel list does not have yet */
+	uint8_t user_alpha2[3];		/* the country as the user says; empty: what new_alpha2 says */
+	struct qwx_bss_params bss_params;	/* what the firmware was told last */
+	struct qwx_bss_params sc_join_bss;	/* what the AP we join asks for */
 
 	enum ath11k_11d_state	state_11d;
 	int			completed_11d_scan;

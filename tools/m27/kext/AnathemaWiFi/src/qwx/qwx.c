@@ -86,9 +86,9 @@ hweight8(uint8_t x)
 
 /* #define QWX_DEBUG */
 
+#include "qwx_glue.h"
 #include "qwxreg.h"
 #include "qwxvar.h"
-#include "qwx_glue.h"
 
 #ifdef QWX_DEBUG
 uint32_t	qwx_debug = 0
@@ -12196,6 +12196,19 @@ qwx_pull_reg_chan_list_ext_update_ev(struct qwx_softc *sc, struct mbuf *m,
 	return 0;
 }
 
+static void
+qwx_channel_rule(struct ieee80211_channel *chan, struct cur_reg_rule *rule)
+{
+	chan->ic_radar = !!(rule->flags & REGULATORY_CHAN_RADAR);
+	chan->ic_noir = !!(rule->flags & REGULATORY_CHAN_NO_IR);
+	if (rule->flags & (REGULATORY_CHAN_RADAR | REGULATORY_CHAN_NO_IR |
+	    REGULATORY_CHAN_INDOOR_ONLY))
+		chan->ic_flags |= IEEE80211_CHAN_PASSIVE;
+	/* dBm and dBi; 30 is the most ath11k gives its channels */
+	chan->ic_power = MIN(rule->reg_power, 30);
+	chan->ic_antgain = rule->ant_gain;
+}
+
 void
 qwx_init_channels(struct qwx_softc *sc, struct cur_regulatory_info *reg_info)
 {
@@ -12204,6 +12217,9 @@ qwx_init_channels(struct qwx_softc *sc, struct cur_regulatory_info *reg_info)
 	struct cur_reg_rule *rule;
 	int i, chnum;
 	uint16_t freq;
+
+	/* these rules replace the earlier ones: what they do not name is off */
+	memset(ic->ic_channels, 0, sizeof(ic->ic_channels));
 
 	for (i = 0; i < reg_info->num_2ghz_reg_rules; i++) {
 		rule = &reg_info->reg_rules_2ghz_ptr[i];
@@ -12223,7 +12239,8 @@ qwx_init_channels(struct qwx_softc *sc, struct cur_regulatory_info *reg_info)
 			    "channel %u\n", __func__, freq, chnum);
 			continue;
 		}
-		while (freq <= rule->end_freq && chnum <= 14) {
+		/* (the whole 20 MHz of the channel have to be in the rule) */
+		while (freq + 10 <= rule->end_freq && chnum <= 14) {
 			chan = &ic->ic_channels[chnum];
 			if (rule->flags & REGULATORY_CHAN_DISABLED) {
 				chan->ic_freq = 0;
@@ -12237,6 +12254,7 @@ qwx_init_channels(struct qwx_softc *sc, struct cur_regulatory_info *reg_info)
 				    IEEE80211_CHAN_HT;
 				if (!(rule->flags & REGULATORY_CHAN_NO_HT40))
 					chan->ic_flags |= IEEE80211_CHAN_40MHZ;
+				qwx_channel_rule(chan, rule);
 			}
 			chnum++;
 			freq = ieee80211_ieee2mhz(chnum, IEEE80211_CHAN_2GHZ);
@@ -12261,7 +12279,7 @@ qwx_init_channels(struct qwx_softc *sc, struct cur_regulatory_info *reg_info)
 			    "channel %u\n", __func__, freq, chnum);
 			continue;
 		}
-		while (freq <= rule->end_freq && freq <= 5885 &&
+		while (freq + 10 <= rule->end_freq && freq <= 5885 &&
 		    chnum <= IEEE80211_CHAN_MAX) {
 			chan = &ic->ic_channels[chnum];
 			if (rule->flags & (REGULATORY_CHAN_DISABLED |
@@ -12274,12 +12292,7 @@ qwx_init_channels(struct qwx_softc *sc, struct cur_regulatory_info *reg_info)
 				    IEEE80211_CHAN_HT;
 				if (!(rule->flags & REGULATORY_CHAN_NO_HT40))
 					chan->ic_flags |= IEEE80211_CHAN_40MHZ;
-				if (rule->flags & (REGULATORY_CHAN_RADAR |
-				    REGULATORY_CHAN_NO_IR |
-				    REGULATORY_CHAN_INDOOR_ONLY)) {
-					chan->ic_flags |=
-					    IEEE80211_CHAN_PASSIVE;
-				}
+				qwx_channel_rule(chan, rule);
 			}
 			chnum += 4;
 			freq = ieee80211_ieee2mhz(chnum, IEEE80211_CHAN_5GHZ);
@@ -12330,6 +12343,7 @@ qwx_init_channels_world(struct qwx_softc *sc)
 			    IEEE80211_CHAN_DYN |
 			    IEEE80211_CHAN_2GHZ |
 			    IEEE80211_CHAN_HT;
+			chan->ic_power = 20;
 		}
 	}
 
@@ -12341,6 +12355,8 @@ qwx_init_channels_world(struct qwx_softc *sc)
 			chan->ic_flags = IEEE80211_CHAN_A |
 			    IEEE80211_CHAN_HT |
 			    IEEE80211_CHAN_PASSIVE;
+			chan->ic_noir = 1;
+			chan->ic_power = 20;
 		}
 	}
 }
@@ -12388,6 +12404,15 @@ qwx_reg_chan_list_event(struct qwx_softc *sc, struct mbuf *m,
 	}
 
 	qwx_init_channels(sc, reg_info);
+	printf("%s: radio rules of \"%c%c\"\n", sc->sc_dev.dv_xname,
+	    reg_info->alpha2[0] ? reg_info->alpha2[0] : '0',
+	    reg_info->alpha2[1] ? reg_info->alpha2[1] : '0');
+	if (sc->sc_running) {
+		/* qwx_card_reg_update() gives the firmware the channels */
+		sc->chan_list_pending = 1;
+		wakeup(&sc->chan_list_pending);
+		qwx_glue_reg_changed(sc->sc_os);
+	}
 #if 0
 	pdev_idx = reg_info->phy_id;
 
@@ -13288,8 +13313,12 @@ qwx_reg_11d_new_cc_event(struct qwx_softc *sc, struct mbuf *m)
 #if 0
 	spin_lock_bh(&ab->base_lock);
 #endif
-	memcpy(&sc->new_alpha2, &ev->new_alpha2, 2);
-	sc->new_alpha2[2] = '\0';
+	if (sc->user_alpha2[0] == 0) {	/* (the user knows better) */
+		memcpy(&sc->new_alpha2, &ev->new_alpha2, 2);
+		sc->new_alpha2[2] = '\0';
+		sc->set_cc_pending = 1;	/* qwx_card_reg_update() sends it */
+		qwx_glue_reg_changed(sc->sc_os);
+	}
 #if 0
 	spin_unlock_bh(&ab->base_lock);
 #endif
@@ -13302,8 +13331,6 @@ qwx_reg_11d_new_cc_event(struct qwx_softc *sc, struct mbuf *m)
 	sc->state_11d = ATH11K_11D_IDLE;
 	sc->completed_11d_scan = 1;
 	wakeup(&sc->completed_11d_scan);
-
-	sc->set_cc_pending = 1;	/* qwx_card_timeouts() sends it */
 
 	return 0;
 }
@@ -18417,6 +18444,36 @@ qwx_wmi_send_11d_scan_start_cmd(struct qwx_softc *sc,
 	return 0;
 }
 
+int
+qwx_wmi_send_11d_scan_stop_cmd(struct qwx_softc *sc, uint32_t vdev_id,
+    uint8_t pdev_id)
+{
+	struct qwx_pdev_wmi *wmi = &sc->wmi.wmi[pdev_id];
+	struct wmi_11d_scan_stop_cmd *cmd;
+	struct mbuf *m;
+	int ret;
+
+	m = qwx_wmi_alloc_mbuf(sizeof(*cmd));
+	if (!m)
+		return ENOMEM;
+
+	cmd = (struct wmi_11d_scan_stop_cmd *)(mtod(m, uint8_t *) +
+	    sizeof(struct ath11k_htc_hdr) + sizeof(struct wmi_cmd_hdr));
+	cmd->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_11D_SCAN_STOP_CMD) |
+	    FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE);
+	cmd->vdev_id = vdev_id;
+
+	ret = qwx_wmi_cmd_send(wmi, m, WMI_11D_SCAN_STOP_CMDID);
+	if (ret) {
+		if (ret != ESHUTDOWN) {
+			printf("%s: failed to send WMI_11D_SCAN_STOP_CMDID: "
+			    "%d\n", sc->sc_dev.dv_xname, ret);
+		}
+		m_freem(m);
+	}
+	return ret;
+}
+
 static inline void
 qwx_wmi_copy_scan_event_cntrl_flags(struct wmi_start_scan_cmd *cmd,
     struct scan_req_params *param)
@@ -22584,8 +22641,7 @@ qwx_reg_update_chan_list(struct qwx_softc *sc, uint8_t pdev_id)
 		ch->allow_vht = true;
 		ch->allow_he = true;
 #endif
-		ch->dfs_set = !!(IEEE80211_IS_CHAN_5GHZ(channel) &&
-		    (channel->ic_flags & IEEE80211_CHAN_PASSIVE));
+		ch->dfs_set = channel->ic_radar;
 		ch->is_chan_passive = !!(channel->ic_flags &
 		    IEEE80211_CHAN_PASSIVE);
 		ch->is_chan_passive |= ch->dfs_set;
@@ -22593,9 +22649,9 @@ qwx_reg_update_chan_list(struct qwx_softc *sc, uint8_t pdev_id)
 		    channel->ic_flags);
 		ch->cfreq1 = ch->mhz;
 		ch->minpower = 0;
-		ch->maxpower = 40; /* XXX from Linux debug trace */
+		ch->maxpower = channel->ic_power * 2;	/* half dBm */
 		ch->maxregpower = ch->maxpower; 
-		ch->antennamax = 0;
+		ch->antennamax = channel->ic_antgain * 2;
 
 		if (IEEE80211_IS_CHAN_A(channel))
 			ch->phy_mode = MODE_11NA_HT20;
@@ -22692,10 +22748,7 @@ qwx_mac_txpower_recalc(struct qwx_softc *sc, struct qwx_pdev *pdev)
 	if (arvif->txpower <= 0)
 		return 0;
 
-	txpower = MIN(txpower, arvif->txpower);
-
-	if (txpower == -1)
-		return 0;
+	txpower = arvif->txpower;
 
 	/* txpwr is set as 2 units per dBm in FW*/
 	txpower = MIN(MAX(min_tx_power, txpower), max_tx_power) * 2;
@@ -23068,9 +23121,9 @@ qwx_mac_vdev_start_restart(struct qwx_softc *sc, struct qwx_vif *arvif,
 		arg.channel.mode = MODE_11B;
 
 	arg.channel.min_power = 0;
-	arg.channel.max_power = 20; /* XXX */
-	arg.channel.max_reg_power = 20; /* XXX */
-	arg.channel.max_antenna_gain = 0; /* XXX */
+	arg.channel.max_power = chan->ic_power;
+	arg.channel.max_reg_power = chan->ic_power;
+	arg.channel.max_antenna_gain = chan->ic_antgain;
 
 	arg.pref_tx_streams = sc->num_tx_chains;
 	arg.pref_rx_streams = sc->num_rx_chains;
@@ -23103,8 +23156,7 @@ qwx_mac_vdev_start_restart(struct qwx_softc *sc, struct qwx_vif *arvif,
 		spin_unlock_bh(&ab->base_lock);
 	}
 #endif
-	/* XXX */
-	arg.channel.passive |= !!(ieee80211_chan2ieee(ic, chan) >= 52);
+	arg.channel.passive |= chan->ic_noir;
 
 	DNPRINTF(QWX_D_MAC, "%s: vdev %d start center_freq %d phymode %s\n",
 	    __func__, arg.vdev_id, arg.channel.freq,
@@ -23415,7 +23467,7 @@ qwx_mac_op_add_interface(struct qwx_pdev *pdev)
 		goto err;
 	}
 
-	arvif->txpower = 40;
+	arvif->txpower = 40;	/* (qwx_auth() sets the channel's) */
 	ret = qwx_mac_txpower_recalc(sc, pdev);
 	if (ret)
 		goto err_peer_del;
@@ -23496,10 +23548,8 @@ qwx_mac_11d_scan_start(struct qwx_softc *sc, struct qwx_vif *arvif)
 #endif
 	DNPRINTF(QWX_D_MAC, "%s: vdev id for 11d scan %d\n", __func__,
 	    sc->vdev_id_11d_scan);
-#if 0
-	if (ar->regdom_set_by_user)
+	if (sc->user_alpha2[0] != 0)
 		goto fin;
-#endif
 	if (sc->vdev_id_11d_scan != QWX_11D_INVALID_VDEV_ID)
 		goto fin;
 
@@ -23582,7 +23632,7 @@ qwx_mac_get_rate_hw_value(struct ieee80211com *ic,
 	uint16_t hw_value;
 	int shortpre = 0;
 
-	if (IEEE80211_IS_CHAN_CCK(ni->ni_chan))
+	if (bitrate == 2 || bitrate == 4 || bitrate == 11 || bitrate == 22)
 		preamble = WMI_RATE_PREAMBLE_CCK;
 	else
 		preamble = WMI_RATE_PREAMBLE_OFDM;
@@ -25491,6 +25541,12 @@ qwx_auth(struct qwx_softc *sc)
 	 * Set it once more.
 	 */
 	qwx_recalculate_mgmt_rate(sc, ni, arvif->vdev_id, pdev->pdev_id);
+
+	/* no more than the country allows on this channel */
+	arvif->txpower = ni->ni_chan->ic_power;
+	ret = qwx_mac_txpower_recalc(sc, pdev);
+	if (ret)
+		return ret;
 
 	return qwx_mac_station_add(sc, arvif, pdev->pdev_id, ni);
 }
