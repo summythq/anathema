@@ -100,6 +100,13 @@ ISC: Permission to use, copy, modify, and distribute this software for any purpo
 granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
 with its disclaimer, is in each file.)
 
+## OpenBSD axen(4) (AnathemaAXEN)
+
+`tools/m27/kext/AnathemaAXEN/AnathemaAXEN.cpp` is a port of OpenBSD `sys/dev/usb/if_axen.c` revision 1.34 (ISC,
+Copyright (c) 2013 Yojiro UO), its header kept at the top of the file; the IOKit/IOUSBHost side is Anathema's own.
+`axen_hw.h` restates the register values axen uses in Anathema's words: OpenBSD's `if_axenreg.h` carries a copyright
+line but no licence grant, so no text was taken from it.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
