@@ -96,9 +96,7 @@ impl Disk {
     fn blocked(&self, bytes: u64, allow_fixed: bool) -> Option<&'static str> {
         if self.system {
             Some("This disk contains Windows.")
-        } else if !self.removable
-            && !allow_fixed
-            && !(self.virtual_test && test_virtual_enabled())
+        } else if !self.removable && !allow_fixed && !(self.virtual_test && test_virtual_enabled())
         {
             Some("This isn’t a removable USB drive.")
         } else if self.unavailable {
