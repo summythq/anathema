@@ -253,6 +253,13 @@ if [ "${M27_NET_RGE:-0}" = 1 ]; then
   cp "$S/AnathemaRGE_src/rge-license" "$S/LICENCE.rge_firmware"
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.rge"
 fi
+# M27_NET_IX=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated X550/X540, no real card yet): AnathemaIX,
+# a port of OpenBSD's ix(4) for the Intel X540/X550 10 gigabit controllers, built here with kextld
+if [ "${M27_NET_IX:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_IX needs M27_NET=1 (AnathemaIX sits on IONetworkingFamily)"
+  log "AnathemaIX ($KEXT_BUILD build)"; kext_build AnathemaIX
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.ix"
+fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
 # adapter yet): Realtek RTL8153 and RTL8156/8156B (2.5G) USB adapters through Apple's own drivers.
