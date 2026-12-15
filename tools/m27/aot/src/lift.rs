@@ -1155,8 +1155,9 @@ impl<'a> Lifter<'a> {
             }
             CvtFI { sf, ftype, rd, rn, signed, mode, fbits } => {
                 let (get, _) = fpacc(ftype);
+                let src = if ftype == 3 { format!("H2F(c->v[{rn}].h[0])") } else { format!("(double)c->v[{rn}].{get}[0]") };
                 let f = format!("FCVTZ{}{}", if signed { "S" } else { "U" }, bitsz(sf));
-                let mut e = format!("(double)c->v[{rn}].{get}[0]");
+                let mut e = src;
                 if fbits != 0 {
                     e = format!("{e} * 0x1p{fbits}");
                 }
@@ -1165,6 +1166,11 @@ impl<'a> Lifter<'a> {
                     e = format!("__builtin_{rnd}({e})");
                 }
                 setr(sf, rd, &format!("{f}({e})"))
+            }
+            CvtIF { sf, ftype: 3, rd, rn, signed, fbits } => {
+                // through double: exact for anything that does not overflow half precision
+                let src = if signed { format!("({})({})", sty(sf), rv(sf, rn)) } else { rv(sf, rn) };
+                format!("c->v[{rd}].q = D2H((double){src} / 0x1p{fbits});")
             }
             CvtIF { sf, ftype, rd, rn, signed, fbits } => {
                 let (_, set) = fpacc(ftype);
@@ -1178,9 +1184,12 @@ impl<'a> Lifter<'a> {
             }
             Fccmp { ftype, rn, rm, cond: cc, nzcv, .. } => {
                 let (get, _) = fpacc(ftype);
+                let v = |r: u8| if ftype == 3 { format!("H2F(c->v[{r}].h[0])") } else { format!("c->v[{r}].{get}[0]") };
                 format!(
-                    "if ({}) {{ FCMP(c->v[{rn}].{get}[0], c->v[{rm}].{get}[0]); }} else {{ N = {}; Z = {}; C = {}; V = {}; }}",
+                    "if ({}) {{ FCMP({}, {}); }} else {{ N = {}; Z = {}; C = {}; V = {}; }}",
                     cond(cc),
+                    v(rn),
+                    v(rm),
                     (nzcv >> 3) & 1,
                     (nzcv >> 2) & 1,
                     (nzcv >> 1) & 1,
@@ -1568,19 +1577,21 @@ impl<'a> Lifter<'a> {
                 }
                 format!("{o} {wbs}")
             }
-            LdLane { store, size, idx, rt, rn, wb } => {
+            LdLane { store, selem, size, idx, rt, rn, wb } => {
                 let s = size as usize;
                 let fl = ["b", "h", "s", "d"][s];
                 let wbs = match wb {
                     None => String::new(),
-                    Some(31) => setx(rn, &format!("a + {}", 1u32 << size)),
+                    Some(31) => setx(rn, &format!("a + {}", (selem as u32) << size)),
                     Some(rm) => setx(rn, &format!("a + {}", x(rm))),
                 };
-                if store {
-                    format!("u64 a = {}; {}(a) = c->v[{rt}].{fl}[{idx}]; {wbs}", x(rn), MEM[s])
-                } else {
-                    format!("u64 a = {}; c->v[{rt}].{fl}[{idx}] = {}(a); {wbs}", x(rn), MEM[s])
+                let mut out = format!("u64 a = {};", x(rn));
+                for k in 0..selem {
+                    let lane = format!("c->v[{}].{fl}[{idx}]", (rt + k) % 32);
+                    let mem = format!("{}(a + {})", MEM[s], (k as u32) << size);
+                    let _ = if store { write!(out, " {mem} = {lane};") } else { write!(out, " {lane} = {mem};") };
                 }
+                format!("{out} {wbs}")
             }
             VLog { op, q, rd, rn, rm } => {
                 let n = format!("c->v[{rn}].vd");
