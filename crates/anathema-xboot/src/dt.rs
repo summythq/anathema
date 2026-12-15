@@ -232,9 +232,13 @@ pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
         .iter()
         .map(|(loc, ports)| {
             let name = format!("xhci@{:x},{:x},{:x}\0", loc >> 16, loc >> 8 & 0xff, loc & 0xff);
+            // a port's place in the location ID of what is plugged in: four bits, and macOS takes the port number unless
+            // usb-port-location names another. Without it AppleUSBXHCIPCI cannot start a port above 15.
+            let mut spare = (1..=15u32).filter(|n| ports.iter().all(|p| p.port as u32 != *n));
             let ports: Vec<Vec<u8>> = ports
                 .iter()
                 .map(|p| {
+                    let place = if p.port > 15 { spare.next().map(|n| n.to_le_bytes()) } else { None };
                     let pname = format!("port@{}\0", p.port);
                     let num = (p.port as u32).to_le_bytes();
                     let conn = p.connector.map(|c| (c as u32).to_le_bytes());
@@ -244,6 +248,9 @@ pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
                         v
                     });
                     let mut props: Vec<(&str, &[u8])> = alloc::vec![("name", pname.as_bytes()), ("usb-port-number", &num)];
+                    if let Some(l) = place.as_ref() {
+                        props.push(("usb-port-location", l));
+                    }
                     if let Some(c) = conn.as_ref() {
                         props.push(("UsbConnector", c));
                     }

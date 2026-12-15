@@ -37,7 +37,9 @@ USB2 port never exist. Apple's driver ignores USBMap-style `ports` dictionaries 
     node, hidden ports, USB3, then USB2. It reads the tables without running them, so where a method has conditions or a
     value is changed later it knows nothing and the port stays
   - ports with a device on them at that moment go last, whatever the tables say: one of them can be the stick macOS starts from
-  - it writes `IODeviceTree:/anathema-usb/xhci@B,D,F` with one `port@N` child per kept port
+  - it writes `IODeviceTree:/anathema-usb/xhci@B,D,F` with one `port@N` child per kept port. A port above 15 gets a
+    `usb-port-location`, a free number from 1 to 15: its place in the location ID, which has four bits for it. Without
+    one macOS says `createPort: failed to attach or start port 17`
 - This probe-only kext matches every xHCI (score 100000, before Apple's drivers start), sets the property when a
   node with the same `pci-location` exists, and never attaches.
 - Overrides on the stick's EFI partition:

@@ -390,7 +390,21 @@ fn usb_map_node_layout() {
     assert!(c.prop("UsbConnector").is_none() && c.prop("acpi-name").is_none());
 }
 
-/// The way a Z490 board's SSDT describes its ports: values in Names, code between them, and a second branch for
+#[test]
+fn ports_above_15_get_a_free_location() {
+    let port = |n| MapPort { port: n, usb3: n > 16, connector: None, acpi_name: None };
+    let locations = |ports: Vec<u8>| -> Vec<Option<u32>> {
+        let b = usb_map_node(&[(0x1400, ports.into_iter().map(port).collect())]);
+        let x = &parse(&b, &mut 0).kids[0];
+        x.kids.iter().map(|k| k.prop("usb-port-location").map(|v| u32::from_le_bytes(v.try_into().unwrap()))).collect()
+    };
+    assert_eq!(locations(vec![1, 2, 4, 15, 17, 24]), vec![None, None, None, None, Some(3), Some(5)]);
+    // a keep list with more than 15 ports: the first ones get what there is
+    let many = locations((1..=14).chain(17..=19).collect());
+    assert_eq!(many[14..], [Some(15), None, None]);
+}
+
+/// The way Intel's reference code for 400 series chipsets describes the ports: values in Names, code between them, and a second branch for
 /// USB-C connectors
 #[test]
 fn upc_through_names_and_past_module_level_code() {

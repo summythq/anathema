@@ -17,8 +17,9 @@ the device tree). Verified in QEMU on this collection:
 
 ## Known gaps
 
-- `AppleUSBXHCI::createPort` fails for port numbers above 15 on a 30-port `qemu-xhci`. The 9020's USB 3 ports are
-  numbered 16-21, so they may not work at SuperSpeed or at all. USB 2 ports are 1-14. Plug the keyboard and mouse
+- `AppleUSBXHCI::createPort` failed for port numbers above 15 on a 30-port `qemu-xhci`. The loader now gives such ports
+  a `usb-port-location`, and a stick on port 17 of a 26-port `qemu-xhci` works at SuperSpeed. Not tried on the 9020,
+  whose USB 3 ports are numbered 16-21. USB 2 ports are 1-14. Plug the keyboard and mouse
   into USB 2 (black) ports. The 9020 test has no other input path if USB fails.
 - `AnathemaACPIPlatform` has never run on real hardware. The collection has zero Tahoe kexts and boots with `cpus=1`.
 - **`AnathemaFB` on the QEMU VGA now comes online, one run.** It used to leave the framebuffer at power state 0 (it never
