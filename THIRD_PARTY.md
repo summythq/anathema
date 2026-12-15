@@ -202,6 +202,12 @@ One hardware fact in `AnathemaHDA.cpp` (`eapdToVerb`) comes from Linux, `sound/h
 (GPL-2.0-or-later): on the Realtek codecs 10ec:0899, 0900, 0b00, 1168 and 1220, coefficient 7 bit 1 has to be clear for
 the EAPD verb to control the amplifier. No Linux code was copied; the code is Anathema's own.
 
+## OpenBSD dwiic_acpi (I2C controllers in ACPI mode)
+
+`tools/m27/kext/AnathemaI2CHID` follows OpenBSD's `sys/dev/acpi/dwiic_acpi.c` (rev 1.23, ISC; Copyright (c) 2015,
+2016 joshua stein) for the Haswell and Broadwell controllers in ACPI mode (`INT33C2`, `INT33C3`, `INT3432`,
+`INT3433`), the clock gate at 0x800 and the bus timing from `SSCN` and `FMCN`; no code was copied from it.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts

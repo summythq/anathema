@@ -61,6 +61,21 @@ int main() {
     const uint8_t none[8] = {0, 0}, bad[8] = {0xff, 0xff};
     assert(!hid_input(none, 8) && !hid_input(bad, 8));
 
+    // the bus speed of an I2cSerialBus (100 kHz here)
+    const uint8_t bus100k[] = {0x8e, 15, 0, 2, 0, 1, 0, 0, 0, 1, 6, 0, 0xa0, 0x86, 0x01, 0, 0x15, 0, 0x79, 0};
+    assert(crs_i2c_speed(bus100k, sizeof(bus100k)) == 100000 && !crs_i2c_speed(bus100k, 12));
+
+    // the firmware's timing and standard mode
+    DWTiming t = {0x1b0, 0x1fb, 0x48, 0xa0, 9, 1};
+    Fake g;
+    DWBus tb = {rd, wr, dl, &g, &t};
+    assert(dw_init(&tb, 0x2c) && g.reg[DW_CON / 4] == 0x63 && g.reg[DW_SS_HCNT / 4] == 0x1b0);
+    assert(g.reg[DW_FS_LCNT / 4] == 0xa0 && g.reg[DW_SDA_HOLD / 4] == 9);
+    t = {};
+    Fake h2;
+    DWBus fb = {rd, wr, dl, &h2, &t};
+    assert(dw_init(&fb, 0x15) && h2.reg[DW_CON / 4] == 0x65 && h2.reg[DW_FS_HCNT / 4] == 0x87 && !h2.reg[DW_SS_HCNT / 4]);
+
     // I2cSerialBus(0x2C, ControllerInitiated, 400000, AddressingMode7Bit, "\_SB.PCI0.I2C0") and a Memory32Fixed
     uint8_t crs[] = {0x86, 9, 0, 1, 0x00, 0x20, 0xdc, 0xfe, 0, 0x10, 0, 0,
                      0x8e, 15, 0, 2, 0, 1, 0, 0, 0, 1, 6, 0, 0x80, 0x1a, 0x06, 0, 0x2c, 0, 0x79, 0};

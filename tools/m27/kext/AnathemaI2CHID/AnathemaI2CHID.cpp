@@ -1,5 +1,6 @@
 // AnathemaI2CHID: laptop touchpads and keyboards that sit on an I2C bus (ACPI PNP0C50, "HID over I2C").
-//   AnathemaI2CHID     drives one DesignWare controller: Intel LPSS (PCI) or AMD FCH (ACPI AMDI0010)
+//   AnathemaI2CHID     drives one DesignWare controller: Intel LPSS (PCI, or ACPI INT33C2/3 on Haswell and
+//                      INT3432/3 on Broadwell) or AMD FCH (ACPI AMDI0010)
 //   AnathemaI2CDevice  an IOHIDDevice for each HID device the firmware declares on that bus
 // A device whose _CRS names an I/O APIC interrupt is read when it raises it; one that has a GPIO interrupt is polled
 // every 8 ms (there is no GPIO driver). A precision touchpad stays in its mouse mode.
@@ -46,6 +47,7 @@ struct Controller {
     bool lpss;
     volatile uint8_t *base;
     IOLock *lock;
+    DWTiming timing;
 };
 static uint32_t mmioRead(void *c, uint32_t r) { return *(volatile uint32_t *)(((Controller *)c)->base + r); }
 static void mmioWrite(void *c, uint32_t r, uint32_t v) { *(volatile uint32_t *)(((Controller *)c)->base + r) = v; }
@@ -165,7 +167,52 @@ class AnathemaI2CHID : public IOService {
         d->release();
         if (!map) return false;
         c.base = (volatile uint8_t *)map->getVirtualAddress();
+        openClock(provider);
         return true;
+    }
+
+    /* Haswell's and Broadwell's LPSS in ACPI mode: the clock gate in the private registers at 0x800. OpenBSD's
+     * dwiic_acpi opens it on Broadwell, where it can be shut after boot or S3; Linux's LPSS code does so on Haswell
+     * too, so here on all four. */
+    void openClock(IOService *provider) {
+        static const char *const ids[] = {"INT33C2", "INT33C3", "INT3432", "INT3433"};
+        for (const char *id : ids) {
+            OSString *s = OSString::withCString(id);
+            bool match = s && provider->compareName(s);
+            OSSafeReleaseNULL(s);
+            if (match) { mmioWrite(&c, 0x800, 1); return; }
+        }
+    }
+
+    /* Bus timing from the firmware's SSCN and FMCN (high count, low count, SDA hold), as OpenBSD's dwiic_acpi, and
+     * standard mode if a device on the bus is no faster than 100 kHz in its _CRS, as Linux does. */
+    void readTiming(IORegistryEntry *node, OSIterator *children) {
+        static const char *const methods[2] = {"SSCN", "FMCN"};
+        uint32_t slowest = 0;
+        for (int i = 0; i < 2; i++) {
+            OSObject *o = evaluate(node, methods[i]);
+            OSArray *a = OSDynamicCast(OSArray, o);
+            OSNumber *n[3] = {};
+            for (unsigned k = 0; a && k < 3 && k < a->getCount(); k++) n[k] = OSDynamicCast(OSNumber, a->getObject(k));
+            if (n[0] && n[1]) {
+                (i ? c.timing.fs_hcnt : c.timing.ss_hcnt) = (uint16_t)n[0]->unsigned32BitValue();
+                (i ? c.timing.fs_lcnt : c.timing.ss_lcnt) = (uint16_t)n[1]->unsigned32BitValue();
+                if (i && n[2]) c.timing.sda_hold = n[2]->unsigned32BitValue();
+            }
+            OSSafeReleaseNULL(o);
+        }
+        while (IORegistryEntry *child = OSDynamicCast(IORegistryEntry, children->getNextObject())) {
+            OSObject *o = evaluate(child, "_CRS");
+            OSData *crs = OSDynamicCast(OSData, o);
+            uint32_t hz = crs ? crs_i2c_speed((const uint8_t *)crs->getBytesNoCopy(), crs->getLength()) : 0;
+            if (hz && (!slowest || hz < slowest)) slowest = hz;
+            OSSafeReleaseNULL(o);
+        }
+        children->reset();
+        c.timing.standard = slowest && slowest <= 100000;
+        c.bus.timing = &c.timing;
+        IOLog("AnathemaI2CHID: %s mode%s%s\n", c.timing.standard ? "standard" : "fast",
+              c.timing.ss_hcnt ? ", SSCN" : "", c.timing.fs_hcnt ? ", FMCN" : "");
     }
 
     void addDevice(IORegistryEntry *child) {
@@ -255,6 +302,7 @@ public:
         loop = IOWorkLoop::workLoop();
         bool ready = c.lock && loop && mapRegisters(provider) && mmioRead(&c, DW_COMP_TYPE) == DW_MAGIC;
         OSIterator *it = ready ? node->getChildIterator(plane) : nullptr;
+        if (it) readTiming(node, it);
         while (it) {
             IORegistryEntry *child = OSDynamicCast(IORegistryEntry, it->getNextObject());
             if (!child) break;
