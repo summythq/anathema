@@ -44,6 +44,7 @@ namespace {
 
 enum {
 	kMaxScan = 48,            /* scan results kept */
+	kMaxIes = 2048,           /* elements kept of each: a whole frame's */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
 	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
 	kScanMs = 20000,          /* a scan takes a few seconds; the firmware gives up by itself after 20 */
@@ -53,7 +54,7 @@ enum {
 struct Bss {
 	bool valid;
 	WiFiScanResult r;
-	uint8_t ies[512];
+	uint8_t ies[kMaxIes];
 	uint64_t seenAt;
 };
 
@@ -617,6 +618,15 @@ uint32_t QwxBackend::waitEvents(uint32_t mask, uint32_t ms)
 
 /* ---- received frames ------------------------------------------------------------------------------------ */
 
+/* how much of a list of LEN bytes are whole elements that fit in MAX */
+static uint32_t wholeElements(const uint8_t *ies, uint32_t len, uint32_t max)
+{
+	uint32_t n = 0;
+	while (n + 2 <= len && n + 2 + ies[n + 1] <= len && n + 2 + ies[n + 1] <= max)
+		n += 2 + ies[n + 1];
+	return n;
+}
+
 static uint32_t parseSecurity(const uint8_t *ies, uint32_t n, uint16_t cap)
 {
 	uint32_t sec = 0;
@@ -662,7 +672,7 @@ void QwxBackend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint32_t c
 		if (!scanning)
 			return;
 		const uint8_t *ies = f + 36;
-		uint32_t n = len - 36;
+		uint32_t n = wholeElements(ies, len - 36, kMaxIes);
 		WiFiScanResult r;
 		bzero(&r, sizeof r);
 		memcpy(r.bssid, f + 16, 6);
@@ -695,8 +705,8 @@ void QwxBackend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint32_t c
 		b.valid = false;
 		__sync_synchronize();
 		b.r = r;
-		b.r.iesLen = (uint16_t)(n < sizeof b.ies ? n : sizeof b.ies);
-		memcpy(b.ies, ies, b.r.iesLen);
+		b.r.iesLen = (uint16_t)n;
+		memcpy(b.ies, ies, n);
 		b.r.ies = b.ies;
 		b.seenAt = nowMs();
 		__sync_synchronize();
