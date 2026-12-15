@@ -261,7 +261,8 @@ bool AnathemaRGE::start(IOService *provider) {
     sc.rge_regs = (volatile uint8_t *)map->getVirtualAddress();
     {
         uint32_t hwrev = RGE_READ_4(&sc, RGE_TXCFG) & RGE_TXCFG_HWREV;
-        if (hwrev != 0x60900000 && hwrev != 0x64100000 && hwrev != 0x68800000 && hwrev != 0x68900000) {
+        if (hwrev != 0x60900000 && hwrev != 0x64100000 && hwrev != 0x68800000 && hwrev != 0x68900000 &&
+            hwrev != 0x64900000 && hwrev != 0x64a00000) {
             /* not one of the revisions rge(4) knows: leave it to the next driver (AppleEthernetRL) */
             LOG("revision 0x%08x is not one rge(4) handles, leaving the card", hwrev);
             return false;
