@@ -191,7 +191,7 @@ internal sealed class Phase
                 case "probe": Environment = EnvironmentInfo.From(e); break;
                 case "next": Next = e.Strings("steps"); break;
                 case "image": Image = new(e.Number("size"),e.Text("digest"),Next); break;
-                case "fetched": Fetched = e.Text("build") == "26C5056a"; break;
+                case "fetched": Fetched = e.Text("build") == "26C62"; break;
                 case "built": Built = !string.IsNullOrEmpty(e.Text("out")); break;
                 case "done": Done = true; break;
                 case "step" or "progress" or "warn" or "log": progress?.Invoke(e); break;

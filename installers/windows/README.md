@@ -1,6 +1,6 @@
 # Anathema for Windows
 
-This is the WinUI 3 installer for the macOS 27.3 (26C5056a) research build. The release is one unsigned, self-contained x64 executable. It does not include macOS. Open **Anathema.exe** to start the nine-step guide. **Preview desktop** opens the dark welcome view with desktop and lock-screen screenshots. **USB drives** scans devices without writing anything.
+This is the WinUI 3 installer for the macOS 27.3 (26C62) release. The release is one unsigned, self-contained x64 executable. It does not include macOS. Open **Anathema.exe** to start the nine-step guide. **Preview desktop** opens the dark welcome view with desktop and lock-screen screenshots. **USB drives** scans devices without writing anything.
 
 ## Before starting
 

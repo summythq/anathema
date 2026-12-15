@@ -150,7 +150,7 @@ internal sealed partial class InstallerWindow
             body.Children.Clear();
             var head=Stack(12,true);
             head.Children.Add(SystemText("macOS 27.3",16,Ink,true));
-            var id=MonoText("26C5056a",Muted);
+            var id=MonoText("26C62",Muted);
             id.IsTextSelectionEnabled=false;
             id.VerticalAlignment=VerticalAlignment.Center;
             head.Children.Add(id);
