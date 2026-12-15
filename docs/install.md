@@ -22,6 +22,23 @@ The [27.3 pipeline](../tools/m27/r273/pipeline/) lives on `main`. Identify your 
 * **Linux pipeline.** The [portable scripts](m27-linux.md) can take the 27.3 installer as source. The default host path builds APFS and wraps the disk in steps 81 and 82 before step 70. The [installer core and runtime validation](../ARCHITECTURE.md#work-on-other-branches) are separate branch work.
 * **USB packaging.** The [USB flow](../tools/m27/r273/usb/README.md#flow) adds the installer app and marker to an overlay of a populated target. `make_stick.sh` assembles the whole disk. The USB device must fit the full raw image. The Linux [writer](../tools/m27/r273/usb/write_stick.sh) requires the expected model and size and asks you to confirm the device name. Verify all three before writing.
 
+### Retrying kernel preparation
+
+If kernel preparation was interrupted, rerun `anathema-setup` or use the same
+`anathema-esp --cache` directory. Setup first checks the saved kernel and kext
+collection against their build stamp and hashes. If it needs to rebuild them, it
+checks the extracted 27.3 kernel's SHA-256 and UUID before reusing it.
+
+A missing or mismatched kernel triggers a replacement using the pinned kit.
+Allow about 2.6 GB of free space on the cache drive for a full replacement.
+Setup credits an existing download toward that estimate and keeps the old
+extraction until it saves the new outputs. A permissions error still needs to
+be resolved before retrying.
+
+If a replacement was cut off by a power loss or a killed process, its staging
+folder (`repair-*` in the cache, about 1 GB) is left behind. The next run
+removes it before it checks free space and counts the space that frees.
+
 ## Booting the stick
 
 Use the firmware's UEFI boot menu to select the test device. The loader expects UEFI mode with Secure Boot off. Check the [storage notes](hardware.md#sata-ahci-and-raid-mode) before changing any firmware settings. The Dell result only covers specific Intel controllers.

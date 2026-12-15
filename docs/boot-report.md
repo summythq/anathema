@@ -64,6 +64,8 @@ last valid file and alternates the other two. The journal stops before `ExitBoot
 
 Copy the early files from the EFI partition into one folder and run the reader on that folder.
 It checks each file's CRC32 and prints the complete record with the highest save number.
+Missing or unreadable files do not block recovery from the other two. Use regular files
+up to 4 MiB each. The reader skips symbolic links and larger files.
 
     anathema-bootlog recover-early saved-efi-logs
 
@@ -101,6 +103,18 @@ The two 32 MiB slots alternate. Each starts with a reserved 4 KiB marker. The ne
 hold matching little-endian sequence, byte count and CRC32 fields. The daemon syncs the body before writing
 the final stamp and syncs again afterwards. Recovery selects the highest complete sequence with a valid checksum.
 An interrupted write can lose the newest sample. Flash or controller failures can still damage both slots.
+
+### Reading damaged media
+
+The read-only commands check each slot independently. If a read fails or a marker is
+damaged, the reader warns on standard error and can still return a verified save from
+the other slot. That save may be older. Recording still requires both markers.
+
+If the primary GPT header or partition array is unreadable or fails its checksum,
+`recover-disk` and `export-disk` try the backup at the last 512-byte sector. This requires
+a source that supports seeking to its end. When the primary header is intact, the backup
+must match its disk identifier, bounds and partition array checksum. A readable table
+with overlapping partitions is rejected. The reader never repairs the source.
 
 ### Export a whole stick without mounting the EFI partition
 

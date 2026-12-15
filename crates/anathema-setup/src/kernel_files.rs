@@ -11,6 +11,7 @@ use anathema_media::download::download_verified;
 use anathema_media::hash::sha256;
 use anathema_media::kdk::extract::{extract, MARKER};
 use anathema_media::kdk::pin::{Kdk, KDK_27, KERNEL_PATH, KERNEL_SHA256, KERNEL_UUID};
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub struct KernelFiles {
@@ -97,17 +98,47 @@ pub fn stamp() -> String {
     sha256(stamp_inputs().as_bytes())
 }
 
-/// An unpacked KDK folder is reused only when it is complete and came from the pinned dmg.
-fn tree_done(tree: &Path) -> bool {
-    tree.join(MARKER).exists() && std::fs::read_to_string(tree.join(PIN_FILE)).is_ok_and(|s| s.trim() == KDK_27.sha256)
+/// Keep the bytes we verified for linking and the output cache.
+fn checked_kernel(tree: &Path) -> io::Result<Vec<u8>> {
+    let kernel_path = tree.join(KERNEL_PATH);
+    let xkernel = std::fs::read(&kernel_path)?;
+    if sha256(&xkernel) != KERNEL_SHA256 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "kernel sha256 differs from the pinned kernel"));
+    }
+    let uuid = x86_64_slice(&xkernel).and_then(|s| Macho::parse(s).ok()).and_then(|m| m.uuid());
+    if uuid != Some(KERNEL_UUID) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "kernel has the wrong UUID"));
+    }
+    Ok(xkernel)
 }
+
+/// The completion markers can outlive the extracted files. Transient I/O errors
+/// must not cause a reinstall over a potentially good tree.
+fn cached_kernel(tree: &Path) -> io::Result<Option<Vec<u8>>> {
+    let check = || -> io::Result<Option<Vec<u8>>> {
+        if !std::fs::metadata(tree.join(MARKER))?.is_file() || std::fs::read_to_string(tree.join(PIN_FILE))?.trim() != KDK_27.sha256 {
+            return Ok(None);
+        }
+        checked_kernel(tree).map(Some)
+    };
+    match check() {
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Ok(None),
+        result => result,
+    }
+}
+
+const MARGIN: u64 = 200_000_000;
 
 /// The verified DMG and unpacked tree coexist until extraction completes.
 pub fn space_needed(cache: &Path) -> u64 {
-    const MARGIN: u64 = 200_000_000;
-    if tree_done(&cache.join(KDK_27.build)) {
-        return MARGIN;
+    if matches!(cached_kernel(&cache.join(KDK_27.build)), Ok(Some(_))) {
+        MARGIN
+    } else {
+        unpack_space(cache)
     }
+}
+
+fn unpack_space(cache: &Path) -> u64 {
     let dmg = cache.join(format!("{}.dmg", KDK_27.build));
     let part = cache.join(format!("{}.dmg.part", KDK_27.build));
     let have = [dmg, part].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).max().unwrap_or(0);
@@ -154,6 +185,75 @@ fn read_cache(out: &Path) -> Option<KernelFiles> {
     (sha256(&xkernel) == want_kernel && sha256(&xkc) == want_kc).then_some(KernelFiles { xkernel, xkc })
 }
 
+/// Replacement trees are staged in `<cache>/repair-XXXXXX` and removed when the run ends, whether it
+/// succeeds or fails. A run that was cut off (power loss, a killed process) cannot do that, and its
+/// staging tree of about 1 GB would stay forever.
+const REPAIR_PREFIX: &str = "repair-";
+
+fn tree_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => tree_bytes(&e.path()),
+            // (symlinks are counted as links, never followed)
+            _ => std::fs::symlink_metadata(e.path()).map(|m| m.len()).unwrap_or(0),
+        })
+        .sum()
+}
+
+/// Removes every `repair-*` directory directly in `cache` and returns the bytes that freed. The
+/// caller has to know that no other run is using one (see [`enter_cache`]).
+fn remove_stale_repairs(cache: &Path, log: &mut dyn FnMut(String)) -> u64 {
+    let Ok(entries) = std::fs::read_dir(cache) else { return 0 };
+    let mut freed = 0;
+    for e in entries.flatten() {
+        let stale = e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().starts_with(REPAIR_PREFIX);
+        if !stale {
+            continue;
+        }
+        let path = e.path();
+        let bytes = tree_bytes(&path);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {
+                freed += bytes;
+                log(format!("Removed an unfinished replacement left by an interrupted run ({:.2} GB): {}", bytes as f64 / 1e9, path.display()));
+            }
+            Err(err) => log(format!("Could not remove the unfinished replacement {}: {err}", path.display())),
+        }
+    }
+    freed
+}
+
+/// The file in the cache that running preparations hold a lock on.
+pub const LOCK_FILE: &str = ".anathema-lock";
+
+/// Marks this run as using `cache`, and first removes what interrupted runs left there. Returns the
+/// lock to hold until the run ends, and the bytes freed.
+///
+/// Every run holds a shared lock while it works, and the system drops it when the process dies,
+/// however it dies. So an exclusive lock can be had only when no run is alive, and then every
+/// staging tree is a leftover. While another run is alive nothing is removed: deleting a tree that
+/// is being linked loses kexts from that run's collection without an error. Where files cannot be
+/// locked (some network drives) nothing is removed either.
+fn enter_cache(cache: &Path, log: &mut dyn FnMut(String)) -> (Option<std::fs::File>, u64) {
+    if std::fs::create_dir_all(cache).is_err() {
+        return (None, 0); // the caller reports an unusable cache
+    }
+    let open = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(cache.join(LOCK_FILE));
+    let Ok(lock) = open else { return (None, 0) };
+    let mut freed = 0;
+    if lock.try_lock().is_ok() {
+        freed = remove_stale_repairs(cache, log);
+        let _ = lock.unlock();
+    }
+    // (another run may clean up between the two locks: this one has no staging tree yet)
+    match lock.lock_shared() {
+        Ok(()) => (Some(lock), freed),
+        Err(_) => (None, freed),
+    }
+}
+
 type Fetch<'a> = dyn FnMut(&Kdk, &Path, &mut dyn FnMut(u64, u64)) -> Result<(), String> + 'a;
 
 /// Makes (or reuses) the kernel files in `cache`, downloading through `fetch`. `free_bytes` is
@@ -165,6 +265,10 @@ pub fn prepare_with(
     progress: &mut dyn FnMut(f32, &str),
     log: &mut dyn FnMut(String),
 ) -> Result<KernelFiles, String> {
+    // Before the early return below: a run cut off after it saved the outputs leaves its tree as well.
+    // The caller measured `free_bytes` with any leftover still there.
+    let (_lock, freed) = enter_cache(cache, log);
+    let free_bytes = free_bytes.saturating_add(freed);
     let out = cache.join("out");
     if let Some(k) = read_cache(&out) {
         log(format!("Kernel files already prepared in {}", out.display()));
@@ -172,37 +276,45 @@ pub fn prepare_with(
         return Ok(k);
     }
     let k = &KDK_27;
-    let tree = cache.join(k.build);
-    if tree_done(&tree) {
+    let original = cache.join(k.build);
+    let cached = cached_kernel(&original).map_err(|e| format!("cannot check {}: {e}", original.display()))?;
+    let dmg = cache.join(format!("{}.dmg", k.build));
+    let mut repair = None;
+    let mut tree = original.as_path();
+    let xkernel = if let Some(kernel) = cached {
         log(format!("Kernel Debug Kit {} already unpacked", k.build));
+        kernel
     } else {
-        space_check(free_bytes, space_needed(cache), cache)?;
+        let replacing = tree.try_exists().map_err(|e| format!("cannot check {}: {e}", tree.display()))?;
+        if replacing {
+            log(format!("Cached Kernel Debug Kit {} is incomplete or outdated, preparing a replacement", k.build));
+        }
+        space_check(free_bytes, unpack_space(cache), cache)?;
         std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-        let dmg = cache.join(format!("{}.dmg", k.build));
         log(format!("Downloading Kernel Debug Kit {} ({:.2} GB) from {}", k.build, k.size as f64 / 1e9, k.url));
         let stage = format!("Downloading Kernel Debug Kit {}", k.build);
         fetch(k, &dmg, &mut |have, len| progress(0.6 * (have as f32 / len.max(1) as f32), &stage))?;
-        if tree.exists() {
-            std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot clear {}: {e}", tree.display()))?;
+        // Keep the previous tree and the verified DMG until the replacement
+        // links and both outputs have been written. Drop failed staging trees.
+        if replacing {
+            let stage = tempfile::Builder::new().prefix(REPAIR_PREFIX).tempdir_in(cache)
+                .map_err(|e| format!("cannot stage a replacement in {}: {e}", cache.display()))?;
+            tree = repair.insert(stage).path();
         }
         let stage = format!("Unpacking Kernel Debug Kit {}", k.build);
-        let r = extract(&dmg, &tree, &mut |done, total| progress(0.6 + 0.2 * done as f32 / total.max(1) as f32, &stage))
+        let r = extract(&dmg, tree, &mut |done, total| progress(0.6 + 0.2 * done as f32 / total.max(1) as f32, &stage))
             .map_err(|e| format!("unpacking {}: {e:#}", k.build))?;
-        std::fs::write(tree.join(PIN_FILE), k.sha256).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
+        progress(0.8, "Checking the kernel");
+        let kernel = checked_kernel(tree).map_err(|e| format!("checking {}: {e}", tree.join(KERNEL_PATH).display()))?;
+        if !replacing {
+            std::fs::write(tree.join(PIN_FILE), k.sha256).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
+            let _ = std::fs::remove_file(&dmg);
+        }
         log(format!("Unpacked {} files ({:.2} GB) from {}", r.files, r.bytes as f64 / 1e9, k.build));
-        let _ = std::fs::remove_file(&dmg);
-    }
+        kernel
+    };
 
-    progress(0.8, "Checking the kernel");
     let kernel_path = tree.join(KERNEL_PATH);
-    let xkernel = std::fs::read(&kernel_path).map_err(|e| format!("cannot read {}: {e}", kernel_path.display()))?;
-    if sha256(&xkernel) != KERNEL_SHA256 {
-        return Err(format!("{} is not the kernel anathema-xboot is made for (sha256 differs)", kernel_path.display()));
-    }
-    let uuid = x86_64_slice(&xkernel).and_then(|s| Macho::parse(s).ok()).and_then(|m| m.uuid());
-    if uuid != Some(KERNEL_UUID) {
-        return Err(format!("{} has the wrong UUID", kernel_path.display()));
-    }
     progress(0.85, "Linking the kext collection");
     let ext = tree.join("System").join("Library").join("Extensions");
     log(apfs_no_aks_wait(&ext)?);
@@ -215,7 +327,10 @@ pub fn prepare_with(
         std::fs::write(out.join(name), data).map_err(|e| format!("cannot write {name}: {e}"))?;
     }
     write_stamp(&out, &stamp(), &xkernel, &linked.xkc)?;
-    let _ = std::fs::remove_dir_all(tree);
+    if repair.is_some() {
+        let _ = std::fs::remove_file(&dmg);
+    }
+    let _ = std::fs::remove_dir_all(original);
     log(format!("Kernel files ready: xkernel {} bytes, xkc.bin {} bytes", xkernel.len(), linked.xkc.len()));
     progress(1.0, "Kernel files ready");
     Ok(KernelFiles { xkernel, xkc: linked.xkc })

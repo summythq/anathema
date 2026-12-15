@@ -124,10 +124,11 @@ if [ "${M27_FB:-0}" = 1 ]; then
   cp -R "$S/fb_src/AnathemaFB.kext" "$S/ext_ana/"
   FB_ROOTS=net.summyt.anathema.fb; FB_ARGS=" anfb=${M27_ANFB:-3}"
 fi
-# M27_WIFI (experimental, needs M27_NET=1; tested only on an emulated AX200 in QEMU, no real card yet): an Intel Wi-Fi 6
-# AX200 driver, built from source. Intel's firmware is embedded at build time and never committed: unless IWL_FW names
-# a iwlwifi-cc-a0-77.ucode, drivers/wifi/fetch_firmware.py downloads the pinned linux-firmware file and Intel's licence
-# into $WORK/fw (hashes checked), and the licence is copied next to the stick (Intel requires it with the firmware).
+# M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
+# driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built from source. Intel's firmware is embedded at build time
+# and never committed: unless IWL_FW names one iwlwifi-*.ucode, drivers/wifi/fetch_firmware.py downloads the pinned
+# linux-firmware files for all those chips and Intel's licence into $WORK/fw (hashes checked); the driver picks the
+# file by chip, and the licence is copied next to the stick (Intel requires it with the firmware).
 #   native: AnxWiFi80211, a real macOS Wi-Fi interface (IO80211Family), so System Settings scans and joins
 #   intel (or 1): AnathemaWiFi, the same chip code behind a plain Ethernet interface; the network comes from boot-args
 #           (anxwifi_ssid=, anxwifi_psk=) or the net.anxwifi.* sysctls. Boot-args are plain text on the stick and
@@ -139,15 +140,15 @@ case ${M27_WIFI:-0} in
   native|intel|1)
     [ "${M27_NET:-0}" = 1 ] || die "M27_WIFI needs M27_NET=1 (the Wi-Fi drivers sit on IONetworkingFamily)"
     if [ -z "${IWL_FW:-}" ]; then
-      log "Intel AX200 firmware (linux-firmware, pinned)"
-      python3 -I "$M27T/drivers/wifi/fetch_firmware.py" "$WORK/fw" >&2 || die "firmware download failed (or set IWL_FW=path to iwlwifi-cc-a0-77.ucode)"
-      IWL_FW=$WORK/fw/iwlwifi-cc-a0-77.ucode
+      log "Intel Wi-Fi firmware (linux-firmware, pinned)"
+      python3 -I "$M27T/drivers/wifi/fetch_firmware.py" "$WORK/fw" >&2 || die "firmware download failed (or set IWL_FW=path to one iwlwifi-*.ucode)"
+      unset IWL_FW; export IWL_FW_DIR=$WORK/fw   # the build embeds every file the backend knows, and picks by chip
       cp "$WORK/fw/LICENCE.iwlwifi_firmware" "$S/LICENCE.iwlwifi_firmware"
     else
       [ -f "$IWL_FW" ] || die "IWL_FW=$IWL_FW: no such file"
-      log "Intel AX200 firmware from IWL_FW=$IWL_FW: hand the stick out only with Intel's LICENCE.iwlwifi_firmware"
+      log "Intel Wi-Fi firmware only from IWL_FW=$IWL_FW: hand the stick out only with Intel's LICENCE.iwlwifi_firmware"
+      export IWL_FW
     fi
-    export IWL_FW
     if [ "$M27_WIFI" = native ]; then W=AnxWiFi80211; else W=AnathemaWiFi; fi
     log "$W"
     rm -rf "$S/wifi_src"; cp -R "$M27T/kext/$W" "$S/wifi_src"

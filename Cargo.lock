@@ -146,6 +146,7 @@ dependencies = [
  "crossterm",
  "eframe",
  "ratatui",
+ "tempfile",
  "windows-sys 0.101.0",
 ]
 

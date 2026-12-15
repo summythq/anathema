@@ -9,21 +9,66 @@ usage: fetch_firmware.py OUTDIR
 import hashlib
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 
-BASE = "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/"
+TAG = "20261124"
+# the same tag in two places: GitLab limits how many files one address may take in a short time (HTTP 429)
+BASES = [
+    f"https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{TAG}/%s",
+    f"https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/%s?h={TAG}",
+]
 FILES = {
     "LICENSES/LICENCE.iwlwifi_firmware": "LICENCE",
     "intel/iwlwifi/iwlwifi-cc-a0-77.ucode": "AX200",
+    # the integrated (CNVi) parts with the HR radio: AX201, AX101, AX203. The driver picks by MAC step
+    "intel/iwlwifi/iwlwifi-Qu-b0-hr-b0-77.ucode": "AX201/AX101/AX203 on Qu B0 (Ice Lake)",
+    "intel/iwlwifi/iwlwifi-Qu-c0-hr-b0-77.ucode": "AX201/AX101/AX203 on Qu C0",
+    "intel/iwlwifi/iwlwifi-QuZ-a0-hr-b0-77.ucode": "AX201/AX101/AX203 on QuZ (Comet Lake, Tiger Lake)",
+    # the AX210 generation: the firmware, and for the GF radio the platform NVM (PNVM) that goes with it
+    "intel/iwlwifi/iwlwifi-ty-a0-gf-a0-77.ucode": "AX210",
+    "intel/iwlwifi/iwlwifi-ty-a0-gf-a0.pnvm": "AX210",
+    "intel/iwlwifi/iwlwifi-so-a0-gf-a0-77.ucode": "AX211 (12th to 14th generation Core)",
+    "intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm": "AX211",
+    "intel/iwlwifi/iwlwifi-so-a0-hr-b0-77.ucode": "AX201/AX203/AX101 on 12th generation and later platforms",
+    "intel/iwlwifi/iwlwifi-ma-b0-gf-a0-89.ucode": "AX211 on Meteor Lake",
+    "intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm": "AX211 on Meteor Lake",
 }
 HASHES = {
     "LICENCE.iwlwifi_firmware": "16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5",
     "iwlwifi-cc-a0-77.ucode": "19db22bb74427b2be3490ea3dcd19f1a4f1821233c9bfdec822be5a10cf8d335",
+    "iwlwifi-Qu-b0-hr-b0-77.ucode": "5e53c77a19f0cfabe039541bad814f90f47a6fec75ca6e3274610167c25897de",
+    "iwlwifi-Qu-c0-hr-b0-77.ucode": "71bfd1f64299dcc32a6b3ff068a3b7c189f56a78d9d90add4b79cd463506700e",
+    "iwlwifi-QuZ-a0-hr-b0-77.ucode": "8f1b9bb98739a402d8414b7855b2c42256550ede329d06947d0f431f538dde77",
+    "iwlwifi-ty-a0-gf-a0-77.ucode": "fd8977dbfacfe50b8a6601479aa9ffd21d01e274e4a9efd13935dd9d667fd45b",
+    "iwlwifi-ty-a0-gf-a0.pnvm": "9ec7f36114c68d518f6c34212c3e7959ff60be0d1fae8e774a70cf6d9b7159fd",
+    "iwlwifi-so-a0-gf-a0-77.ucode": "87590ea9535a8939fddb296bc7622f3a900f28f47b45cb4e435a2a1d5f496ccd",
+    "iwlwifi-so-a0-gf-a0.pnvm": "1597d11ad821a8e0c313c8bcac6201522407b10f60c78740bc057fac7f148d62",
+    "iwlwifi-so-a0-hr-b0-77.ucode": "bed4958236366c3c451b3ec994a56b2ad83c08d70e0a1eae42fb00f2eaabbcc8",
+    "iwlwifi-ma-b0-gf-a0-89.ucode": "fd745741f4b9d722cfdc313747f04b4375c1e30370b97de59e2e9712e151822e",
+    "iwlwifi-ma-b0-gf-a0.pnvm": "9d540dde17b8fce6bc08d39ac7745bafa724b6d49825c745aeb5650223424d98",
 }
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def get(src):
+    """the file's bytes, from the first place that gives them; a busy server is asked again, a little later"""
+    err = None
+    for attempt in range(3):
+        for base in BASES:
+            try:
+                # git.kernel.org refuses Python's default client name
+                req = urllib.request.Request(base % src, headers={"User-Agent": "anathema-fetch-firmware/1"})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    return r.read()
+            except (urllib.error.URLError, TimeoutError) as e:
+                err = e
+        time.sleep(10 * (attempt + 1))
+    sys.exit(f"{src}: {err}")
 
 
 def main():
@@ -39,8 +84,7 @@ def main():
                 if sha256(f.read()) == HASHES[name]:
                     print("ok      ", name)
                     continue
-        with urllib.request.urlopen(BASE + src, timeout=120) as r:
-            data = r.read()
+        data = get(src)
         if sha256(data) != HASHES[name]:
             sys.exit(f"{name}: hash mismatch, not saved")
         with open(path + ".part", "wb") as f:
