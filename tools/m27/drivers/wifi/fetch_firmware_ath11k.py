@@ -22,6 +22,7 @@ CHIPS = {
         "ath11k/WCN6855/hw2.0/amss.bin": "e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd",
         "ath11k/WCN6855/hw2.0/m3.bin": "0c590881870d0e6e98fc7d393ce05690e09287933b1b535e935bf5d98b77713f",
         "ath11k/WCN6855/hw2.0/board-2.bin": "3a92de58509ee13d417241a6b17be446fa3b0fa938c4cbd8492b1be25ae0f4a7",
+        "ath11k/WCN6855/hw2.0/regdb.bin": "e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645",
         "ath11k/WCN6855/hw2.0/Notice.txt": "770720d03de70ff503c6d9bb6f6932fc7833d078647fe8352c6d5d49d44bbc5f",
     },
     "qca6390": {

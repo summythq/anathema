@@ -82,6 +82,8 @@ uint32_t qwx_os_pci_read(void *ctx, uint32_t off);
 void	qwx_os_pci_write(void *ctx, uint32_t off, uint32_t val);
 /* the embedded firmware image NAME ("WCN6855/hw2.1" + "/" + "amss"), 0 or ENOENT */
 int	qwx_os_firmware(const char *name, const uint8_t **data, size_t *len);
+/* the Nth SMBIOS structure of TYPE, with the first string after it, zeros behind. 0, or ENOENT */
+int	qwx_os_smbios(uint8_t type, int nth, uint8_t *buf, size_t len);
 uint64_t qwx_os_uptime_ns(void);
 void	qwx_os_timer_kick(void *ctx, uint64_t msecs);	/* qwx_card_timeouts() is wanted in MSECS */
 void	qwx_os_bug(const char *, ...) __attribute__((format(printf, 1, 2)));

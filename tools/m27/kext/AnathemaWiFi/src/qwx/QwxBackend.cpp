@@ -22,6 +22,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODMACommand.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -412,6 +413,80 @@ int qwx_os_firmware(const char *name, const uint8_t **data, size_t *len)
 			*len = i->len;
 			return 0;
 		}
+	}
+	return ENOENT;
+}
+
+/* LEN bytes of physical memory; CALL gets them (mapped only for that time) */
+extern "C++" template <typename F> static bool withPhysical(uint64_t pa, uint32_t len, F call)
+{
+	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(pa, len, kIODirectionIn | kIOMemoryMapperNone, nullptr);
+	IOMemoryMap *mm = md ? md->map(kIOMapReadOnly) : nullptr;
+	bool ok = mm != nullptr;
+	if (ok)
+		call((const uint8_t *)mm->getVirtualAddress());
+	OSSafeReleaseNULL(mm);
+	OSSafeReleaseNULL(md);
+	return ok;
+}
+
+/* the firmware's SMBIOS tables, where the EFI configuration table (which the loader puts in the device tree) says */
+int qwx_os_smbios(uint8_t type, int nth, uint8_t *buf, size_t len)
+{
+	static const struct { const char *path; bool v3; } entries[] = {
+		{ "/efi/configuration-table/F2FD1544-9794-4A2C-992E-E5BBCF20E394", true },
+		{ "/efi/configuration-table/EB9D2D31-2D88-11D3-9A16-0090273FC14D", false },
+	};
+	bzero(buf, len);
+	for (const auto &e : entries) {
+		IORegistryEntry *n = IORegistryEntry::fromPath(e.path, gIODTPlane);
+		OSObject *o = n ? n->copyProperty("table") : nullptr;
+		OSData *d = OSDynamicCast(OSData, o);
+		uint64_t pa = 0, table = 0;
+		uint32_t size = 0;
+		if (d && d->getLength() == 8)
+			memcpy(&pa, d->getBytesNoCopy(), 8);
+		OSSafeReleaseNULL(o);
+		OSSafeReleaseNULL(n);
+		if (!pa)
+			continue;
+		withPhysical(pa, 32, [&](const uint8_t *p) {
+			uint32_t a;
+			uint16_t l;
+			if (e.v3 && !memcmp(p, "_SM3_", 5)) {
+				memcpy(&size, p + 12, 4);
+				memcpy(&table, p + 16, 8);
+			} else if (!e.v3 && !memcmp(p, "_SM_", 4)) {
+				memcpy(&l, p + 0x16, 2);
+				memcpy(&a, p + 0x18, 4);
+				size = l;
+				table = a;
+			}
+		});
+		if (!table || size < 4 || size > 1024 * 1024)
+			continue;
+		bool found = false;
+		withPhysical(table, size, [&](const uint8_t *p) {
+			/* each: type, length, handle, the rest; then strings, each with a zero, and one more zero */
+			for (uint32_t i = 0; i + 4 <= size && p[i + 1] >= 4 && i + p[i + 1] <= size; ) {
+				uint32_t end = i + p[i + 1];
+				uint32_t s = end;
+				while (end + 1 < size && (p[end] || p[end + 1]))
+					end++;
+				if (p[i] == type && nth-- == 0) {
+					while (s < size && p[s])
+						s++;
+					uint32_t k = s - i;
+					memcpy(buf, p + i, k < len ? k : len - 1);
+					found = true;
+					return;
+				}
+				if (p[i] == 127)
+					return;
+				i = end + 2;
+			}
+		});
+		return found ? 0 : ENOENT;
 	}
 	return ENOENT;
 }

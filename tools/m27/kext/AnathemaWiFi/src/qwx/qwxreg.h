@@ -6605,6 +6605,9 @@ struct qmi_wlanfw_host_cap_resp_msg_v01 {
 #define ATH11K_QMI_WLANFW_MAX_NUM_MEM_SEG_V01	52
 #define ATH11K_QMI_CALDB_SIZE			0x480000
 #define ATH11K_QMI_BDF_EXT_STR_LENGTH		0x20
+/* SMBIOS structure that names a variant of the board data */
+#define ATH11K_SMBIOS_BDF_EXT_TYPE		0xF8
+#define ATH11K_SMBIOS_BDF_EXT_LENGTH		0x9	/* without its string */
 #define ATH11K_QMI_FW_MEM_REQ_SEGMENT_CNT	5
 
 #define QMI_WLFW_REQUEST_MEM_IND_V01		0x0035

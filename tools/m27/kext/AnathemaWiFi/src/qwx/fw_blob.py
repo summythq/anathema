@@ -3,7 +3,7 @@
 source tree).
 
 usage: fw_blob.py FWDIR OUTDIR [CHIP ...]
-  FWDIR    what tools/m27/drivers/wifi/fetch_firmware_ath11k.py made: WCN6855/hw2.0/{amss,m3,board-2}.bin, QCA6390/...
+  FWDIR    what tools/m27/drivers/wifi/fetch_firmware_ath11k.py made: WCN6855/hw2.0/{amss,m3,board-2,regdb}.bin, QCA6390/...
   CHIP     wcn6855, qca6390 (default: every one that FWDIR has)
 """
 import os
@@ -15,6 +15,8 @@ CHIPS = {
     "qca6390": ("QCA6390/hw2.0", ["qca6390-hw2.0"]),
 }
 FILES = ["amss", "m3", "board-2"]
+# radio rules by country, for a board file without them. Only the WCN6855 takes them (and only it has the file)
+EXTRA = {"wcn6855": ["regdb"]}
 
 
 def main():
@@ -30,7 +32,7 @@ def main():
             if want:
                 sys.exit(f"no {folder} in {src}")
             continue
-        for f in FILES:
+        for f in FILES + EXTRA.get(chip, []):
             path = os.path.abspath(os.path.join(src, folder, f + ".bin"))
             n = os.path.getsize(path)
             sym = "qwx_fw_%s_%s" % (chip, f.replace("-", "_"))

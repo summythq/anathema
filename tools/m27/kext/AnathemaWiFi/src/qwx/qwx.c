@@ -7837,10 +7837,47 @@ qwx_qmi_mem_seg_send(struct qwx_softc *sc)
 	return 0;
 }
 
+/*
+ * What the computer's maker says of its antennas: an SMBIOS structure of its
+ * own type names a variant of the board data, and perhaps the country.
+ * After ath11k_core_check_cc_code_bdfext().
+ */
 int
 qwx_core_check_smbios(struct qwx_softc *sc)
 {
-	return 0; /* TODO */
+	uint8_t s[ATH11K_SMBIOS_BDF_EXT_LENGTH + 4 +
+	    ATH11K_QMI_BDF_EXT_STR_LENGTH];
+	const char *ext = (const char *)s + ATH11K_SMBIOS_BDF_EXT_LENGTH;
+	size_t len, i;
+	int n;
+
+	sc->qmi_target.bdf_ext[0] = '\0';
+	for (n = 0; qwx_os_smbios(ATH11K_SMBIOS_BDF_EXT_TYPE, n, s,
+	    sizeof(s)) == 0; n++) {
+		if (s[1] != ATH11K_SMBIOS_BDF_EXT_LENGTH)
+			continue;
+		/* byte 5 what to do with the country, 6 and 7 the country */
+		if (sc->new_alpha2[0] == 0 && s[5] == 1) {
+			sc->new_alpha2[0] = s[7];
+			sc->new_alpha2[1] = s[6];
+		} else if (sc->new_alpha2[0] == 0 && s[5] == 2)
+			memcpy(sc->new_alpha2, "00", 2);
+
+		if (!s[8] || memcmp(ext, "BDF_", 4) != 0)
+			continue;
+		len = strnlen(ext, sizeof(s) - ATH11K_SMBIOS_BDF_EXT_LENGTH);
+		for (i = 4; i < len; i++)
+			if (ext[i] < ' ' || ext[i] > '~')
+				break;
+		if (i < len || len - 4 >= sizeof(sc->qmi_target.bdf_ext))
+			continue;
+		memcpy(sc->qmi_target.bdf_ext, ext + 4, len - 4);
+		sc->qmi_target.bdf_ext[len - 4] = '\0';
+		printf("%s: board data variant \"%s\" (SMBIOS)\n",
+		    sc->sc_dev.dv_xname, sc->qmi_target.bdf_ext);
+		return 0;
+	}
+	return ENOENT;
 }
 
 int
@@ -8315,6 +8352,14 @@ qwx_core_fetch_regdb(struct qwx_softc *sc, const u_char **boardfw,
 	    ATH11K_BD_IE_REGDB_NAME, ATH11K_BD_IE_REGDB_DATA);
 	if (!ret)
 		return 0;
+
+	/* the file of its own, as ath11k */
+	ret = qwx_loadfirmware(sc, QWX_FW_REGDB, ATH11K_REGDB_FILE, &data, &len);
+	if (!ret) {
+		*boardfw = data;
+		*boardfw_len = len;
+		return 0;
+	}
 
 	DPRINTF("%s: failed to fetch regdb data for %s from %s\n",
 	    sc->sc_dev.dv_xname, boardname, ATH11K_BOARD_API2_FILE);
@@ -22740,7 +22785,7 @@ qwx_mac_txpower_recalc(struct qwx_softc *sc, struct qwx_pdev *pdev)
 	struct qwx_vif *arvif = &sc->sc_vif;
 	int ret, txpower = -1;
 	uint32_t param;
-	uint32_t min_tx_power = sc->target_caps.hw_min_tx_power;
+	uint32_t min_tx_power = 0;	/* (the firmware says the most here too) */
 	uint32_t max_tx_power = sc->target_caps.hw_max_tx_power;
 #ifdef notyet
 	lockdep_assert_held(&ar->conf_mutex);
