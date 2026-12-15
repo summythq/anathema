@@ -494,6 +494,10 @@ impl<'a> Updater<'a> {
         if let Ok(rd) = fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let p = e.path();
+                // the app writes .<uuid>.tmp and renames it into place: a dot file is a request still being written
+                if e.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
                 let Ok(md) = fs::symlink_metadata(&p) else { continue };
                 if !md.is_file() || md.len() > SPOOL_MAX {
                     self.log(&format!("ignoring {} (not a small regular file)", p.display()));
