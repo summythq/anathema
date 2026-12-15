@@ -169,8 +169,11 @@ case ${M27_WIFI:-0} in
 esac
 # M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
 # touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
-# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet.
+# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet. Boot-arg anacpi_events=1 gives
+# them the firmware's ACPI events (Notify()); without it they poll.
+LAPTOP_ARGS=
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
+  LAPTOP_ARGS=" anacpi_events=1"
   for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
     [ -d "$M27T/kext/$k" ] || continue
     log "$k"
@@ -235,7 +238,7 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy
