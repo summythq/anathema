@@ -262,6 +262,15 @@ public:
 	bool readRfId();
 	void setLtr();
 	void wrPrph(uint32_t a, uint32_t v);
+	uint32_t rdPrph(uint32_t a);
+	void setPrph(uint32_t a, uint32_t set, uint32_t clear);
+	bool wakeMac();
+	void swReset();
+	void clearPersistence();
+	bool forcePowerGating();
+	void apmInit();
+	void stopRxDma();
+	void stopMaster();
 	bool allocDma(DmaBlock &b, size_t len);
 	void freeDma(DmaBlock &b);
 
@@ -354,6 +363,108 @@ void IwlBackend::wrPrph(uint32_t a, uint32_t v)
 		wr(HBUS_TARG_PRPH_WDAT, v);
 		releaseNic();
 	}
+}
+
+uint32_t IwlBackend::rdPrph(uint32_t a)
+{
+	uint32_t v = 0xffffffff;
+	if (grabNic()) {
+		wr(HBUS_TARG_PRPH_RADDR, (a & 0x000fffff) | (3 << 24));
+		v = rd(HBUS_TARG_PRPH_RDAT);
+		releaseNic();
+	}
+	return v;
+}
+
+void IwlBackend::setPrph(uint32_t a, uint32_t set, uint32_t clear)
+{
+	wrPrph(a, (rdPrph(a) & ~clear) | set);
+}
+
+/* ---- bring-up and stop of the chip, the order of iwl_trans_pcie_start_hw / _stop_device ------------------- */
+
+/* INIT_DONE, then the MAC clock (iwl_trans_activate_nic) */
+bool IwlBackend::wakeMac()
+{
+	if (dev->bisr_workaround)
+		IOSleep(2);                     /* AX200: let the TOP FSM leave the reset */
+	setBit(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
+	return poll(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000);
+}
+
+/* the device takes 5 ms to come out of a software reset (iwl_trans_pcie_sw_reset, iwx_sw_reset): what is written to
+ * it before that can be lost */
+void IwlBackend::swReset()
+{
+	setBit(CSR_RESET, CSR_RESET_REG_FLAG_SW_RESET);
+	IOSleep(6);
+}
+
+/* 22000 family: a bit that earlier firmware or a warm reboot can leave set, with which a reset does not clean the
+ * device (iwl_trans_pcie_clear_persistence_bit). Read and written without asking for MAC access, which a device in
+ * this state may not give. */
+void IwlBackend::clearPersistence()
+{
+	auto rdRaw = [&](uint32_t a) {
+		wr(HBUS_TARG_PRPH_RADDR, (a & 0x000fffff) | (3 << 24));
+		return rd(HBUS_TARG_PRPH_RDAT);
+	};
+	uint32_t hpm = rdRaw(HPM_DEBUG);
+	if ((hpm & 0xfffffff0) == 0xa5a5a5a0 || hpm == 0xffffffff || !(hpm & PERSISTENCE_BIT))
+		return;                         /* no access, or nothing to do */
+	if (rdRaw(PREG_PRPH_WPROT_22000) & PREG_WFPM_ACCESS) {
+		LOG("the persistence bit is set and write-protected: the reset may not clean the device");
+		return;
+	}
+	wr(HBUS_TARG_PRPH_WADDR, (HPM_DEBUG & 0x000fffff) | (3 << 24));
+	wr(HBUS_TARG_PRPH_WDAT, hpm & ~PERSISTENCE_BIT);
+	LOG("persistence bit cleared before the reset");
+}
+
+/* integrated 22000 parts: one power-gating cycle, and a second reset after it (iwl_pcie_gen2_force_power_gating);
+ * without it a CNVi does not always leave its low-power state */
+bool IwlBackend::forcePowerGating()
+{
+	if (!wakeMac())
+		return false;
+	setPrph(HPM_HIPM_GEN_CFG, HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE, 0);
+	IODelay(20);
+	setPrph(HPM_HIPM_GEN_CFG, HPM_HIPM_GEN_CFG_CR_PG_EN | HPM_HIPM_GEN_CFG_CR_SLP_EN, 0);
+	IODelay(20);
+	setPrph(HPM_HIPM_GEN_CFG, 0, HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE);
+	swReset();
+	return true;
+}
+
+/* iwl_pcie_gen2_apm_init before the MAC wakes: L0s off (unstable on these devices; "must always" be set), no wait for
+ * the chipset's L0s, the FH wait threshold at its maximum (hardware errors under stress otherwise), and the management
+ * bus may wake the link */
+void IwlBackend::apmInit()
+{
+	setBit(CSR_GIO_CHICKEN_BITS, CSR_GIO_CHICKEN_BITS_REG_BIT_L1A_NO_L0S_RX);
+	setBit(CSR_DBG_HPET_MEM_REG, CSR_DBG_HPET_MEM_REG_VAL);
+	setBit(CSR_HW_IF_CONFIG_REG, CSR_HW_IF_CONFIG_REG_HAP_WAKE);
+	setBit(CSR_GIO_REG, CSR_GIO_REG_VAL_L0S_DISABLED);
+}
+
+/* iwl_pcie_rx_stop: the device stops writing receive buffers before it is reset */
+void IwlBackend::stopRxDma()
+{
+	wrPrph(RFH_RXF_DMA_CFG, 0);
+	for (int i = 0; i < 100; i++) {
+		if (rdPrph(RFH_GEN_STATUS) & RXF_DMA_IDLE)
+			return;
+		IODelay(10);
+	}
+	LOG("the receive DMA did not come to rest");
+}
+
+/* iwl_pcie_apm_stop_master */
+void IwlBackend::stopMaster()
+{
+	setBit(CSR_RESET, CSR_RESET_REG_FLAG_STOP_MASTER);
+	if (!poll(CSR_RESET, CSR_RESET_REG_FLAG_MASTER_DISABLED, CSR_RESET_REG_FLAG_MASTER_DISABLED, 100))
+		LOG("the bus master did not stop");
 }
 
 /* CSR_HW_RF_ID is read once the NIC owns the device and its MAC is awake, as iwl_pci_gen1_2_probe does after
@@ -553,15 +664,18 @@ bool IwlBackend::transInit()
 	wr(CSR_MSIX_FH_INT_MASK_AD, 0xffffffff);
 	wr(CSR_MSIX_HW_INT_MASK_AD, 0xffffffff);
 	wr(CSR_INT, 0xffffffff);
-	/* software reset, then wake the MAC (iwl_finish_nic_init) */
-	wr(CSR_RESET, CSR_RESET_REG_FLAG_SW_RESET);
-	IODelay(20);
+	/* software reset, then wake the MAC */
+	if (dev->gen == IWL_GEN2)
+		clearPersistence();
+	swReset();
+	if (dev->gen == IWL_GEN2 && dev->integrated && !forcePowerGating()) {
+		LOG("MAC clock not ready for the power-gating cycle (GP_CNTRL 0x%08x)", rd(CSR_GP_CNTRL));
+		return false;
+	}
+	apmInit();
 	wr(CSR_UCODE_DRV_GP1_CLR, CSR_UCODE_SW_BIT_RFKILL);
 	wr(CSR_UCODE_DRV_GP1_CLR, CSR_UCODE_DRV_GP1_BIT_CMD_BLOCKED);
-	if (dev->bisr_workaround)
-		IOSleep(2);                     /* AX200: let the TOP FSM leave the reset (iwl_pcie_gen1_2_activate_nic) */
-	setBit(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
-	if (!poll(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000)) {
+	if (!wakeMac()) {
 		LOG("MAC clock not ready (GP_CNTRL 0x%08x)", rd(CSR_GP_CNTRL));
 		return false;
 	}
@@ -651,8 +765,12 @@ void IwlBackend::transStop()
 		return;
 	wr(CSR_MSIX_FH_INT_MASK_AD, 0xffffffff);
 	wr(CSR_MSIX_HW_INT_MASK_AD, 0xffffffff);
-	wr(CSR_RESET, CSR_RESET_REG_FLAG_SW_RESET);
-	IODelay(20);
+	/* _iwl_trans_pcie_gen2_stop_device: no more DMA, then the reset, then the MAC back to sleep */
+	stopRxDma();
+	releaseNic();
+	stopMaster();
+	swReset();
+	wr(CSR_GP_CNTRL, rd(CSR_GP_CNTRL) & ~CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
 	alive = false;
 	dataQueue = -1;
 }

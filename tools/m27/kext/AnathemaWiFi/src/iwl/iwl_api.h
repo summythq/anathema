@@ -49,6 +49,27 @@
 #define CSR_UCODE_DRV_GP1_CLR           0x05c
 #define CSR_HW_RF_ID                    0x09c
 #define CSR_LTR_LONG_VAL_AD             0x0d4
+/* bring-up and stop (pcie/gen1_2/trans.c, trans-gen2.c) */
+#define CSR_GIO_REG                     0x03c
+#define CSR_GIO_REG_VAL_L0S_DISABLED            0x00000002
+#define CSR_GIO_CHICKEN_BITS            0x100
+#define CSR_GIO_CHICKEN_BITS_REG_BIT_L1A_NO_L0S_RX 0x00800000
+#define CSR_DBG_HPET_MEM_REG            0x240
+#define CSR_DBG_HPET_MEM_REG_VAL                0xffff0000
+#define CSR_HW_IF_CONFIG_REG_HAP_WAKE           0x00080000
+#define CSR_RESET_REG_FLAG_MASTER_DISABLED      0x00000100
+#define CSR_RESET_REG_FLAG_STOP_MASTER          0x00000200
+#define HPM_DEBUG                       0xa03440
+#define PERSISTENCE_BIT                         0x00001000
+#define PREG_PRPH_WPROT_22000           0xa04d00
+#define PREG_WFPM_ACCESS                        0x00001000
+#define HPM_HIPM_GEN_CFG                0xa03458
+#define HPM_HIPM_GEN_CFG_CR_PG_EN               0x00000001
+#define HPM_HIPM_GEN_CFG_CR_SLP_EN              0x00000002
+#define HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE        0x00000400
+#define RFH_GEN_STATUS                  0xa09808
+#define RXF_DMA_IDLE                            0x80000000
+#define RFH_RXF_DMA_CFG                 0xa09820
 #define CSR_LTR_LONG_VAL_AD_NO_SNOOP_REQ        0x80000000
 #define CSR_LTR_LONG_VAL_AD_SNOOP_REQ           0x00008000
 #define CSR_LTR_LONG_VAL_AD_SCALE_USEC          2
