@@ -9035,6 +9035,11 @@ qwx_hal_srng_access_end(struct qwx_softc *sc, struct hal_srng *srng)
 		} else {
 			srng->u.dst_ring.last_hp =
 			    *(volatile uint32_t *)srng->u.dst_ring.hp_addr;
+			/* (one vector serves every ring, most of them empty:
+			 * only tell the device what it does not know) */
+			if (srng->u.dst_ring.tp == srng->u.dst_ring.written_tp)
+				return;
+			srng->u.dst_ring.written_tp = srng->u.dst_ring.tp;
 			sc->ops.write32(sc,
 			    (unsigned long)srng->u.dst_ring.tp_addr -
 			    (unsigned long)sc->mem, srng->u.dst_ring.tp);
@@ -21202,6 +21207,7 @@ qwx_hal_srng_setup(struct qwx_softc *sc, enum hal_ring_type type,
 		 */
 		srng->u.dst_ring.loop_cnt = 1;
 		srng->u.dst_ring.tp = 0;
+		srng->u.dst_ring.written_tp = 0;
 		srng->u.dst_ring.cached_hp = 0;
 		srng->u.dst_ring.hp_addr = (void *)(hal->rdp.vaddr + ring_id);
 		if (srng_config->lmac_ring) {

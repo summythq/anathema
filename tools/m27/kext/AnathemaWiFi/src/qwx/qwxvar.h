@@ -596,6 +596,9 @@ struct hal_srng {
 
 			/* head pointer at access end */
 			uint32_t last_hp;
+
+			/* tail pointer last written to the device */
+			uint32_t written_tp;
 		} dst_ring;
 
 		struct {
