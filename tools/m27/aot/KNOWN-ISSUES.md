@@ -48,9 +48,10 @@ C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was 
 
 | Id | What |
 |---|---|
-| D1 | Symbols the x86_64 shared cache doesn't have. `importcheck` makes those imports weak (about 90 in 22 programs); a call to one is a jump to 0. Programs that can't live with it are switched off in m27-apply (centaurid) |
+| D1 | Functions no x86_64 library on the disk has where the program looks for them: 82, used by 24 programs (22 of them Preview's SpatialPreview; also Apple's own Wi-Fi drivers, `searchpartyd`, `CoreServicesUIAgent`, `AddPrinter`). Same list on 26C5056a and 26C62. `importcheck` makes such imports weak; a call to one is a jump to 0. Programs that can't live with it are switched off in m27-apply (centaurid) |
 | D2 | A translated program has no valid signature of Apple's. `usr/bin/shortcuts` asks to be a platform binary, `SMAppService.register` gives -67056 (cause being looked into), saved keychain items of some programs can't be read back |
 | D3 | After rebuilding a single program `importcheck` has to run on it again, or it won't start |
+| D4 | `importcheck` reports 1,015 missing functions, but 933 of them are there: it doesn't look in `/Library/Apple` (MobileDevice, RemotePairing, Mercury, AirTrafficHost, DeviceInterface). Harmless at run time, since a weak import still binds, but those programs are changed and signed again for nothing and lose Apple's signature. Can be fixed in `importcheck.py` |
 
 ## Kinds of bugs to think of first
 
