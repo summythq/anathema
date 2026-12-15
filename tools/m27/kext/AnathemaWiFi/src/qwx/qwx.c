@@ -453,7 +453,7 @@ qwx_clear_pn_replay_config(struct qwx_softc *sc, struct ath11k_peer *peer)
 		    HAL_REO_CMD_UPD0_PN_CHECK |
 		    HAL_REO_CMD_UPD0_SVLD;
 
-	for (tid = 0; tid < IEEE80211_NUM_TID; tid++) {
+	for (tid = 0; tid <= IEEE80211_NUM_TID; tid++) {
 		rx_tid = &peer->rx_tid[tid];
 		if (!rx_tid->active)
 			continue;
@@ -15872,6 +15872,7 @@ qwx_dp_process_rx_err(struct qwx_softc *sc, int purge)
 		qwx_hal_rx_msdu_link_info_get(link_desc_va, &num_msdus,
 		    msdu_cookies, &rbm);
 		if (rbm != HAL_RX_BUF_RBM_WBM_IDLE_DESC_LIST &&
+		    rbm != HAL_RX_BUF_RBM_SW1_BM &&
 		    rbm != HAL_RX_BUF_RBM_SW3_BM) {
 #if 0
 			ab->soc_stats.invalid_rbm++;
@@ -15953,7 +15954,9 @@ qwx_hal_wbm_desc_parse_err(void *desc, struct hal_rx_wbm_rel_info *rel_info)
 
 	ret_buf_mgr = FIELD_GET(BUFFER_ADDR_INFO1_RET_BUF_MGR,
 	    wbm_desc->buf_addr_info.info1);
-	if (ret_buf_mgr != HAL_RX_BUF_RBM_SW3_BM) {
+	/* (SW1 is what WCN6855 and QCA6390 have for their receive buffers) */
+	if (ret_buf_mgr != HAL_RX_BUF_RBM_SW1_BM &&
+	    ret_buf_mgr != HAL_RX_BUF_RBM_SW3_BM) {
 #if 0
 		ab->soc_stats.invalid_rbm++;
 #endif
@@ -16136,6 +16139,7 @@ qwx_dp_rx_process_wbm_err(struct qwx_softc *sc, int purge)
 		msdu = &rx_data->rx_msdu;
 		memset(&msdu->rxi, 0, sizeof(msdu->rxi));
 		msdu->m = m;
+		msdu->is_frag = 0;
 		msdu->err_rel_src = err_info.err_rel_src;
 		msdu->err_code = err_info.err_code;
 		msdu->rx_desc = mtod(m, struct hal_rx_desc *);
@@ -16691,7 +16695,7 @@ qwx_dp_rx_h_mpdu(struct qwx_softc *sc, struct qwx_rx_msdu *msdu,
 #if 0
 	ath11k_dp_rx_h_csum_offload(ar, msdu);
 #endif
-	if (is_decrypted && msdu->is_mcbc) {
+	if (is_decrypted && (msdu->is_mcbc || msdu->keep_iv)) {
 		/*
 		 * The packet number of a group frame is the host's to check
 		 * (pairwise ones REO has checked). The frame's start as it was
@@ -16803,11 +16807,13 @@ qwx_dp_rx_h_null_q_desc(struct qwx_softc *sc, struct qwx_rx_msdu *msdu,
 
 	qwx_dp_rx_h_ppdu(sc, msdu->rx_desc, &msdu->rxi);
 
-	qwx_dp_rx_h_mpdu(sc, msdu, msdu->rx_desc);
-
+	/* this ring's descriptor does not say whose frame it is */
+	msdu->peer_id = qwx_dp_rx_h_mpdu_start_peer_id(sc, msdu->rx_desc);
+	msdu->seq_no = qwx_dp_rx_h_mpdu_start_seq_no(sc, msdu->rx_desc);
 	msdu->tid = qwx_dp_rx_h_mpdu_start_tid(sc, msdu->rx_desc);
+	msdu->keep_iv = 1;	/* no reorder queue has checked its PN */
 
-	return 0;
+	return qwx_dp_rx_h_mpdu(sc, msdu, msdu->rx_desc);
 }
 
 int
@@ -16997,6 +17003,7 @@ try_again:
 		msdu->tid = FIELD_GET(HAL_REO_DEST_RING_INFO0_RX_QUEUE_NUM,
 		    desc->info0);
 
+		msdu->keep_iv = 0;
 		msdu->mac_id = mac_id;
 		TAILQ_INSERT_TAIL(&msdu_list[mac_id], msdu, entry);
 
@@ -24141,7 +24148,7 @@ qwx_peer_frags_flush(struct qwx_softc *sc, struct ath11k_peer *peer)
 #ifdef notyet
 	lockdep_assert_held(&ar->ab->base_lock);
 #endif
-	for (i = 0; i < IEEE80211_NUM_TID; i++) {
+	for (i = 0; i <= IEEE80211_NUM_TID; i++) {
 		rx_tid = &peer->rx_tid[i];
 
 		qwx_dp_rx_frags_cleanup(sc, rx_tid, 1);
@@ -24161,7 +24168,7 @@ qwx_peer_rx_tid_cleanup(struct qwx_softc *sc, struct ath11k_peer *peer)
 #ifdef notyet
 	lockdep_assert_held(&ar->ab->base_lock);
 #endif
-	for (i = 0; i < IEEE80211_NUM_TID; i++) {
+	for (i = 0; i <= IEEE80211_NUM_TID; i++) {
 		rx_tid = &peer->rx_tid[i];
 
 		qwx_peer_rx_tid_delete(sc, peer, i);
@@ -24394,7 +24401,12 @@ qwx_dp_peer_setup(struct qwx_softc *sc, int vdev_id, int pdev_id,
 		return ret;
 	}
 
-	for (tid = 0; tid < IEEE80211_NUM_TID; tid++) {
+	/*
+	 * Up to and with TID 16, the queue of frames without QoS (as ath11k):
+	 * without it they come by the exception ring, not checked for
+	 * repeats and replays.
+	 */
+	for (tid = 0; tid <= IEEE80211_NUM_TID; tid++) {
 		ret = qwx_peer_rx_tid_setup(sc, ni, vdev_id, pdev_id,
 		    tid, 1, 0, HAL_PN_TYPE_NONE);
 		if (ret) {
@@ -24477,7 +24489,7 @@ qwx_dp_peer_rx_pn_replay_config(struct qwx_softc *sc, struct qwx_vif *arvif,
 	if (peer == NULL)
 		return EINVAL;
 
-	for (tid = 0; tid < IEEE80211_NUM_TID; tid++) {
+	for (tid = 0; tid <= IEEE80211_NUM_TID; tid++) {
 		rx_tid = &peer->rx_tid[tid];
 		if (!rx_tid->active)
 			continue;

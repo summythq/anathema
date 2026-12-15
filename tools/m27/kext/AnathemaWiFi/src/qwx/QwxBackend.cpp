@@ -194,6 +194,10 @@ public:
 	uint16_t deauthReason = 0;
 	uint64_t keyingSince = 0;
 	uint64_t gtkStart[4] = {};
+	uint16_t rxSeq[17];                                     /* the work loop's: the last sequence control, by TID */
+	struct anx_ccmp_replay rxPtk{};                         /* and frames no reorder queue has checked (joinEpoch) */
+	volatile uint32_t joinEpoch = 0;
+	uint32_t joinSeen = 0;
 	struct anx_ccmp_replay rxGtk[4] = {};                   /* the work loop's; gtkEpoch says when to start over */
 	volatile uint32_t gtkEpoch[4] = {};
 	uint32_t gtkSeen[4] = {};
@@ -722,8 +726,9 @@ void QwxBackend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint32_t c
 	}
 }
 
-/* A data frame from the AP, decrypted by the chip: 802.11 header + LLC/SNAP -> Ethernet II. IV: the CCMP header of a
- * group frame as it came over the air (the chip checks the packet numbers of pairwise frames, not of group ones) */
+/* A data frame from the AP, decrypted by the chip: 802.11 header + LLC/SNAP -> Ethernet II. IV: the CCMP header as it
+ * came over the air, of a frame whose packet number the chip has not checked: a group frame, or one that no reorder
+ * queue took */
 void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, const uint8_t *iv)
 {
 	uint8_t *const eth = rxEth;
@@ -742,6 +747,25 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 		return;
 	if (memcmp(f + 10, cur.r.bssid, 6) || (!(f[4] & 1) && memcmp(f + 4, mac, 6)))
 		return;
+	if (joinSeen != joinEpoch) {
+		joinSeen = joinEpoch;
+		__sync_synchronize();
+		memset(rxSeq, 0xff, sizeof rxSeq);              /* (no frame without fragments has this) */
+		anx_ccmp_replay_reset(&rxPtk, 0);
+	}
+	if (f[4] & 1) {
+		/* our own broadcast, which the AP sends on to all its stations */
+		if (!memcmp(f + 16, mac, 6))
+			return;
+	} else {
+		/* the same frame again, because our acknowledgement was lost (the chip's reorder queue drops it too) */
+		uint16_t &last = rxSeq[qos ? f[24] & 15 : 16], seq = le16(f + 22);
+		if ((fc & 0x0800) && seq == last) {
+			stats.rxDropped++;
+			return;
+		}
+		last = seq;
+	}
 	const uint8_t *p = f + hl;
 	uint32_t n = len - hl;
 	if (flags & kRxiHwDecrypted) {
@@ -768,6 +792,9 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 				stats.rxDropped++;
 				return;
 			}
+		} else if (iv && !anx_ccmp_replay_check(&rxPtk, anx_ccmp_replay_counter(f, len), anx_ccmp_hdr_pn(iv))) {
+			stats.rxDropped++;
+			return;
 		}
 	} else if (keysSet) {
 		/* the port is protected: only EAPOL may come in clear */
@@ -1137,6 +1164,7 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 	cur.r.ies = nullptr;
 
 	assocDone = false;
+	joinEpoch++;
 	IOLockLock(evLock);
 	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS);
 	earlyEapolLen = 0;

@@ -862,6 +862,7 @@ struct qwx_rx_msdu {
 	uint8_t unmapped;
 	uint8_t is_frag;
 	uint8_t tid;
+	uint8_t keep_iv;	/* its packet number is the host's to check */
 	uint16_t peer_id;
 	uint16_t seq_no;
 };
