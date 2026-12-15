@@ -58,6 +58,7 @@ public:
 	void wifiLinkChanged(uint32_t state, int reason) override;
 	void wifiRxPacket(const uint8_t *frame, size_t len) override;
 	void wifiFatalError(int code) override;
+	void wifiRadioBlocked(int why) override;
 	void wifiTxSpace() override;
 };
 
@@ -103,6 +104,7 @@ public:
 	void setupExtSup();
 	void scanResult(const WiFiScanResult &r);
 	void fatalError(int code);
+	void radioBlocked(int why);
 	void txSpace()
 	{
 		txWakes++;
@@ -175,6 +177,7 @@ void AnxWiFiClient::wifiScanDone(int status) { ctl->scanDone(status); }
 void AnxWiFiClient::wifiLinkChanged(uint32_t state, int reason) { ctl->linkChanged(state, reason); }
 void AnxWiFiClient::wifiRxPacket(const uint8_t *frame, size_t len) { ctl->rxPacket(frame, len); }
 void AnxWiFiClient::wifiFatalError(int code) { ctl->fatalError(code); }
+void AnxWiFiClient::wifiRadioBlocked(int why) { ctl->radioBlocked(why); }
 void AnxWiFiClient::wifiTxSpace() { ctl->txSpace(); }
 
 bool AnathemaWiFi::createWorkLoop()
@@ -220,7 +223,10 @@ bool AnathemaWiFi::start(IOService *provider)
 	}
 	{
 		int r = be->powerOn();
-		if (r) {
+		if (r == kWiFiErrRadioOff) {
+			/* the machine's radio switch is off: come up without a link; radioBlocked(0) starts the card */
+			LOG("the radio is switched off");
+		} else if (r) {
 			LOG("power on failed (%d)", r);
 			goto fail;
 		}
@@ -386,7 +392,9 @@ void AnathemaWiFi::joinTick(IOTimerEventSource *t)
 		recovering = false;
 		recoveries++;
 		int r = be->powerOn();
-		LOG("restart after the firmware error: power on %d (restart %u)", r, recoveries);
+		LOG("restart of the card: power on %d (restart %u)", r, recoveries);
+		if (r == kWiFiErrRadioOff)
+			return;                         /* radioBlocked(0) comes when it may */
 		if (r) {
 			if (++restartFails < 5) {
 				recovering = true;
@@ -954,6 +962,19 @@ int AnathemaWiFi::ctlPower(int on)
 extern "C" int anx_ctl_power(int on) { return gAnxCtl ? gAnxCtl->ctlPower(on) : -1; }
 
 extern "C" int anx_ctl_powered(void) { return gAnxCtl && gAnxCtl->ctlPowered() ? 1 : 0; }
+
+/* the radio switch, or a card that is too hot (from the backend's control thread): it is stopped and says when it may
+ * start again; then as after a firmware error */
+void AnathemaWiFi::radioBlocked(int why)
+{
+	LOG("radio %s", why == kRadioFree ? "free again" : why == kRadioTooHot ? "off: the card is too hot" : "switched off");
+	if (why != kRadioFree) {
+		linkChanged(kLinkDown, kWiFiErrRadioOff);
+		return;
+	}
+	recovering = true;
+	joinTimer->setTimeoutMS(500);
+}
 
 /* the backend stopped after a firmware error (from its control thread): drop the link, restart from joinTick */
 void AnathemaWiFi::fatalError(int code)
