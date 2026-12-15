@@ -283,8 +283,11 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-# M27_VTD=1 (experimental): VT-d DMA remapping instead of dart=0, for a machine with an IOMMU (QEMU: -device
-# intel-iommu); AnathemaACPIPlatform then leaves the DMAR table visible (anvtd=1).
+# M27_VTD=1 (experimental, QEMU only): VT-d DMA remapping instead of dart=0, for a machine with an Intel IOMMU (QEMU:
+# -device intel-iommu, caching-mode off). AnathemaACPIPlatform then makes AppleVTD the system mapper (anvtd=1), which
+# Apple's Aquantia and BCM5701 drivers need; our AnathemaAQ and AnathemaBGE do not need it. Limits: AppleVirtIO panics
+# under a system mapper (no virtio disk, console or sound), and only devices on the root bus are covered, so do not
+# use it on a real PC: devices behind PCIe root ports are likely to panic the kernel.
 DART_ARG=" dart=0"; [ "${M27_VTD:-0}" = 1 ] && DART_ARG=" anvtd=1"
 printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000${DART_ARG} cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
