@@ -242,6 +242,26 @@ From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (s
 - `tools/m27/kext/AnathemaIX/AnathemaIX.cpp`: ported from `sys/dev/pci/if_ix.c` 1.231 (BSD-3-Clause, Intel
   Corporation).
 
+## OpenBSD bge(4) and brgphy(4) (AnathemaBGE, Broadcom BCM57765-family Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaBGE/README.md`):
+
+- `tools/m27/kext/AnathemaBGE/if_bgereg.h` (`sys/dev/pci/if_bgereg.h` 1.137, unchanged up to the softc) and
+  `brgphyreg.h` (`sys/dev/mii/brgphyreg.h` 1.19, unchanged).
+- `tools/m27/kext/AnathemaBGE/bge.cpp`: ported from `sys/dev/pci/if_bge.c` 1.409.
+- `tools/m27/kext/AnathemaBGE/brgphy.cpp`: ported from `sys/dev/mii/brgphy.c` 1.109, with `mii_phy_reset`,
+  `mii_phy_flowstatus` and `mii_phy_update` from `sys/dev/mii/mii_physubr.c` 1.46.
+
+`if_bge.c`, `if_bgereg.h`, `brgphy.c` and `brgphyreg.h` carry Bill Paul's 4-clause BSD licence (Copyright (c) 2000,
+1997-2001 Bill Paul; Copyright (c) 2001 Wind River Systems). Its third clause requires this acknowledgement in all
+advertising materials mentioning features or use of this software:
+
+> This product includes software developed by Bill Paul.
+
+`mii_physubr.c` is 2-clause BSD (Copyright (c) 1998, 1999, 2000 The NetBSD Foundation, Inc.). The full texts and
+disclaimers are in each file.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts

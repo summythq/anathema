@@ -269,6 +269,15 @@ if [ "${M27_NET_ALC:-0}" = 1 ]; then
   log "AnathemaALC ($KEXT_BUILD build)"; kext_build AnathemaALC
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.alc"
 fi
+# M27_NET_BGE=1 (experimental, needs M27_NET=1; tested on QEMU's bcm57766 model): AnathemaBGE, our port of OpenBSD's
+# bge(4) for Broadcom's BCM57765 family (BCM57762 Thunderbolt adapters, BCM57765/57766 cards and boards), built here
+# with kextld. Apple's AppleBCM5701Ethernet (rooted by M27_NET) matches the same chips but cannot start on Anathema: it
+# needs an IOMapper (VT-d) for its DMA buffers. AnathemaBGE's IOProbeScore of 10000 wins the match.
+if [ "${M27_NET_BGE:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_BGE needs M27_NET=1 (AnathemaBGE sits on IONetworkingFamily)"
+  log "AnathemaBGE ($KEXT_BUILD build)"; kext_build AnathemaBGE
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.bge"
+fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
 # adapter yet): Realtek RTL8153 and RTL8156/8156B (2.5G) USB adapters through Apple's own drivers.
