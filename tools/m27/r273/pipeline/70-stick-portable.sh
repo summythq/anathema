@@ -209,6 +209,19 @@ if [ "${M27_NET_MSK:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.msk"
 fi
 
+# M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
+# adapter yet): Realtek RTL8153 and RTL8156/8156B (2.5G) USB adapters through Apple's own drivers.
+# AppleUSBRealtek8153Patcher matches 26 brands' IDs on IOUSBHostDevice (0bda:8156 among Realtek's own) and, for the
+# chip versions it knows, loads Realtek's MCU patch over the vendor protocol; then AppleUSBCDCCompositeDevice selects
+# the adapter's CDC configuration: ECM on the RTL8153, driven by AppleUSBECM (rooted by M27_NET), NCM on the RTL8156,
+# driven by AppleUSBNCM (en0 at 2500Base-T). On the model an unlisted ID still came up through ECM, without the patch.
+# NCM needs a QEMU whose xHCI raises the TD-end event after a mid-TD short packet (AppleUSBNCM's 32 KB reads never
+# complete otherwise). Neither kext is there otherwise.
+if [ "${M27_NET_URE:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_URE needs M27_NET=1 (the CDC drivers sit on IONetworkingFamily)"
+  NET_ROOTS="$NET_ROOTS com.apple.driver.usb.realtek8153patcher com.apple.driver.usb.cdc.ncm"
+fi
+
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
 # driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built here with kextld. Intel's firmware is embedded at build
 # time and never committed: unless IWL_FW names one iwlwifi-*.ucode[.zst], drivers/wifi/fetch_firmware.py downloads the
