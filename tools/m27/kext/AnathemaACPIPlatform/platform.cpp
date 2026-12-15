@@ -181,6 +181,7 @@ bool AnathemaPlatform::configure(IOService *) {
     startCPUs();
     IOPCIPlatformInitialize();      // before any PCI nub exists
     publishNamespace();
+    startEvents();
     return true;
 }
 const char *AnathemaPlatform::deleteList(void) { return "()"; }
@@ -308,6 +309,7 @@ static void walk(AnathemaPlatform *platform, ACPI_HANDLE parent, IORegistryEntry
         IOACPIPlatformDevice *nub = makeNub(platform, child);
         if (!nub) continue;
         nub->attachToParent(parentEntry, gIOACPIPlane);
+        AnathemaPlatform::prepareEvents(child, nub);
         // also in the device tree plane, as Apple's ACPI platform does (with \_SB left out, so PCI0@0 sits under the
         // root): IOPCIFamily hangs the PCI devices under the root bridge's node in that plane, and without a parent
         // there no IODeviceTree path resolves. diskarbitrationd builds every disk's bus path that way and refused
