@@ -50,6 +50,12 @@ USB2 port never exist. Apple's driver ignores USBMap-style `ports` dictionaries 
 
 Build: `build.sh`. The 27.3 stick build (`r273/pipeline/70-stick.sh`) builds it into the collection.
 
+# AnathemaEM: Intel I210/I211 gigabit Ethernet
+
+A port of OpenBSD's em(4) I210 support (its shared code compiled as it is): one queue pair, one MSI-X vector,
+checksum offload, 1000/100/10 media. Built by the 27.3 stick with `M27_NET_EM=1` (with `M27_NET=1`); tested on QEMU's
+emulated I210/I211 only. See `AnathemaEM/README.md`.
+
 ## Building on Linux
 
 Every `build.sh` here also runs on Linux, unchanged, through `portable/build.sh DIR`: it puts stand-ins for
