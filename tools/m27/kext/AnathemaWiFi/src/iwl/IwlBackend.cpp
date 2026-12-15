@@ -443,14 +443,12 @@ public:
 	uint32_t rxVid(uint32_t slot) const;
 	bool gen3RxSkip(uint32_t slot, uint32_t off);
 	bool rxJoined = false;                /* the last buffer's packet goes on in the next one */
-	uint32_t rdPrph24(uint32_t a);
 	uint32_t crfRfId();
 	void gen3PutTxCmd(uint8_t *at, const iwl_tx_cmd_gen2 &g2);
 	bool allocFwSections();
 	bool gen3LoadFirmware();
 	int gen3LoadPnvm();
 	void gen3StopHandshake();
-	void gen3RxStop();
 	/* firmware with the MLD API only (the Ma parts): gen3/IwlMld.inc */
 	bool mld;
 	int mldMacConfig(uint32_t action, bool assoc);
@@ -510,7 +508,7 @@ uint32_t IwlBackend::rdPrph(uint32_t a)
 {
 	uint32_t v = 0xffffffff;
 	if (grabNic()) {
-		wr(HBUS_TARG_PRPH_RADDR, (a & 0x000fffff) | (3 << 24));
+		wr(HBUS_TARG_PRPH_RADDR, (a & (gen3 ? 0x00ffffff : 0x000fffff)) | (3 << 24));
 		v = rd(HBUS_TARG_PRPH_RDAT);
 		releaseNic();
 	}
@@ -596,9 +594,11 @@ void IwlBackend::apmInit()
 /* iwl_pcie_rx_stop: the device stops writing receive buffers before it is reset */
 void IwlBackend::stopRxDma()
 {
-	wrPrph(RFH_RXF_DMA_CFG, 0);
+	const uint32_t cfg = gen3 ? RFH_RXF_DMA_CFG_AX210 + IWL_GEN3_UMAC_PRPH_OFFSET : RFH_RXF_DMA_CFG;
+	const uint32_t status = gen3 ? RFH_GEN_STATUS_AX210 + IWL_GEN3_UMAC_PRPH_OFFSET : RFH_GEN_STATUS;
+	wrPrph(cfg, 0);
 	for (int i = 0; i < 100; i++) {
-		if (rdPrph(RFH_GEN_STATUS) & RXF_DMA_IDLE)
+		if (rdPrph(status) & RXF_DMA_IDLE)
 			return;
 		IODelay(10);
 	}

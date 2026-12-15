@@ -35,7 +35,6 @@
 /* the receive DMA, stopped before a reset (iwl_pcie_rx_stop; at the UMAC offset) */
 #define RFH_GEN_STATUS_AX210            0xa07824
 #define RFH_RXF_DMA_CFG_AX210           0xa07880
-#define RXF_DMA_IDLE                    IWL_BIT(31)
 
 /* the radio module's (CRF) own id, for a card whose OTP leaves the RF type of CSR_HW_RF_ID zero (iwl-prph.h) */
 #define SD_REG_VER                      0xa29600        /* 22000 family */

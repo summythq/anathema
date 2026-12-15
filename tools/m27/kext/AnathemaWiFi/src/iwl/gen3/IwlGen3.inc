@@ -234,26 +234,13 @@ int IwlBackend::gen3LoadPnvm()
 	return kWiFiOK;
 }
 
-/* iwl_read_prph with this generation's 24-bit addresses (the 22000 family ignores the upper four). 0xa5a5a5a2 or
- * the like is what the card answers where the driver has no access */
-uint32_t IwlBackend::rdPrph24(uint32_t a)
-{
-	uint32_t v = 0xffffffff;
-	if (grabNic()) {
-		wr(HBUS_TARG_PRPH_RADDR, (a & 0x00ffffff) | (3 << 24));
-		v = rd(HBUS_TARG_PRPH_RDAT);
-		releaseNic();
-	}
-	return v;
-}
-
 /* get_crf_id + map_crf_id: CSR_HW_RF_ID as it would read if the card's OTP had it, from the radio module's own
  * version register; 0 when that says nothing we know. The MAC has to own the auxiliary interface first. */
 uint32_t IwlBackend::crfRfId()
 {
 	const uint32_t off = gen3 ? IWL_GEN3_UMAC_PRPH_OFFSET : 0;
-	wrUmacPrph(WFPM_CTRL_REG, rdPrph24(WFPM_CTRL_REG + off) | WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK);
-	uint32_t crf = rdPrph24(gen3 ? SD_REG_VER_GEN2 : SD_REG_VER), cfg = rdPrph24(WFPM_OTP_CFG1_ADDR + off), type;
+	wrUmacPrph(WFPM_CTRL_REG, rdPrph(WFPM_CTRL_REG + off) | WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK);
+	uint32_t crf = rdPrph(gen3 ? SD_REG_VER_GEN2 : SD_REG_VER), cfg = rdPrph(WFPM_OTP_CFG1_ADDR + off), type;
 	switch (REG_CRF_ID_TYPE(crf)) {
 	case REG_CRF_ID_TYPE_GF: type = IWL_RF_TYPE_GF; break;
 	case REG_CRF_ID_TYPE_HR_NONE_CDB_1X1: type = IWL_RF_TYPE_HR1; break;
@@ -275,12 +262,8 @@ uint32_t IwlBackend::crfRfId()
 /* iwl_trans_pcie_fw_reset_handshake: let the running firmware come to rest before the device reset */
 void IwlBackend::gen3StopHandshake()
 {
-	if (!alive)
+	if (!alive || fwDead)
 		return;
-	if (fwDead) {
-		gen3RxStop();
-		return;
-	}
 	resetDone = false;
 	wrUmacPrph(UREG_DOORBELL_TO_ISR6, UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE);
 	for (int i = 0; i < 200 && !resetDone; i++) {
@@ -292,17 +275,4 @@ void IwlBackend::gen3StopHandshake()
 	}
 	if (!resetDone)
 		LOG("the firmware did not acknowledge the stop");
-	gen3RxStop();
-}
-
-/* iwl_pcie_rx_stop: the card stops writing receive buffers before it is reset */
-void IwlBackend::gen3RxStop()
-{
-	wrUmacPrph(RFH_RXF_DMA_CFG_AX210, 0);
-	for (int i = 0; i < 100; i++) {
-		if (rdPrph24(RFH_GEN_STATUS_AX210 + IWL_GEN3_UMAC_PRPH_OFFSET) & RXF_DMA_IDLE)
-			return;
-		IODelay(10);
-	}
-	LOG("the receive DMA did not come to rest");
 }
