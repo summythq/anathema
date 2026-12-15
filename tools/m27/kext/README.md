@@ -53,7 +53,7 @@ Build: `build.sh`. The 27.3 stick build (`r273/pipeline/70-stick.sh`) builds it 
 # AnathemaEM: Intel gigabit Ethernet (em(4) port)
 
 A port of OpenBSD's em(4) (its shared code compiled as it is, apart from two marked 82579 fixes): the I210/I211,
-I350, 82576, 82574, 82540EM and the chipset LAN (82577/82578, 82579, I217, I218, I219 up to Comet Lake). One queue
+I350, 82576, 82574, 82540EM and the chipset LAN (82577/82578, 82579, I217, I218, I219 up to Panther Lake). One queue
 pair, MSI-X on the I210/I350/82576 and MSI elsewhere, checksum offload, 1000/100/10 media. Built by the 27.3 stick with
 `M27_NET_EM=1` (with `M27_NET=1`); tested on QEMU models only. See `AnathemaEM/README.md`.
 

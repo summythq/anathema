@@ -11,6 +11,10 @@ An `IOEthernetController` for Intel's gigabit parts that OpenBSD's em(4) drives,
 | `em_pch_lpt` | I217-LM/V, I218-LM/V (Lynx Point, Wildcat Point) | 153a, 153b, 155a, 1559, 15a0-15a3 |
 | `em_pch_spt` | I219 on Sunrise Point and Lewisburg, two Comet Point IDs | 156f, 1570, 15b7, 15b8, 15b9, 15d6, 15d7, 15d8, 15e3, 0d53, 0d55 |
 | `em_pch_cnp` | I219 on Cannon Point, Ice Point, Comet Point | 15bb-15be, 15df-15e2, 0d4c-0d4f |
+| `em_pch_tgp` | I219 on Tiger Point | 15f4, 15f5, 15f9-15fc |
+| `em_pch_adp` | I219 on Alder Point, Raptor Point | 1a1c-1a1f, 0dc5-0dc8 |
+| `em_pch_mtp` | I219 on Meteor Point, Lunar Lake, Arrow Lake (550c/550d: Alder Point to Linux, Meteor Point to em(4)) | 550a-5511, 57a0, 57a1 |
+| `em_pch_ptp` | I219 on Panther Point, Wildcat Lake | 57b3, 57b4, 57b7, 57b8 |
 
 - `em/`: OpenBSD's em shared code (`sys/dev/pci/if_em_hw.c/h`, `if_em_osdep.h`, `if_em_soc.h`; BSD-3-Clause Intel,
   ISC), each file with its header and `$OpenBSD$` revision. Changes are marked `AnathemaEM:` in the files: local

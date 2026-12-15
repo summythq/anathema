@@ -4,7 +4,7 @@
  * this file is the IOKit side, written after OpenBSD's if_em.c (revision 1.389), whose attach, hardware init,
  * transmit and receive unit setup, MSI-X queue mapping, interrupt, link, filter, ring flush and watchdog routines it
  * follows for em_82540, em_82574, em_82576, em_i350, em_i210 (which also covers the I211) and em_pchlan to
- * em_pch_cnp. Functions carried over keep their OpenBSD names in the comments above them.
+ * em_pch_ptp. Functions carried over keep their OpenBSD names in the comments above them.
  *
  * $OpenBSD: if_em.c,v 1.389 2026/12/07 20:13:43 jan Exp $
  *
@@ -112,6 +112,24 @@ static const DevId kDevices[] = {
     {E1000_DEV_ID_PCH_ICP_I219_LM9, "I219-LM"}, {E1000_DEV_ID_PCH_ICP_I219_V9, "I219-V"},
     {E1000_DEV_ID_PCH_CMP_I219_LM10, "I219-LM"}, {E1000_DEV_ID_PCH_CMP_I219_V10, "I219-V"},
     {E1000_DEV_ID_PCH_CMP_I219_LM11, "I219-LM"}, {E1000_DEV_ID_PCH_CMP_I219_V11, "I219-V"},
+    /* em_pch_tgp (Tiger Point) */
+    {E1000_DEV_ID_PCH_TGP_I219_LM13, "I219-LM"}, {E1000_DEV_ID_PCH_TGP_I219_V13, "I219-V"},
+    {E1000_DEV_ID_PCH_TGP_I219_LM14, "I219-LM"}, {E1000_DEV_ID_PCH_TGP_I219_V14, "I219-V"},
+    {E1000_DEV_ID_PCH_TGP_I219_LM15, "I219-LM"}, {E1000_DEV_ID_PCH_TGP_I219_V15, "I219-V"},
+    /* em_pch_adp (Alder Point, Raptor Point) */
+    {E1000_DEV_ID_PCH_ADP_I219_LM16, "I219-LM"}, {E1000_DEV_ID_PCH_ADP_I219_V16, "I219-V"},
+    {E1000_DEV_ID_PCH_ADP_I219_LM17, "I219-LM"}, {E1000_DEV_ID_PCH_ADP_I219_V17, "I219-V"},
+    {E1000_DEV_ID_PCH_RPL_I219_LM22, "I219-LM"}, {E1000_DEV_ID_PCH_RPL_I219_V22, "I219-V"},
+    {E1000_DEV_ID_PCH_RPL_I219_LM23, "I219-LM"}, {E1000_DEV_ID_PCH_RPL_I219_V23, "I219-V"},
+    /* em_pch_mtp (Meteor Point, Lunar Lake, Arrow Lake) */
+    {E1000_DEV_ID_PCH_MTP_I219_LM18, "I219-LM"}, {E1000_DEV_ID_PCH_MTP_I219_V18, "I219-V"},
+    {E1000_DEV_ID_PCH_MTP_I219_LM19, "I219-LM"}, {E1000_DEV_ID_PCH_MTP_I219_V19, "I219-V"},
+    {E1000_DEV_ID_PCH_LNP_I219_LM20, "I219-LM"}, {E1000_DEV_ID_PCH_LNP_I219_V20, "I219-V"},
+    {E1000_DEV_ID_PCH_LNP_I219_LM21, "I219-LM"}, {E1000_DEV_ID_PCH_LNP_I219_V21, "I219-V"},
+    {E1000_DEV_ID_PCH_ARL_I219_LM24, "I219-LM"}, {E1000_DEV_ID_PCH_ARL_I219_V24, "I219-V"},
+    /* em_pch_ptp (Panther Point, Wildcat Lake) */
+    {E1000_DEV_ID_PCH_PTP_I219_LM25, "I219-LM"}, {E1000_DEV_ID_PCH_PTP_I219_V25, "I219-V"},
+    {E1000_DEV_ID_PCH_WCL_I219_LM27, "I219-LM"}, {E1000_DEV_ID_PCH_WCL_I219_V27, "I219-V"},
 };
 
 /* the PHY semaphore of each LAN function (em_attach) */
@@ -1184,6 +1202,7 @@ bool AnathemaEM::start(IOService *provider) {
     switch (hw->mac_type) {
     case em_82540: case em_82574: case em_82576: case em_i350: case em_i210:
     case em_pchlan: case em_pch2lan: case em_pch_lpt: case em_pch_spt: case em_pch_cnp:
+    case em_pch_tgp: case em_pch_adp: case em_pch_mtp: case em_pch_ptp:
         break;
     default:
         LOG("MAC type %d is not driven here", hw->mac_type);
