@@ -23,6 +23,7 @@ requests and the hub.
 | A6 | NEON `sqdmulh` by element is not translated. The rest of the "by element" group is to be checked | serde_json's float formatting. None of Apple's 1,008 programs reports an unsupported instruction | being worked on, `agent/aot-gaps` |
 | A7 | Instructions translated as traps: 2 load/store forms, SVE and SME, `mrs`/`msr` | `afscexpand` (left out of the image), `DumpPanicRecoveryOS`, Rosetta's `runtime` | nobody; nothing needs them at boot |
 | A8 | Arguments narrower than 8 bytes beyond the eighth register, in the arm64 packed layout, outside the calls in the tables | none known | open since #151 |
+| A9 | C++ constructors and destructors return `this` in x0 on arm64 and callers rely on it; the x86_64 ones return nothing (was B4) | Finder crashes when it goes to Documents (libc++ `std::regex`) | fix in the bridge being prepared: a small `std::regex` program matches the native output in the guest, Finder is not rebuilt with it yet |
 
 ### Likely cause
 
@@ -31,7 +32,6 @@ requests and the hub.
 | B1 | icdd, signal 11 in `_LSGetVersionFromString` | a struct returned by value without a bridge entry |
 | B2 | rapportd, signal 11 in CoreUtils' `NSErrorV` | a `va_list` that isn't converted (a private function) |
 | B3 | storeuid, signal 11 in `-[SSLogManager logLevel:inFunction:inFile:atLine:withFormat:]` | a private variadic method missing from the table |
-| B4 | Finder crashes when it goes to Documents | libc++ `std::regex` together with `aot_cxx.cpp`; a small test program shows the same crash |
 
 ### No cause yet
 
