@@ -1620,13 +1620,18 @@ mod uefi_app {
                 let ranges: Vec<String> =
                     protos.iter().map(|r| alloc::format!("usb{} {}+{}", r.major, r.first, r.count)).collect();
                 say(&alloc::format!("MaxPorts {}, protocols [{}]", max_ports, ranges.join(", ")));
+                // PORTSC of port n is at the operational registers + 0x400 + 0x10 * (n - 1); bit 0: something is connected
+                let op = (rd(0) & 0xff) as u64;
+                let in_use: Vec<u8> =
+                    (1..=max_ports.min(255)).filter(|&n| rd(op + 0x400 + 0x10 * (n as u64 - 1)) & 1 != 0).map(|n| n as u8).collect();
+                say(&alloc::format!("ports in use: {}", if in_use.is_empty() { String::from("none") } else { usbmap::fmt_ports(&in_use) }));
                 let acpi = if b == first { usbmap::acpi_ports(&tables, (d as u32) << 16 | f as u32) } else { Vec::new() };
                 say(&alloc::format!("{} ACPI port node(s)", acpi.len()));
                 let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f));
                 if let Some(k) = keep.as_ref() {
                     say(&alloc::format!("override from usbmap.txt: {}", usbmap::fmt_ports(k)));
                 }
-                match usbmap::select_ports(&protos, &acpi, keep.as_deref(), &mut say) {
+                match usbmap::select_ports(&protos, &acpi, keep.as_deref(), &in_use, &mut say) {
                     Some(ports) => usb_maps.push(((b as u32) << 16 | (d as u32) << 8 | f as u32, ports)),
                     None => say("no change"),
                 }

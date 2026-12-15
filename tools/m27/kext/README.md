@@ -34,6 +34,7 @@ USB2 port never exist. Apple's driver ignores USBMap-style `ports` dictionaries 
 - The loader (`crates/anathema-xboot/src/usbmap.rs`) picks the ports per xHCI at boot:
   - it reads the protocol caps and the ACPI `_UPC`/`_PLD` of the controller's port devices in the DSDT and SSDTs
   - it drops non-connectable ports, and over 15 it drops in this order: ports with no ACPI node, hidden ports, USB3, then USB2
+  - ports with a device on them at that moment go last, whatever the tables say: one of them can be the stick macOS starts from
   - it writes `IODeviceTree:/anathema-usb/xhci@B,D,F` with one `port@N` child per kept port
 - This probe-only kext matches every xHCI (score 100000, before Apple's drivers start), sets the property when a
   node with the same `pci-location` exists, and never attaches.

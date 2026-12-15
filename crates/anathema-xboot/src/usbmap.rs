@@ -379,11 +379,15 @@ pub fn fmt_ports(ports: &[u8]) -> String {
 }
 
 /// Decides which ports of one xHCI to give the kernel. `keep` is an explicit list that overrides the ACPI rules.
+/// `in_use` are the ports with a device on them now: they stay whatever the tables say, as long as there is room. One
+/// of them can be the stick macOS starts from, and on a controller with 15 or more USB 2 ports nothing else would keep
+/// a USB 3 port.
 /// None means nothing to change: no ports, or every port stays and there are at most 15.
 pub fn select_ports(
     protos: &[ProtoRange],
     acpi: &[AcpiPort],
     keep: Option<&[u8]>,
+    in_use: &[u8],
     log: &mut dyn FnMut(&str),
 ) -> Option<Vec<MapPort>> {
     let mut cand: BTreeMap<u8, bool> = BTreeMap::new();
@@ -406,7 +410,7 @@ pub fn select_ports(
         kept.retain(|p| k.contains(p));
     } else {
         kept.retain(|&p| {
-            let drop = info(p).is_some_and(|a| a.connectable == Some(false));
+            let drop = info(p).is_some_and(|a| a.connectable == Some(false)) && !in_use.contains(&p);
             if drop {
                 log(&format!("port {} dropped: _UPC says not connectable", p));
             }
@@ -416,7 +420,9 @@ pub fn select_ports(
             let any_acpi = kept.iter().any(|&p| info(p).is_some());
             let rank = |p: u8| {
                 let a = info(p);
-                if a.is_none() && any_acpi {
+                if in_use.contains(&p) {
+                    4
+                } else if a.is_none() && any_acpi {
                     0
                 } else if a.is_some_and(|a| a.visible == Some(false) && a.conn_type != Some(0xff)) {
                     1
@@ -429,7 +435,7 @@ pub fn select_ports(
             let Some((&victim, _)) = kept.iter().map(|p| (p, rank(*p))).min_by_key(|&(p, r)| (r, core::cmp::Reverse(*p))) else {
                 break;
             };
-            let why = ["no ACPI node", "hidden port", "USB3 over the limit", "USB2 over the limit"][rank(victim)];
+            let why = ["no ACPI node", "hidden port", "USB3 over the limit", "USB2 over the limit", "in use, over the limit"][rank(victim)];
             log(&format!("port {} dropped: {}, more than {} ports", victim, why, MAX_PORTS));
             kept.retain(|&p| p != victim);
         }

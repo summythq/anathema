@@ -214,8 +214,17 @@ fn ap(adr: u32, connectable: Option<bool>, conn_type: Option<u8>, visible: Optio
 }
 
 fn run(protos: &[ProtoRange], acpi: &[AcpiPort], keep: Option<&[u8]>) -> (Option<Vec<MapPort>>, Vec<String>) {
+    run_in_use(protos, acpi, keep, &[])
+}
+
+fn run_in_use(
+    protos: &[ProtoRange],
+    acpi: &[AcpiPort],
+    keep: Option<&[u8]>,
+    in_use: &[u8],
+) -> (Option<Vec<MapPort>>, Vec<String>) {
     let mut log = Vec::new();
-    let r = select_ports(protos, acpi, keep, &mut |s| log.push(s.to_string()));
+    let r = select_ports(protos, acpi, keep, in_use, &mut |s| log.push(s.to_string()));
     (r, log)
 }
 
@@ -379,4 +388,22 @@ fn usb_map_node_layout() {
     assert_eq!(c.prop("name").unwrap(), b"port@16\0");
     assert_eq!(c.prop("usb-port-number").unwrap(), 16u32.to_le_bytes());
     assert!(c.prop("UsbConnector").is_none() && c.prop("acpi-name").is_none());
+}
+
+#[test]
+fn ports_in_use_stay() {
+    // Comet Lake's PCH-H: 16 USB 2 ports, then 10 USB 3 ports. The stick is on USB 3 port 24, a hub on port 6, which
+    // _UPC calls not connectable
+    let protos = [ProtoRange { major: 2, first: 1, count: 16 }, ProtoRange { major: 3, first: 17, count: 10 }];
+    let acpi: Vec<AcpiPort> = (1..=26u32).map(|p| ap(p, (p == 6 || p == 11).then_some(false), None, None)).collect();
+    let (r, log) = run_in_use(&protos, &acpi, None, &[6, 24]);
+    let ports = nums(&r);
+    assert_eq!(ports.len(), 15);
+    assert!(ports.contains(&6) && ports.contains(&24) && !ports.contains(&11));
+    assert!(log.iter().any(|l| l.contains("port 11 dropped")));
+    // without it the stick's port is not among them
+    assert!(!nums(&run(&protos, &acpi, None).0).contains(&24));
+    // more in use than there is room for: still 15
+    let all: Vec<u8> = (1..=26).collect();
+    assert_eq!(nums(&run_in_use(&protos, &acpi, None, &all).0).len(), 15);
 }
