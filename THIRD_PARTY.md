@@ -34,6 +34,9 @@ The files the backend follows, each tagged `SPDX-License-Identifier: GPL-2.0 OR 
 `iwl-drv.c`, `iwl-config.h` and `mvm/mac80211.c` (iwlmvm's own driver file, not the GPL-only mac80211 stack). The
 GPL-only `mvm/rs.c` was not used.
 
+`src/iwl/bss_params.c` and `.h` (what a beacon asks of a station: acknowledgement rates, protection, slot, DTIM) follow
+iwlwifi's dual-licensed MAC context code under BSD-3-Clause and carry Intel's notice.
+
 OpenBSD's `iwx(4)` (`sys/dev/pci/if_iwx.c` rev 1.230, ISC; Copyright (c) 2014, 2016 genua gmbh, 2014 Fixup Software
 Ltd., 2017, 2019, 2020 Stefan Sperling) is followed for the firmware set-up order, the MAC context, leaving a network
 (drain, flush), scans with a link, the channel map, the watchdog and the radio switch; `src/iwl/rx_frame.h` ports its
