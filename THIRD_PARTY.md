@@ -28,8 +28,7 @@ and `fw/api/{alive,nvm-reg,rx,tx}.h`, and the radio type of a card whose OTP nam
 (`get_crf_id`, `map_crf_id`); `pnvm.c`/`pnvm.h` from `fw/pnvm.c`; `iwl_mld.h` and `IwlMld.inc` (MAC, link and
 station configuration of the MLD API) from `fw/api/mac-cfg.h` and `mvm/{mld-mac,link,mld-sta}.c`, with OpenBSD's
 `if_iwx.c`/`if_iwxreg.h` (ISC; the register file dual BSD/GPLv2, BSD used) as the second reference for all of them.
-`src/iwl/bss_params.c` and `.h` take the rates for acknowledgements from `mvm/mac-ctxt.c` (`iwl_mvm_ack_rates`). The
-receive chains (RLC_CONFIG) and when a PHY context is added or removed follow `mvm/phy-ctxt.c`. Only files marked `GPL-2.0 OR BSD-3-Clause` were used,
+The receive chains (RLC_CONFIG) and when a PHY context is added or removed follow `mvm/phy-ctxt.c`. Only files marked `GPL-2.0 OR BSD-3-Clause` were used,
 under BSD-3-Clause; Intel's notices and the BSD terms are in `iwl_api.h`. No code from anything GPL-only (mac80211,
 cfg80211, GPL-only parts of iwlmvm) was used. One
 behaviour follows mac80211 as an idea, with our own code: on a pairwise rekey without extended key IDs, queued data
