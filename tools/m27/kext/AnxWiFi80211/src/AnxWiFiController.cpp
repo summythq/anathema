@@ -237,6 +237,13 @@ bool AnxWiFiController::start(IOService *provider)
 		goto fail;
 	}
 	{
+		/* the country, if the user gave it (anxwifi_country=XX, as AnathemaWiFi): else the backend's strictest rules
+		 * until macOS says (setCOUNTRY_CODE). The "US" this driver reports before that is not passed on */
+		char cc[8] = {};
+		if (!useMock && PE_parse_boot_argn("anxwifi_country", cc, sizeof cc - 1) && cc[0])
+			ALOG("anxwifi_country=%s: backend %d", cc, be->setCountry(cc));
+	}
+	{
 		int r = be->powerOn();
 		if (r) {
 			ALOG("backend power on failed (%d)", r);
@@ -956,6 +963,9 @@ IOReturn AnxWiFiController::setCOUNTRY_CODE(IO80211SkywalkInterface *, apple8021
 	if (d->cc[0] >= 'A' && d->cc[0] <= 'Z' && d->cc[1] >= 'A' && d->cc[1] <= 'Z') {
 		country[0] = d->cc[0];
 		country[1] = d->cc[1];
+		/* macOS knows where it is: the backend applies that country's radio rules (wifi_backend.h 1.5) */
+		if (be && !mockBackend)
+			ALOG("country %c%c from macOS: backend %d", country[0], country[1], be->setCountry(country));
 	}
 	return kIOReturnSuccess;
 }

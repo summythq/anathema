@@ -214,6 +214,11 @@ public:
 	 * MAC context, the 4-way handshake), survives powerOff()/powerOn(), and is what getCapabilities() reports
 	 * from then on. The front end updates the network interface's own address itself. */
 	virtual int setMacAddress(const uint8_t mac[6]) { (void)mac; return kWiFiErrUnsupported; }
+
+	/* (1.5) the country the machine is in: two capital letters, or "00" when nobody knows (the state at creation).
+	 * A backend that takes it applies the country's radio rules, and the world's strictest while it is "00".
+	 * Any time, before powerOn() too; returns at once. Pass only what someone said (the user, macOS): never a guess. */
+	virtual int setCountry(const char cc[2]) { (void)cc; return kWiFiErrUnsupported; }
 };
 
 } /* namespace anxwifi */

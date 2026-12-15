@@ -38,6 +38,8 @@ int anx_ctl_power(int on);
 int anx_ctl_powered(void);
 int anx_ctl_mac(char *buf, size_t len);
 int anx_ctl_set_mac(const char *text);
+int anx_ctl_country(char *buf, size_t len);
+int anx_ctl_set_country(const char *text);
 }
 
 #define LOG(fmt, ...) IOLog("AnathemaWiFi: " fmt "\n", ##__VA_ARGS__)
@@ -76,6 +78,8 @@ public:
 	IOReturn setHardwareAddress(const IOEthernetAddress *addr) override;
 	IOReturn applyMac(void *mac, void *setLladdr);
 	int ctlSetMac(const char *text);
+	int ctlSetCountry(const char *text);
+	char country[3] = { '0', '0', 0 };   /* what the user said, "00": nobody did */
 	IOReturn setPromiscuousMode(bool active) override { return kIOReturnSuccess; }
 	IOReturn setMulticastMode(bool active) override { return kIOReturnSuccess; }
 	IOReturn setMulticastList(IOEthernetAddress *addrs, UInt32 count) override { return kIOReturnSuccess; }
@@ -208,6 +212,12 @@ bool AnathemaWiFi::start(IOService *provider)
 		goto fail;
 	}
 	/* the firmware is booted here so the MAC address is known before the interface is attached */
+	{
+		/* the country, if the user gave it: the card starts with its radio rules (else the strictest, the world's) */
+		char cc[8] = {};
+		if (PE_parse_boot_argn("anxwifi_country", cc, sizeof cc - 1) && cc[0] && ctlSetCountry(cc))
+			LOG("anxwifi_country=%s: not two letters (\"00\" for none)", cc);
+	}
 	{
 		int r = be->powerOn();
 		if (r) {
@@ -619,6 +629,28 @@ int AnathemaWiFi::ctlSetMac(const char *text)
 }
 
 extern "C" int anx_ctl_set_mac(const char *text) { return gAnxCtl ? gAnxCtl->ctlSetMac(text) : 6; }
+
+/* two letters (any case), or "00": the world domain. A backend without countries takes it as nothing */
+int AnathemaWiFi::ctlSetCountry(const char *text)
+{
+	char cc[2] = { text[0], text[0] ? text[1] : (char)0 };
+	for (char &c : cc)
+		if (c >= 'a' && c <= 'z')
+			c = (char)(c - 32);
+	bool world = cc[0] == '0' && cc[1] == '0';
+	if ((!world && (cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z')) || (text[2] && text[2] != '\n'))
+		return 22;
+	int r = be ? be->setCountry(cc) : kWiFiOK;
+	if (r && r != kWiFiErrUnsupported)
+		return 22;
+	country[0] = cc[0];
+	country[1] = cc[1];
+	LOG("country %c%c%s", cc[0], cc[1], r == kWiFiErrUnsupported ? " (this card's driver has no country rules)" : "");
+	return 0;
+}
+
+extern "C" int anx_ctl_set_country(const char *text) { return gAnxCtl ? gAnxCtl->ctlSetCountry(text) : 6; }
+extern "C" int anx_ctl_country(char *buf, size_t len) { return snprintf(buf, len, "%s", gAnxCtl ? gAnxCtl->country : "00"); }
 
 extern "C" int anx_ctl_mac(char *buf, size_t len)
 {

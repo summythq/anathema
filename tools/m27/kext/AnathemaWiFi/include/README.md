@@ -92,3 +92,4 @@ delete backend
 | 1.1 | comments only: `extraIEs` is copied by `join()`; `wifiLinkChanged` reasons < 0 are `kWiFiErr*` (no ABI change) |
 | 1.3 | `WiFiBackendClient::wifiTxSpace()` added at the end, with an empty default: room in the TX ring again after `tx()` returned `kWiFiErrBusy` |
 | 1.2 | `setMacAddress(mac)` added at the end of `WiFiBackend`. The default returns `kWiFiErrUnsupported`; the Intel backend implements it (clean team request R1) |
+| 1.5 | `setCountry(cc)` added at the end of `WiFiBackend`: "00" (nobody knows) until a front end passes the country someone gave. The default returns `kWiFiErrUnsupported`; the MediaTek backend implements it |
