@@ -64,7 +64,7 @@ fi
 
 # Portable m27aot reads its header from --rt-objs. The five-file runtime
 # manifest predates that header, so check it separately before the download.
-if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != c24e845d1bc002a5da29804ef11f6baec59eb444d74f60c5eaee3eb446c3e020 ]]; then
+if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != 51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9 ]]; then
     echo 'The compiler header does not match m27aot. Reinstall Anathema.' >&2
     exit 1
 fi
