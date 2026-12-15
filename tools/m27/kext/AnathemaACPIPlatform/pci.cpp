@@ -151,6 +151,39 @@ bool AnathemaPCIRoot::start(IOService *provider) {
     return true;
 }
 
+// xnu's kIOMemoryHostOnly (IOMemoryDescriptor.h, "Never DMA accessible"), not in the SDK's header
+static const IOOptionBits kAnaIOMemoryHostOnly = 0x00001000;
+
+// With VT-d (anvtd=1, AppleVTD as the system mapper), getPhysicalAddress() on a BAR's descriptor maps the BAR through
+// the IOMMU and returns the IOVA: in xnu only a call with kIOMemoryMapperNone returns the physical address, whatever
+// the descriptor's own flags say. 27.3's IOPCIFamily takes that address for every BAR in getNubResources, makes a
+// descriptor of it as a physical range and maps it, so the kernel gets a mapping of whatever RAM has the IOVA's
+// address (the 16 MiB framebuffer BAR: 0x100000000). When the VM later frees such a page the kernel panics
+// (pmap_recycle_page: page ... is referenced); with 3 GiB in QEMU within a minute of boot. A descriptor with
+// kIOMemoryHostOnly is never DMA mapped and gives its physical address to every caller. Devices behind PCI-PCI
+// bridges get their BAR descriptors from Apple's bridge class, not from here.
+bool AnathemaPCIRoot::constructRange(IOPCIAddressSpace *flags, IOPhysicalAddress64 phys, IOPhysicalLength64 len,
+                                     OSArray *array) {
+    bool known = false;                 // a BAR that moved: super moves its descriptor and maps in place, leave it
+    for (unsigned i = 0; OSObject *o = array->getObject(i); i++)
+        if (IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, o))
+            if ((md->getTag() & 0xff) == flags->s.registerNum) known = true;
+    if (!super::constructRange(flags, phys, len, array)) return false;
+    if (known || !anacpiVTd() || flags->s.space == kIOPCIIOSpace) return true;
+    for (unsigned i = 0; OSObject *o = array->getObject(i); i++) {
+        IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, o);
+        if (!md || (md->getTag() & 0xff) != flags->s.registerNum) continue;
+        if (IOMemoryDescriptor *host = IOMemoryDescriptor::withAddressRange(phys, len, kIODirectionNone | kIOMemoryMapperNone |
+                                                                                           kAnaIOMemoryHostOnly, NULL)) {
+            host->setTag(md->getTag());
+            array->replaceObject(i, host);
+            host->release();
+        }
+        break;
+    }
+    return true;
+}
+
 struct Windows { AnathemaPCIRoot *root; UInt8 *first, *last; };
 
 void AnathemaPCIRoot::addWindow(UInt32 type, bool prefetchable, uint64_t base, uint64_t length) {

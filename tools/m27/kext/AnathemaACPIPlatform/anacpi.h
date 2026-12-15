@@ -9,7 +9,11 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <IOKit/IOInterrupts.h>
 #include <IOKit/IOInterruptController.h>
 #include <IOKit/IOPlatformExpert.h>
+// AnathemaPCIRoot overrides constructRange, which IOPCIBridge declares private; a private virtual can be overridden
+// but not called through super, and the layout does not depend on access
+#define private public
 #include <IOKit/pci/IOPCIBridge.h>
+#undef private
 #include <IOKit/acpi/IOACPIPlatformExpert.h>
 #include <mach/machine.h>
 
@@ -248,6 +252,8 @@ public:
     virtual UInt8      configRead8(IOPCIAddressSpace space, UInt8 offset) APPLE_KEXT_OVERRIDE;
     virtual void       configWrite8(IOPCIAddressSpace space, UInt8 offset, UInt8 data) APPLE_KEXT_OVERRIDE;
     void addWindow(UInt32 type, bool prefetchable, uint64_t base, uint64_t length);
+    virtual bool       constructRange(IOPCIAddressSpace *flags, IOPhysicalAddress64 phys, IOPhysicalLength64 len,
+                                      OSArray *array) APPLE_KEXT_OVERRIDE;
 protected:
     // IOPCIHostBridge has these, but does not export them
     virtual IOReturn   setLinkSpeed(tIOPCILinkSpeed speed, bool retrain) APPLE_KEXT_OVERRIDE;
