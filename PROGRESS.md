@@ -37,6 +37,11 @@ Target: macOS 27.3 (26C5056a). ✅ works · 🟡 partly or slow · ❌ not worki
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-15
+
+- Wi-Fi, security: a repeated WPA2 handshake message no longer installs a key that is in use (CVE-2017-13077 pairwise, CVE-2017-13080 group), and the access point's RSN element in message 3 has to match its beacon. `src/wpa/wpa.c`, for every card; host tests that fail without each fix.
+- Wi-Fi, Intel AX200/AX201, after an audit against OpenBSD and Linux (emulated cards only, no real one yet). What would have kept a real card from working: the firmware is told its receive antennas, 5 ms after a reset and the other bring-up steps of the reference drivers, ring positions, the lowest basic rate for management frames. What would have worked badly: a channel change of the access point is followed, scans leave time for traffic and name only channels the card may use, whole beacons (they were cut at 512 bytes), a hung or overheated card and the radio switch are noticed, frames are drained before a network is left, repeated frames and our own broadcasts are dropped. The country is passed on when someone gives it and never guessed. Both drivers start the card again after a firmware error; the native one did not. The emulated card now checks all of it: the driver as it was before joins nothing there.
+
 ### 2026-12-14
 
 - [AnathemaGbE](tools/m27/drivers/handoff/ethernet.md) adds 82540EM (8086:100e) and preserves masked shared interrupts. A diskless QEMU guest running the driver's hardware code verified EEPROM fallback, PCI INTx and 260 ARP replies per NIC on e1000 and e1000e. The new kext still needs a 27.3 boot and physical testing.

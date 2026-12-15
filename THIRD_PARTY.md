@@ -32,8 +32,12 @@ The files the backend follows, each tagged `SPDX-License-Identifier: GPL-2.0 OR 
 `iwl-trans.c`, `iwl-io.c`, `iwl-nvm-parse.c`, `fw/dump.c`, `fw/init.c`, `mvm/fw.c`, `mvm/nvm.c`, `mvm/scan.c`,
 `mvm/time-event.c`, `mvm/rs-fw.c`, `mvm/mac-ctxt.c`, `mvm/tx.c`, `pcie/drv.c`, `cfg/22000.c`, `cfg/rf-hr.c`,
 `iwl-drv.c`, `iwl-config.h` and `mvm/mac80211.c` (iwlmvm's own driver file, not the GPL-only mac80211 stack). The
-GPL-only `mvm/rs.c` was not used. OpenBSD's `iwx(4)` driver (ISC) is cited in
-comments for the firmware set-up order (`iwx_init_hw`, `iwx_send_update_mcc_cmd`).
+GPL-only `mvm/rs.c` was not used.
+
+OpenBSD's `iwx(4)` (`sys/dev/pci/if_iwx.c` rev 1.230, ISC; Copyright (c) 2014, 2016 genua gmbh, 2014 Fixup Software
+Ltd., 2017, 2019, 2020 Stefan Sperling) is followed for the firmware set-up order, the MAC context, leaving a network
+(drain, flush), scans with a link, the channel map, the watchdog and the radio switch; `src/iwl/rx_frame.h` ports its
+padding and duplicate rules and carries its notice.
 
 Copyright (C) 2005-2014, 2018-2025 Intel Corporation; (C) 2013-2015 Intel Mobile Communications GmbH;
 (C) 2016-2017 Intel Deutschland GmbH.
