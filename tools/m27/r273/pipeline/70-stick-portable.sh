@@ -230,6 +230,14 @@ if [ "${M27_NET_URE:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.usb.realtek8153patcher com.apple.driver.usb.cdc.ncm"
 fi
 
+# M27_NET_EM=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated I210/I211, no real card yet): AnathemaEM,
+# a port of OpenBSD's em(4) I210 support for the Intel I210 and I211 gigabit controllers, built here with kextld
+if [ "${M27_NET_EM:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_EM needs M27_NET=1 (AnathemaEM sits on IONetworkingFamily)"
+  log "AnathemaEM ($KEXT_BUILD build)"; kext_build AnathemaEM
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.em"
+fi
+
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
 # driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built here with kextld. Intel's firmware is embedded at build
 # time and never committed: unless IWL_FW names one iwlwifi-*.ucode[.zst], drivers/wifi/fetch_firmware.py downloads the
