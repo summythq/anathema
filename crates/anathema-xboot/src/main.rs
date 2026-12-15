@@ -1785,19 +1785,20 @@ mod uefi_app {
         };
         println!("{}", igpu_note);
         let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra);
-        // no _S3 (Modern Standby laptops have S0ix only) or \anathema\xnosleep: macOS must not try an S3 the firmware
-        // cannot do, so the tree gets /defaults/sleep-disabled. After the loader's own ACPI tables are in.
+        // \anathema\xnosleep: the tree gets /defaults/sleep-disabled and the kernel refuses to sleep. Without an _S3
+        // (Modern Standby laptops have S0ix only) that is not needed: AnathemaACPIPlatform tells macOS so, which then
+        // goes no further than its dark state, display off and everything else on. After the loader's own ACPI tables are in.
         let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
         let s3 = aml_tables().map(|t| anathema_xboot::acpi::aml_names_s3(&t));
         let sleep_note = alloc::format!("sleep: {}\n", match (force_nosleep, s3) {
             (true, _) => "\\anathema\\xnosleep: /defaults/sleep-disabled = 1",
-            (false, Some(false)) => "no _S3 in the DSDT/SSDTs: /defaults/sleep-disabled = 1",
+            (false, Some(false)) => "no _S3 in the DSDT/SSDTs, macOS only turns the display off",
             (false, Some(true)) => "firmware has _S3, sleep left to macOS",
             (false, None) => "no DSDT found, sleep left to macOS",
         });
         println!("{}", sleep_note.trim_end());
         let mut dt = dt;
-        if force_nosleep || s3 == Some(false) {
+        if force_nosleep {
             anathema_xboot::dt::add_sleep_disabled(&mut dt);
         }
         // filled in once the load area is known, which depends on the size of this tree (see s3.rs)
