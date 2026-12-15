@@ -676,44 +676,6 @@ typedef struct tentry {
     asig *sig;
 } tentry;
 
-/* If imp is arm code of this image, its lifted function and entry number. A lifted function's IMP is its arm
- * entry (patched to jump to its stub), or, for an entry too small to patch, the stub itself:
- * `lea r11, [rip + U]; mov r10d, entry; jmp aot_enter`, or for a typed entry (see main.rs)
- * `lea r11, [rip + TE]; jmp aot_enter_typed`. */
-extern void aot_enter(void);
-extern void aot_enter_typed(void);
-static int own_imp(u64 imp, void (**fn)(cpu_t *, u32), u32 *entry) {
-    if (!imp) return 0;
-    if (aot_find_fn(imp, fn, entry)) return 1;
-    const u8 *p = (const u8 *)imp;
-    if (p[0] == 0xe9) { /* an arm entry patched to jump to its stub */
-        i32 d;
-        memcpy(&d, p + 1, 4);
-        p += 5 + d;
-    }
-    if (p[0] != 0x4c || p[1] != 0x8d || p[2] != 0x1d) return 0;
-    i32 d1, d2;
-    memcpy(&d1, p + 3, 4);
-    if (p[7] == 0xe9) {
-        memcpy(&d2, p + 8, 4);
-        if (p + 12 + d2 != (const u8 *)aot_enter_typed) return 0;
-        const tentry *te = (const tentry *)(p + 7 + d1);
-        *fn = te->fn;
-        *entry = (u32)te->entry;
-        return 1;
-    }
-    if (p[7] == 0x41 && p[8] == 0xba && p[13] == 0xe9) {
-        u32 e;
-        memcpy(&e, p + 9, 4);
-        memcpy(&d2, p + 14, 4);
-        if (p + 18 + d2 != (const u8 *)aot_enter) return 0;
-        *fn = (void (*)(cpu_t *, u32))(p + 7 + d1);
-        *entry = e;
-        return 1;
-    }
-    return 0;
-}
-
 enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT };
 typedef struct plan {
     u64 cls, sel;
@@ -883,10 +845,10 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
     int own = 0;
     if (getimp) {
         u64 imp = getimp(cls, c->x[1]);
-        own = own_imp(imp, &own_fn, &own_entry);
+        own = aot_find_fn(imp, &own_fn, &own_entry);
         if (!own && imp && getblock) {
             u64 b = getblock(imp); /* NULL for an IMP that is not a block trampoline */
-            if (b && own_imp(*(u64 *)(b + 16) /* Block_layout.invoke */, &own_fn, &own_entry)) {
+            if (b && aot_find_fn(*(u64 *)(b + 16) /* Block_layout.invoke */, &own_fn, &own_entry)) {
                 own = 1;
                 blk = b;
             }

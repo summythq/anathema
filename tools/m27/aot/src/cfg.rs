@@ -667,7 +667,7 @@ pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::macho::{Sect, Seg};
 
@@ -689,7 +689,7 @@ mod tests {
     }
 
     /// One function at 0x100000100 (`code`) and a GOT slot at 0x100004010 bound to import 0.
-    fn image(code: &[u32]) -> Macho {
+    pub(crate) fn image(code: &[u32]) -> Macho {
         let mut data = vec![0u8; 0x8000];
         for (i, w) in code.iter().enumerate() {
             data[0x100 + 4 * i..0x104 + 4 * i].copy_from_slice(&w.to_le_bytes());

@@ -31,6 +31,9 @@ pub struct Lifter<'a> {
     pub unsup: std::collections::BTreeMap<String, usize>,
     /// unsupported words no control flow inside their unit reaches (data in __text)
     pub dead_unsup: std::collections::BTreeMap<String, usize>,
+    /// entries with no room for a jump, and the addresses of them that code computes (entries.rs)
+    pub noroom: BTreeSet<u64>,
+    pub refs: crate::entries::CodeRefs,
     live: std::collections::HashSet<u64>,
     /// the unit being lifted keeps NZCV live across unit boundaries (in c->nzcv)
     fl: bool,
@@ -256,7 +259,14 @@ const ST: [&str; 4] = ["i8", "i16", "i32", "i64"];
 
 impl<'a> Lifter<'a> {
     pub fn new(m: &'a Macho, p: &'a Program) -> Self {
-        Lifter { m, p, used_imports: BTreeSet::new(), unsup: Default::default(), dead_unsup: Default::default(), live: Default::default(), fl: false }
+        Lifter { m, p, used_imports: BTreeSet::new(), unsup: Default::default(), dead_unsup: Default::default(), live: Default::default(), fl: false, refs: Default::default(), noroom: Default::default() }
+    }
+
+    /// The C value of an address `adr`/`add` computes at `pc`, when entries.rs decided it: the stub of an entry that has
+    /// no room for a jump, or the plain arm address of a sum on top of one.
+    fn code_ref(&self, pc: u64) -> Option<String> {
+        let t = *self.refs.sites.get(&pc)?;
+        Some(if self.noroom.contains(&t) { format!("(u64)S_{t:x}") } else { self.img(t) })
     }
 
     /// Flags leave the unit (return, tail call, call): store them for whoever runs next.
@@ -570,13 +580,15 @@ impl<'a> Lifter<'a> {
     pub fn lift_insn(&mut self, u: usize, pc: u64, word: u32, ins: &Insn) -> String {
         use Insn::*;
         match *ins {
-            Adr { rd, imm } => setx(rd, &self.img((pc as i64 + imm) as u64)),
+            Adr { rd, imm } => setx(rd, &self.code_ref(pc).unwrap_or_else(|| self.img((pc as i64 + imm) as u64))),
             Adrp { rd, imm } => setx(rd, &self.img(((pc & !0xfff) as i64 + imm) as u64)),
             AddSubImm { sf, sub, set, rd, rn, imm } => {
                 let a = rv(sf, rn);
                 if set {
                     let op = if sub { "SUBS" } else { "ADDS" };
                     setr(sf, rd, &format!("{op}{}({a}, {imm}u)", bitsz(sf)))
+                } else if let Some(t) = self.code_ref(pc) {
+                    setx(rd, &t)
                 } else {
                     let o = if sub { '-' } else { '+' };
                     setr(sf, rd, &format!("{a} {o} {imm}u"))
