@@ -18,8 +18,8 @@ mod uefi_app {
     use alloc::string::String;
     use alloc::vec::Vec;
     use anathema_xboot::acpi::{
-        append_table_to_xsdt, build_amd_cpu_ssdt, check_file_table, scan_aml_for_cpus, update_rsdp_xsdt,
-        xsdt_block_len, xsdt_with_tables,
+        append_table_to_xsdt, build_amd_cpu_ssdt, save_firmware_tables, saved_table_name, scan_aml_for_cpus,
+        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_with_tables, TableDir,
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
@@ -151,17 +151,12 @@ mod uefi_app {
             let d32 = fadt.get(40..44).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as u64).unwrap_or(0);
             let at = if x != 0 { x } else { d32 };
             if at != 0 {
-                out.push((String::from("DSDT"), unsafe { acpi_table(at) }));
+                out.push((String::from("DSDT.aml"), unsafe { acpi_table(at) }));
             }
         }
         for t in acpi_xsdt_tables().into_iter().filter(|t| &t[..4] == b"SSDT") {
-            let id: String = t[16..24]
-                .iter()
-                .filter(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'-')
-                .map(|&c| c as char)
-                .collect();
-            let n = out.len() - out.iter().take_while(|o| o.0 == "DSDT").count();
-            out.push((alloc::format!("SSDT-{}-{}", n, id), t));
+            let n = out.iter().filter(|o| o.0 != "DSDT.aml").count();
+            out.push((saved_table_name(t, n), t));
         }
         out
     }
@@ -396,44 +391,46 @@ mod uefi_app {
         (counted > 0).then(|| counted * tsc_hz / (t1 - t0))
     }
 
+    struct EspDir<'a> {
+        fs: &'a mut FileSystem,
+        dir: &'static str,
+    }
+
+    impl EspDir<'_> {
+        fn file(&self, name: &str) -> Result<uefi::fs::PathBuf, String> {
+            let p = alloc::format!("{}\\{}", self.dir, name);
+            uefi::CString16::try_from(p.as_str()).map(uefi::fs::PathBuf::from).map_err(|_| String::from("bad name"))
+        }
+    }
+
+    impl TableDir for EspDir<'_> {
+        fn path(&self) -> &str {
+            self.dir
+        }
+        fn names(&mut self) -> Vec<String> {
+            let Ok(dir) = uefi::CString16::try_from(self.dir) else { return Vec::new() };
+            match self.fs.read_dir(dir.as_ref() as &uefi::CStr16) {
+                Ok(d) => d.flatten().filter(|i| i.is_regular_file()).map(|i| String::from(i.file_name())).collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+        fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+            self.fs.read(self.file(name).ok()?).ok()
+        }
+        fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+            let dir = uefi::CString16::try_from(self.dir).map_err(|_| String::from("bad name"))?;
+            self.fs.create_dir_all(dir.as_ref() as &uefi::CStr16).map_err(|e| alloc::format!("{}", e))?;
+            self.fs.write(self.file(name)?, data).map_err(|e| alloc::format!("{}", e))
+        }
+        fn remove(&mut self, name: &str) -> Result<(), String> {
+            self.fs.remove_file(self.file(name)?).map_err(|e| alloc::format!("{}", e))
+        }
+    }
+
     // every \anathema\acpi\*.aml on the boot volume joins the firmware's tables, in name order: machine-specific
     // SSDTs (a device macos wants, a rename) without a loader change. returns what it did, for the boot log.
     fn add_file_acpi_tables(fs: &mut FileSystem) -> String {
-        let mut names: Vec<String> = match fs.read_dir(cstr16!("\\anathema\\acpi")) {
-            Ok(dir) => dir
-                .flatten()
-                .filter(|i| i.is_regular_file())
-                .map(|i| String::from(i.file_name()))
-                .filter(|n| n.to_ascii_lowercase().ends_with(".aml"))
-                .collect(),
-            Err(_) => return String::new(),
-        };
-        names.sort();
-        let mut note = String::new();
-        let mut tables: Vec<Vec<u8>> = Vec::new();
-        for n in names {
-            let path = alloc::format!("\\anathema\\acpi\\{}", n);
-            let full = tables.len() == 16;
-            let data = uefi::CString16::try_from(path.as_str())
-                .ok()
-                .and_then(|p| fs.read(p.as_ref() as &uefi::CStr16).ok())
-                .ok_or("cannot read")
-                .and_then(|d| if full { Err("more than 16 tables") } else { check_file_table(&d).map(|_| d) });
-            match data {
-                Ok(d) => {
-                    note.push_str(&alloc::format!(
-                        "acpi: table {} from {}, {} bytes, oem {} {}\n",
-                        String::from_utf8_lossy(&d[..4]),
-                        path,
-                        d.len(),
-                        String::from_utf8_lossy(&d[10..16]),
-                        String::from_utf8_lossy(&d[16..24]).trim_end_matches('\0')
-                    ));
-                    tables.push(d);
-                }
-                Err(why) => note.push_str(&alloc::format!("acpi: {} left out: {}\n", path, why)),
-            }
-        }
+        let (tables, mut note) = tables_to_add(&mut EspDir { fs, dir: "\\anathema\\acpi" });
         if !tables.is_empty() {
             let refs: Vec<&[u8]> = tables.iter().map(|t| t.as_slice()).collect();
             let done = unsafe { acpi_rsdp().and_then(|r| add_acpi_tables(r, &refs)) };
@@ -1585,26 +1582,12 @@ mod uefi_app {
         checkpoint!("checking USB controllers; report checkpoints prepared: {}", cp_sites.len());
         let mut usb_maps: Vec<(u32, Vec<usbmap::MapPort>)> = Vec::new();
         let fw_aml = acpi_aml_tables();
-        // on real hardware keep a copy of the firmware's AML for later analysis
-        if core::arch::x86_64::__cpuid(1).ecx >> 31 & 1 == 0 && fs.read(cstr16!("\\anathema\\acpi\\DSDT.aml")).is_err() {
-            let mut note = |s: &str| {
-                println!("acpi dump: {}", s);
-                usb_log.push(alloc::format!("acpi dump: {}", s));
-            };
-            match fs.create_dir_all(cstr16!("\\anathema\\acpi")) {
-                Ok(()) => {
-                    for (name, t) in &fw_aml {
-                        let path = alloc::format!("\\anathema\\acpi\\{}.aml", name);
-                        let res = uefi::CString16::try_from(path.as_str())
-                            .map_err(|_| String::from("bad name"))
-                            .and_then(|c| fs.write(uefi::fs::PathBuf::from(c), t).map_err(|e| alloc::format!("{}", e)));
-                        match res {
-                            Ok(()) => note(&alloc::format!("{} ({} bytes)", path, t.len())),
-                            Err(e) => note(&alloc::format!("{}: {}", path, e)),
-                        }
-                    }
-                }
-                Err(e) => note(&alloc::format!("cannot create \\anathema\\acpi: {}", e)),
+        // on real hardware keep a copy of the firmware's AML for later analysis. never in \anathema\acpi: what is there
+        // is added to the firmware's tables, and the stick may start another PC next
+        if core::arch::x86_64::__cpuid(1).ecx >> 31 & 1 == 0 {
+            for l in save_firmware_tables(&mut EspDir { fs: &mut fs, dir: "\\anathema\\firmware-acpi" }, &fw_aml) {
+                println!("acpi dump: {}", l);
+                usb_log.push(alloc::format!("acpi dump: {}", l));
             }
         }
         if fs.read(cstr16!("\\anathema\\no-usb-map")).is_ok() {

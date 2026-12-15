@@ -66,6 +66,6 @@ Roll back by restoring the two backup files.
 
 ## Bring back
 
-From the ESP: `anathema/report.txt`, `anathema/kernel-prev.log`, `anathema/boot.log`, `anathema/acpi/*.aml`.
+From the ESP: `anathema/report.txt`, `anathema/kernel-prev.log`, `anathema/boot.log`, `anathema/firmware-acpi/*.aml`.
 Search the kernel log for `AnathemaACPI`, `AnathemaGbE:`, `AnathemaHDA:`, `AnathemaFB:`, `usb map`, `panic(`.
 `AnathemaHDA:` lines give the codec ID and pin defaults.

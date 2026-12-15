@@ -1,3 +1,5 @@
+use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -194,6 +196,104 @@ pub fn check_file_table(t: &[u8]) -> Result<(), &'static str> {
         return Err("bad checksum");
     }
     Ok(())
+}
+
+/// File name the loader saves firmware AML table number `index` under (the DSDT apart, SSDTs count from 0).
+pub fn saved_table_name(t: &[u8], index: usize) -> String {
+    if t.starts_with(b"DSDT") {
+        return String::from("DSDT.aml");
+    }
+    let id: String = t
+        .get(16..24)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'-')
+        .map(|&c| c as char)
+        .collect();
+    format!("SSDT-{}-{}.aml", index, id)
+}
+
+/// True if `name` in \anathema\acpi is a copy of a firmware table that loaders before \anathema\firmware-acpi saved
+/// there. Those must not be loaded: they repeat this PC's tables, or come from another PC or an older BIOS. Only
+/// the exact name the loader gave that very table counts, so tables people add themselves (SSDT-EC.aml) still load.
+pub fn is_saved_table(name: &str, t: &[u8]) -> bool {
+    let Some(stem) = name.len().checked_sub(4).and_then(|n| name.get(..n)) else { return false };
+    if stem.eq_ignore_ascii_case("DSDT") {
+        return t.starts_with(b"DSDT");
+    }
+    let index = stem.split('-').nth(1).and_then(|i| i.parse().ok());
+    t.starts_with(b"SSDT") && index.is_some_and(|i| saved_table_name(t, i).eq_ignore_ascii_case(name))
+}
+
+/// The files of one folder on the boot volume: UEFI's in the loader, a map in the tests.
+pub trait TableDir {
+    fn path(&self) -> &str;
+    /// The names of the plain files, none if there is no such folder.
+    fn names(&mut self) -> Vec<String>;
+    fn read(&mut self, name: &str) -> Option<Vec<u8>>;
+    /// Creates the folder if need be.
+    fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String>;
+    fn remove(&mut self, name: &str) -> Result<(), String>;
+}
+
+/// Makes `dir` hold exactly this PC's tables: writes those that are missing or differ (another PC, a BIOS update),
+/// removes other saved tables. Returns lines for the boot log, none if nothing changed.
+pub fn save_firmware_tables(dir: &mut dyn TableDir, tables: &[(String, &[u8])]) -> Vec<String> {
+    let mut log = Vec::new();
+    for n in dir.names() {
+        let ours = tables.iter().any(|t| t.0.eq_ignore_ascii_case(&n));
+        if !ours && dir.read(&n).is_some_and(|d| is_saved_table(&n, &d)) {
+            let done = dir.remove(&n).map_or_else(|e| e, |_| String::from("removed, not a table of this firmware"));
+            log.push(format!("{}\\{} {}", dir.path(), n, done));
+        }
+    }
+    for (n, t) in tables {
+        if dir.read(n).is_some_and(|d| d == *t) {
+            continue;
+        }
+        let done = dir.write(n, t).map_or_else(|e| e, |_| format!("({} bytes)", t.len()));
+        log.push(format!("{}\\{} {}", dir.path(), n, done));
+    }
+    log
+}
+
+/// Most tables taken from files.
+pub const FILE_TABLES_MAX: usize = 16;
+
+/// The tables to add to the firmware's: every good *.aml in `dir`, in name order, without the copies of firmware tables
+/// that older loaders saved there. Also a line per file for the boot log.
+pub fn tables_to_add(dir: &mut dyn TableDir) -> (Vec<Vec<u8>>, String) {
+    let mut names = dir.names();
+    names.retain(|n| n.to_ascii_lowercase().ends_with(".aml"));
+    names.sort();
+    let (mut tables, mut note) = (Vec::new(), String::new());
+    for n in names {
+        let path = format!("{}\\{}", dir.path(), n);
+        let file = dir.read(&n);
+        if file.as_deref().is_some_and(|d| is_saved_table(&n, d)) {
+            note.push_str(&format!("acpi: {} skipped: a firmware table an older loader saved\n", path));
+            continue;
+        }
+        let full = tables.len() == FILE_TABLES_MAX;
+        let data = file
+            .ok_or("cannot read")
+            .and_then(|d| if full { Err("more than 16 tables") } else { check_file_table(&d).map(|_| d) });
+        match data {
+            Ok(d) => {
+                note.push_str(&format!(
+                    "acpi: table {} from {}, {} bytes, oem {} {}\n",
+                    String::from_utf8_lossy(&d[..4]),
+                    path,
+                    d.len(),
+                    String::from_utf8_lossy(&d[10..16]),
+                    String::from_utf8_lossy(&d[16..24]).trim_end_matches('\0')
+                ));
+                tables.push(d);
+            }
+            Err(why) => note.push_str(&format!("acpi: {} left out: {}\n", path, why)),
+        }
+    }
+    (tables, note)
 }
 
 fn align64(n: usize) -> usize {
