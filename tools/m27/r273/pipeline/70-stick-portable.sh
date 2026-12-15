@@ -260,6 +260,15 @@ if [ "${M27_NET_IX:-0}" = 1 ]; then
   log "AnathemaIX ($KEXT_BUILD build)"; kext_build AnathemaIX
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.ix"
 fi
+# M27_NET_ALC=1 (experimental, needs M27_NET=1; tested on QEMU's ar8171 model, an AR8171 that can also pose as an
+# AR8161 or Killer E2200/E2400/E2500): AnathemaALC, our port of FreeBSD's alc(4) for the Qualcomm Atheros AR816x/AR817x
+# and the Killer E2200/E2400/E2500, built here with kextld. It takes the place of the GPLv2 AtherosE2200Ethernet
+# (70-stick.sh M27_NET_3P), which this step never adds.
+if [ "${M27_NET_ALC:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_ALC needs M27_NET=1 (AnathemaALC sits on IONetworkingFamily)"
+  log "AnathemaALC ($KEXT_BUILD build)"; kext_build AnathemaALC
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.alc"
+fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
 # adapter yet): Realtek RTL8153 and RTL8156/8156B (2.5G) USB adapters through Apple's own drivers.

@@ -309,3 +309,19 @@ Realtek's RTL8125 MAC and PHY microcode is not in this repository. `fetch_firmwa
 `sys/dev/microcode/rge/rgemcode.h` at a pinned revision when the kext is built, checks its SHA-256, and compiles the
 RTL8125 and RTL8126 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which step 70 copies
 next to the stick as `LICENCE.rge_firmware`.
+
+## FreeBSD alc(4) and atphy(4) (AnathemaALC)
+
+`tools/m27/kext/AnathemaALC/` is a port of FreeBSD's alc(4) driver for the Qualcomm Atheros AR816x/AR817x and Killer
+E2200/E2400/E2500 Ethernet controllers, from FreeBSD src (https://github.com/freebsd/freebsd-src, commit
+6f20030f51e890ae2bf653ec420bb57d91e2bcaa). `alc/if_alcreg.h` is FreeBSD's `sys/dev/alc/if_alcreg.h`, unmodified;
+`AnathemaALC.cpp` follows `sys/dev/alc/if_alc.c` and `if_alcvar.h` (the AR816x paths) and, for the PHY, the parts of
+`sys/dev/mii/atphy.c` and `atphyreg.h` alc(4) relies on. All four files are BSD-2-Clause; their notices are kept in
+the files.
+
+Copyright (c) 2009, Pyun YongHyeon <yongari@FreeBSD.org> (if_alc.c, if_alcreg.h, if_alcvar.h); Copyright (c) 2008,
+Pyun YongHyeon (atphy.c, atphyreg.h). All rights reserved.
+
+A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the headers of
+`AnathemaALC.cpp` and `alc/if_alcreg.h`) in its documentation. No code from Linux's alx or from the GPL
+AtherosE2200Ethernet was used.
