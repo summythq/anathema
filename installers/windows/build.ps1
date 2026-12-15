@@ -9,7 +9,10 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Invoke-CheckedTool([string]$Program, [string[]]$Arguments) {
-    & $Program @Arguments
+    # Windows PowerShell turns a native tool's stderr into a terminating error when output is
+    # redirected. Judge tools by their exit code only.
+    $ErrorActionPreference = 'Continue'
+    & $Program @Arguments 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE." }
 }
 
