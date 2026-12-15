@@ -1,4 +1,4 @@
-/* AnathemaIX: a macOS driver for Intel's X540 and X550 10 gigabit Ethernet controllers (ixgbe family), ported from
+/* AnathemaIX: a macOS driver for Intel's 82599 (X520), X540 and X550 10 gigabit Ethernet controllers (ixgbe family), ported from
  * OpenBSD's ix(4). The hardware code (ix/) is OpenBSD's shared code, compiled as it is; this file is the IOKit side,
  * written after OpenBSD's if_ix.c (revision 1.231), whose attach, init, stop, ring setup, interrupt, link, filter and
  * media routines it follows. Functions carried over keep their OpenBSD names in the comments above them. The IOKit
@@ -43,8 +43,10 @@
  *   legacy line (OpenBSD: MSI-X or legacy)
  * - frames are copied through preallocated, physically contiguous 2 KB buffers instead of mapping mbufs for DMA,
  *   so no frame is longer than 2 KB (no jumbo frames; OpenBSD always enables 9216-byte frames)
- * - no RSS, TSO, LRO/RSC, VLAN tag offload, SFP+ module handling, E610 admin queue or kstats
- * - IPv4 header, TCP and UDP checksum offload in both directions */
+ * - no RSS, TSO, LRO/RSC, VLAN tag offload, E610 admin queue or kstats
+ * - IPv4 header, TCP and UDP checksum offload in both directions
+ * - 82599 SFP+ modules (ixgbe_handle_mod/ixgbe_handle_msf) are set up when the interface comes up and when the SDP
+ *   interrupts say a module came or the multispeed fiber needs a retry, on the work loop rather than in a task */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -76,6 +78,9 @@ enum { kQueueVector = 0, kLinkVector = 1 };
 
 struct DevId { uint16_t id; const char *name; };
 static const DevId kDevices[] = {
+    {IXGBE_DEV_ID_82599_SFP, "82599ES SFP+ (X520)"}, {IXGBE_DEV_ID_82599EN_SFP, "82599EN SFP+ (X520)"},
+    {IXGBE_DEV_ID_82599_SFP_SF2, "82599 SFP+"}, {IXGBE_DEV_ID_82599_T3_LOM, "82599 10GBASE-T (X520-T)"},
+    {IXGBE_DEV_ID_82599_XAUI_LOM, "82599 XAUI"},
     {IXGBE_DEV_ID_X540T, "X540-T2"}, {IXGBE_DEV_ID_X540T1, "X540-T1"},
     {IXGBE_DEV_ID_X550T, "X550-T2"}, {IXGBE_DEV_ID_X550T1, "X550-T1"},
 };
@@ -130,7 +135,13 @@ private:
     IOOutputQueue *queue;
     IONetworkStats *stats;
     OSDictionary *media;
-    const IONetworkMedium *mediumAuto, *medium100, *medium1000, *medium2500, *medium5000, *medium10G;
+    /* the media offered: what each one runs at once up, and what selecting it advertises (0: everything) */
+    struct MediumEntry { const IONetworkMedium *medium; ixgbe_link_speed speed, advertise; };
+    enum { kMaxMedia = 16 };
+    MediumEntry mediaList[kMaxMedia];
+    int mediaCount;
+    const IONetworkMedium *mediumAuto;
+    uint64_t phyLayer;   /* sc->phy_layer */
 
     DmaBlock txRing, rxRing, txBuf, rxBuf;
     union ixgbe_adv_tx_desc *tx;
@@ -156,6 +167,9 @@ private:
     void freeDma(DmaBlock &b);
     bool setupInterrupts(IOService *provider);
     void addMedia();
+    void addMedium(IOMediumType type, ixgbe_link_speed speed, ixgbe_link_speed advertise);
+    void handleMod();
+    void handleMsf();
 
     void initTransmitUnits();
     void initReceiveUnits();
@@ -294,6 +308,14 @@ void AnathemaIX::initReceiveUnits() {
 /* ixgbe_config_gpie */
 void AnathemaIX::configGpie() {
     uint32_t gpie = IXGBE_READ_REG(&hw, IXGBE_GPIE);
+    if (hw.mac.type == ixgbe_mac_82599EB) {
+        /* Add for Module detection */
+        gpie |= IXGBE_SDP2_GPIEN;
+        /* Media ready */
+        gpie |= IXGBE_SDP1_GPIEN;
+        /* Set LL interval to max to reduce the number of low latency interrupts */
+        gpie |= 0xf << IXGBE_GPIE_LLI_DELAY_SHIFT;
+    }
     if (hw.mac.type == ixgbe_mac_X540) {
         /* Thermal Failure Detection (X540) */
         gpie |= IXGBE_SDP0_GPIEN_X540;
@@ -308,13 +330,14 @@ void AnathemaIX::configGpie() {
     IXGBE_WRITE_REG(&hw, IXGBE_GPIE, gpie);
 }
 
-/* ixgbe_config_delay_values: flow control watermarks for the X540/X550 */
+/* ixgbe_config_delay_values: flow control watermarks */
 void AnathemaIX::configDelayValues() {
     uint32_t frame = maxFrameSize;
-    uint32_t size = IXGBE_BT2KB(IXGBE_DV_X540(frame, frame));
+    bool x540 = hw.mac.type == ixgbe_mac_X540 || hw.mac.type == ixgbe_mac_X550;
+    uint32_t size = IXGBE_BT2KB(x540 ? IXGBE_DV_X540(frame, frame) : IXGBE_DV(frame, frame));
     uint32_t rxpb = IXGBE_READ_REG(&hw, IXGBE_RXPBSIZE(0)) >> 10;
     hw.fc.high_water[0] = rxpb - size;
-    hw.fc.low_water[0] = IXGBE_BT2KB(IXGBE_LOW_DV_X540(frame));
+    hw.fc.low_water[0] = IXGBE_BT2KB(x540 ? IXGBE_LOW_DV_X540(frame) : IXGBE_LOW_DV(frame));
     hw.fc.requested_mode = ixgbe_fc_full;
     hw.fc.pause_time = IXGBE_FC_PAUSE;
     hw.fc.send_xon = TRUE;
@@ -366,10 +389,20 @@ void AnathemaIX::configIvars() {
     }
 }
 
-/* ixgbe_config_link, for copper */
+/* ixgbe_config_link */
 void AnathemaIX::configLink() {
     ixgbe_link_speed autoneg = 0;
     bool negotiate = false, up = false;
+    if (ixgbe_is_sfp(&hw)) {
+        if (hw.phy.multispeed_fiber) {
+            hw.mac.ops.setup_sfp(&hw);
+            if (hw.mac.ops.enable_tx_laser) hw.mac.ops.enable_tx_laser(&hw);
+            handleMsf();
+        } else {
+            handleMod();
+        }
+        return;
+    }
     if (hw.mac.ops.check_link && hw.mac.ops.check_link(&hw, &autoneg, &up, FALSE)) return;
     linkUp = up;
     autoneg = hw.phy.autoneg_advertised;
@@ -383,7 +416,13 @@ void AnathemaIX::configLink() {
 void AnathemaIX::enableIntr() {
     uint32_t mask = (IXGBE_EIMS_ENABLE_MASK & ~IXGBE_EIMS_RTX_QUEUE);
     mask |= IXGBE_EIMS_ECC;
-    if (hw.mac.type == ixgbe_mac_X540) {
+    if (hw.mac.type == ixgbe_mac_82599EB) {
+        /* Temperature sensor on some adapters */
+        mask |= IXGBE_EIMS_GPI_SDP0;
+        /* SFP+ (RX_LOS_N & MOD_ABS_N) */
+        mask |= IXGBE_EIMS_GPI_SDP1;
+        mask |= IXGBE_EIMS_GPI_SDP2;
+    } else if (hw.mac.type == ixgbe_mac_X540) {
         /* Detect if Thermal Sensor is enabled */
         if (IXGBE_READ_REG(&hw, IXGBE_FWSM) & IXGBE_FWSM_TS_ENABLED) mask |= IXGBE_EIMS_TS;
     } else {
@@ -439,16 +478,19 @@ void AnathemaIX::updateLinkStatus() {
     linkUp = up;
     linkSpeed = up ? speed : 0;
     if (up) {
-        const IONetworkMedium *m;
+        const IONetworkMedium *m = NULL;
         uint64_t bps;
         switch (speed) {
-        case IXGBE_LINK_SPEED_10GB_FULL: m = medium10G; bps = 10000000000ULL; break;
-        case IXGBE_LINK_SPEED_5GB_FULL: m = medium5000; bps = 5000000000ULL; break;
-        case IXGBE_LINK_SPEED_2_5GB_FULL: m = medium2500; bps = 2500000000ULL; break;
-        case IXGBE_LINK_SPEED_1GB_FULL: m = medium1000; bps = 1000000000ULL; break;
-        case IXGBE_LINK_SPEED_100_FULL: m = medium100; bps = 100000000ULL; break;
-        default: m = NULL; bps = 0; break;
+        case IXGBE_LINK_SPEED_10GB_FULL: bps = 10000000000ULL; break;
+        case IXGBE_LINK_SPEED_5GB_FULL: bps = 5000000000ULL; break;
+        case IXGBE_LINK_SPEED_2_5GB_FULL: bps = 2500000000ULL; break;
+        case IXGBE_LINK_SPEED_1GB_FULL: bps = 1000000000ULL; break;
+        case IXGBE_LINK_SPEED_100_FULL: bps = 100000000ULL; break;
+        default: bps = 0; break;
         }
+        /* ixgbe_media_status: the medium of the attached PHY or module at this speed */
+        for (int i = 0; i < mediaCount && !m; i++)
+            if (mediaList[i].speed == speed) m = mediaList[i].medium;
         /* Update any Flow Control changes */
         hw.mac.ops.fc_enable(&hw);
         setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, m, bps);
@@ -517,6 +559,14 @@ void AnathemaIX::hwInit() {
 
     configIvars();
 
+    /* Check on any SFP devices that need to be kick-started */
+    if (hw.phy.type == ixgbe_phy_none) {
+        if (hw.phy.ops.identify(&hw) == IXGBE_ERR_SFP_NOT_SUPPORTED) {
+            LOG("unsupported SFP+ module type was detected");
+            return;
+        }
+    }
+
     /* Enable power to the phy */
     if (hw.phy.ops.set_phy_power) hw.phy.ops.set_phy_power(&hw, TRUE);
 
@@ -542,6 +592,9 @@ void AnathemaIX::hwStop() {
     hw.mac.ops.reset_hw(&hw);
     hw.adapter_stopped = FALSE;
     hw.mac.ops.stop_adapter(&hw);
+    if (hw.mac.type == ixgbe_mac_82599EB) hw.mac.ops.stop_mac_link_on_d3(&hw);
+    /* Turn off the laser */
+    if (hw.mac.ops.disable_tx_laser) hw.mac.ops.disable_tx_laser(&hw);
     /* reprogram the RAR[0] in case user changed it. */
     ixgbe_set_rar(&hw, 0, hw.mac.addr, 0, IXGBE_RAH_AV);
     updateLinkStatus();
@@ -719,6 +772,57 @@ void AnathemaIX::linkCauses(uint32_t eicr) {
         LOG("CRITICAL: OVER TEMP!! PHY IS SHUT DOWN!!");
         IXGBE_WRITE_REG(&hw, IXGBE_EICR, IXGBE_EICR_TS);
     }
+    /* Pluggable optics-related interrupt */
+    if (ixgbe_is_sfp(&hw)) {
+        uint32_t modMask, msfMask;
+        if (hw.mac.type == ixgbe_mac_X540 || hw.mac.type == ixgbe_mac_X550) {
+            modMask = IXGBE_EICR_GPI_SDP2_X540;
+            msfMask = IXGBE_EICR_GPI_SDP1_X540;
+        } else {
+            modMask = IXGBE_EICR_GPI_SDP2;
+            msfMask = IXGBE_EICR_GPI_SDP1;
+        }
+        if (eicr & modMask) {
+            IXGBE_WRITE_REG(&hw, IXGBE_EICR, modMask);
+            handleMod();
+        } else if (hw.phy.media_type != ixgbe_media_type_copper && (eicr & msfMask)) {
+            IXGBE_WRITE_REG(&hw, IXGBE_EICR, msfMask);
+            handleMsf();
+        }
+    }
+}
+
+/* ixgbe_handle_mod: SFP module interrupts handler (and the module part of ixgbe_config_link) */
+void AnathemaIX::handleMod() {
+    if (hw.phy.ops.identify_sfp(&hw) == IXGBE_ERR_SFP_NOT_SUPPORTED) {
+        LOG("unsupported SFP+ module type was detected");
+        return;
+    }
+    if (hw.mac.ops.setup_sfp(&hw) == IXGBE_ERR_SFP_NOT_SUPPORTED) {
+        LOG("setup failure - unsupported SFP+ module type");
+        return;
+    }
+    handleMsf();
+}
+
+/* ixgbe_handle_msf: MSF (multispeed fiber) interrupts handler. The media are rebuilt only when another kind of
+ * module came in (OpenBSD rebuilds them every time). */
+void AnathemaIX::handleMsf() {
+    ixgbe_link_speed autoneg = hw.phy.autoneg_advertised;
+    bool negotiate = false;
+    if (!autoneg && hw.mac.ops.get_link_capabilities &&
+        hw.mac.ops.get_link_capabilities(&hw, &autoneg, &negotiate))
+        return;
+    if (hw.mac.ops.setup_link) hw.mac.ops.setup_link(&hw, autoneg, TRUE);
+
+    if (media && hw.mac.ops.get_supported_physical_layer(&hw) != phyLayer) {
+        addMedia();
+        if (media && mediumAuto && publishMediumDictionary(media)) {
+            setSelectedMedium(mediumAuto);
+            setCurrentMedium(mediumAuto);
+            hw.phy.autoneg_advertised = 0;
+        }
+    }
 }
 
 /* MSI-X: our own vector, its cause cleared as the message went out. MSI or legacy: read (and so clear) EICR. */
@@ -821,27 +925,63 @@ bool AnathemaIX::setupInterrupts(IOService *provider) {
     return true;
 }
 
-/* ixgbe_add_media_types, for the X540/X550 copper PHYs */
+void AnathemaIX::addMedium(IOMediumType type, ixgbe_link_speed speed, ixgbe_link_speed advertise) {
+    uint64_t bps = speed == IXGBE_LINK_SPEED_10GB_FULL ? 10000000000ULL : speed == IXGBE_LINK_SPEED_5GB_FULL ?
+        5000000000ULL : speed == IXGBE_LINK_SPEED_2_5GB_FULL ? 2500000000ULL : speed == IXGBE_LINK_SPEED_1GB_FULL ?
+        1000000000ULL : speed == IXGBE_LINK_SPEED_100_FULL ? 100000000ULL : 0;
+    if (mediaCount == kMaxMedia) return;
+    if (speed) type |= kIOMediumOptionFullDuplex;
+    IONetworkMedium *m = IONetworkMedium::medium(type, bps);
+    if (!m) return;
+    IONetworkMedium::addMedium(media, m);
+    mediaList[mediaCount++] = {m, speed, advertise};   /* the dictionary holds the reference */
+    if (!speed) mediumAuto = m;
+    m->release();
+}
+
+/* ixgbe_add_media_types. The X540/X550 copper PHYs keep the list this driver always offered them (a fixed choice
+ * is still negotiated, with only that speed offered); the 82599's follow the physical layer of its PHY or SFP+
+ * module, with ixgbe_media_change's advertisement for each. */
 void AnathemaIX::addMedia() {
-    media = OSDictionary::withCapacity(6);
+    const ixgbe_link_speed s100 = IXGBE_LINK_SPEED_100_FULL, s1g = IXGBE_LINK_SPEED_1GB_FULL,
+        s2g5 = IXGBE_LINK_SPEED_2_5GB_FULL, s5g = IXGBE_LINK_SPEED_5GB_FULL, s10g = IXGBE_LINK_SPEED_10GB_FULL;
+    OSSafeReleaseNULL(media);
+    mediaCount = 0;
+    mediumAuto = NULL;
+    phyLayer = hw.mac.ops.get_supported_physical_layer(&hw);
+    media = OSDictionary::withCapacity(kMaxMedia);
     if (!media) return;
-    bool nbaseT = hw.mac.type == ixgbe_mac_X550;
-    struct { const IONetworkMedium **slot; IOMediumType type; uint64_t speed; bool on; } list[] = {
-        {&mediumAuto, kIOMediumEthernetAuto, 0, true},
-        {&medium100, kIOMediumEthernet100BaseTX | kIOMediumOptionFullDuplex, 100000000ULL, true},
-        {&medium1000, kIOMediumEthernet1000BaseT | kIOMediumOptionFullDuplex, 1000000000ULL, true},
-        {&medium2500, kIOMediumEthernet2500BaseT | kIOMediumOptionFullDuplex, 2500000000ULL, nbaseT},
-        {&medium5000, kIOMediumEthernet5000BaseT | kIOMediumOptionFullDuplex, 5000000000ULL, nbaseT},
-        {&medium10G, kIOMediumEthernet10GBaseT | kIOMediumOptionFullDuplex, 10000000000ULL, true},
-    };
-    for (auto &e : list) {
-        if (!e.on) continue;
-        IONetworkMedium *m = IONetworkMedium::medium(e.type, e.speed);
-        if (!m) continue;
-        IONetworkMedium::addMedium(media, m);
-        *e.slot = m;   /* the dictionary holds the reference */
-        m->release();
+    addMedium(kIOMediumEthernetAuto, 0, 0);
+    if (hw.mac.type == ixgbe_mac_X540 || hw.mac.type == ixgbe_mac_X550) {
+        bool nbaseT = hw.mac.type == ixgbe_mac_X550;
+        addMedium(kIOMediumEthernet100BaseTX, s100, s100);
+        addMedium(kIOMediumEthernet1000BaseT, s1g, s1g);
+        if (nbaseT) addMedium(kIOMediumEthernet2500BaseT, s2g5, s2g5);
+        if (nbaseT) addMedium(kIOMediumEthernet5000BaseT, s5g, s5g);
+        addMedium(kIOMediumEthernet10GBaseT, s10g, s10g);
+        return;
     }
+    uint64_t layer = phyLayer;
+    bool msf = hw.phy.multispeed_fiber;
+    if (layer & IXGBE_PHYSICAL_LAYER_10GBASE_T) addMedium(kIOMediumEthernet10GBaseT, s10g, s100 | s1g | s10g);
+    if (layer & IXGBE_PHYSICAL_LAYER_1000BASE_T) addMedium(kIOMediumEthernet1000BaseT, s1g, s100 | s1g);
+    if (layer & IXGBE_PHYSICAL_LAYER_100BASE_TX) addMedium(kIOMediumEthernet100BaseTX, s100, s100);
+    if (layer & (IXGBE_PHYSICAL_LAYER_SFP_PLUS_CU | IXGBE_PHYSICAL_LAYER_SFP_ACTIVE_DA))
+        addMedium(IFM_ETHER | IFM_10G_CR1, s10g, s10g);   /* OpenBSD's IFM_10G_SFP_CU: twinax */
+    if (layer & IXGBE_PHYSICAL_LAYER_10GBASE_LR) {
+        addMedium(kIOMediumEthernet10GBaseLR, s10g, s1g | s10g);
+        if (msf) addMedium(kIOMediumEthernet1000BaseLX, s1g, s1g);
+    }
+    if (layer & IXGBE_PHYSICAL_LAYER_10GBASE_SR) {
+        addMedium(kIOMediumEthernet10GBaseSR, s10g, s1g | s10g);
+        if (msf) addMedium(kIOMediumEthernet1000BaseSX, s1g, s1g);
+    } else if (layer & IXGBE_PHYSICAL_LAYER_1000BASE_SX) {
+        addMedium(kIOMediumEthernet1000BaseSX, s1g, s1g);
+    }
+    if (layer & IXGBE_PHYSICAL_LAYER_10GBASE_CX4) addMedium(kIOMediumEthernet10GBaseCX4, s10g, s1g | s10g);
+    if (layer & IXGBE_PHYSICAL_LAYER_10GBASE_KR) addMedium(IFM_ETHER | IFM_10G_KR, s10g, s1g | s10g);
+    if (layer & IXGBE_PHYSICAL_LAYER_10GBASE_KX4) addMedium(IFM_ETHER | IFM_10G_KX4, s10g, s1g | s10g);
+    if (layer & IXGBE_PHYSICAL_LAYER_1000BASE_KX) addMedium(IFM_ETHER | IFM_1000_KX, s1g, s1g);
 }
 
 /* ixgbe_attach */
@@ -910,6 +1050,9 @@ bool AnathemaIX::start(IOService *provider) {
         OSMemberFunctionCast(IOTimerEventSource::Action, this, &AnathemaIX::tick));
     if (!timer || workLoop->addEventSource(timer) != kIOReturnSuccess) { LOG("cannot create the timer"); goto fail; }
 
+    /* Enable the optics for 82599 SFP+ fiber */
+    if (hw.mac.ops.enable_tx_laser) hw.mac.ops.enable_tx_laser(&hw);
+
     /* Enable power to the phy */
     if (hw.phy.ops.set_phy_power) hw.phy.ops.set_phy_power(&hw, TRUE);
 
@@ -929,6 +1072,11 @@ bool AnathemaIX::start(IOService *provider) {
     setLinkStatus(kIONetworkLinkValid);
     netif->registerService();
     registerService();
+    if (ixgbe_is_sfp(&hw))
+        LOG("SFP+ module: sfp type %d, phy type %d, %s", hw.phy.sfp_type, hw.phy.type,
+            hw.phy.multispeed_fiber ? "dual rate 10G/1G" : "single rate");
+    else if (hw.mac.type == ixgbe_mac_82599EB && hw.phy.media_type == ixgbe_media_type_fiber)
+        LOG("SFP+ cage: no supported module (sfp type %d)", hw.phy.sfp_type);
     LOG("%s (8086:%04x rev %u), MAC %02x:%02x:%02x:%02x:%02x:%02x, PHY id %08x, %s", model, dev, hw.revision_id,
         hw.mac.addr[0], hw.mac.addr[1], hw.mac.addr[2], hw.mac.addr[3], hw.mac.addr[4], hw.mac.addr[5], hw.phy.id,
         intrMode == kIntrMSIX2 ? "MSI-X (queue and link vectors)" : intrMode == kIntrMSIX1 ? "MSI-X (one vector)" :
@@ -1035,17 +1183,15 @@ IOReturn AnathemaIX::getChecksumSupport(UInt32 *mask, UInt32 family, bool isOutp
     return kIOReturnSuccess;
 }
 
-/* ixgbe_media_change: auto offers everything the PHY can do (OpenBSD's autoselect: 100M, 1G and 10G); a fixed
- * choice is still negotiated, with only that speed offered */
+/* ixgbe_media_change: auto offers everything the PHY or module can do; another choice advertises what
+ * mediaList says for it */
 IOReturn AnathemaIX::selectMedium(const IONetworkMedium *medium) {
     if (!medium) medium = mediumAuto;
-    ixgbe_link_speed speed =
-        medium == medium10G ? IXGBE_LINK_SPEED_10GB_FULL :
-        medium == medium5000 ? IXGBE_LINK_SPEED_5GB_FULL :
-        medium == medium2500 ? IXGBE_LINK_SPEED_2_5GB_FULL :
-        medium == medium1000 ? IXGBE_LINK_SPEED_1GB_FULL :
-        medium == medium100 ? IXGBE_LINK_SPEED_100_FULL : 0;
-    hw.phy.autoneg_advertised = speed;   /* 0: configLink asks the PHY for its capabilities */
+    ixgbe_link_speed speed = 0;
+    for (int i = 0; i < mediaCount; i++)
+        if (mediaList[i].medium == medium) speed = mediaList[i].advertise;
+    if (hw.phy.media_type == ixgbe_media_type_backplane && speed) return kIOReturnUnsupported;
+    hw.phy.autoneg_advertised = speed;   /* 0: configLink asks the PHY or module for its capabilities */
     setSelectedMedium(medium);
     if (enabled) {
         hw.mac.autotry_restart = TRUE;
