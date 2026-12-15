@@ -317,6 +317,9 @@ void *qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle
 		return nullptr;
 	bzero(d, sizeof *d);
 	size = (size + 4095) & ~(size_t)4095;
+	/* one page alone can come from above 4 GiB despite the mask (seen on 27.3); two are allocated as asked */
+	if (size < 8192)
+		size = 8192;
 	if (align < 4096)
 		align = 4096;
 	UInt64 off = 0;
@@ -331,9 +334,11 @@ void *qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle
 	}
 	d->cmd = IODMACommand::withSpecification(kIODMACommandOutputHost64, 32, 0, IODMACommand::kMapped, 0,
 	    (UInt32)align);
-	if (!d->cmd || d->cmd->setMemoryDescriptor(d->md) != kIOReturnSuccess ||
-	    d->cmd->gen64IOVMSegments(&off, &seg, &n) != kIOReturnSuccess || n != 1 || seg.fLength < size ||
-	    (seg.fIOVMAddr & (align - 1))) {
+	IOReturn e1 = d->cmd ? d->cmd->setMemoryDescriptor(d->md) : kIOReturnNoMemory;
+	IOReturn e2 = e1 ? e1 : d->cmd->gen64IOVMSegments(&off, &seg, &n);
+	if (e2 || n != 1 || seg.fLength < size || (seg.fIOVMAddr & (align - 1))) {
+		LOG("DMA memory of %zu bytes, alignment %zu: 0x%x 0x%x, %u segments, 0x%llx + 0x%llx", size, align, e1, e2,
+		    (unsigned)n, seg.fIOVMAddr, seg.fLength);
 		qwx_os_dma_free(d);
 		return nullptr;
 	}
