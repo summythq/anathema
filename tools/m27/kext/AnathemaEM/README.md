@@ -19,11 +19,14 @@ An `IOEthernetController` for Intel's gigabit parts that OpenBSD's em(4) drives,
 - `em/`: OpenBSD's em shared code (`sys/dev/pci/if_em_hw.c/h`, `if_em_osdep.h`, `if_em_soc.h`; BSD-3-Clause Intel,
   ISC), each file with its header and `$OpenBSD$` revision. Changes are marked `AnathemaEM:` in the files: local
   includes, `if_em_osdep.h` loses OpenBSD's `pci_attach_args` and sleeps in `msec_delay`, and `if_em.h` is cut down
-  to the tunables and macros used, plus the OpenBSD kernel glue in macOS terms (MMIO for bus_space, IODelay for
-  DELAY) and a minimal `em_softc` with the members the shared code reads. Two fixes in `if_em_hw.c`, both in
-  `em_k1_workaround_lv` (82579 only): it reads `HV_M_STATUS` instead of `BM_CS_STATUS` (register 17 is the EMI data
-  port on that PHY, so OpenBSD's test never saw the link), and it turns K1 off at 1000 and 100 Mbit/s, where the
-  82579 drops packets with K1 on (an erratum, handled the same way by Intel's Linux driver; OpenBSD leaves K1 on).
+  to the tunables and macros used, plus the OpenBSD kernel glue in macOS terms (MMIO for bus_space, port I/O for the
+  82540's I/O BAR, through which `em_reset_hw` resets that chip, IODelay for DELAY) and a minimal `em_softc` with the
+  members the shared code reads. Three fixes in `if_em_hw.c`. Two in `em_k1_workaround_lv` (82579 only): it reads
+  `HV_M_STATUS` instead of `BM_CS_STATUS` (register 17 is the EMI data port on that PHY, so OpenBSD's test never saw
+  the link), and it turns K1 off at 1000 and 100 Mbit/s, where the 82579 drops packets with K1 on (an erratum,
+  handled the same way by Intel's Linux driver; OpenBSD leaves K1 on). One in `em_hv_phy_workarounds_ich8lan`: on an
+  82578 of PHY revision 1 it soft-resets the PHY itself instead of calling `em_phy_reset`, which calls the workaround
+  again on `em_pchlan`; the two recursed until the kernel stack ran out (a double fault on the QEMU model).
 - `AnathemaEM.cpp`: the IOKit side, after OpenBSD's `if_em.c` 1.389 (BSD-3-Clause, its header kept), function by
   function with OpenBSD's names in the comments: attach, hardware init, Tx/Rx unit setup, MSI-X queue mapping,
   interrupts, link, filters, media, the I219 ring flush, the watchdog. Per part as if_em.c does it: packet buffer
@@ -52,6 +55,7 @@ An `IOEthernetController` for Intel's gigabit parts that OpenBSD's em(4) drives,
 - IONetworkingFamily on 27 leaves the BSD input counters at 0; received frames are added there with
   `ifnet_stat_increment_in`.
 
-Built by the stick with `M27_NET_EM=1` (needs `M27_NET=1`). Tested only in QEMU, no real card yet: see the pull
-request for what ran on which model. The third-party AppleIGB (`M27_NET_3P`) matches the I210/I350/82576 IDs: do not
-build both.
+Built by the portable stick (`70-stick-portable.sh`) with `M27_NET=1`, in place of AnathemaGbE: `M27_NET_GBE=1`
+builds AnathemaGbE instead, never both, since they match the same cards. The Mac `70-stick.sh` still builds
+AnathemaGbE. Tested only in QEMU, no real card yet (below). The third-party AppleIGB (`M27_NET_3P`) matches the
+I210/I350/82576 IDs: do not build both.

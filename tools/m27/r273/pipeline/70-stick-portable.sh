@@ -189,16 +189,26 @@ if [ -n "${ACPI_KEXT:-}" ]; then cp -R "$ACPI_KEXT" "$S/ext_ana/AnathemaACPIPlat
 elif [ -n "$KEXT_BUILD" ]; then log "AnathemaACPIPlatform ($KEXT_BUILD build)"; kext_build AnathemaACPIPlatform
 else die "no AnathemaACPIPlatform.kext: ACPI_KEXT=path to $KEXT_HOW"; fi
 
-# M27_NET=1 (experimental, off by default; same set as 70-stick.sh): Apple's networking stack and its x86 Ethernet
-# drivers, IONetworkingFamily with the entitlement shim from gen_kext_overrides.py, and Anathema's own AnathemaGbE
-# (Intel 82574L, as QEMU's e1000e, and the I217/I218/I219 PCH LAN), built here with kextld.
+# M27_NET=1 (experimental, off by default): Apple's networking stack and its x86 Ethernet drivers, IONetworkingFamily
+# with the entitlement shim from gen_kext_overrides.py, and AnathemaEM, our port of OpenBSD's em(4), for Intel's
+# gigabit parts: the chipset LAN (82577/82578, 82579, I217, I218, I219 up to Panther Lake), the 82574L (QEMU's e1000e),
+# the 82540EM (QEMU's e1000), the I210/I211, I350 and 82576. Tested on QEMU models only, no real card yet.
+# M27_NET_GBE=1 builds the older AnathemaGbE in its place (82540EM, 82574L and the chipset LAN only; the I210/I350/82576
+# then have no driver): one of the two, never both, since they match the same cards.
+# M27_NET_EM=1 is what selected AnathemaEM before it took over; it is still accepted and changes nothing.
 NET_ROOTS=; NET_OVR=
 if [ "${M27_NET:-0}" = 1 ]; then
-  [ -n "$KEXT_BUILD" ] || die "M27_NET=1 builds AnathemaGbE from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
+  [ -n "$KEXT_BUILD" ] || die "M27_NET=1 builds AnathemaEM from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
   echo "warning: M27_NET=1: when an interface comes up, launchd calls sandbox_check_network. The system disk needs the m27aot bridge entry for it (tools/m27/aot/src/bridge.rs); without it launchd crashes and the kernel panics" >&2
-  log "AnathemaGbE ($KEXT_BUILD build)"; kext_build AnathemaGbE
-  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO net.summyt.anathema.gbe"
+  if [ "${M27_NET_GBE:-0}" = 1 ]; then
+    log "AnathemaGbE ($KEXT_BUILD build, M27_NET_GBE)"; kext_build AnathemaGbE; ETH_ROOT=net.summyt.anathema.gbe
+  else
+    log "AnathemaEM ($KEXT_BUILD build)"; kext_build AnathemaEM; ETH_ROOT=net.summyt.anathema.em
+  fi
+  NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO $ETH_ROOT"
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
+elif [ "${M27_NET_EM:-0}" = 1 ] || [ "${M27_NET_GBE:-0}" = 1 ]; then
+  die "M27_NET_EM and M27_NET_GBE need M27_NET=1 (the Ethernet drivers sit on IONetworkingFamily)"
 fi
 # M27_NET_MSK=1 (experimental, needs M27_NET=1; tested on QEMU's yukon model, an 88E8057): AnathemaMSK, our port of
 # OpenBSD's msk(4) for Marvell Yukon-2 gigabit Ethernet (88E8057/8056/8055/8053/8040/8036 and the rest of the family),
@@ -228,14 +238,6 @@ fi
 if [ "${M27_NET_URE:-0}" = 1 ]; then
   [ "${M27_NET:-0}" = 1 ] || die "M27_NET_URE needs M27_NET=1 (the CDC drivers sit on IONetworkingFamily)"
   NET_ROOTS="$NET_ROOTS com.apple.driver.usb.realtek8153patcher com.apple.driver.usb.cdc.ncm"
-fi
-
-# M27_NET_EM=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated I210/I211/I350/82576, no real card yet):
-# AnathemaEM, a port of OpenBSD's em(4) for the Intel I210, I211, I350 and 82576 gigabit controllers, built here with kextld
-if [ "${M27_NET_EM:-0}" = 1 ]; then
-  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_EM needs M27_NET=1 (AnathemaEM sits on IONetworkingFamily)"
-  log "AnathemaEM ($KEXT_BUILD build)"; kext_build AnathemaEM
-  NET_ROOTS="$NET_ROOTS net.summyt.anathema.em"
 fi
 
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
