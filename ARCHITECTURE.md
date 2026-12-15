@@ -19,7 +19,7 @@ UEFI firmware
 
 ## Security limitations
 
-The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
+The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. The kernel's own entitlement questions are answered from what the program declares ([source](tools/amfi_entitlement.c)): a program that declares nothing gets nothing, one that signs itself with an entitlement has it. Hardened process, hardened heap and dyld-ro, which the kernel asks about the file at exec, are not answered and stay off. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
 
 ## Build pipeline and installer
 
