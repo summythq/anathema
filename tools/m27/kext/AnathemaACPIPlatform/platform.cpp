@@ -32,7 +32,7 @@ static uint64_t findRSDP() {
             OSData *table = OSDynamicCast(OSData, e->getProperty("table"));
             if (!guid || !table || guid->getLength() < 16 || table->getLength() < 4) continue;
             uint64_t pa = 0;
-            memcpy(&pa, table->getBytesNoCopy(), min(table->getLength(), 8u));
+            memcpy(&pa, table->getBytesNoCopy(), IOMin(table->getLength(), 8u));
             if (!memcmp(guid->getBytesNoCopy(), acpi20, 16)) v20 = pa;
             if (!memcmp(guid->getBytesNoCopy(), acpi10, 16)) v10 = pa;
         }
