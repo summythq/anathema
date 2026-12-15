@@ -292,6 +292,7 @@ internal sealed partial class InstallerWindow
         }
         void Cancelled() {
             KeepAwake(false);
+            progress.Stopped();
             footer.Children.Clear(); links.Children.Clear();
             body.Children.Remove(tail);
             body.Children.Insert(0,Notice(Texts.BuildCancelled,false));
@@ -351,7 +352,7 @@ internal sealed partial class InstallerWindow
         private readonly DetailsBox details;
         internal readonly Activity Model=new();
         private int bucket=-1;
-        private bool done, failed;
+        private bool done, failed, stopped;
 
         internal ActivityPanel(InstallerWindow owner,string barName)
         {
@@ -387,7 +388,7 @@ internal sealed partial class InstallerWindow
         {
             state.Text=Model.CurrentTitle ?? Texts.GettingReady;
             if (!done) bar.Set(Model.Fraction,failed);
-            line.Text=done ? "" : Model.Fraction!=null ? Model.ProgressLine(Clock.Elapsed.TotalSeconds,!failed) :
+            line.Text=done ? "" : Model.Fraction!=null ? Model.ProgressLine(Clock.Elapsed.TotalSeconds,!failed && !stopped) :
                 (Model.CurrentTitle!=null && ReduceMotion ? Texts.Working : "");
             list.Children.Clear();
             foreach (var step in Model.Steps) {
@@ -395,7 +396,7 @@ internal sealed partial class InstallerWindow
                 row.Children.Add(new Border { Width=8,Height=8,VerticalAlignment=VerticalAlignment.Center,
                     Background=step.Done ? Paint(Ink) : Clear,BorderBrush=Paint(Ink),BorderThickness=new(step.Done ? 0 : 2) });
                 row.Children.Add(SystemText(step.Title,15,step.Done ? Muted : Ink));
-                AutomationProperties.SetName(row,step.Title+", "+(step.Done ? "done" : "in progress"));
+                AutomationProperties.SetName(row,step.Title+", "+(step.Done ? "done" : failed || stopped ? "stopped" : "in progress"));
                 list.Children.Add(row);
             }
             details.Visibility=Model.Notes.Count>0 ? Visibility.Visible : Visibility.Collapsed;
@@ -417,5 +418,8 @@ internal sealed partial class InstallerWindow
         }
 
         internal void Failed() { failed=true; bar.Set(Model.Fraction ?? 0,true); Redraw(); }
+
+        /// Cancelled by the person: keep what was reached, drop the time estimate.
+        internal void Stopped() { stopped=true; Redraw(); }
     }
 }
