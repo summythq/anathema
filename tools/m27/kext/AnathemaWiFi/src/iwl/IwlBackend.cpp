@@ -1,12 +1,14 @@
 /*
- * The Intel backend of the Anathema Wi-Fi driver: Wi-Fi 6 AX200 ("cc-a0", 22000 family) on macOS, behind the
- * narrow interface in include/wifi_backend.h.
+ * The Intel backend of the Anathema Wi-Fi driver: the 22000 family on macOS (Wi-Fi 6 AX200, "cc-a0", discrete;
+ * and the CNVi parts on Qu/QuZ with the HR radio: AX201, AX101, AX203, "Qu-b0/Qu-c0/QuZ-a0-hr-b0"), behind the
+ * narrow interface in include/wifi_backend.h. Which device ids, which firmware file, and what differs between
+ * discrete and integrated: iwl_devices.c.
  *
  * Layers:
  *  - PCIe transport (gen2, context-info boot, one RX queue, the command queue and one data queue, MSI-X): the
  *    sequence and register use follow Linux iwlwifi pcie/ctxt-info.c and pcie/gen1_2/{trans,trans-gen2,rx,
  *    tx-gen2}.c (GPL-2.0 OR BSD-3-Clause, used under BSD-3-Clause); the code is written for IOKit.
- *  - firmware operation (what Linux's iwlmvm does with the cc-a0-77 firmware: the unified init, NVM_GET_INFO,
+ *  - firmware operation (what Linux's iwlmvm does with the -77 firmware, the same API on cc-a0 and Qu/QuZ: the unified init, NVM_GET_INFO,
  *    UMAC scan v15, PHY/binding/MAC contexts, ADD_STA v12, SCD_QUEUE_CONFIG v3, SESSION_PROTECTION, SEC_KEY v1,
  *    TX_CMD gen2), with the layouts in iwl_api.h.
  *  - a small station MLME (open-system authentication, association, 802.11 <-> Ethernet II framing) and the WPA2
@@ -36,14 +38,9 @@
 #include "../../include/wifi_backend.h"
 #include "iwl_api.h"
 #include "fw.h"
+#include "iwl_devices.h"
 #include "../wpa/wpa.h"
 #include "../wpa/ccmp_replay.h"
-
-extern "C" {
-extern const unsigned char anx_iwl_fw_blob[];
-extern const unsigned int anx_iwl_fw_blob_len;
-extern const char anx_iwl_fw_name[];
-}
 
 #define LOG(fmt, ...) IOLog("AnathemaWiFi: " fmt "\n", ##__VA_ARGS__)
 
@@ -128,7 +125,7 @@ namespace {
 
 class IwlBackend : public WiFiBackend {
 public:
-	IwlBackend(IOService *owner, IOPCIDevice *pci, WiFiBackendClient *client);
+	IwlBackend(IOService *owner, IOPCIDevice *pci, WiFiBackendClient *client, const iwl_pci_dev *dev);
 	~IwlBackend() override;
 	bool attach();
 
@@ -161,6 +158,10 @@ public:
 	bool alive = false;
 	uint32_t lmacErrTable = 0, umacErrTable = 0;    /* SRAM addresses of the firmware's error logs (ALIVE) */
 	uint32_t hwRev = 0, rfId = 0;
+	const iwl_pci_dev *dev;               /* the device table row: generation, discrete or integrated */
+	uint16_t subdev = 0;
+	const char *chipName = "Intel Wi-Fi";
+	char fwName[48] = {};
 	iwl_fw fw;
 	bool fwParsed = false;
 
@@ -257,6 +258,8 @@ public:
 	bool poll(uint32_t r, uint32_t mask, uint32_t want, uint32_t us);
 	bool grabNic();
 	void releaseNic();
+	bool readRfId();
+	void setLtr();
 	void wrPrph(uint32_t a, uint32_t v);
 	bool allocDma(DmaBlock &b, size_t len);
 	void freeDma(DmaBlock &b);
@@ -313,7 +316,8 @@ public:
 
 /* ---------------------------------------------------------------------------------------------------------- */
 
-IwlBackend::IwlBackend(IOService *o, IOPCIDevice *p, WiFiBackendClient *c) : owner(o), pci(p), client(c)
+IwlBackend::IwlBackend(IOService *o, IOPCIDevice *p, WiFiBackendClient *c, const iwl_pci_dev *d) : owner(o), pci(p),
+    client(c), dev(d)
 {
 	memset(&fw, 0, sizeof fw);
 	memset(bss, 0, sizeof bss);
@@ -348,6 +352,47 @@ void IwlBackend::wrPrph(uint32_t a, uint32_t v)
 		wr(HBUS_TARG_PRPH_WADDR, (a & 0x000fffff) | (3 << 24));
 		wr(HBUS_TARG_PRPH_WDAT, v);
 		releaseNic();
+	}
+}
+
+/* CSR_HW_RF_ID is read once the NIC owns the device and its MAC is awake, as iwl_pci_gen1_2_probe does after
+ * iwl_pcie_prepare_card_hw and iwl_trans_activate_nic: the radio (HR1/HR2 behind a CNVi) picks the firmware.
+ * transInit() resets the device again before the firmware load. */
+bool IwlBackend::readRfId()
+{
+	setBit(CSR_HW_IF_CONFIG_REG, CSR_HW_IF_CONFIG_REG_BIT_NIC_READY);
+	if (!poll(CSR_HW_IF_CONFIG_REG, CSR_HW_IF_CONFIG_REG_BIT_NIC_READY, CSR_HW_IF_CONFIG_REG_BIT_NIC_READY, 50000)) {
+		setBit(CSR_HW_IF_CONFIG_REG, CSR_HW_IF_CONFIG_REG_PREPARE);
+		if (!poll(CSR_HW_IF_CONFIG_REG, CSR_HW_IF_CONFIG_REG_BIT_NIC_READY, CSR_HW_IF_CONFIG_REG_BIT_NIC_READY,
+		    150000))
+			LOG("NIC not ready at probe (HW_IF_CONFIG 0x%08x): RF id read anyway", rd(CSR_HW_IF_CONFIG_REG));
+	}
+	if (dev->bisr_workaround)
+		IOSleep(2);
+	setBit(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
+	if (!poll(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000))
+		LOG("MAC clock not ready at probe (GP_CNTRL 0x%08x)", rd(CSR_GP_CNTRL));
+	rfId = rd(CSR_HW_RF_ID);
+	if (!IWL_HW_RFID_TYPE(rfId)) {
+		/* a blank OTP: Linux then maps the CRF id from a peripheral register (map_crf_id); not done here */
+		LOG("CSR_HW_RF_ID reads 0x%08x (no RF type): cannot pick a firmware", rfId);
+		return false;
+	}
+	return true;
+}
+
+/* The boot-time LTR, written between the context-info kick and CPU_INIT_RUN (iwl_pcie_set_ltr): about 250 us,
+ * snoop and no-snoop, to work around a ROM that sets it wrong; the firmware sets its own later. A discrete card
+ * takes it in CSR_LTR_LONG_VAL_AD, an integrated (CNVi) MAC through its HPM peripheral registers. */
+void IwlBackend::setLtr()
+{
+	const uint32_t ltr = CSR_LTR_LONG_VAL_AD_NO_SNOOP_REQ | (CSR_LTR_LONG_VAL_AD_SCALE_USEC << 26) | (250u << 16) |
+	    CSR_LTR_LONG_VAL_AD_SNOOP_REQ | (CSR_LTR_LONG_VAL_AD_SCALE_USEC << 10) | 250u;
+	if (dev->integrated) {
+		wrPrph(HPM_MAC_LTR_CSR, HPM_MAC_LRT_ENABLE_ALL);
+		wrPrph(HPM_UMAC_LTR, ltr);
+	} else {
+		wr(CSR_LTR_LONG_VAL_AD, ltr);
 	}
 }
 
@@ -401,15 +446,33 @@ bool IwlBackend::attach()
 	}
 	regs = (volatile uint8_t *)map->getVirtualAddress();
 	hwRev = rd(CSR_HW_REV);
-	rfId = rd(CSR_HW_RF_ID);
+	subdev = pci->configRead16(kIOPCIConfigSubSystemID);
+	if (!readRfId())
+		return false;
+	chipName = iwl_dev_name(pci->configRead16(kIOPCIConfigDeviceID), subdev, rfId);
 
-	int r = iwl_fw_parse(anx_iwl_fw_blob, anx_iwl_fw_blob_len, &fw);
+	/* the firmware file follows from the MAC type and step and the radio, as iwlwifi names it */
+	if (!iwl_fw_file_name(dev, hwRev, rfId, fwName, sizeof fwName)) {
+		LOG("%s: no firmware for MAC type 0x%x step %u with RF type 0x%x", chipName, IWL_HW_REV_TYPE(hwRev),
+		    IWL_HW_REV_STEP(hwRev), IWL_HW_RFID_TYPE(rfId));
+		return false;
+	}
+	const anx_iwl_fw_image *img = nullptr;
+	for (unsigned i = 0; i < anx_iwl_fw_count; i++)
+		if (!strcmp(anx_iwl_fw_images[i].name, fwName))
+			img = &anx_iwl_fw_images[i];
+	if (!img) {
+		LOG("%s needs %s, which is not in this build (%u firmware files embedded)", chipName, fwName,
+		    anx_iwl_fw_count);
+		return false;
+	}
+	int r = iwl_fw_parse(img->data, img->len, &fw);
 	if (r != IWL_FW_OK || fw.n_rt == 0) {
-		LOG("firmware %s: parse error %d", anx_iwl_fw_name, r);
+		LOG("firmware %s: parse error %d", fwName, r);
 		return false;
 	}
 	fwParsed = true;
-	LOG("firmware %s: %s, %u sections (lmac %u, umac %u, paging %u)", anx_iwl_fw_name, fw.name, fw.n_rt,
+	LOG("firmware %s: %s, %u sections (lmac %u, umac %u, paging %u)", fwName, fw.name, fw.n_rt,
 	    fw.n_lmac, fw.n_umac, fw.n_paging);
 
 	wl = IOWorkLoop::workLoop();
@@ -443,7 +506,8 @@ bool IwlBackend::attach()
 
 	if (kernel_thread_start(&IwlBackend::ctlMain, this, &ctlThread) != KERN_SUCCESS)
 		return false;
-	LOG("Intel Wi-Fi 6 AX200 hw_rev 0x%08x rf_id 0x%08x, BAR0 %llu KiB, interrupt %s", hwRev, rfId,
+	LOG("%s (8086:%04x/%04x, %s) hw_rev 0x%08x rf_id 0x%08x, BAR0 %llu KiB, interrupt %s", chipName, dev->device,
+	    subdev, dev->integrated ? "integrated CNVi" : "discrete", hwRev, rfId,
 	    (unsigned long long)map->getLength() / 1024, irq ? "MSI-X" : "none (polling)");
 	return true;
 }
@@ -490,6 +554,8 @@ bool IwlBackend::transInit()
 	IODelay(20);
 	wr(CSR_UCODE_DRV_GP1_CLR, CSR_UCODE_SW_BIT_RFKILL);
 	wr(CSR_UCODE_DRV_GP1_CLR, CSR_UCODE_DRV_GP1_BIT_CMD_BLOCKED);
+	if (dev->bisr_workaround)
+		IOSleep(2);                     /* AX200: let the TOP FSM leave the reset (iwl_pcie_gen1_2_activate_nic) */
 	setBit(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_INIT_DONE);
 	if (!poll(CSR_GP_CNTRL, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000)) {
 		LOG("MAC clock not ready (GP_CNTRL 0x%08x)", rd(CSR_GP_CNTRL));
@@ -567,6 +633,7 @@ bool IwlBackend::loadFirmware()
 	/* kick the firmware self-load: the device reads the context info on the write of the high half */
 	wr(CSR_CTXT_INFO_BA, (uint32_t)ctxt.pa);
 	wr(CSR_CTXT_INFO_BA + 4, (uint32_t)(ctxt.pa >> 32));
+	setLtr();
 	wrPrph(UREG_CPU_INIT_RUN, 1);
 	/* hand the device its free RBs (the write index must be a multiple of 8 on the 22000 family) */
 	rxWrite = kRxQueueSize - 8;
@@ -1117,7 +1184,9 @@ int IwlBackend::sendFrame(const uint8_t *hdr, uint32_t hdrLen, const uint8_t *bo
 	tlcRate = tlcRate && tlcSet && !mgmt;
 	tc->flags = (tlcRate ? 0 : IWL_TX_FLAGS_CMD_RATE) | (encrypt ? 0 : IWL_TX_FLAGS_ENCRYPT_DIS) |
 	    (mgmt ? IWL_TX_FLAGS_HIGH_PRI : 0);
-	tc->rate_n_flags = tlcRate ? 0 : RATE_MCS_ANT_A_MSK |
+	/* the first antenna the NVM allows (A on 2x2 parts; a 1x1 such as the AX101 may have only one) */
+	uint32_t ant = validTx & 1 ? 1 : validTx & 2 ? 2 : 1;
+	tc->rate_n_flags = tlcRate ? 0 : (ant << RATE_MCS_ANT_POS) |
 	    (cur.r.channel > 14 ? RATE_MCS_MOD_TYPE_LEGACY_OFDM : RATE_MCS_MOD_TYPE_CCK);
 	uint8_t *mh = b + 4 + sizeof *tc;
 	memcpy(mh, hdr, hdrLen);
@@ -1266,12 +1335,18 @@ int IwlBackend::fwInit()
 
 	/* The rest of the runtime set-up that iwlmvm's iwl_mvm_up() and OpenBSD's iwx_init_hw() send after the
 	 * firmware is up. The model accepts these without needing them; real firmware expects them. BT coex goes
-	 * Wi-Fi only (no BT shared antenna). SoC config is the discrete case (AX200 is a discrete part, no crystal
-	 * latency). Device power is CAM (no power save; flags 0). Reduced scan config gives the chains only (v5:
+	 * Wi-Fi only (no BT shared antenna). SoC config (iwl_set_soc_latency): a discrete card (AX200) says so and has
+	 * no crystal latency; a CNVi (AX201/AX101/AX203) gives the platform's crystal latency, LTR apply delay and,
+	 * on Tiger Lake, the low-latency crystal flag (the device table row). Device power is CAM (no power save; flags 0). Reduced scan config gives the chains only (v5:
 	 * no broadcast station). Beacon filtering is off (all zero), because beacon loss is timed from received
 	 * beacons. A refusal is logged, not fatal. */
 	iwl_bt_coex_cmd bt = { BT_COEX_WIFI, 0 };
 	iwl_soc_configuration_cmd soc = { SOC_CONFIG_CMD_FLAGS_DISCRETE, 0 };
+	if (dev->integrated) {
+		soc.flags = ((uint32_t)dev->ltr_delay << 2 & SOC_FLAGS_LTR_APPLY_DELAY_MASK) |
+		    (dev->low_latency_xtal ? SOC_CONFIG_CMD_FLAGS_LOW_LATENCY : 0);
+		soc.latency = dev->xtal_latency;
+	}
 	iwl_device_power_cmd pw = { 0, 0 };
 	iwl_scan_config_v5 sc;
 	bzero(&sc, sizeof sc);
@@ -1376,7 +1451,7 @@ void IwlBackend::getCapabilities(WiFiCapabilities *c) const
 	c->securities = kWiFiSecOpen | kWiFiSecWPA2PSK;
 	c->flags = kCapHardwareCrypto | kCapInternalSupplicant | kCapExternalSupplicant;
 	c->maxScanSSIDs = 1;
-	strlcpy(c->chip, "Intel Wi-Fi 6 AX200", sizeof c->chip);
+	strlcpy(c->chip, chipName, sizeof c->chip);
 	snprintf(c->firmware, sizeof c->firmware, "%s", fw.name);
 }
 
@@ -2299,12 +2374,18 @@ anxwifi::WiFiBackend *anxwifi_intel_create(IOService *owner, void *pciv, anxwifi
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, (OSObject *)pciv);
 	if (!pci || pci->configRead16(kIOPCIConfigVendorID) != 0x8086)
 		return nullptr;
-	uint16_t dev = pci->configRead16(kIOPCIConfigDeviceID);
-	if (dev != 0x2723) {
-		IOLog("AnathemaWiFi: 8086:%04x is not supported by the Intel backend yet (AX200 only)\n", dev);
+	uint16_t id = pci->configRead16(kIOPCIConfigDeviceID);
+	const iwl_pci_dev *d = iwl_pci_lookup(id);
+	if (!d) {
+		IOLog("AnathemaWiFi: 8086:%04x is not supported by the Intel backend\n", id);
 		return nullptr;
 	}
-	IwlBackend *b = new IwlBackend(owner, pci, client);
+	if (d->gen != IWL_GEN2) {
+		/* other transport generations have their own backends; none is wired here */
+		IOLog("AnathemaWiFi: 8086:%04x needs the gen%u transport, not in this backend\n", id, d->gen);
+		return nullptr;
+	}
+	IwlBackend *b = new IwlBackend(owner, pci, client, d);
 	if (!b)
 		return nullptr;
 	if (!b->attach()) {

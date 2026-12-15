@@ -4,8 +4,8 @@
  * Copyright (C) 2013-2015 Intel Mobile Communications GmbH
  * Copyright (C) 2016-2017 Intel Deutschland GmbH
  *
- * Anathema: register offsets, command ids and firmware structure layouts for the 22000-family (AX200, "cc-a0")
- * PCIe transport and the iwlwifi-cc-a0-77 firmware API, collected from Linux 7.3.8
+ * Anathema: register offsets, command ids and firmware structure layouts for the 22000-family (AX200, "cc-a0";
+ * AX201/AX101/AX203, "Qu/QuZ-hr-b0") PCIe transport and the -77 firmware API, collected from Linux 7.3.8
  * drivers/net/wireless/intel/iwlwifi: iwl-csr.h, iwl-fh.h, iwl-prph.h, pcie/iwl-context-info.h, the pcie
  * internal.h (the TFD layout) and fw/api/{alive,binding,cmdhdr,coex,commands,config,datapath,filter,mac,nvm-reg,
  * phy-ctxt,power,rs,rx,scan,sta,system,time-event,tx,txq}.h, as the section comments below say. Those files
@@ -48,6 +48,10 @@
 #define CSR_HW_REV                      0x028
 #define CSR_UCODE_DRV_GP1_CLR           0x05c
 #define CSR_HW_RF_ID                    0x09c
+#define CSR_LTR_LONG_VAL_AD             0x0d4
+#define CSR_LTR_LONG_VAL_AD_NO_SNOOP_REQ        0x80000000
+#define CSR_LTR_LONG_VAL_AD_SNOOP_REQ           0x00008000
+#define CSR_LTR_LONG_VAL_AD_SCALE_USEC          2
 #define CSR_MAC_SHADOW_REG_CTRL         0x0a8
 #define CSR_MAC_ADDR0_OTP               0x380
 #define CSR_MAC_ADDR1_OTP               0x384
@@ -91,6 +95,9 @@
 #define UREG_CHICK                      0xa05c00
 #define UREG_CHICK_MSIX_ENABLE          IWL_BIT(25)
 #define UREG_CPU_INIT_RUN               0xa05c44
+#define HPM_UMAC_LTR                    0xa03480        /* integrated (CNVi) parts: the boot-time LTR */
+#define HPM_MAC_LTR_CSR                 0xa0348c
+#define HPM_MAC_LRT_ENABLE_ALL          0xf
 /* iwl-fh.h: RX free-buffer write index (22000) */
 #define RFH_Q0_FRBDCB_WIDX_TRG          0x1c80
 #define FH_RSCSR_FRAME_SIZE_MSK         0x00003fff
@@ -225,6 +232,8 @@ static_assert(sizeof(iwl_mcc_update_resp_v4) == 20, "mcc update resp v4");
 /* fw/api/coex.h, system.h, power.h, scan.h (GPL-2.0 OR BSD-3-Clause) */
 #define BT_COEX_WIFI                    0x3
 #define SOC_CONFIG_CMD_FLAGS_DISCRETE   (1u << 0)
+#define SOC_CONFIG_CMD_FLAGS_LOW_LATENCY (1u << 1)
+#define SOC_FLAGS_LTR_APPLY_DELAY_MASK  0xc
 struct iwl_bt_coex_cmd { uint32_t mode; uint32_t enabled_modules; } __attribute__((packed));          /* VER_6 */
 struct iwl_soc_configuration_cmd { uint32_t flags; uint32_t latency; } __attribute__((packed));       /* VER_1/2 */
 struct iwl_device_power_cmd { uint16_t flags; uint16_t reserved; } __attribute__((packed));           /* VER_7 */
@@ -495,6 +504,7 @@ struct iwl_tx_cmd_gen2 {
 	uint32_t rate_n_flags;
 } IWL_PACKED;
 /* rate_n_flags, version 2 (fw/api/rs.h) */
+#define RATE_MCS_ANT_POS                14
 #define RATE_MCS_ANT_A_MSK              (1u << 14)
 #define RATE_MCS_MOD_TYPE_CCK           (0u << 8)
 #define RATE_MCS_MOD_TYPE_LEGACY_OFDM   (1u << 8)

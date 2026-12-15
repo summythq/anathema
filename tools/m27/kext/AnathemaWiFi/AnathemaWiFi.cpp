@@ -81,7 +81,16 @@ public:
 	IOReturn setMulticastList(IOEthernetAddress *addrs, UInt32 count) override { return kIOReturnSuccess; }
 	IOReturn selectMedium(const IONetworkMedium *medium) override { setSelectedMedium(medium); return kIOReturnSuccess; }
 	const OSString *newVendorString() const override { return OSString::withCString("Intel"); }
-	const OSString *newModelString() const override { return OSString::withCString("Wi-Fi 6 AX200 (Anathema)"); }
+	/* the chip the backend found, e.g. "Wi-Fi 6 AX201 (Anathema)" (asked for in attachInterface, after caps) */
+	const OSString *newModelString() const override
+	{
+		char s[sizeof caps.chip + 16];
+		const char *c = caps.chip;
+		if (!strncmp(c, "Intel ", 6))
+			c += 6;
+		snprintf(s, sizeof s, "%s (Anathema)", *c ? c : "Wi-Fi");
+		return OSString::withCString(s);
+	}
 
 	void linkChanged(uint32_t state, int reason);
 	void rxPacket(const uint8_t *frame, size_t len);
