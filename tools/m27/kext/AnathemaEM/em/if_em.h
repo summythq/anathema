@@ -56,15 +56,40 @@ POSSIBILITY OF SUCH DAMAGE.
 
 /* ---- the OpenBSD kernel, in macOS terms */
 
-/* bus_space: a handle is the kernel virtual address of the mapped BAR */
+/*
+ * bus_space: with tag 0 (memory) a handle is the kernel virtual address of the mapped BAR; with tag EM_BUS_IO (I/O
+ * space, the 82540's family, whose global reset em_reset_hw issues through the I/O BAR) it is the BAR's first port
+ */
 typedef int		bus_space_tag_t;
 typedef uintptr_t	bus_space_handle_t;
 typedef uint64_t	bus_size_t;
 typedef uint64_t	bus_addr_t;
 
-#define bus_space_read_4(t, h, o)	(*(volatile uint32_t *)((h) + (o)))
+#define EM_BUS_IO	1
+
+static inline uint32_t
+em_bus_read_4(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o)
+{
+	uint32_t v;
+
+	if (t != EM_BUS_IO)
+		return *(volatile uint32_t *)(h + o);
+	__asm__ volatile("inl %w1, %0" : "=a"(v) : "Nd"((uint16_t)(h + o)));
+	return v;
+}
+
+static inline void
+em_bus_write_4(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o, uint32_t v)
+{
+	if (t != EM_BUS_IO)
+		*(volatile uint32_t *)(h + o) = v;
+	else
+		__asm__ volatile("outl %0, %w1" : : "a"(v), "Nd"((uint16_t)(h + o)));
+}
+
+#define bus_space_read_4(t, h, o)	em_bus_read_4((t), (h), (o))
 #define bus_space_read_2(t, h, o)	(*(volatile uint16_t *)((h) + (o)))
-#define bus_space_write_4(t, h, o, v)	(*(volatile uint32_t *)((h) + (o)) = (uint32_t)(v))
+#define bus_space_write_4(t, h, o, v)	em_bus_write_4((t), (h), (o), (uint32_t)(v))
 #define bus_space_write_2(t, h, o, v)	(*(volatile uint16_t *)((h) + (o)) = (uint16_t)(v))
 #define bus_space_write_1(t, h, o, v)	(*(volatile uint8_t *)((h) + (o)) = (uint8_t)(v))
 

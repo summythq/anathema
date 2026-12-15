@@ -1204,10 +1204,30 @@ bool AnathemaEM::start(IOService *provider) {
     hw->master_slave = em_ms_hw_default;
     hw->report_tx_early = 1;
 
-    /* em_allocate_pci_resources: the register BAR, the flash of the chipset parts, one queue, the interrupt. The
-     * 82540's I/O BAR is not mapped: the shared code's only user of it (em_write_reg_io) is never called. */
+    /* em_allocate_pci_resources: the register BAR, the I/O BAR of the 82540's family, the flash of the chipset parts,
+     * one queue, the interrupt */
     osdep.mem_bus_space_handle = (bus_space_handle_t)map->getVirtualAddress();
     osdep.em_memsize = map->getLength();
+    switch (hw->mac_type) {
+    case em_82544: case em_82540: case em_82545: case em_82546: case em_82541: case em_82541_rev_2: {
+        /* figure out where our I/O BAR is: em_reset_hw issues the global reset through it on these parts */
+        IODeviceMemory *io = NULL;
+        for (UInt8 rid = kIOPCIConfigBaseAddress0; rid <= kIOPCIConfigBaseAddress5; rid += 4) {
+            uint32_t val = pci->configRead32(rid);
+            if (val & 1) { io = pci->getDeviceMemoryWithRegister(rid); break; }
+            if ((val & 0x6) == 0x4) rid += 4;   /* skip the high half of a 64-bit memory BAR */
+        }
+        if (!io) { LOG("cannot find i/o space"); goto fail; }
+        pci->setIOEnable(true);
+        osdep.io_bus_space_tag = EM_BUS_IO;
+        osdep.io_bus_space_handle = (bus_space_handle_t)io->getPhysicalAddress();
+        osdep.em_iosize = io->getLength();
+        hw->io_base = 0;
+        break;
+    }
+    default:
+        break;
+    }
     if (hw->mac_type >= em_pch_spt) {
         /* Sunrise Point and later: the GbE flash registers are in BAR0 */
         osdep.flash_bus_space_handle = osdep.mem_bus_space_handle;
