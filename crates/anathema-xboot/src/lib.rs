@@ -10,6 +10,7 @@ pub mod fwvars;
 pub mod macho;
 pub mod patches;
 pub mod report;
+pub mod s3;
 pub mod tco;
 pub mod usbmap;
 pub mod xhci;

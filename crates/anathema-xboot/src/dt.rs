@@ -297,3 +297,17 @@ fn end_of_props(dt: &[u8], at: usize) -> usize {
 fn end_of_node(dt: &[u8], at: usize) -> usize {
     (0..word(dt, at + 4)).fold(end_of_props(dt, at), |p, _| end_of_node(dt, p))
 }
+
+/// Takes the last child of the root off again; `at` is where it begins.
+pub fn drop_last_child(dt: &mut Vec<u8>, at: usize) {
+    let children = word(dt, 4) as u32 - 1;
+    dt[4..8].copy_from_slice(&children.to_le_bytes());
+    dt.truncate(at);
+}
+
+/// Appends a child to the root of a tree from `build_device_tree`.
+pub fn add_child(dt: &mut Vec<u8>, child: Vec<u8>) {
+    let children = u32::from_le_bytes(dt[4..8].try_into().unwrap()) + 1;
+    dt[4..8].copy_from_slice(&children.to_le_bytes());
+    dt.extend(child);
+}
