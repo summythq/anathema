@@ -11535,12 +11535,36 @@ em_k1_workaround_lv(struct em_hw *hw)
 	uint16_t phy_data;
 	uint32_t mac_reg;
 
-	ret_val = em_read_phy_reg(hw, BM_CS_STATUS, &phy_data);
+	/*
+	 * AnathemaEM: the HV_M_STATUS bits below are those of HV_M_STATUS
+	 * (register 26); OpenBSD reads BM_CS_STATUS (register 17), which on
+	 * the 82579 is the EMI data port, so the test never saw the link.
+	 */
+	ret_val = em_read_phy_reg(hw, HV_M_STATUS, &phy_data);
 	if (ret_val)
 		return ret_val;
 
 	if ((phy_data & (HV_M_STATUS_LINK_UP | HV_M_STATUS_AUTONEG_COMPLETE))
 	    == (HV_M_STATUS_LINK_UP | HV_M_STATUS_AUTONEG_COMPLETE)) {
+		/*
+		 * AnathemaEM: the 82579 drops packets with K1 enabled at
+		 * 1000 and 100 Mbit/s, so K1 goes off there (a hardware
+		 * erratum, as Intel's Linux driver e1000e handles it in
+		 * e1000_k1_workaround_lv; OpenBSD leaves K1 on).
+		 */
+		if (phy_data & (HV_M_STATUS_SPEED_1000 |
+		    HV_M_STATUS_SPEED_100)) {
+			uint16_t pm_phy_reg;
+
+			ret_val = em_read_phy_reg(hw, HV_PM_CTRL, &pm_phy_reg);
+			if (ret_val)
+				return ret_val;
+			pm_phy_reg &= ~HV_PM_CTRL_K1_ENABLE;
+			ret_val = em_write_phy_reg(hw, HV_PM_CTRL, pm_phy_reg);
+			if (ret_val)
+				return ret_val;
+		}
+
 		mac_reg = E1000_READ_REG(hw, FEXTNVM4);
 		mac_reg &= ~E1000_FEXTNVM4_BEACON_DURATION_MASK;
 

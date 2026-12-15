@@ -3784,6 +3784,7 @@ union ich8_hws_flash_regacc {
 #define HV_M_STATUS_AUTONEG_COMPLETE      0x1000
 #define HV_M_STATUS_SPEED_MASK            0x0300
 #define HV_M_STATUS_SPEED_1000            0x0200
+#define HV_M_STATUS_SPEED_100             0x0100 /* AnathemaEM: for em_k1_workaround_lv */
 #define HV_M_STATUS_LINK_UP               0x0040
 
 /* Inband Control */
