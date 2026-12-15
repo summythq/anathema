@@ -11349,7 +11349,22 @@ em_hv_phy_workarounds_ich8lan(struct em_hw *hw)
 		 * writing 0x3140 to the control register.
 		 */
 		if (hw->phy_revision < 2) {
-			em_phy_reset(hw);
+			/*
+			 * AnathemaEM: the soft reset itself, as em_phy_reset
+			 * does it for this PHY. em_phy_reset ends by calling
+			 * this function again on em_pchlan, so on an 82578
+			 * of revision 1 the two called each other until the
+			 * kernel stack ran out (a double fault on the model).
+			 */
+			ret_val = em_read_phy_reg(hw, PHY_CTRL, &phy_data);
+			if (ret_val)
+				goto out;
+			ret_val = em_write_phy_reg(hw, PHY_CTRL,
+			    phy_data | MII_CR_RESET);
+			if (ret_val)
+				goto out;
+			usec_delay(1);
+			msec_delay(10);
 			ret_val = em_write_phy_reg(hw, PHY_CTRL, 0x3140);
 		}
 	}
