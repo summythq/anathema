@@ -7,6 +7,7 @@
 #             Library/Anathema/install.json        what this image is (the dashboard reads it, the updater rewrites it)
 #             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 0773)
 #             Library/Logs/Anathema/
+#             Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
 #   81-install-host.sh unpacks it after the overlay and signed tars. Without COMPANION_APP the step only warns, so a
 #   build without a Mac-built app still works (no companion in that image).
 # Version facts: SYSTEM_VERSION (default 0.1.0) names the whole system and is what system-vX.Y.Z releases compare to;
@@ -72,6 +73,26 @@ for d in ('Applications', 'Library', 'Library/Anathema', 'Library/Anathema/Updat
 entry('Library/Anathema/Updates/requests', tarfile.DIRTYPE, 0o773, gid=80)
 info = {"format": 1, "system": system, "build": build, "built": time.strftime('%Y-%m-%d', time.gmtime(now)),
         "components": {"loader": loader, "kexts": system, "kernel": kernel}, "previous": None, "updated": None}
+# The root helper is preinstalled as a plain launch daemon: SMAppService needs a valid code signature and our translated
+# app has none (register() fails with -67056), and the image is trusted to ship its own daemon. The app sees this file
+# and skips registering. launchd starts the helper whenever a request lands in the spool, and once at boot.
+daemon = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>net.summyt.anathema.updater</string>
+  <key>ProgramArguments</key>
+  <array><string>/Applications/Anathema.app/Contents/MacOS/anathema-update-helper</string></array>
+  <key>QueueDirectories</key>
+  <array><string>/Library/Anathema/Updates/requests</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardErrorPath</key><string>/Library/Logs/Anathema/updater.err</string>
+  <key>StandardOutPath</key><string>/Library/Logs/Anathema/updater.log</string>
+</dict>
+</plist>
+"""
+entry('Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
+entry('Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
 entry('Library/Anathema/install.json', tarfile.REGTYPE, 0o644, data=(json.dumps(info, indent=2) + '\n').encode())
 for base, dirs, files in os.walk(app):
     dirs.sort()
