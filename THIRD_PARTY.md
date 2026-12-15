@@ -262,6 +262,16 @@ advertising materials mentioning features or use of this software:
 `mii_physubr.c` is 2-clause BSD (Copyright (c) 1998, 1999, 2000 The NetBSD Foundation, Inc.). The full texts and
 disclaimers are in each file.
 
+## OpenBSD aq(4) (AnathemaAQ, Aquantia Atlantic Ethernet)
+
+From OpenBSD src, `sys/dev/pci/if_aq_pci.c` revision 1.42 (see `tools/m27/kext/AnathemaAQ/README.md`), the file's
+header and its three licence notices kept in both files: ISC (Jonathan Matthew, Mike Larkin), BSD-3-Clause (aQuantia
+Corporation) and BSD-2-Clause (Ryo Shimizu; from NetBSD `if_aq.c` 1.27).
+
+- `tools/m27/kext/AnathemaAQ/aq_regs.h`: the AQ1 register and descriptor definitions, unchanged.
+- `tools/m27/kext/AnathemaAQ/AnathemaAQ.cpp`: firmware reboot, MAC reset, firmware mailbox, hardware init, filter,
+  ring, interrupt and link routines ported from the same file.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
