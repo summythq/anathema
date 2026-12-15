@@ -310,13 +310,14 @@ esac
 
 # M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh): Anathema's own laptop drivers. PS/2 keyboard and
 # touchpad (kext/AnathemaPS2), ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform) and HID
-# over I2C touchpads (kext/AnathemaI2CHID). Each stays unloaded, or finds nothing to do, without the hardware.
+# over I2C touchpads (kext/AnathemaI2CHID), with the AMD GPIO controller their interrupt comes through on AMD laptops
+# (kext/AnathemaAMDGPIO). Each stays unloaded, or finds nothing to do, without the hardware.
 # Boot-arg anacpi_events=1 gives them the firmware's ACPI events (Notify()); without it they poll.
 LAPTOP_ROOTS=; LAPTOP_ARGS=
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
-  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
-  LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid"; LAPTOP_ARGS=" anacpi_events=1"
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
+  LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"; LAPTOP_ARGS=" anacpi_events=1"
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)

@@ -174,7 +174,7 @@ esac
 LAPTOP_ARGS=
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   LAPTOP_ARGS=" anacpi_events=1"
-  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do
     [ -d "$M27T/kext/$k" ] || continue
     log "$k"
     rm -rf "$S/${k}_src"
