@@ -1,0 +1,68 @@
+  thrower returns
+  ~thrower
+  middle returns
+  ~middle
+0: live=0
+  ~thrower
+  ~middle
+caught int 42
+1: live=0
+  ~thrower
+  ~middle
+caught std::exception: boom
+2: live=0
+  ~thrower
+  ~middle
+caught std::string: a string
+3: live=0
+  ~thrower
+  ~middle
+catch-all, rethrowing
+caught again 42
+4: live=0
+  ~thrower
+  ~middle
+caught TestException: number 7
+finally
+5: live=0
+  ~thrower
+  ~middle
+caught NSRangeException
+6: live=0
+  block 0
+  ~block
+  block 1
+  ~thrower
+  ~middle
+  ~block
+caught through Foundation: boom
+7: live=0
+  ~thrower
+  ~middle
+  inner finally
+caught id through Foundation: TestException
+8: live=0
+  ~thrower
+registers: 185
+9: live=0
+  ~thrower
+registers, dwarf frame: 185
+10: live=0
+  ~thrower
+  ~middle
+  ~thrower
+  nested caught 42
+caught after nested: boom
+11: live=0
+  ~thrower
+  ~middle
+caught rethrown exception_ptr: boom
+12: live=0
+  ~thrower
+  ~middle
+caught out of @synchronized: TestException
+lock is free
+13: live=0
+loop sum 250500
+14: live=0
+end

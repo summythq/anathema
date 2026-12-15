@@ -384,6 +384,8 @@ impl<'a> Lifter<'a> {
     fn live_addrs(&self, u: &Unit) -> std::collections::HashSet<u64> {
         let ins_at = |x: &u64| self.p.insns.get(x);
         let mut work: Vec<u64> = u.entries.clone();
+        // landing pads are reached from the checks after calls (eh_check)
+        work.extend(u.labels.iter().copied().filter(|a| self.p.eh.pads.contains(a)));
         let unresolved = u.addrs.iter().any(|x| matches!(ins_at(x), Some((_, Insn::Br { .. }))) && !self.p.resolved.contains_key(x));
         if unresolved {
             let pads: Vec<u64> =
@@ -460,7 +462,7 @@ impl<'a> Lifter<'a> {
         // Never sret: operator new/delete, the TLV resolver, strlen (Finder false positives where x8
         // was set for some other consumer).
         let n = name.as_str();
-        if ["__Zdl", "__Zda", "__Znw", "__Zna"].iter().any(|p| n.starts_with(p)) || n == "__tlv_bootstrap" || n == "_strlen" {
+        if ["__Zdl", "__Zda", "__Znw", "__Zna"].iter().any(|p| n.starts_with(p)) || n == "__tlv_bootstrap" || n == "_strlen" || n == "__Unwind_Resume" {
             return false;
         }
         let cxx = n.starts_with("__Z");
@@ -540,8 +542,29 @@ impl<'a> Lifter<'a> {
     }
 
     fn import_call(&mut self, i: usize) -> String {
+        // The end of a cleanup: the exception goes on to the next frame. Lifted frames unwind by returning
+        // (rt/aot_eh.c), so park it again; the check after the call that got here does the rest.
+        if self.m.imports[i].name == "__Unwind_Resume" {
+            return "CEXC(c) = c->x[0];".into();
+        }
         self.used_imports.insert(i);
         format!("B_{i}(c);")
+    }
+
+    /// What follows every call. An exception that reached lifted code is parked in CEXC(c), and the frames
+    /// between it and its handler return one by one: the runtime either finds a landing pad for this call
+    /// site (x0/x1 hold the exception and the selector, CEXC(c) is clear again) or pops the arm frame.
+    fn eh_check(&self, u: usize, pc: u64) -> String {
+        let s = self.p.eh.site(pc);
+        let key = s.key.wrapping_sub(self.m.base);
+        match s.pad {
+            Some(lp) if self.p.unit_of.get(&lp) == Some(&u) => {
+                format!(" if (EXC) {{ if (aot_eh_unwind(c, 0x{key:x})) goto L_{lp:x}; return; }}")
+            }
+            // bit 0: this site has nothing to land on. For a range with one unwind rule the key is the
+            // range start, so the compiler can share the block between the calls of a function.
+            _ => format!(" if (EXC) {{ aot_eh_unwind(c, 0x{key:x} | 1); return; }}"),
+        }
     }
 
     pub fn lift_insn(&mut self, u: usize, pc: u64, word: u32, ins: &Insn) -> String {
@@ -883,7 +906,7 @@ impl<'a> Lifter<'a> {
                     Some(i) if self.sret_call(u, pc, i) => SRET_SHIFT,
                     _ => "",
                 };
-                format!("{shift}c->x[30] = {}; {}", self.img(pc + 4), self.call_to(t, pc))
+                format!("{shift}c->x[30] = {}; {}{}", self.img(pc + 4), self.call_to(t, pc), self.eh_check(u, pc))
             }
             Bcond { cond: cc, off } => {
                 let t = (pc as i64 + off) as u64;
@@ -920,7 +943,7 @@ impl<'a> Lifter<'a> {
                     _ if self.sret_indirect(u, pc) => format!("aot_icall_sret(c, t);"),
                     _ => format!("aot_icall(c, t);"),
                 };
-                format!("u64 t = {}; c->x[30] = {}; {}{call}{}", x(rn), self.img(pc + 4), self.fsave(), self.fload())
+                format!("u64 t = {}; c->x[30] = {}; {}{call}{}{}", x(rn), self.img(pc + 4), self.fsave(), self.fload(), self.eh_check(u, pc))
             }
             Ret { .. } => format!("{}return;", self.fsave()),
             Eret => self.unsup(pc, word, "eret"),
@@ -1735,6 +1758,7 @@ mod commpage_tests {
             resolved: Default::default(),
             tiny: vec![],
             data: vec![],
+            eh: Default::default(),
         }
     }
     fn at(words: &[u32], labels: &[u64], k: usize) -> Option<String> {
@@ -1780,5 +1804,106 @@ mod commpage_tests {
         assert_eq!(at(&[orr(8), movk(8, 0xc030), ldr(19, 8, 0xd4)], &[], 1), None);
         // a later load that replaces x8 ends the check
         assert_eq!(at(&[orr(8), movk(8, 0xc030), ldr(8, 8, 0), ldr(19, 8, 0xd4)], &[], 1).as_deref(), Some("0x7fffffe0002cull"));
+    }
+}
+
+#[cfg(test)]
+mod eh_tests {
+    use super::*;
+    use crate::decode::decode;
+    use crate::macho::Import;
+
+    const BASE: u64 = 0x1_0000_0000;
+
+    fn macho() -> Macho {
+        Macho {
+            data: vec![],
+            ncmds: 0,
+            flags: 0,
+            filetype: 2,
+            cpusubtype: 0,
+            segs: vec![],
+            cmds: vec![],
+            entryoff: None,
+            func_starts: vec![],
+            data_in_code: vec![],
+            imports: ["_puts", "__Unwind_Resume"].iter().map(|n| Import { name: n.to_string(), lib_ordinal: 1, weak: false }).collect(),
+            fixups: Default::default(),
+            syms: vec![],
+            indirect: vec![],
+            undef_names: vec![],
+            exports_trie: None,
+            base: BASE,
+        }
+    }
+
+    /// 0x1000: bl 0x1010; 0x1004: bl 0x1010; 0x1008: ret; 0x100c: nop (a landing pad); 0x1010: ret (the callee).
+    /// The first call is in a call-site range whose landing pad is 0x100c; `enc` is the unwind encoding.
+    fn prog(enc: u32) -> Program {
+        let words = [0x9400_0004u32, 0x9400_0003, 0xd65f_03c0, 0xd503_201f, 0xd65f_03c0];
+        let a = |k: u64| BASE + 0x1000 + 4 * k;
+        let mut eh = crate::eh::EhInfo::default();
+        eh.ranges.insert(a(0), (enc, BASE + 0x3000));
+        eh.end = a(4);
+        eh.sites.insert(a(0), (a(1), a(3)));
+        eh.pads.insert(a(3));
+        Program {
+            insns: words.iter().enumerate().map(|(k, &w)| (a(k as u64), (w, decode(w)))).collect(),
+            code: vec![],
+            starts: Default::default(),
+            units: vec![
+                Unit { id: 0, addrs: (0..4).map(a).collect(), entries: vec![a(0)], labels: [a(0), a(3)].into_iter().collect() },
+                Unit { id: 1, addrs: vec![a(4)], entries: vec![a(4)], labels: [a(4)].into_iter().collect() },
+            ],
+            entry_of: [(a(0), (0, 0)), (a(4), (1, 0))].into_iter().collect(),
+            unit_of: (0..5).map(|k| (a(k), if k == 4 { 1 } else { 0 })).collect(),
+            resolved: Default::default(),
+            tiny: vec![],
+            data: vec![],
+            eh,
+        }
+    }
+
+    fn lift(p: &Program, m: &Macho, k: u64) -> String {
+        let pc = BASE + 0x1000 + 4 * k;
+        let (w, ins) = p.insns[&pc];
+        Lifter::new(m, p).lift_insn(0, pc, w, &ins)
+    }
+
+    #[test]
+    fn every_call_checks_for_a_parked_exception() {
+        let m = macho();
+        let p = prog(0x5400_0001); // frame-based, with an LSDA
+        // in a call-site range with a landing pad: land there if the runtime says so, else return
+        assert_eq!(
+            lift(&p, &m, 0),
+            "c->x[30] = IMG(0x1004); U_100001010(c, 0); if (EXC) { if (aot_eh_unwind(c, 0x1000)) goto L_10000100c; return; }"
+        );
+        // no pad: pop the frame by the range's rule (bit 0), named by the range start
+        assert_eq!(lift(&p, &m, 1), "c->x[30] = IMG(0x1008); U_100001010(c, 0); if (EXC) { aot_eh_unwind(c, 0x1000 | 1); return; }");
+        // a DWARF rule depends on the pc, so the call names itself
+        let p = prog(0x0300_0040);
+        assert_eq!(lift(&p, &m, 1), "c->x[30] = IMG(0x1008); U_100001010(c, 0); if (EXC) { aot_eh_unwind(c, 0x1004 | 1); return; }");
+    }
+
+    #[test]
+    fn landing_pads_are_live() {
+        let m = macho();
+        let p = prog(0x5400_0001);
+        let l = Lifter::new(&m, &p);
+        let live = l.live_addrs(&p.units[0]);
+        // 0x100c follows a ret and nothing branches to it: only the check after the first call reaches it
+        assert!(live.contains(&(BASE + 0x100c)));
+    }
+
+    #[test]
+    fn unwind_resume_parks_the_exception() {
+        let m = macho();
+        let p = prog(0x5400_0001);
+        let mut l = Lifter::new(&m, &p);
+        assert_eq!(l.import_call(0), "B_0(c);");
+        assert_eq!(l.import_call(1), "CEXC(c) = c->x[0];");
+        // no bridge is generated for it
+        assert_eq!(l.used_imports.iter().copied().collect::<Vec<_>>(), [0]);
     }
 }

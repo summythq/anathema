@@ -39,6 +39,8 @@ pub struct Program {
     /// data inside code sections (jump tables, data-in-code): read at run time, so the
     /// linker must not reuse those bytes as trampoline slots
     pub data: Vec<(u64, u64)>,
+    /// the binary's exception tables: call sites and their landing pads
+    pub eh: crate::eh::EhInfo,
 }
 
 fn is_code_sect(flags: u32) -> bool {
@@ -89,6 +91,7 @@ impl Program {
             resolved: HashMap::new(),
             tiny: vec![],
             data: dic.iter().map(|&(a, l)| (a, a + l)).collect(),
+            eh: crate::eh::EhInfo::parse(m),
         };
         // Function starts.
         let mut starts: BTreeSet<u64> = BTreeSet::new();
@@ -239,6 +242,15 @@ impl Program {
                 unions.push((ri, ri + 1));
             }
         }
+        // A landing pad is entered from its call site by a goto (see lift.rs eh_check), and nothing else
+        // may branch to it: keep both in one unit.
+        for (&site, &(_, pad)) in &self.eh.sites {
+            if let (Some(a), Some(b)) = (range_of(site), range_of(pad)) {
+                if a != b && self.insns.contains_key(&pad) {
+                    unions.push((a, b));
+                }
+            }
+        }
         for (a, b) in unions {
             let ra = find(&mut parent, a);
             let rb = find(&mut parent, b);
@@ -275,9 +287,16 @@ impl Program {
             }
             self.units.push(Unit { id, addrs, entries, labels: BTreeSet::new() });
         }
-        // labels: branch targets inside the unit, entries, table targets
+        // labels: branch targets inside the unit, entries, table targets, landing pads
+        let mut pads: HashMap<usize, Vec<u64>> = HashMap::new();
+        for &p in &self.eh.pads {
+            if let Some(&u) = self.unit_of.get(&p) {
+                pads.entry(u).or_default().push(p);
+            }
+        }
         for u in 0..self.units.len() {
             let mut labels: BTreeSet<u64> = self.units[u].entries.iter().copied().collect();
+            labels.extend(pads.remove(&u).unwrap_or_default());
             for &a in &self.units[u].addrs {
                 let (_, ins) = &self.insns[&a];
                 if let Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } = *ins {

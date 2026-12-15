@@ -24,7 +24,8 @@ typedef struct aty {
     u8 sgn;   /* signed int */
     u16 size, align;
     u8 nleaf;
-    u8 bad;   /* could not be classified (opaque struct, union with floats...) */
+    u8 bad;   /* bit 0: could not be classified (opaque struct, union with floats...); bit 1: more than MAXLEAF
+               * members, which only matters while the type is small enough to travel in registers */
     leaf l[MAXLEAF];
 } aty;
 
@@ -54,13 +55,15 @@ static const char *skip_digits(const char *p) {
 
 static void add_leaf(aty *t, u16 off, u8 kind, u8 size) {
     if (t->nleaf >= MAXLEAF) {
-        t->bad = 1;
+        t->bad |= 2;
         return;
     }
     t->l[t->nleaf++] = (leaf){off, kind, size};
 }
 
 static const char *parse_type(const char *p, aty *t);
+
+static int ty_unusable(const aty *t) { return (t->bad & 1) || ((t->bad & 2) && t->size <= 16); }
 
 /* parse one type and append its leaves to `into` at offset `base`. */
 static const char *parse_into(const char *p, aty *into, u16 *off) {
@@ -72,8 +75,7 @@ static const char *parse_into(const char *p, aty *into, u16 *off) {
     }
     u16 a = t.align ? t.align : 1;
     *off = (u16)((*off + a - 1) & ~(a - 1));
-    if (t.bad)
-        into->bad = 1;
+    into->bad |= t.bad;
     if (t.kind == K_STRUCT)
         for (int i = 0; i < t.nleaf; i++)
             add_leaf(into, *off + t.l[i].off, t.l[i].kind, t.l[i].size);
@@ -126,7 +128,8 @@ static const char *parse_type(const char *p, aty *t) {
         if (*p == ']') p++;
         t->kind = K_STRUCT;
         t->align = el.align ? el.align : 1;
-        if (el.bad || el.kind == K_VOID) t->bad = 1;
+        t->bad |= el.bad;
+        if (el.kind == K_VOID) t->bad |= 1;
         for (int i = 0; i < n; i++) {
             if (el.kind == K_STRUCT)
                 for (int k = 0; k < el.nleaf; k++)
@@ -193,8 +196,10 @@ static int parse_sig(const char *enc, asig *s) {
         if (a->kind == K_VOID) return -1;
         s->nargs++;
     }
-    if (s->ret.bad) return -1;
-    for (int i = 0; i < s->nargs; i++) if (s->args[i].bad) return -1;
+    /* a struct over 16 bytes goes in memory on both sides, whatever its members are (SIUserCtxCreate's 1104-byte
+     * argument has 138): only its size and alignment are used, so too many members is no fault there */
+    if (ty_unusable(&s->ret)) return -1;
+    for (int i = 0; i < s->nargs; i++) if (ty_unusable(&s->args[i])) return -1;
     return 0;
 }
 
@@ -393,6 +398,7 @@ typedef struct xcur {
     int gp, fp;
     u64 *stk;
     int nstk;
+    int cap; /* words in stk when writing; 0 = not checked (the read side walks the caller's frame) */
 } xcur;
 
 static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
@@ -415,6 +421,7 @@ static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
     }
     /* stack, 8-byte slots (16-aligned types would need padding; rare) */
     int words = (t->size + 7) / 8;
+    if (x->cap && x->nstk + words + 1 > x->cap) { aot_err("m27aot: typed call stack arguments overflow\n"); abort(); }
     if (t->align > 8 && (x->nstk & 1)) x->stk[x->nstk++] = 0;
     for (int i = 0; i < words; i++) {
         u64 w = 0;
@@ -469,8 +476,9 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     }
     xframe f;
     memset(&f, 0, sizeof f);
-    u64 stk[64];
-    xcur x = {0, 0, stk, 0};
+    /* SIUserCtxCreate passes a 1104-byte struct by value: 147 stack words with its other arguments */
+    u64 stk[512];
+    xcur x = {0, 0, stk, 0, 512};
     u8 retbuf[512] __attribute__((aligned(16)));
     int mem = ret_in_memory(&s->ret);
     if (mem) {
@@ -487,7 +495,12 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     f.r12 = c->x[21];
     f.r13 = c->x[20];
     f.r14 = c->x[22];
+    f.erec = c->erec;
     aot_xcall(&f);
+    if (__builtin_expect(f.exc != 0, 0)) {
+        CEXC(c) = f.exc;
+        return;
+    }
     if (s->ret.kind == K_VOID) return;
     if (!mem) {
         u8 cls[2];
@@ -595,7 +608,12 @@ static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
     f.stack = stk;
     f.target = target;
     f.rax = (u64)fp;
+    f.erec = c->erec;
     aot_xcall(&f);
+    if (__builtin_expect(f.exc != 0, 0)) {
+        CEXC(c) = f.exc;
+        return;
+    }
     c->x[0] = f.orax;
     c->x[1] = f.ordx;
     c->v[0] = f.oxmm[0];
@@ -977,14 +995,22 @@ void aot_enter_typed_c(eframe *f) {
     c->x[22] = f->r14;
     c->sp = sp;
     c->x[30] = 0;
+    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp};
+    c->erec = &er;
     te->fn(c, (u32)te->entry);
+    c->erec = er.prev;
+    /* an exception that no lifted frame took goes on in the x86 caller: aot_enter_typed resumes it */
+    f->exc = CEXC(c);
+    CEXC(c) = 0;
     memset(f->oxmm, 0, sizeof f->oxmm);
     f->orax = c->x[0];
     f->ordx = c->x[1];
     f->or12 = c->x[21];
     f->or13 = c->x[20];
     f->or14 = c->x[22];
-    if (mem) {
+    if (f->exc) {
+        /* nothing was returned */
+    } else if (mem) {
         u8 fk;
         if (hfa(&s->ret, &fk)) arm_get_ret(c, &s->ret, (u8 *)sret, 0); /* HFA > 16 bytes: v0..v3 on arm, memory on x86 */
         f->orax = sret;

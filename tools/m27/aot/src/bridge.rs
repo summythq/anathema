@@ -173,6 +173,23 @@ const CSIGS: &[(&str, &str)] = &[
     ("MSVBundleIDForAuditToken", "@K"), ("NEUIDForAuditToken", "IK"), ("CP_GetPathForAuditToken", "@K"),
     // returns the 32-byte token: through x8 on arm64, a hidden rdi on x86_64 (as T and M above)
     ("SIUserCtxGetAuditToken", "K^v"),
+    // Private SpotlightIndex SPI (no header). Both take a 24-byte struct by value in the middle of their arguments:
+    // a pointer in a register on arm64 (mds: x6 for SIOpenIndex, x5 for SICreateNewIndex), a copy at 0x10(%rbp)
+    // on x86_64, with the arguments after it at 0x28, 0x30 and 0x38(%rbp) (27.3's x86_64 bodies read those).
+    // Passed as a pointer, mds died in _SIOpenIndex on a word of the caller's frame taken for one.
+    ("SIOpenIndex", "i^v^v^v^v^v^v{sidx=QQQ}^v^v^v"), ("SICreateNewIndex", "i^v^v^v^v^v{sidx=QQQ}^v^v^v"),
+    // SIUserCtxCreate(a, b, <1104-byte struct>, audit token, c, d, e, f, g, h, i, <byte>, j): mds passes the two
+    // structs by reference in x2 and x3; 27.3's x86_64 body reads them at 0x10(%rbp) and 0x460(%rbp) and the last
+    // five arguments from 0x480(%rbp) on. As pointers, mds died in objc_retain on a word of the token.
+    ("SIUserCtxCreate", "^v^v^v{sictx=[138Q]}K^v^v^v^v^v^v^vC^v"),
+    // MetadataUtilities' plist object (24 bytes: buffer, a second word, offset and type) by value. arm64 passes
+    // its address in a register and returns one through x8; x86_64 reads a copy at 0x10(%rbp) (type byte at
+    // 0x24(%rbp)) and returns through a hidden rdi. The names are mds's imports: Metadata.framework re-exports
+    // each as MetadataUtilities' _MDPlist... . As pointers, mds died in _MDPlistDataGetBytePtr.
+    ("MDPlistGetRootPlistObject", "{mdpo=QQQ}^v"), ("MDPlistArrayGetCount", "Q{mdpo=QQQ}"),
+    ("MDPlistArrayGetPlistObjectAtIndex", "{mdpo=QQQ}{mdpo=QQQ}q"), ("MDPlistDataGetBytePtr", "^v{mdpo=QQQ}^Q"),
+    ("MDPlistDictionaryGetPlistObjectForKey", "B{mdpo=QQQ}^vQ^v"), ("MDPlistGetPlistObjectType", "i{mdpo=QQQ}"),
+    ("MDPlistNumberGetIntValue", "q{mdpo=QQQ}"),
     // Swift explodes a uuid_t tuple into 16 UInt8 arguments: arm64 puts 8 in x0..x7 and packs the
     // other 8 into consecutive stack bytes, x86_64 gives 6 registers and 8-byte stack slots.
     // The 16-byte result is indirect: '>' passes arm x8 as the x86 swiftcc result register rax.
@@ -541,6 +558,13 @@ pub fn classify(name: &str) -> Kind {
     }
     if let Ok(i) = TAKES_VA_LIST.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::TakesVaList(TAKES_VA_LIST[i].1);
+    }
+    // the SDK's other va_list takers (gen_variadics.py); only one in a register can be rewritten in place
+    if let Ok(i) = crate::variadic_db::C_TAKES_VA_LIST.binary_search_by(|e| e.0.cmp(b)) {
+        let k = crate::variadic_db::C_TAKES_VA_LIST[i].1 as usize;
+        if k < 8 {
+            return Kind::TakesVaList(k);
+        }
     }
     if let Ok(i) = crate::swiftpk_db::SWIFT_PK.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::SwiftPk(crate::swiftpk_db::SWIFT_PK[i].1);
@@ -928,6 +952,7 @@ mod va_tests {
     #[test]
     fn sorted() {
         assert!(TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(crate::variadic_db::C_TAKES_VA_LIST.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(crate::variadic_db::C_VARIADIC.windows(2).all(|w| w[0].0 < w[1].0));
     }
     #[test]
@@ -943,6 +968,11 @@ mod va_tests {
         assert!(matches!(classify("_sysmon_request_add_attributes"), Kind::VaInt(1)));
         // va_list consumers named with a leading underscore (launchd: __simple_vsnprintf(buf, n, fmt, ap))
         assert!(matches!(classify("__simple_vsnprintf"), Kind::TakesVaList(3)));
+        // from the SDK headers: dscl passes its own va_list to DirectoryService
+        assert!(matches!(classify("_dsBuildListFromStringsAllocV"), Kind::TakesVaList(3)));
+        assert!(matches!(classify("_xpc_string_create_with_format_and_arguments"), Kind::TakesVaList(1)));
+        // a va_list on the stack (vAEBuildAppleEvent's 11th argument) is not rewritten
+        assert!(!matches!(classify("_vAEBuildAppleEvent"), Kind::TakesVaList(_)));
         assert!(matches!(classify("__simple_vesprintf"), Kind::TakesVaList(3)));
         assert!(matches!(classify("__simple_vsprintf"), Kind::TakesVaList(2)));
         assert!(matches!(classify("__simple_vdprintf"), Kind::TakesVaList(2)));
