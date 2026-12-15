@@ -137,14 +137,16 @@ internal class Bridge
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var client) || client != child.Id)
                 throw new CoreFailure("failed", "The writer could not be identified. Nothing was sent.");
             onApproved?.Invoke();
-            await using var writer = new StreamWriter(pipe,Utf8,4096,leaveOpen:true) { AutoFlush = true, NewLine = "\n" };
             using var reader = new StreamReader(pipe,Utf8,false,4096,leaveOpen:true);
             var request = JsonSerializer.Serialize(new {
                 number=selected.Number, fingerprint=selected.Fingerprint, typed, backup, size=image.Size, digest=image.Digest,
                 allow_fixed=allowFixed
             });
             var phase = new Phase();
-            await writer.WriteLineAsync(request);
+            // Send the one request line straight to the pipe. A StreamWriter would flush again when disposed,
+            // after the writer has exited and closed its end, and turn a verified write into "Pipe is broken".
+            await pipe.WriteAsync(Utf8.GetBytes(request + "\n"));
+            await pipe.FlushAsync();
             // Never cancel the elevated worker, including if the progress channel drops.
             try {
                 while (await reader.ReadLineAsync() is { } line) phase.Read(line,progress);
