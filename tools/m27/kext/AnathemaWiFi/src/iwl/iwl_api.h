@@ -99,6 +99,8 @@
 #define CSR_MSIX_IVAR(c)                (0x2890 + (c))
 #define MSIX_NON_AUTO_CLEAR_CAUSE       IWL_BIT(7)
 #define MSIX_FH_INT_CAUSES_Q0           IWL_BIT(0)
+#define MSIX_FH_INT_CAUSES_FH_ERR       IWL_BIT(21)
+#define MSIX_HW_INT_CAUSES_REG_CT_KILL  IWL_BIT(6)
 #define MSIX_HW_INT_CAUSES_REG_ALIVE    IWL_BIT(0)
 #define MSIX_HW_INT_CAUSES_REG_RF_KILL  IWL_BIT(7)
 #define MSIX_HW_INT_CAUSES_REG_SW_ERR   IWL_BIT(25)
@@ -244,9 +246,16 @@ struct iwl_cmd_header_wide {
 #define REPLY_BEACON_FILTERING_CMD      0xd2
 #define MCAST_FILTER_CMD                0xd0
 #define MCC_UPDATE_CMD                  0xc8
+#define MCC_CHUB_UPDATE_CMD             0xc9    /* notification: the firmware found out the country */
+#define TEMP_REPORTING_THRESHOLDS_CMD   0x04    /* PHY_OPS_GROUP */
+#define CT_KILL_NOTIFICATION            0xfe    /* PHY_OPS_GROUP */
+#define CHANNEL_SWITCH_START_NOTIF      0xff    /* MAC_CONF_GROUP */
+#define IWL_UCODE_TLV_CAPA_CT_KILL_BY_FW 74
 /* fw/api/nvm-reg.h (GPL-2.0 OR BSD-3-Clause) */
 #define MCC_SOURCE_OLD_FW               0
 #define MCC_SOURCE_GET_CURRENT          0x10
+#define MCC_SOURCE_WIFI                 5       /* from the beacons around */
+#define MCC_SOURCE_MCC_API              9       /* the user or the system said so */
 #define IWL_UCODE_TLV_API_WIFI_MCC_UPDATE 9
 struct iwl_mcc_update_cmd { uint16_t mcc; uint8_t source_id, reserved; uint32_t key; uint8_t reserved2[20]; }
     __attribute__((packed));                                                                          /* VER_2 */
@@ -384,6 +393,9 @@ struct iwl_binding_cmd {
 #define MAC_FILTER_ACCEPT_GRP           IWL_BIT(2)
 #define MAC_PROT_FLG_TGG_PROTECT        IWL_BIT(3)
 #define MAC_FLG_SHORT_SLOT              IWL_BIT(4)
+#define MAC_FLG_SHORT_PREAMBLE          IWL_BIT(5)
+#define NVM_MAC_SKU_FLAGS_BAND_2_4_ENABLED IWL_BIT(0)
+#define NVM_MAC_SKU_FLAGS_BAND_5_2_ENABLED IWL_BIT(1)
 struct iwl_ac_qos {
 	uint16_t cw_min;
 	uint16_t cw_max;
@@ -458,6 +470,14 @@ struct iwl_mvm_rm_sta_cmd {
 	uint8_t sta_id;
 	uint8_t reserved[3];
 } IWL_PACKED;
+
+#define STA_FLG_DRAIN_FLOW              (1 << 12)
+/* phy.h: struct temp_report_ths_cmd; empty, it hands CT-kill and TX backoff to the firmware */
+struct iwl_temp_report_ths_cmd {
+	uint32_t num_temps;
+	uint16_t thresholds[8];
+} IWL_PACKED;
+static_assert(sizeof(struct iwl_temp_report_ths_cmd) == 20, "temp report thresholds");
 
 /* ---- fw/api/time-event.h */
 #define SESSION_PROTECT_CONF_ASSOC      0
@@ -566,6 +586,7 @@ struct iwl_tx_cmd_gen2 {
 #define RX_MPDU_ENERGY_A_OFF            32
 #define RX_MPDU_ENERGY_B_OFF            33
 #define RX_MPDU_CHANNEL_OFF             34
+#define RX_MPDU_GP2_OFF                 36      /* the device's clock when the frame came, microseconds */
 #define IWL_RX_MPDU_MFLG2_PAD           0x20
 #define IWL_RX_MPDU_STATUS_CRC_OK       IWL_BIT(0)
 #define IWL_RX_MPDU_STATUS_OVERRUN_OK   IWL_BIT(1)
@@ -576,6 +597,8 @@ struct iwl_tx_cmd_gen2 {
 /* ---- fw/api/scan.h: SCAN_REQ_UMAC version 15 (struct iwl_scan_req_umac_v17, "_VER_17 - 14") */
 #define SCAN_TWO_LMACS                  2
 #define SCAN_MAX_NUM_CHANS_V3           67
+#define IWL_SCAN_MAX_OUT_OF_TIME        120     /* TU off the access point's channel at a time, and back on it */
+#define IWL_SCAN_SUSPEND_TIME           120
 #define PROBE_OPTION_MAX                20
 #define SCAN_SHORT_SSID_MAX_SIZE        8
 #define SCAN_BSSID_MAX_SIZE             16

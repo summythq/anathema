@@ -98,7 +98,13 @@ Known limits:
   generation machines need the newer transport; 7000/8000/9000 cards the older one.
 - Legacy rates only (11a/b/g, at most 54 Mb/s): the association carries no HT/VHT/HE capabilities.
 - WPA2-PSK (CCMP) and open only: no WPA3/SAE, 802.1X, TKIP or PMF. No power save, no background scanning, roaming
-  only after link loss.
+  only after link loss. An access point that moves to another channel of the same band is followed; to the other band,
+  the link is dropped and joined again.
+- The country comes from `anxwifi_country=XX`, `sysctl net.anxwifi.country` (AnathemaWiFi) or macOS (AnxWiFi80211), or from
+  what the firmware finds out. Without one the card keeps to its own world settings; the drivers never guess one. A
+  laptop's own transmit power tables (SAR) are not read, on purpose.
+- After a firmware error or a hang both drivers start the card again, five tries in a row. With the machine's radio
+  switch off they wait for it; a card that reports a critical temperature rests for a minute.
 - A WPA2 password **saved** in the keychain (`networksetup -addpreferredwirelessnetworkatindex`, or rejoin after
   reboot) is refused to airportd with -25308: the keychain item trusts Apple-signed airportd, and ours is
   recompiled and ad-hoc signed. A password typed in System Settings works. To test the driver's join path with a
