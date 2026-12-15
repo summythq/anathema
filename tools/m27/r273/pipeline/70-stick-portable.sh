@@ -306,6 +306,11 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
   com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT $ACPI_ROOTS $NET_ROOTS $LAPTOP_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+# a symbol of one of our own kexts that nothing defines is a call to address 0 at run time (seen: a C header without
+# extern "C" for a C++ caller), and kcbuild only lists it: stop here (Apple's AMFI entries are expected)
+if grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q "\['net\.summyt\."; then
+  grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep "net\.summyt\." >&2; die "unresolved symbols in our kexts (log: $S/kcbuild.log)"
+fi
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())
