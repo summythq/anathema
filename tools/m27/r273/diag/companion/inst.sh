@@ -15,6 +15,10 @@ while [ ! -d "$MP/." ] && [ $i -lt 30 ]; do /usr/sbin/diskutil mount M27 2>&1; /
 /bin/dd if="$R" bs=1m skip=1 count=@LEN@ 2>/dev/null | /usr/bin/tar -xpf - -C "$MP" 2>&1 | /usr/bin/tail -5
 /usr/sbin/chown root:wheel "$MP/Library/LaunchDaemons/com.anathema.comptest.plist" "$MP/usr/local/bin/comptest.sh"
 /bin/chmod 644 "$MP/Library/LaunchDaemons/com.anathema.comptest.plist"; /bin/chmod 755 "$MP/usr/local/bin/comptest.sh"
+# crash reports on (the base image turned the reporters off; PR #123 keeps them on for every image)
+for f in "$MP"/System/Library/LaunchDaemons/com.apple.ReportCrash.Root.plist.off "$MP"/System/Library/LaunchDaemons/com.apple.osanalytics.osanalyticshelper.plist.off "$MP"/System/Library/LaunchAgents/com.apple.ReportCrash*.plist.off; do
+	[ -f "$f" ] && /bin/mv "$f" "${f%.off}" && say "on ${f#$MP/}"
+done
 # the test feed on the QEMU host (trust still comes from the signature)
 U=$(/usr/bin/stat -f %u "$MP/Users/anathema" 2>/dev/null || echo 501)
 P="$MP/Users/anathema/Library/Preferences/net.summyt.anathema.plist"

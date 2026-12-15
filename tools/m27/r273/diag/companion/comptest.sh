@@ -11,10 +11,21 @@ while :; do
 	if [ "$u" != 0 ] && [ "$app" = 0 ] && [ $opened -lt 5 ] && /bin/ps -ax -o comm | /usr/bin/grep -q "Finder$"; then
 		[ $opened = 0 ] && { /bin/sleep 20; c "feed check: $(/usr/bin/curl -s -m 10 -o /dev/null -w '%{http_code}' http://10.0.2.2:8088/releases.json)"; }
 		# open --stderr keeps the app's stderr (m27aot faults of a uid-501 process only show up there)
-		c "open #$opened as uid $u: $(t /bin/launchctl asuser "$u" /usr/bin/open -a /Applications/Anathema.app --stdout /tmp/anathema.out --stderr /tmp/anathema.err)"
+		# in the background: open can block, and a stuck probe reports nothing
+		/bin/launchctl asuser "$u" /usr/bin/open -a /Applications/Anathema.app --stdout /tmp/anathema.out --stderr /tmp/anathema.err > /dev/console 2>&1 &
+		c "open #$opened as uid $u"
 		opened=$((opened + 1))
 	fi
-	[ -f /tmp/anathema.err ] && /usr/bin/tail -n 12 /tmp/anathema.err | while IFS= read -r l; do c "app-err $l"; done && : > /tmp/anathema.err
+	# new stderr of the app since the last round, minus dyld's harmless open() noise
+	sz=$(/usr/bin/stat -f %z /tmp/anathema.err 2>/dev/null || echo 0)
+	if [ "$sz" -gt "${seen:-0}" ]; then
+		/usr/bin/tail -c +$((${seen:-0} + 1)) /tmp/anathema.err | /usr/bin/grep -v "open() failed due to 2" | /usr/bin/head -n 40 | while IFS= read -r l; do c "app-err $l"; done
+		seen=$sz
+	fi
+	c "reports $(/bin/ls -t /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports 2>/dev/null | /usr/bin/grep -i anathema | /usr/bin/head -3 | /usr/bin/tr '\n' ' ')"
+	for r in /Users/*/Library/Logs/DiagnosticReports/Anathema*.ips /Library/Logs/DiagnosticReports/Anathema*.ips; do
+		[ -f "$r" ] && [ ! -f "$r.sent" ] && { /usr/bin/head -c 6000 "$r" | /usr/bin/tr '\n' ' ' | /usr/bin/fold -w 900 | while IFS= read -r l; do c "ips $l"; done; : > "$r.sent"; }
+	done
 	c "n=$n console=$u app=$(/bin/ps -ax -o pid=,comm= | /usr/bin/grep -c '/Anathema.app/Contents/MacOS/Anathema$') helper=$(/bin/ps -ax -o pid=,comm= | /usr/bin/grep -c anathema-update-helper)"
 	c "status $(/usr/bin/tr -d '\n' < /Library/Anathema/Updates/status.json 2>/dev/null)"
 	c "install $(/usr/bin/tr -d '\n ' < /Library/Anathema/install.json 2>/dev/null)"
