@@ -7,6 +7,9 @@ Use this guide to identify an image and decide what you can test. The [Dell repo
 
 ## Building the stick
 
+Windows users can also [build in Debian WSL and install to a dedicated partition](windows-partition.md).
+This experimental path uses the online image as a file and needs no USB or whole blank disk.
+
 The [27.3 pipeline](../tools/m27/r273/pipeline/) lives on `main`. Identify your output by its producer and partition layout before using it.
 
 | Producer | Output | What it can test |
