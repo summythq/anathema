@@ -125,7 +125,7 @@ if [ "${M27_FB:-0}" = 1 ]; then
   FB_ROOTS=net.summyt.anathema.fb; FB_ARGS=" anfb=${M27_ANFB:-3}"
 fi
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
-# driver (AX200, and the integrated AX201/AX101/AX203), built from source. Intel's firmware is embedded at build time
+# driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built from source. Intel's firmware is embedded at build time
 # and never committed: unless IWL_FW names one iwlwifi-*.ucode, drivers/wifi/fetch_firmware.py downloads the pinned
 # linux-firmware files for all those chips and Intel's licence into $WORK/fw (hashes checked); the driver picks the
 # file by chip, and the licence is copied next to the stick (Intel requires it with the firmware).

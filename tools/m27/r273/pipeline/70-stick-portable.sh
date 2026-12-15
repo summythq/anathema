@@ -202,7 +202,7 @@ if [ "${M27_NET:-0}" = 1 ]; then
 fi
 
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
-# driver (AX200, and the integrated AX201/AX101/AX203), built here with kextld. Intel's firmware is embedded at build
+# driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built here with kextld. Intel's firmware is embedded at build
 # time and never committed: unless IWL_FW names one iwlwifi-*.ucode[.zst], drivers/wifi/fetch_firmware.py downloads the
 # pinned linux-firmware files for all those chips and Intel's licence into $WORK/fw (hashes checked), so every stick
 # carries the same firmware; the driver picks the file by chip. The licence is copied next to the stick: Intel
