@@ -15,10 +15,10 @@ third-party kexts, no new Tahoe binaries.
 | # | Item | Machines | Status |
 |---|---|---|---|
 | 1 | AMD core, thread and cache counts | every Ryzen desktop and laptop | built, patches checked against the kernel file |
-| 2 | PS/2 keyboard and touchpad (`AnathemaPS2`) | nearly every laptop's keyboard, many touchpads, old desktops | built |
-| 3 | Embedded controller, battery, AC, lid (`AnathemaPlatform`) | every laptop | built |
-| 4 | I2C HID touchpad and keyboard (`AnathemaI2CHID`) | most laptop touchpads since about 2017 | built, host-tested only |
-| 5 | Backlight | every laptop | partial: firmware `_BCM` only, no slider |
+| 2 | PS/2 keyboard and touchpad (`AnathemaPS2`) | nearly every laptop's keyboard, many touchpads, old desktops | works in QEMU |
+| 3 | Embedded controller, battery, AC, lid (`AnathemaPlatform`) | every laptop | battery, AC, lid work in QEMU; embedded controller only built |
+| 4 | I2C HID touchpad and keyboard (`AnathemaI2CHID`) | most laptop touchpads since about 2017 | works in QEMU, mouse mode |
+| 5 | Backlight | every laptop | partial: `_BCM`, keys and display sleep work in QEMU; the slider does not reach the panel |
 | 6 | Sleep and wake | every laptop | not done |
 
 "Built" means it compiles and links into the kernel collection. What has booted is under "Testing".
@@ -67,16 +67,26 @@ expect high idle power and heat. A proper fix is our own P-state / CPPC driver, 
 
 ## Laptops
 
+### ACPI events
+
+With boot-arg `anacpi_events=1`, `AnathemaACPIPlatform` takes the SCI (`events.cpp`), runs the firmware's `_Lxx`/`_Exx`
+methods and passes each `Notify()` on: the device's nub sends `kIOACPIMessageDeviceNotification` with the code behind the
+argument, to its drivers' `message()` and to whoever registered for general interest. GPEs that a device's `_PRW` names
+for waking stay off, except those of the embedded controller, the lid and the buttons. `M27_LAPTOP=1` puts the boot-arg
+on the stick; without it nothing of this runs, because no real firmware's event methods have been tried yet. Not there:
+the fixed power button, embedded controller queries, GPIO interrupts. Method arguments may be packages (`_DSM` takes one).
+
 ### Keyboard and pointer
 
-- `AnathemaPS2`: polls the i8042 every 8 ms and publishes a HID keyboard (with LEDs and the three volume keys)
-  and a HID mouse (wheel when the device has one). A touchpad works in its mouse emulation: no gestures.
+- `AnathemaPS2`: publishes a HID keyboard (with LEDs and the three volume keys) and a HID mouse (wheel when the
+  device has one), on the interrupts of the firmware's `PNP0303`/`PNP0F13` nodes; without those it polls every 8 ms. A
+  touchpad works in its mouse emulation: no gestures.
 - `AnathemaI2CHID`: our own DesignWare I2C driver for Intel LPSS (PCI ids in `Info.plist`, Skylake to Meteor
-  Lake) and AMD `AMDI0010`, then HID-over-I2C for each `PNP0C50` child in the ACPI tree. Polled, because there is
-  no GPIO interrupt driver. Precision touchpads stay in mouse mode.
-- The 27.3 KDK does carry `AppleIntelLpssI2C` and `AppleIntelLpssI2CController` for x86_64. They are not used:
-  Apple ships no HID-over-I2C driver for x86 (`AppleHIDTransport` is arm64e only) and their class interface is
-  private, while the registers are public and the same core is in AMD's chipsets.
+  Lake) and AMD `AMDI0010`, then HID-over-I2C for each `PNP0C50` child in the ACPI tree. A device with an I/O APIC
+  interrupt in `_CRS` is interrupt driven, one with a GPIO interrupt is polled. A PCI controller's ACPI node is found by
+  its `_ADR` below the PCI root: our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode.
+- Both set `HIDDefaultBehavior` on their HID devices: 27's `IOHIDEventDriver` matches that property, and without it
+  reports arrive and nothing happens.
 
 Gaps: Haswell and Broadwell laptops expose LPSS I2C through ACPI (`INT33C2`, `INT3432`), not matched yet.
 Synaptics and ELAN SMBus modes are not supported. Trackpoints behind PS/2 arrive as part of the mouse stream.
@@ -84,26 +94,38 @@ Synaptics and ELAN SMBus modes are not supported. Trackpoints behind PS/2 arrive
 ### Battery, AC, lid
 
 `AnathemaPlatform` holds all of it, because the 27.3 KDK has no x86 `AppleACPIPlatform` and Apple's
-`AppleACPIEC` and `AppleACPIButtons` exist only as Tahoe binaries, which this work does not add.
+`AppleACPIEC` and `AppleACPIButtons` exist only as Tahoe binaries, which this work does not add. All of it follows
+`Notify()`. It polls without ACPI events, and on a machine with an embedded controller as well, because `_Qxx` queries
+are not handled.
 
 - `AnathemaEC` serves the embedded controller address space to the firmware's AML, so each vendor's own
-  `_BST`/`_BIX` code reads the battery. No per-model offsets.
-- `AnathemaBattery` publishes a power source of class `AppleSmartBattery`.
-- `AnathemaLid` sets `AppleClamshellState` on itself and logs changes. It does not tell the power manager: the
-  machine cannot wake yet, so closing the lid must not sleep it.
-- Embedded controller query events (`_Qxx`) are not handled: no brightness hot keys, and changes show at the
-  next poll (10 s for the battery).
+  `_BST`/`_BIX` code reads the battery. No per-model offsets. Still never run.
+- `AnathemaBattery` publishes a power source of class `AppleSmartBattery`. A battery that is taken out shows as
+  `BatteryInstalled = No` there, while powerd, `pmset` and the menu bar go on showing its last state.
+- `AnathemaLid` publishes `AppleClamshellState` on the root domain and tells its clients. With boot-arg
+  `anlid_sleep=1` it notifies the root domain itself, which then sleeps the machine when the lid closes; off by
+  default until waking up works. `kIOPMDisableClamshell` is no way to prevent that: IOGraphics turns it off again
+  for a built-in display.
 - Firmware that takes the ACPI global lock around EC access (`_GLK`) is not handled.
 
 The `AppleSmartBatteryManager` and `AppleSMC` route was not taken: it needs an emulated SMC with the battery keys.
 
 ### Backlight
 
-`AnathemaBacklight` calls the firmware's `_BCL`/`_BCM` and takes `AnathemaBrightness` (percent) through
-`IORegistryEntrySetCFProperty`. There is no menu-bar slider: that needs the framebuffer to offer
-`IODisplayParameters`, which belongs in `AnathemaFB` (the Intel graphics work), where the panel's PWM registers
-are too. Many newer laptops have no working `_BCM` without a native driver.
+`AnathemaPanel` finds the output device with `_BCL`/`_BCM` and publishes the service `backlight` that IOGraphics
+looks for; `AnathemaFB` then calls its first output on that adapter built in, and IOGraphics attaches
+`AppleBacklightDisplay` ("Built-in Display" in System Settings). `AnathemaBacklight`, its parameter handler, turns the
+display's `brightness` (0 to 1024) and `dsyp` (off, dimmed, on) into `_BCM`, and `_BQC` into `brightness`. With another
+framebuffer than AnathemaFB there is no built-in display, only `AnathemaBrightness` (percent) through
+`IORegistryEntrySetCFProperty` on `AnathemaBacklight`.
 
+- Works from the kernel side: display sleep and wake, `IODisplaySetFloatParameter`, brightness keys (`Notify` 0x86 and
+  0x87), levels the firmware sets itself.
+- **Open: 27's brightness slider moves, but the panel does not follow it.** `corebrightnessd` accepts the value and
+  logs it, and nothing changes in the registry: this userland no longer drives a display through
+  `IODisplayParameters`. A brightness key therefore moves both: the panel (here) and the slider (as a HID key).
+- A desktop board whose firmware lists such a panel too would have its monitor taken for a built-in one.
+- Many newer laptops have no working `_BCM` without a native driver; the panel's PWM registers belong in AnathemaFB.
 ### Sleep
 
 Not attempted. S3 needs every driver here and the graphics, USB, storage and network drivers to save and restore
@@ -112,7 +134,7 @@ not exist on these machines. Keep the machine awake (`pmset -a sleep 0`).
 
 ## Building
 
-`M27_LAPTOP=1 tools/m27/r273/pipeline/70-stick.sh` adds the three kexts. Off by default.
+`M27_LAPTOP=1` with `70-stick.sh` or `70-stick-portable.sh` adds the three kexts. Off by default.
 
 Host tests:
 
@@ -121,13 +143,28 @@ Host tests:
     cd tools/m27/kext/AnathemaI2CHID   && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     ANATHEMA_KERNEL=<KDK>/System/Library/Kernels/kernel cargo test -p anathema-xboot
 
-For QEMU, `AnathemaPlatform/fake_ssdt.py` writes an SSDT with a battery, AC adapter, lid and embedded controller
-(`-acpitable file=...`). q35 has a real i8042 for PS/2. QEMU has no x86 DesignWare I2C controller.
+For QEMU, Anthem's fork has models of all of it but the embedded controller (`acpi-battery`, `acpi-ac-adapter`,
+`acpi-lid`, `acpi-backlight`, `intel-lpss-i2c`, `i2c-hid-touchpad`). `AnathemaPlatform/fake_ssdt.py` writes an SSDT that
+has one (`-acpitable file=...`). q35 has an i8042 for PS/2.
 
 ## Testing
 
-Host tests and the kernel-file patch tests pass, and the three kexts link into the collection. **Nothing has been
-booted**, in QEMU or on hardware. See `HANDOFF.md` for the pending boot tests.
+Host tests and the kernel-file patch tests pass. **2026-12-15: the laptop drivers booted for the first time**, in QEMU
+(27.3, headless and desktop) on models of the hardware (`M27_LAPTOP=1`): ACPI battery, AC adapter, lid and panel (with
+`Notify()`), an Intel LPSS I2C controller (8086:9d60) with a HID-over-I2C precision touchpad, and q35's i8042. Nothing of
+this has run on a real laptop, and the embedded controller driver not at all: the models have none.
+
+- `pmset -g batt` and the menu bar follow charge, state and AC within a second or two. powerd gives a time remaining a
+  minute or two after the power source changed.
+- The PS/2 keyboard types (shift and command too), a PS/2 mouse moves the pointer. The I2C touchpad moves, clicks, taps
+  and scrolls with two fingers.
+- Raw precision touchpad reports (tried by switching the pad to precision mode) reach `IOHIDEventDriver`, which builds a
+  digitizer from them, and then nothing: no pointer, no scrolling. No driver we tried makes gestures of a standard precision touchpad.
+  QEMU's virtio multitouch device gets no input type from Apple's `AppleVirtIOInput` either. Real gestures need our own
+  gesture code in front of `IOHIDEventService`.
+- Apple's `AppleIntelLpssI2C` matches 9d60 but needs the property `acpi-path` on the PCI device. With it (a
+  test change, not kept) the driver attaches and its controller gives up on a channel number ("getChannelNumber
+  failed"). Apple ships no HID-over-I2C driver for x86 to sit on top of it either, so our own code stays.
 
 ## First real machines to try
 
