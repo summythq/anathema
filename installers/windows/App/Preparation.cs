@@ -52,9 +52,13 @@ internal sealed partial class InstallerWindow
         skipTick=skip;
         body.Children.Add(skipFramed);
         var results=Stack(0);
-        foreach (var group in found.Parts.GroupBy(p=>p)) {
+        // Rows that read the same (three HD Audio controllers, two USB hosts) become one row with a count,
+        // even when their device ids differ. Details keeps every id.
+        foreach (var group in found.Parts.GroupBy(p=>(p.Kind,p.Name,p.Status,p.Detail))) {
+            var first = group.First();
+            var part = first with { Technical = string.Join("\n", group.Select(p=>p.Technical).Where(t=>t.Length > 0).Distinct()) };
             results.Children.Add(Rule());
-            results.Children.Add(PartRow(group.Key,group.Count()));
+            results.Children.Add(PartRow(part,group.Count()));
         }
         body.Children.Add(results);
         var blocked=Stack(0);
