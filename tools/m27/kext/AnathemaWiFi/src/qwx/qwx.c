@@ -11432,8 +11432,11 @@ qwx_service_ready_ext_event(struct qwx_softc *sc, struct mbuf *m)
 
 	DNPRINTF(QWX_D_WMI, "%s: event service ready ext\n", __func__);
 
-	if (!isset(sc->wmi.svc_map, WMI_TLV_SERVICE_EXT2_MSG))
+	/* (OpenBSD only wakes the waiter up, which then waits on) */
+	if (!isset(sc->wmi.svc_map, WMI_TLV_SERVICE_EXT2_MSG)) {
+		sc->wmi.service_ready = 1;
 		wakeup(&sc->wmi.service_ready);
+	}
 
 	free(svc_rdy_ext.mac_phy_caps, M_DEVBUF,
 	    svc_rdy_ext.mac_phy_caps_size);
