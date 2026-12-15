@@ -5,6 +5,7 @@
  *
  * Anathema: the device table and firmware naming; sources and licence in iwl_devices.h.
  */
+#include <stdbool.h>
 #include "iwl_devices.h"
 
 /* pcie/drv.c's PCI table with the per-id configuration of cfg/22000.c (iwl_qu_mac_cfg, iwl_qu_medium_latency_mac_cfg,
@@ -122,18 +123,21 @@ static size_t fwname_pre(const struct iwl_pci_dev *d, uint32_t hw_rev, uint32_t 
 	if (!mac) {
 		o = put(buf, len, o, "cc-a0");
 	} else {
-		/* the HR radio (AX201, AX101, AX203) runs "hr-b0" firmware whatever its step. JF (9461/9462/9560 on
-		 * Qu) would be "jf-b0", not supported here yet */
+		/* the radio module behind the CNVi: HR (AX201, AX101, AX203) runs "hr-b0" firmware whatever its step,
+		 * JF (9560, 9462, 9461; with the 22000 MACs) "jf-b0". There both are one firmware build, with the same
+		 * versions of every command this backend sends. GF is the AX210 generation's */
 		uint32_t rf = IWL_HW_RFID_TYPE(hw_rf_id);
-		if (rf != IWL_RF_TYPE_HR1 && rf != IWL_RF_TYPE_HR2 && !(d->gen == IWL_GEN3 && rf == IWL_RF_TYPE_GF))
+		bool jf = d->gen == IWL_GEN2 && (rf == IWL_RF_TYPE_JF1 || rf == IWL_RF_TYPE_JF2);
+		bool gf = d->gen == IWL_GEN3 && rf == IWL_RF_TYPE_GF;
+		if (!jf && !gf && rf != IWL_RF_TYPE_HR1 && rf != IWL_RF_TYPE_HR2)
 			return 0;
 		o = put(buf, len, o, mac);
 		o = put(buf, len, o, "-");
 		o = put(buf, len, o, step);
-		o = put(buf, len, o, rf == IWL_RF_TYPE_GF ? "-gf" : "-hr");
+		o = put(buf, len, o, gf ? "-gf" : jf ? "-jf" : "-hr");
 		if (IWL_HW_RFID_IS_CDB(hw_rf_id))
 			o = put(buf, len, o, "4");
-		o = put(buf, len, o, rf == IWL_RF_TYPE_GF ? "-a0" : "-b0");
+		o = put(buf, len, o, gf ? "-a0" : "-b0");
 	}
 	return o;
 }

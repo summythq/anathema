@@ -38,7 +38,10 @@ int main(void)
 		fw(qu[i], 0x332, 0x10a100, "iwlwifi-Qu-c0-hr-b0-77.ucode");
 		fw(qu[i], 0x351, 0x10a100, "iwlwifi-QuZ-a0-hr-b0-77.ucode");
 		fw(qu[i], 0x354, 0x10c100, "iwlwifi-QuZ-a0-hr-b0-77.ucode");   /* QuZ: always a0; HR1 runs hr-b0 */
-		fw(qu[i], 0x332, 0x105110, NULL);                               /* JF radio: not supported */
+		fw(qu[i], 0x331, 0x105110, "iwlwifi-Qu-b0-jf-b0-77.ucode");     /* JF radio: a 9560, 9462 or 9461 */
+		fw(qu[i], 0x332, 0x108110, "iwlwifi-Qu-c0-jf-b0-77.ucode");
+		fw(qu[i], 0x354, 0x105110, "iwlwifi-QuZ-a0-jf-b0-77.ucode");
+		fw(qu[i], 0x332, 0x10d000, NULL);                               /* GF radio: not with this MAC */
 	}
 	if (iwl_pci_lookup(0x2723)->integrated || !iwl_pci_lookup(0x2723)->bisr_workaround) {
 		printf("FAIL table 2723\n");
@@ -121,6 +124,8 @@ int main(void)
 		fw(g1[i], 0x312, 0x10a100, NULL);                               /* HR radio: no such firmware */
 	}
 	name(0x2526, 0x0014, 0x105110, "Intel Wireless-AC 9260");
+	name(0x02f0, 0x0034, 0x105110, "Intel Wireless-AC 9560");
+	name(0x34f0, 0x00a4, 0x108110, "Intel Wireless-AC 9462");
 	name(0x9df0, 0x0034, 0x105110, "Intel Wireless-AC 9560");
 	name(0x9df0, 0x00a4, 0x108110, "Intel Wireless-AC 9462");
 	name(0x31dc, 0x0064, 0x108110, "Intel Wireless-AC 9461");
