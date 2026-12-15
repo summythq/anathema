@@ -22,6 +22,7 @@ mod cfg;
 mod codesign;
 mod decode;
 mod eh;
+mod itanium;
 mod lift;
 mod link;
 mod macho;

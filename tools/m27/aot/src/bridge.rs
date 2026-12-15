@@ -287,6 +287,8 @@ pub enum Kind {
     /// returns a C++ class by value: arm passes the result address in x8, x86 as a hidden first
     /// argument; shift x0..x6 up one and put x8 in x0
     SretX8,
+    /// C++ constructor or destructor: arm64 ones return `this` (itanium::returns_this)
+    ReturnsThis,
     /// A Swift call with packed arm64 stack arguments: (x86 slot, arm offset, size).
     SwiftPk(&'static [(u16, u16, u16)]),
     /// ___chkstk_darwin: on arm64 the size is in x9 (bytes) and the probe is
@@ -556,6 +558,9 @@ pub fn classify(name: &str) -> Kind {
     if returns_string(name) {
         return Kind::SretX8;
     }
+    if crate::itanium::returns_this(name) {
+        return Kind::ReturnsThis;
+    }
     if let Ok(i) = TAKES_VA_LIST.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::TakesVaList(TAKES_VA_LIST[i].1);
     }
@@ -717,6 +722,13 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; aot_call_generic(c, (u64)t_{i}); }}",
+                    quote(name)
+                );
+            }
+            Kind::ReturnsThis => {
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); u64 self = c->x[0]; aot_call_generic(c, (u64)t_{i}); if (!CEXC(c)) c->x[0] = self; }}",
                     quote(name)
                 );
             }
