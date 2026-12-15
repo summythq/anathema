@@ -103,13 +103,20 @@ The first two entries are the AX200; then the integrated parts and the AX210 gen
   and WPA2 again after a reboot. WPA2 and the same traffic, with both drivers: AX211 on 51f0 (So) and 7e40 (Ma), AX201 on
   54f0 (So with an HR radio); with AnathemaWiFi only, one boot each: AX211 on 51f1, 54f0, 7a70, 7af0, 7f70 and 2729.
   AnathemaWiFi on 2725 and 7e40 also: firmware crash and restart, GTK and PTK rekey, Wi-Fi off/on, switching networks.
-  Not tried: System Settings, LAR, 5 GHz. The emulated card checks what it can of the new interface (byte counts, write
-  pointers, the order of the MLD commands), not the PNVM's content or the order of everything else.
+  Not tried: System Settings, LAR. After an audit (2026-12-15) the emulated card holds the driver to much more: the
+  firmware images and the PNVM byte for byte, one packet per receive buffer with stale bytes behind it, the reset and
+  stop sequence, receive antennas, and what a network asks (rates, slot, protection, DTIM). The driver as it was before
+  joins nothing there; now 2725 and 7e40 with AnathemaWiFi run without a complaint: 2.4 and 5 GHz and back, channel
+  switch, scan under traffic, firmware crash and hang, stuck transmit queue, radio switch, heat (2725 only), and access
+  points with long beacons, no low rates, 802.11b protection, lost handshake answers and repeated frames.
+- An AX210 or AX211 whose own memory names no radio type gets it from the radio module (51f0 with a blank OTP: joins).
 
 Known limits:
 
 - The chips in the table at the top only; 7000/8000/9000 cards need the older transport.
 - 2.4 and 5 GHz only: no 6 GHz on the AX210/AX211 (no scan of those channels, and the front ends have no 6 GHz band).
+- AX210/AX211: the PNVM always comes from Intel's file. Some laptop makers keep their own in a UEFI variable
+  (`UefiCnvWlanOemSignedPnvm`); it is not read. Linux falls back to the file too when the variable is not there.
 - Legacy rates only (11a/b/g, at most 54 Mb/s): the association carries no HT/VHT/HE capabilities.
 - WPA2-PSK (CCMP) and open only: no WPA3/SAE, 802.1X, TKIP or PMF. No power save, no background scanning, roaming
   only after link loss. An access point that moves to another channel of the same band is followed; to the other band,
