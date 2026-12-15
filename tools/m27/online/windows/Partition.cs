@@ -90,13 +90,15 @@ namespace Anathema {
 
         public static void Install(Guid volume, uint disk, long start, long size, Stream src, string uuid, string hash) {
             Check(Environment.Is64BitProcess && start > 0 && start % Block == 0, "Invalid partition bounds");
-            CheckImage(src, size, uuid, hash);
             // Construct a volume GUID path only. Never open PhysicalDrive or address the GPT.
             using var h = CreateFile(@"\\?\Volume" + volume.ToString("B"), 0xc0000000, 3,
                                      IntPtr.Zero, 3, 0x80000000, IntPtr.Zero);
             Win(!h.IsInvalid);
             CheckExtent(Control(h, 0x560000, 32), disk, start, size);
             Control(h, 0x90018); // FSCTL_LOCK_VOLUME, released on handle close
+            // A full hash over WSL can take minutes. Keep new files off the checked
+            // target during that window, and leave NTFS mounted if verification fails.
+            CheckImage(src, size, uuid, hash);
             CheckExtent(Control(h, 0x560000, 32), disk, start, size);
             Control(h, 0x90020); // FSCTL_DISMOUNT_VOLUME
             Control(h, 0x90083); // allow the last sectors beyond NTFS's usable clusters

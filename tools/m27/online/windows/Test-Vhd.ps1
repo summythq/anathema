@@ -50,6 +50,18 @@ try {
     $vol = Get-Volume -DriveLetter $part.DriveLetter
     $src = [IO.File]::OpenRead($img)
     try {
+        # A failed final hash must release the lock and leave NTFS readable.
+        $sentinel = "$($part.DriveLetter):\before"
+        [IO.File]::WriteAllText($sentinel, 'intact')
+        try {
+            [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
+                $part.Offset, $part.Size, $src, $id, ('0' * 64))
+            throw 'Unexpected success with a bad digest'
+        } catch {
+            if ($_.Exception.Message -notlike '*Staged APFS image changed*') { throw }
+        }
+        if ([IO.File]::ReadAllText($sentinel) -ne 'intact') { throw 'Failed hash modified NTFS' }
+        [IO.File]::Delete($sentinel)
         [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
             $part.Offset, $part.Size, $src, $id, $hash)
     } finally { $src.Dispose() }
