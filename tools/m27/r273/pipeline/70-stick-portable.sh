@@ -230,8 +230,8 @@ if [ "${M27_NET_URE:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.usb.realtek8153patcher com.apple.driver.usb.cdc.ncm"
 fi
 
-# M27_NET_EM=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated I210/I211, no real card yet): AnathemaEM,
-# a port of OpenBSD's em(4) I210 support for the Intel I210 and I211 gigabit controllers, built here with kextld
+# M27_NET_EM=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated I210/I211/I350/82576, no real card yet):
+# AnathemaEM, a port of OpenBSD's em(4) for the Intel I210, I211, I350 and 82576 gigabit controllers, built here with kextld
 if [ "${M27_NET_EM:-0}" = 1 ]; then
   [ "${M27_NET:-0}" = 1 ] || die "M27_NET_EM needs M27_NET=1 (AnathemaEM sits on IONetworkingFamily)"
   log "AnathemaEM ($KEXT_BUILD build)"; kext_build AnathemaEM
