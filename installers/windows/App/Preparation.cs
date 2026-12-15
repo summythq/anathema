@@ -273,6 +273,7 @@ internal sealed partial class InstallerWindow
         built=null; selected=null;
         KeepAwake(true);
         var progress=new ActivityPanel(this,Texts.DownloadAndBuildProgress);
+        progress.Model.ImageOnly=true;
         activity=progress;
         body.Children.Add(progress.Panel);
         var tail=Stack(12);

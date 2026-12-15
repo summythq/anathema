@@ -308,6 +308,8 @@ internal static class StepNames
         ["license"] = "Checking Apple’s license…",
         ["download"] = "Downloading macOS from Apple…",
         ["checksum"] = "Checking the download…",
+        ["source"] = "Checking the saved download…",
+        ["seal"] = "Checking the finished image…",
         ["extract"] = "Unpacking macOS…",
         ["aot"] = "Preparing macOS for this PC…",
         ["root"] = "Putting the system together…",
@@ -320,6 +322,13 @@ internal static class StepNames
     };
 
     internal static string Title(string id) => Names.TryGetValue(id, out var title) ? title : Texts.Working;
+
+    /// During the build the core writes and reads back an image file, not the USB drive, with the same ids.
+    internal static string Title(string id, bool imageOnly) => (imageOnly, id) switch {
+        (true, "write") => "Saving the installer image…",
+        (true, "verify") => "Checking the installer image…",
+        _ => Title(id),
+    };
 }
 
 /// A rough time-left guess from a moving average of how fast the current step is going.
@@ -361,6 +370,8 @@ internal sealed class Activity
     internal (long Done, long Total, string Unit)? Progress;
     internal readonly List<string> Notes = [];
     internal readonly Eta Estimate = new();
+    /// Set on the build page, where write and verify refer to the image file.
+    internal bool ImageOnly;
 
     internal string? CurrentTitle => Steps.Count > 0 ? Steps[^1].Title : null;
 
@@ -369,7 +380,7 @@ internal sealed class Activity
         switch (kind) {
             case "step":
                 for (int i = 0; i < Steps.Count; i++) Steps[i] = Steps[i] with { Done = true };
-                Steps.Add((id, StepNames.Title(id), false));
+                Steps.Add((id, StepNames.Title(id, ImageOnly), false));
                 Progress = null;
                 Estimate.Reset();
                 break;

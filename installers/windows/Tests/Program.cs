@@ -55,6 +55,10 @@ Check((free with {VirtualDiskFree=80_000_000_000,SameDrive=true}).Problem()!="",
 Check((free with {Resume=true}).Problem()=="","Recognize a complete cached build");
 Check(Rules.VirtualSlack(340_000_000_000,320_000_000_000)==20_000_000_000,"Count space freed inside the WSL virtual disk");
 Check(Rules.VirtualSlack(300_000_000_000,320_000_000_000)==0,"Never count negative virtual slack");
+var building = new Activity { ImageOnly = true };
+building.Apply("step","write","",0,0,"",0);
+Check(!building.CurrentTitle!.Contains("USB"),"The build never says it is writing the USB drive");
+Check(StepNames.Title("source") != Texts.Working && StepNames.Title("seal") != Texts.Working,"Bridge step ids have plain names");
 
 // ---- design checks (DESIGN.md 2.1, 5.10, 6.4, 7). Colour tokens are repeated from App/Desk.cs. ----
 double Lum(uint rgb) {
