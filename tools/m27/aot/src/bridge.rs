@@ -1004,6 +1004,14 @@ mod sret_tests {
         assert!(!returns_string("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm"));
         assert!(matches!(classify("__ZNSt3__19to_stringEd"), Kind::SretX8));
     }
+    #[test]
+    fn not_cxa() {
+        // a function that got its own result address and throws before it writes it leaves x8 unread at the call to
+        // __cxa_allocate_exception (Finder, Music, TV); a private C function behind a local wrapper still counts
+        assert!(!may_sret("___cxa_allocate_exception"));
+        assert!(!may_sret("___cxa_throw"));
+        assert!(may_sret("_TSUTransformMakeFree"));
+    }
 }
 
 #[cfg(test)]

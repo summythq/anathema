@@ -75,10 +75,10 @@ pub fn named_for_va_list(name: &str) -> bool {
 }
 
 /// Call instruction (or tail jump) to an import -> what its caller shows. `takes_x8`: imports that read x8 as an ordinary
-/// argument (`objc_release_x8`); `cxx`: C++ imports.
-pub fn scan(p: &Program, takes_x8: &dyn Fn(usize) -> bool, cxx: &dyn Fn(usize) -> bool) -> HashMap<u64, Hint> {
+/// argument (`objc_release_x8`).
+pub fn scan(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> HashMap<u64, Hint> {
     let mut out: HashMap<u64, Hint> = HashMap::new();
-    for pc in sret_sites(p, takes_x8, cxx) {
+    for pc in sret_sites(p, takes_x8) {
         out.entry(pc).or_default().sret = true;
     }
     for u in &p.units {
@@ -120,14 +120,11 @@ pub fn callee(p: &Program, a: u64) -> Option<usize> {
 }
 
 /// Calls to imports that some value of x8 reaches which nothing else reads on any path. A local function that gets such
-/// a value may pass it on without touching it, so its entry counts as one more place that sets x8. Only for C++ callees
-/// though: a function that got its own result address and calls something before it writes the result (a throw, a log)
-/// leaves x8 unread at that call too (Finder, Music and TV at __cxa_allocate_exception).
-fn sret_sites(p: &Program, takes_x8: &dyn Fn(usize) -> bool, cxx: &dyn Fn(usize) -> bool) -> Vec<u64> {
+/// a value may pass it on without touching it, so its entry counts as one more place that sets x8.
+fn sret_sites(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> Vec<u64> {
     let mut out = vec![];
     let mut entries: BTreeSet<u64> = BTreeSet::new();
-    // (where x8 is set, whether that is the entry of a local function)
-    let mut from: Vec<(u64, bool)> = vec![];
+    let mut from: Vec<u64> = vec![];
     for (&def, (_, ins)) in &p.insns {
         // an address in the frame, or one kept over calls (a loaded x8 that nothing reads is a dead load: Finder,
         // before strlen and objc_release)
@@ -138,19 +135,19 @@ fn sret_sites(p: &Program, takes_x8: &dyn Fn(usize) -> bool, cxx: &dyn Fn(usize)
             _ => false,
         };
         if addr {
-            from.push((def + 4, false));
+            from.push(def + 4);
         }
     }
-    while let Some((start, entry)) = from.pop() {
+    while let Some(start) = from.pop() {
         for a in x8_dies_at(p, start).unwrap_or_default() {
             match callee(p, a) {
-                Some(i) if takes_x8(i) || (entry && !cxx(i)) => {}
+                Some(i) if takes_x8(i) => {}
                 Some(_) => out.push(a),
                 None => {
                     if let Insn::Bl { off } | Insn::B { off } = p.insns[&a].1 {
                         let t = (a as i64 + off) as u64;
                         if p.entry_of.contains_key(&t) && entries.insert(t) {
-                            from.push((t, true));
+                            from.push(t);
                         }
                     }
                 }
@@ -409,13 +406,9 @@ mod tests {
 
     /// instruction index -> hint, for a function made of `parts`
     fn hints(parts: &[&[u32]]) -> Vec<(u64, Hint)> {
-        hints_cxx(parts, true)
-    }
-    /// the same, the import being a C++ function or not
-    fn hints_cxx(parts: &[&[u32]], cxx: bool) -> Vec<(u64, Hint)> {
         let m = image(&parts.concat());
         let p = Program::build(&m);
-        let mut v: Vec<_> = scan(&p, &|_| false, &|_| cxx).into_iter().map(|(a, h)| ((a - CODE) / 4, h)).collect();
+        let mut v: Vec<_> = scan(&p, &|_| false).into_iter().map(|(a, h)| ((a - CODE) / 4, h)).collect();
         v.sort_by_key(|x| x.0);
         v
     }
@@ -454,10 +447,6 @@ mod tests {
         assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, bl, RET, ADRP_X9, LDR_X9, BLR_X9, RET]]), vec![(8, SRET)]);
         // a stub is the import itself
         assert_eq!(hints(&[&PROLOGUE, &[ADD_X8_SP8, bl, RET, ADRP_X9, LDR_X9, BR_X9]]), vec![(4, SRET)]);
-        // not passed on to a C function: f may be one that returns in memory itself and throws first
-        assert_eq!(hints_cxx(&[&PROLOGUE, &[ADD_X8_SP8, bl, RET, ADRP_X9, LDR_X9, BLR_X9, RET]], false), vec![]);
-        // set right there, a C function's result in memory is seen all the same
-        assert_eq!(hints_cxx(&[&PROLOGUE, &[ADD_X8_SP8, ADRP_X9, LDR_X9, BLR_X9, RET]], false), vec![(6, SRET)]);
     }
 
     #[test]
