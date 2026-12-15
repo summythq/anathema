@@ -17121,6 +17121,17 @@ qwx_dp_rx_reap_mon_status_ring(struct qwx_softc *sc, int mac_id,
 	    mac_id);
 	rx_ring = &dp->rx_mon_status_refill_ring[srng_id];
 
+	/*
+	 * The monitor status rings are not set up (the code for it is off in
+	 * qwx_dp_rx_pdev_srng_alloc()). Their ring id is then 0, which is
+	 * REO2SW1: serving it as a monitor ring writes empty buffer addresses
+	 * over received packets' entries. It goes unnoticed as long as each
+	 * group of rings has a vector of its own; with one vector for
+	 * everything every group is served on every interrupt.
+	 */
+	if (rx_ring->refill_buf_ring.vaddr == NULL)
+		return 0;
+
 	srng = &sc->hal.srng_list[rx_ring->refill_buf_ring.ring_id];
 #ifdef notyet
 	spin_lock_bh(&srng->lock);

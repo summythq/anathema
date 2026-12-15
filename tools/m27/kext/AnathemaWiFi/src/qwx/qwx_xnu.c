@@ -60,6 +60,7 @@ void	qwx_os_pool_lock(void);
 void	qwx_os_pool_unlock(void);
 
 /* (the pool is never given back: the next attach uses it again) */
+#define M_FREED	2	/* (with M_EXT in m_flags) on the free list */
 static const uint32_t m_classes[] = { 2048, 4096, 16384 };
 #define M_CHUNK	65536
 static struct mbuf *m_free_list[nitems(m_classes)];
@@ -175,6 +176,7 @@ qwx_m_clget(struct mbuf *m, uint32_t size)
 	big->m_size = t.m_size;
 	big->m_class = t.m_class;
 	big->m_handle = t.m_handle;
+	big->m_flags = 0;
 	qwx_m_freem(big);
 }
 
@@ -189,6 +191,12 @@ qwx_m_freem(struct mbuf *m)
 		return;
 	}
 	qwx_os_pool_lock();
+	if (m->m_flags & M_FREED) {
+		qwx_os_pool_unlock();
+		printf("qwx: BUG: a buffer is freed twice, from %p\n", __builtin_return_address(0));
+		return;
+	}
+	m->m_flags = M_FREED;
 	m->m_nextpkt = m_free_list[m->m_class];
 	m_free_list[m->m_class] = m;
 	qwx_os_pool_unlock();
