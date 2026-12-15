@@ -1,7 +1,7 @@
 import AppKit
 import AnathemaUI
 
-/// --mock and --mock-update=none|available|fail. Mock mode never touches the network.
+/// --mock and --mock-update=none|available|fail|installing|installed|failed|undo. Mock mode never touches the network.
 /// --snapshots DIR (with --mock) writes every screen as a PNG and quits.
 struct LaunchOptions {
     var mock: MockUpdateVariant?

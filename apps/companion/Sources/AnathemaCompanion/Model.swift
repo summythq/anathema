@@ -31,6 +31,36 @@ enum UpdateStatus: Equatable, Sendable {
     case couldNotCheck
 }
 
+/// Why an install or an undo stopped, in words for the user, with the technical text for Details.
+struct UpdateFailure: Equatable, Sendable {
+    var message: String
+    var todo: String
+    var details: String
+    /// What "Try again" repeats.
+    var retry: HelperAction = .apply
+}
+
+/// Where an install or an undo is. `idle` means the Updates screen shows the result of the check.
+enum InstallPhase: Equatable, Sendable {
+    case idle
+    case preparing
+    case needsApproval
+    case downloading(done: Int, total: Int)
+    case verifying
+    case installing(step: String?, progress: Double)
+    case installed(version: String)
+    case rollingBack(step: String?, progress: Double)
+    case rolledBack
+    case failed(UpdateFailure)
+
+    var busy: Bool {
+        switch self {
+        case .preparing, .downloading, .verifying, .installing, .rollingBack: return true
+        default: return false
+        }
+    }
+}
+
 /// The only setting. On by default.
 struct Preferences {
     static let autoCheckKey = "checkForUpdatesAutomatically"
@@ -59,11 +89,18 @@ final class CompanionModel {
     let home: URL
     let desktop: URL
     let now: () -> Date
+    let services: UpdateServices?
 
     var section: Pane = .thisMac
     var info: SystemInfo = .empty
     var compat: Compat?
     var update: UpdateStatus = .unchecked
+    var lastChecked: Date?
+    /// The signed manifest of the available update, once it has been downloaded and verified.
+    var manifest: UpdateManifest?
+    var install: InstallPhase = .idle
+    /// The restart request was refused: the screen then says to use the Apple menu.
+    var restartFailed = false
     var attachLogs: AttachLogsRequest?
     var logFiles: [LogFile] = []
     var unticked: Set<String> = []
@@ -84,9 +121,9 @@ final class CompanionModel {
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
-         now: @escaping () -> Date = { Date() }) {
+         now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil) {
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
-        self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now
+        self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
     }
 
     // MARK: hardware
@@ -113,13 +150,157 @@ final class CompanionModel {
     }
 
     func checkForUpdates(manual: Bool) async {
-        guard let checker else { return }
+        guard let checker, !install.busy else { return }
         if manual { update = .checking }
+        manifest = nil
         switch await checker.outcome(useCache: !manual) {
-        case .available(let u): update = .available(u)
-        case .upToDate: update = .upToDate
+        case .available(let u):
+            update = .available(u)
+            lastChecked = now()
+            await previewManifest(u, manual: manual)
+        case .upToDate: update = .upToDate; lastChecked = now()
         case .failed: update = manual ? .couldNotCheck : .unchecked
         }
+    }
+
+    /// The manifest is signed, so it can be read and checked before any click: it gives the size and the notes.
+    private func previewManifest(_ u: AvailableUpdate, manual: Bool) async {
+        guard let services, let assets = u.assets else { return }
+        do {
+            manifest = try await services.stager.loadManifest(assets: assets, expectedVersion: u.version, installed: info.install?.system).manifest
+        } catch {
+            // A silent launch check stays silent. A button press says what is wrong.
+            if manual { install = .failed(Self.failure(error, retry: .apply)) }
+        }
+    }
+
+    // MARK: install and undo
+
+    var canUndo: Bool { info.install?.previous != nil && services != nil && !install.busy }
+
+    var undoVersion: String? { info.install?.previous?.system }
+
+    /// Downloads, verifies and installs the available update through the root helper.
+    func installUpdate() async {
+        guard let services, case .available(let u) = update, !install.busy else { return }
+        restartFailed = false
+        install = .preparing
+        guard await prepareHelper(services) else { return }
+        guard let assets = u.assets else {
+            install = .failed(UpdateFailure(message: "This update cannot be installed from here.", todo: "Open the update page for another way.",
+                                            details: "the release lists no files", retry: .apply))
+            return
+        }
+        do {
+            let dir = services.cacheRoot.appendingPathComponent(u.version, isDirectory: true)
+            let staged = try await services.stager.stage(assets: assets, expectedVersion: u.version, installed: info.install?.system, into: dir) { [self] p in
+                await stageProgress(p)
+            }
+            manifest = staged.manifest
+            install = .installing(step: nil, progress: 0)
+            let (_, at) = try services.channel.write(HelperRequest(action: .apply, staged: staged.dir.path))
+            let end = try await services.channel.wait(for: .apply, since: at) { [self] s in await helperProgress(s, action: .apply) }
+            if end.state == .done {
+                install = .installed(version: u.version)
+                await reloadInfo()
+            } else {
+                install = .failed(Self.helperFailure(end, retry: .apply))
+            }
+        } catch is CancellationError {
+            install = .idle
+        } catch {
+            install = .failed(Self.failure(error, retry: .apply))
+        }
+    }
+
+    /// Asks the helper to put the previous version back.
+    func undoLastUpdate() async {
+        guard let services, canUndo else { return }
+        restartFailed = false
+        install = .preparing
+        guard await prepareHelper(services, retry: .rollback) else { return }
+        do {
+            install = .rollingBack(step: nil, progress: 0)
+            let (_, at) = try services.channel.write(HelperRequest(action: .rollback))
+            let end = try await services.channel.wait(for: .rollback, since: at) { [self] s in await helperProgress(s, action: .rollback) }
+            if end.state == .rolledBack || end.state == .done {
+                install = .rolledBack
+                await reloadInfo()
+            } else {
+                install = .failed(Self.helperFailure(end, retry: .rollback))
+            }
+        } catch is CancellationError {
+            install = .idle
+        } catch {
+            install = .failed(Self.failure(error, retry: .rollback))
+        }
+    }
+
+    /// Repeats what failed.
+    func tryAgain() async {
+        guard case .failed(let f) = install else { return }
+        install = .idle
+        if f.retry == .rollback { await undoLastUpdate() } else if case .available = update { await installUpdate() } else { await checkForUpdates(manual: true) }
+    }
+
+    func openApprovalSettings() { services?.helper.openApprovalSettings() }
+
+    /// The restart button. When macOS refuses, the screen says to use the Apple menu.
+    func restartNow() {
+        restartFailed = !(services?.restarter.restart() ?? false)
+    }
+
+    private func prepareHelper(_ services: UpdateServices, retry: HelperAction = .apply) async -> Bool {
+        switch services.helper.prepare() {
+        case .ready: return true
+        case .needsApproval: install = .needsApproval; return false
+        case .unavailable(let why):
+            install = .failed(UpdateFailure(message: "The installer service could not be started.", todo: "Restart your Mac and try again.",
+                                            details: why, retry: retry))
+            return false
+        }
+    }
+
+    private func stageProgress(_ p: StageProgress) {
+        switch p {
+        case .verifyingManifest, .verifyingFiles: install = .verifying
+        case .downloading(let done, let total): install = .downloading(done: done, total: total)
+        }
+    }
+
+    private func helperProgress(_ s: HelperStatus, action: HelperAction) {
+        guard s.state == .working else { return }
+        install = action == .rollback ? .rollingBack(step: s.step, progress: s.progress) : .installing(step: s.step, progress: s.progress)
+    }
+
+    func reloadInfo() async {
+        let provider = provider
+        info = await Task.detached(priority: .userInitiated) { provider.read() }.value
+    }
+
+    static func failure(_ error: Error, retry: HelperAction) -> UpdateFailure {
+        switch error {
+        case let e as StageError:
+            return UpdateFailure(message: e.plain, todo: "Nothing was installed. Try again later.", details: e.technical, retry: retry)
+        case HelperError.timedOut:
+            return UpdateFailure(message: "The installer service did not answer.", todo: "Restart your Mac and try again.",
+                                 details: "no result in status.json after 10 minutes", retry: retry)
+        case HelperError.cannotWriteRequest(let why):
+            return UpdateFailure(message: "The update could not be handed to the installer service.", todo: "Restart your Mac and try again.",
+                                 details: why, retry: retry)
+        default:
+            return UpdateFailure(message: "The update could not be installed.", todo: "Try again. If it keeps happening, tell us in Report.",
+                                 details: error.localizedDescription, retry: retry)
+        }
+    }
+
+    static func helperFailure(_ s: HelperStatus, retry: HelperAction) -> UpdateFailure {
+        var lines = ["state: \(s.state.rawValue)"]
+        if let step = s.step { lines.append("step: \(step)") }
+        if !s.message.isEmpty { lines.append(s.message) }
+        let what = retry == .rollback ? "The previous version could not be put back." : "The update could not be installed."
+        return UpdateFailure(message: what, todo: "Press Try again. If it keeps happening, tell us in Report.",
+                             details: lines.joined(separator: "\n"), retry: retry)
     }
 
     // MARK: pages to open (the views open them with the openURL action)

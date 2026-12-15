@@ -31,7 +31,8 @@ There is no settings sprawl. The only setting is the update check switch.
 
 - One source: GitHub Releases of `summythq/anathema`, the same release, `SHA256SUMS` and signature model as the installer (`apps/shared/CONTRACT.md`, "Installer updates"). The companion uses tags `system-vX.Y.Z`, so installer and system updates version independently.
 - The release carries one bundle: `Anathema-system-<ver>.zip` with `manifest.json` (versions of loader, drivers, core files, assets) and `SHA256SUMS`. Every file inside is ours. The companion app is built for arm64 and translated to x86_64 by m27aot before it goes into the bundle (see "How it gets into the image"). Apple code is never in it.
-- Nothing is installed without a click. v0 is check and notify. "Update now" arrives in v1 behind a confirm.
+- Nothing is installed without a click. "Install update" is real: the app downloads the release's `manifest.json` and `manifest.json.sig`, checks the Ed25519 signature against the project key embedded in the app, downloads each file named in the manifest into `~/Library/Caches/Anathema/updates/<version>/`, checks every size and sha256, and only then asks the root helper to install.
+- Testing: the user default `UpdateFeedURL` (the app's own defaults domain) replaces the GitHub releases URL with any http or https address serving the same JSON, and the app allows local network http. Trust comes from the signature, not the transport.
 
 ### What gets replaced where
 
@@ -49,7 +50,7 @@ The ESP and the collection need root and a reboot. The design:
 
 1. The app (as the user) downloads the bundle to a private folder, verifies sha256 against `SHA256SUMS` and the code signature, and unpacks to `~/Library/Application Support/Anathema/staged/<ver>/`.
 2. "Update now" asks for confirmation in plain words: what changes, that the Mac will restart, that the previous version is kept.
-3. A small privileged helper, written in Swift, does the root work. It is a launchd daemon inside the app bundle (`Contents/Library/LaunchDaemons/<id>.plist`, binary in `Contents/MacOS` or `Contents/Library/LaunchServices`), registered through `SMAppService` only when the user confirms the update, and approved by the user in the system's Login Items settings. It talks to the app over XPC, and both sides check the other's code requirement (signing identity) before accepting a message. launchd starts it on demand and it exits when idle, so nothing is resident. It does, all in Swift:
+3. A small privileged helper (the Rust `anathema-update-helper`) does the root work. It is a launchd daemon inside the app bundle (`Contents/Library/LaunchDaemons/net.summyt.anathema.updater.plist`, binary `Contents/MacOS/anathema-update-helper`), registered through `SMAppService` only when the first update is installed, and approved by the user in the system's Login Items settings. An image may preinstall `/Library/LaunchDaemons/net.summyt.anathema.updater.plist`, and then the app skips registration. There is no XPC: launchd `QueueDirectories` starts the helper when the app drops a request file into `/Library/Anathema/Updates/requests/` (`{"action":"apply","staged":"<dir>"}` or `{"action":"rollback"}`, written under a dot name and renamed), and the helper reports through `/Library/Anathema/Updates/status.json`, which the app polls every half second (a status older than the request is ignored, and it gives up after 10 minutes). The helper re-verifies everything itself and never trusts the app. It does:
    - mounts the ESP with the DiskArbitration framework (not `diskutil`) and checks free space,
    - links the new collection (see the open question below about how),
    - writes the new files to `anathema.next/` on the ESP and verifies them by hash with CryptoKit,
@@ -65,7 +66,11 @@ The ESP and the collection need root and a reboot. The design:
 
 ### Reboot flow
 
-After staging: "Restart now" or "Later". "Later" keeps the staged update and shows a small reminder in the app, never a modal. Updates never restart the Mac by themselves.
+After a successful install the screen offers "Restart now", which sends the restart Apple event to loginwindow (native, no scripting). If macOS refuses, it says to use the Apple menu. Updates never restart the Mac by themselves.
+
+### Undo and what is installed
+
+`/Library/Anathema/install.json` (written by the image build and the helper, read only for the app) holds the installed system, build, component versions, the `previous` set and the last update time. The dashboard shows it (falling back to the app's `bundle.json`), the update check compares against its `system` version, and "Undo last update" appears whenever `previous` is not null. It asks for confirmation, sends a rollback request and shows the same progress.
 
 ## Privacy
 
@@ -98,7 +103,9 @@ A trial run on the M1 (macOS 27.3, m27aot built from this repo at the commit of 
 
 ## v0 scope (apps/companion)
 
-Dashboard, Report (prefilled issues and the attach-logs preview), Links, and an update check that only notifies. No staging, no helper, no root. A `--mock` flag replays canned data so every screen can be shot.
+Dashboard, Report (prefilled issues and the attach-logs preview), Links, and an update check. A `--mock` flag replays canned data so every screen can be shot.
+
+The app side of signed updates is done (download, signature and hash checks, helper registration, progress, restart, undo, real install facts on the dashboard). The helper itself and the release tooling are separate work.
 
 ## Later
 

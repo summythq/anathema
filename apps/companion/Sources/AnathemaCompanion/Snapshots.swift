@@ -62,6 +62,28 @@ enum Snapshots {
         m = model(); await m.loadHardware(); m.openDetails = "2"
         window("08-this-mac-details-open", m, .thisMac)
 
+        // The install and undo states. Each one is the Updates screen with the model put into that state.
+        func updates(_ name: String, _ variant: MockUpdateVariant = .available, check: Bool = true, details: String? = nil,
+                     _ set: (CompanionModel) -> Void) async {
+            let m = model(variant); await m.loadHardware()
+            if check { await m.checkForUpdates(manual: true) }
+            m.openDetails = details
+            set(m)
+            window(name, m, .updates)
+        }
+        await updates("09-updates-needs-approval") { $0.install = .needsApproval }
+        await updates("10-updates-downloading") { $0.install = .downloading(done: 18_400_000, total: 41_300_000) }
+        await updates("11-updates-verifying") { $0.install = .verifying }
+        await updates("12-updates-installing") { $0.install = .installing(step: "copy", progress: 0.55) }
+        await updates("13-updates-installed") { $0.install = .installed(version: MockRelease.version) }
+        await updates("14-updates-restart-refused") { $0.install = .installed(version: MockRelease.version); $0.restartFailed = true }
+        await updates("15-updates-failed") { $0.install = .failed(MockUpdates.sampleFailure) }
+        await updates("16-updates-failed-details-open", details: "update") { $0.install = .failed(MockUpdates.sampleFailure) }
+        await updates("17-updates-undo", .undo) { _ in }
+        await updates("18-updates-rolling-back", .undo) { $0.install = .rollingBack(step: "swap", progress: 0.7) }
+        await updates("19-updates-rolled-back", .undo) { $0.install = .rolledBack }
+        await updates("20-updates-checking", check: false) { $0.update = .checking }
+
         for shot in made { write(shot, to: dir + "/" + shot.name + ".png") }
     }
 

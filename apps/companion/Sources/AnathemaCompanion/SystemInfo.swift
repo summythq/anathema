@@ -13,10 +13,24 @@ struct SystemInfo: Equatable, Sendable {
     var parts: [CheckResult]
     var machine: MachineInfo
     var host: HostCPUInfo?
+    /// /Library/Anathema/install.json, when the image or the update helper wrote one.
+    var install: InstallInfo? = nil
 
     static let unknown = "unknown"
 
     var header: String { "macOS \(macOSVersion) (\(macOSBuild))" }
+
+    /// The version lines of the dashboard: real install facts when install.json exists, else what the app was built with.
+    func versionRows(locale: Locale = .current) -> [(title: String, value: String)] {
+        guard let install else {
+            return [("Startup", loader), ("Drivers", drivers), ("System files", core)]
+        }
+        return [("System", install.systemText),
+                ("Loader", install.components["loader"] ?? loader),
+                ("Drivers", install.components["kexts"] ?? drivers),
+                ("macOS", "\(macOSVersion) (\(macOSBuild))"),
+                ("Last update", install.updated.map { UpdateText.day($0, locale: locale) } ?? "Not updated yet")]
+    }
 
     /// Shown until the first read finishes.
     static let empty = SystemInfo(macOSVersion: unknown, macOSBuild: unknown, loader: unknown, drivers: unknown, core: unknown,
@@ -158,6 +172,7 @@ enum Native {
 
 struct RealSystemInfo: SystemInfoProvider {
     var bundle: BundleFacts = .load()
+    var installFile: URL = HelperPaths.system.installJSON
 
     func read() -> SystemInfo {
         var parts: [CheckResult] = []
@@ -168,11 +183,13 @@ struct RealSystemInfo: SystemInfoProvider {
             parts.append(CheckResult(item: "ram", name: Safety.formatSize(Int(mem)), status: .unknown, detail: ""))
         }
         parts += HardwareParsing.parts(devices: HardwareParsing.parse(Native.pciProperties()))
+        let install = InstallInfo.load(from: installFile)
         return SystemInfo(macOSVersion: Native.sysctlString("kern.osproductversion") ?? SystemInfo.unknown,
                           macOSBuild: Native.sysctlString("kern.osversion") ?? SystemInfo.unknown,
-                          loader: bundle.loader, drivers: bundle.drivers, core: bundle.core,
+                          loader: install?.components["loader"] ?? bundle.loader,
+                          drivers: install?.components["kexts"] ?? bundle.drivers, core: bundle.core,
                           parts: HardwareParsing.order(parts),
-                          machine: MachineInfo(machine: Native.sysctlString("hw.model"), board: nil), host: host)
+                          machine: MachineInfo(machine: Native.sysctlString("hw.model"), board: nil), host: host, install: install)
     }
 }
 
@@ -198,10 +215,21 @@ struct BundleFacts: Equatable, Sendable {
 
 /// Canned Haswell Dell data, the same machine as the installer's mock.
 struct MockSystemInfo: SystemInfoProvider {
+    /// True when there is an update to undo.
+    var hasPrevious = false
+
+    static func install(hasPrevious: Bool) -> InstallInfo {
+        InstallInfo(system: "1.0.0", build: "a1b2c3d", built: "2026-12-14",
+                    components: ["loader": "1.2.0", "kexts": "2026.12.1", "kernel": "27.3 (26C5056a)"],
+                    previous: hasPrevious ? .init(system: "0.9.0", components: ["loader": "1.1.0", "kexts": "2026.11.2"]) : nil,
+                    updated: hasPrevious ? Date(timeIntervalSince1970: 1_797_327_000) : nil)
+    }
+
     func read() -> SystemInfo {
         let keep: Set<String> = ["cpu", "ram", "storage", "network", "gpu", "audio", "usb"]
         return SystemInfo(macOSVersion: "27.3", macOSBuild: "27D5105a", loader: "1.2.0", drivers: "2026.12.1", core: "0.9.0",
                           parts: HardwareParsing.order(MockData.checks(bad: false).filter { keep.contains($0.item) }),
-                          machine: MachineInfo(machine: "Dell OptiPlex 9020", board: nil), host: MockData.hostCPU.info)
+                          machine: MachineInfo(machine: "Dell OptiPlex 9020", board: nil), host: MockData.hostCPU.info,
+                          install: Self.install(hasPrevious: hasPrevious))
     }
 }

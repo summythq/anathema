@@ -16,6 +16,7 @@
 		7E5FA8DE03883A4091FB64CC /* Snapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = B386FBF6D7A5E574A09479E6; };
 		7F409227D923F4F89FB649E2 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93DF26824D22A4382E1FAEA2; };
 		87F82EE82BA552CB33E7D1E2 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6E973345C74FFA5E79A5CB; };
+		88BE27D4914EA8F961AF7531 /* UpdateServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739E335C6148CE70D9842110; };
 		9A845ED447B75CE8FF0B7666 /* Scrolling.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF68998F1E1B476CA46355BF; };
 		9DBBB5A09B9A07733B745119 /* Screens/Updates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0262554034FB20F14A05F22B; };
 		AFA8F6FF54523A27E9E78833 /* Mock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C898A773AA0C314EABF4B085; };
@@ -23,6 +24,7 @@
 		B506F24DD226FDBB265E5381 /* AnathemaUI in Frameworks */ = {isa = PBXBuildFile; productRef = 967F317E8A3B75DC2F739423; };
 		B8C2A779E75942E1B2FD7D3A /* AnathemaKit in Frameworks */ = {isa = PBXBuildFile; productRef = C6689B2F6EF57A704137EDDE; };
 		B8E94B098EF9011BA52A9DD9 /* Screens/Links.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E3F3D9C67E7BE4467028958; };
+		C17F61E3F755DA77CE6DBBA9 /* UpdateInstallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B998E050D2B13B06C8DFBE6B; };
 		C2304CF9D864CED3695B99E7 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = E28C5813B0A793A69D4E3024; };
 		D3810077BA2212CF6F1EAADC /* CompanionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A50E6E5F79E153DD191499; };
 /* End PBXBuildFile section */
@@ -39,11 +41,13 @@
 		2C6E973345C74FFA5E79A5CB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootView.swift"; path = "RootView.swift"; sourceTree = "<group>"; };
 		3E3F3D9C67E7BE4467028958 /* Screens/Links.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Links.swift"; sourceTree = "<group>"; };
 		560E8CA54E23C08851F080FB /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "main.swift"; path = "main.swift"; sourceTree = "<group>"; };
+		739E335C6148CE70D9842110 /* UpdateServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UpdateServices.swift"; path = "UpdateServices.swift"; sourceTree = "<group>"; };
 		84337AD8D27FCD69AF2C4FC2 /* Anathema.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Anathema.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		93DF26824D22A4382E1FAEA2 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "App.swift"; path = "App.swift"; sourceTree = "<group>"; };
 		9A60BDD519D8D4A15D77FEC6 /* SystemInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SystemInfo.swift"; path = "SystemInfo.swift"; sourceTree = "<group>"; };
 		AF68998F1E1B476CA46355BF /* Scrolling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Scrolling.swift"; path = "Scrolling.swift"; sourceTree = "<group>"; };
 		B386FBF6D7A5E574A09479E6 /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Snapshots.swift"; path = "Snapshots.swift"; sourceTree = "<group>"; };
+		B998E050D2B13B06C8DFBE6B /* UpdateInstallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UpdateInstallTests.swift"; path = "UpdateInstallTests.swift"; sourceTree = "<group>"; };
 		BF59D87A7088954C4B576820 /* ReportLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReportLogic.swift"; path = "ReportLogic.swift"; sourceTree = "<group>"; };
 		C898A773AA0C314EABF4B085 /* Mock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mock.swift"; path = "Mock.swift"; sourceTree = "<group>"; };
 		D560E1C9B4F7155DB4CBD597 /* Screens/Report.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Report.swift"; sourceTree = "<group>"; };
@@ -82,6 +86,7 @@
 				AF68998F1E1B476CA46355BF /* Scrolling.swift */,
 				B386FBF6D7A5E574A09479E6 /* Snapshots.swift */,
 				9A60BDD519D8D4A15D77FEC6 /* SystemInfo.swift */,
+				739E335C6148CE70D9842110 /* UpdateServices.swift */,
 				560E8CA54E23C08851F080FB /* main.swift */,
 				8867956C2919A71ED444505D /* Screens */,
 			); path = Sources/AnathemaCompanion; sourceTree = "<group>"; };
@@ -93,6 +98,7 @@
 			); name = "Screens"; path = "Screens"; sourceTree = "<group>"; };
 		A0937472EE5878FA82CB0F7E /* Tests */ = {isa = PBXGroup; children = (
 				18A50E6E5F79E153DD191499 /* CompanionTests.swift */,
+				B998E050D2B13B06C8DFBE6B /* UpdateInstallTests.swift */,
 			); path = Tests/AnathemaCompanionTests; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -142,6 +148,7 @@
 /* Begin PBXSourcesBuildPhase section */
 		82500E254689EE8B5D19319D /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 				D3810077BA2212CF6F1EAADC,
+				C17F61E3F755DA77CE6DBBA9,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		E4513FA2498FA40BB7267151 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 				7F409227D923F4F89FB649E2,
@@ -156,6 +163,7 @@
 				9A845ED447B75CE8FF0B7666,
 				7E5FA8DE03883A4091FB64CC,
 				4ECC810668E13E586C7E3B82,
+				88BE27D4914EA8F961AF7531,
 				00E9DA6D6D80BF7D2F73FBF1,
 			); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */

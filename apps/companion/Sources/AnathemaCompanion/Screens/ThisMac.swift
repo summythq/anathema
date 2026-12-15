@@ -8,12 +8,10 @@ struct ThisMacView: View {
     var body: some View {
         Scrolling {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Anathema \(model.appVersion), \(model.info.header)").voice(23)
+                Text("Anathema \(model.info.install?.system ?? model.appVersion), \(model.info.header)").voice(23)
                     .accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) {
-                    versionLine("Startup", model.info.loader)
-                    versionLine("Drivers", model.info.drivers)
-                    versionLine("System files", model.info.core)
+                    ForEach(Array(model.info.versionRows().enumerated()), id: \.offset) { _, row in versionLine(row.title, row.value) }
                 }
                 Text("Hardware").sysText(14, bold: true).padding(.top, 4)
                 VStack(spacing: 0) {
