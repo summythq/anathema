@@ -74,7 +74,11 @@ try {
     $result = Join-Path $dist 'Anathema.exe'
     if (Test-Path -LiteralPath $result -PathType Leaf) {
         $previous = Join-Path $stage 'previous.exe'
-        [IO.File]::Replace($file, $result, $previous)
+        # A virus scan of the fresh EXE can hold it for a moment.
+        for ($try = 1; ; $try++) {
+            try { [IO.File]::Replace($file, $result, $previous); break }
+            catch [IO.IOException] { if ($try -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
+        }
         Remove-Item -LiteralPath $previous
     } else {
         [IO.File]::Move($file, $result)
