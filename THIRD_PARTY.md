@@ -21,7 +21,12 @@ layouts for the 22000 family (AX200, `cc-a0` firmware; AX201/AX101/AX203, `Qu`/`
 7.3.8 `drivers/net/wireless/intel/iwlwifi`, and `src/iwl/IwlBackend.cpp` follows its PCIe transport and firmware
 start-up sequence, rewritten for IOKit. `src/iwl/iwl_devices.c` and `.h` hold the device table (PCI ids, discrete or
 integrated, crystal latency, LTR delay) and the firmware file and product names, from `pcie/drv.c`, `cfg/22000.c`,
-`cfg/rf-hr.c`, `iwl-drv.c`, `iwl-config.h` and `iwl-csr.h`. Only files marked `GPL-2.0 OR BSD-3-Clause` were used,
+`cfg/ax210.c`, `cfg/rf-hr.c`, `cfg/rf-gf.c`, `iwl-drv.c`, `iwl-config.h` and `iwl-csr.h`. `src/iwl/gen3/` is the AX210
+generation: `iwl_gen3.h` and `IwlGen3.inc` (the context info v2 boot, the image loader, the PNVM hand-over, the ring
+and TX command formats) from `pcie/iwl-context-info-v2.h`, `pcie/ctxt-info-v2.c`, `pcie/gen1_2/{trans-gen2,rx,tx-gen2}.c`
+and `fw/api/{alive,nvm-reg,rx,tx}.h`; `pnvm.c`/`pnvm.h` from `fw/pnvm.c`; `iwl_mld.h` and `IwlMld.inc` (MAC, link and
+station configuration of the MLD API) from `fw/api/mac-cfg.h` and `mvm/{mld-mac,link,mld-sta}.c`, with OpenBSD's
+`if_iwx.c`/`if_iwxreg.h` (ISC; the register file dual BSD/GPLv2, BSD used) as the second reference for all of them. Only files marked `GPL-2.0 OR BSD-3-Clause` were used,
 under BSD-3-Clause; Intel's notices and the BSD terms are in `iwl_api.h`. No code from anything GPL-only (mac80211,
 cfg80211, GPL-only parts of iwlmvm) was used. One
 behaviour follows mac80211 as an idea, with our own code: on a pairwise rekey without extended key IDs, queued data
@@ -45,8 +50,10 @@ padding and duplicate rules and carries its notice.
 Copyright (C) 2005-2014, 2018-2025 Intel Corporation; (C) 2013-2015 Intel Mobile Communications GmbH;
 (C) 2016-2017 Intel Deutschland GmbH.
 
-Intel's firmware (`iwlwifi-cc-a0-77.ucode`, `iwlwifi-Qu-b0-hr-b0-77.ucode`, `iwlwifi-Qu-c0-hr-b0-77.ucode` and
-`iwlwifi-QuZ-a0-hr-b0-77.ucode`, linux-firmware) is not in this repository. The build embeds it in the kext; a built
+Intel's firmware (`iwlwifi-cc-a0-77.ucode`, `iwlwifi-Qu-b0-hr-b0-77.ucode`, `iwlwifi-Qu-c0-hr-b0-77.ucode`,
+`iwlwifi-QuZ-a0-hr-b0-77.ucode`, `iwlwifi-ty-a0-gf-a0-77.ucode`, `iwlwifi-so-a0-gf-a0-77.ucode`,
+`iwlwifi-so-a0-hr-b0-77.ucode`, `iwlwifi-ma-b0-gf-a0-89.ucode`, and the PNVM files `iwlwifi-{ty-a0,so-a0,ma-b0}-gf-a0.pnvm`;
+linux-firmware) is not in this repository. The build embeds it in the kext; a built
 kext or stick that is handed out must carry Intel's firmware licence (`LICENCE.iwlwifi_firmware`).
 
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
