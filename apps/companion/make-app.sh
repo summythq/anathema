@@ -1,0 +1,43 @@
+#!/bin/bash
+# Builds Anathema.app, the companion that ships on every Anathema install: a real macOS 27 app, arm64 only,
+# built with Xcode from Anathema.xcodeproj, ad hoc signed.
+#   VERSION=1.2.3   the app's version (default 0.1.0)
+#   SCRATCH=DIR     Xcode derived data folder (default: .build)
+#   OUT=DIR         where Anathema.app goes (default: build)
+#   STAGE=DIR       optional folder with core.version, assets.version, loader.version (one line each) for bundle.json
+# On a PC the app arrives translated to x86_64 by m27aot (see docs/companion-app.md), so only arm64 is built here.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+SCRATCH="${SCRATCH:-.build}"
+OUT="${OUT:-build}"
+STAGE="${STAGE:-stage}"
+VERSION="${VERSION:-0.1.0}"
+
+xcodebuild -project Anathema.xcodeproj -scheme Anathema -configuration Release \
+  -destination 'generic/platform=macOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+  MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$VERSION" \
+  -derivedDataPath "$SCRATCH" build | tail -n 3
+
+BUILT="$SCRATCH/Build/Products/Release/Anathema.app"
+APP="$OUT/Anathema.app"
+rm -rf "$APP"
+mkdir -p "$OUT"
+cp -R "$BUILT" "$APP"
+
+# What this app was built with, in the same shape as the installer's bundle.json.
+read_version() { if [ -s "$STAGE/$1" ]; then head -n 1 "$STAGE/$1" | tr -d '"\\\r'; else echo unknown; fi; }
+printf '{"installer":"%s","core":"%s","assets":"%s","loader":"%s"}\n' \
+  "$VERSION" "$(read_version core.version)" "$(read_version assets.version)" "$(read_version loader.version)" \
+  > "$APP/Contents/Resources/bundle.json"
+
+# Ad hoc signature: enough to run locally. Release signing comes later.
+codesign --force --sign - "$APP"
+codesign --verify --verbose=1 "$APP"
+
+# It must be a 27.0 arm64 binary and nothing else.
+BIN="$APP/Contents/MacOS/Anathema"
+[ "$(lipo -archs "$BIN")" = "arm64" ] || { echo "not arm64 only: $(lipo -archs "$BIN")" >&2; exit 1; }
+minos="$(vtool -show-build "$BIN" | awk '/minos/ {print $2; exit}')"
+[ "$minos" = "27.0" ] || { echo "minos is $minos, expected 27.0" >&2; exit 1; }
+echo "built $APP (arm64, minos $minos)"

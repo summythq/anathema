@@ -1,0 +1,273 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00E9DA6D6D80BF7D2F73FBF1 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 560E8CA54E23C08851F080FB; };
+		03CDF2A7111CDECA9A789087 /* Screens/ThisMac.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FC6A56E4CC1FFE3ADC6F527; };
+		122B21CD6D61DD43003377A4 /* ReportLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF59D87A7088954C4B576820; };
+		409AC3235BCF5F3932B9E583 /* AnathemaUI in Frameworks */ = {isa = PBXBuildFile; productRef = 8432F6D5B95D8B14C0C7AF5A; };
+		4ECC810668E13E586C7E3B82 /* SystemInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A60BDD519D8D4A15D77FEC6; };
+		67450A641510A29514BDFC62 /* Screens/Report.swift in Sources */ = {isa = PBXBuildFile; fileRef = D560E1C9B4F7155DB4CBD597; };
+		7E5FA8DE03883A4091FB64CC /* Snapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = B386FBF6D7A5E574A09479E6; };
+		7F409227D923F4F89FB649E2 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93DF26824D22A4382E1FAEA2; };
+		87F82EE82BA552CB33E7D1E2 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6E973345C74FFA5E79A5CB; };
+		9A845ED447B75CE8FF0B7666 /* Scrolling.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF68998F1E1B476CA46355BF; };
+		9DBBB5A09B9A07733B745119 /* Screens/Updates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0262554034FB20F14A05F22B; };
+		AFA8F6FF54523A27E9E78833 /* Mock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C898A773AA0C314EABF4B085; };
+		B206583B442553A99CEA7E09 /* AnathemaKit in Frameworks */ = {isa = PBXBuildFile; productRef = B9455C11191B814D8DDEA80E; };
+		B506F24DD226FDBB265E5381 /* AnathemaUI in Frameworks */ = {isa = PBXBuildFile; productRef = 967F317E8A3B75DC2F739423; };
+		B8C2A779E75942E1B2FD7D3A /* AnathemaKit in Frameworks */ = {isa = PBXBuildFile; productRef = C6689B2F6EF57A704137EDDE; };
+		B8E94B098EF9011BA52A9DD9 /* Screens/Links.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E3F3D9C67E7BE4467028958; };
+		C2304CF9D864CED3695B99E7 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = E28C5813B0A793A69D4E3024; };
+		D3810077BA2212CF6F1EAADC /* CompanionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A50E6E5F79E153DD191499; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		431387EB7262E1CFC79B125E /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = E3435DDA2687639586BF0B70; remoteInfo = Anathema; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0262554034FB20F14A05F22B /* Screens/Updates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Updates.swift"; sourceTree = "<group>"; };
+		12F1C9823B7D241C34392D7F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		18A50E6E5F79E153DD191499 /* CompanionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompanionTests.swift"; path = "CompanionTests.swift"; sourceTree = "<group>"; };
+		1FC6A56E4CC1FFE3ADC6F527 /* Screens/ThisMac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ThisMac.swift"; sourceTree = "<group>"; };
+		2C6E973345C74FFA5E79A5CB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootView.swift"; path = "RootView.swift"; sourceTree = "<group>"; };
+		3E3F3D9C67E7BE4467028958 /* Screens/Links.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Links.swift"; sourceTree = "<group>"; };
+		560E8CA54E23C08851F080FB /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "main.swift"; path = "main.swift"; sourceTree = "<group>"; };
+		84337AD8D27FCD69AF2C4FC2 /* Anathema.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Anathema.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		93DF26824D22A4382E1FAEA2 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "App.swift"; path = "App.swift"; sourceTree = "<group>"; };
+		9A60BDD519D8D4A15D77FEC6 /* SystemInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SystemInfo.swift"; path = "SystemInfo.swift"; sourceTree = "<group>"; };
+		AF68998F1E1B476CA46355BF /* Scrolling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Scrolling.swift"; path = "Scrolling.swift"; sourceTree = "<group>"; };
+		B386FBF6D7A5E574A09479E6 /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Snapshots.swift"; path = "Snapshots.swift"; sourceTree = "<group>"; };
+		BF59D87A7088954C4B576820 /* ReportLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReportLogic.swift"; path = "ReportLogic.swift"; sourceTree = "<group>"; };
+		C898A773AA0C314EABF4B085 /* Mock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mock.swift"; path = "Mock.swift"; sourceTree = "<group>"; };
+		D560E1C9B4F7155DB4CBD597 /* Screens/Report.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Report.swift"; sourceTree = "<group>"; };
+		DFDED23FA58339F9273F6C84 /* AnathemaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AnathemaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E28C5813B0A793A69D4E3024 /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Model.swift"; path = "Model.swift"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		ACFF4FA0B426F87E965B6940 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
+				B206583B442553A99CEA7E09,
+				B506F24DD226FDBB265E5381,
+			); runOnlyForDeploymentPostprocessing = 0; };
+		C1ECD9E02CF252155144DBDE /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
+				B8C2A779E75942E1B2FD7D3A,
+				409AC3235BCF5F3932B9E583,
+			); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		518DA81DB9B99529C0C0AEBE = {isa = PBXGroup; children = (
+				12F1C9823B7D241C34392D7F /* Info.plist */,
+				82CF2A43A7100F086D7FCFDD /* Sources */,
+				A0937472EE5878FA82CB0F7E /* Tests */,
+				547D009064F7C3F13BEF3460 /* Products */,
+			); sourceTree = "<group>"; };
+		547D009064F7C3F13BEF3460 /* Products */ = {isa = PBXGroup; children = (
+				84337AD8D27FCD69AF2C4FC2 /* Anathema.app */,
+				DFDED23FA58339F9273F6C84 /* AnathemaTests.xctest */,
+			); name = Products; sourceTree = "<group>"; };
+		82CF2A43A7100F086D7FCFDD /* Sources */ = {isa = PBXGroup; children = (
+				93DF26824D22A4382E1FAEA2 /* App.swift */,
+				C898A773AA0C314EABF4B085 /* Mock.swift */,
+				E28C5813B0A793A69D4E3024 /* Model.swift */,
+				BF59D87A7088954C4B576820 /* ReportLogic.swift */,
+				2C6E973345C74FFA5E79A5CB /* RootView.swift */,
+				AF68998F1E1B476CA46355BF /* Scrolling.swift */,
+				B386FBF6D7A5E574A09479E6 /* Snapshots.swift */,
+				9A60BDD519D8D4A15D77FEC6 /* SystemInfo.swift */,
+				560E8CA54E23C08851F080FB /* main.swift */,
+				8867956C2919A71ED444505D /* Screens */,
+			); path = Sources/AnathemaCompanion; sourceTree = "<group>"; };
+		8867956C2919A71ED444505D /* Screens */ = {isa = PBXGroup; children = (
+				3E3F3D9C67E7BE4467028958 /* Screens/Links.swift */,
+				D560E1C9B4F7155DB4CBD597 /* Screens/Report.swift */,
+				1FC6A56E4CC1FFE3ADC6F527 /* Screens/ThisMac.swift */,
+				0262554034FB20F14A05F22B /* Screens/Updates.swift */,
+			); name = "Screens"; path = "Screens"; sourceTree = "<group>"; };
+		A0937472EE5878FA82CB0F7E /* Tests */ = {isa = PBXGroup; children = (
+				18A50E6E5F79E153DD191499 /* CompanionTests.swift */,
+			); path = Tests/AnathemaCompanionTests; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5DED2D04DB49D4091162647E /* AnathemaTests */ = {isa = PBXNativeTarget; buildConfigurationList = E5A230C5C352779E4F6499D2; buildPhases = (
+				82500E254689EE8B5D19319D,
+				C1ECD9E02CF252155144DBDE,
+				AC32BDD5BB22933FE1BAC142,
+			); buildRules = (
+			); dependencies = (
+				12135613CE93203A2C467133 /* PBXTargetDependency */,
+			); name = AnathemaTests; packageProductDependencies = (
+				C6689B2F6EF57A704137EDDE /* AnathemaKit */,
+				8432F6D5B95D8B14C0C7AF5A /* AnathemaUI */,
+			); productName = AnathemaTests; productReference = DFDED23FA58339F9273F6C84; productType = "com.apple.product-type.bundle.unit-test"; };
+		E3435DDA2687639586BF0B70 /* Anathema */ = {isa = PBXNativeTarget; buildConfigurationList = 5505F9AF814A7F0992DE2402; buildPhases = (
+				E4513FA2498FA40BB7267151,
+				ACFF4FA0B426F87E965B6940,
+				7C090629566D5BF0F8AFAEB1,
+			); buildRules = (
+			); dependencies = (
+			); name = Anathema; packageProductDependencies = (
+				B9455C11191B814D8DDEA80E /* AnathemaKit */,
+				967F317E8A3B75DC2F739423 /* AnathemaUI */,
+			); productName = Anathema; productReference = 84337AD8D27FCD69AF2C4FC2; productType = "com.apple.product-type.application"; };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 2700; LastUpgradeCheck = 2700; }; buildConfigurationList = 7EF2517A8FE63F4681EC5EEA; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (
+			en,
+			Base,
+		); mainGroup = 518DA81DB9B99529C0C0AEBE; packageReferences = (
+				12AFFE5950CB80FBE6D24C96 /* XCLocalSwiftPackageReference "../../installers/macos" */,
+		); productRefGroup = 547D009064F7C3F13BEF3460; projectDirPath = ""; projectRoot = ""; targets = (
+				E3435DDA2687639586BF0B70 /* Anathema */,
+				5DED2D04DB49D4091162647E /* AnathemaTests */,
+		); };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		7C090629566D5BF0F8AFAEB1 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
+			); runOnlyForDeploymentPostprocessing = 0; };
+		AC32BDD5BB22933FE1BAC142 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
+			); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		82500E254689EE8B5D19319D /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+				D3810077BA2212CF6F1EAADC,
+			); runOnlyForDeploymentPostprocessing = 0; };
+		E4513FA2498FA40BB7267151 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+				7F409227D923F4F89FB649E2,
+				AFA8F6FF54523A27E9E78833,
+				C2304CF9D864CED3695B99E7,
+				122B21CD6D61DD43003377A4,
+				87F82EE82BA552CB33E7D1E2,
+				B8E94B098EF9011BA52A9DD9,
+				67450A641510A29514BDFC62,
+				03CDF2A7111CDECA9A789087,
+				9DBBB5A09B9A07733B745119,
+				9A845ED447B75CE8FF0B7666,
+				7E5FA8DE03883A4091FB64CC,
+				4ECC810668E13E586C7E3B82,
+				00E9DA6D6D80BF7D2F73FBF1,
+			); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		12135613CE93203A2C467133 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = E3435DDA2687639586BF0B70; targetProxy = 431387EB7262E1CFC79B125E; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		4C95F91A6D5CD87BB5DB8FDD /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 0.1.0;
+				DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_TESTABILITY = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = NO;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = "macosx";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			}; name = Release; };
+		699FCDBED06EC64C8A6B513F /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = net.summyt.anathema;
+				PRODUCT_MODULE_NAME = AnathemaCompanion;
+				PRODUCT_NAME = Anathema;
+			}; name = Release; };
+		969595A508627F35A110362C /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 0.1.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = NO;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = "macosx";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			}; name = Debug; };
+		B1F05F06510EE3683971BC0B /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @loader_path/../Frameworks @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = net.summyt.anathema.tests;
+				PRODUCT_NAME = AnathemaTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Anathema.app/Contents/MacOS/Anathema";
+			}; name = Debug; };
+		C0DD1C3E4BFC124D878FE440 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = net.summyt.anathema;
+				PRODUCT_MODULE_NAME = AnathemaCompanion;
+				PRODUCT_NAME = Anathema;
+			}; name = Debug; };
+		D7748B0D11C986601399B73D /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @loader_path/../Frameworks @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = net.summyt.anathema.tests;
+				PRODUCT_NAME = AnathemaTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Anathema.app/Contents/MacOS/Anathema";
+			}; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5505F9AF814A7F0992DE2402 /* app */ = {isa = XCConfigurationList; buildConfigurations = (
+				C0DD1C3E4BFC124D878FE440 /* Debug */,
+				699FCDBED06EC64C8A6B513F /* Release */,
+			); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		7EF2517A8FE63F4681EC5EEA /* project */ = {isa = XCConfigurationList; buildConfigurations = (
+				969595A508627F35A110362C /* Debug */,
+				4C95F91A6D5CD87BB5DB8FDD /* Release */,
+			); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		E5A230C5C352779E4F6499D2 /* test */ = {isa = XCConfigurationList; buildConfigurations = (
+				B1F05F06510EE3683971BC0B /* Debug */,
+				D7748B0D11C986601399B73D /* Release */,
+			); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		12AFFE5950CB80FBE6D24C96 /* XCLocalSwiftPackageReference "../../installers/macos" */ = {isa = XCLocalSwiftPackageReference; relativePath = "../../installers/macos"; };
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		8432F6D5B95D8B14C0C7AF5A /* AnathemaUI */ = {isa = XCSwiftPackageProductDependency; package = 12AFFE5950CB80FBE6D24C96; productName = AnathemaUI; };
+		967F317E8A3B75DC2F739423 /* AnathemaUI */ = {isa = XCSwiftPackageProductDependency; package = 12AFFE5950CB80FBE6D24C96; productName = AnathemaUI; };
+		B9455C11191B814D8DDEA80E /* AnathemaKit */ = {isa = XCSwiftPackageProductDependency; package = 12AFFE5950CB80FBE6D24C96; productName = AnathemaKit; };
+		C6689B2F6EF57A704137EDDE /* AnathemaKit */ = {isa = XCSwiftPackageProductDependency; package = 12AFFE5950CB80FBE6D24C96; productName = AnathemaKit; };
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

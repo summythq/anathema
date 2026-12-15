@@ -1,0 +1,2969 @@
+{
+ "classes": [
+  {
+   "class": "010185",
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "generic class match; kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  {
+   "class": "010601",
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Works on at least one PC like yours, not widely tested",
+   "detail": "verified on one machine only; qemu: works; hardware: the Dell OptiPlex 9020 booted the stick and ran from its internal SATA disk (older pipeline). The BIOS was reported as RAID mode there, so which storage kext drove it is not recorded. Other controllers untested",
+   "v": "partial"
+  },
+  {
+   "class": "010802",
+   "kext": "com.apple.iokit.IONVMeFamily",
+   "note": "Not tested on real hardware yet",
+   "detail": "qemu: works, used as the install target; hardware: untested",
+   "v": "untested"
+  },
+  {
+   "class": "0c0330",
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Keyboard and mouse worked on a PC like yours. Some USB ports may not work",
+   "detail": "verified on one machine only; qemu: works with qemu-xhci: USB keyboard, mouse and storage; hardware: works on a Dell OptiPlex 9020 (Intel 8-series PCH): the loader takes xHCI/EHCI over from the firmware and routes PCH ports to xHCI, USB keyboard and mouse worked on the ports used. Older pipeline, other controllers untested; notes: AppleUSBXHCIPCI has a generic class match (0x0c033000) plus a list of specific ids.",
+   "v": "partial"
+  },
+  {
+   "class": "0c0330",
+   "kext": "net.summyt.anathema.usbmap",
+   "note": "Not tested on real hardware yet",
+   "detail": "generic class match; kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  {
+   "class": "0403",
+   "kext": "net.summyt.anathema.hda",
+   "note": "No sound on real hardware yet",
+   "detail": "hardware: untested; notes: AppleHDA is not in the KDK. Anathema ships its own AnathemaHDA (class match 0x0403, Intel and AMD controllers). It skips the NVIDIA and AMD GPU HDMI audio functions. Codec coverage and sound output on real hardware are unverified.",
+   "v": "untested"
+  },
+  {
+   "class": "0604",
+   "kext": "com.apple.iokit.IOPCIFamily",
+   "note": "Not tested on real hardware yet",
+   "detail": "generic class match; kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  {
+   "class": "03",
+   "kext": "com.apple.iokit.IONDRVSupport",
+   "note": "Not tested on real hardware yet",
+   "detail": "generic class match; kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  {
+   "class": "03",
+   "kext": "net.summyt.anathema.fb",
+   "note": "Shows the desktop, but there is no graphics acceleration yet",
+   "detail": "verified on one machine only; qemu: AnathemaFB runs on QEMU bochs (anfb boot arg): 1280x800 desktop; hardware: Dell OptiPlex 9020 (Intel HD 4600) showed the login window, menu bar, Dock and desktop natively on the older pipeline: display only, no acceleration, the CPU draws everything (slow). Which framebuffer path that older pipeline used is not recorded, so AnathemaFB itself is untested on hardware; notes: Any display-class PCI device is offered to AnathemaFB. That does not mean its mode setting works: Intel graphics have their own scanout path, others only keep what the firmware left.",
+   "v": "partial"
+  }
+ ],
+ "cpu": [
+  {
+   "family": 6,
+   "models": [
+    60,
+    69,
+    70
+   ],
+   "name": "Intel Haswell (4th gen Core)",
+   "note": "Your processor is supported. It runs on one core for now",
+   "detail": "a Dell OptiPlex 9020 (i5-4570) booted 27.3 natively to the login window and full desktop (hub #541, #572; older pipeline). Also boots under QEMU/KVM with a Haswell cpu model. Single cpu; SMP is not working yet",
+   "vendor": "intel",
+   "verdict": "supported"
+  },
+  {
+   "family": 23,
+   "name": "AMD Zen / Zen+ / Zen 2",
+   "note": "Should work, but no AMD PC has been tested yet",
+   "detail": "AMD is supported by design (no Intel-only paths in the kernel, kernel collection or loader), but no AMD machine has booted yet",
+   "vendor": "amd",
+   "verdict": "untested"
+  },
+  {
+   "family": 25,
+   "name": "AMD Zen 3 / Zen 4",
+   "note": "Should work, but no AMD PC has been tested yet",
+   "detail": "AMD is supported by design (no Intel-only paths in the kernel, kernel collection or loader), but no AMD machine has booted yet",
+   "vendor": "amd",
+   "verdict": "untested"
+  }
+ ],
+ "meta": {
+  "kdk": "26C5056a",
+  "note": "verdicts: supported = verified on real hardware, partial = works with caveats, untested = a driver is in the kernel collection but nothing is verified, unsupported = nothing drives it. A kext matching does not mean it works.",
+  "schema": 1
+ },
+ "pci": {
+  "1002:73a4": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "1002:73a6": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "1011:0026": {
+   "kext": "com.apple.iokit.IOPCIFamily",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "106b:1a0d": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is only in the network opt-in collection (M27_NET=1); untested on hardware",
+   "v": "untested"
+  },
+  "106b:2002": {
+   "kext": "com.apple.iokit.IONVMeFamily",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "10ec:2502": {
+   "kext": "com.insanelymac.RealtekRTL8111",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party RealtekRTL8111 (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU has no RTL8168)",
+   "v": "untested"
+  },
+  "10ec:2600": {
+   "kext": "com.insanelymac.RealtekRTL8111",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party RealtekRTL8111 (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU has no RTL8168)",
+   "v": "untested"
+  },
+  "10ec:8168": {
+   "kext": "com.insanelymac.RealtekRTL8111",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party RealtekRTL8111 (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU has no RTL8168)",
+   "v": "untested"
+  },
+  "1186:8168": {
+   "kext": "com.insanelymac.RealtekRTL8111",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party RealtekRTL8111 (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU has no RTL8168)",
+   "v": "untested"
+  },
+  "1234:1111": {
+   "kext": "net.summyt.anathema.accel",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "144d:a801": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "144d:a804": {
+   "kext": "com.apple.iokit.IONVMeFamily",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "144d:a806": {
+   "kext": "com.apple.iokit.IONVMeFamily",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "1969:1090": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1969:1091": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1969:10a0": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1969:10a1": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1969:e091": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1969:e0a1": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1969:e0b1": {
+   "kext": "com.insanelymac.AtherosE2200Ethernet",
+   "note": "Not available in this release yet",
+   "detail": "third-party AtherosE2200Ethernet builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Atheros NIC)",
+   "v": "unsupported"
+  },
+  "1af4:1000": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Works, with some limits",
+   "detail": "qemu: QEMU 10: virtio-net works (DHCP, 16 ms ping, HTTPS, ~31 MB/s); virtio-sound plays as Apple Virtual Sound Device; virtio-blk disk appears as IOMedia; virtio-keyboard and virtio-tablet attach but get no IOHIDEventDriver, so no input; hardware: n/a (virtual devices); notes: Apple's own driver, written for its Virtualization framework. Matches every 1af4 device (IOPCIPrimaryMatch 0x00001af4&0x0000FFFF).",
+   "v": "partial"
+  },
+  "1af4:1001": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Works, with some limits",
+   "detail": "qemu: QEMU 10: virtio-net works (DHCP, 16 ms ping, HTTPS, ~31 MB/s); virtio-sound plays as Apple Virtual Sound Device; virtio-blk disk appears as IOMedia; virtio-keyboard and virtio-tablet attach but get no IOHIDEventDriver, so no input; hardware: n/a (virtual devices); notes: Apple's own driver, written for its Virtualization framework. Matches every 1af4 device (IOPCIPrimaryMatch 0x00001af4&0x0000FFFF).",
+   "v": "partial"
+  },
+  "1af4:1041": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Works, with some limits",
+   "detail": "qemu: QEMU 10: virtio-net works (DHCP, 16 ms ping, HTTPS, ~31 MB/s); virtio-sound plays as Apple Virtual Sound Device; virtio-blk disk appears as IOMedia; virtio-keyboard and virtio-tablet attach but get no IOHIDEventDriver, so no input; hardware: n/a (virtual devices); notes: Apple's own driver, written for its Virtualization framework. Matches every 1af4 device (IOPCIPrimaryMatch 0x00001af4&0x0000FFFF).",
+   "v": "partial"
+  },
+  "1af4:1042": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Works, with some limits",
+   "detail": "qemu: QEMU 10: virtio-net works (DHCP, 16 ms ping, HTTPS, ~31 MB/s); virtio-sound plays as Apple Virtual Sound Device; virtio-blk disk appears as IOMedia; virtio-keyboard and virtio-tablet attach but get no IOHIDEventDriver, so no input; hardware: n/a (virtual devices); notes: Apple's own driver, written for its Virtualization framework. Matches every 1af4 device (IOPCIPrimaryMatch 0x00001af4&0x0000FFFF).",
+   "v": "partial"
+  },
+  "1af4:1052": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Works, with some limits",
+   "detail": "qemu: QEMU 10: virtio-net works (DHCP, 16 ms ping, HTTPS, ~31 MB/s); virtio-sound plays as Apple Virtual Sound Device; virtio-blk disk appears as IOMedia; virtio-keyboard and virtio-tablet attach but get no IOHIDEventDriver, so no input; hardware: n/a (virtual devices); notes: Apple's own driver, written for its Virtualization framework. Matches every 1af4 device (IOPCIPrimaryMatch 0x00001af4&0x0000FFFF).",
+   "v": "partial"
+  },
+  "1af4:1059": {
+   "kext": "com.apple.driver.AppleVirtIO",
+   "note": "Works, with some limits",
+   "detail": "qemu: QEMU 10: virtio-net works (DHCP, 16 ms ping, HTTPS, ~31 MB/s); virtio-sound plays as Apple Virtual Sound Device; virtio-blk disk appears as IOMedia; virtio-keyboard and virtio-tablet attach but get no IOHIDEventDriver, so no input; hardware: n/a (virtual devices); notes: Apple's own driver, written for its Virtualization framework. Matches every 1af4 device (IOPCIPrimaryMatch 0x00001af4&0x0000FFFF).",
+   "v": "partial"
+  },
+  "1b21:1142": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "1b73:1100": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0060": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0064": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0082": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0083": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0084": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0085": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0087": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0089": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:008a": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:008b": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0090": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0091": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:00a0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:00a4": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0260": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0264": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:02a0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:02f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:034a": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:0438": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:043c": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:0440": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:06f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0885": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0886": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0887": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0888": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:088e": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:088f": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0890": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0891": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0892": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0893": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0894": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0895": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0896": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0897": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:08ae": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:08af": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:08b1": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:08b2": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:08b3": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:08b4": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:095a": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:095b": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:0b27": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0d4c": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0d4d": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0d4e": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0d4f": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0d53": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0d55": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:0dc5": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:0dc6": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:0dc7": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:0dc8": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:10a7": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10a9": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10c9": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10d3": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:10d6": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10e6": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10e7": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10e8": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:10ea": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:10eb": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:10ef": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:10f0": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:10f6": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:125b": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:125c": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:125d": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:1502": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:1503": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:150a": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:150d": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:150e": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:150f": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1510": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1511": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1516": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1518": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1521": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1522": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1523": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1524": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1526": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1527": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1533": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1534": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1535": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1536": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1537": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1538": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1539": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:153a": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:153b": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:1546": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1559": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:155a": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:156f": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:1570": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:157b": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:157c": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:15a0": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15a1": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15a2": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15a3": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15b6": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15b7": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15b8": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15b9": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15bb": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15bc": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15bd": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15be": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15c1": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15d4": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15d6": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15d7": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15d8": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15db": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15df": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15e0": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15e1": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15e2": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15e3": {
+   "kext": "net.summyt.anathema.gbe",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15e9": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15ec": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15f0": {
+   "kext": "com.apple.driver.usb.AppleUSBXHCIPCI",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:15f2": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:15f3": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:15f4": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:15f5": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:15f8": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:15f9": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:15fa": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:15fb": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:15fc": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:1a1c": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:1a1d": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:1a1e": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:1a1f": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:1c02": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:1c03": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:1e02": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:1e03": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:1f40": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1f41": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:1f45": {
+   "kext": "com.amdosx.driver.AppleIGB",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGB builds, but only in the experimental build, not on any stick; works on QEMU igb (82576) with our MSI patch: DHCP, 16 ms ping, HTTPS, ~16 MB/s; untested on real I210/I211/I350",
+   "v": "unsupported"
+  },
+  "8086:24f3": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:24f4": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:24fb": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:24fd": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2526": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2681": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:271b": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:271c": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2720": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2723": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2725": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2726": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:2729": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:27c5": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:30dc": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:3102": {
+   "kext": "com.sxx.AppleIGC",
+   "note": "Not available in this release yet",
+   "detail": "third-party AppleIGC builds, but only in the experimental build, not on any stick; builds and links; untested (QEMU has no I225/I226)",
+   "v": "unsupported"
+  },
+  "8086:3165": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:3166": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:31dc": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:34f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:3a22": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:3b22": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:3b29": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:3b2f": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:3df0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:40a4": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4229": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:422b": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:422c": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4230": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4232": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4235": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4236": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4237": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4238": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4239": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:423a": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:423b": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:423c": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:423d": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:42a4": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:43f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:4df0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:51f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:51f1": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:54f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:550a": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:550b": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:550c": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:550d": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:550e": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:550f": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:5510": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:5511": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57a0": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57a1": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57b3": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57b4": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57b7": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57b8": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57b9": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:57ba": {
+   "kext": "com.insanelymac.IntelMausiEthernet",
+   "note": "A driver exists but is switched off in this release",
+   "detail": "third-party IntelMausiEthernet (GPLv2) on the network opt-in stick; builds and links into the 27.3 kext collection; untested on hardware (QEMU cannot emulate I21x PCH LAN)",
+   "v": "untested"
+  },
+  "8086:7a70": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:7af0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:7e40": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:7f70": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:8c02": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:8c03": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:8c83": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:9c03": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:9c83": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:9d03": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:9df0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:a0f0": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  },
+  "8086:a102": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:a182": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:a352": {
+   "kext": "com.apple.driver.AppleAHCIPort",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "8086:a370": {
+   "kext": "com.zxystd.itlwm",
+   "note": "Not available in this release yet",
+   "detail": "third-party itlwm builds, but only in the experimental build, not on any stick; builds and links into a 27.3 collection; untested (QEMU has no Wi-Fi). Joining a network needs WiFiConfig entries or a client app; none ship",
+   "v": "unsupported"
+  }
+ },
+ "usb": {
+  "03f0:b140": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0411:02d7": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0411:02e6": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0411:02e9": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0411:031e": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "043e:9a44": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "043e:9a46": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "043e:9a60": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "043e:9a61": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "046d:d101": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "04bb:017d": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "050d:0198": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "054c:0268": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "054c:0cf1": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "054c:0d85": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "059f:10cd": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "059f:10e0": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "059f:10e6": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "059f:10fb": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "059f:110e": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:020b": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:020c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:020d": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0223": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0224": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0225": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0230": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0231": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0232": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0236": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0237": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0238": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:023f": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0240": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0241": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0242": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0243": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0244": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0245": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0246": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0247": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0249": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:024a": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:024b": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:024c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:024d": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:024e": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0252": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0253": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0254": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0259": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:025a": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:025b": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0262": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0263": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0264": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0265": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0267": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0269": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:026c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:026e": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:026f": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:029a": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:029b": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:029c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:029f": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0320": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0321": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0322": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0323": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0324": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0451": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0454": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0455": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0500": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0501": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:0502": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1005": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1006": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1008": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:100c": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:100d": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:100e": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:100f": {
+   "kext": "com.apple.driver.usb.AppleUSBHostDeviceSupport",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1010": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1011": {
+   "kext": "com.apple.driver.usb.AppleUSBHostDeviceSupport",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1014": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1015": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1017": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1018": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:101d": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:101e": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1105": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1107": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1109": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:110c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1114": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1116": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1117": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1118": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1119": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1202": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1205": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1207": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1208": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1209": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:120a": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1260": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1261": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1262": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1263": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1265": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1266": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1267": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:128f": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1290": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1291": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1292": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1293": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1294": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1297": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1299": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:129a": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:129c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:129e": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:129f": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a0": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a2": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a3": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a4": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a5": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a6": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a8": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12a9": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12aa": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12ab": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12ad": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:12ae": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1302": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1303": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1390": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1392": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1393": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1395": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1396": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1397": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1398": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1399": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:139a": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:139b": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:139c": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:139d": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:139e": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:139f": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:13a0": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:13a1": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:13a3": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:13a4": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:13a5": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:13a7": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:1404": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:162e": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:2912": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8009": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:800a": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:800b": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:800c": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:800d": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:800e": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:800f": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8010": {
+   "kext": "com.apple.driver.usb.AppleUSBHostPlatformProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8011": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8012": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8013": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8014": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:8508": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9117": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9118": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:911d": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:911f": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9120": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9126": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9127": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9136": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9138": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9139": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9213": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9226": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9227": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05ac:9236": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05e3:0612": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "05f3:0081": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "06a3:ff0c": {
+   "kext": "com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0781:cfce": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0819:0101": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "0bda:8153": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "125f:a94a": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "125f:a96a": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "13b1:0041": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "13fe:2570": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "152d:0562": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "152d:0578": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "152d:0580": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "152d:0583": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "152d:0584": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "152d:a97a": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "17ef:a391": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "1c04:0012": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "1d8b:c00b": {
+   "kext": "com.apple.driver.usb.cdc",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is only in the network opt-in collection (M27_NET=1); untested on hardware",
+   "v": "untested"
+  },
+  "2001:f103": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "2109:0210": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "2109:0820": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "2109:2210": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "2109:2820": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "2109:8820": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "21c4:06cf": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "2818:0006": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "286f:0014": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "286f:0017": {
+   "kext": "com.apple.driver.usb.AppleUSBHub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "291a:0195": {
+   "kext": "com.apple.driver.AppleUSBHostMergeProperties",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  },
+  "30de:1000": {
+   "kext": "com.apple.driver.AppleUSBMassStorageInterfaceNub",
+   "note": "Not tested on real hardware yet",
+   "detail": "kext is in the default kernel collection; untested on hardware",
+   "v": "untested"
+  }
+ }
+}
