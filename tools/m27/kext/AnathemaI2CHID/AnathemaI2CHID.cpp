@@ -189,7 +189,7 @@ class AnathemaI2CHID : public IOService {
      * standard mode if a device on the bus is no faster than 100 kHz in its _CRS, as Linux does. */
     void readTiming(IORegistryEntry *node, OSIterator *children) {
         static const char *const methods[2] = {"SSCN", "FMCN"};
-        uint32_t slowest = 0;
+        uint32_t slowest = 0, nodes = 0;
         for (int i = 0; i < 2; i++) {
             OSObject *o = evaluate(node, methods[i]);
             OSArray *a = OSDynamicCast(OSArray, o);
@@ -207,13 +207,14 @@ class AnathemaI2CHID : public IOService {
             OSData *crs = OSDynamicCast(OSData, o);
             uint32_t hz = crs ? crs_i2c_speed((const uint8_t *)crs->getBytesNoCopy(), crs->getLength()) : 0;
             if (hz && (!slowest || hz < slowest)) slowest = hz;
+            nodes++;
             OSSafeReleaseNULL(o);
         }
         children->reset();
         c.timing.standard = slowest && slowest <= 100000;
         c.bus.timing = &c.timing;
-        IOLog("AnathemaI2CHID: %s mode%s%s\n", c.timing.standard ? "standard" : "fast",
-              c.timing.ss_hcnt ? ", SSCN" : "", c.timing.fs_hcnt ? ", FMCN" : "");
+        IOLog("AnathemaI2CHID: %u device%s in ACPI, %s mode%s%s\n", (unsigned)nodes, nodes == 1 ? "" : "s",
+              c.timing.standard ? "standard" : "fast", c.timing.ss_hcnt ? ", SSCN" : "", c.timing.fs_hcnt ? ", FMCN" : "");
     }
 
     void addDevice(IORegistryEntry *child) {
@@ -371,6 +372,17 @@ class AnathemaI2CHID : public IOService {
         return source;
     }
 
+    /* AnathemaACPIPlatform registers a device's nub before it makes the nubs below it, so this can start before the
+     * touchpad's node exists (seen on two of seven boots in QEMU: the bus found empty). The platform publishes the
+     * resource "ACPI" once the whole namespace is there. */
+    static void waitForNamespace() {
+        OSDictionary *m = resourceMatching("ACPI");
+        IOService *acpi = m ? waitForMatchingService(m, 10ULL * 1000 * 1000 * 1000) : nullptr;
+        if (!acpi) IOLog("AnathemaI2CHID: the ACPI platform did not finish within 10 s\n");
+        OSSafeReleaseNULL(acpi);
+        OSSafeReleaseNULL(m);
+    }
+
     /* the controller's node in the ACPI plane: the provider itself, or a PCI device's: the child of the PCI root with
      * its _ADR. (Apple's ACPI platform names it in "acpi-path"; AnathemaACPIPlatform sets no such property.) */
     IORegistryEntry *acpiNode(IOService *provider) {
@@ -409,6 +421,7 @@ class AnathemaI2CHID : public IOService {
 
 public:
     bool start(IOService *provider) override {
+        waitForNamespace();
         if (!IOService::start(provider)) return false;
         node = acpiNode(provider);
         const IORegistryPlane *plane = IORegistryEntry::getPlane("IOACPIPlane");
