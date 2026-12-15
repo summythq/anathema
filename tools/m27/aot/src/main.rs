@@ -21,6 +21,7 @@ mod swiftpk_db;
 mod cfg;
 mod codesign;
 mod decode;
+mod eh;
 mod lift;
 mod link;
 mod macho;
@@ -48,7 +49,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// FNV-1a over the runtime sources, to notice prebuilt objects that are out of date
 fn rt_stamp(rtdir: &Path) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for f in ["aot.h", "aot_rt.c", "aot_abi.c", "aot_x86.s", "aot_cxx.cpp"] {
+    for f in ["aot.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"] {
         for b in std::fs::read(rtdir.join(f)).unwrap_or_default() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
@@ -97,7 +98,7 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
     ))
 }
 
-const RT_FILES: [&str; 4] = ["aot_rt.c", "aot_abi.c", "aot_x86.s", "aot_cxx.cpp"];
+const RT_FILES: [&str; 5] = ["aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"];
 
 /// The compiler command for one source file. `portable_inc` is the compiler's own header
 /// directory when no SDK may be used (the generated code only needs stdint.h and stddef.h).
@@ -467,6 +468,14 @@ fn real_main() -> Result<(), String> {
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_lo = 0x{lo:x};");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_code_hi = 0x{hi:x};");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const char aot_name[] = \"{name}\";");
+    // the arm exception tables, for rt/aot_eh.c: the linker drops their section headers (they must not be
+    // taken for x86 unwind info) but the bytes stay mapped. {{offset from the image base, size}}
+    let (uw, fr) = (p.eh.unwind_info, p.eh.eh_frame);
+    let _ = writeln!(
+        ft,
+        "__attribute__((visibility(\"hidden\"))) const u64 aot_eh_sect[4] = {{ 0x{:x}, 0x{:x}, 0x{:x}, 0x{:x} }};",
+        uw.0, uw.1, fr.0, fr.1
+    );
     let _ = writeln!(ft, "typedef struct {{ const char *sel; u8 fixed, fmt, kind; }} varsel;");
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const varsel aot_variadic_sel[] = {{");
     let vsel = objc_variadic_table();
@@ -483,6 +492,7 @@ fn real_main() -> Result<(), String> {
     if !portable {
         files.push(rtdir.join("aot_rt.c"));
         files.push(rtdir.join("aot_abi.c"));
+        files.push(rtdir.join("aot_eh.c"));
         files.push(rtdir.join("aot_x86.s"));
     }
     // arm64 libc++ strings use the alternate layout; give binaries that call libc++'s string

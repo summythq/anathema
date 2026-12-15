@@ -175,8 +175,88 @@ const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
     0xc3, // ret
 ];
 
-/// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the
-/// validation-category setter at slot `0x1a8` and XML entitlement lookup at slot `0x1e8`) into a 4 KiB page.
+/// AMFI vtable slot `0x1c8`: the boolean entitlement query behind `IOTaskHasEntitlement` (0 = the process has it).
+const AMFI_QUERY_BOOL_SLOT: usize = 0x1c8 / 8;
+const AMFI_DENY_OFF: usize = 0x9c0;
+/// Source: `tools/amfi_deny.s` (0 relocations, no kernel addresses). Hashes the key (FNV-1a 64) and answers 1 when
+/// the hash is in the zero-terminated table that follows these bytes, else 0.
+const AMFI_DENY_CODE: [u8; 80] = [
+    0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x46, 0x48, 0xba, 0x25, 0x23, 0x22, 0x84, 0xe4, 0x9c, 0xf2, 0xcb, 0x48, 0xb9, 0xb3,
+    0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x44, 0x0f, 0xb6, 0x06, 0x45, 0x85, 0xc0, 0x74, 0x0c, 0x4c, 0x31, 0xc2, 0x48,
+    0x0f, 0xaf, 0xd1, 0x48, 0xff, 0xc6, 0xeb, 0xeb, 0x48, 0x8d, 0x35, 0x19, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x0e, 0x48, 0x85,
+    0xc9, 0x74, 0x0e, 0x48, 0x83, 0xc6, 0x08, 0x48, 0x39, 0xd1, 0x75, 0xef, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xcc, 0xcc,
+];
+
+/// Boolean entitlements the stand-in answers "not held" for every process. Every other key keeps the stand-in's
+/// "held" (there is no AMFI to read real entitlements for this query). These are the ones where holding it
+/// restricts the holder or changes what kind of process the kernel takes it for, so "everybody has it" is wrong on a
+/// real system. The list is a manual pass over the keys in the 27.3 kernel (26C5056a), not Apple's per-program
+/// truth: the few programs that really hold one (JavaScriptCore's `jsc` and WebKit's WebContent hold single-jit)
+/// lose that hardening here.
+pub const AMFI_DENIED_ENTITLEMENTS: &[&str] = &[
+    // asked at every exec: one JIT region per process (mmap(MAP_JIT) then fails with EINVAL on the second: V8)
+    "com.apple.security.cs.single-jit",
+    // asked at every exec: every non-platform thread is queued for an Arcade licence upcall
+    "com.apple.developer.arcade-operations",
+    // asked at every exec: per-process behaviour only a few programs opt into
+    "com.apple.private.vfs.support-long-paths",
+    "com.apple.private.no-read-procargs",
+    "com.apple.kernel.large-file-virtual-addressing",
+    "com.apple.developer.kernel.extended-virtual-addressing",
+    // exception ports and personas: the holder is restricted
+    "com.apple.security.only-one-exception-port",
+    "com.apple.security.fatal-exceptions",
+    "com.apple.private.personas.no.inherit",
+    "com.apple.private.personas.no.propagate",
+    // hardened-process family: opt-in restrictions on the holder
+    "com.apple.security.hardened-process",
+    "com.apple.developer.hardened-process",
+    "com.apple.security.hardened-process.hardened-heap",
+    "com.apple.developer.hardened-process.hardened-heap",
+    "com.apple.security.hardened-process.containment.ipc",
+    "com.apple.security.hardened-process.containment.vm.cow-defeatured",
+    "com.apple.security.hardened-process.dyld-ro",
+    "com.apple.security.hardened-process.platform-restrictions",
+    "com.apple.security.hardened-process.vfs.resolve-flags",
+    "com.apple.security.hardened-process.no-guard-objects",
+    "com.apple.security.script-restrictions",
+    // sanitizer address-space layouts
+    "com.apple.security.developer-tools.address-sanitizer",
+    "com.apple.security.developer-tools.thread-sanitizer",
+    // process kinds: a driver, a browser-engine helper, an app clip, a network extension of some kind
+    "com.apple.developer.driverkit",
+    "com.apple.private.driverkit.test-driver",
+    "com.apple.developer.web-browser-engine.host",
+    "com.apple.developer.web-browser-engine.webcontent",
+    "com.apple.developer.web-browser-engine.network",
+    "com.apple.developer.web-browser-engine.networking",
+    "com.apple.developer.web-browser-engine.gpu",
+    "com.apple.developer.on-demand-install-capable",
+    "com.apple.developer.CaptiveNetworkPlugin",
+    "com.apple.developer.media-device-discovery-extension",
+    // files without content are handed over as they are instead of being fetched
+    "com.apple.private.vfs.dataless-resolver",
+    "com.apple.private.vfs.dataless-manipulation",
+    // iOS memory accounting variants
+    "com.apple.developer.memory.ios13extended_footprint",
+    "com.apple.private.memory.legacy_footprint",
+];
+
+/// FNV-1a 64, as `tools/amfi_deny.s` computes it over the key.
+pub const fn amfi_key_hash(key: &str) -> u64 {
+    let b = key.as_bytes();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut i = 0;
+    while i < b.len() {
+        h = (h ^ b[i] as u64).wrapping_mul(0x100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+/// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the boolean entitlement
+/// query with its deny list at slot `0x1c8`, the validation-category setter at slot `0x1a8` and XML entitlement
+/// lookup at slot `0x1e8`) into a 4 KiB page.
 ///
 /// `ext` = the kernel addresses for the slot-`0x1e8` stub (`AMFI_SYMS` for 27.3); `None` gives the plain table (every
 /// slot `xor eax, eax; ret`). Never hand one kernel's addresses to another: the stub then calls into the void.
@@ -189,6 +269,18 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     for i in 0..(0x800 / 8) {
         buf[i * 8..i * 8 + 8].copy_from_slice(&stub_va.to_le_bytes());
     }
+    // the boolean entitlement query: "held" for every key but the denied ones (no kernel addresses, so with or
+    // without `ext`)
+    let table = AMFI_DENY_OFF + AMFI_DENY_CODE.len();
+    assert!(table + (AMFI_DENIED_ENTITLEMENTS.len() + 1) * 8 <= 0x1000, "amfi deny table does not fit the page");
+    buf[AMFI_DENY_OFF..table].copy_from_slice(&AMFI_DENY_CODE);
+    for (i, key) in AMFI_DENIED_ENTITLEMENTS.iter().enumerate() {
+        let h = amfi_key_hash(key);
+        assert!(h != 0);
+        buf[table + i * 8..table + i * 8 + 8].copy_from_slice(&h.to_le_bytes());
+    }
+    let deny_va = va + AMFI_DENY_OFF as u64;
+    buf[AMFI_QUERY_BOOL_SLOT * 8..AMFI_QUERY_BOOL_SLOT * 8 + 8].copy_from_slice(&deny_va.to_le_bytes());
     let Some(syms) = ext else {
         return;
     };

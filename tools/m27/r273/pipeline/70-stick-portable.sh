@@ -174,6 +174,13 @@ USBMAP_SRC=${USBMAP_KEXT:-}
 if [ -n "$USBMAP_SRC" ]; then cp -R "$USBMAP_SRC" "$S/ext_ana/AnathemaUSBMap.kext"; USBMAP_ROOT=net.summyt.anathema.usbmap
 elif [ -n "$KEXT_BUILD" ]; then log "AnathemaUSBMap ($KEXT_BUILD build)"; kext_build AnathemaUSBMap; USBMAP_ROOT=net.summyt.anathema.usbmap
 else log "no AnathemaUSBMap.kext (USBMAP_KEXT unset, M27_KEXT_LINUX not 1): USB keeps Apple's first 15 root ports"; fi
+# AnathemaAMFI (kext/AnathemaAMFI): answers dyld's launch policy question, which nothing does while Apple's AMFI is
+# codeless. Without it dyld denies @executable_path/@rpath loads, so ordinary third-party apps do not start.
+# It relaxes a security check (see its policy.c). M27_AMFI_POLICY=0 leaves it out.
+AMFI_ROOT=
+if [ "${M27_AMFI_POLICY:-1}" != 1 ]; then log "no AnathemaAMFI (M27_AMFI_POLICY=0): dyld denies @rpath loads"
+elif [ -n "$KEXT_BUILD" ]; then log "AnathemaAMFI ($KEXT_BUILD build)"; kext_build AnathemaAMFI; AMFI_ROOT=net.summyt.anathema.amfi
+else log "no AnathemaAMFI ($KEXT_HOW): dyld denies @rpath loads, third-party apps do not start"; fi
 # the platform driver: 27.3 has no x86 AppleACPIPlatform/APIC/RTC, ours replaces them (kext/AnathemaACPIPlatform, with
 # Intel's ACPICA under its BSD licence, see THIRD_PARTY.md). Without it the kernel panics "Unable to find driver for
 # this platform", so it is required: ACPI_KEXT=prebuilt .kext dir, else built.
@@ -247,7 +254,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $ACPI_ROOTS $NET_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT $ACPI_ROOTS $NET_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())

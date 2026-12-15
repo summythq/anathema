@@ -203,6 +203,56 @@ supported`):
 CPU=Haswell-noTSX,stepping=3 SECS=900 ./90-boot.sh
 ```
 
+### Faster boots: the target on NVMe
+
+QEMU's q35 always has an AHCI controller with six ports. Apple's AHCI driver waits about 10 s on each empty port (two
+5 s link timeouts), so the root disk shows up about 45 s late. Turning the controller off and giving the target to
+QEMU's NVMe device (IONVMeFamily is in the collection) takes that away; the stick stays on USB:
+
+```
+-machine q35,sata=off ... -drive file=TARGET.qcow2,format=qcow2,if=none,id=target -device nvme,serial=m27,drive=target
+```
+
+Headless image at 1 CPU, QEMU start to launchd running jobs with root writable: 134 s on AHCI, 69 s on NVMe (root
+device found at 37 s instead of 69 s). virtio-blk does not work for the target: AppleVirtIO does not attach on x86
+here and the kernel waits for the root device forever.
+
+## Headless (`M27_HEADLESS=1`)
+
+Opt-in, for test machines. Set `M27_HEADLESS=1` for both `70-stick-portable.sh` and `81-install-host.sh`:
+
+- the target gets `anathema-media m27-headless`: `com.apple.WindowServer` and `com.apple.loginwindow` are disabled in
+  launchd's `disabled.plist` (nothing is removed; `launchctl enable system/LABEL` brings them back), and a job prints
+  `anathema-booted: Ns after kernel start, root rw yes, ttys: ...` on the serial console once launchd runs jobs;
+- the stick also links IOSerialFamily and AppleVirtIO, whose console driver publishes a VirtIO console port as
+  `/dev/cu.<port name>`: QEMU's `-device virtio-serial-pci,disable-modern=on,vectors=0` with
+  `-device virtconsole,chardev=...,name=adb` is `/dev/cu.adb`. Only that form of the device works on 27.3 (the
+  modern one hangs the driver's start and MSI-X panics on open; `91-headless-vm.sh` says why). Measured with adb
+  push and pull of 200 MB: about 29 MB/s into the guest and 19 MB/s out. A VM only: a PC has no VirtIO hardware;
+- with `ADBD=<nocry-adbd binary>` and `ADBD_ON` (comma-separated: lines `/dev/cu.X`, one of which may be a
+  glob such as `/dev/cu.usbserial*`, and addresses `ADDR:PORT`), the target runs nocry-adbd from launchd
+  (KeepAlive). **That is a root shell without authentication** for whoever reaches the line or port: use it only
+  on a test machine, and with tcp bind it to an address nobody else reaches (QEMU user networking with a `hostfwd`
+  on 127.0.0.1).
+
+The recipe for a VM you adb into over a VirtIO console, whatever its network does:
+
+```
+M27_HEADLESS=1 ./70-stick-portable.sh
+M27_HEADLESS=1 ADBD=$WORK/adbd/nocry-adbd ADBD_ON=/dev/cu.adb ./81-install-host.sh && ./82-disk-host.sh
+./91-headless-vm.sh start      # returns once adb answers (about a minute)
+adb -s 127.0.0.1:6555 shell
+./91-headless-vm.sh stop
+```
+
+`nocry-adbd` comes from `tools/m27/adbd/build.sh OUTDIR`, and the bridge `91-headless-vm.sh` runs on the host from
+`tools/m27/adbd/adb-serial-bridge.py` (`BRIDGE=` for another path). The VM has no network unless `NET=1`; every
+start is a fresh boot (the target is `snapshot=on`). Measured in QEMU on 4 CPUs: adb answers 56 s after QEMU starts,
+a 1 MiB push takes ~20 s and a pull ~9 s with matching SHA-256, and a restarted bridge is served again within a
+second.
+
+`M27_CPUS=N` sets the stick's `cpus=` boot-arg (default 1); `M27_CPUS=0` leaves it out.
+
 ## Disk space
 
 | what | size |
