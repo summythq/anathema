@@ -889,7 +889,9 @@ int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 int QwxBackend::sendData(const uint8_t *da, const uint8_t *typeAndPayload, size_t len)
 {
 	uint8_t hdr[24 + 6];
-	wle16(hdr, 0x0108);                     /* data, ToDS */
+	/* data, ToDS; "protected" once the pairwise key is in, as Linux marks it. Its fourth message of the first key
+	 * agreement leaves before that */
+	wle16(hdr, keysSet ? 0x4108 : 0x0108);
 	wle16(hdr + 2, 0);
 	memcpy(hdr + 4, cur.r.bssid, 6);        /* RA = the AP */
 	memcpy(hdr + 10, mac, 6);               /* TA = us (the frame's source must be us) */
