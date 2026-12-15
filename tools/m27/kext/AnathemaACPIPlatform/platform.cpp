@@ -442,21 +442,35 @@ IOReturn AnathemaPlatform::validateObject(IOACPIPlatformDevice *device, const OS
     return validateObject(device, name->getCStringNoCopy());
 }
 
+// `elements` is the storage for packages (OSArray), of which `left` remain. A _DSM's last argument is one, mostly empty.
+static bool fromOS(OSObject *param, ACPI_OBJECT *o, ACPI_OBJECT *&elements, unsigned &left) {
+    if (OSNumber *n = OSDynamicCast(OSNumber, param)) {
+        o->Type = ACPI_TYPE_INTEGER; o->Integer.Value = n->unsigned64BitValue();
+    } else if (OSString *s = OSDynamicCast(OSString, param)) {
+        o->Type = ACPI_TYPE_STRING; o->String.Length = s->getLength(); o->String.Pointer = (char *)s->getCStringNoCopy();
+    } else if (OSData *d = OSDynamicCast(OSData, param)) {
+        o->Type = ACPI_TYPE_BUFFER; o->Buffer.Length = d->getLength(); o->Buffer.Pointer = (UINT8 *)d->getBytesNoCopy();
+    } else if (OSArray *a = OSDynamicCast(OSArray, param)) {
+        unsigned count = a->getCount();
+        if (count > left) return false;
+        o->Type = ACPI_TYPE_PACKAGE; o->Package.Count = count; o->Package.Elements = elements;
+        ACPI_OBJECT *mine = elements;
+        elements += count; left -= count;
+        for (unsigned i = 0; i < count; i++)
+            if (!fromOS(a->getObject(i), &mine[i], elements, left)) return false;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 IOReturn AnathemaPlatform::evaluateObject(IOACPIPlatformDevice *device, const char *name, OSObject **result,
                                           OSObject *params[], IOItemCount nparams, IOOptionBits) {
-    ACPI_OBJECT in[7];
+    ACPI_OBJECT in[7], elements[16], *next = elements;
+    unsigned left = 16;
     if (nparams > 7) return kIOReturnBadArgument;
-    for (IOItemCount i = 0; i < nparams; i++) {
-        if (OSNumber *n = OSDynamicCast(OSNumber, params[i])) {
-            in[i].Type = ACPI_TYPE_INTEGER; in[i].Integer.Value = n->unsigned64BitValue();
-        } else if (OSString *s = OSDynamicCast(OSString, params[i])) {
-            in[i].Type = ACPI_TYPE_STRING; in[i].String.Length = s->getLength(); in[i].String.Pointer = (char *)s->getCStringNoCopy();
-        } else if (OSData *d = OSDynamicCast(OSData, params[i])) {
-            in[i].Type = ACPI_TYPE_BUFFER; in[i].Buffer.Length = d->getLength(); in[i].Buffer.Pointer = (UINT8 *)d->getBytesNoCopy();
-        } else {
-            return kIOReturnBadArgument;
-        }
-    }
+    for (IOItemCount i = 0; i < nparams; i++)
+        if (!fromOS(params[i], &in[i], next, left)) return kIOReturnBadArgument;
     ACPI_OBJECT_LIST args = { nparams, in };
     ACPI_BUFFER out = { ACPI_ALLOCATE_BUFFER, NULL };
     ACPI_STATUS s = AcpiEvaluateObject((ACPI_HANDLE)device->getDeviceHandle(), (char *)name, &args, &out);
