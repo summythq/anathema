@@ -208,6 +208,16 @@ the EAPD verb to control the amplifier. No Linux code was copied; the code is An
 2016 joshua stein) for the Haswell and Broadwell controllers in ACPI mode (`INT33C2`, `INT33C3`, `INT3432`,
 `INT3433`), the clock gate at 0x800 and the bus timing from `SSCN` and `FMCN`; no code was copied from it.
 
+## OpenBSD amdgpio (AMD GPIO controller)
+
+`tools/m27/kext/AnathemaAMDGPIO/amdgpio.cpp` and `amdgpio.h` are a port of OpenBSD's `sys/dev/acpi/amdgpio.c`
+(rev 1.12, 2025/06/16, ISC; Copyright (c) 2016 Mark Kettenis, (c) 2019 James Hastings) to IOKit, with the file's
+header kept. The changes are listed at the top of `amdgpio.cpp`.
+
+ISC: Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby
+granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
+with its disclaimer, is in `amdgpio.cpp`.)
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
