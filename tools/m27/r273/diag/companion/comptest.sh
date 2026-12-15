@@ -7,11 +7,14 @@ c "probe up $(/bin/date) bootargs: $(/usr/sbin/sysctl -n kern.bootargs)"
 opened=0; n=0
 while :; do
 	u=$(/usr/bin/stat -f %u /dev/console)
-	if [ $opened = 0 ] && [ "$u" != 0 ] && /bin/ps -ax -o comm | /usr/bin/grep -q "Finder$"; then
-		/bin/sleep 20
-		c "open as uid $u: $(t /bin/launchctl asuser "$u" /usr/bin/open -a /Applications/Anathema.app)"
-		opened=1
+	app=$(/bin/ps -ax -o pid=,comm= | /usr/bin/grep -c '/Anathema.app/Contents/MacOS/Anathema$')
+	if [ "$u" != 0 ] && [ "$app" = 0 ] && [ $opened -lt 5 ] && /bin/ps -ax -o comm | /usr/bin/grep -q "Finder$"; then
+		[ $opened = 0 ] && { /bin/sleep 20; c "feed check: $(/usr/bin/curl -s -m 10 -o /dev/null -w '%{http_code}' http://10.0.2.2:8088/releases.json)"; }
+		# open --stderr keeps the app's stderr (m27aot faults of a uid-501 process only show up there)
+		c "open #$opened as uid $u: $(t /bin/launchctl asuser "$u" /usr/bin/open -a /Applications/Anathema.app --stdout /tmp/anathema.out --stderr /tmp/anathema.err)"
+		opened=$((opened + 1))
 	fi
+	[ -f /tmp/anathema.err ] && /usr/bin/tail -n 12 /tmp/anathema.err | while IFS= read -r l; do c "app-err $l"; done && : > /tmp/anathema.err
 	c "n=$n console=$u app=$(/bin/ps -ax -o pid=,comm= | /usr/bin/grep -c '/Anathema.app/Contents/MacOS/Anathema$') helper=$(/bin/ps -ax -o pid=,comm= | /usr/bin/grep -c anathema-update-helper)"
 	c "status $(/usr/bin/tr -d '\n' < /Library/Anathema/Updates/status.json 2>/dev/null)"
 	c "install $(/usr/bin/tr -d '\n ' < /Library/Anathema/install.json 2>/dev/null)"
