@@ -552,7 +552,7 @@ impl Program {
             if seen.len() > 4096 {
                 return false;
             }
-            let Some(&(_, ref ins)) = self.insns.get(&a) else { continue };
+            let Some((_, ins)) = self.insns.get(&a) else { continue };
             let base = match *ins {
                 Insn::Ld { rn, .. } | Insn::St { rn, .. } | Insn::Ldp { rn, .. } | Insn::Stp { rn, .. } => Some(rn),
                 Insn::VLd { rn, .. } | Insn::VSt { rn, .. } | Insn::VLdp { rn, .. } | Insn::VStp { rn, .. } => Some(rn),
