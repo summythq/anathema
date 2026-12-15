@@ -126,14 +126,14 @@ Copyright (c) 2013 Yojiro UO), its header kept at the top of the file; the IOKit
 `axen_hw.h` restates the register values axen uses in Anathema's words: OpenBSD's `if_axenreg.h` carries a copyright
 line but no licence grant, so no text was taken from it.
 
-## OpenBSD em(4) (AnathemaEM, Intel I210/I211 Ethernet)
+## OpenBSD em(4) (AnathemaEM, Intel gigabit Ethernet)
 
 From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
 `tools/m27/kext/AnathemaEM/README.md`):
 
 - `tools/m27/kext/AnathemaEM/em/`: `sys/dev/pci` `if_em_hw.c`, `if_em_hw.h`, `if_em_osdep.h` (BSD-3-Clause, Intel
   Corp), `if_em_soc.h` (ISC, Dariusz Swiderski) and a cut-down `if_em.h` (BSD-3-Clause, Intel Corp). Includes made
-  local; OS glue changes marked. `sys/dev/mii/rgephyreg.h` (BSD-4-Clause) is not carried: the RTL8211 register numbers
+  local; OS glue changes and two fixes in `em_k1_workaround_lv` (82579) marked. `sys/dev/mii/rgephyreg.h` (BSD-4-Clause) is not carried: the RTL8211 register numbers
   the shared code names are defined in `if_em.h`.
 - `tools/m27/kext/AnathemaEM/AnathemaEM.cpp`: ported from `sys/dev/pci/if_em.c` 1.389 (BSD-3-Clause, Intel Corp).
 

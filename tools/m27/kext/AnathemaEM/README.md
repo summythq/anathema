@@ -1,31 +1,53 @@
-# AnathemaEM: Intel I210 / I211 / I350 / 82576 gigabit Ethernet
+# AnathemaEM: Intel gigabit Ethernet from OpenBSD's em(4)
 
-An `IOEthernetController` for the copper I210 (8086:1533, 1534, 1535, flashless 157b), the I211 (8086:1539), the
-I350 (8086:1521) and the 82576 (8086:10c9, quad copper 10e8 and 1526, 82576NS 150a), ported from OpenBSD's em(4),
-which drives them as `em_i210`, `em_i350` and `em_82576`.
+An `IOEthernetController` for Intel's gigabit parts that OpenBSD's em(4) drives, copper only:
+
+| em(4) type | Parts | PCI IDs (8086:) |
+|---|---|---|
+| `em_i210` | I210, I211 | 1533, 1534, 1535, 157b (flashless), 1539 (I211) |
+| `em_i350`, `em_82576` | I350, 82576 | 1521; 10c9, 10e8, 1526, 150a |
+| `em_82574`, `em_82540` | 82574L/LA, 82540EM | 10d3, 10f6; 100e |
+| `em_pchlan`, `em_pch2lan` | 82577LM/LC, 82578DM/DC (Ibex Peak), 82579LM/V (Cougar/Panther Point) | 10ea, 10eb, 10ef, 10f0; 1502, 1503 |
+| `em_pch_lpt` | I217-LM/V, I218-LM/V (Lynx Point, Wildcat Point) | 153a, 153b, 155a, 1559, 15a0-15a3 |
+| `em_pch_spt` | I219 on Sunrise Point and Lewisburg, two Comet Point IDs | 156f, 1570, 15b7, 15b8, 15b9, 15d6, 15d7, 15d8, 15e3, 0d53, 0d55 |
+| `em_pch_cnp` | I219 on Cannon Point, Ice Point, Comet Point | 15bb-15be, 15df-15e2, 0d4c-0d4f |
 
 - `em/`: OpenBSD's em shared code (`sys/dev/pci/if_em_hw.c/h`, `if_em_osdep.h`, `if_em_soc.h`; BSD-3-Clause Intel,
-  ISC), each file with its header and `$OpenBSD$` revision. Changes are marked in the files: local includes,
-  `if_em_osdep.h` loses OpenBSD's `pci_attach_args` and sleeps in `msec_delay`, and `if_em.h` is cut down to the
-  tunables and macros used, plus the OpenBSD kernel glue in macOS terms (MMIO for bus_space, IODelay for DELAY) and a
-  minimal `em_softc` with the members the shared code reads.
-- `AnathemaEM.cpp`: the IOKit side, after OpenBSD's `if_em.c` 1.389 (BSD-3-Clause, its header kept): attach, hardware
-  init, Tx/Rx unit setup, MSI-X queue mapping, interrupts, link, filters, media. The IOKit structure follows
-  AnathemaIGC. Where the parts differ it follows if_em.c: packet buffer 34K (I210) or 32K (I350, 82576), CRC
-  stripping asked for on the I210/I350 and done in rxeof on the 82576, TARC0's speed-mode bit at 1000 Mbit/s on the
-  82576; the I350's EEPROM sections per LAN function and its 82580-family PHY are the shared code's.
-- What it does: one Tx and one Rx queue; MSI-X with one vector for the queue pair and link events (MSI, then the
-  legacy line, if MSI-X cannot be had); advanced Tx data descriptors and legacy Rx descriptors, as OpenBSD uses them;
-  frames copied through 2 KB DMA buffers; IPv4/TCP/UDP checksum offload both ways; 10/100/1000 media with
-  autonegotiation, 10/100 forced. Status (RS) is asked for on every 32nd frame and whenever the ring runs low.
-  NVM: the I210's flash (checksum checked) or the I211's iNVM, through the shared code.
-- Left out: RSS and more queues, TSO, jumbo frames, VLAN tag offload, smart speed, fibre/SerDes/SGMII parts (only
-  copper IDs are matched, and a port whose link mode is not copper is refused), Wake on LAN, sleep/wake, the I350's
-  SR-IOV. EEE is as the shared code sets it for the I210 and I350 (on).
+  ISC), each file with its header and `$OpenBSD$` revision. Changes are marked `AnathemaEM:` in the files: local
+  includes, `if_em_osdep.h` loses OpenBSD's `pci_attach_args` and sleeps in `msec_delay`, and `if_em.h` is cut down
+  to the tunables and macros used, plus the OpenBSD kernel glue in macOS terms (MMIO for bus_space, IODelay for
+  DELAY) and a minimal `em_softc` with the members the shared code reads. Two fixes in `if_em_hw.c`, both in
+  `em_k1_workaround_lv` (82579 only): it reads `HV_M_STATUS` instead of `BM_CS_STATUS` (register 17 is the EMI data
+  port on that PHY, so OpenBSD's test never saw the link), and it turns K1 off at 1000 and 100 Mbit/s, where the
+  82579 drops packets with K1 on (an erratum, handled the same way by Intel's Linux driver; OpenBSD leaves K1 on).
+- `AnathemaEM.cpp`: the IOKit side, after OpenBSD's `if_em.c` 1.389 (BSD-3-Clause, its header kept), function by
+  function with OpenBSD's names in the comments: attach, hardware init, Tx/Rx unit setup, MSI-X queue mapping,
+  interrupts, link, filters, media, the I219 ring flush, the watchdog. Per part as if_em.c does it: packet buffer
+  split (48K Rx on the 82540, 20K on the 82574, 26K on the chipset parts, 34K on the I210, 32K on the I350/82576),
+  advanced Tx descriptors on the I210/I350/82576 and legacy ones (with legacy checksum context descriptors and the
+  IDE bit) elsewhere, CRC stripping asked for on the I210/I350 only and done in rxeof elsewhere, the TARC0 speed-mode
+  bit on the 82576, the Sunrise Point transmit errata bits, the I219 descriptor ring flush before every reset, the
+  Sunrise Point clock quirk for the legacy interrupt line, ASPM off on the 82574, the GbE flash (BAR1 before
+  Sunrise Point, BAR0 + 0xe000 from it) for the chipset parts' NVM and MAC address.
+- Interrupts: MSI-X with one vector for the queue pair and link events on the I210, I350 and 82576 (OpenBSD gates
+  MSI-X behind `em_enable_msix`, off by default; this driver has used it on those parts since it was written).
+  Everything else asks for plain MSI and skips any MSI-X vector, as em(4)'s `em_allocate_legacy` does: the 82574 has
+  MSI-X, but routes its queue causes through IVAR when it is on. The 82540 takes the legacy line (em(4) allows MSI only
+  after the 82572). On a shared legacy line the filter leaves ICR alone while our causes are masked.
+- Data path: one Tx and one Rx queue; frames copied through 2 KB DMA buffers; legacy Rx descriptors on every part,
+  as OpenBSD; one doorbell (TDT) per run of frames, as `em_start` does; status (RS) on every 32nd frame, on the last
+  frame of each doorbell and when the ring runs low. Checksum offload: IPv4 header, TCP and UDP on the I210/I350/82576,
+  TCP and UDP over IPv4 elsewhere; received IPv4 checksums on all.
+- Once a second: the link (a link change without its interrupt counts as a missed LSC), anything a lost interrupt
+  left behind, the hardware's error and collision counters into the interface's Ethernet statistics
+  (`em_kstat_read`), and `em_watchdog` (a reset after 5 s without transmit progress unless the link partner paused
+  us).
+- Left out: RSS and more queues, TSO, jumbo frames, VLAN tag offload, smart speed (IGP PHYs only), fibre/SerDes/SGMII
+  parts (only copper IDs are matched, and a port whose media is not copper is refused), Wake on LAN, sleep/wake, the
+  I350's SR-IOV. EEE as the shared code sets it.
 - IONetworkingFamily on 27 leaves the BSD input counters at 0; received frames are added there with
   `ifnet_stat_increment_in`.
 
-Built by the stick with `M27_NET_EM=1` (needs `M27_NET=1`). Tested only in QEMU, no real card yet: the I210/I211
-(Anthem's `nic=i210`), the I350 (`nic=i210` with `qemu_args="-global i210.device-id=0x1521"`) and the 82576 (QEMU's
-own `-device igb`: `nic=i210 network=none qemu_args="-netdev user,id=n0 -device igb,netdev=n0"`). The other 82576
-IDs (10e8, 1526, 150a) and the I210's 1534/1535 are matched but were never run. The third-party AppleIGB (`M27_NET_3P`) matches the same IDs: do not build both.
+Built by the stick with `M27_NET_EM=1` (needs `M27_NET=1`). Tested only in QEMU, no real card yet: see the pull
+request for what ran on which model. The third-party AppleIGB (`M27_NET_3P`) matches the I210/I350/82576 IDs: do not
+build both.

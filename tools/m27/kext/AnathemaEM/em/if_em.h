@@ -125,10 +125,18 @@ typedef uint64_t	bus_addr_t;
 #define EM_RDTR				0
 #define EM_RADV				64
 
+#define EM_TX_TIMEOUT			5	/* set to 5 seconds */
+
+#define EM_FLASH			0x0014 /* Flash memory on ICH8 */
+
+#define PCICFG_DESC_RING_STATUS		0xe4
+#define FLUSH_DESC_REQUIRED		0x100
+
 #define MAX_INTS_PER_SEC	8000
 #define DEFAULT_ITR		1000000000/(MAX_INTS_PER_SEC * 256)
 
 #define EM_RXBUFFER_2048	2048
+#define EM_RXBUFFER_8192	8192
 
 #define SPEED_MODE_BIT (1<<21)		/* On PCI-E MACs only */
 
