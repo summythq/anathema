@@ -46,6 +46,7 @@ enum {
 	kMaxScan = 48,            /* scan results kept */
 	kMaxIes = 2048,           /* elements kept of each: a whole frame's */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
+	kKeyingMs = 10000,        /* time for the 4-way handshake */
 	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
 	kScanMs = 20000,          /* a scan takes a few seconds; the firmware gives up by itself after 20 */
 	kRxiHwDecrypted = 1,      /* IEEE80211_RXI_HWDEC */
@@ -197,6 +198,7 @@ public:
 	uint64_t gtkStart[4] = {};
 	uint16_t rxSeq[17];                                     /* the work loop's: the last sequence control, by TID */
 	struct anx_ccmp_replay rxPtk{};                         /* and frames no reorder queue has checked (joinEpoch) */
+	struct KeyInUse { bool set; uint8_t key[16]; } inUse[5] = {};  /* the group keys by number, then the pairwise one */
 	volatile uint32_t joinEpoch = 0;
 	uint32_t joinSeen = 0;
 	struct anx_ccmp_replay rxGtk[4] = {};                   /* the work loop's; gtkEpoch says when to start over */
@@ -1102,7 +1104,14 @@ int QwxBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint3
 {
 	if (len != 16 || idx > 3)
 		return kWiFiErrInval;
-	if (!pairwise) {
+	/* the key in use, handed over again (a repeated message 3 and a supplicant that falls for it): installing it would
+	 * start the packet numbers over, so it stays as it is */
+	KeyInUse &have = inUse[pairwise ? 4 : idx];
+	if (have.set && !memcmp(have.key, key, 16))
+		return kWiFiOK;
+	if (pairwise) {
+		joinEpoch++;
+	} else {
 		gtkStart[idx] = rsc ? anx_ccmp_pn_le(rsc) : 0;
 		__sync_synchronize();
 		gtkEpoch[idx]++;
@@ -1110,9 +1119,13 @@ int QwxBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint3
 	lock();
 	int r = qwx_card_key(card, pairwise, idx, key, (uint8_t)len);
 	unlock();
-	if (r)
+	if (r) {
 		LOG("%s key %u not installed (%d)", pairwise ? "pairwise" : "group", idx, r);
-	return r ? kWiFiErrIO : kWiFiOK;
+		return kWiFiErrIO;
+	}
+	memcpy(have.key, key, 16);
+	have.set = true;
+	return kWiFiOK;
 }
 
 int QwxBackend::doJoin(const WiFiJoinParams &p)
@@ -1177,6 +1190,7 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 
 	assocDone = false;
 	joinEpoch++;
+	bzero(inUse, sizeof inUse);
 	IOLockLock(evLock);
 	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS);
 	earlyEapolLen = 0;
@@ -1281,7 +1295,8 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 	}
 
 	/* the 4-way handshake */
-	uint64_t deadline = nowMs() + 5000;
+	/* (as long as wpa_supplicant gives it: an AP says each of its messages again for three seconds or more) */
+	uint64_t deadline = nowMs() + kKeyingMs;
 	while (nowMs() < deadline && !wpa.done) {
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 500);
 		if (got & (EV_FW_ERROR | EV_QUIT)) {
@@ -1306,6 +1321,11 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 		if (ev & ANX_WPA_EV_BAD_MIC) {
 			LOG("4-way handshake: MIC check failed (wrong password?)");
 			doDisconnect(15 /* 4-way handshake timeout */, true);
+			return kWiFiErrAuth;
+		}
+		if (ev & ANX_WPA_EV_BAD_IE) {
+			LOG("4-way handshake: message 3 does not repeat the RSN element of the AP's beacon: refused");
+			doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
 			return kWiFiErrAuth;
 		}
 		if (ev & ANX_WPA_EV_SEND)
@@ -1356,6 +1376,7 @@ void QwxBackend::doDisconnect(uint16_t reason, bool sendDeauth)
 	qwx_card_leave(card);
 	unlock();
 	keysSet = false;
+	bzero(inUse, sizeof inUse);
 	setLink(kLinkDown, reason);
 }
 
@@ -1390,12 +1411,16 @@ void QwxBackend::rekey()
 	inLen = eapolLen;
 	memcpy(in, eapolFrame, inLen);
 	IOLockUnlock(evLock);
-	/* message 1 of a pairwise rekey (pairwise, no MIC) needs a fresh SNonce (IEEE 802.11 12.7.6.2) */
-	uint16_t info = inLen >= 7 ? (uint16_t)(in[5] << 8 | in[6]) : 0;
-	if ((info & 0x0008) && !(info & 0x0100))
+	/* message 1 of a pairwise rekey needs a fresh SNonce (IEEE 802.11 12.7.6.2), a repeat of it the same one */
+	if (anx_wpa_wants_snonce(&wpa, in, inLen))
 		read_random(wpa.snonce, sizeof wpa.snonce);
 	int ev = anx_wpa_input(&wpa, in, inLen, out, &outLen);
 	LOG("EAPOL-Key from the AP while up (%zu bytes): events 0x%x", inLen, ev);
+	if (ev & ANX_WPA_EV_BAD_IE) {
+		LOG("message 3 does not repeat the RSN element of the AP's beacon: leaving");
+		doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
+		return;
+	}
 	if (ev & ANX_WPA_EV_SEND)
 		sendEapol(out, outLen);
 	if (ev & ANX_WPA_EV_INSTALL_PTK)
