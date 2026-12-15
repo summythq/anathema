@@ -58,6 +58,25 @@ Intel's firmware (`iwlwifi-cc-a0-77.ucode`, `iwlwifi-Qu-b0-hr-b0-77.ucode`, `iwl
 linux-firmware) is not in this repository. The build embeds it in the kext; a built
 kext or stick that is handed out must carry Intel's firmware licence (`LICENCE.iwlwifi_firmware`).
 
+### The 9000 family and the JF radio (Wireless-AC 9260, 9560, 9462, 9461)
+
+`tools/m27/kext/AnathemaWiFi/src/iwl/gen1/` (`iwl_gen1.h`, `IwlGen1.inc`) follows OpenBSD's `iwm(4)`:
+`sys/dev/pci/if_iwm.c` 1.419, `if_iwmreg.h` 1.70 and `if_iwmvar.h`, for the older transport, the two firmware images and
+the firmware set-up. Copyright (c) 2014, 2016 genua gmbh; (c) 2014 Fixup Software Ltd.; (c) 2017 Stefan Sperling; ISC,
+notice kept in `iwl_gen1.h`. `if_iwm.c` and `if_iwmreg.h` also carry Intel's dual BSD/GPLv2 notice; BSD is used.
+Register offsets, structure layouts and command versions come from Linux 7.3.8 iwlwifi, each file tagged
+`GPL-2.0 OR BSD-3-Clause`, used under BSD-3-Clause: `pcie/gen1_2/{trans,rx,tx}.c`, `pcie/gen1_2/internal.h`, `pcie/drv.c`,
+`cfg/9000.c`, `cfg/rf-jf.c`, `iwl-{csr,fh,prph,scd,config,trans}.h`, `iwl-drv.c`, `iwl-nvm-parse.c`, `iwl-phy-db.c`,
+`fw/{file,img}.h`, `fw/{paging,smem}.c`, `fw/api/{alive,binding,cmdhdr,coex,commands,config,datapath,mac,nvm-reg,paging,
+phy-ctxt,phy,power,rs,rx,scan,sf,sta,system,time-event,tx,txq}.h` and `mvm/{fw,nvm,ops,phy-ctxt,binding,scan,sta,tx,
+mac-ctxt,utils,mac80211}.c`. The GPL-only `mvm/rs.c` was not read or used.
+
+The rate control, `src/iwl/amrr.c` and `.h`, is OpenBSD's AMRR: `sys/net80211/ieee80211_amrr.c` 1.12 and `.h` 1.4 (ISC,
+Copyright (c) 2006 Damien Bergamini, notice kept; what was changed is in the header).
+
+Intel's firmware for these parts (`iwlwifi-9260-th-b0-jf-b0-46.ucode`, `iwlwifi-9000-pu-b0-jf-b0-46.ucode`, and
+`iwlwifi-{Qu-b0,Qu-c0,QuZ-a0}-jf-b0-77.ucode`) is fetched at build time under the same terms as above.
+
 ## OpenBSD qwx(4) (Wi-Fi drivers, Qualcomm WCN6855 and QCA6390)
 
 From OpenBSD src (revision 60b29d91b53a54609601fe927cb77f36a9b6e47d), in `tools/m27/kext/AnathemaWiFi/src/qwx/`, each
