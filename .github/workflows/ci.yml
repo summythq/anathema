@@ -36,6 +36,19 @@ jobs:
           path: |
             target/x86_64-unknown-uefi/release/anathema-xboot.efi
 
+  swift:
+    name: Companion app and macOS installer (Swift)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: swift --version
+      - name: AnathemaKit and the installer
+        working-directory: installers/macos
+        run: swift test
+      - name: Anathema.app
+        working-directory: apps/companion
+        run: swift test
+
   test:
     name: Host tests (${{ matrix.os }})
     strategy:
@@ -51,6 +64,9 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked -p anathema-bootlog
+      - name: Updater (signed ESP updates)
+        if: runner.os != 'Windows'
+        run: cargo test --locked -p anathema-update
       - name: Check diagnostic image and interrupted saves
         if: runner.os == 'Linux'
         run: |
