@@ -197,6 +197,8 @@ private:
     int activeCsum;          /* que->tx.active_checksum_context */
     uint32_t activeIphlen;   /* the IP header length that context was made for */
     bool kickPending, txProgress, rxDropping;
+    uint8_t rxAsm[kBufSize];   /* a frame spread over several descriptors, gathered (que->rx.fmp) */
+    uint32_t rxAsmLen;
     uint32_t txTimer;        /* ifp->if_timer: seconds left before em_watchdog */
 
     uint8_t enaddr[ETHER_ADDR_LEN];   /* sc_ac.ac_enaddr: the address in use, maybe set by the user */
@@ -241,6 +243,7 @@ private:
                              uint32_t *txdLower);
     void kickTx(IOInterruptEventSource *src, int count);
     void txeof();
+    void receiveChecksum(uint8_t status, uint8_t errors, const uint8_t *data, uint32_t len, mbuf_t m);
     void rxeof();
     bool interruptFilter(IOFilterInterruptEventSource *src);
     void interrupt(IOInterruptEventSource *src, int count);
@@ -686,6 +689,7 @@ void AnathemaEM::hwInit() {
     for (uint32_t i = 0; i < kNumRx; i++) rx[i].buffer_addr = rxBuf.pa + (uint64_t)i * kBufSize;
     rxNext = 0;
     rxDropping = false;
+    rxAsmLen = 0;
     initReceiveUnit();
 
     setupQueuesMsix();
@@ -916,7 +920,32 @@ void AnathemaEM::txeof() {
     if (txCons == txProd) txTimer = 0;
 }
 
-/* em_rxeof and em_receive_checksum, for the legacy receive descriptors OpenBSD uses on all of these parts */
+/* em_receive_checksum (82543 or newer), from the frame's last descriptor. The TCPCS bit stands for UDP too there;
+ * IOKit wants to know which, so the IP header says. Only IPv4 results mean what IOKit expects here. */
+void AnathemaEM::receiveChecksum(uint8_t status, uint8_t errors, const uint8_t *data, uint32_t len, mbuf_t m) {
+    if (sc.hw.mac_type < em_82543 || (status & E1000_RXD_STAT_IXSM) || len < 14 + 20 || data[12] != 0x08 || data[13] != 0x00)
+        return;
+    UInt32 checked = 0, good = 0;
+    if (status & E1000_RXD_STAT_IPCS) {
+        checked |= kChecksumIP;
+        if (!(errors & E1000_RXD_ERR_IPE)) good |= kChecksumIP;
+    }
+    uint8_t proto = data[14 + 9];
+    if ((status & E1000_RXD_STAT_TCPCS) && (proto == 6 || proto == 17)) {
+        UInt32 kind = proto == 17 ? kChecksumUDP : kChecksumTCP;
+        checked |= kind;
+        if (!(errors & E1000_RXD_ERR_TCPE)) good |= kind;
+    }
+    if (checked) setChecksumResult(m, kChecksumFamilyTCPIP, checked, good);
+}
+
+/*
+ * em_rxeof, for the legacy receive descriptors OpenBSD uses on all of these parts. A frame normally fits one 2 KB
+ * buffer and is copied straight out of it. One spread over several descriptors is gathered in rxAsm, as OpenBSD chains
+ * the mbufs: the CRC (left on by all but the I210/I350) is taken off the last descriptor, and when that holds fewer
+ * than 4 bytes the rest comes off the one before (prev_len_adj). QEMU's e1000e core does this with every frame when
+ * CRC stripping is off: it puts the 4 CRC bytes in a descriptor of their own.
+ */
 void AnathemaEM::rxeof() {
     struct em_hw *hw = &sc.hw;
     uint32_t done = 0, last = 0, queued = 0, bytes = 0, errs = 0;
@@ -927,46 +956,68 @@ void AnathemaEM::rxeof() {
         uint8_t status = d->status;
         if (!(status & E1000_RXD_STAT_DD)) break;
         __sync_synchronize();
-        /* a frame over several buffers is dropped below, so the CRC never straddles two of them here */
-        uint32_t len = d->length;
-        if (crcOn) len = len >= ETHER_CRC_LEN ? len - ETHER_CRC_LEN : 0;
+        uint32_t descLen = d->length, len, prevLenAdj = 0;
         uint8_t errors = d->errors;
         bool eop = (status & E1000_RXD_STAT_EOP) != 0;
         const uint8_t *data = rxBuf.va + rxNext * kBufSize;
 
-        if (rxDropping || !eop) {   /* a frame over several buffers is longer than we accept */
-            rxDropping = !eop;
-            errs++;
-        } else if ((errors & E1000_RXD_ERR_FRAME_ERR_MASK) || len < 14 || len > kMaxFrame) {
-            errs++;   /* TBI_ACCEPT is for the fibre 82543/82544 only */
+        if (eop && crcOn) {
+            if (descLen < ETHER_CRC_LEN) { len = 0; prevLenAdj = ETHER_CRC_LEN - descLen; }
+            else len = descLen - ETHER_CRC_LEN;
         } else {
-            mbuf_t m = allocatePacket(len);
-            if (m && mbuf_copyback(m, 0, len, data, MBUF_DONTWAIT) == 0) {
-                /* em_receive_checksum (82543 or newer). The TCPCS bit stands for UDP too there; IOKit wants to
-                 * know which, so the IP header says. Only IPv4 results mean what IOKit expects here. */
-                if (hw->mac_type >= em_82543 && !(status & E1000_RXD_STAT_IXSM) && len >= 14 + 20 &&
-                    data[12] == 0x08 && data[13] == 0x00) {
-                    UInt32 checked = 0, good = 0;
-                    if (status & E1000_RXD_STAT_IPCS) {
-                        checked |= kChecksumIP;
-                        if (!(errors & E1000_RXD_ERR_IPE)) good |= kChecksumIP;
-                    }
-                    uint8_t proto = data[14 + 9];
-                    if ((status & E1000_RXD_STAT_TCPCS) && (proto == 6 || proto == 17)) {
-                        UInt32 kind = proto == 17 ? kChecksumUDP : kChecksumTCP;
-                        checked |= kind;
-                        if (!(errors & E1000_RXD_ERR_TCPE)) good |= kind;
-                    }
-                    if (checked) setChecksumResult(m, kChecksumFamilyTCPIP, checked, good);
+            len = descLen;
+        }
+        /* TBI_ACCEPT is for the fibre 82543/82544 only: a frame error drops the frame */
+        bool accept = !(errors & E1000_RXD_ERR_FRAME_ERR_MASK) && descLen <= kBufSize;
+
+        if (accept && eop && rxAsmLen == 0 && !rxDropping) {
+            /* the whole frame in this one buffer */
+            if (len >= 14 && len <= kMaxFrame) {
+                mbuf_t m = allocatePacket(len);
+                if (m && mbuf_copyback(m, 0, len, data, MBUF_DONTWAIT) == 0) {
+                    receiveChecksum(status, errors, data, len, m);
+                    netif->inputPacket(m, len, IONetworkInterface::kInputOptionQueuePacket);
+                    queued++;
+                    bytes += len;
+                } else {
+                    if (m) freePacket(m);
+                    errs++;
                 }
-                netif->inputPacket(m, len, IONetworkInterface::kInputOptionQueuePacket);
-                queued++;
-                bytes += len;
             } else {
-                if (m) freePacket(m);
                 errs++;
             }
+        } else if (accept && !rxDropping) {
+            /* chain this fragment on (que->rx.fmp/lmp) */
+            if (prevLenAdj > 0) rxAsmLen = rxAsmLen > prevLenAdj ? rxAsmLen - prevLenAdj : 0;
+            if (rxAsmLen + len > sizeof(rxAsm)) {
+                rxDropping = !eop;   /* longer than we accept: drop it up to its end */
+                rxAsmLen = 0;
+                errs++;
+            } else {
+                memcpy(rxAsm + rxAsmLen, data, len);
+                rxAsmLen += len;
+                if (eop) {
+                    uint32_t flen = rxAsmLen;
+                    rxAsmLen = 0;
+                    mbuf_t m = flen >= 14 && flen <= kMaxFrame ? allocatePacket(flen) : NULL;
+                    if (m && mbuf_copyback(m, 0, flen, rxAsm, MBUF_DONTWAIT) == 0) {
+                        receiveChecksum(status, errors, rxAsm, flen, m);
+                        netif->inputPacket(m, flen, IONetworkInterface::kInputOptionQueuePacket);
+                        queued++;
+                        bytes += flen;
+                    } else {
+                        if (m) freePacket(m);
+                        errs++;
+                    }
+                }
+            }
+        } else {
+            /* a frame error, or the rest of a frame already dropped (que->rx.dropped_pkts) */
+            if (!rxDropping) errs++;
+            rxDropping = !eop;
+            rxAsmLen = 0;
         }
+
         /* give the descriptor back: same buffer, status cleared */
         d->buffer_addr = rxBuf.pa + (uint64_t)rxNext * kBufSize;
         d->length = 0;
