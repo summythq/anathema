@@ -198,6 +198,10 @@ The NetBSD Foundation by TAMURA Kent.
 A binary built from it must be distributed with that copyright notice, the list of conditions and the disclaimer in
 the files' headers.
 
+One hardware fact in `AnathemaHDA.cpp` (`eapdToVerb`) comes from Linux, `sound/hda/codecs/realtek/realtek.c`
+(GPL-2.0-or-later): on the Realtek codecs 10ec:0899, 0900, 0b00, 1168 and 1220, coefficient 7 bit 1 has to be clear for
+the EAPD verb to control the amplifier. No Linux code was copied; the code is Anathema's own.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts

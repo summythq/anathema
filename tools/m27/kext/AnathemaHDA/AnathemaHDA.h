@@ -70,6 +70,7 @@ private:
 	bool setupRings();
 	bool pollRing(UInt32 *resp);
 	bool openCodec();
+	void eapdToVerb();
 	void setUpRouting();
 	void muteAmp(nid_t nid, bool output, int index, bool mute);
 	void setOutputPin(nid_t pin, bool on);

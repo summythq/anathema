@@ -302,6 +302,30 @@ bool AnathemaHDADevice::openCodec()
 	return false;
 }
 
+// Some Realtek codecs can have the external amplifier's power (EAPD) taken out of the pin verb's hands by bit 1 of
+// processing coefficient 7, in the vendor widget 0x20: azalia turns EAPD on, and the jack stays silent. Clear, the
+// verb controls it. Which bit it is, and for which codecs (ALC898, ALC1150, ALC1200, ALC1220 under both its ids), is
+// known from Linux only, sound/hda/codecs/realtek/realtek.c (alc_fill_eapd_coef); OpenBSD does not touch it. That fact
+// is all that was taken: this code is ours. Wanted after every reset of the codec.
+void AnathemaHDADevice::eapdToVerb()
+{
+	static const uint32_t known[] = { 0x10ec0899, 0x10ec0900, 0x10ec0b00, 0x10ec1168, 0x10ec1220 };
+	const nid_t vendor = 0x20;
+	const uint32_t index = 7, taken = 0x0002;
+	uint32_t v = 0;
+	bool ours = false;
+
+	for (uint32_t id : known)
+		ours |= codec.vid == id;
+	if (!ours || azalia_comresp(&codec, vendor, CORB_SET_COEFFICIENT_INDEX, index, nullptr) ||
+	    azalia_comresp(&codec, vendor, CORB_GET_PROCESSING_COEFFICIENT, 0, &v) || !(v & taken))
+		return;
+	// the index moves on with every access
+	azalia_comresp(&codec, vendor, CORB_SET_COEFFICIENT_INDEX, index, nullptr);
+	azalia_comresp(&codec, vendor, CORB_SET_PROCESSING_COEFFICIENT, v & 0xffff & ~taken, nullptr);
+	LOG("coefficient 7 was %04x: EAPD given back to the pins", v & 0xffff);
+}
+
 void AnathemaHDADevice::muteAmp(nid_t nid, bool output, int index, bool mute)
 {
 	uint32_t caps = output ? codec.w[nid].outamp_cap : codec.w[nid].inamp_cap;
@@ -656,6 +680,7 @@ bool AnathemaHDADevice::initHardware(IOService *provider)
 		LOG("no codec with an analog output");
 		return false;
 	}
+	eapdToVerb();
 	setUpRouting();
 	jacksChanged(true);
 	for (int i = 0; i < codec.nsense_pins; i++)	// azalia has asked for those that mute a speaker
