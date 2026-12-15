@@ -74,7 +74,7 @@ methods and passes each `Notify()` on: the device's nub sends `kIOACPIMessageDev
 argument, to its drivers' `message()` and to whoever registered for general interest. GPEs that a device's `_PRW` names
 for waking stay off, except those of the embedded controller, the lid and the buttons. `M27_LAPTOP=1` puts the boot-arg
 on the stick; without it nothing of this runs, because no real firmware's event methods have been tried yet. Not there:
-the fixed power button, embedded controller queries, GPIO interrupts. Method arguments may be packages (`_DSM` takes one).
+the fixed power button, embedded controller queries, GPIO-signalled ACPI events (`_AEI`). Method arguments may be packages (`_DSM` takes one).
 
 ### Keyboard and pointer
 
@@ -82,14 +82,23 @@ the fixed power button, embedded controller queries, GPIO interrupts. Method arg
   device has one), on the interrupts of the firmware's `PNP0303`/`PNP0F13` nodes; without those it polls every 8 ms. A
   touchpad works in its mouse emulation: no gestures.
 - `AnathemaI2CHID`: our own DesignWare I2C driver for Intel LPSS (PCI ids in `Info.plist`, Skylake to Meteor
-  Lake) and AMD `AMDI0010`, then HID-over-I2C for each `PNP0C50` child in the ACPI tree. A device with an I/O APIC
-  interrupt in `_CRS` is interrupt driven, one with a GPIO interrupt is polled. A PCI controller's ACPI node is found by
-  its `_ADR` below the PCI root: our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode.
+  Lake), Intel LPSS in ACPI mode (`INT33C2`/`INT33C3` on Haswell, `INT3432`/`INT3433` on Broadwell; it opens their
+  clock gate at 0x800) and AMD `AMDI0010`, then HID-over-I2C for each `PNP0C50` child in the ACPI tree. The bus timing
+  comes from the firmware's `SSCN` and `FMCN` where it has them, and the bus runs in standard mode when a device's
+  `_CRS` asks for 100 kHz or less (as OpenBSD's `dwiic_acpi` and Linux do). A device with an I/O APIC interrupt in
+  `_CRS` is interrupt driven. One with a GPIO interrupt (`GpioInt`) is interrupt driven when a driver has taken its GPIO
+  controller (`AnathemaAMDGPIO`), else polled. A PCI controller's ACPI node is found by its `_ADR` below the PCI root:
+  our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode.
+- `AnathemaAMDGPIO`: OpenBSD's `amdgpio(4)` for the GPIO controller of AMD's FCH (`AMDI0030`, `AMD0030`), as an
+  `IOInterruptController`: on Ryzen laptops the touchpad's interrupt is a `GpioInt` on it. A client names the
+  controller (`InterruptControllerName`) and `{ pin, GpioInt flags }` in its `IOInterruptControllers` and
+  `IOInterruptSpecifiers`, then uses an `IOInterruptEventSource` as with any interrupt. Pins cannot be read or driven
+  yet: nothing needs it.
 - Both set `HIDDefaultBehavior` on their HID devices: 27's `IOHIDEventDriver` matches that property, and without it
   reports arrive and nothing happens.
 
-Gaps: Haswell and Broadwell laptops expose LPSS I2C through ACPI (`INT33C2`, `INT3432`), not matched yet.
-Synaptics and ELAN SMBus modes are not supported. Trackpoints behind PS/2 arrive as part of the mouse stream.
+Gaps: Intel's GPIO controllers (`INT344B`, `INT34BB`, `INT34C5` and others) have no driver, so an Intel laptop
+whose touchpad has a `GpioInt` instead of an I/O APIC interrupt is polled. Synaptics and ELAN SMBus modes are not supported. Trackpoints behind PS/2 arrive as part of the mouse stream.
 
 ### Battery, AC, lid
 
@@ -175,17 +184,20 @@ the firmware's PEP `_DSM` and every device in D3.
 
 ## Building
 
-`M27_LAPTOP=1` with `70-stick.sh` or `70-stick-portable.sh` adds the three kexts. Off by default.
+`M27_LAPTOP=1` with `70-stick.sh` or `70-stick-portable.sh` adds the four kexts. Off by default.
 
 Host tests:
 
     cd tools/m27/kext/AnathemaPS2      && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     cd tools/m27/kext/AnathemaPlatform && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     cd tools/m27/kext/AnathemaI2CHID   && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
+    cd tools/m27/kext/AnathemaAMDGPIO  && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     ANATHEMA_KERNEL=<KDK>/System/Library/Kernels/kernel cargo test -p anathema-xboot
 
 For QEMU, Anthem's fork has models of all of it but the embedded controller (`acpi-battery`, `acpi-ac-adapter`,
-`acpi-lid`, `acpi-backlight`, `intel-lpss-i2c`, `i2c-hid-touchpad`). `AnathemaPlatform/fake_ssdt.py` writes an SSDT that
+`acpi-lid`, `acpi-backlight`, `intel-lpss-i2c`, `i2c-hid-touchpad`, and `amd-gpio` and `acpi-i2c` for AMD and
+Haswell/Broadwell laptops: `-device amd-gpio -device acpi-i2c,id=i2c0,hid=AMDI0010,uid=2 -device
+i2c-hid-touchpad,bus=i2c0.0,address=0x15,gpio=8`, or `acpi-i2c,hid=INT33C3`). `AnathemaPlatform/fake_ssdt.py` writes an SSDT that
 has one (`-acpitable file=...`). q35 has an i8042 for PS/2.
 
 ## Testing
@@ -203,6 +215,14 @@ this has run on a real laptop, and the embedded controller driver not at all: th
   digitizer from them, and then nothing: no pointer, no scrolling. No driver we tried makes gestures of a standard precision touchpad.
   QEMU's virtio multitouch device gets no input type from Apple's `AppleVirtIOInput` either. Real gestures need our own
   gesture code in front of `IOHIDEventService`.
+- **2026-12-15, AMD and Haswell/Broadwell touchpads** (QEMU `amd-gpio` and `acpi-i2c`, Linux 7.3.8 passed on them
+  first): on 27.3 26C5056a desktop the touchpad on `AMDI0010` with its `GpioInt` on `AnathemaAMDGPIO` pin 8, and on
+  `INT33C3` and `INT3433` with an I/O APIC interrupt, moves the pointer, clicks, taps and scrolls with two fingers
+  (`INT3433`: moves; its clock gate starts shut, standard mode at 100 kHz). `AnathemaI2CHID` logs "uses GPIO 8 of
+  \_SB.PCI0.SF8.GPIO (level, active low)" and "interrupt", not "polled"; `kernel_task` stays at about 2 % when idle.
+  On 26C62 (its desktop image, which stops at the lock screen, so only motion was tried): the same driver lines, the
+  pointer moves. No panic in any boot. Two boots of seven found the bus empty before a fix: `AnathemaI2CHID` could start before the ACPI
+  platform had made the touchpad's node; it now waits for the platform's `ACPI` resource.
 - Apple's `AppleIntelLpssI2C` matches 9d60 but needs the property `acpi-path` on the PCI device. With it (a
   test change, not kept) the driver attaches and its controller gives up on a channel number ("getChannelNumber
   failed"). Apple ships no HID-over-I2C driver for x86 to sit on top of it either, so our own code stays.
