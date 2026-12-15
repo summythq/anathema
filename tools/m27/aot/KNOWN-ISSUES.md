@@ -15,12 +15,12 @@ requests and the hub.
 
 | Id | What goes wrong | Seen in | State |
 |---|---|---|---|
-| A1 | Functions of 4 bytes (a single `b`) in long runs get no jump to their translation. An address the code computes itself (`adr`, `adrp`+`add`, closures for Combine or SwiftUI) then runs the arm64 bytes: SIGILL | NotificationCenter, searchpartyuseragent at login. 97 of the 1,008 programs have such functions, 21,225 in all | being fixed, `agent/aot-gaps` |
+| A1 | Functions of 4 bytes (a single `b`) in long runs get no jump to their translation. An address the code computes itself (`adr`, `adrp`+`add`, closures for Combine or SwiftUI) then runs the arm64 bytes: SIGILL | NotificationCenter, searchpartyuseragent at login. 97 of the 1,008 programs have such functions, 21,225 in all | fixed in #176, not merged. NotificationCenter ran 31 min without a crash; searchpartyuseragent crashed 4-5 times with main, none with the fix |
 | A2 | `aot_enter` returned with `ret 8` to callers that were not async, so the caller's stack moved by 8 | SwiftUI `.confirmationDialog`, Anathema.app | fixed in #151, not merged. Left over: plain functions whose only exits are jumps through a register |
-| A3 | By-value structs and `bool` results without a bridge entry, so every later argument is one register off: `CAColorMatrixConcat`, `SLSTransactionSet{SpaceTransform, WindowTransform, WindowTransform3D, WindowLockedBoundsAtPlace}`, `proc_signal_delegate`, `proc_terminate_delegate`, `sandbox_check_by_reference`, `sandbox_check_by_uniqueid`, `TCCCreateIndirectObjectIdentityFromAuditToken`, `CPCopyBundleIdentifierAndTeamFromAuditToken` | used by Dock, WindowManager, Control Center, NotificationCenter, launchd | fixed in #77, which conflicts with `main` since #119. **Has to be brought over** |
-| A4 | Function pointer caches in the runtime are published without release/acquire, so a second thread can see them half set | by reading only | fixed in #77, as above |
-| A5 | Classic `LC_DYLD_INFO` binding: `__stub_helper`, lazy pointers, rebase and bind opcodes | Anathema's Rust helper, "Automator Application Stub" | being worked on, `agent/aot-gaps` |
-| A6 | NEON `sqdmulh` by element is not translated. The rest of the "by element" group is to be checked | serde_json's float formatting. None of Apple's 1,008 programs reports an unsupported instruction | being worked on, `agent/aot-gaps` |
+| A3 | By-value structs and `bool` results without a bridge entry, so every later argument is one register off: `CAColorMatrixConcat`, `SLSTransactionSet{SpaceTransform, WindowTransform, WindowTransform3D, WindowLockedBoundsAtPlace}`, `proc_signal_delegate`, `proc_terminate_delegate`, `sandbox_check_by_reference`, `sandbox_check_by_uniqueid`, `TCCCreateIndirectObjectIdentityFromAuditToken`, `CPCopyBundleIdentifierAndTeamFromAuditToken` | used by Dock, WindowManager, Control Center, NotificationCenter, launchd | fixes from #77 prepared on a branch, one entry with its arguments in the wrong order corrected; waiting for the author's OK |
+| A4 | Function pointer caches in the runtime are published without release/acquire, so a second thread can see them half set | by reading only | prepared together with A3, waiting for the author's OK |
+| A5 | Classic `LC_DYLD_INFO` binding: `__stub_helper`, lazy pointers, rebase and bind opcodes | Anathema's Rust helper, "Automator Application Stub" | fixed in #179, not merged; a test program linked with classic lazy binding runs |
+| A6 | NEON `sqdmulh` by element is not translated. The rest of the "by element" group is to be checked | serde_json's float formatting. None of Apple's 1,008 programs reports an unsupported instruction | fixed in #180, not merged; all 17,881 by-element encodings checked against the real CPU, main trapped on 6,743. No Apple program among the 1,008 uses them |
 | A7 | Instructions translated as traps: 2 load/store forms, SVE and SME, `mrs`/`msr` | `afscexpand` (left out of the image), `DumpPanicRecoveryOS`, Rosetta's `runtime` | nobody; nothing needs them at boot |
 | A8 | Arguments narrower than 8 bytes beyond the eighth register, in the arm64 packed layout, outside the calls in the tables | none known | open since #151 |
 | A9 | C++ constructors and destructors return `this` in x0 on arm64 and callers rely on it; the x86_64 ones return nothing (was B4) | Finder crashes when it goes to Documents (libc++ `std::regex`). 63 programs import such functions, 27 of them more than the standard exception classes (`CoreLocationAgent`, `apsd`, `say`, Music, TV, Freeform) | fixed in #172, not merged. Seen with a rebuilt Finder on 26C62; the other programs need a rebuild |
@@ -29,9 +29,9 @@ requests and the hub.
 
 | Id | Seen | Likely |
 |---|---|---|
-| B1 | icdd, signal 11 in `_LSGetVersionFromString` | a struct returned by value without a bridge entry |
-| B2 | rapportd, signal 11 in CoreUtils' `NSErrorV` | a `va_list` that isn't converted (a private function) |
-| B3 | storeuid, signal 11 in `-[SSLogManager logLevel:inFunction:inFile:atLine:withFormat:]` | a private variadic method missing from the table |
+| B1 | icdd, signal 11 in `_LSGetVersionFromString` | a struct returned by value without a bridge entry **fixed in #177, not merged: icdd crashed before, not after** |
+| B2 | rapportd, signal 11 in CoreUtils' `NSErrorV` | a `va_list` that isn't converted (a private function) **fixed in #177, not merged: rapportd crashed before, not after** |
+| B3 | storeuid, signal 11 in `-[SSLogManager logLevel:inFunction:inFile:atLine:withFormat:]` | a private variadic method missing from the table **fixed in #178, not merged: its test program passes; storeuid's own crash was not reproduced** |
 
 ### No cause yet
 
@@ -49,7 +49,7 @@ C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was 
 | Id | What |
 |---|---|
 | D1 | Functions no x86_64 library on the disk has where the program looks for them: 82, used by 24 programs (22 of them Preview's SpatialPreview; also Apple's own Wi-Fi drivers, `searchpartyd`, `CoreServicesUIAgent`, `AddPrinter`). Same list on 26C5056a and 26C62. `importcheck` makes such imports weak; a call to one is a jump to 0. Programs that can't live with it are switched off in m27-apply (centaurid) |
-| D2 | A translated program has no valid signature of Apple's. `usr/bin/shortcuts` asks to be a platform binary, `SMAppService.register` gives -67056 (cause being looked into), saved keychain items of some programs can't be read back |
+| D2 | A translated program has no valid signature of Apple's. `usr/bin/shortcuts` asks to be a platform binary, `SMAppService.register` gives -67056 (cause: m27aot signs the executable but doesn't seal the bundle's resources, which Apple's published code-signing source rejects with that code; fix: seal the bundle as `codesign -s -` does), saved keychain items of some programs can't be read back |
 | D3 | After rebuilding a single program `importcheck` has to run on it again, or it won't start |
 | D4 | `importcheck` reports 1,015 missing functions, but 933 of them are there: it doesn't look in `/Library/Apple` (MobileDevice, RemotePairing, Mercury, AirTrafficHost, DeviceInterface). Harmless at run time, since a weak import still binds, but those programs are changed and signed again for nothing and lose Apple's signature. Can be fixed in `importcheck.py` |
 
