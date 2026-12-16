@@ -108,17 +108,8 @@ pub struct Status {
     pub version: String,
     pub message: String,
     pub step: &'static str,
-    #[serde(serialize_with = "ser_progress")]
     pub progress: f64,
     pub at: String,
-}
-
-/// 0...1 with three decimals, written by hand: serde_json's float formatter uses NEON instructions (sqdmulh by element)
-/// that m27aot cannot translate yet, and the helper runs translated on a PC.
-fn ser_progress<S: serde::Serializer>(p: &f64, s: S) -> Result<S::Ok, S::Error> {
-    let milli = (p.clamp(0.0, 1.0) * 1000.0).round() as u32;
-    let raw = serde_json::value::RawValue::from_string(format!("{}.{:03}", milli / 1000, milli % 1000)).map_err(serde::ser::Error::custom)?;
-    serde::Serialize::serialize(&raw, s)
 }
 
 pub fn write_status(paths: &Paths, s: &Status) {
