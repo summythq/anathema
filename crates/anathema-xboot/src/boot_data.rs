@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const DEFAULT_ARGS: &str =
-    "-v serial=3 debug=0x14e cpus=1 kt_fixed_zones=200 kt_var_heaps=6";
+    "-v serial=3 debug=0x14e kt_fixed_zones=200 kt_var_heaps=6";
 pub const AMFI_GLOBAL_PA: u64 = 0x118_0828;
 /// macOS 27.3 (26C62, KDK 26C60) addresses for the AMFI stand-in's entitlement stub, from the KDK symbol table
 pub const AMFI_SYMS: AmfiSyms = AmfiSyms {
