@@ -147,6 +147,20 @@ The daemon needs a translator that runs on Anathema itself. m27aot is our own Ru
 
 Recommendation: v1 runs on Cranelift and ships no clang to the guest. The daemon calls m27aot the same way either way, so development can start on the clang path before the glue lands.
 
+### Interface between the daemon and m27aot
+
+A command line, not a library: a translator crash or memory spike stays out of the daemon, and it can run unprivileged. One run per Mach-O:
+
+```
+m27aot <input> -o <output> --backend cranelift --work <dir> --jobs N
+```
+
+- The input is the daemon's own copy of the original. The output is a temporary path the daemon renames. m27aot writes nothing outside `-o` and `--work`, and parallel runs are safe. The prebuilt rt objects ship beside the binary (`--rt-objs`).
+- Signing is ad-hoc with no team ID, and keeps the input's identifier and entitlements. Until m27aot does that by default, the daemon passes `--entitlements` from `--dump-ents`.
+- Exit status 0 means the output is complete.
+
+Asked of destinal and netshadow (hub, answering #998), not agreed yet: entitlements carried by default (already on their list, hub #910), `--ident` for translation, exit codes 2 (input not supported), 3 (translation failed) and 4 (out of memory or disk), a JSON `--report <file>`, and progress lines on stderr.
+
 ## Three test apps
 
 All three are arm64-only builds we get or make ourselves, so the tests prove translation and not the x86_64 slice. None of them is redistributed: each is downloaded or built on the test machine.
