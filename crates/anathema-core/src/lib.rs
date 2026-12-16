@@ -135,7 +135,6 @@ fn run(argv: &[String]) -> Result<i32> {
         "report" => report::run(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,
-        "licenses" => print!("{}", third_party_notices()),
         _ => bail!("{USAGE}"),
     }
     Ok(0)
@@ -144,6 +143,11 @@ fn run(argv: &[String]) -> Result<i32> {
 /// The command line program: runs `argv` (without the program name), prints the events, a final `done` or `error`
 /// event, and returns the exit code.
 pub fn run_cli(argv: &[String]) -> i32 {
+    // plain text, no events: its output is saved as a file
+    if argv.first().is_some_and(|c| c == "licenses") {
+        print!("{}", third_party_notices());
+        return 0;
+    }
     match run(argv) {
         Ok(0) => {
             ev::emit(json!({"event": "done"}));
