@@ -80,3 +80,15 @@ with its disclaimer, is in each file.)
 of macOS 27.3 that a driver needs in order to interoperate with them: the exported method symbol names in each
 class's vtable, in slot order. They were written by a separate team as part of a clean-room process and contain
 no Apple code; see `tools/m27/kext/AnxWiFi80211/README.md`.
+## Installer fonts
+
+The installer apps (`installers/linux/fonts/`) ship three typefaces, each under the SIL Open Font License 1.1 with its
+licence text beside the font file:
+
+- EB Garamond, Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12),
+  `OFL-eb-garamond.txt`. `EBGaramondCond.ttf` is the same outlines scaled to 80 percent in width and renamed
+  "EB Garamond Cond", as the licence requires for a modified version.
+- Pixelify Sans, Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans),
+  `OFL-pixelify-sans.txt`.
+- Martian Mono, Copyright 2020 The Martian Mono Project Authors (https://github.com/evilmartians/mono),
+  `OFL-martian-mono.txt`.
