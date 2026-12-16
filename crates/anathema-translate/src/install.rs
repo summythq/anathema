@@ -154,18 +154,27 @@ pub fn replace(file: &Path, output: &Path) -> io::Result<()> {
     write_new(file, &std::fs::read(output)?, old.uid(), old.gid(), old.mode())
 }
 
+/// One entry of an app: path, size, inode, mode, and modification and change times.
+pub type Stamp = (PathBuf, u64, u64, u32, [i64; 4]);
+
 /// What the app looked like, to notice an update or a copy still running while we worked.
-pub fn fingerprint(app: &Path) -> io::Result<Vec<(PathBuf, u64, i64, i64)>> {
-    let mut files = vec![];
-    scan::walk(app, &mut files)?;
-    files.sort();
-    files
-        .into_iter()
-        .map(|f| {
-            let m = std::fs::symlink_metadata(&f)?;
-            Ok((f.strip_prefix(app).unwrap_or(&f).to_path_buf(), m.len(), m.mtime(), m.mtime_nsec()))
-        })
-        .collect()
+/// Links and folders count too, and the change time catches a file rewritten with its old date.
+pub fn fingerprint(app: &Path) -> io::Result<Vec<Stamp>> {
+    fn add(app: &Path, path: &Path, out: &mut Vec<Stamp>) -> io::Result<()> {
+        let m = std::fs::symlink_metadata(path)?;
+        let times = [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()];
+        out.push((path.strip_prefix(app).unwrap_or(path).to_path_buf(), m.len(), m.ino(), m.mode(), times));
+        if m.is_dir() {
+            for e in std::fs::read_dir(path)? {
+                add(app, &e?.path(), out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = vec![];
+    add(app, app, &mut out)?;
+    out.sort();
+    Ok(out)
 }
 
 /// Anything a browser or Mail downloaded. Those need the trust check before they are rewritten.

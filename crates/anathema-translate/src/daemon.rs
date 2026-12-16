@@ -183,7 +183,6 @@ impl Daemon {
         if ready.is_empty() {
             return Ok(());
         }
-        anyhow::ensure!(install::fingerprint(app)? == before, "{} changed while it was being translated", app.display());
         // sealed in the clone, so the app is never in place without its seal
         let clone = &clone.canonicalize()?;
         let changed: Vec<PathBuf> = ready.iter().map(|i| i.path.clone()).collect();
@@ -193,12 +192,16 @@ impl Daemon {
         }
         let main = scan::main_executable(clone).context("no main executable")?;
         let installed = file_sha(&main)?;
+        // the last look before the exchange: an update or a copy still running wins
+        anyhow::ensure!(install::fingerprint(app)? == before, "{} changed while it was being translated", app.display());
         install::swap(clone, app).with_context(|| format!("install {}", app.display()))?;
         // the exchange left the original where the clone was
         let original = slot.join("original");
         let _ = std::fs::remove_dir_all(&original);
         let _ = std::fs::remove_file(slot.join("undone"));
         std::fs::create_dir_all(&original)?;
+        // the app as it was, with whatever only its owner could read in it
+        std::fs::set_permissions(&original, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         std::fs::rename(clone, original.join(app.file_name().context("app without a name")?))?;
         std::fs::write(slot.join("installed"), installed)?;
         eprintln!("installed {} ({} files)", app.display(), ready.len());

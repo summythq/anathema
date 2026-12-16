@@ -26,7 +26,15 @@ pub struct Item {
 
 /// `Contents/MacOS/<CFBundleExecutable>`, falling back to the bundle's name.
 pub fn main_executable(app: &Path) -> Option<PathBuf> {
-    let name = std::fs::read(app.join("Contents/Info.plist"))
+    // a link at any of these could name any file on the disk as the app's program, or have
+    // root read one to learn that name
+    let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+    let contents = app.join("Contents");
+    let (info, macos) = (contents.join("Info.plist"), contents.join("MacOS"));
+    if [&contents, &info, &macos].into_iter().any(|p| linked(p)) {
+        return None;
+    }
+    let name = std::fs::read(info)
         .ok()
         .and_then(|b| plist_io::parse_any(&b).ok())
         .and_then(|(v, _)| v.get("CFBundleExecutable").and_then(|n| n.as_str()).map(str::to_owned))
@@ -34,12 +42,8 @@ pub fn main_executable(app: &Path) -> Option<PathBuf> {
     if name.contains('/') {
         return None;
     }
-    let p = app.join("Contents/MacOS").join(name);
-    // a link here could name any file on the disk as the app's program
-    let linked = [app.join("Contents"), app.join("Contents/MacOS"), p.clone()]
-        .iter()
-        .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()));
-    (!linked && p.is_file()).then_some(p)
+    let p = macos.join(name);
+    (!linked(&p) && p.is_file()).then_some(p)
 }
 
 /// Regular files under `dir`. Symlinks are skipped: frameworks use them for aliases, and

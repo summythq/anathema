@@ -333,3 +333,60 @@ fn links_in_an_app_change_nothing_outside_it() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_info_plist_is_not_read() {
+    use anathema_translate::scan::main_executable;
+    let root = tmp("plist");
+    let app = app(&root);
+    assert!(main_executable(&app).is_some());
+    let plist = app.join("Contents/Info.plist");
+    std::fs::rename(&plist, root.join("elsewhere.plist")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere.plist"), &plist).unwrap();
+    assert_eq!(main_executable(&app), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A stand-in translator that writes an Intel header and runs `also` while it "translates".
+#[cfg(unix)]
+fn translator(root: &Path, also: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let x = put(root, "x86", &thin(X86, &[], &[]));
+    let script = format!("#!/bin/sh\n[ \"$1\" = --dump-ident ] && exit 0\n{also}\ncp '{}' \"$3\"\n", x.display());
+    let fake = put(root, "m27aot", script.as_bytes());
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake
+}
+
+#[cfg(unix)]
+#[test]
+fn the_kept_original_is_closed_to_other_users() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("kept");
+    let app = app(&root);
+    let d = Daemon::new(root.join("state"), translator(&root, "")).unwrap().installing(true);
+    d.process(&app).unwrap();
+    let slot = std::fs::read_dir(root.join("state/apps")).unwrap().next().unwrap().unwrap().path();
+    assert!(slot.join("original/Demo.app").is_dir());
+    assert_eq!(std::fs::metadata(slot.join("original")).unwrap().permissions().mode() & 0o777, 0o700);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_that_changes_under_us_is_left_alone() {
+    // an update arriving mid-translation: a rewritten file, or only a new link
+    for (name, change) in [("file", "echo new > '{app}/Contents/Resources/readme.txt'"), ("link", "ln -sf x '{app}/Contents/Resources/new-link'")] {
+        let root = tmp(&format!("changed-{name}"));
+        let app = app(&root);
+        let exe = app.join("Contents/MacOS/demo");
+        let before = std::fs::read(&exe).unwrap();
+        let change = change.replace("{app}", app.to_str().unwrap());
+        let d = Daemon::new(root.join("state"), translator(&root, &change)).unwrap().installing(true);
+        let err = d.process(&app).unwrap_err().to_string();
+        assert!(err.contains("changed while"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
