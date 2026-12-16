@@ -482,12 +482,9 @@ mod uefi_app {
         }
     }
 
-    // what identifies this pc: serial numbers and uuid from smbios, the network cards' addresses. and how many network
-    // cards have an address that neither the firmware's driver nor the card's serial number tells
-    fn pc_identifiers() -> (Vec<Vec<u8>>, usize) {
-        use uefi::proto::network::snp::SimpleNetwork;
+    // the SMBIOS structures (without the entry point), 3.0 table first
+    fn smbios_table() -> Option<&'static [u8]> {
         use uefi::table::cfg::ConfigTableEntry;
-        let mut ids = Vec::new();
         let table = uefi::system::with_config_table(|t| {
             let find = |g| t.iter().find(|e| e.guid == g).map(|e| e.address as usize);
             unsafe {
@@ -502,8 +499,17 @@ mod uefi_app {
                 }
             }
         });
-        if let Some((at, len)) = table.filter(|t| t.0 != 0 && t.1 <= 0x10_0000) {
-            ids.extend(fwvars::smbios_identifiers(unsafe { core::slice::from_raw_parts(at as *const u8, len) }));
+        let (at, len) = table.filter(|t| t.0 != 0 && t.1 <= 0x10_0000)?;
+        Some(unsafe { core::slice::from_raw_parts(at as *const u8, len) })
+    }
+
+    // what identifies this pc: serial numbers and uuid from smbios, the network cards' addresses. and how many network
+    // cards have an address that neither the firmware's driver nor the card's serial number tells
+    fn pc_identifiers() -> (Vec<Vec<u8>>, usize) {
+        use uefi::proto::network::snp::SimpleNetwork;
+        let mut ids = Vec::new();
+        if let Some(t) = smbios_table() {
+            ids.extend(fwvars::smbios_identifiers(t));
         }
         let mut from_drivers = Vec::new();
         for h in boot::find_handles::<SimpleNetwork>().unwrap_or_default() {
@@ -532,6 +538,178 @@ mod uefi_app {
         ids.extend(cards);
         ids.extend(from_drivers);
         (ids, unknown)
+    }
+
+    // EFI_PCI_IO_PROTOCOL, only as far as GetLocation (the 15th function): uefi 0.42 has no wrapper for it
+    #[repr(C)]
+    #[uefi::proto::unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
+    struct PciIoLocation {
+        before: [usize; 14],
+        get_location: unsafe extern "efiapi" fn(*mut PciIoLocation, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
+    }
+
+    // config space dword through ports 0xcf8/0xcfc, for machines without an MCFG (QEMU's pc machine)
+    unsafe fn cf8_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+        let addr = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xfc);
+        let v: u32;
+        asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") addr, options(nomem, nostack));
+        asm!("in eax, dx", out("eax") v, in("dx") 0xcfcu16, options(nomem, nostack));
+        v
+    }
+
+    // \anathema\hwdump.txt (when \anathema\xhwdump exists): what hardware this pc has, for the driver coverage check
+    // (docs/driver-coverage.md). Only reads: config space, usb controllers' capability registers, the firmware's
+    // usb io handles, smbios and acpi headers. Returns a line for the log.
+    fn hw_dump(fs: &mut FileSystem) -> String {
+        use anathema_xboot::hwdump::{self, Dump, PciFunction, UsbController, UsbDevice, UsbInterface};
+        use uefi::proto::device_path::DevicePath;
+        use uefi::proto::usb::io::UsbIo;
+        let mut d = Dump { source: "xboot", cpu: Some(cpu_brand()), ..Default::default() };
+        match smbios_table() {
+            Some(t) => d.system = hwdump::smbios_system(t),
+            None => d.notes.push(String::from("no SMBIOS table")),
+        }
+        // pci: every function of segment 0
+        let mcfg = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0);
+        // config space in dwords only (ECAM takes no wider access), and only the id dword where nothing answers
+        let read32 = |b: u8, dv: u8, f: u8, off: u8| -> u32 {
+            match mcfg {
+                Some((ecam, first, last)) if b >= first && b <= last => unsafe {
+                    core::ptr::read_volatile((xhci::cfg_addr(ecam, first, b, dv, f) + off as u64) as *const u32)
+                },
+                Some(_) => u32::MAX,
+                None => unsafe { cf8_read32(b, dv, f, off) },
+            }
+        };
+        let read_cfg = |b: u8, dv: u8, f: u8| -> Vec<u8> {
+            if read32(b, dv, f, 0) & 0xffff == 0xffff {
+                return alloc::vec![0xff; 0x100];
+            }
+            (0..64u8).flat_map(|i| read32(b, dv, f, i * 4).to_le_bytes()).collect()
+        };
+        let (first, last) = mcfg.map(|m| (m.1, m.2)).unwrap_or((0, 255));
+        if mcfg.is_none() {
+            d.notes.push(String::from("no MCFG table: config space read through ports 0xcf8/0xcfc"));
+        }
+        for b in first..=last {
+            for dv in 0..32u8 {
+                for f in 0..8u8 {
+                    let cfg = read_cfg(b, dv, f);
+                    let Some(p) = PciFunction::from_config(b, dv, f, &cfg) else {
+                        if f == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    d.pci.push(p);
+                    if f == 0 && p.header_type & 0x80 == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        // usb controllers: port counts from their capability registers (memory bars only, decoding on)
+        for p in d.pci.iter().filter(|p| p.class >> 8 == 0x0c03) {
+            let cfg = read_cfg(p.bus, p.dev, p.func);
+            let r32 = |o: usize| u32::from_le_bytes(cfg[o..o + 4].try_into().unwrap());
+            let kind = hwdump::usb_kind(p.class as u8);
+            let (cmd, bar0) = (r32(4) as u16, r32(0x10));
+            let base = if bar0 & 6 == 4 { (bar0 as u64 & !0xf) | (r32(0x14) as u64) << 32 } else { bar0 as u64 & !0xf };
+            let mut c = UsbController { pci: (p.bus, p.dev, p.func), kind, ports: None, protocols: Vec::new() };
+            if bar0 & 1 == 0 && base != 0 && cmd & 2 != 0 {
+                let rd = |o: u32| unsafe { core::ptr::read_volatile((base + o as u64) as *const u32) };
+                match kind {
+                    "xhci" => {
+                        c.ports = Some(rd(4) >> 24);
+                        c.protocols = usbmap::xhci_protocols(rd(0x10) >> 16, &mut |o| rd(o));
+                    }
+                    "ehci" => c.ports = Some(rd(4) & 0xf),
+                    "ohci" => c.ports = Some(rd(0x48) & 0xff),
+                    _ => {}
+                }
+            }
+            d.usb_controllers.push(c);
+        }
+        // usb devices the firmware enumerated: one usb io handle per interface
+        let handles = boot::find_handles::<UsbIo>().unwrap_or_default();
+        d.notes.push(alloc::format!(
+            "usb: {} interfaces the firmware enumerated; firmware may skip devices it has no driver for, so a missing device is not proof",
+            handles.len()
+        ));
+        for h in handles {
+            let params = boot::OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+            let Ok(mut io) = (unsafe { boot::open_protocol::<UsbIo>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
+                continue;
+            };
+            let Ok(dp) = (unsafe { boot::open_protocol::<DevicePath>(params, boot::OpenProtocolAttributes::GetProtocol) }) else {
+                continue;
+            };
+            let raw: Vec<u8> = dp.node_iter().flat_map(|n| {
+                let p = n as *const _ as *const u8;
+                let len = n.length() as usize;
+                unsafe { core::slice::from_raw_parts(p, len) }.to_vec()
+            }).collect();
+            let Some((ports, _)) = hwdump::usb_ports_from_device_path(&raw) else { continue };
+            // the pci controller: the nearest handle on the path with pci io
+            let mut path: &DevicePath = &dp;
+            let controller = boot::locate_device_path::<PciIoLocation>(&mut path).ok().and_then(|ch| {
+                let params = boot::OpenProtocolParams { handle: ch, agent: boot::image_handle(), controller: None };
+                let mut pio = unsafe { boot::open_protocol::<PciIoLocation>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()?;
+                let (mut seg, mut bus, mut dev, mut func) = (0usize, 0usize, 0usize, 0usize);
+                let me: *mut PciIoLocation = &mut *pio;
+                let st = unsafe { ((*me).get_location)(me, &mut seg, &mut bus, &mut dev, &mut func) };
+                st.is_success().then_some((bus as u8, dev as u8, func as u8))
+            });
+            let Some(controller) = controller else { continue };
+            let (Ok(dd), Ok(id)) = (io.device_descriptor(), io.interface_descriptor()) else { continue };
+            let iface = UsbInterface {
+                number: id.interface_number,
+                class: id.interface_class,
+                subclass: id.interface_subclass,
+                protocol: id.interface_protocol,
+            };
+            let known = d.usb.iter().any(|u| u.controller == controller && u.ports == ports);
+            let mut dev = UsbDevice {
+                controller,
+                ports,
+                vendor: dd.id_vendor,
+                product: dd.id_product,
+                bcd_device: dd.bcd_device,
+                bcd_usb: dd.bcd_usb,
+                class: dd.device_class,
+                subclass: dd.device_subclass,
+                protocol: dd.device_protocol,
+                ..Default::default()
+            };
+            // names only, never str_serial_number
+            if !known {
+                let lang = io.supported_languages().ok().and_then(|l| l.first().copied()).unwrap_or(0x0409);
+                let mut text = |i: u8| {
+                    (i != 0).then(|| io.string_descriptor(lang, i).ok().map(|s| alloc::format!("{}", &*s))).flatten()
+                };
+                dev.manufacturer = text(dd.str_manufacturer);
+                dev.product_name = text(dd.str_product);
+            }
+            hwdump::add_usb_interface(&mut d.usb, dev, iface);
+        }
+        d.usb.sort_by(|a, b| (a.controller, &a.ports).cmp(&(b.controller, &b.ports)));
+        // acpi: the xsdt's tables and the dsdt behind the fadt, headers only
+        let mut tables = acpi_xsdt_tables();
+        if let Some(dsdt) = acpi_aml_tables().into_iter().find(|t| t.0 == "DSDT.aml") {
+            tables.push(dsdt.1);
+        }
+        d.acpi = hwdump::acpi_headers(&tables);
+        let text = hwdump::render(&d);
+        match fs.write(cstr16!("\\anathema\\hwdump.txt"), text.as_bytes()) {
+            Ok(()) => alloc::format!(
+                "hwdump: {} pci functions, {} usb controllers, {} usb devices, {} acpi tables in \\anathema\\hwdump.txt",
+                d.pci.len(),
+                d.usb_controllers.len(),
+                d.usb.len(),
+                d.acpi.len()
+            ),
+            Err(e) => alloc::format!("hwdump: not saved: {}", e),
+        }
     }
 
     // every \anathema\acpi\*.aml on the boot volume joins the firmware's tables, in name order: machine-specific
@@ -1074,7 +1252,7 @@ mod uefi_app {
         }
     }
 
-    fn cpu_summary() -> String {
+    fn cpu_brand() -> String {
         // unsafe before rust 1.86, safe after: the wrapper builds on both
         #[allow(unused_unsafe)]
         let __cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
@@ -1085,7 +1263,13 @@ mod uefi_app {
                 brand.extend_from_slice(&v.to_le_bytes());
             }
         }
-        let brand: String = String::from_utf8_lossy(&brand).trim_matches(char::from(0)).trim().into();
+        String::from_utf8_lossy(&brand).trim_matches(char::from(0)).trim().into()
+    }
+
+    fn cpu_summary() -> String {
+        #[allow(unused_unsafe)]
+        let __cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
+        let brand = cpu_brand();
         let r1 = __cpuid(1);
         let base = (r1.eax >> 8) & 0xf;
         let family = base + if base == 0xf { (r1.eax >> 20) & 0xff } else { 0 };
@@ -1427,6 +1611,14 @@ mod uefi_app {
         };
         if !poweroff_note.is_empty() {
             println!("{}", poweroff_note.trim_end());
+        }
+        // before the kernel is read, so the dump is there even when this pc cannot boot any further
+        if fs.try_exists(cstr16!("\\anathema\\xhwdump")).unwrap_or(false) {
+            let line = hw_dump(&mut fs);
+            println!("{}", line);
+            com1(&line);
+            com1("\n");
+            checkpoint!("{}", line);
         }
         checkpoint!("reading kernel");
         let kernel_file: Vec<u8> = match fs.read(cstr16!("\\anathema\\xkernel")) {

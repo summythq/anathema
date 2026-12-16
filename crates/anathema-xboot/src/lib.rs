@@ -7,6 +7,7 @@ pub mod boot_data;
 pub mod dt;
 pub mod early;
 pub mod fwvars;
+pub mod hwdump;
 pub mod macho;
 pub mod patches;
 pub mod report;
