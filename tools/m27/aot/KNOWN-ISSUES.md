@@ -75,7 +75,7 @@ more than another entry.
 | C++ and Objective-C exceptions ended the process | #119 | `eh_test.mm` |
 | `va_list` for all 119 SDK functions that take one | #119 | `valist_test.c`, `simple_valist_test.c` |
 | by-value structs for mds (`SIOpenIndex`, `SIUserCtxCreate`, `MDPlist*`), TCC, `sandbox_check*` | #119 | `sandbox_check_test.c` |
-| mds's path filter (`SIPathFilterCreate`) returns its struct in memory: x86 SpotlightIndex passes the result address in rdi, the arm callee wants it in x8 (every Finder Recents/search crashed mds in `objc_msgSend`) | `agent/aot-si-pathfilter` | `sret_callback_test.c` |
+| mds's path filter (`SIPathFilterCreate`) returns its struct in memory: x86 SpotlightIndex passes the result address in rdi, the arm callee wants it in x8 (every Finder Recents/search crashed mds in `objc_msgSend`) | #233 | `sret_callback_test.c` |
 | `audit_token_t` by value, 16 private functions | `main` | |
 | `bool` results read as a whole register | #81 | `narrow_ret_test.c` |
 | private variadic Objective-C methods with a C format | #81 | `variadic_private_test.m` |
