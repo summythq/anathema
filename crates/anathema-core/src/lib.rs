@@ -31,7 +31,18 @@ const USAGE: &str = "usage: anathema-core <command>
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
+  licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
 disk ids come from `disks`; image:PATH writes a stick image file instead of a disk";
+
+/// The notices that have to go with a copy of this program and its bundle: THIRD_PARTY.md, and the licence text the
+/// ACPI kext's code asks for. A bundle's LICENSES/THIRD_PARTY.txt is this (`anathema-core licenses`).
+pub fn third_party_notices() -> String {
+    format!(
+        "{}\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n{}",
+        include_str!("../../../THIRD_PARTY.md"),
+        include_str!("../../../tools/m27/kext/AnathemaACPIPlatform/acpica/LICENSE.BSD-3-Clause")
+    )
+}
 
 /// A failure with a code the front end can act on.
 #[derive(Debug)]
@@ -118,6 +129,7 @@ fn run(argv: &[String]) -> Result<i32> {
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
+        "licenses" => print!("{}", third_party_notices()),
         _ => bail!("{USAGE}"),
     }
     Ok(0)
@@ -300,4 +312,15 @@ pub fn report(o: &ReportOptions) -> Result<()> {
         }
     }
     report::run(&a)
+}
+
+#[cfg(test)]
+mod notices_tests {
+    /// Both licences require their text with binary copies: the LZVN encoder's and ACPICA's.
+    #[test]
+    fn the_shipped_notices_carry_both_licence_texts() {
+        let n = super::third_party_notices();
+        assert!(n.contains("Copyright (c) 2015-2016, Apple Inc.") && n.contains("Redistributions in binary form"));
+        assert!(n.contains("Intel Corp") && n.matches("Redistributions in binary form").count() >= 2);
+    }
 }
