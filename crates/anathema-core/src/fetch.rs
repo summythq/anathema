@@ -1,7 +1,7 @@
 //! `fetch`: Apple's 27.3 InstallAssistant.pkg from Apple's software update catalog, after the user accepted the
 //! license that is inside it (port of tools/m27/r273/pipeline/fetch_apple.py).
 
-use crate::{default_cache, ev, fail, Args};
+use crate::{default_cache, ev, fail, pdl, Args};
 use anathema_media::kdk::{cpio, pbzx, xar::Xar};
 use anathema_media::{download, hash, http, readat::ReadAt};
 use anyhow::{anyhow, bail, Context, Result};
@@ -164,7 +164,26 @@ fn complete(cache: &Path, p: &Product) -> bool {
 }
 
 fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()> {
+    let client = http::client()?;
+    // the catalog's Digest does not match a good copy of this package, so only the chunk list is used
+    let list = match &p.integrity {
+        Some(url) => Some(chunklist(&http::get_bytes(&client, url)?, p.size).with_context(|| format!("reading {url}"))?),
+        None => None,
+    };
     if !target.exists() {
+        if let Some(list) = &list {
+            if let Ok(head) = http::probe(&client, &p.url) {
+                if head.len == p.size {
+                    let etag = head.etag.as_deref().unwrap_or("");
+                    let tag = (!etag.is_empty()).then_some(etag);
+                    let sha = parallel_download(p, cache, target, list, etag, &|start, end| http::fetch_range(&client, &p.url, start, end, tag))?;
+                    ev::step("checksum", "Checking the download");
+                    std::fs::write(cache.join("InstallAssistant.sha256"), &sha)?;
+                    ev::log(format!("sha256 {sha}"));
+                    return Ok(());
+                }
+            }
+        }
         // download() resumes `<name>.part` while the server's ETag matches; it prints to stderr, so the events
         // come from watching the file grow
         let part = cache.join(format!("{PKG_NAME}.part"));
@@ -184,18 +203,15 @@ fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()
     }
     anyhow::ensure!(target.metadata()?.len() == p.size, "{} has the wrong size, delete it and fetch again", target.display());
     ev::step("checksum", "Checking the download");
-    if let Some(url) = &p.integrity {
-        // the catalog's Digest does not match a good copy of this package, so only the chunk list is used
-        let client = http::client()?;
-        let list = chunklist(&http::get_bytes(&client, url)?, p.size).with_context(|| format!("reading {url}"))?;
+    if let Some(list) = &list {
         let mut fetch = |start, end| http::fetch_range(&client, &p.url, start, end, None);
-        if !repair_chunks(target, &list, &mut fetch)? {
+        if !repair_chunks(target, list, &mut fetch)? {
             // patching did not work: one clean download, then the file has to be right
             ev::warn("the download is damaged beyond patching, downloading it again from the start");
             std::fs::remove_file(target)?;
             download::download(&p.url, cache, None)?;
             anyhow::ensure!(target.metadata()?.len() == p.size, "{} has the wrong size after downloading it again", target.display());
-            if !repair_chunks(target, &list, &mut fetch)? {
+            if !repair_chunks(target, list, &mut fetch)? {
                 std::fs::remove_file(target)?;
                 bail!("the download is still damaged after downloading it again and was deleted; check the disk and the connection, then fetch again");
             }
@@ -210,6 +226,17 @@ fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()
     std::fs::write(cache.join("InstallAssistant.sha256"), &sha)?;
     ev::log(format!("sha256 {sha}"));
     Ok(())
+}
+
+/// The download over several connections, with every chunk checked as it arrives; returns the file's SHA-256.
+fn parallel_download(p: &Product, cache: &Path, target: &Path, list: &[(u32, [u8; 32])], etag: &str, fetch: &(dyn Fn(u64, u64) -> Result<Vec<u8>> + Sync)) -> Result<String> {
+    let part = cache.join(format!("{PKG_NAME}.part"));
+    let state = cache.join(format!("{PKG_NAME}.part.chunks"));
+    let plan = pdl::Plan { size: p.size, list, part: &part, state: &state, target, etag, conns: pdl::connections(), job_bytes: pdl::JOB_BYTES };
+    let mut prog = ev::Progress::new("bytes");
+    let sha = pdl::download(&plan, fetch, &mut |done| prog.at(done, p.size))?;
+    prog.at(p.size, p.size);
+    Ok(sha)
 }
 
 /// `integrityDataV1`: a "CNKL" header, then one (length, SHA-256) pair per consecutive chunk of the file.

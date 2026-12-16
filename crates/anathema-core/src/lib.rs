@@ -14,6 +14,7 @@ mod fetch;
 mod importcheck;
 mod kc;
 mod payload;
+mod pdl;
 mod report;
 mod root;
 mod rt;
