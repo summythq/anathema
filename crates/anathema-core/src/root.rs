@@ -443,7 +443,8 @@ const PLACERS: usize = 8;
 
 enum Placed {
     /// in the manifest, counted under this name
-    Kept(Option<&'static str>),
+    /// (the second field: the source mtime of a file placed unchanged)
+    Kept(Option<&'static str>, Option<u64>),
     /// left out of the root, counted under this name
     Left(&'static str),
     /// neither
@@ -453,6 +454,7 @@ enum Placed {
 /// Puts one entry into the tree. Folders are already there.
 fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result<Placed> {
     let dst = tree.join(rel);
+    let mut kept_mtime = None;
     let stat = match e.kind {
         'd' => None,
         'l' => {
@@ -475,7 +477,13 @@ fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result
                     // a hard link costs no space; fall back where the file system refuses
                     if e.src.is_part() || fs::hard_link(&e.src.path, &dst).is_err() {
                         e.src.copy_to(&dst).with_context(|| format!("copying to {}", dst.display()))?;
+                        // a copy does not carry the source's mtime
+                        if let Some(ns) = e.mtime {
+                            let at = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(ns);
+                            fs::File::open(&dst).and_then(|f| f.set_modified(at)).with_context(|| format!("stamping {}", dst.display()))?;
+                        }
                     }
+                    kept_mtime = e.mtime;
                     "copied"
                 }
             };
@@ -484,7 +492,7 @@ fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result
         }
         _ => return Ok(Placed::Nothing),
     };
-    Ok(Placed::Kept(stat))
+    Ok(Placed::Kept(stat, kept_mtime))
 }
 
 /// Writes the tree under `tree` and its ownership manifest `base`.
@@ -552,11 +560,15 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     placed.sort_unstable_by_key(|(i, _)| *i);
     for (i, what) in placed {
         let (rel, e) = entries[i];
-        if let Placed::Kept(stat) = what {
+        if let Placed::Kept(stat, mtime) = what {
             if let Some(stat) = stat {
                 *stats.entry(stat).or_default() += 1;
             }
-            serde_json::to_writer(&mut manifest, &serde_json::json!({"path": format!("/{rel}"), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": 0}))?;
+            let mut line = serde_json::json!({"path": format!("/{rel}"), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": 0});
+            if let Some(ns) = mtime {
+                line["omt"] = ns.into();
+            }
+            serde_json::to_writer(&mut manifest, &line)?;
             manifest.write_all(b"\n")?;
         } else if let Placed::Left(stat) = what {
             *stats.entry(stat).or_default() += 1;
