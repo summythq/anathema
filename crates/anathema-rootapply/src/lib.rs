@@ -743,3 +743,14 @@ impl Applier {
         }
     }
 }
+
+#[cfg(test)]
+mod embedded_tests {
+    // these go into the volume byte for byte; a CRLF checkout on Windows changed the image (see .gitattributes)
+    #[test]
+    fn embedded_files_have_unix_line_endings() {
+        for b in [super::NECP, super::NETDETECT, super::MENUBAR] {
+            assert!(!b.contains(&b'\r'));
+        }
+    }
+}

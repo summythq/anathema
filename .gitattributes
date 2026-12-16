@@ -1,0 +1,4 @@
+# The core embeds files from these folders (include_str!/include_bytes!) and writes them into the macOS volume, so
+# a Windows checkout must not turn them into CRLF: the image would differ from the one a Linux build makes.
+crates/** text=auto eol=lf
+tools/** text=auto eol=lf
