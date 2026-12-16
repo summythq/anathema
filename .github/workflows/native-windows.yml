@@ -5,7 +5,7 @@ name: native windows core
 # bytes as on Linux for the same programs, runtime objects and clang (LLVM's official 23.1.5 builds on both).
 on:
   push:
-    branches: [agent/native-core-26c62]
+    branches: [agent/native-core-26c62, agent/native-win-v5]
     paths: ["crates/**", "tools/m27/aot/**", "tools/m27/windows-bundle.py", "Cargo.lock", ".cargo/**", ".github/workflows/native-windows.yml"]
   pull_request:
     branches: [main, claude/bundle-26c62]
