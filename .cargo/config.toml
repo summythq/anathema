@@ -1,0 +1,4 @@
+# Windows builds link the C runtime statically: a clean Windows 11 has no VCRUNTIME140.dll, and an exe that imports
+# it dies at start with 0xC0000135. Applies to every crate here, the installer bridge included (cargo reads this from any folder below).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

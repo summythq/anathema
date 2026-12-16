@@ -129,6 +129,14 @@ jobs:
       - run: cargo clippy --locked --all-targets --manifest-path Bridge/Cargo.toml -- -D warnings
       # Tests that need WSL 2 or the team-built Linux bundle are #[ignore]d; build.ps1 -Live runs them.
       - run: cargo test --locked --manifest-path Bridge/Cargo.toml
+      - run: cargo build --locked --release --manifest-path Bridge/Cargo.toml
+      - name: The bridge needs no Visual C++ runtime DLLs (a clean Windows 11 has none)
+        shell: pwsh
+        run: |
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $deps = & $dumpbin /nologo /dependents Bridge\target\release\anathema-bridge.exe | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { $_.Trim() }
+          Write-Host "anathema-bridge.exe: $($deps -join ', ')"
+          if ($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-)' }) { Write-Host '::error::anathema-bridge.exe needs the Visual C++ runtime'; exit 1 }
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
