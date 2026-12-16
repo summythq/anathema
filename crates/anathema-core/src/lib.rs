@@ -21,6 +21,7 @@ mod report;
 mod root;
 mod rt;
 mod stick;
+mod system_sha;
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;

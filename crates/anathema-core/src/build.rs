@@ -2,7 +2,7 @@
 //! the root, write the APFS image, link the kernel collection and lay out the EFI partition. Each step leaves a
 //! stamp in OUT/.done and is skipped on the next run while its inputs are the same.
 
-use crate::{direct, ev, fail, fetch, kc, payload, root, Args};
+use crate::{direct, ev, fail, fetch, kc, payload, root, system_sha, Args};
 use anathema_media::{apfs_tree, apfs_tree_write, m27};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -298,10 +298,11 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
-    // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
-    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto4"), || {
+    // "auto5": sized from the writer's block estimate + HEADROOM; no clock or random values; writes system-sha
+    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto5"), || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
+        let _ = std::fs::remove_file(ctx.out.join("system-sha"));
         let t = if from_entries {
             let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry)?;
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
@@ -350,6 +351,9 @@ pub fn run(a: &Args) -> Result<()> {
             size.saturating_sub(r.used_blocks * 4096) as f64 / 1e9,
             (apfs_tree_write::estimate_blocks(&t) * 4096) as f64 / 1e9
         ));
+        let (sha, list) = system_sha::system_sha(&t, &user)?;
+        std::fs::write(ctx.out.join("system-files.txt"), list)?;
+        std::fs::write(ctx.out.join("system-sha"), sha)?;
         Ok(())
     })?;
 
@@ -367,7 +371,9 @@ pub fn run(a: &Args) -> Result<()> {
         let uuid = std::fs::read_to_string(&uuid_file)?;
         kc::esp(&ctx, &kernel, &esp, uuid.trim())
     })?;
-    ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
+    let system = std::fs::read_to_string(ctx.out.join("system-sha")).unwrap_or_default();
+    ev::log(format!("system sha {system}"));
+    ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user, "system_sha": system}));
     Ok(())
 }
 
