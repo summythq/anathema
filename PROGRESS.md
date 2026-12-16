@@ -41,6 +41,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-16
 
+- [Hardware reports](docs/hardware.md#reporting-your-hardware) can include saved trial flags, selected numeric boot arguments and the last kernel checkpoint with `anathema-test hwinfo --boot-report report.txt`. All 147 test-runner and xboot host tests passed on Windows. A synthetic CLI check omitted private log text and left the source unchanged. No new boot.
 - [Documentation review](docs/product-plan.md) against `4d5065f` separates the [26C62 Linux build](docs/m27-linux.md) from installer branches and records the optional companion overlay. No new boot test.
 - 2026-12-16 Menu-bar apps: other apps' status items are created but not placed while fix273mb keeps MenuBarAgent off (known issue D6 in `tools/m27/aot/KNOWN-ISSUES.md`); with MenuBarAgent on, its bar window never comes on screen. Root cause still open. Menu-bar apps work through their hotkeys and windows (Maccy, built from source, runs with #223)
 - arm64 app translation: `anathema-translated --install` now puts the translated app in place itself (atomic exchange, original kept, `--undo` restores it). It is off by default and leaves downloaded (quarantined) apps untouched. An installed app's developer signature is replaced by an ad-hoc one. Unit tested on macOS, not yet run in a guest.

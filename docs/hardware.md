@@ -88,7 +88,17 @@ Two Discord forum channels exist, for different purposes:
 * **`#hardware-support`**: ask for help, for example when your stick does not boot or you are not sure what you are seeing.
 * **`#hardware-reports`**: structured reports of how a machine did. Use the button in that forum, which files a GitHub issue for you.
 
-Run `cargo run -p anathema-test -- hwinfo` on the host for a starting hardware summary. Add the following details.
+Run `cargo run -p anathema-test -- hwinfo` on the PC you tested for a hardware summary. If you have a [warm-reset report](boot-report.md#use-it) from that PC, you can include the saved boot settings and last kernel checkpoint in the same Markdown draft.
+
+```sh
+cargo run -p anathema-test -- hwinfo --boot-report report.txt
+```
+
+The command prints to the terminal and leaves the file unchanged. The hardware section describes the computer running the command. The previous-boot section comes from the file. Check that it belongs to the right run, especially after a failed save. Fill in the image version and last screen you saw before sharing.
+
+The summary includes only the trial flags, numeric `cpus`, `anfb` and `serial` settings, and a recognized checkpoint or its status. An older report can show **unavailable**. **None set** means the loader recorded no selected numeric options. A checkpoint records a function entry, so it cannot establish that a desktop appeared.
+
+Add the following details.
 
 * System model, firmware version, CPU, RAM, GPU, storage controller mode and USB ports used.
 * Commit or image name, build path, boot arguments and last visible milestone. Include a photo for hangs.
