@@ -39,6 +39,9 @@ impl Cache {
                         Err(e) => panic!("{e}"),
                     }
                 };
+                // On Windows an accepted socket inherits the listener's non-blocking mode, so read_line would
+                // fail with WouldBlock whenever the request hasn't arrived yet.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut request = String::new();
                 let mut reader = BufReader::new(&stream);
