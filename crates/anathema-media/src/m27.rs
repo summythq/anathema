@@ -800,29 +800,101 @@ const INSTALLER_CRYPTEX: &[(&str, &str)] = &[
 /// Every wanted part of an installer: the system volume from the Apple Archive payload, the
 /// cryptexes by applying their RIDIFF10 patches into `<work>/<part>.img` (read straight from the
 /// source, which may be remote) and walking the resulting APFS image.
+///
+/// The system volume and the cryptex patches run side by side when both are wanted, unless
+/// `side_by_side` says the disk would make that slower.
 fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[String]) -> Result<(Vec<PartResult>, Option<String>, Option<String>)> {
     for p in parts {
         require_empty(&out.join(p))?;
     }
+    let want_system = parts.iter().any(|p| p == "system");
+    let wanted: Vec<&(&str, &str)> = INSTALLER_CRYPTEX.iter().filter(|(p, _)| parts.iter().any(|x| x == p)).collect();
     let mut results = Vec::new();
     let (mut build, mut version) = (None, None);
-    if parts.iter().any(|p| p == "system") {
+    if want_system && !wanted.is_empty() && {
+        std::fs::create_dir_all(out)?;
+        std::fs::create_dir_all(work)?;
+        side_by_side(out, work)
+    } {
+        eprintln!("extract: system and cryptexes run side by side");
+        let (sys, cry) = std::thread::scope(|sc| {
+            let h = sc.spawn(|| installer_system(src, out, opts).context("system part"));
+            let cry = installer_cryptexes(src, out, work, opts, &wanted);
+            let sys = h.join().unwrap_or_else(|_| Err(anyhow!("system part: thread panicked")));
+            (sys, cry)
+        });
+        let (r, b, v) = sys?;
+        let cry = cry?;
+        results.push(r);
+        results.extend(cry);
+        return Ok((results, b, v));
+    }
+    if want_system {
         let (r, b, v) = installer_system(src, out, opts)?;
         results.push(r);
         build = b;
         version = v;
     }
-    let wanted: Vec<&(&str, &str)> = INSTALLER_CRYPTEX.iter().filter(|(p, _)| parts.iter().any(|x| x == p)).collect();
     if wanted.is_empty() {
         return Ok((results, build, version));
     }
+    results.extend(installer_cryptexes(src, out, work, opts, &wanted)?);
+    Ok((results, build, version))
+}
+
+/// Whether the two halves of `installer` should run at once. Both write tens of GB; on an SSD that
+/// overlaps well (26C62 on an M1's internal SSD: 300 s serial, 212 s side by side), on a spinning
+/// disk the two writers fight over the head (USB hard disk: 1511 s serial, 1852 s side by side).
+/// `ANATHEMA_EXTRACT_SERIAL=1` forces the old order, `=0` forces side by side. Otherwise Linux asks
+/// the kernel whether the disk under `out` or `work` rotates; elsewhere, and under WSL (whose
+/// virtual disks often claim to rotate), side by side.
+fn side_by_side(out: &Path, work: &Path) -> bool {
+    match std::env::var("ANATHEMA_EXTRACT_SERIAL").ok().as_deref() {
+        Some("0") => return true,
+        Some(v) if !v.is_empty() => return false,
+        _ => {}
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let wsl = Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+            || std::fs::read_to_string("/proc/version").map(|v| v.to_ascii_lowercase().contains("microsoft")).unwrap_or(false);
+        if !wsl {
+            for p in [out, work] {
+                if rotational(p) == Some(true) {
+                    eprintln!("extract: {} is on a spinning disk, so system and cryptexes run one after the other", p.display());
+                    return false;
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (out, work);
+    true
+}
+
+/// What `/sys` says about the disk holding `p`: `Some(true)` for a spinning one, `None` when it
+/// cannot tell (no such device in `/sys`, a network file system).
+#[cfg(target_os = "linux")]
+fn rotational(p: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = std::fs::metadata(p).ok()?.dev();
+    let (major, minor) = (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff), (dev & 0xff) | ((dev >> 12) & !0xff));
+    let node = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    // a partition has no queue of its own: its disk is the parent directory
+    let flag = std::fs::read_to_string(node.join("queue/rotational")).ok().or_else(|| std::fs::read_to_string(node.parent()?.join("queue/rotational")).ok())?;
+    Some(flag.trim() == "1")
+}
+
+/// The cryptex half of `installer`: apply each RIDIFF10 patch and write the files of the image.
+fn installer_cryptexes(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, wanted: &[&(&str, &str)]) -> Result<Vec<PartResult>> {
+    let mut results = Vec::new();
     let hfs = shared_support_hfs(src)?;
     let (zname, zf) = asset_zip(&hfs)?;
     let zip_file: Src = Arc::new(zf);
     let z = zip::Zip::open(&*zip_file).with_context(|| format!("reading {zname}"))?;
     std::fs::create_dir_all(work)?;
     std::fs::create_dir_all(out)?;
-    for (part, member) in wanted {
+    for &&(part, member) in wanted {
         let e = z.find(member).ok_or_else(|| anyhow!("{member}: not in {zname}"))?.clone();
         ensure!(e.method == 0, "{member} is compressed in the zip (method {}), expected stored", e.method);
         let patch = OwnedSection { inner: zip_file.clone(), start: z.data_offset(&e)?, size: e.csize };
@@ -854,7 +926,7 @@ fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[St
         let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going)?;
         results.push(PartResult { part: part.to_string(), comp: component(part).ok(), member: Some(member.to_string()), volume, snapshot, rep });
     }
-    Ok((results, build, version))
+    Ok(results)
 }
 
 pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
@@ -1161,5 +1233,22 @@ mod tests {
         assert_eq!(l["a/y"], ["b/y"]);
         assert!(parse_links("+b\n").is_err());
         assert!(parse_links("zz\n").is_err());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod disk_tests {
+    /// Prints what the kernel says about the disks under a few paths (and under ANATHEMA_TEST_DISK);
+    /// only checks that asking never fails hard.
+    #[test]
+    fn rotational_answers() {
+        let mut paths = vec![std::path::PathBuf::from("/"), std::env::temp_dir()];
+        if let Ok(p) = std::env::var("ANATHEMA_TEST_DISK") {
+            paths.push(p.into());
+        }
+        for p in paths {
+            eprintln!("{}: rotational {:?}", p.display(), super::rotational(&p));
+        }
+        assert_eq!(super::rotational(std::path::Path::new("/no/such/path")), None);
     }
 }
