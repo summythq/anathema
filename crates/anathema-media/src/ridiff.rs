@@ -1087,8 +1087,8 @@ pub struct ForkData {
     /// Every extent, ascending, for overlap checks.
     sorted: Vec<(u64, u64)>,
     pub digest: [u8; 32],
-    threads: usize,
-    /// Recently decoded chunks (index, bytes), newest last.
+    ahead: std::cell::RefCell<Readahead>,
+    /// Recently used chunks (index, bytes), newest last: small files share chunks.
     recent: std::cell::RefCell<Vec<(usize, std::rc::Rc<Vec<u8>>)>>,
     /// Chunks decoded, and fork bytes served (to show what the random access costs).
     pub decoded_chunks: std::cell::Cell<u64>,
@@ -1098,8 +1098,57 @@ pub struct ForkData {
 
 /// Decoded chunks kept for files that share one.
 const RECENT_CHUNKS: usize = 8;
-/// Chunks decoded in parallel per batch for large files.
-const FORK_BATCH: usize = 64;
+/// Chunks decoded ahead of the reader, per worker thread.
+const AHEAD_PER_THREAD: usize = 3;
+
+/// Decodes the literal stream ahead of the reader on worker threads. The tree walk asks for the
+/// forks almost in literal order (the 26C62 cryptexes decode 0.4 to 2% more than they serve), so
+/// decoding the chunks after the one asked for keeps every worker busy while the walk writes.
+/// The patch is read on the caller's thread; the workers only decode.
+struct Readahead {
+    jobs: Option<Sender<(usize, u64, Vec<u8>)>>,
+    results: Receiver<(usize, Result<Vec<u8>>)>,
+    workers: Vec<thread::JoinHandle<()>>,
+    window: usize,
+    /// Next chunk to queue.
+    next: usize,
+    inflight: std::collections::BTreeSet<usize>,
+    ready: BTreeMap<usize, Result<Vec<u8>>>,
+}
+
+impl Readahead {
+    fn new(threads: usize) -> Readahead {
+        let (job_tx, job_rx) = channel::<(usize, u64, Vec<u8>)>();
+        let (res_tx, res_rx) = channel();
+        let job_rx = std::sync::Arc::new(Mutex::new(job_rx));
+        let workers = (0..threads)
+            .map(|_| {
+                let (job_rx, res_tx) = (job_rx.clone(), res_tx.clone());
+                thread::spawn(move || loop {
+                    let job = match job_rx.lock().map(|rx| rx.recv()) {
+                        Ok(Ok(j)) => j,
+                        _ => return,
+                    };
+                    let (i, u, data) = job;
+                    if res_tx.send((i, decode_chunk(u, data))).is_err() {
+                        return;
+                    }
+                })
+            })
+            .collect();
+        Readahead { jobs: Some(job_tx), results: res_rx, workers, window: threads * AHEAD_PER_THREAD, next: 0, inflight: Default::default(), ready: BTreeMap::new() }
+    }
+}
+
+impl Drop for ForkData {
+    fn drop(&mut self) {
+        let a = self.ahead.get_mut();
+        a.jobs = None;
+        for w in a.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
 
 impl ForkData {
     pub fn open(patch: Box<dyn ReadAt>, threads: usize) -> Result<Self> {
@@ -1123,7 +1172,7 @@ impl ForkData {
             by_start,
             sorted,
             digest: layout.digest,
-            threads,
+            ahead: std::cell::RefCell::new(Readahead::new(threads.max(1))),
             recent: Default::default(),
             decoded_chunks: Default::default(),
             decoded_bytes: Default::default(),
@@ -1151,24 +1200,64 @@ impl ForkData {
         Ok((c.len, self.patch.read_vec(c.head + 16, c.stored as usize).context("literal chunk payload")?))
     }
 
-    fn note_decoded(&self, n: u64, bytes: u64) {
-        self.decoded_chunks.set(self.decoded_chunks.get() + n);
-        self.decoded_bytes.set(self.decoded_bytes.get() + bytes);
+    fn count(&self, r: &Result<Vec<u8>>) {
+        if let Ok(d) = r {
+            self.decoded_chunks.set(self.decoded_chunks.get() + 1);
+            self.decoded_bytes.set(self.decoded_bytes.get() + d.len() as u64);
+        }
     }
 
-    /// One decoded chunk, from the recent ones when it is there.
-    fn chunk(&self, i: usize) -> Result<std::rc::Rc<Vec<u8>>> {
-        let mut recent = self.recent.borrow_mut();
-        if let Some(p) = recent.iter().position(|(k, _)| *k == i) {
-            let hit = recent.remove(p);
-            let d = hit.1.clone();
-            recent.push(hit);
-            return Ok(d);
-        }
-        let (u, data) = self.read_payload(i)?;
-        let d = std::rc::Rc::new(decode_chunk(u, data).context("literal stream")?);
+    /// A decoded chunk, checked against its header.
+    fn checked(&self, i: usize, r: Result<Vec<u8>>) -> Result<std::rc::Rc<Vec<u8>>> {
+        let d = r.context("literal stream")?;
         ensure!(d.len() as u64 == self.chunks[i].len, "literal chunk {i} decoded to {} bytes, its header says {}", d.len(), self.chunks[i].len);
-        self.note_decoded(1, d.len() as u64);
+        Ok(std::rc::Rc::new(d))
+    }
+
+    /// Chunk `i` decoded: from the recent ones, the read-ahead, or here and now when the walk
+    /// went back to a chunk the read-ahead has passed.
+    fn chunk(&self, i: usize) -> Result<std::rc::Rc<Vec<u8>>> {
+        {
+            let mut recent = self.recent.borrow_mut();
+            if let Some(p) = recent.iter().position(|(k, _)| *k == i) {
+                let hit = recent.remove(p);
+                let d = hit.1.clone();
+                recent.push(hit);
+                return Ok(d);
+            }
+        }
+        let mut a = self.ahead.borrow_mut();
+        let behind = i < a.next && !a.inflight.contains(&i) && !a.ready.contains_key(&i);
+        let d = if behind {
+            let (u, data) = self.read_payload(i)?;
+            let r = decode_chunk(u, data);
+            self.count(&r);
+            self.checked(i, r)?
+        } else {
+            // skip ahead to `i` (chunks in between are not wanted)
+            a.next = a.next.max(i);
+            let r = loop {
+                if let Some(r) = a.ready.remove(&i) {
+                    break r;
+                }
+                // keep the window full; `i` goes out as soon as there is room
+                while a.inflight.len() < a.window && a.next < self.chunks.len() {
+                    let k = a.next;
+                    let (u, data) = self.read_payload(k)?;
+                    a.jobs.as_ref().context("decoder threads are gone")?.send((k, u, data)).map_err(|_| anyhow!("decoder threads are gone"))?;
+                    a.inflight.insert(k);
+                    a.next += 1;
+                }
+                let (k, r) = a.results.recv().map_err(|_| anyhow!("decoder threads are gone"))?;
+                self.count(&r);
+                a.inflight.remove(&k);
+                a.ready.insert(k, r);
+            };
+            // what was decoded for chunks before `i` will not be asked for in order any more
+            a.ready = a.ready.split_off(&i);
+            self.checked(i, r)?
+        };
+        let mut recent = self.recent.borrow_mut();
         if recent.len() >= RECENT_CHUNKS {
             recent.remove(0);
         }
@@ -1176,8 +1265,7 @@ impl ForkData {
         Ok(d)
     }
 
-    /// Writes `len` bytes of the literal stream from `off`. Runs of whole chunks are decoded in
-    /// parallel; the chunks at either end go through the recent cache (small files share them).
+    /// Writes `len` bytes of the literal stream from `off`.
     fn write_literal(&self, off: u64, len: u64, out: &mut dyn Write) -> Result<()> {
         let end = off.checked_add(len).context("literal range overflows")?;
         ensure!(end <= self.chunks.last().map_or(0, |c| c.lit + c.len), "literal range {off}+{len} is past the end of the stream");
@@ -1185,24 +1273,6 @@ impl ForkData {
         let mut pos = off;
         while pos < end {
             let c = self.chunks[i];
-            let whole = c.lit == pos && c.lit + c.len <= end;
-            // a run of chunks the range covers completely
-            let run = if whole { self.chunks[i..].iter().take(FORK_BATCH).take_while(|c| c.lit + c.len <= end).count() } else { 0 };
-            if run >= 2 {
-                let mut jobs = Vec::with_capacity(run);
-                for k in i..i + run {
-                    jobs.push(self.read_payload(k)?);
-                }
-                let decoded = decode_parallel(jobs, self.threads)?;
-                for (k, d) in decoded.iter().enumerate() {
-                    ensure!(d.len() as u64 == self.chunks[i + k].len, "literal chunk {} decoded to {} bytes, its header says {}", i + k, d.len(), self.chunks[i + k].len);
-                    out.write_all(d)?;
-                    self.note_decoded(1, d.len() as u64);
-                }
-                pos = self.chunks[i + run - 1].lit + self.chunks[i + run - 1].len;
-                i += run;
-                continue;
-            }
             let d = self.chunk(i)?;
             let a = (pos - c.lit) as usize;
             let b = ((end - c.lit) as usize).min(d.len());
@@ -1244,26 +1314,6 @@ impl<T: crate::apfs::ExternalForks> crate::apfs::ExternalForks for std::rc::Rc<T
     fn write_fork(&self, at: u64, out: &mut dyn Write) -> Result<u64> {
         (**self).write_fork(at, out)
     }
-}
-
-fn decode_parallel(jobs: Vec<(u64, Vec<u8>)>, threads: usize) -> Result<Vec<Vec<u8>>> {
-    let n = threads.min(jobs.len()).max(1);
-    let jobs: Vec<Mutex<Option<(u64, Vec<u8>)>>> = jobs.into_iter().map(|j| Mutex::new(Some(j))).collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<Vec<u8>>>>> = (0..jobs.len()).map(|_| Mutex::new(None)).collect();
-    thread::scope(|s| {
-        for _ in 0..n {
-            s.spawn(|| loop {
-                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if k >= jobs.len() {
-                    return;
-                }
-                let (u, data) = jobs[k].lock().unwrap().take().unwrap();
-                *slots[k].lock().unwrap() = Some(decode_chunk(u, data));
-            });
-        }
-    });
-    slots.into_iter().map(|s| s.into_inner().unwrap().unwrap_or_else(|| Err(anyhow!("chunk missing"))).context("literal stream")).collect()
 }
 
 #[cfg(test)]
@@ -1835,6 +1885,28 @@ mod tests {
                 assert_eq!((size, csize, ex), (66536, 12 + 40600, &[(0x10000u64, 0x10000u64)][..]));
             }
         }
+    }
+
+    #[test]
+    fn read_ahead_serves_any_order() {
+        // ~270 chunks of 1000 bytes, read in ranges that go forward, jump ahead and go back
+        let (patch, spec, _) = two_fork_patch(1000);
+        let lit = spec.literal.clone().unwrap();
+        let fd = ForkData::open(Box::new(patch), 3).unwrap();
+        let mut x = 7u64;
+        let mut ranges: Vec<(u64, u64)> = (0..400u64).map(|k| (k * 600, 1500)).collect();
+        for _ in 0..300 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let off = (x >> 33) % lit.len() as u64;
+            ranges.push((off, ((x >> 13) % 9000).min(lit.len() as u64 - off)));
+        }
+        ranges.retain(|&(o, l)| o + l <= lit.len() as u64);
+        for (o, l) in ranges {
+            let mut got = Vec::new();
+            fd.write_literal(o, l, &mut got).unwrap();
+            assert!(got == lit[o as usize..(o + l) as usize], "{o}+{l}");
+        }
+        assert!(fd.write_literal(lit.len() as u64 - 1, 2, &mut Vec::new()).is_err());
     }
 
     #[test]
