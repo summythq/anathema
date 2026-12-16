@@ -9,7 +9,7 @@
 set -euo pipefail
 
 # the same pin as installers/windows/Bridge/src/wsl.rs
-sha=6c8b205eaaf4c2f4bae3b917a7ea67d71091a0a5098ec392b4ff770077b4ccdd
+sha=22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 bundle= profile=release
 while (($#)); do
