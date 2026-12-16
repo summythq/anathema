@@ -137,7 +137,13 @@ def main():
     for rel in ("THIRD_PARTY.md", "tools/m27/kext/AnathemaACPIPlatform/acpica/LICENSE.BSD-3-Clause"):
         with open(os.path.join(repo, rel), "rb") as f:
             texts.append(f.read().replace(b"\r\n", b"\n"))
-    files[f"{TOP}/LICENSES/THIRD_PARTY.txt"] = (b"\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n".join(texts), 0o644)
+    notices = b"\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n".join(texts)
+    # the Rust crates' notices (tools/notices/crates.py)
+    crates = os.path.join(repo, "THIRD_PARTY_CRATES.txt")
+    if os.path.exists(crates):
+        with open(crates, "rb") as f:
+            notices += b"\n" + f.read().replace(b"\r\n", b"\n")
+    files[f"{TOP}/LICENSES/THIRD_PARTY.txt"] = (notices, 0o644)
 
     dest = os.path.join(a.out, "anathema-beta1-windows-x86_64.tar.gz")
     raw = io.BytesIO()
