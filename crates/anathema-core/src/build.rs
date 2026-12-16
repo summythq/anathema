@@ -224,6 +224,7 @@ pub fn run(a: &Args) -> Result<()> {
             plan: false,
             filter: Vec::new(),
             store: ctx.store,
+            full_images: false,
         };
         m27::extract(&source, &inputs, &opts)
     })?;

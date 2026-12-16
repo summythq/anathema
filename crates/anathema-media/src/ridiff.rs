@@ -924,7 +924,12 @@ fn run(layout: &Layout, lit: &mut Literal, out: &mut File, kind: Resolved, threa
             report.fork_bytes += table_len;
         }
     }
-    // The bytes no extent covers.
+    write_gaps(layout, lit, out, report, progress)
+}
+
+/// The bytes no extent covers: the rest of the literal stream, in ascending image offset.
+fn write_gaps(layout: &Layout, lit: &mut Literal, out: &mut File, report: &mut Report, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    let total = layout.literal_len();
     let mut buf = vec![0u8; 8 << 20];
     for &(goff, glen) in &layout.gaps {
         let mut done = 0u64;
@@ -939,6 +944,326 @@ fn run(layout: &Layout, lit: &mut Literal, out: &mut File, kind: Resolved, threa
     ensure!(lit.at_end()?, "literal stream has data left over");
     ensure!(lit.total == total, "consumed {} literal bytes, expected {total}", lit.total);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Without the forks: a skeleton image plus the file contents straight from the patch
+// ---------------------------------------------------------------------------------------
+//
+// Extracting files out of a cryptex does not need the compressed forks at all: the patch holds
+// every fork's uncompressed contents already, and rebuilding the image would LZBITMAP-encode
+// them only for the tree walk to decode them again. [`apply_skeleton`] writes everything but the
+// forks (APFS metadata and uncompressed data, the extents stay holes) and [`ForkData`] serves a
+// fork's contents from the literal stream by the image offset of its first extent.
+
+/// One pbzm chunk of the literal stream.
+#[derive(Clone, Copy, Debug)]
+struct LitChunk {
+    /// Where its decoded bytes start in the stream.
+    lit: u64,
+    /// Decoded length.
+    len: u64,
+    /// Offset of its 16 byte header in the patch.
+    head: u64,
+    /// Stored payload length.
+    stored: u64,
+}
+
+/// Walks the chunk headers of a stream without decoding anything.
+fn index_stream(patch: &dyn ReadAt, span: Span) -> Result<Vec<LitChunk>> {
+    let head = patch.read_vec(span.start, 12).context("pbzm header")?;
+    ensure!(&head[..4] == b"pbzm" || &head[..4] == b"pbzx", "stream is not a pbzm container");
+    let (mut pos, mut lit) = (span.start + 12, 0u64);
+    let mut out = Vec::new();
+    while pos < span.end {
+        ensure!(span.end - pos >= 16, "pbzm chunk header truncated");
+        let h = patch.read_vec(pos, 16).context("pbzm chunk header")?;
+        let len = u64::from_be_bytes(h[..8].try_into().unwrap());
+        let stored = u64::from_be_bytes(h[8..].try_into().unwrap());
+        ensure!(len <= MAX_PBZM_CHUNK && stored <= MAX_PBZM_CHUNK + 4096, "pbzm chunk sizes {len}/{stored} are implausible");
+        ensure!(stored <= span.end - pos - 16, "pbzm chunk runs past the end of its stream");
+        out.push(LitChunk { lit, len, head: pos, stored });
+        lit += len;
+        pos += 16 + stored;
+    }
+    Ok(out)
+}
+
+/// Header, layout and literal chunk index of a full patch, checked against each other.
+fn open_full(patch: &dyn ReadAt) -> Result<(Header, Layout, Vec<LitChunk>)> {
+    let hdr = parse_header(patch)?;
+    let layout = parse_metadata(&read_stream(patch, hdr.meta, MAX_META).context("metadata stream")?)?;
+    let ctl = read_stream(patch, hdr.controls, 1 << 20).context("controls stream")?;
+    let literal_total = parse_controls(&ctl, false)?;
+    ensure!(literal_total == layout.literal_len(), "controls say {literal_total} literal bytes, the metadata needs {}", layout.literal_len());
+    let chunks = index_stream(patch, hdr.literal).context("literal stream")?;
+    let indexed = chunks.last().map_or(0, |c| c.lit + c.len);
+    ensure!(indexed == literal_total, "the literal stream holds {indexed} bytes, the metadata needs {literal_total}");
+    Ok((hdr, layout, chunks))
+}
+
+/// Writes the image of a full patch without its compressed forks: every byte no extent covers is
+/// written, the extents are left as holes. The result is not a usable image on its own, only
+/// together with the [`ForkData`] of the same patch. No encoder runs; the fork part of the
+/// literal stream is skipped chunk by chunk without being decoded.
+pub fn apply_skeleton(patch: &dyn ReadAt, out: &mut File, progress: &mut dyn FnMut(u64, u64), threads: usize) -> Result<Report> {
+    let (hdr, layout, chunks) = open_full(patch)?;
+    let threads = if threads == 0 { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
+    out.set_len(0)?;
+    crate::sparse::mark(out)?;
+    out.set_len(layout.image_size)?;
+    let mut report = Report {
+        image_size: layout.image_size,
+        forks: layout.forks.len() as u64,
+        extents: layout.extents.len() as u64,
+        plain_bytes: layout.gap_bytes(),
+        literal_bytes: layout.literal_len(),
+        encoder: "none",
+        digest: layout.digest,
+        ..Report::default()
+    };
+    // The gaps start right after the forks, usually inside a chunk.
+    let skip = layout.fork_bytes();
+    let start = chunks.partition_point(|c| c.lit + c.len <= skip);
+    let (head, from) = match chunks.get(start) {
+        Some(c) => (c.head, c.lit),
+        None => (hdr.literal.end, layout.literal_len()),
+    };
+
+    let (job_tx, job_rx) = channel::<(u64, u64, Vec<u8>)>();
+    let (res_tx, res_rx) = channel::<(u64, Result<Vec<u8>>)>();
+    let jobs_rx = Mutex::new(job_rx);
+    let jobs_rx = &jobs_rx;
+    let pb = Pbzm { src: patch, pos: head, end: hdr.literal.end };
+    thread::scope(|s| -> Result<()> {
+        for _ in 0..threads {
+            let res_tx = res_tx.clone();
+            s.spawn(move || loop {
+                let job = match jobs_rx.lock().map(|rx| rx.recv()) {
+                    Ok(Ok(j)) => j,
+                    _ => return,
+                };
+                let (seq, u, data) = job;
+                if res_tx.send((seq, decode_chunk(u, data))).is_err() {
+                    return;
+                }
+            });
+        }
+        drop(res_tx);
+        let mut lit = Literal::new(pb, job_tx, res_rx);
+        lit.total = from;
+        let r = (|| -> Result<()> {
+            let mut sink = vec![0u8; (skip - from) as usize];
+            lit.read_exact(&mut sink).context("fork contents before the plain region")?;
+            write_gaps(&layout, &mut lit, out, &mut report, progress)
+        })();
+        drop(lit);
+        r
+    })?;
+    out.flush()?;
+    Ok(report)
+}
+
+/// A fork the skeleton image left out.
+#[derive(Clone, Debug)]
+pub struct ForkEntry {
+    /// Uncompressed size of the file.
+    pub size: u64,
+    /// Size of the compressed fork stream (what the resource fork's length is in the image).
+    pub csize: u64,
+    /// `(image offset, length)` of the fork's extents, in fork order.
+    pub extents: Vec<(u64, u64)>,
+    /// Where the file's contents start in the literal stream.
+    pub literal: u64,
+}
+
+/// The uncompressed contents of every fork of a patch, read from its literal stream.
+pub struct ForkData {
+    patch: Box<dyn ReadAt>,
+    chunks: Vec<LitChunk>,
+    forks: Vec<ForkEntry>,
+    /// Image offset of a fork's first extent -> index in `forks`.
+    by_start: std::collections::HashMap<u64, usize>,
+    /// Every extent, ascending, for overlap checks.
+    sorted: Vec<(u64, u64)>,
+    pub digest: [u8; 32],
+    threads: usize,
+    /// Recently decoded chunks (index, bytes), newest last.
+    recent: std::cell::RefCell<Vec<(usize, std::rc::Rc<Vec<u8>>)>>,
+    /// Chunks decoded, and fork bytes served (to show what the random access costs).
+    pub decoded_chunks: std::cell::Cell<u64>,
+    pub decoded_bytes: std::cell::Cell<u64>,
+    pub served_bytes: std::cell::Cell<u64>,
+}
+
+/// Decoded chunks kept for files that share one.
+const RECENT_CHUNKS: usize = 8;
+/// Chunks decoded in parallel per batch for large files.
+const FORK_BATCH: usize = 64;
+
+impl ForkData {
+    pub fn open(patch: Box<dyn ReadAt>, threads: usize) -> Result<Self> {
+        let (_, layout, chunks) = open_full(&*patch)?;
+        let threads = if threads == 0 { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
+        let mut forks = Vec::with_capacity(layout.forks.len());
+        let mut by_start = std::collections::HashMap::with_capacity(layout.forks.len());
+        let mut lit = 0u64;
+        for (i, f) in layout.forks.iter().enumerate() {
+            let extents = layout.extents[f.first..f.first + f.count].to_vec();
+            ensure!(by_start.insert(extents[0].0, i).is_none(), "two forks start at image offset {:#x}", extents[0].0);
+            forks.push(ForkEntry { size: f.size, csize: f.csize, extents, literal: lit });
+            lit += f.size;
+        }
+        let mut sorted = layout.extents.clone();
+        sorted.sort_unstable();
+        Ok(ForkData {
+            patch,
+            chunks,
+            forks,
+            by_start,
+            sorted,
+            digest: layout.digest,
+            threads,
+            recent: Default::default(),
+            decoded_chunks: Default::default(),
+            decoded_bytes: Default::default(),
+            served_bytes: Default::default(),
+        })
+    }
+
+    pub fn forks(&self) -> &[ForkEntry] {
+        &self.forks
+    }
+
+    /// The fork whose first extent starts at image offset `at`.
+    pub fn fork_at(&self, at: u64) -> Option<&ForkEntry> {
+        self.by_start.get(&at).map(|&i| &self.forks[i])
+    }
+
+    /// True when `[at, at + len)` touches any fork extent (bytes the skeleton does not have).
+    pub fn overlaps(&self, at: u64, len: u64) -> bool {
+        let i = self.sorted.partition_point(|&(o, l)| o + l <= at);
+        self.sorted.get(i).is_some_and(|&(o, _)| o < at.saturating_add(len))
+    }
+
+    fn read_payload(&self, i: usize) -> Result<(u64, Vec<u8>)> {
+        let c = self.chunks[i];
+        Ok((c.len, self.patch.read_vec(c.head + 16, c.stored as usize).context("literal chunk payload")?))
+    }
+
+    fn note_decoded(&self, n: u64, bytes: u64) {
+        self.decoded_chunks.set(self.decoded_chunks.get() + n);
+        self.decoded_bytes.set(self.decoded_bytes.get() + bytes);
+    }
+
+    /// One decoded chunk, from the recent ones when it is there.
+    fn chunk(&self, i: usize) -> Result<std::rc::Rc<Vec<u8>>> {
+        let mut recent = self.recent.borrow_mut();
+        if let Some(p) = recent.iter().position(|(k, _)| *k == i) {
+            let hit = recent.remove(p);
+            let d = hit.1.clone();
+            recent.push(hit);
+            return Ok(d);
+        }
+        let (u, data) = self.read_payload(i)?;
+        let d = std::rc::Rc::new(decode_chunk(u, data).context("literal stream")?);
+        ensure!(d.len() as u64 == self.chunks[i].len, "literal chunk {i} decoded to {} bytes, its header says {}", d.len(), self.chunks[i].len);
+        self.note_decoded(1, d.len() as u64);
+        if recent.len() >= RECENT_CHUNKS {
+            recent.remove(0);
+        }
+        recent.push((i, d.clone()));
+        Ok(d)
+    }
+
+    /// Writes `len` bytes of the literal stream from `off`. Runs of whole chunks are decoded in
+    /// parallel; the chunks at either end go through the recent cache (small files share them).
+    fn write_literal(&self, off: u64, len: u64, out: &mut dyn Write) -> Result<()> {
+        let end = off.checked_add(len).context("literal range overflows")?;
+        ensure!(end <= self.chunks.last().map_or(0, |c| c.lit + c.len), "literal range {off}+{len} is past the end of the stream");
+        let mut i = self.chunks.partition_point(|c| c.lit + c.len <= off);
+        let mut pos = off;
+        while pos < end {
+            let c = self.chunks[i];
+            let whole = c.lit == pos && c.lit + c.len <= end;
+            // a run of chunks the range covers completely
+            let run = if whole { self.chunks[i..].iter().take(FORK_BATCH).take_while(|c| c.lit + c.len <= end).count() } else { 0 };
+            if run >= 2 {
+                let mut jobs = Vec::with_capacity(run);
+                for k in i..i + run {
+                    jobs.push(self.read_payload(k)?);
+                }
+                let decoded = decode_parallel(jobs, self.threads)?;
+                for (k, d) in decoded.iter().enumerate() {
+                    ensure!(d.len() as u64 == self.chunks[i + k].len, "literal chunk {} decoded to {} bytes, its header says {}", i + k, d.len(), self.chunks[i + k].len);
+                    out.write_all(d)?;
+                    self.note_decoded(1, d.len() as u64);
+                }
+                pos = self.chunks[i + run - 1].lit + self.chunks[i + run - 1].len;
+                i += run;
+                continue;
+            }
+            let d = self.chunk(i)?;
+            let a = (pos - c.lit) as usize;
+            let b = ((end - c.lit) as usize).min(d.len());
+            out.write_all(&d[a..b])?;
+            pos = c.lit + b as u64;
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Writes the uncompressed contents of the fork that starts at image offset `at`.
+    pub fn write_fork(&self, at: u64, out: &mut dyn Write) -> Result<u64> {
+        let f = self.fork_at(at).with_context(|| format!("no fork starts at image offset {at:#x}"))?;
+        self.write_literal(f.literal, f.size, out)?;
+        self.served_bytes.set(self.served_bytes.get() + f.size);
+        Ok(f.size)
+    }
+}
+
+impl crate::apfs::ExternalForks for ForkData {
+    fn fork_at(&self, at: u64) -> Option<(u64, u64, &[(u64, u64)])> {
+        ForkData::fork_at(self, at).map(|f| (f.size, f.csize, &f.extents[..]))
+    }
+    fn overlaps(&self, at: u64, len: u64) -> bool {
+        ForkData::overlaps(self, at, len)
+    }
+    fn write_fork(&self, at: u64, out: &mut dyn Write) -> Result<u64> {
+        ForkData::write_fork(self, at, out)
+    }
+}
+
+impl<T: crate::apfs::ExternalForks> crate::apfs::ExternalForks for std::rc::Rc<T> {
+    fn fork_at(&self, at: u64) -> Option<(u64, u64, &[(u64, u64)])> {
+        (**self).fork_at(at)
+    }
+    fn overlaps(&self, at: u64, len: u64) -> bool {
+        (**self).overlaps(at, len)
+    }
+    fn write_fork(&self, at: u64, out: &mut dyn Write) -> Result<u64> {
+        (**self).write_fork(at, out)
+    }
+}
+
+fn decode_parallel(jobs: Vec<(u64, Vec<u8>)>, threads: usize) -> Result<Vec<Vec<u8>>> {
+    let n = threads.min(jobs.len()).max(1);
+    let jobs: Vec<Mutex<Option<(u64, Vec<u8>)>>> = jobs.into_iter().map(|j| Mutex::new(Some(j))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Result<Vec<u8>>>>> = (0..jobs.len()).map(|_| Mutex::new(None)).collect();
+    thread::scope(|s| {
+        for _ in 0..n {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= jobs.len() {
+                    return;
+                }
+                let (u, data) = jobs[k].lock().unwrap().take().unwrap();
+                *slots[k].lock().unwrap() = Some(decode_chunk(u, data));
+            });
+        }
+    });
+    slots.into_iter().map(|s| s.into_inner().unwrap().unwrap_or_else(|| Err(anyhow!("chunk missing"))).context("literal stream")).collect()
 }
 
 #[cfg(test)]
@@ -1373,6 +1698,33 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_input_never_panics_without_the_forks() {
+        let (good, _, _) = two_fork_patch(40000);
+        let poke = |v: &[u8]| {
+            let _ = skeleton_of(v).0.map(|_| ());
+            if let Ok(fd) = ForkData::open(Box::new(v.to_vec()), 2) {
+                for at in fd.forks().iter().map(|f| f.extents[0].0).collect::<Vec<_>>() {
+                    let _ = fd.write_fork(at, &mut Vec::new());
+                }
+            }
+        };
+        for n in (0..0x80).chain((0x80..good.len()).step_by(997)) {
+            poke(&good[..n]);
+        }
+        let hdr = parse_header(&good).unwrap();
+        // the whole metadata and the literal stream's chunk headers (the forks are read from there)
+        let ends: Vec<usize> = index_stream(&good, hdr.literal).unwrap().iter().flat_map(|c| (c.head as usize..c.head as usize + 20).collect::<Vec<_>>()).collect();
+        for pos in (0..hdr.literal.start as usize + 12).chain(ends) {
+            for bit in [0u8, 5] {
+                let mut v = good.clone();
+                v[pos] ^= 1 << bit;
+                poke(&v);
+            }
+        }
+        poke(&good);
+    }
+
+    #[test]
     fn missing_base_is_a_clear_error() {
         let mut s = Spec::new(40000, 600);
         let n = s.literal_bytes().len() as u64;
@@ -1383,6 +1735,126 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.contains("baseline") && e.contains("none was given"), "{e}");
+    }
+
+    /// Two forks in three extents (the second split over two), with contents that differ
+    /// everywhere, built with literal chunks of `piece` bytes.
+    fn two_fork_patch(piece: usize) -> (Vec<u8>, Spec, Vec<Vec<u8>>) {
+        let mut s = Spec::new(40000, 600);
+        // the chunk lengths only have to add up: nothing is encoded or decoded as LZBITMAP here
+        s.extents = vec![(0x10000, 0x10000), (0x28000, 0x4000), (0x20000, 0x8000)];
+        s.forks = vec![(66536, 12 + 40000 + 600, 0, 1, vec![40000, 600]), (200000, 20 + 4 * 4000, 1, 2, vec![4000; 4])];
+        let contents: Vec<Vec<u8>> = [(66536usize, 7u64), (200000, 13)].iter().map(|&(n, k)| (0..n as u64).map(|i| ((i * k + i / 300) % 253) as u8).collect()).collect();
+        let mut lit = contents.concat();
+        for (o, l) in s.layout_gaps() {
+            lit.extend_from_slice(&gap_bytes(o, l));
+        }
+        s.literal = Some(lit.clone());
+        let ctl: Vec<u8> = [0u64.to_le_bytes(), (lit.len() as u64).to_le_bytes()].concat();
+        let patch = assemble(&pbzm(&s.metadata(), 1 << 20), &pbzm(&ctl, 16), &pbzm(&lit, piece));
+        (patch, s, contents)
+    }
+
+    fn skeleton_of(patch: &[u8]) -> (Result<Report>, Vec<u8>) {
+        let (mut f, p) = temp_file();
+        let src: Vec<u8> = patch.to_vec();
+        let r = apply_skeleton(&src, &mut f, &mut |_, _| {}, 3);
+        drop(f);
+        let out = std::fs::read(&p).unwrap_or_default();
+        let _ = std::fs::remove_file(&p);
+        (r, out)
+    }
+
+    #[test]
+    fn skeleton_writes_the_plain_bytes_and_leaves_the_forks_out() {
+        // piece sizes that put the fork/plain boundary inside a chunk, on one, and one big chunk
+        for piece in [40000, 1000, 266536 / 8, 1 << 20] {
+            let (patch, spec, _) = two_fork_patch(piece);
+            let (r, img) = skeleton_of(&patch);
+            let rep = r.unwrap_or_else(|e| panic!("piece {piece}: {e:#}"));
+            assert_eq!((rep.encoder, rep.chunks, rep.fork_bytes, rep.forks), ("none", 0, 0, 2));
+            assert_eq!(img.len() as u64, IMAGE);
+            for (o, l) in spec.layout_gaps() {
+                assert_eq!(&img[o as usize..(o + l) as usize], &gap_bytes(o, l)[..], "piece {piece}: gap at {o:#x}");
+            }
+            for &(o, l) in &spec.extents {
+                assert!(img[o as usize..(o + l) as usize].iter().all(|&b| b == 0), "piece {piece}: extent at {o:#x} is not empty");
+            }
+        }
+        // the same image as the full apply, outside the extents
+        let spec = Spec::new(40000, 600);
+        let (full, mut masked) = run_patch(&spec.build(), &portable());
+        full.unwrap();
+        masked[0x10000..0x30000].fill(0);
+        let (r, skel) = skeleton_of(&spec.build());
+        r.unwrap();
+        assert_eq!(skel, masked);
+    }
+
+    #[test]
+    fn skeleton_checks_the_patch_like_apply() {
+        let mut s = Spec::new(40000, 600);
+        let n = s.literal_bytes().len() as u64;
+        s.controls = vec![(0, n - 1)];
+        let e = format!("{:#}", skeleton_of(&s.build()).0.unwrap_err());
+        assert!(e.contains("literal bytes"), "{e}");
+        let mut s = Spec::new(40000, 600);
+        s.controls = vec![(3, n)];
+        assert!(format!("{:#}", skeleton_of(&s.build()).0.unwrap_err()).contains("baseline"));
+        // a literal stream one byte short of what the metadata needs
+        let s = Spec::new(40000, 600);
+        let mut lit = s.literal_bytes();
+        lit.pop();
+        let ctl: Vec<u8> = [0u64.to_le_bytes(), n.to_le_bytes()].concat();
+        let patch = assemble(&pbzm(&s.metadata(), 1 << 20), &pbzm(&ctl, 16), &pbzm(&lit, 40000));
+        assert!(format!("{:#}", skeleton_of(&patch).0.unwrap_err()).contains("literal stream holds"));
+        assert!(ForkData::open(Box::new(patch), 2).is_err());
+    }
+
+    #[test]
+    fn fork_data_serves_every_fork_from_the_literal_stream() {
+        for piece in [40000, 1000, 266536 / 8, 1 << 20, 65536] {
+            let (patch, _, contents) = two_fork_patch(piece);
+            for threads in [1, 4] {
+                let fd = ForkData::open(Box::new(patch.clone()), threads).unwrap();
+                assert_eq!(fd.forks().len(), 2);
+                assert_eq!((fd.forks()[0].literal, fd.forks()[1].literal), (0, 66536));
+                assert_eq!(fd.forks()[1].extents, vec![(0x28000, 0x4000), (0x20000, 0x8000)]);
+                // twice in a row and in reverse order: the recent-chunk cache must not change bytes
+                for at in [0x28000u64, 0x10000, 0x28000, 0x10000] {
+                    let want = if at == 0x10000 { &contents[0] } else { &contents[1] };
+                    let mut got = Vec::new();
+                    assert_eq!(fd.write_fork(at, &mut got).unwrap(), want.len() as u64);
+                    assert!(got == *want, "piece {piece} threads {threads}: fork at {at:#x} differs");
+                }
+                assert_eq!(fd.served_bytes.get(), 2 * (66536 + 200000));
+                // only the starts of forks are forks; the second extent of fork 1 is not one
+                assert!(fd.fork_at(0x20000).is_none());
+                assert!(fd.write_fork(0x20000, &mut Vec::new()).is_err());
+                let (size, csize, ex) = crate::apfs::ExternalForks::fork_at(&fd, 0x10000).unwrap();
+                assert_eq!((size, csize, ex), (66536, 12 + 40600, &[(0x10000u64, 0x10000u64)][..]));
+            }
+        }
+    }
+
+    #[test]
+    fn fork_data_knows_which_bytes_the_skeleton_lacks() {
+        let (patch, _, _) = two_fork_patch(40000);
+        let fd = ForkData::open(Box::new(patch), 2).unwrap();
+        // extents: 0x10000..0x20000, 0x20000..0x28000, 0x28000..0x2c000
+        for (at, len, want) in [
+            (0u64, 0x10000u64, false),
+            (0, 0x10001, true),
+            (0x1ffff, 1, true),
+            (0x20000, 0x1000, true),
+            (0x2bfff, 1, true),
+            (0x2c000, 0x1000, false),
+            (0x2c000, u64::MAX, false),
+            (0x40000, 0, false),
+            (0, u64::MAX, true),
+        ] {
+            assert_eq!(fd.overlaps(at, len), want, "{at:#x}+{len:#x}");
+        }
     }
 
     #[test]

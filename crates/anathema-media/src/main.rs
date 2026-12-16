@@ -669,7 +669,7 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("{n} bytes -> {outp}");
         }
         "m27-extract" => {
-            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--store tree|blobs|packs]";
+            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--store tree|blobs|packs] [--full-images 1]";
             let src = a.pos.first().context(usage)?;
             let plan = a.opt("plan").is_some_and(|v| v != "0");
             let outp = match a.opt("out") {
@@ -691,6 +691,7 @@ fn run(args: Vec<String>) -> Result<()> {
                     Some("packs") => anathema_media::m27::Store::Packs,
                     Some(o) => bail!("--store is tree or blobs, not {o}"),
                 },
+                full_images: a.opt("full-images").is_some_and(|v| v != "0"),
             };
             anathema_media::m27::extract(src, &outp, &opts)?;
         }
