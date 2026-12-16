@@ -304,18 +304,29 @@ mod tests {
         let link = v.lookup("/big-link", false).unwrap();
         assert_eq!(v.read_file(&link).unwrap(), files[2].1);
         assert_eq!(v.xattr(link.id, "com.apple.rootless").unwrap().as_deref(), Some(&b"keep"[..]));
-        // apfsck, where it is installed (Linux CI installs it): the same tree written without compression must be
-        // clean, and the compressed one may carry exactly one report, the type 8 false positive: apfsck's
-        // compress.c reads every non-LZBITMAP fork as a classic resource fork with a big-endian header, which
-        // macOS's own type 8 forks do not have (it would flag them the same way).
+        // apfsck, where it is installed (CI builds it with tools/apfsck/type8.patch, which teaches it type 8): the
+        // compressed tree and the same tree written without compression must both be clean, and damage behind the
+        // first compressed file must still be found.
         if let Some(apfsck) = apfsck_tool() {
             let run = |img: &std::path::Path| {
                 let o = std::process::Command::new(&apfsck).arg(img).output().unwrap();
                 (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
             };
             let (ok, out) = run(&img);
-            let allowed = "Resource compressed file: block metadata is too big.";
-            assert!(ok || out.trim() == allowed, "apfsck on the compressed image: {out}");
+            assert!(ok, "apfsck on the compressed image (is it built with tools/apfsck/type8.patch?): {out}");
+            for (what, report, damage) in [
+                // noise.bin is plain and comes after both compressed files; apfsck checks its stream after every inode
+                ("the size of a later plain file's extents", "Data stream", damage_alloced_size as fn(&mut [u8])),
+                // mixed.bin's fork is the second compressed one: its offset table is file data, with no checksum
+                ("the second compressed file's chunk offsets", "compressed file", damage_second_fork),
+            ] {
+                let mut bytes = std::fs::read(&img).unwrap();
+                damage(&mut bytes);
+                let bad = d.join("bad.img");
+                std::fs::write(&bad, bytes).unwrap();
+                let (ok, out) = run(&bad);
+                assert!(!ok && out.contains(report), "apfsck missed {what}: {out}");
+            }
             let plain = d.join("plain.img");
             let mut t2 = Tree::default();
             t2.inodes = t.inodes.iter().map(|i| { let mut i = i.clone(); if i.compressed.is_some() { i.compressed = None; i.xattrs.retain(|(n, _)| n != "com.apple.decmpfs"); } i }).collect();
@@ -331,6 +342,25 @@ mod tests {
             assert!(ok, "apfsck on the same tree uncompressed: {out}");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// noise.bin's inode says its 50000 bytes occupy one block more than they do (the metadata block is resealed, so
+    /// only a check of the value itself can see it).
+    fn damage_alloced_size(img: &mut [u8]) {
+        let mut want = 50_000u64.to_le_bytes().to_vec();
+        want.extend_from_slice(&53_248u64.to_le_bytes());
+        let at = img.windows(16).position(|w| w == want).expect("noise.bin's stream sizes");
+        img[at + 8..at + 16].copy_from_slice(&57_344u64.to_le_bytes());
+        let block = &mut img[at / 4096 * 4096..][..4096];
+        let sum = crate::apfs_tree_write::fletcher64(block);
+        block[..8].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// The second chunk offset of mixed.bin's resource fork (five chunks, so its table starts with 24) points far
+    /// outside the fork.
+    fn damage_second_fork(img: &mut [u8]) {
+        let at = (0..img.len()).step_by(4096).find(|&at| img[at..at + 4] == 24u32.to_le_bytes() && img[at + 4..at + 8] != [0; 4]).expect("mixed.bin's fork");
+        img[at + 4..at + 8].copy_from_slice(&0x00ff_ffffu32.to_le_bytes());
     }
 
     /// apfsck from apfsprogs: $APFSCK, else `apfsck` on PATH; required on Linux CI.
