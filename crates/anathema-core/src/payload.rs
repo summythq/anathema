@@ -56,9 +56,9 @@ fn caches() -> Vec<String> {
 }
 
 /// Copies the cache, applies the patches that belong to it and re-signs it.
-fn cache(src: &Path, dst: &Path, rel: &str) -> Result<()> {
+fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
     fs::create_dir_all(dst.parent().context("no parent")?)?;
-    fs::copy(src, dst).with_context(|| format!("copying {}", src.display()))?;
+    src.copy_to(dst)?;
     let mut perms = fs::metadata(dst)?.permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
@@ -309,6 +309,23 @@ fn wallpaper_index() -> Result<Vec<u8>> {
     bplist(&dict([("AllSpacesAndDisplays", content()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content())]))
 }
 
+/// The engine's boot marker (tools m27_apply BOOTMARK): one console line once launchd runs jobs, saying whether the
+/// root volume is writable and which serial ttys there are.
+const BOOTMARK: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.bootmark</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>b=$(/usr/sbin/sysctl -n kern.boottime | /usr/bin/sed 's/^{ sec = \\([0-9]*\\).*/\\1/'); n=$(/bin/date +%s); w=no; /usr/bin/touch /private/var/db/.anathema-rw 2&gt;/dev/null &amp;&amp; w=yes; echo \"anathema-booted: $((n-b))s after kernel start, root rw ${w}, ttys: $(/bin/ls /dev/cu.* 2&gt;/dev/null | /usr/bin/tr '\\n' ' ')\" &gt; /dev/console</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n";
+
+/// nocry-adbd on the VirtIO console Anthem names `adb` and on port 5555, restarted when it exits.
+const ADBD_PLIST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/local/sbin/nocry-adbd</string>\n\t\t<string>--tty</string>\n\t\t<string>/dev/cu.adb</string>\n\t\t<string>--tcp</string>\n\t\t<string>0.0.0.0:5555</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n";
+
+/// `--test-vm`: what root-apply installs for a test machine (see rootapply's "test vm").
+pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
+    let vm = out.join("vm");
+    fs::create_dir_all(&vm)?;
+    fs::copy(adbd, vm.join("nocry-adbd")).with_context(|| format!("copying {}", adbd.display()))?;
+    fs::write(vm.join("com.anathema.bootmark.plist"), BOOTMARK)?;
+    fs::write(vm.join("com.anathema.nocry-adbd.plist"), ADBD_PLIST)?;
+    Ok(())
+}
+
 pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
@@ -318,10 +335,12 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path) -> Result
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
     }
-    let rosetta = inputs.join("cryptex-rosetta");
+    // by the entry list, so a blob store works too; symlinks are followed inside the cryptex
+    let rosetta = crate::inputs::Part::load(inputs, "cryptex-rosetta")?;
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
-        cache(&rosetta.join(&rel), &out.join("cache").join(&rel), &rel)?;
+        let src = rosetta.file(&rel).with_context(|| format!("{rel} is not in the Rosetta cryptex"))?;
+        cache(&src, &out.join("cache").join(&rel), &rel)?;
     }
     // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
     let aot = out.join("aot");

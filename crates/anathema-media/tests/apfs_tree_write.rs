@@ -62,7 +62,7 @@ fn write_then_read_back() {
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     for gpt in [false, true] {
         let img = tmp(if gpt { "gpt.img" } else { "raw.img" });
-        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt };
+        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt, time: None };
         apfs_tree_write::write(&tree, &img, &o).unwrap();
         let c = if gpt { open_image(&img).unwrap() } else { Container::open(Box::new(FileAt::open(&img).unwrap())).unwrap() };
         let vols = c.volumes().unwrap();
@@ -113,7 +113,7 @@ fn nothing_is_written_past_used_blocks() {
     let tree = sample();
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     let img = tmp("prefix.img");
-    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false };
+    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false, time: None };
     let r = apfs_tree_write::write(&tree, &img, &o).unwrap();
     assert_eq!(r.part_offset, 0);
     assert_eq!(r.container_blocks, (256 << 20) / 4096);
@@ -129,7 +129,7 @@ fn nothing_is_written_past_used_blocks() {
 fn preboot_volume_is_a_second_empty_volume() {
     let tree = sample();
     let img = tmp("preboot.img");
-    let mut o = Opts { size: Some(64 << 20), vol_uuid: [3; 16], nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: Some([5; 16]), gpt: false };
+    let mut o = Opts { size: Some(64 << 20), vol_uuid: [3; 16], nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: Some([5; 16]), gpt: false, time: None };
     assert!(apfs_tree_write::write(&tree, &img, &o).is_err(), "64 MiB has room for one volume only");
     o.size = Some(1 << 30); // two volume slots; a sparse file, so it costs only what is written
     apfs_tree_write::write(&tree, &img, &o).unwrap();

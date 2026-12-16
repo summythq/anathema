@@ -2,3 +2,6 @@
 # a Windows checkout must not turn them into CRLF: the image would differ from the one a Linux build makes.
 crates/** text=auto eol=lf
 tools/** text=auto eol=lf
+# binary files the core embeds: never convert
+*.bin -text
+*.aa -text

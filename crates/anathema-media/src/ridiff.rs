@@ -792,6 +792,7 @@ pub fn apply_with(patch: &dyn ReadAt, base: Option<&dyn ReadAt>, out: &mut File,
     let threads = if opts.threads == 0 { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { opts.threads };
 
     out.set_len(0)?;
+    crate::sparse::mark(out)?;
     out.set_len(layout.image_size)?;
 
     let mut report = Report {

@@ -2,7 +2,7 @@
 //! the root, write the APFS image, link the kernel collection and lay out the EFI partition. Each step leaves a
 //! stamp in OUT/.done and is skipped on the next run while its inputs are the same.
 
-use crate::{ev, fail, fetch, kc, payload, root, Args};
+use crate::{direct, ev, fail, fetch, kc, payload, root, Args};
 use anathema_media::{apfs_tree, apfs_tree_write, m27};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -14,6 +14,27 @@ pub struct Ctx {
     pub out: PathBuf,
     pub assets: PathBuf,
     pub jobs: usize,
+    /// How `extract` keeps the installer's files: named (tree) or as content blobs (see `m27::Store`).
+    pub store: m27::Store,
+    /// The volume is written straight from the entry lists (`direct`), never as a tree on the host.
+    pub image_from_entries: bool,
+    /// The clang m27aot compiles with: the installer's own (assets/clang/bin/clang[.exe], or --clang), else PATH.
+    pub clang: Option<PathBuf>,
+    /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
+    /// root shell (assets/nocry-adbd)
+    pub test_vm: bool,
+}
+
+/// `--deterministic`: the login account's generated uid, its creation time, the build's own time stamp and the
+/// volume and container UUIDs.
+pub(crate) const TEST_USER_UUID: &str = "A1B2C3D4-0000-4000-8000-000000000001";
+pub(crate) const TEST_TIME_NS: u64 = 1_796_594_400_000_000_000;
+pub(crate) const TEST_VOL_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 1];
+pub(crate) const TEST_NX_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 2];
+pub(crate) const TEST_PREBOOT_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 3];
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
 }
 
 struct Steps {
@@ -56,30 +77,30 @@ fn fingerprint(p: &Path) -> String {
 }
 
 /// Free space the live system gets in its volume (caches, logs, the account's first files).
-const HEADROOM: u64 = 2 << 30;
+pub(crate) const HEADROOM: u64 = 2 << 30;
 
 /// The APFS container: the writer's own block estimate of data and metadata and HEADROOM. The estimate is rough: it
 /// leaves out the checkpoint areas and the space manager, and for a tree of small files with long names the writer
 /// used 30 % more (the test below: 8291 blocks, 6402 estimated, some of the difference those fixed areas). HEADROOM
 /// is many times that shortfall for a macOS root, whose blocks are nearly all file data. It used to be the host tree's bytes per name + 10 % + 3 GiB, at least 28 GiB, which no 32 GB stick holds with
 /// 26C62.
-fn container_size(t: &apfs_tree_write::Tree) -> u64 {
+pub(crate) fn container_size(t: &apfs_tree_write::Tree) -> u64 {
     let est = apfs_tree_write::estimate_blocks(t) * 4096;
     (est + HEADROOM).div_ceil(1 << 20) << 20
 }
 
 /// The smallest stick the front ends offer (CONTRACT.md: a "32 GB" stick, >= 30.5 GB) and what the stick layout
 /// takes besides the container (1 MiB, the 200 MiB ESP, 1 MiB at the end).
-const SMALLEST_STICK: u64 = 30_500_000_000;
-const STICK_OVERHEAD: u64 = 202 << 20;
+pub(crate) const SMALLEST_STICK: u64 = 30_500_000_000;
+pub(crate) const STICK_OVERHEAD: u64 = 202 << 20;
 
 fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
 pub fn run(a: &Args) -> Result<()> {
-    if !cfg!(unix) {
-        return fail("platform", "`build` needs symbolic links and Unix file modes", "build the stick on Linux or macOS");
+    if !cfg!(unix) && (a.opt("store") == Some("tree") || a.opt("image-from") == Some("tree")) {
+        return fail("platform", "a tree store and an image from a tree need symbolic links and Unix file modes", "leave --store and --image-from at their defaults");
     }
     let assets = match a.path("assets") {
         Some(p) => p,
@@ -93,7 +114,27 @@ pub fn run(a: &Args) -> Result<()> {
             Some(j) => j.parse().context("--jobs")?,
             None => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         },
+        // a Windows host cannot hold Apple's names, symlinks and modes: blobs there
+        store: match a.opt("store") {
+            Some("tree") => m27::Store::Tree,
+            Some("blobs") => m27::Store::Blobs,
+            Some("packs") => m27::Store::Packs,
+            // a few large files: a virus scanner looks at every new file, and 300,000 blobs cost 12-20x there
+            None if cfg!(windows) => m27::Store::Packs,
+            None => m27::Store::Tree,
+            Some(o) => return fail("args", format!("--store is tree, blobs or packs, not {o}"), ""),
+        },
+        image_from_entries: match a.opt("image-from") {
+            Some("entries") => true,
+            Some("tree") => false,
+            None => cfg!(windows),
+            Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
+        },
+        clang: None,
+        test_vm: a.flag("test-vm"),
     };
+    let mut ctx = ctx;
+    ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
     if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
         return fail("args", "--aot is all, minimal or none", "");
@@ -139,6 +180,15 @@ pub fn run(a: &Args) -> Result<()> {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
         need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
         crate::rt::verify(&ctx.assets.join("rt"), a.flag("allow-dev-rt"))?;
+        match &ctx.clang {
+            Some(c) => match crate::rt::check_clang(c) {
+                Ok(v) => ev::log(format!("compiler: {} (clang {v})", c.display())),
+                Err(e) => return fail("assets", format!("{e:#}"), "the installer's clang (assets/clang) is damaged; reinstall"),
+            },
+            // the installer never asks the user to install a compiler: Windows builds use the bundled one
+            None if cfg!(windows) => return fail("assets", "the bundled clang is missing (assets/clang/bin/clang.exe)", "reinstall the installer"),
+            None => {}
+        }
     }
     std::fs::create_dir_all(ctx.out.join(".done"))?;
     ev::log_to(&ctx.out.join("build.log"));
@@ -151,13 +201,21 @@ pub fn run(a: &Args) -> Result<()> {
 
     let inputs = ctx.out.join("inputs");
     let source_id = if source.starts_with("http") { source.clone() } else { fingerprint(Path::new(&source)) };
-    steps.run("extract", "Extracting macOS from Apple's installer", &source_id, || {
+    // the tree store keeps the old stamp, so an earlier extraction is still used
+    let extract_params = match ctx.store {
+        m27::Store::Tree => source_id.clone(),
+        m27::Store::Blobs => format!("{source_id} blobs"),
+        m27::Store::Packs => format!("{source_id} packs"),
+    };
+    steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
         // m27-extract wants new folders; a half extracted part is started over
         for part in ["system", "cryptex-os", "cryptex-rosetta"] {
             let _ = std::fs::remove_dir_all(inputs.join(part));
         }
+        // cryptex-os is never read (the root is the system volume plus the Rosetta cryptex): skipping it saves its
+        // decrypted image, its tree and the time to write them
         let opts = m27::ExtractOpts {
-            parts: Vec::new(),
+            parts: root::INPUT_PARTS.map(str::to_string).to_vec(),
             part_as: None,
             // m27-extract keeps the cryptex images here and reuses them, so each build has its own folder
             work: Some(ctx.cache.join("work").join(fetch::BUILD)),
@@ -165,6 +223,7 @@ pub fn run(a: &Args) -> Result<()> {
             systemos: None,
             plan: false,
             filter: Vec::new(),
+            store: ctx.store,
             full_images: false,
         };
         m27::extract(&source, &inputs, &opts)
@@ -180,27 +239,49 @@ pub fn run(a: &Args) -> Result<()> {
 
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
+    let pay = ctx.out.join("payload");
+    // --deterministic (tests): the values a build draws at random or from the clock are fixed, so two builds of the
+    // same inputs can be compared byte for byte
+    let deterministic = a.flag("deterministic");
+    let fixed = if deterministic {
+        anathema_rootapply::Fixed { uuid: Some(TEST_USER_UUID.into()), now: Some(TEST_TIME_NS as f64 / 1e9) }
+    } else {
+        anathema_rootapply::Fixed::default()
+    };
+    let from_entries = ctx.image_from_entries;
+    // opt-in: the installer's BSD flags and xattrs on the volume (only the entry-list path can carry them)
+    let carry = a.flag("carry-meta");
+    if carry && !from_entries {
+        return fail("args", "--carry-meta needs --image-from entries", "");
+    }
     // ROOT_REV 2: System/x86Support is left out of the volume
     const ROOT_REV: u32 = 2;
-    let root_params = format!("r{ROOT_REV} {account_stamp}");
+    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
+        return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
+    }
     steps.run("root", "Assembling and patching the system", &root_params, || {
         let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_file(&manifest);
+        if from_entries {
+            // the root is put together in memory when the volume is written; only the payload goes to disk
+            payload::make(&inputs, &aot_dir, &pay, &account)?;
+            if ctx.test_vm {
+                payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+            }
+            return Ok(());
+        }
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
-        let pay = ctx.out.join("payload");
         payload::make(&inputs, &aot_dir, &pay, &account)?;
+        if ctx.test_vm {
+            payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+        }
         let applied = ctx.out.join("apply.jsonl");
-        let args: Vec<String> = [
-            tree.display().to_string(),
-            pay.display().to_string(),
-            "--manifest".into(),
-            applied.display().to_string(),
-            "--base-manifest".into(),
-            base.display().to_string(),
-            "--move-cache".into(),
-        ]
-        .into();
-        anathema_rootapply::run(&args)?;
+        let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
+        t.open_up()?;
+        let t = anathema_rootapply::apply(t, &pay, None, true, &fixed)?;
+        t.write_manifest(&applied)?;
         let mut all = std::fs::read(&base)?;
         all.extend(std::fs::read(&applied)?);
         std::fs::write(&manifest, all)?;
@@ -214,24 +295,33 @@ pub fn run(a: &Args) -> Result<()> {
     steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto3"), || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
-        let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-        let (t, stats) = apfs_tree::load(&tree, &m)?;
-        ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
+        let t = if from_entries {
+            let now = if deterministic { TEST_TIME_NS } else { now_ns() };
+            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, now, carry)?;
+            ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
+            t
+        } else {
+            let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
+            let (t, stats) = apfs_tree::load(&tree, &m)?;
+            ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
+            t
+        };
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(&t),
         };
-        let vol_uuid = apfs_tree_write::random_uuid(source_id.as_bytes());
+        let vol_uuid = if deterministic { TEST_VOL_UUID } else { apfs_tree_write::random_uuid(source_id.as_bytes()) };
         let opts = apfs_tree_write::Opts {
             size: Some(size),
             vol_uuid,
-            nx_uuid: apfs_tree_write::random_uuid(&vol_uuid),
+            nx_uuid: if deterministic { TEST_NX_UUID } else { apfs_tree_write::random_uuid(&vol_uuid) },
             volname: "M27".into(),
             case_sensitive: false,
             role: 0,
             // every Mac has one; without it init_featureflags aborts at boot
-            preboot: Some(apfs_tree_write::random_uuid(b"preboot")),
+            preboot: Some(if deterministic { TEST_PREBOOT_UUID } else { apfs_tree_write::random_uuid(b"preboot") }),
             gpt: false,
+            time: deterministic.then_some(TEST_TIME_NS),
         };
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;
@@ -258,7 +348,7 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
 
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{} {} {} {}", kc::stamp(), fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
+    let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
     steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
 
@@ -273,6 +363,20 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
+}
+
+pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
+    let mut n = 0;
+    for e in std::fs::read_dir(p)? {
+        let e = e?;
+        let m = e.metadata()?;
+        if m.is_dir() {
+            n += dir_bytes(&e.path())?;
+        } else {
+            n += m.len().div_ceil(4096) * 4096;
+        }
+    }
+    Ok(n)
 }
 
 #[cfg(all(test, unix))]
@@ -299,6 +403,7 @@ mod tests {
             role: 0,
             preboot: Some([3; 16]),
             gpt: false,
+            time: None,
         };
         let r = apfs_tree_write::write(&t, &d.join("apfs.img"), &opts).unwrap();
         let est = apfs_tree_write::estimate_blocks(&t);

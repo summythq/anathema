@@ -3,6 +3,7 @@
 
 use crate::build::Ctx;
 use crate::ev;
+use crate::inputs::{Loc, Part};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -19,6 +20,9 @@ const STANDINS_A: &str = include_str!("../../../tools/m27/r273/pipeline/manifest
 const STANDINS_B: &str = include_str!("../../../tools/m27/r273/pipeline/manifests/tahoe_x86b.sha256");
 const KEEP: &str = include_str!("../../../tools/m27/aot/standin_keep.tsv");
 
+/// The parts of the installer the build reads: everything below comes from these two.
+pub const INPUT_PARTS: [&str; 2] = ["system", "cryptex-rosetta"];
+
 const TEMPLATE: &str = "System/Library/Templates/Data/";
 const SKIP: [&str; 10] = [
     "System/Volumes/",
@@ -32,7 +36,7 @@ const SKIP: [&str; 10] = [
     "usr/standalone/firmware/",
     "System/Library/KernelCollections/",
 ];
-const MOUNT_POINTS: [&str; 15] = [
+pub(crate) const MOUNT_POINTS: [&str; 15] = [
     "System/Volumes",
     "System/Volumes/Data",
     "System/Volumes/Preboot",
@@ -50,42 +54,33 @@ const MOUNT_POINTS: [&str; 15] = [
     "System/Library/dyld",
 ];
 
-struct Entry {
-    kind: char,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    /// the extracted file
-    src: PathBuf,
-    target: String,
+pub(crate) struct Entry {
+    pub kind: char,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// the host file with the content (its own extracted name, its first name's for a hard link, or a blob)
+    pub src: Loc,
+    pub target: String,
+    /// the installer's time of the content, when known
+    pub mtime: Option<u64>,
+    /// BSD flags and extended attributes as the installer has them (used only with --carry-meta)
+    pub flags: u32,
+    pub xattrs: Vec<(String, Vec<u8>)>,
 }
 
-fn unesc(s: &str) -> String {
-    s.replace("\\n", "\n").replace("\\t", "\t")
-}
-
-/// Reads one part's TSV into `out` under root-relative names. `prefix` selects and strips (the Data template).
-fn read_part(inputs: &Path, part: &str, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
-    let dir = inputs.join(part);
-    let tsv = inputs.join(format!("{part}.tsv"));
-    let text = fs::read_to_string(&tsv).with_context(|| format!("reading {}", tsv.display()))?;
-    for line in text.lines().skip(1) {
-        let c: Vec<&str> = line.split('\t').collect();
-        ensure!(c.len() >= 9, "{}: short row", tsv.display());
-        let path = unesc(c[0]);
-        let path = path.trim_start_matches('/');
+/// Reads one part's rows into `out` under root-relative names. `map` selects and renames (the Data template).
+fn read_part(part: &Part, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) -> Option<String>) -> Result<()> {
+    for path in &part.order {
         let Some(rel) = map(path) else { continue };
         if rel.is_empty() {
             continue;
         }
-        let kind = c[1].chars().next().context("empty type")?;
-        let target = unesc(c[8]);
+        let row = &part.rows[path];
         // a hard link is its first name's content
-        let (kind, src) = match kind {
-            'h' => ('f', dir.join(target.trim_start_matches('/'))),
-            k => (k, dir.join(path)),
-        };
-        let e = Entry { kind, mode: u32::from_str_radix(c[2], 8)?, uid: c[3].parse()?, gid: c[4].parse()?, src, target };
+        let kind = if row.kind == 'h' { 'f' } else { row.kind };
+        let mtime = if kind == 'f' { part.mtime(path, row) } else { row.mtime };
+        let e = Entry { kind, mode: row.mode, uid: row.uid, gid: row.gid, src: part.content(path, row), target: row.target.clone(), mtime, flags: row.flags, xattrs: row.xattrs.clone() };
         out.insert(rel, e);
     }
     Ok(())
@@ -118,22 +113,21 @@ fn open_up(root: &Path) {
 #[cfg(not(unix))]
 fn open_up(_root: &Path) {}
 
-fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
+pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
     open_up(inputs);
     let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
     let mut out = BTreeMap::new();
-    read_part(inputs, "system", &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
-    read_part(inputs, "system", &mut out, |p| {
+    let system = Part::load(inputs, "system")?;
+    let rosetta = Part::load(inputs, "cryptex-rosetta")?;
+    read_part(&system, &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
+    read_part(&system, &mut out, |p| {
         let top = p.split('/').next().unwrap_or(p);
         let wanted = matches!(top, "System" | "usr" | "bin" | "sbin") || matches!(p, "etc" | "tmp" | "var" | ".file");
         (wanted && !skipped(p)).then(|| p.to_string())
     })?;
-    // x86Support holds the cryptex's stock x86 caches a second time (3.3 GB on 26C5056a): the volume runs the
-    // patched ones in System/Library/dyld, and importcheck reads these from the inputs, not from the volume
-    read_part(inputs, "cryptex-rosetta", &mut out, |p| {
-        let skip = p.starts_with("System/Library/dyld/aot_shared_cache") || p == "System/x86Support" || p.starts_with("System/x86Support/");
-        (!skip).then(|| p.to_string())
-    })?;
+    // x86Support holds the cryptex's stock x86 caches a second time (3.3 GB): the volume runs the patched ones in
+    // System/Library/dyld, and importcheck reads these from the inputs, not from the volume
+    read_part(&rosetta, &mut out, |p| (!p.starts_with("System/Library/dyld/aot_shared_cache") && p != "System/x86Support" && !p.starts_with("System/x86Support/")).then(|| p.to_string()))?;
     Ok(out)
 }
 
@@ -193,7 +187,7 @@ pub fn slice_of(head: &[u8]) -> Slice {
 
 /// Opens a file for reading. Apple ships some programs execute-only (visudo is 0111), and the
 /// extractor keeps the real modes, so the owner gets read access back for the duration of the open.
-fn open_readable(p: &Path) -> Result<fs::File> {
+pub(crate) fn open_readable(p: &Path) -> Result<fs::File> {
     match fs::File::open(p) {
         Ok(f) => Ok(f),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -208,7 +202,7 @@ fn open_readable(p: &Path) -> Result<fs::File> {
     }
 }
 
-fn head_of(p: &Path) -> Result<Vec<u8>> {
+pub(crate) fn head_of(p: &Path) -> Result<Vec<u8>> {
     let mut f = open_readable(p)?;
     let mut head = vec![0u8; 4096];
     let mut n = 0;
@@ -246,7 +240,7 @@ fn aot_list(mode: &str) -> HashSet<String> {
     out
 }
 
-fn flat(rel: &str) -> String {
+pub(crate) fn flat(rel: &str) -> String {
     rel.replace(['/', ' '], "_")
 }
 
@@ -261,7 +255,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     let mut queue = Vec::new();
     for rel in &wanted {
         let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
-        if slice_of(&head_of(&e.src)?) == Slice::ArmOnly {
+        if slice_of(&e.src.head(4096)?) == Slice::ArmOnly {
             queue.push((rel.clone(), e.src.clone()));
         }
     }
@@ -318,7 +312,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         for _ in 0..workers {
             s.spawn(|| loop {
                 let Some((rel, src)) = queue.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                let r = one(&tool, &rt, rel, src, out, ctx.jobs.div_ceil(workers));
+                let r = one(&tool, &rt, ctx.clang.as_deref(), rel, src, out, ctx.jobs.div_ceil(workers));
                 let mut d = done.lock().unwrap();
                 d.0 += 1;
                 let n = d.0;
@@ -343,16 +337,10 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     ev::log(format!("{} recompiled, {} left out", queue.len() - failed.len(), failed.len()));
     // the x86 cache the root ships lacks some of what the builds import: weaken those (importcheck)
     let inputs = ctx.out.join("inputs");
-    // 26C5056a's cryptex has the stock caches in System/x86Support; 26C62 ships no x86Support and has them in
-    // System/Library/dyld: the first that has dyld_shared_cache_x86_64
-    let rosetta = inputs.join("cryptex-rosetta");
-    let cache_dir = ["System/x86Support/System/Library/dyld", "System/Library/dyld"]
-        .map(|d| rosetta.join(d))
-        .into_iter()
-        .find(|d| d.join("dyld_shared_cache_x86_64").is_file());
+    let (caches, layers) = check_inputs(&inputs, ctx.store)?;
     let inp = crate::importcheck::Inputs {
-        cache_dirs: cache_dir.into_iter().collect(),
-        layers: vec![inputs.join("system")],
+        caches,
+        layers,
         aot_paths: queue.iter().filter(|(r, _)| !failed.contains(r)).map(|(r, _)| r.clone()).collect(),
         m27aot: tool.clone(),
     };
@@ -360,18 +348,61 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     Ok(())
 }
 
-fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
+/// What importcheck looks at: the Rosetta cryptex's dyld cache and the system volume. A tree store is asked on the
+/// host as before; a blob store through its entry list.
+pub(crate) fn check_inputs(inputs: &Path, store: anathema_media::m27::Store) -> Result<(Vec<Vec<(String, Loc)>>, Vec<crate::importcheck::Layer>)> {
+    use crate::importcheck::{cache_files, Layer};
+    // 26C5056a's cryptex has the stock caches in System/x86Support; 26C62 ships no x86Support and has them in
+    // System/Library/dyld: the first that has dyld_shared_cache_x86_64
+    const CACHE_DIRS: [&str; 2] = ["System/x86Support/System/Library/dyld", "System/Library/dyld"];
+    let has_main = |v: &Vec<(String, Loc)>| v.iter().any(|(n, _)| n == "dyld_shared_cache_x86_64");
+    Ok(match store {
+        anathema_media::m27::Store::Tree => {
+            let sets: Vec<_> = CACHE_DIRS.iter().map(|d| cache_files(&inputs.join("cryptex-rosetta").join(d))).collect();
+            let set = sets.into_iter().find(|v| has_main(v)).unwrap_or_default();
+            (vec![set], vec![Layer::Dir(inputs.join("system"))])
+        }
+        anathema_media::m27::Store::Blobs | anathema_media::m27::Store::Packs => {
+            let rosetta = Part::load(inputs, "cryptex-rosetta")?;
+            let system = Part::load(inputs, "system")?;
+            let set = CACHE_DIRS.iter().map(|d| rosetta.files_in(d)).find(|v| has_main(v)).unwrap_or_default();
+            (vec![set], vec![Layer::Part(std::sync::Arc::new(system))])
+        }
+    })
+}
+
+fn one(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
     let name = flat(rel);
     let bin = out.join(format!("{name}.x86"));
     if bin.exists() {
         return Ok(());
     }
+    // m27aot reads a file: a program in a pack is copied out for it, and removed again after
+    let copied = src.is_part().then(|| out.join(format!("{name}.in")));
+    if let Some(c) = &copied {
+        src.copy_to(c)?;
+    }
+    let r = one_from(tool, rt, clang, rel, copied.as_deref().unwrap_or(&src.path), out, jobs, &name, &bin);
+    if let Some(c) = &copied {
+        let _ = fs::remove_file(c);
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn one_from(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path, out: &Path, jobs: usize, name: &str, bin: &Path) -> Result<()> {
     let tmp = out.join(format!("{name}.x86.tmp"));
     let work = out.join(format!("{name}.work"));
     let _ = fs::remove_dir_all(&work);
     let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
     let mut cmd = Command::new(tool);
     cmd.arg(src).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--jobs").arg(jobs.to_string()).arg("--portable").arg("--rt-objs").arg(rt);
+    // the program's name goes into the build (its logs, its watch file): never a blob's number
+    cmd.arg("--name").arg(rel.rsplit('/').next().unwrap_or(rel));
+    if let Some(c) = clang {
+        // the bundled compiler, by path (m27aot takes it from M27AOT_CC before looking on PATH)
+        cmd.env("M27AOT_CC", c);
+    }
     if !ents.is_empty() {
         let f = out.join(format!("{name}.ents"));
         fs::write(&f, ents)?;
@@ -383,7 +414,7 @@ fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -
     let _ = fs::remove_dir_all(&work);
     ensure!(r.status.success(), "exit {:?}: {}", r.status.code(), String::from_utf8_lossy(&r.stderr).lines().last().unwrap_or_default());
     ensure!(matches!(slice_of(&head_of(&tmp)?), Slice::AsIs), "the output is not thin x86_64");
-    fs::rename(&tmp, &bin)?;
+    fs::rename(&tmp, bin)?;
     Ok(())
 }
 
@@ -429,13 +460,12 @@ fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result
             None
         }
         'f' => {
-            let head = head_of(&e.src)?;
+            let head = e.src.head(4096)?;
             let stat = match slice_of(&head) {
                 // root-apply installs the recompiled ones
                 Slice::ArmOnly => return Ok(Placed::Left(if rebuilt.contains(rel) { "recompiled" } else { "dropped" })),
                 Slice::X86(off, len) => {
-                    let mut data = Vec::new();
-                    open_readable(&e.src)?.read_to_end(&mut data)?;
+                    let data = e.src.read()?;
                     let (off, len) = (off as usize, len as usize);
                     let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
                     fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
@@ -443,8 +473,8 @@ fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result
                 }
                 Slice::No | Slice::AsIs => {
                     // a hard link costs no space; fall back where the file system refuses
-                    if fs::hard_link(&e.src, &dst).is_err() {
-                        fs::copy(&e.src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
+                    if e.src.is_part() || fs::hard_link(&e.src.path, &dst).is_err() {
+                        e.src.copy_to(&dst).with_context(|| format!("copying to {}", dst.display()))?;
                     }
                     "copied"
                 }
@@ -463,7 +493,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: PathBuf::new(), target: String::new() });
+            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
         }
     }
     // the stock x86 caches stay out: the payload brings the patched ones

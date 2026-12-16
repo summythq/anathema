@@ -8,10 +8,13 @@
 
 mod build;
 mod check;
+mod compare;
 mod disks;
 mod ev;
 mod fetch;
 mod importcheck;
+mod inputs;
+mod direct;
 mod kc;
 mod payload;
 mod report;
@@ -110,7 +113,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "deterministic", "keep", "carry-meta", "test-vm"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
@@ -118,6 +121,8 @@ fn run(argv: &[String]) -> Result<i32> {
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
+        // development: the volume from the entry lists against the host tree (compare.rs)
+        "compare-direct" => compare::run(&a)?,
         _ => bail!("{USAGE}"),
     }
     Ok(0)
@@ -203,6 +208,17 @@ pub struct BuildOptions {
     pub test_autologin: bool,
     /// Development only: accept a runtime that is not a pinned Mac/CI build (see `rt.rs`).
     pub allow_dev_rt: bool,
+    /// `tree`, `blobs` or `packs`: how the installer's files are kept (packs on Windows when unset).
+    pub store: Option<String>,
+    /// `entries` or `tree`: write the volume straight from the entry lists, or from a tree on the host (entries on
+    /// Windows when unset).
+    pub image_from: Option<String>,
+    /// Tests only: fixed UUIDs and times, so two builds can be compared byte for byte.
+    pub deterministic: bool,
+    /// The clang for m27aot; the installer's own (assets/clang/bin/clang[.exe]) when unset.
+    pub clang: Option<PathBuf>,
+    /// Opt-in: the installer's BSD flags and extended attributes on the volume (needs the entry-list path).
+    pub carry_meta: bool,
 }
 
 impl BuildOptions {
@@ -220,6 +236,11 @@ impl BuildOptions {
             user: None,
             test_autologin: false,
             allow_dev_rt: false,
+            store: None,
+            image_from: None,
+            deterministic: false,
+            clang: None,
+            carry_meta: false,
         }
     }
 }
@@ -252,7 +273,16 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     if let Some(v) = &o.user {
         a.set("user", v.clone());
     }
-    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt")] {
+    if let Some(v) = &o.store {
+        a.set("store", v.clone());
+    }
+    if let Some(v) = &o.image_from {
+        a.set("image-from", v.clone());
+    }
+    if let Some(v) = &o.clang {
+        a.set("clang", v.display().to_string());
+    }
+    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic"), (o.carry_meta, "carry-meta")] {
         if on {
             a.flags.push(name.into());
         }

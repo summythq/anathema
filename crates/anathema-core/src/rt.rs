@@ -18,6 +18,25 @@ use std::path::Path;
 
 pub const FILES: [&str; 6] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"];
 
+/// Checks a clang for m27aot: version 17 or newer, and its own headers (stdint.h, stddef.h) where the generated code
+/// looks for them (`-print-resource-dir`/include). Returns the version.
+pub fn check_clang(clang: &Path) -> Result<String> {
+    use anyhow::Context;
+    let run = |arg: &str| -> Result<String> {
+        let o = std::process::Command::new(clang).arg(arg).output().with_context(|| format!("running {}", clang.display()))?;
+        anyhow::ensure!(o.status.success(), "{} {arg} failed", clang.display());
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let version = run("-dumpversion")?;
+    let major: u32 = version.split('.').next().and_then(|m| m.parse().ok()).with_context(|| format!("{}: unreadable version {version:?}", clang.display()))?;
+    anyhow::ensure!(major >= 17, "{} is clang {version}; m27aot needs 17 or newer", clang.display());
+    let inc = std::path::PathBuf::from(run("-print-resource-dir")?).join("include");
+    for h in ["stdint.h", "stddef.h"] {
+        anyhow::ensure!(inc.join(h).is_file(), "{} has no {h} in {}", clang.display(), inc.display());
+    }
+    Ok(version)
+}
+
 /// Checks `dir` (the assets' rt folder). `dev` only downgrades a failure to a warning (for building the runtime
 /// yourself on a development machine); the shipped installer never passes it.
 pub fn verify(dir: &Path, dev: bool) -> Result<()> {
@@ -75,6 +94,17 @@ fn check(dir: &Path) -> std::result::Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn clang_checks() {
+        // the host's clang, when there is one (CI and the Linux build machine have it)
+        if let Ok(o) = std::process::Command::new("clang").arg("-dumpversion").output() {
+            if o.status.success() {
+                assert!(super::check_clang(std::path::Path::new("clang")).is_ok());
+            }
+        }
+        assert!(super::check_clang(std::path::Path::new("/nonexistent/clang")).is_err());
+    }
     use super::*;
 
     fn set(dir: &Path, built: &str, tamper: bool) {

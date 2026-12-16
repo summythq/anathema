@@ -537,10 +537,8 @@ fn run(args: Vec<String>) -> Result<()> {
             };
             let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true, preboot };
             let f = File::create(out)?;
-            // NTFS zero-fills (allocates) up to the highest write unless the file is sparse; best effort, unverified on real Windows
-            #[cfg(windows)]
-            if !matches!(std::process::Command::new("fsutil").args(["sparse", "setflag", out]).output(), Ok(o) if o.status.success()) {
-                eprintln!("warning: could not mark {out} sparse (fsutil); the file may take its full size on NTFS");
+            if let Err(e) = anathema_media::sparse::mark(&f) {
+                eprintln!("warning: could not mark {out} sparse ({e}); the file may take its full size on NTFS");
             }
             let t0 = std::time::Instant::now();
             let built = (|| -> Result<w::Summary> {
@@ -671,7 +669,7 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("{n} bytes -> {outp}");
         }
         "m27-extract" => {
-            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--full-images 1]";
+            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--store tree|blobs|packs] [--full-images 1]";
             let src = a.pos.first().context(usage)?;
             let plan = a.opt("plan").is_some_and(|v| v != "0");
             let outp = match a.opt("out") {
@@ -687,6 +685,12 @@ fn run(args: Vec<String>) -> Result<()> {
                 systemos: a.opt("systemos").map(str::to_string),
                 plan,
                 filter: a.opts.iter().filter(|(k, _)| k == "filter").flat_map(|(_, v)| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                store: match a.opt("store") {
+                    None | Some("tree") => anathema_media::m27::Store::Tree,
+                    Some("blobs") => anathema_media::m27::Store::Blobs,
+                    Some("packs") => anathema_media::m27::Store::Packs,
+                    Some(o) => bail!("--store is tree or blobs, not {o}"),
+                },
                 full_images: a.opt("full-images").is_some_and(|v| v != "0"),
             };
             anathema_media::m27::extract(src, &outp, &opts)?;
@@ -721,6 +725,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 role,
                 preboot: None,
                 gpt: !a.opt("container-only").is_some_and(|v| v == "1"),
+                time: None,
             };
             let r = apfs_tree_write::write(&tree, Path::new(outp), &opts)?;
             eprintln!("{} files, {} dirs, {} symlinks, {} other; {:.2} GB data ({:.2} GB sparse); {} of {} blocks used; {:.1}s",

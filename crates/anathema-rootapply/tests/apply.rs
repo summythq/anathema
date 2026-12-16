@@ -1,3 +1,6 @@
+// A host tree needs the host's symlinks (var -> private/var); Windows runs the script on the memory tree (backends.rs).
+#![cfg(unix)]
+
 use plist::{Dictionary, Value};
 use std::collections::HashMap;
 use std::fs;

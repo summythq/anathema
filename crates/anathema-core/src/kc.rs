@@ -232,6 +232,9 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 }
 
 /// OUT gets xkernel and xkc.bin.
+/// `--test-vm`: what the engine's headless sticks add for a shell over the VirtIO console (M27_HEADLESS).
+pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
+
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let k27 = kdk(&ctx.cache, &KDK_27)?;
@@ -268,6 +271,10 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
 
     let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
     roots.extend(EXTRA_ROOTS.map(str::to_string));
+    if ctx.test_vm {
+        roots.extend(TEST_VM_ROOTS.map(str::to_string));
+        ev::log("test machine: IOSerialFamily, AppleVirtIO, ApplePVPanic in the collection");
+    }
     for (_, id) in &have {
         roots.push(id.to_string());
         ev::log(format!("optional driver in the collection: {id}"));

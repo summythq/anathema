@@ -20,6 +20,7 @@ pub mod nbd;
 pub mod plist;
 pub mod plist_io;
 pub mod readat;
+pub mod sparse;
 pub mod ridiff;
 pub mod zip;
 pub mod tahoe;

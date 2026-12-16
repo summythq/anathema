@@ -2,13 +2,14 @@
 //! macOS root tree as an unprivileged user and records the ownership a root run would have produced in a manifest.
 
 mod pl;
-mod tree;
+pub mod tree;
 
 use anyhow::{bail, Context, Result};
 use plist::{Dictionary, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tree::{basename, dirname, join, load_manifest, Tree};
+use tree::{basename, dirname, join, load_manifest, Content};
+pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
@@ -46,6 +47,14 @@ fn dscl_user_record(u: &str, uuid: &str) -> Vec<(&'static str, Vec<String>)> {
         ("realname", vec![u.to_string()]),
         ("home", vec![format!("/Users/{u}")]),
     ]
+}
+
+/// Values a run would otherwise draw at random or from the clock (the user's generated uid, the account creation
+/// time): fixed ones make two runs comparable.
+#[derive(Clone, Debug, Default)]
+pub struct Fixed {
+    pub uuid: Option<String>,
+    pub now: Option<f64>,
 }
 
 fn uuid_v4() -> Result<String> {
@@ -122,30 +131,40 @@ pub fn run(args: &[String]) -> Result<()> {
         Some(b) => load_manifest(b)?,
         None => Default::default(),
     };
-    let u = fs::read_to_string(o.payload.join("creds/user")).context("reading creds/user")?.trim().to_string();
+    let mut t = Tree::new(&o.tree, base);
+    let opened = t.open_up()?;
+    if opened > 0 {
+        println!("opened up {opened} paths on the host (u+rwx dirs, u+rw files; real modes stay in the manifest)");
+    }
+    let t = apply(t, &o.payload, o.dslocal.as_deref(), o.move_cache, &Fixed::default())?;
+    let n = t.write_manifest(&o.manifest)?;
+    println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
+    Ok(())
+}
+
+/// Runs the whole script on `t` (a host tree or a memory tree) and returns it. The payload folder supplies the
+/// account, the dyld caches and the m27aot builds; a memory tree refers to those files instead of copying them, so
+/// they must stay until the image is written.
+pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, fixed: &Fixed) -> Result<Tree> {
+    let u = fs::read_to_string(payload.join("creds/user")).context("reading creds/user")?.trim().to_string();
     if u.is_empty() {
         bail!("creds/user is empty");
     }
     let mut a = Applier {
-        t: Tree::new(&o.tree, base),
-        pay: o.payload.clone(),
+        t,
+        pay: payload.to_path_buf(),
         uh: format!("/Users/{u}"),
         u,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
         cs: "/System/Library/CoreServices".to_string(),
-        dslocal: o.dslocal.clone(),
-        move_cache: o.move_cache,
+        dslocal: dslocal.map(Path::to_path_buf),
+        move_cache,
+        fixed: fixed.clone(),
     };
-    let opened = a.t.open_up()?;
-    if opened > 0 {
-        println!("opened up {opened} paths on the host (u+rwx dirs, u+rw files; real modes stay in the manifest)");
-    }
     a.go()?;
-    let n = a.t.write_manifest(&o.manifest)?;
-    println!("rootapply done: {n} manifest entries -> {}", o.manifest.display());
-    Ok(())
+    Ok(a.t)
 }
 
 struct Applier {
@@ -159,6 +178,7 @@ struct Applier {
     cs: String,
     dslocal: Option<PathBuf>,
     move_cache: bool,
+    fixed: Fixed,
 }
 
 fn say(s: &str) {
@@ -189,10 +209,7 @@ impl Applier {
 
     /// install a file over the existing one: new inode, given mode and owner
     fn inst(&mut self, src: &Path, dst: &str, mode: u32, uid: u32, gid: u32) -> Result<()> {
-        self.t.place(dst, mode, uid, Some(gid), |tmp| {
-            fs::copy(src, tmp).with_context(|| format!("copying {}", src.display()))?;
-            Ok(())
-        })?;
+        self.t.place(dst, mode, uid, Some(gid), Content::Copy(src.to_path_buf()))?;
         say(&format!("installed {}", rel(dst)));
         Ok(())
     }
@@ -281,20 +298,9 @@ impl Applier {
         for r in cache {
             let src = cdir.join(&r);
             let dst = format!("/{r}");
-            let mv = self.move_cache;
-            self.t.place(&dst, 0o755, 0, Some(0), |tmp| {
-                if mv {
-                    if fs::rename(&src, tmp).is_ok() {
-                        return Ok(());
-                    }
-                    fs::copy(&src, tmp)?;
-                    fs::remove_file(&src)?;
-                } else {
-                    fs::copy(&src, tmp)?;
-                }
-                Ok(())
-            })?;
-            let size = fs::metadata(self.t.host(&self.t.resolve(&dst, true))).map(|m| m.len()).unwrap_or(0);
+            let content = if self.move_cache { Content::Move(src) } else { Content::Copy(src) };
+            self.t.place(&dst, 0o755, 0, Some(0), content)?;
+            let size = self.t.size(&dst);
             say(&format!("installed {r} ({size} B)"));
         }
 
@@ -346,10 +352,7 @@ impl Applier {
                         }
                     }
                     let mode = src_mode(&f);
-                    self.t.place(&dst, mode, 0, Some(0), |tmp| {
-                        fs::copy(&f, tmp)?;
-                        Ok(())
-                    })?;
+                    self.t.place(&dst, mode, 0, Some(0), Content::Copy(f.clone()))?;
                     count += 1;
                 }
                 total += count;
@@ -374,7 +377,10 @@ impl Applier {
 
         say(&format!("== inst.sh: the login user ({u}, uid 501, admin)"));
         let p = format!("{n}/users/{u}.plist");
-        let fresh = uuid_v4()?;
+        let fresh = match &self.fixed.uuid {
+            Some(u) => u.clone(),
+            None => uuid_v4()?,
+        };
         if self.t.is_file(&p) {
             self.edit(&p, |d| {
                 for (k, vals) in dscl_user_record(&u, &fresh) {
@@ -395,7 +401,7 @@ impl Applier {
         }
         // opendirectoryd stamps a new record with accountPolicyData {creationTime}; keep an existing one
         let mut pol = Dictionary::new();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let now = self.fixed.now.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0));
         pol.insert("creationTime".to_string(), Value::Real(now));
         let pol = pl::dump(&Value::Dictionary(pol), false)?;
         self.edit(&p, |d| {
@@ -717,6 +723,18 @@ impl Applier {
         self.t.chown(du, 0, 0);
         self.t.chmod(du, 0o644);
 
+        // --test-vm (test machines only): the boot marker and nocry-adbd, an UNAUTHENTICATED root shell on the VirtIO
+        // console and a TCP port, as the engine's m27-vm does
+        let vm = pay.join("vm");
+        if vm.join("nocry-adbd").is_file() {
+            say("== test vm: boot marker, nocry-adbd (unauthenticated root shell)");
+            self.t.mkdir_p("/usr/local/sbin")?;
+            self.inst(&vm.join("nocry-adbd"), "/usr/local/sbin/nocry-adbd", 0o755, 0, 0)?;
+            for p in ["com.anathema.bootmark.plist", "com.anathema.nocry-adbd.plist"] {
+                self.inst(&vm.join(p), &format!("/Library/LaunchDaemons/{p}"), 0o644, 0, 0)?;
+            }
+        }
+
         say("apply done");
         Ok(())
     }
@@ -729,13 +747,13 @@ impl Applier {
     /// `find START -maxdepth 4 -name 'BTAudioHALPlugin*'`: START is depth 0, symlinks are not followed
     fn find_bt(&self, p: &str, depth: u32, out: &mut Vec<String>) {
         let key = self.t.resolve(p, false);
-        if std::fs::symlink_metadata(self.t.host(&key)).is_err() {
+        if !self.t.key_exists(&key) {
             return;
         }
         if basename(&key).starts_with("BTAudioHALPlugin") {
             out.push(key.clone());
         }
-        let is_dir = std::fs::symlink_metadata(self.t.host(&key)).map(|m| m.is_dir()).unwrap_or(false);
+        let is_dir = self.t.key_is_dir(&key);
         if is_dir && depth < 4 {
             for n in self.t.list(&key) {
                 self.find_bt(&join(&key, &n), depth + 1, out);

@@ -265,6 +265,8 @@ pub fn run(a: &Args) -> Result<()> {
     let (mut dev, is_image) = match &target {
         Target::Image(p) => {
             let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(p)?;
+            // zero chunks are skipped below: on NTFS that only saves space in a sparse file
+            anathema_media::sparse::mark(&f).with_context(|| format!("marking {} sparse", p.display()))?;
             f.set_len(size)?;
             (f, true)
         }
@@ -350,6 +352,9 @@ pub fn run(a: &Args) -> Result<()> {
     for (lba, data) in &table {
         check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;
     }
+    if !is_image {
+        reread_table(&dev);
+    }
     ev::log(format!("stick written and verified: {size} bytes"));
     ev::emit(serde_json::json!({"event": "next", "steps": NEXT_STEPS}));
     Ok(())
@@ -363,6 +368,25 @@ const NEXT_STEPS: [&str; 5] = [
     "The live system may have no Wi-Fi. Use Ethernet if you can. The install does not need the internet.",
     "Do not keep running macOS from the stick: install it to a disk first.",
 ];
+
+/// Windows keeps showing the old partitions of a disk written raw until something asks it to look again; only after
+/// the read back, because Windows may then mount the new ESP and touch it.
+fn reread_table(f: &File) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{Ioctl::IOCTL_DISK_UPDATE_PROPERTIES, IO::DeviceIoControl};
+        let mut n = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(f.as_raw_handle() as _, IOCTL_DISK_UPDATE_PROPERTIES, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut())
+        };
+        if ok == 0 {
+            ev::warn(format!("Windows was not told about the new partitions: {}", std::io::Error::last_os_error()));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = f;
+}
 
 /// Makes the read back come from the device rather than the page cache.
 fn drop_cache(f: &File) {

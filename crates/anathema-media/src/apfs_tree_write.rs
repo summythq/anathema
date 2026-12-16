@@ -83,6 +83,8 @@ pub enum Kind {
 pub enum Data {
     None,
     Path(PathBuf),
+    /// `Ino::size` bytes of a host file from this offset (the x86_64 slice of a fat file, without copying it out)
+    Slice(PathBuf, u64),
     Bytes(Vec<u8>),
 }
 
@@ -150,6 +152,9 @@ pub struct Opts {
     pub preboot: Option<[u8; 16]>,
     /// Wrap the container in a GPT disk image (1 MiB header, APFS partition).
     pub gpt: bool,
+    /// The volume's own time stamps (formatted, modified, the root's records), ns since 1970; None = now. Fixed, the
+    /// same tree gives the same bytes.
+    pub time: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -1029,6 +1034,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
     let part_off = if o.gpt { 1 << 20 } else { 0 };
     let f = File::options().read(true).write(true).create(true).truncate(true).open(out_path).with_context(|| format!("creating {}", out_path.display()))?;
     let total_len = part_off + n * BSU + if o.gpt { 1 << 20 } else { 0 };
+    crate::sparse::mark(&f).with_context(|| format!("marking {} sparse", out_path.display()))?;
     f.set_len(total_len)?;
     let out = Out { f, base: part_off };
 
@@ -1075,6 +1081,14 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
                         ensure!(len == ino.size, "{}: size changed ({} != {})", path.display(), len, ino.size);
                         copy_stream(&out, &mut pending, &mut alloc, &mut fh, ino.size, true, &mut p)?
                     }
+                    Data::Slice(path, off) => {
+                        use std::io::{Seek, SeekFrom};
+                        let mut fh = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+                        let len = fh.metadata()?.len();
+                        ensure!(off.checked_add(ino.size).is_some_and(|e| e <= len), "{}: {} bytes at {off} run past its end ({len})", path.display(), ino.size);
+                        fh.seek(SeekFrom::Start(*off))?;
+                        copy_stream(&out, &mut pending, &mut alloc, &mut (&mut fh).take(ino.size), ino.size, true, &mut p)?
+                    }
                     Data::Bytes(b) => {
                         ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");
                         copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
@@ -1118,7 +1132,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         k.extend(nm);
         let mut v = vec![0u8; 18];
         p64(&mut v, 0, id);
-        p64(&mut v, 8, now_ns());
+        p64(&mut v, 8, o.time.unwrap_or_else(now_ns));
         p16(&mut v, 16, 4);
         (k, v)
     };
@@ -1338,7 +1352,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         p64(&mut b, 208, rep.other);
         p64(&mut b, 224, vol_blocks);
         b[240..256].copy_from_slice(&o.vol_uuid);
-        let now = now_ns();
+        let now = o.time.unwrap_or_else(now_ns);
         p64(&mut b, 256, now);
         p64(&mut b, 264, 1); // APFS_FS_UNENCRYPTED
         let by = b"anathema apfs-mkimage";

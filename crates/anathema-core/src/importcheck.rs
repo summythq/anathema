@@ -41,14 +41,30 @@ const MH_BUNDLE: u32 = 8;
 const CHECKED_TYPES: [u32; 3] = [MH_EXECUTE, MH_DYLIB, MH_BUNDLE];
 
 pub struct Inputs {
-    /// dirs holding dyld_shared_cache_x86_64[.NN] (the system cache, the DriverKit one)
-    pub cache_dirs: Vec<PathBuf>,
+    /// dyld cache sets (the system cache, the DriverKit one), each as (file name, host file) for
+    /// dyld_shared_cache_x86_64[.NN]: the host file may be an extracted blob of another name
+    pub caches: Vec<Vec<(String, crate::inputs::Loc)>>,
     /// source roots for "does the root ship a file at this install name", in override order
-    pub layers: Vec<PathBuf>,
+    pub layers: Vec<Layer>,
     /// root-relative paths m27aot builds (the rel column of list.tsv)
     pub aot_paths: HashSet<String>,
     /// the binary that signs
     pub m27aot: PathBuf,
+}
+
+/// Where "is there a file at this path" is asked.
+pub enum Layer {
+    /// an extracted tree on the host (symlinks followed on the host)
+    Dir(PathBuf),
+    /// an extracted part's entry list (symlinks followed in the list): any host
+    Part(std::sync::Arc<crate::inputs::Part>),
+}
+
+/// The cache files in a host folder, as `Inputs::caches` takes them.
+pub fn cache_files(dir: &Path) -> Vec<(String, crate::inputs::Loc)> {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| (e.file_name().to_string_lossy().into_owned(), crate::inputs::Loc::whole(e.path()))).collect())
+        .unwrap_or_default()
 }
 
 /// What would be made weak in one slice.
@@ -506,21 +522,24 @@ struct DyldCache {
 }
 
 impl DyldCache {
-    fn open(d: &Path) -> Result<DyldCache> {
-        let mut names: Vec<PathBuf> = std::fs::read_dir(d)
-            .with_context(|| format!("reading {}", d.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                n.starts_with("dyld_shared_cache_x86_64") && !(n.ends_with(".map") || n.ends_with(".atlas") || n.ends_with(".symbols"))
-            })
+    fn open(set: &[(String, crate::inputs::Loc)]) -> Result<DyldCache> {
+        let mut names: Vec<&(String, crate::inputs::Loc)> = set
+            .iter()
+            .filter(|(n, _)| n.starts_with("dyld_shared_cache_x86_64") && !(n.ends_with(".map") || n.ends_with(".atlas") || n.ends_with(".symbols")))
             .collect();
-        names.sort();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        let where_ = set.first().map(|(_, p)| p.path.display().to_string()).unwrap_or_default();
         let (mut files, mut maps, mut main) = (Vec::new(), Vec::new(), None);
-        for f in names {
-            let fh = std::fs::File::open(&f).with_context(|| format!("opening {}", f.display()))?;
+        for (_, loc) in names {
+            let f = &loc.path;
+            let fh = std::fs::File::open(f).with_context(|| format!("opening {}", f.display()))?;
+            let mut opts = memmap2::MmapOptions::new();
+            opts.offset(loc.off);
+            if let Some(n) = loc.len {
+                opts.len(n as usize);
+            }
             // SAFETY: the cache files are read only inputs nothing else writes while the check runs
-            let mm = unsafe { Mmap::map(&fh) }.with_context(|| format!("mapping {}", f.display()))?;
+            let mm = unsafe { opts.map(&fh) }.with_context(|| format!("mapping {}", f.display()))?;
             if mm.len() < 0x20 || &mm[..7] != b"dyld_v1" {
                 continue;
             }
@@ -534,7 +553,7 @@ impl DyldCache {
             files.push(mm);
             main.get_or_insert(idx);
         }
-        let Some(main) = main else { bail!("no dyld_shared_cache_x86_64 in {}", d.display()) };
+        let Some(main) = main else { bail!("no dyld_shared_cache_x86_64 next to {where_}") };
         let m: &[u8] = &files[main];
         let (mut io, mut ic) = (u32at(m, 0x18)? as usize, u32at(m, 0x1C)? as usize);
         if ic == 0 {
@@ -654,11 +673,11 @@ pub struct CacheSet {
 }
 
 impl CacheSet {
-    pub fn open(dirs: &[PathBuf]) -> Result<CacheSet> {
+    pub fn open(sets: &[Vec<(String, crate::inputs::Loc)>]) -> Result<CacheSet> {
         let mut caches = Vec::new();
-        for d in dirs {
-            if d.join("dyld_shared_cache_x86_64").is_file() {
-                caches.push(DyldCache::open(d)?);
+        for set in sets {
+            if set.iter().any(|(n, p)| n == "dyld_shared_cache_x86_64" && p.path.is_file()) {
+                caches.push(DyldCache::open(set)?);
             }
         }
         if caches.is_empty() {
@@ -687,8 +706,8 @@ impl Images for CacheSet {
 // what the root ships
 
 /// Does the root ship a file at a dylib's install name? Symlinks are followed inside each layer.
-struct Shipped<'a> {
-    layers: &'a [PathBuf],
+pub(crate) struct Shipped<'a> {
+    layers: &'a [Layer],
     aot: &'a HashSet<String>,
     cache: &'a dyn Images,
     memo: RefCell<HashMap<String, bool>>,
@@ -697,7 +716,7 @@ struct Shipped<'a> {
 impl Shipped<'_> {
     /// rel with symlinks resolved inside `root` (absolute targets stay in it); the tail past the first missing
     /// component is kept as is
-    fn real(root: &Path, rel: &str) -> String {
+    pub(crate) fn real(root: &Path, rel: &str) -> String {
         let mut todo: Vec<String> = rel.split('/').filter(|c| !c.is_empty()).map(String::from).collect();
         todo.reverse(); // a stack: the next component is last
         let (mut done, mut hops): (Vec<String>, u32) = (Vec::new(), 0);
@@ -750,19 +769,34 @@ impl Shipped<'_> {
         if self.cache.has_image(&format!("/{rel}")) || self.aot.contains(rel) {
             return true;
         }
-        for root in self.layers {
-            let real = Self::real(root, rel);
+        for layer in self.layers {
+            let (real, f) = match layer {
+                Layer::Dir(root) => {
+                    let real = Self::real(root, rel);
+                    let f = root.join(&real);
+                    (real, f.is_file().then(|| crate::inputs::Loc::whole(f)))
+                }
+                Layer::Part(p) => {
+                    let real = p.real(rel);
+                    let f = p.file(&real);
+                    (real, f)
+                }
+            };
             if self.cache.has_image(&format!("/{real}")) || self.aot.contains(&real) {
                 return true;
             }
-            let f = root.join(&real);
-            if f.is_file() {
-                use std::io::Read;
-                let mut head = Vec::new();
-                let ok = std::fs::File::open(&f).and_then(|fh| fh.take(4096).read_to_end(&mut head));
-                if ok.is_err() {
+            if let Some(f) = f {
+                // plain File::open as before (an owner-unreadable file counts as not shipped)
+                let Ok(head) = (|| -> std::io::Result<Vec<u8>> {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let mut fh = std::fs::File::open(&f.path)?;
+                    fh.seek(SeekFrom::Start(f.off))?;
+                    let mut head = Vec::new();
+                    fh.take(f.len.unwrap_or(u64::MAX).min(4096)).read_to_end(&mut head)?;
+                    Ok(head)
+                })() else {
                     continue;
-                }
+                };
                 if has_x86_slice(&head) {
                     return true;
                 }
@@ -839,9 +873,23 @@ impl Checker<'_> {
 }
 
 fn with_checker<T>(inp: &Inputs, f: impl FnOnce(&Checker) -> Result<T>) -> Result<T> {
-    let cache = CacheSet::open(&inp.cache_dirs)?;
+    let cache = CacheSet::open(&inp.caches)?;
     let shipped = Shipped { layers: &inp.layers, aot: &inp.aot_paths, cache: &cache, memo: RefCell::new(HashMap::new()) };
     f(&Checker { cache: &cache, shipped })
+}
+
+/// What the shipped check answers for each install name (None for @rpath-style names), for comparing two ways of
+/// looking at the same inputs (a host tree and its entry list).
+pub fn shipped_answers(inp: &Inputs, names: &[String]) -> Result<Vec<Option<bool>>> {
+    with_checker(inp, |c| Ok(names.iter().map(|n| c.shipped.present(n)).collect()))
+}
+
+/// The install names a thin Mach-O file links (empty for anything else).
+pub fn install_names(data: &[u8]) -> Vec<String> {
+    if !is_thin(data) {
+        return Vec::new();
+    }
+    dylibs(data).map(|d| d.into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
 }
 
 /// What would be made weak in a thin x86_64 file (nothing for anything else).
@@ -1184,13 +1232,13 @@ mod tests {
     #[ignore]
     fn real_cache() {
         let d = PathBuf::from("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld");
-        let cache = CacheSet::open(&[d]).unwrap();
+        let cache = CacheSet::open(&[cache_files(&d)]).unwrap();
         assert!(cache.has_image("/usr/lib/libSystem.B.dylib"));
         assert_eq!(cache.exports("/usr/lib/libSystem.B.dylib", "_malloc").unwrap(), Some(true));
         assert_eq!(cache.exports("/usr/lib/libSystem.B.dylib", "_definitely_not_a_symbol").unwrap(), Some(false));
         if let Ok(files) = std::env::var("IC_FILES") {
             let inp = Inputs {
-                cache_dirs: vec![PathBuf::from("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld")],
+                caches: vec![cache_files(Path::new("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld"))],
                 layers: vec![],
                 aot_paths: HashSet::new(),
                 m27aot: PathBuf::new(),

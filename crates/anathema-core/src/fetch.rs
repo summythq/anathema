@@ -315,14 +315,63 @@ fn repair_chunks(path: &Path, list: &[(u32, [u8; 32])], mut refetch: impl FnMut(
     Ok(false)
 }
 
-/// Free bytes on the file system holding `dir`, where the platform says without extra dependencies.
+/// Free bytes on the file system holding `dir` (or its nearest existing ancestor: the output folder may not exist yet),
+/// asked of the operating system directly, so no `df` is needed.
 pub fn free_space(dir: &Path) -> Option<u64> {
-    if cfg!(windows) {
+    let dir = std::path::absolute(dir).ok()?;
+    let at = dir.ancestors().find(|p| p.exists())?;
+    os_free(at)
+}
+
+#[cfg(unix)]
+fn os_free(p: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    let o = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    text.lines().last()?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
+    // f_bavail: what an unprivileged writer may use, like df's "Available"
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+#[cfg(windows)]
+fn os_free(p: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut avail = 0u64;
+    // the caller's quota-aware free bytes, as Explorer shows them
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_free(_p: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod free_space_tests {
+    #[test]
+    fn free_space_is_reported() {
+        let d = std::env::temp_dir();
+        let n = super::free_space(&d).expect("free space of the temp dir");
+        assert!(n > 0);
+        // a folder that does not exist yet is measured at its nearest existing ancestor
+        let missing = d.join(format!("anathema-free-{}", std::process::id())).join("out");
+        assert!(super::free_space(&missing).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn matches_df() {
+        let o = std::process::Command::new("df").arg("-Pk").arg("/").output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout);
+        let df = text.lines().last().unwrap().split_whitespace().nth(3).unwrap().parse::<u64>().unwrap() * 1024;
+        let ours = super::free_space(std::path::Path::new("/")).unwrap();
+        // the file system keeps changing underneath; within 1 GiB is the same answer
+        assert!(ours.abs_diff(df) < 1 << 30, "ours {ours} df {df}");
+    }
 }
 
 #[cfg(test)]
