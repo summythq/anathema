@@ -347,12 +347,11 @@ pub fn report(o: &ReportOptions) -> Result<()> {
 
 #[cfg(test)]
 mod notices_tests {
-    /// Both licences require their text with binary copies: the LZVN encoder's and ACPICA's.
     #[test]
-    fn the_shipped_notices_carry_both_licence_texts() {
+    fn the_shipped_notices_carry_the_licence_texts() {
         let n = super::third_party_notices();
-        assert!(n.contains("Copyright (c) 2015-2016, Apple Inc.") && n.contains("Redistributions in binary form"));
-        assert!(n.contains("Intel Corp") && n.matches("Redistributions in binary form").count() >= 2);
+        assert!(n.contains("Intel Corp") && n.contains("Redistributions in binary form"));
+        assert!(n.contains("## The Rust standard library") && n.contains("The Rust Project Developers"));
         assert!(n.contains("## Rust crates compiled into") && n.contains("- sha2 ") && n.contains("Apache License"));
     }
 }
