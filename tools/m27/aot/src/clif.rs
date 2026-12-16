@@ -3575,6 +3575,11 @@ pub fn bridges(
             Kind::Chkstk => Box::new(|b, _| {
                 b.call("aot_chkstk", &[I64], None, &[b.c]);
             }),
+            Kind::SretCallbacks => Box::new(move |b, _| {
+                b.call("aot_sret_callbacks", &[I64], None, &[b.c]);
+                let t = b.slot(&ts);
+                b.generic(t);
+            }),
             Kind::Tlv => Box::new(|b, _| {
                 b.call("aot_tlv", &[I64], None, &[b.c]);
             }),

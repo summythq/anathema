@@ -1033,6 +1033,67 @@ int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry) {
     return 1;
 }
 
+/* Callbacks that return a struct in memory. SpotlightIndex calls the path filter that mds hands SIPathFilterCreate for a
+ * 32-byte result (seen filled with {flags, 0x1d, 1, 0}): x86 callers pass the result's address as a hidden first
+ * argument (rdi) and take it back in rax, arm64 callers pass it in x8 and the real arguments from x0. Entered
+ * the generic way (rdi -> x0), the filter took the caller's result buffer for its _MDSPathFilter object and mds died in
+ * objc_msgSend (addr 0x18) on every user query (Finder Recents, Finder and Spotlight searches). aot_sret_callbacks
+ * gives the x86 function a native adapter instead of every argument that is a function of this image: rdi goes to
+ * x8, rsi.. to x0.., and rax returns the result address. */
+#define SRET_CB_SLOTS 16
+static struct { u64 addr; void (*fn)(cpu_t *, u32); u32 entry; } sret_cb[SRET_CB_SLOTS];
+static int sret_cb_n;
+static pthread_mutex_t sret_cb_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *sret_cb_call(int k, void *ret, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8) {
+    /* aot_enter_c's frame: x0..x5 from gpr, x6 x7 from rsp[1..2], the arm stack's arguments from rsp[3..], x8 from rax */
+    u64 stk[3 + 16] = {0};
+    stk[1] = a7;
+    stk[2] = a8;
+    eframe f;
+    memset(&f, 0, sizeof f);
+    f.gpr[0] = a1, f.gpr[1] = a2, f.gpr[2] = a3, f.gpr[3] = a4, f.gpr[4] = a5, f.gpr[5] = a6;
+    f.rax = (u64)ret;
+    f.fn = sret_cb[k].fn;
+    f.entry = sret_cb[k].entry;
+    f.rsp = stk;
+    aot_enter_c(&f);
+    if (f.exc) {
+        aot_err("m27aot: an exception left a struct-returning callback of %s\n", aot_name);
+        aot_die();
+    }
+    return ret;
+}
+#define SRET_CB(k) \
+    static void *sret_cb##k(void *r, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8) { \
+        return sret_cb_call(k, r, a1, a2, a3, a4, a5, a6, a7, a8); \
+    }
+SRET_CB(0) SRET_CB(1) SRET_CB(2) SRET_CB(3) SRET_CB(4) SRET_CB(5) SRET_CB(6) SRET_CB(7)
+SRET_CB(8) SRET_CB(9) SRET_CB(10) SRET_CB(11) SRET_CB(12) SRET_CB(13) SRET_CB(14) SRET_CB(15)
+static void *const sret_cb_fns[SRET_CB_SLOTS] = {
+    (void *)sret_cb0, (void *)sret_cb1, (void *)sret_cb2, (void *)sret_cb3, (void *)sret_cb4, (void *)sret_cb5,
+    (void *)sret_cb6, (void *)sret_cb7, (void *)sret_cb8, (void *)sret_cb9, (void *)sret_cb10, (void *)sret_cb11,
+    (void *)sret_cb12, (void *)sret_cb13, (void *)sret_cb14, (void *)sret_cb15};
+
+/* Before a call to an import that registers such callbacks (bridge.rs SRET_CALLBACKS): x0..x7 that are functions of this
+ * image become their adapters. One adapter per function, kept for the process (the callback outlives the call). */
+void aot_sret_callbacks(cpu_t *c) {
+    for (int i = 0; i < 8; i++) {
+        void (*fn)(cpu_t *, u32);
+        u32 entry;
+        if (!c->x[i] || !aot_find_fn(c->x[i], &fn, &entry)) continue;
+        int k;
+        pthread_mutex_lock(&sret_cb_mu);
+        for (k = 0; k < sret_cb_n && sret_cb[k].addr != c->x[i]; k++) {}
+        if (k == sret_cb_n && k < SRET_CB_SLOTS) {
+            sret_cb[k].addr = c->x[i], sret_cb[k].fn = fn, sret_cb[k].entry = entry;
+            sret_cb_n++;
+        }
+        pthread_mutex_unlock(&sret_cb_mu);
+        if (k < SRET_CB_SLOTS) c->x[i] = (u64)sret_cb_fns[k];
+        else aot_err("m27aot: %s: more than %d struct-returning callbacks; x%d left as it is\n", aot_name, SRET_CB_SLOTS, i);
+    }
+}
+
 /* Typed C signatures for calls through function pointers (dlsym results): the bridge file emits
  * aot_icsig_names (sorted, strcmp order) with a parallel csig_cache array for every C function whose
  * signature is known (see bridge.rs csig()). A callee is found by the symbol dladdr names at exactly

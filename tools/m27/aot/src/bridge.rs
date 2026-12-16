@@ -288,6 +288,10 @@ pub enum Kind {
     CsigVa(String, usize),
     /// process-ending call: log the arm caller and a backtrace first, then call it
     Fatal,
+    /// registers callbacks that x86 code calls for a struct returned in memory (SRET_CALLBACKS): functions of the image
+    /// among x0..x7 become native adapters that take the hidden result argument (rt aot_sret_callbacks), then a
+    /// generic call
+    SretCallbacks,
     /// takes a va_list as argument k: the arm va_list is a pointer to 8-byte stack slots, the x86
     /// one a struct; wrap the arm pointer as the overflow area of an x86 va_list
     TakesVaList(usize),
@@ -604,6 +608,11 @@ pub fn returns_string(name: &str) -> bool {
         || (name.starts_with("__ZNKSt3__1") && name.ends_with(SB))
 }
 
+/// Imports whose callback arguments return a struct in memory, which x86 callers pass as a hidden first argument and
+/// arm64 ones in x8. SpotlightIndex's path filter (mds): a 32-byte result; entered the generic way the filter took the
+/// result buffer for its object and mds crashed in objc_msgSend on every user query.
+const SRET_CALLBACKS: &[&str] = &["SIPathFilterCreate"];
+
 pub fn classify(name: &str) -> Kind {
     let b = base(name);
     match b {
@@ -650,6 +659,9 @@ pub fn classify(name: &str) -> Kind {
     }
     if let Some(e) = ret_ext(b) {
         return Kind::RetExt(e);
+    }
+    if SRET_CALLBACKS.contains(&b) {
+        return Kind::SretCallbacks;
     }
     if matches!(b, "__stack_chk_fail" | "abort" | "__assert_rtn" | "abort_with_reason" | "abort_with_payload" | "__chk_fail_overflow" | "__chk_fail_overlap") {
         return Kind::Fatal;
@@ -780,7 +792,7 @@ pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -795,6 +807,13 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
             Kind::Chkstk => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ aot_chkstk(c); }}");
+            }
+            Kind::SretCallbacks => {
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_sret_callbacks(c); aot_call_generic(c, (u64)t_{i}); }}",
+                    quote(name)
+                );
             }
             Kind::Tlv => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ aot_tlv(c); }}");
@@ -1159,6 +1178,14 @@ mod va_tests {
         assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
+    }
+    #[test]
+    fn struct_returning_callbacks() {
+        // mds's path filter: SpotlightIndex (x86) passes its 32-byte result as a hidden first argument
+        assert!(matches!(classify("_SIPathFilterCreate"), Kind::SretCallbacks));
+        assert!(!is_generic("_SIPathFilterCreate"));
+        let c = emit(&[(0, "_SIPathFilterCreate".into())]).1;
+        assert!(c.contains("aot_sret_callbacks(c); aot_call_generic(c, (u64)t_0);"), "{c}");
     }
 }
 
