@@ -138,7 +138,7 @@ ordinary app cannot load its own frameworks.
   that name, which then gets EEXIST. It answers one call, 182: the audit token of the process with the pid and
   pidversion asked for, which `responsibility_*` in libquarantine use for the process responsible for another.
   xcp3's stand-in answered 0 without writing it, and tccd read uninitialised memory as that token
-  (`PID[1918988898]`) and failed every request. Every other call returns 0 and writes nothing, as before. **This
+  (`PID[1918988898]`) and failed every request. Calls 4, 5 and 6 are EINVAL; the rest return 0 and write nothing. **This
   relaxes a security check**: TCC requests are decided again instead of all failing. `tests/run.sh` tests it on the
   host.
 - `quarantine.c` answers with the responsible process's token: launchd's children are responsible for themselves (set
