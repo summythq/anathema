@@ -10,7 +10,7 @@ use std::{
 };
 
 const BUNDLE: &str = "anathema-beta1-linux-x86_64.tar.gz";
-const SHA: &str = "a7980585bcebaf3340691fb8087e4b826c683e92e18851f9df57bfba9ccd37ce";
+const SHA: &str = "e61d84c7c2104f1e4b4b828083f0735b591eb376ef8f90c2ab7694a998623f51";
 
 fn valid_username(user: &str) -> bool {
     (1..=31).contains(&user.len())

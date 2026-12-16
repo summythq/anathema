@@ -26,7 +26,7 @@ Use Windows PowerShell with the .NET 10 SDK, Windows SDK, Visual Studio C++ buil
 .\build.ps1 -Bundle 'D:\builds\anathema-beta1-linux-x86_64.tar.gz' -Test
 ```
 
-The build pins the team-built Linux bundle (core with the AMD loader and volume root fixes, portable m27aot, the macOS 27.3 final (26C62) runtime and its matching `aot.h`). Its SHA-256 is `a7980585bcebaf3340691fb8087e4b826c683e92e18851f9df57bfba9ccd37ce`. The bridge checks the archive, runtime manifest and header, then asks Clang to compile a minimal include before the package download.
+The build pins the team-built Linux bundle (core with the AMD loader and volume root fixes, portable m27aot, the macOS 27.3 final (26C62) runtime and its matching `aot.h`). Its SHA-256 is `e61d84c7c2104f1e4b4b828083f0735b591eb376ef8f90c2ab7694a998623f51`. The bridge checks the archive, runtime manifest and header, then asks Clang to compile a minimal include before the package download.
 
 - Run `.\build.ps1 -Test` for local Rust and .NET tests once the archive is in `App`. Supply `-Dotnet` to select a particular SDK launcher.
 - Run `.\build.ps1 -Live` to add WSL integration, native hardware and USB scans, and a live license preview. The compiler fixture needs `ld64.lld` and `file` in Linux. It translates a tiny generated arm64 executable, tests a malformed package, and verifies a synthetic disk image in regular files. It never accepts terms, downloads the OS or writes a physical device.
