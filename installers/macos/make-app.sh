@@ -43,6 +43,19 @@ python3 make-icon.py "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 cp Sources/AnathemaKit/Resources/compat.json "$APP/Contents/Resources/compat.json"
 
+# The Licenses sheet: our licence, and the notices as the core in this app prints them (a source build's otherwise).
+# The fonts' licences are already in Fonts/.
+cp ../../LICENSE "$APP/Contents/Resources/LICENSE"
+NOTICES="$APP/Contents/Resources/THIRD_PARTY.txt"
+if [ -e "$STAGE/anathema-core" ]; then
+  "$STAGE/anathema-core" licenses > "$NOTICES" || { echo "the staged core cannot print its licenses (too old?)" >&2; exit 1; }
+else
+  cargo run -q --manifest-path ../../Cargo.toml -p anathema-core -- licenses > "$NOTICES" || { echo "could not generate the licenses" >&2; exit 1; }
+fi
+# The command line ends every run with a "done" event, which is not part of the notices.
+sed -i '' '/^{"event":"done"}$/d' "$NOTICES"
+grep -qF "Copyright (c) 2015-2016, Apple Inc." "$NOTICES" || { echo "the licenses lack the LZVN notice" >&2; exit 1; }
+
 if [ -d "$STAGE" ]; then
   [ -e "$STAGE/anathema-core" ] && cp "$STAGE/anathema-core" "$APP/Contents/Resources/anathema-core"
   [ -d "$STAGE/assets" ] && cp -R "$STAGE/assets" "$APP/Contents/Resources/assets"

@@ -31,7 +31,7 @@ enum LicenseState: Equatable {
 
 /// A modal dialog in the app's own style, shown as a sheet.
 enum AppDialog: Equatable {
-    case limitations, addHardware, stopBuilding, keepWriting, latestVersion
+    case limitations, addHardware, stopBuilding, keepWriting, latestVersion, licenses
 }
 
 /// What the window shows besides the nine steps.

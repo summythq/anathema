@@ -113,6 +113,12 @@ textview.license, textview.license text {
 }
 textview.license { padding: 14px; }
 textview.license text selection { background-color: #111111; color: #FFFFFF; }
+textview.notices, textview.notices text {
+  background-color: #FFFFFF; color: #3A3A3C;
+  font-family: "Martian Mono", "Martian Mono SemiExpanded", monospace; font-size: 11px; font-variant-ligatures: none;
+}
+textview.notices { padding: 12px; }
+textview.notices text selection { background-color: #111111; color: #FFFFFF; }
 .licbox.kbfocus { outline: 2px solid #D7191F; outline-offset: 3px; }
 
 /* update banner (5.8) */

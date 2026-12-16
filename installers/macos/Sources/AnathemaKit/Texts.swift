@@ -170,6 +170,9 @@ public enum Texts {
     public static let checkForUpdates = "Check for Updates\u{2026}"
     public static let faqMenu = "Anathema FAQ"
     public static let close = "Close"
+    public static let licenses = "Licenses"
+    public static let licensesLead = "Anathema and the open source software it includes."
+    public static let licensesUnavailable = "The license texts are not available in this build."
     public static let copyDetails = "Copy details"
 
     // MARK: machine, and used by the mock and older callers

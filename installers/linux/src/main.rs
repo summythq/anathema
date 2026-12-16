@@ -7,6 +7,7 @@
 mod backend;
 mod failures;
 mod fonts;
+mod licenses;
 mod mock;
 mod preflight;
 mod shots;

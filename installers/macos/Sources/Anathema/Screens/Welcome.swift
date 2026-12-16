@@ -32,12 +32,16 @@ struct WelcomeView: View {
             Rule()
             if model.coreMissing {
                 Notice(Texts.coreMissing)
-                SysLink(title: Texts.openDownloadPage) { model.openLink(Links.downloads) }
+                HStack(spacing: 16) {
+                    SysLink(title: Texts.openDownloadPage) { model.openLink(Links.downloads) }
+                    SysLink(title: Texts.licenses) { model.dialog = .licenses }
+                }
             } else {
                 Notice(Texts.earlyResearch)
                 HStack(spacing: 16) {
                     SysLink(title: Texts.knownLimitations) { model.dialog = .limitations }
                     SysLink(title: Texts.projectFAQ) { model.openFAQ() }
+                    SysLink(title: Texts.licenses) { model.dialog = .licenses }
                 }
             }
         }

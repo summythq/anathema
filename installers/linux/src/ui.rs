@@ -855,6 +855,18 @@ impl Ui {
         self.show_dialog("What does not work yet", vec![list.upcast(), warn.upcast()], vec![dlg_button("Close", Kind::Primary, || {})], false);
     }
 
+    fn dlg_licenses(self: &Rc<Self>) {
+        let tv = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).build();
+        tv.add_css_class("notices");
+        tv.buffer().set_text(&crate::licenses::text());
+        name_it(&tv, "Licenses");
+        let sc = gtk::ScrolledWindow::builder().child(&tv).hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Always).overlay_scrolling(false).build();
+        sc.add_css_class("licbox");
+        sc.set_size_request(640, 320);
+        let lead = clamped(&voice2("Anathema and the open source software it includes.", V_BODY));
+        self.show_dialog("Licenses", vec![lead.upcast(), sc.upcast()], vec![dlg_button("Close", Kind::Primary, || {})], false);
+    }
+
     fn dlg_hardware(self: &Rc<Self>) {
         let u = self.clone();
         let body: Vec<gtk::Widget> = vec![
@@ -1952,6 +1964,10 @@ impl Ui {
         faq.connect_clicked(move |_| open_link(&u.win, FAQ_URL));
         links.append(&lim);
         links.append(&faq);
+        let lic = link("Licenses");
+        let u = self.clone();
+        lic.connect_clicked(move |_| u.dlg_licenses());
+        links.append(&lic);
         rows.push(links.upcast());
         self.page(rows)
     }
@@ -2537,6 +2553,7 @@ impl Ui {
         match which {
             "limits" => self.dlg_limits(),
             "hardware" => self.dlg_hardware(),
+            "licenses" => self.dlg_licenses(),
             "stop" => self.dlg_stop_build(false),
             _ => self.dlg_keep_writing(),
         }

@@ -88,6 +88,10 @@ enum AppFonts {
         return .system(size: size, design: .serif)
     }
 
+    static func monoNSFont(_ size: CGFloat) -> NSFont {
+        (make("MartianMono", size, noLigatures: true) as NSFont?) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
     static func mono(_ size: CGFloat) -> Font {
         if let f = make("MartianMono", size, noLigatures: true) { return Font(f) }
         return .system(size: size, design: .monospaced)

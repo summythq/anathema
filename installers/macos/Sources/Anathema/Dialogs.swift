@@ -58,6 +58,13 @@ struct DialogContent: View {
             } buttons: {
                 SysButton(title: Texts.keepWriting, kind: .primary, returnKey: true) { model.dialog = nil }
             }
+        case .licenses:
+            DialogPanel(title: Texts.licenses, width: 700) {
+                Text(Texts.licensesLead).voice(.body, color: Theme.ink2)
+                LicensesBox(text: Licenses.text(resources: Bundle.main.resourceURL))
+            } buttons: {
+                SysButton(title: Texts.close, kind: .primary, escapeKey: true) { model.dialog = nil }
+            }
         case .latestVersion:
             DialogPanel(title: "Anathema") {
                 Text(Texts.latestVersion).voice(.body, color: Theme.ink2)
@@ -71,4 +78,52 @@ struct DialogContent: View {
     private var limits: [String] {
         model.limitations.isEmpty ? Texts.limitationsFallback : model.limitations.map(\.text)
     }
+}
+
+/// Plain, selectable machine text in a system text view. ImageRenderer cannot draw one, so snapshots use `Text`.
+struct LicensesBox: View {
+    var text: String
+    @Environment(\.isSnapshot) private var snapshot
+
+    var body: some View {
+        Group {
+            if snapshot {
+                GeometryReader { geo in
+                    // Only the first screenful: the whole text is taller than an image can be.
+                    Text(text.prefix(4000)).font(AppFonts.mono(11)).foregroundColor(Theme.ink2)
+                        .padding(12)
+                        .frame(width: geo.size.width, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(height: geo.size.height, alignment: .top)
+                        .clipped()
+                }
+            } else {
+                PlainTextView(text: text)
+            }
+        }
+        .frame(height: 320)
+        .background(Theme.paper)
+        .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: 1))
+    }
+}
+
+struct PlainTextView: NSViewRepresentable {
+    var text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.isEditable = false
+        view.isRichText = false
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 8, height: 12)
+        view.font = AppFonts.monoNSFont(11)
+        view.textColor = NSColor(Theme.ink2)
+        view.string = text
+        view.setAccessibilityLabel(Texts.licenses)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {}
 }

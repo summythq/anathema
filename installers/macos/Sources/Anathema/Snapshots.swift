@@ -39,6 +39,9 @@ enum Snapshots {
             m = model(); await m.loadLimits(); m.dialog = .limitations
             made.append(("01-welcome-limitations-dialog", .welcome, m, size))
 
+            m = model(); await m.loadLimits(); m.dialog = .licenses
+            made.append(("01-welcome-licenses-dialog", .welcome, m, size))
+
             m = model(mockUpdate: .succeed)
             await m.loadLimits(); await m.checkForUpdate()
             made.append(("01-welcome-update-banner", .welcome, m, size))

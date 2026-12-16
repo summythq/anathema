@@ -57,6 +57,7 @@ fn scenes() -> Vec<Scene> {
     v.push(sc("04-welcome-update-working", "ok", "0.6", 1200, |u| u.shots_update_working()));
     v.push(sc("05-welcome-update-fell-back", "ok", "0.6", 1200, |u| u.shots_update_fell_back()));
     v.push(sc("06-welcome-limitations-dialog", "ok", "0.6", 1500, |u| u.shots_open_dialog("limits")));
+    v.push(sc("06b-welcome-licenses-dialog", "ok", "0.6", 1500, |u| u.shots_open_dialog("licenses")));
     v.push(sc("07-usb-drives-readonly", "ok", "0.6", 1500, |u| u.shots_drives_view()));
     v.push(sc("08-check-reading", "ok", "30", 800, |u| drive_state(u, 1, |h| h.check_reading())));
     v.push(sc("09-check", "ok", "0.6", 1600, |u| u.go(1)));

@@ -24,6 +24,8 @@ struct AnathemaApp: App {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .appInfo) {
                 Button(Texts.checkForUpdates) { Task { await AppContext.model.checkForUpdateNow() } }
+                // Never over another question.
+                Button(Texts.licenses) { if AppContext.model.dialog == nil { AppContext.model.dialog = .licenses } }
             }
             CommandGroup(replacing: .help) {
                 Button(Texts.faqMenu) { AppContext.model.openFAQ() }
