@@ -254,6 +254,8 @@ pub struct Ctx<W: Write + Seek> {
     next: u64,
     next_oid: u64,
     fs_alloc: u64,
+    /// File and xattr-stream data blocks of the current volume (the part of fs_alloc that is not metadata).
+    data: u64,
     sparse: bool,
 }
 
@@ -295,6 +297,7 @@ impl<W: Write + Seek> Ctx<W> {
         let nb = div_up(size, BS as u64);
         let b = self.alloc(nb)?;
         self.fs_alloc += nb;
+        self.data += nb;
         let mut buf = vec![0u8; 1 << 20];
         let mut done = 0u64;
         while done < size {
@@ -1255,12 +1258,16 @@ fn prefix_bits(b: &mut [u8], n: u64) {
 
 /// A volume superblock (APSB) for the trees `fs` wrote; `index` is its slot in nx_fs_oid.
 #[allow(clippy::too_many_arguments)]
-fn volume_sb(p: &Params, name: &str, uuid: &[u8; 16], index: u32, role: u16, oid: u64, fs_alloc: u64, fs: &FsOut, xid: u64) -> Result<Vec<u8>> {
+fn volume_sb(p: &Params, name: &str, uuid: &[u8; 16], index: u32, role: u16, oid: u64, (fs_alloc, data): (u64, u64), fs: &FsOut, xid: u64) -> Result<Vec<u8>> {
     let mut b = vec![0u8; BS];
     p32(&mut b, 0x20, 0x4253_5041); // APSB
     p64(&mut b, 0x28, 0x6);
     p64(&mut b, 0x38, 0x1); // CASE_INSENSITIVE
     p64(&mut b, 0x58, fs_alloc);
+    // apfs_total_blocks_alloced counts data blocks only: on Apple-written volumes fs_alloc_count equals the trees'
+    // node counts + 1 + (total_blocks_alloced - total_blocks_freed) exactly, and the kernel's mount-time check uses
+    // that sum (it logged "fs_alloc_count mismatch" while this was 0)
+    p64(&mut b, 0xE0, data);
     p16(&mut b, 0x60, 5); // meta crypto: major 5, persistent class F, revision 1
     p32(&mut b, 0x68, 6);
     p16(&mut b, 0x70, 1);
@@ -1304,7 +1311,7 @@ fn volume_sb(p: &Params, name: &str, uuid: &[u8; 16], index: u32, role: u16, oid
 pub fn mkfs<W: Write + Seek, T: Tree>(w: W, p: &Params, tree: &mut T) -> Result<(W, Summary)> {
     let lay = Layout::new(p.blocks)?;
     let xid = 1u64;
-    let mut ctx = Ctx { w, lay: lay.clone(), xid, next: lay.ip_end, next_oid: 1030, fs_alloc: 0, sparse: p.sparse };
+    let mut ctx = Ctx { w, lay: lay.clone(), xid, next: lay.ip_end, next_oid: 1030, fs_alloc: 0, data: 0, sparse: p.sparse };
     // plan 6.4: container omap, its root (allocated by the tree builder), volume superblock
     let comap = ctx.alloc(1)?;
     // the volume superblocks follow the omap root: comap + 2 (main), comap + 3 (preboot)
@@ -1334,12 +1341,13 @@ pub fn mkfs<W: Write + Seek, T: Tree>(w: W, p: &Params, tree: &mut T) -> Result<
     let fs = write_fs(&mut ctx, tree, p.time_ns)?;
     let st = fs.st.clone();
     let main_alloc = ctx.fs_alloc;
-    let b = volume_sb(p, &p.name, &p.vol_uuid, 0, 0, VOL_OID, main_alloc, &fs, xid)?;
+    let b = volume_sb(p, &p.name, &p.vol_uuid, 0, 0, VOL_OID, (main_alloc, ctx.data), &fs, xid)?;
     ctx.put(vsb, &b)?;
     if let (Some(oid), Some(at), Some(uuid)) = (preboot_oid, pre_vsb, p.preboot) {
         ctx.fs_alloc = 0;
+        ctx.data = 0;
         let pfs = write_fs(&mut ctx, &mut MemTree::new(p.time_ns), p.time_ns)?;
-        let b = volume_sb(p, "Preboot", &uuid, 1, ROLE_PREBOOT, oid, ctx.fs_alloc, &pfs, xid)?;
+        let b = volume_sb(p, "Preboot", &uuid, 1, ROLE_PREBOOT, oid, (ctx.fs_alloc, ctx.data), &pfs, xid)?;
         ctx.put(at, &b)?;
         ctx.fs_alloc = main_alloc;
     }
@@ -1645,7 +1653,7 @@ mod tests {
     }
 
     fn ctx() -> Ctx<Cursor<Vec<u8>>> {
-        Ctx { w: Cursor::new(Vec::new()), lay: Layout::new(8192).unwrap(), xid: 1, next: 100, next_oid: 2000, fs_alloc: 0, sparse: true }
+        Ctx { w: Cursor::new(Vec::new()), lay: Layout::new(8192).unwrap(), xid: 1, next: 100, next_oid: 2000, fs_alloc: 0, data: 0, sparse: true }
     }
 
     #[test]
