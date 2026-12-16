@@ -83,11 +83,16 @@ struct Opts {
     base: Option<PathBuf>,
     dslocal: Option<PathBuf>,
     move_cache: bool,
+    /// generateduid of a new user (--uuid; random without it)
+    uuid: Option<String>,
+    /// creationTime of the user's record, seconds (--time; the clock without it)
+    time: Option<f64>,
 }
 
 fn parse_args(args: &[String]) -> Result<Opts> {
     let mut pos = Vec::new();
     let (mut manifest, mut base, mut dslocal, mut move_cache) = (None, None, None, false);
+    let (mut uuid, mut time) = (None, None);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -100,6 +105,8 @@ fn parse_args(args: &[String]) -> Result<Opts> {
             "--base-manifest" => base = Some(val(a)?),
             "--dslocal-src" => dslocal = Some(val(a)?),
             "--move-cache" => move_cache = true,
+            "--uuid" => uuid = Some(val(a)?.display().to_string()),
+            "--time" => time = Some(val(a)?.display().to_string().parse().context("--time is a number of seconds")?),
             _ if a.starts_with("--") => bail!("unknown option {a}\n{USAGE}"),
             _ => pos.push(PathBuf::from(a)),
         }
@@ -110,7 +117,7 @@ fn parse_args(args: &[String]) -> Result<Opts> {
     }
     let payload = pos.pop().unwrap();
     let tree = pos.pop().unwrap();
-    Ok(Opts { tree, payload, manifest: manifest.with_context(|| format!("--manifest is required\n{USAGE}"))?, base, dslocal, move_cache })
+    Ok(Opts { tree, payload, manifest: manifest.with_context(|| format!("--manifest is required\n{USAGE}"))?, base, dslocal, move_cache, uuid, time })
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -137,6 +144,8 @@ pub fn run(args: &[String]) -> Result<()> {
         cs: "/System/Library/CoreServices".to_string(),
         dslocal: o.dslocal.clone(),
         move_cache: o.move_cache,
+        uuid: o.uuid,
+        time: o.time,
     };
     let opened = a.t.open_up()?;
     if opened > 0 {
@@ -159,6 +168,8 @@ struct Applier {
     cs: String,
     dslocal: Option<PathBuf>,
     move_cache: bool,
+    uuid: Option<String>,
+    time: Option<f64>,
 }
 
 fn say(s: &str) {
@@ -374,7 +385,10 @@ impl Applier {
 
         say(&format!("== inst.sh: the login user ({u}, uid 501, admin)"));
         let p = format!("{n}/users/{u}.plist");
-        let fresh = uuid_v4()?;
+        let fresh = match &self.uuid {
+            Some(u) => u.clone(),
+            None => uuid_v4()?,
+        };
         if self.t.is_file(&p) {
             self.edit(&p, |d| {
                 for (k, vals) in dscl_user_record(&u, &fresh) {
@@ -395,7 +409,7 @@ impl Applier {
         }
         // opendirectoryd stamps a new record with accountPolicyData {creationTime}; keep an existing one
         let mut pol = Dictionary::new();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let now = self.time.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0));
         pol.insert("creationTime".to_string(), Value::Real(now));
         let pol = pl::dump(&Value::Dictionary(pol), false)?;
         self.edit(&p, |d| {

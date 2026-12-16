@@ -150,6 +150,8 @@ pub struct Opts {
     pub preboot: Option<[u8; 16]>,
     /// Wrap the container in a GPT disk image (1 MiB header, APFS partition).
     pub gpt: bool,
+    /// The time the volume itself records (nanoseconds). None = the clock.
+    pub time: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -1118,7 +1120,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         k.extend(nm);
         let mut v = vec![0u8; 18];
         p64(&mut v, 0, id);
-        p64(&mut v, 8, now_ns());
+        p64(&mut v, 8, o.time.unwrap_or_else(now_ns));
         p16(&mut v, 16, 4);
         (k, v)
     };
@@ -1338,7 +1340,7 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         p64(&mut b, 208, rep.other);
         p64(&mut b, 224, vol_blocks);
         b[240..256].copy_from_slice(&o.vol_uuid);
-        let now = now_ns();
+        let now = o.time.unwrap_or_else(now_ns);
         p64(&mut b, 256, now);
         p64(&mut b, 264, 1); // APFS_FS_UNENCRYPTED
         let by = b"anathema apfs-mkimage";

@@ -62,7 +62,7 @@ fn write_then_read_back() {
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     for gpt in [false, true] {
         let img = tmp(if gpt { "gpt.img" } else { "raw.img" });
-        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt };
+        let o = Opts { size: Some(64 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt, time: None };
         apfs_tree_write::write(&tree, &img, &o).unwrap();
         let c = if gpt { open_image(&img).unwrap() } else { Container::open(Box::new(FileAt::open(&img).unwrap())).unwrap() };
         let vols = c.volumes().unwrap();
@@ -113,7 +113,7 @@ fn nothing_is_written_past_used_blocks() {
     let tree = sample();
     let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
     let img = tmp("prefix.img");
-    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false };
+    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false, time: None };
     let r = apfs_tree_write::write(&tree, &img, &o).unwrap();
     assert_eq!(r.part_offset, 0);
     assert_eq!(r.container_blocks, (256 << 20) / 4096);
@@ -129,7 +129,7 @@ fn nothing_is_written_past_used_blocks() {
 fn preboot_volume_is_a_second_empty_volume() {
     let tree = sample();
     let img = tmp("preboot.img");
-    let mut o = Opts { size: Some(64 << 20), vol_uuid: [3; 16], nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: Some([5; 16]), gpt: false };
+    let mut o = Opts { size: Some(64 << 20), vol_uuid: [3; 16], nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: Some([5; 16]), gpt: false, time: None };
     assert!(apfs_tree_write::write(&tree, &img, &o).is_err(), "64 MiB has room for one volume only");
     o.size = Some(1 << 30); // two volume slots; a sparse file, so it costs only what is written
     apfs_tree_write::write(&tree, &img, &o).unwrap();
@@ -159,4 +159,29 @@ fn manifest_formats_merge() {
     assert_eq!(x.xattrs.as_ref().unwrap()[0].1, b"hi");
     let y = &m["System/y"];
     assert_eq!((y.gid, y.mode, y.t), (Some(80), Some(0o644), Some('f')));
+}
+
+/// Two writes of one host tree give the same bytes, even after reading has moved an access time.
+#[test]
+fn a_pinned_tree_writes_the_same_bytes_twice() {
+    let d = std::env::temp_dir().join(format!("anathema-pinned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let tree = d.join("tree");
+    std::fs::create_dir_all(tree.join("dir")).unwrap();
+    std::fs::write(tree.join("dir/file"), b"content").unwrap();
+    let write = |name: &str| {
+        let (t, _) = anathema_media::apfs_tree::load_pinned(&tree, &Default::default(), Some(1_796_594_400_000_000_000)).unwrap();
+        let o = Opts { size: Some(64 << 20), vol_uuid: [3; 16], nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false, time: Some(1) };
+        anathema_media::apfs_tree_write::write(&t, &d.join(name), &o).unwrap();
+        std::fs::read(d.join(name)).unwrap()
+    };
+    let first = write("1.img");
+    std::fs::File::options()
+        .write(true)
+        .open(tree.join("dir/file"))
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now()))
+        .unwrap();
+    assert!(first == write("2.img"), "two writes differ");
+    std::fs::remove_dir_all(&d).unwrap();
 }

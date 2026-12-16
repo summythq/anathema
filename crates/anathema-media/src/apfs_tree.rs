@@ -20,6 +20,8 @@ pub struct MEntry {
     pub ctime: Option<u64>,
     pub btime: Option<u64>,
     pub atime: Option<u64>,
+    /// the mtime the source entry carried ("omt"), read only by [`load_pinned`]
+    pub omt: Option<u64>,
     pub link: Option<String>,
     pub hard: Option<String>,
     pub rdev: Option<u32>,
@@ -52,7 +54,7 @@ impl MEntry {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f; } )* };
         }
-        take!(t, uid, gid, mode, flags, mtime, ctime, btime, atime, link, hard, rdev, xattrs);
+        take!(t, uid, gid, mode, flags, mtime, ctime, btime, atime, omt, link, hard, rdev, xattrs);
     }
 }
 
@@ -101,6 +103,7 @@ pub fn parse_manifest(text: &str) -> Result<HashMap<String, MEntry>> {
                 ctime: num("ct"),
                 btime: num("bt"),
                 atime: num("at"),
+                omt: num("omt"),
                 link: s("l"),
                 hard: s("h").map(|h| norm(&h)),
                 rdev: num("rd").map(|x| x as u32),
@@ -193,6 +196,14 @@ fn apply(ino: &mut Ino, m: &MEntry, st: &mut LoadStats) {
 }
 
 pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, LoadStats)> {
+    load_pinned(root, manifest, None)
+}
+
+/// [`load`] that, given `pin`, records no time read off the host, so the same tree always gives the same volume.
+/// A file that still has an mtime some source entry carried (manifest "omt") keeps it; everything else gets `pin`.
+/// Looked up by value, not by path: the build renames some files after they are placed.
+/// All four times are that one value, which is what the image written straight from the entry lists does.
+pub fn load_pinned(root: &Path, manifest: &HashMap<String, MEntry>, pin: Option<u64>) -> Result<(Tree, LoadStats)> {
     let mut st = LoadStats::default();
     let mut tree = Tree::default();
     let mut by_path: HashMap<String, usize> = HashMap::new();
@@ -202,6 +213,7 @@ pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, Lo
 
     let rmeta = std::fs::metadata(root).with_context(|| format!("reading {}", root.display()))?;
     ensure!(rmeta.is_dir(), "{} is not a directory", root.display());
+    let sources: std::collections::HashSet<u64> = manifest.values().filter_map(|m| m.omt).collect();
     let mut rino = Ino::new(Kind::Dir);
     from_fs(&mut rino, &rmeta);
     match manifest.get("") {
@@ -216,6 +228,9 @@ pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, Lo
             rino.perm = 0o755;
             st.defaulted += 1;
         }
+    }
+    if let Some(now) = pin {
+        stamp(&mut rino, now);
     }
     tree.inodes.push(rino);
     by_path.insert(String::new(), 0);
@@ -284,6 +299,11 @@ pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, Lo
                 }
                 None => st.defaulted += 1,
             }
+            if let Some(now) = pin {
+                // only a file the build left alone still has its source's mtime on disk
+                let source = Some(ns(md.modified())).filter(|o| t == 'f' && sources.contains(o));
+                stamp(&mut ino, source.unwrap_or(now));
+            }
             let idx = tree.inodes.len();
             tree.inodes.push(ino);
             tree.ents.push(Ent { parent, name, ino: idx });
@@ -328,6 +348,9 @@ pub fn load(root: &Path, manifest: &HashMap<String, MEntry>) -> Result<(Tree, Lo
         apply(&mut ino, m, &mut st);
         st.manifest_only += 1;
         let idx = tree.inodes.len();
+        if let Some(now) = pin {
+            stamp(&mut ino, now);
+        }
         tree.inodes.push(ino);
         tree.ents.push(Ent { parent, name, ino: idx });
         by_path.insert(p.clone(), idx);
@@ -382,6 +405,10 @@ fn special_type(md: &std::fs::Metadata) -> char {
 #[cfg(not(unix))]
 fn special_type(_md: &std::fs::Metadata) -> char {
     's'
+}
+
+fn stamp(ino: &mut Ino, ns: u64) {
+    (ino.mtime, ino.ctime, ino.btime, ino.atime) = (ns, ns, ns, ns);
 }
 
 fn from_fs(ino: &mut Ino, md: &std::fs::Metadata) {

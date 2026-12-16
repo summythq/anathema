@@ -16,6 +16,19 @@ pub struct Ctx {
     pub jobs: usize,
 }
 
+/// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
+const BUILD_TIME_NS: u64 = 1_796_594_400_000_000_000;
+
+/// An identifier that is the same every time this account builds this macOS, and different for another account
+/// (the account stamp covers the password's random salt, kept in OUT/creds).
+fn derived_uuid(account_stamp: &str, what: &str) -> [u8; 16] {
+    let mut u = [0u8; 16];
+    u.copy_from_slice(&Sha256::digest(format!("anathema {what} {} {account_stamp}", fetch::BUILD))[..16]);
+    u[6] = (u[6] & 0x0f) | 0x40;
+    u[8] = (u[8] & 0x3f) | 0x80;
+    u
+}
+
 struct Steps {
     done: PathBuf,
     key: String,
@@ -180,8 +193,8 @@ pub fn run(a: &Args) -> Result<()> {
 
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
-    // ROOT_REV 2: System/x86Support is left out of the volume
-    const ROOT_REV: u32 = 2;
+    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values
+    const ROOT_REV: u32 = 3;
     let root_params = format!("r{ROOT_REV} {account_stamp}");
     steps.run("root", "Assembling and patching the system", &root_params, || {
         let _ = std::fs::remove_dir_all(&tree);
@@ -198,6 +211,10 @@ pub fn run(a: &Args) -> Result<()> {
             "--base-manifest".into(),
             base.display().to_string(),
             "--move-cache".into(),
+            "--uuid".into(),
+            apfs_tree_write::fmt_uuid(&derived_uuid(&account_stamp, "user")),
+            "--time".into(),
+            (BUILD_TIME_NS / 1_000_000_000).to_string(),
         ]
         .into();
         anathema_rootapply::run(&args)?;
@@ -210,28 +227,29 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
-    // "auto3": sized from the writer's block estimate + HEADROOM
-    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto3"), || {
+    // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
+    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto4"), || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-        let (t, stats) = apfs_tree::load(&tree, &m)?;
+        let (t, stats) = apfs_tree::load_pinned(&tree, &m, Some(BUILD_TIME_NS))?;
         ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(&t),
         };
-        let vol_uuid = apfs_tree_write::random_uuid(source_id.as_bytes());
+        let vol_uuid = derived_uuid(&account_stamp, "volume");
         let opts = apfs_tree_write::Opts {
             size: Some(size),
             vol_uuid,
-            nx_uuid: apfs_tree_write::random_uuid(&vol_uuid),
+            nx_uuid: derived_uuid(&account_stamp, "container"),
             volname: "M27".into(),
             case_sensitive: false,
             role: 0,
             // every Mac has one; without it init_featureflags aborts at boot
-            preboot: Some(apfs_tree_write::random_uuid(b"preboot")),
+            preboot: Some(derived_uuid(&account_stamp, "preboot")),
             gpt: false,
+            time: Some(BUILD_TIME_NS),
         };
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;
@@ -299,6 +317,7 @@ mod tests {
             role: 0,
             preboot: Some([3; 16]),
             gpt: false,
+            time: None,
         };
         let r = apfs_tree_write::write(&t, &d.join("apfs.img"), &opts).unwrap();
         let est = apfs_tree_write::estimate_blocks(&t);
