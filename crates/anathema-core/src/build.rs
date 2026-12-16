@@ -350,11 +350,15 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
+    // files decmpfs-compressed (zlib) as Apple's own volume has them (anathema_media::compress); --no-compress writes
+    // them plain
+    let compress = !a.flag("no-compress");
     // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
-    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto4"), || {
+    let apfs_params = format!("{}{}", size_arg.as_deref().unwrap_or("auto4"), if compress { " compress" } else { "" });
+    steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
-        let t = if from_entries {
+        let mut t = if from_entries {
             let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry)?;
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
             t
@@ -363,6 +367,21 @@ pub fn run(a: &Args) -> Result<()> {
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
+        let spill = ctx.out.join("compress.spill");
+        if compress {
+            let t0 = std::time::Instant::now();
+            let st = anathema_media::compress::compress(&mut t, &spill, ctx.jobs)?;
+            ev::log(format!(
+                "compressed {} files ({} inline, {} in resource forks; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s",
+                st.files,
+                st.inline,
+                st.forks,
+                st.kept,
+                (st.blocks_before * 4096) as f64 / 1e9,
+                (st.blocks_after * 4096) as f64 / 1e9,
+                t0.elapsed().as_secs_f64()
+            ));
+        }
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(&t),
@@ -380,6 +399,8 @@ pub fn run(a: &Args) -> Result<()> {
         let used_part = ctx.out.join("apfs.used.part");
         std::fs::write(&used_part, format!("{}\n", r.used_blocks * 4096 + r.part_offset))?;
         std::fs::rename(&used_part, &used)?;
+        // the volume holds the compressed resource forks now
+        let _ = std::fs::remove_file(&spill);
         std::fs::write(&uuid_file, apfs_tree_write::fmt_uuid(&vol_uuid).to_uppercase())?;
         ev::log(format!(
             "{} files, {:.1} GB, container {:.2} GB of which {:.2} GB used ({:.2} GB free; estimate {:.2} GB)",
