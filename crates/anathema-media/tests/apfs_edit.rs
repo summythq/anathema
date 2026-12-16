@@ -490,3 +490,33 @@ fn compressed_file_is_replaced_by_plain_data() {
     let ino = v.lookup("/c.plist", true).unwrap();
     assert!(!ino.compressed() && v.xattr(ino.id, "com.apple.decmpfs").unwrap().is_none());
 }
+
+/// Black-box check of our name hash against an Apple-written volume: every hashed directory record's stored hash
+/// must equal `name_hash` of its name. `APFS_OBS_IMAGE=IMAGE[@BYTES|@pN] APFS_OBS_VOLUME=NAME`.
+#[test]
+#[ignore = "needs an Apple-written image (APFS_OBS_IMAGE, APFS_OBS_VOLUME)"]
+fn apple_name_hashes() {
+    let (Ok(img), Ok(vol)) = (std::env::var("APFS_OBS_IMAGE"), std::env::var("APFS_OBS_VOLUME")) else { return };
+    let mut ed = Editor::open(&img, false).unwrap();
+    ed.select_read(&vol).unwrap();
+    let (mut n, mut bad) = (0u64, vec![]);
+    let mut stack = vec![2u64];
+    while let Some(d) = stack.pop() {
+        for e in ed.entries(d).unwrap() {
+            let stored = u32::from_le_bytes(e.key[8..12].try_into().unwrap());
+            let ours = anathema_media::apfs_write::name_hash(&e.name).unwrap();
+            n += 1;
+            if stored != ours {
+                bad.push(format!("{:?} ({}) stored {stored:#x} ours {ours:#x}", e.name, e.name.chars().map(|c| format!("U+{:04X}", c as u32)).collect::<Vec<_>>().join(" ")));
+            }
+            if e.kind == 4 {
+                stack.push(e.id);
+            }
+        }
+    }
+    eprintln!("{n} names, {} differ", bad.len());
+    for b in bad.iter().take(40) {
+        eprintln!("  {b}");
+    }
+    assert!(bad.is_empty());
+}

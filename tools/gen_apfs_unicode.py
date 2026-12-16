@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Generate crates/anathema-media/src/apfs_unicode.rs from Unicode data files.
 
-    python3 -I tools/gen_apfs_unicode.py UnicodeData-10.0.0.txt CaseFolding-10.0.0.txt \
+    python3 -I tools/gen_apfs_unicode.py UnicodeData-17.0.0.txt CaseFolding-17.0.0.txt \
         > crates/anathema-media/src/apfs_unicode.rs
 
-Tables (all pinned to one Unicode version on purpose, see below):
+Tables (all from one Unicode version on purpose, see below):
   DECOMP    full canonical decomposition of every character that has one (Hangul syllables are
             computed in code), from the decomposition field of UnicodeData.txt (no <tag> = canonical)
   CCC       canonical combining class of every character with ccc != 0
   CASEFOLD  full case folding, status C + F of CaseFolding.txt (simple S and Turkic T are not used)
+  ASSIGNED  ranges of assigned code points (general category other than Cn)
 
-APFS names on a case-insensitive volume are hashed after NFD + full case folding with Apple's table,
-which is Unicode 10 era (the reference apfsck agrees). Characters added or changed by later versions
-(Georgian Mtavruli, Latin Extended-D folds, Garay, Kirat Rai decompositions, ...) must NOT be
-decomposed/folded or the stored name hash differs from what the system computes.
+APFS names on a case-insensitive volume are hashed after NFD + full case folding with the system's
+tables. macOS 27.3 uses Unicode 17: in a 27.3 guest, case pairs added in Unicode 11 to 17 (U+1C90/U+10D0,
+U+A7C7/U+A7C8, U+10D50/U+10D70, U+A7CE/U+A7CF, U+16EA0/U+16EBB, ...) name the same file, the hashes it
+stores for them match these tables, and names with code points first assigned in Unicode 18 are refused
+(EILSEQ). Older systems used older tables; the version must follow the target system.
 Data only (Unicode, Inc. terms of use), no code from apfsprogs.
 """
 import re
@@ -24,11 +26,18 @@ ver = re.search(r"-([\d.]+)\.txt", cf_path)
 ver = ver.group(1) if ver else "?"
 
 direct, ccc = {}, {}
+assigned, first = [], None
 for line in open(ud_path, encoding="utf-8"):
     f = line.rstrip("\n").split(";")
     if len(f) < 6:
         continue
     cp = int(f[0], 16)
+    if f[1].endswith(", First>"):
+        first = cp
+    elif f[1].endswith(", Last>"):
+        assigned.append((first, cp))
+    elif f[2] != "Cn":
+        assigned.append((cp, cp))
     if f[3] != "0":
         ccc[cp] = int(f[3])
     d = f[5]
@@ -70,6 +79,18 @@ print("/// Canonical combining classes != 0, sorted by code point.")
 print("pub static CCC: &[(u32, u8)] = &[")
 for cp in sorted(ccc):
     print(f"    (0x{cp:X}, {ccc[cp]}),")
+print("];")
+print()
+merged = []
+for lo, hi in sorted(assigned):
+    if merged and lo <= merged[-1][1] + 1:
+        merged[-1][1] = max(merged[-1][1], hi)
+    else:
+        merged.append([lo, hi])
+print("/// Assigned code points (inclusive ranges); the system refuses names with any other.")
+print("pub static ASSIGNED: &[(u32, u32)] = &[")
+for lo, hi in merged:
+    print(f"    (0x{lo:X}, 0x{hi:X}),")
 print("];")
 print()
 print("/// Full case folding (C + F), sorted by code point.")

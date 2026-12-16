@@ -414,7 +414,7 @@ fn unicode_collisions_are_errors() {
 /// One image per name: reports every single name whose hash apfsck calls corrupted (or that hangs it).
 #[test]
 fn unicode_each_name_alone() {
-    let names = ["é", "e\u{301}", "É", "한", "\u{1112}\u{1161}\u{11AB}", "😀", "👨‍👩‍👧", "ǅ", "İ", "ı", "ß", "ẞ", "ς", "Σ", "ﬁ", "Å", "\u{212B}", "K", "\u{212A}", "a\u{300}\u{323}", "a\u{323}\u{300}", ".hidden", "...", " x ", "a\tb", "a\nb", "\u{7f}", "\u{ffff}", "\u{e000}", "\u{10ffff}", "ａｂｃ", "Ä", "ǆ", "ǈ", "ﬃ", "ΐ", "ᾈ", "ᾳ", "ŉ", "ǰ", "ẖ", "ſ", "Ω", "\u{2126}", "ǲ", "Ꞓ", "\u{1e9e}", "Ⅷ", "ⅷ", "Ⓐ", "ⓐ", "\u{a69b}", "ꙁ", "Ꙁ", "ᏸ", "Ᏸ", "𐐀", "𐐨", "\u{1d7d8}", "ㅎ", "\u{3131}", "가", "각", "\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11a8}", "\u{0f73}", "\u{0f71}\u{0f72}", "\u{0958}", "\u{0915}\u{093c}", "\u{fb1d}", "\u{2000}", "\u{200b}", "\u{feff}", "\u{ad}", "\u{2028}"];
+    let names = ["é", "e\u{301}", "É", "한", "\u{1112}\u{1161}\u{11AB}", "😀", "👨‍👩‍👧", "ǅ", "İ", "ı", "ß", "ẞ", "ς", "Σ", "ﬁ", "Å", "\u{212B}", "K", "\u{212A}", "a\u{300}\u{323}", "a\u{323}\u{300}", ".hidden", "...", " x ", "a\tb", "a\nb", "\u{7f}", "\u{e000}", "\u{f0000}", "\u{e0001}", "ａｂｃ", "Ä", "ǆ", "ǈ", "ﬃ", "ΐ", "ᾈ", "ᾳ", "ŉ", "ǰ", "ẖ", "ſ", "Ω", "\u{2126}", "ǲ", "Ꞓ", "\u{1e9e}", "Ⅷ", "ⅷ", "Ⓐ", "ⓐ", "\u{a69b}", "ꙁ", "Ꙁ", "ᏸ", "Ᏸ", "𐐀", "𐐨", "\u{1d7d8}", "ㅎ", "\u{3131}", "가", "각", "\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11a8}", "\u{0f73}", "\u{0f71}\u{0f72}", "\u{0958}", "\u{0915}\u{093c}", "\u{fb1d}", "\u{2000}", "\u{200b}", "\u{feff}", "\u{ad}", "\u{2028}"];
     let mut bad = vec![];
     for (i, n) in names.iter().enumerate() {
         if n.chars().count() == 1 && apfsck_hang_prone(n.chars().next().unwrap() as u32) {
@@ -437,10 +437,22 @@ fn unicode_each_name_alone() {
     assert!(bad.is_empty(), "{} of {} names fail:\n{}", bad.len(), names.len(), bad.join("\n"));
 }
 
+/// macOS 27.3 refuses names with code points unassigned in its Unicode 17 tables, noncharacters included (EILSEQ in a
+/// 27.3 guest for U+0378, U+FFFF, U+FDD0, U+10FFFF and Unicode 18 additions; private use and tags are accepted).
+#[test]
+fn unassigned_code_points_are_refused() {
+    for n in ["\u{ffff}", "a\u{fdd0}", "\u{10ffff}", "\u{378}", "x\u{1df40}"] {
+        let mut t = MemTree::new(T0);
+        t.file(0, n, b"x");
+        assert!(build("unassigned", 8192, &mut t).is_err(), "{n:?} was accepted");
+        let _ = std::fs::remove_file(work().join("unassigned.img"));
+    }
+}
+
 #[test]
 fn unicode_same_name_different_dirs() {
     let mut m = M::new();
-    for (i, n) in ["é", "e\u{301}", "É", "한", "\u{1112}\u{1161}\u{11AB}", "😀", "👨‍👩‍👧", "ǅ", "İ", "ı", "Σ", "Å", "\u{212B}", "K", "\u{212A}", "a\u{300}\u{323}", "a\u{323}\u{300}", ".hidden", "...", " x ", "a\tb", "a\nb", "\u{7f}", "\u{ffff}", "\u{e000}", "\u{10ffff}", "ａｂｃ"].iter().enumerate() {
+    for (i, n) in ["é", "e\u{301}", "É", "한", "\u{1112}\u{1161}\u{11AB}", "😀", "👨‍👩‍👧", "ǅ", "İ", "ı", "Σ", "Å", "\u{212B}", "K", "\u{212A}", "a\u{300}\u{323}", "a\u{323}\u{300}", ".hidden", "...", " x ", "a\tb", "a\nb", "\u{7f}", "\u{e000}", "\u{f0000}", "\u{e0001}", "ａｂｃ"].iter().enumerate() {
         let d = m.dir(0, &format!("d{i:02}"));
         m.file(d, n, b"x");
         m.dir(d, &format!("{n}-dir"));
@@ -488,7 +500,10 @@ fn one_name_image(tag: &str, cps: &[u32]) -> Result<(), String> {
 fn unicode_sweep_all_code_points() {
     let Some(skip) = fold_diff() else { eprintln!("python3 missing: not checked"); return };
     let skip: HashSet<u32> = skip.into_iter().collect();
-    let cps: Vec<u32> = (1u32..0x110000).filter(|c| char::from_u32(*c).is_some() && *c != 0x2f && !skip.contains(c)).collect();
+    // unassigned code points are refused like macOS 27.3 does; apfsck folds with Unicode 10 tables, so code points
+    // whose folding or decomposition changed in Unicode 11..17 are expected in the list below (checker limit)
+    let assigned = |c: u32| anathema_media::apfs_unicode::ASSIGNED.iter().any(|r| r.0 <= c && c <= r.1);
+    let cps: Vec<u32> = (1u32..0x110000).filter(|c| char::from_u32(*c).is_some() && *c != 0x2f && !skip.contains(c) && assigned(*c)).collect();
     let mut failing: Vec<(u32, String)> = vec![];
     fn bisect(set: &[u32], out: &mut Vec<(u32, String)>) {
         match one_name_image("sweep", set) {
