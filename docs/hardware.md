@@ -43,7 +43,7 @@ The Dell used the firmware framebuffer with software compositing. Seeing the des
 
 ### Audio (HDA)
 
-[AnathemaHDA](../tools/m27/kext/AnathemaHDA/README.md) provides controller and codec code. Record the output jack, codec and whether you heard audio. A controller appearing in the device tree is only the first step.
+[AnathemaHDA](../tools/m27/kext/AnathemaHDA/README.md) provides controller and codec code. A stick has it only when built with `M27_HDA=1`. It plays and records on a QEMU model of the Realtek ALC1220 and has not run on a real board yet. Record the output jack, codec and whether you heard audio. A controller appearing in the device tree is only the first step.
 
 ### Wi-Fi and Bluetooth
 

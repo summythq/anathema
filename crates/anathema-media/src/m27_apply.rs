@@ -630,9 +630,12 @@ fn xml_text(s: &str) -> String {
 }
 
 /// The nocry-adbd job, run by launchd at boot and restarted when it exits; its stderr goes to /var/log/nocry-adbd.log.
+/// ProcessType Interactive, as Apple's own sshd job (POSIXSpawnType Interactive): a daemon without it runs clamped
+/// to utility QoS, its shells inherit the clamp, and xnu then gives their timers latency tier 3 coalescing (up to 4x
+/// the interval, 75 ms, doubled while no one types), so usleep(16 ms) took 140 ms in anything started over adb.
 pub fn adbd_plist(args: &[String]) -> String {
     let a: String = args.iter().map(|x| format!("\t\t<string>{}</string>\n", xml_text(x))).collect();
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{a}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n")
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{a}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n")
 }
 
 /// M27_HEADLESS / `m27-headless`: no GUI stack, a boot marker on the console, and optionally nocry-adbd
@@ -1446,6 +1449,8 @@ mod tests {
         let pa: Vec<_> = pa.iter().map(|v| match v { Value::Str(s) => s.as_str(), _ => panic!() }).collect();
         assert_eq!(pa, args.iter().map(String::as_str).collect::<Vec<_>>());
         assert!(matches!(p.get("KeepAlive"), Some(Value::Bool(true))));
+        // shells over adb must not inherit a daemon's utility clamp (timers then run up to 9x long)
+        assert!(matches!(p.get("ProcessType"), Some(Value::Str(s)) if s == "Interactive"));
         assert_eq!(fs::read(r.join("usr/local/sbin/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
         assert!(pl("Library/LaunchDaemons/com.anathema.bootmark.plist").get("RunAtLoad").is_some());
     }

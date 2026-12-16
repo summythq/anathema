@@ -54,10 +54,16 @@ _aot_enter:
 	# Swift async (swifttailcc) callers on x86_64 expect the callee to pop 8 bytes and follow
 	# the call with `sub rsp, 8` (48 83 ec 08). The runtime calls a task's resume function that
 	# way (swift_job_run), and async code reaches continuations by jmp, which keeps that return
-	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off.
+	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off. Only an async function
+	# can be called that way: an entry whose arm code returns with `ret` (bit 32 of the entry word, set by
+	# m27aot) always returns plainly, since an ordinary call can be followed by the same bytes (padding before
+	# the next call's stack arguments; SwiftUI's confirmationDialog calls its message closure so).
+	test byte ptr [rsp+92], 1
+	jnz Lenter_plain
 	mov r11, [rbp+8]
 	cmp dword ptr [r11], 0x08ec8348
 	je Lenter_pop8
+Lenter_plain:
 	leave
 	ret
 Lenter_pop8:
@@ -224,18 +230,10 @@ _aot_enter_typed:
 	movdqu xmm1, [rsp+320]
 	movdqu xmm2, [rsp+336]
 	movdqu xmm3, [rsp+352]
-	# Swift async (swifttailcc) callers on x86_64 expect the callee to pop 8 bytes and follow
-	# the call with `sub rsp, 8` (48 83 ec 08). The runtime calls a task's resume function that
-	# way (swift_job_run), and async code reaches continuations by jmp, which keeps that return
-	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off.
-	mov r11, [rbp+8]
-	cmp dword ptr [r11], 0x08ec8348
-	je Ltyped_pop8
+	# an Objective-C method, never an async (callee-pop) function: a plain `ret` whatever follows the call
+	# (see aot_enter)
 	leave
 	ret
-Ltyped_pop8:
-	leave
-	ret 8
 Ltyped_resume:
 	call qword ptr [rip + __Unwind_Resume@GOTPCREL]
 	ud2

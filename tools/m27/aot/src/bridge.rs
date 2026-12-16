@@ -287,6 +287,8 @@ pub enum Kind {
     /// returns a C++ class by value: arm passes the result address in x8, x86 as a hidden first
     /// argument; shift x0..x6 up one and put x8 in x0
     SretX8,
+    /// C++ constructor or destructor: arm64 ones return `this` (itanium::returns_this)
+    ReturnsThis,
     /// A Swift call with packed arm64 stack arguments: (x86 slot, arm offset, size).
     SwiftPk(&'static [(u16, u16, u16)]),
     /// ___chkstk_darwin: on arm64 the size is in x9 (bytes) and the probe is
@@ -556,6 +558,9 @@ pub fn classify(name: &str) -> Kind {
     if returns_string(name) {
         return Kind::SretX8;
     }
+    if crate::itanium::returns_this(name) {
+        return Kind::ReturnsThis;
+    }
     if let Ok(i) = TAKES_VA_LIST.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::TakesVaList(TAKES_VA_LIST[i].1);
     }
@@ -610,6 +615,54 @@ pub fn classify(name: &str) -> Kind {
 pub fn is_generic(name: &str) -> bool {
     let n = name.trim_start_matches('_');
     !(n.starts_with("$s") || n.starts_with("$S") || n.starts_with("swift_")) && matches!(classify(name), Kind::Generic)
+}
+
+/// Whether a result address in x8 can belong to import `name` at all: plain C and C++, and none of the functions that are
+/// known to return nothing in memory (their callers leave a dead value in x8 now and then).
+pub fn may_sret(name: &str) -> bool {
+    let n = name.trim_start_matches('_');
+    (name.starts_with("__Z") || is_generic(name))
+        && !returns_string(name)
+        && !["_Zdl", "_Zda", "_Znw", "_Zna", "Zdl", "Zda", "Znw", "Zna", "objc_", "str", "mem", "cxa_"].iter().any(|p| n.starts_with(p))
+        && !matches!(name, "__tlv_bootstrap" | "__Unwind_Resume")
+}
+
+/// What a call site adds to the generic bridge (callsites.rs).
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Extra {
+    /// the result goes to the address in x8: x86_64 takes it as a hidden first argument
+    pub sret: bool,
+    /// this argument is a va_list: wrap the arm pointer as the overflow area of an x86 one
+    pub va_list: Option<u8>,
+}
+
+impl Extra {
+    /// The name of the bridge for import `i`.
+    pub fn bridge(&self, i: usize) -> String {
+        format!("B_{i}{}{}", if self.sret { "s" } else { "" }, self.va_list.map(|k| format!("v{k}")).unwrap_or_default())
+    }
+}
+
+/// The bridges for `hinted` calls. Both changes are for an x86_64 callee: a dylib that was recompiled too is entered through
+/// aot_enter, which hands x8 (as rax) and the plain va_list pointer on to arm code as they are.
+pub fn emit_hinted(hinted: &[(usize, String, Extra)]) -> String {
+    let mut c = String::new();
+    for (i, name, x) in hinted {
+        let _ = write!(
+            c,
+            "void {}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); ",
+            x.bridge(*i),
+            quote(&crate::x86names::x86_name(name))
+        );
+        if let Some(k) = x.va_list {
+            let _ = write!(c, "aot_va va = {{ 48, 304, (void *)c->x[{k}], 0 }}; if (!aot_is_entry((u64)t_{i})) c->x[{k}] = (u64)&va; ");
+        }
+        if x.sret {
+            let _ = write!(c, "if (!aot_is_entry((u64)t_{i})) {{ for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; }} ");
+        }
+        let _ = writeln!(c, "aot_call_generic(c, (u64)t_{i}); }}");
+    }
+    c
 }
 
 fn quote(s: &str) -> String {
@@ -717,6 +770,13 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; aot_call_generic(c, (u64)t_{i}); }}",
+                    quote(name)
+                );
+            }
+            Kind::ReturnsThis => {
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); u64 self = c->x[0]; aot_call_generic(c, (u64)t_{i}); if (!CEXC(c)) c->x[0] = self; }}",
                     quote(name)
                 );
             }
@@ -943,6 +1003,14 @@ mod sret_tests {
         assert!(returns_string("__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_"));
         assert!(!returns_string("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm"));
         assert!(matches!(classify("__ZNSt3__19to_stringEd"), Kind::SretX8));
+    }
+    #[test]
+    fn not_cxa() {
+        // a function that got its own result address and throws before it writes it leaves x8 unread at the call to
+        // __cxa_allocate_exception (Finder, Music, TV); a private C function behind a local wrapper still counts
+        assert!(!may_sret("___cxa_allocate_exception"));
+        assert!(!may_sret("___cxa_throw"));
+        assert!(may_sret("_TSUTransformMakeFree"));
     }
 }
 

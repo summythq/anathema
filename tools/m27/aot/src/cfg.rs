@@ -384,6 +384,14 @@ impl Program {
                         };
                         set(&mut r, rt, v)
                     }
+                    // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
+                    Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
+                        let v = match m.fixups.get(&((a as i64 + off) as u64)) {
+                            Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
+                            _ => V::Unk,
+                        };
+                        set(&mut r, rt, v)
+                    }
                     Insn::Ld { size, sext, rt, rn, addr: Addr::Reg { rm: _, ext: _, amt } } if size <= 2 && amt == size => {
                         let v = match get(&r, rn) {
                             V::Const(c) => V::Ent { tab: c, lg: size, signed: sext != 0 },
@@ -502,6 +510,105 @@ impl Program {
     }
 }
 
+/// True if an import of this name may be a Swift async (swifttailcc) function or an async runtime entry point. An
+/// async function ends by jumping to one of those, never to anything else.
+fn async_import(name: &str) -> bool {
+    let n = name.trim_start_matches('_');
+    ["swift_task_", "swift_asyncLet_", "swift_continuation_", "swift_taskGroup_", "swift_job_", "swift_distributed"]
+        .iter()
+        .any(|p| n.starts_with(p))
+        || n.to_ascii_lowercase().contains("async")
+        // `Ya` is the async function type in Swift manglings; an identifier that happens to contain it only costs
+        // the function its classification
+        || ((n.starts_with("$s") || n.starts_with("$S")) && n.contains("Ya"))
+}
+
+impl Program {
+    /// The import a branch to `t` reaches when `t` is a stub (`adrp; ldr; br`).
+    pub fn stub_import(&self, t: u64) -> Option<usize> {
+        (0..4).map(|k| t + 4 * k).find_map(|a| match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
+            (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
+            _ => None,
+        })
+    }
+
+    /// True if the function at `entry` is certainly not a Swift async function: some way out of it is a `ret` or a
+    /// tail call to an import that is not async, and nothing reached marks it async.
+    ///
+    /// x86 code enters lifted functions through aot_enter, which has to return the way the caller expects. A
+    /// swifttailcc (async) callee on x86_64 pops 8 bytes and its caller re-reserves them with `sub rsp, 8` right after
+    /// the call, so aot_enter answers a call followed by those bytes with `ret 8`. An ordinary call can be followed
+    /// by the same bytes (padding for the next call's stack arguments): SwiftUI's confirmationDialog(..., message:)
+    /// calls its message closure that way, the `ret 8` shifted its stack by a word, and it faulted in
+    /// swift_getGenericMetadata. Async functions never `ret` (they end by jumping to a continuation, an async callee
+    /// or swift_task_switch), so a function that does is answered with a plain `ret`.
+    ///
+    /// Marks of an async function: the prologue that sets bit 60 of x29 (the extended frame of an async frame), a
+    /// tail call to an async import, and x22 (the async context) used as an address before anything is written to
+    /// it. An async function can also end in a tail call to a function that does not return (swift_unexpectedError
+    /// after a failed `try!`), which is why the last one matters.
+    pub fn returns_plainly(&self, imports: &[crate::macho::Import], entry: u64) -> bool {
+        use crate::decode::{ExcKind, LogOp};
+        // (address, x22 written on the way here)
+        let mut todo = vec![(entry, false)];
+        let mut seen = BTreeSet::new();
+        let mut plain = false;
+        while let Some((a, w22)) = todo.pop() {
+            if !seen.insert((a, w22)) {
+                continue;
+            }
+            if seen.len() > 4096 {
+                return false;
+            }
+            let Some((_, ins)) = self.insns.get(&a) else { continue };
+            let base = match *ins {
+                Insn::Ld { rn, .. } | Insn::St { rn, .. } | Insn::Ldp { rn, .. } | Insn::Stp { rn, .. } => Some(rn),
+                Insn::VLd { rn, .. } | Insn::VSt { rn, .. } | Insn::VLdp { rn, .. } | Insn::VStp { rn, .. } => Some(rn),
+                Insn::Ldex { rn, .. } | Insn::Stex { rn, .. } | Insn::Ldar { rn, .. } | Insn::Atomic { rn, .. } | Insn::Cas { rn, .. } => Some(rn),
+                _ => None,
+            };
+            if base == Some(22) && !w22 {
+                return false;
+            }
+            let mut w = vec![];
+            writes(ins, &mut w);
+            let w22 = w22 || w.contains(&22);
+            // the next instruction, unless it starts another function (after a call that does not return)
+            let next = a + 4;
+            let fall = |todo: &mut Vec<(u64, bool)>| {
+                if !self.starts.contains(&next) {
+                    todo.push((next, w22));
+                }
+            };
+            match *ins {
+                Insn::LogImm { sf: true, op: LogOp::Orr, rd: 29, rn: 29, imm } if imm == 1 << 60 => return false,
+                Insn::Ret { .. } => plain = true,
+                Insn::B { off } => {
+                    let t = (a as i64 + off) as u64;
+                    match self.stub_import(t) {
+                        Some(i) if async_import(&imports[i].name) => return false,
+                        Some(_) => plain = true,
+                        None => todo.push((t, w22)),
+                    }
+                }
+                Insn::Br { .. } => match self.resolved.get(&a) {
+                    Some(Resolved::Import(i)) if async_import(&imports[*i].name) => return false,
+                    Some(Resolved::Import(_)) => plain = true,
+                    Some(Resolved::Table(ts)) => todo.extend(ts.iter().map(|&t| (t, w22))),
+                    None => {}
+                },
+                Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => {
+                    todo.push(((a as i64 + off) as u64, w22));
+                    fall(&mut todo);
+                }
+                Insn::Exc { kind: ExcKind::Brk | ExcKind::Hlt | ExcKind::Udf, .. } | Insn::Eret | Insn::Unsup(_) => {}
+                _ => fall(&mut todo),
+            }
+        }
+        plain
+    }
+}
+
 /// General registers an instruction writes (approximate; used only to kill tracked values).
 pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
     use Insn::*;
@@ -560,7 +667,7 @@ pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::macho::{Sect, Seg};
 
@@ -582,7 +689,7 @@ mod tests {
     }
 
     /// One function at 0x100000100 (`code`) and a GOT slot at 0x100004010 bound to import 0.
-    fn image(code: &[u32]) -> Macho {
+    pub(crate) fn image(code: &[u32]) -> Macho {
         let mut data = vec![0u8; 0x8000];
         for (i, w) in code.iter().enumerate() {
             data[0x100 + 4 * i..0x104 + 4 * i].copy_from_slice(&w.to_le_bytes());
@@ -665,6 +772,43 @@ mod tests {
         //   0: cbz x0, 4   1: adrp  2: ldr  3: b 5   4: blr x8   5: ret
         let code = [cbz_x0(4), ADRP_X8_GOT, LDR_X8_SLOT, b(2), BLR_X8, RET];
         assert_eq!(resolved(&code), Vec::<usize>::new());
+    }
+
+    const BR_X8: u32 = 0xd61f_0100;
+    const ORR_X29_ASYNC: u32 = 0xb244_03bd; // orr x29, x29, #0x1000000000000000
+    const LDR_X0_X22: u32 = 0xf941_a2c0; // ldr x0, [x22, #0x340]
+    const MOV_X22_X0: u32 = 0xaa00_03f6;
+    const LDR_X1_X22: u32 = 0xf940_02c1; // ldr x1, [x22]
+    const STP_X22_X21: u32 = 0xa901_57f6; // stp x22, x21, [sp, #0x10]
+    const BR_X0: u32 = 0xd61f_0000;
+
+    /// Program::returns_plainly for one function at CODE whose GOT slot binds `import`.
+    fn plain(code: &[u32], import: &str) -> bool {
+        let mut m = image(code);
+        m.imports = vec![crate::macho::Import { name: import.into(), lib_ordinal: 1, weak: false }];
+        let p = Program::build(&m);
+        p.returns_plainly(&m.imports, CODE)
+    }
+
+    #[test]
+    fn a_function_that_returns_returns_plainly() {
+        // SwiftUI calls a ViewBuilder closure like this (`sub sp; ...; ret`) from a call followed by `sub rsp, 8`
+        assert!(plain(&[STP_X22_X21, MOV_X22_X0, LDR_X1_X22, RET], "_x"));
+        // tail call to a Swift function that is not async (Button.init)
+        assert!(plain(&[ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_$s7SwiftUI6ButtonVA2A4TextVRszrlE_6actionACyAEGAA18LocalizedStringKeyV_yyctcfC"));
+    }
+
+    #[test]
+    fn async_functions_keep_the_callee_pop() {
+        // async frame prologue
+        assert!(!plain(&[ORR_X29_ASYNC, RET], "_x"));
+        // the async context used before anything is written to x22 (a `try!` failure path ends in swift_unexpectedError)
+        assert!(!plain(&[LDR_X0_X22, ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_swift_unexpectedError"));
+        // tail call to the async runtime or to an async Swift function
+        assert!(!plain(&[ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_swift_task_switch"));
+        assert!(!plain(&[ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_$sScTss5NeverORszABRs_rlE5yieldyyYaFZ"));
+        // nothing to go by: a jump through a register (a continuation)
+        assert!(!plain(&[BR_X0], "_x"));
     }
 
     #[test]

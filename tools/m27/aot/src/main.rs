@@ -16,12 +16,15 @@
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 
 mod bridge;
+mod callsites;
 mod csig_db;
 mod swiftpk_db;
 mod cfg;
 mod codesign;
 mod decode;
 mod eh;
+mod entries;
+mod itanium;
 mod lift;
 mod link;
 mod macho;
@@ -187,6 +190,36 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     std::fs::write(out.join("rt.stamp"), rt_stamp(&rtdir)).map_err(|e| e.to_string())?;
     eprintln!("m27aot: runtime objects in {outdir}");
     Ok(())
+}
+
+/// The output is a program for macOS: on a Unix build host it gets 0755 here; elsewhere (Windows) the host has no
+/// modes and the image writer takes the mode from the entry lists.
+fn set_executable(path: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{path}: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod set_executable_tests {
+    #[test]
+    fn output_mode() {
+        let p = std::env::temp_dir().join(format!("m27aot-mode-{}", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        super::set_executable(p.to_str().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755);
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert!(super::set_executable(p.to_str().unwrap()).is_err());
+    }
 }
 
 /// Sign `path` with the built-in signer. `like` supplies identifier and entitlements to keep.
@@ -375,9 +408,44 @@ fn real_main() -> Result<(), String> {
         p.tiny.len()
     );
 
+    // Which entries get a jump to their translation, and where code takes the address of one that cannot.
+    let patch: Vec<(u64, u64)> = p
+        .starts
+        .iter()
+        .map(|&s| {
+            let end = p.code.iter().find(|c| c.0 <= s && s < c.1).map(|c| c.1).unwrap_or(s);
+            let next = p.starts.range(s + 1..).next().copied().unwrap_or(end).min(end);
+            // the bytes up to the next data-in-code range only (a jump table may follow)
+            let next = p.data.iter().filter(|d| d.0 > s).map(|d| d.0).min().unwrap_or(next).min(next);
+            (s, next - s)
+        })
+        .collect();
+    let plan = entries::plan(&patch, &p.data);
+    let refs = entries::code_refs(&p, &plan.noroom);
+    let nsites = refs.sites.len();
+    if !refs.untracked.is_empty() {
+        eprintln!(
+            "m27aot: warning: {} places use the page of an entry without room for a jmp in a way that is not followed (first {:x?}); a pointer to such an entry from there traps into its translation at run time",
+            refs.untracked.len(),
+            refs.untracked.iter().take(8).collect::<Vec<_>>()
+        );
+    }
+    // typed entries: ObjC methods whose signature the register mapping can't carry
+    let mtypes = objc::method_types(&m);
+    let typed = |s: &u64| mtypes.get(s).is_some_and(|enc| objc::needs_typed(enc));
+
     // Lift.
     let mut lf = lift::Lifter::new(&m, &p);
+    lf.hints = callsites::scan(&p, &|i| bridge::reg_arg(&m.imports[i].name).is_some());
     let mut decls = String::from("#include \"aot.h\"\n");
+    for t in refs.sites.values().collect::<std::collections::BTreeSet<_>>() {
+        if plan.noroom.contains(t) {
+            let k = if typed(t) { 'T' } else { 'E' };
+            let _ = writeln!(decls, "extern __attribute__((visibility(\"hidden\"))) char S_{t:x}[] __asm__(\"_{k}_{t:x}\");");
+        }
+    }
+    lf.noroom = plan.noroom.clone();
+    lf.refs = refs;
     for u in &p.units {
         let _ = writeln!(decls, "void U_{:x}(cpu_t *restrict c, u32 e);", u.entries[0]);
     }
@@ -417,38 +485,62 @@ fn real_main() -> Result<(), String> {
     for (i, _) in &imps {
         let _ = writeln!(decls, "void B_{i}(cpu_t *c);");
     }
+    let hinted: Vec<(usize, String, bridge::Extra)> = lf.hinted.iter().map(|&(i, x)| (i, m.imports[i].name.clone(), x)).collect();
+    for (i, name, x) in &hinted {
+        let _ = writeln!(decls, "void {}(cpu_t *c);", x.bridge(*i));
+        if !name.starts_with("__Z") {
+            let what = match (x.sret, x.va_list) {
+                (_, Some(k)) => format!("argument {k} is a va_list"),
+                _ => "returns a struct in memory".into(),
+            };
+            eprintln!("m27aot: {name}: {what} (no table entry; seen at its call)");
+        }
+    }
+    // not converted, so said: the caller hands over the address of its own stack arguments, and nothing knows the callee
+    let odd: std::collections::BTreeSet<(&str, u8)> = lf
+        .hints
+        .iter()
+        .filter_map(|(&pc, h)| h.va_list.and_then(|k| callsites::callee(&p, pc).map(|i| (m.imports[i].name.as_str(), k))))
+        .filter(|&(n, _)| bridge::is_generic(n) && !callsites::named_for_va_list(n))
+        .collect();
+    if !odd.is_empty() {
+        eprintln!("m27aot: note: these get the address of their caller's stack arguments, like a va_list would be; passed on as it is (import, argument): {odd:?}");
+    }
     std::fs::write(work.join("decls.h"), &decls).map_err(|e| e.to_string())?;
     let (mut bs, mut bc) = bridge::emit(&imps);
     let all_names: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).collect();
     let (rs, rc) = bridge::emit_regarg(&all_names);
     bs.push_str(&rs);
     bc.push_str(&rc);
+    bc.push_str(&bridge::emit_hinted(&hinted));
     std::fs::write(work.join("bridges.s"), bs).map_err(|e| e.to_string())?;
     std::fs::write(work.join("vbridges.c"), bc).map_err(|e| e.to_string())?;
     files.push(work.join("vbridges.c"));
     // function table + entry stubs
     let mut ft = String::from("#include \"decls.h\"\ntypedef struct { u64 off; void (*fn)(cpu_t *, u32); u64 entry; } aot_fent;\n");
-    let mut ents_s = String::from("\t.intel_syntax noprefix\n\t.text\n");
+    let mut ents_s = String::from("\t.intel_syntax noprefix\n\t.text\n\t.globl _aot_stubs_lo\n\t.p2align 3\n_aot_stubs_lo:\n");
     let mut starts: Vec<(u64, usize, usize)> = p.entry_of.iter().map(|(&s, &(u, e))| (s, u, e)).collect();
     starts.sort();
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const aot_fent aot_ftab[] = {{");
+    let mut nplain = 0;
     for &(s, u, e) in &starts {
         let first = p.units[u].entries[0];
         let _ = writeln!(ft, "  {{ 0x{:x}, U_{first:x}, {e} }},", s - m.base);
+        // bit 32 of the entry word: the function is not async, so aot_enter returns with a plain `ret` whatever
+        // follows the caller's call (see Program::returns_plainly)
+        let plain = p.returns_plainly(&m.imports, s);
+        nplain += plain as usize;
+        let ew = e as u64 | (plain as u64) << 32;
         let _ = writeln!(
             ents_s,
-            "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10d, {e}\n\tjmp _aot_enter"
+            "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10, {ew}\n\tjmp _aot_enter"
         );
     }
+    eprintln!("m27aot: {} entries, {nplain} return plainly (never `ret 8`)", starts.len());
     let _ = writeln!(ft, "}};");
-    // typed entries for ObjC methods whose signature the register mapping can't carry
-    let mtypes = objc::method_types(&m);
     let mut ntyped = 0;
-    for &(s, u, e) in &starts {
-        let Some(enc) = mtypes.get(&s) else { continue };
-        if !objc::needs_typed(enc) {
-            continue;
-        }
+    for &(s, u, e) in starts.iter().filter(|e| typed(&e.0)) {
+        let enc = &mtypes[&s];
         let first = p.units[u].entries[0];
         let esc: String = enc.chars().flat_map(|c| match c {
             '"' => vec!['\\', '"'],
@@ -462,6 +554,13 @@ fn real_main() -> Result<(), String> {
         ntyped += 1;
     }
     eprintln!("m27aot: {} objc methods, {ntyped} entered by signature", mtypes.len());
+    // the entries without room for the runtime's SIGILL handler: image offset, stub
+    let _ = writeln!(ents_s, "\t.globl _aot_stubs_hi\n_aot_stubs_hi:\n\t.section __TEXT,__const\n\t.p2align 2\n\t.globl _aot_noroom\n_aot_noroom:");
+    for s in &plan.noroom {
+        let k = if typed(s) { 'T' } else { 'E' };
+        let _ = writeln!(ents_s, "\t.long 0x{:x}\n\t.long _{k}_{s:x} - _aot_stubs_lo", s - m.base);
+    }
+    let _ = writeln!(ents_s, "\t.long 0\n\t.long 0\n\t.globl _aot_nnoroom\n_aot_nnoroom:\n\t.long {}", plan.noroom.len());
     let lo = p.code.iter().map(|c| c.0).min().unwrap_or(m.base) - m.base;
     let hi = p.code.iter().map(|c| c.1).max().unwrap_or(m.base) - m.base;
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const u64 aot_nftab = {};", starts.len());
@@ -568,20 +667,9 @@ fn real_main() -> Result<(), String> {
         link::Obj::parse(std::fs::read(&merged).map_err(|e| e.to_string())?)?
     };
 
-    let patch: Vec<(u64, u64)> = p
-        .starts
-        .iter()
-        .map(|&s| {
-            let end = p.code.iter().find(|c| c.0 <= s && s < c.1).map(|c| c.1).unwrap_or(s);
-            let next = p.starts.range(s + 1..).next().copied().unwrap_or(end).min(end);
-            // the bytes up to the next data-in-code range only (a jump table may follow)
-            let next = p.data.iter().filter(|d| d.0 > s).map(|d| d.0).min().unwrap_or(next).min(next);
-            (s, next - s)
-        })
-        .collect();
-    let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, data: p.data.clone() })?;
+    let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, plan, nsites })?;
     std::fs::write(&output, out).map_err(|e| e.to_string())?;
-    run(Command::new("chmod").args(["755", &output]))?;
+    set_executable(&output)?;
     if no_sign {
         eprintln!("m27aot: wrote {output} (unsigned)");
         return Ok(());

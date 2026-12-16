@@ -104,7 +104,7 @@ fi
 # only 27.3's own x86_64 kexts (from KDK M27_KDK_BUILD): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
 # not linked at all (NO_TAHOE.md).
 # M27_HDA=1 (experimental, off by default): onboard audio through Anathema's own HDA driver (kext/AnathemaHDA,
-# analog outputs only, 48 kHz 16-bit stereo). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
+# see its README). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
 if [ "${M27_HDA:-0}" = 1 ]; then
   log "AnathemaHDA"
   rm -rf "$S/hda_src"
@@ -169,9 +169,12 @@ case ${M27_WIFI:-0} in
 esac
 # M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
 # touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
-# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet.
+# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet. Boot-arg anacpi_events=1 gives
+# them the firmware's ACPI events (Notify()); without it they poll.
+LAPTOP_ARGS=
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
-  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
+  LAPTOP_ARGS=" anacpi_events=1"
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do
     [ -d "$M27T/kext/$k" ] || continue
     log "$k"
     rm -rf "$S/${k}_src"
@@ -236,7 +239,7 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
 CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy

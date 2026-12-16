@@ -14,8 +14,11 @@ defaults read $P autoLoginUser >/dev/null 2>&1 &&
 # the rest once per boot
 [ -e /var/run/anathema-bootfix.done ] && exit 0
 
-# 2. No display, disk or system sleep: sleep and wake are not supported yet, and the idle lock starts from them.
+# 2. No display, disk or system sleep by itself: the idle lock starts from them. Asked for (pmset sleepnow, the menu)
+#    system sleep works where the drivers do. The kernel refuses it until it is told that the system has booted, which
+#    loginwindow does; a headless machine has none.
 pmset -a displaysleep 0 disksleep 0 sleep 0 >/dev/null 2>&1
+launchctl print system/com.apple.loginwindow >/dev/null 2>&1 || pmset boot >/dev/null 2>&1
 
 # 3. dyld looks for the x86_64 shared cache where a real 27 keeps it and prints "open() failed due to 2" at every
 #    program start before it falls back to /System/Library/dyld.

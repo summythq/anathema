@@ -32,7 +32,7 @@ static uint64_t findRSDP() {
             OSData *table = OSDynamicCast(OSData, e->getProperty("table"));
             if (!guid || !table || guid->getLength() < 16 || table->getLength() < 4) continue;
             uint64_t pa = 0;
-            memcpy(&pa, table->getBytesNoCopy(), min(table->getLength(), 8u));
+            memcpy(&pa, table->getBytesNoCopy(), IOMin(table->getLength(), 8u));
             if (!memcmp(guid->getBytesNoCopy(), acpi20, 16)) v20 = pa;
             if (!memcmp(guid->getBytesNoCopy(), acpi10, 16)) v10 = pa;
         }
@@ -46,6 +46,7 @@ bool AnathemaPlatform::initACPI() {
     uint64_t rsdp = findRSDP();
     if (!rsdp) { IOLog("AnathemaACPI: no RSDP in /efi/configuration-table\n"); return false; }
     anacpiSetRsdp(rsdp);
+    anacpiFindS3Block();
     const char *step = "AcpiInitializeSubsystem";
     ACPI_STATUS s = AcpiInitializeSubsystem();
     if (ACPI_SUCCESS(s)) { step = "AcpiInitializeTables"; s = AcpiInitializeTables(NULL, 32, FALSE); }
@@ -156,6 +157,7 @@ void AnathemaPlatform::startCPUs() {
         nub->setName("cpu");
         nub->setProperty("processor-lapic", lapics[i], 32);
         if (!nub->attach(this) || !cpu->attach(nub) || !cpu->start(nub)) panic("AnathemaACPI: CPU %u did not start", (unsigned)i);
+        cpu->platform = this;
         cpu->bringUp(cpuIC, lapics[i], i);
     }
     IOLog("AnathemaACPI: %u CPUs, %u I/O APIC inputs\n", (unsigned)ncpus, ioapic ? (unsigned)ioapic->count : 0);
@@ -170,6 +172,7 @@ bool AnathemaPlatform::start(IOService *provider) {
     publishResource("ACPI", this);
     publishResource("IORTC", this);
     startNVRAM();
+    startSleep();
     return true;
 }
 
@@ -181,6 +184,7 @@ bool AnathemaPlatform::configure(IOService *) {
     startCPUs();
     IOPCIPlatformInitialize();      // before any PCI nub exists
     publishNamespace();
+    startEvents();
     return true;
 }
 const char *AnathemaPlatform::deleteList(void) { return "()"; }
@@ -308,6 +312,7 @@ static void walk(AnathemaPlatform *platform, ACPI_HANDLE parent, IORegistryEntry
         IOACPIPlatformDevice *nub = makeNub(platform, child);
         if (!nub) continue;
         nub->attachToParent(parentEntry, gIOACPIPlane);
+        AnathemaPlatform::prepareEvents(child, nub);
         // also in the device tree plane, as Apple's ACPI platform does (with \_SB left out, so PCI0@0 sits under the
         // root): IOPCIFamily hangs the PCI devices under the root bridge's node in that plane, and without a parent
         // there no IODeviceTree path resolves. diskarbitrationd builds every disk's bus path that way and refused
@@ -363,6 +368,7 @@ IOReturn AnathemaPlatform::resolvePCIInterrupt(IOService *provider, UInt32 devic
             ACPI_BUFFER crs = { ACPI_ALLOCATE_BUFFER, NULL };
             if (ACPI_FAILURE(AcpiGetHandle((ACPI_HANDLE)root->getDeviceHandle(), e->Source, &link)) ||
                 ACPI_FAILURE(AcpiGetCurrentResources(link, &crs))) break;
+            anacpiUsesLink(link);
             ACPI_RESOURCE *r = (ACPI_RESOURCE *)crs.Pointer;
             gsi = 0xffffffff;
             if (r->Type == ACPI_RESOURCE_TYPE_IRQ && r->Data.Irq.InterruptCount) {
@@ -407,6 +413,8 @@ IOReturn AnathemaPlatform::callPlatformFunction(const OSSymbol *name, bool wait,
         out[2] = vector | 0x4000;
         return kIOReturnSuccess;
     }
+    // the root domain asks before its first sleep; an error keeps the machine awake
+    if (name->isEqualTo("IOPMSetSleepSupported")) return anacpiCanSleep() ? kIOReturnSuccess : kIOReturnNotReady;
     return super::callPlatformFunction(name, wait, p1, p2, p3, p4);
 }
 
@@ -442,21 +450,35 @@ IOReturn AnathemaPlatform::validateObject(IOACPIPlatformDevice *device, const OS
     return validateObject(device, name->getCStringNoCopy());
 }
 
+// `elements` is the storage for packages (OSArray), of which `left` remain. A _DSM's last argument is one, mostly empty.
+static bool fromOS(OSObject *param, ACPI_OBJECT *o, ACPI_OBJECT *&elements, unsigned &left) {
+    if (OSNumber *n = OSDynamicCast(OSNumber, param)) {
+        o->Type = ACPI_TYPE_INTEGER; o->Integer.Value = n->unsigned64BitValue();
+    } else if (OSString *s = OSDynamicCast(OSString, param)) {
+        o->Type = ACPI_TYPE_STRING; o->String.Length = s->getLength(); o->String.Pointer = (char *)s->getCStringNoCopy();
+    } else if (OSData *d = OSDynamicCast(OSData, param)) {
+        o->Type = ACPI_TYPE_BUFFER; o->Buffer.Length = d->getLength(); o->Buffer.Pointer = (UINT8 *)d->getBytesNoCopy();
+    } else if (OSArray *a = OSDynamicCast(OSArray, param)) {
+        unsigned count = a->getCount();
+        if (count > left) return false;
+        o->Type = ACPI_TYPE_PACKAGE; o->Package.Count = count; o->Package.Elements = elements;
+        ACPI_OBJECT *mine = elements;
+        elements += count; left -= count;
+        for (unsigned i = 0; i < count; i++)
+            if (!fromOS(a->getObject(i), &mine[i], elements, left)) return false;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 IOReturn AnathemaPlatform::evaluateObject(IOACPIPlatformDevice *device, const char *name, OSObject **result,
                                           OSObject *params[], IOItemCount nparams, IOOptionBits) {
-    ACPI_OBJECT in[7];
+    ACPI_OBJECT in[7], elements[16], *next = elements;
+    unsigned left = 16;
     if (nparams > 7) return kIOReturnBadArgument;
-    for (IOItemCount i = 0; i < nparams; i++) {
-        if (OSNumber *n = OSDynamicCast(OSNumber, params[i])) {
-            in[i].Type = ACPI_TYPE_INTEGER; in[i].Integer.Value = n->unsigned64BitValue();
-        } else if (OSString *s = OSDynamicCast(OSString, params[i])) {
-            in[i].Type = ACPI_TYPE_STRING; in[i].String.Length = s->getLength(); in[i].String.Pointer = (char *)s->getCStringNoCopy();
-        } else if (OSData *d = OSDynamicCast(OSData, params[i])) {
-            in[i].Type = ACPI_TYPE_BUFFER; in[i].Buffer.Length = d->getLength(); in[i].Buffer.Pointer = (UINT8 *)d->getBytesNoCopy();
-        } else {
-            return kIOReturnBadArgument;
-        }
-    }
+    for (IOItemCount i = 0; i < nparams; i++)
+        if (!fromOS(params[i], &in[i], next, left)) return kIOReturnBadArgument;
     ACPI_OBJECT_LIST args = { nparams, in };
     ACPI_BUFFER out = { ACPI_ALLOCATE_BUFFER, NULL };
     ACPI_STATUS s = AcpiEvaluateObject((ACPI_HANDLE)device->getDeviceHandle(), (char *)name, &args, &out);
@@ -568,7 +590,6 @@ IOReturn AnathemaPlatform::getDevicePowerState(IOACPIPlatformDevice *device, UIn
     *state = device->evaluateInteger("_PSC", &v) == kIOReturnSuccess ? v : 0;
     return kIOReturnSuccess;
 }
-IOReturn AnathemaPlatform::setDeviceWakeEnable(IOACPIPlatformDevice *, bool) { return kIOReturnUnsupported; }
 
 int AnathemaPlatform::haltRestart(unsigned int type) {
     if (type == kPERestartCPU) {
@@ -632,3 +653,39 @@ void AnathemaPlatform::setGMTTimeOfDay(long secs) {
     for (int i = 0; i < 6; i++) cmosWrite(regs[i], v[i]);
     cmosWrite(0x0b, b | 0x02);      // 24 hour from now on
 }
+
+long anacpiSeconds(long year, unsigned month, unsigned day, unsigned hour, unsigned minute, unsigned second) {
+    return daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+// The alarm compares the time of day, and the day of the month where the FADT names a register for it: without one it
+// holds less than a day, with one less than 28 days (then the day of the month is unambiguous).
+bool anacpiSetAlarm(long at, long now, uint8_t dayRegister, uint8_t monthRegister) {
+    if (at <= now || at - now >= (dayRegister ? 28 : 1) * 86400L - 60) return false;
+    long rest = at % 86400, era, z = at / 86400 + 719468;
+    era = z / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    uint8_t b = cmos(0x0b);
+    uint8_t v[5] = { (uint8_t)(rest % 60), (uint8_t)(rest / 60 % 60), (uint8_t)(rest / 3600),
+                     (uint8_t)(doy - (153 * mp + 2) / 5 + 1), (uint8_t)(mp + (mp < 10 ? 3 : -9)) };
+    bool pm = false;
+    if (!(b & 2)) { pm = v[2] >= 12; v[2] = v[2] % 12 ? v[2] % 12 : 12; }      // a 12 hour clock
+    if (!(b & 4)) for (int i = 0; i < 5; i++) v[i] = ((v[i] / 10) << 4) | (v[i] % 10);
+    if (pm) v[2] |= 0x80;
+    cmosWrite(0x0b, b & ~0x20);
+    cmos(0x0c);                         // reading it drops an old alarm
+    cmosWrite(1, v[0]); cmosWrite(3, v[1]); cmosWrite(5, v[2]);
+    if (dayRegister) cmosWrite(dayRegister, v[3]);
+    if (monthRegister) cmosWrite(monthRegister, v[4]);
+    cmosWrite(0x0b, (b & ~0x50) | 0x20);
+    return true;
+}
+bool anacpiClearAlarm(void) {
+    cmosWrite(0x0b, cmos(0x0b) & ~0x20);
+    return cmos(0x0c) & 0x20;
+}
+
+// The firmware's S3 resume may leave the old interrupt controllers open; interrupts come through the I/O APIC only.
+void anacpiMaskPIC(void) { out8(0x21, 0xff); out8(0xa1, 0xff); }
