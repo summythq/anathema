@@ -77,11 +77,19 @@ jobs:
           set -euo pipefail
           version=${GITHUB_REF_NAME//\//-}
           mkdir stage release
+          # what has to go with binary copies, in the order `anathema-core licenses` prints it
+          {
+            cat THIRD_PARTY.md
+            printf '\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n'
+            cat tools/m27/kext/AnathemaACPIPlatform/acpica/LICENSE.BSD-3-Clause
+            echo
+            cat THIRD_PARTY_CRATES.txt
+          } > THIRD_PARTY.txt
           stage() { # platform, artifact, files...
             local dir="stage/anathema-$version-$1" from="in/$2" f
             shift 2
             mkdir "$dir"
-            cp LICENSE "$dir/"
+            cp LICENSE THIRD_PARTY.txt "$dir/"
             # artifacts drop the executable bit, so set it again
             for f in "$@"; do install -m 755 "$from/$f" "$dir/$f"; done
           }
