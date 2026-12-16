@@ -62,7 +62,7 @@ impl Daemon {
         Ok((sha, dst))
     }
 
-    /// One m27aot run (the interface in docs/design/reverse-rosetta.md). `name` is the file's name
+    /// One m27aot run (the interface in docs/design/arm64-app-translation.md). `name` is the file's name
     /// in the app: the input here is named by hash, which would make a poor signing identifier.
     fn translate(&self, input: &Path, output: &Path, name: &str) -> Result<()> {
         let tmp = output.with_extension("part");

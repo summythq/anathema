@@ -147,7 +147,7 @@ jobs:
       - run: cargo test -p anathema-kc
       - run: cargo test -p anathema-xboot
       - run: cargo test -p anathema-test
-      # reverse rosetta daemon: unix only (it runs on the guest)
+      # arm64 app translation daemon: unix only (it runs on the guest)
       - run: cargo test -p anathema-translate
         if: runner.os != 'Windows'
       - run: cargo test -p anathema-setup --lib --test kernel_files

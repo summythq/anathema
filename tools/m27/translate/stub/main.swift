@@ -1,6 +1,6 @@
 // Stand-in for an app's main executable while anathema-translated gets the app ready.
 // Asks the daemon over its socket, shows progress if the answer isn't ready yet, then execs
-// the translation with the original arguments. See docs/design/reverse-rosetta.md.
+// the translation with the original arguments. See docs/design/arm64-app-translation.md.
 
 import AppKit
 import Darwin

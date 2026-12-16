@@ -1,5 +1,5 @@
 #!/bin/sh
-# reverse rosetta guest test (root, test VM with a logged-in desktop): translate every app in Apps/ inside the
+# arm64 app translation guest test (root, test VM with a logged-in desktop): translate every app in Apps/ inside the
 # guest with anathema-translated + m27aot, install them, launch each in the session and watch it.
 # usage: sh guest-test.sh [APPNAME]   (expects m27aot, rt/, anathema-translated and Apps/ beside it; default RRTest, then Maccy). Output: /var/tmp/rr-result.txt
 c() { echo "rr: $*"; }
