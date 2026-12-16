@@ -152,7 +152,7 @@ fn daemon_translates_and_leaves_the_app_alone() {
     assert_eq!(std::fs::read(&exe).unwrap(), before);
     assert!(std::fs::read_dir(root.join("state/staging")).unwrap().count() > 0);
     let args = std::fs::read_to_string(root.join("m27aot.args")).unwrap();
-    assert!(args.contains("--backend cranelift") && args.contains("--ident demo"), "{args}");
+    assert!(args.contains("--backend cranelift") && args.contains("--ident demo") && args.contains("--name demo"), "{args}");
     // a translator that fails is reported, and a new translator gets a new try
     std::fs::write(&fake, b"#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
     d.process(&app).unwrap();
