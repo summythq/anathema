@@ -243,6 +243,7 @@ internal sealed partial class InstallerWindow
             "No sound on real hardware","Spotlight has no search window and say is silent","Apple Account services do not work"];
         await S("01-welcome");
         _ = ShowLimits(); await S("01-welcome-limitations-dialog");
+        CloseSnapshotDialog(); dialogOpen = false; _ = ShowLicenses(); await S("01-welcome-licenses-dialog");
         ResetMock(); Mock.Missing = true; ShowWelcome(); await S("01-welcome-core-missing");
         ResetMock(); ShowWelcome(); offer = new("installer-v9.9.9","9.9.9","",[]); updateState = UpdateState.Available; RefreshBanner();
         await S("01-welcome-update-banner");

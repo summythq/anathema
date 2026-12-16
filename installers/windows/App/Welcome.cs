@@ -47,6 +47,7 @@ internal sealed partial class InstallerWindow
         var more=Stack(16,true);
         more.Children.Add(Linked(Texts.KnownLimitations,()=>_ = ShowLimits(),out _));
         more.Children.Add(Linked(Texts.ProjectFaq,()=>Open(Repository+"/blob/main/FAQ.md"),out _));
+        more.Children.Add(Linked(Texts.LicensesTitle,()=>_ = ShowLicenses(),out _));
         body.Children.Add(more);
         FooterLink(Texts.UsbDrives,()=>ShowPicker(true));
         var begin = ActionButton(Texts.Begin,ShowCheck,Kind.Primary);

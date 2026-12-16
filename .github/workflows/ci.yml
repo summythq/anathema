@@ -134,6 +134,10 @@ jobs:
           dotnet-version: "10.0.x"
       - run: dotnet build Tests/Checks.csproj -c Release -o Tests/out
       - run: dotnet Tests/out/Checks.dll
+      # Compile the app itself (XAML, embedded license texts). The helper and bundle are placeholders: nothing runs.
+      - run: |
+          New-Item -ItemType File App\anathema-bridge.exe, App\anathema-beta1-linux-x86_64.tar.gz | Out-Null
+          dotnet build App\Anathema.csproj -c Release
 
   beta1-logger:
     name: Beta1 diagnostic image

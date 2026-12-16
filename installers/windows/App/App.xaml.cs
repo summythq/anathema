@@ -68,6 +68,7 @@ public partial class App : Application
                 var entry = new FileInfo(Path.Combine(AppContext.BaseDirectory,file));
                 if (!entry.Exists || entry.Length == 0) throw new InvalidDataException("Missing resource " + file);
             }
+            _ = Licenses.Text();
             var installer = new InstallerWindow(new AppOptions(),false);
             window = installer;
             await installer.TestWelcome(wsl);
