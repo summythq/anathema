@@ -45,6 +45,8 @@ on 27.3 they are **untested on real hardware**):
 
 Known issues:
 
+- Security: nothing is sandboxed. Extensions under `/System` (root-writable on Anathema, not a protected volume)
+  skip the sandbox-container check (fix273pk). App extensions from anywhere else are still refused, so they do not work.
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If
   your keyboard is ISO or JIS, some keys may be swapped.
 - The menu bar is not there yet (MenuBarAgent work is separate).
