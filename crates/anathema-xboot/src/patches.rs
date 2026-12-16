@@ -555,6 +555,16 @@ pub const VM_LOCK_PANIC_PATCHES: &[Patch] = &[Patch {
     why: "lock_panic_timeout: 0xf000000 << 6 tsc ticks under a hypervisor, the kernel's own vm value (xmark hides the hypervisor bit)",
 }];
 
+/// The patches only a VM gets: `hypervisor` is CPUID.1:ECX bit 31, as the loader reads it before xmark hides it.
+/// Real hardware gets none of them.
+pub fn vm_patches(hypervisor: bool) -> &'static [Patch] {
+    if hypervisor {
+        VM_LOCK_PANIC_PATCHES
+    } else {
+        &[]
+    }
+}
+
 // \anathema\xpat-wc: the "fix PAT" value above is Linux's PAT layout (PA1/PA5 WC, PA6 UC-), but xnu's pat_init sets
 // PA6 to WC and its pmap maps VM_WIMG_WCOMB pages (PAT+PCD) through entry 6, so with it every write-combined mapping,
 // the framebuffer first of all, is uncached. Byte 10 of both replacements is PA6 (edx imm32 byte 2).

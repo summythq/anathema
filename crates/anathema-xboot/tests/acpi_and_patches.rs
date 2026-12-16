@@ -8,7 +8,7 @@ use anathema_xboot::patches::{
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
-    LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
+    vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -205,6 +205,29 @@ fn vm_lock_panic_timeout_is_the_kernels_own_vm_value() {
         assert_eq!(apply_patch_in_buf(&mut word, p.va, p), PatchOutcome::SkippedBytesDiffer, "{other:#x}");
         assert_eq!(u64::from_le_bytes(word), other);
     }
+}
+
+#[test]
+fn lock_panic_timeout_patch_only_under_a_hypervisor() {
+    let at_site = |l: &[Patch]| l.iter().any(|p| p.va == KBASE + LOCK_PANIC_TIMEOUT_PA);
+    // real hardware: nothing from the vm list, so the kernel keeps its bare-metal value
+    assert!(vm_patches(false).is_empty());
+    assert!(!at_site(vm_patches(false)));
+    let mut word = LOCK_PANIC_TIMEOUT.to_le_bytes();
+    for p in vm_patches(false) {
+        apply_patch_in_buf(&mut word, KBASE + LOCK_PANIC_TIMEOUT_PA, p);
+    }
+    assert_eq!(u64::from_le_bytes(word), LOCK_PANIC_TIMEOUT);
+    // under a hypervisor: the lock_panic_timeout patch, and it scales the word
+    assert!(at_site(vm_patches(true)));
+    // a const has no fixed address, so compare what the list holds
+    let on: Vec<_> = vm_patches(true).iter().map(|p| (p.va, p.expect, p.replace)).collect();
+    let want: Vec<_> = VM_LOCK_PANIC_PATCHES.iter().map(|p| (p.va, p.expect, p.replace)).collect();
+    assert_eq!(on, want);
+    for p in vm_patches(true) {
+        assert_eq!(apply_patch_in_buf(&mut word, KBASE + LOCK_PANIC_TIMEOUT_PA, p), PatchOutcome::Applied);
+    }
+    assert_eq!(u64::from_le_bytes(word), LOCK_PANIC_TIMEOUT << 6);
 }
 
 #[test]
