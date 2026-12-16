@@ -105,6 +105,28 @@ fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// The volume's tree from the host tree. Never a time read off the host, with or without --deterministic.
+fn host_tree(tree: &Path, manifest: &str) -> Result<(apfs_tree_write::Tree, apfs_tree::LoadStats)> {
+    apfs_tree::load_pinned(tree, &apfs_tree::parse_manifest(manifest)?, Some(BUILD_TIME_NS))
+}
+
+/// The volume's identifiers and times: derived from the account and build, or the fixed test ones.
+fn volume_opts(account_stamp: &str, deterministic: bool, size: u64) -> apfs_tree_write::Opts {
+    let id = |what: &str, test: [u8; 16]| if deterministic { test } else { derived_uuid(account_stamp, what) };
+    apfs_tree_write::Opts {
+        size: Some(size),
+        vol_uuid: id("volume", TEST_VOL_UUID),
+        nx_uuid: id("container", TEST_NX_UUID),
+        volname: "M27".into(),
+        case_sensitive: false,
+        role: 0,
+        // every Mac has one; without it init_featureflags aborts at boot
+        preboot: Some(id("preboot", TEST_PREBOOT_UUID)),
+        gpt: false,
+        time: Some(BUILD_TIME_NS),
+    }
+}
+
 pub fn run(a: &Args) -> Result<()> {
     if !cfg!(unix) && (a.opt("store") == Some("tree") || a.opt("image-from") == Some("tree")) {
         return fail("platform", "a tree store and an image from a tree need symbolic links and Unix file modes", "leave --store and --image-from at their defaults");
@@ -250,7 +272,6 @@ pub fn run(a: &Args) -> Result<()> {
     // nothing from the clock or the random generator goes into the image, so the same inputs, account and OUT
     // directory give the same bytes; --deterministic (tests) also takes the account out of the identifiers
     let deterministic = a.flag("deterministic");
-    let id = |what: &str, test: [u8; 16]| if deterministic { test } else { derived_uuid(&account_stamp, what) };
     let fixed = anathema_rootapply::Fixed {
         uuid: Some(if deterministic { TEST_USER_UUID.into() } else { apfs_tree_write::fmt_uuid(&derived_uuid(&account_stamp, "user")).to_uppercase() }),
         now: Some(BUILD_TIME_NS as f64 / 1e9),
@@ -307,8 +328,7 @@ pub fn run(a: &Args) -> Result<()> {
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
             t
         } else {
-            let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-            let (t, stats) = apfs_tree::load_pinned(&tree, &m, Some(BUILD_TIME_NS))?;
+            let (t, stats) = host_tree(&tree, &std::fs::read_to_string(&manifest)?)?;
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
@@ -316,19 +336,8 @@ pub fn run(a: &Args) -> Result<()> {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(&t),
         };
-        let vol_uuid = id("volume", TEST_VOL_UUID);
-        let opts = apfs_tree_write::Opts {
-            size: Some(size),
-            vol_uuid,
-            nx_uuid: id("container", TEST_NX_UUID),
-            volname: "M27".into(),
-            case_sensitive: false,
-            role: 0,
-            // every Mac has one; without it init_featureflags aborts at boot
-            preboot: Some(id("preboot", TEST_PREBOOT_UUID)),
-            gpt: false,
-            time: Some(BUILD_TIME_NS),
-        };
+        let opts = volume_opts(&account_stamp, deterministic, size);
+        let vol_uuid = opts.vol_uuid;
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;
         if size + STICK_OVERHEAD > SMALLEST_STICK {
@@ -416,5 +425,27 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
         println!("estimate {est} blocks, used {} blocks, container {} blocks", r.used_blocks, size / 4096);
         assert!(r.used_blocks * 4096 < size - HEADROOM / 2);
+    }
+
+    /// A default build (no --deterministic): the host tree written twice gives the same bytes, though its files were
+    /// made and read at different times.
+    #[test]
+    fn a_default_build_writes_the_host_tree_the_same_twice() {
+        let d = std::env::temp_dir().join(format!("anathema-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("tree/usr/bin")).unwrap();
+        std::fs::write(d.join("tree/usr/bin/made-by-the-build"), b"x").unwrap();
+        let write = |img: &str| {
+            let (t, _) = host_tree(&d.join("tree"), "").unwrap();
+            apfs_tree_write::write(&t, &d.join(img), &volume_opts("account", false, container_size(&t))).unwrap();
+            std::fs::read(d.join(img)).unwrap()
+        };
+        let first = write("first.img");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
+        std::fs::File::options().write(true).open(d.join("tree/usr/bin/made-by-the-build")).unwrap()
+            .set_times(std::fs::FileTimes::new().set_accessed(later).set_modified(later)).unwrap();
+        let second = write("second.img");
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(first == second, "two default writes differ");
     }
 }
