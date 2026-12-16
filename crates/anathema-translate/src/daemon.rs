@@ -7,6 +7,8 @@
 use crate::install;
 use crate::manifest::{storable, Entry, Manifest, State};
 use crate::scan::{self, Item, Phase};
+#[cfg(unix)]
+use crate::seal;
 use anathema_media::hash;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -182,6 +184,13 @@ impl Daemon {
             return Ok(());
         }
         anyhow::ensure!(install::fingerprint(app)? == before, "{} changed while it was being translated", app.display());
+        // sealed in the clone, so the app is never in place without its seal
+        let clone = &clone.canonicalize()?;
+        let changed: Vec<PathBuf> = ready.iter().map(|i| i.path.clone()).collect();
+        if let Err(e) = seal::reseal(clone, &changed) {
+            // the app still starts, only what checks the seal (login items) does not work
+            eprintln!("{}: bundle not resealed: {e}", app.display());
+        }
         let main = scan::main_executable(clone).context("no main executable")?;
         let installed = file_sha(&main)?;
         install::swap(clone, app).with_context(|| format!("install {}", app.display()))?;

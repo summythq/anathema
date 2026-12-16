@@ -130,7 +130,7 @@ The UI says "getting <App> ready for this Mac", never "translating arm64 to x86_
 
 **Progress.** `status.json` lists each app with a name, a state (`waiting`, `working`, `ready`, `failed`, `undone`), files done and total, and bytes used. The screen polls it every half second while anything is working. A working row reads "Getting <App> ready for this Mac" with a determinate bar (files done of total, from the queue the daemon already builds). A finished one says "Ready" and offers "Undo". A failed one says "<App> could not be made ready. It was left as it was." with "Try again" and the report button. Turning the switch off stops new work. It does not undo apps already done.
 
-**Where it stands.** `anathema-translated --install` installs in place with an atomic exchange and `--undo` restores the original. Not built yet: the request and status files, the switch, the screen, the trust check for downloaded apps (until then they are left untouched, so most apps from a browser are not translated) and the bundle seal.
+**Where it stands.** `anathema-translated --install` installs in place with an atomic exchange and `--undo` restores the original. The daemon also reseals the bundles it changed (`seal.rs`), in the clone before the exchange. A bundle whose main program has an Intel slice keeps its developer's signature and is not resealed. Not built yet: the request and status files, the switch, the screen, and the trust check for downloaded apps (until then they are left untouched, so most apps from a browser are not translated).
 
 ## AOT, JIT or hybrid
 

@@ -228,3 +228,44 @@ fn installs_in_place_and_undoes() {
     assert!(d.undo(&app).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Apple's own codesign judges the seal: an app with a framework and a helper tool whose code
+/// was replaced by freshly signed files, as installing a translation does.
+#[cfg(target_os = "macos")]
+#[test]
+fn reseals_so_that_codesign_accepts_it() {
+    use std::process::Command;
+    let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).output().unwrap();
+    let root = tmp("seal");
+    let app = root.join("Demo.app");
+    let plist = |exe: &str, id: &str| {
+        format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>{exe}</string><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>")
+    };
+    put(&app, "Contents/Info.plist", plist("demo", "test.demo").as_bytes());
+    let fw = app.join("Contents/Frameworks/Kit.framework");
+    put(&fw, "Versions/A/Resources/Info.plist", plist("Kit", "test.kit").as_bytes());
+    std::os::unix::fs::symlink("A", fw.join("Versions/Current")).unwrap();
+    std::os::unix::fs::symlink("Versions/Current/Kit", fw.join("Kit")).unwrap();
+    put(&app, "Contents/Resources/a <b> & c.txt", b"data");
+    let src = put(&root, "m.c", b"int main(void){return 0;}\n");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    let binaries = ["Contents/MacOS/demo", "Contents/MacOS/tool", "Contents/Frameworks/Kit.framework/Versions/A/Kit"];
+    let changed: Vec<PathBuf> = binaries.iter().map(|b| app.join(b)).collect();
+    for b in &changed {
+        let out = b.to_str().unwrap();
+        assert!(run("cc", &["-arch", "x86_64", "-o", out, src.to_str().unwrap()]).status.success());
+        // signed on its own, the way m27aot leaves it
+        let alone = root.join("alone");
+        std::fs::copy(b, &alone).unwrap();
+        assert!(run("codesign", &["-f", "-s", "-", "-i", "test.alone", alone.to_str().unwrap()]).status.success());
+        std::fs::copy(&alone, b).unwrap();
+    }
+    let verify = || run("codesign", &["--verify", "--deep", "--strict", app.to_str().unwrap()]);
+    assert!(!verify().status.success());
+    anathema_translate::seal::reseal(&app, &changed).unwrap();
+    let out = verify();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(app.join("Contents/Resources/a <b> & c.txt"), b"tampered").unwrap();
+    assert!(!verify().status.success());
+    std::fs::remove_dir_all(root).unwrap();
+}
