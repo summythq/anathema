@@ -717,6 +717,39 @@ impl Geo {
 
 // ---------------------------------------------------------------- data copy
 
+/// File data on its way out. Blocks are allocated one after another, within a file and from one file to the next,
+/// so runs of them go out as one write instead of one per block.
+struct Coalesce {
+    /// block address of the first byte of `buf`
+    at: u64,
+    buf: Vec<u8>,
+}
+
+impl Coalesce {
+    const BYTES: usize = 1 << 20;
+
+    fn new() -> Coalesce {
+        Coalesce { at: 0, buf: Vec::with_capacity(Self::BYTES) }
+    }
+
+    fn block(&mut self, out: &Out, addr: u64, blk: &[u8]) -> Result<()> {
+        if self.buf.len() + blk.len() > Self::BYTES || self.at + self.buf.len() as u64 / BSU != addr {
+            self.flush(out)?;
+            self.at = addr;
+        }
+        self.buf.extend_from_slice(blk);
+        Ok(())
+    }
+
+    fn flush(&mut self, out: &Out) -> Result<()> {
+        if !self.buf.is_empty() {
+            out.block(self.at, &self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
 struct Extent {
     logical: u64,
     bytes: u64,
@@ -736,9 +769,42 @@ impl Stream {
     }
 }
 
+/// Files up to this size are read ahead of the writer.
+const AHEAD_MAX: u64 = 1 << 20;
+/// Files opened and read at once.
+const READERS: usize = 8;
+/// A batch of read-ahead files is closed at this many files or bytes.
+const BATCH_FILES: usize = 256;
+const BATCH_BYTES: u64 = 16 << 20;
+
+/// Reads `files` (path, expected size) on several threads and sends their contents to `tx` in the order given.
+/// Stops early when the receiver is gone.
+fn read_ahead(files: &[(&std::path::Path, u64)], tx: std::sync::mpsc::SyncSender<Vec<std::io::Result<Vec<u8>>>>) {
+    let mut rest = files;
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let n = rest.iter().take(BATCH_FILES).take_while(|f| {
+            let fits = bytes < BATCH_BYTES;
+            bytes += f.1;
+            fits
+        });
+        let (batch, later) = rest.split_at(n.count().max(1));
+        rest = later;
+        let per_thread = batch.len().div_ceil(READERS);
+        let read: Vec<std::io::Result<Vec<u8>>> = std::thread::scope(|s| {
+            let handles: Vec<_> = batch.chunks(per_thread).map(|c| s.spawn(move || c.iter().map(|f| std::fs::read(f.0)).collect::<Vec<_>>())).collect();
+            // a reader that panicked leaves the batch short, which the writer reports
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        });
+        if tx.send(read).is_err() {
+            return;
+        }
+    }
+}
+
 /// Copies `size` bytes into freshly allocated blocks; zero runs of at least
 /// HOLE_MIN_BLOCKS blocks become holes when `holes` is set.
-fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, holes: bool, phys: &mut Vec<(u64, u64)>) -> Result<Stream> {
+fn copy_stream(out: &Out, pending: &mut Coalesce, alloc: &mut Alloc, src: &mut dyn Read, size: u64, holes: bool, phys: &mut Vec<(u64, u64)>) -> Result<Stream> {
     let mut st = Stream { size, extents: vec![], sparse: 0 };
     if size == 0 {
         return Ok(st);
@@ -789,12 +855,12 @@ fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, hole
                     flush(&mut st, phys, (true, zero_buf_start, zero_pending, 0));
                 } else {
                     for z in 0..zero_pending {
-                        data_block(out, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
+                        data_block(out, pending, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
                     }
                 }
                 zero_pending = 0;
             }
-            data_block(out, alloc, &mut run, &mut st, phys, lb, blk, &flush)?;
+            data_block(out, pending, alloc, &mut run, &mut st, phys, lb, blk, &flush)?;
         }
         done_blocks += nb;
     }
@@ -806,7 +872,7 @@ fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, hole
             flush(&mut st, phys, (true, zero_buf_start, zero_pending, 0));
         } else {
             for z in 0..zero_pending {
-                data_block(out, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
+                data_block(out, pending, alloc, &mut run, &mut st, phys, zero_buf_start + z, &zero_block, &flush)?;
             }
         }
     }
@@ -819,6 +885,7 @@ fn copy_stream(out: &Out, alloc: &mut Alloc, src: &mut dyn Read, size: u64, hole
 #[allow(clippy::too_many_arguments)]
 fn data_block(
     out: &Out,
+    pending: &mut Coalesce,
     alloc: &mut Alloc,
     run: &mut Option<(bool, u64, u64, u64)>,
     st: &mut Stream,
@@ -828,7 +895,7 @@ fn data_block(
     flush: &dyn Fn(&mut Stream, &mut Vec<(u64, u64)>, (bool, u64, u64, u64)),
 ) -> Result<()> {
     let p = alloc.take(1)?;
-    out.block(p, blk)?;
+    pending.block(out, p, blk)?;
     match run {
         Some((false, start, n, ps)) if *ps + *n == p && *start + *n == lb => *n += 1,
         _ => {
@@ -977,43 +1044,66 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
     let mut rep = Report::default();
     let t0 = std::time::Instant::now();
     let mut last = std::time::Instant::now();
-    for i in 0..ni {
-        let ino = &tree.inodes[i];
-        if matches!(ino.kind, Kind::File) && ino.size > 0 {
-            let mut p = Vec::new();
-            let st = match &ino.data {
-                Data::Path(path) => {
-                    let mut fh = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-                    let len = fh.metadata()?.len();
-                    ensure!(len == ino.size, "{}: size changed ({} != {})", path.display(), len, ino.size);
-                    copy_stream(&out, &mut alloc, &mut fh, ino.size, true, &mut p)?
-                }
-                Data::Bytes(b) => {
-                    ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");
-                    copy_stream(&out, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
-                }
-                Data::None => bail!("inode {i}: regular file of {} bytes without data", ino.size),
-            };
-            phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
-            rep.data_bytes += ino.size;
-            rep.sparse_bytes += st.sparse;
-            streams[i] = Some(st);
-        }
-        for (xi, (_, v)) in ino.xattrs.iter().enumerate() {
-            if v.len() > XATTR_MAX_EMBEDDED {
-                let id = next_obj;
-                next_obj += 1;
+    let mut pending = Coalesce::new();
+    // Most files are small, and opening them one at a time is most of this loop: they are read ahead on their own
+    // threads, and written here in the order of the inodes.
+    let small: Vec<(&std::path::Path, u64)> = tree.inodes.iter().filter(|i| matches!(i.kind, Kind::File) && i.size > 0 && i.size <= AHEAD_MAX).filter_map(|i| match &i.data {
+        Data::Path(p) => Some((p.as_path(), i.size)),
+        _ => None,
+    }).collect();
+    std::thread::scope(|s| -> Result<()> {
+        let (tx, ahead) = std::sync::mpsc::sync_channel(2);
+        let small = &small;
+        s.spawn(move || read_ahead(small, tx));
+        let mut ready = std::collections::VecDeque::new();
+        for i in 0..ni {
+            let ino = &tree.inodes[i];
+            if matches!(ino.kind, Kind::File) && ino.size > 0 {
                 let mut p = Vec::new();
-                let st = copy_stream(&out, &mut alloc, &mut &v[..], v.len() as u64, false, &mut p)?;
-                phys.extend(p.into_iter().map(|(a, b)| (a, b, id)));
-                xstreams.insert((i, xi), (id, st));
+                let st = match &ino.data {
+                    Data::Path(path) if ino.size <= AHEAD_MAX => {
+                        if ready.is_empty() {
+                            ready.extend(ahead.recv().context("the file readers stopped")?);
+                        }
+                        let b = ready.pop_front().context("a file reader failed")?.with_context(|| format!("reading {}", path.display()))?;
+                        ensure!(b.len() as u64 == ino.size, "{}: size changed ({} != {})", path.display(), b.len(), ino.size);
+                        copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
+                    }
+                    Data::Path(path) => {
+                        let mut fh = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+                        let len = fh.metadata()?.len();
+                        ensure!(len == ino.size, "{}: size changed ({} != {})", path.display(), len, ino.size);
+                        copy_stream(&out, &mut pending, &mut alloc, &mut fh, ino.size, true, &mut p)?
+                    }
+                    Data::Bytes(b) => {
+                        ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");
+                        copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
+                    }
+                    Data::None => bail!("inode {i}: regular file of {} bytes without data", ino.size),
+                };
+                phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
+                rep.data_bytes += ino.size;
+                rep.sparse_bytes += st.sparse;
+                streams[i] = Some(st);
+            }
+            for (xi, (_, v)) in ino.xattrs.iter().enumerate() {
+                if v.len() > XATTR_MAX_EMBEDDED {
+                    let id = next_obj;
+                    next_obj += 1;
+                    let mut p = Vec::new();
+                    let st = copy_stream(&out, &mut pending, &mut alloc, &mut &v[..], v.len() as u64, false, &mut p)?;
+                    phys.extend(p.into_iter().map(|(a, b)| (a, b, id)));
+                    xstreams.insert((i, xi), (id, st));
+                }
+            }
+            if last.elapsed().as_secs() >= 2 {
+                eprint!("\rdata {:.2} GB  ", rep.data_bytes as f64 / 1e9);
+                last = std::time::Instant::now();
             }
         }
-        if last.elapsed().as_secs() >= 2 {
-            eprint!("\rdata {:.2} GB  ", rep.data_bytes as f64 / 1e9);
-            last = std::time::Instant::now();
-        }
-    }
+        Ok(())
+    })?;
+    pending.flush(&out)?;
     if rep.data_bytes > 1 << 30 {
         eprintln!("\rdata {:.2} GB in {:.0}s", rep.data_bytes as f64 / 1e9, t0.elapsed().as_secs_f64());
     }

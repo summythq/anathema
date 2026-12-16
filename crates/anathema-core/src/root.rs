@@ -407,6 +407,56 @@ fn set_mode(_p: &Path, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Files being linked, thinned or copied into the root at once.
+const PLACERS: usize = 8;
+
+enum Placed {
+    /// in the manifest, counted under this name
+    Kept(Option<&'static str>),
+    /// left out of the root, counted under this name
+    Left(&'static str),
+    /// neither
+    Nothing,
+}
+
+/// Puts one entry into the tree. Folders are already there.
+fn place(tree: &Path, rel: &str, e: &Entry, rebuilt: &HashSet<String>) -> Result<Placed> {
+    let dst = tree.join(rel);
+    let stat = match e.kind {
+        'd' => None,
+        'l' => {
+            symlink(&e.target, &dst).with_context(|| format!("linking {}", dst.display()))?;
+            None
+        }
+        'f' => {
+            let head = head_of(&e.src)?;
+            let stat = match slice_of(&head) {
+                // root-apply installs the recompiled ones
+                Slice::ArmOnly => return Ok(Placed::Left(if rebuilt.contains(rel) { "recompiled" } else { "dropped" })),
+                Slice::X86(off, len) => {
+                    let mut data = Vec::new();
+                    open_readable(&e.src)?.read_to_end(&mut data)?;
+                    let (off, len) = (off as usize, len as usize);
+                    let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
+                    fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
+                    "thinned"
+                }
+                Slice::No | Slice::AsIs => {
+                    // a hard link costs no space; fall back where the file system refuses
+                    if fs::hard_link(&e.src, &dst).is_err() {
+                        fs::copy(&e.src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
+                    }
+                    "copied"
+                }
+            };
+            set_mode(&dst, e.mode)?;
+            Some(stat)
+        }
+        _ => return Ok(Placed::Nothing),
+    };
+    Ok(Placed::Kept(stat))
+}
+
 /// Writes the tree under `tree` and its ownership manifest `base`.
 pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Result<()> {
     let mut all = layers(inputs)?;
@@ -422,55 +472,65 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     let mut manifest = std::io::BufWriter::new(fs::File::create(base)?);
     let mut stats: HashMap<&str, u64> = HashMap::new();
     let mut dir_modes = Vec::new();
-    let total = all.len() as u64;
-    let mut prog = ev::Progress::new("files");
-    // BTreeMap order: a folder comes before what is in it
-    for (i, (rel, e)) in all.iter().enumerate() {
-        prog.at(i as u64 + 1, total);
+    // folders first, one by one and in order (BTreeMap order: a folder comes before what is in it)
+    let entries: Vec<(&String, &Entry)> = all.iter().collect();
+    for (rel, e) in &entries {
         let dst = tree.join(rel);
         if let Some(parent) = dst.parent() {
             if !parent.is_dir() {
                 fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
             }
         }
-        match e.kind {
-            'd' => {
-                if !dst.is_dir() {
-                    fs::create_dir(&dst).with_context(|| format!("creating {}", dst.display()))?;
-                }
-                dir_modes.push((dst.clone(), e.mode));
+        if e.kind == 'd' {
+            if !dst.is_dir() {
+                fs::create_dir(&dst).with_context(|| format!("creating {}", dst.display()))?;
             }
-            'l' => symlink(&e.target, &dst).with_context(|| format!("linking {}", dst.display()))?,
-            'f' => {
-                let head = head_of(&e.src)?;
-                match slice_of(&head) {
-                    Slice::ArmOnly => {
-                        *stats.entry(if rebuilt.contains(rel) { "recompiled" } else { "dropped" }).or_default() += 1;
-                        // root-apply installs the recompiled ones
-                        continue;
-                    }
-                    Slice::X86(off, len) => {
-                        let mut data = Vec::new();
-                        open_readable(&e.src)?.read_to_end(&mut data)?;
-                        let (off, len) = (off as usize, len as usize);
-                        let part = data.get(off..off + len).with_context(|| format!("{rel}: bad fat header"))?;
-                        fs::write(&dst, part).with_context(|| format!("writing {}", dst.display()))?;
-                        *stats.entry("thinned").or_default() += 1;
-                    }
-                    Slice::No | Slice::AsIs => {
-                        // a hard link costs no space; fall back where the file system refuses
-                        if fs::hard_link(&e.src, &dst).is_err() {
-                            fs::copy(&e.src, &dst).with_context(|| format!("copying to {}", dst.display()))?;
-                        }
-                        *stats.entry("copied").or_default() += 1;
-                    }
-                }
-                set_mode(&dst, e.mode)?;
-            }
-            _ => continue,
+            dir_modes.push((dst, e.mode));
         }
-        serde_json::to_writer(&mut manifest, &serde_json::json!({"path": format!("/{rel}"), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": 0}))?;
-        manifest.write_all(b"\n")?;
+    }
+
+    // Then everything in them, several at a time: most of this step is one hard link per file, and the file system
+    // takes a few at once. What happened to each entry is collected and applied in order afterwards.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, PLACERS);
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new((0u64, ev::Progress::new("files")));
+    let total = entries.len() as u64;
+    let parts: Vec<Result<Vec<(usize, Placed)>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(rel, e)) = entries.get(i) else { break };
+                        out.push((i, place(tree, rel, e, &rebuilt)?));
+                        let mut d = done.lock().unwrap();
+                        d.0 += 1;
+                        let n = d.0;
+                        d.1.at(n, total);
+                    }
+                    Ok(out)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a thread assembling the root failed")))).collect()
+    });
+    let mut placed = Vec::with_capacity(entries.len());
+    for part in parts {
+        placed.extend(part?);
+    }
+    placed.sort_unstable_by_key(|(i, _)| *i);
+    for (i, what) in placed {
+        let (rel, e) = entries[i];
+        if let Placed::Kept(stat) = what {
+            if let Some(stat) = stat {
+                *stats.entry(stat).or_default() += 1;
+            }
+            serde_json::to_writer(&mut manifest, &serde_json::json!({"path": format!("/{rel}"), "uid": e.uid, "gid": e.gid, "mode": e.mode & 0o7777, "flags": 0}))?;
+            manifest.write_all(b"\n")?;
+        } else if let Placed::Left(stat) = what {
+            *stats.entry(stat).or_default() += 1;
+        }
     }
     // last, so that a read-only folder does not stop its own content
     for (d, mode) in dir_modes.iter().rev() {
