@@ -257,6 +257,9 @@ struct Fx<'a, 'b, 'c> {
     x: [Variable; 32],
     /// N Z C V, each an i8 0/1
     f: [Variable; 4],
+    /// the flags as c->nzcv holds them (N<<3|Z<<2|C<<1|V), kept next to the bits: joins pass this word along
+    /// instead of the bits taken apart after a call and put back together for the next one
+    fw: Variable,
     fl: bool,
     /// registers this unit may write: stored back before calls and exits
     wmask: u64,
@@ -268,8 +271,13 @@ struct Fx<'a, 'b, 'c> {
     labels: HashMap<u64, Block>,
     /// one shared block per unwind key for call sites without a landing pad here
     unwind_blocks: HashMap<u64, Block>,
+    /// the unit's one unwind exit (key as parameter) and its one return: each exit repeats the epilogue
+    unwind_exit: Option<Block>,
+    ret_block: Option<Block>,
     /// the flag values the last FLOAD produced: c->nzcv still holds them while they are current
     fclean: Option<[Value; 4]>,
+    /// the flags were set since c->nzcv was last loaded or stored on this path (a join counts as set)
+    fdirty: bool,
     /// EBB mode (default): register values cached in the current extended block, and which of them are unstored
     ebb: bool,
     cache: [Option<Value>; 32],
@@ -362,6 +370,7 @@ fn lift_once(lf: &mut Lifter, n: &Names<'_>, u: &Unit, fbc: &mut FunctionBuilder
         c: Value::from_u32(0),
         x: [Variable::from_u32(0); 32],
         f: [Variable::from_u32(0); 4],
+        fw: Variable::from_u32(0),
         fl,
         wmask,
         wrote: 0,
@@ -369,7 +378,10 @@ fn lift_once(lf: &mut Lifter, n: &Names<'_>, u: &Unit, fbc: &mut FunctionBuilder
         clean: HashMap::new(),
         labels: HashMap::new(),
         unwind_blocks: HashMap::new(),
+        unwind_exit: None,
+        ret_block: None,
         fclean: None,
+        fdirty: true,
         // SSA variables across the whole unit when it makes no calls (leaf loops stay in registers); with calls
         // the reloads after each call would meet in phis and spill, so registers live in c between extended blocks
         ebb,
@@ -393,6 +405,17 @@ fn lift_once(lf: &mut Lifter, n: &Names<'_>, u: &Unit, fbc: &mut FunctionBuilder
         // an abandoned builder leaves the context half used
         *fbc = FunctionBuilderContext::new();
         return Err(r.unwrap_err());
+    }
+    if let Some(blk) = fx.unwind_exit {
+        fx.b.switch_to_block(blk);
+        let k = fx.b.block_params(blk)[0];
+        let c = fx.c;
+        fx.rt("aot_eh_unwind", &[c, k]);
+        fx.ret();
+    }
+    if let Some(blk) = fx.ret_block {
+        fx.b.switch_to_block(blk);
+        fx.b.ins().return_(&[]);
     }
     fx.b.seal_all_blocks();
     fx.b.finalize(fc);
@@ -595,9 +618,22 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
     }
     fn set_flags(&mut self, nzcv: [Value; 4]) {
         self.touched_flags = true;
+        self.fdirty = true;
         for k in 0..4 {
             self.b.def_var(self.f[k], nzcv[k]);
         }
+        self.repack_fw();
+    }
+    /// fw from the bits (pure: gone again if nothing saves it)
+    fn repack_fw(&mut self) {
+        let vals: Vec<Value> = (0..4).map(|k| self.b.use_var(self.f[k])).collect();
+        let mut acc = vals[3];
+        for k in 0..3 {
+            let v = self.b.ins().ishl_imm(vals[k], (3 - k) as i64);
+            acc = self.b.ins().bor(acc, v);
+        }
+        let acc = self.b.ins().uextend(I64, acc);
+        self.b.def_var(self.fw, acc);
     }
     fn set_flags_imm(&mut self, nzcv: u8) {
         let v: Vec<Value> = (0..4).map(|k| self.iconst(I8, ((nzcv >> (3 - k)) & 1) as i64)).collect();
@@ -641,11 +677,18 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         for k in 0..4 {
             self.b.def_var(self.f[k], v[k]);
         }
+        self.b.def_var(self.fw, f);
         self.fclean = Some(v);
+        self.fdirty = false;
         self.lazy = None;
     }
     fn fsave(&mut self) {
         if !self.fl {
+            return;
+        }
+        // c->nzcv already holds them: nothing set them since it was loaded or stored on this path. (Comparing the
+        // variables with fload's values misses this in blocks not yet sealed, where use_var gives a new parameter.)
+        if !self.fdirty {
             return;
         }
         if let Some(v) = self.fclean {
@@ -653,14 +696,9 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 return;
             }
         }
-        let mut acc = self.iconst(I64, 0);
-        for k in 0..4 {
-            let v = self.b.use_var(self.f[k]);
-            let v = self.b.ins().uextend(I64, v);
-            let v = self.b.ins().ishl_imm(v, (3 - k) as i64);
-            acc = self.b.ins().bor(acc, v);
-        }
-        self.cst(acc, OFF_NZCV);
+        let w = self.b.use_var(self.fw);
+        self.cst(w, OFF_NZCV);
+        self.fdirty = false;
     }
     /// store the written registers whose value c does not already hold
     fn sync(&mut self) {
@@ -710,6 +748,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
     }
     /// a block entered from more than one place, or from nowhere: nothing cached
     fn fresh(&mut self) {
+        self.fdirty = true;
         if self.ebb {
             self.dirty = 0;
             self.cache = [None; 32];
@@ -736,7 +775,15 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         self.lazy = None;
     }
     fn ret(&mut self) {
-        self.b.ins().return_(&[]);
+        let blk = match self.ret_block {
+            Some(b) => b,
+            None => {
+                let b = self.b.create_block();
+                self.ret_block = Some(b);
+                b
+            }
+        };
+        self.b.ins().jump(blk, &[]);
         self.terminated = true;
     }
     fn exit_ret(&mut self) {
@@ -777,10 +824,10 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         } else {
             let away = self.b.create_block();
             self.b.ins().brif(cond, away, &[], next, &[]);
-            let keep = (self.cache, self.vcache);
+            let keep = (self.cache, self.vcache, self.fdirty);
             self.b.switch_to_block(away);
             self.jump_to(t, pc);
-            (self.cache, self.vcache) = keep;
+            (self.cache, self.vcache, self.fdirty) = keep;
         }
         // the fall-through block has this one as its only predecessor: what is cached stays valid
         self.b.switch_to_block(next);
@@ -792,7 +839,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         let key = s.key.wrapping_sub(self.lf.m.base);
         let exc = self.cld(I64, -8);
         let next = self.b.create_block();
-        let keep = (self.cache, self.vcache);
+        let keep = (self.cache, self.vcache, self.fdirty);
         match s.pad {
             Some(lp) if self.lf.p.unit_of.get(&lp) == Some(&self.u.id) => {
                 let cold = self.b.create_block();
@@ -813,6 +860,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             }
             _ => {
                 // every call site with this key shares one block (the C backend's compiler merges them too)
+                // every call site with this key shares one block, which passes the key to the unit's one unwind
+                // exit (each exit repeats the epilogue)
                 match self.unwind_blocks.get(&key) {
                     Some(&blk) => {
                         self.b.ins().brif(exc, blk, &[], next, &[]);
@@ -823,15 +872,24 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                         self.b.ins().brif(exc, blk, &[], next, &[]);
                         self.b.set_cold_block(blk);
                         self.b.switch_to_block(blk);
+                        let exit = match self.unwind_exit {
+                            Some(b) => b,
+                            None => {
+                                let b = self.b.create_block();
+                                self.b.append_block_param(b, I64);
+                                self.b.set_cold_block(b);
+                                self.unwind_exit = Some(b);
+                                b
+                            }
+                        };
                         let k = self.iconst(I64, (key | 1) as i64);
-                        self.rt("aot_eh_unwind", &[self.c, k]);
-                        self.ret();
+                        self.b.ins().jump(exit, &[k.into()]);
                     }
                 }
             }
         }
         self.b.switch_to_block(next);
-        (self.cache, self.vcache) = keep;
+        (self.cache, self.vcache, self.fdirty) = keep;
         self.terminated = false;
         self.lazy = None;
     }
@@ -2122,6 +2180,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         for k in 0..4 {
             self.f[k] = self.b.declare_var(I8);
         }
+        self.fw = self.b.declare_var(I64);
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
         self.b.switch_to_block(entry);
@@ -2132,6 +2191,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         for k in 0..4 {
             self.b.def_var(self.f[k], z);
         }
+        let z = self.iconst(I64, 0);
+        self.b.def_var(self.fw, z);
         self.fload();
         // blocks for every label, entry and in-unit branch target
         let u = self.u;
@@ -2545,7 +2606,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let join = self.b.create_block();
                 self.b.append_block_param(join, I8);
                 let zero = self.iconst(I8, 0);
-                let keep = (self.cache, self.vcache);
+                let keep = (self.cache, self.vcache, self.fdirty);
                 self.b.ins().brif(same, try_, &[], join, &[zero.into()]);
                 self.b.switch_to_block(try_);
                 let f = guest();
@@ -2577,7 +2638,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 self.b.ins().jump(join, &[ok.into()]);
                 self.b.switch_to_block(join);
                 // what try_ loaded does not dominate the join
-                (self.cache, self.vcache) = keep;
+                (self.cache, self.vcache, self.fdirty) = keep;
                 let ok = self.b.block_params(join)[0];
                 let m1 = self.iconst(I64, -1);
                 self.cst(m1, OFF_EXCL_ADDR);
@@ -2808,7 +2869,9 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                     self.reload();
                     let c = self.b.ins().ireduce(I8, r);
                     self.touched_flags = true;
+                    self.fdirty = true;
                     self.b.def_var(self.f[2], c);
+                    self.repack_fw();
                     self.lazy = None;
                 }
                 ExcKind::Brk | ExcKind::Udf => {
@@ -3033,6 +3096,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                     let v = self.b.ins().select(c, cur, i);
                     self.b.def_var(self.f[k], v);
                 }
+                self.fdirty = true;
+                self.repack_fw();
                 let _ = old;
             }
             Fcsel { ftype, rd, rn, rm, cond: cc } => {
