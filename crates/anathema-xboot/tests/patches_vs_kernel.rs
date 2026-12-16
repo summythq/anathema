@@ -371,7 +371,7 @@ fn amd_topology_patches_apply_after_the_static_ones() {
 fn amfi_stub_symbols_are_functions_of_this_kernel() {
     use anathema_xboot::boot_data::AMFI_SYMS as s;
     let Some(img) = kernel_image() else { return };
-    // every function the slot-0x1e8 stub calls starts with the frame prologue (push rbp; mov rbp, rsp)
+    // every function the entitlement queries call starts with the frame prologue (push rbp; mov rbp, rsp)
     for (name, va) in [
         ("kalloc_data", s.kalloc_data),
         ("kfree_data", s.kfree_data),

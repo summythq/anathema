@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin, AmfiSyms, AMFI_SYMS,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin, AmfiSyms,
     write_identity_tables_and_gdt, write_runtime_stub,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -56,25 +56,8 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
     let mut amfi_page = vec![0xffu8; 0x1000];
     write_amfi_standin(&mut amfi_page, amfi_va, None);
     for i in 0..256 {
-        // every slot answers 0 but the boolean entitlement query (0x1c8), which has a deny list
-        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + if i == 0x1c8 / 8 { 0x9c0 } else { 0x800 });
+        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + 0x800);
     }
-    // the deny stub, then one hash per denied key and a zero: the page must hold them all
-    assert_eq!(&amfi_page[0x9c0..0x9c5], &[0x31, 0xc0, 0x48, 0x85, 0xf6]);
-    let table = 0x9c0 + 80;
-    let n = anathema_xboot::boot_data::AMFI_DENIED_ENTITLEMENTS.len();
-    assert!(table + (n + 1) * 8 <= 0x1000);
-    let hashes: Vec<u64> = (0..n).map(|i| rd64(&amfi_page, table + i * 8)).collect();
-    assert_eq!(rd64(&amfi_page, table + n * 8), 0);
-    // FNV-1a 64 of the key, as tools/amfi_deny.s computes it (value from an independent implementation)
-    assert_eq!(anathema_xboot::boot_data::amfi_key_hash(""), 0xcbf2_9ce4_8422_2325);
-    assert_eq!(anathema_xboot::boot_data::amfi_key_hash("a"), 0xaf63_dc4c_8601_ec8c);
-    assert!(hashes.contains(&anathema_xboot::boot_data::amfi_key_hash("com.apple.security.cs.single-jit")));
-    assert!(!hashes.contains(&anathema_xboot::boot_data::amfi_key_hash("com.apple.private.vfs.fsevents-watcher")));
-    let mut uniq = hashes.clone();
-    uniq.sort_unstable();
-    uniq.dedup();
-    assert_eq!(uniq.len(), n, "two denied keys share a hash");
     assert_eq!(&amfi_page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
 
     // Fake EFI system table
@@ -272,56 +255,165 @@ fn hands_the_kernel_only_the_filled_part_of_the_memory_map_buffer() {
     assert!(buf[2 * desc_size..].iter().all(|&b| b == 0xa5));
 }
 
-/// the address a `lea disp32(base)` / `add imm32` at `at` in the slot-0x1e8 stub resolves to
-fn stub_addr(page: &[u8], base: u64, at: usize) -> u64 {
-    base.wrapping_add(i32::from_le_bytes(page[0x810 + at..0x810 + at + 4].try_into().unwrap()) as i64 as u64)
-}
+/// Runs the entitlement queries (tools/amfi_entitlement.c) against a made-up kernel: the addresses the loader fills in
+/// are the functions below.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod entitlements {
+    use super::*;
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
 
-#[test]
-fn amfi_entitlement_stub_is_reencoded_for_the_kernel() {
-    // the addresses the code constant was compiled with (tools/amfi_entitlement.c, macOS 27.2 26B131)
-    const BUILT_WITH: AmfiSyms = AmfiSyms {
-        kalloc_data: 0xffffff8000284860,
-        kfree_data: 0xffffff8000285070,
-        ubc_cs_blob_get: 0xffffff800084a490,
-        os_unserialize_xml: 0xffffff8000998540,
-        safe_meta_cast: 0xffffff8000964170,
-        osdict_metaclass: 0xffffff8001050ef8,
-        osdict_get_object: 0xffffff800096b2b0,
-    };
-    let amfi_va = KBASE + 0x208_1000;
-    let mut built = vec![0u8; 0x1000];
-    let mut p273 = vec![0u8; 0x1000];
-    write_amfi_standin(&mut built, amfi_va, Some(&BUILT_WITH));
-    write_amfi_standin(&mut p273, amfi_va, Some(&AMFI_SYMS));
-    // with the build addresses the constant comes out unchanged
-    assert_eq!(&built[0x810 + 0x49..0x810 + 0x53], &[0x49, 0xbd, 0x60, 0x48, 0x28, 0x00, 0x80, 0xff, 0xff, 0xff]);
-    assert_eq!(&built[0x810 + 0x5a..0x810 + 0x61], &[0x4d, 0x8d, 0x85, 0x30, 0x5c, 0x5c, 0x00]);
-    assert_eq!(&built[0x810 + 0x13c..0x810 + 0x143], &[0x48, 0x81, 0xc5, 0x50, 0x6a, 0x6e, 0x00]);
-    for (s, page) in [(BUILT_WITH, &built), (AMFI_SYMS, &p273)] {
-        assert_eq!(rd64(page, 0x810 + 0x4b), s.kalloc_data);
-        assert_eq!(rd64(page, 0x810 + 0xe8), s.kalloc_data);
-        for (at, want) in [
-            (0x5d, s.ubc_cs_blob_get),
-            (0xf3, s.os_unserialize_xml),
-            (0x108, s.kfree_data),
-            (0x11f, s.safe_meta_cast),
-            (0x126, s.osdict_metaclass),
-            (0x13f, s.osdict_get_object),
-        ] {
-            assert_eq!(stub_addr(page, s.kalloc_data, at), want, "+{at:#x}");
-        }
-        assert_eq!(rd64(page, 0x1a8), amfi_va + 0x9a0);
-        assert_eq!(rd64(page, 0x1e8), amfi_va + 0x810);
-        assert_eq!(rd64(page, 0x1f0), amfi_va + 0x800);
-        assert_eq!(&page[0x9a0..0x9a5], &[0x48, 0x85, 0xf6, 0x74, 0x0a]);
+    static ALLOCATED: AtomicI64 = AtomicI64::new(0);
+    static RETAINED: AtomicI64 = AtomicI64::new(0);
+    static PARSED: AtomicUsize = AtomicUsize::new(0);
+    static METACLASS: u8 = 0;
+
+    extern "sysv64" fn kalloc(size: u64, _flags: u32) -> *mut u8 {
+        ALLOCATED.fetch_add(size as i64, SeqCst);
+        Box::leak(vec![0xaau8; size as usize].into_boxed_slice()).as_mut_ptr()
     }
-    // only the address bytes differ
-    let diff: Vec<usize> = (0..0x1000).filter(|&i| built[i] != p273[i]).collect();
-    let addr_bytes = |i: usize| {
-        let o = i.wrapping_sub(0x810);
-        [0x4b, 0xe8].iter().any(|&a| (a..a + 8).contains(&o))
-            || [0x5d, 0xf3, 0x108, 0x11f, 0x126, 0x13f].iter().any(|&a| (a..a + 4).contains(&o))
-    };
-    assert!(!diff.is_empty() && diff.iter().all(|&i| addr_bytes(i)), "{diff:x?}");
+    extern "sysv64" fn kfree(p: *mut u8, size: u64) {
+        ALLOCATED.fetch_sub(size as i64, SeqCst);
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, size as usize)) });
+    }
+    /// the test's "vnode" is the cs_blob; asks for any slice at the process's offset
+    extern "sysv64" fn cs_blob_get(vnode: *mut c_void, cpu: i32, sub: i32, off: i64) -> *mut c_void {
+        assert_eq!((cpu, sub, off), (-1, -1, 0x4000));
+        vnode
+    }
+    #[repr(C)]
+    struct Object(*const [extern "sysv64" fn(*const c_void); 6]);
+    unsafe impl Sync for Object {}
+    extern "sysv64" fn retain(_: *const c_void) {
+        RETAINED.fetch_add(1, SeqCst);
+    }
+    extern "sysv64" fn release(_: *const c_void) {
+        RETAINED.fetch_sub(1, SeqCst);
+    }
+    extern "sysv64" fn other(_: *const c_void) {
+        panic!("only retain and release are called");
+    }
+    static VTABLE: [extern "sysv64" fn(*const c_void); 6] = [other, other, other, other, retain, release];
+    static DICT: Object = Object(&VTABLE);
+    static VALUE: Object = Object(&VTABLE);
+    extern "sysv64" fn unserialize(xml: *const c_char, size: u64, err: *mut *mut c_void) -> *const Object {
+        assert!(err.is_null());
+        let s = unsafe { CStr::from_ptr(xml) };
+        assert_eq!(s.to_bytes_with_nul().len() as u64, size);
+        assert!(s.to_str().unwrap().ends_with("</plist>"));
+        PARSED.fetch_add(1, SeqCst);
+        RETAINED.fetch_add(1, SeqCst);
+        &DICT
+    }
+    extern "sysv64" fn cast(o: *const c_void, m: *const c_void) -> *const c_void {
+        assert_eq!(m, &METACLASS as *const u8 as *const c_void);
+        o
+    }
+    extern "sysv64" fn get_object(_: *const c_void, _key: *const c_char) -> *const Object {
+        &VALUE
+    }
+
+    const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<!-- <key>commented</key><true/> -->
+	<key>yes</key>
+	<true/>
+	<key>no</key><false/>
+	<key>text</key><string>one</string>
+	<key>list</key><array><string>one</string><string>two</string></array>
+	<key>empty</key><dict/>
+	<key>nested</key><dict><key>inner</key><true/></dict>
+	<key>number</key><integer>1</integer>
+	<key>last</key><true/>
+</dict></plist>"#;
+
+    #[repr(align(16))]
+    struct Proc([u8; 0x600]);
+    /// a process whose file has these entitlements: (proc, what it points to)
+    fn process(xml: Option<&str>) -> (Box<Proc>, Vec<Vec<u8>>) {
+        let mut keep = vec![];
+        let mut csb = vec![0u8; 0x100];
+        if let Some(x) = xml {
+            let mut b = 0xfade_7171u32.to_be_bytes().to_vec();
+            b.extend(((x.len() + 8) as u32).to_be_bytes());
+            b.extend(x.as_bytes());
+            csb[0xc0..0xc8].copy_from_slice(&(b.as_ptr() as u64).to_le_bytes());
+            keep.push(b);
+        }
+        let mut p = Box::new(Proc([0; 0x600]));
+        p.0[0x5d8..0x5e0].copy_from_slice(&(csb.as_ptr() as u64).to_le_bytes());
+        p.0[0x5e0..0x5e8].copy_from_slice(&0x4000u64.to_le_bytes());
+        keep.push(csb);
+        (p, keep)
+    }
+
+    #[test]
+    fn answers_come_from_what_the_program_declares() {
+        extern "C" {
+            fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
+        }
+        let syms = AmfiSyms {
+            kalloc_data: kalloc as *const () as u64,
+            kfree_data: kfree as *const () as u64,
+            ubc_cs_blob_get: cs_blob_get as *const () as u64,
+            os_unserialize_xml: unserialize as *const () as u64,
+            safe_meta_cast: cast as *const () as u64,
+            osdict_metaclass: &METACLASS as *const u8 as u64,
+            osdict_get_object: get_object as *const () as u64,
+        };
+        let page = unsafe {
+            let m = mmap(std::ptr::null_mut(), 0x1000, 7, 0x22, -1, 0); // rwx, private, anonymous
+            assert!(m as isize != -1);
+            std::slice::from_raw_parts_mut(m as *mut u8, 0x1000)
+        };
+        let va = page.as_ptr() as u64;
+        write_amfi_standin(page, va, Some(&syms));
+        let slot = |o: usize| rd64(page, o);
+        let held: extern "sysv64" fn(*const Proc, *const c_char) -> i32 = unsafe { std::mem::transmute(slot(0x1c8)) };
+        let string: extern "sysv64" fn(*const Proc, *const c_char, *const c_char) -> i32 = unsafe { std::mem::transmute(slot(0x1d8)) };
+        let object: extern "sysv64" fn(*const Proc, *const c_char, *mut *const Object) -> i32 = unsafe { std::mem::transmute(slot(0x1e8)) };
+        let c = |s: &str| CString::new(s).unwrap();
+
+        let (p, _keep) = process(Some(XML));
+        let ask = |k: &str| held(&*p, c(k).as_ptr()) == 0;
+        assert!(ask("yes") && ask("last"));
+        for k in ["no", "text", "list", "nested", "inner", "commented", "number", "empty", "ye", "yess", "", "absent"] {
+            assert!(!ask(k), "{k}");
+        }
+        assert_eq!(held(&*p, std::ptr::null()), 1);
+
+        let has = |k: &str, v: &str| string(&*p, c(k).as_ptr(), c(v).as_ptr()) == 0;
+        assert!(has("text", "one") && has("list", "one") && has("list", "two"));
+        assert!(!has("text", "on") && !has("text", "ones") && !has("list", "three") && !has("yes", "true") && !has("absent", "one"));
+
+        let mut out = std::ptr::null();
+        for (k, rc) in [("text", 0), ("number", 0), ("no", 0), ("absent", 1), ("inner", 1)] {
+            assert_eq!(object(&*p, c(k).as_ptr(), &mut out), rc, "{k}");
+            assert_eq!(out, if rc == 0 { &VALUE as *const Object } else { std::ptr::null() });
+        }
+        // one reference per returned value for the caller, the dictionaries and buffers are gone, and keys the
+        // program lacks never reach the parser
+        assert_eq!((RETAINED.load(SeqCst), ALLOCATED.load(SeqCst), PARSED.load(SeqCst)), (3, 0, 3));
+
+        // no entitlements in the signature; no signature; no file (the kernel)
+        let (plain, _keep2) = process(None);
+        assert_eq!(held(&*plain, c("yes").as_ptr()), 1);
+        assert_eq!(object(&*plain, c("yes").as_ptr(), &mut out), 1);
+        let none = Box::new(Proc([0; 0x600]));
+        assert_eq!(held(&*none, c("yes").as_ptr()), 1);
+        assert_eq!(held(std::ptr::null(), c("yes").as_ptr()), 1);
+        // cut off in the middle of a tag, as a damaged blob may be
+        for n in 1..XML.len() {
+            let (cut, _k) = process(Some(&XML[..n]));
+            held(&*cut, c("absent").as_ptr());
+            string(&*cut, c("list").as_ptr(), c("three").as_ptr());
+        }
+
+        // the validation category setter
+        let set: extern "sysv64" fn(u64, *mut u8) -> i32 = unsafe { std::mem::transmute(slot(0x1a8)) };
+        let mut blob = [0u8; 0x100];
+        assert_eq!((set(0, blob.as_mut_ptr()), rd32(&blob, 0xe0)), (0, 1));
+        assert_eq!(slot(0x1f0), va + 0x800);
+    }
 }

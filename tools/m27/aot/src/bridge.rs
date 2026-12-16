@@ -657,10 +657,15 @@ pub fn emit_hinted(hinted: &[(usize, String, Extra)]) -> String {
         if let Some(k) = x.va_list {
             let _ = write!(c, "aot_va va = {{ 48, 304, (void *)c->x[{k}], 0 }}; if (!aot_is_entry((u64)t_{i})) c->x[{k}] = (u64)&va; ");
         }
+        // a constructor or destructor still returns `this` on arm64 (Kind::ReturnsThis), sret hint or not
+        let this = crate::itanium::returns_this(name);
+        if this {
+            let _ = write!(c, "u64 self = c->x[0]; ");
+        }
         if x.sret {
             let _ = write!(c, "if (!aot_is_entry((u64)t_{i})) {{ for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; }} ");
         }
-        let _ = writeln!(c, "aot_call_generic(c, (u64)t_{i}); }}");
+        let _ = writeln!(c, "aot_call_generic(c, (u64)t_{i});{} }}", if this { " if (!CEXC(c)) c->x[0] = self;" } else { "" });
     }
     c
 }
@@ -1011,6 +1016,19 @@ mod sret_tests {
         assert!(!may_sret("___cxa_allocate_exception"));
         assert!(!may_sret("___cxa_throw"));
         assert!(may_sret("_TSUTransformMakeFree"));
+    }
+    #[test]
+    fn hinted_constructor_keeps_this() {
+        // a constructor whose call site looks like it returns a struct in memory: x0 is `this` before the shift and is
+        // put back after the call, as the ReturnsThis bridge does
+        let ctor = "__ZNSt3__16localeC1Ev";
+        let c = emit_hinted(&[(0, ctor.into(), Extra { sret: true, va_list: None })]);
+        let (save, shift, call, restore) = ("u64 self = c->x[0];", "c->x[0] = c->x[8];", "aot_call_generic(c, (u64)t_0);", "if (!CEXC(c)) c->x[0] = self;");
+        let at = |s: &str| c.find(s).unwrap_or_else(|| panic!("no {s:?} in {c}"));
+        assert!(at(save) < at(shift) && at(shift) < at(call) && at(call) < at(restore), "{c}");
+        // other hinted calls are unchanged
+        let c = emit_hinted(&[(0, "_TSUTransformMakeFree".into(), Extra { sret: true, va_list: None })]);
+        assert!(!c.contains("self"), "{c}");
     }
 }
 
