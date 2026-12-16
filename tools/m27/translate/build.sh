@@ -6,6 +6,8 @@ set -euo pipefail
 out=${1:?usage: build.sh OUTDIR}
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$root"  # rust-toolchain.toml is picked by the current folder
 cargo build --release --target x86_64-apple-darwin -p anathema-translate --manifest-path "$root/Cargo.toml"
 cp "${CARGO_TARGET_DIR:-$root/target}/x86_64-apple-darwin/release/anathema-translated" "$out/"
 xcrun swiftc -O -target x86_64-apple-macos27.0 -o "$out/translate-stub" "$root/tools/m27/translate/stub/main.swift"
