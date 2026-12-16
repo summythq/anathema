@@ -189,7 +189,8 @@ impl Container {
         let mut best: Option<(u64, Vec<u8>)> = None;
         for i in 0..desc_blocks {
             let b = src.read_vec((desc_base + i) * bs as u64, bs)?;
-            if &b[32..36] == b"NXSB" && le32(&b, 24) & 0xffff == 1 {
+            // a torn or half-written superblock must not win: the checksum decides, as when mounting
+            if &b[32..36] == b"NXSB" && le32(&b, 24) & 0xffff == 1 && crate::apfs_write::fletcher64(&b) == le64(&b, 0) {
                 let xid = le64(&b, 16);
                 if best.as_ref().is_none_or(|(x, _)| xid > *x) {
                     best = Some((xid, b));
@@ -701,4 +702,30 @@ fn zlib(data: &[u8], want: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(want);
     flate2::read::ZlibDecoder::new(data).read_to_end(&mut out)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apfs_write::{demo_tree, mkfs, Params};
+    use std::io::Cursor;
+
+    /// A newer checkpoint superblock whose write was cut short (bad checksum) must not be used.
+    #[test]
+    fn damaged_newer_superblock_is_ignored() {
+        let blocks = 16384u64;
+        let p = Params { blocks, name: "T".into(), vol_uuid: [1; 16], cont_uuid: [2; 16], time_ns: 1, sparse: true, preboot: None };
+        let (w, _) = mkfs(Cursor::new(Vec::new()), &p, &mut demo_tree(1)).unwrap();
+        let mut img = w.into_inner();
+        img.resize(blocks as usize * 4096, 0);
+        // the checkpoint superblock is block 2 (descriptor index 1); put a newer, damaged copy at index 2 (block 3)
+        let mut bad = img[2 * 4096..3 * 4096].to_vec();
+        bad[16..24].copy_from_slice(&2u64.to_le_bytes()); // xid 2
+        bad[0xA0..0xA8].copy_from_slice(&0xFFFF_FFFFu64.to_le_bytes()); // object map pointing nowhere
+        img[3 * 4096..4 * 4096].copy_from_slice(&bad); // checksum left as it was: invalid now
+        let c = Container::open(Box::new(img)).unwrap();
+        assert_eq!(c.xid, 1);
+        let v = c.open_volume(0).unwrap();
+        assert!(v.lookup("/Demo/hello.txt", true).is_ok());
+    }
 }
