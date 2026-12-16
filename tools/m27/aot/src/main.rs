@@ -583,6 +583,12 @@ fn real_main() -> Result<(), String> {
         m.fixups.len(),
         m.imports.len()
     );
+    // before lifting: which C++ imports take strings depends on the classes the imports show
+    bridge::note_imports(m.imports.iter().map(|i| i.name.as_str()));
+    let strs: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).filter(|n| bridge::string_sig(n).is_some()).collect();
+    if !strs.is_empty() {
+        eprintln!("m27aot: {} imports take or return std::string, converted between the arm and x86_64 layouts: {strs:?}", strs.len());
+    }
     let p = cfg::Program::build(&m);
     tm.mark("cfg");
     eprintln!(

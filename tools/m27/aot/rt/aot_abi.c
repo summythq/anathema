@@ -5,6 +5,8 @@
 #include "aot.h"
 void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1040,4 +1042,109 @@ void aot_enter_typed_c(eframe *f) {
     for (int i = 0; i < 12; i++) c->x[19 + i] = save[i];
     for (int i = 0; i < 8; i++) c->v[8 + i].d[0] = save_v[i];
     c->sp = save_sp;
+}
+
+/* ---- std::string between the layouts (bridge.rs Kind::CxxStr) ----
+ * Apple's arm64 libc++ has the alternate string layout, x86_64's the standard one:
+ *   alternate: long {data, size, cap | 1 << 63}  short {chars[23], size (bit 7 clear) at byte 23}
+ *   standard:  long {cap | 1, size, data}        short {size << 1 at byte 0, chars from byte 1}
+ * (cap: the size of the allocation, which libc++ keeps even). Both keep at most 22 characters in place, so a string
+ * converts either way without allocating: a long one hands over its buffer. Arm code builds its strings inline, so a
+ * C++ library function that takes one gets the alternate layout unless the bridge converts it (CoreLocationAgent:
+ * a long message name read as a short string of pointer bytes, a nil key, an uncaught exception; KNOWN-ISSUES C3). */
+typedef struct { u64 w[3], arm; } aot_xstr;
+
+static int aot_peek(u64 a, void *buf, u64 n) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), a, n, (mach_vm_address_t)buf, &got) == KERN_SUCCESS && got == n;
+}
+/* What is at p, read without faulting (a register the bridge only guesses at may hold anything), copied to w:
+ * 0 no alternate-layout string, 1 an empty one (zeroed memory looks like that too), 2 a string with characters and
+ * a NUL right after them. */
+static int aot_alt_kind(u64 p, u64 w[3]) {
+    if (p < 0x1000 || (p & 7) || !aot_peek(p, w, 24)) return 0;
+    if (w[2] >> 63) {
+        u64 cap = w[2] & ~(1ull << 63);
+        char z = 1;
+        if (w[0] < 0x1000 || w[1] >= cap || cap >= (1ull << 47) || !aot_peek(w[0] + w[1], &z, 1) || z) return 0;
+        return w[1] ? 2 : 1;
+    }
+    const unsigned char *b = (const unsigned char *)w;
+    unsigned n = b[23];
+    if (n > 22 || b[n]) return 0;
+    for (unsigned i = 0; i < n; i++)
+        if (!b[i]) return 0;
+    return n ? 2 : 1;
+}
+static void aot_alt_to_std(const u64 *a, u64 *x) {
+    if (a[2] >> 63) {
+        x[0] = (a[2] & ~(1ull << 63)) | 1, x[1] = a[1], x[2] = a[0];
+        return;
+    }
+    unsigned char *b = (unsigned char *)x;
+    unsigned n = ((const unsigned char *)a)[23];
+    memset(x, 0, 24);
+    b[0] = (unsigned char)(n << 1);
+    memcpy(b + 1, a, n);
+}
+static void aot_std_to_alt(const u64 *x, u64 *a) {
+    if (x[0] & 1) {
+        u64 d = x[2], n = x[1], cap = x[0] & ~1ull;
+        a[0] = d, a[1] = n, a[2] = cap | (1ull << 63);
+        return;
+    }
+    const unsigned char *b = (const unsigned char *)x;
+    unsigned char t[24] = {0};
+    unsigned n = b[0] >> 1;
+    if (n > 22) n = 22;
+    memcpy(t, b + 1, n);
+    t[23] = (unsigned char)n;
+    memcpy(a, t, 24);
+}
+
+/* Argument register reg holds the address of an arm string: point it at a standard-layout copy in s (a long one
+ * shares the characters). Anything that does not look like a string is passed on as it is. */
+void aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s) {
+    u64 p = c->x[reg], a[3];
+    s->arm = 0;
+    if (!aot_alt_kind(p, a)) return;
+    aot_alt_to_std(a, s->w);
+    s->arm = p;
+    c->x[reg] = (u64)s->w;
+}
+
+/* A function under a class that may be a static member: 1 when the string is one register lower than for a member
+ * (where `this` would be), so the call is a static one. A tie (both look like strings, or neither) counts as a member. */
+u32 aot_xstr_static(cpu_t *c, u32 reg) {
+    u64 w[3];
+    return reg > 0 && aot_alt_kind(c->x[reg - 1], w) > aot_alt_kind(c->x[reg], w);
+}
+
+/* After the call. back: the callee had a `std::string &` or the string by value, so it may have changed it, grown
+ * it into a new buffer (freeing the old one) or moved the buffer out: the caller's string takes what the copy holds
+ * now. A `const std::string &` was only read. */
+void aot_xstr_out(aot_xstr *s, int back) {
+    if (s->arm && back) aot_std_to_alt(s->w, (u64 *)s->arm);
+}
+
+/* A `const std::string &` the callee returned: an alternate-layout view of it, one per string address (the caller
+ * may keep the reference a while), brought up to date on every return. A long string's view shares its characters. */
+#define AOT_XRET 256
+static struct { u64 key, a[3]; } aot_xret[AOT_XRET];
+static unsigned aot_xret_next;
+static volatile char aot_xret_lock;
+u64 aot_xstr_ret(u64 s) {
+    if (s < 0x1000 || (s & 7)) return s;
+    while (__atomic_test_and_set(&aot_xret_lock, __ATOMIC_ACQUIRE)) {
+    }
+    unsigned k = 0;
+    while (k < AOT_XRET && aot_xret[k].key != s) k++;
+    if (k == AOT_XRET) {
+        k = aot_xret_next++ % AOT_XRET;
+        aot_xret[k].key = s;
+    }
+    aot_std_to_alt((const u64 *)s, aot_xret[k].a);
+    u64 r = (u64)aot_xret[k].a;
+    __atomic_clear(&aot_xret_lock, __ATOMIC_RELEASE);
+    return r;
 }
