@@ -42,8 +42,6 @@ DISPATCH = '/usr/lib/system/libdispatch.dylib'
 OBJC = '/usr/lib/libobjc.A.dylib'
 SPD = '/System/Library/PrivateFrameworks/SpotlightDaemon.framework/Versions/A/SpotlightDaemon'
 DISPLAY_STATE = '__ZL32get_current_display_system_statev'
-EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/ExtensionFoundation'
-PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
 ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
@@ -65,12 +63,6 @@ PATCHES = [
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
-    # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
-    # sandbox or container: error 22": every app extension died at launch (speech voices, widgets, indexers)
-    (EXF, '-[EXPKService checkEnvironment:]', 0x123, '84db0f8595000000', '84db90e995000000',
-     'fix273pk ExtensionFoundation extension without a sandbox container accepted'),
-    (PKIT, '_pkIsServiceAccount', 0xbe61, '4584e40f859a000000', '4584e490e99a000000',
-     'fix273pk PlugInKit extension without a sandbox container accepted'),
 ]
 
 
