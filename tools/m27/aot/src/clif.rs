@@ -3437,6 +3437,54 @@ impl Br<'_> {
         let v = self.x(8);
         self.setx(0, v);
     }
+    /// bridge.rs string_conv, before the call: for an x86 callee (`x86` != 0) each std::string argument becomes an
+    /// x86_64-layout copy in a frame slot of aot_xstr {w[3], arm} records (arm = 0: nothing to give back)
+    fn string_pre(&mut self, sig: &crate::itanium::StrSig, x86: Value) -> Value {
+        let n = sig.args.len().max(1);
+        let ss = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 32 * n as u32, 3));
+        let xs = self.b.ins().stack_addr(I64, ss, 0);
+        let z = self.b.ins().iconst(I64, 0);
+        for k in 0..n {
+            self.b.ins().store(MemFlagsData::trusted(), z, xs, (32 * k + 24) as i32);
+        }
+        let args = sig.args.clone();
+        let first = (sig.maybe_static && !args.is_empty()).then(|| args[0].0);
+        self.if_then(x86, &mut |b| {
+            // a static member has every argument one register lower
+            let st = match first {
+                Some(r) => {
+                    let r = b.k32(r as i64);
+                    b.call("aot_xstr_static", &[I64, I32], Some(I32), &[b.c, r]).unwrap()
+                }
+                None => b.k32(0),
+            };
+            for (k, &(reg, _)) in args.iter().enumerate() {
+                let r = b.k32(reg as i64);
+                let r = b.b.ins().isub(r, st);
+                let s = b.b.ins().iadd_imm(xs, (32 * k) as i64);
+                b.call("aot_xstr_in", &[I64, I32, I64], None, &[b.c, r, s]);
+            }
+        });
+        xs
+    }
+    /// after the call: changed or taken strings go back, a returned `const std::string &` becomes an alternate view
+    fn string_post(&mut self, sig: &crate::itanium::StrSig, x86: Value, xs: Value) {
+        for (k, &(_, how)) in sig.args.iter().enumerate() {
+            let s = self.b.ins().iadd_imm(xs, (32 * k) as i64);
+            let back = self.k32((how != crate::itanium::StrArg::ConstRef) as i64);
+            self.call("aot_xstr_out", &[I64, I32], None, &[s, back]);
+        }
+        if sig.ret_ref {
+            let exc = self.b.ins().load(I64, MemFlagsData::trusted(), self.c, -8);
+            let none = self.b.ins().icmp_imm(IntCC::Equal, exc, 0);
+            let go = self.b.ins().band(none, x86);
+            self.if_then(go, &mut |b| {
+                let r = b.x(0);
+                let v = b.call("aot_xstr_ret", &[I64], Some(I64), &[r]).unwrap();
+                b.setx(0, v);
+            });
+        }
+    }
     fn if_then(&mut self, cond: Value, body: &mut dyn FnMut(&mut Self)) {
         let (then, next) = (self.b.create_block(), self.b.create_block());
         self.b.ins().brif(cond, then, &[], next, &[]);
@@ -3601,6 +3649,20 @@ pub fn bridges(
                 let t = b.slot(&ts);
                 b.generic(t);
             }),
+            Kind::CxxStr(sig, this) => Box::new(move |b, _| {
+                let me = b.x(0);
+                let t = b.slot(&ts);
+                let entry = b.call("aot_is_entry", &[I64], Some(I32), &[t]).unwrap();
+                let x86 = b.b.ins().icmp_imm(IntCC::Equal, entry, 0);
+                let xs = b.string_pre(&sig, x86);
+                b.generic(t);
+                b.string_post(&sig, x86, xs);
+                if this {
+                    let exc = b.b.ins().load(I64, MemFlagsData::trusted(), b.c, -8);
+                    let none = b.b.ins().icmp_imm(IntCC::Equal, exc, 0);
+                    b.if_then(none, &mut |b| b.setx(0, me));
+                }
+            }),
             Kind::ReturnsThis => Box::new(move |b, _| {
                 let me = b.x(0);
                 let t = b.slot(&ts);
@@ -3668,6 +3730,7 @@ pub fn bridges(
         targets.insert((i, crate::x86names::x86_name(name)));
         let ts = gl::target_slot(i);
         let this = crate::itanium::returns_this(name);
+        let strs = crate::bridge::string_sig(name);
         let x = *x;
         define_fn(&mut module, &mut ctx, &mut fbc, &isa, &x.bridge(i), &c1, None, &mut |b, _| {
             let t = b.slot(&ts);
@@ -3680,10 +3743,15 @@ pub fn bridges(
                 b.if_then(x86, &mut |b| b.setx(k, va));
             }
             let me = b.x(0);
+            // string arguments are converted in their arm registers, before the result address moves into x0
+            let xs = strs.as_ref().map(|s| b.string_pre(s, x86));
             if x.sret {
                 b.if_then(x86, &mut |b| b.sret_shift());
             }
             b.generic(t);
+            if let (Some(s), Some(xs)) = (&strs, xs) {
+                b.string_post(s, x86, xs);
+            }
             if this {
                 let exc = b.b.ins().load(I64, MemFlagsData::trusted(), b.c, -8);
                 let none = b.b.ins().icmp_imm(IntCC::Equal, exc, 0);
@@ -3723,4 +3791,54 @@ pub fn bridges(
     })?;
     g.targets.extend(targets);
     module.finish().emit().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod string_bridge_tests {
+    /// The bridge object for `imps` (and `hinted`), as bytes: its symbol table names what the bridges call.
+    fn object(imps: &[(usize, String)], hinted: &[(usize, String, crate::bridge::Extra)]) -> Vec<u8> {
+        let mut g = crate::glue::In {
+            parts: 7,
+            base: 0x1_0000_0000,
+            entries: vec![],
+            noroom: vec![],
+            code_lo: 0,
+            code_hi: 0,
+            name: "t",
+            eh_sect: [0; 4],
+            variadic_sel: vec![],
+            targets: vec![],
+            generic: vec![],
+            stret: vec![],
+            fatal: vec![],
+            csig: vec![],
+            swiftpk: vec![],
+            valist: vec![],
+            regarg: vec![],
+            icsig: vec![],
+        };
+        super::bridges(imps, hinted, &[], &mut g).unwrap()
+    }
+    fn has(o: &[u8], s: &str) -> bool {
+        o.windows(s.len() + 1).any(|w| &w[..s.len()] == s.as_bytes() && w[s.len()] == 0)
+    }
+
+    /// The Cranelift bridges convert std::string arguments as the C ones do (bridge.rs string_conv)
+    #[test]
+    fn string_arguments_and_results() {
+        crate::bridge::note_imports(["__ZN8SaClientD1Ev"]);
+        let set = "__ZN8SaClient10setHandlerERKNSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEi".to_string();
+        let ctor = "__ZN8SaClientC1ENSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE".to_string();
+        let name = "__ZNK19CLConnectionMessage4nameEv".to_string();
+        let o = object(&[(0, set.clone()), (1, ctor), (2, name)], &[]);
+        for f in ["_aot_is_entry", "_aot_xstr_static", "_aot_xstr_in", "_aot_xstr_out", "_aot_xstr_ret", "_B_0", "_B_1", "_B_2"] {
+            assert!(has(&o, f), "{f}");
+        }
+        // a call site with a result address converts too
+        let o = object(&[], &[(0, set, crate::bridge::Extra { sret: true, va_list: None })]);
+        assert!(has(&o, "_aot_xstr_in") && has(&o, "_aot_xstr_out") && has(&o, "_B_0s"));
+        // nothing of it for a constructor without strings
+        let o = object(&[(0, "__ZNSt3__16localeC1Ev".into())], &[]);
+        assert!(!has(&o, "_aot_xstr_in") && has(&o, "_B_0"));
+    }
 }
