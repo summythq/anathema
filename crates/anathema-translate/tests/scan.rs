@@ -157,3 +157,37 @@ fn daemon_translates_and_leaves_the_app_alone() {
     assert_eq!(d.status(&exe), "failed");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Layout and architectures as seen in shipping apps (Sparkle-style versioned frameworks,
+/// XPC services inside them, login items, app extensions, universal and Intel-only parts, an
+/// iOS app in a Wrapper), rebuilt from headers alone.
+#[cfg(unix)]
+#[test]
+fn real_world_layout() {
+    use std::os::unix::fs::symlink;
+    let root = tmp("layout");
+    let app = root.join("Mixed.app");
+    let arm = thin(ARM, &[], &[]);
+    let x = thin(X86, &[], &[]);
+    let both = fat(&[(X86, x.clone()), (ARM, arm.clone())], false);
+    put(&app, "Contents/MacOS/Mixed", &thin(ARM, &["@rpath/Up.framework/Versions/B/Up"], &["@loader_path/../Frameworks"]));
+    let fw = "Contents/Frameworks/Up.framework/Versions/B";
+    put(&app, &format!("{fw}/Up"), &arm);
+    put(&app, &format!("{fw}/XPCServices/i.xpc/Contents/MacOS/i"), &arm);
+    put(&app, &format!("{fw}/XPCServices/u.xpc/Contents/MacOS/u"), &both);
+    put(&app, "Contents/Library/LoginItems/L.app/Contents/MacOS/L", &arm);
+    put(&app, "Contents/PlugIns/w.appex/Contents/MacOS/w", &arm);
+    put(&app, "Contents/Resources/intel-helper", &x);
+    put(&app, "Contents/Resources/static.a", &fat(&[(ARM, b"!<arch>\n".to_vec())], false));
+    symlink("B", app.join("Contents/Frameworks/Up.framework/Versions/Current")).unwrap();
+    symlink("Versions/Current/Up", app.join("Contents/Frameworks/Up.framework/Up")).unwrap();
+    put(&app, "Wrapper/iOS.app/iOS", &arm);
+    let got: Vec<(String, Phase)> = scan(&app)
+        .unwrap()
+        .into_iter()
+        .map(|i| (i.path.file_name().unwrap().to_string_lossy().into_owned(), i.phase))
+        .collect();
+    let want = [("Mixed", Phase::Launch), ("Up", Phase::Launch), ("i", Phase::Helper), ("L", Phase::Helper), ("w", Phase::Plugin)];
+    assert_eq!(got, want.map(|(n, p)| (n.to_string(), p)));
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -40,7 +40,7 @@ pub fn main_executable(app: &Path) -> Option<PathBuf> {
 
 /// Regular files under `dir`. Symlinks are skipped: frameworks use them for aliases, and
 /// following one could leave the bundle.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+pub fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         let t = e.file_type()?;
