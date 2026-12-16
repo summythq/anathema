@@ -37,6 +37,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-16
+
+- 2026-12-16 **SECURITY, proposed, not merged, not booted (fix273pk):** every app extension dies at launch with "plugin has invalid sandbox or container: error 22", because fix273m stops libsecinit from sandboxing anything, so no process has a container. The patch makes ExtensionFoundation and PlugInKit accept an extension without one. That removes the refusal to run an unsandboxed extension, for every extension. Not for beta1 without sign-off.
+
 ### 2026-12-15
 
 - 2026-12-15 26C62: Anathema now targets the final macOS 27.3 (build 26C62) instead of the release candidate. A build from 27 alone on Linux (steps 05, 10 with `TAHOE=none`, 20, 30, 40, 50, 81, 82, 70) booted to the desktop in QEMU with 4 CPUs and the e1000e stick: kernel `xnu-13432.61.2~6`, Finder, Dock and menu bar clock. There is no 26C62 KDK; the 26C60 KDK carries the same kernel (its `kernel.release.t6030` is byte-identical to the one on a 26C62 Mac), and the pins are set once in `pipeline/builds.conf` and `kdk/pin.rs`. Every kernel and loader patch is re-derived and tied to a symbol and offset (`tools/m27/r273/PORT-26C62.md`, test `patches_vs_kernel`), the dyld cache patches are found by symbol, and #119 to #123 and #125 are included. Found on the way: the dmg reader loaded one raw 18 GB chunk into memory (killed on a 15 GB box), now read in place.
