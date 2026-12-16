@@ -200,6 +200,14 @@ if [ "${M27_NET:-0}" = 1 ]; then
   NET_ROOTS="com.apple.iokit.IONetworkingFamily com.apple.driver.AppleEthernetRL com.apple.driver.usb.cdc.ecm com.apple.driver.usb.ethernet.asix com.apple.driver.AppleEthernetAquantiaAqtion com.apple.iokit.AppleBCM5701Ethernet com.apple.driver.AppleVirtIO net.summyt.anathema.gbe"
   NET_OVR="--override com.apple.iokit.IONetworkingFamily=$S/ext_ovr/IONetworkingFamily.kext --undefer com.apple.driver.usb.cdc --undefer com.apple.driver.usb.cdc.ecm"
 fi
+# M27_NET_MSK=1 (experimental, needs M27_NET=1; tested on QEMU's yukon model, an 88E8057): AnathemaMSK, our port of
+# OpenBSD's msk(4) for Marvell Yukon-2 gigabit Ethernet (88E8057/8056/8055/8053/8040/8036 and the rest of the family),
+# built here with kextld.
+if [ "${M27_NET_MSK:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_MSK needs M27_NET=1 (AnathemaMSK sits on IONetworkingFamily)"
+  log "AnathemaMSK ($KEXT_BUILD build)"; kext_build AnathemaMSK
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.msk"
+fi
 
 # M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
 # driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built here with kextld. Intel's firmware is embedded at build
@@ -213,6 +221,9 @@ fi
 #           readable by every local user, so anxwifi_psk exposes the Wi-Fi password (sudo sysctl -w net.anxwifi.psk=...
 #           after boot does not); anxwifi_ctl_anybody=1 lets any local user join, leave, power and re-MAC the card.
 #           It is the bring-up and fallback driver.
+# M27_WIFI_QWX=1 (with M27_WIFI) adds the Qualcomm backend to whichever driver it is: WCN6855 (17cb:1103, QCNFA765) and
+# QCA6390 (17cb:1101). Tested only on an emulated card too. Qualcomm's firmware (17 MB) is fetched and embedded the same way,
+# and its licence and notices are copied next to the stick.
 [ "${M27_WIFI:-}" = 1 ] && M27_WIFI=intel   # as 70-stick.sh and the docs: 1 means intel
 case ${M27_WIFI:-} in
   "") ;;
@@ -227,6 +238,13 @@ case ${M27_WIFI:-} in
       [ -f "$IWL_FW" ] || die "IWL_FW=$IWL_FW: no such file"
       log "Intel Wi-Fi firmware only from IWL_FW=$IWL_FW: hand the stick out only with Intel's LICENCE.iwlwifi_firmware"
       export IWL_FW
+    fi
+    if [ "${M27_WIFI_QWX:-0}" = 1 ]; then
+      log "Qualcomm WCN6855/QCA6390 firmware (linux-firmware, pinned)"
+      python3 -I "$M27T/drivers/wifi/fetch_firmware_ath11k.py" "$WORK/fw/ath11k" >&2 || die "Qualcomm firmware download failed"
+      export QWX_FW_DIR=$WORK/fw/ath11k
+      cp "$QWX_FW_DIR/LICENSE.QualcommAtheros_ath10k" "$S/LICENSE.QualcommAtheros_ath10k"
+      for c in WCN6855 QCA6390; do cp "$QWX_FW_DIR/$c/hw2.0/Notice.txt" "$S/Notice.ath11k-$c.txt"; done
     fi
     if [ "$M27_WIFI" = native ]; then
       log "AnxWiFi80211 ($KEXT_BUILD build)"; ANX_INTEL_SRC=$M27T/kext/AnathemaWiFi kext_build AnxWiFi80211

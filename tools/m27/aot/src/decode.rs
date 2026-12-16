@@ -270,7 +270,7 @@ pub enum Insn {
     VExt { q: bool, imm: u8, rd: u8, rn: u8, rm: u8 },
     InsE { size: u8, di: u8, si: u8, rd: u8, rn: u8 },
     DupS { size: u8, idx: u8, rd: u8, rn: u8 },
-    /// LD1/ST1 single lane. wb: None, Some(31) = post-index immediate, Some(r) = post-index register.
+    /// LD1-LD4/ST1-ST4 single lane, of selem consecutive registers. wb: None, Some(31) = post-index immediate, Some(r) = post-index register.
     /// TBL/TBX with len (1-4) consecutive table registers starting at rn.
     Tbl { q: bool, len: u8, tbx: bool, rd: u8, rn: u8, rm: u8 },
     /// Pairwise integer ops over rn:rm. op: 0 ADDP, 1 SMAXP, 2 UMAXP, 3 SMINP, 4 UMINP.
@@ -283,7 +283,7 @@ pub enum Insn {
     Dot { u: bool, q: bool, rd: u8, rn: u8, rm: u8, idx: u8 },
     /// ADDP Dd, Vn.2D
     AddpD { rd: u8, rn: u8 },
-    LdLane { store: bool, size: u8, idx: u8, rt: u8, rn: u8, wb: Option<u8> },
+    LdLane { store: bool, selem: u8, size: u8, idx: u8, rt: u8, rn: u8, wb: Option<u8> },
     /// LD1-LD4 / ST1-ST4 (multiple structures): selem-way interleave, repeated rpt times (rpt > 1 only for
     /// the LD1/ST1 multi-register forms). wb: post-index register (31 = by the transfer size).
     LdMul { store: bool, selem: u8, rpt: u8, size: u8, q: bool, rt: u8, rn: u8, wb: Option<u8> },

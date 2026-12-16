@@ -1324,7 +1324,7 @@ void aot_crypto(cpu_t *c, u32 op, u32 rd, u32 rn, u32 rm) {
     c->v[rd] = d;
 }
 
-/* ---- rare vector forms, interpreted: the decoder emits VInterp for exactly these ---- */
+/* ---- rare vector forms, interpreted: the decoder emits VInterp for these ---- */
 static i64 vget_s(const v128 *v, int size, int i) {
     switch (size) { case 0: return (i8)v->b[i]; case 1: return (i16)v->h[i]; case 2: return (i32)v->s[i]; default: return (i64)v->d[i]; }
 }
@@ -1349,55 +1349,507 @@ static u64 vsat_u(int nb, __int128 v, int *qc) {
 }
 /* shift a value (as a wide integer) by a signed amount, rounding right shifts if asked */
 static __int128 vshift(__int128 x, int sh, int rnd) {
-    if (sh >= 0) { if (sh > 100) sh = 100; return x * ((__int128)1 << sh); }
+    /* x has 65 bits at most. From 64 on every bit of the result is 0 and anything but 0 saturates. */
+    if (sh >= 64) return x == 0 ? 0 : x > 0 ? (__int128)1 << 126 : -((__int128)1 << 126);
+    if (sh >= 0) return x * ((__int128)1 << sh);
     sh = -sh;
     if (sh > 100) sh = 100;
     if (rnd) x += (__int128)1 << (sh - 1);
     return x >> sh;
 }
 
+/* ---- the rest of Advanced SIMD, interpreted ----
+ * Everything the decoder sends here as VInterp that the older forms below do not cover: saturating, widening and
+ * narrowing forms, "by element" forms, half precision, scalar forms. One lane at a time on raw bits, following the Arm
+ * ARM pseudocode with FPCR at its default (round to nearest, no flush to zero, no default NaN, AHP 0).
+ * Checked against qemu-aarch64 for every encoding: tests/neon_sweep.py. es is log2 of the element's bytes. */
+#define ESBITS(es) (8 << (es))
+
+static u64 fp_default(int es) { return es == 1 ? 0x7e00 : es == 2 ? 0x7fc00000 : 0x7ff8000000000000ull; }
+static u64 fp_sign(int es) { return 1ull << (ESBITS(es) - 1); }
+static u64 fp_inf(int es) { return es == 1 ? 0x7c00 : es == 2 ? 0x7f800000 : 0x7ff0000000000000ull; }
+static u64 fp_quiet(int es) { return fp_default(es) & ~fp_inf(es); }
+static int fp_isnan(int es, u64 x) { return (x & ~fp_sign(es)) > fp_inf(es); }
+static int fp_isinf(int es, u64 x) { return (x & ~fp_sign(es)) == fp_inf(es); }
+static int fp_iszero(int es, u64 x) { return !(x & ~fp_sign(es)); }
+/* FPProcessNaNs: the first signalling NaN, else the first quiet one, quieted. 0 if there is none. */
+static u64 fp_nans(int es, const u64 *o, int n) {
+    for (int i = 0; i < n; i++) if (fp_isnan(es, o[i]) && !(o[i] & fp_quiet(es))) return o[i] | fp_quiet(es);
+    for (int i = 0; i < n; i++) if (fp_isnan(es, o[i])) return o[i];
+    return 0;
+}
+static double fp_get(int es, u64 x) {
+    union { u32 u; float f; } s = { (u32)x };
+    union { u64 u; double d; } d = { x };
+    return es == 1 ? H2F((u16)x) : es == 2 ? s.f : d.d;
+}
+static u64 fp_put(int es, double v) {
+    union { float f; u32 u; } s;
+    union { double d; u64 u; } d = { v };
+    if (v != v) return fp_default(es);
+    if (es == 1) return D2H(v);
+    if (es == 3) return d.u;
+    s.f = (float)v;
+    return s.u;
+}
+/* a + b rounded to odd: safe to round once more to a format half as wide or less */
+static double fp_add_odd(double a, double b) {
+    union { double d; u64 u; } s = { a + b };
+    double bb = s.d - a, err = (a - (s.d - bb)) + (b - bb);
+    if (err != 0 && err == err && fabs(s.d) < INFINITY && s.d != 0) {
+        if ((err < 0) != (s.d < 0)) s.u--; /* rounded away from zero: step back */
+        s.u |= 1;
+    }
+    return s.d;
+}
+/* acc + a * b, rounded once */
+static u64 fp_fma(int es, u64 acc, u64 a, u64 b) {
+    u64 o[3] = { acc, a, b }, nan = fp_nans(es, o, 3);
+    int bad = (fp_isinf(es, a) && fp_iszero(es, b)) || (fp_iszero(es, a) && fp_isinf(es, b));
+    if (bad && fp_isnan(es, acc) && (acc & fp_quiet(es))) return fp_default(es);
+    if (nan) return nan;
+    double x = fp_get(es, a), y = fp_get(es, b), z = fp_get(es, acc);
+    if (es == 1) return fp_put(1, fp_add_odd(x * y, z));
+    return fp_put(es, es == 2 ? __builtin_fmaf((float)x, (float)y, (float)z) : __builtin_fma(x, y, z));
+}
+enum { F_ADD, F_SUB, F_MUL, F_DIV, F_MULX, F_MAX, F_MIN, F_MAXNM, F_MINNM, F_ABD, F_RECPS, F_RSQRTS };
+static u64 fp_2(int es, int op, u64 a, u64 b) {
+    u64 sg = fp_sign(es);
+    if (op == F_RECPS || op == F_RSQRTS) a ^= sg;
+    if (op == F_MAXNM || op == F_MINNM) {
+        /* a quiet NaN loses against a number */
+        u64 low = fp_inf(es) | (op == F_MAXNM ? sg : 0);
+        int qa = fp_isnan(es, a) && (a & fp_quiet(es)), qb = fp_isnan(es, b) && (b & fp_quiet(es));
+        if (qa && !fp_isnan(es, b)) a = low;
+        else if (qb && !fp_isnan(es, a)) b = low;
+        op = op == F_MAXNM ? F_MAX : F_MIN;
+    }
+    if (op == F_ABD) return fp_2(es, F_SUB, a, b) & ~sg; /* a NaN loses its sign too */
+    u64 o[2] = { a, b }, nan = fp_nans(es, o, 2);
+    if (nan) return nan;
+    double x = fp_get(es, a), y = fp_get(es, b);
+    int inf0 = (fp_isinf(es, a) && fp_iszero(es, b)) || (fp_iszero(es, a) && fp_isinf(es, b));
+    switch (op) {
+    case F_MAX: return x > y ? a : x < y ? b : a & b; /* +0 over -0 */
+    case F_MIN: return x < y ? a : x > y ? b : a | b;
+    case F_MULX: if (inf0) return fp_put(es, 2.0) | ((a ^ b) & sg); /* fallthrough */
+    case F_MUL: return fp_put(es, es == 2 ? (float)x * (float)y : x * y);
+    case F_ADD: return fp_put(es, es == 2 ? (float)x + (float)y : x + y);
+    case F_SUB: return fp_put(es, es == 2 ? (float)x - (float)y : x - y);
+    case F_DIV: return fp_put(es, es == 2 ? (float)x / (float)y : x / y);
+    case F_RECPS:
+        if (inf0) return fp_put(es, 2.0);
+        return es == 1 ? fp_put(1, fp_add_odd(x * y, 2.0)) : es == 2 ? fp_put(2, __builtin_fmaf((float)x, (float)y, 2.0f)) : fp_put(3, __builtin_fma(x, y, 2.0));
+    default:
+        if (inf0) return fp_put(es, 1.5);
+        if (es == 1) return fp_put(1, fp_add_odd(x * y, 3.0) * 0.5);
+        return fp_put(es, es == 2 ? FRSQRTSf((float)-x, (float)y) : FRSQRTS(-x, y));
+    }
+}
+/* round to an integral value; mode 0 to even, 1 up, 2 down, 3 to zero, 4 to nearest with ties away */
+static double fp_round(double x, int mode) {
+    return mode == 0 ? __builtin_roundeven(x) : mode == 1 ? ceil(x) : mode == 2 ? floor(x) : mode == 3 ? trunc(x) : round(x);
+}
+/* to a saturated integer of nb bits */
+static u64 fp_toint(double x, int nb, int uns) {
+    if (x != x) return 0;
+    if (nb == 64) return uns ? FCVTZU64(x) : FCVTZS64(x);
+    double mx = uns ? ldexp(1, nb) - 1 : ldexp(1, nb - 1) - 1, mn = uns ? 0 : -ldexp(1, nb - 1);
+    return (u64)(i64)(x > mx ? mx : x < mn ? mn : x);
+}
+static u64 fp_fromint(int es, u64 v, int uns, int fbits) {
+    int nb = ESBITS(es);
+    if (uns) v &= ~0ull >> (64 - nb); else v = (u64)((i64)(v << (64 - nb)) >> (64 - nb));
+    return fp_put(es, ldexp(uns ? (double)v : (double)(i64)v, -fbits));
+}
+/* FPRecipEstimate and FPRSqrtEstimate for half precision (aot_frecpe and aot_frsqrte do the others) */
+static u64 fp_recpe(int es, u64 x) {
+    if (es > 1) return es == 2 ? FRECPE32((u32)x) : FRECPE64(x);
+    u64 s = x & 0x8000;
+    int e = (int)(x >> 10) & 31, f = (int)x & 0x3ff;
+    if (e == 31) return f ? x | 0x200 : s;
+    if (!e && f < 0x100) return s | 0x7c00; /* 0, or too small: the result overflows */
+    if (!e) { e = f & 0x200 ? 0 : -1; f = (f << (f & 0x200 ? 1 : 2)) & 0x3ff; }
+    u64 est = aot_recip_est9(0x100 | (f >> 2)) & 0xff;
+    int re = 29 - e;
+    u64 rf = est << 2;
+    if (re == 0) rf = 0x200 | rf >> 1;
+    else if (re == -1) { rf = 0x100 | rf >> 2; re = 0; }
+    return s | (u64)re << 10 | rf;
+}
+static u64 fp_rsqrte(int es, u64 x) {
+    if (es > 1) return es == 2 ? FRSQRTE32((u32)x) : FRSQRTE64(x);
+    int e = (int)(x >> 10) & 31, f = (int)x & 0x3ff;
+    if (e == 31 && f) return x | 0x200;
+    if (!(x & 0x7fff)) return x | 0x7c00;
+    if (x & 0x8000) return 0x7e00;
+    if (e == 31) return 0;
+    if (!e) { while (!(f & 0x200)) { f = (f << 1) & 0x3ff; e--; } f = (f << 1) & 0x3ff; }
+    u64 est = aot_rsqrt_est9(e & 1 ? 0x80 | (f >> 3) : 0x100 | (f >> 2)) & 0xff;
+    int num = 44 - e;
+    return (u64)(num / 2) << 10 | est << 2;
+}
+/* FP one-operand forms, by the U:a:opcode of "two-register miscellaneous". Returns 0 if op is not one. */
+static int fp_1(int es, int u, int a, int opc, u64 x, u64 *out) {
+    int nb = ESBITS(es);
+    double v = fp_get(es, x);
+    u64 nan = fp_nans(es, &x, 1), ones = ~0ull;
+    switch (opc) {
+    case 0x0c: *out = (a && (u ? v >= 0 : v > 0)) ? ones : 0; return a;
+    case 0x0d: *out = (a && (u ? v <= 0 : v == 0)) ? ones : 0; return a;
+    case 0x0e: *out = v < 0 ? ones : 0; return a && !u;
+    case 0x0f: *out = u ? x ^ fp_sign(es) : x & ~fp_sign(es); return a;
+    case 0x18: case 0x19: {
+        int m = opc == 0x18 ? (u ? (a ? -1 : 4) : a) : u ? 0 : (a ? 3 : 2); /* N P A . / M Z X I */
+        if (m < 0) return 0;
+        *out = nan ? nan : fp_isinf(es, x) ? x : fp_put(es, fp_round(v, m)) | (x & fp_sign(es));
+        return 1;
+    }
+    case 0x1a: case 0x1b: *out = fp_toint(fp_round(v, opc == 0x1a ? a : a ? 3 : 2), nb, u); return 1; /* N P / M Z */
+    case 0x1c: if (a) return 0; *out = fp_toint(fp_round(v, 4), nb, u); return 1;
+    case 0x1d:
+        if (!a) *out = fp_fromint(es, x, u, 0);
+        else *out = u ? fp_rsqrte(es, x) : fp_recpe(es, x);
+        return 1;
+    case 0x1e: case 0x1f:
+        if (opc == 0x1f && u && a) { /* FSQRT */
+            *out = nan ? nan : v < 0 ? fp_default(es) : es == 2 ? fp_put(2, sqrtf((float)v)) : fp_put(es, sqrt(v));
+            return 1;
+        }
+        if (es > 1 && !a) { /* FRINT32Z/X, FRINT64Z/X */
+            double lim = opc == 0x1e ? 0x1p31 : 0x1p63, r = fp_round(v, u ? 0 : 3);
+            *out = !(r >= -lim && r < lim) ? fp_put(es, -lim) : fp_put(es, r) | (x & fp_sign(es));
+            return 1;
+        }
+        return 0;
+    default: return 0;
+    }
+}
+/* double to single, rounded to odd (FCVTXN) */
+static u64 fp_xtn_odd(u64 x) {
+    if (fp_isnan(3, x)) return (x >> 32 & 0x80000000) | 0x7fc00000 | (x >> 29 & 0x3fffff);
+    double v = fp_get(3, x);
+    union { float f; u32 u; } s = { (float)v };
+    if (fp_isinf(3, x)) return s.u;
+    if ((double)s.f != v) {
+        if (fabs((double)s.f) > fabs(v)) s.u--;
+        s.u |= 1;
+    }
+    return s.u;
+}
+
+/* integers */
+static __int128 vsx(u64 v, int nb) { return (i64)(v << (64 - nb)) >> (64 - nb); }
+static u64 vsqdmulh(i64 a, i64 b, int nb, int rnd, int *qc) {
+    __int128 p = 2 * (__int128)a * b;
+    if (rnd) p += (__int128)1 << (nb - 1);
+    return vsat_s(nb, p >> nb, qc);
+}
+static u64 vsqrdmlah(i64 acc, i64 a, i64 b, int nb, int sub, int *qc) {
+    __int128 p = 2 * (__int128)a * b;
+    p = ((__int128)acc << nb) + (sub ? -p : p) + ((__int128)1 << (nb - 1));
+    return vsat_s(nb, p >> nb, qc);
+}
+/* SQDMULL (op 0), SQDMLAL (1), SQDMLSL (2): nb is the narrow width */
+static u64 vsqdmull(i64 acc, i64 a, i64 b, int nb, int op, int *qc) {
+    i64 p = (i64)vsat_s(2 * nb, 2 * (__int128)a * b, qc);
+    return op == 0 ? (u64)p : vsat_s(2 * nb, (__int128)acc + (op == 1 ? p : -(__int128)p), qc);
+}
+static u64 fp_widen(u64 h) { /* half to single, NaNs included */
+    if (fp_isnan(1, h)) return (h & 0x8000) << 16 | 0x7fc00000 | (h & 0x1ff) << 13;
+    return fp_put(2, H2F((u16)h));
+}
+/* FMLAL / FMLSL: half by half, added to single */
+static u64 fp_fmlal(u64 acc, u64 a, u64 b, int sub) {
+    u64 o[2] = { a ^ (sub ? 0x8000 : 0), b };
+    int bad = (fp_isinf(1, a) && fp_iszero(1, b)) || (fp_iszero(1, a) && fp_isinf(1, b));
+    int snan = (fp_isnan(1, a) && !(a & 0x200)) || (fp_isnan(1, b) && !(b & 0x200)), asn = fp_isnan(2, acc) && !(acc & 0x400000);
+    if (bad && fp_isnan(2, acc) && !asn) return fp_default(2);
+    if (asn) return acc | 0x400000;
+    if (snan) return fp_widen(fp_nans(1, o, 2));
+    return fp_fma(2, acc, fp_widen(o[0]), fp_widen(o[1]));
+}
+
+static int vsimd(cpu_t *c, u32 w) {
+    u32 rd = VBITS(w, 4, 0), rn = VBITS(w, 9, 5), rm = VBITS(w, 20, 16);
+    int scalar = VBITS(w, 28, 28), q = VBITS(w, 30, 30) || scalar, u = VBITS(w, 29, 29), size = VBITS(w, 23, 22), a = size >> 1;
+    v128 n = c->v[rn], m = c->v[rm], d = c->v[rd], r;
+    r.q = 0;
+    int qc = 0;
+#define LANES(es) (scalar ? 1 : (q ? 16 : 8) >> (es))
+    if (w >> 28 == 0xc) { /* SHA512H, SHA512H2, SHA512SU1, SHA512SU0: n is X, m is Y, d is W of the Arm ARM */
+#define RR(x, k) ((x) >> (k) | (x) << (64 - (k)))
+        if (!(w >> 21 & 1)) {
+            r.d[0] = d.d[0] + (RR(d.d[1], 1) ^ RR(d.d[1], 8) ^ d.d[1] >> 7);
+            r.d[1] = d.d[1] + (RR(n.d[0], 1) ^ RR(n.d[0], 8) ^ n.d[0] >> 7);
+        } else if (VBITS(w, 11, 10) == 2) {
+            for (int i = 0; i < 2; i++) r.d[i] = d.d[i] + (RR(n.d[i], 19) ^ RR(n.d[i], 61) ^ n.d[i] >> 6) + m.d[i];
+        } else if (VBITS(w, 11, 10) == 0) {
+            u64 y = m.d[1], t;
+            r.d[1] = ((y & n.d[0]) ^ (~y & n.d[1])) + (RR(y, 14) ^ RR(y, 18) ^ RR(y, 41)) + d.d[1];
+            t = r.d[1] + m.d[0];
+            r.d[0] = ((t & y) ^ (~t & n.d[0])) + (RR(t, 14) ^ RR(t, 18) ^ RR(t, 41)) + d.d[0];
+        } else {
+            u64 y0 = m.d[0], y1 = m.d[1], x = n.d[0], t;
+            r.d[1] = ((x & y1) ^ (x & y0) ^ (y1 & y0)) + (RR(y0, 28) ^ RR(y0, 34) ^ RR(y0, 39)) + d.d[1];
+            t = r.d[1];
+            r.d[0] = ((t & y0) ^ (t & y1) ^ (y1 & y0)) + (RR(t, 28) ^ RR(t, 34) ^ RR(t, 39)) + d.d[0];
+        }
+#undef RR
+        c->v[rd] = r;
+        return 1;
+    }
+    if ((w & 0x5f000000) == 0x1e000000 || (w & 0x5f000000) == 0x1f000000) { /* scalar half precision */
+        if (VBITS(w, 24, 24)) {
+            int o1 = VBITS(w, 21, 21), o0 = VBITS(w, 15, 15);
+            u64 ra = c->v[VBITS(w, 14, 10)].h[0], x = n.h[0];
+            if (o1) ra ^= 0x8000;
+            if (o1 != o0) x ^= 0x8000;
+            r.h[0] = (u16)fp_fma(1, ra, x, m.h[0]);
+        } else if (VBITS(w, 11, 10) == 2) {
+            static const u8 ops[] = { F_MUL, F_DIV, F_ADD, F_SUB, F_MAX, F_MIN, F_MAXNM, F_MINNM, F_MUL };
+            int op = VBITS(w, 15, 12);
+            r.h[0] = (u16)fp_2(1, ops[op], n.h[0], m.h[0]);
+            if (op == 8) r.h[0] ^= 0x8000; /* FNMUL */
+        } else {
+            static const u8 ops[] = { 0x2f, 0x6f, 0x7f, 0, 0, 0, 0, 0x18, 0x38, 0x19, 0x39, 0x58, 0, 0x59, 0x59 }; /* u:a:opcode */
+            int op = VBITS(w, 20, 15);
+            u64 o = 0;
+            int k = op == 1 ? 0x2f : op == 2 ? 0x6f : op == 3 ? 0x7f : ops[op - 1];
+            fp_1(1, k >> 6, k >> 5 & 1, (k & 0x1f), n.h[0], &o);
+            r.h[0] = (u16)o;
+        }
+        c->v[rd] = r;
+        return 1;
+    }
+    int opc5 = VBITS(w, 15, 11), misc = VBITS(w, 16, 12);
+    if ((w & 0x8f000400) == 0x0f000000) { /* by element */
+        int op = VBITS(w, 15, 12), h = VBITS(w, 11, 11), l = VBITS(w, 21, 21), mb = VBITS(w, 20, 20);
+        int hidx = h << 2 | l << 1 | mb, sidx = h << 1 | l;
+        v128 m16 = c->v[rm & 15];
+        if (op == 15 && !u) { /* SUDOT (size 0), USDOT (2) */
+            int us = size == 2;
+            for (int i = 0; i < LANES(2); i++) {
+                i32 s = 0;
+                for (int k = 0; k < 4; k++) s += us ? (i32)n.b[4 * i + k] * (i8)m.b[4 * sidx + k] : (i32)(i8)n.b[4 * i + k] * m.b[4 * sidx + k];
+                r.s[i] = d.s[i] + (u32)s;
+            }
+        } else if ((u && (op & 9) == 1 && !scalar) && (size == 1 || size == 2)) { /* FCMLA */
+            int es = size, rot = op >> 1 & 3, idx = es == 1 ? sidx : h, half = LANES(es) / 2;
+            u64 b0 = vget_u(&m, es, 2 * idx), b1 = vget_u(&m, es, 2 * idx + 1), sg = fp_sign(es);
+            for (int i = 0; i < half; i++) {
+                u64 x = vget_u(&n, es, 2 * i + (rot & 1)), e1 = rot & 1 ? b1 : b0, e2 = rot & 1 ? b0 : b1;
+                if (rot == 1 || rot == 2) e1 ^= sg;
+                if (rot == 2 || rot == 3) e2 ^= sg;
+                vset(&r, es, 2 * i, fp_fma(es, vget_u(&d, es, 2 * i), x, e1));
+                vset(&r, es, 2 * i + 1, fp_fma(es, vget_u(&d, es, 2 * i + 1), x, e2));
+            }
+        } else if (op == 1 || op == 5 || op == 9) { /* FMLA, FMLS, FMUL, FMULX */
+            int es = size == 0 ? 1 : size, idx = es == 1 ? hidx : es == 2 ? sidx : h;
+            u64 y = es == 1 ? m16.h[idx] : vget_u(&m, es, idx);
+            for (int i = 0; i < LANES(es); i++) {
+                u64 x = vget_u(&n, es, i);
+                vset(&r, es, i, op == 9 ? fp_2(es, u ? F_MULX : F_MUL, x, y) : fp_fma(es, vget_u(&d, es, i), op == 5 ? x ^ fp_sign(es) : x, y));
+            }
+        } else if (size == 2 && (u ? op == 8 || op == 12 : op == 0 || op == 4)) { /* FMLAL, FMLSL (2: upper half) */
+            for (int i = 0; i < LANES(2); i++) r.s[i] = (u32)fp_fmlal(d.s[i], n.h[i + (u ? LANES(2) : 0)], m16.h[hidx], op & 4);
+        } else { /* the saturating doubling multiplies, 16 and 32 bit */
+            int nb = ESBITS(size);
+            i64 y = size == 1 ? (i16)m16.h[hidx] : (i32)m.s[sidx];
+            if (op == 12 || op == 13) {
+                for (int i = 0; i < LANES(size); i++)
+                    vset(&r, size, i, u ? vsqrdmlah(vget_s(&d, size, i), vget_s(&n, size, i), y, nb, 0, &qc) : vsqdmulh(vget_s(&n, size, i), y, nb, op == 13, &qc));
+            } else if (op == 15) {
+                for (int i = 0; i < LANES(size); i++) vset(&r, size, i, vsqrdmlah(vget_s(&d, size, i), vget_s(&n, size, i), y, nb, 1, &qc));
+            } else { /* SQDMULL 11, SQDMLAL 3, SQDMLSL 7 */
+                int lanes = scalar ? 1 : 8 >> size, base = !scalar && q ? lanes : 0;
+                for (int i = 0; i < lanes; i++)
+                    vset(&r, size + 1, i, vsqdmull(vget_s(&d, size + 1, i), vget_s(&n, size, base + i), y, nb, op == 11 ? 0 : op == 3 ? 1 : 2, &qc));
+            }
+        }
+    } else if ((w & 0x8f000400) == 0x0f000400) { /* shift by immediate */
+        int immh = VBITS(w, 22, 19), es = 31 - __builtin_clz(immh), nb = ESBITS(es), ib = VBITS(w, 22, 16), left = ib - nb, right = 2 * nb - ib;
+        if (opc5 == 0x0a || opc5 == 0x08) { /* SLI, SRI */
+            u64 all = ~0ull >> (64 - nb);
+            for (int i = 0; i < LANES(es); i++) {
+                u64 x = vget_u(&n, es, i), o = vget_u(&d, es, i), keep;
+                if (opc5 == 0x0a) keep = (1ull << left) - 1, x <<= left;
+                else keep = right == 64 ? ~0ull : ~(all >> right), x = right == 64 ? 0 : x >> right;
+                vset(&r, es, i, (x & ~keep) | (o & keep));
+            }
+        } else if (opc5 >= 0x10 && opc5 <= 0x13) { /* [SU]Q[R]SHRN, SQ[R]SHRUN */
+            int lanes = scalar ? 1 : 8 >> es, base = !scalar && q ? lanes : 0, uin = u && opc5 >= 0x12;
+            if (base) r.d[0] = d.d[0];
+            for (int i = 0; i < lanes; i++) {
+                __int128 x = uin ? (__int128)vget_u(&n, es + 1, i) : vget_s(&n, es + 1, i);
+                vset(&r, es, base + i, (u ? vsat_u : vsat_s)(nb, vshift(x, -right, opc5 & 1), &qc));
+            }
+        } else if (opc5 == 0x0e || opc5 == 0x0c) { /* SQSHL, UQSHL, SQSHLU */
+            for (int i = 0; i < LANES(es); i++) {
+                __int128 x = u && opc5 == 0x0e ? (__int128)vget_u(&n, es, i) : vget_s(&n, es, i);
+                vset(&r, es, i, (u ? vsat_u : vsat_s)(nb, vshift(x, left, 0), &qc));
+            }
+        } else if (opc5 == 0x1c) {
+            for (int i = 0; i < LANES(es); i++) vset(&r, es, i, fp_fromint(es, vget_u(&n, es, i), u, right));
+        } else if (opc5 == 0x1f) {
+            for (int i = 0; i < LANES(es); i++) vset(&r, es, i, fp_toint(trunc(ldexp(fp_get(es, vget_u(&n, es, i)), right)), nb, u));
+        } else return 0;
+    } else if ((w & 0x8f60c400) == 0x0e400400) { /* three same, half precision */
+        int op = VBITS(w, 13, 11);
+        for (int i = 0; i < LANES(1); i++) {
+            u64 x = n.h[i], y = m.h[i], o;
+            double X = H2F((u16)x), Y = H2F((u16)y);
+            if (!scalar && u && op != 4 && op != 5 && op != 7 && !(op == 2 && a)) { /* pairwise */
+                int half = LANES(1) / 2, j = (i % half) * 2;
+                const v128 *s = i < half ? &n : &m;
+                x = s->h[j], y = s->h[j + 1];
+                if (op == 3) x = n.h[i], y = m.h[i];
+            }
+            switch (op) {
+            case 0: o = fp_2(1, a ? F_MINNM : F_MAXNM, x, y); break;
+            case 1: o = fp_fma(1, d.h[i], a ? x ^ 0x8000 : x, y); break;
+            case 2: o = fp_2(1, u ? (a ? F_ABD : F_ADD) : a ? F_SUB : F_ADD, x, y); break;
+            case 3: o = fp_2(1, u ? F_MUL : F_MULX, x, y); break;
+            case 4: o = (u ? (a ? X > Y : X >= Y) : X == Y) ? 0xffff : 0; break;
+            case 5: o = (a ? fabs(X) > fabs(Y) : fabs(X) >= fabs(Y)) ? 0xffff : 0; break;
+            case 6: o = fp_2(1, a ? F_MIN : F_MAX, x, y); break;
+            default: o = fp_2(1, u ? F_DIV : a ? F_RSQRTS : F_RECPS, x, y); break;
+            }
+            r.h[i] = (u16)o;
+        }
+    } else if ((w & 0x8f208400) == 0x0e008400) { /* three same, extra */
+        int op = VBITS(w, 14, 11);
+        if (u && op <= 1) { /* SQRDMLAH, SQRDMLSH */
+            for (int i = 0; i < LANES(size); i++) vset(&r, size, i, vsqrdmlah(vget_s(&d, size, i), vget_s(&n, size, i), vget_s(&m, size, i), ESBITS(size), op, &qc));
+        } else if (op == 3) { /* USDOT */
+            for (int i = 0; i < LANES(2); i++) {
+                i32 s = 0;
+                for (int k = 0; k < 4; k++) s += (i32)n.b[4 * i + k] * (i8)m.b[4 * i + k];
+                r.s[i] = d.s[i] + (u32)s;
+            }
+        } else if (op == 4 || op == 5) { /* SMMLA, UMMLA, USMMLA */
+            for (int i = 0; i < 4; i++) {
+                i32 s = 0;
+                for (int k = 0; k < 8; k++) {
+                    u8 x = n.b[8 * (i >> 1) + k], y = m.b[8 * (i & 1) + k];
+                    s += (u || op == 5 ? (i32)x : (i32)(i8)x) * (u ? (i32)y : (i32)(i8)y);
+                }
+                r.s[i] = d.s[i] + (u32)s;
+            }
+        } else if (op >= 8 && op < 12) { /* FCMLA */
+            int rot = op & 3;
+            u64 sg = fp_sign(size);
+            for (int i = 0; i < LANES(size) / 2; i++) {
+                u64 x = vget_u(&n, size, 2 * i + (rot & 1)), b0 = vget_u(&m, size, 2 * i), b1 = vget_u(&m, size, 2 * i + 1), e1 = rot & 1 ? b1 : b0, e2 = rot & 1 ? b0 : b1;
+                if (rot == 1 || rot == 2) e1 ^= sg;
+                if (rot == 2 || rot == 3) e2 ^= sg;
+                vset(&r, size, 2 * i, fp_fma(size, vget_u(&d, size, 2 * i), x, e1));
+                vset(&r, size, 2 * i + 1, fp_fma(size, vget_u(&d, size, 2 * i + 1), x, e2));
+            }
+        } else if (op == 12 || op == 14) { /* FCADD, #90 and #270 */
+            u64 sg = fp_sign(size);
+            for (int i = 0; i < LANES(size) / 2; i++) {
+                u64 b0 = vget_u(&m, size, 2 * i), b1 = vget_u(&m, size, 2 * i + 1);
+                vset(&r, size, 2 * i, fp_2(size, F_ADD, vget_u(&n, size, 2 * i), op == 12 ? b1 ^ sg : b1));
+                vset(&r, size, 2 * i + 1, fp_2(size, F_ADD, vget_u(&n, size, 2 * i + 1), op == 12 ? b0 : b0 ^ sg));
+            }
+        } else return 0;
+    } else if ((w & 0x8f200400) == 0x0e200400) { /* three same */
+        int es = opc5 >= 0x18 ? 2 + (size & 1) : size, nb = ESBITS(es);
+        if (!scalar && (opc5 == 0x1d || opc5 == 0x19) && (u ? opc5 == 0x19 : 1) && !(size & 1)) { /* FMLAL, FMLSL (2) */
+            int hi = opc5 == 0x19, L = LANES(2);
+            for (int i = 0; i < L; i++) r.s[i] = (u32)fp_fmlal(d.s[i], n.h[i + (hi ? L : 0)], m.h[i + (hi ? L : 0)], a);
+        } else for (int i = 0; i < LANES(es); i++) {
+            u64 x = vget_u(&n, es, i), y = vget_u(&m, es, i), o;
+            i64 X = vget_s(&n, es, i), Y = vget_s(&m, es, i);
+            if ((opc5 == 0x18 || opc5 == 0x1e) && u) { /* pairwise */
+                int half = LANES(es) / 2, j = (i % half) * 2;
+                const v128 *s = i < half ? &n : &m;
+                x = vget_u(s, es, j), y = vget_u(s, es, j + 1);
+            }
+            switch (opc5) {
+            case 0x01: o = u ? vsat_u(nb, (__int128)x + y, &qc) : vsat_s(nb, (__int128)X + Y, &qc); break;
+            case 0x05: o = u ? vsat_u(nb, (__int128)x - y, &qc) : vsat_s(nb, (__int128)X - Y, &qc); break;
+            case 0x09: case 0x0a: case 0x0b: {
+                __int128 s = vshift(u ? (__int128)x : X, (i8)y, opc5 != 0x09);
+                o = opc5 == 0x0a ? (u64)s : (u ? vsat_u : vsat_s)(nb, s, &qc);
+                break;
+            }
+            case 0x13: { /* PMUL */
+                o = 0;
+                for (int k = 0; k < 8; k++) if (y >> k & 1) o ^= x << k;
+                break;
+            }
+            case 0x16: o = vsqdmulh(X, Y, nb, u, &qc); break;
+            case 0x18: o = fp_2(es, a ? F_MINNM : F_MAXNM, x, y); break;
+            case 0x1b: o = fp_2(es, F_MULX, x, y); break;
+            case 0x1d: {
+                double p = fabs(fp_get(es, x)), t = fabs(fp_get(es, y));
+                o = (a ? p > t : p >= t) ? ~0ull : 0;
+                break;
+            }
+            case 0x1e: o = fp_2(es, a ? F_MIN : F_MAX, x, y); break;
+            default: return 0;
+            }
+            vset(&r, es, i, o);
+        }
+    } else if ((w & 0x8f200c00) == 0x0e200000) { /* three different: SQDMLAL 9, SQDMLSL 11, SQDMULL 13 */
+        int op = VBITS(w, 15, 12), lanes = scalar ? 1 : 8 >> size, base = !scalar && q ? lanes : 0;
+        for (int i = 0; i < lanes; i++)
+            vset(&r, size + 1, i, vsqdmull(vget_s(&d, size + 1, i), vget_s(&n, size, base + i), vget_s(&m, size, base + i), ESBITS(size), op == 13 ? 0 : op == 9 ? 1 : 2, &qc));
+    } else if ((w & 0x8f3e0c00) == 0x0e300800) { /* across lanes, or scalar pairwise */
+        int es = scalar ? (u ? 2 + (size & 1) : 1) : u ? 2 : 1, cnt = scalar ? 2 : (q ? 16 : 8) >> es;
+        int op = misc == 0x0c ? (a ? F_MINNM : F_MAXNM) : misc == 0x0d ? F_ADD : a ? F_MIN : F_MAX;
+        u64 v[8];
+        for (int i = 0; i < cnt; i++) v[i] = vget_u(&n, es, i);
+        for (; cnt > 1; cnt /= 2) for (int i = 0; i < cnt / 2; i++) v[i] = fp_2(es, op, v[2 * i], v[2 * i + 1]);
+        vset(&r, es, 0, v[0]);
+    } else if ((w & 0x8f3e0c00) == 0x0e200800 || (w & 0x8f7e0c00) == 0x0e780800) { /* two registers */
+        int half = VBITS(w, 22, 19) == 15, fp = misc >= 0x0c && misc != 0x12 && misc != 0x13 && misc != 0x14;
+        int es = half ? 1 : fp ? 2 + (size & 1) : misc == 0x05 ? 0 : size, nb = ESBITS(es); /* RBIT is bytes, whatever size says */
+        if (!half && misc == 0x16 && u) { /* FCVTXN */
+            int lanes = scalar ? 1 : 2, base = !scalar && q ? 2 : 0;
+            if (base) r.d[0] = d.d[0];
+            for (int i = 0; i < lanes; i++) r.s[base + i] = (u32)fp_xtn_odd(n.d[i]);
+        } else if (scalar && (misc == 0x14 || misc == 0x12)) { /* SQXTN, UQXTN, SQXTUN, scalar */
+            __int128 x = misc == 0x14 && u ? (__int128)vget_u(&n, es + 1, 0) : vget_s(&n, es + 1, 0);
+            vset(&r, es, 0, (u ? vsat_u : vsat_s)(nb, x, &qc));
+        } else for (int i = 0; i < LANES(es); i++) {
+            u64 x = vget_u(&n, es, i), o = 0;
+            i64 X = vget_s(&n, es, i), D = vget_s(&d, es, i);
+            if (!half && !fp) switch (misc) {
+                case 0x03: o = u ? vsat_u(nb, (__int128)vget_u(&d, es, i) + X, &qc) : vsat_s(nb, (__int128)D + x, &qc); break; /* USQADD, SUQADD */
+                case 0x05: for (int k = 0; k < 8; k++) o |= (x >> k & 1) << (7 - k); break; /* RBIT */
+                case 0x07: o = vsat_s(nb, u || X < 0 ? -(__int128)X : X, &qc); break; /* SQABS, SQNEG */
+                case 0x08: o = (u ? X >= 0 : X > 0) ? ~0ull : 0; break;
+                case 0x09: o = (u ? X <= 0 : X == 0) ? ~0ull : 0; break;
+                case 0x0a: o = X < 0 ? ~0ull : 0; break;
+                case 0x0b: o = u || X < 0 ? 0 - x : x; break;
+                default: return 0;
+            } else if (misc == 0x1c && a && !half) { /* URECPE, URSQRTE */
+                o = u ? (x >> 30 ? aot_rsqrt_est9(x >> 23) << 23 : 0xffffffff) : x >> 31 ? aot_recip_est9(x >> 23) << 23 : 0xffffffff;
+            } else if (misc == 0x1f && a && !u) { /* FRECPX */
+                u64 e = fp_inf(es), k = x & e;
+                int f = es == 1 ? 10 : es == 2 ? 23 : 52;
+                o = fp_isnan(es, x) ? x | fp_quiet(es) : (x & fp_sign(es)) | (k ? ~x & e : e - (1ull << f));
+            } else if (!fp_1(es, u, a, misc, x, &o)) return 0;
+            vset(&r, es, i, o);
+        }
+    } else return 0;
+    if (qc) c->fpsr |= 1 << 27; /* QC */
+    c->v[rd] = r;
+    return 1;
+#undef LANES
+}
+
 void aot_vinterp(cpu_t *c, u32 w) {
+    if (vsimd(c, w)) return;
     u32 rd = VBITS(w, 4, 0), rn = VBITS(w, 9, 5), rm = VBITS(w, 20, 16);
     int q = VBITS(w, 30, 30), u = VBITS(w, 29, 29), size = VBITS(w, 23, 22);
     v128 n = c->v[rn], m = c->v[rm], d = c->v[rd], r;
     r.q = 0;
     int qc = 0;
-    if ((w & 0x9f800400) == 0x0f000400 && (VBITS(w, 15, 11) == 0x0e || VBITS(w, 15, 11) == 0x0c)) {
-        /* SQSHL / UQSHL / SQSHLU (immediate) */
-        int immh = VBITS(w, 22, 19), es = 31 - __builtin_clz(immh), nb = 8 << es;
-        int sh = (int)VBITS(w, 22, 16) - nb, lanes = (q ? 16 : 8) >> es, op = VBITS(w, 15, 11);
-        for (int i = 0; i < lanes; i++) {
-            __int128 x = (u && op == 0x0e) ? (__int128)vget_u(&n, es, i) : (__int128)vget_s(&n, es, i);
-            __int128 y = vshift(x, sh, 0);
-            vset(&r, es, i, (u ? vsat_u : vsat_s)(nb, y, &qc));
-        }
-    } else if ((w & 0x9f800400) == 0x0f000400) { /* fixed-point <-> FP, vector */
-        int immhb = VBITS(w, 22, 16), dbl = immhb >= 64, fbits = (dbl ? 128 : 64) - immhb;
-        int lanes = dbl ? 2 : (q ? 4 : 2), tofp = VBITS(w, 15, 11) == 0x1c;
-        double scale = ldexp(1.0, fbits);
-        for (int i = 0; i < lanes; i++) {
-            if (tofp) {
-                double x = dbl ? (u ? (double)n.d[i] : (double)(i64)n.d[i]) : (u ? (double)n.s[i] : (double)(i32)n.s[i]);
-                if (dbl) r.df[i] = x / scale; else r.f[i] = (float)(dbl ? x / scale : ldexp((double)(u ? (double)n.s[i] : (double)(i32)n.s[i]), -fbits));
-            } else {
-                double x = (dbl ? n.df[i] : (double)n.f[i]) * scale;
-                if (dbl) r.d[i] = u ? FCVTZU64(x) : FCVTZS64(x);
-                else r.s[i] = u ? FCVTZU32(x) : FCVTZS32(x);
-            }
-        }
-    } else if ((w & 0x9ffe0c00) == 0x0ef80800) { /* FCM<cond> #0, half */
-        int op = VBITS(w, 16, 12), lanes = q ? 8 : 4;
-        if (op == 0x0f) { /* FABS (u=0) / FNEG (u=1): sign bit only */
-            for (int i = 0; i < lanes; i++) r.h[i] = u ? n.h[i] ^ 0x8000 : n.h[i] & 0x7fff;
-            c->v[rd] = r;
-            return;
-        }
-        for (int i = 0; i < lanes; i++) {
-            double x = H2F(n.h[i]);
-            int t = op == 0x0c ? (u ? x >= 0 : x > 0) : op == 0x0d ? (u ? x <= 0 : x == 0) : x < 0;
-            r.h[i] = t ? 0xffff : 0;
-        }
-    } else if ((w & 0x9f200400) == 0x0e200400) { /* three same */
+    if ((w & 0x9f200400) == 0x0e200400) { /* three same */
         int opcode = VBITS(w, 15, 11);
         if (opcode >= 0x18) {
             int dbl = VBITS(w, 22, 22), lanes = dbl ? 2 : (q ? 4 : 2);
@@ -1408,29 +1860,6 @@ void aot_vinterp(cpu_t *c, u32 w) {
                     if (dbl) r.df[i] = src->df[j] + src->df[j + 1];
                     else r.f[i] = src->f[j] + src->f[j + 1];
                 }
-            } else { /* FACGE (a=0) / FACGT (a=1) */
-                int gt = VBITS(w, 23, 23);
-                for (int i = 0; i < lanes; i++) {
-                    double a = dbl ? fabs(n.df[i]) : fabsf(n.f[i]), b = dbl ? fabs(m.df[i]) : fabsf(m.f[i]);
-                    u64 t = (gt ? a > b : a >= b) ? ~0ull : 0;
-                    if (dbl) r.d[i] = t; else r.s[i] = (u32)t;
-                }
-            }
-        } else if (opcode == 0x09 || opcode == 0x0a || opcode == 0x0b) { /* [SU]QSHL, [SU]RSHL, [SU]QRSHL */
-            int lanes = (q ? 16 : 8) >> size, nb = 8 << size;
-            for (int i = 0; i < lanes; i++) {
-                __int128 x = u ? (__int128)vget_u(&n, size, i) : (__int128)vget_s(&n, size, i);
-                int sh = (i8)vget_u(&m, size, i);
-                __int128 y = vshift(x, sh, opcode != 0x09);
-                u64 v = opcode == 0x0a ? (u64)y : (u ? vsat_u : vsat_s)(nb, y, &qc);
-                vset(&r, size, i, v);
-            }
-        } else if (opcode == 0x16) { /* SQDMULH (u=0) / SQRDMULH (u=1) */
-            int lanes = (q ? 16 : 8) >> size, nb = 8 << size;
-            for (int i = 0; i < lanes; i++) {
-                __int128 p = 2 * (__int128)vget_s(&n, size, i) * vget_s(&m, size, i);
-                if (u) p += (__int128)1 << (nb - 1);
-                vset(&r, size, i, vsat_s(nb, p >> nb, &qc));
             }
         } else { /* [SU]HADD 0, [SU]RHADD 2, [SU]HSUB 4 */
             int lanes = (q ? 16 : 8) >> size;

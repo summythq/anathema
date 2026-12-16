@@ -22,6 +22,7 @@ mod cfg;
 mod codesign;
 mod decode;
 mod eh;
+mod itanium;
 mod lift;
 mod link;
 mod macho;
@@ -187,6 +188,36 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     std::fs::write(out.join("rt.stamp"), rt_stamp(&rtdir)).map_err(|e| e.to_string())?;
     eprintln!("m27aot: runtime objects in {outdir}");
     Ok(())
+}
+
+/// The output is a program for macOS: on a Unix build host it gets 0755 here; elsewhere (Windows) the host has no
+/// modes and the image writer takes the mode from the entry lists.
+fn set_executable(path: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{path}: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod set_executable_tests {
+    #[test]
+    fn output_mode() {
+        let p = std::env::temp_dir().join(format!("m27aot-mode-{}", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        super::set_executable(p.to_str().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755);
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert!(super::set_executable(p.to_str().unwrap()).is_err());
+    }
 }
 
 /// Sign `path` with the built-in signer. `like` supplies identifier and entitlements to keep.
@@ -432,14 +463,21 @@ fn real_main() -> Result<(), String> {
     let mut starts: Vec<(u64, usize, usize)> = p.entry_of.iter().map(|(&s, &(u, e))| (s, u, e)).collect();
     starts.sort();
     let _ = writeln!(ft, "__attribute__((visibility(\"hidden\"))) const aot_fent aot_ftab[] = {{");
+    let mut nplain = 0;
     for &(s, u, e) in &starts {
         let first = p.units[u].entries[0];
         let _ = writeln!(ft, "  {{ 0x{:x}, U_{first:x}, {e} }},", s - m.base);
+        // bit 32 of the entry word: the function is not async, so aot_enter returns with a plain `ret` whatever
+        // follows the caller's call (see Program::returns_plainly)
+        let plain = p.returns_plainly(&m.imports, s);
+        nplain += plain as usize;
+        let ew = e as u64 | (plain as u64) << 32;
         let _ = writeln!(
             ents_s,
-            "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10d, {e}\n\tjmp _aot_enter"
+            "\t.globl _E_{s:x}\n\t.p2align 3\n_E_{s:x}:\n\tlea r11, [rip + _U_{first:x}]\n\tmov r10, {ew}\n\tjmp _aot_enter"
         );
     }
+    eprintln!("m27aot: {} entries, {nplain} return plainly (never `ret 8`)", starts.len());
     let _ = writeln!(ft, "}};");
     // typed entries for ObjC methods whose signature the register mapping can't carry
     let mtypes = objc::method_types(&m);
@@ -581,7 +619,7 @@ fn real_main() -> Result<(), String> {
         .collect();
     let out = link::link(link::LinkInput { m: &m, obj, patch, default_ord: -2, data: p.data.clone() })?;
     std::fs::write(&output, out).map_err(|e| e.to_string())?;
-    run(Command::new("chmod").args(["755", &output]))?;
+    set_executable(&output)?;
     if no_sign {
         eprintln!("m27aot: wrote {output} (unsigned)");
         return Ok(());

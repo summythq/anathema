@@ -58,6 +58,32 @@ Intel's firmware (`iwlwifi-cc-a0-77.ucode`, `iwlwifi-Qu-b0-hr-b0-77.ucode`, `iwl
 linux-firmware) is not in this repository. The build embeds it in the kext; a built
 kext or stick that is handed out must carry Intel's firmware licence (`LICENCE.iwlwifi_firmware`).
 
+## OpenBSD qwx(4) (Wi-Fi drivers, Qualcomm WCN6855 and QCA6390)
+
+From OpenBSD src (revision 60b29d91b53a54609601fe927cb77f36a9b6e47d), in `tools/m27/kext/AnathemaWiFi/src/qwx/`, each
+file with its own header kept. The first commit of each is OpenBSD's text unmodified, so git shows what was changed:
+
+- `qwx.c` (`sys/dev/ic/qwx.c` 1.153) and `if_qwx_pci.c` (`sys/dev/pci/if_qwx_pci.c` 1.41): ISC, Copyright 2023 Stefan
+  Sperling; and, for what OpenBSD ported from Linux's ath11k, BSD-3-Clause-Clear, Copyright (c) 2018-2021 The Linux
+  Foundation and (c) 2021-2022 Qualcomm Innovation Center, Inc. Their net80211, autoconf and bpf parts were removed.
+- `qwxreg.h` and `qwxvar.h` (`sys/dev/ic`): BSD-3-Clause-Clear, the same two owners.
+- `ieee80211.h` (`sys/net80211` 1.69): BSD-2-Clause, Copyright (c) 2001 Atsushi Onoe, (c) 2002, 2003 Sam Leffler.
+- `qwx_compat.h` (ours) has the few structures, names and conversion functions of `ieee80211_var.h`,
+  `ieee80211_node.h` and `ieee80211_crypto.h` that the driver uses (BSD-2-Clause and ISC, the notices are in it), and
+  `qwx_xnu.c` (ours) follows the start, stop and key sequences of `qwx.c` (ISC).
+
+- After Linux 7.3.8's ath11k (`drivers/net/wireless/ath/ath11k`, BSD-3-Clause-Clear, Copyright (c) 2018-2019 The Linux Foundation and (c) Qualcomm
+  Technologies, Inc. and/or its subsidiaries): the board
+  data variant and country from SMBIOS (`core.c`) in `qwx.c`; the country, channel list and channel switch sequences
+  (`reg.c`, `mac.c`) in `qwx_xnu.c`.
+
+BSD-3-Clause-Clear is BSD-3-Clause with an explicit statement that no patent licence is granted.
+
+Qualcomm's firmware (`ath11k/WCN6855/hw2.0` and `ath11k/QCA6390/hw2.0` in linux-firmware 20261124) is not in this
+repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or stick that is handed out must carry
+Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
+of each chip.
+
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
 From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file with its own header kept:
@@ -80,3 +106,28 @@ with its disclaimer, is in each file.)
 of macOS 27.3 that a driver needs in order to interoperate with them: the exported method symbol names in each
 class's vtable, in slot order. They were written by a separate team as part of a clean-room process and contain
 no Apple code; see `tools/m27/kext/AnxWiFi80211/README.md`.
+
+## OpenBSD msk(4) (AnathemaMSK, Marvell Yukon-2 Ethernet)
+
+`tools/m27/kext/AnathemaMSK/` is a port of OpenBSD's msk(4) driver and the eephy(4) PHY driver it uses. Every file
+taken from OpenBSD keeps its original copyright and licence header and its `$OpenBSD$` revision line; the three
+headers are carried unchanged, and the ported files say what was changed:
+
+| File | From OpenBSD | Licence |
+| --- | --- | --- |
+| `if_skreg.h` | `sys/dev/pci/if_skreg.h` 1.65, unchanged | BSD 4-clause (Bill Paul); ISC (Nathan L. Binkert) |
+| `mii.h` | `sys/dev/mii/mii.h` 1.14, unchanged | BSD 2-clause (Manuel Bouyer) |
+| `eephyreg.h` | `sys/dev/mii/eephyreg.h` 1.11, unchanged | BSD 2-clause (Traakan Software); BSD 3-clause (Intel) |
+| `msk.cpp` | `sys/dev/pci/if_msk.c` 1.145 | BSD 4-clause (Bill Paul); ISC (Nathan L. Binkert) |
+| `msk_var.h` | `sys/dev/pci/if_mskvar.h` 1.16, constants of `miivar.h` 1.38 and `miidevs.h` 1.139 | BSD 2-clause (The NetBSD Foundation); BSD 4-clause (Bill Paul); ISC (Nathan L. Binkert) |
+| `eephy.cpp` | `sys/dev/mii/eephy.c` 1.66; parts of `mii_physubr.c` 1.46 and `mii.c` 1.24 | BSD 2-clause (Traakan Software); BSD 2-clause (The NetBSD Foundation) |
+
+`AnathemaMSK.cpp`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
+
+Bill Paul's licence has an advertising clause. As it requires, any advertising material that mentions features or use
+of this driver must display the following acknowledgement:
+
+> This product includes software developed by Bill Paul.
+
+Copyright (c) 1997, 1998, 1999, 2000 Bill Paul <wpaul@ctr.columbia.edu> (if_msk.c, if_skreg.h, if_mskvar.h).
+All rights reserved.
