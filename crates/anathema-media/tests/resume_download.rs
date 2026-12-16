@@ -39,6 +39,8 @@ impl Cache {
                         Err(e) => panic!("{e}"),
                     }
                 };
+                // macOS and Windows: the accepted socket takes the listener's non-blocking mode, Linux does not
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut request = String::new();
                 let mut reader = BufReader::new(&stream);
