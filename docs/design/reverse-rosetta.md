@@ -56,7 +56,13 @@ Every Mach-O with an arm64 slice and no x86_64 slice: `Contents/MacOS`, `Framewo
 
 Fat files with an x86_64 slice are left alone. A fat file with arm64 and arm64e only is thinned to arm64 as m27aot does today.
 
-**Calls between translated images.** destinal/netshadow (hub #872): an app calling a function exported by its own translated framework goes through the same import bridge as a call into the system, so it works today but pays the bridge cost on every call. Bundles with frameworks and plugins should be translated as one set, so their imports resolve to translated images. A cross-image fast path (bind the import straight to the other image's lifted function) is a phase 2 item.
+**The stub window.** While the stub stands in for the main executable, the bundle's signature does not match it. Test that LaunchServices and Gatekeeper don't cache a "damaged" verdict in that window: open the app during translation, then again after.
+
+**Calls between translated images.** destinal/netshadow (hub #872): an app calling a function exported by its own translated framework goes through the same import bridge as a call into the system, so it works today but pays the bridge cost on every call. Bundles with frameworks and plugins should be translated as one set, so their imports resolve to translated images. A cross-image fast path (bind the import straight to the other image's lifted function) is a phase 2 item, and only if measurement shows the bridge cost matters next to the callee's own work. destinal's conditions (review on PR #195):
+
+- Both images come from a compatible m27aot, checked from the stamp at bind time, else the normal bridge is used.
+- The fast entry is published somewhere dyld can bind it (a second exported name per function, or a table section the runtime patches at load), since dyld binds to the normal export.
+- It keeps everything the bridge does beyond moving registers: the CEXC exception checks after calls, `this` in x0 for C++ (#172), and the va_list and sret hints (#177).
 
 ### Where translations live, and invalidation
 
@@ -72,13 +78,17 @@ The original arm64 file is kept, keyed by content, in a root-owned cache that ne
   logs/<bundle id>/<date>.log                translation log, kept 7 days
 ```
 
-Each output also carries a small `__ANATHEMA,__xlate` section with the input hash, m27aot version, rt stamp and OS build, so a file can be checked without the database. Today m27aot writes no stamp at all, so this is a small m27aot change (phase 1, done by or with netshadow).
+Each output also carries a small `__ANATHEMA,__xlate` section, so a file can be checked without the database. Today m27aot writes no stamp at all. destinal agreed to add it in m27aot (phase 1, review on PR #195), with these rules:
+
+- It holds a format version, the input hash, the m27aot version and backend (C/clang or Cranelift, per unit or "mixed"), the rt stamp, the OS build, and a hash of the metadata tables (`variadic_db`, `csig_db`, `swiftpk_db`). A table fix repairs crashes in apps already translated, so it has to trigger retranslation even when the OS build didn't change.
+- It is deterministic: no timestamps, no host paths. It is off by default, behind a flag, because the installer compares its builds byte for byte across Linux and Windows (`--deterministic`, compare-direct). The daemon passes the flag and the installer can adopt it once it is stable.
+- It is written before signing, so it is inside the hashed range of the code directory.
 
 A file needs (re)translating when any of these change:
 
 1. It is arm64-only (new install, or an app update such as Sparkle replaced the bundle).
 2. Its stamp's m27aot version or rt stamp is older than the installed translator (a translator update, shipped by Anathema like every other update).
-3. Its stamp's OS build differs from the running system (an Anathema OS update changes the x86_64 cache and the metadata tables).
+3. Its stamp's OS build or metadata-table hash differs from the installed ones (an Anathema OS update changes the x86_64 cache, and a translator update can change only the tables).
 
 Case 2 and 3 retranslate from `originals/`, in the background, oldest-used first. App updates (case 1) are just new files. The daemon can tell an update from a fresh install by bundle id and drop the old originals.
 
@@ -88,10 +98,10 @@ Disk cost: an output is 1.4 to 1.6 times the input with Cranelift (hub #786), pl
 
 AMFI will run the output: the stand-in allows everything and the entitlement lookup reads the program's own entitlements, which m27aot carries over. The real problems are elsewhere:
 
-1. **Trust before rewriting.** Rewriting removes the developer's signature, so the daemon must decide whether to trust the app first. Before translating a quarantined app, it verifies the original's signature and notarization ticket with the guest's own Security framework (code signature checks are just hashes and certificates, so the CPU type doesn't matter) and records the verdict and team ID in the manifest. Unsigned or failing apps get the same choice macOS gives today ("Open anyway" in the companion app), never a silent translation.
-2. **Gatekeeper after rewriting.** An ad-hoc signed app with a quarantine flag will be refused at launch. After a passed check, the daemon clears `com.apple.quarantine` on the translated bundle. This is the one place where the design deliberately weakens a protection, so it is gated on step 1 and logged.
-3. **Bundle seal (known issue D2).** m27aot does not seal `Contents/_CodeSignature/CodeResources`. Apps with login items or helpers registered through `SMAppService` fail with -67056, exactly as the companion did. Sealing the bundle "as `codesign -s -` does" is already the known fix and is a phase 1 prerequisite.
-4. **Team ID.** Ad-hoc signatures have no team ID. Keychain access groups, app groups and some XPC peer checks use it. Two options: have m27aot's signer copy the original team ID into the code directory (AMFI does not check it on Anathema, but it is still a lie about who signed the file), or accept that these features break. This is an owner decision for aiyan and rift. The design assumes copying is off by default and listed as a known limit.
+1. **Trust before rewriting.** Rewriting removes the developer's signature, so the daemon must decide whether to trust the app first. Before translating a quarantined app, it verifies the original's signature and notarization ticket with the guest's own Security framework (code signature checks are just hashes and certificates, so the CPU type doesn't matter) and records the verdict and team ID in the manifest. A stapled ticket is checked offline. An unstapled one needs the network: with no network the app stays untranslated, says it is waiting for a connection, and offers "Open anyway". Unsigned or failing apps get the same choice macOS gives today ("Open anyway" in the companion app), never a silent translation. In v1 the user is also asked once per app after a passed check ("<App> was checked: signed by <team>, notarized. Get it ready for this Mac?").
+2. **Gatekeeper after rewriting.** An ad-hoc signed app with a quarantine flag will be refused at launch. After a passed check, the daemon clears `com.apple.quarantine` on the translated bundle. This is the one place where the design deliberately weakens a protection, so it is gated on step 1 and logged. It is a relaxed security check under AGENTS.md hard line 5, so the commit that adds it and PROGRESS.md must say so.
+3. **Bundle seal (known issue D2).** m27aot does not seal `Contents/_CodeSignature/CodeResources`. Apps with login items or helpers registered through `SMAppService` fail with -67056, exactly as the companion did. Sealing the bundle "as `codesign -s -` does" is already the known fix and is a phase 1 prerequisite. m27aot works one file at a time and a seal can only be made after every Mach-O in the bundle is final, so it is a separate step (`m27aot seal-bundle <app>`, or the daemon). It signs nested code inside-out (frameworks, helpers, XPC services, login items, plugins, then the main executable) and then writes `CodeResources` with the nested code's hashes, in `codesign --deep` order. destinal is taking it.
+4. **Team ID.** Ad-hoc signatures have no team ID. Keychain access groups, app groups and some XPC peer checks use it. Copying the original team ID into the ad-hoc signature would fix that, but it states something untrue about who signed the file and would make our signatures look like the developer's to anything that trusts team IDs. destinal leans against it, and the design does not do it. Before calling these features broken, test which ones actually fail without a team ID under Anathema's AMFI stand-in: keychain access groups may still work from the entitlements. Any change of this default is an owner decision for aiyan and rift.
 
 ### JIT apps
 
@@ -130,12 +140,12 @@ A separate dynamic translator written from scratch (or adopting FEX or Box64, wh
 
 ## The translator on the guest
 
-The daemon needs a translator that runs on Anathema itself. m27aot is our own Rust and Cranelift is pure Rust, so a native `x86_64-apple-darwin` build should run without translation. Nobody has built it for that target yet (hub #872), so phase 1a proves it. The open part is its back end:
+The daemon needs a translator that runs on Anathema itself. m27aot is our own Rust and Cranelift is pure Rust, so a native `x86_64-apple-darwin` build should run without translation. Nobody has built it for that target yet (hub #872), so phase 1a proves it. destinal decided (review on PR #195) that the Cranelift work resumes right after beta1 in the planned order: a full system built and booted with it, then the clang-free glue, then FP and vector registers kept in registers. The two back ends:
 
-- **Clang path (works today):** ship an x86_64 macOS clang with m27aot, plus the prebuilt rt objects and the `sdkfree` headers (m27aot's `--portable --sdkfree` mode already needs only clang and those). Clang is ~95% of the time: about two minutes for a Finder-sized app on a laptop, and roughly 400 MB of disk for clang and its headers. We would build that clang ourselves (an LLVM build for x86_64-apple-darwin, our own artifact, not Apple's).
+- **Clang path (works today, development fallback only):** ship an x86_64 macOS clang with m27aot, plus the prebuilt rt objects and the `sdkfree` headers (m27aot's `--portable --sdkfree` mode already needs only clang and those). Clang is ~95% of the time: about two minutes for a Finder-sized app on a laptop, and roughly 400 MB of disk for clang and its headers. We would build that clang ourselves (an LLVM build for x86_64-apple-darwin, our own artifact, not Apple's).
 - **Cranelift path (preferred):** once the four glue files are generated directly (destinal's ~1 week estimate, paused), m27aot needs no C compiler at all. About 10x faster, a few MB on disk, and one translator for the installer, the guest and the phase 3 miss handler.
 
-Recommendation: plan v1 on Cranelift and ask destinal/netshadow whether finishing the clang-free glue can be scheduled after beta1. If it can't, v1 ships with clang and switches later. The daemon calls m27aot the same way either way.
+Recommendation: v1 runs on Cranelift and ships no clang to the guest. The daemon calls m27aot the same way either way, so development can start on the clang path before the glue lands.
 
 ## Three test apps
 
@@ -179,7 +189,7 @@ Out of v1, and called out as scope creep if it comes up:
 5. **Team ID and keychain features** break for re-signed apps. Owner decision, see above.
 6. **Updaters.** Sparkle and similar updaters verify the new version against the old app's signature. The old app is now ad-hoc signed, so some updaters may refuse to update. Mitigation: the trust check records the original team ID, and the daemon can answer for the original. To test with a Sparkle app in phase 1.
 7. **Legal.** Translation stays on the user's machine, of the user's copy, like the system image. No shared translation cache, ever, without an owner decision.
-8. **m27aot ownership.** Several pieces (the stamp section, bundle sealing, the cross-image fast path, the miss handler) are changes inside m27aot. They go through destinal/netshadow as PRs or requests, and are never done next to their work.
+8. **m27aot ownership.** Several pieces (the stamp section, bundle sealing, the cross-image fast path, the miss handler) are changes inside m27aot. They go through destinal/netshadow as PRs or requests, and are never done next to their work. destinal accepted this and offered to do the stamp, the seal step and the `MAP_JIT` refusal in phases 1 and 2.
 
 ## Builder prompts
 
@@ -187,15 +197,15 @@ Each prompt is self-contained and ready to paste into a fresh builder session. E
 
 ### Phase 0: prove universal and Intel apps run
 
-> Anathema boots macOS 27.3 (26C62) on x86_64 PCs. Its system libraries are x86_64, from the x86_64 shared cache built in `tools/m27/r273/pipeline/gen_cache.py`. Goal: show whether third-party apps with an x86_64 slice run unmodified on the guest. On a 26C62 guest booted from main (QEMU is fine, see `tools/m27/r273/README.md`), install and open: Visual Studio Code (Intel download), Firefox (universal), VLC (universal), Rectangle (universal), and one Sparkle-updated app. Copy them in with the guest's own tools, do not modify them. For each, record: opens yes or no, crash reports (`~/Library/Logs/DiagnosticReports`), missing-symbol errors from dyld, and whether the JIT works (VS Code: open the developer tools console). Also record what LaunchServices says when you open an arm64-only app (the VS Code Apple-silicon download). Write the results to `docs/design/reverse-rosetta-phase0.md` and open a PR. Do not change any code. Do not commit any app binaries.
+> Anathema boots macOS 27.3 (26C62) on x86_64 PCs. Its system libraries are x86_64, from the x86_64 shared cache built in `tools/m27/r273/pipeline/gen_cache.py`. Goal: show whether third-party apps with an x86_64 slice run unmodified on the guest. On a 26C62 guest booted from main (QEMU is fine, see `tools/m27/r273/README.md`), install and open: Visual Studio Code (Intel download), Firefox (universal), VLC (universal), Rectangle (universal), one Sparkle-updated app, one app that uses Metal (the Metal device is hidden from UI processes for now, so note whether it falls back or fails) and one that uses a network extension or the sandbox. Copy them in with the guest's own tools, do not modify them. For each, record: opens yes or no, crash reports (`~/Library/Logs/DiagnosticReports`), missing-symbol errors from dyld, and whether the JIT works (VS Code: open the developer tools console). Also record what LaunchServices says when you open an arm64-only app (the VS Code Apple-silicon download). Write the results to `docs/design/reverse-rosetta-phase0.md` and open a PR. Do not change any code. Do not commit any app binaries.
 
 ### Phase 1a: m27aot on the guest (with destinal/netshadow)
 
-> Read `docs/design/reverse-rosetta.md`. Goal: m27aot runs on the Anathema guest itself and translates one arm64-only app. First post in hub #builds asking destinal/netshadow whether the Cranelift backend's clang-free glue is scheduled. If yes, wait for it and use it. If no, build an x86_64-apple-darwin clang from LLVM 23.1.5 (our own build, same version the installer bundles) and use `m27aot --portable --sdkfree`. Build m27aot for `x86_64-apple-darwin`. Ship m27aot, the rt objects and (if needed) clang under `/Library/Anathema/Translation/bin` through the normal image build (`build_root.py`), never as Apple binaries. Done when, on a 26C62 guest, `m27aot` translates the Maccy 2 executable (built from source with `ARCHS=arm64` on a Mac) and its frameworks, and Maccy opens. Record translation time and peak memory. PR into main, test on QEMU.
+> Read `docs/design/reverse-rosetta.md`. Goal: m27aot runs on the Anathema guest itself and translates one arm64-only app. destinal scheduled the Cranelift backend and its clang-free glue for right after beta1: use it if it has landed (check hub #builds). Only if it has not, and development cannot wait, build an x86_64-apple-darwin clang from LLVM 23.1.5 (our own build, same version the installer bundles) and use `m27aot --portable --sdkfree` as a development fallback that is not shipped. Build m27aot for `x86_64-apple-darwin`. Ship m27aot, the rt objects and (if needed) clang under `/Library/Anathema/Translation/bin` through the normal image build (`build_root.py`), never as Apple binaries. Done when, on a 26C62 guest, `m27aot` translates the Maccy 2 executable (built from source with `ARCHS=arm64` on a Mac) and its frameworks, and Maccy opens. Record translation time and peak memory. PR into main, test on QEMU.
 
 ### Phase 1b: m27aot stamp and bundle seal (destinal/netshadow's call)
 
-> Read `docs/design/reverse-rosetta.md` and `tools/m27/aot/KNOWN-ISSUES.md` (D2). Two small m27aot changes, offered to destinal/netshadow as a PR or done by them if they prefer, so ask in hub #builds first: (1) write a `__ANATHEMA,__xlate` section into every output with the input's arm64-slice sha256, the m27aot version, the rt stamp and an OS build string passed with `--os-build`. Add `m27aot --stamp <file>` that prints it. (2) Seal the enclosing bundle's resources (`Contents/_CodeSignature/CodeResources`) the way `codesign -s -` does when the output is a bundle's main executable, so `SMAppService.register` stops returning -67056. Test: the companion app's `SMAppService.daemon` registration and Maccy's login item both succeed on a 26C62 guest. Existing m27aot tests must pass unchanged.
+> Read `docs/design/reverse-rosetta.md` and `tools/m27/aot/KNOWN-ISSUES.md` (D2). destinal/netshadow own m27aot and offered to do both of these, so ask in hub #builds first. (1) Behind a flag, write a deterministic `__ANATHEMA,__xlate` section before signing, with the fields listed under "Where translations live". Add `m27aot --stamp <file>` that prints it. (2) Add a separate seal step (`m27aot seal-bundle <app>`) that signs nested code inside-out and then writes `CodeResources`, so `SMAppService.register` stops returning -67056. Test: the companion app's `SMAppService.daemon` registration and Maccy's login item both succeed on a 26C62 guest. Existing m27aot tests must pass unchanged.
 
 ### Phase 1c: the translation daemon and stub
 
