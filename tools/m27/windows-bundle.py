@@ -131,6 +131,13 @@ def main():
         info += [a.info, ""]
     info += ["The Linux bundle's BUILD-INFO.txt, for the shared assets:", "", linux_info]
     files[f"{TOP}/BUILD-INFO.txt"] = ("\n".join(info).encode(), 0o644)
+    # the notices that go with binary copies (the same text `anathema-core licenses` prints)
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    texts = []
+    for rel in ("THIRD_PARTY.md", "tools/m27/kext/AnathemaACPIPlatform/acpica/LICENSE.BSD-3-Clause"):
+        with open(os.path.join(repo, rel), "rb") as f:
+            texts.append(f.read().replace(b"\r\n", b"\n"))
+    files[f"{TOP}/LICENSES/THIRD_PARTY.txt"] = (b"\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n".join(texts), 0o644)
 
     dest = os.path.join(a.out, "anathema-beta1-windows-x86_64.tar.gz")
     raw = io.BytesIO()
