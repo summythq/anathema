@@ -3,6 +3,7 @@
 mod disks;
 mod hardware;
 mod image;
+mod native;
 mod wsl;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -55,7 +56,13 @@ fn run() -> Result<i32> {
         ["check"] => hardware::check()?,
         ["disks"] => disks::list()?,
         ["write", session] => return disks::write(session).map(|_| 0),
-        ["probe" | "license" | "fetch" | "build" | "cancel", ..] => return wsl::run(&fields),
+        ["probe" | "license" | "fetch" | "build" | "cancel", ..] => {
+            return if native::available() {
+                native::run(&fields)
+            } else {
+                wsl::run(&fields)
+            };
+        }
         _ => bail!("Expected check, limits, disks, probe, license, fetch, build or cancel"),
     }
     emit(json!({"event":"done"}));

@@ -45,7 +45,7 @@ internal sealed partial class InstallerWindow
         body.Children.Clear();
         body.Children.Add(SystemText(found.Board=="" ? Texts.ThisPc : found.Board,16,Ink,true));
         var buildInfo=Stack(8);
-        buildInfo.Children.Add(Voice(Texts.CheckingWsl,20,Muted));
+        buildInfo.Children.Add(Voice(Bridge.NativeBundle ? Texts.CheckingSpace : Texts.CheckingWsl,20,Muted));
         body.Children.Add(buildInfo);
         var skip=Tick(Texts.BuildForAnotherPc,out var skipFramed);
         skip.IsChecked=otherPC;
@@ -92,17 +92,26 @@ internal sealed partial class InstallerWindow
             token.ThrowIfCancellationRequested();
             space=probe.Environment!;
             buildInfo.Children.Clear();
-            string ready=space.Clang>=17 ? $"WSL 2 is ready with Clang {space.Clang}." : "WSL 2 is available.";
             string problem=space.Problem();
+            if (space.Native) {
+                if (problem.Length==0) buildInfo.Children.Add(Voice(Texts.NativeReady(space.Clang,space.Jobs),20,Ink2));
+                else buildInfo.Children.Add(Notice(problem+" "+Texts.StillReviewLicense));
+                done(true);
+                return;
+            }
+            string ready=space.Clang>=17 ? $"WSL 2 is ready with Clang {space.Clang}." : "WSL 2 is available.";
             if (problem.Length==0) buildInfo.Children.Add(Voice(ready+" You have room to start the build.",20,Ink2));
             else buildInfo.Children.Add(Notice(problem+" "+Texts.StillReviewLicense));
             done(true);
         }
         catch (OperationCanceledException) { }
-        catch (Exception) {
+        catch (Exception e) {
             buildInfo.Children.Clear();
-            buildInfo.Children.Add(Notice(Texts.WslUnavailable));
-            buildInfo.Children.Add(Linked(Texts.HowToSetUpWsl,()=>Open(Repository+"/blob/main/docs/install.md"),out _));
+            if (Bridge.NativeBundle) buildInfo.Children.Add(Notice(Failures.From(e,"native").Message));
+            else {
+                buildInfo.Children.Add(Notice(Texts.WslUnavailable));
+                buildInfo.Children.Add(Linked(Texts.HowToSetUpWsl,()=>Open(Repository+"/blob/main/docs/install.md"),out _));
+            }
             done(true);
         }
     }
@@ -247,7 +256,7 @@ internal sealed partial class InstallerWindow
                 space=response.Environment!;
                 ShowSpace(spaceInfo);
                 Validate(false);
-            },e=>{spaceInfo.Children.Clear();spaceInfo.Children.Add(Notice(Failures.From(e,"wsl").Message));});
+            },e=>{spaceInfo.Children.Clear();spaceInfo.Children.Add(Notice(Failures.From(e,Bridge.NativeBundle ? "native" : "wsl").Message));});
         }
         FooterLink(Texts.CheckSpaceAgain,Refresh);
         Refresh();
@@ -256,7 +265,14 @@ internal sealed partial class InstallerWindow
     private void ShowSpace(StackPanel spaceInfo)
     {
         spaceInfo.Children.Clear();
-        if (space!.Problem()!="") spaceInfo.Children.Add(Notice(space.Problem()));
+        if (space!.Native) {
+            if (space.Problem()!="") spaceInfo.Children.Add(Notice(space.Problem()));
+            else if (space.LinuxNeed == 0) spaceInfo.Children.Add(Voice(Texts.SpaceNativeReady,18,Ink2));
+            else spaceInfo.Children.Add(Voice(Texts.NativeSpace(Rules.GB(space.LinuxNeed+space.WindowsNeed),
+                space.VirtualDiskDrive,Rules.GB(space.LinuxFree)),18,Ink2));
+            return;
+        }
+        if (space.Problem()!="") spaceInfo.Children.Add(Notice(space.Problem()));
         else spaceInfo.Children.Add(Voice(Texts.SpaceEnough(Rules.GB(space.WindowsFree),Rules.GB(space.WindowsNeed)),18,Ink2));
         spaceInfo.Children.Add(Voice(space.LinuxNeed == 0 ? Texts.SpaceWslReady
             : Texts.SpaceWsl(Rules.GB(Math.Min(space.LinuxFree,space.VirtualDiskFree ?? long.MaxValue)),Rules.GB(space.LinuxNeed)),18,Ink2));

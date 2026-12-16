@@ -9,6 +9,10 @@ This is the WinUI 3 installer for the macOS 27.3 (26C62) release. The release is
 - Back up the target USB first. Use a removable drive sold as 32 GB or larger. The actual finished image must fit. Fixed, protected, system and ambiguous disks are rejected.
 - Hardware support varies. Use **Known limitations** before building and keep personal data off this test system.
 
+## Native core bundle
+
+When `anathema-beta1-windows-x86_64.tar.gz` sits next to the exe, the helper runs the core directly on Windows with its bundled Clang. WSL is not needed and the WSL requirement above does not apply. The bundle is unpacked once into `%LOCALAPPDATA%\Anathema\core\<sha>`. The package cache is `%LOCALAPPDATA%\Anathema\cache`, build checkpoints are in `work` and the image is `out\stick.img`. A fresh build needs about 62 GB plus 31 GB free on the profile drive. Set `ANATHEMA_WSL=1` to use the Linux bundle in WSL instead. Without the Windows bundle the helper falls back to WSL as before.
+
 ## How the installer works
 
 1. Check the host and the WSL tools. Apple’s terms are retrieved for review in a temporary directory. The app requires an explicit **Agree** before it offers to download.
@@ -23,8 +27,10 @@ The Linux package cache is at `~/.cache/anathema`. Build checkpoints and logs li
 Use Windows PowerShell with the .NET 10 SDK, Windows SDK, Visual Studio C++ build tools and Rust for x86_64-pc-windows-msvc. Provide the team-built Linux archive as a local input. It and generated executables stay out of Git.
 
 ```powershell
-.\build.ps1 -Bundle 'D:\builds\anathema-beta1-linux-x86_64.tar.gz' -Test
+.\build.ps1 -NativeBundle 'D:\builds\anathema-beta1-windows-x86_64.tar.gz' -Test
 ```
+
+`-Bundle` still takes the Linux archive for the WSL fallback. Either one is enough, and the build copies each into `App` after checking its SHA-256 against `SHA` in `Bridge\src\wsl.rs` or `NATIVE_SHA` in `Bridge\src\native.rs`.
 
 The build pins the team-built Linux bundle (core with the AMD loader and volume root fixes, portable m27aot, the macOS 27.3 final (26C62) runtime and its matching `aot.h`). Its SHA-256 is `6c8b205eaaf4c2f4bae3b917a7ea67d71091a0a5098ec392b4ff770077b4ccdd`. The bridge checks the archive, runtime manifest and header, then asks Clang to compile a minimal include before the package download.
 

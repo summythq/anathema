@@ -49,8 +49,10 @@ internal sealed record BuiltImage(long Size, string Digest, string[] Instruction
 }
 
 internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? VirtualDiskFree,
-    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume, bool Busy = false)
+    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume, bool Busy = false,
+    string Mode = "wsl", int Cores = 0, int Jobs = 0)
 {
+    internal bool Native => Mode == "native";
     internal const long GiB = 1L << 30;
     internal const long WorkingMinimum = 40 * GiB;
     internal const long PackageApprox = 19_000_000_000;
@@ -60,7 +62,13 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
 
     internal string Problem()
     {
-        if (Busy) return Texts.BusyShort;
+        if (Busy) return Native ? Texts.NativeBusyShort : Texts.BusyShort;
+        if (Native) {
+            // The build folder and the Windows image share the profile drive, so one check covers both.
+            if (Clang < 17) return Texts.NativeNotReady;
+            return LinuxFree < LinuxNeed + WindowsNeed
+                ? Texts.NativeSpaceShort(Rules.GB(LinuxNeed + WindowsNeed),Rules.GB(LinuxFree)) : "";
+        }
         if (Clang < 17) return Texts.ClangShort;
         if (LinuxFree < LinuxNeed) return Texts.WslFreeShort(Rules.GB(LinuxNeed));
         if (WindowsFree < WindowsNeed) return Texts.WindowsProfileShort(Rules.GB(WindowsNeed), Rules.GB(WindowsFree));
@@ -72,6 +80,10 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
     internal static EnvironmentInfo From(JsonElement ev)
     {
         var profile = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))!;
+        if (ev.Text("mode") == "native")
+            return new(ev.Number("free"), new DriveInfo(profile).AvailableFreeSpace, null, profile.TrimEnd('\\'), true,
+                ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"), ev.Flag("busy"),
+                "native", (int)ev.Number("cores"), (int)ev.Number("jobs"));
         string? host = null;
         long? hostFree = null;
         try {

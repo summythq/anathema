@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Bundle,
+    [string]$NativeBundle,
     [string]$Dotnet = 'dotnet',
     [switch]$Test,
     [switch]$Live
@@ -26,16 +27,35 @@ $root = $PSScriptRoot
 $app = Join-Path $root 'App'
 $dist = Join-Path $root 'dist'
 $archive = Join-Path $app 'anathema-beta1-linux-x86_64.tar.gz'
-if (!$Bundle) { $Bundle = $archive }
-if (!(Test-Path -LiteralPath $Bundle -PathType Leaf)) { throw 'Provide the pinned Linux archive using -Bundle.' }
-$Bundle = (Resolve-Path -LiteralPath $Bundle).Path
-$rust = [IO.File]::ReadAllText((Join-Path $root 'Bridge\src\wsl.rs'))
-$expected = [regex]::Match($rust, 'const SHA: &str = "([0-9a-f]{64})"').Groups[1].Value
-if (!$expected -or $expected -ne (Get-FileHash -LiteralPath $Bundle -Algorithm SHA256).Hash) {
-    throw 'The Linux archive does not match the SHA-256 pinned in wsl.rs.'
-}
+$nativeArchive = Join-Path $app 'anathema-beta1-windows-x86_64.tar.gz'
+if (!$NativeBundle -and (Test-Path -LiteralPath $nativeArchive -PathType Leaf)) { $NativeBundle = $nativeArchive }
+if (!$Bundle -and (Test-Path -LiteralPath $archive -PathType Leaf)) { $Bundle = $archive }
+# The Windows bundle runs the core directly. The Linux bundle is only the WSL fallback, so one of them is enough.
+if (!$Bundle -and !$NativeBundle) { throw 'Provide the pinned Windows archive using -NativeBundle or the Linux archive using -Bundle.' }
 $utf8 = [Text.UTF8Encoding]::new($false)
-Copy-BuildInput $Bundle $archive
+$inputs = @()
+if ($Bundle) {
+    if (!(Test-Path -LiteralPath $Bundle -PathType Leaf)) { throw 'The Linux archive given with -Bundle does not exist.' }
+    $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
+    $rust = [IO.File]::ReadAllText((Join-Path $root 'Bridge\src\wsl.rs'))
+    $expected = [regex]::Match($rust, 'const SHA: &str = "([0-9a-f]{64})"').Groups[1].Value
+    if (!$expected -or $expected -ne (Get-FileHash -LiteralPath $Bundle -Algorithm SHA256).Hash) {
+        throw 'The Linux archive does not match the SHA-256 pinned in wsl.rs.'
+    }
+    Copy-BuildInput $Bundle $archive
+    $inputs += $archive
+}
+if ($NativeBundle) {
+    if (!(Test-Path -LiteralPath $NativeBundle -PathType Leaf)) { throw 'The Windows archive given with -NativeBundle does not exist.' }
+    $NativeBundle = (Resolve-Path -LiteralPath $NativeBundle).Path
+    $rust = [IO.File]::ReadAllText((Join-Path $root 'Bridge\src\native.rs'))
+    $expected = [regex]::Match($rust, 'NATIVE_SHA: &str = "([0-9a-f]{64})"').Groups[1].Value
+    if (!$expected -or $expected -ne (Get-FileHash -LiteralPath $NativeBundle -Algorithm SHA256).Hash) {
+        throw 'The Windows archive does not match the SHA-256 pinned in native.rs.'
+    }
+    Copy-BuildInput $NativeBundle $nativeArchive
+    $inputs += $nativeArchive
+}
 
 Push-Location -LiteralPath $root
 try {
@@ -54,7 +74,7 @@ try {
     if ($Test -or $Live) {
         $checks = Join-Path $root 'Tests\bin\Release\checks'
         Invoke-CheckedTool $Dotnet @('build','Tests\Checks.csproj','-c','Release','-o',$checks)
-        Copy-Item -LiteralPath $archive,$helper -Destination $checks -Force
+        Copy-Item -LiteralPath (@($inputs) + $helper) -Destination $checks -Force
         $flags = @((Join-Path $checks 'Checks.dll'))
         if ($Live) { $flags += '--live' }
         Invoke-CheckedTool $Dotnet $flags

@@ -53,6 +53,16 @@ Check((free with {VirtualDiskFree=50_000_000_000,Cached=18_754_553_255}).Problem
 Check((free with {Busy=true}).Problem().Contains("already building"),"A running build blocks a second download");
 Check((free with {VirtualDiskFree=80_000_000_000,SameDrive=true}).Problem()!="","Count shared-drive space once");
 Check((free with {Resume=true}).Problem()=="","Recognize a complete cached build");
+var native = new EnvironmentInfo(120_000_000_000,120_000_000_000,null,"C:",true,0,21,false,false,"native",16,13);
+Check(native.Native && native.Problem()=="","Native mode: enough space on the profile drive");
+Check((native with {LinuxFree=60_000_000_000,WindowsFree=60_000_000_000}).Problem().Contains("needs"),"Native mode: the build and the image must fit together");
+Check((native with {LinuxFree=75_000_000_000,Cached=18_754_553_255,Resume=true}).Problem()=="","Native mode: a complete cached build only needs the image");
+Check((native with {LinuxFree=40_000_000_000}).Problem()!="","Native mode: too little room is refused");
+Check((native with {Busy=true}).Problem().Contains("already building on this PC"),"Native mode: a running build blocks a second one");
+Check((native with {Clang=0}).Problem()!="" && !(native with {Clang=0}).Problem().Contains("WSL"),"Native mode: no WSL wording");
+Check((native with {Resume=true,LinuxFree=31_000_000_000,Cached=19_000_000_000}).Problem()=="","Native mode: resume needs only the image space");
+Check(EnvironmentInfo.From(JsonDocument.Parse("""{"event":"probe","free":100000000000,"used":0,"clang":21,"cached":0,"resume":false,"busy":false,"mode":"native","cores":8,"jobs":6}""").RootElement)
+    is { Native: true, Cores: 8, Jobs: 6, VirtualDiskFree: null },"Parse the native probe without reading WSL settings");
 Check(Rules.VirtualSlack(340_000_000_000,320_000_000_000)==20_000_000_000,"Count space freed inside the WSL virtual disk");
 Check(Rules.VirtualSlack(300_000_000_000,320_000_000_000)==0,"Never count negative virtual slack");
 var building = new Activity { ImageOnly = true };
@@ -75,7 +85,7 @@ foreach (var (fg, bg, name) in pairs) Check(Contrast(fg,bg) >= 4.5,$"Contrast {n
 Check(Contrast(0xD7191F,0xD1D1D2) < 4.5,"Red is not used as text on the desk");
 
 string[] codes = ["license","network","timeout","space","assets","fetch","args","platform","confirm","disk","system-disk","fixed-disk",
-    "too-small","drive-gone","admin","wsl","failed"];
+    "too-small","drive-gone","admin","wsl","native","failed"];
 string[] jargon = ["exception","stderr","stdin","exit code","0x","errno"];
 foreach (var code in codes) {
     var f = Failures.For(code,"raw core text","a hint",3,"tail line");
@@ -142,7 +152,7 @@ if (args.Contains("--live")) {
     var drives = await bridge.Run("disks");
     Check(drives.Disks.All(d=>!d.SystemDisk),"Only non-system USB devices");
     var env = (await bridge.Run("probe")).Environment!;
-    Check(env.LinuxFree>0 && env.Clang >= 17,"Pinned WSL 2 bundle and Clang");
+    Check(env.LinuxFree>0 && env.Clang >= 17,"Pinned bundle and Clang (" + env.Mode + ")");
     Console.WriteLine("Storage check: " + env.Problem());
     var terms=await bridge.Run("license");
     Check(terms.License.Length>0 && Rules.LicenseMatches(terms.License,terms.Digest),"Preview real terms without accepting");

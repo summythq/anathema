@@ -34,7 +34,7 @@ internal sealed partial class InstallerWindow
         body.Children.Add(Rule());
         body.Children.Add(SystemText(Texts.BeforeYouBegin,18,Ink,true));
         var needs=Stack(8);
-        foreach (var item in Texts.BeforeItems) needs.Children.Add(Bullet(item,20,Ink2,9));
+        foreach (var item in Bridge.NativeBundle ? Texts.BeforeItemsNative : Texts.BeforeItems) needs.Children.Add(Bullet(item,20,Ink2,9));
         body.Children.Add(needs);
         body.Children.Add(Rule());
         if (coreMissing) {

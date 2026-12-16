@@ -30,6 +30,10 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.6584" />
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
     <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="anathema-bridge.exe;anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="anathema-bridge.exe" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('anathema-beta1-linux-x86_64.tar.gz')" />
+    <Content Include="anathema-beta1-windows-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('anathema-beta1-windows-x86_64.tar.gz')" />
   </ItemGroup>
 </Project>

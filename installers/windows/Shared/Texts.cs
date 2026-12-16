@@ -18,6 +18,11 @@ internal static class Texts
         "WSL 2 with Clang 17 or newer. We’ll check this PC before the build.",
         "A fast connection and room to build. The download is about 19 GB.",
     ];
+    internal static readonly string[] BeforeItemsNative = [
+        BeforeItems[0],
+        "Windows 10 or 11, 64-bit. Everything the build needs comes with the installer.",
+        BeforeItems[2],
+    ];
     internal const string EarlyResearch = "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won’t boot.";
     internal const string CoreMissing = "A part of this app is missing. Download the installer again.";
     internal const string OpenDownloadPage = "Open the download page";
@@ -81,6 +86,11 @@ internal static class Texts
     internal static string SpaceEnough(string free, string need) => $"Windows has {free} free. The finished image needs about {need}.";
     internal static string SpaceWsl(string free, string need) =>
         $"The macOS download and the build stay in WSL, which has {free} free and needs about {need}.";
+    internal static string NativeReady(int clang, int jobs) =>
+        $"Ready to build on this PC with the bundled compiler (Clang {clang}), {jobs} programs at a time.";
+    internal static string NativeSpace(string need, string drive, string free) =>
+        $"The build uses {need} on {drive}, which has {free} free.";
+    internal const string SpaceNativeReady = "A finished build is already on this PC, so it is reused.";
     internal const string SpaceWslReady = "A finished build is already in WSL, so it is reused.";
     internal const string CheckSpaceAgain = "Check space again";
 
@@ -204,6 +214,10 @@ internal static class Texts
     internal static string WslHostShort(string drive, string free, string need) =>
         $"Your WSL drive ({drive}) has {free} free. Allow at least {need} there before starting.";
     internal const string BusyShort = "Anathema is already building in WSL. Finish or cancel that build before starting another.";
+    internal static string NativeSpaceShort(string need, string free) =>
+        $"The build needs {need} free on this PC. You have {free}.";
+    internal const string NativeBusyShort = "Anathema is already building on this PC.";
+    internal const string NativeNotReady = "The bundled compiler can’t run on this PC.";
     internal const string ClangShort = "Install Clang 17 or later in your default WSL 2 distribution, then check again.";
 
     internal static string VerdictSpoken(string status) => status switch {
@@ -262,6 +276,7 @@ internal static class Failures
         ["admin"] = ("Administrator access is needed to write the USB drive.",
             "Nothing was written. Try again and approve the prompt when Windows asks.", ErrorAction.TryAgain),
         ["wsl"] = ("WSL 2 isn’t ready.", "Install WSL 2 and Clang 17 or newer, then check again.", ErrorAction.CheckAgain),
+        ["native"] = ("This PC isn’t ready to build.", "Check the free space and try again.", ErrorAction.CheckAgain),
         ["failed"] = ("It stopped before it finished.", "Try again. It picks up where it stopped.", ErrorAction.TryAgain),
     };
 

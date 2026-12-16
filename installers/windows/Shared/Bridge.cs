@@ -13,9 +13,15 @@ internal class Bridge
     private static readonly UTF8Encoding Utf8 = new(false);
     private static readonly TimeSpan QuickTimeout = TimeSpan.FromMinutes(2);
 
-    /// False when the helper program or the Linux bundle is not next to the app (the Welcome "core missing" state).
+    /// False when the helper program or both core bundles are missing (the Welcome "core missing" state).
     internal virtual bool Available =>
-        File.Exists(path) && File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-linux-x86_64.tar.gz"));
+        File.Exists(path) && (File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-windows-x86_64.tar.gz")) ||
+            File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-linux-x86_64.tar.gz")));
+
+    /// True when the helper will run the core natively: the Windows bundle is present and ANATHEMA_WSL is not 1.
+    internal static bool NativeBundle =>
+        File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-windows-x86_64.tar.gz")) &&
+        System.Environment.GetEnvironmentVariable("ANATHEMA_WSL") != "1";
 
     private ProcessStartInfo StartInfo(string command, string[] args)
     {

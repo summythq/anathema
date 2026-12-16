@@ -1,9 +1,12 @@
 //! The core emits two GPT copies sized for the image file. A larger USB needs its
 //! backup at the device's last LBA. Keep every partition's contents and LBAs intact.
+use crate::emit;
 use anyhow::{ensure, Context, Result};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
 pub const SECTOR: u64 = 512;
 const TABLE: u64 = 32;
@@ -237,6 +240,25 @@ pub fn hash_file(file: &mut File, mut progress: impl FnMut(u64, u64)) -> Result<
         progress(done, len);
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Checks the finished partial image, hashes it with progress and renames it to `target`.
+/// Shared by the WSL and native bridges so both report the same events.
+pub fn seal(partial: &Path, target: &Path) -> Result<()> {
+    let mut file = File::open(partial).context("The core did not produce an image")?;
+    let size = file.metadata()?.len();
+    Layout::inspect(&mut file, size)?;
+    emit(json!({"event":"step","id":"seal","title":"Checking the completed disk image"}));
+    let digest = hash_file(&mut file, |n, t| {
+        if n % (128 << 20) == 0 || n == t {
+            emit(json!({"event":"progress","done":n,"total":t,"unit":"bytes"}));
+        }
+    })?;
+    drop(file);
+    std::fs::rename(partial, target).context("Cannot save the completed image")?;
+    emit(json!({"event":"image","size":size,"digest":digest}));
+    emit(json!({"event":"done"}));
+    Ok(())
 }
 
 #[cfg(test)]

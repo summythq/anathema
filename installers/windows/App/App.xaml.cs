@@ -59,7 +59,7 @@ public partial class App : Application
     {
         try {
             string[] required = [
-                "anathema-bridge.exe", "anathema-beta1-linux-x86_64.tar.gz",
+                "anathema-bridge.exe",
                 "Assets/Art/welcome.json", "Assets/Art/mark.json",
                 "Assets/Fonts/EBGaramondCond.ttf", "Assets/Fonts/PixelifySans-600.ttf",
                 "Assets/Fonts/PixelifySans.ttf", "Assets/Fonts/MartianMono.ttf"
@@ -68,6 +68,9 @@ public partial class App : Application
                 var entry = new FileInfo(Path.Combine(AppContext.BaseDirectory,file));
                 if (!entry.Exists || entry.Length == 0) throw new InvalidDataException("Missing resource " + file);
             }
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-windows-x86_64.tar.gz")) &&
+                !File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-linux-x86_64.tar.gz")))
+                throw new InvalidDataException("Missing resource core bundle");
             var installer = new InstallerWindow(new AppOptions(),false);
             window = installer;
             await installer.TestWelcome(wsl);

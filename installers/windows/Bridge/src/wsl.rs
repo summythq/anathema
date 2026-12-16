@@ -1,9 +1,8 @@
-use crate::{app_data, emit, image, system_binary};
+use crate::{app_data, image, system_binary};
 use anyhow::{bail, ensure, Context, Result};
-use serde_json::json;
 use std::{
     env,
-    fs::{self, File},
+    fs::{self},
     os::windows::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -12,13 +11,13 @@ use std::{
 const BUNDLE: &str = "anathema-beta1-linux-x86_64.tar.gz";
 const SHA: &str = "6c8b205eaaf4c2f4bae3b917a7ea67d71091a0a5098ec392b4ff770077b4ccdd";
 
-fn valid_username(user: &str) -> bool {
+pub(crate) fn valid_username(user: &str) -> bool {
     (1..=31).contains(&user.len())
         && user.as_bytes()[0].is_ascii_alphabetic()
         && user.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn hex(value: &str, n: usize) -> bool {
+pub(crate) fn hex(value: &str, n: usize) -> bool {
     value.len() == n && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -80,20 +79,7 @@ pub fn run(args: &[&str]) -> Result<i32> {
         return Ok(status.code().unwrap_or(1));
     }
     if action == "build" {
-        let mut file = File::open(&partial).context("The core did not produce an image")?;
-        let size = file.metadata()?.len();
-        image::Layout::inspect(&mut file, size)?;
-        emit(json!({"event":"step","id":"seal","title":"Checking the completed disk image"}));
-        let digest = image::hash_file(&mut file, |n, t| {
-            if n % (128 << 20) == 0 || n == t {
-                emit(json!({"event":"progress","done":n,"total":t,"unit":"bytes"}));
-            }
-        })?;
-        drop(file);
-        fs::rename(&partial, data.join("out").join("stick.img"))
-            .context("Cannot save the completed image")?;
-        emit(json!({"event":"image","size":size,"digest":digest}));
-        emit(json!({"event":"done"}));
+        image::seal(&partial, &data.join("out").join("stick.img"))?;
     }
     Ok(0)
 }
@@ -101,6 +87,7 @@ pub fn run(args: &[&str]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::{Read, Write};
     use std::time::{SystemTime, UNIX_EPOCH};
 
