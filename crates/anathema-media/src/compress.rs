@@ -1,7 +1,10 @@
-//! decmpfs compression of a volume's files before it is written, as Apple's own system volume has them: zlib in
-//! 64 KiB chunks, inline in the com.apple.decmpfs xattr when it is small (type 3), else in the resource fork (type 4).
-//! AppleFSCompressionTypeZlib, which reads both, is in the kernel collection, so the kernel reads them from the
-//! first exec on. The compressed resource forks go to one spill file first, so the container can be sized from the
+//! decmpfs compression of a volume's files before it is written, the way macOS 27.3 compresses files itself (what
+//! `ditto --hfsCompression` writes on a 27.3 guest): type 8, LZVN in 64 KiB chunks in the resource fork, whose start
+//! is a little-endian table of nblocks+1 chunk offsets (no classic resource-fork header or map). A chunk LZVN does
+//! not make smaller is stored as 0x06 and its bytes. The 27.3 kernel refused the zlib forms (type 3 inline, type 4
+//! classic fork) this writer made before: init failed to exec a type-4 launchd. Files too small to save a block in a
+//! fork stay plain (macOS has no inline LZVN either). AppleFSCompressionTypeZlib, which decodes LZVN too, is in the
+//! kernel collection. The compressed resource forks go to one spill file first, so the container can be sized from the
 //! real compressed size; the writer copies them into the volume in inode order (the volume does not depend on the
 //! order the threads finished in).
 //!
@@ -17,15 +20,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const CHUNK: usize = 64 << 10;
-/// The decmpfs xattr is stored in the inode's record up to this size (the writer's XATTR_MAX_EMBEDDED is 3804).
-const INLINE_MAX: usize = 3802;
 pub const MAX_SIZE: u64 = 128 << 20;
 const BS: u64 = 4096;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Stats {
     pub files: u64,
-    pub inline: u64,
     pub forks: u64,
     /// eligible, but not one block smaller compressed
     pub kept: u64,
@@ -62,16 +62,16 @@ fn read_all(ino: &Ino) -> Result<Vec<u8>> {
     })
 }
 
-/// One chunk as decmpfs stores it: a zlib stream, or 0xff and the bytes as they are when that is not shorter.
+/// One chunk as type 8 stores it: an LZVN stream (Apple's encoder, end marker included), or 0x06 and the bytes as
+/// they are when that is not shorter.
 fn chunk(data: &[u8]) -> Result<Vec<u8>> {
-    let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::new(5));
-    e.write_all(data)?;
-    let z = e.finish()?;
-    if z.len() < data.len() {
-        return Ok(z);
+    if let Some(z) = crate::lzvn_enc::encode(data, data.len()) {
+        if z.len() < data.len() {
+            return Ok(z);
+        }
     }
     let mut raw = Vec::with_capacity(data.len() + 1);
-    raw.push(0xff);
+    raw.push(0x06);
     raw.extend_from_slice(data);
     Ok(raw)
 }
@@ -83,59 +83,33 @@ fn header(kind: u32, size: u64) -> Vec<u8> {
     h
 }
 
-/// A resource fork holding `chunks` the way type 4 stores them: a 256-byte header (big endian: data offset,
-/// map offset, data length, map length), the data (its length, big endian; then a little-endian table of
-/// (offset, length) per chunk counted from the table's start; then the chunks) and the fixed 50-byte map.
+/// A type 8 resource fork: nblocks+1 little-endian offsets (the first is the table's size, the last the fork's
+/// size), then the chunks.
 fn resource_fork(chunks: &[Vec<u8>]) -> Vec<u8> {
-    let n = chunks.len();
-    let table = 4 + 8 * n;
-    let payload: usize = chunks.iter().map(Vec::len).sum();
-    let data_len = 4 + table + payload;
-    let mut r = vec![0u8; 256];
-    r[0..4].copy_from_slice(&0x100u32.to_be_bytes());
-    r[4..8].copy_from_slice(&((0x100 + data_len) as u32).to_be_bytes());
-    r[8..12].copy_from_slice(&(data_len as u32).to_be_bytes());
-    r[12..16].copy_from_slice(&50u32.to_be_bytes());
-    r.extend_from_slice(&((data_len - 4) as u32).to_be_bytes());
-    r.extend_from_slice(&(n as u32).to_le_bytes());
+    let table = 4 * (chunks.len() + 1);
+    let mut r = Vec::with_capacity(table + chunks.iter().map(Vec::len).sum::<usize>());
     let mut off = table;
+    r.extend_from_slice(&(off as u32).to_le_bytes());
     for c in chunks {
-        r.extend_from_slice(&(off as u32).to_le_bytes());
-        r.extend_from_slice(&(c.len() as u32).to_le_bytes());
         off += c.len();
+        r.extend_from_slice(&(off as u32).to_le_bytes());
     }
     for c in chunks {
         r.extend_from_slice(c);
     }
-    // the map: a copy of the header's first 16 bytes, then one resource type 'cmpf' with one resource, id 1
-    let mut map = vec![0u8; 50];
-    map[..16].copy_from_slice(&r[..16]);
-    map[24..26].copy_from_slice(&0x1cu16.to_be_bytes());
-    map[26..28].copy_from_slice(&0x32u16.to_be_bytes());
-    map[30..34].copy_from_slice(b"cmpf");
-    map[36..38].copy_from_slice(&0x0au16.to_be_bytes());
-    map[38..40].copy_from_slice(&0x0001u16.to_be_bytes());
-    map[40..42].copy_from_slice(&0xffffu16.to_be_bytes());
-    r.extend(map);
     r
 }
 
 enum Out {
     Keep,
-    Inline(Vec<u8>),
     Fork(Vec<u8>, u64, u64),
 }
 
-/// What compression makes of one file's bytes: inline, a resource fork (written to `spill`), or nothing.
+/// What compression makes of one file's bytes: a resource fork (written to `spill`), or nothing.
 fn one(data: &[u8], spill: &Mutex<std::fs::File>) -> Result<Out> {
     let size = data.len() as u64;
     let before = size.div_ceil(BS);
     let chunks: Vec<Vec<u8>> = data.chunks(CHUNK).map(chunk).collect::<Result<_>>()?;
-    if chunks.len() == 1 && 16 + chunks[0].len() <= INLINE_MAX {
-        let mut h = header(3, size);
-        h.extend_from_slice(&chunks[0]);
-        return Ok(Out::Inline(h));
-    }
     let fork = resource_fork(&chunks);
     if (fork.len() as u64).div_ceil(BS) >= before {
         return Ok(Out::Keep);
@@ -143,7 +117,7 @@ fn one(data: &[u8], spill: &Mutex<std::fs::File>) -> Result<Out> {
     let mut f = spill.lock().unwrap();
     let off = f.seek(SeekFrom::End(0))?;
     f.write_all(&fork)?;
-    Ok(Out::Fork(header(4, size), off, fork.len() as u64))
+    Ok(Out::Fork(header(8, size), off, fork.len() as u64))
 }
 
 /// The first path of every inode (for the exclusion list).
@@ -214,10 +188,6 @@ pub fn compress(t: &mut Tree, spill: &Path, threads: usize) -> Result<Stats> {
                 st.kept += 1;
                 continue;
             }
-            Out::Inline(h) => {
-                st.inline += 1;
-                (h, None, 0)
-            }
             Out::Fork(h, off, len) => {
                 st.forks += 1;
                 (h, Some((Data::Slice(spill.to_path_buf(), off), len)), len.div_ceil(BS))
@@ -247,8 +217,9 @@ mod tests {
         d
     }
 
-    /// Every kind of file reads back byte for byte through the APFS reader: inline, resource fork (one and many
-    /// chunks, incompressible chunks inside), kept (incompressible), excluded paths, hard links, xattrs kept.
+    /// Every kind of file reads back byte for byte through the APFS reader: type 8 forks (one and many chunks,
+    /// incompressible chunks inside), kept (too small to save a block, or incompressible), excluded paths, hard
+    /// links, xattrs kept.
     #[test]
     fn compressed_files_read_back() {
         let d = tmp("rb");
@@ -308,7 +279,7 @@ mod tests {
         let big = t.ents.iter().find(|e| e.name == "big.txt").unwrap().ino;
         t.ents.push(Ent { parent: 0, name: "big-link".into(), ino: big });
         let st = compress(&mut t, &d.join("spill"), 3).unwrap();
-        assert_eq!((st.inline, st.forks, st.kept), (3, 2, 1), "{st:?}");
+        assert_eq!((st.forks, st.kept), (2, 4), "{st:?}");
         assert!(st.blocks_after < st.blocks_before);
         let img = d.join("v.img");
         let o = Opts { size: None, vol_uuid: [1; 16], nx_uuid: [2; 16], volname: "T".into(), case_sensitive: false, role: 0, gpt: false, time: Some(1), preboot: None };
@@ -321,12 +292,53 @@ mod tests {
             assert_eq!(&v.read_file(&i).unwrap(), data, "{name}");
             assert_eq!(i.logical_size(), data.len() as u64, "{name}");
             let compressed = i.bsd_flags & 0x20 != 0;
-            let want = !matches!(*name, "noise.bin" | "dyld_shared_cache_x86_64");
+            let want = matches!(*name, "big.txt" | "mixed.bin");
             assert_eq!(compressed, want, "{name}");
         }
+        let big_i = v.lookup("/big.txt", false).unwrap();
+        let h = v.xattr(big_i.id, "com.apple.decmpfs").unwrap().unwrap();
+        assert_eq!(h.len(), 16, "type 8 keeps nothing inline");
+        assert_eq!(&h[..4], b"fpmc");
+        assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()), 8);
+        assert_eq!(u64::from_le_bytes(h[8..16].try_into().unwrap()), 1_000_000);
         let link = v.lookup("/big-link", false).unwrap();
         assert_eq!(v.read_file(&link).unwrap(), files[2].1);
         assert_eq!(v.xattr(link.id, "com.apple.rootless").unwrap().as_deref(), Some(&b"keep"[..]));
+        // apfsck, where it is installed (Linux CI installs it): the same tree written without compression must be
+        // clean, and the compressed one may carry exactly one report, the type 8 false positive: apfsck's
+        // compress.c reads every non-LZBITMAP fork as a classic resource fork with a big-endian header, which
+        // macOS's own type 8 forks do not have (it would flag them the same way).
+        if let Some(apfsck) = apfsck_tool() {
+            let run = |img: &std::path::Path| {
+                let o = std::process::Command::new(&apfsck).arg(img).output().unwrap();
+                (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+            };
+            let (ok, out) = run(&img);
+            let allowed = "Resource compressed file: block metadata is too big.";
+            assert!(ok || out.trim() == allowed, "apfsck on the compressed image: {out}");
+            let plain = d.join("plain.img");
+            let mut t2 = Tree::default();
+            t2.inodes = t.inodes.iter().map(|i| { let mut i = i.clone(); if i.compressed.is_some() { i.compressed = None; i.xattrs.retain(|(n, _)| n != "com.apple.decmpfs"); } i }).collect();
+            t2.ents = t.ents.clone();
+            for (name, data) in &files {
+                let parent = if name.starts_with("dyld_") { 3 } else { 0 };
+                let e = t2.ents.iter().find(|e| e.parent == parent && e.name == *name).unwrap().ino;
+                t2.inodes[e].size = data.len() as u64;
+                t2.inodes[e].data = Data::Bytes(data.clone());
+            }
+            crate::apfs_tree_write::write(&t2, &plain, &o).unwrap();
+            let (ok, out) = run(&plain);
+            assert!(ok, "apfsck on the same tree uncompressed: {out}");
+        }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// apfsck from apfsprogs: $APFSCK, else `apfsck` on PATH; required on Linux CI.
+    fn apfsck_tool() -> Option<String> {
+        let t = std::env::var("APFSCK").unwrap_or_else(|_| "apfsck".into());
+        let found = std::process::Command::new(&t).arg("--help").output().ok().map(|_| t);
+        let required = cfg!(target_os = "linux") && std::env::var("CI").is_ok_and(|v| v == "true");
+        assert!(found.is_some() || !required, "CI: apfsck not found (set APFSCK)");
+        found
     }
 }

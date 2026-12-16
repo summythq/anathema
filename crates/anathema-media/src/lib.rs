@@ -8,6 +8,7 @@ pub mod apfs_write;
 pub mod apfs_tree_write;
 pub mod codec;
 pub mod compress;
+pub mod lzvn_enc;
 pub mod download;
 pub mod dsc;
 pub mod feed;

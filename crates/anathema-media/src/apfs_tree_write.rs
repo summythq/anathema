@@ -1130,7 +1130,8 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
                     Data::Path(path) => copy_stream(&out, &mut pending, &mut alloc, &mut File::open(path)?, *len, false, &mut p)?,
                     Data::None => bail!("inode {i}: resource fork without data"),
                 };
-                phys.extend(p.into_iter().map(|(a, b)| (a, b, id)));
+                // owned by the inode, as macOS writes a compressed file's fork (its extents are keyed by the stream id)
+                phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
                 // keyed after the ordinary xattrs, as the record loop numbers them
                 xstreams.insert((i, ino.xattrs.len()), (id, st));
             }

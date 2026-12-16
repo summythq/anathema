@@ -350,11 +350,11 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
-    // files decmpfs-compressed (zlib) as Apple's own volume has them (anathema_media::compress); --no-compress writes
+    // files decmpfs-compressed (LZVN) as macOS 27.3 compresses them (anathema_media::compress); --no-compress writes
     // them plain
     let compress = !a.flag("no-compress");
     // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
-    let apfs_params = format!("{}{}", size_arg.as_deref().unwrap_or("auto4"), if compress { " compress" } else { "" });
+    let apfs_params = format!("{}{}", size_arg.as_deref().unwrap_or("auto4"), if compress { " compress-lzvn8" } else { "" });
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -372,10 +372,8 @@ pub fn run(a: &Args) -> Result<()> {
             let t0 = std::time::Instant::now();
             let st = anathema_media::compress::compress(&mut t, &spill, ctx.jobs)?;
             ev::log(format!(
-                "compressed {} files ({} inline, {} in resource forks; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s",
+                "compressed {} files (LZVN, type 8; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s",
                 st.files,
-                st.inline,
-                st.forks,
                 st.kept,
                 (st.blocks_before * 4096) as f64 / 1e9,
                 (st.blocks_after * 4096) as f64 / 1e9,
