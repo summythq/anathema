@@ -1,0 +1,346 @@
+# anathema hwprobe 1
+# source: fixture
+# note: GUESS: made from public data about the Dell XPS 8900 (H170 / Sunrise Point-H, DSDT table id CBX3), not read from the owner's PC. Replace it with the real hwprobe.sh or hwdump.txt output.
+# note: guess: least certain are the subsystem ids (1028:06b9), board name, BIOS version, audio codec, Wi-Fi card (Killer 1535 = QCA6174), USB card reader and peripherals, SATA mode (AHCI here; Dell often ships RAID On, 8086:2822) and whether a discrete GPU is fitted (none here)
+
+[system]
+source=fixture
+cpu=Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
+sys_vendor=Dell Inc.
+product_name=XPS 8900
+board_vendor=Dell Inc.
+board_name=0XJ8C4
+board_version=A00
+bios_vendor=Dell Inc.
+bios_version=2.x (guess)
+firmware=uefi
+
+[pci 0000:00:00.0]
+vendor=8086
+device=191f
+subsystem_vendor=1028
+subsystem_device=06b9
+class=060000
+revision=07
+header_type=00
+driver=skl_uncore
+
+[pci 0000:00:02.0]
+vendor=8086
+device=1912
+subsystem_vendor=1028
+subsystem_device=06b9
+class=030000
+revision=06
+header_type=00
+acpi_path=\_SB_.PCI0.GFX0
+driver=i915
+
+[pci 0000:00:14.0]
+vendor=8086
+device=a12f
+subsystem_vendor=1028
+subsystem_device=06b9
+class=0c0330
+revision=31
+header_type=00
+acpi_path=\_SB_.PCI0.XHC_
+driver=xhci_hcd
+
+[pci 0000:00:14.2]
+vendor=8086
+device=a131
+subsystem_vendor=1028
+subsystem_device=06b9
+class=118000
+revision=31
+header_type=00
+driver=intel_pch_thermal
+
+[pci 0000:00:16.0]
+vendor=8086
+device=a13a
+subsystem_vendor=1028
+subsystem_device=06b9
+class=078000
+revision=31
+header_type=00
+driver=mei_me
+
+[pci 0000:00:17.0]
+vendor=8086
+device=a102
+subsystem_vendor=1028
+subsystem_device=06b9
+class=010601
+revision=31
+header_type=00
+acpi_path=\_SB_.PCI0.SAT0
+driver=ahci
+
+[pci 0000:00:1c.0]
+vendor=8086
+device=a110
+subsystem_vendor=1028
+subsystem_device=06b9
+class=060400
+revision=f1
+header_type=81
+acpi_path=\_SB_.PCI0.RP01
+driver=pcieport
+
+[pci 0000:00:1c.3]
+vendor=8086
+device=a113
+subsystem_vendor=1028
+subsystem_device=06b9
+class=060400
+revision=f1
+header_type=81
+acpi_path=\_SB_.PCI0.RP04
+driver=pcieport
+
+[pci 0000:00:1f.0]
+vendor=8086
+device=a144
+subsystem_vendor=1028
+subsystem_device=06b9
+class=060100
+revision=31
+header_type=80
+acpi_path=\_SB_.PCI0.LPCB
+
+[pci 0000:00:1f.2]
+vendor=8086
+device=a121
+subsystem_vendor=1028
+subsystem_device=06b9
+class=058000
+revision=31
+header_type=80
+
+[pci 0000:00:1f.3]
+vendor=8086
+device=a170
+subsystem_vendor=1028
+subsystem_device=06b9
+class=040300
+revision=31
+header_type=80
+acpi_path=\_SB_.PCI0.HDAS
+driver=snd_hda_intel
+
+[pci 0000:00:1f.4]
+vendor=8086
+device=a123
+subsystem_vendor=1028
+subsystem_device=06b9
+class=0c0500
+revision=31
+header_type=80
+driver=i801_smbus
+
+[pci 0000:02:00.0]
+vendor=168c
+device=003e
+subsystem_vendor=1a56
+subsystem_device=1535
+class=028000
+revision=32
+header_type=00
+driver=ath10k_pci
+
+[pci 0000:03:00.0]
+vendor=1969
+device=e0a1
+subsystem_vendor=1028
+subsystem_device=06b9
+class=020000
+revision=10
+header_type=00
+driver=alx
+
+[usbhc 0000:00:14.0]
+kind=xhci
+ports=26
+roothubs=usb1:usb2:16 usb2:usb3:10
+
+[usb 1-3]
+controller=0000:00:14.0
+port=3
+vendor=413c
+product=2113
+bcd_device=0110
+bcd_usb=0110
+class=00
+subclass=00
+protocol=00
+speed=1.5
+product_name=Dell KB216 Wired Keyboard
+interfaces=0:03/01/01 1:03/00/00
+
+[usb 1-4]
+controller=0000:00:14.0
+port=4
+vendor=413c
+product=301a
+bcd_device=0100
+bcd_usb=0200
+class=00
+subclass=00
+protocol=00
+speed=1.5
+manufacturer=PixArt
+product_name=Dell MS116 USB Optical Mouse
+interfaces=0:03/01/02
+
+[usb 1-7]
+controller=0000:00:14.0
+port=7
+vendor=0cf3
+product=e300
+bcd_device=0001
+bcd_usb=0201
+class=e0
+subclass=01
+protocol=01
+speed=12
+product_name=QCA61x4 Bluetooth 4.0
+interfaces=0:e0/01/01 1:e0/01/01
+
+[usb 1-9]
+controller=0000:00:14.0
+port=9
+vendor=0bda
+product=0129
+bcd_device=3960
+bcd_usb=0200
+class=ff
+subclass=ff
+protocol=ff
+speed=480
+manufacturer=Generic
+product_name=USB2.0-CRW
+interfaces=0:ff/06/50
+
+[usb 2-2]
+controller=0000:00:14.0
+port=2
+vendor=0781
+product=5583
+bcd_device=0100
+bcd_usb=0310
+class=00
+subclass=00
+protocol=00
+speed=5000
+manufacturer=SanDisk
+product_name=Ultra Fit
+interfaces=0:08/06/50
+
+[hda hwC0D0]
+controller=0000:00:1f.3
+vendor_id=10ec0867
+subsystem_id=102806b9
+revision_id=100002
+name=ALC891 (Dell: ALC3861, guess)
+
+[hda hwC0D2]
+controller=0000:00:1f.3
+vendor_id=80862809
+subsystem_id=80860101
+revision_id=100000
+name=Skylake HDMI
+
+[acpi DSDT]
+signature=DSDT
+oem_id=DELL
+oem_table_id=CBX3
+oem_revision=01072009
+creator_id=INTL
+creator_revision=20120913
+
+[acpi FACP]
+signature=FACP
+oem_id=DELL
+oem_table_id=CBX3
+oem_revision=01072009
+creator_id=AMI
+creator_revision=00010013
+
+[acpi APIC]
+signature=APIC
+oem_id=DELL
+oem_table_id=CBX3
+oem_revision=01072009
+creator_id=AMI
+creator_revision=00010013
+
+[acpi MCFG]
+signature=MCFG
+oem_id=DELL
+oem_table_id=CBX3
+oem_revision=01072009
+creator_id=MSFT
+creator_revision=00000097
+
+[acpi HPET]
+signature=HPET
+oem_id=DELL
+oem_table_id=CBX3
+oem_revision=01072009
+creator_id=AMI.
+creator_revision=0005000b
+
+[acpi SSDT1]
+signature=SSDT
+oem_id=SaSsdt
+oem_table_id=SaSsdt
+oem_revision=00003000
+creator_id=INTL
+creator_revision=20120913
+
+[acpi SSDT2]
+signature=SSDT
+oem_id=PegSsd
+oem_table_id=PegSsdt
+oem_revision=00001000
+creator_id=INTL
+creator_revision=20120913
+
+[acpidev PNP0A08:00]
+hid=PNP0A08
+cids=PNP0A03
+path=\_SB_.PCI0
+status=15
+
+[acpidev PNP0C0C:00]
+hid=PNP0C0C
+path=\_SB_.PWRB
+status=15
+
+[acpidev PNP0103:00]
+hid=PNP0103
+path=\_SB_.PCI0.LPCB.HPET
+status=15
+
+[acpidev PNP0B00:00]
+hid=PNP0B00
+path=\_SB_.PCI0.LPCB.RTC_
+status=15
+
+[acpidev PNP0C14:00]
+hid=PNP0C14
+path=\_SB_.AMW0
+status=15
+
+[acpidev INT33A1:00]
+hid=INT33A1
+cids=PNP0D80
+path=\_SB_.PEPD
+status=15
+
+[acpidev PNP0C02:00]
+hid=PNP0C02
+path=\_SB_.PCI0.LPCB.LDRC
+status=15

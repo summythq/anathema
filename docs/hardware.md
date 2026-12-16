@@ -88,6 +88,8 @@ Two Discord forum channels exist, for different purposes:
 * **`#hardware-support`**: ask for help, for example when your stick does not boot or you are not sure what you are seeing.
 * **`#hardware-reports`**: structured reports of how a machine did. Use the button in that forum, which files a GitHub issue for you.
 
+Before testing a PC, you can check which of its devices the boot image has a driver for: put an empty `\anathema\xhwdump` on the stick (the loader then writes `\anathema\hwdump.txt`), or run `tools/hwprobe/hwprobe.sh` from a Linux live USB, and attach that file to the report. See [driver coverage](driver-coverage.md).
+
 Run `cargo run -p anathema-test -- hwinfo` on the PC you tested for a hardware summary. If you have a [warm-reset report](boot-report.md#use-it) from that PC, you can include the saved boot settings and last kernel checkpoint in the same Markdown draft.
 
 ```sh

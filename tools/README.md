@@ -13,6 +13,12 @@ The Rust build reads `tools/kc-roots.txt`, so these stay at the top of `tools/`.
 - [`boot_compare.py`](../docs/boot-report.md#compare-saved-boots-offline) — Compares two saved xboot logs and checks an optional warm-reset report offline.
 - `mountpayload.sh` / `payload.plist` — Guest-side script and launchd plist that mount the payload partition.
 
+## `hwprobe/`: hardware inventory
+- [`hwprobe.sh`](../docs/driver-coverage.md#from-linux-hwprobesh) — POSIX shell probe for a Linux live USB: PCI, USB, HD Audio codecs, DMI, CPU, ACPI table headers and devices, without serial numbers or MAC addresses.
+- `hwprobe.ps1` — The same for Windows (untested on real machines).
+- `fixtures/` — Inventories for tests and examples: a guessed Dell XPS 8900 and a loader dump of a QEMU q35 machine.
+- The [driver coverage check](../docs/driver-coverage.md) (`anathema-drvcov` in `crates/anathema-kc`) reads them.
+
 ## `xcp/`: loader stubs
 - `mkxcp.sh` / `xcplink.py` — Builds and links the flat x86_64 C stubs (`commpage_stub.c`, `commpage_enter.c`, `loadkexts.c`) into `xcp*.bin` for `anathema-xboot`.
 

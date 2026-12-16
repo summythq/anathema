@@ -1,0 +1,280 @@
+# anathema hwprobe 1
+# source: xboot
+# no serial numbers, UUIDs or network addresses are collected
+# note: usb: 5 interfaces the firmware enumerated; firmware may skip devices it has no driver for, so a missing device is not proof
+
+[system]
+source=xboot
+cpu=Intel Core Processor (Haswell, no TSX)
+sys_vendor=QEMU
+product_name=Standard PC (Q35 + ICH9, 2009)
+product_version=pc-q35-11.1
+bios_vendor=EDK II
+bios_version=unknown
+bios_date=02/02/2022
+
+[pci 0000:00:00.0]
+vendor=8086
+device=29c0
+subsystem_vendor=1af4
+subsystem_device=1100
+class=060000
+revision=00
+header_type=00
+
+[pci 0000:00:01.0]
+vendor=1234
+device=1111
+subsystem_vendor=1af4
+subsystem_device=1100
+class=030000
+revision=02
+header_type=00
+
+[pci 0000:00:02.0]
+vendor=1b36
+device=000d
+subsystem_vendor=1af4
+subsystem_device=1100
+class=0c0330
+revision=01
+header_type=00
+
+[pci 0000:00:03.0]
+vendor=8086
+device=24cd
+subsystem_vendor=1af4
+subsystem_device=1100
+class=0c0320
+revision=10
+header_type=00
+
+[pci 0000:00:04.0]
+vendor=8086
+device=293e
+subsystem_vendor=1af4
+subsystem_device=1100
+class=040300
+revision=03
+header_type=00
+
+[pci 0000:00:05.0]
+vendor=8086
+device=10d3
+subsystem_vendor=8086
+subsystem_device=0000
+class=020000
+revision=00
+header_type=00
+
+[pci 0000:00:06.0]
+vendor=1af4
+device=1041
+subsystem_vendor=1af4
+subsystem_device=1100
+class=020000
+revision=01
+header_type=00
+
+[pci 0000:00:07.0]
+vendor=10ec
+device=8139
+subsystem_vendor=1af4
+subsystem_device=1100
+class=020000
+revision=20
+header_type=00
+
+[pci 0000:00:08.0]
+vendor=1af4
+device=1059
+subsystem_vendor=1af4
+subsystem_device=1100
+class=040100
+revision=01
+header_type=00
+
+[pci 0000:00:09.0]
+vendor=1b36
+device=0010
+subsystem_vendor=1af4
+subsystem_device=1100
+class=010802
+revision=02
+header_type=00
+
+[pci 0000:00:1f.0]
+vendor=8086
+device=2918
+subsystem_vendor=1af4
+subsystem_device=1100
+class=060100
+revision=02
+header_type=80
+
+[pci 0000:00:1f.2]
+vendor=8086
+device=2922
+subsystem_vendor=1af4
+subsystem_device=1100
+class=010601
+revision=02
+header_type=80
+
+[pci 0000:00:1f.3]
+vendor=8086
+device=2930
+subsystem_vendor=1af4
+subsystem_device=1100
+class=0c0500
+revision=02
+header_type=80
+
+[usbhc 0000:00:02.0]
+kind=xhci
+ports=8
+protocols=usb2 5+4, usb3 1+4
+
+[usbhc 0000:00:03.0]
+kind=ehci
+ports=6
+
+[usb 00:02.0-1]
+controller=0000:00:02.0
+port=1
+vendor=46f4
+product=0001
+bcd_device=0000
+bcd_usb=0300
+class=00
+subclass=00
+protocol=00
+manufacturer=QEMU
+product_name=QEMU USB HARDDRIVE
+interfaces=0:08/06/50
+
+[usb 00:02.0-6]
+controller=0000:00:02.0
+port=6
+vendor=0627
+product=0001
+bcd_device=0000
+bcd_usb=0200
+class=00
+subclass=00
+protocol=00
+manufacturer=QEMU
+product_name=QEMU USB Keyboard
+interfaces=0:03/01/01
+
+[usb 00:02.0-7]
+controller=0000:00:02.0
+port=7
+vendor=0627
+product=0001
+bcd_device=0000
+bcd_usb=0200
+class=00
+subclass=00
+protocol=00
+manufacturer=QEMU
+product_name=QEMU USB Tablet
+interfaces=0:03/00/00
+
+[usb 00:02.0-8]
+controller=0000:00:02.0
+port=8
+vendor=0409
+product=55aa
+bcd_device=0101
+bcd_usb=0110
+class=09
+subclass=00
+protocol=00
+manufacturer=QEMU
+product_name=QEMU USB Hub
+interfaces=0:09/00/00
+
+[usb 00:02.0-8.1]
+controller=0000:00:02.0
+port=8.1
+vendor=0627
+product=0001
+bcd_device=0000
+bcd_usb=0200
+class=00
+subclass=00
+protocol=00
+manufacturer=QEMU
+product_name=QEMU USB Mouse
+interfaces=0:03/01/02
+
+[acpi FACP]
+signature=FACP
+length=244
+revision=3
+oem_id=BOCHS
+oem_table_id=BXPC
+oem_revision=00000001
+creator_id=BXPC
+creator_revision=00000001
+
+[acpi APIC]
+signature=APIC
+length=128
+revision=3
+oem_id=BOCHS
+oem_table_id=BXPC
+oem_revision=00000001
+creator_id=BXPC
+creator_revision=00000001
+
+[acpi HPET]
+signature=HPET
+length=56
+revision=1
+oem_id=BOCHS
+oem_table_id=BXPC
+oem_revision=00000001
+creator_id=BXPC
+creator_revision=00000001
+
+[acpi MCFG]
+signature=MCFG
+length=60
+revision=1
+oem_id=BOCHS
+oem_table_id=BXPC
+oem_revision=00000001
+creator_id=BXPC
+creator_revision=00000001
+
+[acpi WAET]
+signature=WAET
+length=40
+revision=1
+oem_id=BOCHS
+oem_table_id=BXPC
+oem_revision=00000001
+creator_id=BXPC
+creator_revision=00000001
+
+[acpi BGRT]
+signature=BGRT
+length=56
+revision=1
+oem_id=INTEL
+oem_table_id=EDK2
+oem_revision=00000002
+creator_id=
+creator_revision=01000013
+
+[acpi DSDT]
+signature=DSDT
+length=8647
+revision=1
+oem_id=BOCHS
+oem_table_id=BXPC
+oem_revision=00000001
+creator_id=BXPC
+creator_revision=00000001

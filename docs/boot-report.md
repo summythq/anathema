@@ -207,6 +207,14 @@ immediately after the trial. The tool withholds the last checkpoint if the saved
 or the trial log is incomplete or says logging was disabled. Matching settings can recur on different boots.
 A checkpoint records entry into a function and cannot establish the cause of a failure.
 
+## Hardware inventory: `\anathema\xhwdump`
+
+With an empty `\anathema\xhwdump` on the ESP, the loader writes `\anathema\hwdump.txt` right after it opens the ESP,
+before it reads the kernel: the PCI functions, the USB controllers' port counts, the USB devices the firmware
+enumerated, SMBIOS model names (no serial numbers or UUID), the CPU brand and the ACPI table headers. It only reads,
+and the boot goes on as usual. `anathema-drvcov` turns the file into a list of devices with and without a driver; see
+[driver coverage](driver-coverage.md).
+
 ## For debugging: `\anathema\xstop`
 
 Whitespace-separated tokens, kernel VAs in hex:
