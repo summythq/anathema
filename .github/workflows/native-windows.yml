@@ -8,7 +8,7 @@ on:
     branches: [agent/native-core-26c62]
     paths: ["crates/**", "tools/**", ".gitattributes", "tools/m27/windows-bundle.py", "Cargo.lock", ".cargo/**", ".github/workflows/native-windows.yml"]
   pull_request:
-    branches: [main, claude/bundle-26c62]
+    branches: [main, claude/bundle-26c62, agent/native-core-26c62]
     paths: ["crates/anathema-core/**", "crates/anathema-media/**", "crates/**", "tools/**", ".gitattributes", ".github/workflows/native-windows.yml"]
   workflow_dispatch:
 
