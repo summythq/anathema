@@ -313,11 +313,14 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         ensure!(missing.is_empty(), "the assets in {} lack the runtime objects {} (build them with `m27aot --build-rt {}`)", ctx.assets.display(), missing.join(", "), rt.display());
     }
     let workers = (ctx.jobs / 2).max(1).min(queue.len().max(1));
+    // hand out the biggest binaries first: compile time grows with size, and a few huge ones started last leave the
+    // other workers idle at the end. Only the order of work changes; list.tsv and importcheck still follow `queue`.
+    let order = biggest_first(&queue);
     let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| loop {
-                let Some((rel, src)) = queue.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                let Some((rel, src)) = order.get(next.fetch_add(1, Ordering::Relaxed)).map(|&i| &queue[i]) else { break };
                 let r = one(&tool, &rt, rel, src, out, ctx.jobs.div_ceil(workers));
                 let mut d = done.lock().unwrap();
                 d.0 += 1;
@@ -358,6 +361,14 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     };
     crate::importcheck::run(out, &inp)?;
     Ok(())
+}
+
+/// Indices into `queue`, largest source file first; ties (and unreadable files, taken as size 0) keep the queue order.
+fn biggest_first(queue: &[(String, PathBuf)]) -> Vec<usize> {
+    let size: Vec<u64> = queue.iter().map(|(_, src)| fs::metadata(src).map(|m| m.len()).unwrap_or(0)).collect();
+    let mut order: Vec<usize> = (0..queue.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(size[i]));
+    order
 }
 
 fn one(tool: &Path, rt: &Path, rel: &str, src: &Path, out: &Path, jobs: usize) -> Result<()> {
@@ -484,6 +495,20 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn biggest_first_order() {
+        let d = std::env::temp_dir().join(format!("anathema-bf-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let mk = |n: &str, len: usize| {
+            let p = d.join(n);
+            fs::write(&p, vec![0u8; len]).unwrap();
+            (n.to_string(), p)
+        };
+        let queue = vec![mk("a", 10), mk("b", 300), mk("c", 10), (String::from("gone"), d.join("gone")), mk("e", 50)];
+        assert_eq!(biggest_first(&queue), vec![1, 4, 0, 2, 3]);
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn slices() {
