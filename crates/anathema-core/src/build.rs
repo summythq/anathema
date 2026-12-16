@@ -25,16 +25,23 @@ pub struct Ctx {
     pub test_vm: bool,
 }
 
-/// `--deterministic`: the login account's generated uid, its creation time, the build's own time stamp and the
-/// volume and container UUIDs.
+/// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
+pub(crate) const BUILD_TIME_NS: u64 = 1_796_594_400_000_000_000;
+/// `--deterministic` (tests): the login account's generated uid and the volume and container UUIDs are these
+/// instead of the ones derived from the account.
 pub(crate) const TEST_USER_UUID: &str = "A1B2C3D4-0000-4000-8000-000000000001";
-pub(crate) const TEST_TIME_NS: u64 = 1_796_594_400_000_000_000;
 pub(crate) const TEST_VOL_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 1];
 pub(crate) const TEST_NX_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 2];
 pub(crate) const TEST_PREBOOT_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 3];
 
-fn now_ns() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+/// An identifier that is the same every time this account builds this macOS, and different for another account
+/// (the account stamp covers the password's random salt, kept in OUT/creds).
+fn derived_uuid(account_stamp: &str, what: &str) -> [u8; 16] {
+    let mut u = [0u8; 16];
+    u.copy_from_slice(&Sha256::digest(format!("anathema {what} {} {account_stamp}", fetch::BUILD))[..16]);
+    u[6] = (u[6] & 0x0f) | 0x40;
+    u[8] = (u[8] & 0x3f) | 0x80;
+    u
 }
 
 struct Steps {
@@ -240,13 +247,13 @@ pub fn run(a: &Args) -> Result<()> {
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
     let pay = ctx.out.join("payload");
-    // --deterministic (tests): the values a build draws at random or from the clock are fixed, so two builds of the
-    // same inputs can be compared byte for byte
+    // nothing from the clock or the random generator goes into the image, so the same inputs, account and OUT
+    // directory give the same bytes; --deterministic (tests) also takes the account out of the identifiers
     let deterministic = a.flag("deterministic");
-    let fixed = if deterministic {
-        anathema_rootapply::Fixed { uuid: Some(TEST_USER_UUID.into()), now: Some(TEST_TIME_NS as f64 / 1e9) }
-    } else {
-        anathema_rootapply::Fixed::default()
+    let id = |what: &str, test: [u8; 16]| if deterministic { test } else { derived_uuid(&account_stamp, what) };
+    let fixed = anathema_rootapply::Fixed {
+        uuid: Some(if deterministic { TEST_USER_UUID.into() } else { apfs_tree_write::fmt_uuid(&derived_uuid(&account_stamp, "user")).to_uppercase() }),
+        now: Some(BUILD_TIME_NS as f64 / 1e9),
     };
     let from_entries = ctx.image_from_entries;
     // opt-in: the installer's BSD flags and xattrs on the volume (only the entry-list path can carry them)
@@ -254,8 +261,8 @@ pub fn run(a: &Args) -> Result<()> {
     if carry && !from_entries {
         return fail("args", "--carry-meta needs --image-from entries", "");
     }
-    // ROOT_REV 2: System/x86Support is left out of the volume
-    const ROOT_REV: u32 = 2;
+    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values
+    const ROOT_REV: u32 = 3;
     let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
@@ -291,18 +298,17 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
-    // "auto3": sized from the writer's block estimate + HEADROOM
-    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto3"), || {
+    // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
+    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto4"), || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let t = if from_entries {
-            let now = if deterministic { TEST_TIME_NS } else { now_ns() };
-            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, now, carry)?;
+            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry)?;
             ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
             t
         } else {
             let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-            let (t, stats) = apfs_tree::load_pinned(&tree, &m, deterministic.then_some(TEST_TIME_NS))?;
+            let (t, stats) = apfs_tree::load_pinned(&tree, &m, Some(BUILD_TIME_NS))?;
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
@@ -310,18 +316,18 @@ pub fn run(a: &Args) -> Result<()> {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
             None => container_size(&t),
         };
-        let vol_uuid = if deterministic { TEST_VOL_UUID } else { apfs_tree_write::random_uuid(source_id.as_bytes()) };
+        let vol_uuid = id("volume", TEST_VOL_UUID);
         let opts = apfs_tree_write::Opts {
             size: Some(size),
             vol_uuid,
-            nx_uuid: if deterministic { TEST_NX_UUID } else { apfs_tree_write::random_uuid(&vol_uuid) },
+            nx_uuid: id("container", TEST_NX_UUID),
             volname: "M27".into(),
             case_sensitive: false,
             role: 0,
             // every Mac has one; without it init_featureflags aborts at boot
-            preboot: Some(if deterministic { TEST_PREBOOT_UUID } else { apfs_tree_write::random_uuid(b"preboot") }),
+            preboot: Some(id("preboot", TEST_PREBOOT_UUID)),
             gpt: false,
-            time: deterministic.then_some(TEST_TIME_NS),
+            time: Some(BUILD_TIME_NS),
         };
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;
