@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 };
 
 pub const NATIVE_BUNDLE: &str = "anathema-beta1-windows-x86_64.tar.gz";
-pub const NATIVE_SHA: &str = "ad72be3bd7458988f45651093c7802095a6becec0e600ca6ced4ab64d4b356ba";
+pub const NATIVE_SHA: &str = "48642905c9562bad8896d51dfec0f63cb14441d6eeccce3bc930c8e33024d382";
 /// SHA-256 of rt/aot.h, the header m27aot was built against (wsl.sh keeps the same literal).
 pub(crate) const AOT_H_SHA: &str =
     "51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9";
