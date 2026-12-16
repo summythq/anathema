@@ -10,10 +10,10 @@ namespace Anathema;
 internal static class Licenses
 {
     internal static string Text() =>
-        "## Anathema\n\n" + Read("anathema") +
-        "\n" + Read("third-party") +
+        "Anathema\n\n" + Read("anathema") +
+        "\nThird-party code\n\n" + Read("third-party").Replace("# Third-party code\n","").TrimStart() +
         "\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n" + Read("acpica") +
-        "\n## Fonts\n\n" + Read("eb-garamond") + "\n" + Read("martian-mono") + "\n" + Read("pixelify-sans");
+        "\nFonts\n\n" + Read("eb-garamond") + "\n" + Read("martian-mono") + "\n" + Read("pixelify-sans");
 
     private static string Read(string name)
     {
