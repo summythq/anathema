@@ -156,7 +156,7 @@ jobs:
           make -s -C apfsprogs/apfsck
           fetch apfs-fuse sgan81/apfs-fuse 66b86bd525e8cb90f9012543be89b1f092b75cf3
           git -C apfs-fuse submodule update -q --init --depth 1
-          cmake -S apfs-fuse -B apfs-fuse/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 > /dev/null
+          cmake -S apfs-fuse -B apfs-fuse/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_CXX_FLAGS="-include cstdint" > /dev/null
           cmake --build apfs-fuse/build --target apfs-fuse -j"$(nproc)" > /dev/null
           echo "APFSCK=$RUNNER_TEMP/apfsprogs/apfsck/apfsck" >> "$GITHUB_ENV"
           echo "APFS_FUSE=$RUNNER_TEMP/apfs-fuse/build/apfs-fuse" >> "$GITHUB_ENV"
