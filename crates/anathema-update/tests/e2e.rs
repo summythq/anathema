@@ -8,7 +8,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::Ordering;
 
 fn updater<'a>(env: &Env, op: &'a Opener) -> Updater<'a> {
-    Updater::new(env.root(), key().verifying_key(), op)
+    let mut u = Updater::new(env.root(), key().verifying_key(), op);
+    u.session = String::new(); // no restart to wait for here, see loader_fallback.rs
+    u
 }
 
 fn stage(env: &Env, version: &str, min_from: Option<&str>) -> String {
@@ -42,7 +44,7 @@ fn apply_confirm_rollback() {
     assert_eq!(after["anathema/xkc.bin.prev"], before["anathema/xkc.bin"]);
     assert!(after.contains_key("anathema/xnew.bin.prev-absent"));
     assert_eq!(after["anathema/xkernel"], before["anathema/xkernel"]);
-    assert_eq!(after["anathema/update-pending"], b"version=0.2.0\nprevious=0.1.0\ntries=0\n");
+    assert_eq!(after["anathema/update-pending"], b"version=0.2.0\nprevious=0.1.0\ntries=0\nsession=\ntarget=EFI/BOOT/BOOTX64.EFI\ntarget=anathema/xkc.bin\ntarget=anathema/xnew.bin\nend\n");
     assert!(!after.keys().any(|k| k.ends_with(".new")));
 
     let inst = env.install();

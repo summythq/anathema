@@ -16,12 +16,33 @@ type Fs = fatfs::FileSystem<Box<dyn Dev>>;
 type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 
 const PENDING: &str = "anathema/update-pending";
+/// written by the loader after it put the old files back (anathema-xboot update.rs)
+const ROLLED_BACK: &str = "anathema/update-rolled-back";
 const SPOOL_MAX: u64 = 64 * 1024;
 
 pub struct Updater<'a> {
     pub paths: Paths,
     pub key: VerifyingKey,
     pub esp: &'a dyn EspOpener,
+    /// this boot's id: an update is confirmed by a later boot, never by the one that installed it
+    pub session: String,
+}
+
+#[cfg(target_os = "macos")]
+fn boot_session() -> String {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: a NUL terminated name, and a buffer with its length
+    let r = unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    if r != 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..len.min(buf.len())]).trim_end_matches('\0').to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn boot_session() -> String {
+    String::new()
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -141,7 +162,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session() }
     }
 
     fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -321,20 +342,25 @@ impl<'a> Updater<'a> {
                 return Err(format!("{} did not read back correctly.", t.new_()));
             }
         }
-        let mut pending = root.create_file(PENDING).map_err(fe)?;
-        pending.truncate().map_err(fe)?;
-        pending
-            .write_all(format!("version={}\nprevious={}\ntries=0\n", m.version, installed).as_bytes())
-            .map_err(fe)?;
-        pending.flush().map_err(fe)?;
-        drop(pending);
-
         // swap. Old undo files go first, for every target, so a restore only ever sees this update's.
         self.set("working", "apply", &m.version, "swap", 0.7, "Switching to the new version.");
         for t in targets {
             remove_if(&root, &t.prev())?;
             remove_if(&root, &t.absent())?;
         }
+        remove_if(&root, ROLLED_BACK)?;
+        // what the loader counts boots against (anathema-xboot update.rs). Written before the first move, so a swap
+        // cut short is undone too; `end` marks a complete file.
+        let mut text = format!("version={}\nprevious={}\ntries=0\nsession={}\n", m.version, installed, self.session);
+        for t in targets {
+            text.push_str(&format!("target={}\n", t.path));
+        }
+        text.push_str("end\n");
+        let mut pending = root.create_file(PENDING).map_err(fe)?;
+        pending.truncate().map_err(fe)?;
+        pending.write_all(text.as_bytes()).map_err(fe)?;
+        pending.flush().map_err(fe)?;
+        drop(pending);
         let applied = json!({"version": m.version, "previous": installed, "targets": targets.iter().map(|t| &t.path).collect::<Vec<_>>()});
         write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).unwrap(), 0o644).map_err(fe)?;
         *swap_started = true;
@@ -456,24 +482,49 @@ impl<'a> Updater<'a> {
 
     // -------------------------------------------------------------- confirm
 
-    /// At boot: the system reached userspace, so the pending update works.
+    /// At boot: the system reached userspace, so the pending update works. Or the loader gave up on it and put the
+    /// old files back, which is recorded here.
     pub fn confirm(&self) -> Outcome {
-        let r = (|| -> Result<Option<String>, String> {
+        let r = (|| -> Result<Option<(String, bool)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
-            if !exists(&root, PENDING)? {
+            let (name, rolled_back) = if exists(&root, PENDING)? {
+                (PENDING, false)
+            } else if exists(&root, ROLLED_BACK)? {
+                (ROLLED_BACK, true)
+            } else {
                 return Ok(None);
-            }
+            };
             let mut text = String::new();
-            root.open_file(PENDING).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
-            let v = text.lines().find_map(|l| l.strip_prefix("version=")).unwrap_or("").to_string();
-            root.remove(PENDING).map_err(fe)?;
+            root.open_file(name).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
+            let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
+            let v = field("version=");
+            if rolled_back {
+                // the record first: if this is cut short, the marker is still there next boot
+                let install = read_install(&self.paths)?;
+                if install["system"].as_str() == Some(v.as_str()) {
+                    if let Ok(old) = install_after_rollback(&install) {
+                        write_install(&self.paths, &old)?;
+                    }
+                }
+                let _ = fs::remove_file(self.paths.applied());
+            } else if !self.session.is_empty() && field("session=") == self.session {
+                return Ok(None); // no restart yet
+            }
+            remove_if(&root, ROLLED_BACK)?;
+            remove_if(&root, name)?;
             drop(root);
             fs.unmount().map_err(fe)?;
-            Ok(Some(v))
+            Ok(Some((v, rolled_back)))
         })();
         match r {
-            Ok(Some(v)) => {
+            Ok(Some((v, true))) => {
+                self.log(&format!("update {v} did not start, the loader undid it"));
+                let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
+                self.set("rolled-back", "rollback", &v, "check", 1.0, &format!("Update {v} did not start, so Anathema went back to {old}."));
+                Outcome::Done
+            }
+            Ok(Some((v, false))) => {
                 self.log(&format!("confirmed update {v}"));
                 self.set("confirmed", "confirm", &v, "check", 1.0, &format!("Update {v} started fine."));
                 Outcome::Done

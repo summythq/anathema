@@ -56,13 +56,14 @@ The ESP and the collection need root and a reboot. The design:
    - writes the new files to `anathema.next/` on the ESP and verifies them by hash with CryptoKit,
    - swaps with renames: `anathema/` becomes `anathema.prev/`, `anathema.next/` becomes `anathema/`, and the loader likewise (`BOOTX64.EFI` keeps a `BOOTX64.EFI.prev`),
    - writes a `pending` marker with the new version and asks for a restart.
-4. After the restart the system boots the new set. A login item sees `pending`, confirms the machine reached the desktop, writes `confirmed`, and removes `anathema.prev` only after a second clean boot.
+4. After the restart the helper (launchd `RunAtLoad`) sees `anathema/update-pending` from an earlier boot, confirms it and removes the marker. The `.prev` files stay until the next update.
 
 ### Rollback
 
 - Before the swap nothing has changed, so a failure there leaves the system exactly as it was.
-- After the swap `anathema.prev/` and `BOOTX64.EFI.prev` stay on the ESP. If the new set does not reach the desktop, the loader boots `anathema.prev/` when `pending` is still set after two attempts. This needs a small loader change (count boots while `pending` exists, fall back to `.prev`), owner: the loader. Until that lands, v1 "Update now" is not shipped, and recovery is a one page guide: boot the install stick and run the rollback script, which restores the `.prev` files.
-- Every update keeps one previous version. Nothing is deleted before the new one has booted twice.
+- The helper keeps each replaced file as `<name>.prev` (or a `<name>.prev-absent` marker for a new file) and lists the replaced files in `anathema/update-pending`.
+- If macOS never comes up, the loader counts the boots (`crates/anathema-xboot/src/update.rs`): after three unconfirmed ones it renames the `.prev` files back, restarts, and the helper reports "did not start, so Anathema went back". Every step survives power loss, and when anything is in doubt the boot goes on unchanged. It logs to `anathema/update.log`.
+- Limit: a new loader that cannot run at all cannot count. Recovery then is the install stick.
 
 ### Reboot flow
 

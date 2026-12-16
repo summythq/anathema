@@ -29,3 +29,4 @@ core-foundation = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+anathema-xboot = { path = "../anathema-xboot" }

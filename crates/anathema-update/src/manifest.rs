@@ -80,6 +80,7 @@ pub fn esp_path(target: &str) -> Result<&str, String> {
     let name = path.strip_prefix("anathema/").ok_or_else(bad)?;
     if !name_ok(name, 40)
         || name == "update-pending"
+        || name == "update-rolled-back"
         || name.ends_with(".prev")
         || name.ends_with(".new")
         || name.ends_with(".prev-absent")

@@ -53,6 +53,7 @@ mod uefi_app {
     use core::arch::asm;
     use uefi::boot::{self, AllocateType, MemoryType};
     use uefi::fs::FileSystem;
+    use uefi::proto::media::file::{Directory, File, FileAttribute, FileHandle, FileInfo, FileMode};
     use uefi::mem::memory_map::MemoryMap;
     use uefi::prelude::*;
     use uefi::{cstr16, print, println};
@@ -1131,6 +1132,81 @@ mod uefi_app {
         None
     }
 
+    // the boot volume for anathema_xboot::update. raw protocol calls, because FileSystem has no real rename.
+    struct Volume(Directory);
+
+    impl Volume {
+        fn open(&mut self, path: &str, mode: FileMode) -> uefi::Result<FileHandle> {
+            let name = uefi::CString16::try_from(path.replace('/', "\\").as_str()).map_err(|_| Status::INVALID_PARAMETER)?;
+            self.0.open(&name, mode, FileAttribute::empty())
+        }
+    }
+
+    impl anathema_xboot::update::Esp for Volume {
+        fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+            let mut file = self.open(path, FileMode::Read).ok()?.into_regular_file()?;
+            let size = file.get_boxed_info::<FileInfo>().ok()?.file_size() as usize;
+            let mut data = Vec::new();
+            data.try_reserve_exact(size).ok()?;
+            data.resize(size, 0);
+            let mut done = 0;
+            while done < size {
+                match file.read(&mut data[done..]) {
+                    Ok(0) | Err(_) => return None,
+                    Ok(n) => done += n,
+                }
+            }
+            Some(data)
+        }
+        fn exists(&mut self, path: &str) -> Option<bool> {
+            match self.open(path, FileMode::Read) {
+                Ok(_) => Some(true),
+                Err(e) if e.status() == Status::NOT_FOUND => Some(false),
+                Err(_) => None,
+            }
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> bool {
+            // there is no truncate: delete, then create
+            if self.exists(path) != Some(false) && !self.remove(path) {
+                return false;
+            }
+            let Some(mut file) = self.open(path, FileMode::CreateReadWrite).ok().and_then(FileHandle::into_regular_file) else {
+                return false;
+            };
+            file.write(data).is_ok() && file.flush().is_ok()
+        }
+        fn remove(&mut self, path: &str) -> bool {
+            self.open(path, FileMode::ReadWrite).is_ok_and(|f| f.delete().is_ok())
+        }
+        fn rename(&mut self, from: &str, to: &str) -> bool {
+            let Ok(mut file) = self.open(from, FileMode::ReadWrite) else { return false };
+            let Ok(old) = file.get_boxed_info::<FileInfo>() else { return false };
+            let Ok(name) = uefi::CString16::try_from(to.rsplit('/').next().unwrap_or(to)) else { return false };
+            let mut storage = alloc::vec![0u64; 128];
+            let bytes = unsafe { core::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), storage.len() * 8) };
+            let Ok(info) = FileInfo::new(
+                bytes,
+                old.file_size(),
+                old.physical_size(),
+                *old.create_time(),
+                *old.last_access_time(),
+                *old.modification_time(),
+                old.attribute(),
+                &name,
+            ) else {
+                return false;
+            };
+            file.set_info(info).is_ok() && file.flush().is_ok()
+        }
+    }
+
+    // a system update that never reached macos is undone here, before anything is read from the boot volume.
+    fn check_update(note: &mut String) -> anathema_xboot::update::Outcome {
+        let volume = boot::get_image_file_system(boot::image_handle()).and_then(|mut fs| fs.open_volume().map(|v| (fs, v)));
+        let Ok((_protocol, root)) = volume else { return anathema_xboot::update::Outcome::Nothing };
+        anathema_xboot::update::check(&mut Volume(root), note)
+    }
+
     pub(super) fn run() -> Status {
         let _ = boot::set_watchdog_timer(0, 0x10000, None);
         com1_init();
@@ -1154,6 +1230,8 @@ mod uefi_app {
         let prev_log = prev.as_ref().map(|p| p.raw_log()).unwrap_or_default();
         println!("previous kernel log: {} bytes", prev_log.len());
 
+        let mut update_note = String::new();
+        let update = check_update(&mut update_note);
         let fs_proto = match boot::get_image_file_system(boot::image_handle()) {
             Ok(p) => p,
             Err(_) => return fail("cannot open the boot file system"),
@@ -1187,6 +1265,21 @@ mod uefi_app {
             cstr16!("\\anathema\\kernel-prev.log"),
             if prev_log.is_empty() { note } else { &prev_log[..] },
         );
+        // after kernel-prev.log, so a roll back keeps the failed boot's last log
+        if !update_note.is_empty() {
+            print!("{}", update_note);
+            com1(&update_note);
+            let mut log = fs.read(cstr16!("\\anathema\\update.log")).unwrap_or_default();
+            if log.len() > 16 * 1024 {
+                log.clear();
+            }
+            log.extend_from_slice(update_note.as_bytes());
+            let _ = fs.write(cstr16!("\\anathema\\update.log"), &log);
+        }
+        if update == anathema_xboot::update::Outcome::RolledBack {
+            boot::stall(core::time::Duration::from_micros(2_000_000));
+            uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+        }
         // switch the machine off: macos cannot (its shutdown ends in the _halt_all_cpus reset hook, no acpi s5).
         // a) \anathema\xpoweroff: deleted first, so a failed delete never turns into a power-off on every start;
         // b) the last run was a shutdown: halt_all_cpus(reboot = 0) set HDR_HALT (only its reset hook does), no panic.
