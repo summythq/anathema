@@ -1,0 +1,51 @@
+# The programs CI translates for the Windows-vs-Linux image check (.github/workflows/native-same-image.yml).
+System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
+System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperControlsExtension.appex/Contents/MacOS/WallpaperControlsExtension
+System/Library/CoreServices/WallpaperAgent.app/Contents/PlugIns/WallpaperIntents.appex/Contents/MacOS/WallpaperIntents
+System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager
+System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
+System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer
+System/Library/CoreServices/logind
+usr/libexec/diskarbitrationd
+usr/libexec/nsurlsessiond
+usr/libexec/rapportd
+System/Library/PrivateFrameworks/CoreParsec.framework/parsecd
+usr/libexec/init_featureflags
+System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight
+usr/bin/say
+System/Applications/Siri AI.app/Contents/MacOS/Siri AI
+usr/libexec/mdmclient
+System/Library/CoreServices/Automator Application Stub.app/Contents/MacOS/Automator Application Stub
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.autohotspot.bundle/Contents/MacOS/com.apple.wifi.usernotifications.autohotspot
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.diagnostics.bundle/Contents/MacOS/com.apple.wifi.usernotifications.diagnostics
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.join.bundle/Contents/MacOS/com.apple.wifi.usernotifications.join
+System/Library/UserNotifications/Bundles/com.apple.wifi.usernotifications.recommend.bundle/Contents/MacOS/com.apple.wifi.usernotifications.recommend
+System/Library/UserNotifications/Bundles/com.apple.universalcontrol.notifications.displays-preferences.bundle/Contents/MacOS/com.apple.universalcontrol.notifications.displays-preferences
+System/Applications/Books.app/Contents/Frameworks/BooksAll.framework/Versions/A/BooksAll
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/5_RequestCertificate.bundle/Contents/MacOS/5_RequestCertificate
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/1_CreateCertificateSelf.bundle/Contents/MacOS/1_CreateCertificateSelf
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/3_CreateAndConfigure.bundle/Contents/MacOS/3_CreateAndConfigure
+System/Library/CoreServices/Certificate Assistant.app/Contents/Resources/4_CreateCertificateOther.bundle/Contents/MacOS/4_CreateCertificateOther
+System/Library/PrivateFrameworks/iCloudDriveCore.framework/Versions/A/Resources/iCloud Drive.app/Contents/MacOS/iCloud Drive
+System/Library/ScriptingAdditions/Digital Hub Scripting.osax/Contents/MacOS/Digital Hub Scripting
+usr/bin/hdid
+System/Applications/Apps.app/Contents/MacOS/Apps
+usr/bin/dserr
+System/Applications/Mission Control.app/Contents/MacOS/Mission Control
+System/Library/Perl/Extras/5.34/darwin-thread-multi-2level/auto/CoreFoundation/CoreFoundation.bundle
+usr/libexec/ifcstart
+System/Applications/Siri.app/Contents/MacOS/Siri
+System/Applications/Podcasts.app/Contents/Frameworks/PodcastsPlaybackUI.framework/Versions/A/PodcastsPlaybackUI
+System/Library/CoreServices/loginwindow.app/Contents/Resources/lwdumplog
+System/Applications/TextEdit.app/Contents/MacOS/TextEdit
+System/Applications/Calculator.app/Contents/PlugIns/CalculatorWidget.appex/Contents/MacOS/CalculatorWidget
+System/Applications/Passwords.app/Contents/MacOS/Passwords
+System/Applications/Journal.app/Contents/PlugIns/JournalWidgets.appex/Contents/MacOS/JournalWidgets
+System/Applications/Freeform.app/Contents/PlugIns/FreeformSharingExtension.appex/Contents/MacOS/FreeformSharingExtension
+System/Applications/Weather.app/Contents/Library/LoginItems/WeatherMenu.app/Contents/MacOS/WeatherMenu
+System/Library/CoreServices/ControlCenter.app/Contents/PlugIns/DisplayControls.appex/Contents/MacOS/DisplayControls
+usr/libexec/sharingd

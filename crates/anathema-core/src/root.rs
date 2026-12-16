@@ -222,6 +222,12 @@ fn aot_list(mode: &str) -> HashSet<String> {
     if mode == "none" {
         return out;
     }
+    // test-only: `list:FILE` builds just the paths FILE names (one per line), for quick equivalence checks
+    if let Some(f) = mode.strip_prefix("list:") {
+        let text = fs::read_to_string(f).unwrap_or_default();
+        out.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
+        return out;
+    }
     out.extend(lines(AOT_TARGETS).map(str::to_string));
     if mode == "all" {
         let keep: HashSet<&str> = lines(KEEP).filter_map(|l| l.split('\t').next()).collect();
@@ -251,7 +257,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     fs::create_dir_all(out)?;
     let all = layers(&ctx.out.join("inputs"))?;
     let wanted = aot_list(mode);
-    let required: HashSet<String> = aot_list("minimal");
+    let required: HashSet<String> = if mode.starts_with("list:") { HashSet::new() } else { aot_list("minimal") };
     let mut queue = Vec::new();
     for rel in &wanted {
         let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
@@ -586,6 +592,15 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_aot_list_file_names_exactly_what_is_translated() {
+        let f = std::env::temp_dir().join(format!("anathema-aot-list-{}", std::process::id()));
+        fs::write(&f, "# comment\n\n  usr/bin/one \nusr/bin/two\n").unwrap();
+        let got = aot_list(&format!("list:{}", f.display()));
+        fs::remove_file(&f).unwrap();
+        assert_eq!(got, HashSet::from(["usr/bin/one".to_string(), "usr/bin/two".to_string()]));
+    }
 
     #[test]
     fn slices() {

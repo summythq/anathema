@@ -165,7 +165,11 @@ pub fn run(a: &Args) -> Result<()> {
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
-    if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
+    if let Some(f) = aot_mode.strip_prefix("list:") {
+        if !Path::new(f).is_file() {
+            return fail("args", "--aot list:FILE names a file of program paths (a test-only subset)", f);
+        }
+    } else if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
         return fail("args", "--aot is all, minimal or none", "");
     }
     // asked for before hours of work; a library caller hands it over, the program reads it from stdin so it never shows
