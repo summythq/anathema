@@ -800,29 +800,57 @@ const INSTALLER_CRYPTEX: &[(&str, &str)] = &[
 /// Every wanted part of an installer: the system volume from the Apple Archive payload, the
 /// cryptexes by applying their RIDIFF10 patches into `<work>/<part>.img` (read straight from the
 /// source, which may be remote) and walking the resulting APFS image.
+///
+/// The system volume (disk bound) and the cryptex patches (CPU bound) run side by side when both
+/// are wanted. `ANATHEMA_EXTRACT_SERIAL=1` restores the old order, system first, then cryptexes.
 fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[String]) -> Result<(Vec<PartResult>, Option<String>, Option<String>)> {
     for p in parts {
         require_empty(&out.join(p))?;
     }
+    let want_system = parts.iter().any(|p| p == "system");
+    let wanted: Vec<&(&str, &str)> = INSTALLER_CRYPTEX.iter().filter(|(p, _)| parts.iter().any(|x| x == p)).collect();
     let mut results = Vec::new();
     let (mut build, mut version) = (None, None);
-    if parts.iter().any(|p| p == "system") {
+    let serial = std::env::var("ANATHEMA_EXTRACT_SERIAL").map(|v| !v.is_empty() && v != "0").unwrap_or(false);
+    if want_system && !wanted.is_empty() && !serial {
+        std::fs::create_dir_all(out)?;
+        std::fs::create_dir_all(work)?;
+        eprintln!("extract: system and cryptexes run side by side");
+        let (sys, cry) = std::thread::scope(|sc| {
+            let h = sc.spawn(|| installer_system(src, out, opts).context("system part"));
+            let cry = installer_cryptexes(src, out, work, opts, &wanted);
+            let sys = h.join().unwrap_or_else(|_| Err(anyhow!("system part: thread panicked")));
+            (sys, cry)
+        });
+        let (r, b, v) = sys?;
+        let cry = cry?;
+        results.push(r);
+        results.extend(cry);
+        return Ok((results, b, v));
+    }
+    if want_system {
         let (r, b, v) = installer_system(src, out, opts)?;
         results.push(r);
         build = b;
         version = v;
     }
-    let wanted: Vec<&(&str, &str)> = INSTALLER_CRYPTEX.iter().filter(|(p, _)| parts.iter().any(|x| x == p)).collect();
     if wanted.is_empty() {
         return Ok((results, build, version));
     }
+    results.extend(installer_cryptexes(src, out, work, opts, &wanted)?);
+    Ok((results, build, version))
+}
+
+/// The cryptex half of `installer`: apply each RIDIFF10 patch and write the files of the image.
+fn installer_cryptexes(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, wanted: &[&(&str, &str)]) -> Result<Vec<PartResult>> {
+    let mut results = Vec::new();
     let hfs = shared_support_hfs(src)?;
     let (zname, zf) = asset_zip(&hfs)?;
     let zip_file: Src = Arc::new(zf);
     let z = zip::Zip::open(&*zip_file).with_context(|| format!("reading {zname}"))?;
     std::fs::create_dir_all(work)?;
     std::fs::create_dir_all(out)?;
-    for (part, member) in wanted {
+    for &&(part, member) in wanted {
         let e = z.find(member).ok_or_else(|| anyhow!("{member}: not in {zname}"))?.clone();
         ensure!(e.method == 0, "{member} is compressed in the zip (method {}), expected stored", e.method);
         let patch = OwnedSection { inner: zip_file.clone(), start: z.data_offset(&e)?, size: e.csize };
@@ -854,7 +882,7 @@ fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[St
         let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going)?;
         results.push(PartResult { part: part.to_string(), comp: component(part).ok(), member: Some(member.to_string()), volume, snapshot, rep });
     }
-    Ok((results, build, version))
+    Ok(results)
 }
 
 pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
