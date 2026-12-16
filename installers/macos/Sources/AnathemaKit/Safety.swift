@@ -147,6 +147,24 @@ public enum Safety {
         FileManager.default.fileExists(atPath: out + "/.done/esp")
     }
 
+    // MARK: compiler
+
+    /// True when a developer folder is selected (command line tools or Xcode). Asking this never opens Apple's
+    /// install prompt, which running /usr/bin/clang without them would.
+    public static func compilerInstalled(xcodeSelect: String = "/usr/bin/xcode-select") -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: xcodeSelect)
+        p.arguments = ["-p"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let dir = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: dir)
+    }
+
     // MARK: sizes
 
     /// Decimal: 1 GB = 10^9 bytes.

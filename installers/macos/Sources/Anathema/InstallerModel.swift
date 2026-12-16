@@ -60,6 +60,8 @@ final class InstallerModel {
     var checkRunning = false
     var checkFinished = false
     var checkError: UserFailure?
+    /// The core said it is looking at a Mac, not at the PC that will boot the drive.
+    var checkedThisMac = false
     var skipCheck = false
     /// Snapshots only: the part whose Details start open.
     @ObservationIgnored var openDetailsItem: String?
@@ -84,6 +86,7 @@ final class InstallerModel {
     var freeBytes: Int64?
     var spaceOK = false
     var spaceChecked = false
+    var compilerOK = true
     /// Which fields were edited or left, and whether the quiet period has passed (DESIGN.md 6.4).
     var touched: Set<AccountField> = []
     var problemRevealed = false
@@ -91,7 +94,7 @@ final class InstallerModel {
 
     // build
     var buildState: RunState = .idle
-    var buildActivity = Activity()
+    var buildActivity = Activity(imageOnly: true)
     /// "about N minutes left", or nil while there is not enough data to guess.
     var buildEstimate: String?
     @ObservationIgnored private var estimator = ETAEstimator()
@@ -209,7 +212,7 @@ final class InstallerModel {
         c.skipCheck = skipCheck
         c.licenseLoaded = licenseState == .ready
         c.username = username; c.password = password; c.passwordAgain = passwordAgain
-        c.spaceOK = spaceOK
+        c.spaceOK = spaceOK && compilerOK
         c.buildFinished = buildState == .finished
         c.selectedDisk = selectedDisk
         c.showFixed = showFixed
@@ -237,6 +240,8 @@ final class InstallerModel {
         compat.map { HwdbVerdicts(compat: $0, host: host) } ?? EventStatusVerdicts()
     }
     var checkRows: [CheckRow] { verdicts.rows(for: orderedChecks) }
+    /// What the Check screen lists: one row for parts that read the same.
+    var checkGroups: [CheckRow] { CheckRow.grouped(checkRows) }
     var checkBlocked: Bool { checkFinished && Safety.checkBlocksNext(checkRows) }
 
     var usernameProblem: String? { username.isEmpty ? nil : Safety.usernameProblem(username) }
@@ -368,14 +373,15 @@ final class InstallerModel {
     func loadLimits() async { limitations = await limitsProvider.load() }
 
     func runCheck() async {
-        checkRunning = true; checkFinished = false; checkError = nil; checkResults = []
+        checkRunning = true; checkFinished = false; checkError = nil; checkResults = []; checkedThisMac = false
         var summary = RunSummary()
         for await o in backend.start(.check, password: nil).outputs {
             summary.add(o)
             switch o {
-            case .event(.check(let c)):
-                checkResults.removeAll { $0.item == c.item }
-                checkResults.append(c)
+            // Several parts of one kind (two storage controllers) are all kept.
+            case .event(.check(let c)): checkResults.append(c)
+            // The only thing `check` warns about is being run on a Mac.
+            case .event(.warn): checkedThisMac = true
             default: break
             }
         }
@@ -384,6 +390,8 @@ final class InstallerModel {
             checkError = f
         } else {
             checkFinished = true
+            // A Mac only builds the drive, so its own processor must not block: the drive is for another PC.
+            if checkedThisMac { skipCheck = true }
         }
     }
 
@@ -413,7 +421,9 @@ final class InstallerModel {
     func refreshSpace() {
         freeBytes = backend.freeBytes(atOrAbove: paths.out)
         spaceChecked = true
-        spaceOK = Safety.enoughSpace(freeBytes: freeBytes, doneEspExists: backend.doneEspExists(out: paths.out))
+        let built = backend.doneEspExists(out: paths.out)
+        spaceOK = Safety.enoughSpace(freeBytes: freeBytes, doneEspExists: built)
+        compilerOK = built || backend.compilerAvailable()
     }
 
     func applyBuild(_ e: CoreEvent) { buildActivity.apply(e) }
@@ -421,7 +431,7 @@ final class InstallerModel {
     func startBuild() async {
         buildState = .running
         stopping = false
-        buildActivity = Activity()
+        buildActivity = Activity(imageOnly: true)
         buildEstimate = nil
         estimator = ETAEstimator()
         buildStarted = Date()
@@ -452,6 +462,7 @@ final class InstallerModel {
 
     private func noteBuild(_ e: CoreEvent) {
         buildActivity.apply(e)
+        if case .fetched(_, let build) = e, !build.isEmpty { licenseBuild = build }
         let now = Date().timeIntervalSince(buildStarted)
         switch e {
         case .step: estimator.reset(); buildEstimate = nil

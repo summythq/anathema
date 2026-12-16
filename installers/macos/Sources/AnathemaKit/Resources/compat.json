@@ -84,7 +84,7 @@
   }
  ],
  "meta": {
-  "kdk": "26C5056a",
+  "kdk": "26C60",
   "note": "verdicts: supported = verified on real hardware, partial = works with caveats, untested = a driver is in the kernel collection but nothing is verified, unsupported = nothing drives it. A kext matching does not mean it works.",
   "schema": 1
  },

@@ -64,6 +64,10 @@ enum Snapshots {
             made.append(("02-check-760x560", .check, m, small))
             made.append(("02-check-full", .check, m, CGSize(width: 982, height: 2300)))
 
+            m = model(); await m.loadCompat(); await m.runCheck(); m.checkedThisMac = true
+            m.checkResults += m.checkResults.filter { $0.item == "audio" }
+            made.append(("02-check-on-mac", .check, m, CGSize(width: 982, height: 2300)))
+
             m = model(.badHardware); await m.loadCompat(); await m.runCheck()
             made.append(("02-check-blocked", .check, m, CGSize(width: 982, height: 2300)))
 
@@ -80,7 +84,7 @@ enum Snapshots {
             m = model(); m.licenseState = .loading
             made.append(("03-license-loading", .license, m, size))
 
-            m = model(); await m.loadLicense(); m.licenseBuild = "26C5056a"
+            m = model(); await m.loadLicense()
             made.append(("03-license", .license, m, size))
 
             m = model(.fetchNetwork); await m.loadLicense()
@@ -102,6 +106,9 @@ enum Snapshots {
 
             m = model(); account(m); m.freeBytes = 21_000_000_000; m.spaceOK = false
             made.append(("04-account-no-space", .account, m, size))
+
+            m = model(); account(m); m.compilerOK = false
+            made.append(("04-account-no-compiler", .account, m, CGSize(width: 982, height: 960)))
 
             // 05 build
             m = model(); account(m)

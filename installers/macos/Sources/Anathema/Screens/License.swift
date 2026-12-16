@@ -17,7 +17,7 @@ struct LicenseView: View {
             case .ready:
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("macOS 27.3").sys(.body, bold: true)
-                    if let build = model.licenseBuild { Text(build).machine(color: Theme.muted) }
+                    Text(model.licenseBuild ?? Texts.targetBuild).machine(color: Theme.muted)
                 }
                 Text(Texts.licenseLead).voice(.title, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
                 LicenseBox(text: model.licenseText, height: min(306, max(160, window.height - 376)))

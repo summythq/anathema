@@ -179,9 +179,11 @@ struct FooterLeading: View {
                     SysLink(title: Texts.usbDrives) { model.showPage(.usbDrives) }
                 case .check:
                     SysLink(title: Texts.rescan) { Task { await model.runCheck() } }.disabled(model.checkRunning)
-                    if !model.orderedChecks.isEmpty { SysLink(title: Texts.addMyHardware) { model.dialog = .addHardware } }
+                    if !model.orderedChecks.isEmpty && !model.checkedThisMac { SysLink(title: Texts.addMyHardware) { model.dialog = .addHardware } }
                 case .account:
-                    if !model.spaceOK { SysLink(title: Texts.checkSpaceAgain) { model.refreshSpace() } }
+                    if !model.spaceOK || !model.compilerOK {
+                        SysLink(title: model.spaceOK ? Texts.checkAgain : Texts.checkSpaceAgain) { model.refreshSpace() }
+                    }
                 case .build where model.buildState == .running:
                     SysButton(title: model.stopping ? Texts.stopping : Texts.cancel) { model.cancelBuild() }
                         .disabled(model.stopping)

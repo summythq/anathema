@@ -9,7 +9,7 @@ struct CheckView: View {
             if let error = model.checkError {
                 ErrorPanel(failure: error) { Task { await model.runCheck() } }
             } else if model.checkRunning && model.checkResults.isEmpty {
-                Text(MachineInfo().machine ?? Texts.thisPC).sys(.body, bold: true)
+                Text(Texts.thisMac).sys(.body, bold: true)
                 Text(Texts.readingHardware).voice(.item)
                 HardProgressBar(fraction: nil, label: "Reading hardware progress")
                 Text(Texts.fewSeconds).voice(.small, color: Theme.muted)
@@ -24,10 +24,11 @@ struct CheckView: View {
                 }.padding(.leading, 5).padding(.vertical, 5)
                 Tick(isOn: $model.skipCheck, label: Texts.buildForAnotherPC)
             } else {
-                Text(MachineInfo().machine ?? Texts.thisPC).sys(.body, bold: true)
+                Text(model.checkedThisMac ? Texts.thisMac : MachineInfo().machine ?? Texts.thisPC).sys(.body, bold: true)
+                if model.checkedThisMac { Notice(Texts.macCheckNotice, kind: .note) }
                 Tick(isOn: $model.skipCheck, label: Texts.buildForAnotherPC)
                 VStack(spacing: 0) {
-                    ForEach(model.checkRows, id: \.item) { row in
+                    ForEach(Array(model.checkGroups.enumerated()), id: \.offset) { _, row in
                         PartRow(row: row, detailsOpen: model.openDetailsItem == row.item)
                     }
                 }
@@ -52,7 +53,7 @@ struct PartRow: View {
                 Text(Texts.partTitle(row.item)).sys(.label, bold: true, color: Theme.muted)
                     .frame(width: 104, alignment: .leading).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(row.displayName).voice(.title).fixedSize(horizontal: false, vertical: true)
+                    Text(row.count > 1 ? "\(row.displayName)  \u{00D7}\(row.count)" : row.displayName).voice(.title).fixedSize(horizontal: false, vertical: true)
                     if !row.detail.isEmpty {
                         Text(row.detail).voice(.small, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
                     }

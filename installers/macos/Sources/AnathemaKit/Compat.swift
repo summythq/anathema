@@ -53,6 +53,24 @@ public struct CheckRow: Equatable, Sendable {
     public var part: PartVerdict?
     /// Ids and driver names: what the "Details" disclosure shows. Empty when there is nothing extra.
     public var technical: [String] = []
+    /// How many parts this row stands for.
+    public var count = 1
+
+    /// Rows that read the same (three HD Audio controllers, two USB hosts) become one row with a count, even when
+    /// their device ids differ. `technical` keeps every id.
+    public static func grouped(_ rows: [CheckRow]) -> [CheckRow] {
+        var out: [CheckRow] = []
+        for row in rows {
+            if let i = out.firstIndex(where: { $0.item == row.item && $0.displayName == row.displayName
+                                               && $0.detail == row.detail && $0.verdict == row.verdict }) {
+                out[i].count += row.count
+                out[i].technical += row.technical.filter { !out[i].technical.contains($0) }
+            } else {
+                out.append(row)
+            }
+        }
+        return out
+    }
 
     private static let idSuffix = try! NSRegularExpression(pattern: "\\s*\\[[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\\]")
 
@@ -66,7 +84,8 @@ public struct CheckRow: Equatable, Sendable {
     /// One sentence for VoiceOver: `{label}, {name}, {detail}. {spoken verdict}.`
     public var spokenSummary: String {
         let note = detail.isEmpty ? "" : ", \(detail)"
-        return "\(Texts.partTitle(item)), \(displayName)\(note). \(verdict.spokenLabel)."
+        let many = count > 1 ? ", \(count) of them" : ""
+        return "\(Texts.partTitle(item)), \(displayName)\(many)\(note). \(verdict.spokenLabel)."
     }
 }
 

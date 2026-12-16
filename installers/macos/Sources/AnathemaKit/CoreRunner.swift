@@ -15,6 +15,7 @@ public final class CoreRunner: CoreBackend {
 
     public func freeBytes(atOrAbove path: String) -> Int64? { Safety.freeBytes(atOrAbove: path) }
     public func doneEspExists(out: String) -> Bool { Safety.doneEspExists(out: out) }
+    public func compilerAvailable() -> Bool { Safety.compilerInstalled() }
 
     public func start(_ command: CoreCommand, password: String?) -> CoreRun {
         if case .writeStick = command, location.mayElevate {

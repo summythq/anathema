@@ -15,6 +15,7 @@ public enum Texts {
         "A 32 GB or larger USB drive. Back it up first. Writing erases it.",
         "An administrator account. macOS asks for your password once, when the drive is written.",
         "A fast connection and room to build. The download is about 19 GB.",
+        "Apple\u{2019}s command line tools, which hold the compiler. We\u{2019}ll check before the build.",
     ]
     public static let earlyResearch = "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won\u{2019}t boot."
     public static let coreMissing = "A part of this app is missing. Download the installer again."
@@ -41,9 +42,11 @@ public enum Texts {
 
     // MARK: check
 
-    public static let readingHardware = "Reading this PC\u{2019}s hardware\u{2026}"
+    public static let readingHardware = "Reading this Mac\u{2019}s hardware\u{2026}"
     public static let fewSeconds = "This takes a few seconds."
     public static let thisPC = "This PC"
+    public static let thisMac = "This Mac"
+    public static let macCheckNotice = "This is the Mac that builds the drive. It can\u{2019}t see the PC you\u{2019}ll start from it, so nothing here says that PC will work."
     public static let buildForAnotherPC = "I\u{2019}m building the USB drive for another PC."
     public static let blockedTitle = "This PC can\u{2019}t run macOS 27 yet."
     public static let blockedBody = "The processor or the firmware isn\u{2019}t supported. You can still build the USB drive here for another PC."
@@ -58,6 +61,9 @@ public enum Texts {
     public static let buildForAnotherPCLink = "Build for another PC"
 
     // MARK: license
+
+    /// The build the core targets, shown until a `fetched` event says it itself (the license step ends before one).
+    public static let targetBuild = "26C62"
 
     public static let licenseLoading = "Getting Apple\u{2019}s license\u{2026}"
     public static let licenseLead = "Read Apple\u{2019}s terms before continuing. Choose Agree only if you accept them."
@@ -75,17 +81,20 @@ public enum Texts {
     public static let userProblem = "Start with a letter. Use up to 31 letters, numbers or underscores."
     public static let passwordShort = "Use at least 4 characters."
     public static let passwordMismatch = "The two passwords don\u{2019}t match."
-    public static let passwordStays = "Your password stays on this PC. It is never saved or logged."
+    public static let passwordStays = "Your password stays on this Mac. It is never saved or logged."
     public static let checkingSpace = "Checking free space\u{2026}"
-    public static func spaceEnough(free: String, need: String) -> String { "You have \(free) free. The build needs about \(need)." }
+    public static func spaceEnough(free: String, need: String) -> String { "You have \(free) free. The build needs at least \(need) to start." }
     public static func spaceShort(free: String, need: String) -> String { "The build needs \(need) free. You have \(free)." }
-    public static let spaceMostly = "Most of it is the macOS download from Apple."
+    public static let spaceWhere = "The macOS download (about 19 GB) stays in Library/Caches/Anathema and the build in Library/Application Support/Anathema, both on this Mac. A full build can need about 90 GB."
+    public static let compilerMissing = "Apple\u{2019}s command line tools aren\u{2019}t installed, and the build needs their compiler."
+    public static let compilerHowTo = "Open Terminal, run xcode-select --install, then choose Check again."
+    public static let checkAgain = "Check again"
     public static let checkSpaceAgain = "Check space again"
 
     // MARK: build
 
     public static let gettingReady = "Getting ready\u{2026}"
-    public static let buildKeepAwake = "Keep this PC awake and plugged in. You can cancel and carry on later. Nothing is written to your USB drive during this step."
+    public static let buildKeepAwake = "Keep this Mac awake and plugged in. You can cancel and carry on later. Nothing is written to your USB drive during this step."
     public static let buildBigDownload = "The first download is about 19 GB. This can take a while."
     public static func installerReady(size: String?) -> String { size.map { "Installer ready\(separator)\($0)" } ?? "Installer ready" }
     public static let buildNext = "Next, choose the USB drive to write it to."
@@ -105,7 +114,7 @@ public enum Texts {
         "Choose the USB drive for the \(size.map { $0 + " " } ?? "")installer. Only removable drives of 32 GB or more can be chosen. Nothing is erased until you confirm."
     }
     public static let lookingForDrives = "Looking for USB drives\u{2026}"
-    public static let drivesHidden = "This PC\u{2019}s own drives are hidden. The list updates when you plug a drive in or take it out."
+    public static let drivesHidden = "This Mac\u{2019}s own drives are hidden. The list updates when you plug a drive in or take it out."
     public static let showInternal = "Show internal drives (advanced)"
     public static let noDrives = "No USB drives found. Plug in a USB drive of 32 GB or more. This list updates by itself, or choose Rescan."
     public static let select = "Select"
@@ -134,7 +143,7 @@ public enum Texts {
 
     public static let waitingAdmin = "Waiting for administrator access\u{2026}"
     public static let waitingAdminBody = "macOS asks for your approval so the USB drive can be written. Only the write is given that access."
-    public static let writeNotice = "Keep the USB drive connected and the PC awake until checking finishes. You can\u{2019}t cancel a write once it has started."
+    public static let writeNotice = "Keep the USB drive connected and the Mac awake until checking finishes. You can\u{2019}t cancel a write once it has started."
     public static let writeIncomplete = "If writing had started, the drive may be incomplete. Unplug it, plug it back in and confirm again before trying again."
     public static let keepWritingTitle = "The USB drive is still being written"
     public static let keepWritingBody = "Closing now would leave it half written, and it won\u{2019}t start up. Keep this window open until it finishes."

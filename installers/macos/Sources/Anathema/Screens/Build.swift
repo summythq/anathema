@@ -7,6 +7,8 @@ struct ActivityView: View {
     var activity: Activity
     var failed = false
     var finished = false
+    /// Cancelled: what was reached stays, the time estimate goes.
+    var stopped = false
     var barLabel: String
     var estimate: String?
     /// Replaces the first state line, for example `Installer ready  /  30.3 GB`.
@@ -46,7 +48,7 @@ struct ActivityView: View {
                     Text(s.title).sys(.label, color: s.done ? Theme.muted : Theme.ink)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityValue(s.done ? "done" : "in progress")
+                .accessibilityValue(s.done ? "done" : failed || stopped ? "stopped" : "in progress")
             }
         }
     }
@@ -60,7 +62,7 @@ struct ActivityView: View {
         var parts: [String] = []
         if let t = activity.progressText { parts.append(t) }
         parts.append("\(Int((f * 100).rounded()))%")
-        if failed { return parts.joined(separator: Texts.separator) }
+        if failed || stopped { return parts.joined(separator: Texts.separator) }
         parts.append(estimate ?? Texts.estimating)
         return parts.joined(separator: Texts.separator)
     }
@@ -107,7 +109,7 @@ struct BuildView: View {
                 ActivityView(activity: model.buildActivity, failed: true, barLabel: "Download and build progress")
             case .cancelled:
                 Notice(Texts.buildCancelled, kind: .note)
-                ActivityView(activity: model.buildActivity, barLabel: "Download and build progress")
+                ActivityView(activity: model.buildActivity, stopped: true, barLabel: "Download and build progress")
             case .finished:
                 ActivityView(activity: model.buildActivity, finished: true, barLabel: "Download and build progress",
                              stateLine: Texts.installerReady(size: model.installerBytes.map(Safety.formatSize)))

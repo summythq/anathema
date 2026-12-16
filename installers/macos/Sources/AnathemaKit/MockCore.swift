@@ -168,7 +168,7 @@ struct MockScript {
         await step("download", "Downloading macOS 27.3 from Apple")
         guard await progress(total: size, unit: "bytes", seconds: 4) else { return 143 }
         await step("checksum", "Checking the download")
-        emit(.fetched(path: "/mock/cache/InstallAssistant.pkg", build: "26C5056a"))
+        emit(.fetched(path: "/mock/cache/InstallAssistant.pkg", build: "26C62"))
         return 0
     }
 

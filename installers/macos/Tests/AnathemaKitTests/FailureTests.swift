@@ -3,7 +3,7 @@ import XCTest
 
 final class FailureTests: XCTestCase {
     static let codes = ["license", "space", "assets", "fetch", "args", "platform", "confirm", "disk", "system-disk",
-                        "fixed-disk", "too-small", "admin", "failed", "network", "timeout", "drive-gone"]
+                        "fixed-disk", "too-small", "admin", "failed", "network", "timeout", "drive-gone", "rt"]
 
     func testEveryCoreCodeHasAMessageAndAnAction() {
         for code in Self.codes {

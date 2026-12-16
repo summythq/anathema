@@ -39,11 +39,15 @@ public protocol CoreBackend: AnyObject, Sendable {
     func freeBytes(atOrAbove path: String) -> Int64?
     func doneEspExists(out: String) -> Bool
     var assetsPath: String? { get }
+    /// The build compiles with Apple's clang.
+    func compilerAvailable() -> Bool
     /// How big the finished installer is, for "Installer ready / 30.3 GB". Nil when it cannot be measured.
     func installerBytes(out: String) -> Int?
 }
 
 extension CoreBackend {
+    public func compilerAvailable() -> Bool { true }
+
     /// The size of everything in the out folder, which is what gets written to the USB drive.
     public func installerBytes(out: String) -> Int? {
         guard let files = FileManager.default.enumerator(at: URL(fileURLWithPath: out), includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return nil }

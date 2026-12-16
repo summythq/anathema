@@ -7,6 +7,8 @@ public enum StepNames {
         "license": "Checking Apple's license\u{2026}",
         "download": "Downloading macOS from Apple\u{2026}",
         "checksum": "Checking the download\u{2026}",
+        "source": "Checking the saved download\u{2026}",
+        "seal": "Checking the finished image\u{2026}",
         "extract": "Unpacking macOS\u{2026}",
         "aot": "Preparing macOS for this PC\u{2026}",
         "root": "Putting the system together\u{2026}",
@@ -18,7 +20,14 @@ public enum StepNames {
         "verify": "Reading the USB drive back\u{2026}",
     ]
 
-    public static func title(id: String, core: String) -> String { names[id] ?? Texts.working }
+    /// `imageOnly`: during the build, `write` and `verify` are about an image file, not the USB drive.
+    public static func title(id: String, core: String, imageOnly: Bool = false) -> String {
+        switch (imageOnly, id) {
+        case (true, "write"): return "Saving the installer image\u{2026}"
+        case (true, "verify"): return "Checking the installer image\u{2026}"
+        default: return names[id] ?? Texts.working
+        }
+    }
 }
 
 /// A rough time-left guess from a moving average of how fast the current step is going.

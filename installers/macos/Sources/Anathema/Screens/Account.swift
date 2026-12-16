@@ -39,7 +39,13 @@ struct AccountView: View {
             } else {
                 Text(Texts.spaceEnough(free: model.freeText, need: model.needText)).voice(.small, color: Theme.ink2)
             }
-            Text(Texts.spaceMostly).voice(.small, color: Theme.ink2)
+            Text(Texts.spaceWhere).voice(.small, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if !model.compilerOK {
+                Notice(kind: .warning) {
+                    Text(Texts.compilerMissing).voice(.body, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    Text(Texts.compilerHowTo).voice(.body, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds Anathema.app: release build, fonts and data copied in, ad-hoc signed.
-#   ARCHS="x86_64 arm64"  architectures to build (default: both, a universal app)
+#   ARCHS="x86_64 arm64"  architectures to build (default: those of the staged core, else both)
 #   SCRATCH=DIR           SwiftPM build folder (default: .build)
 #   OUT=DIR               where Anathema.app goes (default: build)
 #   VERSION=1.2.3         the installer version, shown in the window and used for update checks (default: 0.1.0)
@@ -8,11 +8,20 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-ARCHS="${ARCHS:-x86_64 arm64}"
 SCRATCH="${SCRATCH:-.build}"
 OUT="${OUT:-build}"
 STAGE="${STAGE:-stage}"
 VERSION="${VERSION:-0.1.0}"
+
+# The app cannot run its core on an arch the core was not built for.
+if [ -e "$STAGE/anathema-core" ]; then
+  core_archs="$(lipo -archs "$STAGE/anathema-core")"
+  ARCHS="${ARCHS:-$core_archs}"
+  for a in $ARCHS; do
+    case " $core_archs " in *" $a "*) ;; *) echo "the staged core has no $a slice (has: $core_archs)" >&2; exit 1 ;; esac
+  done
+fi
+ARCHS="${ARCHS:-x86_64 arm64}"
 
 archflags=()
 for a in $ARCHS; do archflags+=(--arch "$a"); done
