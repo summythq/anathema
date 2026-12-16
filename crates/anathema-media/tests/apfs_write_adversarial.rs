@@ -13,10 +13,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Strict apfsck from apfsprogs: $APFSCK, else `apfsck` on PATH. Without it the apfsck checks are skipped.
+/// Strict apfsck from apfsprogs: $APFSCK, else `apfsck` on PATH. Without it the apfsck checks are skipped, except on
+/// Linux CI, which installs it.
 fn apfsck_tool() -> Option<String> {
     let t = std::env::var("APFSCK").unwrap_or_else(|_| "apfsck".into());
-    std::process::Command::new(&t).arg("--help").output().ok().map(|_| t)
+    let found = std::process::Command::new(&t).arg("--help").output().ok().map(|_| t);
+    let required = cfg!(target_os = "linux") && std::env::var("CI").is_ok_and(|v| v == "true");
+    assert!(found.is_some() || !required, "CI: apfsck not found (set APFSCK)");
+    found
 }
 const T0: u64 = 1_700_000_000_000_000_000;
 

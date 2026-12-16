@@ -38,6 +38,11 @@ fn build(path: &Path, blocks: u64, tree: &mut MemTree) {
     mkfs(f, &p, tree).unwrap();
 }
 
+/// Linux CI installs the outside checkers, so a missing one fails there instead of skipping the check.
+fn checkers_required() -> bool {
+    cfg!(target_os = "linux") && std::env::var("CI").is_ok_and(|v| v == "true")
+}
+
 fn apfsck(path: &Path) {
     apfsck_with(path, "-cw");
 }
@@ -45,6 +50,7 @@ fn apfsck(path: &Path) {
 fn apfsck_with(path: &Path, opts: &str) {
     let tool = std::env::var("APFSCK").unwrap_or_else(|_| "apfsck".into());
     if Command::new(&tool).arg("-v").output().is_err() {
+        assert!(!checkers_required(), "CI: apfsck not found (set APFSCK)");
         return;
     }
     let out = Command::new(&tool).arg(opts).arg(path).output().unwrap();
@@ -89,7 +95,10 @@ fn read_back(path: &Path) -> Model {
 
 /// The same through apfs-fuse (contents, modes, owners), when `APFS_FUSE` names the binary.
 fn fuse_check(path: &Path, want: &Model) {
-    let Ok(tool) = std::env::var("APFS_FUSE") else { return };
+    let Ok(tool) = std::env::var("APFS_FUSE") else {
+        assert!(!checkers_required(), "CI: APFS_FUSE is not set");
+        return;
+    };
     let mnt = path.with_extension("mnt");
     std::fs::create_dir_all(&mnt).unwrap();
     let st = Command::new(&tool).arg(path).arg(&mnt).status().unwrap();

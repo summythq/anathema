@@ -143,6 +143,23 @@ jobs:
           name: intel-bootlog
           if-no-files-found: error
           path: target/x86_64-apple-darwin/release/anathema-bootlog
+      # the outside APFS checkers, built from pinned sources (GPL, used only to check our images, never shipped):
+      # without them the apfsck and apfs-fuse tests would have nothing to check with
+      - name: Build apfsck and apfs-fuse
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq cmake fuse3 libfuse3-dev zlib1g-dev libbz2-dev
+          cd "$RUNNER_TEMP"
+          fetch() { git init -q "$1" && git -C "$1" fetch -q --depth 1 "https://github.com/$2" "$3" && git -C "$1" checkout -q FETCH_HEAD; }
+          fetch apfsprogs linux-apfs/apfsprogs b9c4cb404f88ffab6c4f260bbab29a8fb4784907
+          make -s -C apfsprogs/apfsck
+          fetch apfs-fuse sgan81/apfs-fuse 66b86bd525e8cb90f9012543be89b1f092b75cf3
+          git -C apfs-fuse submodule update -q --init --depth 1
+          cmake -S apfs-fuse -B apfs-fuse/build -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build apfs-fuse/build --target apfs-fuse -j"$(nproc)" > /dev/null
+          echo "APFSCK=$RUNNER_TEMP/apfsprogs/apfsck/apfsck" >> "$GITHUB_ENV"
+          echo "APFS_FUSE=$RUNNER_TEMP/apfs-fuse/build/apfs-fuse" >> "$GITHUB_ENV"
       - run: cargo test -p anathema-media
       - run: cargo test -p anathema-kc
       - run: cargo test -p anathema-xboot

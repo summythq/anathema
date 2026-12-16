@@ -1540,10 +1540,16 @@ mod tests {
         Params { blocks, name: "M27".into(), vol_uuid: [7; 16], cont_uuid: [9; 16], time_ns: T0, sparse: true, preboot: None }
     }
 
+    /// Linux CI installs the outside checkers, so a missing one fails there instead of skipping the check.
+    fn checkers_required() -> bool {
+        cfg!(target_os = "linux") && std::env::var("CI").is_ok_and(|v| v == "true")
+    }
+
     /// Strict apfsck (apfsprogs, built outside the repo) when it is installed.
     fn apfsck(img: &[u8], tag: &str) {
         let tool = std::env::var("APFSCK").unwrap_or_else(|_| "apfsck".into());
         if std::process::Command::new(&tool).arg("--help").output().is_err() {
+            assert!(!checkers_required(), "CI: apfsck not found (set APFSCK)");
             return;
         }
         let path = std::env::temp_dir().join(format!("apfs-write-{tag}-{}.img", std::process::id()));
