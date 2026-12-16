@@ -13,9 +13,7 @@ internal static class Licenses
         "## Anathema\n\n" + Read("anathema") +
         "\n" + Read("third-party") +
         "\n## ACPICA licence (AnathemaACPIPlatform.kext)\n\n" + Read("acpica") +
-        "\n## Installer font: EB Garamond\n\n" + Read("eb-garamond") +
-        "\n## Installer font: Martian Mono\n\n" + Read("martian-mono") +
-        "\n## Installer font: Pixelify Sans\n\n" + Read("pixelify-sans");
+        "\n## Fonts\n\n" + Read("eb-garamond") + "\n" + Read("martian-mono") + "\n" + Read("pixelify-sans");
 
     private static string Read(string name)
     {
@@ -36,6 +34,9 @@ internal sealed partial class InstallerWindow
         var view = new ScrollViewer { Content = text, Height = 360, Padding = new(0,0,14,0), IsTabStop = true,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         AutomationProperties.SetName(view,Texts.LicensesTitle);
-        await Dialog(Texts.LicensesTitle,view,(Texts.Close,true));
+        var content = Stack(10);
+        content.Children.Add(SystemText(Texts.LicensesBody,16,Ink2));
+        content.Children.Add(view);
+        await Dialog(Texts.LicensesTitle,content,(Texts.Close,true));
     }
 }

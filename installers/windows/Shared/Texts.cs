@@ -25,6 +25,7 @@ internal static class Texts
     internal const string ProjectFaq = "Project FAQ";
     internal const string UsbDrives = "USB drives";
     internal const string LicensesTitle = "Licenses";
+    internal const string LicensesBody = "Anathema and the open source software it includes.";
     internal const string LimitationsTitle = "What does not work yet";
     internal static readonly string[] LimitationsFallback = [
         "The desktop uses software rendering, so graphics are slow.",
