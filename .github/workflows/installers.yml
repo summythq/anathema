@@ -1,0 +1,54 @@
+name: Native installers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'installers/macos/**'
+      - 'installers/linux/**'
+      - 'apps/shared/**'
+      - 'crates/anathema-core/**'
+      - '.github/workflows/installers.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS installer (SwiftUI)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the core natively
+        run: cargo build --release --locked -p anathema-core
+      - name: Swift build
+        run: swift build
+        working-directory: installers/macos
+      - name: Swift test
+        run: swift test
+        working-directory: installers/macos
+      - name: Make Anathema.app (no core bundle)
+        run: ./make-app.sh
+        working-directory: installers/macos
+
+  linux:
+    name: Linux installer (GTK4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: GTK4 development packages
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev pkg-config
+      - name: Build
+        run: cargo build --locked --manifest-path installers/linux/Cargo.toml
+      - name: Test
+        run: cargo test --locked --manifest-path installers/linux/Cargo.toml

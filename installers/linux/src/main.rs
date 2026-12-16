@@ -8,6 +8,7 @@ mod backend;
 mod failures;
 mod fonts;
 mod mock;
+mod preflight;
 mod shots;
 mod ui;
 mod update;

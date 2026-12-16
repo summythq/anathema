@@ -121,7 +121,7 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
             }
             ok
         }
-        Job::Fetch { accept } => {
+        Job::Fetch { accept, .. } => {
             ev(tx, json!({"event": "step", "id": "catalog", "title": "Finding macOS 27.3 in Apple's catalog"}));
             pause(0.3);
             if scenario() == "fetch-network" {
@@ -138,7 +138,7 @@ pub fn run(job: &Job, dirs: &Dirs, tx: &Sender<Msg>) -> Outcome {
             progress(tx, 18_750_000_000, "bytes", 3.0);
             ev(tx, json!({"event": "step", "id": "checksum", "title": "Checking the download"}));
             pause(0.5);
-            ev(tx, json!({"event": "fetched", "path": dirs.cache.join("InstallAssistant.pkg").display().to_string(), "build": "26C5056a"}));
+            ev(tx, json!({"event": "fetched", "path": dirs.cache.join("InstallAssistant.pkg").display().to_string(), "build": anathema_media::kdk::pin::M27_BUILD}));
             ok
         }
         Job::Build { user, password } => {

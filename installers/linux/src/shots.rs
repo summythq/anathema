@@ -109,6 +109,15 @@ fn scenes() -> Vec<Scene> {
         drive_state(u, 4, |h| h.build_running());
         u.shots_open_dialog("stop");
     }));
+    v.push(sc("27b-build-cancelled", "ok", "0.6", 600, |u| {
+        u.shots_build_events(false, &build_events());
+        u.shots_build_stop();
+        drive_state(u, 4, |h| h.build_cancelled());
+    }));
+    v.push(sc("09b-check-no-compiler", "no-clang", "0.6", 1600, |u| {
+        u.go(0);
+        u.go(1);
+    }));
     v.push(sc("28-drives-looking", "ok", "20", 200, |u| u.go(5)));
     v.push(sc("29-drives", "ok", "0.6", 1200, |u| u.go(5)));
     v.push(sc("30-drives-selected", "ok", "0.6", 1500, |u| {

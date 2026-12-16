@@ -16,11 +16,13 @@ path = "src/main.rs"
 [dependencies]
 gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
 anathema-core = { path = "../../crates/anathema-core" }
+anathema-media = { path = "../../crates/anathema-media" }
 anathema-hwdb = { git = "https://github.com/summythq/anathema-hwdb", branch = "agent/hwdb-rust" }
 pangocairo = "0.20"
 async-channel = "2"
 serde_json = "1"
 sha2 = "0.10"
+libc = "0.2"
 
 [profile.release]
 opt-level = "s"

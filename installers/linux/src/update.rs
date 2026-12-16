@@ -444,6 +444,16 @@ impl Installer {
         let dir = target.parent().ok_or("the program has no folder")?;
         let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let next = dir.join(format!(".{name}.new-{}", std::process::id()));
+        // the package is a folder: the core and its files travel with the program
+        let extras: Vec<&str> = match new.parent() {
+            Some(from) if !appimage => ["anathema-core", "assets"].into_iter().filter(|n| from.join(n).exists()).collect(),
+            _ => Vec::new(),
+        };
+        let swap = Swap::new(dir, &extras);
+        if swap.put(new.parent().unwrap_or(&stage)).is_err() {
+            swap.undo();
+            return Err("the update could not be put in place");
+        }
         let result = (|| -> std::io::Result<()> {
             std::fs::copy(&new, &next)?;
             #[cfg(unix)]
@@ -455,10 +465,78 @@ impl Installer {
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&next);
+            swap.undo();
             return Err("the update could not be put in place");
         }
+        swap.done();
         Ok(Outcome::Relaunch(target.to_path_buf()))
     }
+}
+
+/// Replaces files and folders next to the program, keeping the old ones until everything is in place.
+struct Swap<'a> {
+    dir: &'a Path,
+    names: &'a [&'a str],
+}
+
+impl<'a> Swap<'a> {
+    fn new(dir: &'a Path, names: &'a [&'a str]) -> Swap<'a> {
+        Swap { dir, names }
+    }
+
+    fn side(&self, name: &str, what: &str) -> PathBuf {
+        self.dir.join(format!(".{name}.{what}-{}", std::process::id()))
+    }
+
+    fn put(&self, from: &Path) -> std::io::Result<()> {
+        // copy everything first, then only renames on one filesystem
+        for n in self.names {
+            copy_tree(&from.join(n), &self.side(n, "new"))?;
+        }
+        for n in self.names {
+            let at = self.dir.join(n);
+            if at.exists() {
+                std::fs::rename(&at, self.side(n, "old"))?;
+            }
+            std::fs::rename(self.side(n, "new"), &at)?;
+        }
+        Ok(())
+    }
+
+    fn undo(&self) {
+        for n in self.names {
+            let old = self.side(n, "old");
+            if old.exists() {
+                remove(&self.dir.join(n));
+                let _ = std::fs::rename(old, self.dir.join(n));
+            }
+            remove(&self.side(n, "new"));
+        }
+    }
+
+    fn done(&self) {
+        for n in self.names {
+            remove(&self.side(n, "old"));
+        }
+    }
+}
+
+fn remove(p: &Path) {
+    let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+}
+
+/// Permissions come with the files.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        }
+    } else {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -693,6 +771,27 @@ mod tests {
             run: Box::new(|exe, args| std::process::Command::new(exe).args(args).status().map(|s| s.success()).unwrap_or(false)),
             temp_root: root,
         }
+    }
+
+    #[test]
+    fn the_core_and_assets_are_replaced_with_the_program() {
+        let d = tmp("folder");
+        let (from, to) = (d.join("new"), d.join("app"));
+        std::fs::create_dir_all(from.join("assets/rt")).unwrap();
+        std::fs::create_dir_all(to.join("assets")).unwrap();
+        std::fs::write(from.join("anathema-core"), "NEW").unwrap();
+        std::fs::write(from.join("assets/rt/aot.h"), "NEW").unwrap();
+        std::fs::write(to.join("anathema-core"), "OLD").unwrap();
+        std::fs::write(to.join("assets/stale"), "OLD").unwrap();
+        let names = ["anathema-core", "assets"];
+        let swap = Swap::new(&to, &names);
+        swap.put(&from).unwrap();
+        swap.done();
+        assert_eq!(std::fs::read_to_string(to.join("anathema-core")).unwrap(), "NEW");
+        assert_eq!(std::fs::read_to_string(to.join("assets/rt/aot.h")).unwrap(), "NEW");
+        assert!(!to.join("assets/stale").exists());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

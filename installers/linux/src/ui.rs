@@ -2,8 +2,9 @@
 //! the window's footer holding links and buttons. Wording is the design's; behaviour is the core's contract
 //! (apps/shared/CONTRACT.md).
 
-use crate::backend::{self, Dirs, Job, Msg, Outcome};
+use crate::backend::{self, Cancel, Dirs, Job, Msg, Outcome};
 use crate::failures::{self, Act, UserFail};
+use crate::preflight;
 use crate::update::{self, AvailableUpdate};
 use crate::verdict;
 use crate::widgets::*;
@@ -41,10 +42,8 @@ const DONE: usize = 8;
 const PART_ORDER: [&str; 9] = ["cpu", "ram", "gpu", "storage", "firmware", "secure-boot", "audio", "network", "usb"];
 /// A "32 GB" drive is at least this many bytes (decimal).
 const MIN_STICK: u64 = 30_500_000_000;
-/// A fresh build needs about this much free space.
-const MIN_FREE: u64 = 40_000_000_000;
-/// The build id of the macOS the core downloads (crates/anathema-core fetch.rs `BUILD`).
-const LICENSE_BUILD: &str = "26C5056a";
+/// The build id of the macOS the core downloads: the core's own pin, so it cannot drift.
+const LICENSE_BUILD: &str = anathema_media::kdk::pin::M27_BUILD;
 
 const FAQ_URL: &str = "https://github.com/summythq/anathema/blob/main/FAQ.md";
 const GUIDE_URL: &str = "https://github.com/summythq/anathema/blob/main/docs/install.md";
@@ -134,7 +133,8 @@ fn unavailable_reason(d: &Disk, show_fixed: bool, image: Option<u64>) -> Option<
 enum Lic {
     Idle,
     Loading,
-    Ready(String),
+    /// the terms and their digest
+    Ready(String, String),
     Failed(UserFail),
 }
 
@@ -145,6 +145,8 @@ enum Run {
     Running,
     AdminRefused,
     Failed(UserFail),
+    /// the person stopped the build
+    Cancelled,
     Finished,
 }
 
@@ -172,6 +174,12 @@ struct State {
     skip_check: bool,
     license: Option<Lic>,
     free: Option<u64>,
+    cache_free: Option<u64>,
+    /// what has to be free where the installer is built, and in the download folder when that is another filesystem
+    need: u64,
+    cache_need: u64,
+    /// the compiler `build` will use ("Clang 19"), or what to do about it
+    compiler: Option<Result<String, String>>,
     build: Option<Run>,
     disks: Vec<Disk>,
     disks_loading: bool,
@@ -206,6 +214,8 @@ struct ActState {
     eta: failures::Eta,
     logs: Vec<String>,
     bucket: i32,
+    /// cancelled by the person: what was reached stays, without a time estimate
+    stopped: bool,
 }
 
 struct ActView {
@@ -302,6 +312,11 @@ impl ActView {
         }
     }
 
+    fn stop(&self) {
+        self.st.borrow_mut().stopped = true;
+        self.render(false);
+    }
+
     fn finish(&self) {
         {
             let mut st = self.st.borrow_mut();
@@ -325,7 +340,7 @@ impl ActView {
             });
         }
         parts.push(format!("{:.0}%", f * 100.0));
-        if f < 1.0 {
+        if f < 1.0 && !st.stopped {
             parts.push(st.eta.text().unwrap_or_else(|| "Estimating the time\u{2026}".into()));
         }
         Some(parts.join(SEP))
@@ -339,7 +354,7 @@ impl ActView {
         self.bar.area.set_visible(running);
         self.bar.set(st.fraction);
         let mut line = Self::progress_line(&st);
-        if line.is_none() && running && reduce_motion() {
+        if line.is_none() && running && !st.stopped && reduce_motion() {
             line = Some("Working\u{2026}".into());
         }
         self.ptext.set_visible(line.is_some());
@@ -351,6 +366,7 @@ impl ActView {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.append(&square(8, *done));
             row.append(&text(t, Face::Sys, SYS_LABEL, false, if *done { MUTED } else { INK }));
+            name_it(&row, &format!("{t}, {}", if *done { "done" } else if st.stopped { "stopped" } else { "in progress" }));
             self.steps.append(&row);
         }
         if rebuild_logs {
@@ -392,6 +408,8 @@ pub struct Ui {
     acct_gen: Cell<u32>,
     build_act: ActView,
     write_act: ActView,
+    /// the running fetch or build, so it can be stopped
+    build_job: RefCell<Option<Cancel>>,
     lic_scroll: RefCell<Option<gtk::ScrolledWindow>>,
     err_focus: FocusSlot,
     err_msg: RefCell<String>,
@@ -535,6 +553,7 @@ pub fn build(app: &gtk::Application, mock: bool, shots: Option<String>, mock_upd
         acct_gen: Cell::new(0),
         build_act: ActView::new("Download and build progress"),
         write_act: ActView::new("Write progress"),
+        build_job: RefCell::new(None),
         lic_scroll: RefCell::new(None),
         err_focus: RefCell::new(None),
         err_msg: RefCell::new(String::new()),
@@ -722,7 +741,7 @@ impl Ui {
                     u.dlg_keep_writing();
                     glib::Propagation::Stop
                 } else if building {
-                    u.dlg_stop_build();
+                    u.dlg_stop_build(true);
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -786,21 +805,35 @@ impl Ui {
         );
     }
 
-    fn dlg_stop_build(self: &Rc<Self>) {
+    fn dlg_stop_build(self: &Rc<Self>, closing: bool) {
         let u = self.clone();
         self.show_dialog(
             "Stop building?",
             vec![clamped(&voice2("What was downloaded and finished is kept, so you can carry on later.", V_BODY)).upcast()],
             vec![
                 dlg_button("Stop build", Kind::Plain, move || {
-                    // the build runs in this process: leaving is the way to stop it
-                    let _ = &u;
-                    std::process::exit(0);
+                    u.cancel_build();
+                    if closing {
+                        u.win.destroy();
+                    }
                 }),
                 dlg_button("Keep building", Kind::Primary, || {}),
             ],
             false,
         );
+    }
+
+    fn cancel_build(self: &Rc<Self>) {
+        // it may have ended while the question was open
+        if self.st.borrow().run(false) != Run::Running {
+            return;
+        }
+        if let Some(job) = self.build_job.borrow_mut().take() {
+            job.cancel();
+        }
+        self.build_act.stop();
+        self.st.borrow_mut().build = Some(Run::Cancelled);
+        self.refresh();
     }
 
     fn dlg_limits(self: &Rc<Self>) {
@@ -839,16 +872,16 @@ impl Ui {
     // ------------------------------------------------------------ jobs
 
     /// Runs `job` off the UI thread; events and the end come back here on the UI thread.
-    fn run(self: &Rc<Self>, job: Job, on_event: impl Fn(&Rc<Ui>, &Value) + 'static, on_done: impl Fn(&Rc<Ui>, Outcome) + 'static) {
+    fn run(self: &Rc<Self>, job: Job, on_event: impl Fn(&Rc<Ui>, &Value) + 'static, on_done: impl Fn(&Rc<Ui>, Outcome) + 'static) -> Cancel {
         let (tx, rx) = async_channel::unbounded();
         self.st.borrow_mut().last_error = None;
         let gen = self.gen.get();
-        backend::spawn(job, self.dirs.clone(), self.mock, tx);
-        let ui = self.clone();
+        let cancel = backend::spawn(job, self.dirs.clone(), self.mock, tx);
+        let (ui, stop) = (self.clone(), cancel.clone());
         glib::spawn_future_local(async move {
             while let Ok(m) = rx.recv().await {
                 // a job from before a --shots reset must not touch the new run
-                if ui.gen.get() != gen {
+                if ui.gen.get() != gen || stop.is_cancelled() {
                     break;
                 }
                 match m {
@@ -866,6 +899,7 @@ impl Ui {
                 }
             }
         });
+        cancel
     }
 
     /// What to show when a job failed: a plain message and one button, the raw text kept for Details.
@@ -889,6 +923,7 @@ impl Ui {
             s.check_started = true;
             s.check_running = true;
             s.check_error = None;
+            s.compiler = Some(self.probe_compiler());
             s.checks.clear();
             s.verdicts.clear();
             // the list comes from the hardware database (the copy built into the app); the core's own list is not used
@@ -959,17 +994,18 @@ impl Ui {
         self.st.borrow_mut().license = Some(Lic::Loading);
         self.refresh_screens(&[LICENSE]);
         self.run(
-            Job::Fetch { accept: false },
+            Job::Fetch { accept: false, reviewed: None },
             |ui, v| {
                 if v.get("event").and_then(|e| e.as_str()) == Some("license") {
                     let t = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    ui.st.borrow_mut().license = Some(Lic::Ready(t));
+                    let sha = v.get("sha256").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    ui.st.borrow_mut().license = Some(Lic::Ready(t, sha));
                     ui.refresh_screens(&[LICENSE]);
                 }
             },
             |ui, o| {
                 // exit code 3 with the license shown is the expected outcome here
-                if !matches!(ui.st.borrow().license, Some(Lic::Ready(_))) {
+                if !matches!(ui.st.borrow().license, Some(Lic::Ready(..))) {
                     let f = ui.failure(&o);
                     ui.st.borrow_mut().license = Some(Lic::Failed(f));
                 }
@@ -978,13 +1014,20 @@ impl Ui {
         );
     }
 
-    fn free_space(&self) -> Option<u64> {
+    fn free_space(&self, dir: &std::path::Path) -> Option<u64> {
         if self.mock {
             return Some(if crate::mock::scenario() == "space" { 21_000_000_000 } else { 128_000_000_000 });
         }
-        std::fs::create_dir_all(&self.dirs.out).ok()?;
-        let out = std::process::Command::new("df").args(["--output=avail", "-B1"]).arg(&self.dirs.out).output().ok()?;
+        std::fs::create_dir_all(dir).ok()?;
+        let out = std::process::Command::new("df").args(["--output=avail", "-B1"]).arg(dir).output().ok()?;
         String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
+    }
+
+    fn probe_compiler(&self) -> Result<String, String> {
+        if self.mock {
+            return if crate::mock::scenario() == "no-clang" { Err("Install Clang 17 or later, then check again.".into()) } else { Ok("Clang 19".into()) };
+        }
+        preflight::compiler(&backend::assets_dir()).map(|(_, v)| format!("Clang {v}"))
     }
 
     /// What the finished installer takes on a drive: the APFS image plus the boot partition (stick.rs layout).
@@ -1001,12 +1044,29 @@ impl Ui {
     }
 
     fn space_ok(&self) -> bool {
-        self.done_esp_exists() || self.st.borrow().free.is_some_and(|f| f >= MIN_FREE)
+        self.space_ok_in(&self.st.borrow())
     }
 
+    fn space_ok_in(&self, s: &State) -> bool {
+        self.done_esp_exists() || (s.free.is_some_and(|f| f >= s.need) && (s.cache_need == 0 || s.cache_free.is_some_and(|f| f >= s.cache_need)))
+    }
+
+    /// Free space, the room the build needs and the compiler, looked at again each time the account screen opens.
     fn refresh_space(&self) {
-        let f = self.free_space();
-        self.st.borrow_mut().free = f;
+        use std::os::unix::fs::MetadataExt;
+        let (free, cache_free) = (self.free_space(&self.dirs.out), self.free_space(&self.dirs.cache));
+        let dev = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| m.dev());
+        let len = |n: &str| std::fs::metadata(self.dirs.cache.join(n)).map(|m| m.len()).unwrap_or(0);
+        let (need, cache_need) = if self.mock {
+            preflight::space_need(0, false, true)
+        } else {
+            let complete = self.dirs.cache.join("InstallAssistant.sha256").is_file() && len("InstallAssistant.pkg") > 0;
+            let have = len("InstallAssistant.pkg").max(len("InstallAssistant.pkg.part"));
+            preflight::space_need(have, complete, dev(&self.dirs.out) == dev(&self.dirs.cache))
+        };
+        let compiler = self.probe_compiler();
+        let mut s = self.st.borrow_mut();
+        (s.free, s.cache_free, s.need, s.cache_need, s.compiler) = (free, cache_free, need, cache_need, Some(compiler));
     }
 
     fn start_build(self: &Rc<Self>) {
@@ -1016,6 +1076,13 @@ impl Ui {
         self.st.borrow_mut().build = Some(Run::Running);
         self.build_act.reset();
         let (user, password) = (self.user.text().to_string(), self.pass.text().to_string());
+        // the password is not kept in the fields while the build runs
+        self.pass.set_text("");
+        self.pass2.set_text("");
+        let reviewed = match &self.st.borrow().license {
+            Some(Lic::Ready(_, sha)) if !sha.is_empty() => Some(sha.clone()),
+            _ => None,
+        };
         self.refresh();
         let fail = |ui: &Rc<Ui>, o: Outcome| {
             let f = ui.failure(&o);
@@ -1023,14 +1090,21 @@ impl Ui {
             ui.st.borrow_mut().build = Some(Run::Failed(f));
             ui.refresh();
         };
-        self.run(
-            Job::Fetch { accept: true },
+        let job = self.run(
+            Job::Fetch { accept: true, reviewed },
             |ui, v| ui.build_act.apply(v),
             move |ui, o| {
                 if o.code != 0 {
+                    // changed terms are read and agreed to again
+                    if ui.last_error_code() == "license" {
+                        ui.st.borrow_mut().license = None;
+                        ui.st.borrow_mut().build = None;
+                        ui.go(LICENSE);
+                        return;
+                    }
                     return fail(ui, o);
                 }
-                ui.run(
+                let job = ui.run(
                     Job::Build { user: user.clone(), password: password.clone() },
                     |ui, v| ui.build_act.apply(v),
                     move |ui, o| {
@@ -1043,8 +1117,10 @@ impl Ui {
                         }
                     },
                 );
+                *ui.build_job.borrow_mut() = Some(job);
             },
         );
+        *self.build_job.borrow_mut() = Some(job);
     }
 
     fn load_disks(self: &Rc<Self>) {
@@ -1326,14 +1402,14 @@ impl Ui {
     fn can_advance(&self) -> bool {
         let s = self.st.borrow();
         match s.screen {
-            WELCOME => backend::core_present(self.mock),
+            WELCOME => backend::app_complete(self.mock),
             CHECK => s.skip_check || (!s.check_running && s.check_error.is_none() && !s.checks.is_empty() && !self.check_blocks_in(&s)),
-            LICENSE => matches!(s.license, Some(Lic::Ready(_))),
+            LICENSE => matches!(s.license, Some(Lic::Ready(..))),
             ACCOUNT => {
                 let (u, p) = self.account_problem();
-                u.is_none() && p.is_none() && (s.free.is_some_and(|f| f >= MIN_FREE) || self.done_esp_exists())
+                u.is_none() && p.is_none() && matches!(s.compiler, Some(Ok(_))) && self.space_ok_in(&s)
             }
-            BUILD => s.run(false) == Run::Finished,
+            BUILD => matches!(s.run(false), Run::Finished | Run::Cancelled),
             STICK => s.selected.as_ref().is_some_and(|id| self.offered_in(&s).iter().any(|d| &d.id == id)),
             CONFIRM => {
                 let sel = s.selected.as_ref().and_then(|id| s.disks.iter().find(|d| &d.id == id));
@@ -1358,7 +1434,7 @@ impl Ui {
                 }
             }
             LICENSE => {
-                if !matches!(self.st.borrow().license, Some(Lic::Ready(_)) | Some(Lic::Loading)) {
+                if !matches!(self.st.borrow().license, Some(Lic::Ready(..)) | Some(Lic::Loading)) {
                     self.load_license();
                 }
             }
@@ -1398,6 +1474,12 @@ impl Ui {
         }
         match self.screen() {
             DONE => self.win.close(),
+            BUILD if self.st.borrow().run(false) == Run::Cancelled => self.go(ACCOUNT),
+            // a password given again always builds; finished steps are kept by the core
+            ACCOUNT => {
+                self.st.borrow_mut().build = None;
+                self.go(BUILD);
+            }
             i if i + 1 < TITLES.len() => self.go(i + 1),
             _ => {}
         }
@@ -1527,6 +1609,7 @@ impl Ui {
                 WELCOME => "Begin",
                 LICENSE => "Agree",
                 ACCOUNT => "Download & build",
+                BUILD if build == Run::Cancelled => "Back to account",
                 BUILD => "Choose a USB drive",
                 CONFIRM => "Erase and write",
                 DONE => "Finish",
@@ -1544,7 +1627,7 @@ impl Ui {
         // only the license and erase screens have no default button: Return must never accept or erase
         let default = (cur != LICENSE && cur != CONFIRM) || drives_view;
         self.win.set_default_widget(if default { Some(self.next.upcast_ref::<gtk::Widget>()) } else { None });
-        self.back.set_visible(!drives_view && !matches!(cur, WELCOME | WRITE | DONE));
+        self.back.set_visible(!drives_view && !matches!(cur, WELCOME | WRITE | DONE) && !(cur == BUILD && build == Run::Cancelled));
         self.back.set_sensitive(!(cur == BUILD && build == Run::Running));
         self.next.set_visible(drives_view || cur != WRITE);
         self.next.set_sensitive(drives_view || self.can_advance());
@@ -1568,7 +1651,7 @@ impl Ui {
                     }
                 }
                 ACCOUNT => {
-                    if !self.space_ok() {
+                    if !self.space_ok() || matches!(self.st.borrow().compiler, Some(Err(_))) {
                         add(link("Check space again"), Box::new(|u| {
                             u.refresh_space();
                             u.refresh();
@@ -1577,7 +1660,7 @@ impl Ui {
                 }
                 BUILD => {
                     if build == Run::Running {
-                        add(link("Cancel"), Box::new(|u| u.dlg_stop_build()));
+                        add(link("Cancel"), Box::new(|u| u.dlg_stop_build(false)));
                     }
                 }
                 STICK => add(link("Rescan"), Box::new(|u| u.load_disks())),
@@ -1816,7 +1899,7 @@ impl Ui {
     }
 
     fn page_welcome(self: &Rc<Self>) -> gtk::Widget {
-        let present = backend::core_present(self.mock);
+        let present = backend::app_complete(self.mock);
         let col = vbox(12);
         col.set_hexpand(true);
         col.append(&clamped(&voice("Make an installer USB.", V_LEAD)));
@@ -1835,6 +1918,7 @@ impl Ui {
             "A 32 GB or larger USB drive. Back it up first. Writing erases it.",
             "An administrator account. Your system asks for your password once, when the drive is written.",
             "A fast connection and room to build. The download is about 19 GB.",
+            "Clang 17 or newer. We\u{2019}ll check this PC before the build.",
         ] {
             let row = hbox(0);
             let sq = square(7, true);
@@ -1899,6 +1983,11 @@ impl Ui {
             drop(s);
             return self.page(rows);
         }
+        match &s.compiler {
+            Some(Ok(c)) => rows.push(voice2(&format!("{c} is ready."), V_SMALL).upcast()),
+            Some(Err(problem)) => rows.push(notice(true, &notice_text(None, &format!("{problem} You can still review the license.")).iter().collect::<Vec<_>>()).upcast()),
+            None => {}
+        }
         let skip = tick(&voice("I\u{2019}m building the USB drive for another PC.", V_BODY), s.skip_check);
         {
             let u = self.clone();
@@ -1908,21 +1997,13 @@ impl Ui {
             });
         }
         rows.push(skip.upcast());
-        // parts, repeats folded into one row
+        // rows that read the same (three HD Audio controllers) become one with a count, even when their ids differ
         let mut checks = s.checks.clone();
         checks.sort_by_key(|c| PART_ORDER.iter().position(|p| Some(*p) == c.get("item").and_then(|v| v.as_str())).unwrap_or(99));
-        let mut grouped: Vec<(Value, usize)> = Vec::new();
-        for c in checks {
-            let key = |v: &Value| (v.get("item").cloned(), v.get("name").cloned(), v.get("status").cloned());
-            match grouped.iter_mut().find(|(g, _)| key(g) == key(&c)) {
-                Some(g) => g.1 += 1,
-                None => grouped.push((c, 1)),
-            }
-        }
         let list = vbox(0);
-        for (c, n) in &grouped {
+        for part in group_parts(checks.iter().map(|c| self.part(c)).collect()) {
             list.append(&hairline());
-            list.append(&self.part_row(c, *n));
+            list.append(&self.part_row(&part));
         }
         list.append(&hairline());
         rows.push(list.upcast());
@@ -1933,28 +2014,42 @@ impl Ui {
         self.page(rows)
     }
 
-    fn part_row(&self, c: &Value, count: usize) -> gtk::Box {
-        let item = c.get("item").and_then(|v| v.as_str()).unwrap_or("");
-        let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let detail = c.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-        let status = c.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
+    fn part(&self, c: &Value) -> Part {
+        let get = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let (item, name, detail) = (get("item"), get("name"), get("detail"));
         // the chip comes from the hwdb verdict when the part has one, so chip and note can never disagree
         let mut tech = String::new();
-        let (v, note) = match verdict::for_check(&self.compat, c) {
+        let (verdict, note) = match verdict::for_check(&self.compat, c) {
             Some(p) => {
                 tech = format!("{}\n{}{}", p.id, p.kext.as_ref().map(|k| format!("{k}\n")).unwrap_or_default(), p.detail);
                 verdict::display(&p)
             }
             None => (
-                match status {
+                match get("status").as_str() {
                     "supported" => Verdict::Works,
                     "partial" => Verdict::Partly,
                     "unsupported" => Verdict::NotYet,
                     _ => Verdict::Unknown,
                 },
-                detail.to_string(),
+                detail.clone(),
             ),
         };
+        // the pci id is for Details, not for the person
+        let shown = match name.rfind(" [") {
+            Some(i) if name.ends_with(']') => name[..i].to_string(),
+            _ => name.clone(),
+        };
+        if name != shown {
+            tech = format!("{name}\n{tech}");
+        }
+        if !detail.is_empty() && tech.is_empty() {
+            tech = detail;
+        }
+        Part { item, shown, verdict, note, tech: tech.trim().to_string(), count: 1 }
+    }
+
+    fn part_row(&self, part: &Part) -> gtk::Box {
+        let (item, note, v) = (part.item.as_str(), &part.note, part.verdict);
         let row = hbox(12);
         row.set_margin_top(12);
         row.set_margin_bottom(12);
@@ -1968,25 +2063,13 @@ impl Ui {
         row.append(&labc);
         let mid = vbox(4);
         mid.set_hexpand(true);
-        // the pci id is for Details, not for the person
-        let shown = match name.rfind(" [") {
-            Some(i) if name.ends_with(']') => &name[..i],
-            _ => name,
-        };
-        let title = if count > 1 { format!("{shown}  \u{00D7}{count}") } else { shown.to_string() };
+        let title = if part.count > 1 { format!("{}  \u{00D7}{}", part.shown, part.count) } else { part.shown.clone() };
         mid.append(&voice(&title, V_TITLE));
         if !note.is_empty() {
-            mid.append(&voice2(&note, V_SMALL));
+            mid.append(&voice2(note, V_SMALL));
         }
-        if !tech.is_empty() || name != shown || !detail.is_empty() {
-            let mut body = tech.clone();
-            if name != shown {
-                body = format!("{name}\n{body}");
-            }
-            if !detail.is_empty() && tech.is_empty() {
-                body.push_str(detail);
-            }
-            mid.append(&details(body.trim(), None));
+        if !part.tech.is_empty() {
+            mid.append(&details(&part.tech, None));
         }
         row.append(&mid);
         let chipc = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2020,7 +2103,7 @@ impl Ui {
                 let p = self.error_panel(&f, |u| u.load_license(), None);
                 return self.page(vec![p.upcast()]);
             }
-            Lic::Ready(body) => {
+            Lic::Ready(body, _) => {
                 let id = hbox(12);
                 id.append(&sys("macOS 27.3", SYS_BODY, true));
                 let b = mono(LICENSE_BUILD);
@@ -2084,16 +2167,33 @@ impl Ui {
         self.problem.set_size_request(-1, 22);
         rows.push(self.problem.clone().upcast());
         rows.push(hairline().upcast());
-        let free = self.st.borrow().free;
+        let (free, cache_free, need, cache_need, compiler) = {
+            let s = self.st.borrow();
+            (s.free, s.cache_free, s.need, s.cache_need, s.compiler.clone())
+        };
+        let amount = |f: Option<u64>| f.map(size_text).unwrap_or_else(|| "an unknown amount".into());
         if !self.space_ok() {
-            let have = free.map(size_text).unwrap_or_else(|| "an unknown amount".into());
-            rows.push(notice(true, &notice_text(None, &format!("The build needs {} free. You have {have}.", size_text(MIN_FREE))).iter().collect::<Vec<_>>()).upcast());
+            let short = if free.is_some_and(|f| f >= need) {
+                format!("The macOS download needs {} free. You have {}.", size_text(cache_need), amount(cache_free))
+            } else {
+                format!("The build needs {} free. You have {}.", size_text(need), amount(free))
+            };
+            rows.push(notice(true, &notice_text(None, &short).iter().collect::<Vec<_>>()).upcast());
         } else if let Some(f) = free {
-            rows.push(clamped(&voice2(&format!("You have {} free. The build needs about {}.", size_text(f), size_text(MIN_FREE)), V_SMALL)).upcast());
+            rows.push(clamped(&voice2(&format!("You have {} free. The build needs about {}.", size_text(f), size_text(need)), V_SMALL)).upcast());
         } else {
             rows.push(sys_muted("Checking free space\u{2026}", SYS_LABEL).upcast());
         }
-        rows.push(clamped(&voice2("Most of it is the macOS download from Apple.", V_SMALL)).upcast());
+        if let Some(Err(problem)) = compiler {
+            rows.push(notice(true, &notice_text(None, &problem).iter().collect::<Vec<_>>()).upcast());
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let short = |p: &std::path::Path| match p.strip_prefix(&home) {
+            Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
+            _ => p.display().to_string(),
+        };
+        let places = format!("The macOS download goes to {} and the installer is built in {}.", short(&self.dirs.cache), short(&self.dirs.out));
+        rows.push(clamped(&voice2(&places, V_SMALL)).upcast());
         self.page(rows)
     }
 
@@ -2102,10 +2202,12 @@ impl Ui {
         let mut rows: Vec<gtk::Widget> = Vec::new();
         match &run {
             Run::Failed(f) => {
-                rows.push(self.error_panel(f, |u| {
-                    u.st.borrow_mut().build = Some(Run::Idle);
-                    u.start_build();
-                }, None).upcast());
+                // the password was not kept, so trying again starts at the account screen
+                rows.push(self.error_panel(f, |u| u.go(ACCOUNT), None).upcast());
+                rows.push(self.build_act.root.clone().upcast());
+            }
+            Run::Cancelled => {
+                rows.push(notice(false, &notice_text(None, "Build cancelled. What was downloaded is kept. Enter your password again to carry on.").iter().collect::<Vec<_>>()).upcast());
                 rows.push(self.build_act.root.clone().upcast());
             }
             Run::Finished => {
@@ -2257,6 +2359,7 @@ impl Ui {
                 rows.push(self.write_act.root.clone().upcast());
                 rows.push(warning.upcast());
             }
+            Run::Cancelled => {}
             Run::AdminRefused => {
                 let f = failures::failure("admin", "", "", None, "");
                 rows.push(self.error_panel(&f, |u| u.start_write(), None).upcast());
@@ -2426,11 +2529,15 @@ impl Ui {
         (if w { &self.write_act } else { &self.build_act }).set_failed(true);
     }
 
+    pub fn shots_build_stop(&self) {
+        self.build_act.stop();
+    }
+
     pub fn shots_open_dialog(self: &Rc<Self>, which: &str) {
         match which {
             "limits" => self.dlg_limits(),
             "hardware" => self.dlg_hardware(),
-            "stop" => self.dlg_stop_build(),
+            "stop" => self.dlg_stop_build(false),
             _ => self.dlg_keep_writing(),
         }
     }
@@ -2518,6 +2625,9 @@ impl StateHandle<'_> {
     pub fn build_running(&mut self) {
         self.s.build = Some(Run::Running);
     }
+    pub fn build_cancelled(&mut self) {
+        self.s.build = Some(Run::Cancelled);
+    }
     pub fn build_finished(&mut self) {
         self.s.build = Some(Run::Finished);
     }
@@ -2554,6 +2664,33 @@ impl StateHandle<'_> {
     pub fn skip_check(&mut self, on: bool) {
         self.s.skip_check = on;
     }
+}
+
+/// One row of the hardware check.
+struct Part {
+    item: String,
+    shown: String,
+    verdict: Verdict,
+    note: String,
+    tech: String,
+    count: usize,
+}
+
+/// Folds rows that read the same into one; Details keeps every id.
+fn group_parts(parts: Vec<Part>) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    for p in parts {
+        match out.iter_mut().find(|g| g.item == p.item && g.shown == p.shown && g.verdict == p.verdict && g.note == p.note) {
+            Some(g) => {
+                g.count += 1;
+                if !p.tech.is_empty() && !g.tech.contains(&p.tech) {
+                    g.tech = format!("{}\n\n{}", g.tech, p.tech);
+                }
+            }
+            None => out.push(p),
+        }
+    }
+    out
 }
 
 fn part_title(item: &str) -> &'static str {
@@ -2602,6 +2739,20 @@ mod tests {
         assert_eq!(unavailable_reason(&disk(true, 8_000_000_000), false, None), Some("Use a drive of 32 GB or larger."));
         assert_eq!(unavailable_reason(&disk(true, 31_000_000_000), false, Some(32_000_000_000)), Some("The installer is larger than this drive."));
         assert_eq!(unavailable_reason(&disk(true, 61_000_000_000), false, Some(30_000_000_000)), None);
+    }
+
+    #[test]
+    fn parts_that_read_the_same_fold_and_keep_their_ids() {
+        let p = |tech: &str| Part { item: "audio".into(), shown: "HD Audio".into(), verdict: Verdict::NotYet, note: "no sound".into(), tech: tech.into(), count: 1 };
+        let rows = group_parts(vec![p("[8086:8c20]"), p("[10de:0e0f]"), p("[8086:8c20]")]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 3);
+        assert_eq!(rows[0].tech, "[8086:8c20]\n\n[10de:0e0f]");
+    }
+
+    #[test]
+    fn the_build_id_is_the_final_release() {
+        assert_eq!(LICENSE_BUILD, "26C62");
     }
 
     #[test]
