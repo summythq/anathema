@@ -571,6 +571,22 @@ mod tests {
         // the stock caches' second copy stays out of the volume (both paths)
         assert!(!b.keys().any(|k| k.starts_with("/System/x86Support")));
 
+        // --deterministic: the host path pins the same times by itself, and two writes are the same bytes
+        let m = anathema_media::apfs_tree::parse_manifest(&manifest).unwrap();
+        let pinned = |img: &Path| {
+            let (t, _) = anathema_media::apfs_tree::load_pinned(&tree, &m, Some(T_BUILD)).unwrap();
+            anathema_media::apfs_tree_write::write(&t, img, &opts()).unwrap();
+            std::fs::read(img).unwrap()
+        };
+        let first = pinned(&d.join("pinned1.img"));
+        // reading moves access times; a later second write must not notice
+        std::fs::File::options().write(true).open(tree.join("usr/bin/plain")).unwrap()
+            .set_times(std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now())).unwrap();
+        assert!(first == pinned(&d.join("pinned2.img")), "two host-path writes differ");
+        let direct_img = d.join("direct.img");
+        anathema_media::apfs_tree_write::write(&new, &direct_img, &opts()).unwrap();
+        assert!(first == std::fs::read(&direct_img).unwrap(), "host path and entry lists differ");
+
         // byte for byte, once the host tree's build-time stamps are the build's
         for (o, n) in old.inodes.iter_mut().zip(&new.inodes) {
             (o.mtime, o.ctime, o.btime, o.atime) = (n.mtime, n.ctime, n.btime, n.atime);

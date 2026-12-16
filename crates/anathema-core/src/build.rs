@@ -302,7 +302,7 @@ pub fn run(a: &Args) -> Result<()> {
             t
         } else {
             let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
-            let (t, stats) = apfs_tree::load(&tree, &m)?;
+            let (t, stats) = apfs_tree::load_pinned(&tree, &m, deterministic.then_some(TEST_TIME_NS))?;
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
