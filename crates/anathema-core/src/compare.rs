@@ -86,7 +86,7 @@ pub fn run(a: &Args) -> Result<()> {
     // otherwise): the direct tree gets the same, so a build made without --deterministic compares too
     let fixed = account_of(&tree_dir, &out.join("creds"))?;
     let t0 = std::time::Instant::now();
-    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::TEST_TIME_NS, false)?;
+    let (new, new_bytes) = direct::build(&inputs, &aot, &pay, &fixed, crate::build::BUILD_TIME_NS, false)?;
     ev::log(format!("direct tree in {:.0}s: {} inodes, {} names", t0.elapsed().as_secs_f64(), new.inodes.len(), new.ents.len()));
 
     let mut r = Report { problems: Vec::new(), counts: HashMap::new() };
@@ -139,7 +139,7 @@ pub fn run(a: &Args) -> Result<()> {
             }
         }
         // the installer's times must come through; the build stamps its own time elsewhere (the host path: its clock)
-        if n.mtime != crate::build::TEST_TIME_NS {
+        if n.mtime != crate::build::BUILD_TIME_NS {
             input_times += 1;
             if (o.mtime, o.ctime, o.btime) != (n.mtime, n.mtime, n.btime) {
                 r.bad("time", format!("inode #{oi}: old m{} c{} b{} / new {}", o.mtime, o.ctime, o.btime, n.mtime));
@@ -190,7 +190,7 @@ fn images(dir: &Path, mut old: Tree, new: Tree, size: u64, keep: bool) -> Result
         role: 0,
         preboot: Some(crate::build::TEST_PREBOOT_UUID),
         gpt: false,
-        time: Some(crate::build::TEST_TIME_NS),
+        time: Some(crate::build::BUILD_TIME_NS),
     };
     let mut sums = Vec::new();
     for (name, t) in [("old", &old), ("new", &new)] {
