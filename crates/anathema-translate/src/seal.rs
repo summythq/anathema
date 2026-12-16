@@ -5,10 +5,12 @@
 //! fails with -67056. This writes what `codesign -s -` writes for the bundles that changed,
 //! inside out, and puts the two hashes into the signature m27aot left on the main executable.
 
+use crate::install;
 use crate::macho::{self, Kind};
 use anathema_media::{hash, plist_io};
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const MAGIC_SUPERBLOB: u32 = 0xfade_0cc0;
@@ -199,6 +201,18 @@ struct Bundle {
     exe: PathBuf,
 }
 
+/// A file's contents, read without following a link anywhere on the way.
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let mut data = vec![];
+    install::open_read(path)?.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// Whether `path` is what it looks like: inside `dir`, with no link anywhere in it.
+fn plain(dir: &Path, path: &Path) -> bool {
+    path.canonicalize().is_ok_and(|c| c == path && c.starts_with(dir))
+}
+
 /// A folder that is signed as one piece of code. Resource-only bundles are not.
 fn bundle(dir: &Path) -> Option<Bundle> {
     let ext = dir.extension()?.to_str()?;
@@ -211,14 +225,18 @@ fn bundle(dir: &Path) -> Option<Bundle> {
     } else {
         return None;
     };
-    let (plist, _) = plist_io::parse_any(&std::fs::read(&info).ok()?).ok()?;
+    // no link may lead the seal outside the bundle: a framework's Current, Contents, MacOS
+    if !plain(dir, &root) || !plain(dir, &info) {
+        return None;
+    }
+    let (plist, _) = plist_io::parse_any(&read(&info).ok()?).ok()?;
     let name = match plist.get("CFBundleExecutable").and_then(|n| n.as_str()) {
         Some(n) if !n.contains('/') => n.to_string(),
         Some(_) => return None,
         None => dir.file_stem()?.to_str()?.to_string(),
     };
     let exe = exe_dir.join(name);
-    std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file()).then_some(Bundle { root, info, exe })
+    (plain(dir, &exe) && exe.is_file()).then_some(Bundle { root, info, exe })
 }
 
 fn xml(s: &str) -> String {
@@ -239,7 +257,7 @@ fn base64(data: &[u8]) -> String {
 
 /// The `files2` entry for nested code: its cdhash and a requirement any of its slices meets.
 fn code_entry(exe: &Path) -> io::Result<String> {
-    let all = cdhashes(&std::fs::read(exe)?)?;
+    let all = cdhashes(&read(exe)?)?;
     let requirement: Vec<String> =
         all.iter().map(|h| format!("cdhash H\"{}\"", h.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
     Ok(format!("<dict><key>cdhash</key><data>{}</data><key>requirement</key><string>{}</string></dict>", base64(&all[0]), requirement.join(" or ")))
@@ -280,7 +298,7 @@ impl Seal<'_> {
             } else if nested && macho::read(&path).is_ok_and(|m| m.kind != Kind::Other) {
                 self.files.insert(rel, code_entry(&path)?);
             } else {
-                let hex = hash::sha256_reader(std::fs::File::open(&path)?, &mut |_| {})?;
+                let hex = hash::sha256_reader(install::open_read(&path)?, &mut |_| {})?;
                 let sum: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0)).collect();
                 self.files.insert(rel, format!("<dict><key>hash2</key><data>{}</data></dict>", base64(&sum)));
             }
@@ -306,18 +324,18 @@ fn seal_bundle(b: &Bundle, changed: &[PathBuf]) -> io::Result<()> {
     plist += RULES2;
     plist += "</dict></plist>\n";
 
-    let exe = std::fs::read(&b.exe)?;
+    let exe = read(&b.exe)?;
     // a universal main executable keeps its developer's signature and can't be given a new seal
     if slices(&exe)?.len() != 1 {
         eprintln!("not resealed, its main program was not translated: {}", b.exe.display());
         return Ok(());
     }
-    let signed = bind(&exe, &std::fs::read(&b.info)?, plist.as_bytes())?;
+    let signed = bind(&exe, &read(&b.info)?, plist.as_bytes())?;
+    let old = install::open_read(&b.exe)?.metadata()?;
     let dir = b.root.join("_CodeSignature");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("CodeResources"), plist)?;
-    // written over the file, so owner and permissions stay
-    std::fs::write(&b.exe, signed)
+    install::make_dir(&dir, old.uid(), old.gid())?;
+    install::write_new(&dir.join("CodeResources"), plist.as_bytes(), old.uid(), old.gid(), 0o644)?;
+    install::write_new(&b.exe, &signed, old.uid(), old.gid(), old.mode())
 }
 
 /// Reseals `app` and the bundles inside it that hold any of the `changed` files. `app` and

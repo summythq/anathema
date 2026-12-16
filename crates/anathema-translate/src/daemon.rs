@@ -15,16 +15,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-/// We run as root on files users can change: never follow a link swapped in after the scan.
+/// We run as root on files users can change: never follow a link swapped in after the scan, in
+/// the file's name or in any folder above it.
 fn copy_no_follow(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut open = std::fs::OpenOptions::new();
-    open.read(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut src = open.open(from)?;
-    if !src.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
+    let mut src = install::open_read(from)?;
+    #[cfg(not(unix))]
+    let mut src = std::fs::File::open(from)?;
     std::io::copy(&mut src, &mut std::fs::File::create(to)?)?;
     Ok(())
 }
@@ -43,6 +40,9 @@ fn file_sha(p: &Path) -> std::io::Result<String> {
 impl Daemon {
     pub fn new(state: PathBuf, translator: PathBuf) -> Result<Daemon> {
         std::fs::create_dir_all(state.join("originals"))?;
+        // copies of other people's files, some of which only their owner may read
+        #[cfg(unix)]
+        std::fs::set_permissions(state.join("originals"), std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         std::fs::create_dir_all(state.join("staging"))?;
         std::fs::create_dir_all(state.join("logs"))?;
         let manifest = Manifest::load(&state.join("manifest.tsv"))?;
@@ -238,6 +238,9 @@ impl Daemon {
                 eprintln!("skipped, unusable file name: {live:?}");
                 continue;
             }
+            #[cfg(unix)]
+            let sha = hash::sha256_reader(install::open_read(&item.path)?, &mut |_| {})?;
+            #[cfg(not(unix))]
             let sha = file_sha(&item.path)?;
             let old = self.manifest.lock().unwrap().entries.get(&live).cloned();
             // a failure is retried only once the file or the translator changes

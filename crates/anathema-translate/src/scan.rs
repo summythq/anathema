@@ -35,7 +35,11 @@ pub fn main_executable(app: &Path) -> Option<PathBuf> {
         return None;
     }
     let p = app.join("Contents/MacOS").join(name);
-    p.is_file().then_some(p)
+    // a link here could name any file on the disk as the app's program
+    let linked = [app.join("Contents"), app.join("Contents/MacOS"), p.clone()]
+        .iter()
+        .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()));
+    (!linked && p.is_file()).then_some(p)
 }
 
 /// Regular files under `dir`. Symlinks are skipped: frameworks use them for aliases, and
@@ -111,7 +115,11 @@ fn launch_set(app: &Path, main: &Path) -> Vec<PathBuf> {
 pub fn scan(app: &Path) -> io::Result<Vec<Item>> {
     let app = app.canonicalize()?;
     let mut files = vec![];
-    walk(&app.join("Contents"), &mut files)?;
+    let contents = app.join("Contents");
+    if std::fs::symlink_metadata(&contents)?.is_symlink() {
+        return Ok(vec![]);
+    }
+    walk(&contents, &mut files)?;
     files.sort();
     let launch = main_executable(&app).map(|m| launch_set(&app, &m)).unwrap_or_default();
     let in_launch: HashSet<&PathBuf> = launch.iter().collect();

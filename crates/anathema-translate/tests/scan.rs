@@ -267,5 +267,69 @@ fn reseals_so_that_codesign_accepts_it() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     std::fs::write(app.join("Contents/Resources/a <b> & c.txt"), b"tampered").unwrap();
     assert!(!verify().status.success());
+
+    // hostile links where the seal is written: nothing outside the app may change
+    let outside = root.join("outside");
+    let target = put(&outside, "CodeResources", b"keep me");
+    let resources = app.join("Contents/_CodeSignature/CodeResources");
+    std::fs::remove_file(&resources).unwrap();
+    std::os::unix::fs::symlink(&target, &resources).unwrap();
+    anathema_translate::seal::reseal(&app, &changed).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+    assert!(verify().status.success());
+    std::fs::remove_dir_all(resources.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, resources.parent().unwrap()).unwrap();
+    assert!(anathema_translate::seal::reseal(&app, &changed).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+    std::fs::remove_file(resources.parent().unwrap()).unwrap();
+    std::fs::rename(app.join("Contents/MacOS"), outside.join("MacOS")).unwrap();
+    std::os::unix::fs::symlink(outside.join("MacOS"), app.join("Contents/MacOS")).unwrap();
+    let program = std::fs::read(outside.join("MacOS/demo")).unwrap();
+    assert!(anathema_translate::seal::reseal(&app, &changed).is_err());
+    assert_eq!(std::fs::read(outside.join("MacOS/demo")).unwrap(), program);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// An app is someone else's data and the daemon is root: links in it must not steer any write.
+#[cfg(unix)]
+#[test]
+fn links_in_an_app_change_nothing_outside_it() {
+    use anathema_translate::install;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = tmp("links");
+    let outside = root.join("outside");
+    let secret = put(&outside, "demo", &thin(ARM, &[], &[]));
+    let before = std::fs::read(&secret).unwrap();
+    let untouched = || {
+        assert_eq!(std::fs::read(&secret).unwrap(), before);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    };
+    // the writers themselves: a linked file is replaced, a linked folder is refused
+    let dir = root.join("write");
+    std::fs::create_dir_all(&dir).unwrap();
+    symlink(&secret, dir.join("file")).unwrap();
+    symlink(&outside, dir.join("folder")).unwrap();
+    let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&dir).unwrap());
+    let group = std::os::unix::fs::MetadataExt::gid(&std::fs::metadata(&dir).unwrap());
+    assert!(install::open_read(&dir.join("file")).is_err());
+    assert!(install::replace(&dir.join("file"), &secret).is_err());
+    assert!(install::replace(&dir.join("folder/demo"), &secret).is_err());
+    assert!(install::write_new(&dir.join("folder/demo"), b"x", me, group, 0o644).is_err());
+    assert!(install::make_dir(&dir.join("folder"), me, group).is_err());
+    install::write_new(&dir.join("file"), b"x", me, group, 0o644).unwrap();
+    assert!(!std::fs::symlink_metadata(dir.join("file")).unwrap().is_symlink());
+    untouched();
+    // the daemon, on apps whose folders lead outside
+    let fake = put(&root, "m27aot", b"#!/bin/sh\n[ \"$1\" = --dump-ident ] && exit 0\ncp \"$1\" \"$3\"\n");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Daemon::new(root.join("state"), fake).unwrap().installing(true);
+    for (name, link) in [("MacOS.app", "Contents/MacOS"), ("Contents.app", "Contents")] {
+        let app = root.join(name);
+        let at = app.join(link);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        symlink(&outside, &at).unwrap();
+        d.process(&app).unwrap();
+        untouched();
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

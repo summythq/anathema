@@ -75,7 +75,8 @@ mod unix {
     }
 
     fn process(d: &Daemon, app: &Path) {
-        if app.is_dir() {
+        // a link, here or above, could point us at an app outside the watched folders
+        if app.is_dir() && app.canonicalize().is_ok_and(|c| c == app) {
             if let Err(e) = d.process(app) {
                 eprintln!("{}: {e:#}", app.display());
             }
@@ -134,6 +135,9 @@ mod unix {
             roots = default_watch();
         }
         roots.retain(|r| r.is_dir());
+        for r in &mut roots {
+            *r = r.canonicalize()?;
+        }
         anyhow::ensure!(!roots.is_empty(), "nothing to watch");
         let d = Arc::new(Daemon::new(state, translator)?.installing(install));
         let mut existing = vec![];
