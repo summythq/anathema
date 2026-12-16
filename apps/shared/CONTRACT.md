@@ -94,3 +94,56 @@ The install onto the internal disk happens from the booted stick, not in this ap
 
 Release builds run only the `anathema-core` shipped with the app. Debug builds also honour `ANATHEMA_CORE=/path`
 (the mock), and then never elevate.
+
+## Installer updates
+
+The installer checks for a newer installer and offers it. It never blocks, never shows an error for this, and never
+runs during a build or a write.
+
+**Source.** GitHub Releases of `summythq/anathema`. Call
+`https://api.github.com/repos/summythq/anathema/releases?per_page=30` without a token, with
+`User-Agent: Anathema-Installer/<version>` and `Accept: application/vnd.github+json`. Take the newest release that is
+not a draft, not a prerelease, and whose `tag_name` matches `^installer-v(\d+)\.(\d+)\.(\d+)$`. Ignore every other tag.
+Versions are `major.minor.patch` numbers compared number by number (1.10.0 is newer than 1.9.0). There are no
+pre-release parts.
+
+**When.** At most one check per launch, plus one when the Welcome screen is shown. The last result is cached for 6
+hours. The timeout is 5 seconds. A rate limit, no network, a bad answer or any other error means: do nothing, say
+nothing.
+
+**Release assets.**
+
+- `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
+- `SHA256SUMS`: `sha256sum` format, one line per asset, `<hex>  <asset name>`.
+- `installer-manifest.json`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
+
+Each app carries `bundle.json` in its resources, written at build time: `{"installer":"1.2.3","core":"...","assets":"..."}`
+(`"unknown"` when a version is not known). A new core always arrives as an installer update. It is never fetched
+separately.
+
+**Decision.** Offer an update when the manifest's `installer` is newer than the app's own version, or when the
+manifest's `core` or `assets` differs from the bundled strings while the release tag is newer than or equal to the
+app's version. A version string that is `"unknown"` on either side never counts as different. Otherwise offer nothing.
+
+**What the user sees.** A small banner that does not block anything, in the kit's style (white box, 2 px ink border,
+hard shadow, no hazard stripe because it is not a warning): "A new version of Anathema is available." with the buttons
+"Update" and "Later". Later hides it until the next launch. While a build or a write is running the banner is held
+back and an Update click is refused. The installer's version is always shown in the window footer ("Anathema 1.2.3").
+
+**Update action.**
+
+1. Download this platform's asset and `SHA256SUMS`.
+2. Compute the asset's sha256 and compare it with its line in `SHA256SUMS`. A mismatch or a missing line refuses the
+   update.
+3. Check the platform signature. macOS: `codesign --verify --deep --strict` must pass, and if the running app has a Team
+   ID the new app must have the same one.
+4. Replace the app and relaunch.
+
+If the app cannot replace itself (read-only location, translocated, or any failure), open the release page in the
+browser instead. Never leave a half-replaced app: the old one stays until the new one is in place.
+
+**Trust limit.** `SHA256SUMS` comes from the same release as the asset. It protects against a damaged download, not
+against a compromised release. The signature check is the real gate.
+
+**Testing.** `--mock-update` replays a canned newer release with no network. `--mock-update=fail` does the same but the
+update itself fails, to show the browser fallback.

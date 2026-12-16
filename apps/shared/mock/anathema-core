@@ -107,7 +107,7 @@ def fetch(opts):
         step("checksum", "Checking the download")
         with open(package, "w") as f:
             f.write("mock\n")
-    emit("fetched", path=package, build="26C62")
+    emit("fetched", path=package, build="26C5056a")
 
 
 def build(opts):

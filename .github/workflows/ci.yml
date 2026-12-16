@@ -113,6 +113,31 @@ jobs:
       - run: cargo test -p anathema-setup --lib --test kernel_files
       - run: cargo check -p anathema-setup --bin anathema-setup --bin anathema-esp
 
+  windows-installer:
+    name: Windows installer (bridge and shared checks)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: installers/windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: installers/windows/Bridge
+      - run: cargo fmt --manifest-path Bridge/Cargo.toml -- --check
+      - run: cargo clippy --locked --all-targets --manifest-path Bridge/Cargo.toml -- -D warnings
+      # Tests that need WSL 2 or the team-built Linux bundle are #[ignore]d; build.ps1 -Live runs them.
+      - run: cargo test --locked --manifest-path Bridge/Cargo.toml
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet build Tests/Checks.csproj -c Release -o Tests/out
+      - run: dotnet Tests/out/Checks.dll
+
   beta1-logger:
     name: Beta1 diagnostic image
     needs: [uefi, test]

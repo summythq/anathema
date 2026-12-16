@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+**/target/
+**/.vs/
+dist/
+*.user
+*.partial
+*.tar.gz
+App/anathema-bridge.exe
+App/anathema-beta1-linux-x86_64.tar.gz
+App/aot.h
+/Anathema.exe
+/Anathema.exe.sha256
+
+# macOS screenshot (Apple wallpaper and icons): keep out of the public repo
