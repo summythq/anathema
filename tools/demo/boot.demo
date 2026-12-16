@@ -1,0 +1,20 @@
+# Clips 2 and 3 in one pass: cold boot, login window, password, desktop. 1280x800 guest.
+# Put the image's test password on the first line of ~/m27/demo/pw on the VM host (mode 600).
+cont
+mark power: firmware
+wait 8
+mark loader: kernel starts
+# the text console sits still for minutes, so wait for an actual picture, then for it to settle
+bright 2400
+stable 15 600
+mark login: login window
+snap login
+wait 6
+mark password: typing
+typefile ~/m27/demo/pw
+wait 2
+key ret
+stable 45 1800
+mark desktop: desktop
+snap desktop
+wait 10

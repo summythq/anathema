@@ -17,6 +17,7 @@ Script commands, one per line (# comments):
   wait SECS
   stable SECS [TIMEOUT]        until the screen is unchanged for SECS
   change [TIMEOUT]             until the screen changes
+  bright [TIMEOUT]             until there is a picture, not a black text console
   match REF X Y [TIMEOUT]      until the region at X,Y looks like REF.ppm (see `snap`)
   snap NAME [X Y W H]          save the screen or a region as NAME.ppm
   move X Y                     glide the pointer
@@ -287,6 +288,11 @@ class Driver:
                 raise TimeoutError("timed out waiting for " + what)
             time.sleep(0.25)
 
+    def brightness(self):
+        with self.screen.lock:
+            sample = self.screen.fb[::997]
+        return sum(sample) / len(sample)
+
     def matches(self, ref, x, y):
         w, h, rgb = load_ppm(ref)
         if x + w > self.screen.w or y + h > self.screen.h:
@@ -313,6 +319,9 @@ class Driver:
         elif cmd == "change":
             seen = self.screen.serial
             self.until(lambda: self.screen.serial != seen, float(args[0]) if args else 120, "a change")
+        elif cmd == "bright":
+            # the BGRX padding byte is zero, so a full white screen averages about 190
+            self.until(lambda: self.brightness() > 40, float(args[0]) if args else 1800, "a picture")
         elif cmd == "match":
             ref = os.path.join(self.dir, args[0])
             self.until(lambda: self.matches(ref, int(args[1]), int(args[2])),

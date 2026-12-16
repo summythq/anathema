@@ -1,0 +1,76 @@
+# Clip 5 in one pass: update, restart, undo, restart, report, links. Run with WRITABLE=1 on copies.
+# Needs: autologin, Anathema.app 0.1.0 in /Applications with UpdateFeedURL set to the test feed, and that
+# feed serving 0.2.0. Click points were measured on 26C5056a-era screenshots of the app at 1280x800;
+# check each `snap` after a run, and rehearse once with FOLLOW=1 if the window moved.
+cont
+bright 2400
+stable 60 2400
+# Finder: Applications folder, type the name, open
+key meta_l-shift-a
+stable 8 120
+type anathema
+key meta_l-o
+stable 20 600
+mark open: This Mac
+snap open
+wait 6
+
+click 266 181
+stable 5 120
+mark check: updates
+key ret
+stable 10 300
+snap available
+wait 5
+mark install: install update
+click 459 386
+stable 20 600
+mark restart: restart now
+snap installed
+wait 4
+key ret
+wait 60
+bright 2400
+stable 60 2400
+
+key meta_l-shift-a
+stable 8 120
+type anathema
+key meta_l-o
+stable 20 600
+click 266 181
+stable 5 120
+click 441 319
+stable 10 300
+mark confirmed: up to date on the new version
+snap confirmed
+wait 6
+mark undo: undo last update
+click 470 417
+stable 3 60
+wait 4
+click 490 444
+stable 20 600
+snap undone
+wait 3
+key ret
+wait 60
+bright 2400
+stable 60 2400
+
+key meta_l-shift-a
+stable 8 120
+type anathema
+key meta_l-o
+stable 20 600
+mark restored: previous version
+snap restored
+wait 6
+mark report: report screen
+click 262 210
+stable 5 60
+wait 6
+mark links: links screen
+click 255 239
+stable 5 60
+wait 6
