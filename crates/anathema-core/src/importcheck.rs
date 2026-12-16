@@ -923,21 +923,50 @@ impl Drop for TempDir {
 
 /// `changed` signed ad hoc with the identifier and entitlements of `original`'s signature. The identity must be read
 /// from the original: once the bytes change its signature no longer validates.
+/// The signing identifier and the XML entitlements in a thin Mach-O's own code signature (LC_CODE_SIGNATURE:
+/// the CodeDirectory's identifier, the entitlements blob 0xfade7171).
+pub fn signature_of(thin: &[u8]) -> Result<(Option<String>, Option<Vec<u8>>)> {
+    const LC_CODE_SIGNATURE: u32 = 0x1d;
+    let Some(&(_, off, _)) = load_commands(thin)?.iter().find(|c| c.0 == LC_CODE_SIGNATURE) else { return Ok((None, None)) };
+    let (dataoff, datasize) = (to_usize(u32at(thin, off + 8)? as u64)?, to_usize(u32at(thin, off + 12)? as u64)?);
+    let sb = thin.get(dataoff..dataoff + datasize).ok_or_else(short)?;
+    let be = |at: usize| -> Result<u32> { Ok(u32::from_be_bytes(sb.get(at..at + 4).ok_or_else(short)?.try_into().unwrap())) };
+    if be(0)? != 0xFADE_0CC0 {
+        return Ok((None, None));
+    }
+    let (mut ident, mut ents) = (None, None);
+    for i in 0..be(8)? as usize {
+        let (slot, at) = (be(12 + 8 * i)?, be(16 + 8 * i)? as usize);
+        match (slot, be(at)?) {
+            (0, 0xFADE_0C02) => {
+                let io = be(at + 20)? as usize;
+                ident = Some(cstr(sb, at + io)?);
+            }
+            (5, 0xFADE_7171) => {
+                let len = be(at + 4)? as usize;
+                ents = Some(sb.get(at + 8..at + len).ok_or_else(short)?.to_vec());
+            }
+            _ => {}
+        }
+    }
+    Ok((ident, ents))
+}
+
 fn sign_with_m27aot(m27aot: &Path, original: &[u8], changed: Vec<u8>, fallback: &str) -> Result<Vec<u8>> {
     use std::process::Command;
     let tmp = TempDir::new()?;
-    let orig = tmp.0.join("orig");
-    std::fs::write(&orig, original)?;
-    let id = Command::new(m27aot).arg("--dump-ident").arg(&orig).output().with_context(|| format!("running {}", m27aot.display()))?;
-    let ident = if id.status.success() { String::from_utf8_lossy(&id.stdout).trim().to_string() } else { String::new() };
-    let ents_out = Command::new(m27aot).arg("--dump-ents").arg(&orig).output().with_context(|| format!("running {}", m27aot.display()))?;
-    let ents_txt = ents_out.stdout.trim_ascii_start();
-    let ents = if ents_out.status.success() && (ents_txt.starts_with(b"<?xml") || ents_txt.starts_with(b"<plist")) {
-        let p = tmp.0.join("ents.plist");
-        std::fs::write(&p, &ents_out.stdout)?;
-        Some(p)
-    } else {
-        None
+    // the build's own signature says who it is and what it may do: re-signing must keep both. (m27aot's --dump-ident
+    // and --dump-ents read arm64 files only; on these x86_64 builds they answered nothing, and every weakened
+    // program lost its entitlements: loginwindow got no session from WindowServer and quit, so no desktop.)
+    let (own_ident, own_ents) = signature_of(original).unwrap_or((None, None));
+    let ident = own_ident.unwrap_or_default();
+    let ents = match own_ents {
+        Some(x) => {
+            let p = tmp.0.join("ents.plist");
+            std::fs::write(&p, x)?;
+            Some(p)
+        }
+        None => None,
     };
     let bin = tmp.0.join("bin");
     std::fs::write(&bin, &changed)?;
@@ -1172,6 +1201,58 @@ mod tests {
                 s.truncate(3);
                 println!("{f} {} {} {} {s:?}", p.dylibs.len(), p.imports.len(), p.stuck.len());
             }
+        }
+    }
+
+    /// The identifier and entitlements come back from a thin x86_64 file's own signature (what re-signing keeps).
+    #[test]
+    fn signature_of_reads_ident_and_ents() {
+        let ents = b"<?xml version=\"1.0\"?><plist><dict><key>com.apple.private.sessionowner.spi</key><true/></dict></plist>".to_vec();
+        let ident = b"com.apple.logind\0";
+        // CodeDirectory: magic, length, version, flags, hashOffset, identOffset(20) ...
+        let mut cd = vec![0u8; 48];
+        cd[0..4].copy_from_slice(&0xFADE_0C02u32.to_be_bytes());
+        cd[20..24].copy_from_slice(&48u32.to_be_bytes());
+        cd.extend_from_slice(ident);
+        let l = cd.len() as u32;
+        cd[4..8].copy_from_slice(&l.to_be_bytes());
+        let mut eb = 0xFADE_7171u32.to_be_bytes().to_vec();
+        eb.extend(((ents.len() + 8) as u32).to_be_bytes());
+        eb.extend(&ents);
+        let mut sb = 0xFADE_0CC0u32.to_be_bytes().to_vec();
+        let start = 12 + 16;
+        sb.extend(((start + cd.len() + eb.len()) as u32).to_be_bytes());
+        sb.extend(2u32.to_be_bytes());
+        sb.extend(0u32.to_be_bytes());
+        sb.extend((start as u32).to_be_bytes());
+        sb.extend(5u32.to_be_bytes());
+        sb.extend(((start + cd.len()) as u32).to_be_bytes());
+        sb.extend(&cd);
+        sb.extend(&eb);
+        // thin x86_64 header with one load command, LC_CODE_SIGNATURE pointing at the blob
+        let mut m = vec![0u8; 32];
+        m[0..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes());
+        m[4..8].copy_from_slice(&0x0100_0007u32.to_le_bytes());
+        m[12..16].copy_from_slice(&MH_EXECUTE.to_le_bytes());
+        m[16..20].copy_from_slice(&1u32.to_le_bytes());
+        m[20..24].copy_from_slice(&16u32.to_le_bytes());
+        let dataoff = 32 + 16;
+        for w in [0x1du32, 16, dataoff as u32, sb.len() as u32] {
+            m.extend(w.to_le_bytes());
+        }
+        m.extend(&sb);
+        let (i, e) = signature_of(&m).unwrap();
+        assert_eq!(i.as_deref(), Some("com.apple.logind"));
+        assert_eq!(e.as_deref(), Some(&ents[..]));
+        // an unsigned file: nothing, no error
+        let mut u = m[..32].to_vec();
+        u[16..20].copy_from_slice(&0u32.to_le_bytes());
+        u[20..24].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(signature_of(&u).unwrap(), (None, None));
+        // a real build, when given: IC_SIG_FILE=path cargo test signature_of -- --nocapture
+        if let Ok(f) = std::env::var("IC_SIG_FILE") {
+            let (i, e) = signature_of(&std::fs::read(f).unwrap()).unwrap();
+            println!("ident {i:?}, entitlements {} bytes", e.map(|x| x.len()).unwrap_or(0));
         }
     }
 }
