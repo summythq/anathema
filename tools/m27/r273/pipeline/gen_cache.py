@@ -68,6 +68,7 @@ PATCHES = [
     # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
     # sandbox or container: error 22": every app extension died at launch. SECURITY: this accepts a missing container
     # only when the extension's own executable (proc_pidpath) is under /System, and not under /System/V(olumes).
+    # /System is root-writable on Anathema: the point is that only root can add an extension that skips the check.
     # Every other extension is refused as before. Replaces the refusal's log-and-zero block with:
     #   flag = !strncmp(path, "/System/", 8) && path[8] != 'V'
     # The call targets are relative and belong to 26C62's cache (main() checks its UUID and the old bytes).
