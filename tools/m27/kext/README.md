@@ -141,3 +141,6 @@ ordinary app cannot load its own frameworks.
   (`PID[1918988898]`) and failed every request. Every other call returns 0 and writes nothing, as before. **This
   relaxes a security check**: TCC requests are decided again instead of all failing. `tests/run.sh` tests it on the
   host.
+- `quarantine.c` answers with the responsible process's token: launchd's children are responsible for themselves (set
+  in `mpo_proc_notify_exec_complete`), their descendants inherit it in the kernel. Calls 4, 5 and 6 are refused.
+  Approximate: a spawn cannot disclaim its child; app extensions and XPC services are responsible for themselves.

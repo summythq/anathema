@@ -42,6 +42,8 @@ on 27.3 they are **untested on real hardware**):
 
 Known issues:
 
+- Privacy permissions (TCC) are attributed approximately: a program's grant covers what it launches, a spawn cannot
+  disclaim that, and app extensions and XPC services need their own grant instead of their app's.
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If
   your keyboard is ISO or JIS, some keys may be swapped.
 - The menu bar is not there yet (MenuBarAgent work is separate).
