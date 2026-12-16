@@ -40,7 +40,7 @@ requests and the hub.
 |---|---|
 | C1 | Control Center crashes when one of its menus opens, Sound included |
 | C2 | sharingd, signal 11, a jump to address 0 |
-| C3 | CoreLocationAgent and corespotlightd, signal 6, an uncaught Objective-C exception |
+| C3 | CoreLocationAgent, signal 6, an uncaught Objective-C exception (corespotlightd: see D5) |
 | C4 | modelmanagerd, mds (rarely), BackgroundShortcutRunner, and widgets (world clock, weather, shortcuts) |
 
 C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was not: the loader refused an entitlement.
@@ -53,6 +53,7 @@ C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was 
 | D2 | A translated program has no valid signature of Apple's. `usr/bin/shortcuts` asks to be a platform binary, `SMAppService.register` gives -67056 (cause: m27aot signs the executable but doesn't seal the bundle's resources, which Apple's published code-signing source rejects with that code; fix: seal the bundle as `codesign -s -` does), saved keychain items of some programs can't be read back |
 | D3 | After rebuilding a single program `importcheck` has to run on it again, or it won't start |
 | D4 | `importcheck` reports 1,015 missing functions, but 933 of them are there: it doesn't look in `/Library/Apple` (MobileDevice, RemotePairing, Mercury, AirTrafficHost, DeviceInterface). Harmless at run time, since a weak import still binds, but those programs are changed and signed again for nothing and lose Apple's signature. Can be fixed in `importcheck.py` |
+| D5 | `corespotlightd` crashed in a loop on an unrecognized selector, `-[CSSearchQueryContext compiledRankingFactsConfiguration]` (found by aiyan on a clean 26C62, hub #900/#904). The sender is not translated code: it's the x86_64 SpotlightDaemon in the Rosetta cryptex's cache (`-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]`), and the x86_64 CoreSpotlight next to it doesn't implement that method (checked on a real 26C62 under Rosetta: x86_64 doesn't respond to it, arm64 does). So it is a mismatch inside Apple's x86_64 cache, not an m27aot problem. Fix: a checked cache patch that makes that one send return nil (#199) |
 
 ## Kinds of bugs to think of first
 

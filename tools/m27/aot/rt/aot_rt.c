@@ -567,6 +567,40 @@ __attribute__((constructor)) static void aot_loadonly(void) {
     _exit(0);
 }
 
+/* x86 code jumped to the arm bytes of an entry that has no room for a jump, through a pointer link.rs and entries.rs did
+ * not see being made. link.rs wrote `ud2` there: go on in the entry's stub as if the pointer had named it. Any other
+ * SIGILL is a crash. */
+extern const u8 aot_stubs_lo[], aot_stubs_hi[]; /* the entry stubs of this image (main.rs) */
+typedef struct { u32 off, stub; } aot_noroom_ent;
+extern const aot_noroom_ent aot_noroom[];
+extern const u32 aot_nnoroom;
+static void aot_sigill(int sig, siginfo_t *si, void *uc_) {
+    _STRUCT_X86_THREAD_STATE64 *r = &((ucontext_t *)uc_)->uc_mcontext->__ss;
+    u64 off = r->__rip - IMG(0);
+    u32 lo = 0, hi = aot_nnoroom;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (aot_noroom[mid].off < off) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < aot_nnoroom && aot_noroom[lo].off == off) {
+        static int said;
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) {
+            char b[200];
+            int k = aot_put_s(b, 0, sizeof b - 1, "m27aot[");
+            k = aot_put_s(b, aot_put_s(b, k, sizeof b - 1, aot_name), sizeof b - 1, "]: entry a+");
+            k = aot_put_hex(b, k, sizeof b - 1, off);
+            k = aot_put_s(b, k, sizeof b - 1, " reached by its arm address, sent on (slow; not seen at translation)");
+            b[k++] = '\n';
+            aot_crash_line(b, k);
+        }
+        r->__rip = (u64)aot_stubs_lo + aot_noroom[lo].stub;
+        return;
+    }
+    signal(sig, SIG_DFL);
+    aot_crash(sig, si, uc_);
+}
+
 __attribute__((constructor)) static void aot_install_crash(void) {
     struct sigaction sa;
     aot_crash_detail_init();
@@ -592,9 +626,12 @@ __attribute__((constructor)) static void aot_install_crash(void) {
     sigaddset(&sa.sa_mask, SIGABRT);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
-    sigaction(SIGILL, &sa, NULL);
     sigaction(SIGTRAP, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
+    /* not reset on delivery: it is also how a call through a missed pointer goes on (aot_sigill resets it to crash) */
+    sa.sa_sigaction = aot_sigill;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGILL, &sa, NULL);
 }
 
 static void aot_die(void) __attribute__((noreturn));
@@ -874,6 +911,19 @@ void aot_call_generic(cpu_t *c, u64 target) {
     xcall_words(c, target, st, 18);
 }
 
+/* Whether target is the entry of a lifted function, of this image or of another one m27aot made: the arm entry, patched
+ * to jump to its stub, or the stub itself (`lea r11, [rip + ..]`, see main.rs). */
+int aot_is_entry(u64 target) {
+    const u8 *p = (const u8 *)target;
+    if (p[0] == 0xeb) p += 2 + (i8)p[1];
+    if (p[0] == 0xe9) {
+        i32 d;
+        memcpy(&d, p + 1, 4);
+        p += 5 + d;
+    }
+    return p[0] == 0x4c && p[1] == 0x8d && p[2] == 0x1d;
+}
+
 /* Registers as aot_call_generic; x86 stack words st[0..n). */
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n) {
     xframe f;
@@ -937,10 +987,45 @@ static const aot_fent *aot_lookup(u64 off) {
     return NULL;
 }
 
-/* The lifted function that starts at arm address addr of this image, if addr is one (an ObjC IMP, say). */
+/* Pointers to an entry with no room for a jump over its 4 arm bytes (entries.rs) point at its entry stub. */
+extern void aot_enter(void), aot_enter_typed(void);
+
+/* The lifted function behind the entry stub at a: `lea r11, [rip + U]; mov r10, entry; jmp aot_enter`, or for a typed
+ * entry `lea r11, [rip + TE]; jmp aot_enter_typed`. */
+static int aot_stub_fn(u64 a, void (**fn)(cpu_t *, u32), u32 *entry) {
+    if (a < (u64)aot_stubs_lo || a >= (u64)aot_stubs_hi) return 0;
+    const u8 *p = (const u8 *)a;
+    i32 d1, d2;
+    if (p[0] != 0x4c || p[1] != 0x8d || p[2] != 0x1d) return 0;
+    memcpy(&d1, p + 3, 4);
+    const u8 *r11 = p + 7 + d1;
+    p += 7;
+    if (p[0] == 0xe9) {
+        memcpy(&d2, p + 1, 4);
+        if (p + 5 + d2 != (const u8 *)aot_enter_typed) return 0;
+        const struct { void (*fn)(cpu_t *, u32); u64 entry; } *te = (const void *)r11; /* head of a tentry */
+        *fn = te->fn;
+        *entry = (u32)te->entry;
+        return 1;
+    }
+    u32 e;
+    if (p[0] == 0x41 && p[1] == 0xba) memcpy(&e, p + 2, 4), p += 6;                      /* mov r10d, imm32 */
+    else if (p[0] == 0x49 && p[1] == 0xc7 && p[2] == 0xc2) memcpy(&e, p + 3, 4), p += 7; /* mov r10, imm32 */
+    else if (p[0] == 0x49 && p[1] == 0xba) memcpy(&e, p + 2, 4), p += 10;                /* mov r10, imm64 */
+    else return 0;
+    if (p[0] != 0xe9) return 0;
+    memcpy(&d2, p + 1, 4);
+    if (p + 5 + d2 != (const u8 *)aot_enter) return 0;
+    *fn = (void (*)(cpu_t *, u32))r11;
+    *entry = e;
+    return 1;
+}
+
+/* The lifted function addr stands for, if it is the arm address of a function of this image (an ObjC IMP, say) or the
+ * stub of one. */
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry) {
     u64 off = addr - IMG(0);
-    if (off < aot_code_lo || off >= aot_code_hi) return 0;
+    if (off < aot_code_lo || off >= aot_code_hi) return aot_stub_fn(addr, fn, entry);
     const aot_fent *e = aot_lookup(off);
     if (!e) return 0;
     *fn = e->fn;
@@ -1015,6 +1100,12 @@ void aot_icall(cpu_t *c, u64 target) {
         aot_err("m27aot[%s]: call through NULL, lr=arm+0x%llx\n", aot_name, (unsigned long long)(c->x[30] - IMG(0)));
         aot_die();
     }
+    void (*fn)(cpu_t *, u32);
+    u32 entry;
+    if (aot_stub_fn(target, &fn, &entry)) { /* a function of this image that has no room for a jump */
+        fn(c, entry);
+        return;
+    }
     if (aot_regarg_call(c, target)) return;
     int sw;
     csig_cache *cc = icsig_for(target, &sw);
@@ -1034,6 +1125,12 @@ void aot_icall_sret(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
     if ((off >= aot_code_lo && off < aot_code_hi) || target == 0) {
         aot_icall(c, target);
+        return;
+    }
+    void (*fn)(cpu_t *, u32);
+    u32 entry;
+    if (aot_stub_fn(target, &fn, &entry)) { /* a function of this image that has no room for a jump */
+        fn(c, entry);
         return;
     }
     if (aot_regarg_call(c, target)) return;

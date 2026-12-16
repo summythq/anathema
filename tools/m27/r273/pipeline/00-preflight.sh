@@ -9,7 +9,7 @@ if [ "$(uname -s)" = Linux ]; then
 	[ -f "$AOT_DIR/Cargo.toml" ] || die "m27aot not found at AOT_DIR=$AOT_DIR"
 	AM=$(media_bin) && log "anathema-media: $AM"
 	[ "$FROM" -gt 50 ] || for t in clang zstd make git; do command -v $t >/dev/null || die "missing tool: $t"; done
-	[ "$FROM" -gt 05 ] || [ -f "${SRC_ROOT:-$WORK/root27}/.done" ] || [ -n "${M27_DMG:-}" ] || die "set M27_DMG (26C5056a SharedSupport.dmg, or apple) or SRC_ROOT"
+	[ "$FROM" -gt 05 ] || [ -f "${SRC_ROOT:-$WORK/root27}/.done" ] || [ -n "${M27_DMG:-}" ] || die "set M27_DMG ($M27_BUILD SharedSupport.dmg, or apple) or SRC_ROOT"
 	[ "$FROM" -gt 10 ] || [ -n "$TAHOE" ] || [ -f "$WORK/tahoe/.done" ] || die "set TAHOE (25G342 installer, or apple)"
 	require_target_kdk
 	command -v qemu-system-x86_64 >/dev/null && command -v socat >/dev/null || die "missing qemu-system-x86_64 or socat (boot test, step 90)"
@@ -28,7 +28,7 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 [ "$(uname -m)" = arm64 ] || die "needs an Apple Silicon Mac"
 B=$(sw_vers -buildVersion)
-[ "$B" = 26C5056a ] || die "this Mac runs $B; the cache patch sites, the stand-in manifests and the m27aot inputs are for macOS 27.3 (26C5056a)"
+[ "$B" = "$M27_BUILD" ] || die "this Mac runs $B; the cache patch sites, the stand-in manifests and the m27aot inputs are for macOS 27.3 ($M27_BUILD)"
 [ -d /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld ] || die "Rosetta isn't installed (softwareupdate --install-rosetta)"
 for t in clang ld codesign lipo nm file python3 zstd cargo rustup aa hdiutil shasum rsync; do command -v $t >/dev/null || die "missing tool: $t"; done
 O=${OPENSSL_PREFIX:-$(brew --prefix openssl@3 2>/dev/null || true)}; [ -s "$O/lib/libcrypto.a" ] || die "OpenSSL libcrypto.a not found (brew install openssl@3, or set OPENSSL_PREFIX)"

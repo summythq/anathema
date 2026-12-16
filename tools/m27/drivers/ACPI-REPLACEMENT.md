@@ -43,7 +43,7 @@ Our own glue on top, roughly 4,000 to 6,000 lines:
 3. PCI root: subclass IOPCIHostBridge for `PNP0A03`/`PNP0A08`: config space (ECAM from MCFG, 0xCF8 fallback), bus
    range, memory and IO windows from _CRS.
 4. Interrupts: _PRT routing, system vector allocation, the CPU interrupt controller and one IOCPU per processor.
-5. Power: shutdown and reboot through the FADT. Sleep can wait.
+5. Power: shutdown and reboot through the FADT. Sleep (S3): see PLATFORM.md.
 
 Open question to settle first: who creates the MSI controller on x86 (IOPCIFamily has IOPCIMessagedInterruptController,
 AppleACPIPlatform does not import it by name).

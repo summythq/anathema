@@ -3,16 +3,16 @@ typedef void *(*pcreate_t)(void *, u64, unsigned);
 typedef void *(*mcreate_t)(void *, u64, u64, unsigned);
 typedef void (*v_t)(void);
 
-#define PMAP_CREATE_OPTIONS 0xffffff80003d6920ul
-#define VM_MAP_CREATE_OPTIONS 0xffffff8000342890ul
-#define COMMPAGE_POPULATE 0xffffff8000404550ul
-#define COMMPAGE_TEXT_POPULATE 0xffffff8000404fe0ul
+#define PMAP_CREATE_OPTIONS 0xffffff80003d6810ul
+#define VM_MAP_CREATE_OPTIONS 0xffffff8000342720ul
+#define COMMPAGE_POPULATE 0xffffff8000404440ul
+#define COMMPAGE_TEXT_POPULATE 0xffffff8000404ed0ul
 #define MAP32 0xffffff80010f7ec8ul
 #define MAP64 0xffffff80010f7ed0ul
 #define TEXT32 0xffffff80010f7ed8ul
 #define TEXT64 0xffffff80010f7ee0ul
 #define AREA 0x200000ul
-#define RANDOM 0xffffff800045f3f0ul
+#define RANDOM 0xffffff800045f2e0ul
 #define LOC32 0xffffff8001110658ul
 #define LOC64 0xffffff8001110650ul
 

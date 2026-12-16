@@ -2,7 +2,7 @@ use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{relocate_marker_cave, LOG_PA};
 
 /// framebuffer above 4 GiB (FB_BASE 0, e.g. a GOP framebuffer at 0xc70000000): the caves that draw are left out, the amfi
-/// constraint-match cave in the 27.3 xmark.bin (site 0xac4b4a, cave 0xc4d900) still relocates, unchanged
+/// constraint-match cave in the 27.3 xmark.bin (site 0xac4a1a, cave 0xc4d900) still relocates, unchanged
 #[test]
 fn marker_caves_without_framebuffer() {
     let mut draws = 0x1122_3344_5566_0300u64.to_le_bytes().to_vec();
@@ -20,7 +20,7 @@ fn marker_caves_without_framebuffer() {
         let clen = u16::from_le_bytes([b[o + 25], b[o + 26]]) as usize;
         let raw = &b[o + 27..o + 27 + clen];
         let r = relocate_marker_cave(raw, 0, 0, LOG_PA);
-        if site == 0xac_4b4a {
+        if site == 0xac_4a1a {
             assert_eq!(&r.expect("amfi cm cave must not need the framebuffer")[..], raw);
             found = true;
         }

@@ -17,7 +17,7 @@ unrelated. Source line numbers that panic/assert calls load into registers also 
 The window stops at the start of the function holding the address (the sweep starts at its symbol), so a patch at a
 function's first byte only gets the code after it.
 
-Needs clang and otool (Xcode command line tools). Used for the 27.2.1 (26B131) -> 27.3 (26C5056a) loader port: 48
+Needs clang and otool (Xcode command line tools). Used for the 27.2.1 (26B131) -> 27.3 loader port: 48
 of the 52 patch sites are the same within 40 instructions. The other four: two assert line numbers 34 and 40
 instructions away, the padding after a function, and the mach header (not code).
 """

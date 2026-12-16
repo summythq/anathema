@@ -20,11 +20,18 @@ fi
 : "${DEBM27:=\$HOME/m27}"                                   # its m27 dir (OVMF vars, install helper images)
 : "${NAME:=pipe273}"                                        # name of the images made on the QEMU host
 : "${KDK_DIR:=$WORK/kdk}"
-KDK273=$KDK_DIR/k_26C5056a/kdk_files/System/Library
+. "$P/builds.conf"                                          # M27_BUILD (system) and M27_KDK_BUILD (kernel, kexts)
+KDK273=$KDK_DIR/k_$M27_KDK_BUILD/kdk_files/System/Library
 export WORK AOT_DIR JOBS M27_USER TAHOE DEB DEBDIR NAME KDK_DIR INSTALL
 mkdir -p "$WORK"
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+# Autologin is for TEST builds only. Default 0: the installed system stops at the login window and the account password
+# (in $WORK/credentials/password) is typed there. M27_AUTOLOGIN=1 makes steps 50 and 80/81 build the autologin variant
+# (autoLoginUser + /etc/kcpassword, no lock screen after an auto-login): VM test machines and the USB installer test stick.
+: "${M27_AUTOLOGIN:=0}"
+case $M27_AUTOLOGIN in 0|1) ;; *) die "M27_AUTOLOGIN=$M27_AUTOLOGIN (0 or 1)";; esac
+export M27_AUTOLOGIN
 
 # A missing line in aot_targets.txt can also mean that 27.3 already has an Intel slice.
 bootlog_targets() {
@@ -56,8 +63,8 @@ sys.exit((magic, cpu, kind) != (0xfeedfacf, 0x01000007, 2))
 # Step 70 can also run directly, without run.sh's preflight.
 require_target_kdk() {
 	local kernel=$KDK273/Kernels/kernel
-	[ -f "$kernel" ] && [ -s "$kernel" ] || die "missing or empty kernel at $kernel (extract KDK 26C5056a)"
-	[ -d "$KDK273/Extensions" ] || die "missing extensions directory at $KDK273/Extensions (extract KDK 26C5056a)"
+	[ -f "$kernel" ] && [ -s "$kernel" ] || die "missing or empty kernel at $kernel (extract KDK $M27_KDK_BUILD)"
+	[ -d "$KDK273/Extensions" ] || die "missing extensions directory at $KDK273/Extensions (extract KDK $M27_KDK_BUILD)"
 }
 # media_bin: path of anathema-media (ANATHEMA_MEDIA, else the repo build, else PATH; built with cargo when missing)
 media_bin() {

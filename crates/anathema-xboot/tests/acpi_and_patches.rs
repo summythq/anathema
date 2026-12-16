@@ -397,10 +397,10 @@ fn kputc_cave_and_site_point_where_they_should() {
     assert_eq!(&cave[18..22], &[0xea, 0x7d, 0x43, 0x02]);
     assert_eq!(&cave[32..36], &[0xe4, 0x2d, 0x3b, 0x02]);
     assert_eq!(&cave[39..43], &[0x65, 0xf7, 0x40, 0x00]);
-    let site = kputc_site_patch(0xab_fbeb, 0xc4_d200);
-    assert_eq!(site, [0x48, 0x8d, 0x15, 0x0e, 0xd6, 0x18, 0x00]);
-    assert_eq!(rel(&site, 3, 0xab_fbeb), 0xc4_d200);
+    let site = kputc_site_patch(0xab_fabb, 0xc4_d200);
+    assert_eq!(site, [0x48, 0x8d, 0x15, 0x3e, 0xd7, 0x18, 0x00]);
+    assert_eq!(rel(&site, 3, 0xab_fabb), 0xc4_d200);
     // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
-    assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fbeb, 0xc4_d200, 0x105_c990));
+    assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fabb, 0xc4_d200, 0x105_c990));
     assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
 }

@@ -10,7 +10,8 @@
 # Needs: qemu-system-x86_64, OVMF (/usr/share/OVMF), socat, pnmtopng; the install helper images
 # $HELPER/stick_inst.img and $HELPER/ws_inst.img (default HELPER=~/m27).
 # OVMF_CODE / OVMF_VARS: the firmware pair if not Debian's (Arch: /usr/share/edk2/x64/OVMF_{CODE,VARS}.4m.fd);
-# CPU: the -cpu model (default host; EPYC-Rome,kvm=on on AMD), MEM (8G), VNC (display number, default 1 = port 5901).
+# CPU: the -cpu model (default host; EPYC-Rome,kvm=on on AMD), MEM (8G), VNC (display number, default 1 = port 5901),
+# SMP (processors, default 1; more than one also needs a stick built with M27_CPUS=0).
 set -euo pipefail
 MODE=$1; N=$2; SECS=${3:-900}
 cd "$(dirname "$0")"
@@ -22,7 +23,7 @@ OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}; OVMF_VARS=${OVMF_VARS:-
 TAG=$N-$MODE; MON=$PWD/$N.mon; T=$N.target.qcow2
 if pgrep -fa "^qemu-system-x86_64 " >/dev/null; then echo "another VM is running:"; pgrep -fa "^qemu-system-x86_64 "; exit 2; fi
 [ -f $N.vars.fd ] || cp "$OVMF_VARS" $N.vars.fd
-COMMON="-name m27pipe-$TAG -machine q35,accel=kvm -cpu ${CPU:-host} -m ${MEM:-8G} -smp 1 -vga std -display vnc=127.0.0.1:${VNC:-1}
+COMMON="-name m27pipe-$TAG -machine q35,accel=kvm -cpu ${CPU:-host} -m ${MEM:-8G} -smp ${SMP:-1} -vga std -display vnc=127.0.0.1:${VNC:-1}
  -monitor unix:$MON,server,nowait -serial file:$TAG.log -no-reboot
  -drive if=pflash,format=raw,readonly=on,file=$OVMF_CODE -drive if=pflash,format=raw,file=$N.vars.fd,snapshot=on
  -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=3 -device usb-mouse,bus=xhci.0,port=4 ${M27_QEMU_EXTRA:-}"
