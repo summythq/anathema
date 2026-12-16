@@ -106,6 +106,25 @@ fn write_then_read_back() {
     }
 }
 
+/// The allocator is linear, so nothing is written at or past `used_blocks`: `write-stick` relies on this to
+/// write only the used prefix of the container.
+#[test]
+fn nothing_is_written_past_used_blocks() {
+    let tree = sample();
+    let uuid = apfs_tree_write::parse_uuid("117AD55B-698C-4DC9-BD99-2B66D567A99E").unwrap();
+    let img = tmp("prefix.img");
+    let o = Opts { size: Some(256 << 20), vol_uuid: uuid, nx_uuid: [7; 16], volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: false };
+    let r = apfs_tree_write::write(&tree, &img, &o).unwrap();
+    assert_eq!(r.part_offset, 0);
+    assert_eq!(r.container_blocks, (256 << 20) / 4096);
+    assert!(r.used_blocks < r.container_blocks, "{} of {}", r.used_blocks, r.container_blocks);
+    let raw = std::fs::read(&img).unwrap();
+    assert_eq!(raw.len() as u64, r.container_blocks * 4096);
+    let used = (r.used_blocks * 4096) as usize;
+    assert!(raw[used..].iter().all(|&b| b == 0), "data past the used prefix");
+    assert!(raw[..used].iter().any(|&b| b != 0));
+}
+
 #[test]
 fn preboot_volume_is_a_second_empty_volume() {
     let tree = sample();

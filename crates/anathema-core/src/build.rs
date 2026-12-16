@@ -193,6 +193,8 @@ pub fn run(a: &Args) -> Result<()> {
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
     steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto"), || {
+        // a stale value must never describe a new image
+        let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
         let (t, stats) = apfs_tree::load(&tree, &m)?;
         ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
@@ -216,6 +218,11 @@ pub fn run(a: &Args) -> Result<()> {
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;
         std::fs::rename(&part, &apfs)?;
+        // the writer allocates linearly: everything from here to the end of the container is free space
+        let used = ctx.out.join("apfs.used");
+        let used_part = ctx.out.join("apfs.used.part");
+        std::fs::write(&used_part, format!("{}\n", r.used_blocks * 4096 + r.part_offset))?;
+        std::fs::rename(&used_part, &used)?;
         std::fs::write(&uuid_file, apfs_tree_write::fmt_uuid(&vol_uuid).to_uppercase())?;
         ev::log(format!("{} files, {:.1} GB, container {} GiB", r.files, r.data_bytes as f64 / 1e9, size >> 30));
         Ok(())
