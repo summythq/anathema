@@ -1,0 +1,39 @@
+import AppKit
+import AnathemaUI
+
+/// --mock and --mock-update=none|available|fail|installing|installed|failed|undo. Mock mode never touches the network.
+/// --snapshots DIR (with --mock) writes every screen as a PNG and quits.
+struct LaunchOptions {
+    var mock: MockUpdateVariant?
+    var snapshotDir: String?
+
+    init(_ arguments: [String]) {
+        if arguments.contains("--mock") { mock = .available }
+        for a in arguments where a.hasPrefix("--mock-update=") {
+            mock = MockUpdateVariant(rawValue: String(a.dropFirst("--mock-update=".count))) ?? .available
+        }
+        if let i = arguments.firstIndex(of: "--snapshots"), i + 1 < arguments.count { snapshotDir = arguments[i + 1] }
+    }
+}
+
+let options = LaunchOptions(CommandLine.arguments)
+
+// CoreText through the shared UI library: the brand fonts ship inside the app and SwiftUI cannot register font files.
+AppFonts.register()
+
+if let dir = options.snapshotDir {
+    guard options.mock != nil else {
+        FileHandle.standardError.write(Data("--snapshots only works together with --mock\n".utf8))
+        exit(2)
+    }
+    Task { @MainActor in
+        // AppKit: ImageRenderer needs an application object to exist before it can draw.
+        _ = NSApplication.shared
+        await Snapshots.renderAll(to: dir)
+        exit(0)
+    }
+    RunLoop.main.run()
+} else {
+    AppContext.model = CompanionBuild.make(mock: options.mock)
+    CompanionApp.main()
+}

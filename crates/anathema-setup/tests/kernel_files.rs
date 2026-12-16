@@ -35,7 +35,7 @@ fn stamp_mismatch_forces_rebuild() {
     let cache = temp("stale");
     seed_cache(&cache, "an older setup");
     let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-    assert_eq!(err, "fetch called for 26C5056a");
+    assert_eq!(err, "fetch called for 26C60");
 }
 
 #[test]
@@ -206,7 +206,7 @@ mod review_fixes {
         let cache = temp("otherpin");
         mark(&cache.join(KDK_27.build), "an older sha256");
         let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]
@@ -230,7 +230,7 @@ mod review_fixes {
                 std::fs::write(&kernel, data).unwrap();
             }
             let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-            assert_eq!(err, "fetch called for 26C5056a");
+            assert_eq!(err, "fetch called for 26C60");
             assert_eq!(std::fs::read(&kernel).ok().as_deref(), contents);
             assert!(tree.join(PIN_FILE).exists());
         }
@@ -291,7 +291,7 @@ mod review_fixes {
         let mut lines = Vec::new();
         // 4000 bytes short without the leftovers' space: with it the run gets as far as the download
         let err = prepare_with(&cache, need - 4000, &mut refusing_fetch(), &mut |_, _| {}, &mut |l| lines.push(l)).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a", "{lines:?}");
+        assert_eq!(err, "fetch called for 26C60", "{lines:?}");
         assert!(!stale.exists() && !cache.join("repair-empty").exists());
         assert!(cache.join("repair-notes.txt").is_file() && cache.join("my-repair-x").is_dir());
         assert_eq!(std::fs::read(&kernel).unwrap(), b"old bytes", "the previous tree is untouched");
@@ -316,7 +316,7 @@ mod review_fixes {
         let other_run = open();
         other_run.lock_shared().unwrap();
         let run = || prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(run(), "fetch called for 26C5056a", "two runs at once still both work");
+        assert_eq!(run(), "fetch called for 26C60", "two runs at once still both work");
         assert_eq!(std::fs::read(live.join("kext")).unwrap(), b"in use");
         drop(other_run);
         run();
@@ -345,7 +345,7 @@ mod review_fixes {
         assert!(need < 2_200_000_000, "{need}");
         // the reviewer's case: 2.4 GB free goes on to the download instead of refusing
         let err = prepare_with(&cache, 2_400_000_000, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]

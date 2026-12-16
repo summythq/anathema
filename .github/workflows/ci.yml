@@ -36,6 +36,40 @@ jobs:
           path: |
             target/x86_64-unknown-uefi/release/anathema-xboot.efi
 
+  swift:
+    name: Companion app and macOS installer (Swift)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: swift --version
+      - name: AnathemaKit and the installer
+        working-directory: installers/macos
+        run: swift test
+      - name: Anathema.app
+        working-directory: apps/companion
+        run: swift test
+
+  m27aot:
+    # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
+    name: m27aot (${{ matrix.features }})
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, cranelift]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: tools/m27/aot
+          key: ${{ matrix.features }}
+      - name: cargo test
+        working-directory: tools/m27/aot
+        run: cargo test --release ${{ matrix.features == 'cranelift' && '--features cranelift' || '' }}
+
   test:
     name: Host tests (${{ matrix.os }})
     strategy:
@@ -51,6 +85,9 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked -p anathema-bootlog
+      - name: Updater (signed ESP updates)
+        if: runner.os != 'Windows'
+        run: cargo test --locked -p anathema-update
       - name: Check diagnostic image and interrupted saves
         if: runner.os == 'Linux'
         run: |
@@ -110,6 +147,9 @@ jobs:
       - run: cargo test -p anathema-kc
       - run: cargo test -p anathema-xboot
       - run: cargo test -p anathema-test
+      # reverse rosetta daemon: unix only (it runs on the guest)
+      - run: cargo test -p anathema-translate
+        if: runner.os != 'Windows'
       - run: cargo test -p anathema-setup --lib --test kernel_files
       - run: cargo check -p anathema-setup --bin anathema-setup --bin anathema-esp
 

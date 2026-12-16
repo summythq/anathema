@@ -119,6 +119,8 @@ pub struct Macho {
     pub indirect: Vec<u32>,
     pub undef_names: Vec<String>,
     pub exports_trie: Option<(u32, u32)>,
+    /// LC_ENCRYPTION_INFO_64 with a non-zero cryptid (an App Store binary that is still encrypted)
+    pub encrypted: bool,
     pub base: u64,
 }
 
@@ -154,6 +156,7 @@ impl Macho {
             indirect: vec![],
             undef_names: vec![],
             exports_trie: None,
+            encrypted: false,
             base: 0,
         };
         let mut off = 32usize;
@@ -200,6 +203,8 @@ impl Macho {
                     m.segs.push(s);
                 }
                 LC_MAIN => m.entryoff = Some(rd64(&raw, 8)),
+                // LC_ENCRYPTION_INFO_64: cryptoff, cryptsize, cryptid
+                0x2c => m.encrypted = rd32(&raw, 16) != 0,
                 LC_DYLD_CHAINED_FIXUPS => chained = Some((rd32(&raw, 8), rd32(&raw, 12))),
                 LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
                     let pair = |k: usize| (rd32(&raw, 8 + 8 * k), rd32(&raw, 12 + 8 * k));

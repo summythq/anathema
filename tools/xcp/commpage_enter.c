@@ -3,15 +3,15 @@ typedef void *P;
 
 #define STORE 0x1122334455667788ul
 #define KMAP_SLOT 0xffffff8001184c98ul
-#define MAKE_ENTRY 0xffffff80003645f0ul
-#define ENTER_MEM 0xffffff80003451a0ul
-#define VM_PROTECT 0xffffff80003a4cf0ul
+#define MAKE_ENTRY 0xffffff80003644a0ul
+#define ENTER_MEM 0xffffff8000345030ul
+#define VM_PROTECT 0xffffff80003a4c00ul
 #define ALIAS_SLOT 0xffffff8000ff9288ul
 #define TEXT64_LOC 0xffffff8001110650ul
 #define TEXT32_LOC 0xffffff8001110658ul
 #define FIXED_BEYOND_MAX 0x2000000001ul
 #define JIT 0x4000000000ul
-#define VM_MAP_EXEC_RESUME 0xffffff8000352026ul
+#define VM_MAP_EXEC_RESUME 0xffffff8000351e86ul
 
 typedef int (*entry_t)(P, u64 *, u64, int, P *, P);
 typedef int (*prot_t)(P, u64, u64, int, int);
@@ -47,7 +47,7 @@ void anx_enter(P map, P task, int is64)
 	int k1 = e(map, &d, 4096, 0, FIXED_BEYOND_MAX, h[i], 0, 0, 1, 1, 0, 0, 0);
 	int k2 = e(map, &t, 4096, 0, FIXED_BEYOND_MAX | JIT, h[i + 2], 0, 0, 5, 5, 0, 0, 0);
 	static const char fmt[] __attribute__((section(".text"))) = "anx enter %d: %d %d %p %p\n";
-	((int (*)(const char *, ...))0xffffff8000299770ul)(fmt, is64, k1, k2, h[i], h[i + 2]);
+	((int (*)(const char *, ...))0xffffff8000299620ul)(fmt, is64, k1, k2, h[i], h[i + 2]);
 }
 
 __asm__(
@@ -61,7 +61,7 @@ __asm__(
 	"pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
 	"push %rbp\n mov %rsp,%rbp\n push %r15\n"
 	"jmp *1f(%rip)\n"
-	"1: .quad 0xffffff8000352026\n"
+	"1: .quad 0xffffff8000351e86\n"
 	".text\n");
 __asm__(
 	".section .anxcave2,\"ax\"\n"
@@ -92,5 +92,5 @@ __asm__(
 	"cmp %rax,%r10\n"
 	"cmovb %rax,%r10\n"
 	"2: jmp *3f(%rip)\n"
-	"3: .quad 0xffffff8000344555\n"
+	"3: .quad 0xffffff80003443e5\n"
 	".text\n");

@@ -23,6 +23,10 @@ done
 [ $go = 1 ] || die "no step $FROM in: $STEPS"
 C=$WORK/credentials
 echo
-echo "macOS 27.3 login (autologin is on; keep these, the installed system uses them):"
+if [ "$M27_AUTOLOGIN" = 1 ]; then
+	echo "macOS 27.3 login (AUTOLOGIN is on: this is a test build and logs in by itself; keep these, the installed system uses them):"
+else
+	echo "macOS 27.3 login (autologin is off: the system stops at the login window, type this password there; keep these):"
+fi
 echo "  account:  $(cat "$C/user")"
 echo "  password: $(cat "$C/password")    (also in $C/password, readable only by you)"

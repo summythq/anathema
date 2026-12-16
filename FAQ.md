@@ -12,7 +12,7 @@ Short answers for people who just found the project. For the technical details, 
 
 ### What is Anathema?
 
-Anathema is a research project for x86_64 PCs. Its UEFI loader starts Apple's Intel kernel without OpenCore or Clover. The project builds a matching kext collection and userspace from macOS 27.3 (26C5056a).
+Anathema is a research project for x86_64 PCs. Its UEFI loader starts Apple's Intel kernel without OpenCore or Clover. The project builds a matching kext collection and userspace from macOS 27.3 (26C62).
 
 ### What boots today?
 
@@ -40,7 +40,7 @@ The old experiment translated an arm64 **kernel** at runtime. Its crates remain 
 
 ### Will Apple Software Update work?
 
-Treat the image as pinned to 26C5056a. Replacing patched files or the shared cache can break the next boot.
+Treat the image as pinned to 26C62. Replacing patched files or the shared cache can break the next boot.
 
 ### Is it related to Stela?
 

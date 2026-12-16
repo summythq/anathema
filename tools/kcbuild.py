@@ -352,6 +352,16 @@ def main():
             if sc["seg"] == "__LINKEDIT":
                 continue
             struct.pack_into("<Q", hdr, sc["lc"] + 32, sc["addr"] + load)
+        # the symbol table lived in the __LINKEDIT just dropped. XNU's panic backtrace (panic_print_macho_symbol_name)
+        # still follows LC_SYMTAB from this header to linkedit.vmaddr + stroff - fileoff, i.e. past the image, and
+        # faulted in its %s: every panic with a kext frame nested until the machine reset. Empty, it prints
+        # "<kext> + <offset>" instead.
+        off = 32
+        for _ in range(m.ncmds):
+            c, s = struct.unpack_from("<II", hdr, off)
+            if c == 2:
+                struct.pack_into("<IIII", hdr, off + 8, 0, 0, 0, 0)
+            off += s
         fl = struct.unpack_from("<I", hdr, 24)[0]
         struct.pack_into("<I", hdr, 24, fl | MH_DYLIB_IN_CACHE)
         kv = m.find_sym("_kmod_info")

@@ -3,9 +3,11 @@
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 say() { echo "anathema-bootfix: $*" > /dev/console; }
 
-# 1. Never come up locked. loginwindow notes a locked screen in this key and locks the auto-login session of every
-#    later boot ("loginUserIsAutoLoginUser ... screenWasLocked").
+# 1. Test builds with autologin only: never come up locked. loginwindow notes a locked screen in this key and locks
+#    the auto-login session of every later boot ("loginUserIsAutoLoginUser ... screenWasLocked"). A machine without an
+#    auto-login user (every shipped build) is left alone: its lock screen and login window stay as Apple has them.
 P=/Library/Preferences/com.apple.loginwindow
+defaults read $P autoLoginUser >/dev/null 2>&1 &&
 [ "$(defaults read $P autoLoginUserScreenLocked 2>/dev/null)" = 1 ] && {
 	defaults write $P autoLoginUserScreenLocked -bool false; say "cleared autoLoginUserScreenLocked"; }
 

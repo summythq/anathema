@@ -158,6 +158,15 @@ const CSIGS: &[(&str, &str)] = &[
     ("TCCAccessResetForBundleIdWithAuditToken", "C^v^vK"),
     ("TCCCreateDesignatedRequirementIdentityFromAuditTokenForService", "^vK^v^v^v"),
     ("tcc_credential_create_for_process_with_audit_token", "^vK"),
+    // from the bundle branch (aiyan's 9d77d5b3, 80723061, 3617d1d1), names main had no entry for; where both had one,
+    // main's is kept (main #119 checked the token position in both caches).
+    // SkyLight (WindowManager, ControlCenter): the transaction setters take their matrix or rect by value, a memory-class
+    // copy on the x86_64 stack but a pointer (CGAffineTransform, CATransform3D) or d0..d3 (CGRect) on arm64.
+    ("SLSTransactionSetWindowTransform", "v^viiiA"), ("SLSTransactionSetSpaceTransform", "v^vqiA"),
+    ("SLSTransactionSetWindowTransform3D", "v^viT"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^viiR"),
+    // found by find_byvalue.py: x0/x1 point at the two tokens on arm64; launchd calls the proc_* pair
+    ("proc_signal_delegate", "iKKi"), ("proc_terminate_delegate", "iKK^v"), ("CAColorMatrixConcat", "MMM"),
+    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "C^v^vK"), ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
@@ -262,6 +271,7 @@ fn base(name: &str) -> &str {
     n.split('$').next().unwrap_or(n)
 }
 
+#[derive(Debug)]
 pub enum Kind {
     Generic,
     VaList(usize, &'static str),
@@ -657,10 +667,15 @@ pub fn emit_hinted(hinted: &[(usize, String, Extra)]) -> String {
         if let Some(k) = x.va_list {
             let _ = write!(c, "aot_va va = {{ 48, 304, (void *)c->x[{k}], 0 }}; if (!aot_is_entry((u64)t_{i})) c->x[{k}] = (u64)&va; ");
         }
+        // a constructor or destructor still returns `this` on arm64 (Kind::ReturnsThis), sret hint or not
+        let this = crate::itanium::returns_this(name);
+        if this {
+            let _ = write!(c, "u64 self = c->x[0]; ");
+        }
         if x.sret {
             let _ = write!(c, "if (!aot_is_entry((u64)t_{i})) {{ for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; }} ");
         }
-        let _ = writeln!(c, "aot_call_generic(c, (u64)t_{i}); }}");
+        let _ = writeln!(c, "aot_call_generic(c, (u64)t_{i});{} }}", if this { " if (!CEXC(c)) c->x[0] = self;" } else { "" });
     }
     c
 }
@@ -677,12 +692,7 @@ fn c_str(s: &str) -> String {
 /// The C text of the runtime signature table for indirect calls (aot_icall looks the callee up by
 /// its dladdr symbol name): every name `csig()` knows, sorted in strcmp byte order.
 fn icsig_table() -> String {
-    let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
-        if let Some(e) = csig(n) {
-            m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
-        }
-    }
+    let m = icsig_entries();
     let mut names = String::from("const char *const aot_icsig_names[] = {\n");
     let mut ccs = String::from("csig_cache aot_icsig_cc[] = {\n");
     for (n, e) in &m {
@@ -692,6 +702,17 @@ fn icsig_table() -> String {
     names.push_str("};\n");
     ccs.push_str("};\n");
     format!("{names}{ccs}const unsigned aot_nicsig = {};\n", m.len())
+}
+
+/// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source).
+pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
+    let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
+    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
+        if let Some(e) = csig(n) {
+            m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
+        }
+    }
+    m.into_iter().collect()
 }
 
 /// Emit (asm, c) for the given (index, symbol) imports.
@@ -1012,6 +1033,19 @@ mod sret_tests {
         assert!(!may_sret("___cxa_throw"));
         assert!(may_sret("_TSUTransformMakeFree"));
     }
+    #[test]
+    fn hinted_constructor_keeps_this() {
+        // a constructor whose call site looks like it returns a struct in memory: x0 is `this` before the shift and is
+        // put back after the call, as the ReturnsThis bridge does
+        let ctor = "__ZNSt3__16localeC1Ev";
+        let c = emit_hinted(&[(0, ctor.into(), Extra { sret: true, va_list: None })]);
+        let (save, shift, call, restore) = ("u64 self = c->x[0];", "c->x[0] = c->x[8];", "aot_call_generic(c, (u64)t_0);", "if (!CEXC(c)) c->x[0] = self;");
+        let at = |s: &str| c.find(s).unwrap_or_else(|| panic!("no {s:?} in {c}"));
+        assert!(at(save) < at(shift) && at(shift) < at(call) && at(call) < at(restore), "{c}");
+        // other hinted calls are unchanged
+        let c = emit_hinted(&[(0, "_TSUTransformMakeFree".into(), Extra { sret: true, va_list: None })]);
+        assert!(!c.contains("self"), "{c}");
+    }
 }
 
 #[cfg(test)]
@@ -1061,3 +1095,25 @@ mod va_tests {
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
 }
+
+#[cfg(test)]
+mod bundle_csig_tests {
+    use super::*;
+    /// the entries taken over from the bundle branch resolve to typed calls with their by-value aggregates
+    #[test]
+    fn bundle_entries_resolve() {
+        let k = "{audit_token_t=[8I]}";
+        for (n, pre) in [("SLSTransactionSetWindowTransform", "v^viii{CGAffineTransform="), ("SLSTransactionSetSpaceTransform", "v^vqi{CGAffineTransform="),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi{CATransform3D="), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(pre), "{n}: {:?}", csig(n));
+        }
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
+        assert_eq!(csig("CPCopyBundleIdentifierAndTeamFromAuditToken").unwrap(), format!("C^v^v{k}"));
+        assert_eq!(csig("TCCCreateIndirectObjectIdentityFromAuditToken").unwrap(), format!("^v{k}"));
+        // main's entries win where both branches had one: the token first for the sandbox checks
+        assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
+    }
+}
+

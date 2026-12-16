@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 /// Debugging: `AOT_PROBE=pc,pc,...` (arm addresses, hex) at recompile time makes the lifted code dump
 /// the registers and the frame (`aot_probe`) to stderr before each of those instructions.
-fn probe_pcs() -> &'static std::collections::HashSet<u64> {
+pub(crate) fn probe_pcs() -> &'static std::collections::HashSet<u64> {
     static P: std::sync::OnceLock<std::collections::HashSet<u64>> = std::sync::OnceLock::new();
     P.get_or_init(|| {
         std::env::var("AOT_PROBE")
@@ -35,7 +35,7 @@ pub struct Lifter<'a> {
     /// entries with no room for a jump, and the addresses of them that code computes (entries.rs)
     pub noroom: BTreeSet<u64>,
     pub refs: crate::entries::CodeRefs,
-    live: std::collections::HashSet<u64>,
+    pub(crate) live: std::collections::HashSet<u64>,
     /// the unit being lifted keeps NZCV live across unit boundaries (in c->nzcv)
     fl: bool,
 }
@@ -240,7 +240,7 @@ fn plain_loads_only(p: &Program, u: usize, pc: u64, rd: u8) -> bool {
 
 /// `movk xd, #imm16` at `pc` in unit `u` finishing a comm page address that `orr xd, xzr, #0xfffff0000` just began (the
 /// only way clang builds one): the x86_64 address of that field instead.
-fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -> Option<String> {
+pub(crate) fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -> Option<String> {
     let prev = pc.checked_sub(4)?;
     let &(_, Insn::LogImm { sf: true, op: LogOp::Orr, rd: prd, rn: ZR, imm }) = p.insns.get(&prev)? else { return None };
     if prd != rd || imm != COMMPAGE_ARM_BASE || p.unit_of.get(&prev) != Some(&u) || p.units[u].labels.contains(&pc) {
@@ -265,6 +265,12 @@ impl<'a> Lifter<'a> {
 
     /// The C value of an address `adr`/`add` computes at `pc`, when entries.rs decided it: the stub of an entry that has
     /// no room for a jump, or the plain arm address of a sum on top of one.
+    /// What code_ref decided at `pc`: the arm address, and whether it is an entry without room (its stub stands for it).
+    pub(crate) fn code_target(&self, pc: u64) -> Option<(u64, bool)> {
+        let t = *self.refs.sites.get(&pc)?;
+        Some((t, self.noroom.contains(&t)))
+    }
+
     fn code_ref(&self, pc: u64) -> Option<String> {
         let t = *self.refs.sites.get(&pc)?;
         Some(if self.noroom.contains(&t) { format!("(u64)S_{t:x}") } else { self.img(t) })
@@ -392,7 +398,7 @@ impl<'a> Lifter<'a> {
     /// targets, following fallthrough and direct branches. An unresolved indirect jump in a
     /// unit with BTI landing pads can only reach those pads; without pads it may reach any
     /// label or adr target.
-    fn live_addrs(&self, u: &Unit) -> std::collections::HashSet<u64> {
+    pub(crate) fn live_addrs(&self, u: &Unit) -> std::collections::HashSet<u64> {
         let ins_at = |x: &u64| self.p.insns.get(x);
         let mut work: Vec<u64> = u.entries.clone();
         // landing pads are reached from the checks after calls (eh_check)
@@ -438,7 +444,7 @@ impl<'a> Lifter<'a> {
         live
     }
 
-    fn unsup(&mut self, pc: u64, word: u32, what: &str) -> String {
+    pub(crate) fn unsup(&mut self, pc: u64, word: u32, what: &str) -> String {
         if self.live.contains(&pc) {
             *self.unsup.entry(what.to_string()).or_default() += 1;
         } else {
@@ -454,7 +460,7 @@ impl<'a> Lifter<'a> {
     /// value). arm64 passes that address in x8, x86_64 as a hidden first argument. The mangled
     /// name does not say, so look at the caller: x8 set to a stack or saved-register address in
     /// the same block and not read again before the call means the callee is its only user.
-    fn sret_call(&self, u: usize, pc: u64, i: usize) -> bool {
+    pub(crate) fn sret_call(&self, u: usize, pc: u64, i: usize) -> bool {
         let name = &self.m.imports[i].name;
         // C++ imports, and plain C imports that go through the generic bridge: C functions that
         // return a struct > 16 bytes also take the result address in x8 (first case:
@@ -513,7 +519,7 @@ impl<'a> Lifter<'a> {
 
     /// An unresolved `blr` right after `add x8, sp/fp, #imm` (x8 not otherwise read): the callee
     /// probably returns a struct through x8. The runtime decides per target (aot_icall_sret).
-    fn sret_indirect(&self, u: usize, pc: u64) -> bool {
+    pub(crate) fn sret_indirect(&self, u: usize, pc: u64) -> bool {
         let labels = &self.p.units[u].labels;
         let mut a = pc;
         for _ in 0..24 {
@@ -547,6 +553,11 @@ impl<'a> Lifter<'a> {
     /// The bridge for the call at `pc` when its import is one the generic bridge would handle and the call site shows that
     /// this is not enough.
     fn hinted_call(&mut self, u: usize, pc: u64, i: usize) -> Option<String> {
+        self.hinted_bridge(u, pc, i).map(|b| format!("{b}(c);"))
+    }
+
+    /// The name of that bridge (both backends).
+    pub(crate) fn hinted_bridge(&mut self, u: usize, pc: u64, i: usize) -> Option<String> {
         let name = &self.m.imports[i].name;
         let h = self.hints.get(&pc).copied().unwrap_or_default();
         let plain = matches!(crate::bridge::classify(name), crate::bridge::Kind::Generic);
@@ -559,7 +570,7 @@ impl<'a> Lifter<'a> {
         }
         self.used_imports.insert(i);
         self.hinted.insert((i, x));
-        Some(format!("{}(c);", x.bridge(i)))
+        Some(x.bridge(i))
     }
 
     fn import_call(&mut self, i: usize) -> String {
@@ -1869,6 +1880,7 @@ mod eh_tests {
             indirect: vec![],
             undef_names: vec![],
             exports_trie: None,
+            encrypted: false,
             base: BASE,
         }
     }

@@ -10,6 +10,16 @@ name = "m27aot"
 path = "src/main.rs"
 
 [dependencies]
+# the experimental Cranelift backend (--backend cranelift); Apache-2.0 WITH LLVM-exception
+cranelift-codegen = { version = "0.138", optional = true, default-features = false, features = ["std", "x86"] }
+cranelift-frontend = { version = "0.138", optional = true }
+cranelift-module = { version = "0.138", optional = true }
+cranelift-object = { version = "0.138", optional = true }
+# the glue object without an assembler (src/glue.rs); the version cranelift-object uses
+object = { version = "0.40", optional = true, default-features = false, features = ["std", "write"] }
+
+[features]
+cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-module", "dep:cranelift-object", "dep:object"]
 
 [profile.release]
 debug = 1

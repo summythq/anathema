@@ -3,7 +3,7 @@
 # no Apple tools: GNU md5sum/stat-free, mkfs.vfat + mtools for the image (no root, no loop mount, as usb/make_stick.sh).
 #   usage: 70-stick-portable.sh                  build everything
 #          70-stick-portable.sh --set-uuid [UUID]  after step 80: set boot-uuid in the finished stick image
-#   inputs : KDK 26C5056a under $KDK_DIR (a path; where they come from is not this script's business),
+#   inputs : KDK M27_KDK_BUILD (builds.conf) under $KDK_DIR (a path; where they come from is not this script's business),
 #            our kexts (AnathemaACPIPlatform, AnathemaAccel, AnathemaUSBMap): built from source on macOS with Xcode.
 #            Off a Mac the default is Mac-built copies: ACPI_KEXT=, USBMAP_KEXT= (.kext dirs) and ACCEL_KEXT= (the
 #            .kext dir or a .tar.gz from kext/AnathemaAccel/package_prebuilt.sh; default
@@ -13,6 +13,7 @@
 #            the loader: LOADER_EFI=path or $WORK/prebuilt/BOOTX64.EFI, else built with cargo (needs the
 #            x86_64-unknown-uefi rust target),
 #            $WORK/target_uuid if it exists (else a placeholder: the stick is not bootable until --set-uuid)
+#   env    : M27_CPUS=0 leaves cpus=1 out of the boot-args (every processor starts)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 # Needs: python3 mkfs.vfat mmd mcopy mdir md5sum (+ cargo when no prebuilt loader). DEB=local: DEBDIR is a local path.
 set -euo pipefail
@@ -152,7 +153,7 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 # ---- 2. kext overrides (copyClientEntitlement import renamed)
 log "kext overrides"
 rm -rf "$S/ext_ovr"
-python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" >/dev/null
+python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" IOGraphicsFamily AppleGPUWrangler AppleGraphicsDeviceControl IOAcceleratorFamily2 CoreAnalyticsFamily IONetworkingFamily IOAudioFamily >/dev/null
 python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
 # ---- 3. AnathemaAccel: the prebuilt kext goes into $S/ext_ana (checked: Info.plist, a Mach-O kext binary, our bundle id)
@@ -225,6 +226,67 @@ if [ "${M27_NET_AXEN:-0}" = 1 ]; then
   [ "${M27_NET:-0}" = 1 ] || die "M27_NET_AXEN needs M27_NET=1 (AnathemaAXEN sits on IONetworkingFamily)"
   log "AnathemaAXEN ($KEXT_BUILD build)"; kext_build AnathemaAXEN
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.axen"
+fi
+# M27_NET_IGC=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated I226-V, no real card yet): AnathemaIGC,
+# a port of OpenBSD's igc(4) for the Intel I225/I226 2.5 gigabit controllers, built here with kextld
+if [ "${M27_NET_IGC:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_IGC needs M27_NET=1 (AnathemaIGC sits on IONetworkingFamily)"
+  log "AnathemaIGC ($KEXT_BUILD build)"; kext_build AnathemaIGC
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.igc"
+fi
+# M27_NET_RE=1 (experimental, needs M27_NET=1; tested on QEMU's rtl8168 model, an RTL8168F): AnathemaRE, our port of
+# OpenBSD's re(4) for Realtek RTL8111/8168 (and the RTL8169/810x parts re(4) drives), built here with kextld. It takes
+# the place of the GPLv2 RealtekRTL8111 (70-stick.sh M27_NET_3P), which this step never adds; if a collection ever has
+# both, AnathemaRE's IOProbeScore of 10000 wins the match.
+if [ "${M27_NET_RE:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_RE needs M27_NET=1 (AnathemaRE sits on IONetworkingFamily)"
+  log "AnathemaRE ($KEXT_BUILD build)"; kext_build AnathemaRE
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.re"
+fi
+# M27_NET_RGE=1 (experimental, needs M27_NET=1; tested only on QEMU's rtl8125 model): AnathemaRGE, a port of OpenBSD's
+# rge(4) for the Realtek RTL8125A/B/D. Realtek's MAC and PHY microcode is compiled in: kext/AnathemaRGE/fetch_firmware.py
+# downloads OpenBSD's rgemcode.h at a pinned revision (hash checked; RGE_MCODE=path for a local copy) when the kext is
+# built, and Realtek's notice is copied next to the stick. The RTL8125CP is left to Apple's AppleEthernetRL, which
+# M27_NET=1 already carries.
+if [ "${M27_NET_RGE:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_RGE=1 needs M27_NET=1 (AnathemaRGE sits on IONetworkingFamily)"
+  log "AnathemaRGE ($KEXT_BUILD build)"; kext_build AnathemaRGE
+  cp "$S/AnathemaRGE_src/rge-license" "$S/LICENCE.rge_firmware"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.rge"
+fi
+# M27_NET_IX=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated X550/X540/82599, no real card yet): AnathemaIX,
+# a port of OpenBSD's ix(4) for the Intel 82599/X520, X540 and X550 10 gigabit controllers, built here with kextld
+if [ "${M27_NET_IX:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_IX needs M27_NET=1 (AnathemaIX sits on IONetworkingFamily)"
+  log "AnathemaIX ($KEXT_BUILD build)"; kext_build AnathemaIX
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.ix"
+fi
+# M27_NET_ALC=1 (experimental, needs M27_NET=1; tested on QEMU's ar8171 model, an AR8171 that can also pose as an
+# AR8161 or Killer E2200/E2400/E2500): AnathemaALC, our port of FreeBSD's alc(4) for the Qualcomm Atheros AR816x/AR817x
+# and the Killer E2200/E2400/E2500, built here with kextld. It takes the place of the GPLv2 AtherosE2200Ethernet
+# (70-stick.sh M27_NET_3P), which this step never adds.
+if [ "${M27_NET_ALC:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_ALC needs M27_NET=1 (AnathemaALC sits on IONetworkingFamily)"
+  log "AnathemaALC ($KEXT_BUILD build)"; kext_build AnathemaALC
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.alc"
+fi
+# AnathemaBGE, our port of OpenBSD's bge(4) for the Broadcom BCM57765 family, built here with kextld. On every M27_NET=1
+# stick, in place of Apple's AppleBCM5701Ethernet: that one needs an IOMapper (VT-d), which this platform does not
+# have, and cannot start without it ("MyAllocIOBuffer - failed to get physical address"). M27_NET_BGE=0 puts Apple's
+# back, for testing it. Tested only on QEMU's bcm57766 model.
+if [ "${M27_NET_BGE:-${M27_NET:-0}}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_BGE needs M27_NET=1 (AnathemaBGE sits on IONetworkingFamily)"
+  log "AnathemaBGE ($KEXT_BUILD build)"; kext_build AnathemaBGE
+  NET_ROOTS="${NET_ROOTS/ com.apple.iokit.AppleBCM5701Ethernet/} net.summyt.anathema.bge"
+fi
+# AnathemaAQ, an Aquantia Atlantic driver (AQC100-112, and the AQ2 AQC113 family) ported from OpenBSD's aq(4), built here
+# with kextld. On every M27_NET=1 stick, in place of Apple's AppleEthernetAquantiaAqtion: that one needs an IOMapper
+# (VT-d), which this platform does not have, and corrupts traffic without it (see the kext's README). M27_NET_AQ=0
+# puts Apple's back, for testing it. Tested only on QEMU's model.
+if [ "${M27_NET_AQ:-${M27_NET:-0}}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_AQ needs M27_NET=1 (AnathemaAQ sits on IONetworkingFamily)"
+  log "AnathemaAQ ($KEXT_BUILD build)"; kext_build AnathemaAQ
+  NET_ROOTS="${NET_ROOTS/ com.apple.driver.AppleEthernetAquantiaAqtion/} net.summyt.anathema.aq"
 fi
 
 # M27_NET_URE=1 (experimental, needs M27_NET=1; tested on QEMU's usb-rtl8153 and usb-rtl8156 models only, no real
@@ -326,7 +388,7 @@ O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
   --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
-  --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
+  --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext"  $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
@@ -371,7 +433,8 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
+CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy, written with mkfs.vfat + mtools (no mount, no root)

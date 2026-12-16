@@ -28,7 +28,8 @@ part arm64e "${EXP[@]}" cache "$SRC_ROOT/System/Volumes/Preboot/Cryptexes/OS/Sys
 [ -f "$TD" ] || die "run 10-tahoe-portable.sh first"
 rm -f "$T/tahoe.txt"
 tahoe() { find "$WORK/tahoe_x86" "$WORK/tahoe_x86b" -type f -print0 | "${EXP[@]}" macho; }
-part tahoe tahoe
+# (TAHOE=none: no stand-ins, so none of their exports)
+if [ -n "$(find "$WORK/tahoe_x86" "$WORK/tahoe_x86b" -type f -print -quit)" ]; then part tahoe tahoe; else : > "$T/tahoe.txt"; fi
 wc -l "$T"/*.txt >&2
 cat "$T"/cache.txt "$T"/disk.txt "$T"/arm64e.txt "$T"/tahoe.txt | LC_ALL=C sort -u > "$O.tmp" && mv "$O.tmp" "$O"
 log "exports: $(wc -l < "$O") symbols"

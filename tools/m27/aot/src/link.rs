@@ -238,6 +238,8 @@ pub struct LinkInput<'a> {
     pub plan: crate::entries::Plan,
     /// addresses of entries without room that lifted code computes (for the report)
     pub nsites: usize,
+    /// `--stamp`: the contents of a `__ANATHEMA,__xlate` section in a segment of its own after __XDATA
+    pub stamp: Option<Vec<u8>>,
 }
 
 /// One LC_LAZY_LOAD_DYLIB_INFO blob: u32 offset of the dylib path (the header size), image offset of the word
@@ -595,7 +597,9 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&xdata);
     let linkedit_file = align(out.len() as u64, PAGE);
     out.resize(linkedit_file as usize, 0);
-    let linkedit_vm = align(xdata_end, PAGE);
+    let stamp_vm = align(xdata_end, PAGE);
+    let stamp_size = li.stamp.as_ref().map(|b| align(b.len() as u64, PAGE)).unwrap_or(0);
+    let linkedit_vm = stamp_vm + stamp_size;
 
     // Patch arm entries with jmp rel32 to E_ stubs.
     // Functions of 5+ bytes get `jmp rel32` in place; shorter ones a `jmp rel8` to a nearby slot holding their
@@ -779,6 +783,34 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     // make sure the file covers the x segments fully
     if (out.len() as u64) < xdata_file + align(xdata_end - xdata_vm, PAGE) {
         out.resize((xdata_file + align(xdata_end - xdata_vm, PAGE)) as usize, 0);
+    }
+    if let Some(b) = &li.stamp {
+        let fo = align(out.len() as u64, PAGE);
+        out.resize(fo as usize, 0);
+        out.extend_from_slice(b);
+        out.resize((fo + stamp_size) as usize, 0);
+        segs.push(NSeg {
+            name: "__ANATHEMA".into(),
+            vm: stamp_vm,
+            vmsize: stamp_size,
+            fo,
+            fsize: stamp_size,
+            maxprot: 1,
+            initprot: 1,
+            flags: 0,
+            sects: vec![macho::Sect {
+                seg: "__ANATHEMA".into(),
+                name: "__xlate".into(),
+                addr: stamp_vm,
+                size: b.len() as u64,
+                offset: fo as u32,
+                align: 0,
+                flags: 0,
+                reserved1: 0,
+                reserved2: 0,
+                reserved3: 0,
+            }],
+        });
     }
     let linkedit_file = align(out.len() as u64, PAGE);
     out.resize(linkedit_file as usize, 0);
@@ -1133,6 +1165,7 @@ mod lazy_load_tests {
             indirect: vec![],
             undef_names: vec![],
             exports_trie: None,
+            encrypted: false,
             base: 0x1_0000_0000,
         };
         (m, vec![0u8; 0xc000])

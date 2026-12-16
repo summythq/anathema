@@ -190,7 +190,7 @@ static NSString *GateFailure(void) {
   if (sysctlbyname("sysctl.proc_translated", &v, &n, NULL, 0) == 0 && v != 0) return @"running under Rosetta";
   NSDictionary *sv = [NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
   if (![StrOf(sv[@"ProductVersion"]) hasPrefix:@"27.3"]) return @"not macOS 27.3";
-  if (![StrOf(sv[@"ProductBuildVersion"]) isEqualToString:@"26C5056a"]) return @"not build 26C5056a";
+  if (![StrOf(sv[@"ProductBuildVersion"]) isEqualToString:@"26C62"]) return @"not build 26C62";
   if (![[NSFileManager defaultManager] fileExistsAtPath:@"/usr/local/m27/installer-mode"]) return @"no installer-mode marker";
   if (![StrOf(DiskutilPlist(@[ @"info", @"-plist", @"/" ])[@"VolumeName"]) isEqualToString:@"M27"]) return @"root volume is not named M27";
   return nil;

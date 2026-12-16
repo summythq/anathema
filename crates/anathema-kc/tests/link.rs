@@ -154,6 +154,17 @@ fn kmod_info_gets_each_kexts_own_size() {
         let lc = 32 + 2 * (72 + 80);
         assert_eq!(rd64(&out.xkc, at(load, lc as u64 + 24)), load + size, "{id} linkedit");
         assert_eq!(rd32(&out.xkc, at(load, 24)) & 0x8000_0000, 0x8000_0000, "{id} MH_DYLIB_IN_CACHE");
+        // LC_SYMTAB pointed into that linkedit: emptied, or XNU's panic backtrace reads past the image
+        let (mut off, mut seen) = (32u64, false);
+        for _ in 0..rd32(&out.xkc, at(load, 16)) {
+            let (c, s) = (rd32(&out.xkc, at(load, off)), rd32(&out.xkc, at(load, off + 4)));
+            if c == 2 {
+                seen = true;
+                assert_eq!((rd64(&out.xkc, at(load, off + 8)), rd64(&out.xkc, at(load, off + 16))), (0, 0), "{id} LC_SYMTAB");
+            }
+            off += s as u64;
+        }
+        assert!(seen, "{id}: test kext has no LC_SYMTAB");
     }
 }
 

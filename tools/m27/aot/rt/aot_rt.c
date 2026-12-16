@@ -1212,6 +1212,11 @@ u64 aot_tsd_base(void) {
 
 u64 aot_cntvct(void) { return mach_absolute_time(); }
 u64 aot_cntfrq(void) { return 1000000000ull; }
+/* aot.h's inline FP helpers as functions, for m27aot's Cranelift backend (it cannot inline C) */
+u64 aot_x_frecpe(u64 x, u32 n) { return aot_frecpe(x, (int)n); }
+u64 aot_x_frsqrte(u64 x, u32 n) { return aot_frsqrte(x, (int)n); }
+double aot_x_h2f(u32 h) { return H2F((u16)h); }
+u32 aot_x_d2h(double d) { return D2H(d); }
 const u32 aot_cp_zero = 0;
 
 void aot_dczva(u64 a) { memset((void *)(a & ~63ull), 0, 64); }

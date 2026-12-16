@@ -13,13 +13,13 @@ UEFI firmware
 ```
 
 1. **Firmware and loader.** UEFI starts `EFI/BOOT/BOOTX64.EFI`. [xboot](crates/anathema-xboot/src/main.rs) reads the kernel, `xkc.bin`, `xargs.txt` and `xcp*.bin` from `\anathema\` on the EFI system partition (ESP). It prepares the device tree, memory map and boot arguments, exits boot services and transfers control to the Intel kernel. Check [patches.rs](crates/anathema-xboot/src/patches.rs) for expected bytes and build-specific addresses. A skipped patch can explain a failure after a kernel change.
-2. **Kernel and drivers.** The [Mac stick builder](tools/m27/r273/pipeline/70-stick.sh) links 26C5056a Intel kexts with project drivers using `tools/kcbuild.py`. [AnathemaACPIPlatform](tools/m27/kext/AnathemaACPIPlatform/) supplies platform services. Driver selection varies by builder. Check the collection actually loaded before relying on a driver in the source tree.
+2. **Kernel and drivers.** The [Mac stick builder](tools/m27/r273/pipeline/70-stick.sh) links 26C60 Intel kexts with project drivers using `tools/kcbuild.py`. [AnathemaACPIPlatform](tools/m27/kext/AnathemaACPIPlatform/) supplies platform services. Driver selection varies by builder. Check the collection actually loaded before relying on a driver in the source tree.
 3. **Root volume.** The loader's `boot-uuid` argument selects the APFS system volume. QEMU can attach the ESP and root as separate disks. The [USB installer](tools/m27/r273/usb/) puts both on one GPT disk and updates the UUID when copying to a new target.
 4. **Userspace.** The builder keeps native x86_64 slices and the Rosetta cryptex's x86_64 shared cache. [m27aot](tools/m27/aot/) recompiles the [listed arm64e programs](tools/m27/r273/pipeline/aot_targets.txt) ahead of time. Its runtime bridges calls into Intel libraries. A mismatch in how a caller and callee pass a structure can compile cleanly and still crash a service such as `launchd`.
 
 ## Security limitations
 
-The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
+The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. The kernel's own entitlement questions are answered from what the program declares ([source](tools/amfi_entitlement.c)): a program that declares nothing gets nothing, one that signs itself with an entitlement has it. Hardened process, hardened heap and dyld-ro, which the kernel asks about the file at exec, are not answered and stay off. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
 
 ## Build pipeline and installer
 

@@ -12,6 +12,7 @@ pub mod patches;
 pub mod report;
 pub mod s3;
 pub mod tco;
+pub mod update;
 pub mod usbmap;
 pub mod xhci;
 

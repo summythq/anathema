@@ -55,7 +55,7 @@ pub fn plan(patch: &[(u64, u64)], data: &[(u64, u64)]) -> Plan {
 }
 
 /// The addresses of `noroom` entries that code computes.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct CodeRefs {
     /// instruction -> the arm address its result stands for. lift.rs emits that address outright, or the stub's if it
     /// is an entry without room. Also holds sums on top of such an entry, whose register no longer has the arm address.

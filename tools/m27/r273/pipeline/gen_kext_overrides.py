@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make the kext overrides the 27.3 kernel collection needs (port of rift/mkovr.py).
 
-usage: gen_kext_overrides.py OUTDIR EXT_DIR_27_3 EXT_DIR_TAHOE
+usage: gen_kext_overrides.py OUTDIR EXT_DIR_27_3 EXT_DIR_TAHOE [NAME...]   (default: all of WANT)
 
 For each bundle id below, copy the matching kext into OUTDIR/<name>.kext (AppleGPUWrangler and
 everything from the 27.3 KDK; the Tahoe 25G342 KDK is only the fallback) and rename the import IOUserClient::copyClientEntitlement to OSBoolean::withBoolean (zero padded
@@ -47,11 +47,13 @@ def find(ext_dir, bid):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4:
         sys.exit(__doc__)
-    out, dirs = sys.argv[1], sys.argv[2:4]
+    out, dirs, only = sys.argv[1], sys.argv[2:4], sys.argv[4:]
     os.makedirs(out, exist_ok=True)
     for bid, (name, pref) in WANT.items():
+        if only and name not in only:
+            continue
         order = [dirs[pref], dirs[1 - pref]]
         src = next((s for s in (find(d, bid) for d in order) if s), None)
         if src is None:

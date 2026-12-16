@@ -4,7 +4,7 @@
 # usage: sh guest-test.sh [APPNAME]   (expects m27aot, rt/, anathema-translated and Apps/ beside it; default RRTest, then Maccy). Output: /var/tmp/rr-result.txt
 c() { echo "rr: $*"; }
 say() { while IFS= read -r l; do c "$1 $l"; done; }
-R=$(cd "$(/usr/bin/dirname "$0")" && pwd); ST=/Library/Anathema/Translation
+R=$(cd "$(/usr/bin/dirname "$0")" && pwd -P); ST=/Library/Anathema/Translation
 apps=${1:-RRTest Maccy}
 exec 2>&1
 {
