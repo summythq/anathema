@@ -2,6 +2,8 @@
 //! app bundle need translating, and keeping track of what has been translated.
 
 pub mod daemon;
+#[cfg(unix)]
+pub mod install;
 pub mod macho;
 pub mod manifest;
 pub mod scan;

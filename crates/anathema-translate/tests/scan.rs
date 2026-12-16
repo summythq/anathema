@@ -193,3 +193,38 @@ fn real_world_layout() {
     assert_eq!(got, want.map(|(n, p)| (n.to_string(), p)));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn installs_in_place_and_undoes() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("install");
+    let app = app(&root);
+    // "translates" by writing an Intel header, as the real output would have
+    let x = put(&root, "x86", &thin(X86, &[], &[]));
+    let fake = put(&root, "m27aot", format!("#!/bin/sh\n[ \"$1\" = --dump-ident ] && exit 0\ncp '{}' \"$3\"\n", x.display()).as_bytes());
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = app.join("Contents/MacOS/demo");
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o4755)).unwrap();
+    let before = std::fs::read(&exe).unwrap();
+    let d = Daemon::new(root.join("state"), fake).unwrap().installing(true);
+    d.process(&app).unwrap();
+    assert_eq!(kind(&std::fs::read(&exe).unwrap()), Kind::HasX86);
+    assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o7777, 0o755);
+    assert!(scan(&app).unwrap().is_empty());
+    assert_eq!(std::fs::read(app.join("Contents/Resources/readme.txt")).unwrap(), b"hello");
+    d.process(&app).unwrap();
+    d.undo(&app).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o7777, 0o4755);
+    // an undone version stays undone, a new version is translated again
+    d.process(&app).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    put(&app, "Contents/MacOS/demo", &thin(ARM, &["/usr/lib/libSystem.B.dylib"], &[]));
+    d.process(&app).unwrap();
+    assert_eq!(kind(&std::fs::read(&exe).unwrap()), Kind::HasX86);
+    // and a translated app that was changed since is not overwritten by undo
+    std::fs::write(&exe, b"changed").unwrap();
+    assert!(d.undo(&app).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

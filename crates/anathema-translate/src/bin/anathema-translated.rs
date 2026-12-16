@@ -1,7 +1,10 @@
 //! anathema-translated: watches app folders and translates arm64-only apps.
 //!
-//! usage: anathema-translated [--state DIR] [--translator PATH] [--socket PATH] [--watch DIR]... [--once]
-//!   --once   translate what the watched folders hold now, then exit
+//! usage: anathema-translated [--state DIR] [--translator PATH] [--socket PATH] [--watch DIR]... [--once] [--install]
+//!        anathema-translated [--state DIR] --undo APP
+//!   --once     translate what the watched folders hold now, then exit
+//!   --install  put translated apps in place of the originals (off by default)
+//!   --undo     put an app's original back, and leave that version alone from then on
 
 #[cfg(not(unix))]
 fn main() {
@@ -107,6 +110,8 @@ mod unix {
         let mut socket = PathBuf::from("/var/run/anathema-translated.sock");
         let mut roots = vec![];
         let mut once = false;
+        let mut install = false;
+        let mut undo = None;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             let mut value = || args.next().map(PathBuf::from).ok_or_else(|| anyhow::anyhow!("{a} needs a value"));
@@ -116,16 +121,21 @@ mod unix {
                 "--socket" => socket = value()?,
                 "--watch" => roots.push(value()?),
                 "--once" => once = true,
+                "--install" => install = true,
+                "--undo" => undo = Some(value()?),
                 _ => anyhow::bail!("unknown argument {a}"),
             }
+        }
+        let translator = translator.unwrap_or_else(|| state.join("bin/m27aot"));
+        if let Some(app) = undo {
+            return Daemon::new(state, translator)?.undo(&app);
         }
         if roots.is_empty() {
             roots = default_watch();
         }
         roots.retain(|r| r.is_dir());
         anyhow::ensure!(!roots.is_empty(), "nothing to watch");
-        let translator = translator.unwrap_or_else(|| state.join("bin/m27aot"));
-        let d = Arc::new(Daemon::new(state, translator)?);
+        let d = Arc::new(Daemon::new(state, translator)?.installing(install));
         let mut existing = vec![];
         for r in &roots {
             apps_in(r, 1, &mut existing);
