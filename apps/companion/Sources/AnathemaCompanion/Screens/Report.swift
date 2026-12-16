@@ -5,14 +5,31 @@ import AnathemaUI
 struct ReportView: View {
     @Environment(CompanionModel.self) private var model
     @Environment(\.openURL) private var openURL
+    @State private var copied = false
+
+    private func show(_ url: URL) {
+        copied = false
+        model.openPage(url) { url, done in openURL(url) { done($0) } }
+    }
 
     var body: some View {
         Scrolling {
         VStack(alignment: .leading, spacing: 14) {
             Text("Something not working? Or a part that works well? Tell us.").voice(21)
             HStack(spacing: 8) {
-                SysButton(title: "Report a problem", isDefault: true) { openURL(model.problemURL) }
-                SysButton(title: "Report my hardware") { openURL(model.hardwareIssueURL) }
+                SysButton(title: "Report a problem", isDefault: true) { show(model.problemURL) }
+                SysButton(title: "Report my hardware") { show(model.hardwareIssueURL) }
+            }
+            if let link = model.unopenedLink {
+                HazardBox {
+                    Text("No browser here could open the page.").sysText(14, bold: true)
+                    Text("Copy the link and open it on another device, or after you install a browser.").voice(18)
+                    Text(link.absoluteString).machine(10).lineLimit(3).truncationMode(.tail).textSelection(.enabled)
+                    HStack(spacing: 10) {
+                        SysButton(title: "Copy link") { model.copyLink(link); copied = true }
+                        if copied { Text("Copied.").sysText(13, color: Theme.ink2) }
+                    }
+                }
             }
             Text("Both open a page in your browser with the details filled in. You can read and change all of it there. This app sends nothing.")
                 .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)

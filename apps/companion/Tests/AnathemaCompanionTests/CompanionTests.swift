@@ -135,6 +135,25 @@ final class IssueURLTests: XCTestCase {
         XCTAssertTrue(body.contains("Dell OptiPlex 9020"))
     }
 
+    func testReportOpensTheBrowserWhenThereIsOne() async {
+        let m = await model()
+        var opened: [URL] = []
+        m.openPage(m.problemURL, hasBrowser: { _ in true }) { url, done in opened.append(url); done(true) }
+        XCTAssertEqual(opened, [m.problemURL])
+        XCTAssertNil(m.unopenedLink)
+    }
+
+    func testReportShowsTheLinkWhenNoBrowserCanOpenIt() async {
+        let m = await model()
+        m.openPage(m.problemURL, hasBrowser: { _ in false }) { _, _ in XCTFail("nothing to open it with") }
+        XCTAssertEqual(m.unopenedLink, m.problemURL)
+        // a browser that is there but refuses is the same to the user
+        m.openPage(m.hardwareIssueURL, hasBrowser: { _ in true }) { _, done in done(false) }
+        XCTAssertEqual(m.unopenedLink, m.hardwareIssueURL)
+        m.openPage(m.problemURL, hasBrowser: { _ in true }) { _, done in done(true) }
+        XCTAssertNil(m.unopenedLink)
+    }
+
     func testLinksAreTheFiveWeAnnounced() {
         XCTAssertEqual(Links.all.map(\.title), ["Discord", "Website", "GitHub", "Release notes", "FAQ"])
         XCTAssertEqual(Links.site.absoluteString, "https://anathema.summyt.net")

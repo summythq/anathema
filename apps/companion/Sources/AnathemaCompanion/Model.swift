@@ -106,6 +106,8 @@ final class CompanionModel {
     var unticked: Set<String> = []
     var collectedFolder: URL?
     var collectError: String?
+    /// A page no browser could open: the report screen shows its link to copy instead.
+    var unopenedLink: URL?
     /// Snapshots only: the row whose Details start open.
     @ObservationIgnored var openDetails: String?
 
@@ -311,6 +313,18 @@ final class CompanionModel {
     }
     var problemURL: URL { IssueURLs.problem(appVersion: appVersion, info: info, rows: rows) }
     var hardwareIssueURL: URL { IssueURLs.hardware(info: info, parts: verdicts.parts(for: info.parts)) }
+
+    func openPage(_ url: URL, hasBrowser: (URL) -> Bool = { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil },
+                  open: (URL, @escaping @MainActor (Bool) -> Void) -> Void) {
+        unopenedLink = nil
+        guard hasBrowser(url) else { unopenedLink = url; return }
+        open(url) { [weak self] accepted in if !accepted { self?.unopenedLink = url } }
+    }
+
+    func copyLink(_ url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+    }
 
     // MARK: attach logs
 
