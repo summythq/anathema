@@ -39,6 +39,7 @@ impl Daemon {
     pub fn new(state: PathBuf, translator: PathBuf) -> Result<Daemon> {
         std::fs::create_dir_all(state.join("originals"))?;
         std::fs::create_dir_all(state.join("staging"))?;
+        std::fs::create_dir_all(state.join("logs"))?;
         let manifest = Manifest::load(&state.join("manifest.tsv"))?;
         Ok(Daemon { state, translator, manifest: Mutex::new(manifest) })
     }
@@ -61,27 +62,35 @@ impl Daemon {
         Ok((sha, dst))
     }
 
-    fn translate(&self, input: &Path, output: &Path) -> Result<()> {
+    /// One m27aot run (the interface in docs/design/reverse-rosetta.md). `name` is the file's name
+    /// in the app: the input here is named by hash, which would make a poor signing identifier.
+    fn translate(&self, input: &Path, output: &Path, name: &str) -> Result<()> {
         let tmp = output.with_extension("part");
+        let work = output.with_extension("work");
+        let report = self.state.join("logs").join(format!("{}.json", output.file_name().unwrap_or_default().to_string_lossy()));
         let run = || format!("run {}", self.translator.display());
-        // m27aot signs without entitlements unless told: a sandboxed app would lose its sandbox
-        let ents = Command::new(&self.translator).arg("--dump-ents").arg(input).output().with_context(run)?;
-        anyhow::ensure!(ents.status.success(), "could not read entitlements: {}", ents.status);
-        let ents_file = output.with_extension("ents");
+        let ident = Command::new(&self.translator).arg("--dump-ident").arg(input).output().with_context(run)?;
         let mut cmd = Command::new(&self.translator);
-        cmd.arg(input).arg("-o").arg(&tmp);
-        if !ents.stdout.trim_ascii().is_empty() {
-            std::fs::write(&ents_file, &ents.stdout)?;
-            cmd.arg("--entitlements").arg(&ents_file);
+        cmd.arg(input).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--report").arg(&report);
+        cmd.args(["--backend", "cranelift"]).env("M27AOT_CL_VMEM", "1");
+        // only an unsigned input needs a name; otherwise m27aot keeps its identifier and entitlements
+        if ident.stdout.trim_ascii().is_empty() {
+            cmd.arg("--ident").arg(name);
         }
         let out = cmd.output().with_context(run);
-        let _ = std::fs::remove_file(&ents_file);
+        let _ = std::fs::remove_dir_all(&work);
         let out = out?;
         if !out.status.success() {
             let _ = std::fs::remove_file(&tmp);
+            let why = match out.status.code() {
+                Some(2) => "input not supported",
+                Some(3) => "translation failed",
+                Some(4) => "out of memory or disk",
+                _ => "translator error",
+            };
             let err = String::from_utf8_lossy(&out.stderr);
             let tail: Vec<&str> = err.lines().rev().take(5).collect();
-            anyhow::bail!("translator {}: {}", out.status, tail.into_iter().rev().collect::<Vec<_>>().join(" / "));
+            anyhow::bail!("{why} ({}): {}", out.status, tail.into_iter().rev().collect::<Vec<_>>().join(" / "));
         }
         std::fs::rename(&tmp, output)?;
         Ok(())
@@ -124,7 +133,8 @@ impl Daemon {
             let result = self.keep_original(&item.path).and_then(|(sha, original)| {
                 entry.input = sha;
                 entry.output = self.state.join("staging").join(format!("{}-{}", entry.input, &translator[..12]));
-                self.translate(&original, &entry.output)
+                let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                self.translate(&original, &entry.output, &name)
             });
             entry.state = match result {
                 Ok(()) => State::Ready,
