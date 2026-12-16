@@ -72,7 +72,7 @@ impl Daemon {
         let ident = Command::new(&self.translator).arg("--dump-ident").arg(input).output().with_context(run)?;
         let mut cmd = Command::new(&self.translator);
         cmd.arg(input).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--report").arg(&report);
-        cmd.args(["--backend", "cranelift"]).env("M27AOT_CL_VMEM", "1");
+        cmd.args(["--backend", "cranelift"]);
         // only an unsigned input needs a name; otherwise m27aot keeps its identifier and entitlements
         if ident.stdout.trim_ascii().is_empty() {
             cmd.arg("--ident").arg(name);
