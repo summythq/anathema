@@ -1659,6 +1659,27 @@ mod tests {
         }
     }
 
+    /// Values Apple's `newfs_apfs` (3288.60.11) chose in a macOS 27.3 guest at these sizes (tools/apfs_observe.py):
+    /// free-queue node limits (main, IP), max_fs, internal-pool blocks, chunk-info blocks.
+    #[test]
+    fn layout_matches_newfs_apfs() {
+        for (n, main, ip, max_fs, ip_blocks, cibs) in [
+            (16384u64, 4u16, 1u16, 1u32, 6u64, 1u32),
+            (32768, 8, 1, 1, 6, 1),
+            (230400, 51, 1, 2, 27, 1),
+            (262144, 116, 1, 2, 27, 1),
+            (786432, 347, 1, 6, 75, 1),
+            (5242880, 512, 1, 40, 486, 2),
+            (8861686, 512, 1, 68, 822, 3),
+        ] {
+            let l = Layout::new(n).unwrap();
+            assert_eq!((l.main_fq_limit, l.ip_fq_limit, l.max_fs, l.ip_blocks, l.cib_count), (main, ip, max_fs, ip_blocks, cibs), "{n} blocks");
+        }
+        // at the reference size newfs_apfs uses exactly the writer's checkpoint areas and internal-pool placement
+        let l = Layout::new(8861686).unwrap();
+        assert_eq!((l.desc_blocks, l.data_blocks, l.ip_bm_base, l.ip_base), (200, 19472, 19673, 19689));
+    }
+
     #[test]
     fn layout_of_the_reference_container() {
         let l = Layout::new(REF_BLOCKS).unwrap();
