@@ -7,8 +7,9 @@ Standard library plus ffmpeg only.
   vmrec.py --vnc vnc.sock --qmp qmp.sock --script run.demo --out outdir
 
 Start QEMU with -S: recording begins before the guest runs, then the script's `cont` powers it on.
-Output in outdir: raw-NN.mkv (lossless, one per guest resolution), demo.mp4 (1080p H.264),
-cuts.txt (the script's `mark` lines with video timestamps), run.log.
+Output in outdir: raw-NN.mkv (lossless, one per guest resolution), cuts.txt (the script's `mark` lines with video timestamps), run.log.
+Then `vmrec.py --render outdir` makes demo.mp4 (1080p H.264). It is a separate step so the
+slow encode does not run while the shared VM slot is held.
 
 Script commands, one per line (# comments):
   cont                         resume a VM started with -S
@@ -22,9 +23,11 @@ Script commands, one per line (# comments):
   click X Y | dclick X Y       glide, then click
   key COMBO                    QEMU key names, e.g. ret, tab, meta_l-q
   type TEXT
+  end                          stop recording (needed with --follow)
   typefile PATH                type the first line of PATH (passwords; never logged)
 """
 import argparse
+import glob
 import json
 import os
 import shlex
@@ -334,14 +337,37 @@ class Driver:
         else:
             raise ValueError("unknown command " + cmd)
 
-    def run(self, lines, cuts, log):
+    def run(self, lines, cuts, log, forgive=False):
         for number, line in enumerate(lines, 1):
             words = shlex.split(line, comments=True)
             if not words:
                 continue
+            if words[0] == "end":
+                return
             log.write("%8.1f  %d: %s\n" % (self.rec.now(), number, line.strip()))
             log.flush()
-            self.step(words[0], words[1:], cuts)
+            try:
+                self.step(words[0], words[1:], cuts)
+            except (ValueError, IndexError, TimeoutError, OSError) as e:
+                # a typo while rehearsing must not end the recording; a dead VM still does
+                if not forgive or not self.screen.alive:
+                    raise
+                log.write("ERROR: %s\n" % e)
+            log.write("done %d\n" % number)
+            log.flush()
+
+
+def follow(path):
+    """Lines of a script that is still being written, until the caller stops at `end`."""
+    with open(path) as f:
+        partial = ""
+        while True:
+            partial += f.readline()
+            if partial.endswith("\n"):
+                yield partial
+                partial = ""
+            else:
+                time.sleep(0.3)
 
 
 def render(segments, path):
@@ -361,16 +387,28 @@ def render(segments, path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--vnc", required=True)
-    ap.add_argument("--qmp", required=True)
-    ap.add_argument("--script", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--vnc")
+    ap.add_argument("--qmp")
+    ap.add_argument("--script")
+    ap.add_argument("--out")
+    ap.add_argument("--render", metavar="OUTDIR", help="encode OUTDIR/raw-*.mkv into OUTDIR/demo.mp4")
     ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--follow", action="store_true",
+                    help="keep reading lines appended to the script until `end`")
     ap.add_argument("--keep-running", action="store_true", help="leave the VM up afterwards")
     args = ap.parse_args()
+    if args.render:
+        render(sorted(glob.glob(os.path.join(args.render, "raw-*.mkv"))), os.path.join(args.render, "demo.mp4"))
+        print(os.path.join(args.render, "demo.mp4"))
+        return 0
+    if not (args.vnc and args.qmp and args.script and args.out):
+        ap.error("recording needs --vnc, --qmp, --script and --out")
     os.makedirs(args.out, exist_ok=True)
-    with open(args.script) as f:
-        lines = f.readlines()
+    if args.follow:
+        lines = follow(args.script)
+    else:
+        with open(args.script) as f:
+            lines = f.readlines()
 
     screen = Screen(args.vnc)
     rec = Recorder(screen, args.out, args.fps)
@@ -380,7 +418,7 @@ def main():
     status = 0
     with open(os.path.join(args.out, "cuts.txt"), "w") as cuts, open(os.path.join(args.out, "run.log"), "w") as log:
         try:
-            driver.run(lines, cuts, log)
+            driver.run(lines, cuts, log, args.follow)
         except (Exception, KeyboardInterrupt) as e:
             status = 1
             log.write("FAILED: %s\n" % e)
@@ -395,8 +433,6 @@ def main():
             driver.qmp("quit")
         except (OSError, EOFError, RuntimeError):
             pass
-    render(rec.segments, os.path.join(args.out, "demo.mp4"))
-    print(os.path.join(args.out, "demo.mp4"))
     return status
 
 
