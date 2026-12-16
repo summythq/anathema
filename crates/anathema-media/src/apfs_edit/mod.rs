@@ -188,6 +188,10 @@ pub struct Vol {
     pub counts: [i64; 4],
     next_obj: u64,
     snapmeta_nodes: u64,
+    /// An inode with a document id was removed: the doc-id index may be stale.
+    pub docid_dirty: bool,
+    /// An inode with clone or purgeable state was changed: Apple's background fixups must run again.
+    pub fixup_dirty: bool,
 }
 
 pub struct Editor {
@@ -396,6 +400,8 @@ impl Editor {
             acct: Acct::default(),
             counts: [0; 4],
             snapmeta_nodes: snapmeta.info.node_count,
+            docid_dirty: false,
+            fixup_dirty: false,
         });
         Ok(())
     }
@@ -483,6 +489,16 @@ impl Editor {
             };
             w64(&mut s, 0xE0, alloced_total);
             w64(&mut s, 0xE8, freed_total);
+            // 0x420 (doc-id index xid) and 0x460 (fixup xid): Apple stamps both with every superblock write and
+            // re-checks them at mount; a stale one makes it rebuild the doc-id index / rerun its fixups. Stamp them
+            // only when they were current and this edit cannot have made that state stale.
+            let old_xid = r64(&v.sb, 0x10);
+            if r64(&s, 0x420) == old_xid && !v.docid_dirty {
+                w64(&mut s, 0x420, xid_);
+            }
+            if r64(&s, 0x460) == old_xid && !v.fixup_dirty {
+                w64(&mut s, 0x460, xid_);
+            }
             w64(&mut s, 0x100, now);
             w64(&mut s, 0x40, now); // apfs_unmount_time: this edit is a complete mount-modify-unmount cycle
             // apfs_cloneinfo_xid stays trusted only if it was current (equal to the newest modified_by/formatted_by

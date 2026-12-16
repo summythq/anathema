@@ -27,6 +27,12 @@ const INODE_NO_RSRC_FORK: u64 = 0x8000;
 const INODE_HAS_UNCOMPRESSED_SIZE: u64 = 0x40000;
 const INODE_SNAPSHOT_COW_EXEMPTION: u64 = 0x400000;
 const UF_COMPRESSED: u32 = 0x20;
+const INODE_WAS_CLONED: u64 = 0x10;
+const INODE_WAS_EVER_CLONED: u64 = 0x400;
+const INODE_IS_PURGEABLE: u64 = 0x80000;
+const INODE_WANTS_TO_BE_PURGEABLE: u64 = 0x100000;
+const XF_DOCUMENT_ID: u8 = 3;
+const XF_PURGEABLE_FLAGS: u8 = 15;
 const XF_NAME: u8 = 4;
 const XF_DSTREAM: u8 = 8;
 const XF_SPARSE_BYTES: u8 = 13;
@@ -377,6 +383,18 @@ impl Editor {
         }
     }
 
+    /// Note which Apple background state an edit of this inode can make stale.
+    fn note_touch(&mut self, ino: &Inode, removed: bool) -> Result<()> {
+        let v = self.v()?;
+        if ino.flags() & (INODE_WAS_CLONED | INODE_WAS_EVER_CLONED | INODE_IS_PURGEABLE | INODE_WANTS_TO_BE_PURGEABLE) != 0 || ino.xfield(XF_PURGEABLE_FLAGS).is_some() {
+            v.fixup_dirty = true;
+        }
+        if removed && ino.xfield(XF_DOCUMENT_ID).is_some() {
+            v.docid_dirty = true;
+        }
+        Ok(())
+    }
+
     fn existing(&mut self, path: &str) -> Result<(u64, Entry, Inode)> {
         let (parent, _, e) = self.resolve(path)?;
         let e = e.with_context(|| format!("{path}: not found"))?;
@@ -537,6 +555,7 @@ impl Editor {
             Some(e) => {
                 let mut ino = self.inode(e.id)?;
                 ensure!(ino.is_file() && e.id >= MIN_USER_INO && ino.flags() & INODE_IS_APFS_PRIVATE == 0, "{path}: exists and is not a regular file");
+                self.note_touch(&ino, false)?;
                 let private = ino.private_id();
                 let old = ino.dstream();
                 let mut freed = 0;
@@ -617,6 +636,7 @@ impl Editor {
     pub fn rm(&mut self, path: &str) -> Result<()> {
         let (parent, e, ino) = self.existing(path)?;
         let mut pino = self.check_parent(parent, path)?;
+        self.note_touch(&ino, true)?;
         let recs = self.records(e.id)?;
         for (k, _) in &recs {
             let t = key_id(k).1;
