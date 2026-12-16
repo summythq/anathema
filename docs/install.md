@@ -16,7 +16,7 @@ The [27.3 pipeline](../tools/m27/r273/pipeline/) lives on `main`. Identify your 
 | [Pipeline step 70](../tools/m27/r273/pipeline/70-stick.sh) | `$WORK/stick/stick.img`, a FAT32 EFI image | QEMU with a separate APFS target disk. The loader's `boot-uuid` must match that volume. |
 | [USB packaging](../tools/m27/r273/usb/build_stick.sh) | `stick-out/stick.img` by default, a whole GPT disk | UEFI boot test with both the ESP and the APFS root on the same device. |
 
-**Check the inputs first.** The target uses one Kernel Debug Kit, macOS 27.3 (26C5056a). [Preflight](../tools/m27/r273/pipeline/00-preflight.sh) checks for its kernel and extensions. The separate Tahoe installer check comes from step 10 in [run.sh](../tools/m27/r273/pipeline/run.sh), and the original guest helper also uses 26.x. A fresh checkout does not yet provide a single command that builds the desktop entirely from 27-only inputs.
+**Check the inputs first.** The system is macOS 27.3 (26C62). Its one Kernel Debug Kit is 26C60, which has the same kernel source (there is no 26C62 KDK). [Preflight](../tools/m27/r273/pipeline/00-preflight.sh) checks for its kernel and extensions. The separate Tahoe installer check comes from step 10 in [run.sh](../tools/m27/r273/pipeline/run.sh), and the original guest helper also uses 26.x. A fresh checkout does not yet provide a single command that builds the desktop entirely from 27-only inputs.
 
 * **Mac pipeline.** The [pipeline notes](../tools/m27/r273/pipeline/README.md) describe the matching Mac, Rosetta cache, Xcode tools and Linux QEMU/KVM host. Step 80 populates the target in a helper VM.
 * **Linux pipeline.** The [portable scripts](m27-linux.md) can take the 27.3 installer as source. The default host path builds APFS and wraps the disk in steps 81 and 82 before step 70. The [installer core and runtime validation](../ARCHITECTURE.md#work-on-other-branches) are separate branch work.
@@ -47,7 +47,7 @@ Use the firmware's UEFI boot menu to select the test device. The loader expects 
 
 ## The installer app
 
-The [app](../tools/m27/r273/usb/app/M27Installer.m) and [copy script](../tools/m27/r273/usb/agent/install-to-disk.sh) check for an x86_64 27.3 system, build 26C5056a, root volume `M27` and the installer marker. The app asks for a target identifier and a second confirmation. The minimum target size is 64 GB.
+The [app](../tools/m27/r273/usb/app/M27Installer.m) and [copy script](../tools/m27/r273/usb/agent/install-to-disk.sh) check for an x86_64 27.3 system, build 26C62, root volume `M27` and the installer marker. The app asks for a target identifier and a second confirmation. The minimum target size is 64 GB.
 
 * **Whole disk** erases every partition and creates a new GPT, EFI partition and APFS container.
 * **Partition** erases the selected partition and **overwrites the EFI partition immediately before it**. This can replace another system's boot files even if its data partition survives.

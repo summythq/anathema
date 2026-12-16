@@ -1,6 +1,6 @@
 # Building the macOS 27.3 target and boot stick on Linux
 
-The [portable pipeline](../tools/m27/r273/pipeline/) reads a 26C5056a installer on an x86_64 Linux host. Steps 81 and 82 can create a target disk without a guest. The EFI image built by step 70 still needs that disk.
+The [portable pipeline](../tools/m27/r273/pipeline/) reads a 26C62 installer on an x86_64 Linux host. Steps 81 and 82 can create a target disk without a guest. The EFI image built by step 70 still needs that disk.
 
 > [!WARNING]
 > The commands below document the original pipeline for maintainers. Its preflight and step 10 still require Tahoe inputs. They do not reproduce a build from 27-only inputs. The [separate installer branch](../ARCHITECTURE.md#work-on-other-branches) requires a runtime built with the macOS SDK after an SDK-free build stalled before login. See [the two QEMU runs](../PROGRESS.md#2026-12-13).
@@ -9,7 +9,7 @@ What runs on Linux, and what still needs something else:
 
 | step | script | on Linux |
 |---|---|---|
-| 05 | `05-src-portable.sh` | 27.3 system tree from the 26C5056a installer (new) |
+| 05 | `05-src-portable.sh` | 27.3 system tree from the 26C62 installer (new) |
 | 10 | `10-tahoe-portable.sh` | yes (already portable) |
 | 20 | `20-exports-portable.sh` | yes (new) |
 | 30 | `30-root-portable.sh` | yes (new) |
@@ -23,10 +23,9 @@ What runs on Linux, and what still needs something else:
 
 ## Licenses
 
-macOS 27.3 (26C5056a) is pre-release software. `fetch_apple.py 26C5056a` shows Apple's pre-release (seed) agreement
-and stops unless you type `AGREE`; the downloaded build is then yours to use under those terms, which include
-confidentiality. Tahoe 26.7.3 (25G342) comes under Apple's normal macOS license, which also says where macOS may be
-installed and virtualized. The Kernel Debug Kits are Apple's too. Read the terms yourself; this page is not legal
+macOS 27.3 (26C62) and Tahoe 26.7.3 (25G342) come under Apple's normal macOS license, which also says where macOS
+may be installed and virtualized. `fetch_apple.py` shows it and stops unless you type `AGREE`. The Kernel Debug Kits
+are Apple's too. Read the terms yourself; this page is not legal
 advice. Do not share the downloads, the extracted trees or the images you build.
 
 ## Host
@@ -60,7 +59,7 @@ disk with room and write:
 export WORK=/data/m27            # this directory
 export DEB=local                 # QEMU runs on this machine
 export DEBDIR=$WORK/deb          # images for QEMU (inst.img, target.qcow2, stick)
-export M27_DMG=apple             # or the path of a 26C5056a SharedSupport.dmg you already have
+export M27_DMG=apple             # or the path of a 26C62 SharedSupport.dmg you already have
 export TAHOE=apple               # or the path of a 25G342 SharedSupport.dmg / InstallAssistant.pkg
 export KDK_DIR=$WORK/kdk
 # Arch, Fedora: OVMF is not in /usr/share/OVMF
@@ -74,15 +73,15 @@ Then, in every shell: `export WORK=/data/m27` (the steps find `config.local.sh` 
 
 - 27.3 and Tahoe installers: steps 05 and 10 fetch them with `M27_DMG=apple` / `TAHOE=apple` (18.7 GB and 18.4 GB,
   from Apple's software update servers, after the license prompt). Or fetch them first:
-  `python3 fetch_apple.py 26C5056a --dest $WORK/dl27` and `python3 fetch_apple.py 25G342 --dest $WORK/dl`.
-- The target needs only KDK 26C5056a. Run this from the repository root with `WORK` set. If you configured a custom `KDK_DIR`, export it in this shell too.
+  `python3 fetch_apple.py 26C62 --dest $WORK/dl27` and `python3 fetch_apple.py 25G342 --dest $WORK/dl`.
+- The target needs only KDK 26C60 (26C62 has no KDK of its own, 26C60 has the same kernel source). Run this from the repository root with `WORK` set. If you configured a custom `KDK_DIR`, export it in this shell too.
 
   ```
   cargo build --release -p anathema-media
   M=target/release/anathema-media
   KDK_DIR=${KDK_DIR:-"${WORK:?set WORK first}/kdk"}
-  dmg=$("$M" kdk fetch 26C5056a --out "$KDK_DIR")
-  "$M" kdk extract "$dmg" "$KDK_DIR/k_26C5056a/kdk_files"
+  dmg=$("$M" kdk fetch 26C60 --out "$KDK_DIR")
+  "$M" kdk extract "$dmg" "$KDK_DIR/k_26C60/kdk_files"
   cd tools/m27/r273/pipeline
   ```
 
@@ -130,15 +129,15 @@ No step uses ssh or a toolbox VM (`DEB=local` and `DEBDIR=$WORK/deb` are the Lin
 - 90 boots stick + qcow2 (snapshot=on). `vm.sh` takes `MEM` (8G), `VNC` (display 1), `CPU` (`EPYC-Rome,kvm=on` on AMD),
   finds Arch's OVMF itself and converts screenshots with ImageMagick when `pnmtopng` is missing.
 - `00-preflight.sh` (Linux branch) checks tools (python3, cargo, clang, zstd, qemu-img, qemu-system-x86_64, socat, mkfs.vfat,
-  mtools), anathema-media, the 26C5056a kernel and extensions, `/dev/kvm`, OVMF, and free space for the step you start from.
+  mtools), anathema-media, the 26C60 kernel and extensions, `/dev/kvm`, OVMF, and free space for the step you start from.
 
 Space (host path, measured on btrfs with zstd): tree ~28 GB + container ~28 GB (41 GB on disk together), then the qcow2 ~28 GB.
 Short of disk: `TREE=/dev/shm/tree273 ./81-install-host.sh` (tmpfs, 32 GB), and `DELETE_CONTAINER=1 ./82-disk-host.sh`
 (the peak of 82 is container + qcow2). From scratch (05 on): two SharedSupport images and one KDK, root27 39 GiB, 16 GiB for
 the stand-ins/payload, inst.img 35 GiB, then 81/82 as above: about 150 GB (delete root27 after 50, and the Tahoe/dmg files after 10/05, to get under ~100 GB).
 
-Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the autologin
-desktop anyway); the kernel warns `fs_alloc_count mismatch` at mount (cause open); AnathemaAccel.kext still needs a prebuilt one;
+Known gaps: `config/KerberosKDC.plist` and `config/shadowhash.plist` are missing without `DONOR_DSLOCAL` (it booted to the desktop
+anyway, with the test build's autologin); the kernel warns `fs_alloc_count mismatch` at mount (cause open); AnathemaAccel.kext still needs a prebuilt one;
 only the first boot was timed (wallpaper after ~5 min, the Mac-made reference ~150 s, not investigated); a run of the whole
 pipeline from step 05 on has not been done in one go, and the boot was only tried in QEMU, not on hardware (see docs/apfs-writer.md).
 
@@ -217,6 +216,19 @@ Headless image at 1 CPU, QEMU start to launchd running jobs with root writable: 
 device found at 37 s instead of 69 s). virtio-blk does not work for the target: AppleVirtIO does not attach on x86
 here and the kernel waits for the root device forever.
 
+## Autologin (`M27_AUTOLOGIN=1`, test builds only)
+
+A shipped build has no autologin: the system stops at the macOS login window and you type the account password (the
+one `run.sh` prints at the end, also in `$WORK/credentials/password`). `M27_AUTOLOGIN=1` (default `0`) builds the
+test variant: set it for `50-payload-portable.sh` (the payload then carries `creds/kcpassword`) and `81-install-host.sh`
+(which passes `--autologin` to `m27-apply`), for example with `M27_AUTOLOGIN=1 ./run.sh`. It adds `autoLoginUser`,
+`/etc/kcpassword` and `autoLoginUserScreenLocked=false`; without it none of the three is in the image, and the boot
+fix script (`anathema-bootfix`) only touches the lock flag of a machine that has an auto-login user. Use it for VM
+test machines that nobody types a password into. The USB installer stick works either way: its agent waits for a
+console user, so somebody logs in at the login window (or the stick was built with `M27_AUTOLOGIN=1`), and
+`install-to-disk.sh` takes autologin off the copy it writes to the internal disk. A headless image has no
+loginwindow, so the flag makes no difference there.
+
 ## Headless (`M27_HEADLESS=1`)
 
 Opt-in, for test machines. Set `M27_HEADLESS=1` for both `70-stick-portable.sh` and `81-install-host.sh`:
@@ -257,7 +269,7 @@ second.
 
 | what | size |
 |---|---|
-| downloads: two SharedSupport images and the 26C5056a KDK | 37 GB + 1.26 GB before KDK extraction |
+| downloads: two SharedSupport images and the 26C60 KDK | 37 GB + 1.26 GB before KDK extraction |
 | `$WORK/root27` (step 05; delete after step 50) | 39 GiB |
 | `$WORK/tahoe_x86*`, exports, aot, payload dir, `payload.tar` | ~16 GiB |
 | `$DEBDIR`: `inst.img` (35 GiB) + `overlay`/`signed` tars | ~36 GiB |

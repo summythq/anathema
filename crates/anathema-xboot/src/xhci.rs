@@ -55,6 +55,17 @@ pub unsafe fn functions(ecam: u64, first: u8, last: u8) -> impl Iterator<Item = 
         .filter(|(.., c)| c[..4] != [0xff; 4] && c[9..12] == [0x30, 0x03, 0x0c])
 }
 
+/// The whole config space of every network card (class 02) in the ECAM window
+///
+/// # Safety
+/// The window must be mapped, as it is while boot services run.
+pub unsafe fn network_cards(ecam: u64, first: u8, last: u8) -> impl Iterator<Item = &'static [u8]> {
+    (first..=last)
+        .flat_map(move |b| (0..32u8).flat_map(move |d| (0..8u8).map(move |f| cfg_addr(ecam, first, b, d, f))))
+        .filter(|&at| core::ptr::read_volatile(at as *const u32) != u32::MAX && core::ptr::read_volatile((at + 11) as *const u8) == 2)
+        .map(|at| core::slice::from_raw_parts(at as *const u8, 0x1000))
+}
+
 // ---- usb ownership handoff: take the controllers from the firmware's smm legacy support before the kernel starts ----
 
 const BIOS_OWNED: u32 = 1 << 16;

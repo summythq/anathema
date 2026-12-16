@@ -10,6 +10,14 @@ set -euo pipefail
 . "$(dirname "$0")/config.sh"
 T=$WORK/tahoe; mkdir -p "$T"
 MAN=$P/manifests
+# TAHOE=none: a build from 27 alone. No installer is read and the stand-in folders stay empty: every arm-only program
+# is either in aot_targets.txt (m27aot builds it) or dropped by build_root.py (../NO_TAHOE.md). The marker says this
+# step ran; 20, 30 and 50 then find nothing to stand in.
+if [ "$TAHOE" = none ]; then
+	mkdir -p "$WORK/tahoe_x86" "$WORK/tahoe_x86b"
+	[ -z "$(find "$WORK/tahoe_x86" "$WORK/tahoe_x86b" -type f -print -quit)" ] || die "TAHOE=none, but $WORK/tahoe_x86* hold stand-ins from an earlier run: remove them"
+	: > "$T/.done-portable"; log "tahoe: none (a build from 27 alone, no stand-ins)"; exit 0
+fi
 done_ok() { [ -f "$T/.done-portable" ] && [ "$T/.done-portable" -nt "$MAN/tahoe_x86.sha256" ] && [ -d "$WORK/tahoe_x86" ] && [ -d "$WORK/tahoe_x86b" ]; }
 if done_ok; then log "tahoe: up to date"; exit 0; fi
 [ -n "$TAHOE" ] || die "set TAHOE to the Tahoe 26.7.3 installer (.app, InstallAssistant.pkg, SharedSupport.dmg or URL)"

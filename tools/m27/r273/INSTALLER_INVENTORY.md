@@ -28,7 +28,7 @@ Two things first, because they change the whole shape of the installer:
 | C. main root tar | stream 27 root as tar, every Mach-O thinned to x86_64, arm-only ones replaced by Tahoe stand-ins (or dropped) | `build_root.py` (via `r273/stream_root.sh`, zstd to debian `~/m27/r273/inst.img` at MiB 1) | 28.2 GB tar: 4259 thinned, 574 stand-ins, 611 dropped, 465 imports weakened |
 | D. overlay tars | second stand-in batch, owner fix-ups, boot diag daemon; re-signed stand-ins (DSMOS-decrypted, weakened) with Apple identifier + entitlements | `build_overlay.py`, `build_signed.py` (154 re-signed; needs `codesign`, `dsmos` binary built from `dsmos.c`) -> `overlay2.tar` | placed after the main tar by `r273/assemble.sh` (writes `inst_final.sh`, MAINMB=27445) |
 | E. blank target | APFS volume "M27" (UUID EC448544-7214-4858-BDD5-5065010092B7) from a blank UDIF made on the Mac | `udif_disk.py m27blank_ro.dmg blank.raw 36507222016` then `qemu-img convert -O qcow2` -> `target.qcow2` (~36.5 GB virtual) | blank target |
-| F. unpack | boot Tahoe recovery (`stick_inst.img`) with inst disk; script untars onto M27, writes the cache 4 KiB signatures from `private/var/m27fix`, disables bluetoothd, creates user `anathema`, autologin + kcpassword | `INST=r273/inst.img ./run.sh inst i273 5400` (14 min untar); script = `inst.sh` -> `inst_final.sh` | populated root |
+| F. unpack | boot Tahoe recovery (`stick_inst.img`) with inst disk; script untars onto M27, writes the cache 4 KiB signatures from `private/var/m27fix`, disables bluetoothd, creates user `anathema`; autologin + kcpassword only in test builds (`M27_AUTOLOGIN=1`) | `INST=r273/inst.img ./run.sh inst i273 5400` (14 min untar); script = `inst.sh` -> `inst_final.sh` | populated root |
 | G. fix passes | ~45 numbered images, each `fix.sh` (#INST-M27 header, mounts M27) + tar of `pay/apply.sh` | `fixN/`, `m27/fix273*`, `r273/fix273*-apply.sh`; driven one at a time by debian `q273*.sh`, `qa273x*.sh`, `qb273*.sh` (`INST=r273/fixX.img ./run.sh inst ...`, wait for `fix: DONE`, then `chain155.sh` diag boot) | final target (last applied: fix273wv, 2026-12-06 20:23) |
 | H. kernel files | `xkernel` = KDK 27.3 kernel patched by `kpatch_csvalid.py`; `xkc.bin` = kcbuild collection; `xmark.bin`, `xcp*.bin`, `BOOTX64.EFI`, `xargs.txt` | see section 4 | stick |
 | I. stick | FAT image with `/EFI/BOOT/BOOTX64.EFI` and `/anathema/*` | `mkstick.sh` (mtools; sets `boot-uuid=` in xargs), `mkesp_mac.sh` (hdiutil), or the Windows `anathema-setup` crate. Current: debian `~/m27/stick_m27_273cs.img` | stick |
@@ -36,7 +36,7 @@ Two things first, because they change the whole shape of the installer:
 
 Existing Rust pieces that already do part of the "user supplies Apple media" job: `crates/anathema-media` (feed, ranged download, zip, plist, IM4P, AEA decrypt, APFS reader, dyld shared cache reader, KDK unpack) and `crates/anathema-setup` (Windows GUI; downloads pinned KDKs from dortania, builds `xkernel`+`xkc.bin` with `anathema-kc`, writes the ESP). The setup tool builds a stick **without** the csops kernel patch, `xmark.bin`, the display kext, or the entitlement-shim kext overrides, so it does not yet produce the stick the VM uses.
 
-Test-user facts: user `anathema`, uid 501, password `anathema` (SALTED-SHA512-PBKDF2 blob in `fix273/pay/f37/shd.b64`), autologin via `kcpassword`. Public installer should generate its own.
+Test-user facts: user `anathema`, uid 501, password `anathema` (SALTED-SHA512-PBKDF2 blob in `fix273/pay/f37/shd.b64`), autologin via `kcpassword` (test builds only now). Public installer should generate its own and stops at the login window.
 
 ---
 
@@ -52,7 +52,7 @@ Notation: **KEEP** = needed for the current desktop; **REMOVE** = diagnostic/pro
 | 0.2 | 574 Tahoe stand-ins, 611 arm-only executables dropped (list: `dropped_all.txt`) | `build_root.py` | KEEP; see section 6 |
 | 0.3 | 154 stand-ins re-signed ad hoc with original identifier + entitlements; imports weakened; DSMOS-protected segments (loginwindow, SystemUIServer, mds) decrypted offline (Blowfish-CBC key from the DSMOS kext, `dsmos.c`) because the kernel has no text crypter | `build_signed.py`, fix33 | KEEP |
 | 0.4 | Patched Rosetta x86 cache (fix40/42/43/45/63 sites) + 4 KiB re-signature of all 7 cache files + DriverKit cache | `cache273.md`, `m27/fixpay273/list.txt` | KEEP |
-| 0.5 | User `anathema` created, `.AppleSetupDone` touched, autoLoginUser, kcpassword, bluetoothd plist `.off` | `inst.sh` | KEEP (regenerate credentials) |
+| 0.5 | User `anathema` created, `.AppleSetupDone` touched, bluetoothd plist `.off` (autoLoginUser and kcpassword: test builds only, `M27_AUTOLOGIN=1`) | `inst.sh` | KEEP (regenerate credentials) |
 
 ### 2.1 Replay of 27.2.1 passes (`fix273`, payload `m27/fix273/pay/fN/apply.sh`)
 
@@ -71,7 +71,7 @@ Notation: **KEEP** = needed for the current desktop; **REMOVE** = diagnostic/pro
 | 1.10 | `com.apple.InstallerProgress.plist` -> `.off` | fix67 | KEEP |
 | 1.11 | logind (Tahoe stand-in) replaced by same binary re-signed with 27's logind entitlements (`com.apple.private.sessionowner.spi`, `sessionagent.spi`); `logind.tahoe-sig` kept | fix74 (`fixes/fix74-logind.ent`) | KEEP |
 | 1.12 | diskarbitrationd (Tahoe) binary-patched: 22-entry 27-ordered MIG routine table built by an injected `dispatch_mach_mig_demux` redirect, re-signed; `.tahoe` kept | fix88 (`fixes/fix88-patch-da.py`, `fix88-demux27.S`; binary `f88/diskarbitrationd.fix88`) | KEEP (the .fix88 binary derives from the Tahoe binary; must be regenerated from user input) |
-| 1.13 | `/Library/Preferences/com.apple.loginwindow` `autoLoginUser=anathema`, `/etc/kcpassword` | fix89 | KEEP (regenerate) |
+| 1.13 | `/Library/Preferences/com.apple.loginwindow` `autoLoginUser=anathema`, `/etc/kcpassword` | fix89 | TEST BUILDS ONLY (`M27_AUTOLOGIN=1`, `m27-apply --autologin`); shipped builds stop at the login window |
 | 1.14 | User password hash + admin group membership (dslocal) | fix37 (re-run by fix273b) | KEEP |
 | 1.15 | `UAUPlugins/ScreenTimeUAU.bundle` -> `UAUPlugins.off/` | fix93 | KEEP |
 | 1.16 | `BTAudioHALPlugin.driver` moved to `/usr/local/disabled` (coreaudiod spin) | fix104 | KEEP |

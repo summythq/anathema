@@ -1,5 +1,5 @@
 #!/bin/bash
-# Step 05 (portable, no Mac): the macOS 27.3 (26C5056a) system, laid out like / on a Mac, extracted from Apple's own
+# Step 05 (portable, no Mac): the macOS 27.3 system (M27_BUILD, builds.conf), laid out like / on a Mac, extracted from Apple's own
 # installer media instead of read from a Mac running 27.3. Steps 20-50 (-portable) and 40-aot-portable.sh read it.
 #   $SRC_ROOT                 (default $WORK/root27, ~39 GiB) system volume + data template + the Rosetta (x86_64) and
 #                             OS (arm64e) cryptexes under System/Volumes/Preboot/Cryptexes/{Rosetta,OS}
@@ -8,8 +8,8 @@
 # 27's update payload is pbzm (LZRAVEN chunks) instead of pbzx, and the cryptexes are RIDIFF10 images; portable/m27src
 # reads both. LZRAVEN comes from liblzraven, a clean-room C decoder (0BSD), cloned at a pinned commit and built here.
 # Nothing is decrypted: none of the files used here are encrypted in the installer.
-# Input: M27_DMG = the 26C5056a SharedSupport.dmg, or "apple" (fetch_apple.py 26C5056a from Apple's seed catalog:
-#        it shows Apple's pre-release license and stops unless you accept it).
+# Input: M27_DMG = the M27_BUILD SharedSupport.dmg, or "apple" (fetch_apple.py M27_BUILD from Apple's public
+#        catalog: it shows Apple's software license agreement and stops unless you accept it).
 # Needs: cargo, make, git, clang (CC= another C11 compiler), ~45 GB free; ~3 min on an NVMe disk.
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -26,8 +26,8 @@ if [ -f "$SRC_ROOT/.done" ]; then log "src: up to date ($SRC_ROOT)"; exit 0; fi
 
 case "$M27_DMG" in
 	apple) DMG=$WORK/dl27/SharedSupport.dmg
-		[ -f "$DMG.ok" ] || { python3 -I "$P/fetch_apple.py" 26C5056a --dest "$WORK/dl27" ${ACCEPT_APPLE_LICENSE:+--accept-license} && : > "$DMG.ok"; } ;;
-	'') die "set M27_DMG to the macOS 27.3 (26C5056a) SharedSupport.dmg, or M27_DMG=apple to fetch it from Apple" ;;
+		[ -f "$DMG.ok" ] || { python3 -I "$P/fetch_apple.py" "$M27_BUILD" --dest "$WORK/dl27" ${ACCEPT_APPLE_LICENSE:+--accept-license} && : > "$DMG.ok"; } ;;
+	'') die "set M27_DMG to the macOS 27.3 ($M27_BUILD) SharedSupport.dmg, or M27_DMG=apple to fetch it from Apple" ;;
 	*) DMG=$M27_DMG ;;
 esac
 [ -f "$DMG" ] || die "no SharedSupport.dmg at $DMG"
@@ -77,6 +77,6 @@ for p in System/Library/CoreServices/SystemVersion.plist System/Library/Template
 	"$ROS/System/Library/dyld/dyld_shared_cache_x86_64" "$OSC/System/Library/dyld/dyld_shared_cache_arm64e" etc tmp var .file; do
 	[ -e "$SRC_ROOT/$p" ] || [ -L "$SRC_ROOT/$p" ] || die "missing after extraction: $SRC_ROOT/$p"
 done
-grep -q '<string>26C5056a</string>' "$SRC_ROOT/System/Library/CoreServices/SystemVersion.plist" || die "$DMG is not macOS 27.3 (26C5056a)"
+grep -q "<string>$M27_BUILD</string>" "$SRC_ROOT/System/Library/CoreServices/SystemVersion.plist" || die "$DMG is not macOS 27.3 ($M27_BUILD)"
 : > "$SRC_ROOT/.done"
 log "src: $(du -sh "$SRC_ROOT" | cut -f1) in $SRC_ROOT, $(wc -l < "$META") metadata entries"

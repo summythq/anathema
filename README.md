@@ -26,7 +26,7 @@
  
 # Anathema
 
-Anathema is a research project targeting **macOS 27.3 (26C5056a) on x86_64 PCs**. Its own UEFI loader starts Apple's Intel kernel directly, without OpenCore. The build tools reuse 27.3's Intel code and recompile selected arm64e programs to x86_64 ahead of time.
+Anathema is a research project targeting **macOS 27.3 (26C62) on x86_64 PCs**. Its own UEFI loader starts Apple's Intel kernel directly, without OpenCore. The build tools reuse 27.3's Intel code and recompile selected arm64e programs to x86_64 ahead of time.
 
 Project founder riftaway7-code continues to lead development under the [summythq organization](https://github.com/summythq/anathema).
 

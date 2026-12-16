@@ -58,6 +58,95 @@ Intel's firmware (`iwlwifi-cc-a0-77.ucode`, `iwlwifi-Qu-b0-hr-b0-77.ucode`, `iwl
 linux-firmware) is not in this repository. The build embeds it in the kext; a built
 kext or stick that is handed out must carry Intel's firmware licence (`LICENCE.iwlwifi_firmware`).
 
+### The 9000 family and the JF radio (Wireless-AC 9260, 9560, 9462, 9461)
+
+`tools/m27/kext/AnathemaWiFi/src/iwl/gen1/` (`iwl_gen1.h`, `IwlGen1.inc`) follows OpenBSD's `iwm(4)`:
+`sys/dev/pci/if_iwm.c` 1.419, `if_iwmreg.h` 1.70 and `if_iwmvar.h`, for the older transport, the two firmware images and
+the firmware set-up. Copyright (c) 2014, 2016 genua gmbh; (c) 2014 Fixup Software Ltd.; (c) 2017 Stefan Sperling; ISC,
+notice kept in `iwl_gen1.h`. `if_iwm.c` and `if_iwmreg.h` also carry Intel's dual BSD/GPLv2 notice; BSD is used.
+Register offsets, structure layouts and command versions come from Linux 7.3.8 iwlwifi, each file tagged
+`GPL-2.0 OR BSD-3-Clause`, used under BSD-3-Clause: `pcie/gen1_2/{trans,rx,tx}.c`, `pcie/gen1_2/internal.h`, `pcie/drv.c`,
+`cfg/9000.c`, `cfg/rf-jf.c`, `iwl-{csr,fh,prph,scd,config,trans}.h`, `iwl-drv.c`, `iwl-nvm-parse.c`, `iwl-phy-db.c`,
+`fw/{file,img}.h`, `fw/{paging,smem}.c`, `fw/api/{alive,binding,cmdhdr,coex,commands,config,datapath,mac,nvm-reg,paging,
+phy-ctxt,phy,power,rs,rx,scan,sf,sta,system,time-event,tx,txq}.h` and `mvm/{fw,nvm,ops,phy-ctxt,binding,scan,sta,tx,
+mac-ctxt,utils,mac80211}.c`. The GPL-only `mvm/rs.c` was not read or used.
+
+The rate control, `src/iwl/amrr.c` and `.h`, is OpenBSD's AMRR: `sys/net80211/ieee80211_amrr.c` 1.12 and `.h` 1.4 (ISC,
+Copyright (c) 2006 Damien Bergamini, notice kept; what was changed is in the header).
+
+Intel's firmware for these parts (`iwlwifi-9260-th-b0-jf-b0-46.ucode`, `iwlwifi-9000-pu-b0-jf-b0-46.ucode`, and
+`iwlwifi-{Qu-b0,Qu-c0,QuZ-a0}-jf-b0-77.ucode`) is fetched at build time under the same terms as above.
+
+## OpenBSD qwx(4) (Wi-Fi drivers, Qualcomm WCN6855 and QCA6390)
+
+From OpenBSD src (revision 60b29d91b53a54609601fe927cb77f36a9b6e47d), in `tools/m27/kext/AnathemaWiFi/src/qwx/`, each
+file with its own header kept. The first commit of each is OpenBSD's text unmodified, so git shows what was changed:
+
+- `qwx.c` (`sys/dev/ic/qwx.c` 1.153) and `if_qwx_pci.c` (`sys/dev/pci/if_qwx_pci.c` 1.41): ISC, Copyright 2023 Stefan
+  Sperling; and, for what OpenBSD ported from Linux's ath11k, BSD-3-Clause-Clear, Copyright (c) 2018-2021 The Linux
+  Foundation and (c) 2021-2022 Qualcomm Innovation Center, Inc. Their net80211, autoconf and bpf parts were removed.
+- `qwxreg.h` and `qwxvar.h` (`sys/dev/ic`): BSD-3-Clause-Clear, the same two owners.
+- `ieee80211.h` (`sys/net80211` 1.69): BSD-2-Clause, Copyright (c) 2001 Atsushi Onoe, (c) 2002, 2003 Sam Leffler.
+- `qwx_compat.h` (ours) has the few structures, names and conversion functions of `ieee80211_var.h`,
+  `ieee80211_node.h` and `ieee80211_crypto.h` that the driver uses (BSD-2-Clause and ISC, the notices are in it), and
+  `qwx_xnu.c` (ours) follows the start, stop and key sequences of `qwx.c` (ISC).
+
+- After Linux 7.3.8's ath11k (`drivers/net/wireless/ath/ath11k`, BSD-3-Clause-Clear, Copyright (c) 2018-2019 The Linux Foundation and (c) Qualcomm
+  Technologies, Inc. and/or its subsidiaries): the board
+  data variant and country from SMBIOS (`core.c`) in `qwx.c`; the country, channel list and channel switch sequences
+  (`reg.c`, `mac.c`) in `qwx_xnu.c`.
+
+BSD-3-Clause-Clear is BSD-3-Clause with an explicit statement that no patent licence is granted.
+
+Qualcomm's firmware (`ath11k/WCN6855/hw2.0` and `ath11k/QCA6390/hw2.0` in linux-firmware 20261124) is not in this
+repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or stick that is handed out must carry
+Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
+of each chip.
+
+## Linux mt76 (Wi-Fi drivers, MediaTek MT7921 and MT7922)
+
+`tools/m27/kext/AnathemaWiFi/src/mt76/` drives MediaTek's connac2 PCIe chips. It was ported from **Linux v6.18.67**
+(commit 18432203ad73), `drivers/net/wireless/mediatek/mt76`, the last series where those files are ISC: newer kernels
+(7.x) carry them as BSD-3-Clause-Clear, and only the two fixes listed separately below come from there. Every file used
+for the rest says `SPDX-License-Identifier: ISC` in v6.18.67:
+
+- `mt76_regs.h`: registers, the BAR0 address map and the DMA descriptor, from `mt792x_regs.h`, `mt7921/regs.h`,
+  `mt7921/pci.c` and `dma.h`;
+- `mt76_mcu.h`: TX/RX descriptors, command and event headers, firmware image formats and command structures, from
+  `mt76_connac_mcu.h`, `mt76_connac.h`, `mt76_connac2_mac.h`, `mt7921/mcu.h`, `mt7921/mt7921.h`, `mt7921/mcu.c`,
+  `mt76_connac_mcu.c` and `mt76_connac_mac.c`;
+- `mt76_fw.c`, `mt76_fw.h`: the firmware file reader, after `mt76_connac_mcu.c` and `mt76_connac_mcu.h`;
+- `mt76_air.c`, `mt76_air.h`: the power command's channel lists and layout, the CLC record walk and the rate numbers,
+  after `mt76_connac_mcu.c`, `mt7921/mcu.c`, `mt76_connac_mac.c` and `mac80211.c` (mt76's own, not mac80211). The
+  channel and power **limits** in it are this project's own table (the public rules it cites), not Linux's: there they
+  come from cfg80211 and wireless-regdb, which were not used;
+- `Mt76Backend.cpp`: start-up, rings, firmware download, commands and descriptors follow `mt792x_dma.c`,
+  `mt792x_core.c`, `mt792x_mac.c`, `mt7921/pci.c`, `mt7921/pci_mcu.c`, `mt7921/pci_mac.c`, `mt7921/mcu.c`,
+  `mt7921/mac.c`, `mt7921/main.c`, `mt7921/init.c`, `mt76_connac_mcu.c`, `mt76_connac_mac.c` and `dma.c`, rewritten for
+  IOKit. The station MLME around them is this project's own (the AX200 backend's design).
+
+Copyright (C) 2016 Felix Fietkau <nbd@nbd.name>; Copyright (C) 2020-2023 MediaTek Inc. The ISC terms are in
+`mt76_regs.h`, `mt76_mcu.h` and `mt76_fw.c`. Not used: `util.h` (GPL-2.0-only), and nothing from mac80211 or cfg80211
+(GPL-only). Two numbers of cfg80211's channel flags were read from what Linux sends the card (QEMU model log).
+
+**From Linux v7.3.8** (commit 5c9866169944), the same directory, under **BSD-3-Clause-Clear** (The Clear BSD License:
+BSD-3-Clause with an explicit statement that no patent licence is granted), in `mt76_clear.h`, which has its notice and
+full terms:
+
+- `mt76_fixed_rate_spe()`: the antennas of fixed-rate (management) frames on a two-path card, from
+  `mt76_connac2_mac_write_txwi()` in `mt76_connac_mac.c`. The table it starts from, `mt76_connac_spe_idx()` in
+  `mt76_connac.h`, is the same in v6.18.67;
+- `MT76_POWER_TABLE_SYNC_REG` and its use in `Mt76Backend.cpp` (`syncPowerTable()`): a register read after each power
+  table, from `mt76_connac_mcu_rate_txpower_band()` in `mt76_connac_mcu.c`, with `MT_PSE_BASE` from `mt792x_regs.h`.
+
+Copyright (C) 2020, 2023 MediaTek Inc. A built kext contains both, so a copy that is handed out must come with that
+notice, its conditions and its disclaimer: step 70 writes them next to the stick (`NOTICE.mt76-BSD-3-Clause-Clear`).
+
+MediaTek's firmware (`WIFI_MT7961_patch_mcu_1_2_hdr.bin`, `WIFI_RAM_CODE_MT7961_1.bin`,
+`WIFI_MT7922_patch_mcu_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7922_1.bin` in linux-firmware 20261124) is not in this
+repository. A build with `M27_WIFI_MT76=1` embeds it in the kext; a built kext or stick that is handed out must carry
+MediaTek's licence (`LICENCE.mediatek`, for use only with MediaTek chipsets).
+
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
 From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file with its own header kept:
@@ -74,9 +163,195 @@ ISC: Permission to use, copy, modify, and distribute this software for any purpo
 granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
 with its disclaimer, is in each file.)
 
+## OpenBSD axen(4) (AnathemaAXEN)
+
+`tools/m27/kext/AnathemaAXEN/AnathemaAXEN.cpp` is a port of OpenBSD `sys/dev/usb/if_axen.c` revision 1.34 (ISC,
+Copyright (c) 2013 Yojiro UO), its header kept at the top of the file; the IOKit/IOUSBHost side is Anathema's own.
+`axen_hw.h` restates the register values axen uses in Anathema's words: OpenBSD's `if_axenreg.h` carries a copyright
+line but no licence grant, so no text was taken from it.
+
+## OpenBSD em(4) (AnathemaEM, Intel gigabit Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaEM/README.md`):
+
+- `tools/m27/kext/AnathemaEM/em/`: `sys/dev/pci` `if_em_hw.c`, `if_em_hw.h`, `if_em_osdep.h` (BSD-3-Clause, Intel
+  Corp), `if_em_soc.h` (ISC, Dariusz Swiderski) and a cut-down `if_em.h` (BSD-3-Clause, Intel Corp). Includes made
+  local; OS glue changes and two fixes in `em_k1_workaround_lv` (82579) marked. `sys/dev/mii/rgephyreg.h` (BSD-4-Clause) is not carried: the RTL8211 register numbers
+  the shared code names are defined in `if_em.h`.
+- `tools/m27/kext/AnathemaEM/AnathemaEM.cpp`: ported from `sys/dev/pci/if_em.c` 1.389 (BSD-3-Clause, Intel Corp).
+
+## OpenBSD azalia(4) (AnathemaHDA, onboard audio)
+
+`tools/m27/kext/AnathemaHDA/azalia/` is the codec half of OpenBSD's HD Audio driver, from OpenBSD src (revision
+60b29d91b53a54609601fe927cb77f36a9b6e47d), each file with its own header kept (two-clause BSD):
+
+- `azalia.h`: `sys/dev/pci/azalia.h` 1.69, with other includes and a few more prototypes.
+- `azalia_codec.c`: `sys/dev/pci/azalia_codec.c` 1.189, with other includes, otherwise unchanged.
+- `azalia_widget.c`: from `sys/dev/pci/azalia.c` 1.292, `azalia_codec_init` to `azalia_widget_check_conn` and
+  `azalia_params2fmt`; its changes are marked "Anathema:".
+- `azalia_compat.h` is ours: the names from OpenBSD's kernel and `audio(4)` that the three use.
+
+Copyright (c) 2005 The NetBSD Foundation, Inc. All rights reserved. This code is derived from software contributed to
+The NetBSD Foundation by TAMURA Kent.
+
+A binary built from it must be distributed with that copyright notice, the list of conditions and the disclaimer in
+the files' headers.
+
+One hardware fact in `AnathemaHDA.cpp` (`eapdToVerb`) comes from Linux, `sound/hda/codecs/realtek/realtek.c`
+(GPL-2.0-or-later): on the Realtek codecs 10ec:0899, 0900, 0b00, 1168 and 1220, coefficient 7 bit 1 has to be clear for
+the EAPD verb to control the amplifier. No Linux code was copied; the code is Anathema's own.
+
+## OpenBSD dwiic_acpi (I2C controllers in ACPI mode)
+
+`tools/m27/kext/AnathemaI2CHID` follows OpenBSD's `sys/dev/acpi/dwiic_acpi.c` (rev 1.23, ISC; Copyright (c) 2015,
+2016 joshua stein) for the Haswell and Broadwell controllers in ACPI mode (`INT33C2`, `INT33C3`, `INT3432`,
+`INT3433`), the clock gate at 0x800, the bus timing from `SSCN` and `FMCN`, and a device's GpioInt
+interrupt; no code was copied from it.
+
+## OpenBSD amdgpio (AMD GPIO controller)
+
+`tools/m27/kext/AnathemaAMDGPIO/amdgpio.cpp` and `amdgpio.h` are a port of OpenBSD's `sys/dev/acpi/amdgpio.c`
+(rev 1.12, 2025/06/16, ISC; Copyright (c) 2016 Mark Kettenis, (c) 2019 James Hastings) to IOKit, with the file's
+header kept. The changes are listed at the top of `amdgpio.cpp`.
+
+ISC: Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby
+granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
+with its disclaimer, is in `amdgpio.cpp`.)
+
+## OpenBSD igc(4) (AnathemaIGC, Intel I225/I226 Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaIGC/README.md`):
+
+- `tools/m27/kext/AnathemaIGC/igc/`: `sys/dev/pci` `igc_api`, `igc_base`, `igc_i225`, `igc_mac`, `igc_nvm`,
+  `igc_phy` (`.c`/`.h`), `igc_defines.h`, `igc_regs.h`, `igc_hw.h` (BSD-3-Clause, Intel Corp and Rubicon
+  Communications/Netgate) and `if_igc.h` (BSD-2-Clause, Nicole Graziano and Netgate). Includes made local; OS glue
+  changes marked.
+- `tools/m27/kext/AnathemaIGC/AnathemaIGC.cpp`: ported from `sys/dev/pci/if_igc.c` 1.33 (BSD-2-Clause, Nicole
+  Graziano and Netgate).
+
+## OpenBSD ix(4) (AnathemaIX, Intel 82599/X520, X540 and X550 10 gigabit Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaIX/README.md`):
+
+- `tools/m27/kext/AnathemaIX/ix/`: `sys/dev/pci` `ixgbe.c` 1.29, `ixgbe.h` 1.39, `ixgbe_type.h` 1.42, `ixgbe_phy.c`
+  1.23, `ixgbe_x540.c` 1.13, `ixgbe_x550.c` 1.10, `ixgbe_82599.c` 1.19 (BSD-3-Clause, Intel Corporation). Includes made local; OS glue
+  changes in `ixgbe.h` marked.
+- `tools/m27/kext/AnathemaIX/AnathemaIX.cpp`: ported from `sys/dev/pci/if_ix.c` 1.231 (BSD-3-Clause, Intel
+  Corporation).
+
+## OpenBSD bge(4) and brgphy(4) (AnathemaBGE, Broadcom BCM57765-family Ethernet)
+
+From OpenBSD src, each file with its own header and `$OpenBSD$` revision kept (see
+`tools/m27/kext/AnathemaBGE/README.md`):
+
+- `tools/m27/kext/AnathemaBGE/if_bgereg.h` (`sys/dev/pci/if_bgereg.h` 1.137, unchanged up to the softc) and
+  `brgphyreg.h` (`sys/dev/mii/brgphyreg.h` 1.19, unchanged).
+- `tools/m27/kext/AnathemaBGE/bge.cpp`: ported from `sys/dev/pci/if_bge.c` 1.409.
+- `tools/m27/kext/AnathemaBGE/brgphy.cpp`: ported from `sys/dev/mii/brgphy.c` 1.109, with `mii_phy_reset`,
+  `mii_phy_flowstatus` and `mii_phy_update` from `sys/dev/mii/mii_physubr.c` 1.46.
+
+`if_bge.c`, `if_bgereg.h`, `brgphy.c` and `brgphyreg.h` carry Bill Paul's 4-clause BSD licence (Copyright (c) 2000,
+1997-2001 Bill Paul; Copyright (c) 2001 Wind River Systems). Its third clause requires this acknowledgement in all
+advertising materials mentioning features or use of this software:
+
+> This product includes software developed by Bill Paul.
+
+`mii_physubr.c` is 2-clause BSD (Copyright (c) 1998, 1999, 2000 The NetBSD Foundation, Inc.). The full texts and
+disclaimers are in each file.
+
+## OpenBSD aq(4) (AnathemaAQ, Aquantia Atlantic Ethernet)
+
+From OpenBSD src, `sys/dev/pci/if_aq_pci.c` revision 1.42 (see `tools/m27/kext/AnathemaAQ/README.md`), the file's
+header and its three licence notices kept in both files: ISC (Jonathan Matthew, Mike Larkin), BSD-3-Clause (aQuantia
+Corporation) and BSD-2-Clause (Ryo Shimizu; from NetBSD `if_aq.c` 1.27).
+
+- `tools/m27/kext/AnathemaAQ/aq_regs.h`: the AQ1 register and descriptor definitions, unchanged.
+- `tools/m27/kext/AnathemaAQ/AnathemaAQ.cpp`: firmware reboot, MAC reset, firmware mailbox, hardware init, filter,
+  ring, interrupt and link routines ported from the same file.
+
 ## Wi-Fi interface tables (AnxWiFi80211/abi)
 
 `tools/m27/kext/AnxWiFi80211/abi/` holds facts about Apple's IO80211Family, IOSkywalkFamily and corecapture kexts
 of macOS 27.3 that a driver needs in order to interoperate with them: the exported method symbol names in each
 class's vtable, in slot order. They were written by a separate team as part of a clean-room process and contain
 no Apple code; see `tools/m27/kext/AnxWiFi80211/README.md`.
+
+## OpenBSD msk(4) (AnathemaMSK, Marvell Yukon-2 Ethernet)
+
+`tools/m27/kext/AnathemaMSK/` is a port of OpenBSD's msk(4) driver and the eephy(4) PHY driver it uses. Every file
+taken from OpenBSD keeps its original copyright and licence header and its `$OpenBSD$` revision line; the three
+headers are carried unchanged, and the ported files say what was changed:
+
+| File | From OpenBSD | Licence |
+| --- | --- | --- |
+| `if_skreg.h` | `sys/dev/pci/if_skreg.h` 1.65, unchanged | BSD 4-clause (Bill Paul); ISC (Nathan L. Binkert) |
+| `mii.h` | `sys/dev/mii/mii.h` 1.14, unchanged | BSD 2-clause (Manuel Bouyer) |
+| `eephyreg.h` | `sys/dev/mii/eephyreg.h` 1.11, unchanged | BSD 2-clause (Traakan Software); BSD 3-clause (Intel) |
+| `msk.cpp` | `sys/dev/pci/if_msk.c` 1.145 | BSD 4-clause (Bill Paul); ISC (Nathan L. Binkert) |
+| `msk_var.h` | `sys/dev/pci/if_mskvar.h` 1.16, constants of `miivar.h` 1.38 and `miidevs.h` 1.139 | BSD 2-clause (The NetBSD Foundation); BSD 4-clause (Bill Paul); ISC (Nathan L. Binkert) |
+| `eephy.cpp` | `sys/dev/mii/eephy.c` 1.66; parts of `mii_physubr.c` 1.46 and `mii.c` 1.24 | BSD 2-clause (Traakan Software); BSD 2-clause (The NetBSD Foundation) |
+
+`AnathemaMSK.cpp`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
+
+## OpenBSD re(4) (AnathemaRE, Realtek RTL8111/8168 Ethernet)
+
+`tools/m27/kext/AnathemaRE/` is a port of OpenBSD's re(4) driver. Every file taken from OpenBSD keeps its
+original copyright and licence header and its `$OpenBSD$` revision line, followed by a note of what was changed:
+
+| File | From OpenBSD | Licence |
+| --- | --- | --- |
+| `re.cpp` | `sys/dev/ic/re.c` 1.224 | BSD 4-clause (Bill Paul) |
+| `rtl81x9reg.h` | `sys/dev/ic/rtl81x9reg.h` 1.105 | BSD 4-clause (Bill Paul) |
+| `rgephy.cpp` | `sys/dev/mii/rgephy.c` 1.43 | BSD 4-clause (Bill Paul); `mii_phy_reset()` BSD 2-clause (The NetBSD Foundation) |
+| `re_var.h` | the softc and flags of `rtl81x9reg.h` 1.105 | BSD 4-clause (Bill Paul); parts ISC (Peter Valchev) |
+| `re_pci.cpp` | `sys/dev/pci/if_re_pci.c` 1.59 | ISC (Peter Valchev) |
+| `re_mii.h` | `sys/dev/mii/mii.h` 1.14, `miivar.h` 1.38, `miidevs` 1.135, two values of `rgephyreg.h` 1.10 | BSD 2-clause (Manuel Bouyer; The NetBSD Foundation); the two rgephyreg.h values BSD 4-clause (Bill Paul) |
+
+`AnathemaRE.cpp`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
+
+Bill Paul's licence has an advertising clause. As it requires, any advertising material that mentions features or use
+of this driver must display the following acknowledgement:
+
+> This product includes software developed by Bill Paul.
+
+Copyright (c) 1997, 1998, 1999, 2000 Bill Paul <wpaul@ctr.columbia.edu> (if_msk.c, if_skreg.h, if_mskvar.h).
+All rights reserved.
+
+Copyright (c) 1997, 1998-2003 Bill Paul <wpaul@windriver.com> (re.c); Copyright (c) 2003 Bill Paul
+<wpaul@windriver.com> (rgephy.c); Copyright (c) 1997, 1998 Bill Paul <wpaul@ctr.columbia.edu> (rtl81x9reg.h).
+All rights reserved.
+
+## OpenBSD rge(4) (AnathemaRGE, Realtek RTL8125 Ethernet)
+
+From OpenBSD src, each file with its ISC header and `$OpenBSD$` revision kept:
+
+- `tools/m27/kext/AnathemaRGE/rge.cpp`: ported from `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/if_rgereg.h`: `sys/dev/pci/if_rgereg.h` 1.23 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge_var.h`: portions of `if_rgereg.h` (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge_r26.cpp`: the RTL8126-only functions of `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
+
+`AnathemaRGE.cpp`, `fetch_firmware.py`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
+
+Realtek's RTL8125 MAC and PHY microcode is not in this repository. `fetch_firmware.py` downloads OpenBSD's
+`sys/dev/microcode/rge/rgemcode.h` at a pinned revision when the kext is built, checks its SHA-256, and compiles the
+RTL8125 and RTL8126 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which step 70 copies
+next to the stick as `LICENCE.rge_firmware`.
+
+## FreeBSD alc(4) and atphy(4) (AnathemaALC)
+
+`tools/m27/kext/AnathemaALC/` is a port of FreeBSD's alc(4) driver for the Qualcomm Atheros AR816x/AR817x and Killer
+E2200/E2400/E2500 Ethernet controllers, from FreeBSD src (https://github.com/freebsd/freebsd-src, commit
+6f20030f51e890ae2bf653ec420bb57d91e2bcaa). `alc/if_alcreg.h` is FreeBSD's `sys/dev/alc/if_alcreg.h`, unmodified;
+`AnathemaALC.cpp` follows `sys/dev/alc/if_alc.c` and `if_alcvar.h` (the AR816x paths) and, for the PHY, the parts of
+`sys/dev/mii/atphy.c` and `atphyreg.h` alc(4) relies on. All four files are BSD-2-Clause; their notices are kept in
+the files.
+
+Copyright (c) 2009, Pyun YongHyeon <yongari@FreeBSD.org> (if_alc.c, if_alcreg.h, if_alcvar.h); Copyright (c) 2008,
+Pyun YongHyeon (atphy.c, atphyreg.h). All rights reserved.
+
+A binary built from it must reproduce the copyright notice, the two conditions and the disclaimer (in the headers of
+`AnathemaALC.cpp` and `alc/if_alcreg.h`) in its documentation. No code from Linux's alx or from the GPL
+AtherosE2200Ethernet was used.

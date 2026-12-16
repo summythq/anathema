@@ -9,6 +9,9 @@ pub const LC_MAIN: u32 = 0x8000_0028;
 pub const LC_FUNCTION_STARTS: u32 = 0x26;
 pub const LC_DATA_IN_CODE: u32 = 0x29;
 pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
+/// rebase, bind, weak bind, lazy bind and export info (the form before chained fixups); the second with LC_REQ_DYLD
+pub const LC_DYLD_INFO: u32 = 0x22;
+pub const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
 pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
 pub const LC_CODE_SIGNATURE: u32 = 0x1d;
 pub const LC_SOURCE_VERSION: u32 = 0x2a;
@@ -159,6 +162,8 @@ impl Macho {
         let mut dic: Option<(u32, u32)> = None;
         let mut symtab: Option<(u32, u32, u32, u32)> = None;
         let mut dysym: Option<(u32, u32)> = None;
+        let mut info: Option<[(u32, u32); 5]> = None;
+        let mut relocs = false;
         for _ in 0..ncmds {
             let cmd = rd32(&data, off);
             let sz = rd32(&data, off + 4) as usize;
@@ -196,11 +201,18 @@ impl Macho {
                 }
                 LC_MAIN => m.entryoff = Some(rd64(&raw, 8)),
                 LC_DYLD_CHAINED_FIXUPS => chained = Some((rd32(&raw, 8), rd32(&raw, 12))),
+                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
+                    let pair = |k: usize| (rd32(&raw, 8 + 8 * k), rd32(&raw, 12 + 8 * k));
+                    info = Some([pair(0), pair(1), pair(2), pair(3), pair(4)]);
+                }
                 LC_FUNCTION_STARTS => fstarts = Some((rd32(&raw, 8), rd32(&raw, 12))),
                 LC_DATA_IN_CODE => dic = Some((rd32(&raw, 8), rd32(&raw, 12))),
                 LC_DYLD_EXPORTS_TRIE => m.exports_trie = Some((rd32(&raw, 8), rd32(&raw, 12))),
                 LC_SYMTAB => symtab = Some((rd32(&raw, 8), rd32(&raw, 12), rd32(&raw, 16), rd32(&raw, 20))),
-                LC_DYSYMTAB => dysym = Some((rd32(&raw, 56), rd32(&raw, 60))),
+                LC_DYSYMTAB => {
+                    dysym = Some((rd32(&raw, 56), rd32(&raw, 60)));
+                    relocs = rd32(&raw, 68) != 0 || rd32(&raw, 76) != 0; // external and local relocations
+                }
                 _ => {}
             }
             m.cmds.push(LoadCmd { cmd, raw });
@@ -250,6 +262,15 @@ impl Macho {
         m.data = data;
         if let Some((o, _s)) = chained {
             m.parse_chained(o as usize)?;
+        } else if let Some(i) = info {
+            m.parse_dyld_info(i)?;
+        } else if relocs || !m.undef_names.is_empty() {
+            // what dyld must write into this image is in a form that is not read here; going on would leave every import
+            // and pointer unbound without a word
+            return Err(format!(
+                "no chained fixups and no LC_DYLD_INFO, but {}: relink it with chained fixups",
+                if relocs { "relocations".into() } else { format!("{} imported symbols", m.undef_names.len()) }
+            ));
         }
         Ok(m)
     }
@@ -331,6 +352,55 @@ impl Macho {
         Ok(())
     }
 
+    /// LC_DYLD_INFO: opcode streams instead of chains in the pages. The output always has chained fixups, so all of it
+    /// becomes plain rebases and binds, the lazy pointers included: they are bound at load, and the code that would bind
+    /// them on first use (__stub_helper) is never reached.
+    fn parse_dyld_info(&mut self, info: [(u32, u32); 5]) -> Result<(), String> {
+        let stream = |k: usize, what: &str| -> Result<&[u8], String> {
+            let (o, n) = (info[k].0 as usize, info[k].1 as usize);
+            self.data.get(o..o + n).ok_or_else(|| format!("LC_DYLD_INFO: {what} info {o:#x}+{n:#x} is outside the file"))
+        };
+        let mut fixups = BTreeMap::new();
+        for a in rebases(stream(0, "rebase")?, &self.segs)? {
+            let o = self.off_of(a).ok_or_else(|| format!("LC_DYLD_INFO: rebase of {a:#x}, which has no bytes in the file"))?;
+            let v = rd64(&self.data, o);
+            fixups.insert(a, Fixup::Rebase { target: v & 0x00ff_ffff_ffff_ffff, high8: (v >> 56) as u8 });
+        }
+        let mut imports: Vec<Import> = vec![];
+        let mut index: std::collections::HashMap<(String, i32, bool), usize> = Default::default();
+        // dyld binds the plain stream first, then the lazy one; a weak bind replaces what either put there
+        for (k, what) in [(1, "bind"), (3, "lazy bind"), (2, "weak bind")] {
+            for b in binds(stream(k, what)?, &self.segs, what)? {
+                let name = b.name.strip_suffix("$LEGACYMAC").unwrap_or(&b.name).to_string();
+                let lib = if k == 2 { BIND_WEAK_LOOKUP } else { b.lib };
+                // A missing function behind a lazy pointer is only an error once it is called, and dyld_stub_binder
+                // only matters to __stub_helper: neither may stop the program from starting.
+                if self.off_of(b.at).is_none() {
+                    return Err(format!("LC_DYLD_INFO: {what} of {name} at {:#x}, which has no bytes in the file", b.at));
+                }
+                let weak = b.weak || k == 3 || name == "dyld_stub_binder";
+                let next = imports.len();
+                let i = *index.entry((name.clone(), lib, weak)).or_insert(next);
+                if i == next {
+                    imports.push(Import { name, lib_ordinal: lib, weak });
+                }
+                fixups.insert(b.at, Fixup::Bind { import: i, addend: b.addend });
+            }
+        }
+        for a in fixups.keys() {
+            // the output's chains count in 4-byte steps
+            if a % 4 != 0 {
+                return Err(format!("LC_DYLD_INFO: the pointer at {a:#x} is not 4-byte aligned, which chained fixups cannot express"));
+            }
+        }
+        if info[4].1 != 0 && self.exports_trie.is_none() {
+            self.exports_trie = Some(info[4]);
+        }
+        self.imports = imports;
+        self.fixups = fixups;
+        Ok(())
+    }
+
     pub fn seg(&self, name: &str) -> Option<&Seg> {
         self.segs.iter().find(|s| s.name == name)
     }
@@ -382,6 +452,188 @@ impl Macho {
         }
         self.syms.get(si as usize).map(|s| s.0.clone())
     }
+}
+
+/// Library ordinal for a weak definition, looked up in every image (BIND_SPECIAL_DYLIB_WEAK_LOOKUP)
+const BIND_WEAK_LOOKUP: i32 = -3;
+
+/// A position in an opcode stream, with the segment and offset the opcodes move.
+struct Ops<'a> {
+    b: &'a [u8],
+    p: usize,
+    segs: &'a [Seg],
+    seg: Option<usize>,
+    off: u64,
+    what: &'a str,
+}
+
+impl Ops<'_> {
+    fn err<T>(&self, e: &str) -> Result<T, String> {
+        Err(format!("LC_DYLD_INFO: {} info at byte {:#x}: {e}", self.what, self.p))
+    }
+    fn byte(&mut self) -> Result<u8, String> {
+        let Some(&c) = self.b.get(self.p) else { return self.err("ends in the middle of an opcode") };
+        self.p += 1;
+        Ok(c)
+    }
+    fn uleb(&mut self) -> Result<u64, String> {
+        let (mut v, mut sh) = (0u64, 0);
+        loop {
+            let c = self.byte()?;
+            if sh < 64 {
+                v |= ((c & 0x7f) as u64) << sh;
+            }
+            sh += 7;
+            if c & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+    }
+    fn sleb(&mut self) -> Result<i64, String> {
+        let (mut v, mut sh) = (0i64, 0);
+        loop {
+            let c = self.byte()?;
+            if sh < 64 {
+                v |= ((c & 0x7f) as i64) << sh;
+            }
+            sh += 7;
+            if c & 0x80 == 0 {
+                return Ok(if sh < 64 && c & 0x40 != 0 { v | -1i64 << sh } else { v });
+            }
+        }
+    }
+    fn set_seg(&mut self, i: u8) -> Result<(), String> {
+        if i as usize >= self.segs.len() {
+            return self.err(&format!("segment {i} of {}", self.segs.len()));
+        }
+        self.off = self.uleb()?;
+        self.seg = Some(i as usize);
+        Ok(())
+    }
+    /// Offsets move by two's complement: a ULEB of 2^64 - 8 steps back.
+    fn skip(&mut self, n: u64) {
+        self.off = self.off.wrapping_add(n);
+    }
+    fn at(&self) -> Result<u64, String> {
+        let Some(i) = self.seg else { return self.err("no segment set") };
+        let s = &self.segs[i];
+        if self.off.checked_add(8).is_none_or(|e| e > s.vmsize) {
+            return self.err(&format!("offset {:#x} is outside {}", self.off, s.name));
+        }
+        Ok(s.vmaddr + self.off)
+    }
+}
+
+/// The addresses a rebase stream names.
+fn rebases(b: &[u8], segs: &[Seg]) -> Result<Vec<u64>, String> {
+    let mut o = Ops { b, p: 0, segs, seg: None, off: 0, what: "rebase" };
+    let mut out = vec![];
+    while o.p < b.len() {
+        let c = o.byte()?;
+        let imm = c & 0xf;
+        let (count, skip) = match c & 0xf0 {
+            0x00 => break,
+            0x10 if imm == 1 => continue, // SET_TYPE_IMM: pointer
+            0x10 => return o.err(&format!("rebase type {imm}, only pointers are supported")),
+            0x20 => {
+                o.set_seg(imm)?;
+                continue;
+            }
+            0x30 => {
+                let n = o.uleb()?;
+                o.skip(n);
+                continue;
+            }
+            0x40 => {
+                o.skip(imm as u64 * 8);
+                continue;
+            }
+            0x50 => (imm as u64, 0),
+            0x60 => (o.uleb()?, 0),
+            0x70 => (1, o.uleb()?),
+            0x80 => (o.uleb()?, o.uleb()?),
+            _ => return o.err(&format!("unknown rebase opcode {c:#x}")),
+        };
+        for _ in 0..count {
+            out.push(o.at()?);
+            o.skip(skip.wrapping_add(8));
+        }
+    }
+    Ok(out)
+}
+
+struct InfoBind {
+    at: u64,
+    name: String,
+    lib: i32,
+    weak: bool,
+    addend: i64,
+}
+
+/// The binds a bind, weak bind or lazy bind stream names.
+fn binds(b: &[u8], segs: &[Seg], what: &str) -> Result<Vec<InfoBind>, String> {
+    let mut o = Ops { b, p: 0, segs, seg: None, off: 0, what };
+    let mut out = vec![];
+    let (mut name, mut lib, mut weak, mut addend) = (String::new(), 0i32, false, 0i64);
+    let lazy = what == "lazy bind";
+    while o.p < b.len() {
+        let c = o.byte()?;
+        let imm = c & 0xf;
+        let (count, skip) = match c & 0xf0 {
+            // every lazy entry ends in DONE: __stub_helper starts at one; padding follows the last
+            0x00 if lazy => continue,
+            0x00 => break,
+            0x10 => {
+                lib = imm as i32;
+                continue;
+            }
+            0x20 => {
+                let n = o.uleb()?;
+                lib = if n < 0x8000 { n as i32 } else { return o.err(&format!("library ordinal {n}")) };
+                continue;
+            }
+            0x30 => {
+                lib = if imm == 0 { 0 } else { (imm | 0xf0) as i8 as i32 };
+                continue;
+            }
+            0x40 => {
+                let Some(n) = b[o.p..].iter().position(|&c| c == 0) else { return o.err("symbol name without an end") };
+                name = String::from_utf8_lossy(&b[o.p..o.p + n]).into_owned();
+                weak = imm & 1 != 0; // BIND_SYMBOL_FLAGS_WEAK_IMPORT
+                o.p += n + 1;
+                continue;
+            }
+            0x50 if imm == 1 => continue, // SET_TYPE_IMM: pointer
+            0x50 => return o.err(&format!("bind type {imm}, only pointers are supported")),
+            0x60 => {
+                addend = o.sleb()?;
+                continue;
+            }
+            0x70 => {
+                o.set_seg(imm)?;
+                continue;
+            }
+            0x80 => {
+                let n = o.uleb()?;
+                o.skip(n);
+                continue;
+            }
+            0x90 => (1, 0),
+            0xa0 => (1, o.uleb()?),
+            0xb0 => (1, imm as u64 * 8),
+            0xc0 => (o.uleb()?, o.uleb()?),
+            0xd0 => return o.err("threaded binds (early arm64e) are not supported: relink it with chained fixups"),
+            _ => return o.err(&format!("unknown bind opcode {c:#x}")),
+        };
+        if name.is_empty() {
+            return o.err("bind without a symbol");
+        }
+        for _ in 0..count {
+            out.push(InfoBind { at: o.at()?, name: name.clone(), lib, weak, addend });
+            o.skip(skip.wrapping_add(8));
+        }
+    }
+    Ok(out)
 }
 
 fn stride(fmt: u16) -> u64 {
@@ -481,4 +733,66 @@ fn thin(file: Vec<u8>) -> Result<Vec<u8>, String> {
         return Ok(file[off..off + size].to_vec());
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod dyld_info_tests {
+    use super::*;
+
+    fn segs() -> Vec<Seg> {
+        let seg = |name: &str, vmaddr, vmsize| Seg { name: name.into(), vmaddr, vmsize, fileoff: 0, filesize: vmsize, maxprot: 3, initprot: 3, flags: 0, sects: vec![] };
+        vec![seg("__PAGEZERO", 0, 0), seg("__TEXT", 0x1000, 0x1000), seg("__DATA", 0x2000, 0x200)]
+    }
+    fn at(b: &[u8]) -> Result<Vec<u64>, String> {
+        rebases(b, &segs())
+    }
+    fn bound(b: &[u8], what: &str) -> Result<Vec<(u64, String, i32, bool, i64)>, String> {
+        Ok(binds(b, &segs(), what)?.into_iter().map(|b| (b.at, b.name, b.lib, b.weak, b.addend)).collect())
+    }
+
+    #[test]
+    fn rebase_opcodes() {
+        // SET_TYPE pointer, SET_SEGMENT 2 at 0x10, DO_IMM_TIMES 2
+        assert_eq!(at(&[0x11, 0x22, 0x10, 0x52, 0]).unwrap(), [0x2010, 0x2018]);
+        // ADD_ADDR_ULEB 0x80, DO_ULEB_TIMES 2, ADD_ADDR_IMM_SCALED 3, DO_ULEB_TIMES 1
+        assert_eq!(at(&[0x11, 0x22, 0, 0x30, 0x80, 1, 0x60, 2, 0x43, 0x60, 1]).unwrap(), [0x2080, 0x2088, 0x20a8]);
+        // DO_ADD_ADDR_ULEB 8, then DO_ULEB_TIMES_SKIPPING_ULEB 3 times, 16 apart
+        assert_eq!(at(&[0x22, 0, 0x70, 8, 0x80, 3, 8]).unwrap(), [0x2000, 0x2010, 0x2020, 0x2030]);
+        // a ULEB of 2^64 - 16 steps back
+        let back = [0xf0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1];
+        assert_eq!(at(&[&[0x22, 0x10, 0x51, 0x30], &back[..], &[0x51]].concat()).unwrap(), [0x2010, 0x2008]);
+    }
+
+    #[test]
+    fn bind_opcodes() {
+        let s = |n: &str| n.to_string();
+        // ordinal 2, "_a" weak import, type pointer, addend -8, segment 2 at 8, DO_BIND, then a run with gaps
+        let b = [&[0x12, 0x41][..], b"_a\0", &[0x51, 0x60, 0x78, 0x72, 8, 0x90, 0x60, 0, 0xc0, 2, 8]].concat();
+        assert_eq!(bound(&b, "bind").unwrap(), [(0x2008, s("_a"), 2, true, -8), (0x2010, s("_a"), 2, true, 0), (0x2020, s("_a"), 2, true, 0)]);
+        // ordinal by ULEB, flat lookup (-2), DO_BIND_ADD_ADDR_ULEB, DO_BIND_ADD_ADDR_IMM_SCALED
+        let b = [&[0x20, 0x81, 1, 0x40][..], b"_b\0", &[0x51, 0x72, 0, 0xa0, 8, 0x3e, 0xb1, 0x90]].concat();
+        assert_eq!(bound(&b, "bind").unwrap(), [(0x2000, s("_b"), 129, false, 0), (0x2010, s("_b"), -2, false, 0), (0x2020, s("_b"), -2, false, 0)]);
+        // each lazy entry ends in DONE, and zeros pad the end
+        let b = [&[0x72, 0x10, 0x11, 0x40][..], b"_c\0", &[0x90, 0, 0x72, 0x18, 0x12, 0x40], b"_d\0", &[0x90, 0, 0, 0]].concat();
+        assert_eq!(bound(&b, "lazy bind").unwrap(), [(0x2010, s("_c"), 1, false, 0), (0x2018, s("_d"), 2, false, 0)]);
+    }
+
+    #[test]
+    fn what_cannot_be_expressed_is_refused() {
+        for (b, want) in [
+            (&[0x13u8][..], "rebase type 3"),
+            (&[0x22], "ends in the middle"),
+            (&[0x51], "no segment"),
+            (&[0x29, 0], "segment 9"),
+            (&[0x22, 0xfc, 3, 0x51], "outside __DATA"),
+            (&[0xf0], "unknown rebase opcode"),
+        ] {
+            let e = at(b).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+        for (b, want) in [(&[0xd0u8, 0][..], "chained fixups"), (&[0x53], "bind type 3"), (&[0x72, 0, 0x90], "without a symbol"), (&[0x40, b'x'], "without an end")] {
+            let e = bound(b, "bind").unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+    }
 }

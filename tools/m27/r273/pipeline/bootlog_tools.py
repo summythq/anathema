@@ -5,8 +5,10 @@ import plistlib
 import struct
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import machox
+from builds import M27_BUILD
 
 
 TOOLS = ("usr/sbin/diskutil", "usr/bin/plutil", "sbin/dmesg", "usr/bin/uptime",
@@ -22,8 +24,8 @@ def executable(data, cpu):
 
 def check(root, aot=None):
     version = root / "System/Library/CoreServices/SystemVersion.plist"
-    if plistlib.loads(version.read_bytes()).get("ProductBuildVersion") != "26C5056a":
-        raise ValueError("expected macOS 27.3 build 26C5056a")
+    if plistlib.loads(version.read_bytes()).get("ProductBuildVersion") != M27_BUILD:
+        raise ValueError(f"expected macOS 27.3 build {M27_BUILD}")
     builds = {}
     if aot:
         for line in (aot / "list.tsv").read_text().splitlines():
