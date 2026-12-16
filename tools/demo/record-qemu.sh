@@ -23,7 +23,7 @@ vars=${VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
 cp "$vars" "$run/vars.fd"
 mkdir -p "$out"
 
-qemu-system-x86_64 -S -name demo-record -machine q35,accel=kvm -cpu host -m "${MEM:-8G}" -smp "${CPU:-1}" \
+qemu-system-x86_64 -S -name demo-record -machine q35,accel=kvm -cpu host -m "${MEM:-8G}" -smp "${SMP:-4}" \
     -vga std -display "vnc=unix:$run/vnc.sock" -qmp "unix:$run/qmp.sock,server,nowait" \
     -monitor "unix:$run/mon.sock,server,nowait" -serial "file:$out/serial.log" $reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
