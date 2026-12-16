@@ -19,7 +19,7 @@ third-party kexts, no new Tahoe binaries.
 | 3 | Embedded controller, battery, AC, lid (`AnathemaPlatform`) | every laptop | battery, AC, lid work in QEMU; embedded controller only built |
 | 4 | I2C HID touchpad and keyboard (`AnathemaI2CHID`) | most laptop touchpads since about 2017 | works in QEMU, mouse mode |
 | 5 | Backlight | every laptop | partial: `_BCM`, keys and display sleep work in QEMU; the slider does not reach the panel |
-| 6 | Sleep and wake | every laptop | not done |
+| 6 | Sleep and wake (S3) | every laptop with S3 | works in QEMU; not with an Intel display yet, which would stay dark |
 
 "Built" means it compiles and links into the kernel collection. What has booted is under "Testing".
 
@@ -102,10 +102,17 @@ are not handled.
   `_BST`/`_BIX` code reads the battery. No per-model offsets. Still never run.
 - `AnathemaBattery` publishes a power source of class `AppleSmartBattery`. A battery that is taken out shows as
   `BatteryInstalled = No` there, while powerd, `pmset` and the menu bar go on showing its last state.
-- `AnathemaLid` publishes `AppleClamshellState` on the root domain and tells its clients. With boot-arg
-  `anlid_sleep=1` it notifies the root domain itself, which then sleeps the machine when the lid closes; off by
-  default until waking up works. `kIOPMDisableClamshell` is no way to prevent that: IOGraphics turns it off again
-  for a built-in display.
+- `AnathemaLid` notifies the root domain of the lid (`kIOPMClamshellClosed`, `kIOPMClamshellOpened`), reads it again
+  right after a wake, and publishes `AppleClamshellState` as a resource, which IOGraphics waits for. Opening the lid
+  wakes a sleeping machine. **Closing it does not sleep the machine yet**, not even in QEMU: the root domain keeps
+  `AppleClamshellCausesSleep` = No, on AC and on battery, on a desktop with AnathemaFB's built-in panel and headless.
+  On x86 it starts with lid sleep disabled until IOGraphics enables it (`kIOPMEnableClamshell`, in the published
+  `IOFramebuffer.cpp`), and that never happens here; sending that message from the lid driver as well changed nothing,
+  so something else (the root domain's disable mask, set by the kernel or powerd) holds it too. Not found yet.
+  Boot-arg `anlid_sleep=0` keeps the root domain out of it altogether. `kIOPMDisableClamshell` is no way to do that:
+  IOGraphics turns it off again for a built-in display.
+- A lid or button with a `_PRW` shares its GPE with waking. ACPICA's `AcpiSetupGpeForWake` turns such a GPE off for
+  the time the machine runs, so `sleep.cpp` turns it on again.
 - Firmware that takes the ACPI global lock around EC access (`_GLK`) is not handled.
 
 The `AppleSmartBatteryManager` and `AppleSMC` route was not taken: it needs an emulated SMC with the battery keys.
@@ -128,9 +135,43 @@ framebuffer than AnathemaFB there is no built-in display, only `AnathemaBrightne
 - Many newer laptops have no working `_BCM` without a native driver; the panel's PWM registers belong in AnathemaFB.
 ### Sleep
 
-Not attempted. S3 needs every driver here and the graphics, USB, storage and network drivers to save and restore
-state, and most laptops since 2020 offer only S0 low-power idle, which needs processor power management that does
-not exist on these machines. Keep the machine awake (`pmset -a sleep 0`).
+ACPI S3 (suspend to RAM) works in QEMU: see `PROGRESS.md` for what was run. Nothing was tried on a real machine yet.
+Machines made by the pipeline do not sleep by themselves (`anathema-bootfix` runs `pmset -a sleep 0`): only when asked
+(`pmset sleepnow`, the Apple menu). Closing the lid does not sleep them yet (see Battery, AC, lid).
+
+How it goes, from the published xnu source (`iokit/Kernel/IOCPU.cpp`, `osfmk/i386/acpi.c`):
+
+- `IOCPUSleepKernel` calls our CPUs' `haltCPU()`. For the boot CPU that call is the sleep: `AnathemaACPIPlatform/sleep.cpp`
+  runs `_PTS`, arms the wake GPEs and the RTC alarm, saves the I/O APIC and calls the kernel's `acpi_sleep_kernel`.
+- On the way back it restores the I/O APIC and the interrupt links, runs `_WAK`, and sets the root domain's `Wake Type`
+  and `Wake Reason`. Without a type the kernel makes it a dark wake and leaves the display off.
+- **Firmware memory under the kernel.** The kernel loads at fixed addresses from 1 MiB up. Firmware that keeps its S3
+  resume code or data there (OVMF does, at 8 MiB; look for `s3:` in the loader's log on a real board) would find the
+  kernel in its place. The loader (`crates/anathema-xboot/src/s3.rs`) saves those pages and reserves a block for the
+  swap, and `sleep_low.cpp` puts them back right before S3 and the kernel's right after it, with paging off. Where the
+  loader could not do that it says why (a `s3:` line that ends in `sleep-disabled = 1`) and the kernel refuses to
+  sleep.
+
+Wake sources: power and sleep button, lid, PS/2 keyboard (their `_PRW` GPEs), RTC alarms from `pmset`. Not done: waking
+by USB or network.
+
+Every driver has to set its device up again. Ours for PS/2, I2C HID, the lid and QEMU's stdvga do. Ethernet drivers have
+to register two power states; IONetworkingFamily then calls `disable()` and `enable()` around the sleep. AnathemaFB does
+**not** bring back an Intel display: the firmware does not light it on an S3 resume and the driver has no PLL or link
+training.
+
+So a desktop on a real PC does not enter S3 today. macOS refuses it while a display is open that says it cannot come
+back: IONDRV says so for the firmware's framebuffer (`pmset -g log`: "System sleep preventers: .Display_boot"), and
+AnathemaFB says so on Intel. For tests over the network, bit 4 of `anfb` (`anfb=17`) lets AnathemaFB's Intel machines
+sleep. A headless machine, where nothing opens the display, sleeps with any card.
+
+Most laptops since about 2020 have no S3, only S0 low-power idle (Modern Standby). AnathemaACPIPlatform tells macOS
+(`IOPMSetSleepSupported`), which then goes as far as its dark state and stays there: display and sound off, the
+processors, the disk and the network on. A key brings a desktop back (tried in QEMU). It looks like sleep and uses
+nearly as much power as being awake. Real S0 idle would need processor power management (deep C-states on every core),
+the firmware's PEP `_DSM` and every device in D3.
+
+`\anathema\xnosleep` on the stick makes the kernel refuse any system sleep (`/defaults/sleep-disabled`).
 
 ## Building
 
