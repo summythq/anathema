@@ -58,12 +58,16 @@ fi
     cd "$assets/rt"
     grep -qx 'built macos-sdk' rt.manifest
     grep -qx 'format 1' rt.manifest
-    [[ $(grep -c '^sha256 ' rt.manifest) == 5 ]]
+    # The same six files crates/anathema-core/src/rt.rs FILES verifies, each listed exactly once.
+    [[ $(grep -c '^sha256 ' rt.manifest) == 6 ]]
+    for f in aot_rt.c.o aot_abi.c.o aot_eh.c.o aot_x86.s.o aot_cxx.cpp.o rt.stamp; do
+        [[ $(grep -cE "^sha256 [0-9a-f]{64} ${f//./\\.}\$" rt.manifest) == 1 ]]
+    done
     awk '$1=="sha256"{print $2"  "$3}' rt.manifest | sha256sum -c --status -
 ) || { echo 'The Mac runtime manifest or a checksum is invalid.' >&2; exit 1; }
 
-# Portable m27aot reads its header from --rt-objs. The five-file runtime
-# manifest predates that header, so check it separately before the download.
+# Portable m27aot reads its header from --rt-objs. The runtime manifest
+# does not list that header, so check it separately before the download.
 if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != 51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9 ]]; then
     echo 'The compiler header does not match m27aot. Reinstall Anathema.' >&2
     exit 1
