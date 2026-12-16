@@ -39,7 +39,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-16
 
-- 2026-12-16 **SECURITY, proposed, not merged, not booted (fix273pk):** every app extension dies at launch with "plugin has invalid sandbox or container: error 22", because fix273m stops libsecinit from sandboxing anything, so no process has a container. The patch makes ExtensionFoundation and PlugInKit accept an extension without one. That removes the refusal to run an unsandboxed extension, for every extension. Not for beta1 without sign-off.
+- 2026-12-16 **SECURITY (fix273pk), a relaxed check:** every app extension died at launch with "plugin has invalid sandbox or container: error 22", because fix273m stops libsecinit from sandboxing anything, so no process has a container. ExtensionFoundation and PlugInKit now accept a missing container for extensions whose executable is under `/System` (not `/System/Volumes`), which only the system can write to on a stock setup. Extensions anywhere else are refused as before. Path based, not signature based: translated extensions are ad hoc signed, so there is no Apple signature to test.
 
 ### 2026-12-15
 

@@ -42,9 +42,8 @@ on 27.3 they are **untested on real hardware**):
 
 Known issues:
 
-- Security: nothing is sandboxed. With fix273pk, app extensions also run although they have no sandbox or container
-  of their own (macOS would refuse them). Don't treat an extension from a third party as contained.
-
+- Security: nothing is sandboxed. Apple's own extensions under `/System` run without a sandbox or container
+  (macOS would refuse that, fix273pk). App extensions from anywhere else are still refused, so they do not work.
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If
   your keyboard is ISO or JIS, some keys may be swapped.
 - The menu bar is not there yet (MenuBarAgent work is separate).

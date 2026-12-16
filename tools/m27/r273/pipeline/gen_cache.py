@@ -66,11 +66,19 @@ PATCHES = [
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
     # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
-    # sandbox or container: error 22": every app extension died at launch (speech voices, widgets, indexers)
-    (EXF, '-[EXPKService checkEnvironment:]', 0x123, '84db0f8595000000', '84db90e995000000',
-     'fix273pk ExtensionFoundation extension without a sandbox container accepted'),
-    (PKIT, '_pkIsServiceAccount', 0xbe61, '4584e40f859a000000', '4584e490e99a000000',
-     'fix273pk PlugInKit extension without a sandbox container accepted'),
+    # sandbox or container: error 22": every app extension died at launch. SECURITY: this accepts a missing container
+    # only when the extension's own executable (proc_pidpath) is under /System, and not under /System/V(olumes).
+    # Every other extension is refused as before. Replaces the refusal's log-and-zero block with:
+    #   flag = !strncmp(path, "/System/", 8) && path[8] != 'V'
+    # The call targets are relative and belong to 26C62's cache (main() checks its UUID and the old bytes).
+    (EXF, '-[EXPKService checkEnvironment:]', 0x5e,
+     'bf04000000e8a5fe10004889c7e80dfe10004989c64889c7be10000000e84bfe100084c00f85670100004c89f7ff15125f0b3031dbeb13',
+     'e880a969f389c74c89f6ba00040000e81bbc69f348b82f53797374656d2f4939060f94c341807e0856750231dbeb1b9090909090909090',
+     'fix273pk ExtensionFoundation /System extension without a sandbox container accepted'),
+    (PKIT, '_pkIsServiceAccount', 0xbd9a,
+     'bf04000000e87ce5fdff4889c7e8c27a01004989c64889c7be10000000e8f47a010084c00f856b0100004c89f7ff15231af4274531e4eb14',
+     'e8916452eb89c74c8db5d0fbffff4c89f6ba00040000e8257752eb48b82f53797374656d2f493906410f94c441807e085675034531e4eb14',
+     'fix273pk PlugInKit /System extension without a sandbox container accepted'),
 ]
 
 
