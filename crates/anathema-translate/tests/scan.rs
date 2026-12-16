@@ -1,0 +1,159 @@
+//! Synthetic headers only: no Apple or third-party binaries in git.
+
+use anathema_translate::daemon::Daemon;
+use anathema_translate::macho::{parse, Kind};
+use anathema_translate::manifest::{Entry, Manifest, State};
+use anathema_translate::scan::{scan, Phase};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+const X86: u32 = 0x0100_0007;
+const ARM: u32 = 0x0100_000c;
+
+/// A thin 64-bit header with LC_LOAD_DYLIB (0xc) and LC_RPATH commands.
+fn thin(cpu: u32, dylibs: &[&str], rpaths: &[&str]) -> Vec<u8> {
+    let mut cmds = vec![];
+    for (cmd, at, s) in dylibs.iter().map(|s| (0xcu32, 24u32, s)).chain(rpaths.iter().map(|s| (0x8000_001c, 12, s))) {
+        let len = (at as usize + s.len() + 8) & !7;
+        let mut c = vec![0u8; len];
+        c[..4].copy_from_slice(&cmd.to_le_bytes());
+        c[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        c[8..12].copy_from_slice(&at.to_le_bytes());
+        c[at as usize..at as usize + s.len()].copy_from_slice(s.as_bytes());
+        cmds.extend(c);
+    }
+    let n = (dylibs.len() + rpaths.len()) as u32;
+    let mut v: Vec<u8> = [0xfeed_facfu32, cpu, 0, 2, n, cmds.len() as u32, 0, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+    v.extend(cmds);
+    v
+}
+
+fn fat(slices: &[(u32, Vec<u8>)], wide: bool) -> Vec<u8> {
+    let entry = if wide { 32 } else { 20 };
+    let mut off = 8 + entry * slices.len();
+    let mut v: Vec<u8> = [if wide { 0xcafe_babfu32 } else { 0xcafe_babe }, slices.len() as u32].iter().flat_map(|x| x.to_be_bytes()).collect();
+    for (cpu, s) in slices {
+        v.extend(cpu.to_be_bytes());
+        v.extend(0u32.to_be_bytes());
+        if wide {
+            v.extend((off as u64).to_be_bytes());
+            v.extend((s.len() as u64).to_be_bytes());
+            v.extend([0u8; 8]);
+        } else {
+            v.extend((off as u32).to_be_bytes());
+            v.extend((s.len() as u32).to_be_bytes());
+            v.extend([0u8; 4]);
+        }
+        off += s.len();
+    }
+    slices.iter().for_each(|(_, s)| v.extend(s));
+    v
+}
+
+fn kind(b: &[u8]) -> Kind {
+    parse(&mut Cursor::new(b)).unwrap().kind
+}
+
+#[test]
+fn classifies_thin_and_fat() {
+    let (a, x) = (thin(ARM, &[], &[]), thin(X86, &[], &[]));
+    assert_eq!(kind(&a), Kind::Arm64Only);
+    assert_eq!(kind(&x), Kind::HasX86);
+    for wide in [false, true] {
+        assert_eq!(kind(&fat(&[(ARM, a.clone())], wide)), Kind::Arm64Only);
+        assert_eq!(kind(&fat(&[(ARM, a.clone()), (X86, x.clone())], wide)), Kind::HasX86);
+    }
+    // a Java class file: same magic, version 52 where the slice count would be
+    assert_eq!(kind(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 1, 2, 3]), Kind::Other);
+    assert_eq!(kind(b"#!/bin/sh\n"), Kind::Other);
+    assert_eq!(kind(b""), Kind::Other);
+    // a fat static library has no Mach-O in its slice
+    assert_eq!(kind(&fat(&[(ARM, b"!<arch>\nstuff".to_vec())], false)), Kind::Other);
+    // cut off in the middle of the load commands
+    assert_eq!(kind(&thin(ARM, &["@rpath/a"], &[])[..40]), Kind::Arm64Only);
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("anathema-translate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d.canonicalize().unwrap()
+}
+
+fn put(root: &Path, rel: &str, data: &[u8]) -> PathBuf {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, data).unwrap();
+    p
+}
+
+fn app(root: &Path) -> PathBuf {
+    let app = root.join("Demo.app");
+    put(&app, "Contents/Info.plist", b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>demo</string></dict></plist>");
+    put(&app, "Contents/MacOS/demo", &thin(ARM, &["@rpath/Kit.framework/Kit", "/usr/lib/libSystem.B.dylib"], &["@executable_path/../Frameworks"]));
+    put(&app, "Contents/Frameworks/Kit.framework/Kit", &thin(ARM, &["@loader_path/libdep.dylib"], &[]));
+    put(&app, "Contents/Frameworks/Kit.framework/libdep.dylib", &thin(ARM, &[], &[]));
+    put(&app, "Contents/Frameworks/lazy.dylib", &thin(ARM, &[], &[]));
+    put(&app, "Contents/Frameworks/universal.dylib", &fat(&[(ARM, thin(ARM, &[], &[])), (X86, thin(X86, &[], &[]))], false));
+    put(&app, "Contents/PlugIns/p.bundle/Contents/MacOS/p", &thin(ARM, &[], &[]));
+    put(&app, "Contents/XPCServices/s.xpc/Contents/MacOS/s", &thin(ARM, &[], &[]));
+    put(&app, "Contents/Resources/readme.txt", b"hello");
+    app
+}
+
+#[test]
+fn orders_a_bundle_by_when_it_is_needed() {
+    let root = tmp("scan");
+    let app = app(&root);
+    let got: Vec<(String, Phase)> = scan(&app)
+        .unwrap()
+        .into_iter()
+        .map(|i| (i.path.file_name().unwrap().to_string_lossy().into_owned(), i.phase))
+        .collect();
+    let want = [
+        ("demo", Phase::Launch),
+        ("Kit", Phase::Launch),
+        ("libdep.dylib", Phase::Launch),
+        ("s", Phase::Helper),
+        ("p", Phase::Plugin),
+        ("lazy.dylib", Phase::Other),
+    ];
+    assert_eq!(got, want.map(|(n, p)| (n.to_string(), p)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manifest_round_trip() {
+    let root = tmp("manifest");
+    let path = root.join("manifest.tsv");
+    let mut m = Manifest::default();
+    let e = Entry { app: "/A.app".into(), input: "i".into(), translator: "t".into(), state: State::Failed, output: PathBuf::new() };
+    m.entries.insert("/A.app/Contents/MacOS/a b".into(), e);
+    m.save(&path).unwrap();
+    assert_eq!(Manifest::load(&path).unwrap().entries, m.entries);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_translates_and_leaves_the_app_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("daemon");
+    let app = app(&root);
+    // a stand-in for m27aot: <input> -o <output>
+    let fake = put(&root, "m27aot", b"#!/bin/sh\ncp \"$1\" \"$3\"\n");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = app.join("Contents/MacOS/demo");
+    let before = std::fs::read(&exe).unwrap();
+    let d = Daemon::new(root.join("state"), fake.clone()).unwrap();
+    assert_eq!(d.status(&exe), "unknown");
+    d.process(&app).unwrap();
+    assert!(d.status(&exe).starts_with("ready "), "{}", d.status(&exe));
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    assert!(std::fs::read_dir(root.join("state/staging")).unwrap().count() > 0);
+    // a translator that fails is reported, and a new translator gets a new try
+    std::fs::write(&fake, b"#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
+    d.process(&app).unwrap();
+    assert_eq!(d.status(&exe), "failed");
+    std::fs::remove_dir_all(root).unwrap();
+}

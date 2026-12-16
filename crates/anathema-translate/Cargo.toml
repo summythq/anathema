@@ -1,0 +1,14 @@
+[package]
+name = "anathema-translate"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Find arm64-only Mach-Os in app bundles and translate them with m27aot (reverse Rosetta, see docs/design/reverse-rosetta.md)"
+
+[dependencies]
+anyhow = "1"
+anathema-media = { path = "../anathema-media" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
