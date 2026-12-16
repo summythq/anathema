@@ -36,10 +36,11 @@ const UNDEFER: [&str; 4] = [
     "com.apple.iokit.IOHIDEventDriver",
     "com.apple.iokit.IOHIDEventDriverSafeBoot",
 ];
-/// Overrides whose entitlement check import is renamed; all from the 27.3 KDK.
-const OVERRIDES: [&str; 6] = [
+/// Overrides whose entitlement check import is renamed; all from the 27.3 KDK. IOHIDFamily is not one of them: with
+/// its check renamed every program could read the keyboard. Apple's driver asks the loader's AMFI stand-in, which
+/// answers from the caller's own entitlements (main #173)
+const OVERRIDES: [&str; 5] = [
     "com.apple.iokit.CoreAnalyticsFamily",
-    "com.apple.iokit.IOHIDFamily",
     "com.apple.iokit.IOGraphicsFamily",
     "com.apple.AppleGPUWrangler",
     "com.apple.AppleGraphicsDeviceControl",
@@ -60,7 +61,7 @@ const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
 /// What decides the kernel step's output, for its stamp.
-const LINK_REV: u32 = 5;
+const LINK_REV: u32 = 6;
 
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
@@ -340,4 +341,16 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     fs::write(a.join("xargs.txt"), args)?;
     fs::write(a.join("xpatch-amd"), "1")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
+    #[test]
+    fn iohidfamily_is_not_overridden() {
+        assert!(!OVERRIDES.contains(&"com.apple.iokit.IOHIDFamily"));
+        assert!(OVERRIDES.contains(&"com.apple.iokit.IOGraphicsFamily"), "the other overrides stay");
+    }
 }

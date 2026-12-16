@@ -671,7 +671,7 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("{n} bytes -> {outp}");
         }
         "m27-extract" => {
-            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]";
+            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--full-images 1]";
             let src = a.pos.first().context(usage)?;
             let plan = a.opt("plan").is_some_and(|v| v != "0");
             let outp = match a.opt("out") {
@@ -687,6 +687,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 systemos: a.opt("systemos").map(str::to_string),
                 plan,
                 filter: a.opts.iter().filter(|(k, _)| k == "filter").flat_map(|(_, v)| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                full_images: a.opt("full-images").is_some_and(|v| v != "0"),
             };
             anathema_media::m27::extract(src, &outp, &opts)?;
         }

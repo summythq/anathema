@@ -128,7 +128,12 @@ fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
         let wanted = matches!(top, "System" | "usr" | "bin" | "sbin") || matches!(p, "etc" | "tmp" | "var" | ".file");
         (wanted && !skipped(p)).then(|| p.to_string())
     })?;
-    read_part(inputs, "cryptex-rosetta", &mut out, |p| (!p.starts_with("System/Library/dyld/aot_shared_cache")).then(|| p.to_string()))?;
+    // x86Support holds the cryptex's stock x86 caches a second time (3.3 GB on 26C5056a): the volume runs the
+    // patched ones in System/Library/dyld, and importcheck reads these from the inputs, not from the volume
+    read_part(inputs, "cryptex-rosetta", &mut out, |p| {
+        let skip = p.starts_with("System/Library/dyld/aot_shared_cache") || p == "System/x86Support" || p.starts_with("System/x86Support/");
+        (!skip).then(|| p.to_string())
+    })?;
     Ok(out)
 }
 
@@ -338,8 +343,15 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     ev::log(format!("{} recompiled, {} left out", queue.len() - failed.len(), failed.len()));
     // the x86 cache the root ships lacks some of what the builds import: weaken those (importcheck)
     let inputs = ctx.out.join("inputs");
+    // 26C5056a's cryptex has the stock caches in System/x86Support; 26C62 ships no x86Support and has them in
+    // System/Library/dyld: the first that has dyld_shared_cache_x86_64
+    let rosetta = inputs.join("cryptex-rosetta");
+    let cache_dir = ["System/x86Support/System/Library/dyld", "System/Library/dyld"]
+        .map(|d| rosetta.join(d))
+        .into_iter()
+        .find(|d| d.join("dyld_shared_cache_x86_64").is_file());
     let inp = crate::importcheck::Inputs {
-        cache_dirs: vec![inputs.join("cryptex-rosetta/System/x86Support/System/Library/dyld")],
+        cache_dirs: cache_dir.into_iter().collect(),
         layers: vec![inputs.join("system")],
         aot_paths: queue.iter().filter(|(r, _)| !failed.contains(r)).map(|(r, _)| r.clone()).collect(),
         m27aot: tool.clone(),
@@ -491,6 +503,28 @@ mod tests {
         assert_eq!(slice_of(&[0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1]), Slice::ArmOnly);
         assert_eq!(slice_of(&[0xCF, 0xFA, 0xED, 0xFE, 7, 0, 0, 1]), Slice::AsIs);
         assert_eq!(slice_of(b"#!/bin/sh\n"), Slice::No);
+    }
+
+    #[test]
+    fn x86support_stays_out_of_the_root() {
+        let d = std::env::temp_dir().join(format!("anathema-layers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("system")).unwrap();
+        fs::create_dir_all(d.join("cryptex-rosetta")).unwrap();
+        fs::write(d.join("system.tsv"), "header\n").unwrap();
+        let rows: String = [
+            "System/Library/Rosetta",
+            "System/Library/dyld/dyld_shared_cache_x86_64",
+            "System/x86Support",
+            "System/x86Support/System/Library/dyld/dyld_shared_cache_x86_64",
+        ]
+        .iter()
+        .map(|p| format!("/{p}\tf\t644\t0\t0\t1\t0\t0\t\n"))
+        .collect();
+        fs::write(d.join("cryptex-rosetta.tsv"), format!("header\n{rows}")).unwrap();
+        let got: Vec<String> = layers(&d).unwrap().into_keys().collect();
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(got, ["System/Library/Rosetta", "System/Library/dyld/dyld_shared_cache_x86_64"]);
     }
 
     #[test]

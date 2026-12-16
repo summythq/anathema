@@ -292,6 +292,47 @@ struct St {
     back: u16,
 }
 
+/// `[p]` = how many of the 8 bytes at `s` differ from the byte `p` before them, for every period
+/// 1..=255 (`[0]` is 8). Needs `s >= 255` and 8 bytes from `s`. One byte of the group is compared
+/// with the 256 bytes around it at a time, which the compiler turns into vector instructions; the
+/// values are the same as counting [`bm_for`] per period.
+#[inline]
+fn short_literals(buf: &[u8], s: usize) -> [u8; 256] {
+    // matches[j] is for period 255 - j
+    let mut matches = [0u8; 256];
+    for i in 0..8 {
+        let b = buf[s + i];
+        let mut w = [0u8; 256];
+        w.copy_from_slice(&buf[s + i - 255..s + i + 1]);
+        for j in 0..256 {
+            matches[j] += (w[j] == b) as u8;
+        }
+    }
+    let mut lits = [8u8; 256];
+    for p in 1..256 {
+        lits[p] = 8 - matches[255 - p];
+    }
+    lits
+}
+
+fn row(lc: &[u8], g: usize) -> &[u8; 256] {
+    lc[g * 256..(g + 1) * 256].try_into().expect("a row is 256 wide")
+}
+
+#[inline]
+fn add_matches(sc: &mut [u16; 256], lits: &[u8; 256]) {
+    for p in 0..256 {
+        sc[p] += 8 - lits[p] as u16;
+    }
+}
+
+#[inline]
+fn drop_matches(sc: &mut [u16; 256], lits: &[u8; 256]) {
+    for p in 0..256 {
+        sc[p] -= 8 - lits[p] as u16;
+    }
+}
+
 /// Bitmap of group `s` for period `p`, fast when it can be.
 #[inline]
 fn bm_for(buf: &[u8], s: usize, gn: usize, p: u32) -> u8 {
@@ -309,13 +350,16 @@ fn bm_for(buf: &[u8], s: usize, gn: usize, p: u32) -> u8 {
 #[allow(clippy::too_many_arguments)]
 fn run_beam(buf: &[u8], start: usize, n: usize, newc: &[Vec<u32>], t: &Table, pen: u32, keep: usize, seen: &mut [u32], stamp: &mut u32) -> Vec<Pick> {
     let ng = newc.len();
-    let mut beams: Vec<Vec<St>> = Vec::with_capacity(ng);
+    // the states kept for every group, one after the other; `ends[g]` is where group g's stop
+    let mut beams: Vec<St> = Vec::with_capacity(ng * (keep + LONG_SLOTS));
+    let mut ends: Vec<usize> = Vec::with_capacity(ng);
+    let mut order: Vec<u64> = Vec::with_capacity(96);
     let init = [St { p: 8, bm: 0, lits: 0, pb: 0, cost: 0, back: 0 }];
     let mut cur: Vec<St> = Vec::with_capacity(keep + 32);
     for g in 0..ng {
         let s = start + g * 8;
         let gn = (n - g * 8).min(8);
-        let prev: &[St] = if g == 0 { &init } else { &beams[g - 1] };
+        let prev: &[St] = if g == 0 { &init } else { &beams[if g == 1 { 0 } else { ends[g - 2] }..ends[g - 1]] };
         let (mut best, mut best_i) = (u32::MAX, 0usize);
         for (i, st) in prev.iter().enumerate() {
             if st.cost < best {
@@ -346,27 +390,30 @@ fn run_beam(buf: &[u8], start: usize, n: usize, newc: &[Vec<u32>], t: &Table, pe
             let lits = bm.count_ones() as u8;
             cur.push(St { p, bm, lits, pb: pb_for(p), cost: best + group_cost(t, bm, lits, pb_for(p)) + pen, back: best_i as u16 });
         }
-        cur.sort_unstable_by_key(|x| (x.cost, x.lits, x.p));
-        if cur.len() > keep {
-            // A long period pays for its change up front and earns it back over the following
-            // groups, so a few of them are protected from being pruned by the cheaper short ones.
-            let mut kept_long = cur[..keep].iter().filter(|x| x.p > 255).count();
-            let mut w = keep;
-            for r in keep..cur.len() {
-                if cur[r].p > 255 && kept_long < LONG_SLOTS {
-                    cur[w] = cur[r];
-                    w += 1;
-                    kept_long += 1;
-                }
+        // cheapest first: (cost, literals, period) packed into one number, the index below them.
+        // A period appears once, so the order is total.
+        order.clear();
+        order.extend(cur.iter().enumerate().map(|(i, x)| (x.cost as u64) << 32 | (x.lits as u64) << 24 | (x.p as u64) << 8 | i as u64));
+        order.sort_unstable();
+        // A long period pays for its change up front and earns it back over the following
+        // groups, so a few of them are protected from being pruned by the cheaper short ones.
+        let mut kept_long = 0;
+        for (r, &k) in order.iter().enumerate() {
+            let st = cur[(k & 0xff) as usize];
+            if r < keep {
+                kept_long += usize::from(st.p > 255);
+                beams.push(st);
+            } else if st.p > 255 && kept_long < LONG_SLOTS {
+                kept_long += 1;
+                beams.push(st);
             }
-            cur.truncate(w);
         }
-        beams.push(cur.clone());
+        ends.push(beams.len());
     }
     let mut picks = vec![Pick { p: 8, bm: 0, pb: 0 }; ng];
     let mut idx = 0usize; // sorted: the cheapest state is first
     for g in (0..ng).rev() {
-        let st = beams[g][idx];
+        let st = beams[if g == 0 { 0 } else { ends[g - 1] } + idx];
         picks[g] = Pick { p: st.p, bm: st.bm, pb: st.pb };
         idx = st.back as usize;
     }
@@ -432,11 +479,19 @@ fn encode_chunk(buf: &[u8], start: usize, n: usize, finder: &mut Finder, effort:
         }
         let mut top = Top::new(effort.keep);
         // Every short period, exhaustively: this is where most of the gain is.
-        for p in 1..=255.min(s) {
-            let bm = bm_for(buf, s, gn, p as u32);
-            let l = bm.count_ones() as u8;
-            lc[g * 256 + p] = l;
-            top.offer(key(l, p as u32));
+        if gn == 8 && s >= 255 {
+            let lits = short_literals(buf, s);
+            for p in 1..=255usize {
+                lc[g * 256 + p] = lits[p];
+                top.offer(key(lits[p], p as u32));
+            }
+        } else {
+            for p in 1..=255.min(s) {
+                let bm = bm_for(buf, s, gn, p as u32);
+                let l = bm.count_ones() as u8;
+                lc[g * 256 + p] = l;
+                top.offer(key(l, p as u32));
+            }
         }
         for &p in &raw {
             let bm = bm_for(buf, s, gn, p);
@@ -452,26 +507,34 @@ fn encode_chunk(buf: &[u8], start: usize, n: usize, finder: &mut Finder, effort:
         newc.push(list);
     }
     {
-        // matches over the window, slid along the groups
-        let mut sc = [0u32; 256];
+        // matches over the window, slid along the groups; a row of `lc` holds 8 for period 0, so it
+        // never scores. Whole rows are added and dropped so the loop vectorizes.
+        let mut sc = [0u16; 256];
         for g in 0..WINDOW.min(ng) {
-            for p in 1..256 {
-                sc[p] += 8 - lc[g * 256 + p] as u32;
-            }
+            add_matches(&mut sc, row(&lc, g));
         }
         for g in 0..ng {
             if g > 0 {
-                for p in 1..256 {
-                    sc[p] -= 8 - lc[(g - 1) * 256 + p] as u32;
-                    if g + WINDOW - 1 < ng {
-                        sc[p] += 8 - lc[(g + WINDOW - 1) * 256 + p] as u32;
-                    }
+                drop_matches(&mut sc, row(&lc, g - 1));
+                if g + WINDOW - 1 < ng {
+                    add_matches(&mut sc, row(&lc, g + WINDOW - 1));
                 }
             }
             let mut top = Top::new(effort.keep / 2 + 1);
-            for p in 1..256 {
-                if sc[p] > 0 {
-                    top.offer(((u32::MAX - sc[p]) as u64) << 32 | p as u64);
+            // Periods are offered in ascending order, so a later one only enters a full list with a
+            // higher score: whole blocks of 16 that stay below that are skipped. `sc[0]` is 0.
+            let mut floor = 0u16;
+            for (c, block) in sc.chunks_exact(16).enumerate() {
+                if block.iter().fold(0, |m, &v| m.max(v)) <= floor {
+                    continue;
+                }
+                for (j, &v) in block.iter().enumerate() {
+                    if v > floor {
+                        top.offer(((u32::MAX - v as u32) as u64) << 32 | (c * 16 + j) as u64);
+                        if top.n == top.cap {
+                            floor = (u32::MAX - (top.keys[top.n - 1] >> 32) as u32) as u16;
+                        }
+                    }
                 }
             }
             for &k in &top.keys[..top.n] {
@@ -630,6 +693,19 @@ mod tests {
         assert_eq!(lit_mask(u64::MAX, 0), 0xff);
         assert_eq!(lit_mask(0x80, 0), 0x01);
         assert_eq!(lit_mask(0x8000_0000_0000_0000, 0), 0x80);
+    }
+
+    #[test]
+    fn short_literals_matches_the_bitmap() {
+        let mut s = 11u64;
+        let data: Vec<u8> = (0..3000).map(|i| (rng(&mut s) % if i < 1500 { 3 } else { 251 }) as u8).collect();
+        for at in (255..data.len() - 8).step_by(7) {
+            let lits = short_literals(&data, at);
+            assert_eq!(lits[0], 8);
+            for p in 1..256 {
+                assert_eq!(u32::from(lits[p]), bitmap(&data, at, 8, p).count_ones(), "at {at} period {p}");
+            }
+        }
     }
 
     #[test]

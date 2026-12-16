@@ -1951,4 +1951,87 @@ mod tests {
         assert_eq!(s.used_blocks + s.free_blocks, REF_BLOCKS);
         assert_eq!(s.used_blocks, 20511 + 3 + s.fs_alloc, "ip_end + omap(2)+vsb + volume blocks");
     }
+
+    /// Stands in for `ridiff::ForkData`: one fork, served from memory.
+    struct OneFork {
+        at: u64,
+        size: u64,
+        csize: u64,
+        extents: Vec<(u64, u64)>,
+        data: Vec<u8>,
+    }
+
+    impl crate::apfs::ExternalForks for OneFork {
+        fn fork_at(&self, at: u64) -> Option<(u64, u64, &[(u64, u64)])> {
+            (at == self.at).then_some((self.size, self.csize, &self.extents[..]))
+        }
+        fn overlaps(&self, at: u64, len: u64) -> bool {
+            self.extents.iter().any(|&(o, l)| o < at.saturating_add(len) && at < o + l)
+        }
+        fn write_fork(&self, _: u64, out: &mut dyn Write) -> Result<u64> {
+            out.write_all(&self.data)?;
+            Ok(self.data.len() as u64)
+        }
+    }
+
+    #[test]
+    fn external_forks_stand_in_for_type_14_resource_forks() {
+        // a type 14 file of three chunks, stored raw so its fork is a stream xattr of 150,015 bytes
+        let content: Vec<u8> = (0..150_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let chunks: Vec<Vec<u8>> = content.chunks(65536).map(|c| [&[0xffu8][..], c].concat()).collect();
+        let mut rsrc = Vec::new();
+        let mut off = 4 * (chunks.len() as u32 + 1);
+        rsrc.extend_from_slice(&off.to_le_bytes());
+        for c in &chunks {
+            off += c.len() as u32;
+            rsrc.extend_from_slice(&off.to_le_bytes());
+        }
+        for c in &chunks {
+            rsrc.extend_from_slice(c);
+        }
+        let mut t = rich_tree();
+        let f = t.file(MemTree::ROOT, "z14.bin", b"");
+        let mut dec = b"fpmc".to_vec();
+        dec.extend_from_slice(&14u32.to_le_bytes());
+        dec.extend_from_slice(&(content.len() as u64).to_le_bytes());
+        t.compress(f, dec, content.len() as u64, rsrc.clone());
+        let (mut img, _) = image(8192, &mut t);
+        {
+            let c = Container::open(Box::new(img.clone())).unwrap();
+            let v = c.open_volume(0).unwrap();
+            assert_eq!(v.read_file(&v.lookup("/z14.bin", true).unwrap()).unwrap(), content, "the image itself decodes");
+        }
+        // where the fork is, and then the skeleton: the fork's blocks zeroed
+        let at = (0..img.len()).step_by(BS).find(|&o| img[o..].starts_with(&rsrc[..64])).expect("fork in the image") as u64;
+        let len = (rsrc.len() as u64).div_ceil(BS as u64) * BS as u64;
+        img[at as usize..(at + len) as usize].fill(0);
+        let fork = |size: u64, csize: u64| OneFork { at, size, csize, extents: vec![(at, len)], data: content.clone() };
+
+        let mut c = Container::open(Box::new(img.clone())).unwrap();
+        c.set_external_forks(Box::new(fork(content.len() as u64, rsrc.len() as u64)));
+        let v = c.open_volume(0).unwrap();
+        let z = v.lookup("/z14.bin", true).unwrap();
+        assert_eq!(v.read_file(&z).unwrap(), content);
+        // the other files, compressed or not, still come from the image
+        assert_eq!(v.read_file(&v.lookup("/inline.txt", true).unwrap()).unwrap(), b"hello");
+        assert_eq!(v.read_file(&v.lookup("/forked.txt", true).unwrap()).unwrap(), (0..100u32).map(|i| (i % 13) as u8).collect::<Vec<_>>());
+        assert_eq!(v.read_file(&v.lookup("/Library/big.bin", true).unwrap()).unwrap().len(), 3_000_000);
+        // the hole is never read as if it were the fork
+        let e = format!("{:#}", v.xattr(z.id, "com.apple.ResourceFork").unwrap_err());
+        assert!(e.contains("does not hold"), "{e}");
+
+        // a fork that disagrees with the image is an error, not a silent mix
+        for (size, csize, want) in [(content.len() as u64 + 1, rsrc.len() as u64, "decmpfs says"), (content.len() as u64, rsrc.len() as u64 - 1, "resource fork is")] {
+            let mut c = Container::open(Box::new(img.clone())).unwrap();
+            c.set_external_forks(Box::new(fork(size, csize)));
+            let v = c.open_volume(0).unwrap();
+            let e = format!("{:#}", v.read_file(&v.lookup("/z14.bin", true).unwrap()).unwrap_err());
+            assert!(e.contains(want), "{e}");
+        }
+        let mut c = Container::open(Box::new(img.clone())).unwrap();
+        c.set_external_forks(Box::new(OneFork { at, size: content.len() as u64, csize: rsrc.len() as u64, extents: vec![(at, len - BS as u64)], data: content.clone() }));
+        let v = c.open_volume(0).unwrap();
+        let e = format!("{:#}", v.read_file(&v.lookup("/z14.bin", true).unwrap()).unwrap_err());
+        assert!(e.contains("extents"), "{e}");
+    }
 }

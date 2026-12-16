@@ -8,6 +8,8 @@ use anathema_setup::fat32;
 use anyhow::{bail, Context, Result};
 use flate2::Crc;
 use sha2::{Digest, Sha256};
+use std::sync::mpsc::{channel, sync_channel};
+use std::thread;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -154,6 +156,77 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// How many bytes of the container to write: the used prefix named by `apfs.used`, rounded up to a whole MiB. The
+/// whole container when the text is missing, unparsable, zero or larger than the container.
+fn used_len(text: Option<&str>, apfs_bytes: u64) -> u64 {
+    match text.and_then(|t| t.trim().parse::<u64>().ok()) {
+        Some(n) if n > 0 && n <= apfs_bytes => (n.div_ceil(MIB) * MIB).min(apfs_bytes),
+        _ => apfs_bytes,
+    }
+}
+
+/// True when `apfs.img` starts with an APFS container superblock for exactly `apfs_bytes`.
+fn is_container(head: &[u8], apfs_bytes: u64) -> bool {
+    head.len() >= 48
+        && &head[32..36] == b"NXSB"
+        && u64::from_le_bytes(head[40..48].try_into().unwrap()).checked_mul(4096) == Some(apfs_bytes)
+}
+
+/// True when the file holds data at or after `at`. Only checked on Linux (the stick is built there); elsewhere the
+/// magic and size check on the header has to do.
+fn data_at_or_after(f: &File, at: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn lseek(fd: i32, off: i64, whence: i32) -> i64;
+        }
+        // SEEK_DATA is 3; -1 with ENXIO means there is no data from `at` to the end
+        let r = unsafe { lseek(f.as_raw_fd(), at as i64, 3) };
+        !(r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(6))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (f, at);
+        false
+    }
+}
+
+/// Buffers in flight between the thread that moves bytes and the one that hashes them.
+const HASH_DEPTH: usize = 2;
+
+/// SHA-256 of the buffers `io` hands over, computed on its own thread so that hashing overlaps
+/// the disk instead of alternating with it. `io` gets an empty buffer of `CHUNK` bytes, and
+/// returns it through `take` with the number of bytes to hash. Buffers are hashed in the order
+/// they are returned.
+fn hashed(io: impl FnOnce(&mut dyn FnMut() -> Vec<u8>, &mut dyn FnMut(Vec<u8>, usize)) -> Result<()>) -> Result<[u8; 32]> {
+    let (full_tx, full_rx) = sync_channel::<(Vec<u8>, usize)>(HASH_DEPTH);
+    let (free_tx, free_rx) = channel::<Vec<u8>>();
+    for _ in 0..HASH_DEPTH + 1 {
+        let _ = free_tx.send(vec![0u8; CHUNK]);
+    }
+    thread::scope(|s| {
+        let hasher = s.spawn(move || {
+            let mut h = Sha256::new();
+            for (buf, n) in full_rx {
+                h.update(&buf[..n]);
+                // nobody waits for the last buffers
+                let _ = free_tx.send(buf);
+            }
+            <[u8; 32]>::from(h.finalize())
+        });
+        // both channels only fail if the hasher has panicked, which `join` reports
+        let mut next = || free_rx.recv().unwrap_or_else(|_| vec![0u8; CHUNK]);
+        let mut take = |buf: Vec<u8>, n: usize| {
+            let _ = full_tx.send((buf, n));
+        };
+        let result = io(&mut next, &mut take);
+        drop(full_tx);
+        let digest = hasher.join().map_err(|_| anyhow::anyhow!("the hashing thread failed"))?;
+        result.map(|()| digest)
+    })
+}
+
 pub fn run(a: &Args) -> Result<()> {
     // Checked first, so a wrong confirmation is reported even before `build` has run.
     if a.need("confirm")? != a.need("disk")? {
@@ -164,6 +237,20 @@ pub fn run(a: &Args) -> Result<()> {
     let mut src = File::open(&apfs).with_context(|| format!("opening {} (run `build` first)", apfs.display()))?;
     let apfs_bytes = src.metadata()?.len();
     anyhow::ensure!(apfs_bytes % MIB == 0, "{} is not a whole number of MiB", apfs.display());
+    // the writer allocates linearly, so only the prefix named by `build` holds data. Anything that does not add up
+    // falls back to writing the whole container
+    let mut write_len = used_len(std::fs::read_to_string(out.join("apfs.used")).ok().as_deref(), apfs_bytes);
+    if write_len < apfs_bytes {
+        let mut head = [0u8; 4096];
+        let ok = read_full(&mut src, &mut head).map(|n| is_container(&head[..n], apfs_bytes)).unwrap_or(false);
+        src.seek(SeekFrom::Start(0))?;
+        if !ok {
+            write_len = apfs_bytes;
+        } else if data_at_or_after(&src, write_len) {
+            ev::warn(format!("{} holds data past the used prefix, writing the whole container", apfs.display()));
+            write_len = apfs_bytes;
+        }
+    }
     let files = esp_files(&out.join("esp"))?;
     anyhow::ensure!(files.iter().any(|(p, _)| p == "anathema/xargs.txt"), "the ESP tree in {} is incomplete", out.display());
     let specs: Vec<fat32::FileSpec> = files.iter().map(|(p, d)| fat32::FileSpec { path: p, data: d }).collect();
@@ -171,6 +258,7 @@ pub fn run(a: &Args) -> Result<()> {
 
     let need = APFS_START + apfs_bytes + MIB;
     let (target, size) = pick(a, need)?;
+    ev::log(format!("writing {:.1} of {:.1} GB of the container, the rest is free space", write_len as f64 / 1e9, apfs_bytes as f64 / 1e9));
     let table = gpt(size / SECTOR, apfs_bytes)?;
 
     ev::step("write", "Writing the stick");
@@ -209,22 +297,25 @@ pub fn run(a: &Args) -> Result<()> {
         put(&mut dev, ESP_START + (i * CHUNK) as u64, c)?;
     }
     // the container. A new image file is already zero, so zero chunks are skipped there
-    let mut apfs_hash = Sha256::new();
-    let mut buf = vec![0u8; CHUNK];
     let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
-    loop {
-        let n = read_full(&mut src, &mut buf)?;
-        if n == 0 {
-            break;
+    let apfs_hash = hashed(|next, take| {
+        while done < write_len {
+            let mut buf = next();
+            let n = read_full(&mut src, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            let n = n.min((write_len - done) as usize);
+            if !(is_image && buf[..n].iter().all(|&b| b == 0)) {
+                put(&mut dev, APFS_START + done, &buf[..n])?;
+            }
+            take(buf, n);
+            done += n as u64;
+            prog.at(done, write_len);
         }
-        apfs_hash.update(&buf[..n]);
-        if !(is_image && buf[..n].iter().all(|&b| b == 0)) {
-            put(&mut dev, APFS_START + done, &buf[..n])?;
-        }
-        done += n as u64;
-        prog.at(done, apfs_bytes);
-    }
-    anyhow::ensure!(done == apfs_bytes, "{} changed while being written", apfs.display());
+        Ok(())
+    })?;
+    anyhow::ensure!(done == write_len, "{} changed while being written", apfs.display());
     dev.sync_all()?;
     for (lba, data) in &table {
         put(&mut dev, lba * SECTOR, data)?;
@@ -234,25 +325,28 @@ pub fn run(a: &Args) -> Result<()> {
     ev::step("verify", "Reading the stick back");
     drop_cache(&dev);
     let mut check = |at: u64, len: u64, want: [u8; 32], what: &str, progress: bool| -> Result<()> {
-        let mut h = Sha256::new();
         let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
         dev.seek(SeekFrom::Start(at))?;
-        while done < len {
-            let n = (len - done).min(CHUNK as u64) as usize;
-            dev.read_exact(&mut buf[..n])?;
-            h.update(&buf[..n]);
-            done += n as u64;
-            if progress {
-                prog.at(done, len);
+        let got = hashed(|next, take| {
+            while done < len {
+                let n = (len - done).min(CHUNK as u64) as usize;
+                let mut buf = next();
+                dev.read_exact(&mut buf[..n])?;
+                take(buf, n);
+                done += n as u64;
+                if progress {
+                    prog.at(done, len);
+                }
             }
-        }
-        if <[u8; 32]>::from(h.finalize()) != want {
+            Ok(())
+        })?;
+        if got != want {
             bail!("{what} reads back differently: the stick is faulty or was removed");
         }
         Ok(())
     };
     check(ESP_START, ESP_BYTES, esp_hash.finalize().into(), "the EFI partition", false)?;
-    check(APFS_START, apfs_bytes, apfs_hash.finalize().into(), "the macOS volume", true)?;
+    check(APFS_START, write_len, apfs_hash, "the macOS volume", true)?;
     for (lba, data) in &table {
         check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;
     }
@@ -288,6 +382,47 @@ fn drop_cache(f: &File) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashing_on_a_thread_gives_the_same_digest() {
+        let data: Vec<u8> = (0..CHUNK * 5 + 123).map(|i| (i * 7 + i / 251) as u8).collect();
+        let got = hashed(|next, take| {
+            for c in data.chunks(CHUNK) {
+                let mut buf = next();
+                buf[..c.len()].copy_from_slice(c);
+                take(buf, c.len());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, <[u8; 32]>::from(Sha256::digest(&data)));
+        assert!(hashed(|_, _| fail("x", "y", "z")).is_err());
+    }
+
+    #[test]
+    fn used_len_decision() {
+        let total = 64 * MIB;
+        assert_eq!(used_len(None, total), total);
+        assert_eq!(used_len(Some("abc\n"), total), total);
+        assert_eq!(used_len(Some("0\n"), total), total);
+        assert_eq!(used_len(Some("-5"), total), total);
+        assert_eq!(used_len(Some(&format!("{}\n", total + 1)), total), total);
+        assert_eq!(used_len(Some(&format!("{}\n", 10 * MIB + 1)), total), 11 * MIB);
+        assert_eq!(used_len(Some(&format!("{}\n", 10 * MIB)), total), 10 * MIB);
+        assert_eq!(used_len(Some(&format!("{}", total)), total), total);
+    }
+
+    #[test]
+    fn container_header_check() {
+        let mut h = vec![0u8; 4096];
+        h[32..36].copy_from_slice(b"NXSB");
+        h[40..48].copy_from_slice(&(64 * MIB / 4096).to_le_bytes());
+        assert!(is_container(&h, 64 * MIB));
+        assert!(!is_container(&h, 65 * MIB));
+        h[32] = b'X';
+        assert!(!is_container(&h, 64 * MIB));
+        assert!(!is_container(&h[..20], 64 * MIB));
+    }
 
     #[test]
     fn gpt_headers_checksum() {

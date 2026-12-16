@@ -371,7 +371,7 @@ fn amd_topology_patches_apply_after_the_static_ones() {
 fn amfi_stub_symbols_are_functions_of_this_kernel() {
     use anathema_xboot::boot_data::AMFI_SYMS as s;
     let Some(img) = kernel_image() else { return };
-    // every function the slot-0x1e8 stub calls starts with the frame prologue (push rbp; mov rbp, rsp)
+    // every function the entitlement queries call starts with the frame prologue (push rbp; mov rbp, rsp)
     for (name, va) in [
         ("kalloc_data", s.kalloc_data),
         ("kfree_data", s.kfree_data),
@@ -395,7 +395,7 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
     let mut page = vec![0u8; 0x1000];
     anathema_xboot::boot_data::write_amfi_standin(&mut page, 0, Some(&anathema_xboot::boot_data::AMFI_SYMS));
     let filled: Vec<u32> = (0..256u32).filter(|&i| rd64(&page, i as usize * 8) != 0x800).map(|i| i * 8).collect();
-    assert_eq!(filled, [0x1a8, 0x1c8, 0x1e8]);
+    assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
     let policy = format!("{}/../../tools/m27/kext/AnathemaAMFI/policy.c", env!("CARGO_MANIFEST_DIR"));
     let policy = std::fs::read_to_string(&policy).unwrap_or_else(|e| panic!("cannot read {policy}: {e}"));
     assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"));
@@ -407,10 +407,11 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
     let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let img = kernel_image().unwrap();
     // (function, offset, instruction up to the slot's disp32, slot): call [reg + slot], or mov rax, [rax + slot]
-    let sites: [(&str, u64, &[u8], u32); 6] = [
+    let sites: [(&str, u64, &[u8], u32); 7] = [
         ("_ubc_cs_blob_add", 0x712, &[0xff, 0x90], 0x1a8),
         ("_IOTaskHasEntitlement", 0x48, &[0xff, 0x91], 0x1c8),
         ("_IOCurrentTaskHasEntitlement", 0x42, &[0xff, 0x91], 0x1c8),
+        ("_IOTaskHasStringEntitlement", 0x56, &[0xff, 0x91], 0x1d8),
         ("__ZN12IOUserClient21copyClientEntitlementEP4taskPKc", 0x52, &[0xff, 0x91], 0x1e8),
         ("___mac_syscall", 0x301, &[0x48, 0x8b, 0x80], 0x3a8),
         ("___mac_syscall", 0x523, &[0x48, 0x8b, 0x80], 0x3a8),

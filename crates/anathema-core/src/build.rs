@@ -55,12 +55,23 @@ fn fingerprint(p: &Path) -> String {
     }
 }
 
-/// The APFS container: big enough for the root and for macOS to run in, small enough for a 32 GB stick.
-fn container_size(tree_bytes: u64) -> u64 {
-    const FITS_32GB: u64 = 28 << 30;
-    let need = tree_bytes + tree_bytes / 10 + (3 << 30);
-    (FITS_32GB.max(need)).div_ceil(1 << 20) << 20
+/// Free space the live system gets in its volume (caches, logs, the account's first files).
+const HEADROOM: u64 = 2 << 30;
+
+/// The APFS container: the writer's own block estimate of data and metadata and HEADROOM. The estimate is rough: it
+/// leaves out the checkpoint areas and the space manager, and for a tree of small files with long names the writer
+/// used 30 % more (the test below: 8291 blocks, 6402 estimated, some of the difference those fixed areas). HEADROOM
+/// is many times that shortfall for a macOS root, whose blocks are nearly all file data. It used to be the host tree's bytes per name + 10 % + 3 GiB, at least 28 GiB, which no 32 GB stick holds with
+/// 26C62.
+fn container_size(t: &apfs_tree_write::Tree) -> u64 {
+    let est = apfs_tree_write::estimate_blocks(t) * 4096;
+    (est + HEADROOM).div_ceil(1 << 20) << 20
 }
+
+/// The smallest stick the front ends offer (CONTRACT.md: a "32 GB" stick, >= 30.5 GB) and what the stick layout
+/// takes besides the container (1 MiB, the 200 MiB ESP, 1 MiB at the end).
+const SMALLEST_STICK: u64 = 30_500_000_000;
+const STICK_OVERHEAD: u64 = 202 << 20;
 
 fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
@@ -154,6 +165,7 @@ pub fn run(a: &Args) -> Result<()> {
             systemos: None,
             plan: false,
             filter: Vec::new(),
+            full_images: false,
         };
         m27::extract(&source, &inputs, &opts)
     })?;
@@ -168,7 +180,10 @@ pub fn run(a: &Args) -> Result<()> {
 
     let tree = ctx.out.join("tree");
     let manifest = ctx.out.join("manifest.jsonl");
-    steps.run("root", "Assembling and patching the system", &account_stamp, || {
+    // ROOT_REV 2: System/x86Support is left out of the volume
+    const ROOT_REV: u32 = 2;
+    let root_params = format!("r{ROOT_REV} {account_stamp}");
+    steps.run("root", "Assembling and patching the system", &root_params, || {
         let _ = std::fs::remove_dir_all(&tree);
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
@@ -195,14 +210,16 @@ pub fn run(a: &Args) -> Result<()> {
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
     let size_arg = a.opt("size").map(str::to_string);
-    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto"), || {
+    // "auto3": sized from the writer's block estimate + HEADROOM
+    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto3"), || {
+        // a stale value must never describe a new image
+        let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
         let m = apfs_tree::parse_manifest(&std::fs::read_to_string(&manifest)?)?;
         let (t, stats) = apfs_tree::load(&tree, &m)?;
         ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
-        let bytes: u64 = dir_bytes(&tree)?;
         let size = match &size_arg {
             Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
-            None => container_size(bytes),
+            None => container_size(&t),
         };
         let vol_uuid = apfs_tree_write::random_uuid(source_id.as_bytes());
         let opts = apfs_tree_write::Opts {
@@ -218,9 +235,25 @@ pub fn run(a: &Args) -> Result<()> {
         };
         let part = apfs.with_extension("img.part");
         let r = apfs_tree_write::write(&t, &part, &opts)?;
+        if size + STICK_OVERHEAD > SMALLEST_STICK {
+            ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
+        }
         std::fs::rename(&part, &apfs)?;
+        // the writer allocates linearly: everything from here to the end of the container is free space
+        let used = ctx.out.join("apfs.used");
+        let used_part = ctx.out.join("apfs.used.part");
+        std::fs::write(&used_part, format!("{}\n", r.used_blocks * 4096 + r.part_offset))?;
+        std::fs::rename(&used_part, &used)?;
         std::fs::write(&uuid_file, apfs_tree_write::fmt_uuid(&vol_uuid).to_uppercase())?;
-        ev::log(format!("{} files, {:.1} GB, container {} GiB", r.files, r.data_bytes as f64 / 1e9, size >> 30));
+        ev::log(format!(
+            "{} files, {:.1} GB, container {:.2} GB of which {:.2} GB used ({:.2} GB free; estimate {:.2} GB)",
+            r.files,
+            r.data_bytes as f64 / 1e9,
+            size as f64 / 1e9,
+            (r.used_blocks * 4096) as f64 / 1e9,
+            size.saturating_sub(r.used_blocks * 4096) as f64 / 1e9,
+            (apfs_tree_write::estimate_blocks(&t) * 4096) as f64 / 1e9
+        ));
         Ok(())
     })?;
 
@@ -242,16 +275,35 @@ pub fn run(a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn dir_bytes(p: &Path) -> Result<u64> {
-    let mut n = 0;
-    for e in std::fs::read_dir(p)? {
-        let e = e?;
-        let m = e.metadata()?;
-        if m.is_dir() {
-            n += dir_bytes(&e.path())?;
-        } else {
-            n += m.len().div_ceil(4096) * 4096;
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Many small files with long names: the metadata-heavy case. The writer must fit in the size it is given.
+    #[test]
+    fn the_estimated_container_holds_the_tree() {
+        let d = std::env::temp_dir().join(format!("anathema-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("tree")).unwrap();
+        for i in 0..5000 {
+            std::fs::write(d.join(format!("tree/{i:0>200}")), b"x").unwrap();
         }
+        let (t, _) = apfs_tree::load(&d.join("tree"), &Default::default()).unwrap();
+        let size = container_size(&t);
+        let opts = apfs_tree_write::Opts {
+            size: Some(size),
+            vol_uuid: [1; 16],
+            nx_uuid: [2; 16],
+            volname: "M27".into(),
+            case_sensitive: false,
+            role: 0,
+            preboot: Some([3; 16]),
+            gpt: false,
+        };
+        let r = apfs_tree_write::write(&t, &d.join("apfs.img"), &opts).unwrap();
+        let est = apfs_tree_write::estimate_blocks(&t);
+        std::fs::remove_dir_all(&d).unwrap();
+        println!("estimate {est} blocks, used {} blocks, container {} blocks", r.used_blocks, size / 4096);
+        assert!(r.used_blocks * 4096 < size - HEADROOM / 2);
     }
-    Ok(n)
 }

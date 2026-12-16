@@ -25,6 +25,22 @@ pub struct Container {
     fs_oids: Vec<u64>,
     cache: RefCell<HashMap<u64, Rc<Vec<u8>>>>,
     base: u64,
+    /// Resource forks that are not in the image but served from elsewhere (see [`ExternalForks`]).
+    external: Option<Box<dyn ExternalForks>>,
+}
+
+/// File contents a skeleton image left out: the resource forks of compressed files, given by the
+/// byte offset of their first extent in the image, served uncompressed by someone else (the RIDIFF
+/// patch the image came from, see `ridiff::ForkData`). Reading any other way from their extents
+/// is an error, since the image only has holes there.
+pub trait ExternalForks {
+    /// (uncompressed size, resource fork length, extents as (byte offset, byte length)) of the
+    /// fork whose first extent starts at byte `at`.
+    fn fork_at(&self, at: u64) -> Option<(u64, u64, &[(u64, u64)])>;
+    /// True when `[at, at + len)` touches a fork that is not in the image.
+    fn overlaps(&self, at: u64, len: u64) -> bool;
+    /// Writes the uncompressed contents of the fork at `at`; returns the byte count.
+    fn write_fork(&self, at: u64, out: &mut dyn Write) -> Result<u64>;
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +248,12 @@ impl Container {
         let omap_root = le64(&omap, 48);
         let max_fs = le32(&sb, 180) as usize;
         let fs_oids = (0..max_fs.min(100)).map(|i| le64(&sb, 184 + i * 8)).filter(|&o| o != 0).collect();
-        Ok(Self { src, bs, xid, omap_root, fs_oids, cache: RefCell::new(HashMap::new()), base })
+        Ok(Self { src, bs, xid, omap_root, fs_oids, cache: RefCell::new(HashMap::new()), base, external: None })
+    }
+
+    /// Makes compressed files whose resource fork `forks` knows take their contents from it.
+    pub fn set_external_forks(&mut self, forks: Box<dyn ExternalForks>) {
+        self.external = Some(forks);
     }
 
     fn block(&self, addr: u64) -> Result<Rc<Vec<u8>>> {
@@ -613,6 +634,9 @@ impl<'a> Volume<'a> {
             if phys == 0 {
                 zero_fill(out, take)?;
             } else {
+                if let Some(x) = &self.c.external {
+                    ensure!(!x.overlaps(self.c.base + phys * bs, take), "extent at block {phys} is a fork this skeleton image does not hold");
+                }
                 let mut done = 0u64;
                 while done < take {
                     let n = (take - done).min(buf.len() as u64) as usize;
@@ -636,12 +660,52 @@ impl<'a> Volume<'a> {
 
     pub fn write_file(&self, ino: &Inode, out: &mut dyn Write, progress: &mut dyn FnMut(u64)) -> Result<u64> {
         if ino.compressed() {
+            if let Some(n) = self.write_external(ino, out)? {
+                return Ok(n);
+            }
             if let Some(data) = self.decompress(ino)? {
                 out.write_all(&data)?;
                 return Ok(data.len() as u64);
             }
         }
         self.read_stream(ino.private_id, ino.size, out, progress)
+    }
+
+    /// A compressed file whose resource fork is one of the container's external forks: its
+    /// contents from there, after checking that the image and the fork agree on where the fork
+    /// is, how long it is and how big the file is. `None` for every other file.
+    fn write_external(&self, ino: &Inode, out: &mut dyn Write) -> Result<Option<u64>> {
+        let Some(x) = self.c.external.as_deref() else { return Ok(None) };
+        let mut raw: Option<Vec<u8>> = None;
+        self.scan(ino.id, T_XATTR, &mut |k, v| {
+            let nlen = le16(k, 8) as usize;
+            if utf8(&k[10..(10 + nlen).min(k.len())]) == "com.apple.ResourceFork" {
+                raw = Some(v.to_vec());
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        // no fork, or one embedded in the metadata: the image has it
+        let Some(v) = raw else { return Ok(None) };
+        if le16(&v, 0) & 1 == 0 {
+            return Ok(None);
+        }
+        let (obj, rlen) = (le64(&v, 4), le64(&v, 12));
+        let bs = self.c.bs as u64;
+        let ex: Vec<(u64, u64)> = self.extents(obj)?.into_iter().filter(|e| e.2 != 0).map(|(_, len, phys)| (self.c.base + phys * bs, len)).collect();
+        let Some(&(first, _)) = ex.first() else { return Ok(None) };
+        let Some((size, csize, fork_ex)) = x.fork_at(first) else {
+            ensure!(!ex.iter().any(|&(o, l)| x.overlaps(o, l)), "resource fork at {first:#x} overlaps a left out fork without starting at one");
+            return Ok(None);
+        };
+        let h = self.xattr(ino.id, "com.apple.decmpfs")?.context("compressed file without decmpfs header")?;
+        ensure!(h.len() >= 16 && &h[..4] == b"fpmc", "bad decmpfs header");
+        let (kind, usize_) = (le32(&h, 4), le64(&h, 8));
+        ensure!(kind == 14, "file {}: decmpfs type {kind}, the left out fork at {first:#x} is type 14", ino.id);
+        ensure!(usize_ == size, "file {}: decmpfs says {usize_} bytes, the left out fork at {first:#x} holds {size}", ino.id);
+        ensure!(rlen == csize, "file {}: resource fork is {rlen} bytes, the left out fork at {first:#x} is {csize}", ino.id);
+        ensure!(ex == fork_ex, "file {}: resource fork extents {ex:x?} are not the left out fork's {fork_ex:x?}", ino.id);
+        Ok(Some(x.write_fork(first, out)?))
     }
 
     pub fn read_file(&self, ino: &Inode) -> Result<Vec<u8>> {

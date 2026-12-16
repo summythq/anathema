@@ -98,10 +98,10 @@ pub fn write_runtime_stub(buf: &mut [u8], rt_va: u64) {
     buf[..t.len()].copy_from_slice(&t);
 }
 
-/// Kernel addresses the slot-`0x1e8` stub calls (`tools/amfi_entitlement.c`), one set per kernel build.
+/// Kernel addresses the entitlement queries call (`tools/amfi_entitlement.c`), one set per kernel build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AmfiSyms {
-    /// `_kalloc_data_external`, also the base the other addresses are encoded against
+    /// `_kalloc_data_external`
     pub kalloc_data: u64,
     pub kfree_data: u64,
     pub ubc_cs_blob_get: u64,
@@ -114,59 +114,19 @@ pub struct AmfiSyms {
     pub osdict_get_object: u64,
 }
 
-/// AMFI vtable slot `0x1e8` (`IOUserClient::copyClientEntitlement` / `IOTaskGet*Entitlement`).
-/// Reads the process's unverified XML entitlement blob (`cs_blob + 0xc0`) via `_ubc_cs_blob_get`
-/// and looks up `key` via `_OSUnserializeXML` + `OSDictionary::getObject`.
-/// Source: `tools/amfi_entitlement.c` (compiled freestanding `-Os -mno-red-zone`, 0 relocations), built with the
-/// 27.2 (26B131) addresses; `write_amfi_standin` re-encodes them per kernel (`amfi_copy_entitlement_addrs`).
-/// proc +0x5d8/+0x5e0 (text vnode/offset) and cs_blob +0xc0 are the same in 27.2 and 27.3.
-const AMFI_COPY_ENTITLEMENT_SLOT: usize = 0x1e8 / 8;
-const AMFI_COPY_ENTITLEMENT_OFF: usize = 0x810;
-const AMFI_COPY_ENTITLEMENT_CODE: [u8; 385] = [
-    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x85, 0xff, 0x0f, 0x94,
-    0xc0, 0x48, 0x85, 0xf6, 0x0f, 0x94, 0xc1, 0x08, 0xc1, 0x48, 0x85, 0xd2, 0x0f, 0x94, 0xc0, 0xbb,
-    0x01, 0x00, 0x00, 0x00, 0x08, 0xc8, 0x0f, 0x85, 0x44, 0x01, 0x00, 0x00, 0x49, 0x89, 0xd6, 0x48,
-    0xc7, 0x02, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x87, 0xd8, 0x05, 0x00, 0x00, 0x48, 0x85, 0xc0,
-    0x0f, 0x84, 0x2a, 0x01, 0x00, 0x00, 0x49, 0x89, 0xf7, 0x49, 0xbd, 0x60, 0x48, 0x28, 0x00, 0x80,
-    0xff, 0xff, 0xff, 0x48, 0x8b, 0x8f, 0xe0, 0x05, 0x00, 0x00, 0x4d, 0x8d, 0x85, 0x30, 0x5c, 0x5c,
-    0x00, 0x48, 0x89, 0xc7, 0xbe, 0xff, 0xff, 0xff, 0xff, 0xba, 0xff, 0xff, 0xff, 0xff, 0x41, 0xff,
-    0xd0, 0x48, 0x85, 0xc0, 0x0f, 0x84, 0xf6, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0xa0, 0xc0, 0x00, 0x00,
-    0x00, 0x4d, 0x85, 0xe4, 0x0f, 0x84, 0xe6, 0x00, 0x00, 0x00, 0x41, 0x81, 0x3c, 0x24, 0xfa, 0xde,
-    0x71, 0x71, 0x0f, 0x85, 0xd8, 0x00, 0x00, 0x00, 0x41, 0x8b, 0x6c, 0x24, 0x04, 0x0f, 0xcd, 0x8d,
-    0x85, 0xff, 0xff, 0xef, 0xff, 0x3d, 0x08, 0x00, 0xf0, 0xff, 0x0f, 0x82, 0xc0, 0x00, 0x00, 0x00,
-    0x83, 0xc5, 0xf8, 0x48, 0x8d, 0x7d, 0x01, 0x48, 0x89, 0x3c, 0x24, 0x31, 0xf6, 0x41, 0xff, 0xd5,
-    0x48, 0x85, 0xc0, 0x0f, 0x84, 0xa7, 0x00, 0x00, 0x00, 0x49, 0x89, 0xc5, 0x31, 0xc0, 0x41, 0x8a,
-    0x4c, 0x04, 0x08, 0x41, 0x88, 0x4c, 0x05, 0x00, 0x48, 0xff, 0xc0, 0x48, 0x39, 0xc5, 0x75, 0xee,
-    0x41, 0xc6, 0x44, 0x2d, 0x00, 0x00, 0x48, 0xbd, 0x60, 0x48, 0x28, 0x00, 0x80, 0xff, 0xff, 0xff,
-    0x48, 0x8d, 0x85, 0xe0, 0x3c, 0x71, 0x00, 0x4c, 0x89, 0xef, 0x4c, 0x8b, 0x24, 0x24, 0x4c, 0x89,
-    0xe6, 0x31, 0xd2, 0xff, 0xd0, 0x48, 0x8d, 0x8d, 0x10, 0x08, 0x00, 0x00, 0x4c, 0x89, 0xef, 0x49,
-    0x89, 0xc5, 0x4c, 0x89, 0xe6, 0xff, 0xd1, 0x4d, 0x85, 0xed, 0x74, 0x54, 0x48, 0x8d, 0x85, 0x10,
-    0xf9, 0x6d, 0x00, 0x48, 0x8d, 0xb5, 0x98, 0xc6, 0xdc, 0x00, 0x4c, 0x89, 0xef, 0xff, 0xd0, 0xbb,
-    0x01, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x2a, 0x49, 0x89, 0xc4, 0x48, 0x81, 0xc5, 0x50,
-    0x6a, 0x6e, 0x00, 0x48, 0x89, 0xc7, 0x4c, 0x89, 0xfe, 0xff, 0xd5, 0x48, 0x85, 0xc0, 0x74, 0x16,
-    0x49, 0x89, 0xc7, 0x48, 0x8b, 0x00, 0x4c, 0x89, 0xff, 0xff, 0x50, 0x20, 0x4d, 0x89, 0x3e, 0x31,
-    0xdb, 0xeb, 0x03, 0x4d, 0x89, 0xec, 0x49, 0x8b, 0x04, 0x24, 0x4c, 0x89, 0xe7, 0xff, 0x50, 0x28,
-    0x89, 0xd8, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d,
-    0xc3,
-];
-
-/// Where `AMFI_COPY_ENTITLEMENT_CODE` holds kernel addresses: two `movabs reg, kalloc_data` (imm64 at 0x4b, 0xe8),
-/// then six `lea`/`add` disp32 relative to that base.
-fn amfi_copy_entitlement_addrs(s: &AmfiSyms) -> [(usize, u64); 6] {
-    [
-        (0x5d, s.ubc_cs_blob_get),
-        (0xf3, s.os_unserialize_xml),
-        (0x108, s.kfree_data),
-        (0x11f, s.safe_meta_cast),
-        (0x126, s.osdict_metaclass),
-        (0x13f, s.osdict_get_object),
-    ]
-}
+/// The entitlement queries of the AMFI interface, `tools/amfi_entitlement.c` built by `tools/mkamfi.sh`: every answer
+/// comes from the entitlements the program declares in its own (unverified) signature. The blob starts with four
+/// offsets: the boolean, string and object queries, and the table of kernel addresses the loader fills in.
+const AMFI_ENTITLEMENT_BLOB: &[u8] = include_bytes!("amfi_entitlement.bin");
+const AMFI_ENTITLEMENT_OFF: usize = 0x830;
+/// The interface slots they answer, in the order of the offsets (libkern/amfi/amfi.h, `OSEntitlementsInterface`):
+/// `IOTaskHasEntitlement`, `IOCurrentTaskHasStringEntitlement`, `copyClientEntitlement` / `IOTaskGet*Entitlement`.
+const AMFI_ENTITLEMENT_SLOTS: [usize; 3] = [0x1c8, 0x1d8, 0x1e8];
 
 /// AMFI vtable slot `0x1a8` (called from `_ubc_cs_blob_add` with `rsi = &local_blob`).
 /// Sets `csb_validation_category` (`+0xe0`) to `CS_VALIDATION_CATEGORY_PLATFORM` (1) and returns 0.
-const AMFI_VALIDATION_CAT_SLOT: usize = 0x1a8 / 8;
-const AMFI_VALIDATION_CAT_OFF: usize = 0x9a0;
+const AMFI_VALIDATION_CAT_SLOT: usize = 0x1a8;
+const AMFI_VALIDATION_CAT_OFF: usize = 0x810;
 const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
     0x48, 0x85, 0xf6, // test rsi, rsi
     0x74, 0x0a, // je +10
@@ -175,91 +135,11 @@ const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
     0xc3, // ret
 ];
 
-/// AMFI vtable slot `0x1c8`: the boolean entitlement query behind `IOTaskHasEntitlement` (0 = the process has it).
-const AMFI_QUERY_BOOL_SLOT: usize = 0x1c8 / 8;
-const AMFI_DENY_OFF: usize = 0x9c0;
-/// Source: `tools/amfi_deny.s` (0 relocations, no kernel addresses). Hashes the key (FNV-1a 64) and answers 1 when
-/// the hash is in the zero-terminated table that follows these bytes, else 0.
-const AMFI_DENY_CODE: [u8; 80] = [
-    0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x46, 0x48, 0xba, 0x25, 0x23, 0x22, 0x84, 0xe4, 0x9c, 0xf2, 0xcb, 0x48, 0xb9, 0xb3,
-    0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x44, 0x0f, 0xb6, 0x06, 0x45, 0x85, 0xc0, 0x74, 0x0c, 0x4c, 0x31, 0xc2, 0x48,
-    0x0f, 0xaf, 0xd1, 0x48, 0xff, 0xc6, 0xeb, 0xeb, 0x48, 0x8d, 0x35, 0x19, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x0e, 0x48, 0x85,
-    0xc9, 0x74, 0x0e, 0x48, 0x83, 0xc6, 0x08, 0x48, 0x39, 0xd1, 0x75, 0xef, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xcc, 0xcc,
-];
-
-/// Boolean entitlements the stand-in answers "not held" for every process. Every other key keeps the stand-in's
-/// "held" (there is no AMFI to read real entitlements for this query). These are the ones where holding it
-/// restricts the holder or changes what kind of process the kernel takes it for, so "everybody has it" is wrong on a
-/// real system. The list is a manual pass over the keys in the 27.3 kernel (26C5056a; 26C60 has them all too), not Apple's per-program
-/// truth: the few programs that really hold one (JavaScriptCore's `jsc` and WebKit's WebContent hold single-jit)
-/// lose that hardening here.
-pub const AMFI_DENIED_ENTITLEMENTS: &[&str] = &[
-    // asked at every exec: one JIT region per process (mmap(MAP_JIT) then fails with EINVAL on the second: V8)
-    "com.apple.security.cs.single-jit",
-    // asked at every exec: every non-platform thread is queued for an Arcade licence upcall
-    "com.apple.developer.arcade-operations",
-    // asked at every exec: per-process behaviour only a few programs opt into
-    "com.apple.private.vfs.support-long-paths",
-    "com.apple.private.no-read-procargs",
-    "com.apple.kernel.large-file-virtual-addressing",
-    "com.apple.developer.kernel.extended-virtual-addressing",
-    // exception ports and personas: the holder is restricted
-    "com.apple.security.only-one-exception-port",
-    "com.apple.security.fatal-exceptions",
-    "com.apple.private.personas.no.inherit",
-    "com.apple.private.personas.no.propagate",
-    // hardened-process family: opt-in restrictions on the holder
-    "com.apple.security.hardened-process",
-    "com.apple.developer.hardened-process",
-    "com.apple.security.hardened-process.hardened-heap",
-    "com.apple.developer.hardened-process.hardened-heap",
-    "com.apple.security.hardened-process.containment.ipc",
-    "com.apple.security.hardened-process.containment.vm.cow-defeatured",
-    "com.apple.security.hardened-process.dyld-ro",
-    "com.apple.security.hardened-process.platform-restrictions",
-    "com.apple.security.hardened-process.vfs.resolve-flags",
-    "com.apple.security.hardened-process.no-guard-objects",
-    "com.apple.security.script-restrictions",
-    // sanitizer address-space layouts
-    "com.apple.security.developer-tools.address-sanitizer",
-    "com.apple.security.developer-tools.thread-sanitizer",
-    // process kinds: a driver, a browser-engine helper, an app clip, a network extension of some kind
-    "com.apple.developer.driverkit",
-    "com.apple.private.driverkit.test-driver",
-    "com.apple.developer.web-browser-engine.host",
-    "com.apple.developer.web-browser-engine.webcontent",
-    "com.apple.developer.web-browser-engine.network",
-    "com.apple.developer.web-browser-engine.networking",
-    "com.apple.developer.web-browser-engine.gpu",
-    "com.apple.developer.on-demand-install-capable",
-    "com.apple.developer.CaptiveNetworkPlugin",
-    "com.apple.developer.media-device-discovery-extension",
-    // files without content are handed over as they are instead of being fetched
-    "com.apple.private.vfs.dataless-resolver",
-    "com.apple.private.vfs.dataless-manipulation",
-    // iOS memory accounting variants
-    "com.apple.developer.memory.ios13extended_footprint",
-    "com.apple.private.memory.legacy_footprint",
-];
-
-/// FNV-1a 64, as `tools/amfi_deny.s` computes it over the key.
-pub const fn amfi_key_hash(key: &str) -> u64 {
-    let b = key.as_bytes();
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut i = 0;
-    while i < b.len() {
-        h = (h ^ b[i] as u64).wrapping_mul(0x100_0000_01b3);
-        i += 1;
-    }
-    h
-}
-
-/// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the boolean entitlement
-/// query with its deny list at slot `0x1c8`, the validation-category setter at slot `0x1a8` and XML entitlement
-/// lookup at slot `0x1e8`) into a 4 KiB page.
+/// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the entitlement queries and
+/// the validation-category setter) into a 4 KiB page.
 ///
-/// `ext` = the kernel addresses for the slot-`0x1e8` stub (`AMFI_SYMS` for 27.3); `None` gives the plain table (every
-/// slot `xor eax, eax; ret`). Never hand one kernel's addresses to another: the stub then calls into the void.
+/// `ext` = the kernel addresses the queries call (`AMFI_SYMS` for 27.3); `None` gives the plain table (every slot
+/// `xor eax, eax; ret`). Never hand one kernel's addresses to another: the queries then call into the void.
 pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     assert!(buf.len() >= 0x1000);
     buf[..0x1000].fill(0);
@@ -269,39 +149,33 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     for i in 0..(0x800 / 8) {
         buf[i * 8..i * 8 + 8].copy_from_slice(&stub_va.to_le_bytes());
     }
-    // the boolean entitlement query: "held" for every key but the denied ones (no kernel addresses, so with or
-    // without `ext`)
-    let table = AMFI_DENY_OFF + AMFI_DENY_CODE.len();
-    assert!(table + (AMFI_DENIED_ENTITLEMENTS.len() + 1) * 8 <= 0x1000, "amfi deny table does not fit the page");
-    buf[AMFI_DENY_OFF..table].copy_from_slice(&AMFI_DENY_CODE);
-    for (i, key) in AMFI_DENIED_ENTITLEMENTS.iter().enumerate() {
-        let h = amfi_key_hash(key);
-        assert!(h != 0);
-        buf[table + i * 8..table + i * 8 + 8].copy_from_slice(&h.to_le_bytes());
-    }
-    let deny_va = va + AMFI_DENY_OFF as u64;
-    buf[AMFI_QUERY_BOOL_SLOT * 8..AMFI_QUERY_BOOL_SLOT * 8 + 8].copy_from_slice(&deny_va.to_le_bytes());
     let Some(syms) = ext else {
         return;
     };
-    let code = &mut buf[AMFI_COPY_ENTITLEMENT_OFF..AMFI_COPY_ENTITLEMENT_OFF + AMFI_COPY_ENTITLEMENT_CODE.len()];
-    code.copy_from_slice(&AMFI_COPY_ENTITLEMENT_CODE);
-    for at in [0x4b, 0xe8] {
-        code[at..at + 8].copy_from_slice(&syms.kalloc_data.to_le_bytes());
-    }
-    for (at, a) in amfi_copy_entitlement_addrs(syms) {
-        let d = a.wrapping_sub(syms.kalloc_data) as i64;
-        assert!(i32::try_from(d).is_ok(), "amfi stub: {a:#x} out of disp32 range");
-        code[at..at + 4].copy_from_slice(&(d as i32).to_le_bytes());
-    }
     buf[AMFI_VALIDATION_CAT_OFF..AMFI_VALIDATION_CAT_OFF + AMFI_VALIDATION_CAT_CODE.len()]
         .copy_from_slice(&AMFI_VALIDATION_CAT_CODE);
-    let copy_va = va + AMFI_COPY_ENTITLEMENT_OFF as u64;
-    buf[AMFI_COPY_ENTITLEMENT_SLOT * 8..AMFI_COPY_ENTITLEMENT_SLOT * 8 + 8]
-        .copy_from_slice(&copy_va.to_le_bytes());
-    let val_cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
-    buf[AMFI_VALIDATION_CAT_SLOT * 8..AMFI_VALIDATION_CAT_SLOT * 8 + 8]
-        .copy_from_slice(&val_cat_va.to_le_bytes());
+    let cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
+    buf[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&cat_va.to_le_bytes());
+
+    let blob = &mut buf[AMFI_ENTITLEMENT_OFF..0x1000];
+    blob[..AMFI_ENTITLEMENT_BLOB.len()].copy_from_slice(AMFI_ENTITLEMENT_BLOB);
+    let at = rd32(blob, 12) as usize;
+    let addrs = [
+        syms.kalloc_data,
+        syms.kfree_data,
+        syms.ubc_cs_blob_get,
+        syms.os_unserialize_xml,
+        syms.safe_meta_cast,
+        syms.osdict_metaclass,
+        syms.osdict_get_object,
+    ];
+    for (i, a) in addrs.iter().enumerate() {
+        blob[at + i * 8..at + i * 8 + 8].copy_from_slice(&a.to_le_bytes());
+    }
+    for (i, slot) in AMFI_ENTITLEMENT_SLOTS.into_iter().enumerate() {
+        let f = va + AMFI_ENTITLEMENT_OFF as u64 + rd32(AMFI_ENTITLEMENT_BLOB, i * 4) as u64;
+        buf[slot..slot + 8].copy_from_slice(&f.to_le_bytes());
+    }
 }
 
 /// Builds a copy of the UEFI system table with `RuntimeServices` replaced by `rt_va` and updated CRC-32.

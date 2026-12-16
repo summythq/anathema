@@ -551,6 +551,10 @@ pub struct ExtractOpts {
     pub plan: bool,
     /// Installer sources: only paths under these prefixes (relative to the volume root) are written.
     pub filter: Vec<String>,
+    /// Installer sources: rebuild each cryptex as a complete APFS image (`<work>/<part>.img`,
+    /// every fork LZBITMAP-encoded) and walk that. Only for someone who needs the image itself;
+    /// by default the files come straight from the patch (see `ridiff::apply_skeleton`).
+    pub full_images: bool,
 }
 
 const PARTS: [(&str, &str); 3] = [("system", "OS"), ("cryptex-os", "Cryptex1,SystemOS"), ("cryptex-rosetta", "Cryptex1,RosettaOS")];
@@ -792,14 +796,73 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
 
 /// Turns an IPSW (local or http), an installer or one APFS image into plain directory trees under `out`.
 /// Installer member holding each cryptex, as a full RIDIFF10 image patch.
+fn done_marker(file: &Path) -> PathBuf {
+    let mut m = file.as_os_str().to_owned();
+    m.push(".done");
+    PathBuf::from(m)
+}
+
+fn ridiff_progress(part: &str) -> impl FnMut(u64, u64) + '_ {
+    let mut last = std::time::Instant::now();
+    move |a, b| {
+        if last.elapsed() > std::time::Duration::from_secs(2) {
+            eprint!("\r{part}: {:5.1}%   ", a as f64 * 100.0 / b.max(1) as f64);
+            last = std::time::Instant::now();
+        }
+    }
+}
+
+/// `<work>/<part>.img`: the complete cryptex image, every fork LZBITMAP-encoded (reused when
+/// `<part>.img.done` is there).
+fn full_image(patch: &OwnedSection, img: &Path, part: &str, member: &str, csize: u64) -> Result<()> {
+    let marker = done_marker(img);
+    if marker.exists() && img.exists() {
+        eprintln!("{part}: reusing {}", img.display());
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&marker);
+    eprintln!("{part}: applying {member} ({:.2} GB) into a full image", csize as f64 / 1e9);
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(img).with_context(|| format!("creating {}", img.display()))?;
+    let rep = crate::ridiff::apply(patch, None, &mut f, &mut ridiff_progress(part)).with_context(|| format!("applying {member}"))?;
+    eprintln!();
+    if rep.digest_ok == Some(false) {
+        eprintln!("{part}: note: the image is not bit identical to Apple's (the LZBITMAP encoder differs); the file contents are checked by the APFS seal");
+    }
+    std::fs::write(&marker, b"")?;
+    Ok(())
+}
+
+/// `<work>/<part>.skeleton`: the cryptex image without its compressed forks, only usable together
+/// with the patch's [`crate::ridiff::ForkData`]. Its marker holds the patch digest, so a skeleton
+/// of another patch is never reused.
+fn skeleton_image(patch: &OwnedSection, fd: &crate::ridiff::ForkData, work: &Path, part: &str, member: &str, csize: u64) -> Result<PathBuf> {
+    let skel = work.join(format!("{part}.skeleton"));
+    let marker = done_marker(&skel);
+    let id = hash::hex(&fd.digest);
+    if skel.exists() && std::fs::read_to_string(&marker).is_ok_and(|m| m.trim() == id) {
+        eprintln!("{part}: reusing {}", skel.display());
+        return Ok(skel);
+    }
+    let _ = std::fs::remove_file(&marker);
+    eprintln!("{part}: applying {member} ({:.2} GB) without its compressed forks (their files come straight from the patch)", csize as f64 / 1e9);
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&skel).with_context(|| format!("creating {}", skel.display()))?;
+    crate::ridiff::apply_skeleton(patch, &mut f, &mut ridiff_progress(part), 0).with_context(|| format!("applying {member}"))?;
+    eprintln!();
+    std::fs::write(&marker, &id)?;
+    Ok(skel)
+}
+
 const INSTALLER_CRYPTEX: &[(&str, &str)] = &[
     ("cryptex-os", "AssetData/payloadv2/image_patches/cryptex-system-arm64e"),
     ("cryptex-rosetta", "AssetData/payloadv2/image_patches/cryptex-system-rosetta"),
 ];
 
 /// Every wanted part of an installer: the system volume from the Apple Archive payload, the
-/// cryptexes by applying their RIDIFF10 patches into `<work>/<part>.img` (read straight from the
-/// source, which may be remote) and walking the resulting APFS image.
+/// cryptexes from their RIDIFF10 patches (read straight from the source, which may be remote):
+/// the image without its compressed forks into `<work>/<part>.skeleton`, walked with every
+/// compressed file's contents taken from the patch. With `full_images` the complete image is
+/// rebuilt into `<work>/<part>.img` and walked instead (same files, much slower: every fork is
+/// LZBITMAP-encoded only to be decoded again).
 fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[String]) -> Result<(Vec<PartResult>, Option<String>, Option<String>)> {
     for p in parts {
         require_empty(&out.join(p))?;
@@ -827,31 +890,30 @@ fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[St
         ensure!(e.method == 0, "{member} is compressed in the zip (method {}), expected stored", e.method);
         let patch = OwnedSection { inner: zip_file.clone(), start: z.data_offset(&e)?, size: e.csize };
         let img = work.join(format!("{part}.img"));
-        let mut marker = img.as_os_str().to_owned();
-        marker.push(".done");
-        let marker = PathBuf::from(marker);
-        if marker.exists() && img.exists() {
-            eprintln!("{part}: reusing {}", img.display());
+        let t = std::time::Instant::now();
+        let mut forks: Option<std::rc::Rc<crate::ridiff::ForkData>> = None;
+        // A complete image from an earlier run is as good as the skeleton and the patch.
+        let c = if opts.full_images || done_marker(&img).exists() && img.exists() {
+            full_image(&patch, &img, part, member, e.csize)?;
+            open_container(file_source(&img)?)?
         } else {
-            let _ = std::fs::remove_file(&marker);
-            eprintln!("{part}: applying {member} ({:.2} GB)", e.csize as f64 / 1e9);
-            let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&img).with_context(|| format!("creating {}", img.display()))?;
-            let mut last = std::time::Instant::now();
-            let rep = crate::ridiff::apply(&patch, None, &mut f, &mut |a, b| {
-                if last.elapsed() > std::time::Duration::from_secs(2) {
-                    eprint!("\r{part}: {:5.1}%   ", a as f64 * 100.0 / b.max(1) as f64);
-                    last = std::time::Instant::now();
-                }
-            })
-            .with_context(|| format!("applying {member}"))?;
-            eprintln!();
-            if rep.digest_ok == Some(false) {
-                eprintln!("{part}: note: the image is not bit identical to Apple's (the LZBITMAP encoder differs); the file contents are checked by the APFS seal");
-            }
-            std::fs::write(&marker, b"")?;
-        }
-        let c = open_container(file_source(&img)?)?;
+            let fd = std::rc::Rc::new(crate::ridiff::ForkData::open(Box::new(OwnedSection { inner: zip_file.clone(), start: patch.start, size: patch.size }), 0).with_context(|| format!("reading {member}"))?);
+            let skel = skeleton_image(&patch, &fd, work, part, member, e.csize)?;
+            let mut c = open_container(file_source(&skel)?)?;
+            c.set_external_forks(Box::new(fd.clone()));
+            forks = Some(fd);
+            c
+        };
+        eprintln!("{part}: image ready in {:.0}s", t.elapsed().as_secs_f64());
         let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going)?;
+        if let Some(fd) = &forks {
+            eprintln!(
+                "{part}: {:.2} GB of file contents from the patch ({} literal chunks, {:.2} GB decoded)",
+                fd.served_bytes.get() as f64 / 1e9,
+                fd.decoded_chunks.get(),
+                fd.decoded_bytes.get() as f64 / 1e9
+            );
+        }
         results.push(PartResult { part: part.to_string(), comp: component(part).ok(), member: Some(member.to_string()), volume, snapshot, rep });
     }
     Ok((results, build, version))
