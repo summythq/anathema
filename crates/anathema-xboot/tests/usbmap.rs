@@ -210,7 +210,7 @@ fn walks_supported_protocol_caps() {
 // ---- selection ----
 
 fn ap(adr: u32, connectable: Option<bool>, conn_type: Option<u8>, visible: Option<bool>) -> AcpiPort {
-    AcpiPort { adr, name: *b"PRT0", connectable, conn_type, visible, partial: false }
+    AcpiPort { adr, name: *b"PRT0", connectable, conn_type, visible, group: None, partial: false }
 }
 
 fn run(protos: &[ProtoRange], acpi: &[AcpiPort], keep: Option<&[u8]>) -> (Option<Vec<MapPort>>, Vec<String>) {
@@ -224,7 +224,8 @@ fn run_in_use(
     in_use: &[u8],
 ) -> (Option<Vec<MapPort>>, Vec<String>) {
     let mut log = Vec::new();
-    let r = select_ports(protos, acpi, keep, in_use, &mut |s| log.push(s.to_string()));
+    let keep: Option<Vec<KeepPort>> = keep.map(|k| k.iter().map(|&port| KeepPort { port, connector: None }).collect());
+    let r = select_ports(protos, acpi, keep.as_deref(), in_use, &mut |s| log.push(s.to_string()));
     (r, log)
 }
 
@@ -235,7 +236,7 @@ fn nums(r: &Option<Vec<MapPort>>) -> Vec<u8> {
 const LYNX: [ProtoRange; 2] = [ProtoRange { major: 2, first: 1, count: 15 }, ProtoRange { major: 3, first: 16, count: 6 }];
 
 #[test]
-fn lynx_point_keeps_all_usb2_and_one_superspeed() {
+fn lynx_point_keeps_every_superspeed_port() {
     let acpi: Vec<AcpiPort> = (1..=21u32)
         .map(|p| {
             let c = if p == 15 { Some(false) } else { Some(true) };
@@ -243,18 +244,20 @@ fn lynx_point_keeps_all_usb2_and_one_superspeed() {
         })
         .collect();
     let (r, log) = run(&LYNX, &acpi, None);
-    let mut want: Vec<u8> = (1..=14).collect();
-    want.push(16);
+    let mut want: Vec<u8> = (1..=9).collect();
+    want.extend(16..=21);
     assert_eq!(nums(&r), want);
     let ports = r.unwrap();
-    assert!(!ports[0].usb3 && ports[14].usb3);
+    assert!(!ports[0].usb3 && ports[9].usb3);
     assert_eq!(ports[0].connector, Some(0));
     assert_eq!(ports[8].connector, None, "type-c style connector is not passed on");
-    assert_eq!(ports[14].connector, Some(3));
+    assert_eq!(ports[9].connector, Some(3));
     assert_eq!(ports[0].acpi_name, Some(*b"PRT0"));
     assert!(log.iter().any(|l| l.contains("port 15") && l.contains("not connectable")));
     assert_eq!(log.iter().filter(|l| l.contains("dropped")).count(), 6);
-    assert!(log.last().unwrap().contains("keeping 15 of 21"));
+    assert!(log.iter().any(|l| l.contains("keeping 15 of 21")));
+    assert!(log.last().unwrap().starts_with("map: 1 usb2 PRT0 type 0, "));
+    assert!(log.last().unwrap().ends_with(", 21 usb3 PRT0 type 3"));
 }
 
 #[test]
@@ -270,31 +273,33 @@ fn ports_without_acpi_node_go_first() {
 
 
 #[test]
-fn hidden_ports_go_before_usb3_unless_internal() {
-    // 17 ports: usb2 1-12, usb3 13-17. Port 5 hidden, port 6 hidden but internal (0xff): only port 5 ranks lower
+fn internal_usb2_goes_first() {
+    // 17 ports: usb2 1-12, usb3 13-17. Port 5 is hidden, port 6 internal (0xff): both go, the USB 3 ports stay
     let protos = [ProtoRange { major: 2, first: 1, count: 12 }, ProtoRange { major: 3, first: 13, count: 5 }];
     let acpi: Vec<AcpiPort> = (1..=17u32)
         .map(|p| match p {
             5 => ap(p, Some(true), Some(0), Some(false)),
-            6 => ap(p, Some(true), Some(0xff), Some(false)),
+            6 => ap(p, Some(true), Some(0xff), Some(true)),
             _ => ap(p, Some(true), None, None),
         })
         .collect();
     let (r, log) = run(&protos, &acpi, None);
-    // 17 candidates, 2 over: port 5 first, then usb3 17
-    let want: Vec<u8> = (1..=17u8).filter(|p| *p != 5 && *p != 17).collect();
+    let want: Vec<u8> = (1..=17u8).filter(|p| *p != 5 && *p != 6).collect();
     assert_eq!(nums(&r), want);
-    assert!(log.iter().any(|l| l.contains("port 5 dropped") && l.contains("hidden")));
+    assert!(log.iter().any(|l| l.contains("port 5 dropped") && l.contains("internal")));
 }
 
 #[test]
-fn no_acpi_thirty_ports_drops_usb3_first() {
-    // QEMU shape without ACPI info: usb3 ports 1-15, usb2 ports 16-30
+fn no_acpi_keeps_usb3_first() {
+    // QEMU's own shape without ACPI info: usb3 ports 1-15, usb2 ports 16-30
     let protos = [ProtoRange { major: 3, first: 1, count: 15 }, ProtoRange { major: 2, first: 16, count: 15 }];
     let (r, log) = run(&protos, &[], None);
-    assert_eq!(nums(&r), (16..=30).collect::<Vec<u8>>());
+    assert_eq!(nums(&r), (1..=15).collect::<Vec<u8>>());
     assert_eq!(log.iter().filter(|l| l.contains("dropped")).count(), 15);
     assert!(r.unwrap().iter().all(|p| p.connector.is_none() && p.acpi_name.is_none()));
+    // qemu-xhci p2=15,p3=6,usb2-first=on, Lynx Point's shape: the 6 USB 3 ports and USB 2 1-9
+    let (r, _) = run(&LYNX, &[], None);
+    assert_eq!(nums(&r), (1..=9).chain(16..=21).collect::<Vec<u8>>());
 }
 
 #[test]
@@ -322,20 +327,41 @@ fn nothing_to_change_is_none() {
     assert!(run(&[], &acpi, None).0.is_none());
     // 15 ports exactly
     assert!(run(&[ProtoRange { major: 3, first: 1, count: 15 }], &[], None).0.is_none());
-    // a not connectable port is a change even under the limit
+    // up to 15 ports nothing changes, not even for a port _UPC calls not connectable
     let acpi = vec![ap(1, Some(false), None, None)];
-    assert_eq!(nums(&run(&protos, &acpi, None).0), (2..=12).collect::<Vec<u8>>());
+    assert!(run(&protos, &acpi, None).0.is_none());
+    // an override is a change under the limit too
+    assert_eq!(nums(&run(&protos, &acpi, Some(&[1, 2])).0), vec![1, 2]);
 }
 
 #[test]
 fn keep_list_parsing() {
     let text = "# my board\n00:14.0 1-6,9,16-21  # xhci\n 00:1d.0 3\nbogus line\n01:00.0 x-y\n";
-    assert_eq!(parse_keep_list(text, 0, 0x14, 0), Some(vec![1, 2, 3, 4, 5, 6, 9, 16, 17, 18, 19, 20, 21]));
-    assert_eq!(parse_keep_list(text, 0, 0x1d, 0), Some(vec![3]));
-    assert_eq!(parse_keep_list(text, 0, 0x14, 1), None);
-    assert_eq!(parse_keep_list(text, 1, 0, 0), None);
-    assert_eq!(parse_keep_list("0a:1F.7 5,5,2", 0xa, 0x1f, 7), Some(vec![2, 5]));
+    let ports = |t: &str, b, d, f| parse_keep_list(t, b, d, f, 0x8086, 0x8c31).map(|k| k.iter().map(|p| p.port).collect::<Vec<u8>>());
+    assert_eq!(ports(text, 0, 0x14, 0), Some(vec![1, 2, 3, 4, 5, 6, 9, 16, 17, 18, 19, 20, 21]));
+    assert_eq!(ports(text, 0, 0x1d, 0), Some(vec![3]));
+    assert_eq!(ports(text, 0, 0x14, 1), None);
+    assert_eq!(ports(text, 1, 0, 0), None);
+    assert_eq!(ports("0a:1F.7 5,5,2", 0xa, 0x1f, 7), Some(vec![2, 5]));
     assert_eq!(fmt_ports(&[1, 2, 3, 5, 7, 8]), "1-3,5,7-8");
+    // by vendor and device id, with connector types
+    let typed = "8086:8C31 1-2=usb2,9=internal,16-17=usb3,18=0x9,19=10,20=bogus,4\n";
+    let k = parse_keep_list(typed, 0, 0x14, 0, 0x8086, 0x8c31).unwrap();
+    let got: Vec<(u8, Option<u8>)> = k.iter().map(|p| (p.port, p.connector)).collect();
+    assert_eq!(got, vec![(1, Some(0)), (2, Some(0)), (4, None), (9, Some(0xff)), (16, Some(3)), (17, Some(3)), (18, Some(9)), (19, Some(10))]);
+    assert_eq!(parse_keep_list(typed, 0, 0x14, 0, 0x8086, 0xa12f), None);
+    // a port listed twice takes the last type
+    let k = parse_keep_list("00:14.0 1-3,2=internal", 0, 0x14, 0, 0, 0).unwrap();
+    assert_eq!(k[1], KeepPort { port: 2, connector: Some(0xff) });
+}
+
+#[test]
+fn keep_list_types_reach_the_map() {
+    let keep = [KeepPort { port: 1, connector: Some(0xff) }, KeepPort { port: 16, connector: None }];
+    let acpi = vec![ap(16, Some(true), Some(3), None)];
+    let mut log = Vec::new();
+    let r = select_ports(&LYNX, &acpi, Some(&keep), &[], &mut |s| log.push(s.to_string())).unwrap();
+    assert_eq!(r.iter().map(|p| (p.port, p.connector)).collect::<Vec<_>>(), vec![(1, Some(0xff)), (16, Some(3))]);
 }
 
 // ---- device tree node ----
@@ -445,8 +471,8 @@ fn ports_in_use_stay() {
     assert_eq!(ports.len(), 15);
     assert!(ports.contains(&6) && ports.contains(&24) && !ports.contains(&11));
     assert!(log.iter().any(|l| l.contains("port 11 dropped")));
-    // without it the stick's port is not among them
-    assert!(!nums(&run(&protos, &acpi, None).0).contains(&24));
+    // without it the hub's port is not among them
+    assert!(!nums(&run(&protos, &acpi, None).0).contains(&6));
     // more in use than there is room for: still 15
     let all: Vec<u8> = (1..=26).collect();
     assert_eq!(nums(&run_in_use(&protos, &acpi, None, &all).0).len(), 15);
@@ -559,15 +585,15 @@ fn unreadable_parts_cost_no_port() {
 #[test]
 fn a_port_known_by_name_only_is_not_dropped_for_good() {
     let node = |adr, name: &[u8; 4], connectable| AcpiPort { name: *name, ..ap(adr, connectable, None, None) };
-    // two ranges of USB 3 ports: SS05 is the first of the second one
+    // two ranges of USB 3 ports: SS05 is the first of the second one, 16 ports in all
     let protos = [
-        ProtoRange { major: 2, first: 1, count: 6 },
-        ProtoRange { major: 3, first: 11, count: 4 },
-        ProtoRange { major: 3, first: 7, count: 4 },
+        ProtoRange { major: 2, first: 1, count: 8 },
+        ProtoRange { major: 3, first: 13, count: 4 },
+        ProtoRange { major: 3, first: 9, count: 4 },
     ];
     let acpi = [node(0, b"SS05", Some(false)), node(2, b"HS02", Some(false)), node(3, b"HS03", Some(false)), node(3, b"USR1", None)];
     let ports = nums(&run(&protos, &acpi, None).0);
-    assert!(ports.contains(&11), "its number is a guess");
+    assert!(ports.contains(&13), "its number is a guess");
     assert!(!ports.contains(&2));
     assert!(ports.contains(&3), "two nodes, and one does not say so");
     // but over the limit it goes before the others
@@ -576,4 +602,161 @@ fn a_port_known_by_name_only_is_not_dropped_for_good() {
         node(0, &[b'S', b'S', b'0', b'0' + n], (n == 2).then_some(false))
     })).collect();
     assert_eq!(nums(&run(&protos, &acpi, None).0), (1..=16).filter(|&p| p != 12).collect::<Vec<u8>>());
+}
+
+// ---- usb 3 first, and the two halves of a connector ----
+
+fn named(adr: u32, name: &[u8; 4], conn_type: Option<u8>, visible: Option<bool>) -> AcpiPort {
+    AcpiPort { name: *name, ..ap(adr, Some(true), conn_type, visible) }
+}
+
+fn port_name(prefix: &str, n: u32) -> [u8; 4] {
+    format!("{}{:02}", prefix, n).as_bytes().try_into().unwrap()
+}
+
+/// A 16-byte _PLD buffer: UserVisible, group token, group position
+fn pld_bytes(visible: bool, token: u8, position: u8) -> Vec<u8> {
+    let bits: u128 = 2 | (visible as u128) << 64 | (token as u128) << 79 | (position as u128) << 87;
+    bits.to_le_bytes().to_vec()
+}
+
+#[test]
+fn pld_group_from_a_buffer_and_from_gpld() {
+    let ports = |more: &[u8]| acpi_ports(&[&one_port(&[], more)], XHC_ADR);
+    let p = &ports(&name_obj("_PLD", &package(&[buffer(&pld_bytes(true, 5, 0x87))])))[0];
+    assert_eq!((p.visible, p.group), (Some(true), Some((5, 0x87))));
+    // Method (_PLD) { Return (GPLD (Zero, 0x03)) }
+    let p = &ports(&method("_PLD", &[vec![0xa4], nm("GPLD"), int(0), int(3)].concat()))[0];
+    assert_eq!((p.visible, p.group), (Some(false), Some((0, 3))));
+    let p = &ports(&method("_PLD", &[vec![0xa4], nm("GPLD"), nm("H1VS"), nm("H1CP")].concat()))[0];
+    assert_eq!((p.visible, p.group), (None, None));
+}
+
+#[test]
+fn usb2_halves_of_usb3_connectors_stay_before_other_usb2() {
+    // usb2 1-12, usb3 13-18. _PLD groups pair 1-6 with 13-18; 7 is internal, 8 hidden, 9-12 are USB 2 connectors
+    let protos = [ProtoRange { major: 2, first: 1, count: 12 }, ProtoRange { major: 3, first: 13, count: 6 }];
+    let acpi: Vec<AcpiPort> = (1..=18u32)
+        .map(|p| {
+            let mut a = match p {
+                7 => ap(p, Some(true), Some(0xff), Some(true)),
+                8 => ap(p, Some(true), Some(0), Some(false)),
+                _ => ap(p, Some(true), Some(if p > 12 { 3 } else { 0 }), Some(true)),
+            };
+            a.group = Some((1, if p <= 6 { p as u8 } else if p > 12 { p as u8 - 12 } else { 0x40 + p as u8 }));
+            a
+        })
+        .collect();
+    let (r, log) = run(&protos, &acpi, None);
+    assert_eq!(nums(&r), [1, 2, 3, 4, 5, 6, 9, 10, 11, 13, 14, 15, 16, 17, 18]);
+    let order: Vec<&String> = log.iter().filter(|l| l.contains("dropped")).collect();
+    assert!(order[0].contains("port 8 dropped: internal") && order[1].contains("port 7 dropped: internal"));
+    assert!(order[2].contains("port 12 dropped: USB2 only"));
+    // the same with Intel's names and no _PLD: HSxx and SSxx with the same xx
+    let acpi: Vec<AcpiPort> = (1..=12u32)
+        .map(|p| named(p, &port_name("HS", p), None, None))
+        .chain((1..=6u32).map(|n| named(12 + n, &port_name("SS", n), None, None)))
+        .collect();
+    let (r, _) = run(&protos, &acpi, None);
+    assert_eq!(nums(&r), (1..=9).chain(13..=18).collect::<Vec<u8>>());
+}
+
+#[test]
+fn the_other_half_of_a_port_in_use_stays() {
+    // Lynx Point with the ports routed to xHCI late: the stick the firmware saw on HS06 comes back on SS06 (21), or
+    // the reverse. HS06 is internal, the first to go, unless SS06 has something on it
+    let acpi: Vec<AcpiPort> = (1..=15u32)
+        .map(|p| named(p, &port_name("HS", p), Some(if p == 6 { 0xff } else { 0 }), None))
+        .chain((1..=6u32).map(|n| named(15 + n, &port_name("SS", n), Some(3), None)))
+        .collect();
+    let (r, _) = run(&LYNX, &acpi, None);
+    assert_eq!(nums(&r), (1..=5).chain(7..=10).chain(16..=21).collect::<Vec<u8>>());
+    let (r, _) = run_in_use(&LYNX, &acpi, None, &[21]);
+    assert_eq!(nums(&r), (1..=9).chain(16..=21).collect::<Vec<u8>>());
+}
+
+/// The XHC of the tables dumped from the owner's Dell (Intel's reference code for 100 series chipsets): HS01-HS10 with
+/// constant _ADR, USR1/USR2 and SS01-SS06 with _ADR from a method, HS11-HS14 and SS07-SS10 only if PCHV () == SPTH, and
+/// no _UPC or _PLD on any port
+fn dell_spt_tables() -> Vec<u8> {
+    let computed = |name: &str, base: &str, n: u32| {
+        device(name, &method("_ADR", &[vec![0xa4, 0x72], nm(base), int(n), vec![0]].concat()))
+    };
+    let hs = |n: u32| device(&format!("HS{:02}", n), &name_obj("_ADR", &int(n)));
+    let mut rhub = [name_obj("_ADR", &int(0))].concat();
+    rhub.extend((1..=10).flat_map(hs));
+    rhub.extend(computed("USR1", "USRA", 0));
+    rhub.extend(computed("USR2", "USRA", 1));
+    rhub.extend((1..=6).flat_map(|n| computed(&format!("SS{:02}", n), "SSPA", n - 1)));
+    let usra = method("USRA", &[vec![0xa0], pkg(&[vec![0x93], nm("PCHV"), nm("SPTH"), vec![0xa4], int(15)].concat()), vec![0xa4], int(11)].concat());
+    let xhc = device("XHC_", &[name_obj("_ADR", &int(XHC_ADR)), usra, device("RHUB", &rhub)].concat());
+    let tree = scope("\\_SB_", &device("PCI0", &[name_obj("_ADR", &int(0)), xhc].concat()));
+    let mut more: Vec<u8> = (11..=14).flat_map(hs).collect();
+    more.extend((7..=10).flat_map(|n| computed(&format!("SS{:02}", n), "SSPA", n - 1)));
+    let cond = [vec![0xa0], pkg(&[vec![0x93], nm("PCHV"), nm("SPTH"), scope("\\_SB_.PCI0.XHC_.RHUB", &more)].concat())].concat();
+    sdt(b"DSDT", &[tree, cond].concat())
+}
+
+#[test]
+fn dell_100_series_tables() {
+    let acpi = acpi_ports(&[&dell_spt_tables()], XHC_ADR);
+    assert_eq!(acpi.len(), 26, "HS01-HS14, USR1, USR2 and SS01-SS10");
+    assert!(acpi.iter().filter(|a| a.adr == 0).all(|a| &a.name[..2] != b"HS"));
+    assert!(acpi.iter().all(|a| a.connectable.is_none() && a.visible.is_none() && a.group.is_none()));
+    // Sunrise Point-H: USB 2 1-14, USB-R 15-16, USB 3 17-26
+    let spt = [ProtoRange { major: 2, first: 1, count: 16 }, ProtoRange { major: 3, first: 17, count: 10 }];
+    let (r, log) = run(&spt, &acpi, None);
+    assert_eq!(nums(&r), (1..=5).chain(17..=26).collect::<Vec<u8>>());
+    assert!(log.iter().any(|l| l.contains("port 16 dropped: no ACPI node")));
+    assert!(log.iter().any(|l| l.contains("port 14 dropped: USB2 only")));
+    assert!(log.iter().any(|l| l.contains("port 6 dropped: USB2 half of a USB3 connector")));
+    let r = r.unwrap();
+    assert_eq!((r[5].port, r[5].acpi_name), (17, Some(*b"SS01")));
+    // a keyboard on HS12 and the stick on SS03: both stay, and HS03 with the stick
+    let (r, _) = run_in_use(&spt, &acpi, None, &[12, 19]);
+    assert_eq!(nums(&r), (1..=4).chain([12]).chain(17..=26).collect::<Vec<u8>>());
+    // the same tables on Lynx Point-H's 15 + 6: SS01-SS06 by name are 16-21
+    let (r, _) = run(&LYNX, &acpi, None);
+    assert_eq!(nums(&r), (1..=9).chain(16..=21).collect::<Vec<u8>>());
+}
+
+/// What the map picks with a real machine's tables (not in the repository):
+/// `ANATHEMA_ACPI_DIR=<folder with DSDT.aml and SSDT*.aml> [ANATHEMA_XHCI_PROTOS=2:1+16,3:17+10] [ANATHEMA_IN_USE=3,19]
+/// cargo test -p anathema-xboot --test usbmap -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_tables_from_a_folder() {
+    let dir = std::env::var("ANATHEMA_ACPI_DIR").expect("ANATHEMA_ACPI_DIR");
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).collect();
+    files.retain(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("aml")));
+    files.sort_by_key(|p| !p.file_name().unwrap().to_string_lossy().starts_with("DSDT"));
+    let tables: Vec<Vec<u8>> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    let refs: Vec<&[u8]> = tables.iter().map(|t| t.as_slice()).collect();
+    let protos: Vec<ProtoRange> = std::env::var("ANATHEMA_XHCI_PROTOS")
+        .unwrap_or_else(|_| "2:1+16,3:17+10".into())
+        .split(',')
+        .map(|r| {
+            let (major, rest) = r.split_once(':').unwrap();
+            let (first, count) = rest.split_once('+').unwrap();
+            ProtoRange { major: major.parse().unwrap(), first: first.parse().unwrap(), count: count.parse().unwrap() }
+        })
+        .collect();
+    let in_use: Vec<u8> =
+        std::env::var("ANATHEMA_IN_USE").unwrap_or_default().split(',').filter_map(|n| n.parse().ok()).collect();
+    let acpi = acpi_ports(&refs, XHC_ADR);
+    println!("{} tables, {} port nodes under the device with _ADR {:#x}", tables.len(), acpi.len(), XHC_ADR);
+    for a in &acpi {
+        println!(
+            "  {} port {:>2}: connectable {:?} type {:?} visible {:?} group {:?}",
+            core::str::from_utf8(&a.name).unwrap(),
+            a.adr,
+            a.connectable,
+            a.conn_type,
+            a.visible,
+            a.group
+        );
+    }
+    let mut log = |s: &str| println!("{}", s);
+    let r = select_ports(&protos, &acpi, None, &in_use, &mut log);
+    println!("{}", if r.is_some() { "a map" } else { "no change" });
 }

@@ -22,6 +22,8 @@ pub struct AcpiPort {
     pub connectable: Option<bool>,
     pub conn_type: Option<u8>,
     pub visible: Option<bool>,
+    /// _PLD group token and group position: the USB 2 and USB 3 ports of one connector share them
+    pub group: Option<(u8, u8)>,
     /// part of the tables around the controller could not be read: a port without a node may have one there
     pub partial: bool,
 }
@@ -391,18 +393,27 @@ fn only_read_by_gupc(t: &[u8], seg: &Seg) -> bool {
         .all(|i| i > 0 && t[i - 1] == 0x08 || i >= 4 && &t[i - 4..i] == b"GUPC")
 }
 
-/// UserVisible bit of the first buffer in the data or body of _PLD
-fn parse_pld(d: &[u8]) -> Option<bool> {
+/// (UserVisible, (group token, group position)) from the data or body of _PLD: its first buffer, or a method that
+/// returns GPLD (visible, position) with constants, as Intel's reference code writes it
+fn parse_pld(d: &[u8]) -> (Option<bool>, Option<(u8, u8)>) {
     for i in 0..d.len() {
         if d[i] != 0x11 {
             continue;
         }
         let Some((end, body)) = pkg_end(d, i + 1) else { continue };
         let Some((_, init)) = int_const(d, body) else { continue };
-        let bytes = d.get(init..end)?;
-        return bytes.get(8).map(|v| v & 1 != 0);
+        let Some(bytes) = d.get(init..end) else { break };
+        let Some(&b8) = bytes.get(8) else { break };
+        // bits 79-86 and 87-94 of the buffer
+        let group = bytes.get(9..12).map(|g| (g[0] >> 7 | g[1] << 1, g[1] >> 7 | g[2] << 1));
+        return (Some(b8 & 1 != 0), group);
     }
-    None
+    if let Some(at) = d.windows(5).position(|w| w[0] == 0xa4 && &w[1..] == b"GPLD") {
+        if let Some((vis, n)) = int_const(d, at + 5) {
+            return (Some(vis != 0), int_const(d, n).map(|(pos, _)| (0, pos as u8)));
+        }
+    }
+    (None, None)
 }
 
 /// The root hub ports of every device in `tables` (full SDTs, DSDT and SSDTs) whose _ADR is `pci_adr`
@@ -439,12 +450,14 @@ pub fn acpi_ports(tables: &[&[u8]], pci_adr: u32) -> Vec<AcpiPort> {
         if connectable.is_none() {
             connectable = upc.and_then(|d| upc_by_name(tables, &nodes, path, d));
         }
+        let pld = n.pld.as_deref().filter(|_| !n.clash).map(parse_pld).unwrap_or((None, None));
         out.push(AcpiPort {
             adr,
             name: *name,
             connectable,
             conn_type,
-            visible: n.pld.as_deref().filter(|_| !n.clash).and_then(parse_pld),
+            visible: pld.0,
+            group: pld.1,
             partial,
         });
     }
@@ -517,15 +530,29 @@ pub fn fmt_ports(ports: &[u8]) -> String {
     out
 }
 
+/// A port named in an override line, with the connector type to report for it if the line gives one
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepPort {
+    pub port: u8,
+    pub connector: Option<u8>,
+}
+
 /// Decides which ports of one xHCI to give the kernel. `keep` is an explicit list that overrides the ACPI rules.
-/// `in_use` are the ports with a device on them now: they stay whatever the tables say, as long as there is room. One
-/// of them can be the stick macOS starts from, and on a controller with 15 or more USB 2 ports nothing else would keep
-/// a USB 3 port.
-/// None means nothing to change: no ports, or every port stays and there are at most 15.
+/// `in_use` are the ports with a device on them now: they stay whatever the tables say, as long as there is room, and
+/// so do their companions (the other half of the same connector). One of them can be the stick macOS starts from, and
+/// an Intel PCH that the firmware left routed to EHCI moves a USB 3 stick from its USB 2 port to its USB 3 port when
+/// the loader routes the ports to xHCI.
+///
+/// Over 15 ports it keeps, in this order: ports in use, every USB 3 port, the USB 2 halves of USB 3 connectors that
+/// are not internal, other USB 2 ports that are not internal, internal ones (_UPC type 0xFF or hidden by _PLD). A USB 3
+/// port that macOS does not create still trains its SuperSpeed link, so a USB 3 device in that connector shows up
+/// nowhere: it does not fall back to the USB 2 half. A USB 2 port it does not create costs only USB 2 devices there.
+///
+/// None means nothing to change: no ports, at most 15 and no override, or every port stays.
 pub fn select_ports(
     protos: &[ProtoRange],
     acpi: &[AcpiPort],
-    keep: Option<&[u8]>,
+    keep: Option<&[KeepPort]>,
     in_use: &[u8],
     log: &mut dyn FnMut(&str),
 ) -> Option<Vec<MapPort>> {
@@ -538,39 +565,64 @@ pub fn select_ports(
         }
     }
     let total = cand.len();
+    if total <= MAX_PORTS && keep.is_none() {
+        return None;
+    }
     // a node that has the port's number as _ADR before one that only has it by its name
     let nodes = |port: u8| acpi.iter().filter(move |a| a.port_of(protos) == port as u32);
     let info = |port: u8| nodes(port).max_by_key(|a| a.adr != 0);
     // a port goes only if every node that could be its own says so, and one of them for certain
     let dead = |port: u8| nodes(port).all(|a| a.connectable == Some(false)) && nodes(port).any(|a| a.adr != 0);
+    // the other half of a connector: the same _PLD group, or Intel's names, HSxx and SSxx with the same xx
+    let paired = |a: u8, b: u8| {
+        let (Some(x), Some(y)) = (info(a), info(b)) else { return false };
+        let group = x.group.filter(|g| *g != (0, 0)).is_some_and(|g| y.group == Some(g));
+        let half = |n: &[u8; 4], p: u8| &n[..2] == if cand[&p] { b"SS" } else { b"HS" };
+        group || (x.name[2..] == y.name[2..] && half(&x.name, a) && half(&y.name, b))
+    };
     let mut kept: Vec<u8> = cand.keys().copied().collect();
+    let companions = |p: u8, among: &[u8]| -> Vec<u8> {
+        among.iter().copied().filter(|&q| cand[&q] != cand[&p] && paired(p, q)).collect()
+    };
+    let all = kept.clone();
+    let mut held: Vec<u8> = in_use.iter().copied().filter(|p| cand.contains_key(p)).collect();
+    for p in held.clone() {
+        held.extend(companions(p, &all));
+    }
+    let mut types: BTreeMap<u8, u8> = BTreeMap::new();
     if let Some(k) = keep {
         for &p in &kept {
-            if !k.contains(&p) {
+            if !k.iter().any(|kp| kp.port == p) {
                 log(&format!("port {} dropped: not in the keep list", p));
             }
         }
-        kept.retain(|p| k.contains(p));
+        kept.retain(|p| k.iter().any(|kp| kp.port == *p));
+        types.extend(k.iter().filter_map(|kp| kp.connector.map(|c| (kp.port, c))));
     } else {
         kept.retain(|&p| {
-            let drop = dead(p) && !in_use.contains(&p);
+            let drop = dead(p) && !held.contains(&p);
             if drop {
                 log(&format!("port {} dropped: _UPC says not connectable", p));
             }
             !drop
         });
+        let any_acpi = kept.iter().any(|&p| info(p).is_some_and(|a| !a.partial));
+        let internal = |p: u8| info(p).is_some_and(|a| a.conn_type == Some(0xff) || a.visible == Some(false));
         while kept.len() > MAX_PORTS {
-            let any_acpi = kept.iter().any(|&p| info(p).is_some_and(|a| !a.partial));
             let rank = |p: u8| {
                 let a = info(p);
-                if in_use.contains(&p) {
-                    4
+                if held.contains(&p) {
+                    6
                 } else if a.is_none() && any_acpi {
                     0
-                } else if a.is_some_and(|a| a.visible == Some(false) && a.conn_type != Some(0xff) || a.connectable == Some(false)) {
+                } else if a.is_some_and(|a| a.connectable == Some(false)) {
                     1
                 } else if cand[&p] {
+                    5
+                } else if internal(p) {
                     2
+                } else if !companions(p, &kept).is_empty() {
+                    4
                 } else {
                     3
                 }
@@ -578,58 +630,110 @@ pub fn select_ports(
             let Some((&victim, _)) = kept.iter().map(|p| (p, rank(*p))).min_by_key(|&(p, r)| (r, core::cmp::Reverse(*p))) else {
                 break;
             };
-            let why = ["no ACPI node", "hidden or not connectable", "USB3 over the limit", "USB2 over the limit", "in use, over the limit"][rank(victim)];
+            let why = [
+                "no ACPI node",
+                "_UPC says not connectable",
+                "internal USB2",
+                "USB2 only",
+                "USB2 half of a USB3 connector",
+                "USB3",
+                "in use",
+            ][rank(victim)];
             log(&format!("port {} dropped: {}, more than {} ports", victim, why, MAX_PORTS));
             kept.retain(|&p| p != victim);
         }
     }
-    if kept.is_empty() || (kept.len() == total && total <= MAX_PORTS) {
+    if kept.is_empty() || (kept.len() == total && total <= MAX_PORTS && types.is_empty()) {
         return None;
     }
     log(&format!("keeping {} of {} ports: {}", kept.len(), total, fmt_ports(&kept)));
-    Some(
-        kept.iter()
+    let map: Vec<MapPort> = kept
+        .iter()
             .map(|&port| {
                 let a = info(port);
                 MapPort {
                     port,
                     usb3: cand[&port],
-                    connector: a.and_then(|a| a.conn_type).filter(|t| matches!(t, 0x00 | 0x03 | 0xff)),
+                    connector: types
+                        .get(&port)
+                        .copied()
+                        .or_else(|| a.and_then(|a| a.conn_type).filter(|t| matches!(t, 0x00 | 0x03 | 0xff))),
                     acpi_name: a.map(|a| a.name),
                 }
             })
-            .collect(),
-    )
+            .collect();
+    let line: Vec<String> = map
+        .iter()
+        .map(|p| {
+            let name = p.acpi_name.and_then(|n| core::str::from_utf8(&n).ok().map(String::from)).unwrap_or_else(|| String::from("-"));
+            let ty = p.connector.map(|c| format!(" type {}", c)).unwrap_or_default();
+            format!("{} usb{} {}{}", p.port, if p.usb3 { 3 } else { 2 }, name, ty)
+        })
+        .collect();
+    log(&format!("map: {}", line.join(", ")));
+    Some(map)
 }
 
-/// The port list for function `bus:dev.func` from an override file: lines `BB:DD.F 1-6,9,16-21` with hex bus and
-/// device, decimal ports, `#` comments
-pub fn parse_keep_list(text: &str, bus: u8, dev: u8, func: u8) -> Option<Vec<u8>> {
+/// The ports for one controller from an override file (`\anathema\usbmap.txt`). A line names the controller by
+/// its place (`BB:DD.F`, hex) or its ids (`VVVV:DDDD`, hex), then lists 1-based xHCI port numbers and ranges, each
+/// with an optional connector type: `00:14.0 1-4,9=internal,17-26=usb3`. Types are UsbConnector values, decimal or
+/// 0x hex, or one of usb2 (0), usb3 (3), typec-usb2 (8), typec (9), typec-noswitch (10), internal (255). `#` starts
+/// a comment. The first line for the controller counts.
+pub fn parse_keep_list(text: &str, bus: u8, dev: u8, func: u8, vendor: u16, device: u16) -> Option<Vec<KeepPort>> {
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("");
         let mut it = line.split_whitespace();
         let (Some(loc), Some(list)) = (it.next(), it.next()) else { continue };
-        let parsed = (|| {
-            let (b, rest) = loc.split_once(':')?;
-            let (d, f) = rest.split_once('.')?;
-            Some((u8::from_str_radix(b, 16).ok()?, u8::from_str_radix(d, 16).ok()?, u8::from_str_radix(f, 16).ok()?))
+        let ours = (|| {
+            let (a, rest) = loc.split_once(':')?;
+            Some(match rest.split_once('.') {
+                Some((d, f)) => {
+                    (u8::from_str_radix(a, 16).ok()?, u8::from_str_radix(d, 16).ok()?, u8::from_str_radix(f, 16).ok()?)
+                        == (bus, dev, func)
+                }
+                None => (u16::from_str_radix(a, 16).ok()?, u16::from_str_radix(rest, 16).ok()?) == (vendor, device),
+            })
         })();
-        if parsed != Some((bus, dev, func)) {
+        if ours != Some(true) {
             continue;
         }
-        let mut ports: Vec<u8> = Vec::new();
+        let mut ports: Vec<KeepPort> = Vec::new();
         for item in list.split(',') {
-            let (lo, hi) = match item.split_once('-') {
+            let (range, ty) = match item.split_once('=') {
+                Some((r, t)) => match connector_type(t) {
+                    Some(t) => (r, Some(t)),
+                    None => continue,
+                },
+                None => (item, None),
+            };
+            let (lo, hi) = match range.split_once('-') {
                 Some((a, b)) => (a.parse::<u8>(), b.parse::<u8>()),
-                None => (item.parse::<u8>(), item.parse::<u8>()),
+                None => (range.parse::<u8>(), range.parse::<u8>()),
             };
             if let (Ok(lo), Ok(hi)) = (lo, hi) {
-                ports.extend(lo.max(1)..=hi);
+                for port in lo.max(1)..=hi {
+                    ports.retain(|k| k.port != port);
+                    ports.push(KeepPort { port, connector: ty });
+                }
             }
         }
-        ports.sort_unstable();
-        ports.dedup();
+        ports.sort_unstable_by_key(|k| k.port);
         return (!ports.is_empty()).then_some(ports);
     }
     None
+}
+
+fn connector_type(t: &str) -> Option<u8> {
+    Some(match t {
+        "usb2" => 0,
+        "usb3" => 3,
+        "typec-usb2" => 8,
+        "typec" => 9,
+        "typec-noswitch" => 10,
+        "internal" => 0xff,
+        _ => match t.strip_prefix("0x") {
+            Some(h) => u8::from_str_radix(h, 16).ok()?,
+            None => t.parse().ok()?,
+        },
+    })
 }

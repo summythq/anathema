@@ -1830,11 +1830,24 @@ mod uefi_app {
                 let in_use: Vec<u8> =
                     (1..=max_ports.min(255)).filter(|&n| rd(op + 0x400 + 0x10 * (n as u64 - 1)) & 1 != 0).map(|n| n as u8).collect();
                 say(&alloc::format!("ports in use: {}", if in_use.is_empty() { String::from("none") } else { usbmap::fmt_ports(&in_use) }));
+                let (vendor, device) = (u16::from_le_bytes([cfg[0], cfg[1]]), u16::from_le_bytes([cfg[2], cfg[3]]));
+                // the handoff routes these ports to xhci only later: what is on a port the firmware still gives to ehci
+                // is not seen as in use here
+                if xhci::is_intel_pch_xhci(vendor, device) {
+                    let r = |o: usize| u32::from_le_bytes(cfg[o..o + 4].try_into().unwrap());
+                    say(&alloc::format!(
+                        "{:04x}:{:04x} routing now: XUSB2PR {:#x} of {:#x}, USB3_PSSEN {:#x} of {:#x}",
+                        vendor, device, r(0xd0), r(0xd4), r(0xd8), r(0xdc)
+                    ));
+                }
                 let acpi = if b == first { usbmap::acpi_ports(&tables, (d as u32) << 16 | f as u32) } else { Vec::new() };
                 say(&alloc::format!("{} ACPI port node(s)", acpi.len()));
-                let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f));
+                let keep = keep_text.as_deref().and_then(|t| usbmap::parse_keep_list(t, b, d, f, vendor, device));
                 if let Some(k) = keep.as_ref() {
-                    say(&alloc::format!("override from usbmap.txt: {}", usbmap::fmt_ports(k)));
+                    let nums: Vec<u8> = k.iter().map(|p| p.port).collect();
+                    let typed: Vec<String> =
+                        k.iter().filter_map(|p| p.connector.map(|c| alloc::format!("{}={}", p.port, c))).collect();
+                    say(&alloc::format!("override from usbmap.txt: {} {}", usbmap::fmt_ports(&nums), typed.join(",")));
                 }
                 match usbmap::select_ports(&protos, &acpi, keep.as_deref(), &in_use, &mut say) {
                     Some(ports) => usb_maps.push(((b as u32) << 16 | (d as u32) << 8 | f as u32, ports)),
