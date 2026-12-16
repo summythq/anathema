@@ -141,7 +141,7 @@ fn daemon_translates_and_leaves_the_app_alone() {
     let root = tmp("daemon");
     let app = app(&root);
     // a stand-in for m27aot: <input> -o <output>
-    let fake = put(&root, "m27aot", b"#!/bin/sh\ncp \"$1\" \"$3\"\n");
+    let fake = put(&root, "m27aot", b"#!/bin/sh\n[ \"$1\" = --dump-ents ] && { echo '<plist/>'; exit 0; }\necho \"$4\" >> \"$0.args\"\ncp \"$1\" \"$3\"\n");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let exe = app.join("Contents/MacOS/demo");
     let before = std::fs::read(&exe).unwrap();
@@ -151,6 +151,7 @@ fn daemon_translates_and_leaves_the_app_alone() {
     assert!(d.status(&exe).starts_with("ready "), "{}", d.status(&exe));
     assert_eq!(std::fs::read(&exe).unwrap(), before);
     assert!(std::fs::read_dir(root.join("state/staging")).unwrap().count() > 0);
+    assert!(std::fs::read_to_string(root.join("m27aot.args")).unwrap().contains("--entitlements"));
     // a translator that fails is reported, and a new translator gets a new try
     std::fs::write(&fake, b"#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
     d.process(&app).unwrap();

@@ -63,12 +63,20 @@ impl Daemon {
 
     fn translate(&self, input: &Path, output: &Path) -> Result<()> {
         let tmp = output.with_extension("part");
-        let out = Command::new(&self.translator)
-            .arg(input)
-            .arg("-o")
-            .arg(&tmp)
-            .output()
-            .with_context(|| format!("run {}", self.translator.display()))?;
+        let run = || format!("run {}", self.translator.display());
+        // m27aot signs without entitlements unless told: a sandboxed app would lose its sandbox
+        let ents = Command::new(&self.translator).arg("--dump-ents").arg(input).output().with_context(run)?;
+        anyhow::ensure!(ents.status.success(), "could not read entitlements: {}", ents.status);
+        let ents_file = output.with_extension("ents");
+        let mut cmd = Command::new(&self.translator);
+        cmd.arg(input).arg("-o").arg(&tmp);
+        if !ents.stdout.trim_ascii().is_empty() {
+            std::fs::write(&ents_file, &ents.stdout)?;
+            cmd.arg("--entitlements").arg(&ents_file);
+        }
+        let out = cmd.output().with_context(run);
+        let _ = std::fs::remove_file(&ents_file);
+        let out = out?;
         if !out.status.success() {
             let _ = std::fs::remove_file(&tmp);
             let err = String::from_utf8_lossy(&out.stderr);
