@@ -6,6 +6,8 @@ members = [
     "crates/anathema-media",
     "crates/anathema-setup",
     "crates/anathema-test",
+    "crates/anathema-translate",
+    "crates/anathema-update",
     "crates/anathema-xboot",
 ]
 # the UEFI loader only builds for x86_64-unknown-uefi; plain `cargo test` / `cargo build` use
@@ -14,6 +16,7 @@ default-members = [
     "crates/anathema-kc",
     "crates/anathema-media",
     "crates/anathema-setup",
+    "crates/anathema-translate",
 ]
 
 [profile.release]

@@ -1,7 +1,7 @@
 //! Compares a tree made by `m27-untar` + `m27-apply` with the reference image (read only, via `qemu-nbd -r`).
 //! Skipped unless the environment names the inputs:
 //!   M27_REF   = nbd:/tmp/m27ref.sock@209735680   (qemu-nbd -r -t -k SOCK pipe273.target.qcow2; offset of the APFS partition)
-//!   M27_TREE  = the applied tree, M27_META = its meta.json
+//!   M27_TREE  = the applied tree, M27_META = its meta.json (the reference is an autologin build: apply with `--autologin`)
 //! See docs/apfs-writer.md, "Host-side apply", for how the inputs are made and which differences are expected.
 #![cfg(unix)] // needs apfsck/qemu-nbd and unix sockets/modes
 use anathema_media::apfs::{Container, Volume};

@@ -210,12 +210,21 @@ fn walks_supported_protocol_caps() {
 // ---- selection ----
 
 fn ap(adr: u32, connectable: Option<bool>, conn_type: Option<u8>, visible: Option<bool>) -> AcpiPort {
-    AcpiPort { adr, name: *b"PRT0", connectable, conn_type, visible }
+    AcpiPort { adr, name: *b"PRT0", connectable, conn_type, visible, partial: false }
 }
 
 fn run(protos: &[ProtoRange], acpi: &[AcpiPort], keep: Option<&[u8]>) -> (Option<Vec<MapPort>>, Vec<String>) {
+    run_in_use(protos, acpi, keep, &[])
+}
+
+fn run_in_use(
+    protos: &[ProtoRange],
+    acpi: &[AcpiPort],
+    keep: Option<&[u8]>,
+    in_use: &[u8],
+) -> (Option<Vec<MapPort>>, Vec<String>) {
     let mut log = Vec::new();
-    let r = select_ports(protos, acpi, keep, &mut |s| log.push(s.to_string()));
+    let r = select_ports(protos, acpi, keep, in_use, &mut |s| log.push(s.to_string()));
     (r, log)
 }
 
@@ -379,4 +388,192 @@ fn usb_map_node_layout() {
     assert_eq!(c.prop("name").unwrap(), b"port@16\0");
     assert_eq!(c.prop("usb-port-number").unwrap(), 16u32.to_le_bytes());
     assert!(c.prop("UsbConnector").is_none() && c.prop("acpi-name").is_none());
+}
+
+#[test]
+fn ports_above_15_get_a_free_location() {
+    let port = |n| MapPort { port: n, usb3: n > 16, connector: None, acpi_name: None };
+    let locations = |ports: Vec<u8>| -> Vec<Option<u32>> {
+        let b = usb_map_node(&[(0x1400, ports.into_iter().map(port).collect())]);
+        let x = &parse(&b, &mut 0).kids[0];
+        x.kids.iter().map(|k| k.prop("usb-port-location").map(|v| u32::from_le_bytes(v.try_into().unwrap()))).collect()
+    };
+    assert_eq!(locations(vec![1, 2, 4, 15, 17, 24]), vec![None, None, None, None, Some(3), Some(5)]);
+    // a keep list with more than 15 ports: the first ones get what there is
+    let many = locations((1..=14).chain(17..=19).collect());
+    assert_eq!(many[14..], [Some(15), None, None]);
+}
+
+/// The way Intel's reference code for 400 series chipsets describes the ports: values in Names, code between them, and a second branch for
+/// USB-C connectors
+#[test]
+fn upc_through_names_and_past_module_level_code() {
+    let port = |cn: &str, tc: &str| {
+        let is_zero = [vec![0x93], nm(tc), int(0)].concat();
+        let yes = [vec![0xa4], nm("GUPC"), nm(cn)].concat();
+        let no = [vec![0xa1], pkg(&[vec![0xa4], nm("\\_SB_.UBTC.RUCC"), int(1), int(1)].concat())].concat();
+        method("_UPC", &[vec![0xa0], pkg(&[is_zero, yes].concat()), no].concat())
+    };
+    let ports = [
+        scope("\\_SB_.PCI0.XHC_.RHUB.HS01", &port("H1CN", "H1TC")),
+        scope("\\_SB_.PCI0.XHC_.RHUB.HS03", &port("H3CN", "H3TC")),
+    ]
+    .concat();
+    let names = [name_obj("H1CN", &int(1)), name_obj("H1TC", &int(0)), name_obj("H3CN", &int(0)), name_obj("H3TC", &int(0))].concat();
+    // H1TC = DerefOf (UHSM [0]), and If (DerefOf (UHSM [0]) != 0) { .. }
+    let element = [vec![0x83, 0x88], nm("UHSM"), int(0), vec![0]].concat();
+    let store = [vec![0x70], element.clone(), nm("H1TC")].concat();
+    let cond = [vec![0xa0], pkg(&[vec![0x92, 0x93], element, int(0)].concat())].concat();
+    let s = sdt(b"SSDT", &[names, cond, store, ports].concat());
+    // the DSDT's own ports without what it says about HS01
+    let bare = |n: &str, a: u32| device(n, &name_obj("_ADR", &int(a)));
+    let rhub = device("RHUB", &[name_obj("_ADR", &int(0)), bare("HS01", 1), bare("HS03", 3)].concat());
+    let xhc = device("XHC_", &[name_obj("_ADR", &int(XHC_ADR)), rhub].concat());
+    let d = sdt(b"DSDT", &scope("\\_SB_", &device("PCI0", &[name_obj("_ADR", &int(0)), xhc].concat())));
+    let got: Vec<_> = acpi_ports(&[&d, &s], XHC_ADR).iter().map(|p| (p.adr, p.connectable)).collect();
+    assert_eq!(got, vec![(1, Some(true)), (3, None)]);
+}
+
+#[test]
+fn ports_in_use_stay() {
+    // Comet Lake's PCH-H: 16 USB 2 ports, then 10 USB 3 ports. The stick is on USB 3 port 24, a hub on port 6, which
+    // _UPC calls not connectable
+    let protos = [ProtoRange { major: 2, first: 1, count: 16 }, ProtoRange { major: 3, first: 17, count: 10 }];
+    let acpi: Vec<AcpiPort> = (1..=26u32).map(|p| ap(p, (p == 6 || p == 11).then_some(false), None, None)).collect();
+    let (r, log) = run_in_use(&protos, &acpi, None, &[6, 24]);
+    let ports = nums(&r);
+    assert_eq!(ports.len(), 15);
+    assert!(ports.contains(&6) && ports.contains(&24) && !ports.contains(&11));
+    assert!(log.iter().any(|l| l.contains("port 11 dropped")));
+    // without it the stick's port is not among them
+    assert!(!nums(&run(&protos, &acpi, None).0).contains(&24));
+    // more in use than there is room for: still 15
+    let all: Vec<u8> = (1..=26).collect();
+    assert_eq!(nums(&run_in_use(&protos, &acpi, None, &all).0).len(), 15);
+}
+
+#[test]
+fn ports_declared_inside_an_if() {
+    // If (PCHS == 1) { Scope (\\_SB.PCI0.XHC.RHUB) { Device (SS01) {..} } } Else { Device (NOPE) {..} }
+    let rhub = device("RHUB", &name_obj("_ADR", &int(0)));
+    let xhc = device("XHC_", &[name_obj("_ADR", &int(XHC_ADR)), rhub].concat());
+    let tree = scope("\\_SB_", &device("PCI0", &[name_obj("_ADR", &int(0)), xhc].concat()));
+    let ss01 = scope("\\_SB_.PCI0.XHC_.RHUB", &device("SS01", &name_obj("_ADR", &int(0x11))));
+    let cond = [vec![0xa0], pkg(&[vec![0x93], nm("PCHS"), int(1), ss01].concat())].concat();
+    let other = [vec![0xa1], pkg(&device("NOPE", &name_obj("_ADR", &int(9))))].concat();
+    let t = sdt(b"DSDT", &[tree, cond, other].concat());
+    let got: Vec<_> = acpi_ports(&[&t], XHC_ADR).iter().map(|p| (p.adr, p.name)).collect();
+    assert_eq!(got, vec![(0x11, *b"SS01")]);
+}
+
+#[test]
+fn usb3_ports_with_a_computed_address() {
+    // Device (SS03) { Method (_ADR) { Return (SSPA () + 2) } }
+    let ss03 = device("SS03", &method("_ADR", &[vec![0xa4, 0x72], nm("SSPA"), int(2), vec![0]].concat()));
+    let rhub = device("RHUB", &[name_obj("_ADR", &int(0)), ss03].concat());
+    let xhc = device("XHC_", &[name_obj("_ADR", &int(XHC_ADR)), rhub].concat());
+    let t = sdt(b"DSDT", &scope("\\_SB_", &device("PCI0", &[name_obj("_ADR", &int(0)), xhc].concat())));
+    let acpi = acpi_ports(&[&t], XHC_ADR);
+    assert_eq!(acpi.iter().map(|p| (p.adr, p.name)).collect::<Vec<_>>(), vec![(0, *b"SS03")]);
+    // it is the third USB 3 port of this controller, the only one with a node: the last to go
+    let protos = [ProtoRange { major: 2, first: 1, count: 16 }, ProtoRange { major: 3, first: 17, count: 10 }];
+    let (r, _) = run(&protos, &acpi, None);
+    let r = r.unwrap();
+    assert!(r.iter().any(|p| p.port == 19 && p.acpi_name == Some(*b"SS03")));
+}
+
+fn names_of_dead(ports: &[AcpiPort]) -> Vec<[u8; 4]> {
+    ports.iter().filter(|p| p.connectable == Some(false)).map(|p| p.name).collect()
+}
+
+/// The controller with one port, HS01 at 1, and `more` in the port's scope; `around` comes before it in the table
+fn one_port(around: &[u8], more: &[u8]) -> Vec<u8> {
+    let hs01 = device("HS01", &[name_obj("_ADR", &int(1)), more.to_vec()].concat());
+    let rhub = device("RHUB", &[name_obj("_ADR", &int(0)), hs01].concat());
+    let xhc = device("XHC_", &[name_obj("_ADR", &int(XHC_ADR)), rhub].concat());
+    let tree = scope("\\_SB_", &device("PCI0", &[name_obj("_ADR", &int(0)), xhc].concat()));
+    sdt(b"DSDT", &[around.to_vec(), tree].concat())
+}
+
+#[test]
+fn not_connectable_needs_a_plain_statement() {
+    let connectable = |around: &[u8], more: &[u8]| acpi_ports(&[&one_port(around, more)], XHC_ADR)[0].connectable;
+    let ret = |v: Vec<u8>| [vec![0xa4], v].concat();
+    let gupc = |v: Vec<u8>| ret([nm("GUPC"), v].concat());
+    let cond = |body: Vec<u8>| [vec![0xa0], pkg(&[nm("COND"), body].concat())].concat();
+    // plain: the package, or GUPC with a zero or with a name that is only ever zero
+    let zero = name_obj("H1CN", &int(0));
+    assert_eq!(connectable(&[], &name_obj("_UPC", &upc_pkg(0, 0))), Some(false));
+    assert_eq!(connectable(&[], &method("_UPC", &ret(upc_pkg(0, 0)))), Some(false));
+    assert_eq!(connectable(&[], &method("_UPC", &gupc(int(0)))), Some(false));
+    assert_eq!(connectable(&zero, &method("_UPC", &gupc(nm("H1CN")))), Some(false));
+    // the method fills the package in, or returns another one sometimes
+    let fills = [name_obj("UPCP", &upc_pkg(0, 0)), vec![0x70], nm("PCON"), vec![0x88], nm("UPCP"), int(0), vec![0], ret(nm("UPCP"))];
+    assert_eq!(connectable(&[], &method("_UPC", &fills.concat())), None);
+    assert_eq!(connectable(&[], &method("_UPC", &[cond(ret(nm("MORE"))), ret(upc_pkg(0, 0))].concat())), None);
+    assert_eq!(connectable(&[], &method("_UPC", &[cond(ret(upc_pkg(0, 0))), ret(upc_pkg(0xff, 3))].concat())), Some(true));
+    assert_eq!(connectable(&zero, &method("_UPC", &[cond(gupc(nm("H1CN"))), ret(nm("MORE"))].concat())), None);
+    // the name gets its value later: H1CN = PCON
+    let later = [zero.clone(), vec![0x70], nm("PCON"), nm("H1CN")].concat();
+    assert_eq!(connectable(&later, &method("_UPC", &gupc(nm("H1CN")))), None);
+    // each branch of an If has its own _UPC
+    let other = |u: Vec<u8>| [vec![0xa1], pkg(&name_obj("_UPC", &u))].concat();
+    assert_eq!(connectable(&[], &[cond(name_obj("_UPC", &upc_pkg(0xff, 0))), other(upc_pkg(0, 0))].concat()), None);
+}
+
+#[test]
+fn ports_behind_a_region_with_a_computed_address() {
+    // OperationRegion (MBAR, SystemMemory, BASE () + 0x5000, 0x1000)
+    let sum = [vec![0x72], nm("BASE"), int(0x5000), vec![0]].concat();
+    let region = [vec![0x5b, 0x80], nm("MBAR"), vec![0], sum, int(0x1000)].concat();
+    let t = one_port(&region, &[]);
+    let ports = acpi_ports(&[&t], XHC_ADR);
+    assert!(ports.len() == 1 && !ports[0].partial);
+}
+
+#[test]
+fn unreadable_parts_cost_no_port() {
+    // 16 USB 2 and 10 USB 3 ports; what comes after the one known port cannot be read. That the others have no node
+    // says nothing then, and port 1 is no better than they are
+    let protos = [ProtoRange { major: 2, first: 1, count: 16 }, ProtoRange { major: 3, first: 17, count: 10 }];
+    let whole = one_port(&[], &[]);
+    let mut cut = whole.clone();
+    cut.extend_from_slice(&[0xfe, 0x01, 0x02]);
+    let len = (cut.len() as u32).to_le_bytes();
+    cut[4..8].copy_from_slice(&len);
+    let (known, unknown) = (acpi_ports(&[&whole], XHC_ADR), acpi_ports(&[&cut], XHC_ADR));
+    assert!(!known[0].partial && unknown[0].partial);
+    assert!(run(&protos, &known, None).1.iter().any(|l| l.contains("no ACPI node")));
+    assert!(!run(&protos, &unknown, None).1.iter().any(|l| l.contains("no ACPI node")));
+    // damaged tables: no port is called not connectable that is none in the whole ones
+    let (d, s) = (dsdt(), ssdt());
+    let dead = names_of_dead(&acpi_ports(&[&d, &s], XHC_ADR));
+    for t in [&d, &s] {
+        for n in 0..t.len() {
+            let tables = if t == &d { [&d[..n], &s[..]] } else { [&d[..], &s[..n]] };
+            assert!(names_of_dead(&acpi_ports(&tables, XHC_ADR)).iter().all(|p| dead.contains(p)));
+        }
+    }
+}
+
+#[test]
+fn a_port_known_by_name_only_is_not_dropped_for_good() {
+    let node = |adr, name: &[u8; 4], connectable| AcpiPort { name: *name, ..ap(adr, connectable, None, None) };
+    // two ranges of USB 3 ports: SS05 is the first of the second one
+    let protos = [
+        ProtoRange { major: 2, first: 1, count: 6 },
+        ProtoRange { major: 3, first: 11, count: 4 },
+        ProtoRange { major: 3, first: 7, count: 4 },
+    ];
+    let acpi = [node(0, b"SS05", Some(false)), node(2, b"HS02", Some(false)), node(3, b"HS03", Some(false)), node(3, b"USR1", None)];
+    let ports = nums(&run(&protos, &acpi, None).0);
+    assert!(ports.contains(&11), "its number is a guess");
+    assert!(!ports.contains(&2));
+    assert!(ports.contains(&3), "two nodes, and one does not say so");
+    // but over the limit it goes before the others
+    let protos = [ProtoRange { major: 2, first: 1, count: 10 }, ProtoRange { major: 3, first: 11, count: 6 }];
+    let acpi: Vec<AcpiPort> = (1..=10).map(|n| ap(n, None, None, None)).chain((1..=6).map(|n| {
+        node(0, &[b'S', b'S', b'0', b'0' + n], (n == 2).then_some(false))
+    })).collect();
+    assert_eq!(nums(&run(&protos, &acpi, None).0), (1..=16).filter(|&p| p != 12).collect::<Vec<u8>>());
 }

@@ -16,6 +16,27 @@ COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 
 c_funcs = {}
 objc = {}
+# C functions taking a va_list: name -> index of that argument. An arm64 va_list is a pointer to the 8-byte stack
+# slots, an x86_64 one a pointer to a {gp_offset, fp_offset, overflow_arg_area, reg_save_area} struct, so the bridge
+# has to wrap the pointer (dscl crashed in dsBuildListFromStringsAllocV, which no hand list named).
+takes_va = {}
+VA_PARAM = re.compile(r"\b(?:__darwin_va_list|va_list|__builtin_va_list|__gnuc_va_list)\b(?!\s*\*)")
+
+def va_list_protos(s):
+    """(name, va_list argument index) for each C prototype in statement s with a va_list parameter."""
+    if "typedef" in s or "(*" in s or "(^" in s or "#define" in s:
+        return
+    for mm in re.finditer(r"([A-Za-z_]\w*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", s):
+        name, params = mm.group(1), mm.group(2)
+        if name in ("if", "while", "for", "switch", "sizeof", "return", "__attribute__", "defined", "__printflike",
+                    "__scanflike", "__OSX_AVAILABLE_STARTING", "API_AVAILABLE", "__API_AVAILABLE") or name.startswith("__"):
+            if not name.startswith("__v") and not name.startswith("__simple"):
+                continue
+        parts = [p.strip() for p in params.split(",")]
+        for i, p in enumerate(parts):
+            if VA_PARAM.search(p) and "..." not in params:
+                yield name, i
+                return
 
 def fmt_of(text):
     m = FMT_ATTR.search(text) or GNU_FMT.search(text)
@@ -35,11 +56,16 @@ for root in roots:
                 src = open(os.path.join(dp, f), errors="replace").read()
             except OSError:
                 continue
-            if "..." not in src:
+            if "..." not in src and "va_list" not in src:
                 continue
             src = COMMENT.sub(" ", src)
             # statements split on ; and { }
             for stmt in re.split(r"[;{}]", src):
+                if "va_list" in stmt and "..." not in stmt:
+                    s = " ".join(" ".join(l for l in stmt.split("\n") if not l.lstrip().startswith("#")).split())
+                    for name, i in va_list_protos(s):
+                        takes_va.setdefault(name, i)
+                    continue
                 if "..." not in stmt:
                     continue
                 # drop preprocessor lines before joining (joined, one would swallow the declaration)
@@ -166,4 +192,9 @@ with open(out, "w") as o:
         n, f, kd = objc[k]
         o.write(f'    ("{k}", {n}, {f}, {kd}),\n')
     o.write("];\n")
-print(f"{len(c_funcs)} C functions, {len(objc)} ObjC selectors -> {out}")
+    o.write("// (C function, index of its va_list argument)\n")
+    o.write("pub const C_TAKES_VA_LIST: &[(&str, u8)] = &[\n")
+    for k in sorted(takes_va):
+        o.write(f'    ("{k}", {takes_va[k]}),\n')
+    o.write("];\n")
+print(f"{len(c_funcs)} C functions, {len(objc)} ObjC selectors, {len(takes_va)} va_list takers -> {out}")

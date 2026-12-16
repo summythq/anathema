@@ -5,6 +5,8 @@
 #include "aot.h"
 void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +26,8 @@ typedef struct aty {
     u8 sgn;   /* signed int */
     u16 size, align;
     u8 nleaf;
-    u8 bad;   /* could not be classified (opaque struct, union with floats...) */
+    u8 bad;   /* bit 0: could not be classified (opaque struct, union with floats...); bit 1: more than MAXLEAF
+               * members, which only matters while the type is small enough to travel in registers */
     leaf l[MAXLEAF];
 } aty;
 
@@ -54,13 +57,15 @@ static const char *skip_digits(const char *p) {
 
 static void add_leaf(aty *t, u16 off, u8 kind, u8 size) {
     if (t->nleaf >= MAXLEAF) {
-        t->bad = 1;
+        t->bad |= 2;
         return;
     }
     t->l[t->nleaf++] = (leaf){off, kind, size};
 }
 
 static const char *parse_type(const char *p, aty *t);
+
+static int ty_unusable(const aty *t) { return (t->bad & 1) || ((t->bad & 2) && t->size <= 16); }
 
 /* parse one type and append its leaves to `into` at offset `base`. */
 static const char *parse_into(const char *p, aty *into, u16 *off) {
@@ -72,8 +77,7 @@ static const char *parse_into(const char *p, aty *into, u16 *off) {
     }
     u16 a = t.align ? t.align : 1;
     *off = (u16)((*off + a - 1) & ~(a - 1));
-    if (t.bad)
-        into->bad = 1;
+    into->bad |= t.bad;
     if (t.kind == K_STRUCT)
         for (int i = 0; i < t.nleaf; i++)
             add_leaf(into, *off + t.l[i].off, t.l[i].kind, t.l[i].size);
@@ -126,7 +130,8 @@ static const char *parse_type(const char *p, aty *t) {
         if (*p == ']') p++;
         t->kind = K_STRUCT;
         t->align = el.align ? el.align : 1;
-        if (el.bad || el.kind == K_VOID) t->bad = 1;
+        t->bad |= el.bad;
+        if (el.kind == K_VOID) t->bad |= 1;
         for (int i = 0; i < n; i++) {
             if (el.kind == K_STRUCT)
                 for (int k = 0; k < el.nleaf; k++)
@@ -193,8 +198,10 @@ static int parse_sig(const char *enc, asig *s) {
         if (a->kind == K_VOID) return -1;
         s->nargs++;
     }
-    if (s->ret.bad) return -1;
-    for (int i = 0; i < s->nargs; i++) if (s->args[i].bad) return -1;
+    /* a struct over 16 bytes goes in memory on both sides, whatever its members are (SIUserCtxCreate's 1104-byte
+     * argument has 138): only its size and alignment are used, so too many members is no fault there */
+    if (ty_unusable(&s->ret)) return -1;
+    for (int i = 0; i < s->nargs; i++) if (ty_unusable(&s->args[i])) return -1;
     return 0;
 }
 
@@ -393,6 +400,7 @@ typedef struct xcur {
     int gp, fp;
     u64 *stk;
     int nstk;
+    int cap; /* words in stk when writing; 0 = not checked (the read side walks the caller's frame) */
 } xcur;
 
 static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
@@ -415,6 +423,7 @@ static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
     }
     /* stack, 8-byte slots (16-aligned types would need padding; rare) */
     int words = (t->size + 7) / 8;
+    if (x->cap && x->nstk + words + 1 > x->cap) { aot_err("m27aot: typed call stack arguments overflow\n"); abort(); }
     if (t->align > 8 && (x->nstk & 1)) x->stk[x->nstk++] = 0;
     for (int i = 0; i < words; i++) {
         u64 w = 0;
@@ -469,8 +478,9 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     }
     xframe f;
     memset(&f, 0, sizeof f);
-    u64 stk[64];
-    xcur x = {0, 0, stk, 0};
+    /* SIUserCtxCreate passes a 1104-byte struct by value: 147 stack words with its other arguments */
+    u64 stk[512];
+    xcur x = {0, 0, stk, 0, 512};
     u8 retbuf[512] __attribute__((aligned(16)));
     int mem = ret_in_memory(&s->ret);
     if (mem) {
@@ -487,7 +497,12 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     f.r12 = c->x[21];
     f.r13 = c->x[20];
     f.r14 = c->x[22];
+    f.erec = c->erec;
     aot_xcall(&f);
+    if (__builtin_expect(f.exc != 0, 0)) {
+        CEXC(c) = f.exc;
+        return;
+    }
     if (s->ret.kind == K_VOID) return;
     if (!mem) {
         u8 cls[2];
@@ -595,7 +610,12 @@ static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
     f.stack = stk;
     f.target = target;
     f.rax = (u64)fp;
+    f.erec = c->erec;
     aot_xcall(&f);
+    if (__builtin_expect(f.exc != 0, 0)) {
+        CEXC(c) = f.exc;
+        return;
+    }
     c->x[0] = f.orax;
     c->x[1] = f.ordx;
     c->v[0] = f.oxmm[0];
@@ -615,12 +635,9 @@ void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
     c->x[0] = (u8)c->x[0];
 }
 
-/* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
- * fmtreg: index of the format argument; objc_fmt: 1 the format is an NSString/CFString, 2 a CoreUtils C format,
- * 3 an XPC one. */
-void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
-    char kinds[64];
-    const char *fs = (const char *)c->x[fmtreg];
+/* The argument kinds a format string asks for, 0 if there is none. objc_fmt: 0 a C format, 1 an NSString/CFString,
+ * 2 a CoreUtils C format, 3 an XPC one. kinds holds 64. */
+static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
     char tmp[4096];
     if (objc_fmt == 1 && fs) {
         static const char *(*getptr)(const void *, u32);
@@ -639,6 +656,14 @@ void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
     /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
      * words are harmless, missing ones are not. */
     for (int i = 0; cu && fs && i < 8; i++) kinds[n++] = 'i';
+    return n;
+}
+
+/* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
+ * fmtreg: index of the format argument; objc_fmt: see fmt_args. */
+void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
+    char kinds[64];
+    int n = fmt_args((const char *)c->x[fmtreg], objc_fmt, kinds);
     call_va(c, target, fixed, kinds, n);
 }
 
@@ -653,45 +678,7 @@ typedef struct tentry {
     asig *sig;
 } tentry;
 
-/* If imp is arm code of this image, its lifted function and entry number. A lifted function's IMP is its arm
- * entry (patched to jump to its stub), or, for an entry too small to patch, the stub itself:
- * `lea r11, [rip + U]; mov r10d, entry; jmp aot_enter`, or for a typed entry (see main.rs)
- * `lea r11, [rip + TE]; jmp aot_enter_typed`. */
-extern void aot_enter(void);
-extern void aot_enter_typed(void);
-static int own_imp(u64 imp, void (**fn)(cpu_t *, u32), u32 *entry) {
-    if (!imp) return 0;
-    if (aot_find_fn(imp, fn, entry)) return 1;
-    const u8 *p = (const u8 *)imp;
-    if (p[0] == 0xe9) { /* an arm entry patched to jump to its stub */
-        i32 d;
-        memcpy(&d, p + 1, 4);
-        p += 5 + d;
-    }
-    if (p[0] != 0x4c || p[1] != 0x8d || p[2] != 0x1d) return 0;
-    i32 d1, d2;
-    memcpy(&d1, p + 3, 4);
-    if (p[7] == 0xe9) {
-        memcpy(&d2, p + 8, 4);
-        if (p + 12 + d2 != (const u8 *)aot_enter_typed) return 0;
-        const tentry *te = (const tentry *)(p + 7 + d1);
-        *fn = te->fn;
-        *entry = (u32)te->entry;
-        return 1;
-    }
-    if (p[7] == 0x41 && p[8] == 0xba && p[13] == 0xe9) {
-        u32 e;
-        memcpy(&e, p + 9, 4);
-        memcpy(&d2, p + 14, 4);
-        if (p + 18 + d2 != (const u8 *)aot_enter) return 0;
-        *fn = (void (*)(cpu_t *, u32))(p + 7 + d1);
-        *entry = e;
-        return 1;
-    }
-    return 0;
-}
-
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -720,6 +707,27 @@ static const varsel *find_varsel(const char *name) {
         if (r < 0) lo = mid + 1; else hi = mid;
     }
     return NULL;
+}
+
+/* A method no table knows whose selector ends in "format:" and whose last argument is an object or a C string may take
+ * variadic arguments for it: @encode does not say (storeuid: -[SSLogManager logLevel:inFunction:inFile:atLine:
+ * withFormat:]). Whether this call has any shows in the format itself, see P_MAYFMT. Only for integer and pointer
+ * arguments that all travel in registers on arm64, which puts the variadic ones at the top of the arm stack. */
+static void maybe_fmt(plan *p, const char *sel, const char *enc) {
+    size_t n = strlen(sel);
+    if (n < 7 || strcmp(sel + n - 6, "ormat:") || (sel[n - 7] != 'f' && sel[n - 7] != 'F')) return;
+    const asig *s = &p->sig;
+    if (s->nargs < 3 || s->nargs > 8) return;
+    const char *q = skip_digits(parse_type(enc, &(aty){0})), *last = q;
+    for (int i = 0; i < s->nargs; i++) {
+        if (s->args[i].kind != K_INT) return;
+        last = skip_quals(q);
+        q = skip_digits(parse_type(q, &(aty){0}));
+    }
+    if (*last != '*' && (*last != '@' || last[1] == '?')) return;
+    p->kind = P_MAYFMT;
+    p->a = s->nargs;
+    p->b = *last == '@';
 }
 
 static plan *make_plan(u64 cls, u64 sel) {
@@ -767,6 +775,7 @@ static plan *make_plan(u64 cls, u64 sel) {
             if (getenv("M27AOT_PLANLOG")) aot_err("m27aot: packed plan %s %s\n", sn ? sn : "?", enc);
         }
         else if (p->sig.ret.kind == K_INT && p->sig.ret.size < 4) p->kind = P_RETEXT;
+        if (simple && sn && p->kind != P_TYPED) maybe_fmt(p, sn, enc);
     }
     return p;
 }
@@ -838,10 +847,10 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
     int own = 0;
     if (getimp) {
         u64 imp = getimp(cls, c->x[1]);
-        own = own_imp(imp, &own_fn, &own_entry);
+        own = aot_find_fn(imp, &own_fn, &own_entry);
         if (!own && imp && getblock) {
             u64 b = getblock(imp); /* NULL for an IMP that is not a block trampoline */
-            if (b && own_imp(*(u64 *)(b + 16) /* Block_layout.invoke */, &own_fn, &own_entry)) {
+            if (b && aot_find_fn(*(u64 *)(b + 16) /* Block_layout.invoke */, &own_fn, &own_entry)) {
                 own = 1;
                 blk = b;
             }
@@ -881,6 +890,24 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
     case P_VAINT: {
         extern void aot_call_vaint(cpu_t * c, u64 target, u32 nfixed);
         aot_call_vaint(c, target, (u32)p->a);
+        return;
+    }
+    case P_MAYFMT: {
+        /* the format may also be an NSNumberFormatter's, an AVAudioFormat or the like: only a string with conversions
+         * in it makes this a variadic call, and then the extra arguments do no harm to a method that ignores them */
+        static u64 (*iskind)(u64, u64);
+        static u64 nsstring;
+        if (!__atomic_load_n(&nsstring, __ATOMIC_ACQUIRE)) {
+            u64 (*getcls)(const char *) = rt_sym("objc_getClass");
+            __atomic_store_n(&iskind, rt_sym("objc_opt_isKindOfClass"), __ATOMIC_RELAXED);
+            __atomic_store_n(&nsstring, getcls ? getcls("NSString") : 0, __ATOMIC_RELEASE);
+        }
+        u64 f = c->x[p->a - 1];
+        char kinds[64];
+        int n = f && (!p->b || (nsstring && (u8)iskind(f, nsstring))) ? fmt_args((const char *)f, (u32)p->b, kinds) : 0;
+        if (n) call_va(c, target, (u32)p->a, kinds, n);
+        else aot_call_generic(c, target);
+        ret_ext(c, &p->sig.ret);
         return;
     }
     case P_VAFMT:
@@ -977,14 +1004,22 @@ void aot_enter_typed_c(eframe *f) {
     c->x[22] = f->r14;
     c->sp = sp;
     c->x[30] = 0;
+    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp};
+    c->erec = &er;
     te->fn(c, (u32)te->entry);
+    c->erec = er.prev;
+    /* an exception that no lifted frame took goes on in the x86 caller: aot_enter_typed resumes it */
+    f->exc = CEXC(c);
+    CEXC(c) = 0;
     memset(f->oxmm, 0, sizeof f->oxmm);
     f->orax = c->x[0];
     f->ordx = c->x[1];
     f->or12 = c->x[21];
     f->or13 = c->x[20];
     f->or14 = c->x[22];
-    if (mem) {
+    if (f->exc) {
+        /* nothing was returned */
+    } else if (mem) {
         u8 fk;
         if (hfa(&s->ret, &fk)) arm_get_ret(c, &s->ret, (u8 *)sret, 0); /* HFA > 16 bytes: v0..v3 on arm, memory on x86 */
         f->orax = sret;
@@ -1007,4 +1042,109 @@ void aot_enter_typed_c(eframe *f) {
     for (int i = 0; i < 12; i++) c->x[19 + i] = save[i];
     for (int i = 0; i < 8; i++) c->v[8 + i].d[0] = save_v[i];
     c->sp = save_sp;
+}
+
+/* ---- std::string between the layouts (bridge.rs Kind::CxxStr) ----
+ * Apple's arm64 libc++ has the alternate string layout, x86_64's the standard one:
+ *   alternate: long {data, size, cap | 1 << 63}  short {chars[23], size (bit 7 clear) at byte 23}
+ *   standard:  long {cap | 1, size, data}        short {size << 1 at byte 0, chars from byte 1}
+ * (cap: the size of the allocation, which libc++ keeps even). Both keep at most 22 characters in place, so a string
+ * converts either way without allocating: a long one hands over its buffer. Arm code builds its strings inline, so a
+ * C++ library function that takes one gets the alternate layout unless the bridge converts it (CoreLocationAgent:
+ * a long message name read as a short string of pointer bytes, a nil key, an uncaught exception; KNOWN-ISSUES C3). */
+typedef struct { u64 w[3], arm; } aot_xstr;
+
+static int aot_peek(u64 a, void *buf, u64 n) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), a, n, (mach_vm_address_t)buf, &got) == KERN_SUCCESS && got == n;
+}
+/* What is at p, read without faulting (a register the bridge only guesses at may hold anything), copied to w:
+ * 0 no alternate-layout string, 1 an empty one (zeroed memory looks like that too), 2 a string with characters and
+ * a NUL right after them. */
+static int aot_alt_kind(u64 p, u64 w[3]) {
+    if (p < 0x1000 || (p & 7) || !aot_peek(p, w, 24)) return 0;
+    if (w[2] >> 63) {
+        u64 cap = w[2] & ~(1ull << 63);
+        char z = 1;
+        if (w[0] < 0x1000 || w[1] >= cap || cap >= (1ull << 47) || !aot_peek(w[0] + w[1], &z, 1) || z) return 0;
+        return w[1] ? 2 : 1;
+    }
+    const unsigned char *b = (const unsigned char *)w;
+    unsigned n = b[23];
+    if (n > 22 || b[n]) return 0;
+    for (unsigned i = 0; i < n; i++)
+        if (!b[i]) return 0;
+    return n ? 2 : 1;
+}
+static void aot_alt_to_std(const u64 *a, u64 *x) {
+    if (a[2] >> 63) {
+        x[0] = (a[2] & ~(1ull << 63)) | 1, x[1] = a[1], x[2] = a[0];
+        return;
+    }
+    unsigned char *b = (unsigned char *)x;
+    unsigned n = ((const unsigned char *)a)[23];
+    memset(x, 0, 24);
+    b[0] = (unsigned char)(n << 1);
+    memcpy(b + 1, a, n);
+}
+static void aot_std_to_alt(const u64 *x, u64 *a) {
+    if (x[0] & 1) {
+        u64 d = x[2], n = x[1], cap = x[0] & ~1ull;
+        a[0] = d, a[1] = n, a[2] = cap | (1ull << 63);
+        return;
+    }
+    const unsigned char *b = (const unsigned char *)x;
+    unsigned char t[24] = {0};
+    unsigned n = b[0] >> 1;
+    if (n > 22) n = 22;
+    memcpy(t, b + 1, n);
+    t[23] = (unsigned char)n;
+    memcpy(a, t, 24);
+}
+
+/* Argument register reg holds the address of an arm string: point it at a standard-layout copy in s (a long one
+ * shares the characters). Anything that does not look like a string is passed on as it is. */
+void aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s) {
+    u64 p = c->x[reg], a[3];
+    s->arm = 0;
+    if (!aot_alt_kind(p, a)) return;
+    aot_alt_to_std(a, s->w);
+    s->arm = p;
+    c->x[reg] = (u64)s->w;
+}
+
+/* A function under a class that may be a static member: 1 when the string is one register lower than for a member
+ * (where `this` would be), so the call is a static one. A tie (both look like strings, or neither) counts as a member. */
+u32 aot_xstr_static(cpu_t *c, u32 reg) {
+    u64 w[3];
+    return reg > 0 && aot_alt_kind(c->x[reg - 1], w) > aot_alt_kind(c->x[reg], w);
+}
+
+/* After the call. back: the callee had a `std::string &` or the string by value, so it may have changed it, grown
+ * it into a new buffer (freeing the old one) or moved the buffer out: the caller's string takes what the copy holds
+ * now. A `const std::string &` was only read. */
+void aot_xstr_out(aot_xstr *s, int back) {
+    if (s->arm && back) aot_std_to_alt(s->w, (u64 *)s->arm);
+}
+
+/* A `const std::string &` the callee returned: an alternate-layout view of it, one per string address (the caller
+ * may keep the reference a while), brought up to date on every return. A long string's view shares its characters. */
+#define AOT_XRET 256
+static struct { u64 key, a[3]; } aot_xret[AOT_XRET];
+static unsigned aot_xret_next;
+static volatile char aot_xret_lock;
+u64 aot_xstr_ret(u64 s) {
+    if (s < 0x1000 || (s & 7)) return s;
+    while (__atomic_test_and_set(&aot_xret_lock, __ATOMIC_ACQUIRE)) {
+    }
+    unsigned k = 0;
+    while (k < AOT_XRET && aot_xret[k].key != s) k++;
+    if (k == AOT_XRET) {
+        k = aot_xret_next++ % AOT_XRET;
+        aot_xret[k].key = s;
+    }
+    aot_std_to_alt((const u64 *)s, aot_xret[k].a);
+    u64 r = (u64)aot_xret[k].a;
+    __atomic_clear(&aot_xret_lock, __ATOMIC_RELEASE);
+    return r;
 }

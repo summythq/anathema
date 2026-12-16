@@ -8,7 +8,7 @@ Repo: https://github.com/summythq/anathema · Website: https://anathema.summyt.n
 
 Anathema runs macOS 27 on regular PCs, and it is fully macOS 27: Apple's real 27 kernel and kexts (from the KDK), plus 27's own userspace. Apple ships most of 27's userspace as arm64 only, so we recompile it to x86_64 with m27aot (`tools/m27/aot`). Where Apple still ships x86 code (the kernel, kexts, and the x86 shared cache in the Rosetta cryptex), we use that directly. Our own UEFI loader (`crates/anathema-xboot`) boots it. No OpenCore, no emulation.
 
-Current target: macOS 27.3 (26C5056a). Live status is in [PROGRESS.md](PROGRESS.md).
+Current target: macOS 27.3 (26C62, kernel and kexts from KDK 26C60). Live status is in [PROGRESS.md](PROGRESS.md).
 
 ## 2. Hard lines (never cross these)
 

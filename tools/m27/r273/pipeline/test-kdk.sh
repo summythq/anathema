@@ -16,7 +16,7 @@ expect_missing() {
     [[ $message == *"$1"* ]] || die "expected $1 in: $message"
 }
 
-lib=$KDK_DIR/k_26C5056a/kdk_files/System/Library
+lib=$KDK_DIR/k_$M27_KDK_BUILD/kdk_files/System/Library
 mkdir -p "$lib/Kernels"
 expect_missing "$lib/Kernels/kernel"
 : > "$lib/Kernels/kernel"

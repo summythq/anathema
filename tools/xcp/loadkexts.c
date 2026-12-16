@@ -1,23 +1,23 @@
 typedef unsigned long u64;
 
-#define LOAD_KEXT 0xffffff800098d110ul
-#define KPRINTF 0xffffff8000299770ul
-#define MAC_POLICY_REGISTER 0xffffff8000ac26e0ul
+#define LOAD_KEXT 0xffffff800098cfe0ul
+#define KPRINTF 0xffffff8000299620ul
+#define MAC_POLICY_REGISTER 0xffffff8000ac25b0ul
 #define SBXBASE 0xaabbccddeeff1122ul
-#define SYSCTL_REGISTER_OID 0xffffff8000816d40ul
-#define SYSCTL_HANDLE_STRING 0xffffff80008175a0ul
+#define SYSCTL_REGISTER_OID 0xffffff8000816c10ul
+#define SYSCTL_HANDLE_STRING 0xffffff8000817470ul
 #define SYSCTL_SECURITY_MAC_CHILDREN 0xffffff80011885c8ul
-#define COPYIN 0xffffff80003f57d0ul
-#define COPYOUT 0xffffff80003f5980ul
-#define PROC_FIND 0xffffff80007f8460ul
-#define PROC_RELE 0xffffff80007f8720ul
-#define PROC_UNIQUEID 0xffffff80007f8050ul
-#define PROC_PID 0xffffff80007f8e30ul
-#define PROC_TASK 0xffffff80007fb050ul
-#define IOTASK_GET_ENTITLEMENT 0xffffff8000a8cf60ul
-#define KFREE_EXT 0xffffff8000284d70ul
+#define COPYIN 0xffffff80003f56c0ul
+#define COPYOUT 0xffffff80003f5870ul
+#define PROC_FIND 0xffffff80007f8330ul
+#define PROC_RELE 0xffffff80007f85f0ul
+#define PROC_UNIQUEID 0xffffff80007f7f20ul
+#define PROC_PID 0xffffff80007f8d00ul
+#define PROC_TASK 0xffffff80007faf20ul
+#define IOTASK_GET_ENTITLEMENT 0xffffff8000a8ce30ul
+#define KFREE_EXT 0xffffff8000284c20ul
 #define KHEAP_DATA_PRIVATE 0xffffff8001188e00ul
-#define STRLEN 0xffffff80003b5910ul
+#define STRLEN 0xffffff80003b5800ul
 
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
 typedef int (*reg_t)(void *, void *, void *);
@@ -230,5 +230,5 @@ __asm__(
 	"pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
 	"push %rbp\n mov %rsp,%rbp\n push %r15\n"
 	"jmp *1f(%rip)\n"
-	"1: .quad 0xffffff80007e7cf6\n"
+	"1: .quad 0xffffff80007e7bc6\n"
 	".text\n");

@@ -20,8 +20,12 @@ fn stamp(sequence: u64, data: &[u8]) -> [u8; BLOCK] {
     buf
 }
 
-fn read_slot(disk: &mut (impl Read + Seek), index: u64) -> io::Result<Option<Snapshot>> {
-    let base = index * SLOT;
+fn read_slot(
+    disk: &mut (impl Read + Seek),
+    offset: u64,
+    index: u64,
+) -> io::Result<Option<Snapshot>> {
+    let base = offset + index * SLOT;
     let mut header = [0; BLOCK];
     disk.seek(SeekFrom::Start(base))?;
     disk.read_exact(&mut header)?;
@@ -49,11 +53,46 @@ fn read_slot(disk: &mut (impl Read + Seek), index: u64) -> io::Result<Option<Sna
         .then_some(Snapshot { sequence, data }))
 }
 
+/// Strict check for the recorder. Never write if either marker or read fails.
 pub fn latest(disk: &mut (impl Read + Seek)) -> io::Result<Option<Snapshot>> {
-    Ok([read_slot(disk, 0)?, read_slot(disk, 1)?]
+    Ok([read_slot(disk, 0, 0)?, read_slot(disk, 0, 1)?]
         .into_iter()
         .flatten()
         .max_by_key(|s| s.sequence))
+}
+
+/// Read-only recovery. A damaged slot cannot authorize a write or invalidate
+/// an independently verified save. Do not read unused space on failing media.
+pub fn recover_at(
+    disk: &mut (impl Read + Seek),
+    offset: u64,
+    mut warn: impl FnMut(u64, &io::Error),
+) -> io::Result<Option<Snapshot>> {
+    if offset.checked_add(PARTITION_SIZE).is_none() {
+        return Err(io::Error::other("bootlog offset overflow"));
+    }
+    let mut newest: Option<Snapshot> = None;
+    let mut failure = None;
+    for index in 0..2 {
+        match read_slot(disk, offset, index) {
+            Ok(Some(s))
+                if newest
+                    .as_ref()
+                    .is_none_or(|prev| s.sequence > prev.sequence) =>
+            {
+                newest = Some(s);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                warn(index + 1, &e);
+                failure = Some(e);
+            }
+        }
+    }
+    match (newest, failure) {
+        (None, Some(e)) => Err(e),
+        (snapshot, _) => Ok(snapshot),
+    }
 }
 
 /// Write to the older slot. A durable body must precede the commit stamp.
@@ -123,5 +162,56 @@ mod tests {
         disk.get_mut()[SLOT as usize] ^= 1;
         assert!(save(&mut disk, b"test", |_| Ok(())).is_err());
         assert_eq!(disk.get_ref()[BLOCK], 0);
+    }
+
+    #[test]
+    fn damaged_marker_allows_recovery_but_never_a_write() {
+        for (bad, good) in [(0, 2), (1, 1)] {
+            let mut disk = image();
+            save(&mut disk, b"first", |_| Ok(())).unwrap();
+            save(&mut disk, b"second", |_| Ok(())).unwrap();
+            disk.get_mut()[bad * SLOT as usize] ^= 1;
+            let mut warnings = Vec::new();
+            let s = recover_at(&mut disk, 0, |n, _| warnings.push(n))
+                .unwrap()
+                .unwrap();
+            assert_eq!(s.sequence, good);
+            assert_eq!(warnings, [bad as u64 + 1]);
+            assert!(latest(&mut disk).is_err());
+            assert!(save(&mut disk, b"refuse", |_| panic!("must not sync")).is_err());
+        }
+    }
+
+    #[test]
+    fn unreadable_first_slot_does_not_block_the_second() {
+        struct Fault(Cursor<Vec<u8>>, usize);
+        impl Seek for Fault {
+            fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        impl Read for Fault {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.position() == 2 * BLOCK as u64 {
+                    return Err(io::Error::other("unreadable sector"));
+                }
+                self.1 += buf.len();
+                self.0.read(buf)
+            }
+        }
+        let mut disk = image();
+        save(&mut disk, b"first", |_| Ok(())).unwrap();
+        save(&mut disk, b"second", |_| Ok(())).unwrap();
+        let mut disk = Fault(disk, 0);
+        let mut warnings = Vec::new();
+        let s = recover_at(&mut disk, 0, |n, _| warnings.push(n))
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.data, b"second");
+        assert_eq!(warnings, [1]);
+        assert_eq!(disk.1, 6 * BLOCK);
+        assert!(recover_at(&mut disk, u64::MAX, |_, _| {}).is_err());
+        disk.0.get_mut()[SLOT as usize] ^= 1;
+        assert!(recover_at(&mut disk, 0, |_, _| {}).is_err());
     }
 }

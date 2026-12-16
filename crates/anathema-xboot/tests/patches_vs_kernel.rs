@@ -3,19 +3,204 @@
 //! Set `ANATHEMA_KERNEL` to the kernel Mach-O the stick carries as `xkernel` (the KDK
 //! `System/Library/Kernels/kernel` is byte-identical). Without it every test prints a note and passes, so a plain
 //! `cargo test` stays offline. Set `ANATHEMA_XMARK` too to check an early-marker blob (`tools/m27/debian/xmark-273.bin`).
-//! The tables in this tree are for macOS 27.3 (26C5056a); a bump to another kernel starts by running these.
+//! The tables in this tree are for the macOS 27.3 kernel of KDK 26C60 (26C62's xnu); a bump to another kernel starts by
+//! running these.
+//! `ADDRESSES` ties every address to a symbol and an offset: add an entry with every new patch or hook.
 //!
-//!   ANATHEMA_KERNEL=.../k_26C5056a/kdk_files/System/Library/Kernels/kernel \
+//!   ANATHEMA_KERNEL=.../k_26C60/kdk_files/System/Library/Kernels/kernel \
 //!   ANATHEMA_XMARK=tools/m27/debian/xmark-273.bin cargo test -p anathema-xboot --test patches_vs_kernel
 
-use anathema_xboot::macho::{parse_kernel, rd32, rd64, KBASE};
+use anathema_xboot::macho::{find_symbols, parse_kernel, rd32, rd64, KBASE};
 use anathema_xboot::patches::{
     amd_topology, amd_topology_patches, apply_dyn_patch_in_buf, apply_patch_in_buf, patch_tsc_ratio_site, Patch, PatchOutcome, AMD_CAVE_PA, AMD_PATCHES, AMFI_STANDIN_PATCHES,
     CP2_PA, CP_INIT_PA, CP_PA, CP_TEXT_INIT_PA, CSR_INTERNAL_PATCHES, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA,
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
-    WORK_INTERVAL_PATCHES,
+    WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
+    PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
+
+/// Every kernel address the loader and its stubs use: (physical address, symbol, offset into it). Many patches expect a
+/// bare function prologue, which matches wherever a function starts, so the address is checked against the symbol
+/// table as well. Functions without a symbol of their own are offsets from the one before them.
+const ADDRESSES: &[(u64, &str, u64)] = &[
+    (0x200018, "__mh_execute_header", 0x18),
+    (0x266e0a, "_mach_port_is_connection_for_service", 0x10a),
+    (0x267e60, "_arcade_ast", 0x0),
+    (0x2848e0, "_kalloc_data", 0x0),
+    (0x284c20, "_kfree_ext", 0x0),
+    (0x2850f0, "_kfree_data", 0x0),
+    (0x299620, "_printf", 0x0),
+    (0x342720, "_vm_map_create_options", 0x0),
+    (0x3443d0, "_vm_map_enter_impl", 0x10d0),
+    (0x3443e5, "_vm_map_enter_impl", 0x10e5),
+    (0x345030, "_vm_map_enter_mem_object", 0x0),
+    (0x351e80, "_vm_map_exec", 0x0),
+    (0x351e86, "_vm_map_exec", 0x6),
+    (0x3644a0, "_mach_make_memory_entry", 0x0),
+    (0x39e330, "_vm_commpage_text_init", 0x0),
+    (0x39e3d0, "_vm_commpage_init", 0x0),
+    (0x3a4c00, "_vm_protect", 0x0),
+    (0x3b5800, "_strlen", 0x0),
+    (0x3d6810, "_pmap_create_options", 0x0),
+    (0x3d8f20, "_x86_64_protect_data_const", 0x0),
+    (0x3e59c4, "_cpu_syscall_init", 0x14),
+    (0x3e59fe, "_cpu_syscall_init", 0x4e),
+    (0x3e5a1b, "_cpu_syscall_init", 0x6b),
+    (0x3e6ec5, "_cpuid_set_info", 0x475),
+    (0x3e6f0d, "_cpuid_set_info", 0x4bd),
+    (0x3e6f85, "_cpuid_set_info", 0x535),
+    (0x3e72c4, "_cpuid_set_info", 0x874),
+    (0x3e7c9b, "_cpuid_set_info", 0x124b),
+    (0x3e7ca5, "_cpuid_set_info", 0x1255),
+    (0x3e7cae, "_cpuid_set_info", 0x125e),
+    (0x3e7e84, "_cpuid_set_info", 0x1434),
+    (0x3e7ea0, "_cpuid_set_info", 0x1450),
+    (0x3e8200, "_cpuid_set_info", 0x17b0),
+    (0x3e8967, "_cpuid_wa_required", 0x4a7),
+    (0x3e89e3, "_cpuid_wa_required", 0x523),
+    (0x3e8a35, "_cpuid_wa_required", 0x575),
+    (0x3ea4ee, "_cpu_thread_alloc", 0x10e),
+    (0x3ea502, "_cpu_thread_alloc", 0x122),
+    (0x3ea5c2, "_cpu_thread_alloc", 0x1e2),
+    (0x3eb9f0, "_x86_validate_topology", 0x0),
+    (0x3f28b4, "_pstate_trace", 0x4),
+    (0x3f56c0, "_copyin", 0x0),
+    (0x3f5870, "_copyout", 0x0),
+    (0x403b19, "_tsc_init", 0x1f9),
+    (0x403b55, "_tsc_init", 0x235),
+    (0x403b5e, "_tsc_init", 0x23e),
+    (0x403d8d, "_tsc_init", 0x46d),
+    (0x4043fc, "_commpage_post_ucode_update", 0x38c),
+    (0x404440, "_commpage_populate", 0x0),
+    (0x404ed0, "_commpage_text_populate", 0x0),
+    (0x4052a0, "_commpage_update_mach_approximate_time", 0x0),
+    (0x4052f0, "_commpage_update_mach_continuous_time", 0x0),
+    (0x40885a, "_lapic_init", 0x20a),
+    (0x4100ba, "_mtrr_update_all_cpus", 0x28a),
+    (0x41074a, "_pat_init", 0x6a),
+    (0x41e020, "_xcpm_bootstrap", 0x0),
+    (0x41eb00, "_xcpm_init", 0x0),
+    (0x45f2e0, "_random", 0x0),
+    (0x7c05db, "_csrctl", 0x7b),
+    (0x7e6895, "_proc_exec_switch_task", 0x1045),
+    (0x7e6e04, "_proc_exec_switch_task", 0x15b4),
+    (0x7e7bc0, "_load_init_program", 0x0),
+    (0x7e7bc6, "_load_init_program", 0x6),
+    (0x7f7f20, "_proc_uniqueid", 0x0),
+    (0x7f8330, "_proc_find", 0x0),
+    (0x7f85f0, "_proc_rele", 0x0),
+    (0x7f8d00, "_proc_pid", 0x0),
+    (0x7faf20, "_proc_task", 0x0),
+    (0x7fe1be, "_csops", 0xa2e),
+    (0x816c10, "_sysctl_register_oid", 0x0),
+    (0x817470, "_sysctl_handle_string", 0x0),
+    (0x82dbd0, "_trust_cache_runtime_init", 0x0),
+    (0x82ff97, "_usrctl", 0x197),
+    (0x830067, "_get_lockdown_mode_state", 0x17),
+    (0x8410e2, "_work_interval_ctl", 0x422),
+    (0x851900, "_ubc_cs_blob_get", 0x0),
+    (0x8a9ee9, "_shared_region_map_and_slide_2_np", 0x2059),
+    (0x96c060, "__ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass", 0x0),
+    (0x9731a0, "__ZNK12OSDictionary9getObjectEPKc", 0x0),
+    (0x98cfe0, "__ZN6OSKext22loadKextWithIdentifierEPKcbbhhP7OSArray", 0x0),
+    (0x9a0430, "__Z16OSUnserializeXMLPKcmPP8OSString", 0x0),
+    (0x9dcb79, "_StartIOKitMatching", 0x19),
+    (0x9dcb9d, "_StartIOKitMatching", 0x3d),
+    (0xa3e465, "__ZN22IOPlatformExpertDevice20generatePlatformUUIDEv", 0x405),
+    (0xa8ce30, "_IOTaskGetEntitlement", 0x0),
+    (0xabeac0, "_PE_get_primary_kc_format", 0x20),
+    (0xabfabb, "_kprintf", 0x27b),
+    (0xac25b0, "_mac_policy_register", 0x0),
+    (0xb04876, "_thread_corpse_continue", 0x12c6),
+    (0xb07144, "_device_pager_data_initialize", 0x674),
+    (0xb08642, "_vm_packing_pointer_invalid", 0x4f8),
+    (0xb0b54b, "_i386_init", 0x7b),
+    (0xb0ba2b, "_i386_init", 0x55b),
+    (0xb0c73d, "_csblob_entitlements_dictionary_set", 0x11d),
+    (0xe78de8, "_lock_panic_timeout", 0x0),
+    (0xe90ee8, "_msgbuf", 0x0),
+    (0xe9ab48, "_debug_buf_base", 0x0),
+    (0xea3d28, "_debug_buf", 0x38),
+    (0xff9288, "_commPagePtr32", 0x0),
+    (0x1051f08, "__ZN12OSDictionary10gMetaClassE", 0x0),
+    (0x10536e0, "_gIOPlatformUUIDAndSerialDone", 0x0),
+    (0x105c990, "_PE_kputc", 0x0),
+    (0x10bf14c, "_osversion", 0x6241c),
+    (0x10bf14d, "_osversion", 0x6241d),
+    (0x10bf150, "_osversion", 0x62420),
+    (0x10f7ec8, "_commpage32_map", 0x0),
+    (0x10f7ed0, "_commpage64_map", 0x0),
+    (0x10f7ed8, "_commpage_text32_map", 0x0),
+    (0x10f7ee0, "_commpage_text64_map", 0x0),
+    (0x1110650, "_commpage_text64_location", 0x0),
+    (0x1110658, "_commpage_text32_location", 0x0),
+    (0x1184c98, "_kernel_map", 0x0),
+    (0x11885c8, "_sysctl__security_mac_children", 0x0),
+    (0x1188e00, "_KHEAP_DATA_PRIVATE", 0x0),
+];
+
+/// the addresses in use: patch tables, hook constants, the AMFI stand-in's functions and the literals in tools/xcp
+fn addresses_in_use() -> Vec<u64> {
+    let mut va: Vec<u64> = [
+        EARLY_VM_PATCHES, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, WORK_INTERVAL_PATCHES, AMD_PATCHES,
+        NOKEXT_PATCHES, VM_LOCK_PANIC_PATCHES,
+    ]
+    .iter()
+    .flat_map(|l| l.iter())
+    // the early vm stubs are written into padding, not onto a symbol
+    .filter(|p| p.expect.iter().any(|&b| b != 0))
+    .map(|p| p.va)
+    .chain(amd_topology_patches(&amd_topology(12, 2, 12)).iter().map(|p| p.va))
+    .collect();
+    va.extend(
+        [
+            VM_MAP_EXEC_PA, FIXED_LOCATOR_PA, LOAD_INIT_PA, CP_INIT_PA, CP_TEXT_INIT_PA, AMD_SITE_PA, AMD_BACK_PA,
+            TSC_RATIO_SITE_PA, KPUTC_SITE_PA, PE_KPUTC_PA, MSGBUF_PA, DEBUG_BUF_BASE_PA, PLATFORM_UUID_DONE_PA,
+            CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
+        ]
+        .map(|pa| KBASE + pa),
+    );
+    let s = anathema_xboot::boot_data::AMFI_SYMS;
+    va.extend([s.kalloc_data, s.kfree_data, s.ubc_cs_blob_get, s.os_unserialize_xml, s.safe_meta_cast, s.osdict_metaclass, s.osdict_get_object]);
+    va.push(DEBUG_BUF_INIT_VA);
+    for f in ["commpage_stub.c", "commpage_enter.c", "loadkexts.c"] {
+        let path = format!("{}/../../tools/xcp/{f}", env!("CARGO_MANIFEST_DIR"));
+        let c = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+        va.extend(c.match_indices("0xffffff80").map(|(at, _)| u64::from_str_radix(&c[at + 2..at + 18], 16).expect("a kernel address")));
+    }
+    va
+}
+
+#[test]
+fn every_address_in_use_names_its_symbol() {
+    let missing: Vec<String> = addresses_in_use()
+        .iter()
+        .filter(|&&va| !ADDRESSES.iter().any(|a| KBASE + a.0 == va))
+        .map(|va| format!("{va:#x}"))
+        .collect();
+    assert!(missing.is_empty(), "not in ADDRESSES: {missing:?}");
+}
+
+#[test]
+fn addresses_are_at_their_symbols() {
+    let Some(path) = env_path("ANATHEMA_KERNEL") else {
+        eprintln!("ANATHEMA_KERNEL not set, skipping");
+        return;
+    };
+    let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+    let names: Vec<&str> = ADDRESSES.iter().map(|a| a.1).collect();
+    let bad: Vec<String> = ADDRESSES
+        .iter()
+        .zip(find_symbols(&k, &names))
+        .filter_map(|(&(at, name, off), sym)| match sym {
+            Some(s) if s + off == KBASE + at => None,
+            Some(s) => Some(format!("{at:#x}: {name}+{off:#x} is at {:#x} in this kernel", s + off - KBASE)),
+            None => Some(format!("{at:#x}: no symbol {name}")),
+        })
+        .collect();
+    assert!(bad.is_empty(), "addresses that moved:\n{}", bad.join("\n"));
+}
 
 /// the kernel laid out as the loader leaves it in memory: index = physical address = virtual address - KBASE
 fn kernel_image() -> Option<Vec<u8>> {
@@ -85,12 +270,21 @@ fn every_patch_applies_in_loader_order() {
             CSR_INTERNAL_PATCHES,
             KEXTD_BUSY_PATCHES,
             WORK_INTERVAL_PATCHES,
+            VM_LOCK_PANIC_PATCHES,
             AMD_PATCHES,
         ],
     );
     // "force PENRYN" shares its site with the AMD cpuid spoof cave, which the loader writes first: it logs a skip
     let bad: Vec<_> = bad.into_iter().filter(|b| !b.contains("force PENRYN")).collect();
     assert!(bad.is_empty(), "patches that do not apply:\n{}", bad.join("\n"));
+}
+
+/// the loader scales lock_panic_timeout only from the kernel's own initial value: it is a plain data word, so it is
+/// read at the symbol and checked against xnu's 0xf000000
+#[test]
+fn lock_panic_timeout_holds_the_bare_metal_value() {
+    let Some(img) = kernel_image() else { return };
+    assert_eq!(rd64(&img, LOCK_PANIC_TIMEOUT_PA as usize), LOCK_PANIC_TIMEOUT);
 }
 
 #[test]
@@ -187,7 +381,7 @@ fn amd_topology_patches_apply_after_the_static_ones() {
 fn amfi_stub_symbols_are_functions_of_this_kernel() {
     use anathema_xboot::boot_data::AMFI_SYMS as s;
     let Some(img) = kernel_image() else { return };
-    // every function the slot-0x1e8 stub calls starts with the frame prologue (push rbp; mov rbp, rsp)
+    // every function the entitlement queries call starts with the frame prologue (push rbp; mov rbp, rsp)
     for (name, va) in [
         ("kalloc_data", s.kalloc_data),
         ("kfree_data", s.kfree_data),
@@ -202,4 +396,44 @@ fn amfi_stub_symbols_are_functions_of_this_kernel() {
     // OSDictionary::gMetaClass is built by a static constructor at boot (zeros in the image): only check it lies in
     // the kernel, the address itself is from the KDK symbol table
     assert!(((s.osdict_metaclass - KBASE) as usize) < img.len());
+}
+
+/// The AMFI stand-in and AnathemaAMFI's MAC policy fill interface slots by offset, so the offsets must be the ones
+/// the kernel loads: a slot that moved would answer for another function.
+#[test]
+fn interface_slots_are_the_offsets_the_kernel_calls() {
+    let mut page = vec![0u8; 0x1000];
+    anathema_xboot::boot_data::write_amfi_standin(&mut page, 0, Some(&anathema_xboot::boot_data::AMFI_SYMS));
+    let filled: Vec<u32> = (0..256u32).filter(|&i| rd64(&page, i as usize * 8) != 0x800).map(|i| i * 8).collect();
+    assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
+    let policy = format!("{}/../../tools/m27/kext/AnathemaAMFI/policy.c", env!("CARGO_MANIFEST_DIR"));
+    let policy = std::fs::read_to_string(&policy).unwrap_or_else(|e| panic!("cannot read {policy}: {e}"));
+    assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"));
+
+    let Some(path) = env_path("ANATHEMA_KERNEL") else {
+        eprintln!("ANATHEMA_KERNEL not set, skipping");
+        return;
+    };
+    let k = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+    let img = kernel_image().unwrap();
+    // (function, offset, instruction up to the slot's disp32, slot): call [reg + slot], or mov rax, [rax + slot]
+    let sites: [(&str, u64, &[u8], u32); 7] = [
+        ("_ubc_cs_blob_add", 0x712, &[0xff, 0x90], 0x1a8),
+        ("_IOTaskHasEntitlement", 0x48, &[0xff, 0x91], 0x1c8),
+        ("_IOCurrentTaskHasEntitlement", 0x42, &[0xff, 0x91], 0x1c8),
+        ("_IOTaskHasStringEntitlement", 0x56, &[0xff, 0x91], 0x1d8),
+        ("__ZN12IOUserClient21copyClientEntitlementEP4taskPKc", 0x52, &[0xff, 0x91], 0x1e8),
+        ("___mac_syscall", 0x301, &[0x48, 0x8b, 0x80], 0x3a8),
+        ("___mac_syscall", 0x523, &[0x48, 0x8b, 0x80], 0x3a8),
+    ];
+    let names: Vec<&str> = sites.iter().map(|s| s.0).collect();
+    for ((name, off, op, slot), sym) in sites.into_iter().zip(find_symbols(&k, &names)) {
+        let pa = (sym.unwrap_or_else(|| panic!("no symbol {name}")) + off - KBASE) as usize;
+        let want = [op, &slot.to_le_bytes()].concat();
+        assert_eq!(&img[pa..pa + want.len()], &want[..], "{name}+{off:#x}");
+    }
+    // the boolean query's convention: (proc, key) in rdi, rsi and 0 means "has it" (test eax, eax; sete r14b)
+    let has = (find_symbols(&k, &["_IOTaskHasEntitlement"])[0].unwrap() + 0x42 - KBASE) as usize;
+    assert_eq!(&img[has..has + 6], &[0x48, 0x89, 0xc7, 0x48, 0x89, 0xde]);
+    assert_eq!(&img[has + 12..has + 21], &[0x45, 0x31, 0xf6, 0x85, 0xc0, 0x41, 0x0f, 0x94, 0xc6]);
 }

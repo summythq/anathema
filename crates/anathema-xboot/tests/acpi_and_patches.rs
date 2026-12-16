@@ -8,7 +8,7 @@ use anathema_xboot::patches::{
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
-    WORK_INTERVAL_PATCHES,
+    vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -115,6 +115,7 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
         ("KEXTD_BUSY_PATCHES", KEXTD_BUSY_PATCHES),
         ("WORK_INTERVAL_PATCHES", WORK_INTERVAL_PATCHES),
         ("CSR_INTERNAL_PATCHES", CSR_INTERNAL_PATCHES),
+        ("VM_LOCK_PANIC_PATCHES", VM_LOCK_PANIC_PATCHES),
     ] {
         assert!(!table.is_empty(), "{name} should not be empty");
         let mut ranges: Vec<(u64, u64, &str)> = Vec::new();
@@ -178,6 +179,55 @@ fn applies_skips_and_bounds_checks_patches() {
         apply_patch_in_buf(&mut buf[..0x12], KBASE, &p),
         PatchOutcome::OutOfBounds
     );
+}
+
+#[test]
+fn vm_lock_panic_timeout_is_the_kernels_own_vm_value() {
+    let [p] = VM_LOCK_PANIC_PATCHES else { panic!("one patch") };
+    assert_eq!(p.va, KBASE + LOCK_PANIC_TIMEOUT_PA);
+    // xnu's x86 default (osfmk/i386/locks_i386.c), and what ml_init_lock_timeout makes of it under a hypervisor
+    // with the default vti of 6: 64 times as long, about 4.5 s at 3.6 GHz instead of 70 ms
+    assert_eq!(LOCK_PANIC_TIMEOUT, 251_658_240);
+    assert_eq!(VM_TIMEOUT_SHIFT, 6);
+    assert_eq!(u64::from_le_bytes(p.expect.try_into().unwrap()), 0xf00_0000);
+    assert_eq!(u64::from_le_bytes(p.replace.try_into().unwrap()), 0x3_c000_0000);
+
+    // the data word as the kernel file has it, between two neighbours that must not change
+    let mut buf = [0x11u8; 24];
+    buf[8..16].copy_from_slice(&0xf00_0000u64.to_le_bytes());
+    assert_eq!(apply_patch_in_buf(&mut buf, p.va - 8, p), PatchOutcome::Applied);
+    assert_eq!(u64::from_le_bytes(buf[8..16].try_into().unwrap()), 0xf00_0000 << 6);
+    assert_eq!((&buf[..8], &buf[16..]), (&[0x11u8; 8][..], &[0x11u8; 8][..]));
+
+    // fails closed: any other value (another kernel, or one the kernel scaled itself) is left alone
+    for other in [0u64, 0xf00_0001, 0x1e00_0000, 0x3c_0000_0000] {
+        let mut word = other.to_le_bytes();
+        assert_eq!(apply_patch_in_buf(&mut word, p.va, p), PatchOutcome::SkippedBytesDiffer, "{other:#x}");
+        assert_eq!(u64::from_le_bytes(word), other);
+    }
+}
+
+#[test]
+fn lock_panic_timeout_patch_only_under_a_hypervisor() {
+    let at_site = |l: &[Patch]| l.iter().any(|p| p.va == KBASE + LOCK_PANIC_TIMEOUT_PA);
+    // real hardware: nothing from the vm list, so the kernel keeps its bare-metal value
+    assert!(vm_patches(false).is_empty());
+    assert!(!at_site(vm_patches(false)));
+    let mut word = LOCK_PANIC_TIMEOUT.to_le_bytes();
+    for p in vm_patches(false) {
+        apply_patch_in_buf(&mut word, KBASE + LOCK_PANIC_TIMEOUT_PA, p);
+    }
+    assert_eq!(u64::from_le_bytes(word), LOCK_PANIC_TIMEOUT);
+    // under a hypervisor: the lock_panic_timeout patch, and it scales the word
+    assert!(at_site(vm_patches(true)));
+    // a const has no fixed address, so compare what the list holds
+    let on: Vec<_> = vm_patches(true).iter().map(|p| (p.va, p.expect, p.replace)).collect();
+    let want: Vec<_> = VM_LOCK_PANIC_PATCHES.iter().map(|p| (p.va, p.expect, p.replace)).collect();
+    assert_eq!(on, want);
+    for p in vm_patches(true) {
+        assert_eq!(apply_patch_in_buf(&mut word, KBASE + LOCK_PANIC_TIMEOUT_PA, p), PatchOutcome::Applied);
+    }
+    assert_eq!(u64::from_le_bytes(word), LOCK_PANIC_TIMEOUT << 6);
 }
 
 #[test]
@@ -397,10 +447,10 @@ fn kputc_cave_and_site_point_where_they_should() {
     assert_eq!(&cave[18..22], &[0xea, 0x7d, 0x43, 0x02]);
     assert_eq!(&cave[32..36], &[0xe4, 0x2d, 0x3b, 0x02]);
     assert_eq!(&cave[39..43], &[0x65, 0xf7, 0x40, 0x00]);
-    let site = kputc_site_patch(0xab_fbeb, 0xc4_d200);
-    assert_eq!(site, [0x48, 0x8d, 0x15, 0x0e, 0xd6, 0x18, 0x00]);
-    assert_eq!(rel(&site, 3, 0xab_fbeb), 0xc4_d200);
+    let site = kputc_site_patch(0xab_fabb, 0xc4_d200);
+    assert_eq!(site, [0x48, 0x8d, 0x15, 0x3e, 0xd7, 0x18, 0x00]);
+    assert_eq!(rel(&site, 3, 0xab_fabb), 0xc4_d200);
     // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
-    assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fbeb, 0xc4_d200, 0x105_c990));
+    assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fabb, 0xc4_d200, 0x105_c990));
     assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
 }

@@ -13,6 +13,10 @@ N="$MP/private/var/db/dslocal/nodes/Default"
 LD=$MP/System/Library/LaunchDaemons; LA=$MP/System/Library/LaunchAgents
 CS=$MP/System/Library/CoreServices
 say() { echo "$*"; }
+# Autologin is for TEST builds only: shipped builds stop at the login window. On when 50-payload.sh left creds/autologin
+# (M27_AUTOLOGIN=1 there) or M27_AUTOLOGIN=1 is in the environment of a hand run.
+AUTOLOGIN=0
+{ [ "${M27_AUTOLOGIN:-0}" = 1 ] || [ -e "$W/creds/autologin" ]; } && AUTOLOGIN=1
 inst() { # src dst mode owner: install a file over the existing one
 	/bin/mkdir -p "$(/usr/bin/dirname "$2")" && /bin/cp "$1" "$2.m27new" && /bin/chmod $3 "$2.m27new" && \
 		/usr/sbin/chown $4 "$2.m27new" && /bin/mv -f "$2.m27new" "$2" && say "installed ${2#$MP/}"
@@ -54,6 +58,7 @@ if [ -f "$G" ]; then
 fi
 /usr/sbin/chown -R root:wheel "$N" && /bin/chmod -R go-rwx "$N"
 
+say "autologin: $([ $AUTOLOGIN = 1 ] && echo on || echo off)"
 say "== inst.sh: the login user ($U, uid 501, admin)"
 DS="/usr/bin/dscl -f $N localonly"; DU=/Local/Target/Users/$U
 $DS -create $DU 2>&1
@@ -64,7 +69,15 @@ $DS -create $DU RealName "$U"
 $DS -create $DU NFSHomeDirectory /Users/$U
 $DS -append /Local/Target/Groups/admin GroupMembership $U 2>&1
 /bin/mkdir -p $UH && /usr/sbin/chown 501:20 $UH
-/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
+if [ $AUTOLOGIN = 1 ]; then
+	/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
+else
+	# nothing logs the user in: no stale value or kcpassword survives either
+	for k in autoLoginUser autoLoginUserScreenLocked; do
+		/usr/bin/defaults delete $MP/Library/Preferences/com.apple.loginwindow $k 2>/dev/null && say "removed a stale $k"
+	done
+	[ -e $MP/private/etc/kcpassword ] && /bin/rm -f $MP/private/etc/kcpassword && say "removed a stale kcpassword"
+fi
 
 fix37() { # password (generated, SALTED-SHA512-PBKDF2 ShadowHashData) + admin group membership
 	P="$N/users/$U.plist"; G="$N/groups/admin.plist"
@@ -87,16 +100,29 @@ say "== fix2: daemon crashes are logged, not kernel panics"
 n=0; for p in $LD/*.plist; do /usr/bin/grep -q _PanicOnCrash "$p" && /usr/bin/plutil -remove _PanicOnCrash "$p" && n=$((n + 1)); done
 say "removed _PanicOnCrash from $n plists"
 
-say "== fix5/fix68: daemons that crash in QEMU and the crash reporters"
-for j in com.apple.AirPlayXPCHelper com.apple.ReportCrash.Root com.apple.analyticsd com.apple.audioanalyticsd \
-	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd com.apple.mobileassetd com.apple.osanalytics.osanalyticshelper \
+say "== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on, as in m27_apply.rs)"
+for j in com.apple.AirPlayXPCHelper com.apple.analyticsd com.apple.audioanalyticsd \
+	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd com.apple.mobileassetd \
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
-for f in $LA/com.apple.ReportCrash*.plist; do off "$f"; done
+
+# m27_apply.rs system_fixes: what makes the desktop work without hand fixes
+H=$MP/System/Library/Audio/Plug-Ins/HAL/MacAudio.driver
+[ -d "$H" ] && { say "== MacAudio.driver aside (coreaudiod dies with it)"; /bin/rm -rf "$H.disabled-by-anathema"; /bin/mv "$H" "$H.disabled-by-anathema"; }
+if [ $AUTOLOGIN = 1 ]; then
+	say "== no lock screen at auto-login"
+	/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked -bool false
+fi
+say "== boot-time fixes (anathema-bootfix)"
+inst $W/anathema-bootfix.sh $MP/usr/local/sbin/anathema-bootfix 755 0:0
+inst $W/com.anathema.bootfix.plist $MP/Library/LaunchDaemons/com.anathema.bootfix.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
 # with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
 # KeepAlive would relaunch it, so take it out. Costs the power and energy history in Settings.
 off $LD/com.apple.PerfPowerServices.plist
+say "== no Apple silicon hardware: its daemons"
+# 27 runs only on Apple silicon Macs; on a PC these crash, crash-loop or exit (see m27_apply.rs AS_HW_DAEMONS)
+for j in centaurid corerepaird iomfb_bics_daemon iomfb_fdr_loader appleh13camerad peakpowermanagerd; do off $LD/com.apple.$j.plist; done
 
 say "== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)"
 for d in $LD $LA; do for f in $d/com.apple.mediaremoted*.plist $d/com.apple.mediaremoteagent*.plist; do off "$f"; done; done
@@ -125,9 +151,11 @@ say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist
 
 
-say "== fix89: autologin"
-/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
-inst $W/creds/kcpassword $MP/private/etc/kcpassword 600 root:wheel
+if [ $AUTOLOGIN = 1 ]; then
+	say "== fix89: autologin (test build)"
+	/usr/bin/defaults write $MP/Library/Preferences/com.apple.loginwindow autoLoginUser $U
+	inst $W/creds/kcpassword $MP/private/etc/kcpassword 600 root:wheel
+fi
 
 say "== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return (3 of 37 off)"
 /bin/mkdir -p $CS/UAUPlugins.off
@@ -324,7 +352,9 @@ say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \
 	System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow; do /bin/ls -lan "$MP/$f" 2>&1; done
-/usr/bin/od -A d -t x1 -j 133792766 -N 2 $MP/System/Library/dyld/dyld_shared_cache_x86_64 | /usr/bin/head -1
+# gen_cache.py's fix273y site: the patched caches are the ones that landed. The offset is build specific, as there.
+B=$(echo $(/usr/bin/od -A n -t x1 -j 133768190 -N 2 $MP/System/Library/dyld/dyld_shared_cache_x86_64))
+[ "$B" = "eb 10" ] || { say "FAIL: dyld cache bytes at 133768190 are '$B', not fix273y's 'eb 10'"; exit 1; }
 /usr/bin/plutil -p $MP/Library/Preferences/com.apple.loginwindow.plist 2>&1 | /usr/bin/grep -v -i password
 /usr/bin/sed -n '/ProductBuildVersion/,+1p;/ProductVersion/,+1p' $MP/System/Library/CoreServices/SystemVersion.plist
 /bin/sync

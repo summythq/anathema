@@ -50,7 +50,31 @@ typedef struct cpu {
     u64 stack_lo, stack_hi;
     u64 depth;
     u64 nzcv; /* flags across unit boundaries: N<<3 | Z<<2 | C<<1 | V */
+    /* exceptions (aot_eh.c): the x86 -> arm entries that are active on this thread, innermost first */
+    struct erec *erec;
 } cpu_t;
+
+/* A lifted frame does not unwind natively: after every call it looks at CEXC(c) and, if an exception (an
+ * _Unwind_Exception) is parked there, lets aot_eh_unwind land on the call site's landing pad or pop the arm
+ * frame. The word sits just before the cpu_t (aot_cpu allocates CPU_PRE bytes in front): the check is in
+ * the code after every call, and at -8 it is three bytes shorter than a field past the registers. */
+#define CPU_PRE 64
+#define CEXC(c) (((u64 *)(c))[-1])
+#define EXC __builtin_expect(CEXC(c) != 0, 0)
+/* key: the call's address - image base (or its unwind range's start), bit 0 set when the site has no
+ * landing pad. Returns 1 to land (x0, x1 = exception, selector; CEXC clear), 0 after popping the frame. */
+int aot_eh_unwind(cpu_t *c, u64 key);
+void aot_eh_init(void);
+
+/* One per active x86 -> arm entry, in aot_enter_c's frame. Lifted code below it called out with the callee-
+ * saved registers that the entry then saved: an unwind through that outer call starts from them. */
+typedef struct erec {
+    struct erec *prev;
+    u64 efp;       /* 8: rbp of the aot_enter frame (the unwind rule of aot_xcall reads it: aot_eh.c) */
+    const u64 *x;  /* x19..x30 */
+    const u64 *d;  /* d8..d15 */
+    u64 sp;
+} erec;
 
 #define FSAVE (c->nzcv = (N << 3) | (Z << 2) | (C << 1) | V)
 #define FLOAD do { u64 _f = c->nzcv; N = (_f >> 3) & 1; Z = (_f >> 2) & 1; C = (_f >> 1) & 1; V = _f & 1; } while (0)
@@ -162,14 +186,17 @@ typedef struct xframe {
     u64 target;      /* 80 */
     u64 nstack;      /* 88 */
     u64 *stack;      /* 96 */
-    u64 pad0;        /* 104 */
+    erec *erec;      /* 104: c->erec, the entry this call was made under */
     v128 xmm[8];     /* 112 */
     u64 orax, ordx, orcx, or8; /* 240 */
-    u64 or12, or13, or14, pad1; /* 272 */
+    u64 or12, or13, or14; /* 272 */
+    u64 exc;         /* 296: set when the call ended in an exception instead of returning; the o* fields
+                      * are then not written. The caller parks it in CEXC(c) and returns */
     v128 oxmm[4];    /* 304 */
 } xframe;
 void aot_xcall(xframe *f);
 void aot_call_generic(cpu_t *c, u64 target);
+int aot_is_entry(u64 target);
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 
 /* incoming frame built by aot_enter (offsets used by aot_x86.s) */
@@ -185,6 +212,10 @@ typedef struct eframe {
     u64 orax, ordx, orcx, or8; /* 240 */
     u64 or12, or13, or14, pad1; /* 272 */
     v128 oxmm[4];    /* 304 */
+    u64 rbx, r15;    /* 368: the caller's, with r12..r14 above every callee-saved register an unwind out of
+                      * lifted code has to give back (aot_eh.c) */
+    u64 exc;         /* 384: an exception left the lifted code: aot_enter resumes its unwind */
+    u64 pad2;
 } eframe;
 
 cpu_t *aot_cpu(void);

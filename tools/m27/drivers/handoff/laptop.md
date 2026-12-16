@@ -10,11 +10,16 @@ Audit and design notes: `tools/m27/drivers/PLATFORM.md`.
 - `M27_LAPTOP=1 tools/m27/r273/pipeline/70-stick.sh` builds a stick; the kexts link with only the 3 usual AMFI
   unresolved symbols.
 
+## Booted (2026-12-15, QEMU only)
+
+Battery, AC, lid, panel backlight, PS/2 and the I2C touchpad work on QEMU models, on the platform driver every stick uses
+now (`AnathemaACPIPlatform`). What was seen, what does not work and the boot-args are in `PLATFORM.md` under "ACPI
+events", "Backlight" and "Testing".
+
 ## Built but untested (never booted)
 
 - AMD: real core, thread and cache counts, `x86_validate_topology` skipped (`\anathema\xamdflat` = old behaviour).
-- `AnathemaPS2` (keyboard, mouse/touchpad), `AnathemaPlatform` (EC, battery, AC, lid, `_BCM` backlight),
-  `AnathemaI2CHID` (no QEMU model exists for it).
+- `AnathemaEC` (embedded controller) in `AnathemaPlatform`.
 
 ## Next steps
 
@@ -27,16 +32,14 @@ Audit and design notes: `tools/m27/drivers/PLATFORM.md`.
      `./lapvm.sh amd EPYC-Genoa 8,sockets=1,cores=4,threads=2 600`. Expect `4 cores, 8 threads` on screen and a
      desktop; check `sysctl hw.physicalcpu hw.logicalcpu` if a shell is reachable.
 2. One real Ryzen boot, then drop `cpus=1` from the pipeline's `xargs.txt`.
-3. Add the three kexts to `anathema-setup` and the portable stick script (only `70-stick.sh` has them).
+3. Add the three kexts to `anathema-setup` (both stick scripts have them, `M27_LAPTOP=1`).
 4. Merging: the Ethernet, audio and graphics branches also edit `70-stick.sh`.
 
 ## Open bugs and risks
 
-No bugs observed, because nothing has run. Unproven assumptions most likely to break:
+Unproven assumptions most likely to break:
 
-- `registerAddressSpaceHandler` is called directly on the ACPI nub; read from Apple's ACPI kext disassembly only.
-- The I2C driver polls input without the GPIO interrupt; some touchpads may repeat or stall reports.
-- ACPI-matched drivers assume `AppleACPIPlatform` publishes nubs for these devices (including I2C children).
+- A touchpad with a GPIO interrupt is polled; some may repeat or stall reports.
 - AMD Zen 4c/5c mobile parts fall back to one cache per package.
 - Not done: sleep, brightness slider, EC hot-key events, AMD power management, Haswell/Broadwell ACPI I2C.
 

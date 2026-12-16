@@ -66,6 +66,20 @@ def check(exe):
         disk = root / "test stick.img"
         image(disk, False)
 
+        early = root / "journal"
+        early.mkdir()
+        (early / "early0.log").mkdir()
+        with (early / "early1.log").open("wb") as f:
+            f.truncate(4 * MIB + 1)
+        journal = [exe, "recover-early", early]
+        assert subprocess.run(journal, capture_output=True).returncode
+        save = b"xboot early v1 save 9\nreading kernel\n"
+        save += f"crc32 {zlib.crc32(save):08x}\n".encode()
+        (early / "early2.log").write_bytes(save)
+        recovered = subprocess.run(journal, capture_output=True, check=True)
+        assert recovered.stdout == save
+        assert b"early0.log" in recovered.stderr and b"early1.log" in recovered.stderr
+
         def export(folder, expected=None):
             dest = root / folder
             result = subprocess.run([exe, "export-disk", disk, dest], capture_output=True, timeout=20)
@@ -100,7 +114,43 @@ def check(exe):
         assert subprocess.run([exe, "export-disk", disk, existing], capture_output=True).returncode
         assert (existing / "boot.log").read_bytes() == b"keep" and digest() == before
 
+        # A corrupt header can be recovered using only the last sector. If the
+        # primary header survives, a backup from a different disk must fail.
+        n = disk.stat().st_size // 512
         with disk.open("r+b") as f:
+            f.seek(512)
+            primary = f.read(512)
+            table = f.read(16384)
+            f.seek(-512, 2)
+            backup = f.read(512)
+            put(f, 512, b"broken")
+        damaged_hash = digest()
+        assert b"backup GPT" in export("backup", {**logs, "bootlog.txt": b"good"})
+        assert digest() == damaged_hash
+        with disk.open("r+b") as f:
+            put(f, 512, primary)
+            put(f, 1024, b"broken")
+            put(f, (n-1)*512, gpt.header(n-1, 1, 34, n-34, uuid.uuid4(), n-33, zlib.crc32(table)))
+        export("foreign backup")
+        with disk.open("r+b") as f:
+            put(f, 512, b"broken")
+            put(f, (n-1)*512, gpt.header(n-1, 1, 34, n-32, uuid.uuid4(), n-33, zlib.crc32(table)))
+        export("backup metadata overlap")
+        with disk.open("r+b") as f:
+            put(f, 512, primary)
+            put(f, 1024, table)
+            put(f, (n-1)*512, backup)
+        assert digest() == before
+
+        # A bad marker in the other slot must not hide a verified snapshot.
+        with disk.open("r+b") as f:
+            put(f, START + 32 * MIB, b"bad marker")
+        before = digest()
+        assert b"slot 2" in export("one slot", {**logs, "bootlog.txt": b"good"})
+        assert subprocess.check_output([exe, "recover-disk", disk]) == b"good"
+        assert digest() == before
+        with disk.open("r+b") as f:
+            put(f, START + 32 * MIB, b"ANATHEMA-BOOTLOG-V1")
             put(f, START, b"bad marker")
         assert b"Skipping userspace" in export("only EFI", logs)
         with disk.open("r+b") as f:
@@ -117,8 +167,6 @@ def check(exe):
         with disk.open("rb") as f:
             f.seek(1024)
             table = bytearray(f.read(16384))
-        n = disk.stat().st_size // 512
-
         def set_table():
             with disk.open("r+b") as f:
                 put(f, 512, gpt.header(1, n-1, 34, n-34, uuid.uuid4(), 2, zlib.crc32(table)))

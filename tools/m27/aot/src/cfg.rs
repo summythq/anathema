@@ -39,6 +39,8 @@ pub struct Program {
     /// data inside code sections (jump tables, data-in-code): read at run time, so the
     /// linker must not reuse those bytes as trampoline slots
     pub data: Vec<(u64, u64)>,
+    /// the binary's exception tables: call sites and their landing pads
+    pub eh: crate::eh::EhInfo,
 }
 
 fn is_code_sect(flags: u32) -> bool {
@@ -89,6 +91,7 @@ impl Program {
             resolved: HashMap::new(),
             tiny: vec![],
             data: dic.iter().map(|&(a, l)| (a, a + l)).collect(),
+            eh: crate::eh::EhInfo::parse(m),
         };
         // Function starts.
         let mut starts: BTreeSet<u64> = BTreeSet::new();
@@ -239,6 +242,15 @@ impl Program {
                 unions.push((ri, ri + 1));
             }
         }
+        // A landing pad is entered from its call site by a goto (see lift.rs eh_check), and nothing else
+        // may branch to it: keep both in one unit.
+        for (&site, &(_, pad)) in &self.eh.sites {
+            if let (Some(a), Some(b)) = (range_of(site), range_of(pad)) {
+                if a != b && self.insns.contains_key(&pad) {
+                    unions.push((a, b));
+                }
+            }
+        }
         for (a, b) in unions {
             let ra = find(&mut parent, a);
             let rb = find(&mut parent, b);
@@ -275,9 +287,16 @@ impl Program {
             }
             self.units.push(Unit { id, addrs, entries, labels: BTreeSet::new() });
         }
-        // labels: branch targets inside the unit, entries, table targets
+        // labels: branch targets inside the unit, entries, table targets, landing pads
+        let mut pads: HashMap<usize, Vec<u64>> = HashMap::new();
+        for &p in &self.eh.pads {
+            if let Some(&u) = self.unit_of.get(&p) {
+                pads.entry(u).or_default().push(p);
+            }
+        }
         for u in 0..self.units.len() {
             let mut labels: BTreeSet<u64> = self.units[u].entries.iter().copied().collect();
+            labels.extend(pads.remove(&u).unwrap_or_default());
             for &a in &self.units[u].addrs {
                 let (_, ins) = &self.insns[&a];
                 if let Insn::B { off } | Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } = *ins {
@@ -325,14 +344,48 @@ impl Program {
         }
         for &s in &starts {
             let e = self.range_end(s);
+            // At a join a register keeps its value if the write that gave it (D) reaches the join on every path: no path
+            // from the start or from another write of the register gets there without passing D. A table base loaded
+            // before a loop and used in it (Maccy's Sauce: `adrp/add x19, table` before the loop, `ldrb w9, [x19, x23];
+            // adr; add; br` inside) stays known; registers the epilogue restores are written again later, so "last
+            // write in the function" is not enough.
+            let mut wrote: [Vec<u64>; 33] = std::array::from_fn(|_| vec![]);
+            let mut defs = vec![];
+            for (&a, (_, ins)) in self.insns.range(s..e) {
+                defs.clear();
+                defs_of(ins, &mut defs);
+                for &d in &defs {
+                    wrote[d as usize].push(a);
+                }
+            }
+            let mut lastdef: [Option<u64>; 33] = [None; 33];
+            let mut bad: HashMap<(usize, u64), std::collections::HashSet<u64>> = HashMap::new();
             let mut r = [V::Unk; 33];
             let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
             let mut prev: Option<(u64, bool)> = None; // previous instruction: address, falls through
             for (&a, (_, ins)) in self.insns.range(s..e) {
                 if joins.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
-                    r = [V::Unk; 33];
+                    for k in 0..33 {
+                        let keep = r[k] != V::Unk
+                            && lastdef[k].map_or(false, |d| {
+                                let set = bad.entry((k, d)).or_insert_with(|| {
+                                    let mut seeds = vec![s];
+                                    seeds.extend(wrote[k].iter().filter(|&&w| w != d).map(|&w| w + 4));
+                                    self.reach_avoiding(&seeds, s, e, d)
+                                });
+                                !set.contains(&a)
+                            });
+                        if !keep {
+                            r[k] = V::Unk;
+                        }
+                    }
                 }
                 prev = Some((a, !matches!(ins, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret)));
+                defs.clear();
+                defs_of(ins, &mut defs);
+                for &d in &defs {
+                    lastdef[d as usize] = Some(a);
+                }
                 let mut set = |r: &mut [V; 33], n: u8, v: V| {
                     if n != ZR {
                         r[n as usize] = v
@@ -361,6 +414,14 @@ impl Program {
                                     _ => V::Unk,
                                 }
                             }
+                            _ => V::Unk,
+                        };
+                        set(&mut r, rt, v)
+                    }
+                    // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
+                    Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
+                        let v = match m.fixups.get(&((a as i64 + off) as u64)) {
+                            Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
                             _ => V::Unk,
                         };
                         set(&mut r, rt, v)
@@ -434,6 +495,29 @@ impl Program {
         self.data.sort();
     }
 
+    /// The instructions of [s, e) reachable from `from` without passing w (all of them if an indirect jump is reachable).
+    fn reach_avoiding(&self, from: &[u64], s: u64, e: u64, w: u64) -> std::collections::HashSet<u64> {
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = from.to_vec();
+        while let Some(a) = todo.pop() {
+            if a == w || a < s || a >= e || !seen.insert(a) {
+                continue;
+            }
+            let Some((_, ins)) = self.insns.get(&a) else { continue };
+            match *ins {
+                Insn::B { off } => todo.push((a as i64 + off) as u64),
+                Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => {
+                    todo.push((a as i64 + off) as u64);
+                    todo.push(a + 4);
+                }
+                Insn::Br { .. } => return self.insns.range(s..e).map(|(&a, _)| a).collect(),
+                Insn::Ret { .. } | Insn::Eret => {}
+                _ => todo.push(a + 4),
+            }
+        }
+        seen
+    }
+
     fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64) -> Vec<u64> {
         let sect = match m.sect_at(tab) {
             Some(s) => s.clone(),
@@ -483,7 +567,116 @@ impl Program {
     }
 }
 
+/// True if an import of this name may be a Swift async (swifttailcc) function or an async runtime entry point. An
+/// async function ends by jumping to one of those, never to anything else.
+fn async_import(name: &str) -> bool {
+    let n = name.trim_start_matches('_');
+    ["swift_task_", "swift_asyncLet_", "swift_continuation_", "swift_taskGroup_", "swift_job_", "swift_distributed"]
+        .iter()
+        .any(|p| n.starts_with(p))
+        || n.to_ascii_lowercase().contains("async")
+        // `Ya` is the async function type in Swift manglings; an identifier that happens to contain it only costs
+        // the function its classification
+        || ((n.starts_with("$s") || n.starts_with("$S")) && n.contains("Ya"))
+}
+
+impl Program {
+    /// The import a branch to `t` reaches when `t` is a stub (`adrp; ldr; br`).
+    pub fn stub_import(&self, t: u64) -> Option<usize> {
+        (0..4).map(|k| t + 4 * k).find_map(|a| match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
+            (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
+            _ => None,
+        })
+    }
+
+    /// True if the function at `entry` is certainly not a Swift async function: some way out of it is a `ret` or a
+    /// tail call to an import that is not async, and nothing reached marks it async.
+    ///
+    /// x86 code enters lifted functions through aot_enter, which has to return the way the caller expects. A
+    /// swifttailcc (async) callee on x86_64 pops 8 bytes and its caller re-reserves them with `sub rsp, 8` right after
+    /// the call, so aot_enter answers a call followed by those bytes with `ret 8`. An ordinary call can be followed
+    /// by the same bytes (padding for the next call's stack arguments): SwiftUI's confirmationDialog(..., message:)
+    /// calls its message closure that way, the `ret 8` shifted its stack by a word, and it faulted in
+    /// swift_getGenericMetadata. Async functions never `ret` (they end by jumping to a continuation, an async callee
+    /// or swift_task_switch), so a function that does is answered with a plain `ret`.
+    ///
+    /// Marks of an async function: the prologue that sets bit 60 of x29 (the extended frame of an async frame), a
+    /// tail call to an async import, and x22 (the async context) used as an address before anything is written to
+    /// it. An async function can also end in a tail call to a function that does not return (swift_unexpectedError
+    /// after a failed `try!`), which is why the last one matters.
+    pub fn returns_plainly(&self, imports: &[crate::macho::Import], entry: u64) -> bool {
+        use crate::decode::{ExcKind, LogOp};
+        // (address, x22 written on the way here)
+        let mut todo = vec![(entry, false)];
+        let mut seen = BTreeSet::new();
+        let mut plain = false;
+        while let Some((a, w22)) = todo.pop() {
+            if !seen.insert((a, w22)) {
+                continue;
+            }
+            if seen.len() > 4096 {
+                return false;
+            }
+            let Some((_, ins)) = self.insns.get(&a) else { continue };
+            let base = match *ins {
+                Insn::Ld { rn, .. } | Insn::St { rn, .. } | Insn::Ldp { rn, .. } | Insn::Stp { rn, .. } => Some(rn),
+                Insn::VLd { rn, .. } | Insn::VSt { rn, .. } | Insn::VLdp { rn, .. } | Insn::VStp { rn, .. } => Some(rn),
+                Insn::Ldex { rn, .. } | Insn::Stex { rn, .. } | Insn::Ldar { rn, .. } | Insn::Atomic { rn, .. } | Insn::Cas { rn, .. } => Some(rn),
+                _ => None,
+            };
+            if base == Some(22) && !w22 {
+                return false;
+            }
+            let mut w = vec![];
+            writes(ins, &mut w);
+            let w22 = w22 || w.contains(&22);
+            // the next instruction, unless it starts another function (after a call that does not return)
+            let next = a + 4;
+            let fall = |todo: &mut Vec<(u64, bool)>| {
+                if !self.starts.contains(&next) {
+                    todo.push((next, w22));
+                }
+            };
+            match *ins {
+                Insn::LogImm { sf: true, op: LogOp::Orr, rd: 29, rn: 29, imm } if imm == 1 << 60 => return false,
+                Insn::Ret { .. } => plain = true,
+                Insn::B { off } => {
+                    let t = (a as i64 + off) as u64;
+                    match self.stub_import(t) {
+                        Some(i) if async_import(&imports[i].name) => return false,
+                        Some(_) => plain = true,
+                        None => todo.push((t, w22)),
+                    }
+                }
+                Insn::Br { .. } => match self.resolved.get(&a) {
+                    Some(Resolved::Import(i)) if async_import(&imports[*i].name) => return false,
+                    Some(Resolved::Import(_)) => plain = true,
+                    Some(Resolved::Table(ts)) => todo.extend(ts.iter().map(|&t| (t, w22))),
+                    None => {}
+                },
+                Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => {
+                    todo.push(((a as i64 + off) as u64, w22));
+                    fall(&mut todo);
+                }
+                Insn::Exc { kind: ExcKind::Brk | ExcKind::Hlt | ExcKind::Udf, .. } | Insn::Eret | Insn::Unsup(_) => {}
+                _ => fall(&mut todo),
+            }
+        }
+        plain
+    }
+}
+
 /// General registers an instruction writes (approximate; used only to kill tracked values).
+/// The general registers an instruction may change, calls and system calls included (x0..x18 and x30).
+fn defs_of(ins: &Insn, out: &mut Vec<u8>) {
+    writes(ins, out);
+    if matches!(ins, Insn::Bl { .. } | Insn::Blr { .. } | Insn::Exc { .. }) {
+        out.extend(0..19u8);
+        out.push(30);
+    }
+    out.retain(|&d| d != ZR);
+}
+
 pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
     use Insn::*;
     match *ins {
@@ -541,7 +734,7 @@ pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::macho::{Sect, Seg};
 
@@ -563,7 +756,7 @@ mod tests {
     }
 
     /// One function at 0x100000100 (`code`) and a GOT slot at 0x100004010 bound to import 0.
-    fn image(code: &[u32]) -> Macho {
+    pub(crate) fn image(code: &[u32]) -> Macho {
         let mut data = vec![0u8; 0x8000];
         for (i, w) in code.iter().enumerate() {
             data[0x100 + 4 * i..0x104 + 4 * i].copy_from_slice(&w.to_le_bytes());
@@ -610,6 +803,7 @@ mod tests {
             indirect: vec![],
             undef_names: vec![],
             exports_trie: None,
+            encrypted: false,
             base: 0x1_0000_0000,
         }
     }
@@ -646,6 +840,89 @@ mod tests {
         //   0: cbz x0, 4   1: adrp  2: ldr  3: b 5   4: blr x8   5: ret
         let code = [cbz_x0(4), ADRP_X8_GOT, LDR_X8_SLOT, b(2), BLR_X8, RET];
         assert_eq!(resolved(&code), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn jump_table_base_set_before_a_loop_resolves_inside_it() {
+        // Maccy's Sauce (Sequence.first(where:) over key codes): the table base is loaded once before the loop, the
+        // `br` is in the loop body, after the loop head (a branch target). It was left unresolved, and at run time its
+        // case address "is not a known function start".
+        // An early exit jumps over the load, and the epilogue writes x19 again: neither reaches the br.
+        //   0: cbz x0, 10  1: adrp x19, table page  2: add x19, x19, #0x100  3: ldrb w9, [x19, x23]  4: adr x8, 7
+        //   5: add x8, x8, x9, lsl #2  6: br x8  7: nop  8: nop  9: cbnz x0, 3  10: ldp x20, x19, [sp, #0x40]  11: ret
+        const NOP: u32 = 0xd503_201f;
+        let code = [
+            cbz_x0(10),
+            0x9000_0033,
+            0x9104_0273,
+            0x3877_6a69,
+            0x1000_0068,
+            0x8b09_0908,
+            0xd61f_0100,
+            NOP,
+            NOP,
+            cbnz_x0(-6),
+            0xa944_4ff4,
+            RET,
+        ];
+        let mut m = image(&code);
+        let table = 0x1_0000_4100u64;
+        m.data[0x4100] = 0;
+        m.data[0x4101] = 1;
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA_CONST".into(),
+            name: "__const".into(),
+            addr: table,
+            size: 2,
+            offset: 0x4100,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        let p = Program::build(&m);
+        match p.resolved.get(&(CODE + 24)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 32]),
+            other => panic!("br x8 not resolved to the table: {:?}", other.is_some()),
+        }
+    }
+
+    const BR_X8: u32 = 0xd61f_0100;
+    const ORR_X29_ASYNC: u32 = 0xb244_03bd; // orr x29, x29, #0x1000000000000000
+    const LDR_X0_X22: u32 = 0xf941_a2c0; // ldr x0, [x22, #0x340]
+    const MOV_X22_X0: u32 = 0xaa00_03f6;
+    const LDR_X1_X22: u32 = 0xf940_02c1; // ldr x1, [x22]
+    const STP_X22_X21: u32 = 0xa901_57f6; // stp x22, x21, [sp, #0x10]
+    const BR_X0: u32 = 0xd61f_0000;
+
+    /// Program::returns_plainly for one function at CODE whose GOT slot binds `import`.
+    fn plain(code: &[u32], import: &str) -> bool {
+        let mut m = image(code);
+        m.imports = vec![crate::macho::Import { name: import.into(), lib_ordinal: 1, weak: false }];
+        let p = Program::build(&m);
+        p.returns_plainly(&m.imports, CODE)
+    }
+
+    #[test]
+    fn a_function_that_returns_returns_plainly() {
+        // SwiftUI calls a ViewBuilder closure like this (`sub sp; ...; ret`) from a call followed by `sub rsp, 8`
+        assert!(plain(&[STP_X22_X21, MOV_X22_X0, LDR_X1_X22, RET], "_x"));
+        // tail call to a Swift function that is not async (Button.init)
+        assert!(plain(&[ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_$s7SwiftUI6ButtonVA2A4TextVRszrlE_6actionACyAEGAA18LocalizedStringKeyV_yyctcfC"));
+    }
+
+    #[test]
+    fn async_functions_keep_the_callee_pop() {
+        // async frame prologue
+        assert!(!plain(&[ORR_X29_ASYNC, RET], "_x"));
+        // the async context used before anything is written to x22 (a `try!` failure path ends in swift_unexpectedError)
+        assert!(!plain(&[LDR_X0_X22, ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_swift_unexpectedError"));
+        // tail call to the async runtime or to an async Swift function
+        assert!(!plain(&[ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_swift_task_switch"));
+        assert!(!plain(&[ADRP_X8_GOT, LDR_X8_SLOT, BR_X8], "_$sScTss5NeverORszABRs_rlE5yieldyyYaFZ"));
+        // nothing to go by: a jump through a register (a continuation)
+        assert!(!plain(&[BR_X0], "_x"));
     }
 
     #[test]

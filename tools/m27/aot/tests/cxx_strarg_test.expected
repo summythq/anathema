@@ -1,0 +1,6 @@
+1 1 2 -1
+2 [abc@com.example.strarg.service-1] 32
+3 [a string long enough to be on the heap@com.example.strarg.service-1] 67
+4 [com.example.strarg.service-1] 28
+5 130 2502
+6 [short-svc] [com.example.strarg.service-1]

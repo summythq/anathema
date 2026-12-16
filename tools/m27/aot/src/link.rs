@@ -234,8 +234,12 @@ pub struct LinkInput<'a> {
     pub patch: Vec<(u64, u64)>,
     /// lib ordinal for symbols the object imports that the original did not
     pub default_ord: i32,
-    /// data ranges inside code (never used as trampoline slots)
-    pub data: Vec<(u64, u64)>,
+    /// where the entries too short for that jump go
+    pub plan: crate::entries::Plan,
+    /// addresses of entries without room that lifted code computes (for the report)
+    pub nsites: usize,
+    /// `--stamp`: the contents of a `__ANATHEMA,__xlate` section in a segment of its own after __XDATA
+    pub stamp: Option<Vec<u8>>,
 }
 
 /// One LC_LAZY_LOAD_DYLIB_INFO blob: u32 offset of the dylib path (the header size), image offset of the word
@@ -593,15 +597,14 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&xdata);
     let linkedit_file = align(out.len() as u64, PAGE);
     out.resize(linkedit_file as usize, 0);
-    let linkedit_vm = align(xdata_end, PAGE);
+    let stamp_vm = align(xdata_end, PAGE);
+    let stamp_size = li.stamp.as_ref().map(|b| align(b.len() as u64, PAGE)).unwrap_or(0);
+    let linkedit_vm = stamp_vm + stamp_size;
 
     // Patch arm entries with jmp rel32 to E_ stubs.
-    // Functions of 5+ bytes get `jmp rel32` in place. The arm bytes after those 5 are never
-    // executed, so they serve as trampoline slots for 2..4-byte functions, which get a
-    // `jmp rel8` to a nearby slot holding their `jmp rel32`.
+    // Functions of 5+ bytes get `jmp rel32` in place; shorter ones a `jmp rel8` to a nearby slot holding their
+    // `jmp rel32` (entries.rs plan).
     let mut patched = 0;
-    let mut slots: std::collections::BTreeSet<u64> = Default::default();
-    let mut tiny = vec![];
     let put_jmp = |out: &mut Vec<u8>, at: u64, to: u64| -> Result<(), String> {
         let fo = m.off_of(at).ok_or("entry outside file")?;
         let rel = to as i64 - (at as i64 + 5);
@@ -609,51 +612,30 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
         out[fo + 1..fo + 5].copy_from_slice(&(rel as i32).to_le_bytes());
         Ok(())
     };
-    for &(f, size) in &li.patch {
-        let Some(&e) = sym_addr.get(&format!("_T_{f:x}")).or_else(|| sym_addr.get(&format!("_E_{f:x}"))) else { continue };
-        if size >= 5 {
-            put_jmp(&mut out, f, e)?;
-            patched += 1;
-            let mut s = f + 5;
-            while s + 5 <= f + size {
-                if !li.data.iter().any(|&(a, b)| s < b && a < s + 5) {
-                    slots.insert(s);
-                }
-                s += 5;
-            }
-        } else {
-            tiny.push((f, e, size));
-        }
+    let stub_of = |f: u64| {
+        sym_addr.get(&format!("_T_{f:x}")).or_else(|| sym_addr.get(&format!("_E_{f:x}"))).copied().ok_or_else(|| format!("no entry stub for {f:#x}"))
+    };
+    for &(f, _) in li.patch.iter().filter(|p| p.1 >= 5) {
+        put_jmp(&mut out, f, stub_of(f)?)?;
+        patched += 1;
     }
-    let mut ntiny = 0;
-    // entries with no room for any jmp (dense runs of 4-byte thunks): x86 must never
-    // land on their arm bytes, so pointers to them in data go to the E_/T_ stub instead
-    let mut unpatched: std::collections::HashMap<u64, u64> = Default::default();
-    for (f, e, size) in tiny {
-        if size < 2 {
-            unpatched.insert(f, e);
-            continue;
-        }
-        let lo = (f + 2).saturating_sub(128);
-        let hi = f + 2 + 127;
-        // nearest free slot in rel8 range
-        let below = slots.range(lo..=f).next_back().copied();
-        let above = slots.range(f..=hi.saturating_sub(4)).next().copied();
-        let Some(slot) = (match (below, above) {
-            (Some(b), Some(a)) => Some(if f - b <= a - f { b } else { a }),
-            (b, a) => b.or(a),
-        }) else {
-            unpatched.insert(f, e);
-            continue;
-        };
-        slots.remove(&slot);
-        put_jmp(&mut out, slot, e)?;
+    for &(f, slot) in &li.plan.trampolines {
+        put_jmp(&mut out, slot, stub_of(f)?)?;
         let fo = m.off_of(f).ok_or("entry outside file")?;
         out[fo] = 0xeb;
         out[fo + 1] = (slot as i64 - (f as i64 + 2)) as i8 as u8;
-        ntiny += 1;
     }
-    eprintln!("m27aot: {ntiny} small entries patched via trampolines");
+    eprintln!("m27aot: {} small entries patched via trampolines", li.plan.trampolines.len());
+    // Entries with no room for any jmp (dense runs of 4-byte thunks): x86 must never land on their arm bytes, so every
+    // pointer to them goes to the stub instead. What code computes was handled when lifting (entries.rs). The `ud2`
+    // over the arm bytes is the last resort: it makes a pointer nobody saw trap at the entry, where the runtime's
+    // SIGILL handler finds it in aot_noroom, instead of running arm bytes.
+    let mut unpatched: HashMap<u64, u64> = HashMap::new();
+    for &f in &li.plan.noroom {
+        unpatched.insert(f, stub_of(f)?);
+        let fo = m.off_of(f).ok_or("entry outside file")?;
+        out[fo..fo + 4].copy_from_slice(&[0x0f, 0x0b, 0x0f, 0x0b]);
+    }
     let mut nretarget = 0;
     for fx in fixups.values_mut() {
         if let OutFix::Rebase(t, _) = fx {
@@ -663,33 +645,48 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
             }
         }
     }
-    // Swift metadata reaches functions through 32-bit relative pointers in __TEXT data
-    // (accessors, method and witness impls). An exact int32 hit on an unpatched entry
-    // is retargeted to the stub; with a few hundred targets a false hit is ~impossible.
+    // Swift metadata and relative method lists reach functions through 32-bit relative pointers in data (accessors,
+    // method and witness impls). An exact int32 hit on an unpatched entry is retargeted to the stub: code lies before
+    // the data, so a false hit would take a negative word that is the distance to one of these entries exactly.
+    // __init_offsets holds offsets from the image base instead.
     let mut nrel = 0;
     if !unpatched.is_empty() {
-        for sc in m.segs.iter().flat_map(|g| g.sects.iter()).filter(|sc| {
-            sc.seg == "__TEXT" && sc.flags & 0x8000_0400 == 0 && !matches!(sc.flags & 0xff, 0x1 | 0xc | 0x12)
-        }) {
+        for sc in m.segs.iter().filter(|g| g.name != "__LINKEDIT").flat_map(|g| g.sects.iter()) {
+            // the arm exception tables stay as they are: rt/aot_eh.c looks functions up in them by arm address
+            if sc.flags & 0x8000_0400 != 0
+                || matches!(sc.flags & 0xff, 0x1 | 0xc | 0x12)
+                || matches!(sc.name.as_str(), "__unwind_info" | "__eh_frame" | "__gcc_except_tab")
+            {
+                continue;
+            }
             let Some(fo) = m.off_of(sc.addr) else { continue };
+            let from_base = sc.ty() == 0x16;
             let mut o = 0u64;
             while o + 4 <= sc.size {
                 let at = fo + o as usize;
                 let loc = sc.addr + o;
+                o += 4;
+                if fixups.contains_key(&(loc & !7)) {
+                    continue; // a pointer, written by the fixup chain
+                }
+                let rel = if from_base { m.base } else { loc };
                 let v = i32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as i64;
-                if let Some(&e) = unpatched.get(&((loc as i64 + v) as u64)) {
-                    let nv = e as i64 - loc as i64;
+                if let Some(&e) = unpatched.get(&((rel as i64 + v) as u64)) {
+                    let nv = e as i64 - rel as i64;
                     let nv = i32::try_from(nv).map_err(|_| format!("relative pointer at {loc:#x} cannot reach {e:#x}"))?;
                     out[at..at + 4].copy_from_slice(&nv.to_le_bytes());
                     nrel += 1;
                 }
-                o += 4;
             }
         }
     }
+    let exp = m.exports_trie.map(|(o, s)| m.data[o as usize..(o + s) as usize].to_vec()).unwrap_or_default();
+    let from_base: HashMap<u64, u64> = unpatched.iter().map(|(f, e)| (f - m.base, e - m.base)).collect();
+    let (exp, nexp) = crate::entries::retarget_exports(&exp, &from_base)?;
     eprintln!(
-        "m27aot: {} entries have no room for a jmp; {nretarget} data pointers and {nrel} relative pointers to them now go to their stubs",
-        unpatched.len()
+        "m27aot: {} entries have no room for a jmp; to their stubs go {nretarget} data pointers, {nrel} relative pointers, {nexp} exports and {} addresses computed by code",
+        unpatched.len(),
+        li.nsites
     );
     eprintln!("m27aot: patched {patched} arm entries");
 
@@ -786,6 +783,34 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     // make sure the file covers the x segments fully
     if (out.len() as u64) < xdata_file + align(xdata_end - xdata_vm, PAGE) {
         out.resize((xdata_file + align(xdata_end - xdata_vm, PAGE)) as usize, 0);
+    }
+    if let Some(b) = &li.stamp {
+        let fo = align(out.len() as u64, PAGE);
+        out.resize(fo as usize, 0);
+        out.extend_from_slice(b);
+        out.resize((fo + stamp_size) as usize, 0);
+        segs.push(NSeg {
+            name: "__ANATHEMA".into(),
+            vm: stamp_vm,
+            vmsize: stamp_size,
+            fo,
+            fsize: stamp_size,
+            maxprot: 1,
+            initprot: 1,
+            flags: 0,
+            sects: vec![macho::Sect {
+                seg: "__ANATHEMA".into(),
+                name: "__xlate".into(),
+                addr: stamp_vm,
+                size: b.len() as u64,
+                offset: fo as u32,
+                align: 0,
+                flags: 0,
+                reserved1: 0,
+                reserved2: 0,
+                reserved3: 0,
+            }],
+        });
     }
     let linkedit_file = align(out.len() as u64, PAGE);
     out.resize(linkedit_file as usize, 0);
@@ -932,7 +957,6 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     let mut le: Vec<u8> = vec![];
     let cf_off = linkedit_file + le.len() as u64;
     le.extend_from_slice(&cf);
-    let exp = m.exports_trie.map(|(o, s)| m.data[o as usize..(o + s) as usize].to_vec()).unwrap_or_default();
     let exp_off = linkedit_file + le.len() as u64;
     le.extend_from_slice(&exp);
     // LC_LAZY_LOAD_DYLIB_INFO (one per lazily loaded dylib; 27.3's xpcproxy, nsurlsessiond, Preview): a blob in the
@@ -1030,6 +1054,8 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
             macho::LC_SEGMENT_64
             | macho::LC_DYLD_CHAINED_FIXUPS
             | macho::LC_DYLD_EXPORTS_TRIE
+            | macho::LC_DYLD_INFO
+            | macho::LC_DYLD_INFO_ONLY
             | macho::LC_SYMTAB
             | macho::LC_DYSYMTAB
             | macho::LC_FUNCTION_STARTS
@@ -1042,6 +1068,13 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
             macho::LC_UUID => {
                 let mut r = lc.raw.clone();
                 r[23] ^= 0x86; // differ from the arm64 slice
+                cmds.push(r);
+            }
+            macho::LC_MAIN => {
+                let mut r = lc.raw.clone();
+                if let Some(&e) = from_base.get(&rd64(&r, 8)) {
+                    r[8..16].copy_from_slice(&e.to_le_bytes());
+                }
                 cmds.push(r);
             }
             _ => cmds.push(lc.raw.clone()),
@@ -1132,6 +1165,7 @@ mod lazy_load_tests {
             indirect: vec![],
             undef_names: vec![],
             exports_trie: None,
+            encrypted: false,
             base: 0x1_0000_0000,
         };
         (m, vec![0u8; 0xc000])

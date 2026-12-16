@@ -5,6 +5,9 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+/// Options that take no value (an optional 0 or 1 right after them is read as one).
+const SWITCHES: [&str; 1] = ["autologin"];
+
 struct Args {
     pos: Vec<String>,
     opts: Vec<(String, String)>,
@@ -17,6 +20,13 @@ impl Args {
         let mut i = 0;
         while i < raw.len() {
             if let Some(name) = raw[i].strip_prefix("--") {
+                // a switch: --autologin alone, or --autologin 0 / --autologin 1
+                if SWITCHES.contains(&name) {
+                    let v = raw.get(i + 1).filter(|v| *v == "0" || *v == "1");
+                    opts.push((name.to_string(), v.cloned().unwrap_or_else(|| "1".into())));
+                    i += 1 + v.is_some() as usize;
+                    continue;
+                }
                 let v = raw.get(i + 1).cloned().unwrap_or_default();
                 opts.push((name.to_string(), v));
                 i += 2;
@@ -29,6 +39,10 @@ impl Args {
     }
     fn opt(&self, name: &str) -> Option<&str> {
         self.opts.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    /// A switch given on the command line (and not turned off with 0).
+    fn switch(&self, name: &str) -> bool {
+        self.opt(name).is_some_and(|v| v != "0")
     }
     fn product(&self) -> &str {
         self.opt("product").unwrap_or(feed::DEFAULT_PRODUCT)
@@ -182,7 +196,7 @@ fn run(args: Vec<String>) -> Result<()> {
                     eprintln!();
                     println!("{} files, {} bytes, longest path {}", r.files, r.bytes, r.longest_path);
                 }
-                _ => bail!("usage: kdk fetch <25G342|26C5056a> [--out DIR] | kdk extract <dmg> <outdir>"),
+                _ => bail!("usage: kdk fetch <25G342|26C60> [--out DIR] | kdk extract <dmg> <outdir>"),
             }
         }
         "ls" => {
@@ -294,7 +308,7 @@ fn run(args: Vec<String>) -> Result<()> {
         "m27-apply" => {
             // the guest-free replacement for pipeline/guest/apply.sh, on a tree before apfs-mkfs --from-dir
             use anathema_media::m27_apply as m;
-            let root = a.pos.first().context("usage: m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]")?;
+            let root = a.pos.first().context("usage: m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin]")?;
             let mut t = m::Tree::new(Path::new(root));
             if let Some(mp) = a.opt("meta") {
                 if Path::new(mp).exists() {
@@ -309,6 +323,8 @@ fn run(args: Vec<String>) -> Result<()> {
                 uuid: a.opt("uuid").map(Into::into),
                 creation_time: a.opt("creation-time").map(str::parse).transpose()?,
                 donor_dslocal: a.opt("donor-dslocal").map(Into::into),
+                // TEST BUILDS ONLY, off unless asked: --autologin, or M27_AUTOLOGIN=1 in the environment
+                autologin: a.switch("autologin") || std::env::var("M27_AUTOLOGIN").is_ok_and(|v| v == "1"),
             };
             m::apply(&mut t, &cfg, now)?;
             if let Some(mp) = a.opt("meta") {
@@ -336,9 +352,10 @@ fn run(args: Vec<String>) -> Result<()> {
                 std::fs::write(mp, t.meta_json())?;
             }
         }
+        "apfs-edit" => anathema_media::apfs_edit::cli::run(&args[1..])?,
         "apfs-mkfs" => {
             use anathema_media::apfs_write as w;
-            let out = a.pos.first().context("usage: apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]")?;
+            let out = a.pos.first().context("usage: apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]")?;
             let blocks = a.opt("blocks").map(str::parse::<u64>).transpose()?.unwrap_or(w::REF_BLOCKS);
             let time_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64;
             let uuid = |seed: &str| -> [u8; 16] {
@@ -363,7 +380,14 @@ fn run(args: Vec<String>) -> Result<()> {
                 }
                 None => uuid("vol"),
             };
-            let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true };
+            // an empty Preboot volume next to the system, as on every Mac (see Params::preboot), when the container has a
+            // second volume slot (from 512 MiB on); --preboot no leaves it out
+            let preboot = match a.opt("preboot") {
+                Some("no") => None,
+                None => (w::Layout::new(blocks)?.max_fs >= 2).then(|| uuid("preboot")),
+                Some(x) => anyhow::bail!("--preboot takes only no, not {x:?}"),
+            };
+            let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true, preboot };
             let f = File::create(out)?;
             // NTFS zero-fills (allocates) up to the highest write unless the file is sparse; best effort, unverified on real Windows
             #[cfg(windows)]
@@ -621,7 +645,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin (test builds only)]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [put|mkdir|rm|chmod|chown|xattr|stat|ls|get ...] (apfs-edit --help)\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
             );
         }
     }
@@ -633,5 +657,28 @@ fn main() {
     if let Err(e) = run(args) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(a: &[&str]) -> Args {
+        Args::parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn autologin_is_a_switch_that_eats_no_other_option() {
+        let a = parse(&["tree", "--autologin", "--payload", "pl", "--meta", "m.json"]);
+        assert!(a.switch("autologin"));
+        assert_eq!((a.opt("payload"), a.opt("meta"), a.pos.as_slice()), (Some("pl"), Some("m.json"), &["tree".to_string()][..]));
+        // at the end, and with an explicit value
+        assert!(parse(&["tree", "--payload", "pl", "--autologin"]).switch("autologin"));
+        assert!(parse(&["tree", "--autologin", "1", "--payload", "pl"]).switch("autologin"));
+        let off = parse(&["tree", "--autologin", "0", "--payload", "pl"]);
+        assert!(!off.switch("autologin") && off.opt("payload") == Some("pl") && off.pos.len() == 1);
+        // not given: off
+        assert!(!parse(&["tree", "--payload", "pl"]).switch("autologin"));
     }
 }
