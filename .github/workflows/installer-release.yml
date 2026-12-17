@@ -279,10 +279,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update && sudo apt-get install -y libgtk-4-dev pkg-config
           sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" installers/linux/Cargo.toml
-          # this installer pins the bundle of this run
-          sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
-          sed -i -E "s/^sha=[0-9a-f]{64}$/sha=$sum/" installers/linux/package.sh
-          grep -q "^sha=$sum$" installers/linux/package.sh || { echo "::error::no pin to set in package.sh"; exit 1; }
+          # this installer pins the bundle of this run (package.sh takes the pin from this variable)
+          ANATHEMA_TEST_BUNDLE_SHA=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
+          export ANATHEMA_TEST_BUNDLE_SHA
           bash installers/linux/package.sh --bundle "bundle/$BUNDLE"
           mkdir out && cp "installers/linux/target/package/Anathema-linux-$VERSION.tar.gz" out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
