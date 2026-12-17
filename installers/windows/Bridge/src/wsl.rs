@@ -24,6 +24,7 @@ fn hex(value: &str, n: usize) -> bool {
     value.len() == n && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(test)]
 fn invoke(
     script: &str,
     bundle: &Path,
