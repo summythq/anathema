@@ -191,18 +191,19 @@ jobs:
           mkdir -p $s/assets $s/LICENSES bundle
           tar -xf in/mac-assets.tar -C $s/assets
           tar -xf in/companion.tar -C $s/assets
-          for f in M27Installer.app/Contents/MacOS/M27Installer Anathema.app/Contents/MacOS/Anathema \
-            Anathema.app/Contents/MacOS/anathema-update-helper; do
-            [ -s "$s/assets/$f" ] || { echo "::error::the bundle is missing $f"; exit 1; }
-          done
           install -m755 target/$t/release/anathema-core $s/
           install -m755 tools/m27/aot/target/$t/release/m27aot $s/assets/
           $s/anathema-core licenses > $s/LICENSES/THIRD_PARTY.txt
           printf 'Anathema core bundle, built by CI from commit\n  %s\n' "$GITHUB_SHA" > $s/BUILD-INFO.txt
           tar --owner=0 --group=0 -C stage -czf "bundle/$BUNDLE" anathema-beta1
-      - name: Refuse a bundle without the third party notices
+      - name: Refuse a bundle without the third party notices or the two apps
         run: |
           set -euo pipefail
+          list=$(tar -tzf "bundle/$BUNDLE" | sed 's|^\./||')
+          for f in M27Installer.app/Contents/MacOS/M27Installer Anathema.app/Contents/MacOS/Anathema \
+            Anathema.app/Contents/MacOS/anathema-update-helper; do
+            grep -qxF "anathema-beta1/assets/$f" <<< "$list" || { echo "::error::the core bundle is missing assets/$f"; exit 1; }
+          done
           n=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/LICENSES/THIRD_PARTY.txt | wc -c) || n=0
           [ "$n" -gt 1000 ] || { echo "::error::the core bundle has no LICENSES/THIRD_PARTY.txt"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
