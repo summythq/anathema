@@ -603,7 +603,7 @@ Body:
 | macOS | macOS will ask for your password. |
 | Linux | Your system will ask you to approve this. |
 
-Footer: Back, danger **Erase and write** (disabled until the tick is on and the name matches exactly). No Return key
+Footer: Back, danger **Erase and write** (disabled until the tick is on and the name matches exactly, spaces around it ignored). No Return key
 default. Before writing starts, the drive list is read again. If the drive is gone or changed, stop with the
 `drive-gone` error (7.1).
 

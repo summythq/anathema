@@ -482,9 +482,9 @@ fn is_short(desk_height: i32) -> bool {
     desk_height > 0 && desk_height + 26 < 610
 }
 
-/// "Erase and write": only with the box ticked and the drive's name typed exactly.
+/// "Erase and write": only with the box ticked and the drive's name typed exactly (spaces around it ignored).
 fn may_erase(backup: bool, typed: &str, disk: Option<&Disk>) -> bool {
-    backup && disk.is_some_and(|d| typed == d.name())
+    backup && disk.is_some_and(|d| typed.trim() == d.name())
 }
 
 /// The body text of a screen: capped width, `voice-body`.
@@ -2934,9 +2934,10 @@ mod tests {
         d.model = "SanDisk Ultra".into();
         assert!(may_erase(true, "SanDisk Ultra", Some(&d)));
         assert!(!may_erase(false, "SanDisk Ultra", Some(&d)), "not ticked");
-        for typed in ["", "SanDisk", "sandisk ultra", "SanDisk Ultra ", "sdx"] {
+        for typed in ["", "SanDisk", "sandisk ultra", "SanDisk  Ultra", "sdx"] {
             assert!(!may_erase(true, typed, Some(&d)), "{typed:?}");
         }
+        assert!(may_erase(true, " SanDisk Ultra ", Some(&d)), "spaces around the name are ignored, as on macOS");
         assert!(!may_erase(true, "SanDisk Ultra", None), "no drive chosen");
     }
 
