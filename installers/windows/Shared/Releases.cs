@@ -83,12 +83,12 @@ internal static class Releases
     /// Checks `file` against the release's signed SHA256SUMS. Returns it open for reading (no writes or deletes while
     /// open). A missing or bad signature, a missing line or a different hash throws.
     internal static async Task<FileStream> SignedDownload(Dictionary<string,string> assets, string name, string file,
-        string dir, Func<string,Task<byte[]>> get, Func<string,Task> verify, string current)
+        string dir, Func<string,Task<byte[]>> get, Func<string,Task> verify, string current, string release)
     {
         var sums = await Signed(assets,SumsName,dir,get,verify)
             ?? throw new IOException("This update isn’t signed by Anathema.");
-        if (!Updates.NewerThan(sums,current))
-            throw new IOException("This update isn’t newer than the installed app.");
+        if (!Updates.NewerThan(sums,current,release))
+            throw new IOException("This update’s signed version doesn’t match a newer release.");
         var held = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);
         var actual = Convert.ToHexString(await SHA256.HashDataAsync(held)).ToLowerInvariant();
         if (!Updates.ParseSums(sums).TryGetValue(name,out var expected) || expected != actual) {

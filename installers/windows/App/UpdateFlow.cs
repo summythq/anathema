@@ -39,7 +39,7 @@ internal sealed partial class InstallerWindow
                 var manifest = await Releases.Signed(release.Assets,Releases.InstallerManifestName,folder,
                     url => Http.GetByteArrayAsync(url), path => bridge.Run("verify",argument:path));
                 if (manifest == null || !Releases.InstallerMatches(manifest,release.Version)) return;
-                if (!Updates.Offer(BundleInfo.Load(),Updates.AppVersion,release.Version,manifest)) return;
+                if (!Updates.Offer(Updates.AppVersion,release.Version,manifest)) return;
                 offer = release;
             }
             updateState = UpdateState.Available;
@@ -118,7 +118,7 @@ internal sealed partial class InstallerWindow
         var fresh = Path.Combine(work,"new");
         // Extract from the handle that was verified.
         await using (var held = await Releases.SignedDownload(release.Assets,name,zip,work,
-            url => Http.GetByteArrayAsync(url), verify, Updates.AppVersion))
+            url => Http.GetByteArrayAsync(url), verify, Updates.AppVersion, release.Version))
             System.IO.Compression.ZipFile.ExtractToDirectory(held,fresh);
         var exe = Path.Combine(fresh,"Anathema.exe");
         // As on macOS: if this app carries a platform signature, the new one must too.

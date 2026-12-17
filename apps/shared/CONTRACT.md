@@ -115,7 +115,8 @@ nothing.
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
 - `SHA256SUMS`: first line `version: X.Y.Z` (the tag without `installer-v`), then `sha256sum` format, one line per
-  asset, `<hex>  <asset name>`. The Windows app refuses a missing version line or a version that is not newer than its own.
+  asset, `<hex>  <asset name>`. The Windows app refuses a missing or malformed version line, a version that is not the tag's, or one that is
+  not newer than its own, and offers only releases with a newer installer version.
 - `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made on the
   machine that holds the release key with `tools/release/sign-sums.sh <tag>`, while the release is still a draft.
 - `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.

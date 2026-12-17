@@ -4,23 +4,6 @@ using System.Text.RegularExpressions;
 
 namespace Anathema;
 
-/// `bundle.json` next to the app: the versions this build carries. "unknown" never counts as different.
-internal sealed record BundleInfo(string Installer, string Core, string Assets)
-{
-    internal static BundleInfo Read(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        string Get(string n) => doc.RootElement.Text(n) is { Length: > 0 } v ? v : "unknown";
-        return new(Get("installer"),Get("core"),Get("assets"));
-    }
-
-    internal static BundleInfo Load()
-    {
-        try { return Read(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"bundle.json"))); }
-        catch { return new(Updates.AppVersion,"unknown","unknown"); }
-    }
-}
-
 /// A release worth offering. `Assets` maps asset name to download url.
 internal sealed record ReleaseOffer(string Tag, string Version, string PageUrl, Dictionary<string,string> Assets);
 
@@ -72,29 +55,25 @@ internal static class Updates
         return best;
     }
 
-    /// Offer when the manifest's installer is newer, or when its core or assets differ from the bundled strings while the
-    /// release is at least as new as this app. "unknown" on either side never counts as different.
-    internal static bool Offer(BundleInfo bundle, string appVersion, string releaseVersion, string manifestJson)
+    /// Offer only a newer installer version, since installing refuses anything else. A new core or assets need a
+    /// version bump.
+    internal static bool Offer(string appVersion, string releaseVersion, string manifestJson)
     {
         using var doc = JsonDocument.Parse(manifestJson);
-        string installer = doc.RootElement.Text("installer");
-        if (installer.Length > 0 && Compare(installer,appVersion) > 0) return true;
-        bool Differs(string theirs, string ours) =>
-            theirs.Length > 0 && theirs != "unknown" && ours != "unknown" && theirs != ours;
-        return Compare(releaseVersion,appVersion) >= 0 &&
-            (Differs(doc.RootElement.Text("core"),bundle.Core) || Differs(doc.RootElement.Text("assets"),bundle.Assets));
+        return Compare(doc.RootElement.Text("installer"),appVersion) > 0 && Compare(releaseVersion,appVersion) > 0;
     }
 
 
-    /// The signed `version: X.Y.Z` first line must name something newer than `current`, so an old signed release
-    /// can't be served as an update.
-    internal static bool NewerThan(string sums, string current)
+    /// The signed `version: X.Y.Z` first line must name the release being installed, and it must be newer than
+    /// `current`, so an old signed release can't be served as an update.
+    internal static bool NewerThan(string sums, string current, string release)
     {
-        var first = sums.Split('\n')[0].TrimEnd('\r');
+        var first = sums.Split('\n')[0];
         if (!first.StartsWith("version: ",StringComparison.Ordinal)) return false;
-        var next = ParseVersion(first["version: ".Length..]);
+        var version = first["version: ".Length..];
+        var next = ParseVersion(version);
         var own = ParseVersion(current);
-        return next != null && own != null && next.AsSpan().SequenceCompareTo(own) > 0;
+        return version == release && next != null && own != null && next.AsSpan().SequenceCompareTo(own) > 0;
     }
 
     /// `sha256sum` format, `<hex>  <asset name>`.
