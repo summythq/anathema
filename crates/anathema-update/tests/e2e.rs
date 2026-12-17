@@ -95,6 +95,7 @@ fn second_update_replaces_undo_files() {
     let op = Opener::new(mem.clone());
     let u = updater(&env, &op);
     assert_eq!(u.apply(&stage(&env, "0.2.0", None)), Outcome::Done);
+    assert_eq!(u.confirm(), Outcome::Done);
     let mid = snapshot(&mem);
     let files = vec![UpFile { name: "xkc.bin", target: "esp:anathema/xkc.bin", component: "kexts", data: vec![99u8; 4000] }];
     let dir = env.staged("0.3.0");
@@ -104,6 +105,70 @@ fn second_update_replaces_undo_files() {
     let back = snapshot(&mem);
     assert_eq!(back["anathema/xkc.bin"], mid["anathema/xkc.bin"]);
     assert_eq!(env.install()["system"], "0.2.0");
+}
+
+#[test]
+fn a_second_update_waits_for_the_restart() {
+    let env = Env::new();
+    let mem = standard_image();
+    let op = Opener::new(mem.clone());
+    let u = updater(&env, &op);
+    assert_eq!(u.apply(&stage(&env, "0.2.0", None)), Outcome::Done);
+    let esp = snapshot(&mem);
+    let applied = env.root().join("Library/Anathema/Updates/applied.json");
+    let record = std::fs::read(&applied).unwrap();
+    let writes = op.writes.load(Ordering::SeqCst);
+    assert_eq!(u.apply(&stage(&env, "0.3.0", None)), Outcome::Failed);
+    assert_eq!(env.status()["message"], "Restart your Mac before installing another update.");
+    assert_eq!(snapshot(&mem), esp, "the earlier update's pending file and undo files stay");
+    assert_eq!(op.writes.load(Ordering::SeqCst), writes);
+    assert_eq!(std::fs::read(&applied).unwrap(), record);
+    assert_eq!(env.install()["system"], "0.2.0");
+}
+
+#[test]
+fn an_undo_cut_short_can_be_run_again() {
+    let mem0 = standard_image();
+    let before = snapshot(&mem0);
+    let mut n = 0;
+    loop {
+        let env = Env::new();
+        let mem = mem0.deep_clone();
+        let mut op = Opener::new(mem.clone());
+        let u = updater(&env, &op);
+        assert_eq!(u.apply(&stage(&env, "0.2.0", None)), Outcome::Done);
+        assert_eq!(u.confirm(), Outcome::Done);
+        op.fail_at = Some(op.writes.load(Ordering::SeqCst) + n);
+        let u = updater(&env, &op);
+        if u.rollback() == Outcome::Done {
+            break;
+        }
+        op.fail_at = None;
+        let u = updater(&env, &op);
+        assert_eq!(u.rollback(), Outcome::Done, "after write {n} failed: {}", env.status()["message"]);
+        assert_eq!(snapshot(&mem), before, "n={n}");
+        assert_eq!(env.install()["system"], "0.1.0", "n={n}");
+        n += 1;
+    }
+    assert!(n > 5, "{n}");
+}
+
+#[test]
+fn a_backup_missing_before_an_undo_starts_is_still_refused() {
+    let env = Env::new();
+    let mem = standard_image();
+    let op = Opener::new(mem.clone());
+    let u = updater(&env, &op);
+    assert_eq!(u.apply(&stage(&env, "0.2.0", None)), Outcome::Done);
+    {
+        let fs = fatfs::FileSystem::new(mem.clone(), fatfs::FsOptions::new()).unwrap();
+        fs.root_dir().remove("anathema/xkc.bin.prev").unwrap();
+        fs.unmount().unwrap();
+    }
+    let before = snapshot(&mem);
+    assert_eq!(u.rollback(), Outcome::Failed);
+    assert!(env.status()["message"].as_str().unwrap().contains("nothing to undo"));
+    assert_eq!(snapshot(&mem), before);
 }
 
 #[test]
@@ -265,7 +330,7 @@ fn queue_processing() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/passwd", spool.join("link.json")).unwrap();
     assert_eq!(u.process_queue(), vec![Outcome::Done]);
-    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1); // only the directory is left
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0); // the directory is thrown away too
     assert_eq!(env.install()["system"], "0.2.0");
 
     // garbage and unknown actions fail without touching anything

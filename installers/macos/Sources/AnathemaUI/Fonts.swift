@@ -11,6 +11,9 @@ public enum AppFonts {
     private static let files = ["PixelifySans-400", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek", "MartianMono"]
     private static var descriptors: [String: CTFontDescriptor] = [:]
 
+    /// Whether `register` found and read every font file.
+    public static var allLoaded: Bool { files.allSatisfy { descriptors[$0] != nil } }
+
     public static func register() {
         for name in files {
             guard let url = fontURL(name) else { warn("font file \(name).ttf not found"); continue }

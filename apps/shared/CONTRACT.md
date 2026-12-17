@@ -101,7 +101,7 @@ The installer checks for a newer installer and offers it. It never blocks, never
 runs during a build or a write.
 
 **Source.** GitHub Releases of `summythq/anathema`. Call
-`https://api.github.com/repos/summythq/anathema/releases?per_page=30` without a token, with
+`https://api.github.com/repos/summythq/anathema/releases?per_page=100` without a token, with
 `User-Agent: Anathema-Installer/<version>` and `Accept: application/vnd.github+json`. Take the newest release that is
 not a draft, not a prerelease, and whose `tag_name` matches `^installer-v(\d+)\.(\d+)\.(\d+)$`. Ignore every other tag.
 Versions are `major.minor.patch` numbers compared number by number (1.10.0 is newer than 1.9.0). There are no
@@ -116,7 +116,8 @@ nothing.
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
 - `SHA256SUMS`: first line `version: X.Y.Z` (the tag without `installer-v`), then `sha256sum` format, one line per
   asset, `<hex>  <asset name>`. The Windows app refuses a missing version line or a version that is not newer than its own.
-- `SHA256SUMS.sig`: signed like the manifest below, over the exact bytes of `SHA256SUMS`.
+- `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made on the
+  machine that holds the release key with `tools/release/sign-sums.sh <tag>`, while the release is still a draft.
 - `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
   The `.sig` is base64 of the raw Ed25519 signature over the exact bytes, with the system update key. A missing or bad
   signature, or an `installer` that is not the tag's version, means no offer. The Windows app requires it, so every release must

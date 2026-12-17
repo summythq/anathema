@@ -10,15 +10,21 @@
 		00E9DA6D6D80BF7D2F73FBF1 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 560E8CA54E23C08851F080FB; };
 		03CDF2A7111CDECA9A789087 /* Screens/ThisMac.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FC6A56E4CC1FFE3ADC6F527; };
 		122B21CD6D61DD43003377A4 /* ReportLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF59D87A7088954C4B576820; };
+		20E75A0C3236168DEB498BB4 /* AppUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41754429955CFDEFDF3DC4CF; };
+		25F3AFCF551148136AC9C4C4 /* Screens/Handoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C488D22B2D0BA1D93E7214F; };
 		409AC3235BCF5F3932B9E583 /* AnathemaUI in Frameworks */ = {isa = PBXBuildFile; productRef = 8432F6D5B95D8B14C0C7AF5A; };
 		4ECC810668E13E586C7E3B82 /* SystemInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A60BDD519D8D4A15D77FEC6; };
+		54FED942EB1DF82B3FBC0A33 /* Drivers.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEE3C5DCAB0388455A99ADBD; };
 		67450A641510A29514BDFC62 /* Screens/Report.swift in Sources */ = {isa = PBXBuildFile; fileRef = D560E1C9B4F7155DB4CBD597; };
+		6DB517C85D681F909D4DC003 /* DriversTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29DB5D884CA90D868E2F6EC7; };
 		7E5FA8DE03883A4091FB64CC /* Snapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = B386FBF6D7A5E574A09479E6; };
 		7F409227D923F4F89FB649E2 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93DF26824D22A4382E1FAEA2; };
+		859EE365353D2EBF13164869 /* AppUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F02787C6D1A72EC862FAAE5; };
 		87F82EE82BA552CB33E7D1E2 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6E973345C74FFA5E79A5CB; };
 		88BE27D4914EA8F961AF7531 /* UpdateServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739E335C6148CE70D9842110; };
 		9A845ED447B75CE8FF0B7666 /* Scrolling.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF68998F1E1B476CA46355BF; };
 		9DBBB5A09B9A07733B745119 /* Screens/Updates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0262554034FB20F14A05F22B; };
+		AC1EDBB6FEEAD76442D181A0 /* DriverUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7EC452DE4E355E7AC8738C; };
 		AFA8F6FF54523A27E9E78833 /* Mock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C898A773AA0C314EABF4B085; };
 		B206583B442553A99CEA7E09 /* AnathemaKit in Frameworks */ = {isa = PBXBuildFile; productRef = B9455C11191B814D8DDEA80E; };
 		B506F24DD226FDBB265E5381 /* AnathemaUI in Frameworks */ = {isa = PBXBuildFile; productRef = 967F317E8A3B75DC2F739423; };
@@ -38,9 +44,14 @@
 		12F1C9823B7D241C34392D7F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		18A50E6E5F79E153DD191499 /* CompanionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompanionTests.swift"; path = "CompanionTests.swift"; sourceTree = "<group>"; };
 		1FC6A56E4CC1FFE3ADC6F527 /* Screens/ThisMac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ThisMac.swift"; sourceTree = "<group>"; };
+		29DB5D884CA90D868E2F6EC7 /* DriversTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DriversTests.swift"; path = "DriversTests.swift"; sourceTree = "<group>"; };
 		2C6E973345C74FFA5E79A5CB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootView.swift"; path = "RootView.swift"; sourceTree = "<group>"; };
+		2F02787C6D1A72EC862FAAE5 /* AppUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppUpdateTests.swift"; path = "AppUpdateTests.swift"; sourceTree = "<group>"; };
 		3E3F3D9C67E7BE4467028958 /* Screens/Links.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Links.swift"; sourceTree = "<group>"; };
+		41754429955CFDEFDF3DC4CF /* AppUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppUpdate.swift"; path = "AppUpdate.swift"; sourceTree = "<group>"; };
+		4C488D22B2D0BA1D93E7214F /* Screens/Handoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Handoff.swift"; sourceTree = "<group>"; };
 		560E8CA54E23C08851F080FB /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "main.swift"; path = "main.swift"; sourceTree = "<group>"; };
+		5E7EC452DE4E355E7AC8738C /* DriverUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DriverUpdate.swift"; path = "DriverUpdate.swift"; sourceTree = "<group>"; };
 		739E335C6148CE70D9842110 /* UpdateServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UpdateServices.swift"; path = "UpdateServices.swift"; sourceTree = "<group>"; };
 		84337AD8D27FCD69AF2C4FC2 /* Anathema.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Anathema.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		93DF26824D22A4382E1FAEA2 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "App.swift"; path = "App.swift"; sourceTree = "<group>"; };
@@ -53,6 +64,7 @@
 		D560E1C9B4F7155DB4CBD597 /* Screens/Report.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Report.swift"; sourceTree = "<group>"; };
 		DFDED23FA58339F9273F6C84 /* AnathemaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AnathemaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E28C5813B0A793A69D4E3024 /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Model.swift"; path = "Model.swift"; sourceTree = "<group>"; };
+		FEE3C5DCAB0388455A99ADBD /* Drivers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Drivers.swift"; path = "Drivers.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -79,6 +91,9 @@
 			); name = Products; sourceTree = "<group>"; };
 		82CF2A43A7100F086D7FCFDD /* Sources */ = {isa = PBXGroup; children = (
 				93DF26824D22A4382E1FAEA2 /* App.swift */,
+				41754429955CFDEFDF3DC4CF /* AppUpdate.swift */,
+				5E7EC452DE4E355E7AC8738C /* DriverUpdate.swift */,
+				FEE3C5DCAB0388455A99ADBD /* Drivers.swift */,
 				C898A773AA0C314EABF4B085 /* Mock.swift */,
 				E28C5813B0A793A69D4E3024 /* Model.swift */,
 				BF59D87A7088954C4B576820 /* ReportLogic.swift */,
@@ -91,13 +106,16 @@
 				8867956C2919A71ED444505D /* Screens */,
 			); path = Sources/AnathemaCompanion; sourceTree = "<group>"; };
 		8867956C2919A71ED444505D /* Screens */ = {isa = PBXGroup; children = (
+				4C488D22B2D0BA1D93E7214F /* Screens/Handoff.swift */,
 				3E3F3D9C67E7BE4467028958 /* Screens/Links.swift */,
 				D560E1C9B4F7155DB4CBD597 /* Screens/Report.swift */,
 				1FC6A56E4CC1FFE3ADC6F527 /* Screens/ThisMac.swift */,
 				0262554034FB20F14A05F22B /* Screens/Updates.swift */,
 			); name = "Screens"; path = "Screens"; sourceTree = "<group>"; };
 		A0937472EE5878FA82CB0F7E /* Tests */ = {isa = PBXGroup; children = (
+				2F02787C6D1A72EC862FAAE5 /* AppUpdateTests.swift */,
 				18A50E6E5F79E153DD191499 /* CompanionTests.swift */,
+				29DB5D884CA90D868E2F6EC7 /* DriversTests.swift */,
 				B998E050D2B13B06C8DFBE6B /* UpdateInstallTests.swift */,
 			); path = Tests/AnathemaCompanionTests; sourceTree = "<group>"; };
 /* End PBXGroup section */
@@ -147,15 +165,21 @@
 
 /* Begin PBXSourcesBuildPhase section */
 		82500E254689EE8B5D19319D /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+				859EE365353D2EBF13164869,
 				D3810077BA2212CF6F1EAADC,
+				6DB517C85D681F909D4DC003,
 				C17F61E3F755DA77CE6DBBA9,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		E4513FA2498FA40BB7267151 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 				7F409227D923F4F89FB649E2,
+				20E75A0C3236168DEB498BB4,
+				AC1EDBB6FEEAD76442D181A0,
+				54FED942EB1DF82B3FBC0A33,
 				AFA8F6FF54523A27E9E78833,
 				C2304CF9D864CED3695B99E7,
 				122B21CD6D61DD43003377A4,
 				87F82EE82BA552CB33E7D1E2,
+				25F3AFCF551148136AC9C4C4,
 				B8E94B098EF9011BA52A9DD9,
 				67450A641510A29514BDFC62,
 				03CDF2A7111CDECA9A789087,
