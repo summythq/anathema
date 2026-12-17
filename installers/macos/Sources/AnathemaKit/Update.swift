@@ -169,17 +169,10 @@ public enum UpdateLogic {
         }.max { $0.1 < $1.1 }.map { (release: $0.0, version: $0.1) }
     }
 
-    static func differs(_ a: String, _ b: String) -> Bool {
-        a != b && a != BundleInfo.unknown && b != BundleInfo.unknown
-    }
-
-    /// Offer when the installer is newer, or when the core or assets differ from what is bundled
-    /// while the release is not older than the app. A version that is not known never counts as different.
-    public static func shouldOffer(app: SemVer, bundle: BundleInfo, tag: SemVer, manifest: InstallerManifest?) -> Bool {
+    /// Offer only a newer version: installing refuses anything else, so a new core or assets need a version bump.
+    public static func shouldOffer(app: SemVer, tag: SemVer, manifest: InstallerManifest?) -> Bool {
         let announced = manifest.flatMap { SemVer($0.installer) } ?? tag
-        if announced > app { return true }
-        guard let manifest, tag >= app else { return false }
-        return differs(manifest.core, bundle.core) || differs(manifest.assets, bundle.assets)
+        return announced > app && tag > app
     }
 
     public static func assetName(version: String) -> String { "Anathema-\(platform)-\(version).zip" }
@@ -204,6 +197,13 @@ public enum UpdateLogic {
             if !name.isEmpty { out[name] = hex }
         }
         return out
+    }
+
+    /// Line 1 of SHA256SUMS: `version: X.Y.Z` and LF. Only worth something once the file's signature has been verified.
+    public static func sumsVersion(_ sums: Data) -> SemVer? {
+        guard let end = sums.firstIndex(of: 0x0A), let line = String(data: sums[sums.startIndex..<end], encoding: .utf8),
+              line.hasPrefix("version: ") else { return nil }
+        return SemVer(String(line.dropFirst("version: ".count)))
     }
 
     public enum SumError: Error, Equatable { case missingLine, mismatch }
@@ -370,7 +370,7 @@ public struct UpdateChecker: Sendable {
            let m = await fetch(url, accept: "application/octet-stream") {
             manifest = try? JSONDecoder().decode(InstallerManifest.self, from: m)
         }
-        guard UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: tag, manifest: manifest), let page = trusted(release.page) else {
+        guard UpdateLogic.shouldOffer(app: app, tag: tag, manifest: manifest), let page = trusted(release.page) else {
             store(nil); return .upToDate
         }
         let name = flavor.assetName(version: tag.string)
@@ -420,6 +420,6 @@ public enum UpdateState: Equatable, Sendable {
     case idle, working
     /// The update could not be done here, so the release page was opened in the browser.
     case openedPage
-    /// The release has no good signature: nothing was installed, and the page is offered.
+    /// The release has no good signature or signed version: nothing was installed, and the page is offered.
     case unsigned
 }

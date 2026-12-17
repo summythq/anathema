@@ -130,7 +130,7 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(shell("/usr/bin/ditto", ["-c", "-k", "--keepParent", root.appendingPathComponent("src/Anathema.app").path, zip.path]), 0)
         let hash = try UpdateInstaller.sha256Hex(of: zip)
         let sums = root.appendingPathComponent("SHA256SUMS")
-        let line = includeLine ? "\(sumsHash ?? hash)  Anathema-macos-9.9.9.zip\n" : "\(hash)  other.zip\n"
+        let line = "version: 9.9.9\n" + (includeLine ? "\(sumsHash ?? hash)  Anathema-macos-9.9.9.zip\n" : "\(hash)  other.zip\n")
         try Data(line.utf8).write(to: sums)
         try Data((try testKey.signature(for: Data(line.utf8)).base64EncodedString() + "\n").utf8)
             .write(to: root.appendingPathComponent("SHA256SUMS.sig"))
@@ -163,7 +163,8 @@ final class UpdateInstallerTests: XCTestCase {
                 try? fm.removeItem(at: script)
             },
             tempRoot: s.root,
-            key: testKey.publicKey.rawRepresentation)
+            key: testKey.publicKey.rawRepresentation,
+            appVersion: "1.0.0")
     }
 
     let okSign: @Sendable (String, [String]) -> (status: Int32, output: String) = { _, args in
@@ -280,6 +281,48 @@ final class UpdateInstallerTests: XCTestCase {
         try await refused(installer(s, codesign: okSign, launched: launched), s.update, "tampered SHA256SUMS")
         XCTAssertEqual(InstallerSignature.projectKey.count, 32)
         XCTAssertNoThrow(try Curve25519.Signing.PublicKey(rawRepresentation: InstallerSignature.projectKey))
+    }
+
+    func testTheSignedVersionMustBeThereNewerAndTheOfferedOne() async throws {
+        let s = try setup(); defer { try? fm.removeItem(at: s.root) }
+        let line = "\(s.zipHash)  Anathema-macos-9.9.9.zip\n"
+        let launched = Counter()
+        func run(_ sums: String, app: String? = "1.0.0") async throws -> UpdateOutcome {
+            try Data(sums.utf8).write(to: s.sums)
+            try Data((try testKey.signature(for: Data(sums.utf8)).base64EncodedString() + "\n").utf8)
+                .write(to: s.sums.appendingPathExtension("sig"))
+            var inst = installer(s, codesign: okSign, launched: launched)
+            inst.appVersion = app
+            return await inst.install(s.update, appURL: s.appURL, pid: 1)
+        }
+        func refused(_ sums: String, app: String? = "1.0.0") async throws {
+            let out = try await run(sums, app: app)
+            XCTAssertEqual(out, .unsigned(s.update.page), "\(sums.debugDescription) on \(app ?? "nil")")
+            XCTAssertEqual(launched.count, 0)
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: s.appURL.deletingLastPathComponent().path), ["Anathema.app"])
+        }
+        // no version line, or not on line 1
+        try await refused(line)
+        try await refused(line + "version: 9.9.9\n")
+        for bad in ["version: 9.9.9-test\n", "version: 9.9\n", "version: v9.9.9\n", "version:9.9.9\n", "Version: 9.9.9\n",
+                    "version:  9.9.9\n", "version: 9.9.9 \n", "version: 9.9.9\r\n", "version: \n"] {
+            try await refused(bad + line)
+        }
+        try await refused("version: 9.9.9")
+        // not newer than the running app
+        let good = "version: 9.9.9\n" + line
+        try await refused(good, app: "9.9.9")
+        try await refused(good, app: "10.0.0")
+        try await refused(good, app: nil)
+        // newer, but not the release that was offered
+        try await refused("version: 9.9.8\n" + line)
+        try await refused("version: 10.0.0\n" + line)
+        // the version line is not a checksum line
+        XCTAssertEqual(UpdateLogic.parseSums(good), UpdateLogic.parseSums(line))
+        XCTAssertEqual(UpdateLogic.sumsVersion(Data(good.utf8)), SemVer(9, 9, 9))
+        let out = try await run(good)
+        XCTAssertEqual(out, .relaunching)
+        XCTAssertEqual(launched.count, 1)
     }
 
     /// What tools/release/sign-sums.sh writes (`openssl pkeyutl -sign -rawin`, one line of base64 and a newline),
