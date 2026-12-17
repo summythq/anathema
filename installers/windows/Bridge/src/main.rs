@@ -27,7 +27,8 @@ fn app_data() -> Result<PathBuf> {
 fn powershell<T: DeserializeOwned>(script: &str) -> Result<T> {
     let output = Command::new(system_binary(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoLogo", "-NonInteractive", "-NoProfile", "-Command"])
-        .arg(format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n{script}"))
+        // The writer is elevated: never auto-load a module from the user's Documents folder.
+        .arg(format!("$env:PSModulePath=[Environment]::SystemDirectory+'\\WindowsPowerShell\\v1.0\\Modules'; $ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n{script}"))
         .creation_flags(0x0800_0000).output().context("Could not start Windows PowerShell")?;
     ensure!(
         output.status.success(),

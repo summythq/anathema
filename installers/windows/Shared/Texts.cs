@@ -26,7 +26,8 @@ internal static class Texts
     internal const string UsbDrives = "USB drives";
     internal const string VersionLabel = "Version";
     internal const string BuiltInVersion = "Built into this installer · macOS 27.3 (26C62)";
-    internal const string CoreDownloadBad = "The downloaded version did not match its signed checksum. Try again, or go back and pick the built-in version.";
+    internal static string CoreDownloading(string version) => $"Downloading version {version}…";
+    internal static string CoreDownloaded(long percent) => $"{percent}% downloaded";
     internal const string LicensesTitle = "Licenses";
     internal const string LicensesBody = "Anathema and the open source software it includes.";
     internal const string LimitationsTitle = "What does not work yet";
@@ -247,6 +248,8 @@ internal static class Failures
 
     /// Every error code, in one table (DESIGN.md 7.1).
     private static readonly Dictionary<string,(string Message, string Todo, ErrorAction Action)> Table = new() {
+        ["core"] = ("That version couldn’t be downloaded.",
+            "Check your connection and try again, or go back to Welcome and choose the built-in version.", ErrorAction.TryAgain),
         ["license"] = ("Apple’s license couldn’t be checked.", "Check your internet connection, then try again.", ErrorAction.TryAgain),
         ["network"] = ("You appear to be offline.", "Connect to the internet, then try again.", ErrorAction.TryAgain),
         ["timeout"] = ("This step is taking too long.", "Check your connection, then try again.", ErrorAction.TryAgain),

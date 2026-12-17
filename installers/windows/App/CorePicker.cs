@@ -78,6 +78,15 @@ internal sealed partial class InstallerWindow
             Phase.ExpectedBuild = Phase.BuiltInBuild;
             return;
         }
+        try { await Download(core,token); }
+        catch (Exception e) when (e is HttpRequestException or IOException or UnauthorizedAccessException) {
+            throw new CoreFailure("core",e.Message);
+        }
+        Phase.ExpectedBuild = core.MacOS;
+    }
+
+    private async Task Download(CoreRelease core, CancellationToken token)
+    {
         var folder = CoreFolder(core.Version);
         var file = Path.Combine(folder,core.Name);
         if (!await Matches(file,core,token)) {
@@ -89,22 +98,28 @@ internal sealed partial class InstallerWindow
                 await using var source = await response.Content.ReadAsStreamAsync(token);
                 await using var target = File.Create(partial);
                 var buffer = new byte[1 << 20];
-                long total = 0;
+                long total = 0, shown = -1;
                 int read;
+                body.Children.Clear();
+                var percent = Voice("",18,Muted);
+                body.Children.Add(Loading(Texts.CoreDownloading(core.Version),""));
+                body.Children.Add(percent);
                 while ((read = await source.ReadAsync(buffer,token)) > 0) {
                     total += read;
                     if (total > core.Size) break;
                     await target.WriteAsync(buffer.AsMemory(0,read),token);
+                    if (total * 100 / core.Size != shown) percent.Text = Texts.CoreDownloaded(shown = total * 100 / core.Size);
                 }
             }
+            body.Children.Clear();
+            body.Children.Add(Loading(Texts.LicenseLoading));
             if (!await Matches(partial,core,token)) {
                 File.Delete(partial);
-                throw new CoreFailure("failed",Texts.CoreDownloadBad);
+                throw new CoreFailure("core","The download did not match its signed checksum.");
             }
             File.Move(partial,file,true);
         }
         Environment.SetEnvironmentVariable("ANATHEMA_CORE",folder);
-        Phase.ExpectedBuild = core.MacOS;
     }
 
     private static async Task<bool> Matches(string path, CoreRelease core, CancellationToken token)

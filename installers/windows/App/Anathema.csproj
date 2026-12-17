@@ -31,6 +31,8 @@
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
     <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="anathema-bridge.exe;anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Compared with the unpacked helper before it is elevated. -->
+    <EmbeddedResource Include="anathema-bridge.exe" LogicalName="helper" />
     <!-- The Licenses screen. A missing file fails the build. -->
     <EmbeddedResource Include="..\..\..\LICENSE" LogicalName="licenses.anathema" />
     <EmbeddedResource Include="..\..\..\THIRD_PARTY.md" LogicalName="licenses.third-party" />

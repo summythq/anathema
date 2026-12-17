@@ -133,6 +133,7 @@ Check(Updates.Offer(bundle,"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-
     !Updates.Offer(bundle with {Core="unknown"},"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-b"}"""),
     "A different core counts only from a release that is not older, and unknown never does");
 // Signed manifests: the helper's `verify` decides (its crypto is tested in Bridge/src/signed.rs).
+Check(Failures.For("core").Message == "That version couldn’t be downloaded.","A failed version download says what to do");
 var files = new Dictionary<string,string> { ["m.json"] = "m", ["m.json.sig"] = "s" };
 Task<byte[]> Get(string url) => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(url == "m" ? "{}" : "sig"));
 Task Good(string path) => Task.CompletedTask;

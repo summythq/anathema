@@ -123,15 +123,16 @@ internal sealed partial class InstallerWindow
         System.IO.Compression.ZipFile.ExtractToDirectory(zip,fresh);
         var exe = Path.Combine(fresh,"Anathema.exe");
         if (!File.Exists(exe) || !SignatureValid(exe)) throw new IOException("The new app is not signed.");
-        var here = AppContext.BaseDirectory.TrimEnd('\\');
-        var probe = Path.Combine(here,".write-test");
+        // Replace the file the person started. AppContext.BaseDirectory is the temporary unpack folder.
+        var current = Environment.ProcessPath ?? throw new IOException("Cannot find this app.");
+        var probe = current + ".write-test";
         File.WriteAllText(probe,"");
         File.Delete(probe);
         var script = Path.Combine(work,"swap.cmd");
         File.WriteAllText(script,
-            "@echo off\r\nping -n 3 127.0.0.1 >nul\r\n" +
-            $"xcopy /y /e /q \"{fresh}\\*\" \"{here}\\\" >nul\r\n" +
-            $"start \"\" \"{Path.Combine(here,"Anathema.exe")}\"\r\n");
+            "@echo off\r\nchcp 65001 >nul\r\nping -n 3 127.0.0.1 >nul\r\n" +
+            $"copy /y \"{exe}\" \"{current.Replace("%","%%")}\" >nul\r\n" +
+            $"start \"\" \"{current.Replace("%","%%")}\"\r\n");
         Process.Start(new ProcessStartInfo("cmd.exe","/c \"" + script + "\"") { CreateNoWindow = true, UseShellExecute = false });
         Environment.Exit(0);
     }
