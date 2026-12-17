@@ -49,11 +49,15 @@ extension CompanionModel {
                 assets: u.assets ?? [], expectedVersion: u.version, installed: appVersion, kind: SystemUpdate.appKind,
                 into: services.cacheRoot.appendingPathComponent("app-\(u.version)", isDirectory: true)
             ) { [self] p in await appStageProgress(p) }
+            try await clearance(appChecker, for: u.version).write(into: staged.dir)
             appInstall = .installing(step: nil, progress: 0)
             let (_, at) = try services.channel.write(HelperRequest(action: .applyApp, staged: staged.dir.path))
             let end = try await services.channel.wait(for: .applyApp, since: at) { [self] s in await appHelperProgress(s) }
             guard end.state == .relaunch || end.state == .done else {
-                appInstall = .failed(UpdateFailure(message: "The app could not be updated.", todo: "Press Try again. If it keeps happening, tell us in Report.",
+                // the helper's own words when it is about a withdrawn update
+                let refusals = [RevocationError.withdrawn.plain, RevocationError.unavailable("").plain]
+                appInstall = .failed(UpdateFailure(message: refusals.contains(end.message) ? end.message : "The app could not be updated.",
+                                                   todo: "Press Try again. If it keeps happening, tell us in Report.",
                                                    details: end.message.isEmpty ? "state: \(end.state.rawValue)" : end.message))
                 return
             }
@@ -74,6 +78,7 @@ extension CompanionModel {
         } catch is CancellationError {
             appInstall = .idle
         } catch {
+            if error as? RevocationError == .withdrawn { appStatus = .unchecked }
             appInstall = .failed(Self.failure(error, retry: .applyApp))
         }
     }

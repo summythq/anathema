@@ -127,3 +127,45 @@ fn app_release_script_output_verifies_and_unpacks() {
     assert!(!run("1.2", "o3", &app).status.success());
     assert!(!run("0.2.0", "o4", &p("src")).status.success());
 }
+
+#[test]
+fn revoke_script_output_is_a_signed_list() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, pubkey) = throwaway_key(t.path());
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/revoke.sh");
+    let run = |out: &str, args: &[&str]| Command::new("bash").arg(&script).arg(p(out)).arg(&key).args(args).output().unwrap();
+    let read = |out: &str| -> serde_json::Value {
+        let bytes = std::fs::read(p(out).join("revoked.json")).unwrap();
+        manifest::verify_signature(&bytes, &std::fs::read(p(out).join("revoked.json.sig")).unwrap(), &pubkey).unwrap();
+        assert!(manifest::parse(&bytes).is_err(), "a list is not an update manifest");
+        serde_json::from_slice(&bytes).unwrap()
+    };
+
+    let out = run("first", &["--serial", "1"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(read("first"), serde_json::json!({"format":1,"kind":"revoked","serial":1,"revoked":{"system":[],"app":[],"drivers":[]}}));
+
+    let out = run("second", &["--serial", "12", "--system", "0.2.0,0.3.1", "--app", "1.0.0", "--drivers", "2.0.0"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(read("second")["revoked"], serde_json::json!({"system":["0.2.0","0.3.1"],"app":["1.0.0"],"drivers":["2.0.0"]}));
+    assert_eq!(read("second")["serial"], 12);
+
+    for bad in [
+        &[][..],
+        &["--serial", "0"],
+        &["--serial", "1.5"],
+        &["--serial", "01"],
+        &["--serial", "1", "--system", "0.2"],
+        &["--serial", "1", "--app", "0.02.0"],
+        &["--serial", "1", "--app", "0.2.0,"],
+        &["--serial", "1", "--kernel", "0.2.0"],
+    ] {
+        assert!(!run("bad", bad).status.success(), "{bad:?}");
+    }
+    assert!(!p("bad/revoked.json").exists());
+}

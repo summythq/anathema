@@ -5,6 +5,7 @@ use crate::app::{clear, ProcessRunner, Runner};
 use crate::blockdev::Dev;
 use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest};
+use crate::revoked::Channel;
 use crate::state::*;
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
@@ -239,6 +240,7 @@ impl<'a> Updater<'a> {
             return Err("This update is not a system update.".into());
         }
         manifest::check_applies(&m, &installed)?;
+        self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
 
         let work = self.paths.work();
         let wd = work.join(&m.version);

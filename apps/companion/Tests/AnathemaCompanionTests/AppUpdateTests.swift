@@ -53,6 +53,7 @@ final class AppUpdateTests: XCTestCase {
         var switcher: FakeSwitcher
         var feed: LockedCounter
         var dir: URL
+        var revocations: TestRevocations
         var requests: URL { dir.appendingPathComponent("requests") }
         func requestFiles() -> [URL] {
             ((try? FileManager.default.contentsOfDirectory(at: requests, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
@@ -81,17 +82,18 @@ final class AppUpdateTests: XCTestCase {
                                       channel: channel, cacheRoot: dir.appendingPathComponent("updates"))
         services.app = switcher
         if let wait { services.wait = wait }
-        let json = release.feedJSON, feed = LockedCounter()
+        let feed = LockedCounter(), revocations = TestRevocations(key: release.key)
         let checker = UpdateChecker(appVersion: app, bundle: BundleInfo(installer: app),
-                                    transport: UpdateTransport { r in feed.hit(r.url!.absoluteString); return (Data(json.utf8), 200) },
-                                    now: { clock.now }, cacheFile: nil, flavor: .app)
+                                    transport: revocations.transport(release.feedJSON) { r in feed.hit(r.url!.absoluteString) },
+                                    now: { clock.now }, cacheFile: nil, flavor: .app,
+                                    key: release.key.publicKey.rawRepresentation, serials: memorySerials())
         let defaults = UserDefaults(suiteName: "t-\(UUID().uuidString)")!
         defaults.set(autoCheck, forKey: Preferences.autoCheckKey)
         let model = CompanionModel(appVersion: app, provider: FixedInfo(install: InstallInfo(system: "9.0.0")),
                                    compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                                    checker: nil, appChecker: checker, prefs: Preferences(defaults: defaults),
                                    now: { clock.now }, services: services)
-        return Rig(model: model, release: release, helper: helper, switcher: switcher, feed: feed, dir: dir)
+        return Rig(model: model, release: release, helper: helper, switcher: switcher, feed: feed, dir: dir, revocations: revocations)
     }
 
     // MARK: releases and manifests
@@ -128,6 +130,49 @@ final class AppUpdateTests: XCTestCase {
     }
 
     // MARK: checking
+
+    func testAWithdrawnAppVersionIsNeitherOfferedNorApplied() async {
+        let r = rig()
+        r.revocations.publish(serial: 2, app: ["0.2.0"])
+        await r.model.checkForAppUpdate(manual: true)
+        XCTAssertEqual(r.model.appStatus, .upToDate)
+
+        let q = rig()
+        await q.model.checkForAppUpdate(manual: true)
+        q.revocations.publish(serial: 2, app: ["0.2.0"])
+        await q.model.installAppUpdate()
+        guard case .failed(let f) = q.model.appInstall else { return XCTFail("\(q.model.appInstall)") }
+        XCTAssertEqual(f.message, "This update was withdrawn.")
+        XCTAssertEqual(q.requestFiles().count, 0)
+        XCTAssertEqual(q.model.appStatus, .unchecked)
+    }
+
+    func testAnAppUpdateNeedsTheListAndCarriesIt() async throws {
+        let r = rig()
+        await r.model.checkForAppUpdate(manual: true)
+        r.revocations.take()
+        await r.model.installAppUpdate()
+        guard case .failed(let f) = r.model.appInstall else { return XCTFail("\(r.model.appInstall)") }
+        XCTAssertEqual(f.message, "Anathema could not check whether this update was withdrawn. Try again later.")
+        XCTAssertEqual(r.requestFiles().count, 0)
+
+        r.revocations.publish(serial: 1)
+        await r.model.tryAppUpdateAgain()
+        let staged = r.dir.appendingPathComponent("updates/app-0.2.0")
+        XCTAssertEqual(try? Data(contentsOf: staged.appendingPathComponent("revoked.json")), r.revocations["revoked.json"])
+        XCTAssertEqual(try? Data(contentsOf: staged.appendingPathComponent("revoked.json.sig")), r.revocations["revoked.json.sig"])
+        XCTAssertEqual(r.requestFiles().count, 1)
+    }
+
+    func testTheHelpersRefusalOfAWithdrawnAppIsTheMainText() async {
+        for why in ["This update was withdrawn.", "Anathema could not check whether this update was withdrawn. Try again later."] {
+            let r = rig(script: { at, _ in HelperStatus(state: .failed, action: .applyApp, message: why, progress: 0, at: at) })
+            await r.model.checkForAppUpdate(manual: true)
+            await r.model.installAppUpdate()
+            guard case .failed(let f) = r.model.appInstall else { return XCTFail("\(r.model.appInstall)") }
+            XCTAssertEqual(f.message, why)
+        }
+    }
 
     func testTheCheckOffersTheNewestAppReleaseAndDownloadsNothing() async {
         let r = rig()
@@ -168,7 +213,7 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertEqual(files.count, 1)
         let staged = r.dir.appendingPathComponent("updates/app-0.2.0").path
         XCTAssertEqual(String(decoding: try Data(contentsOf: files[0]), as: UTF8.self), #"{"action":"apply-app","staged":"\#(staged)"}"#)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["Anathema.app.tar", "manifest.json", "manifest.json.sig"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["Anathema.app.tar", "manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"])
     }
 
     func testAFailedStatusShowsItsMessageAndTheAppStays() async {

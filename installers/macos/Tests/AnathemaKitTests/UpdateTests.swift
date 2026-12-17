@@ -271,18 +271,25 @@ final class SystemFlavorTests: XCTestCase {
         let json = """
         [{"tag_name":"system-v1.1.0","html_url":"https://github.com/summythq/anathema/releases/tag/system-v1.1.0","body":"Fixes the loader.",
           "assets":[{"name":"Anathema-system-1.1.0.zip","browser_download_url":"https://github.com/summythq/anathema/releases/download/system-v1.1.0/Anathema-system-1.1.0.zip"}]},
-         {"tag_name":"installer-v9.0.0","html_url":"https://github.com/summythq/anathema/releases/tag/installer-v9.0.0","assets":[]}]
+         {"tag_name":"installer-v9.0.0","html_url":"https://github.com/summythq/anathema/releases/tag/installer-v9.0.0","assets":[]},
+         \(Feed.release)]
         """
+        let revoked = Feed()
         let hits = Counter()
-        let t = UpdateTransport { req in hits.hit(req.url?.lastPathComponent ?? ""); return (Data(json.utf8), 200) }
+        let t = UpdateTransport { req in
+            let name = req.url?.lastPathComponent ?? ""
+            hits.hit(name)
+            return (revoked.served[name] ?? Data(json.utf8), 200)
+        }
         func checker(_ v: String) -> UpdateChecker {
-            UpdateChecker(appVersion: v, bundle: BundleInfo(installer: v), transport: t, cacheFile: nil, flavor: .system)
+            UpdateChecker(appVersion: v, bundle: BundleInfo(installer: v), transport: t, cacheFile: nil, flavor: .system,
+                          key: revoked.key.publicKey.rawRepresentation, serials: revoked.serials)
         }
         let newer = await checker("1.0.0").check()
         XCTAssertEqual(newer?.version, "1.1.0")
         XCTAssertEqual(newer?.notes, "Fixes the loader.")
         XCTAssertEqual(newer?.assetName, "Anathema-system-1.1.0.zip")
-        XCTAssertEqual(hits.seen, ["releases"], "no manifest is fetched for the system flavor")
+        XCTAssertEqual(hits.seen, ["releases", "revoked.json", "revoked.json.sig"], "no manifest is fetched for the system flavor")
         let same = await checker("1.1.0").check()
         XCTAssertNil(same)
         let ahead = await checker("1.2.0").check()

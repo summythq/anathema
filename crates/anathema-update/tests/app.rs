@@ -817,3 +817,44 @@ fn the_helper_self_check_exits_zero_and_touches_nothing() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!root.exists());
 }
+
+// --------------------------------------------------------- withdrawn updates
+
+const COULD_NOT_CHECK: &str = "Anathema could not check whether this update was withdrawn. Try again later.";
+
+#[test]
+fn an_app_update_needs_the_list_of_withdrawn_ones() {
+    let r = Rig::new();
+    let staged = r.stage("0.2.0", &bundle("0.2.0", ID));
+    fs::remove_file(staged.join("revoked.json")).unwrap();
+    assert_eq!(r.apply(&staged), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    r.assert_untouched("no list");
+
+    write_revoked(&staged, &revoked_json(1, &[], &[]));
+    fs::write(staged.join("revoked.json.sig"), sign_b64(b"other")).unwrap();
+    assert_eq!(r.apply(&staged), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    r.assert_untouched("bad signature");
+    assert!(r.runner.calls.lock().unwrap().is_empty(), "nothing from the update ran");
+}
+
+#[test]
+fn a_withdrawn_or_replayed_list_stops_an_app_update() {
+    let r = Rig::new();
+    let staged = r.stage("0.2.0", &bundle("0.2.0", ID));
+    write_revoked(&staged, &revoked_json(6, &[], &["0.2.0"]));
+    assert_eq!(r.apply(&staged), Outcome::Failed);
+    assert_eq!(r.message(), "This update was withdrawn.");
+    r.assert_untouched("withdrawn");
+
+    write_revoked(&staged, &revoked_json(5, &[], &[]));
+    assert_eq!(r.apply(&staged), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    r.assert_untouched("replay");
+
+    // the system channel does not count for the app
+    write_revoked(&staged, &revoked_json(6, &["0.2.0"], &[]));
+    let (o, _) = r.apply_and_launch(&staged, "0.2.0\n");
+    assert_eq!(o, Outcome::Done, "{}", r.message());
+}
