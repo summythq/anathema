@@ -6,7 +6,7 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-15.
+Updated 2026-12-16.
 
 Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell and HP columns were last booted on the 27.3 release candidate (26C5056a) and have not been re-run on 26C62. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
@@ -30,10 +30,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 ### Reading the results
 
-- **QEMU** combines results from several runs. The single-CPU `full5` image reached Finder and drew Dock icons with all [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt) and no Tahoe stand-ins. The last two rows track what the image contains, independently of app stability. Spotlight's `mds` still crashed. Audio can take about two minutes to start.
+- **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). The last two rows describe image contents. Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
 - **Dell** results come from an older 27.3 image on internal SATA with `cpus=1` and software rendering. A tester entered a password, used a USB keyboard and mouse and saw the installer agreement. This leaves the new 27-only image and a complete native installation unverified.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
-- **Ryzen B550** reached WindowServer on an earlier image. It exited after about 90 seconds. See [hardware reports](docs/hardware.md#tested-machines) for the scope of each test.
+- **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md#tested-machines).
 
 ## Log
 
@@ -41,6 +41,14 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-16
 
+- [Physical UEFI inventory](docs/hardware.md#tested-machines) on the Ryzen 5 5500 / A520MHP matched Windows on all 34 PCI addresses and IDs, four xHCI controllers and both USB devices. The inventory-only build of #280 saved 19 ACPI headers, including six more SSDTs and the DSDT beyond the 12 Windows reported. Converting the Windows BIOS date back to UTC fixed a one-day discrepancy in a local retest. No kernel boot.
+- [Driver inventory #280](https://github.com/summythq/anathema/pull/280) (`1d5fccc`) on a Ryzen 5 5500 / A520MHP under Windows saved 34 PCI functions and two USB devices but printed zero PCI functions. The summary's `[pci *` wildcard is invalid. A local literal prefix check matched all 34 Windows PnP entries with unchanged inventory. An inventory-only xboot build saved a verified report and powered off in QEMU.
+- A tester booted [online USB #134](https://github.com/summythq/anathema/pull/134) (`e66dbbc`, 26C5056a) on a [Ryzen 5 5500 and BIOSTAR A520MHP](docs/hardware.md#tested-machines). The Linux installer ran the hardware check, reached Apple over wired Ethernet and found product `142-68308` (18,754,553,255 bytes). It returned to the menu without accepting the license or starting the full download. No macOS boot tested.
+- [Online USB #134](https://github.com/summythq/anathema/pull/134) (`e66dbbc`, 26C5056a) reached the hardware check and Apple license preview in QEMU on both the default and serial consoles. The installer offered the blank 224 GiB NVMe and excluded the partitioned 224 GiB and blank 32 GiB drives. Cancelling returned to the menu. [#135](https://github.com/summythq/anathema/pull/135) passed its Windows partition planning and EFI isolation tests. No install or physical boot in this run.
+- 2026-12-16 **SECURITY (fix273pk), a relaxed check:** every app extension died at launch with "plugin has invalid sandbox or container: error 22", because fix273m stops libsecinit from sandboxing anything, so no process has a container. ExtensionFoundation and PlugInKit now accept a missing container only here: extensions under `/System` (root-writable on Anathema, not a protected volume) skip the sandbox-container check. `/System/Volumes` does not count. Anything that can put an extension there is already root. Extensions anywhere else are refused as before. Path based, not signature based: translated extensions are ad hoc signed, so there is no Apple signature to test. Booted 26C62 in QEMU: extensions under `/System` run (no "invalid sandbox or container" in the log), Spotlight shows results. Refusal of a third-party extension is boot tested on 26C62: `invalid sandbox or container: error 22`. After that boot the patch gained a `proc_pidpath` return check (a failure refuses the extension); those bytes are tested by running both blocks as x86_64 code with stand-in calls on a Mac, **not booted**. Privacy & Security still shows no content of its own, and `say` still hangs.
+- `AnathemaPS2` now probes for Explorer mode (ID 4) so buttons 4 and 5 reach the HID report. Host tests passed. A standalone QEMU q35 guest using the driver's setup and decoder reproduced the missing buttons before the change and matched 20 reports after reconfiguration, including scrolling with both held. No macOS or physical boot for this change.
+- [Hardware reports](docs/hardware.md#reporting-your-hardware) can include saved trial flags, selected numeric boot arguments and the last kernel checkpoint with `anathema-test hwinfo --boot-report report.txt`. All 147 test-runner and xboot host tests passed on Windows. A synthetic CLI check omitted private log text and left the source unchanged. No new boot.
+- [Documentation review](docs/product-plan.md) against `4d5065f` separates the [26C62 Linux build](docs/m27-linux.md) from installer branches and records the optional companion overlay. No new boot test.
 - 2026-12-16 Menu-bar apps: other apps' status items are created but not placed while fix273mb keeps MenuBarAgent off (known issue D6 in `tools/m27/aot/KNOWN-ISSUES.md`); with MenuBarAgent on, its bar window never comes on screen. Root cause still open. Menu-bar apps work through their hotkeys and windows (Maccy, built from source, runs with #223)
 - arm64 app translation: `anathema-translated --install` now puts the translated app in place itself (atomic exchange, original kept, `--undo` restores it). It is off by default and leaves downloaded (quarantined) apps untouched. An installed app's developer signature is replaced by an ad-hoc one. Unit tested on macOS, not yet run in a guest.
 - arm64 app translation: bundles that were changed are now resealed (`_CodeSignature/CodeResources`, nested code first), so `codesign --verify --deep --strict` passes on a Mac for Secretive, Ollamac and NetNewsWire after install. Login item registration in a guest is not yet tested.

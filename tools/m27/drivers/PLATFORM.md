@@ -78,9 +78,10 @@ the fixed power button, embedded controller queries, GPIO-signalled ACPI events 
 
 ### Keyboard and pointer
 
-- `AnathemaPS2`: publishes a HID keyboard (with LEDs and the three volume keys) and a HID mouse (wheel when the
-  device has one), on the interrupts of the firmware's `PNP0303`/`PNP0F13` nodes; without those it polls every 8 ms. A
-  touchpad works in its mouse emulation: no gestures.
+- `AnathemaPS2` publishes a HID keyboard with LEDs and three volume keys, plus a HID mouse. The logged mouse ID
+  identifies basic three-byte packets (0), a wheel (3) or a wheel and two side buttons (4). The driver probes again
+  on wake. Horizontal scrolling and touchpad gestures are unsupported. The driver uses the firmware's
+  `PNP0303`/`PNP0F13` interrupts when available and otherwise polls every 8 ms.
 - `AnathemaI2CHID`: our own DesignWare I2C driver for Intel LPSS (PCI ids in `Info.plist`, Skylake to Meteor
   Lake), Intel LPSS in ACPI mode (`INT33C2`/`INT33C3` on Haswell, `INT3432`/`INT3433` on Broadwell; it opens their
   clock gate at 0x800) and AMD `AMDI0010`, then HID-over-I2C for each `PNP0C50` child in the ACPI tree. The bus timing

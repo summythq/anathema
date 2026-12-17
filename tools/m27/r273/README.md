@@ -65,10 +65,19 @@ Finder crashed on Cmd+N, Cmd+F and the Computer window. Both causes were m27aot 
 
 Step 40 recompiles from the build Mac's own /System, now 26C60. Those builds run on the 26C5056a userspace.
 
-Still open:
-- Spotlight has no UI. The 27.3 panel lives in the arm64e-only `Siri AI.app`.
-- `say` writes silence. dasd blocks on `com.apple.OSIntelligence.charging`, and the speech AUSP plugins fail their
-  PlugInKit sandbox check.
+## Spotlight, corespotlightd, `say` (26C62, 2026-12-16)
+
+One QEMU boot of a clean 26C62 pipeline install (1 vCPU, about an hour to the desktop):
+
+- The Spotlight panel opens on Cmd+Space. It is `Siri AI.app`, translated by step 40; the older "no UI" note predates that.
+  Typing into it was not tested.
+- corespotlightd aborted 6 times: `-[CSSearchQueryContext compiledRankingFactsConfiguration]: unrecognized selector`.
+  The x86_64 CoreSpotlight does not implement it (the arm64 one does). The one sender,
+  `-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]` in SpotlightDaemon, now gets nil (fix273sq,
+  `gen_cache.py`). Not booted with the patch yet.
+- `say -o` still hangs. dasd and ospredictiond both run, and `com.apple.OSIntelligence.charging` is registered. Cause
+  not found.
+- Finder Cmd+N: not verified. PR #171/#173 fix the Finder freeze after login.
 
 ## First native boots (2026-12-10, Dell OptiPlex 9020, i5-4570, 16 GB, AMI UEFI)
 

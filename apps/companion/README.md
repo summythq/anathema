@@ -1,8 +1,8 @@
 # Anathema companion
 
-`Anathema.app` is the small app that ships on every Anathema install of macOS 27. It shows what this PC runs and how well each part is supported, installs signed system updates, helps you report a problem, and links to the community. The plan is in `docs/companion-app.md`.
+`Anathema.app` shows hardware and build details, installs signed system updates and helps you report problems. The [companion guide](../../docs/companion-app.md#how-it-gets-into-the-image) explains which images include it.
 
-It is 100% Swift (SwiftUI, with a little AppKit). No web views, no command line tools, no third party code. It shares the installer's code and look: `AnathemaKit` (hardware database, update checks, checks) and `AnathemaUI` (the brand kit) from `installers/macos`.
+The interface uses SwiftUI and AppKit. It shares AnathemaKit and AnathemaUI with the macOS installer. The [privileged update helper](../../crates/anathema-update/) is written in Rust.
 
 ## Build
 
