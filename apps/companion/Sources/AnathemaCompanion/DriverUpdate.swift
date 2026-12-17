@@ -87,7 +87,9 @@ extension CompanionModel {
         case .upToDate: driversStatus = .nothingNew
         case .failed: driversStatus = manual ? .couldNotCheck : .unchecked
         case .available(let u):
-            if let have = staged.flatMap(SemVer.init), let new = SemVer(u.version), new <= have {
+            // the helper refuses anything not newer than what was ever added, removed or not
+            let added = [staged, prefs.driversHighWater].compactMap { $0.flatMap(SemVer.init) }
+            if let new = SemVer(u.version), added.contains(where: { new <= $0 }) {
                 driversStatus = .nothingNew
                 return
             }
@@ -127,6 +129,7 @@ extension CompanionModel {
         }
         if done {
             prefs.stagedDrivers = version
+            prefs.driversHighWater = version
             driversStatus = .nothingNew
             driversPhase = .ready
         }

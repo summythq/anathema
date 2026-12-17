@@ -4,7 +4,7 @@ import XCTest
 final class FlowTests: XCTestCase {
     func testScreenOrder() {
         XCTAssertEqual(Screen.allCases.map(\.title), ["Welcome", "Check this PC", "License", "Account",
-                                                       "Download and build", "Choose the stick", "Confirm", "Write", "Done"])
+                                                       "Download & build", "Choose a USB drive", "Confirm", "Write & verify", "Done"])
         XCTAssertEqual(Screen.welcome.next, .check)
         XCTAssertEqual(Screen.write.next, .done)
         XCTAssertNil(Screen.done.next)
@@ -29,6 +29,10 @@ final class FlowTests: XCTestCase {
         c.licenseLoaded = true
         XCTAssertTrue(Flow.canAdvance(from: .license, c))
         XCTAssertEqual(Flow.nextLabel(.license), "Agree")
+        XCTAssertEqual(Flow.nextLabel(.welcome), "Begin")
+        XCTAssertEqual(Flow.nextLabel(.account), "Download & build")
+        XCTAssertEqual(Flow.nextLabel(.build), "Choose a USB drive")
+        XCTAssertEqual(Flow.nextLabel(.check), "Next")
         XCTAssertFalse(Flow.hasDefaultButton(.license))
         XCTAssertFalse(Flow.hasDefaultButton(.confirm))
         XCTAssertTrue(Flow.hasDefaultButton(.welcome))

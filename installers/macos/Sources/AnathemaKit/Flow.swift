@@ -9,11 +9,26 @@ public enum Screen: Int, CaseIterable, Sendable {
         case .check: return "Check this PC"
         case .license: return "License"
         case .account: return "Account"
-        case .build: return "Download and build"
-        case .stick: return "Choose the stick"
+        case .build: return "Download & build"
+        case .stick: return "Choose a USB drive"
         case .confirm: return "Confirm"
-        case .write: return "Write"
+        case .write: return "Write & verify"
         case .done: return "Done"
+        }
+    }
+
+    /// The big line above the panel (DESIGN.md section 6).
+    public var headline: String {
+        switch self {
+        case .welcome: return "macOS 27, on a PC."
+        case .check: return "Will it run here?"
+        case .license: return "Apple\u{2019}s terms."
+        case .account: return "Choose a login."
+        case .build: return "Building the installer."
+        case .stick: return "Choose a USB drive."
+        case .confirm: return "This erases it."
+        case .write: return "Writing the USB drive."
+        case .done: return "Ready to boot."
         }
     }
 
@@ -46,6 +61,10 @@ public struct FlowContext: Equatable, Sendable {
 }
 
 public enum Flow {
+    public static func accountValidNow(username: String, password: String, again: String) -> Bool {
+        Safety.usernameProblem(username) == nil && Safety.passwordProblem(password, again: again) == nil
+    }
+
     /// Whether the forward button of `screen` may be used.
     public static func canAdvance(from screen: Screen, _ c: FlowContext) -> Bool {
         switch screen {
@@ -81,7 +100,10 @@ public enum Flow {
 
     public static func nextLabel(_ screen: Screen) -> String {
         switch screen {
+        case .welcome: return "Begin"
         case .license: return "Agree"
+        case .account: return "Download & build"
+        case .build: return "Choose a USB drive"
         case .confirm: return "Erase and write"
         case .done: return "Finish"
         default: return "Next"

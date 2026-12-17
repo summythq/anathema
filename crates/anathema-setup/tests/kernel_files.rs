@@ -459,3 +459,22 @@ fn apfs_patch_only_clears_the_wait_flag() {
     assert!(kernel_files::apfs_no_aks_wait(&temp("apfs-aks-empty")).is_err(), "a missing kext is an error");
     assert!(kernel_files::stamp_inputs().contains("AKS_service"));
 }
+
+#[test]
+fn update_removes_a_stale_cpu_requirement() {
+    use anathema_setup::fat32::FileSpec;
+    use anathema_setup::kernel_files::remove_stale_xcpu;
+    let esp = tempfile::tempdir().unwrap();
+    let file = esp.path().join("anathema").join("xcpu.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let baseline = [FileSpec { path: "anathema/xkernel", data: b"k" }];
+    let with_fma = [FileSpec { path: "anathema/xcpu.txt", data: b"fma avx\n" }];
+    // nothing to delete is not an error
+    assert_eq!(remove_stale_xcpu(esp.path(), &baseline), Ok(false));
+    std::fs::write(&file, "fma avx\n").unwrap();
+    // an image that writes the file keeps it
+    assert_eq!(remove_stale_xcpu(esp.path(), &with_fma), Ok(false));
+    assert!(file.exists());
+    assert_eq!(remove_stale_xcpu(esp.path(), &baseline), Ok(true));
+    assert!(!file.exists());
+}
