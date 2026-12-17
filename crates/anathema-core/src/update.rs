@@ -644,6 +644,8 @@ mod tests {
             unwritten(root, good(), &|_| true, "off");
         }
         switches(root, BOTH_ON);
+        // who owns the file is only checked where files have owners
+        #[cfg(unix)]
         unwritten(root, good(), &|_| false, "off");
         assert!(!Paths::new(root).drivers_highwater().exists());
 

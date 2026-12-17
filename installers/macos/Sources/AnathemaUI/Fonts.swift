@@ -15,9 +15,6 @@ public enum AppFonts {
     /// Whether `register` found and read every font file.
     public static var allLoaded: Bool { files.allSatisfy { descriptors[$0] != nil } }
 
-    /// Whether `register` found and read every font file.
-    public static var allLoaded: Bool { files.allSatisfy { descriptors[$0] != nil } }
-
     public static func register() {
         for name in files {
             guard let url = fontURL(name) else { warn("font file \(name).ttf not found"); continue }
