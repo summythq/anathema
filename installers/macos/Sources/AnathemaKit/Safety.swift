@@ -71,9 +71,14 @@ public enum Safety {
     public static func recheck(selected: Disk, current: [Disk]) -> Recheck {
         guard let now = current.first(where: { $0.id == selected.id }) else { return .gone }
         if now.system { return .nowSystem }
+        if now.removable != selected.removable { return .gone }
         if now.model != selected.model || now.size != selected.size { return .changed }
+        // The core reports no serial, so the partitions and volume names are what tells two drives of one model apart.
+        if layout(now) != layout(selected) || volumeNames(now).sorted() != volumeNames(selected).sorted() { return .changed }
         return .ok
     }
+
+    private static func layout(_ d: Disk) -> [String] { d.partitions.map { "\($0.id) \($0.size)" }.sorted() }
 
     /// The error code of the failure table that explains a failed recheck.
     public static func recheckCode(_ r: Recheck) -> String? {
@@ -88,7 +93,7 @@ public enum Safety {
         switch r {
         case .ok: return nil
         case .gone: return "The USB drive is no longer connected. Nothing was written."
-        case .changed: return "The drive changed (another model or size). Nothing was written. Choose the drive again."
+        case .changed: return "The drive changed (another model, size or contents). Nothing was written. Choose the drive again."
         case .nowSystem: return "That drive now holds the running system. Nothing was written."
         }
     }

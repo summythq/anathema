@@ -126,9 +126,9 @@ Each app carries `bundle.json` in its resources, written at build time: `{"insta
 (`"unknown"` when a version is not known). A new core always arrives as an installer update. It is never fetched
 separately.
 
-**Decision.** Offer an update when the manifest's `installer` is newer than the app's own version, or when the
-manifest's `core` or `assets` differs from the bundled strings while the release tag is newer than or equal to the
-app's version. A version string that is `"unknown"` on either side never counts as different. Otherwise offer nothing.
+**Decision.** Offer an update only when the release tag and the manifest's `installer` (the tag, without a usable
+manifest) are both newer than the app's own version. Otherwise offer nothing. `core` and `assets` alone never make an
+offer: a release that changes them needs a new installer version.
 
 **What the user sees.** A small banner that does not block anything, in the kit's style (white box, 2 px ink border,
 hard shadow, no hazard stripe because it is not a warning): "A new version of Anathema is available." with the buttons
