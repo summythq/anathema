@@ -642,6 +642,7 @@ impl<'a> Updater<'a> {
                     Some(s) => self.want_build(s),
                     None => self.reject(),
                 },
+                Some("cancel-build") => self.cancel_build(),
                 Some("rollback") => self.rollback(),
                 _ => self.reject(),
             };

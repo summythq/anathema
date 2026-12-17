@@ -61,6 +61,8 @@ fn rejects_bad_targets() {
         "esp:anathema/x.PREV",
         "esp:anathema/x.New",
         "esp:anathema/drivers",
+        "esp:anathema/wanted",
+        "esp:anathema/Wanted-Build.txt",
         "esp:anathema/Drivers",
         "esp:anathema/bad name",
         "esp:anathema/",

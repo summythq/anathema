@@ -51,7 +51,7 @@ impl Paths {
     pub fn drivers_version(&self) -> PathBuf {
         self.abs("/Library/Anathema/drivers-version")
     }
-    /// What the last stage wrote, so it can be undone.
+    /// What the last stage changed.
     pub fn drivers_applied(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/drivers-applied.json")
     }

@@ -110,7 +110,7 @@ public enum ManifestRules {
         let n = String(t.dropFirst("esp:anathema/".count))
         // FAT ignores case
         let lower = n.lowercased()
-        return matches(n, max: 40) && !["update-pending", "update-rolled-back", "drivers"].contains(lower)
+        return matches(n, max: 40) && !["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt"].contains(lower)
             && ![".prev", ".new", ".prev-absent"].contains(where: lower.hasSuffix)
     }
 
@@ -443,7 +443,7 @@ public struct UpdateStager: Sendable {
 // MARK: the root helper's files
 
 public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app", stageDrivers = "stage-drivers",
-    unstageDrivers = "unstage-drivers", wantBuild = "want-build" }
+    unstageDrivers = "unstage-drivers", wantBuild = "want-build", cancelBuild = "cancel-build" }
 
 public enum HelperState: String, Sendable {
     case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown

@@ -40,6 +40,36 @@ extension CompanionModel {
     var driversEnabled: Bool { prefs.driverUpdates }
     var buildUpdatesEnabled: Bool { prefs.buildUpdates }
 
+    var wantedBuild: String? {
+        get { access(keyPath: \.wantedBuild); return prefs.wantedBuild }
+        set { withMutation(keyPath: \.wantedBuild) { prefs.wantedBuild = newValue } }
+    }
+
+    /// The build handoff as it stands: ready while a build is wanted, unless another one is on offer.
+    func resetBuild() {
+        // this Mac runs it now, so the installer is done with it
+        if wantedBuild != nil && wantedBuild == info.macOSBuild { wantedBuild = nil }
+        let offered = buildOffer?.build
+        buildPhase = wantedBuild != nil && (offered == nil || offered == wantedBuild) ? .ready : .idle
+    }
+
+    /// The drivers handoff after "Not now" or a failure: ready while drivers are staged and nothing newer is on offer.
+    func resetDrivers() {
+        if case .available = driversStatus { driversPhase = .idle } else { driversPhase = prefs.stagedDrivers == nil ? .idle : .ready }
+    }
+
+    func continueDrivers() async {
+        if driversAction == .unstageDrivers { await removeDrivers() } else { await installDrivers() }
+    }
+
+    func retryDrivers() async {
+        if driversAction == .unstageDrivers { await removeDrivers() } else { await checkForDrivers(manual: true) }
+    }
+
+    func retryBuild() async {
+        if buildAction == .cancelBuild { await cancelBuild() } else { await prepareBuild() }
+    }
+
     /// The macOS build the available system update is for, when this Mac runs another one.
     var buildOffer: MacOSBuild? {
         guard case .available(let u) = update, let manifest, manifest.version == u.version,
@@ -103,7 +133,7 @@ extension CompanionModel {
     }
 
     func removeDrivers() async {
-        guard driversPhase == .ready, !busy else { return }
+        guard prefs.stagedDrivers != nil, !busy else { return }
         guard await handOff(.unstageDrivers, for: .drivers, staging: { nil }) else { return }
         prefs.stagedDrivers = nil
         driversPhase = .idle
@@ -112,7 +142,7 @@ extension CompanionModel {
 
     /// Sends the signed manifest only: no file of the new build is put on the old macOS.
     func prepareBuild() async {
-        guard buildUpdatesEnabled, let services, case .available(let u) = update, buildOffer != nil, !busy else { return }
+        guard buildUpdatesEnabled, let services, case .available(let u) = update, let mac = buildOffer, !busy else { return }
         let done = await handOff(.wantBuild, for: .build) { [self] in
             let dir = try await services.stager.stage(
                 assets: u.assets ?? [], expectedVersion: u.version, installed: info.install?.system,
@@ -121,7 +151,17 @@ extension CompanionModel {
             try await clearance(checker, for: u.version).write(into: dir)
             return dir
         }
-        if done { buildPhase = .ready }
+        if done {
+            wantedBuild = mac.build
+            buildPhase = .ready
+        }
+    }
+
+    func cancelBuild() async {
+        guard wantedBuild != nil, !busy else { return }
+        guard await handOff(.cancelBuild, for: .build, staging: { nil }) else { return }
+        wantedBuild = nil
+        buildPhase = .idle
     }
 
     func openInstaller() async {
@@ -133,6 +173,10 @@ extension CompanionModel {
     private func handOff(_ action: HelperAction, for job: Handoff, staging: () async throws -> URL?) async -> Bool {
         guard let services else { return false }
         installerOpenFailed = false
+        switch job {
+        case .drivers: driversAction = action
+        case .build: buildAction = action
+        }
         set(job, .preparing)
         switch services.helper.prepare() {
         case .ready: break

@@ -216,7 +216,7 @@ final class DriverFlowTests: XCTestCase {
         XCTAssertFalse(r.model.installerOpenFailed)
 
         await r.model.removeDrivers()
-        XCTAssertEqual(r.requests().last, #"{"action":"unstage-drivers"}"#)
+        XCTAssertTrue(r.requests().contains(#"{"action":"unstage-drivers"}"#), "names of the same millisecond do not sort by age")
         XCTAssertEqual(r.model.driversPhase, .idle)
         guard case .available = r.model.driversStatus else { return XCTFail("\(r.model.driversStatus)") }
     }
@@ -323,6 +323,70 @@ final class DriverFlowTests: XCTestCase {
         XCTAssertEqual(r.requests(), [#"{"action":"want-build","staged":"\#(staged)"}"#])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"])
         XCTAssertFalse(r.release.hits.all.contains("xkc.bin"))
+    }
+
+    func testAWantedBuildStaysWantedAndCanBeCancelled() async {
+        let r = await rig(.system(build: "26C62"), builds: true)
+        await r.model.checkForUpdates(manual: true)
+        XCTAssertNil(r.model.wantedBuild)
+        await r.model.prepareBuild()
+        XCTAssertEqual(r.model.wantedBuild, "26C62")
+        await r.model.checkForUpdates(manual: true)
+        XCTAssertEqual(r.model.buildPhase, .ready, "a new check does not forget it")
+        await r.model.cancelBuild()
+        XCTAssertTrue(r.requests().contains(#"{"action":"cancel-build"}"#))
+        XCTAssertNil(r.model.wantedBuild)
+        XCTAssertEqual(r.model.buildPhase, .idle)
+    }
+
+    func testAWantedBuildCanBeCancelledAfterARelaunchWithoutACheck() async {
+        let r = await rig(.system(build: "26C62"), builds: true)
+        r.defaults.set("26C62", forKey: "wantedMacOSBuild")
+        r.model.autoCheck = false
+        await r.model.launch()
+        XCTAssertEqual(r.model.buildPhase, .ready)
+        await r.model.cancelBuild()
+        XCTAssertNil(r.model.wantedBuild)
+    }
+
+    func testABuildThisMacRunsIsNoLongerWanted() async {
+        let r = await rig(.system(build: "27D5105a"), builds: true)
+        r.defaults.set("27D5105a", forKey: "wantedMacOSBuild")
+        await r.model.launch()
+        XCTAssertNil(r.model.wantedBuild)
+        XCTAssertEqual(r.model.buildPhase, .idle)
+    }
+
+    func testTryAgainRepeatsAFailedCancel() async {
+        let r = await rig(.system(build: "26C62"), builds: true)
+        await r.model.checkForUpdates(manual: true)
+        await r.model.prepareBuild()
+        let working = r.model.services!.channel.readStatus
+        r.model.services?.channel.readStatus = { a, at in HelperStatus(state: .failed, action: a, message: "no", progress: 1, at: at) }
+        await r.model.cancelBuild()
+        guard case .failed = r.model.buildPhase else { return XCTFail("\(r.model.buildPhase)") }
+        XCTAssertEqual(r.model.wantedBuild, "26C62")
+        r.model.services?.channel.readStatus = working
+        r.model.resetBuild()
+        await r.model.retryBuild()
+        XCTAssertEqual(r.requests().filter { $0 == #"{"action":"cancel-build"}"# }.count, 2)
+        XCTAssertNil(r.model.wantedBuild)
+    }
+
+    func testTryAgainRepeatsAFailedRemoval() async {
+        let r = await rig(drivers: true)
+        await r.model.checkForUpdates(manual: true)
+        await r.model.installDrivers()
+        let working = r.model.services!.channel.readStatus
+        r.model.services?.channel.readStatus = { a, at in HelperStatus(state: .failed, action: a, message: "no", progress: 1, at: at) }
+        await r.model.removeDrivers()
+        guard case .failed = r.model.driversPhase else { return XCTFail("\(r.model.driversPhase)") }
+        r.model.services?.channel.readStatus = working
+        r.model.resetDrivers()
+        await r.model.retryDrivers()
+        XCTAssertEqual(r.requests().filter { $0 == #"{"action":"unstage-drivers"}"# }.count, 2)
+        XCTAssertNil(r.model.prefs.stagedDrivers)
+        XCTAssertEqual(r.model.driversPhase, .idle)
     }
 
     func testTheBuildOfferIsOffByDefault() async {

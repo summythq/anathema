@@ -241,6 +241,12 @@ fn drivers_release_script_output_verifies() {
     let names: Vec<String> = ar.entries().unwrap().map(|e| String::from_utf8(e.unwrap().path_bytes().into_owned()).unwrap()).collect();
     assert!(names.iter().all(|n| n.starts_with("Net.kext/") && !n.contains("._")), "{names:?}");
 
+    let every = serde_json::json!({"pci":[{"vendor":"10ec","device":"8125","subsystem":"1043:87d7"}],"acpi":["PNP0C50"],
+        "usb":[{"vendor":"0bda","product":"8153"}],"cpu":{"vendor":"AuthenticAMD","features":["avx2","sse4.2"]}});
+    let out = run("1.0.0", "every", serde_json::json!([{"kext":"src/Net.kext","match":every}]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    manifest::parse(&std::fs::read(p("every/manifest.json")).unwrap()).unwrap();
+
     for (i, spec) in [
         serde_json::json!([{"kext":"src/Bad.kext","match":ok}]),
         serde_json::json!([{"kext":"src/Outer.kext","match":ok}]),
@@ -249,12 +255,40 @@ fn drivers_release_script_output_verifies() {
         serde_json::json!([{"kext":"src/Missing.kext","match":ok}]),
         serde_json::json!([{"kext":"src/Net.kext","match":ok},{"kext":"src/Net.kext","match":ok}]),
         serde_json::json!([]),
+        serde_json::json!([{"kext":"src/Net.kext","match":ok,"extra":1}]),
     ]
+    .into_iter()
+    .chain(
+        [
+            serde_json::json!({"pci":[{"vendor":"10EC","device":"8125"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"812"}]}),
+            serde_json::json!({"pci":[{"vendor":"0x10ec","device":"8125"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"8125","class":"0200"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"8125","subsystem":"104387d7"}]}),
+            serde_json::json!({"pci":{"vendor":"10ec","device":"8125"}}),
+            serde_json::json!({"pci":[]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"8125"}],"usb":[]}),
+            serde_json::json!({"usb":[{"vendor":"0bda","product":8153}]}),
+            serde_json::json!({"usb":[{"vendor":"0bda","product":"8153","x":"1"}]}),
+            serde_json::json!({"acpi":"PNP0C50"}),
+            serde_json::json!({"acpi":[""]}),
+            serde_json::json!({"cpu":{}}),
+            serde_json::json!({"cpu":{"features":[]}}),
+            serde_json::json!({"cpu":{"features":["AVX2"]}}),
+            serde_json::json!({"cpu":{"vendor":""}}),
+            serde_json::json!({"cpu":{"family":"25"}}),
+            serde_json::json!({"gpu":["x"]}),
+            serde_json::json!({"pci":null}),
+        ]
+        .map(|m| serde_json::json!([{"kext":"src/Net.kext","match":m}])),
+    )
     .into_iter()
     .enumerate()
     {
         assert!(!run("1.0.0", &format!("bad{i}"), spec.clone()).status.success(), "{spec}");
         assert!(!p(&format!("bad{i}/manifest.json.sig")).exists(), "{spec}");
+        assert!(!p(&format!("bad{i}/Net.kext.tar")).exists(), "refused before anything is packed: {spec}");
     }
 }
 

@@ -55,6 +55,42 @@ import json, os, plistlib, re, sys
 def die(msg):
     sys.exit("drivers-update.sh: " + msg)
 
+# the clients' rules (crates/anathema-update/src/manifest.rs check_match): a null counts as absent
+def hex4(s):
+    return isinstance(s, str) and re.fullmatch(r"[0-9a-f]{4}", s) is not None
+
+def name(s):
+    return isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,32}", s) is not None and s.strip(".") != ""
+
+def obj(v, allowed, required=()):
+    return isinstance(v, dict) and set(v) <= set(allowed) and all(v.get(k) is not None for k in required)
+
+def rules(v, each):
+    return isinstance(v, list) and len(v) > 0 and all(each(x) for x in v)
+
+def pci(v):
+    if not obj(v, ("vendor", "device", "subsystem"), ("vendor", "device")):
+        return False
+    sub = v.get("subsystem")
+    ids = sub.split(":") if isinstance(sub, str) else []
+    return hex4(v["vendor"]) and hex4(v["device"]) and (sub is None or (len(ids) == 2 and all(map(hex4, ids))))
+
+def usb(v):
+    return obj(v, ("vendor", "product"), ("vendor", "product")) and hex4(v["vendor"]) and hex4(v["product"])
+
+def cpu(v):
+    if not obj(v, ("vendor", "features")) or all(x is None for x in v.values()):
+        return False
+    vendor, features = v.get("vendor"), v.get("features")
+    return (vendor is None or name(vendor)) and (
+        features is None or rules(features, lambda f: name(f) and not any(c.isupper() for c in f)))
+
+def match_ok(m):
+    kinds = {"pci": lambda v: rules(v, pci), "usb": lambda v: rules(v, usb), "acpi": lambda v: rules(v, name), "cpu": cpu}
+    if not obj(m, kinds) or all(v is None for v in m.values()):
+        return False
+    return all(v is None or kinds[k](v) for k, v in m.items())
+
 spec = sys.argv[1]
 entries = json.load(open(spec, encoding="utf-8"))
 if not isinstance(entries, list) or not 1 <= len(entries) <= 32:
@@ -63,8 +99,7 @@ seen = set()
 for e in entries:
     if not isinstance(e, dict) or set(e) != {"kext", "match"}:
         die('each driver has "kext" and "match"')
-    m = e["match"]
-    if not isinstance(m, dict) or not m or set(m) - {"pci", "acpi", "usb", "cpu"} or not all(m.values()):
+    if not match_ok(e["match"]):
         die("bad match for " + str(e["kext"]))
     path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(spec)), e["kext"]))
     name = os.path.basename(path)

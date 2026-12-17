@@ -67,6 +67,7 @@ struct Preferences {
     /// Off until driver updates have passed an install test.
     static let driverUpdatesKey = "EnableDriverUpdates"
     static let buildUpdatesKey = "EnableMacOSBuildUpdates"
+    static let wantedBuildKey = "wantedMacOSBuild"
     var defaults: UserDefaults
 
     var driverUpdates: Bool { defaults.bool(forKey: Self.driverUpdatesKey) }
@@ -76,6 +77,12 @@ struct Preferences {
     var stagedDrivers: String? {
         get { defaults.string(forKey: "stagedDriversVersion") }
         nonmutating set { defaults.set(newValue, forKey: "stagedDriversVersion") }
+    }
+
+    /// The macOS build last asked of the installer. It outlives the app, so it can still be cancelled.
+    var wantedBuild: String? {
+        get { defaults.string(forKey: Self.wantedBuildKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.wantedBuildKey) }
     }
 
     var autoCheck: Bool {
@@ -110,6 +117,9 @@ final class CompanionModel {
     var driversStatus: DriversStatus = .unchecked
     var driversPhase: HandoffPhase = .idle
     var buildPhase: HandoffPhase = .idle
+    /// The last thing asked of the helper for each, which is what "Continue" and "Try again" repeat.
+    @ObservationIgnored var driversAction: HelperAction = .stageDrivers
+    @ObservationIgnored var buildAction: HelperAction = .wantBuild
     /// macOS would not open the installer.
     var installerOpenFailed = false
     /// Anything the root helper is being asked to do, or about to be.
@@ -186,6 +196,7 @@ final class CompanionModel {
         // only now is the app known to work, which is what the helper is waiting to hear
         confirmLaunch()
         showLastResult()
+        resetBuild()
         if autoCheck { await checkForUpdates(manual: false) }
     }
 
@@ -239,6 +250,7 @@ final class CompanionModel {
         case .upToDate: update = .upToDate; lastChecked = now()
         case .failed: update = manual ? .couldNotCheck : .unchecked
         }
+        resetBuild()
     }
 
     /// The manifest is signed, so it can be read and checked before any click: it gives the size and the notes.

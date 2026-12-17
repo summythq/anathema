@@ -88,32 +88,35 @@ fn stages_the_present_drivers_with_the_signed_manifest() {
 }
 
 #[test]
-fn a_newer_version_keeps_the_previous_files_and_unstage_puts_them_back() {
+fn unstage_removes_the_whole_staged_set() {
     let r = Rig::new();
+    let before = r.files();
     assert_eq!(r.stage_all("1.0.0", &[("A.kext.tar", b"one")]), Outcome::Done);
-    let first = r.files();
     assert_eq!(r.stage_all("1.1.0", &[("A.kext.tar", b"two"), ("B.kext.tar", b"new")]), Outcome::Done);
-    let f = r.files();
-    assert_eq!(f["anathema/drivers/a.kext.tar"], b"two");
-    assert_eq!(f["anathema/drivers/a.kext.tar.prev"], b"one");
-    assert_eq!(f["anathema/drivers/manifest.json.prev"], first["anathema/drivers/manifest.json"]);
+    assert_eq!(r.files()["anathema/drivers/a.kext.tar.prev"], b"one");
 
     assert_eq!(r.updater().unstage_drivers(), Outcome::Done, "{}", r.message());
-    assert_eq!(r.files(), first);
-    assert_eq!(r.version().as_deref(), Some("1.0.0"));
+    assert_eq!(r.files(), before, "tars, manifest, list and .prev files");
+    assert_eq!(r.version(), None);
+    assert!(!r.env.root().join("Library/Anathema/Updates/drivers-applied.json").exists());
     assert_eq!(r.env.status()["action"], "unstage-drivers");
-    // and there is only one step back
     assert_eq!(r.updater().unstage_drivers(), Outcome::Failed);
 }
 
 #[test]
-fn unstage_of_the_first_drivers_deletes_them() {
+fn a_new_stage_removes_the_tars_it_does_not_include() {
     let r = Rig::new();
-    let before = r.files();
-    assert_eq!(r.stage_all("1.0.0", &[("A.kext.tar", b"one")]), Outcome::Done);
-    assert_eq!(r.updater().unstage_drivers(), Outcome::Done);
-    assert_eq!(r.files(), before);
-    assert_eq!(r.version(), None);
+    assert_eq!(r.stage_all("1.0.0", &[("A.kext.tar", b"one"), ("C.kext.tar", b"old")]), Outcome::Done);
+    assert_eq!(r.stage_all("1.1.0", &[("A.kext.tar", b"two"), ("C.kext.tar", b"old2")]), Outcome::Done);
+    assert_eq!(r.stage_all("1.2.0", &[("A.kext.tar", b"three"), ("B.kext.tar", b"new")]), Outcome::Done, "{}", r.message());
+    let f = r.files();
+    assert!(!f.keys().any(|k| k.contains("c.kext.tar")), "{:?}", f.keys());
+    assert_eq!(f["anathema/drivers/a.kext.tar"], b"three");
+    assert_eq!(f["anathema/drivers/b.kext.tar"], b"new");
+    let record: Value = serde_json::from_slice(&fs::read(r.env.root().join("Library/Anathema/Updates/drivers-applied.json")).unwrap()).unwrap();
+    let mut removed: Vec<String> = record["removed"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_ascii_lowercase()).collect();
+    removed.sort();
+    assert_eq!(removed, ["c.kext.tar", "c.kext.tar.prev"]);
 }
 
 #[test]
@@ -198,7 +201,7 @@ fn a_full_boot_partition_is_noticed_first() {
 fn a_write_failure_at_any_point_restores_what_was_there() {
     let base = Rig::new();
     assert_eq!(base.stage_all("1.0.0", &[("A.kext.tar", b"one")]), Outcome::Done);
-    assert_eq!(base.stage_all("1.1.0", &[("A.kext.tar", b"two")]), Outcome::Done);
+    assert_eq!(base.stage_all("1.1.0", &[("A.kext.tar", b"two"), ("C.kext.tar", &[9u8; 2000])]), Outcome::Done);
     let image = base.esp.mem.deep_clone();
     let before = snapshot(&image);
     let new: &[(&str, &[u8])] = &[("A.kext.tar", &[7u8; 3000]), ("B.kext.tar", b"new")];
@@ -230,6 +233,8 @@ fn requests_from_the_queue() {
     fs::write(requests.join("1.json"), serde_json::to_vec(&json!({"action":"stage-drivers","staged":dir})).unwrap()).unwrap();
     assert_eq!(r.updater().process_queue(), [Outcome::Done]);
     fs::write(requests.join("2.json"), br#"{"action":"unstage-drivers"}"#).unwrap();
+    assert_eq!(r.updater().process_queue(), [Outcome::Done]);
+    fs::write(requests.join("2.json"), br#"{"action":"cancel-build"}"#).unwrap();
     assert_eq!(r.updater().process_queue(), [Outcome::Done]);
     for bad in [r#"{"action":"stage-drivers"}"#, r#"{"action":"want-build"}"#] {
         fs::write(requests.join("3.json"), bad).unwrap();
@@ -280,21 +285,6 @@ fn withdrawn_drivers_and_replayed_lists_are_refused() {
 }
 
 #[test]
-fn unstage_keeps_the_newest_list_beside_the_older_drivers() {
-    let r = Rig::new();
-    assert_eq!(r.stage_all("1.0.0", &[("A.kext.tar", b"one")]), Outcome::Done);
-    let files: &[(&str, &[u8])] = &[("A.kext.tar", b"two")];
-    let dir = r.stage_dir("1.1.0", files, files);
-    write_revoked(&dir, &revoked_all(2, &[], &[], &["1.0.0"]));
-    assert_eq!(r.stage(&dir), Outcome::Done, "{}", r.message());
-    assert_eq!(r.updater().unstage_drivers(), Outcome::Done, "{}", r.message());
-    let f = r.files();
-    assert_eq!(f["anathema/drivers/a.kext.tar"], b"one");
-    assert_eq!(f["anathema/drivers/revoked.json"], fs::read(dir.join("revoked.json")).unwrap());
-    assert_eq!(f["anathema/drivers/revoked.json.sig"], fs::read(dir.join("revoked.json.sig")).unwrap());
-}
-
-#[test]
 fn want_build_obeys_the_system_list() {
     let r = Rig::new();
     let before = r.files();
@@ -339,11 +329,57 @@ fn want_build_writes_the_build_string() {
     let f = r.files();
     assert_eq!(f["anathema/wanted-build.txt"], b"26C62\n");
     assert_eq!(f["anathema/xkc.bin"], vec![2u8; 9000], "no file of the new build is written");
+    // the installer can check the request itself: the exact signed bytes
+    for name in PROOF {
+        assert_eq!(f[&format!("anathema/wanted/{name}")], fs::read(dir.join(name)).unwrap(), "{name}");
+    }
+    assert!(!f.keys().any(|k| k.ends_with(".new")));
     assert_eq!(r.env.status()["action"], "want-build");
     // asking again replaces it
     let dir = staged_build(&r, "0.3.0", Some("26D1"));
     assert_eq!(r.updater().want_build(dir.to_str().unwrap()), Outcome::Done);
     assert_eq!(r.files()["anathema/wanted-build.txt"], b"26D1\n");
+    assert_eq!(r.files()["anathema/wanted/manifest.json"], fs::read(dir.join("manifest.json")).unwrap());
+}
+
+const PROOF: [&str; 4] = ["manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"];
+
+#[test]
+fn cancel_build_removes_the_request_and_its_proof() {
+    let r = Rig::new();
+    let before = r.files();
+    let dir = staged_build(&r, "0.2.0", Some("26C62"));
+    assert_eq!(r.updater().want_build(dir.to_str().unwrap()), Outcome::Done, "{}", r.message());
+    for _ in 0..2 {
+        // again with nothing there is fine
+        assert_eq!(r.updater().cancel_build(), Outcome::Done, "{}", r.message());
+        assert_eq!(r.files(), before);
+        assert_eq!(r.env.status()["action"], "cancel-build");
+    }
+}
+
+#[test]
+fn a_failed_want_build_never_leaves_a_request_without_its_proof() {
+    let base = Rig::new();
+    let dir = staged_build(&base, "0.2.0", Some("26C62"));
+    assert_eq!(base.updater().want_build(dir.to_str().unwrap()), Outcome::Done);
+    let image = base.esp.mem.deep_clone();
+    let mut failed = 0;
+    for n in 0..200 {
+        let r = Rig { env: Env::new(), esp: Opener { fail_at: Some(n), ..Opener::new(image.deep_clone()) } };
+        let dir = staged_build(&r, "0.3.0", Some("26D1"));
+        if r.updater().want_build(dir.to_str().unwrap()) == Outcome::Done {
+            break;
+        }
+        failed += 1;
+        let f = r.files();
+        if let Some(wanted) = f.get("anathema/wanted-build.txt") {
+            let proof = f.get("anathema/wanted/manifest.json").expect("a request has its manifest");
+            let m: Value = serde_json::from_slice(proof).unwrap();
+            assert_eq!(format!("{}\n", m["macos"]["build"].as_str().unwrap()).as_bytes(), wanted, "write {n}");
+        }
+    }
+    assert!(failed > 0, "{failed}");
 }
 
 #[test]

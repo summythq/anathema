@@ -168,7 +168,7 @@ pub fn esp_path(target: &str) -> Result<&str, String> {
     // FAT ignores case
     let lower = name.to_ascii_lowercase();
     if !name_ok(name, 40)
-        || ["update-pending", "update-rolled-back", "drivers"].contains(&lower.as_str())
+        || ["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt"].contains(&lower.as_str())
         || [".prev", ".new", ".prev-absent"].iter().any(|end| lower.ends_with(end))
     {
         return Err(bad());

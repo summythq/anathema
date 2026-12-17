@@ -12,9 +12,9 @@ struct DriversSection: View {
             if case .idle = model.driversPhase {
                 status
             } else {
-                HandoffView(phase: model.driversPhase, ready: "Restart is not enough yet: open Anathema Installer to finish adding these drivers.",
-                            approved: { await model.installDrivers() }, reset: { model.driversPhase = .idle },
-                            again: { await model.checkForDrivers(manual: true) })
+                HandoffView(phase: model.driversPhase, ready: "Open Anathema Installer to finish adding these drivers.",
+                            approved: { await model.continueDrivers() }, reset: { model.resetDrivers() },
+                            again: { await model.retryDrivers() })
                 if model.driversPhase == .ready {
                     SysButton(title: "Remove the downloaded drivers") { Task { await model.removeDrivers() } }
                 }
@@ -54,13 +54,24 @@ struct BuildOffer: View {
                 Text("Anathema Installer does this update. This button gets it ready.")
                     .voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
                 SysButton(title: "Get macOS \(mac.version) ready", isDefault: true) { Task { await model.prepareBuild() } }
-            } else {
-                HandoffView(phase: model.buildPhase, ready: "Open Anathema Installer to finish updating macOS.",
-                            approved: { await model.prepareBuild() }, reset: { model.buildPhase = .idle },
-                            again: { await model.prepareBuild() })
             }
+            WantedBuild()
         }
         SysButton(title: "Check now") { Task { await model.checkForUpdates(manual: true) } }
+    }
+}
+
+/// The build handoff after the button, and the way to take it back.
+struct WantedBuild: View {
+    @Environment(CompanionModel.self) private var model
+
+    var body: some View {
+        HandoffView(phase: model.buildPhase, ready: "Open Anathema Installer to finish updating macOS.",
+                    approved: { await model.retryBuild() }, reset: { model.resetBuild() },
+                    again: { await model.retryBuild() })
+        if model.wantedBuild != nil && (model.buildPhase == .ready || model.buildPhase == .idle) {
+            SysButton(title: "Cancel") { Task { await model.cancelBuild() } }
+        }
     }
 }
 
@@ -101,7 +112,8 @@ private struct HandoffView: View {
                 SysButton(title: "Open Anathema Installer", isDefault: true) { Task { await model.openInstaller() } }
                 if model.installerOpenFailed { Text("Anathema Installer could not be opened.").sysText(13, bold: true) }
             } else {
-                Text("The installer is not on this Mac yet.").sysText(13, bold: true)
+                Text("Anathema Installer is not on this Mac yet. It comes with a later Anathema update.")
+                    .sysText(13, bold: true).fixedSize(horizontal: false, vertical: true)
             }
         case .failed(let f):
             VStack(alignment: .leading, spacing: 10) {

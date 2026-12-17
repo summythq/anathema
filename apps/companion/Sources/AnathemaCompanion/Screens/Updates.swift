@@ -17,6 +17,8 @@ struct UpdatesView: View {
                     }
                 }
                 if model.install == .idle { check } else { installing }
+                // the offer may be gone (not checked, or withdrawn) while a build is still wanted
+                if model.buildOffer == nil && model.wantedBuild != nil { WantedBuild() }
                 if model.canUndo && !model.install.busy { undo }
                 if model.appChecker != nil { appSection }
                 if model.driversEnabled && model.driversChecker != nil { DriversSection() }
@@ -24,7 +26,7 @@ struct UpdatesView: View {
                     Text("Check for updates automatically").font(AppFonts.sys(15, bold: true)).foregroundStyle(Theme.ink)
                 }
                 .toggleStyle(CheckboxStyle())
-                Text("Anathema checks GitHub for new versions \(model.autoCheck ? "when it opens" : "only when you press Check now"). GitHub can see your IP address. Your name and hardware list are not sent. The update itself downloads only when you press Install update or Update the app.\(model.driversEnabled ? " Drivers download only when you press Add drivers." : "")")
+                Text("Anathema checks GitHub for new versions \(model.autoCheck ? "when it opens" : "only when you press Check now"). GitHub can see your IP address. Your name and hardware list are not sent. The update itself downloads only when you press Install update or Update the app.\(model.driversEnabled ? " Drivers download only when you press Add drivers. GitHub can see which drivers you download." : "")")
                     .voice(18, color: Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.autoCheck {

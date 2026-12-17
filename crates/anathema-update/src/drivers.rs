@@ -1,19 +1,21 @@
 //! What the installer picks up from the ESP later: signed drivers (`drivers-vX.Y.Z`) in `anathema/drivers/`, and the
-//! macOS build the user asked for in `anathema/wanted-build.txt`. Nothing here is loaded at boot, and the installer
-//! verifies the signature again before it links anything.
+//! macOS build the user asked for in `anathema/wanted-build.txt`, with its signed proof in `anathema/wanted/`.
+//! Nothing here is loaded at boot, and the installer verifies the signatures again before it links anything.
 
 use crate::app::clear;
 use crate::manifest::{self, Manifest, DRIVERS_DIR};
 use crate::revoked::{self, Channel};
 use crate::state::write_atomic;
 use crate::updater::{copy_in, exists, fe, open_fs, remove_if, sha_of_esp_file, Fs, Outcome, Updater, PENDING};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
 const WANTED_BUILD: &str = "anathema/wanted-build.txt";
-/// What goes along with the tars, so the installer can check them and their withdrawal again.
+/// The signed manifest and list behind `WANTED_BUILD`.
+const WANTED_DIR: &str = "anathema/wanted";
+/// What goes along with the tars and a wanted build, so the installer can check them and their withdrawal again.
 const SIGNED: [&str; 4] = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
 
 /// A file to put in the drivers folder, from the root only work folder.
@@ -33,6 +35,23 @@ fn read_if(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, p: &str) -> Result<
     let mut out = Vec::new();
     root.open_file(p).map_err(|e| format!("{p}: {e}"))?.read_to_end(&mut out).map_err(fe)?;
     Ok(Some(out))
+}
+
+/// The names of the files in `dir`, none when it does not exist.
+fn files_in(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, dir: &str) -> Result<Vec<String>, String> {
+    let d = match root.open_dir(dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{dir}: {e}")),
+    };
+    let mut out = Vec::new();
+    for e in d.iter() {
+        let e = e.map_err(fe)?;
+        if e.is_file() {
+            out.push(e.file_name());
+        }
+    }
+    Ok(out)
 }
 
 /// Writes `bytes` to `to` under the temporary name `<to>.new`.
@@ -76,6 +95,10 @@ impl Updater<'_> {
 
     pub fn want_build(&self, staged: &str) -> Outcome {
         self.job("want-build", |version| self.want_build_inner(Path::new(staged), version))
+    }
+
+    pub fn cancel_build(&self) -> Outcome {
+        self.job("cancel-build", |_| self.cancel_build_inner())
     }
 
     fn staged_drivers_version(&self) -> Result<Option<String>, String> {
@@ -159,14 +182,22 @@ impl Updater<'_> {
         // What is there now, kept in memory: a rename that half happened on FAT can lose a file, so putting things back
         // never relies on the copies on the partition.
         let old_record = fs::read(self.paths.drivers_applied()).ok();
+        // tars of an earlier set, with their undo copies, that the new one does not have (FAT ignores case)
+        let stale: Vec<String> = files_in(&fs.root_dir(), DRIVERS_DIR)?
+            .into_iter()
+            .filter(|n| {
+                let lower = n.to_ascii_lowercase();
+                let tar = lower.strip_suffix(".prev").unwrap_or(&lower);
+                tar.ends_with(".tar") && !items.iter().any(|i| i.name.eq_ignore_ascii_case(tar))
+            })
+            .collect();
+        let touched = items.iter().flat_map(|i| [path(&i.name), format!("{}.prev", path(&i.name))]).chain(stale.iter().map(|n| path(n)));
         let mut before: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-        for i in items {
-            for p in [path(&i.name), format!("{}.prev", path(&i.name))] {
-                let bytes = read_if(&fs.root_dir(), &p)?;
-                before.push((p, bytes));
-            }
+        for p in touched {
+            let bytes = read_if(&fs.root_dir(), &p)?;
+            before.push((p, bytes));
         }
-        let r = self.write_drivers(&fs, m, wd, items, installed);
+        let r = self.write_drivers(&fs, m, wd, items, &stale, installed);
         let r = match r {
             Ok(()) => fs.unmount().map_err(fe),
             Err(e) => {
@@ -206,7 +237,7 @@ impl Updater<'_> {
         Ok(format!("Drivers {} are ready for Anathema Installer.", m.version))
     }
 
-    fn write_drivers(&self, fs: &Fs, m: &Manifest, wd: &Path, items: &[Item], installed: Option<&str>) -> Result<(), String> {
+    fn write_drivers(&self, fs: &Fs, m: &Manifest, wd: &Path, items: &[Item], stale: &[String], installed: Option<&str>) -> Result<(), String> {
         let root = fs.root_dir();
         root.create_dir("anathema").map_err(|e| format!("create anathema: {e}"))?;
         root.create_dir(DRIVERS_DIR).map_err(|e| format!("create {DRIVERS_DIR}: {e}"))?;
@@ -223,8 +254,8 @@ impl Updater<'_> {
         for i in items {
             files.push(json!({"name": i.name, "replaced": exists(&root, &path(&i.name))?}));
         }
-        // before the first move, so a stage cut short can be undone
-        let record = json!({"previous": installed, "files": files});
+        // before the first move, so there is a record of a stage cut short
+        let record = json!({"previous": installed, "files": files, "removed": stale});
         write_atomic(&self.paths.drivers_applied(), &serde_json::to_vec_pretty(&record).map_err(fe)?, 0o600).map_err(fe)?;
         for i in items {
             let to = path(&i.name);
@@ -234,6 +265,9 @@ impl Updater<'_> {
                 root.rename(&to, &root, &prev).map_err(|e| format!("rename {to}: {e}"))?;
             }
             root.rename(&format!("{to}.new"), &root, &to).map_err(|e| format!("rename {to}.new: {e}"))?;
+        }
+        for n in stale {
+            remove_if(&root, &path(n))?;
         }
         Ok(())
     }
@@ -271,34 +305,24 @@ impl Updater<'_> {
         }
     }
 
-    /// Undoes the last stage: replaced files come back from `.prev`, new ones are deleted. Safe to run again.
+    /// Removes everything that was staged and the records of it. Safe to run again.
     fn unstage_drivers_inner(&self, version: &mut String) -> Result<String, String> {
-        let nothing = || "There are no added drivers to remove.".to_string();
-        let record: Value = fs::read(self.paths.drivers_applied()).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(nothing)?;
-        let previous = record["previous"].as_str();
-        *version = previous.unwrap_or("").to_string();
+        *version = self.staged_drivers_version()?.unwrap_or_default();
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
+        let mut names = files_in(&root, DRIVERS_DIR)?;
+        if names.is_empty() && version.is_empty() && !self.paths.drivers_applied().exists() {
+            return Err("There are no added drivers to remove.".into());
+        }
         self.set("working", "unstage-drivers", version, "swap", 0.5, "Removing the added drivers.");
-        for f in record["files"].as_array().ok_or_else(nothing)? {
-            let name = f["name"].as_str().filter(|n| !n.contains('/')).ok_or_else(nothing)?;
-            let to = path(name);
-            let prev = format!("{to}.prev");
-            // the newest list stays: putting an older one back would hide what was withdrawn since
-            if previous.is_some() && (name == revoked::LIST || name == revoked::SIGNATURE) {
-                remove_if(&root, &prev)?;
-                continue;
-            }
-            if f["replaced"] != true {
-                remove_if(&root, &to)?;
-            } else if exists(&root, &prev)? {
-                remove_if(&root, &to)?;
-                root.rename(&prev, &root, &to).map_err(|e| format!("restore {to}: {e}"))?;
-            }
+        // the signed files first: a removal cut short then leaves nothing the installer would accept
+        names.sort_by_key(|n| !SIGNED.iter().any(|s| n.eq_ignore_ascii_case(s)));
+        for n in &names {
+            remove_if(&root, &path(n))?;
         }
         drop(root);
         fs.unmount().map_err(fe)?;
-        self.record_drivers_version(previous)?;
+        self.record_drivers_version(None)?;
         clear(&self.paths.drivers_applied()).map_err(fe)?;
         Ok("The added drivers were removed.".into())
     }
@@ -315,15 +339,47 @@ impl Updater<'_> {
             return Err("This Mac already runs that macOS build.".into());
         }
         self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        // the exact bytes that were just checked
+        let mut proof = Vec::new();
+        for name in SIGNED {
+            proof.push((format!("{WANTED_DIR}/{name}"), fs::read(incoming.join(name)).map_err(fe)?));
+        }
         let _ = fs::remove_dir_all(incoming);
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
         root.create_dir("anathema").map_err(|e| format!("create anathema: {e}"))?;
-        write_new(&root, WANTED_BUILD, format!("{}\n", mac.build).as_bytes())?;
+        root.create_dir(WANTED_DIR).map_err(|e| format!("create {WANTED_DIR}: {e}"))?;
+        proof.push((WANTED_BUILD.to_string(), format!("{}\n", mac.build).into_bytes()));
+        for (to, bytes) in &proof {
+            write_new(&root, to, bytes)?;
+            if sha_of_esp_file(&root, &format!("{to}.new"))? != crate::updater::sha_hex(bytes) {
+                return Err(format!("{to} did not read back correctly."));
+            }
+        }
+        // the build request goes first and comes back last, so it never stands beside proof that is not its own
         remove_if(&root, WANTED_BUILD)?;
-        root.rename(&format!("{WANTED_BUILD}.new"), &root, WANTED_BUILD).map_err(|e| format!("rename {WANTED_BUILD}: {e}"))?;
+        for (to, _) in &proof {
+            remove_if(&root, to)?;
+            root.rename(&format!("{to}.new"), &root, to).map_err(|e| format!("rename {to}.new: {e}"))?;
+        }
         drop(root);
         fs.unmount().map_err(fe)?;
         Ok(format!("macOS {} ({}) is ready for Anathema Installer.", mac.version, mac.build))
+    }
+
+    fn cancel_build_inner(&self) -> Result<String, String> {
+        let fs = open_fs(self.esp)?;
+        let root = fs.root_dir();
+        remove_if(&root, WANTED_BUILD)?;
+        remove_if(&root, &format!("{WANTED_BUILD}.new"))?;
+        for n in files_in(&root, WANTED_DIR)? {
+            remove_if(&root, &format!("{WANTED_DIR}/{n}"))?;
+        }
+        if root.open_dir(WANTED_DIR).is_ok() {
+            root.remove(WANTED_DIR).map_err(|e| format!("remove {WANTED_DIR}: {e}"))?;
+        }
+        drop(root);
+        fs.unmount().map_err(fe)?;
+        Ok("The new macOS build is no longer asked for.".into())
     }
 }
