@@ -162,7 +162,8 @@ fn rejects_files_larger_than_partition() {
 
 #[test]
 fn rejects_non_8_3_name() {
-    for bad in ["anathema/kernelcache.bin", "anathema/x.toolong", "a b.txt", "anathema/xkc.bin.map"] {
+    // longer names get a VFAT entry; spaces and other characters are still refused
+    for bad in ["a b.txt", "anathema/a+b"] {
         let err = fat32::build(ESP_SECTORS, 0, "T", &[FileSpec { path: bad, data: b"1" }]).err().unwrap();
         assert!(err.contains("8.3"), "{bad}: {err}");
     }
@@ -172,4 +173,16 @@ fn rejects_non_8_3_name() {
 fn rejects_file_and_folder_with_one_name() {
     let err = fat32::build(ESP_SECTORS, 0, "T", &[FileSpec { path: "a", data: b"1" }, FileSpec { path: "a/b", data: b"2" }]).err().unwrap();
     assert!(err.contains("both"), "{err}");
+}
+
+#[test]
+fn long_name_gets_a_vfat_entry() {
+    let regions = fat32::build(ESP_SECTORS, 0, "T", &[FileSpec { path: "anathema/xpatch-amd", data: b"1" }]).unwrap();
+    let dir = regions.iter().find(|r| r.data.windows(11).any(|w| w == b"XPATCH~1   ")).unwrap();
+    let at = dir.data.windows(11).position(|w| w == b"XPATCH~1   ").unwrap();
+    let lfn = &dir.data[at - 32..at];
+    assert_eq!((lfn[0], lfn[11]), (0x41, 0x0F));
+    assert_eq!((lfn[1], lfn[3], lfn[5]), (b'x', b'p', b'a'));
+    let sum = b"XPATCH~1   ".iter().fold(0u8, |a, &c| a.rotate_right(1).wrapping_add(c));
+    assert_eq!(lfn[13], sum);
 }

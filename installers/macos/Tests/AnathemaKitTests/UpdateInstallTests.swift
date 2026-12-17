@@ -1,7 +1,10 @@
+import CryptoKit
 import XCTest
 @testable import AnathemaKit
 
-private let fm = FileManager.default
+private var fm: FileManager { .default }
+/// A throwaway keypair for this test run.
+private let testKey = Curve25519.Signing.PrivateKey()
 
 private func temp(_ name: String = "t") -> URL {
     let u = fm.temporaryDirectory.appendingPathComponent("anaupd-\(name)-\(UUID().uuidString)")
@@ -129,12 +132,15 @@ final class UpdateInstallerTests: XCTestCase {
         let sums = root.appendingPathComponent("SHA256SUMS")
         let line = includeLine ? "\(sumsHash ?? hash)  Anathema-macos-9.9.9.zip\n" : "\(hash)  other.zip\n"
         try Data(line.utf8).write(to: sums)
+        try Data((try testKey.signature(for: Data(line.utf8)).base64EncodedString() + "\n").utf8)
+            .write(to: root.appendingPathComponent("SHA256SUMS.sig"))
         let apps = root.appendingPathComponent("Apps")
         try fm.createDirectory(at: apps.appendingPathComponent(appName), withIntermediateDirectories: true)
         let update = AvailableUpdate(version: "9.9.9", page: URL(string: "https://github.com/summythq/anathema/releases/tag/installer-v9.9.9")!,
                                      assetName: "Anathema-macos-9.9.9.zip",
                                      assetURL: URL(string: "https://github.com/x/Anathema-macos-9.9.9.zip")!,
-                                     sumsURL: URL(string: "https://github.com/x/SHA256SUMS")!)
+                                     sumsURL: URL(string: "https://github.com/x/SHA256SUMS")!,
+                                     sigURL: URL(string: "https://github.com/x/SHA256SUMS.sig")!)
         return Setup(root: root, appURL: apps.appendingPathComponent(appName), zip: zip, sums: sums, update: update, zipHash: hash)
     }
 
@@ -143,7 +149,11 @@ final class UpdateInstallerTests: XCTestCase {
         let zip = s.zip, sums = s.sums
         return UpdateInstaller(
             download: { url, dest in
-                try fm.copyItem(at: url.lastPathComponent == "SHA256SUMS" ? sums : zip, to: dest)
+                switch url.lastPathComponent {
+                case "SHA256SUMS": try fm.copyItem(at: sums, to: dest)
+                case "SHA256SUMS.sig": try fm.copyItem(at: sums.appendingPathExtension("sig"), to: dest)
+                default: try fm.copyItem(at: zip, to: dest)
+                }
             },
             run: { exe, args in exe == "/usr/bin/codesign" ? codesign(exe, args) : UpdateInstaller.runProcess(exe, args) },
             launchScript: { script, args in
@@ -152,7 +162,8 @@ final class UpdateInstallerTests: XCTestCase {
                 XCTAssertTrue(fm.fileExists(atPath: script.path))
                 try? fm.removeItem(at: script)
             },
-            tempRoot: s.root)
+            tempRoot: s.root,
+            key: testKey.publicKey.rawRepresentation)
     }
 
     let okSign: @Sendable (String, [String]) -> (status: Int32, output: String) = { _, args in
@@ -239,6 +250,47 @@ final class UpdateInstallerTests: XCTestCase {
         let out2 = await installer(s, codesign: okSign, launchFails: true).install(s.update, appURL: s.appURL, pid: 1)
         XCTAssertEqual(isPage(out2), "the update could not be started")
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: s.appURL.deletingLastPathComponent().path), ["Anathema.app"])
+    }
+
+    func testOnlyAGoodSignatureOnTheSumsInstalls() async throws {
+        let s = try setup(); defer { try? fm.removeItem(at: s.root) }
+        let sigFile = s.sums.appendingPathExtension("sig")
+        let launched = Counter()
+        func refused(_ inst: UpdateInstaller, _ update: AvailableUpdate, _ name: String) async throws {
+            let out = await inst.install(update, appURL: s.appURL, pid: 1)
+            XCTAssertEqual(out, .unsigned(update.page), name)
+            XCTAssertEqual(launched.count, 0, name)
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: s.appURL.deletingLastPathComponent().path), ["Anathema.app"], name)
+        }
+        var missing = s.update; missing.sigURL = nil
+        try await refused(installer(s, codesign: okSign, launched: launched), missing, "no signature")
+
+        var other = installer(s, codesign: okSign, launched: launched)
+        other.key = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        try await refused(other, s.update, "signed by someone else")
+
+        for bad in [try testKey.signature(for: Data("something else".utf8)).base64EncodedString(), "not base64", ""] {
+            try Data(bad.utf8).write(to: sigFile)
+            try await refused(installer(s, codesign: okSign, launched: launched), s.update, "bad signature \(bad)")
+        }
+        // the list edited after it was signed, with its real signature still beside it
+        let signed = try Data(contentsOf: s.sums)
+        try Data((try testKey.signature(for: signed).base64EncodedString() + "\n").utf8).write(to: sigFile)
+        try (signed + Data("0000  extra.zip\n".utf8)).write(to: s.sums)
+        try await refused(installer(s, codesign: okSign, launched: launched), s.update, "tampered SHA256SUMS")
+        XCTAssertEqual(InstallerSignature.projectKey.count, 32)
+        XCTAssertNoThrow(try Curve25519.Signing.PublicKey(rawRepresentation: InstallerSignature.projectKey))
+    }
+
+    /// What tools/release/sign-sums.sh writes (`openssl pkeyutl -sign -rawin`, one line of base64 and a newline),
+    /// made with a throwaway key.
+    func testTheReleaseScriptsSignatureIsAcceptedWithItsTrailingNewline() throws {
+        let key = try XCTUnwrap(Data(base64Encoded: "mO61iSUtkgTMwbqDB+ptdMAoz72hfr7YJH1x6PT/+JA="))
+        let sums = Data("2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  Anathema-macos-9.9.9.zip\n".utf8)
+        let sig = "F8tA46VGx3QUCpaVBbTjKvvFyDz5L1XvxksJg0LuMdql0kt+blqJggeHmrT2Ls89JgvNahEvs8mI6GUiFuERDg=="
+        XCTAssertTrue(InstallerSignature.isValid(sums: sums, signatureText: sig + "\n", key: key))
+        XCTAssertTrue(InstallerSignature.isValid(sums: sums, signatureText: sig, key: key))
+        XCTAssertFalse(InstallerSignature.isValid(sums: sums + Data([10]), signatureText: sig + "\n", key: key))
     }
 
     func testHashingAndTeamParsing() throws {

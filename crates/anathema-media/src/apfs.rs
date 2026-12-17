@@ -1,5 +1,6 @@
 use crate::codec;
-use crate::readat::{le16, le32, le64, ReadAt};
+use crate::readat::{le16, le32, le64, FileAt, Offset, ReadAt};
+use std::path::Path;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -24,6 +25,22 @@ pub struct Container {
     fs_oids: Vec<u64>,
     cache: RefCell<HashMap<u64, Rc<Vec<u8>>>>,
     base: u64,
+    /// Resource forks that are not in the image but served from elsewhere (see [`ExternalForks`]).
+    external: Option<Box<dyn ExternalForks>>,
+}
+
+/// File contents a skeleton image left out: the resource forks of compressed files, given by the
+/// byte offset of their first extent in the image, served uncompressed by someone else (the RIDIFF
+/// patch the image came from, see `ridiff::ForkData`). Reading any other way from their extents
+/// is an error, since the image only has holes there.
+pub trait ExternalForks {
+    /// (uncompressed size, resource fork length, extents as (byte offset, byte length)) of the
+    /// fork whose first extent starts at byte `at`.
+    fn fork_at(&self, at: u64) -> Option<(u64, u64, &[(u64, u64)])>;
+    /// True when `[at, at + len)` touches a fork that is not in the image.
+    fn overlaps(&self, at: u64, len: u64) -> bool;
+    /// Writes the uncompressed contents of the fork at `at`; returns the byte count.
+    fn write_fork(&self, at: u64, out: &mut dyn Write) -> Result<u64>;
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +83,12 @@ pub struct Inode {
     pub mtime: u64,
     pub size: u64,
     pub uncompressed: u64,
+    pub btime: u64,
+    pub ctime: u64,
+    pub atime: u64,
+    pub internal_flags: u64,
+    pub rdev: Option<u32>,
+    pub sparse_bytes: u64,
 }
 
 impl Inode {
@@ -172,6 +195,29 @@ fn root_info(d: &[u8]) -> (usize, usize) {
     (le32(d, t + 8) as usize, le32(d, t + 12) as usize)
 }
 
+const APFS_GUID: [u8; 16] = [0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC];
+
+/// Opens an image that is either a bare APFS container or a GPT disk holding one.
+pub fn open_image(path: &Path) -> Result<Container> {
+    let f = FileAt::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut base = 0u64;
+    let mut hdr = [0u8; 92];
+    if f.read_exact_at(512, &mut hdr).is_ok() && &hdr[..8] == b"EFI PART" {
+        let (start, n, sz) = (le64(&hdr, 72), le32(&hdr, 80) as u64, le32(&hdr, 84) as u64);
+        ensure!(sz >= 40, "bad GPT entry size {sz}");
+        let mut found = None;
+        for i in 0..n {
+            let e = f.read_vec(start * 512 + i * sz, 40)?;
+            if e[..16] == APFS_GUID {
+                found = Some(le64(&e, 32) * 512);
+                break;
+            }
+        }
+        base = found.context("GPT has no APFS partition")?;
+    }
+    Container::open(Box::new(Offset { inner: Box::new(f), base }))
+}
+
 impl Container {
     pub fn open(src: Box<dyn ReadAt>) -> Result<Self> {
         let probe = src.read_vec(0, 4096)?;
@@ -203,7 +249,12 @@ impl Container {
         let omap_root = le64(&omap, 48);
         let max_fs = le32(&sb, 180) as usize;
         let fs_oids = (0..max_fs.min(100)).map(|i| le64(&sb, 184 + i * 8)).filter(|&o| o != 0).collect();
-        Ok(Self { src, bs, xid, omap_root, fs_oids, cache: RefCell::new(HashMap::new()), base })
+        Ok(Self { src, bs, xid, omap_root, fs_oids, cache: RefCell::new(HashMap::new()), base, external: None })
+    }
+
+    /// Makes compressed files whose resource fork `forks` knows take their contents from it.
+    pub fn set_external_forks(&mut self, forks: Box<dyn ExternalForks>) {
+        self.external = Some(forks);
     }
 
     fn block(&self, addr: u64) -> Result<Rc<Vec<u8>>> {
@@ -426,6 +477,8 @@ impl<'a> Volume<'a> {
         let mut found = None;
         self.scan(id, T_INODE, &mut |_, v| {
             let mut size = 0;
+            let mut rdev = None;
+            let mut sparse_bytes = 0;
             if v.len() > 96 {
                 let n = le16(v, 92) as usize;
                 let mut dp = 92 + 4 + n * 4;
@@ -434,6 +487,12 @@ impl<'a> Volume<'a> {
                     let sz = le16(v, 96 + e * 4 + 2) as usize;
                     if ty == 8 && dp + 8 <= v.len() {
                         size = le64(v, dp);
+                    }
+                    if ty == 0xd && dp + 8 <= v.len() {
+                        sparse_bytes = le64(v, dp);
+                    }
+                    if ty == 0xe && dp + 4 <= v.len() {
+                        rdev = Some(le32(v, dp));
                     }
                     dp += (sz + 7) & !7;
                 }
@@ -450,6 +509,12 @@ impl<'a> Volume<'a> {
                 mode: le16(v, 80),
                 uncompressed: le64(v, 84),
                 size,
+                btime: le64(v, 16),
+                ctime: le64(v, 32),
+                atime: le64(v, 40),
+                internal_flags: le64(v, 48),
+                rdev,
+                sparse_bytes,
             });
             Ok(false)
         })?;
@@ -474,27 +539,52 @@ impl<'a> Volume<'a> {
         Ok(out)
     }
 
+    pub fn xattr_names(&self, id: u64) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        self.scan(id, T_XATTR, &mut |k, _| {
+            let nlen = le16(k, 8) as usize;
+            let n = utf8(&k[10..(10 + nlen).min(k.len())]);
+            out.push(n.trim_end_matches('\0').to_string());
+            Ok(true)
+        })?;
+        Ok(out)
+    }
+
+    fn xattr_value(&self, name: &str, v: &[u8]) -> Result<Vec<u8>> {
+        let flags = le16(v, 0);
+        let len = le16(v, 2) as usize;
+        if flags & 2 != 0 {
+            return Ok(v[4..4 + len].to_vec());
+        }
+        ensure!(flags & 1 != 0, "xattr {name} has neither embedded nor stream data");
+        let obj = le64(v, 4);
+        let size = le64(v, 12);
+        let mut out = Vec::with_capacity(size as usize);
+        self.read_stream(obj, size, &mut out, &mut |_| {})?;
+        Ok(out)
+    }
+
     pub fn xattr(&self, id: u64, name: &str) -> Result<Option<Vec<u8>>> {
-        let mut found: Option<(u16, Vec<u8>)> = None;
+        let mut found: Option<Vec<u8>> = None;
         self.scan(id, T_XATTR, &mut |k, v| {
             let nlen = le16(k, 8) as usize;
             if utf8(&k[10..(10 + nlen).min(k.len())]) == name {
-                found = Some((le16(v, 0), v.to_vec()));
+                found = Some(v.to_vec());
                 return Ok(false);
             }
             Ok(true)
         })?;
-        let Some((flags, v)) = found else { return Ok(None) };
-        let len = le16(&v, 2) as usize;
-        if flags & 2 != 0 {
-            return Ok(Some(v[4..4 + len].to_vec()));
-        }
-        ensure!(flags & 1 != 0, "xattr {name} has neither embedded nor stream data");
-        let obj = le64(&v, 4);
-        let size = le64(&v, 12);
-        let mut out = Vec::with_capacity(size as usize);
-        self.read_stream(obj, size, &mut out, &mut |_| {})?;
-        Ok(Some(out))
+        found.map(|v| self.xattr_value(name, &v)).transpose()
+    }
+
+    pub fn xattrs(&self, id: u64) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut raw: Vec<(String, Vec<u8>)> = Vec::new();
+        self.scan(id, T_XATTR, &mut |k, v| {
+            let nlen = le16(k, 8) as usize;
+            raw.push((utf8(&k[10..(10 + nlen).min(k.len())]), v.to_vec()));
+            Ok(true)
+        })?;
+        raw.into_iter().map(|(n, v)| { let b = self.xattr_value(&n, &v)?; Ok((n, b)) }).collect()
     }
 
     fn extents(&self, private_id: u64) -> Result<Vec<(u64, u64, u64)>> {
@@ -545,6 +635,9 @@ impl<'a> Volume<'a> {
             if phys == 0 {
                 zero_fill(out, take)?;
             } else {
+                if let Some(x) = &self.c.external {
+                    ensure!(!x.overlaps(self.c.base + phys * bs, take), "extent at block {phys} is a fork this skeleton image does not hold");
+                }
                 let mut done = 0u64;
                 while done < take {
                     let n = (take - done).min(buf.len() as u64) as usize;
@@ -568,12 +661,52 @@ impl<'a> Volume<'a> {
 
     pub fn write_file(&self, ino: &Inode, out: &mut dyn Write, progress: &mut dyn FnMut(u64)) -> Result<u64> {
         if ino.compressed() {
+            if let Some(n) = self.write_external(ino, out)? {
+                return Ok(n);
+            }
             if let Some(data) = self.decompress(ino)? {
                 out.write_all(&data)?;
                 return Ok(data.len() as u64);
             }
         }
         self.read_stream(ino.private_id, ino.size, out, progress)
+    }
+
+    /// A compressed file whose resource fork is one of the container's external forks: its
+    /// contents from there, after checking that the image and the fork agree on where the fork
+    /// is, how long it is and how big the file is. `None` for every other file.
+    fn write_external(&self, ino: &Inode, out: &mut dyn Write) -> Result<Option<u64>> {
+        let Some(x) = self.c.external.as_deref() else { return Ok(None) };
+        let mut raw: Option<Vec<u8>> = None;
+        self.scan(ino.id, T_XATTR, &mut |k, v| {
+            let nlen = le16(k, 8) as usize;
+            if utf8(&k[10..(10 + nlen).min(k.len())]) == "com.apple.ResourceFork" {
+                raw = Some(v.to_vec());
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        // no fork, or one embedded in the metadata: the image has it
+        let Some(v) = raw else { return Ok(None) };
+        if le16(&v, 0) & 1 == 0 {
+            return Ok(None);
+        }
+        let (obj, rlen) = (le64(&v, 4), le64(&v, 12));
+        let bs = self.c.bs as u64;
+        let ex: Vec<(u64, u64)> = self.extents(obj)?.into_iter().filter(|e| e.2 != 0).map(|(_, len, phys)| (self.c.base + phys * bs, len)).collect();
+        let Some(&(first, _)) = ex.first() else { return Ok(None) };
+        let Some((size, csize, fork_ex)) = x.fork_at(first) else {
+            ensure!(!ex.iter().any(|&(o, l)| x.overlaps(o, l)), "resource fork at {first:#x} overlaps a left out fork without starting at one");
+            return Ok(None);
+        };
+        let h = self.xattr(ino.id, "com.apple.decmpfs")?.context("compressed file without decmpfs header")?;
+        ensure!(h.len() >= 16 && &h[..4] == b"fpmc", "bad decmpfs header");
+        let (kind, usize_) = (le32(&h, 4), le64(&h, 8));
+        ensure!(kind == 14, "file {}: decmpfs type {kind}, the left out fork at {first:#x} is type 14", ino.id);
+        ensure!(usize_ == size, "file {}: decmpfs says {usize_} bytes, the left out fork at {first:#x} holds {size}", ino.id);
+        ensure!(rlen == csize, "file {}: resource fork is {rlen} bytes, the left out fork at {first:#x} is {csize}", ino.id);
+        ensure!(ex == fork_ex, "file {}: resource fork extents {ex:x?} are not the left out fork's {fork_ex:x?}", ino.id);
+        Ok(Some(x.write_fork(first, out)?))
     }
 
     pub fn read_file(&self, ino: &Inode) -> Result<Vec<u8>> {
@@ -603,6 +736,11 @@ impl<'a> Volume<'a> {
                 } else {
                     zlib(inline, usize_)?
                 }
+            }
+            // data stored as is after a 0xcc marker byte, in the attribute
+            9 => {
+                ensure!(inline.first() == Some(&0xcc), "type 9 without its 0xcc marker");
+                inline[1..inline.len().min(1 + usize_)].to_vec()
             }
             13 => codec::block(inline, usize_)?,
             7 | 11 => {

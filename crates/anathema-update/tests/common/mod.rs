@@ -84,6 +84,7 @@ pub struct Strict {
     pub inner: Mem,
     pub writes: Arc<AtomicUsize>,
     pub fail_at: Option<usize>,
+    pub fail_from: Option<usize>,
 }
 
 impl Read for Strict {
@@ -98,7 +99,7 @@ impl Write for Strict {
         let pos = self.inner.pos;
         assert!(pos % 512 == 0 && buf.len() % 512 == 0, "unaligned write {pos} {}", buf.len());
         let n = self.writes.fetch_add(1, Ordering::SeqCst);
-        if Some(n) == self.fail_at {
+        if Some(n) == self.fail_at || self.fail_from.is_some_and(|f| n >= f) {
             return Err(io::Error::new(io::ErrorKind::Other, "injected write failure"));
         }
         self.inner.write(buf)
@@ -117,18 +118,19 @@ pub struct Opener {
     pub mem: Mem,
     pub writes: Arc<AtomicUsize>,
     pub fail_at: Option<usize>,
+    pub fail_from: Option<usize>,
 }
 
 impl Opener {
     pub fn new(mem: Mem) -> Self {
-        Opener { mem, writes: Arc::new(AtomicUsize::new(0)), fail_at: None }
+        Opener { mem, writes: Arc::new(AtomicUsize::new(0)), fail_at: None, fail_from: None }
     }
 }
 
 impl EspOpener for Opener {
     fn open(&self) -> Result<Box<dyn Dev>, String> {
         let len = self.mem.len();
-        let s = Strict { inner: self.mem.clone(), writes: self.writes.clone(), fail_at: self.fail_at };
+        let s = Strict { inner: self.mem.clone(), writes: self.writes.clone(), fail_at: self.fail_at, fail_from: self.fail_from };
         Ok(Box::new(Aligned::new(s, Some(len)).map_err(|e| e.to_string())?))
     }
 }
@@ -268,8 +270,23 @@ pub fn sign_b64(manifest: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(key().sign(manifest).to_bytes()) + "\n"
 }
 
+pub fn revoked_json(serial: u64, system: &[&str], app: &[&str]) -> Vec<u8> {
+    revoked_all(serial, system, app, &[])
+}
+
+pub fn revoked_all(serial: u64, system: &[&str], app: &[&str], drivers: &[&str]) -> Vec<u8> {
+    serde_json::to_vec(&json!({"format":1,"kind":"revoked","serial":serial,"revoked":{"system":system,"app":app,"drivers":drivers}})).unwrap()
+}
+
+/// A correctly signed list, whatever is in it.
+pub fn write_revoked(dir: &Path, list: &[u8]) {
+    std::fs::write(dir.join("revoked.json"), list).unwrap();
+    std::fs::write(dir.join("revoked.json.sig"), sign_b64(list)).unwrap();
+}
+
 pub fn write_update(dir: &Path, manifest: &[u8], files: &[UpFile]) {
     std::fs::create_dir_all(dir).unwrap();
+    write_revoked(dir, &revoked_json(1, &[], &[]));
     std::fs::write(dir.join("manifest.json"), manifest).unwrap();
     std::fs::write(dir.join("manifest.json.sig"), sign_b64(manifest)).unwrap();
     for f in files {

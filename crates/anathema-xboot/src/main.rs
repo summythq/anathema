@@ -1620,6 +1620,17 @@ mod uefi_app {
             com1("\n");
             checkpoint!("{}", line);
         }
+        if let Ok(d) = fs.read(cstr16!("\\anathema\\xcpu.txt")) {
+            let needed = String::from_utf8_lossy(&d);
+            let ecx = core::arch::x86_64::__cpuid(1).ecx;
+            let missing = anathema_xboot::missing_cpu_features(&needed, ecx);
+            if !missing.is_empty() {
+                println!("this system was built for a processor with: {}", needed.trim());
+                println!("this processor lacks: {}", missing.join(" "));
+                println!("build it again with the Anathema installer on this PC.");
+                return fail("this system needs processor features this PC does not have");
+            }
+        }
         checkpoint!("reading kernel");
         let kernel_file: Vec<u8> = match fs.read(cstr16!("\\anathema\\xkernel")) {
             Ok(d) => d,

@@ -152,8 +152,12 @@ enum Native {
 
     /// Only the keys the dashboard needs are kept, so nothing like a serial number is ever held.
     static func pciProperties() -> [[String: Any]] {
+        properties(of: "IOPCIDevice", keys: ["vendor-id", "device-id", "class-code", "model"])
+    }
+
+    static func properties(of serviceClass: String, keys: Set<String>) -> [[String: Any]] {
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPCIDevice"), &iterator) == KERN_SUCCESS else { return [] }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(serviceClass), &iterator) == KERN_SUCCESS else { return [] }
         defer { IOObjectRelease(iterator) }
         var out: [[String: Any]] = []
         var entry = IOIteratorNext(iterator)
@@ -161,7 +165,7 @@ enum Native {
             var unmanaged: Unmanaged<CFMutableDictionary>?
             if IORegistryEntryCreateCFProperties(entry, &unmanaged, kCFAllocatorDefault, 0) == KERN_SUCCESS,
                let all = unmanaged?.takeRetainedValue() as? [String: Any] {
-                out.append(all.filter { ["vendor-id", "device-id", "class-code", "model"].contains($0.key) })
+                out.append(all.filter { keys.contains($0.key) })
             }
             IOObjectRelease(entry)
             entry = IOIteratorNext(iterator)

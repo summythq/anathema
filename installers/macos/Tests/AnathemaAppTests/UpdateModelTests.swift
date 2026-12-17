@@ -48,7 +48,7 @@ final class UpdateModelTests: XCTestCase {
         XCTAssertEqual(m.updateState, .openedPage)
         XCTAssertNotNil(m.availableUpdate)
         XCTAssertEqual(UpdateBanner(state: .openedPage, update: {}, later: {}).message,
-                       "This update could not be installed here. The download page is open in your browser.")
+                       "We couldn\u{2019}t install the update here, so the download page is open in your browser.")
     }
 
     func testAtMostTwoChecksPerLaunch() async {

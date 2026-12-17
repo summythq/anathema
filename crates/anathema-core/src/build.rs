@@ -1,0 +1,483 @@
+//! `build --cache DIR --out DIR`: extract Apple's installer, recompile the arm64e-only binaries, assemble and patch
+//! the root, write the APFS image, link the kernel collection and lay out the EFI partition. Each step leaves a
+//! stamp in OUT/.done and is skipped on the next run while its inputs are the same.
+
+use crate::{direct, ev, fail, fetch, kc, payload, root, Args};
+use anathema_media::{apfs_tree, apfs_tree_write, m27};
+use anyhow::{Context, Result};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+pub struct Ctx {
+    pub cache: PathBuf,
+    pub out: PathBuf,
+    pub assets: PathBuf,
+    pub jobs: usize,
+    /// How `extract` keeps the installer's files: named (tree) or as content blobs (see `m27::Store`).
+    pub store: m27::Store,
+    /// The volume is written straight from the entry lists (`direct`), never as a tree on the host.
+    pub image_from_entries: bool,
+    /// The clang m27aot compiles with: the installer's own (assets/clang/bin/clang[.exe], or --clang), else PATH.
+    pub clang: Option<PathBuf>,
+    /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
+    /// root shell (assets/nocry-adbd)
+    pub test_vm: bool,
+}
+
+/// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
+pub(crate) const BUILD_TIME_NS: u64 = 1_796_594_400_000_000_000;
+/// `--deterministic` (tests): the login account's generated uid and the volume and container UUIDs are these
+/// instead of the ones derived from the account.
+pub(crate) const TEST_USER_UUID: &str = "A1B2C3D4-0000-4000-8000-000000000001";
+pub(crate) const TEST_VOL_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 1];
+pub(crate) const TEST_NX_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 2];
+pub(crate) const TEST_PREBOOT_UUID: [u8; 16] = [0x4e, 0x41, 0x54, 0x49, 0x56, 0x45, 0x40, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 3];
+
+/// An identifier that is the same every time this account builds this macOS, and different for another account
+/// (the account stamp covers the password's random salt, kept in OUT/creds).
+fn derived_uuid(account_stamp: &str, what: &str) -> [u8; 16] {
+    let mut u = [0u8; 16];
+    u.copy_from_slice(&Sha256::digest(format!("anathema {what} {} {account_stamp}", fetch::BUILD))[..16]);
+    u[6] = (u[6] & 0x0f) | 0x40;
+    u[8] = (u[8] & 0x3f) | 0x80;
+    u
+}
+
+struct Steps {
+    done: PathBuf,
+    key: String,
+}
+
+impl Steps {
+    /// Runs `f` unless it already finished with the same key. The key chains, so a step that changes reruns every
+    /// later one.
+    fn run(&mut self, id: &str, title: &str, params: &str, f: impl FnOnce() -> Result<()>) -> Result<()> {
+        let key = format!("{:x}", Sha256::digest(format!("{}\n{id}\n{params}", self.key)));
+        self.key = key.clone();
+        let stamp = self.done.join(id);
+        ev::step(id, title);
+        if std::fs::read_to_string(&stamp).is_ok_and(|s| s == key) {
+            ev::log(format!("{id}: already done"));
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&stamp);
+        f().with_context(|| format!("step {id}"))?;
+        std::fs::write(&stamp, key)?;
+        Ok(())
+    }
+}
+
+/// The folder of files the installer ships: `--assets`, else `assets` next to the program.
+pub(crate) fn assets_dir(a: &Args) -> Result<PathBuf> {
+    Ok(match a.path("assets") {
+        Some(p) => p,
+        None => std::env::current_exe()?.parent().context("no program folder")?.join("assets"),
+    })
+}
+
+/// The on-stick disk installer, in the assets folder (tools/m27/r273/usb/app/build.sh, on a Mac).
+pub(crate) const INSTALLER_APP: &str = "M27Installer.app";
+
+/// The companion app every system ships, in the assets folder: apps/companion/make-app.sh's arm64 bundle with its
+/// update helper, built on a Mac. The aot step translates its programs.
+pub(crate) const COMPANION_APP: &str = "Anathema.app";
+pub(crate) const COMPANION_PROGRAMS: [&str; 2] = ["Anathema", "anathema-update-helper"];
+
+/// Size, and sha256 for the small asset files, so that a replaced loader or kext rebuilds what uses it.
+fn fingerprint(p: &Path) -> String {
+    let Ok(m) = p.metadata() else { return "missing".into() };
+    if m.is_dir() {
+        let mut names: Vec<PathBuf> = std::fs::read_dir(p).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        names.sort();
+        return names.iter().map(|n| fingerprint(n)).collect();
+    }
+    if m.len() < 64 << 20 {
+        format!("{:x}", Sha256::digest(std::fs::read(p).unwrap_or_default()))
+    } else {
+        format!("{}:{:?}", m.len(), m.modified().ok())
+    }
+}
+
+/// Free space the live system gets in its volume (caches, logs, the account's first files).
+pub(crate) const HEADROOM: u64 = 2 << 30;
+
+/// The APFS container: the writer's own block estimate of data and metadata and HEADROOM. The estimate is rough: it
+/// leaves out the checkpoint areas and the space manager, and for a tree of small files with long names the writer
+/// used 30 % more (the test below: 8291 blocks, 6402 estimated, some of the difference those fixed areas). HEADROOM
+/// is many times that shortfall for a macOS root, whose blocks are nearly all file data. It used to be the host tree's bytes per name + 10 % + 3 GiB, at least 28 GiB, which no 32 GB stick holds with
+/// 26C62.
+pub(crate) fn container_size(t: &apfs_tree_write::Tree) -> u64 {
+    let est = apfs_tree_write::estimate_blocks(t) * 4096;
+    (est + HEADROOM).div_ceil(1 << 20) << 20
+}
+
+/// The smallest stick the front ends offer (CONTRACT.md: a "32 GB" stick, >= 30.5 GB) and what the stick layout
+/// takes besides the container (1 MiB, the 200 MiB ESP, 1 MiB at the end).
+pub(crate) const SMALLEST_STICK: u64 = 30_500_000_000;
+pub(crate) const STICK_OVERHEAD: u64 = 202 << 20;
+
+fn executable(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The volume's tree from the host tree. Never a time read off the host, with or without --deterministic.
+fn host_tree(tree: &Path, manifest: &str) -> Result<(apfs_tree_write::Tree, apfs_tree::LoadStats)> {
+    apfs_tree::load_pinned(tree, &apfs_tree::parse_manifest(manifest)?, Some(BUILD_TIME_NS))
+}
+
+/// The volume's identifiers and times: derived from the account and build, or the fixed test ones.
+fn volume_opts(account_stamp: &str, deterministic: bool, size: u64) -> apfs_tree_write::Opts {
+    let id = |what: &str, test: [u8; 16]| if deterministic { test } else { derived_uuid(account_stamp, what) };
+    apfs_tree_write::Opts {
+        size: Some(size),
+        vol_uuid: id("volume", TEST_VOL_UUID),
+        nx_uuid: id("container", TEST_NX_UUID),
+        volname: "M27".into(),
+        case_sensitive: false,
+        role: 0,
+        // every Mac has one; without it init_featureflags aborts at boot
+        preboot: Some(id("preboot", TEST_PREBOOT_UUID)),
+        gpt: false,
+        time: Some(BUILD_TIME_NS),
+    }
+}
+
+pub fn run(a: &Args) -> Result<()> {
+    if !cfg!(unix) && (a.opt("store") == Some("tree") || a.opt("image-from") == Some("tree")) {
+        return fail("platform", "a tree store and an image from a tree need symbolic links and Unix file modes", "leave --store and --image-from at their defaults");
+    }
+    let assets = assets_dir(a)?;
+    let ctx = Ctx {
+        cache: PathBuf::from(a.need("cache")?),
+        out: PathBuf::from(a.need("out")?),
+        assets,
+        jobs: match a.opt("jobs") {
+            Some(j) => j.parse().context("--jobs")?,
+            None => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+        },
+        // a Windows host cannot hold Apple's names, symlinks and modes: blobs there
+        store: match a.opt("store") {
+            Some("tree") => m27::Store::Tree,
+            Some("blobs") => m27::Store::Blobs,
+            Some("packs") => m27::Store::Packs,
+            // a few large files: a virus scanner looks at every new file, and 300,000 blobs cost 12-20x there
+            None if cfg!(windows) => m27::Store::Packs,
+            None => m27::Store::Tree,
+            Some(o) => return fail("args", format!("--store is tree, blobs or packs, not {o}"), ""),
+        },
+        image_from_entries: match a.opt("image-from") {
+            Some("entries") => true,
+            Some("tree") => false,
+            None => cfg!(windows),
+            Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
+        },
+        clang: None,
+        test_vm: a.flag("test-vm"),
+    };
+    let mut ctx = ctx;
+    ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
+    let aot_mode = a.opt("aot").unwrap_or("all").to_string();
+    if let Some(f) = aot_mode.strip_prefix("list:") {
+        if !Path::new(f).is_file() {
+            return fail("args", "--aot list:FILE names a file of program paths (a test-only subset)", f);
+        }
+    } else if !["all", "minimal", "none"].contains(&aot_mode.as_str()) {
+        return fail("args", "--aot is all, minimal or none", "");
+    }
+    // asked for before hours of work; a library caller hands it over, the program reads it from stdin so it never shows
+    // in the process list
+    let mut password = String::new();
+    match a.secret() {
+        Some(p) => password = p.to_string(),
+        None => {
+            if !a.flag("password-stdin") {
+                return fail("args", "--password-stdin is required: the account gets the password its owner chose", "write the password and a newline to standard input");
+            }
+            std::io::stdin().read_line(&mut password).context("reading the password")?;
+        }
+    }
+    let password = password.trim_end_matches(['\r', '\n']);
+    let user = a.opt("user").unwrap_or("anathema").to_string();
+    let account = ctx.out.join("creds");
+    let account_stamp = match payload::credentials(&account, &user, password, a.flag("test-autologin")) {
+        Ok(s) => s,
+        Err(e) => return fail("args", format!("{e:#}"), ""),
+    };
+    let source = match a.opt("source") {
+        Some(s) => s.to_string(),
+        None => ctx.cache.join(fetch::PKG_NAME).display().to_string(),
+    };
+    if !source.starts_with("http") && !Path::new(&source).exists() {
+        return fail("fetch", format!("{source} is not there"), "run `anathema-core fetch --accept-license` first");
+    }
+    // everything the later steps need from the installer itself, checked before hours of work
+    let need = |p: PathBuf, hint: &str| -> Result<PathBuf> {
+        if !p.exists() {
+            return fail("assets", format!("{} is missing", p.display()), hint);
+        }
+        Ok(p)
+    };
+    need(ctx.assets.join("BOOTX64.EFI"), "the anathema-xboot loader; pass --assets")?;
+    need(ctx.assets.join("AnathemaAccel.kext/Contents/Info.plist"), "the prebuilt AnathemaAccel.kext")?;
+    need(ctx.assets.join("AnathemaACPIPlatform.kext/Contents/Info.plist"), "the prebuilt AnathemaACPIPlatform.kext (the platform driver)")?;
+    need(ctx.assets.join("AnathemaAMFI.kext/Contents/Info.plist"), "the prebuilt AnathemaAMFI.kext (without it third-party apps do not start)")?;
+    let installer = ctx.assets.join(INSTALLER_APP);
+    need(installer.join("Contents/MacOS/M27Installer"), "the on-stick disk installer, built on macOS (tools/m27/r273/usb/app/build.sh)")?;
+    let companion = ctx.assets.join(COMPANION_APP);
+    let companion_hint = "the companion app with its update helper, built on macOS (apps/companion/make-app.sh)";
+    need(companion.join("Contents/Info.plist"), companion_hint)?;
+    for name in COMPANION_PROGRAMS {
+        need(companion.join("Contents/MacOS").join(name), companion_hint)?;
+    }
+    if aot_mode != "none" {
+        need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
+        need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
+        crate::rt::verify(&ctx.assets.join("rt"), a.flag("allow-dev-rt"))?;
+        match &ctx.clang {
+            Some(c) => match crate::rt::check_clang(c) {
+                Ok(v) => ev::log(format!("compiler: {} (clang {v})", c.display())),
+                Err(e) => return fail("assets", format!("{e:#}"), "the installer's clang (assets/clang) is damaged; reinstall"),
+            },
+            // the installer never asks the user to install a compiler: Windows builds use the bundled one
+            None if cfg!(windows) => return fail("assets", "the bundled clang is missing (assets/clang/bin/clang.exe)", "reinstall the installer"),
+            None => {}
+        }
+    }
+    std::fs::create_dir_all(ctx.out.join(".done"))?;
+    ev::log_to(&ctx.out.join("build.log"));
+    if let Some(free) = fetch::free_space(&ctx.out) {
+        if free < 40 << 30 && !ctx.out.join(".done/apfs").exists() {
+            ev::warn(format!("only {} GB free in {}: a full build needs about 90 GB", free >> 30, ctx.out.display()));
+        }
+    }
+    let mut steps = Steps { done: ctx.out.join(".done"), key: env!("CARGO_PKG_VERSION").into() };
+
+    let inputs = ctx.out.join("inputs");
+    let source_id = if source.starts_with("http") { source.clone() } else { fingerprint(Path::new(&source)) };
+    // the parts are in the stamp, so an earlier extraction that lacks one is made again
+    let parts = root::INPUT_PARTS.join(" ");
+    let extract_params = match ctx.store {
+        m27::Store::Tree => format!("{source_id} {parts}"),
+        m27::Store::Blobs => format!("{source_id} {parts} blobs"),
+        m27::Store::Packs => format!("{source_id} {parts} packs"),
+    };
+    steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
+        // m27-extract wants new folders; a half extracted part is started over
+        for part in ["system", "cryptex-os", "cryptex-app", "cryptex-rosetta"] {
+            let _ = std::fs::remove_dir_all(inputs.join(part));
+        }
+        // cryptex-os is never read (the root is the system volume plus the App and Rosetta cryptexes): skipping it saves its
+        // decrypted image, its tree and the time to write them
+        let opts = m27::ExtractOpts {
+            parts: root::INPUT_PARTS.map(str::to_string).to_vec(),
+            part_as: None,
+            // m27-extract keeps the cryptex images here and reuses them, so each build has its own folder
+            work: Some(ctx.cache.join("work").join(fetch::BUILD)),
+            keep_going: false,
+            systemos: None,
+            plan: false,
+            filter: Vec::new(),
+            store: ctx.store,
+            full_images: false,
+        };
+        m27::extract(&source, &inputs, &opts)
+    })?;
+
+    let aot_dir = ctx.out.join("aot");
+    let aot_from = a.opt("aot-from").map(PathBuf::from);
+    // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
+    // the entitlements; before, every weakened build lost them)
+    const AOT_REV: u32 = 2;
+    let aot_params = format!("r{AOT_REV} {aot_mode} {} {} {} {:?}", fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), fingerprint(&companion), aot_from);
+    let fma = if root::x86_fma() { " x86-fma" } else { "" };
+    let aot_params = format!("{aot_params}{fma}");
+    steps.run("aot", "Recompiling Apple's arm64 programs for this PC", &aot_params, || root::aot(&ctx, &aot_mode, aot_from.as_deref(), &aot_dir))?;
+
+    let tree = ctx.out.join("tree");
+    let manifest = ctx.out.join("manifest.jsonl");
+    let pay = ctx.out.join("payload");
+    // nothing from the clock or the random generator goes into the image, so the same inputs, account and OUT
+    // directory give the same bytes; --deterministic (tests) also takes the account out of the identifiers
+    let deterministic = a.flag("deterministic");
+    let fixed = anathema_rootapply::Fixed {
+        uuid: Some(if deterministic { TEST_USER_UUID.into() } else { apfs_tree_write::fmt_uuid(&derived_uuid(&account_stamp, "user")).to_uppercase() }),
+        now: Some(BUILD_TIME_NS as f64 / 1e9),
+    };
+    let from_entries = ctx.image_from_entries;
+    // opt-in: the installer's BSD flags and xattrs on the volume (only the entry-list path can carry them)
+    let carry = a.flag("carry-meta");
+    if carry && !from_entries {
+        return fail("args", "--carry-meta needs --image-from entries", "");
+    }
+    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app
+    const ROOT_REV: u32 = 5;
+    let installer_stamp = format!("{} {:x}", fingerprint(&installer), Sha256::digest(anathema_rootapply::INSTALLER_SCRIPTS.concat()));
+    let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
+    let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
+    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
+        return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
+    }
+    steps.run("root", "Assembling and patching the system", &root_params, || {
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_file(&manifest);
+        if from_entries {
+            // the root is put together in memory when the volume is written; only the payload goes to disk
+            payload::make(&inputs, &aot_dir, &pay, &account, &installer, &companion, &companion_build)?;
+            if ctx.test_vm {
+                payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+            }
+            return Ok(());
+        }
+        let base = ctx.out.join("base.jsonl");
+        root::assemble(&inputs, &aot_dir, &tree, &base)?;
+        payload::make(&inputs, &aot_dir, &pay, &account, &installer, &companion, &companion_build)?;
+        if ctx.test_vm {
+            payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+        }
+        let applied = ctx.out.join("apply.jsonl");
+        let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
+        t.open_up()?;
+        let t = anathema_rootapply::apply(t, &pay, None, true, &fixed)?;
+        t.write_manifest(&applied)?;
+        let mut all = std::fs::read(&base)?;
+        all.extend(std::fs::read(&applied)?);
+        std::fs::write(&manifest, all)?;
+        Ok(())
+    })?;
+
+    let apfs = ctx.out.join("apfs.img");
+    let uuid_file = ctx.out.join("volume-uuid");
+    let size_arg = a.opt("size").map(str::to_string);
+    // "auto4": sized from the writer's block estimate + HEADROOM; no clock or random values
+    steps.run("apfs", "Writing the macOS volume", size_arg.as_deref().unwrap_or("auto4"), || {
+        // a stale value must never describe a new image
+        let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
+        let t = if from_entries {
+            let (t, _) = direct::build(&inputs, &aot_dir, &pay, &fixed, BUILD_TIME_NS, carry)?;
+            ev::log(format!("{} inodes, straight from the entry lists", t.inodes.len()));
+            t
+        } else {
+            let (t, stats) = host_tree(&tree, &std::fs::read_to_string(&manifest)?)?;
+            ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
+            t
+        };
+        let size = match &size_arg {
+            Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
+            None => container_size(&t),
+        };
+        let opts = volume_opts(&account_stamp, deterministic, size);
+        let vol_uuid = opts.vol_uuid;
+        let part = apfs.with_extension("img.part");
+        let r = apfs_tree_write::write(&t, &part, &opts)?;
+        if size + STICK_OVERHEAD > SMALLEST_STICK {
+            ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
+        }
+        std::fs::rename(&part, &apfs)?;
+        // the writer allocates linearly: everything from here to the end of the container is free space
+        let used = ctx.out.join("apfs.used");
+        let used_part = ctx.out.join("apfs.used.part");
+        std::fs::write(&used_part, format!("{}\n", r.used_blocks * 4096 + r.part_offset))?;
+        std::fs::rename(&used_part, &used)?;
+        std::fs::write(&uuid_file, apfs_tree_write::fmt_uuid(&vol_uuid).to_uppercase())?;
+        ev::log(format!(
+            "{} files, {:.1} GB, container {:.2} GB of which {:.2} GB used ({:.2} GB free; estimate {:.2} GB)",
+            r.files,
+            r.data_bytes as f64 / 1e9,
+            size as f64 / 1e9,
+            (r.used_blocks * 4096) as f64 / 1e9,
+            size.saturating_sub(r.used_blocks * 4096) as f64 / 1e9,
+            (apfs_tree_write::estimate_blocks(&t) * 4096) as f64 / 1e9
+        ));
+        Ok(())
+    })?;
+
+    let kernel = ctx.out.join("kernel");
+    let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
+        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
+    steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
+
+    let esp = ctx.out.join("esp");
+    // the volume uuid is part of the boot arguments, so a new apfs volume needs a new esp
+    let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();
+    let esp_params = format!("{} {} {} {}", fingerprint(&ctx.assets.join("BOOTX64.EFI")), fingerprint(&ctx.assets.join("anfb")), fingerprint(&ctx.assets.join("AnathemaFB.kext")), vol_uuid_now.trim());
+    let esp_params = format!("{esp_params}{fma}");
+    steps.run("esp", "Laying out the boot partition", &esp_params, || {
+        let _ = std::fs::remove_dir_all(&esp);
+        let uuid = std::fs::read_to_string(&uuid_file)?;
+        kc::esp(&ctx, &kernel, &esp, uuid.trim())
+    })?;
+    ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
+    Ok(())
+}
+
+pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
+    let mut n = 0;
+    for e in std::fs::read_dir(p)? {
+        let e = e?;
+        let m = e.metadata()?;
+        if m.is_dir() {
+            n += dir_bytes(&e.path())?;
+        } else {
+            n += m.len().div_ceil(4096) * 4096;
+        }
+    }
+    Ok(n)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Many small files with long names: the metadata-heavy case. The writer must fit in the size it is given.
+    #[test]
+    fn the_estimated_container_holds_the_tree() {
+        let d = std::env::temp_dir().join(format!("anathema-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("tree")).unwrap();
+        for i in 0..5000 {
+            std::fs::write(d.join(format!("tree/{i:0>200}")), b"x").unwrap();
+        }
+        let (t, _) = apfs_tree::load(&d.join("tree"), &Default::default()).unwrap();
+        let size = container_size(&t);
+        let opts = apfs_tree_write::Opts {
+            size: Some(size),
+            vol_uuid: [1; 16],
+            nx_uuid: [2; 16],
+            volname: "M27".into(),
+            case_sensitive: false,
+            role: 0,
+            preboot: Some([3; 16]),
+            gpt: false,
+            time: None,
+        };
+        let r = apfs_tree_write::write(&t, &d.join("apfs.img"), &opts).unwrap();
+        let est = apfs_tree_write::estimate_blocks(&t);
+        std::fs::remove_dir_all(&d).unwrap();
+        println!("estimate {est} blocks, used {} blocks, container {} blocks", r.used_blocks, size / 4096);
+        assert!(r.used_blocks * 4096 < size - HEADROOM / 2);
+    }
+
+    /// A default build (no --deterministic): the host tree written twice gives the same bytes, though its files were
+    /// made and read at different times.
+    #[test]
+    fn a_default_build_writes_the_host_tree_the_same_twice() {
+        let d = std::env::temp_dir().join(format!("anathema-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("tree/usr/bin")).unwrap();
+        std::fs::write(d.join("tree/usr/bin/made-by-the-build"), b"x").unwrap();
+        let write = |img: &str| {
+            let (t, _) = host_tree(&d.join("tree"), "").unwrap();
+            apfs_tree_write::write(&t, &d.join(img), &volume_opts("account", false, container_size(&t))).unwrap();
+            std::fs::read(d.join(img)).unwrap()
+        };
+        let first = write("first.img");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
+        std::fs::File::options().write(true).open(d.join("tree/usr/bin/made-by-the-build")).unwrap()
+            .set_times(std::fs::FileTimes::new().set_accessed(later).set_modified(later)).unwrap();
+        let second = write("second.img");
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(first == second, "two default writes differ");
+    }
+}
