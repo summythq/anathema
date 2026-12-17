@@ -40,5 +40,6 @@ Both manifests are signed like system updates: `<file>.sig` is base64 of the raw
 bytes (`openssl pkeyutl -sign -rawin`, the key in `tools/release/system-update.sh`). Unsigned or badly signed
 manifests are ignored.
 
-- `installer-vX.Y.Z`: `installer-manifest.json` = `{"installer","core","assets","notes","sha256":{"<asset>":"<hex>"}}`.
+- `installer-vX.Y.Z`: `installer-manifest.json` = `{"installer","core","assets","notes"}`, plus `SHA256SUMS` and
+  `SHA256SUMS.sig`; the update download must match its line there.
 - `core-vX.Y.Z`: `core-manifest.json` = `{"format":1,"version":"X.Y.Z","macos":"26C62","notes":"","bundles":{"linux-x86_64":{"name","sha256","size","aot_h_sha256"}}}`.

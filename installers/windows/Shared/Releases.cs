@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -11,6 +12,7 @@ internal static class Releases
 {
     internal const string ManifestName = "core-manifest.json";
     internal const string InstallerManifestName = "installer-manifest.json";
+    internal const string SumsName = "SHA256SUMS";
     internal const string Feed = "https://api.github.com/repos/summythq/anathema/releases?per_page=30";
     private static readonly Regex CoreTag = new(@"^core-v(\d+\.\d+\.\d+)$");
     private static readonly Regex SafeName = new(@"^[A-Za-z0-9_-][A-Za-z0-9._-]*$");
@@ -71,17 +73,27 @@ internal static class Releases
             or UnauthorizedAccessException or TimeoutException) { return null; }
     }
 
-    /// The signed digests of an installer release, or null when the manifest is not for that release.
-    internal static Dictionary<string,string>? InstallerDigests(string manifestJson, string version)
+    /// An installer manifest only counts for the release whose version it names.
+    internal static bool InstallerMatches(string manifestJson, string version)
     {
         using var doc = JsonDocument.Parse(manifestJson);
-        var root = doc.RootElement;
-        if (root.Text("installer") != version) return null;
-        var map = new Dictionary<string,string>();
-        if (root.TryGetProperty("sha256",out var list) && list.ValueKind == JsonValueKind.Object)
-            foreach (var p in list.EnumerateObject())
-                if (p.Value.ValueKind == JsonValueKind.String && Sha.IsMatch(p.Value.GetString()!))
-                    map[p.Name] = p.Value.GetString()!;
-        return map;
+        return doc.RootElement.Text("installer") == version;
+    }
+
+    /// Checks `file` against the release's signed SHA256SUMS. Returns it open for reading (no writes or deletes while
+    /// open). A missing or bad signature, a missing line or a different hash throws.
+    internal static async Task<FileStream> SignedDownload(Dictionary<string,string> assets, string name, string file,
+        string dir, Func<string,Task<byte[]>> get, Func<string,Task> verify)
+    {
+        var sums = await Signed(assets,SumsName,dir,get,verify)
+            ?? throw new IOException("This update isn’t signed by Anathema.");
+        var held = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);
+        var actual = Convert.ToHexString(await SHA256.HashDataAsync(held)).ToLowerInvariant();
+        if (!Updates.ParseSums(sums).TryGetValue(name,out var expected) || expected != actual) {
+            held.Dispose();
+            throw new IOException("The download did not match its signed checksum.");
+        }
+        held.Position = 0;
+        return held;
     }
 }

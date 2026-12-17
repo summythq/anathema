@@ -22,11 +22,7 @@ internal sealed record BundleInfo(string Installer, string Core, string Assets)
 }
 
 /// A release worth offering. `Assets` maps asset name to download url.
-internal sealed record ReleaseOffer(string Tag, string Version, string PageUrl, Dictionary<string,string> Assets)
-{
-    /// Asset digests from the signed installer manifest.
-    internal Dictionary<string,string> Digests { get; init; } = [];
-}
+internal sealed record ReleaseOffer(string Tag, string Version, string PageUrl, Dictionary<string,string> Assets);
 
 /// The installer update rules from CONTRACT.md "Installer updates". Pure, so they are tested without a network.
 internal static class Updates
@@ -89,4 +85,15 @@ internal static class Updates
             (Differs(doc.RootElement.Text("core"),bundle.Core) || Differs(doc.RootElement.Text("assets"),bundle.Assets));
     }
 
+
+    /// `sha256sum` format, `<hex>  <asset name>`.
+    internal static Dictionary<string,string> ParseSums(string text)
+    {
+        var map = new Dictionary<string,string>();
+        foreach (var line in text.Split('\n')) {
+            var m = Regex.Match(line.Trim(),@"^([0-9a-fA-F]{64})\s+\*?(.+)$");
+            if (m.Success) map[m.Groups[2].Value] = m.Groups[1].Value.ToLowerInvariant();
+        }
+        return map;
+    }
 }

@@ -115,10 +115,11 @@ nothing.
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
 - `SHA256SUMS`: `sha256sum` format, one line per asset, `<hex>  <asset name>`.
-- `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"...","sha256":{"<asset name>":"<hex>"}}`.
+- `SHA256SUMS.sig`: signed like the manifest below, over the exact bytes of `SHA256SUMS`.
+- `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
   The `.sig` is base64 of the raw Ed25519 signature over the exact bytes, with the system update key. A missing or bad
-  signature, or an `installer` that is not the tag's version, means no offer. Where a platform checks `sha256` from this
-  signed manifest, it uses that instead of `SHA256SUMS`.
+  signature, or an `installer` that is not the tag's version, means no offer. The Windows app requires it, so every release must
+  sign this file as well as `SHA256SUMS`.
 
 Each app carries `bundle.json` in its resources, written at build time: `{"installer":"1.2.3","core":"...","assets":"..."}`
 (`"unknown"` when a version is not known).
@@ -138,7 +139,7 @@ back and an Update click is refused. The installer's version is always shown in 
 
 **Update action.**
 
-1. Download this platform's asset and `SHA256SUMS`.
+1. Download `SHA256SUMS`, `SHA256SUMS.sig` and this platform's asset. A missing or wrong signature refuses the update.
 2. Compute the asset's sha256 and compare it with its line in `SHA256SUMS`. A mismatch or a missing line refuses the
    update.
 3. Check the platform signature. macOS: `codesign --verify --deep --strict` must pass, and if the running app has a Team
@@ -148,8 +149,8 @@ back and an Update click is refused. The installer's version is always shown in 
 If the app cannot replace itself (read-only location, translocated, or any failure), open the release page in the
 browser instead. Never leave a half-replaced app: the old one stays until the new one is in place.
 
-**Trust limit.** `SHA256SUMS` comes from the same release as the asset. It protects against a damaged download, not
-against a compromised release. The signature check is the real gate.
+**Trust limit.** The Ed25519 signature says the project made `SHA256SUMS`, so a release published without the key
+is refused.
 
 **Testing.** `--mock-update` replays a canned newer release with no network. `--mock-update=fail` does the same but the
 update itself fails, to show the browser fallback.

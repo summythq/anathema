@@ -144,8 +144,26 @@ Check(await Releases.Signed(files,"m.json",signedDir,Get,Bad) == null,"A bad sig
 Check(await Releases.Signed(new() { ["m.json"] = "m" },"m.json",signedDir,Get,Good) == null,"An unsigned manifest is refused");
 Directory.Delete(signedDir,true);
 var hex = new string('a',64);
-Check(Releases.InstallerDigests("""{"installer":"1.2.3","sha256":{"a.zip":"HEX"}}""".Replace("HEX",hex),"1.2.3")?["a.zip"] == hex &&
-    Releases.InstallerDigests("""{"installer":"1.2.2"}""","1.2.3") == null,"An installer manifest must match its release");
+Check(Releases.InstallerMatches("""{"installer":"1.2.3"}""","1.2.3") &&
+    !Releases.InstallerMatches("""{"installer":"1.2.2"}""","1.2.3"),"An installer manifest must match its release");
+// Self-update: the download has to match a SHA256SUMS the helper accepts.
+var updateDir = Path.Combine(Path.GetTempPath(),"anathema-update-checks-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(updateDir);
+var payload = Path.Combine(updateDir,"a.zip");
+File.WriteAllText(payload,"genuine");
+var sumsText = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(payload))) + "  a.zip\n";
+var release = new Dictionary<string,string> { ["SHA256SUMS"] = "sums", ["SHA256SUMS.sig"] = "sig" };
+Task<byte[]> Sums(string url) => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(url == "sums" ? sumsText : "sig"));
+async Task<bool> Accepts(Dictionary<string,string> assets, Func<string,Task> verify) {
+    try { await using var held = await Releases.SignedDownload(assets,"a.zip",payload,updateDir,Sums,verify); return true; }
+    catch (IOException) { return false; }
+}
+Check(await Accepts(release,Good),"A download matching the signed SHA256SUMS is accepted");
+Check(!await Accepts(release,Bad),"A SHA256SUMS with a bad signature is refused");
+Check(!await Accepts(new() { ["SHA256SUMS"] = "sums" },Good),"An unsigned SHA256SUMS is refused");
+File.WriteAllText(payload,"tampered");
+Check(!await Accepts(release,Good),"A tampered download is refused");
+Directory.Delete(updateDir,true);
 var coreFeed = """
 [{"tag_name":"core-v1.9.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
  {"tag_name":"core-v1.10.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
