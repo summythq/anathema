@@ -277,6 +277,10 @@ pub fn run(ui: Rc<Ui>, dir: String) {
     // ANATHEMA_SHOTS_ONLY=44,45 limits the run to scenes whose name starts with one of the prefixes
     let only: Vec<String> = std::env::var("ANATHEMA_SHOTS_ONLY").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default();
     let list: Vec<Scene> = scenes().into_iter().filter(|s| only.is_empty() || only.iter().any(|p| s.name.starts_with(p.as_str()))).collect();
+    // ANATHEMA_SHOTS_MIN=1 takes the pictures at the smallest size the window can have
+    if std::env::var_os("ANATHEMA_SHOTS_MIN").is_some() {
+        ui.window().set_default_size(1, 1);
+    }
     Ui::delay(move || step(ui, dir, Rc::new(list), 0), 800);
 }
 

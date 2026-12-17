@@ -5,14 +5,22 @@ import AnathemaUI
 struct ConfirmView: View {
     @Bindable var model: InstallerModel
 
+    @Environment(\.windowSize) private var window
+
     var body: some View {
         if let disk = model.selectedDisk {
             let name = Safety.confirmationName(for: disk)
-            VStack(alignment: .leading, spacing: 12) {
+            let short = window.height < 610
+            // In a short window the size sits beside the name, so the drive name field stays above the footer.
+            let heading = short ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            VStack(alignment: .leading, spacing: short ? 8 : 12) {
                 Notice(Texts.eraseNotice)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(name).voice(.state).fixedSize(horizontal: false, vertical: true)
-                    Text("\(Safety.formatSize(disk.size))\(Texts.separator)\(Safety.locationText(disk))").sys(.body, bold: true)
+                VStack(alignment: .leading, spacing: short ? 2 : 8) {
+                    heading {
+                        Text(name).voice(.state).fixedSize(horizontal: false, vertical: true)
+                        Text("\(Safety.formatSize(disk.size))\(Texts.separator)\(Safety.locationText(disk))").sys(.body, bold: true)
+                    }
                     Text(Texts.onItNow(Safety.volumeNames(disk), partitions: disk.partitions.count)).voice(.small, color: Theme.ink2)
                 }
                 if !disk.removable { Notice(Texts.internalWarning) }

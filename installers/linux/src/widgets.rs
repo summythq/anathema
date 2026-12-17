@@ -358,8 +358,18 @@ pub enum Kind {
     Quiet,
 }
 
+/// Pixelify Sans draws "fi" as "A". The stylesheet cannot turn that off for a label, an attribute can.
+fn no_ligatures(l: &gtk::Label) {
+    let a = pango::AttrList::new();
+    a.insert(pango::AttrFontFeatures::new("liga=0, clig=0"));
+    l.set_attributes(Some(&a));
+}
+
 pub fn btn(label: &str, kind: Kind) -> gtk::Button {
     let b = gtk::Button::with_label(label);
+    if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+        no_ligatures(&l);
+    }
     b.add_css_class("pbtn");
     b.set_valign(gtk::Align::Center);
     set_kind(&b, kind);
@@ -385,6 +395,7 @@ pub fn set_kind(b: &gtk::Button, kind: Kind) {
 pub fn link(label: &str) -> gtk::Button {
     let l = gtk::Label::new(Some(label));
     l.add_css_class("linklabel");
+    no_ligatures(&l);
     let b = gtk::Button::new();
     b.set_child(Some(&l));
     b.add_css_class("pbtn");
@@ -822,7 +833,7 @@ pub fn title_bar(caption: &gtk::Label) -> gtk::Overlay {
     caption.set_valign(gtk::Align::Center);
     hide_from_at(caption);
     let o = gtk::Overlay::new();
-    o.add_css_class("titlebar");
+    o.add_css_class("wintitle");
     o.set_child(Some(&rules));
     o.add_overlay(caption);
     o

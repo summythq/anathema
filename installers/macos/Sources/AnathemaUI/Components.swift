@@ -111,9 +111,11 @@ private struct SysButtonFace: View {
         let border = enabled ? Theme.ink : line
         configuration.label
             .font(AppFonts.sys(SysStyle.button.size, bold: true))
+            .lineLimit(1)
             .foregroundColor(text)
             .padding(.leading, 16).padding(.trailing, 16).padding(.top, 6).padding(.bottom, 8)
             .frame(minWidth: ring ? 104 : 78, minHeight: 38)
+            .fixedSize(horizontal: true, vertical: false)
             .background(RoundedRectangle(cornerRadius: 10).fill(fill))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(border, lineWidth: Theme.border))
             .background {
@@ -489,20 +491,79 @@ public struct Problem: View {
 
 // MARK: scrolling
 
-/// A ScrollView, except in snapshots where ImageRenderer cannot draw one: the content is shown unscrolled.
+/// The panel body (DESIGN.md 3). When the content does not fit, a fade covers the bottom edge while there is more
+/// below and a thumb that stays on screen shows the position. ImageRenderer cannot draw a ScrollView, so snapshots
+/// lay the content out by hand, clipped at the same place.
 public struct Scroller<Content: View>: View {
+    var startAtEnd: Bool
     @Environment(\.isSnapshot) private var snapshot
     @ViewBuilder var content: Content
 
-    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+    /// `startAtEnd` opens an overflowing page scrolled to its end, so that what is there is on screen.
+    public init(startAtEnd: Bool = false, @ViewBuilder content: () -> Content) {
+        self.startAtEnd = startAtEnd
+        self.content = content()
+    }
 
     public var body: some View {
-        if snapshot {
-            GeometryReader { geo in
-                content.frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading).clipped()
+        GeometryReader { view in
+            Group {
+                if snapshot {
+                    measured(view.size.height)
+                        .frame(width: view.size.width, height: view.size.height, alignment: startAtEnd ? .bottomLeading : .topLeading)
+                        .clipped()
+                } else {
+                    ScrollView { measured(view.size.height) }
+                        .scrollIndicators(.hidden)
+                        .defaultScrollAnchor(startAtEnd ? .bottom : .top)
+                }
             }
-        } else {
-            ScrollView { content }.scrollIndicators(.automatic)
+            .coordinateSpace(name: ScrollFrame.space)
+            .overlayPreferenceValue(ScrollFrame.self) { ScrollHint(content: $0, height: view.size.height) }
+        }
+    }
+
+    private func measured(_ height: CGFloat) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: height, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: ScrollFrame.self, value: g.frame(in: .named(ScrollFrame.space)))
+            })
+    }
+}
+
+private struct ScrollFrame: PreferenceKey {
+    static let space = "scroller"
+    static let defaultValue = CGRect.zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct ScrollHint: View {
+    var content: CGRect
+    var height: CGFloat
+
+    var body: some View {
+        if content.height > height + 1 {
+            let thumb = max(30, height * height / content.height)
+            let position = min(1, max(0, -content.minY / (content.height - height)))
+            ZStack(alignment: .topTrailing) {
+                if content.maxY > height + 1 {
+                    LinearGradient(colors: [Theme.paper.opacity(0), Theme.paper], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 24)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                Rectangle().fill(Theme.muted)
+                    .frame(width: 6, height: thumb)
+                    .offset(x: -4, y: position * (height - thumb))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }

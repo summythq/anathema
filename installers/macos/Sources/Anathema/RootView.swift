@@ -31,9 +31,13 @@ struct RootView: View {
                         }
                         WindowPanel(title: caption) {
                             VStack(spacing: 0) {
-                                Scroller {
+                                // Confirm must show the drive name field, so a short window tightens it. An internal
+                                // drive's second warning or the update banner push the field out: open at the end.
+                                let confirm = model.page == .steps && model.screen == .confirm
+                                let tight = confirm && geo.size.height < 610
+                                Scroller(startAtEnd: confirm && (model.selectedDisk?.removable == false || model.showUpdateBanner)) {
                                     ScreenBody(model: model)
-                                        .padding(.horizontal, 24).padding(.vertical, 20)
+                                        .padding(.horizontal, 24).padding(.vertical, tight ? 10 : 20)
                                         .frame(maxWidth: .infinity, alignment: .topLeading)
                                 }
                                 .id(model.page == .steps ? "\(model.screen.rawValue)" : "drives")

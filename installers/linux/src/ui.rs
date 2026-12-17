@@ -477,17 +477,56 @@ fn mono(s: &str) -> gtk::Label {
     text(s, Face::Mono, MONO, false, INK2)
 }
 
+/// A window under 610 high. The height given is the desk's, which leaves out its 26 of margins; 0 is not laid out yet.
+fn is_short(desk_height: i32) -> bool {
+    desk_height > 0 && desk_height + 26 < 610
+}
+
+/// "Erase and write": only with the box ticked and the drive's name typed exactly.
+fn may_erase(backup: bool, typed: &str, disk: Option<&Disk>) -> bool {
+    backup && disk.is_some_and(|d| typed == d.name())
+}
+
 /// The body text of a screen: capped width, `voice-body`.
 fn body_text(s: &str) -> gtk::Widget {
     clamped(&voice2(s, V_BODY)).upcast()
 }
 
-fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    let sc = gtk::ScrolledWindow::builder().child(child).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(true).build();
-    // a focused control further down must not scroll a fresh page away from its top
+/// A page body. When it does not fit, the scroll bar stays on screen and a fade covers the bottom edge while there is
+/// more below. `at_end` opens an overflowing page scrolled to its end.
+fn scroll(child: &impl IsA<gtk::Widget>, at_end: bool) -> gtk::Widget {
+    let sc = gtk::ScrolledWindow::builder().child(child).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).overlay_scrolling(false).build();
+    let fade = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    fade.add_css_class("fade");
+    fade.set_size_request(-1, 24);
+    fade.set_valign(gtk::Align::End);
+    fade.set_can_target(false);
+    fade.set_margin_end(10);
+    fade.set_opacity(0.0);
     let adj = sc.vadjustment();
-    glib::idle_add_local_once(move || adj.set_value(0.0));
-    sc
+    // opacity, not visibility: this runs while the page is being laid out
+    let show = {
+        let fade = fade.clone();
+        move |a: &gtk::Adjustment| fade.set_opacity(if a.value() + a.page_size() < a.upper() - 0.5 { 1.0 } else { 0.0 })
+    };
+    adj.connect_value_changed(show.clone());
+    let opened = Cell::new(false);
+    adj.connect_changed(move |a| {
+        show(a);
+        if at_end && a.page_size() > 0.0 && !opened.replace(true) {
+            let a = a.clone();
+            glib::idle_add_local_once(move || a.set_value(a.upper() - a.page_size()));
+        }
+    });
+    // a focused control further down must not scroll a fresh page away from its top
+    if !at_end {
+        glib::idle_add_local_once(move || adj.set_value(0.0));
+    }
+    let o = gtk::Overlay::new();
+    o.set_child(Some(&sc));
+    o.add_overlay(&fade);
+    o.set_vexpand(true);
+    o.upcast()
 }
 
 fn open_link(win: &gtk::ApplicationWindow, url: &str) {
@@ -650,7 +689,8 @@ impl Ui {
         self.desk.set_margin_start(30);
         self.desk.set_margin_end(29);
         self.desk.set_margin_bottom(23);
-        self.desk.set_size_request(760, 560);
+        // 760 x 560 with the margins above, which a size request does not include
+        self.desk.set_size_request(760 - 59, 560 - 26);
         self.desk.append(&self.sidebar);
         self.desk.append(&right);
 
@@ -681,12 +721,15 @@ impl Ui {
             let (dw, dh) = (ui.desk.width(), ui.desk.height());
             let k = (dw, dh, ui.screen(), ui.st.borrow().drives_view);
             if key.get() != k {
-                key.set(k);
+                let was = key.replace(k);
                 ui.sidebar.set_size_request(if dw + 59 >= 875 { 208 } else { 176 }, -1);
                 ui.fit_headline();
                 if let Some(sc) = ui.lic_scroll.borrow().as_ref() {
-                    sc.set_min_content_height((dh - 376).clamp(160, 306));
-                    sc.set_max_content_height((dh - 376).clamp(160, 306));
+                    sc.set_min_content_height((dh + 26 - 376).clamp(160, 306));
+                    sc.set_max_content_height((dh + 26 - 376).clamp(160, 306));
+                }
+                if ui.screen() == CONFIRM && is_short(was.1) != is_short(dh) {
+                    ui.refresh();
                 }
             }
             glib::ControlFlow::Continue
@@ -696,7 +739,7 @@ impl Ui {
     fn fit_headline(&self) {
         let s = self.headline_text();
         let avail = (self.desk.width() - self.sidebar.width() - 24 - 4 - 59).max(200);
-        let mut px = if self.desk.height() > 0 && self.desk.height() < 610 { V_HEADLINE_SMALL } else { V_HEADLINE };
+        let mut px = if is_short(self.desk.height()) { V_HEADLINE_SMALL } else { V_HEADLINE };
         if px == V_HEADLINE {
             let l = self.head.create_pango_layout(Some(&s));
             l.set_attributes(Some(&attrs(Face::Voice, px, false, INK)));
@@ -1437,7 +1480,7 @@ impl Ui {
             STICK => s.selected.as_ref().is_some_and(|id| self.offered_in(&s).iter().any(|d| &d.id == id)),
             CONFIRM => {
                 let sel = s.selected.as_ref().and_then(|id| s.disks.iter().find(|d| &d.id == id));
-                s.backup && sel.is_some_and(|d| self.typed.text() == d.name())
+                may_erase(s.backup, &self.typed.text(), sel)
             }
             WRITE => false,
             _ => true,
@@ -1892,15 +1935,19 @@ impl Ui {
 
     /// A screen's body: padding 24 / 20, 12 between blocks, scrolls when it does not fit.
     fn page(&self, rows: Vec<gtk::Widget>) -> gtk::Widget {
-        let b = vbox(12);
+        self.page_with(rows, 12, 20, false)
+    }
+
+    fn page_with(&self, rows: Vec<gtk::Widget>, gap: i32, pad: i32, at_end: bool) -> gtk::Widget {
+        let b = vbox(gap);
         b.set_margin_start(24);
         b.set_margin_end(24);
-        b.set_margin_top(20);
-        b.set_margin_bottom(20);
+        b.set_margin_top(pad);
+        b.set_margin_bottom(pad);
         for r in rows {
             b.append(&r);
         }
-        scroll(&b).upcast()
+        scroll(&b, at_end)
     }
 
     /// A failure: warning notice, one primary button, an optional plain one, then Details (DESIGN.md 5.10).
@@ -2372,10 +2419,20 @@ impl Ui {
         // the partition sentence brings its own full stop
         let on_it = d.contents().unwrap_or_else(|| "nothing we can read".to_string());
         let stop = if on_it.ends_with('.') { "" } else { "." };
+        // In a short window the size sits beside the name, so the drive name field stays above the footer.
+        let short = is_short(self.desk.height());
+        let heading = if short { hbox(16) } else { vbox(12) };
+        let name = clamped(&voice(&d.name(), V_STATE));
+        let size = sys(&format!("{}{SEP}{}", size_text(d.size), d.location(true)), SYS_BODY, true);
+        if short {
+            name.set_valign(gtk::Align::Baseline);
+            size.set_valign(gtk::Align::Baseline);
+        }
+        heading.append(&name);
+        heading.append(&size);
         let mut rows: Vec<gtk::Widget> = vec![
             notice(true, &notice_text(None, "Warning. This erases the selected drive completely. Everything on it will be lost.").iter().collect::<Vec<_>>()).upcast(),
-            clamped(&voice(&d.name(), V_STATE)).upcast(),
-            sys(&format!("{}{SEP}{}", size_text(d.size), d.location(true)), SYS_BODY, true).upcast(),
+            heading.upcast(),
             clamped(&voice2(&format!("On it now: {on_it}{stop}"), V_SMALL)).upcast(),
         ];
         if internal {
@@ -2398,7 +2455,10 @@ impl Ui {
         rows.push(self.typed.clone().upcast());
         rows.push(clamped(&voice_muted("Type it exactly, including capitals and spaces.", V_SMALL)).upcast());
         rows.push(clamped(&voice_muted("Your system will ask you to approve this. You can\u{2019}t cancel once writing starts.", V_SMALL)).upcast());
-        self.page(rows)
+        // an internal drive's second warning or the update banner push the field out: open at the end
+        let at_end = internal || self.banner.is_visible();
+        let (gap, pad) = if short { (8, 10) } else { (12, 20) };
+        self.page_with(rows, gap, pad, at_end)
     }
 
     fn page_write(self: &Rc<Self>) -> gtk::Widget {
@@ -2866,6 +2926,18 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].count, 3);
         assert_eq!(rows[0].tech, "[8086:8c20]\n\n[10de:0e0f]");
+    }
+
+    #[test]
+    fn erase_needs_the_tick_and_the_exact_name() {
+        let mut d = disk(true, 61_000_000_000);
+        d.model = "SanDisk Ultra".into();
+        assert!(may_erase(true, "SanDisk Ultra", Some(&d)));
+        assert!(!may_erase(false, "SanDisk Ultra", Some(&d)), "not ticked");
+        for typed in ["", "SanDisk", "sandisk ultra", "SanDisk Ultra ", "sdx"] {
+            assert!(!may_erase(true, typed, Some(&d)), "{typed:?}");
+        }
+        assert!(!may_erase(true, "SanDisk Ultra", None), "no drive chosen");
     }
 
     #[test]

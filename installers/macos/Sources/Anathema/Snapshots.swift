@@ -35,7 +35,6 @@ enum Snapshots {
             var m = model()
             await m.loadLimits(); await m.loadCompat()
             made.append(("01-welcome", .welcome, m, size))
-            made.append(("01-welcome-760x560", .welcome, m, small))
 
             m = model(); await m.loadLimits(); m.dialog = .limitations
             made.append(("01-welcome-limitations-dialog", .welcome, m, size))
@@ -65,7 +64,6 @@ enum Snapshots {
 
             m = model(); await m.loadCompat(); await m.runCheck()
             made.append(("02-check", .check, m, size))
-            made.append(("02-check-760x560", .check, m, small))
             made.append(("02-check-full", .check, m, CGSize(width: 982, height: 2300)))
 
             m = model(); await m.loadCompat(); await m.runCheck(); m.checkedThisMac = true
@@ -100,7 +98,6 @@ enum Snapshots {
 
             m = model(); account(m)
             made.append(("04-account", .account, m, size))
-            made.append(("04-account-760x560", .account, m, small))
 
             m = model(); account(m); m.passwordAgain = "hunter23"; m.touched = [.user, .password, .repeatPassword]; m.problemRevealed = true
             made.append(("04-account-mismatch", .account, m, size))
@@ -124,7 +121,6 @@ enum Snapshots {
              .progress(done: 8_437_500_000, total: 18_750_000_000, unit: "bytes")].forEach(m.applyBuild)
             m.buildEstimate = "about 12 minutes left"
             made.append(("05-build", .build, m, size))
-            made.append(("05-build-760x560", .build, m, small))
 
             m = model(); account(m); m.buildState = .running
             [CoreEvent.step(id: "catalog", title: "x"), .step(id: "apfs", title: "x")].forEach(m.applyBuild)
@@ -156,7 +152,6 @@ enum Snapshots {
 
             m = model(); await ready(m); m.installerBytes = 30_279_000_000
             made.append(("06-drive", .stick, m, size))
-            made.append(("06-drive-760x560", .stick, m, small))
 
             m = model(); await m.loadDisks(); m.installerBytes = 30_279_000_000
             made.append(("06-drive-none-selected", .stick, m, size))
@@ -170,10 +165,12 @@ enum Snapshots {
             // 07 confirm
             m = model(); await ready(m); m.backupTicked = true; m.typedName = "SanDisk Ultra"
             made.append(("07-confirm", .confirm, m, size))
-            made.append(("07-confirm-760x560", .confirm, m, small))
 
             m = model(); await m.loadDisks(); m.showFixed = true; m.selectedDiskID = "disk1"
             made.append(("07-confirm-internal", .confirm, m, CGSize(width: 982, height: 1100)))
+
+            m = model(mockUpdate: .succeed); await ready(m); await m.checkForUpdate()
+            made.append(("07-confirm-update-banner", .confirm, m, size))
 
             // 08 write
             m = model(); await ready(m); m.writeState = .waitingAdmin
@@ -200,7 +197,6 @@ enum Snapshots {
 
             m = model(); await ready(m); account(m); m.builtUserForSnapshot("aiyan"); await m.startWrite(); await m.makeReport()
             made.append(("09-done-report", .done, m, CGSize(width: 982, height: 960)))
-            made.append(("09-done-760x560", .done, m, small))
 
             m = model(); await ready(m); await m.startWrite(); m.reportRunning = true
             made.append(("09-done-making-report", .done, m, CGSize(width: 982, height: 960)))
@@ -211,6 +207,8 @@ enum Snapshots {
             m = model(); m.dialog = .latestVersion
             made.append(("10-latest-version-dialog", .welcome, m, size))
         }
+        // Every one of them again at the minimum window size.
+        made += made.map { ($0.0 + "-760x560", $0.1, $0.2, small) }
         for (name, screen, m, size) in made {
             m.screen = screen
             write(RootView(model: m, autoload: false), model: m, size: size, to: dir + "/" + name + ".png")

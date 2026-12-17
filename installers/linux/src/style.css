@@ -1,5 +1,5 @@
 /* Anathema installer, DESIGN.md tokens. Light only: every widget is painted here, so nothing depends on the desktop
-   theme. Hard edges, no gradients, no blur. Text faces and sizes of labels are set in code (widgets.rs); this file does
+   theme. Hard edges, no blur, and one gradient: the overflow fade. Text faces and sizes of labels are set in code (widgets.rs); this file does
    the boxes, the states and the focus ring.
 
    desk #D1D1D2  paper #FFFFFF  ink #111111  ink2 #3A3A3C  muted #55555A  line #BDBDBF  pale #EFEFF0
@@ -15,7 +15,8 @@ window.anathema selection, window.dialogwin selection { background-color: #11111
   box-shadow: 4px 4px 0 #111111;
   border-radius: 0;
 }
-.titlebar { background-color: #FFFFFF; border-bottom: 2px solid #111111; }
+/* not "titlebar": the desktop theme styles that class */
+.wintitle { background-color: #FFFFFF; border-bottom: 2px solid #111111; }
 .caption { background-color: #FFFFFF; padding: 0 13px 1px 13px; }
 .footer { padding: 12px 16px 12px 20px; }
 
@@ -80,7 +81,7 @@ entry.pfield selection { background-color: #111111; color: #FFFFFF; }
 
 /* ticks (5.4): the square is drawn in code, the toolkit's own box is flattened away */
 checkbutton.tick { padding: 4px 0; border-spacing: 0; min-height: 0; background: none; box-shadow: none; }
-checkbutton.tick check { min-width: 0; min-height: 0; margin: 0; padding: 0; border: none; background: none; box-shadow: none; -gtk-icon-source: none; }
+checkbutton.tick check { -gtk-icon-size: 0px; min-width: 0; min-height: 0; margin: 0; padding: 0; border: none; background: none; box-shadow: none; -gtk-icon-source: none; }
 
 /* notices (5.3) */
 .notice { padding-left: 12px; border-left: 4px solid #111111; }
@@ -136,6 +137,8 @@ scrollbar slider { background-color: #55555A; border-radius: 0; min-width: 6px; 
 scrollbar slider:hover { background-color: #111111; }
 .licbox scrollbar { background-color: #EFEFF0; }
 scrolledwindow { border: none; }
+/* more of the page is below */
+.fade { background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0), #FFFFFF); }
 
 /* context menus and popovers stay light */
 popover > contents, popover.background > contents { background-color: #FFFFFF; color: #111111; border: 1px solid #111111; border-radius: 0; box-shadow: none; }

@@ -63,7 +63,7 @@ Contrast (measured): `ink` on `paper` 18.9, `ink2` on `paper` 11.3, `muted` on `
 `on-red` on `red` 4.9, `works-ink` on `works` 13.5, `no-ink` on `no` 12.1. `red` on `desk` is only 3.4, so `red` text
 is used on `paper` only.
 
-No other colours. No gradients, glows, blur or translucency. Disabled is shown by `muted` text, `line` border and
+No other colours. No gradients (except the overflow fade of section 3), glows, blur or translucency. Disabled is shown by `muted` text, `line` border and
 `pale` fill, never by opacity.
 
 ### 2.2 Typefaces
@@ -213,6 +213,10 @@ resizable is a native choice (section 9). The layout rules below hold at every s
   One line, never wraps, never truncates. If it does not fit, it drops to 38 first.
 - **Update banner** sits between the headline and the panel (section 5.8).
 - **Body**: scrolls vertically when it does not fit. Never scrolls sideways. Scroll position resets on each screen.
+  When there is overflow, and only then, two things say so: a 24 px fade from clear to `paper` over the bottom edge
+  while there is more below, and a scroll indicator that stays visible. At heights below 610, Confirm tightens its
+  spacing and puts the size beside the drive name, so the drive name field shows without scrolling. With an
+  internal drive's second warning, or the update banner, it opens scrolled to the end.
   Scrollbars follow the OS (overlay on macOS, thin on Windows and Linux), coloured by the OS in light.
 - **Panel**: fills the rest. 4 px of the right and bottom margin is the shadow.
 
