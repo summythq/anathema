@@ -18,10 +18,22 @@ Every command prints JSON lines on stdout: `{"event": "...", ...}`. Exit code 0 
 | `anathema-core fetch --accept-license` | Fetches Apple's 27.3 installer from Apple's catalog straight to a cache folder, with resume and sha256. Without the flag it prints the license and exits with code 3. |
 | `anathema-core build --cache DIR --out DIR` | Extracts the inputs, builds the root tree, applies the fixes and writes the APFS image plus the ESP tree. This is resumable per step. |
 | `anathema-core write-stick --disk ID --confirm ID` | Partitions the stick (GPT: ESP FAT32 + APFS), writes the ESP files and the APFS image, then verifies. `--confirm` must repeat the disk id. |
+| `anathema-core update --out DIR --assets DIR` | Run on the installed Anathema, as root. Adds the signed drivers the companion app staged (see below). |
 | `anathema-core report` | Collects logs and the last `\anathema\report.txt` from a stick into one zip for `#hardware-reports`. |
 
 Progress events: `step` (id, title), `progress` (done, total, unit), `log` (level, text), `warn`, `error`
 (code, text, hint), `done`.
+
+## `update`: signed drivers
+
+Options: `--cache DIR` (KDK download), `--store DIR` (default `/Library/Anathema/Drivers`), `--esp-image FILE` (a bare FAT32 image instead of the running system's partition), `--test-vm`, `--allow-new-build`.
+
+1. Reads `anathema/drivers/` on the raw ESP: the signed manifest and list of withdrawn versions, and the kext tars. Every tar must be listed with its size and sha256 and be one of the kexts the core links. It refuses withdrawn versions (the ESP list or the fetched one), a version older than one already added (drivers versions are their own line; `min_from` is checked against the newest added one, and not at all when none was added), and a system update that waits for a restart.
+2. Links the kernel collection: the kexts in `--assets`, replaced by those in the store (checked again, withdrawn ones dropped), replaced by the newly staged ones.
+3. Writes only `anathema/xkernel` and `anathema/xkc.bin`, keeps the old ones in `anathema/prev/`, reads them back and puts the old ones back on failure. `xargs.txt` and `EFI/` are not touched.
+4. Then saves what it linked, with the signed manifests, in the store and removes `anathema/drivers/`.
+
+A wanted macOS build (`anathema/wanted-build.txt`) is verified and then refused; replacing the system is not implemented. There is no boot fallback: a kext that panics needs the USB stick to restore `anathema/prev/`.
 
 ## Flow (the same in every front end)
 

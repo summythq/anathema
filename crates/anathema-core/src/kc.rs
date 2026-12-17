@@ -54,6 +54,8 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 4] = [
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
 ];
+/// The prebuilt kexts every collection has (asset folder).
+pub const FIXED_KEXTS: [&str; 3] = ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext", "AnathemaAMFI.kext"];
 /// What Apple's networking stack needs next to AnathemaGbE (the entitlement shim below, and these drivers).
 const NET_ROOTS: [&str; 3] = ["com.apple.iokit.IONetworkingFamily", "com.apple.driver.usb.cdc.ecm", "com.apple.driver.AppleVirtIO"];
 const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ecm"];
@@ -231,13 +233,27 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
     Ok(list)
 }
 
-/// OUT gets xkernel and xkc.bin.
 /// `--test-vm`: what the engine's headless sticks add for a shell over the VirtIO console (M27_HEADLESS).
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
+/// Where one of our kexts comes from: the copy under `staged` (a driver update) if there is one, else the assets'.
+fn kext_dir(assets: &Path, staged: Option<&Path>, name: &str) -> PathBuf {
+    staged.map(|s| s.join(name)).filter(|p| p.is_dir()).unwrap_or_else(|| assets.join(name))
+}
+
+/// The optional kexts there are, staged or in the assets.
+fn optional_kexts(assets: &Path, staged: Option<&Path>) -> Vec<(&'static str, &'static str)> {
+    OPTIONAL_KEXTS.into_iter().filter(|(k, _)| kext_dir(assets, staged, k).join("Contents/Info.plist").is_file()).collect()
+}
+
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
+    link_collection(&ctx.cache, &ctx.assets, None, ctx.test_vm, out)
+}
+
+/// OUT gets xkernel and xkc.bin. A kext under `staged` takes the place of the assets' copy (`update`).
+pub fn link_collection(cache: &Path, assets: &Path, staged: Option<&Path>, test_vm: bool, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
-    let k27 = kdk(&ctx.cache, &KDK_27)?;
+    let k27 = kdk(cache, &KDK_27)?;
     let kernel = fs::read(k27.join(KERNEL_PATH)).context("reading the kernel")?;
     ensure!(hash::sha256(&kernel) == KERNEL_SHA256, "the kernel in the KDK is not the one anathema-xboot is made for");
     let thin = x86_64_slice(&kernel).context("the kernel has no x86_64 slice")?;
@@ -251,13 +267,14 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     copy_dir(&ext(&k27), &ext27)?;
     ev::log(apfs_no_aks_wait(&ext27).map_err(|e| anyhow!(e))?);
     let accel = work.join("accel");
-    for k in ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext", "AnathemaAMFI.kext"] {
-        ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
-        copy_dir(&ctx.assets.join(k), &accel.join(k))?;
+    for k in FIXED_KEXTS {
+        let src = kext_dir(assets, staged, k);
+        ensure!(src.join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
+        copy_dir(&src, &accel.join(k))?;
     }
-    let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
+    let have = optional_kexts(assets, staged);
     for (k, _) in &have {
-        copy_dir(&ctx.assets.join(k), &accel.join(k))?;
+        copy_dir(&kext_dir(assets, staged, k), &accel.join(k))?;
     }
     let net = have.iter().any(|(_, id)| id.ends_with(".gbe"));
     let mut shim: Vec<&str> = Vec::new();
@@ -271,7 +288,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
 
     let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
     roots.extend(EXTRA_ROOTS.map(str::to_string));
-    if ctx.test_vm {
+    if test_vm {
         roots.extend(TEST_VM_ROOTS.map(str::to_string));
         ev::log("test machine: IOSerialFamily, AppleVirtIO, ApplePVPanic in the collection");
     }
@@ -358,6 +375,26 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_kext_takes_the_place_of_the_asset_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let (assets, staged) = (d.path().join("assets"), d.path().join("staged"));
+        let put = |root: &Path, k: &str| {
+            fs::create_dir_all(root.join(k).join("Contents")).unwrap();
+            fs::write(root.join(k).join("Contents/Info.plist"), "x").unwrap();
+        };
+        put(&assets, "AnathemaAccel.kext");
+        put(&assets, "AnathemaHDA.kext");
+        put(&staged, "AnathemaAccel.kext");
+        put(&staged, "AnathemaGbE.kext");
+        assert_eq!(kext_dir(&assets, Some(&staged), "AnathemaAccel.kext"), staged.join("AnathemaAccel.kext"));
+        assert_eq!(kext_dir(&assets, Some(&staged), "AnathemaHDA.kext"), assets.join("AnathemaHDA.kext"));
+        assert_eq!(kext_dir(&assets, None, "AnathemaAccel.kext"), assets.join("AnathemaAccel.kext"));
+        let names = |s| optional_kexts(&assets, s).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(names(None), ["AnathemaHDA.kext"]);
+        assert_eq!(names(Some(staged.as_path())), ["AnathemaGbE.kext", "AnathemaHDA.kext"]);
+    }
 
     /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
     #[test]

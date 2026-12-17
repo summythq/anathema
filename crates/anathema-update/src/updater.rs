@@ -15,10 +15,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(crate) type Fs = fatfs::FileSystem<Box<dyn Dev>>;
+pub type Fs = fatfs::FileSystem<Box<dyn Dev>>;
 type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 
-pub(crate) const PENDING: &str = "anathema/update-pending";
+pub const PENDING: &str = "anathema/update-pending";
 /// written by the loader after it put the old files back (anathema-xboot update.rs)
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
 pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
@@ -82,7 +82,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-pub(crate) fn sha_hex(b: &[u8]) -> String {
+pub fn sha_hex(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn fe<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-pub(crate) fn exists(root: &Root, path: &str) -> Result<bool, String> {
+pub fn exists(root: &Root, path: &str) -> Result<bool, String> {
     match root.open_file(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -98,14 +98,14 @@ pub(crate) fn exists(root: &Root, path: &str) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn remove_if(root: &Root, path: &str) -> Result<(), String> {
+pub fn remove_if(root: &Root, path: &str) -> Result<(), String> {
     if exists(root, path)? {
         root.remove(path).map_err(|e| format!("remove {path}: {e}"))?;
     }
     Ok(())
 }
 
-pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
+pub fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
     let mut f = root.open_file(path).map_err(|e| format!("{path}: {e}"))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
@@ -119,7 +119,7 @@ pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String>
     Ok(hex(&h.finalize()))
 }
 
-pub(crate) fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
+pub fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
     let dev = esp.open()?;
     fatfs::FileSystem::new(dev, fatfs::FsOptions::new()).map_err(|e| format!("Could not read the boot partition: {e}"))
 }

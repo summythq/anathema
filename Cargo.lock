@@ -114,8 +114,11 @@ dependencies = [
  "anathema-media",
  "anathema-rootapply",
  "anathema-setup",
+ "anathema-update",
  "anyhow",
  "base64 0.22.1",
+ "ed25519-dalek",
+ "fatfs",
  "flate2",
  "getrandom 0.2.17",
  "hmac 0.12.1",
@@ -125,6 +128,8 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "tar",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
