@@ -15,10 +15,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-type Fs = fatfs::FileSystem<Box<dyn Dev>>;
+pub(crate) type Fs = fatfs::FileSystem<Box<dyn Dev>>;
 type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 
-const PENDING: &str = "anathema/update-pending";
+pub(crate) const PENDING: &str = "anathema/update-pending";
 /// written by the loader after it put the old files back (anathema-xboot update.rs)
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
 pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
@@ -29,6 +29,8 @@ pub struct Updater<'a> {
     pub esp: &'a dyn EspOpener,
     /// this boot's id: an update is confirmed by a later boot, never by the one that installed it
     pub session: String,
+    /// the running macOS build (kern.osversion), empty when unknown
+    pub build: String,
     pub runner: &'a dyn Runner,
     /// how long the new app has to say it started
     pub launch_wait: Duration,
@@ -37,19 +39,34 @@ pub struct Updater<'a> {
 }
 
 #[cfg(target_os = "macos")]
-fn boot_session() -> String {
+fn sysctl_text(name: &std::ffi::CStr) -> String {
     let mut buf = [0u8; 64];
     let mut len = buf.len();
     // SAFETY: a NUL terminated name, and a buffer with its length
-    let r = unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    let r = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
     if r != 0 {
         return String::new();
     }
     String::from_utf8_lossy(&buf[..len.min(buf.len())]).trim_end_matches('\0').to_string()
 }
 
+#[cfg(target_os = "macos")]
+fn boot_session() -> String {
+    sysctl_text(c"kern.bootsessionuuid")
+}
+
+#[cfg(target_os = "macos")]
+fn os_build() -> String {
+    sysctl_text(c"kern.osversion")
+}
+
 #[cfg(not(target_os = "macos"))]
 fn boot_session() -> String {
+    String::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_build() -> String {
     String::new()
 }
 
@@ -65,11 +82,15 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+pub(crate) fn sha_hex(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+
 pub(crate) fn fe<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-fn exists(root: &Root, path: &str) -> Result<bool, String> {
+pub(crate) fn exists(root: &Root, path: &str) -> Result<bool, String> {
     match root.open_file(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -77,14 +98,14 @@ fn exists(root: &Root, path: &str) -> Result<bool, String> {
     }
 }
 
-fn remove_if(root: &Root, path: &str) -> Result<(), String> {
+pub(crate) fn remove_if(root: &Root, path: &str) -> Result<(), String> {
     if exists(root, path)? {
         root.remove(path).map_err(|e| format!("remove {path}: {e}"))?;
     }
     Ok(())
 }
 
-fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
+pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
     let mut f = root.open_file(path).map_err(|e| format!("{path}: {e}"))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
@@ -98,7 +119,7 @@ fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
     Ok(hex(&h.finalize()))
 }
 
-fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
+pub(crate) fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
     let dev = esp.open()?;
     fatfs::FileSystem::new(dev, fatfs::FsOptions::new()).map_err(|e| format!("Could not read the boot partition: {e}"))
 }
@@ -171,7 +192,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -240,6 +261,13 @@ impl<'a> Updater<'a> {
             return Err("This update is not a system update.".into());
         }
         manifest::check_applies(&m, &installed)?;
+        // its files are made for that build: on this one they could leave a Mac that does not start
+        if let Some(mac) = m.macos.as_ref().filter(|mac| mac.build != self.build) {
+            return Err(format!(
+                "This update is for macOS {} ({}), and this Mac runs a different build. It can only be installed with Anathema Installer.",
+                mac.version, mac.build
+            ));
+        }
         self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
 
         let work = self.paths.work();
@@ -605,6 +633,16 @@ impl<'a> Updater<'a> {
                     Some(s) => self.apply_app(s),
                     None => self.reject(),
                 },
+                Some("stage-drivers") => match v.as_ref().unwrap()["staged"].as_str() {
+                    Some(s) => self.stage_drivers(s),
+                    None => self.reject(),
+                },
+                Some("unstage-drivers") => self.unstage_drivers(),
+                Some("want-build") => match v.as_ref().unwrap()["staged"].as_str() {
+                    Some(s) => self.want_build(s),
+                    None => self.reject(),
+                },
+                Some("cancel-build") => self.cancel_build(),
                 Some("rollback") => self.rollback(),
                 _ => self.reject(),
             };

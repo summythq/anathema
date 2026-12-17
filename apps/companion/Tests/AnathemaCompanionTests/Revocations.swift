@@ -14,9 +14,9 @@ final class TestRevocations: @unchecked Sendable {
         publish(serial: 1)
     }
 
-    func publish(serial: Int, system: [String] = [], app: [String] = []) {
+    func publish(serial: Int, system: [String] = [], app: [String] = [], drivers: [String] = []) {
         func a(_ v: [String]) -> String { v.map { "\"\($0)\"" }.joined(separator: ",") }
-        let list = Data(#"{"format":1,"kind":"revoked","serial":\#(serial),"revoked":{"system":[\#(a(system))],"app":[\#(a(app))],"drivers":[]}}"#.utf8)
+        let list = Data(#"{"format":1,"kind":"revoked","serial":\#(serial),"revoked":{"system":[\#(a(system))],"app":[\#(a(app))],"drivers":[\#(a(drivers))]}}"#.utf8)
         let sig = Data(try! key.signature(for: list).base64EncodedString().utf8)
         lock.lock(); files = ["revoked.json": list, "revoked.json.sig": sig]; lock.unlock()
     }

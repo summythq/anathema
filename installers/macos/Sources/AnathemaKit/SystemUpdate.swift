@@ -15,6 +15,9 @@ public enum SystemUpdate {
     public static let appKind = "app"
     public static let appTar = "Anathema.app.tar"
     public static let appTarget = "app:Anathema.app"
+    /// The manifest `kind` of a drivers release.
+    public static let driversKind = "drivers"
+    static let driversTarget = "esp:anathema/drivers/"
     public static let maxFileSize = 256 * 1024 * 1024
     static let maxManifestBytes = 1024 * 1024
 
@@ -34,6 +37,39 @@ public struct UpdateFile: Equatable, Sendable {
     public var sha256: String
     public var size: Int
     public var component: String
+    /// Drivers only: the hardware this driver is for.
+    public var match: DriverMatch? = nil
+}
+
+/// Any rule within a kind matches, every kind present must match. Ids are 4 lower case hex digits.
+public struct DriverMatch: Equatable, Sendable {
+    public struct PCI: Hashable, Sendable {
+        public var vendor: String, device: String
+        /// "vvvv:dddd"
+        public var subsystem: String?
+        public init(vendor: String, device: String, subsystem: String? = nil) { self.vendor = vendor; self.device = device; self.subsystem = subsystem }
+    }
+    public struct USB: Hashable, Sendable {
+        public var vendor: String, product: String
+        public init(vendor: String, product: String) { self.vendor = vendor; self.product = product }
+    }
+    public struct CPU: Equatable, Sendable {
+        public var vendor: String?
+        /// All of them are needed.
+        public var features: [String]
+        public init(vendor: String? = nil, features: [String] = []) { self.vendor = vendor; self.features = features }
+    }
+    public var pci: [PCI], acpi: [String], usb: [USB]
+    public var cpu: CPU?
+    public init(pci: [PCI] = [], acpi: [String] = [], usb: [USB] = [], cpu: CPU? = nil) {
+        self.pci = pci; self.acpi = acpi; self.usb = usb; self.cpu = cpu
+    }
+}
+
+/// The macOS build a system update is made for.
+public struct MacOSBuild: Equatable, Sendable {
+    public var version: String, build: String
+    public init(version: String, build: String) { self.version = version; self.build = build }
 }
 
 public struct UpdateManifest: Equatable, Sendable {
@@ -44,6 +80,7 @@ public struct UpdateManifest: Equatable, Sendable {
     public var notes: String
     public var minFrom: String?
     public var files: [UpdateFile]
+    public var macos: MacOSBuild? = nil
     public var totalSize: Int { files.reduce(0) { $0 + $1.size } }
 }
 
@@ -58,7 +95,7 @@ public enum ManifestRules {
     static func matches(_ s: String, max: Int) -> Bool {
         !s.isEmpty && s.utf8.count <= max && s.utf8.allSatisfy {
             ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x61 && $0 <= 0x7a) || $0 == 0x2e || $0 == 0x5f || $0 == 0x2d
-        } && s != "." && s != ".."
+        } && !s.allSatisfy { $0 == "." }
     }
 
     static func integer(_ v: Any?) -> Int? {
@@ -71,7 +108,78 @@ public enum ManifestRules {
         if t == "esp:EFI/BOOT/BOOTX64.EFI" { return true }
         guard t.hasPrefix("esp:anathema/") else { return false }
         let n = String(t.dropFirst("esp:anathema/".count))
-        return matches(n, max: 40) && n != "update-pending" && !n.hasSuffix(".prev") && !n.hasSuffix(".new")
+        // FAT ignores case
+        let lower = n.lowercased()
+        return matches(n, max: 40) && !["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt"].contains(lower)
+            && ![".prev", ".new", ".prev-absent"].contains(where: lower.hasSuffix)
+    }
+
+    static func isHex4(_ s: String) -> Bool {
+        s.utf8.count == 4 && s.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// An object with these keys and no others. A null counts as absent.
+    static func object(_ v: Any, _ allowed: Set<String>) -> [String: Any]? {
+        guard let o = v as? [String: Any], o.keys.allSatisfy(allowed.contains) else { return nil }
+        return o.filter { !($0.value is NSNull) }
+    }
+
+    /// The rules of one kind: a list with at least one, all of them good. nil when not.
+    static func list<T>(_ v: Any, _ each: (Any) -> T?) -> [T]? {
+        guard let a = v as? [Any], !a.isEmpty else { return nil }
+        let out = a.compactMap(each)
+        return out.count == a.count ? out : nil
+    }
+
+    static func pciRule(_ v: Any) -> DriverMatch.PCI? {
+        guard let o = object(v, ["vendor", "device", "subsystem"]),
+              let vendor = o["vendor"] as? String, isHex4(vendor), let device = o["device"] as? String, isHex4(device) else { return nil }
+        guard let raw = o["subsystem"] else { return .init(vendor: vendor, device: device) }
+        guard let s = raw as? String else { return nil }
+        let parts = s.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ isHex4(String($0)) }) else { return nil }
+        return .init(vendor: vendor, device: device, subsystem: s)
+    }
+
+    static func usbRule(_ v: Any) -> DriverMatch.USB? {
+        guard let o = object(v, ["vendor", "product"]),
+              let vendor = o["vendor"] as? String, isHex4(vendor), let product = o["product"] as? String, isHex4(product) else { return nil }
+        return .init(vendor: vendor, product: product)
+    }
+
+    static func cpuRule(_ v: Any) -> DriverMatch.CPU? {
+        guard let o = object(v, ["vendor", "features"]), !o.isEmpty else { return nil }
+        var cpu = DriverMatch.CPU()
+        if let raw = o["vendor"] {
+            guard let s = raw as? String, matches(s, max: 32) else { return nil }
+            cpu.vendor = s
+        }
+        if let raw = o["features"] {
+            guard let f = list(raw, { ($0 as? String).flatMap { matches($0, max: 32) && !$0.utf8.contains { $0 >= 0x41 && $0 <= 0x5a } ? $0 : nil } }) else { return nil }
+            cpu.features = f
+        }
+        return cpu
+    }
+
+    public static func driverMatch(_ v: Any) -> DriverMatch? {
+        guard let o = object(v, ["pci", "acpi", "usb", "cpu"]), !o.isEmpty else { return nil }
+        var m = DriverMatch()
+        if let raw = o["pci"] { guard let r = list(raw, pciRule) else { return nil }; m.pci = r }
+        if let raw = o["usb"] { guard let r = list(raw, usbRule) else { return nil }; m.usb = r }
+        if let raw = o["acpi"] {
+            guard let r = list(raw, { ($0 as? String).flatMap { matches($0, max: 32) ? $0 : nil } }) else { return nil }
+            m.acpi = r
+        }
+        if let raw = o["cpu"] { guard let r = cpuRule(raw) else { return nil }; m.cpu = r }
+        return m
+    }
+
+    /// "27.3" and "26C62" (beta builds end in a letter).
+    static func macOSBuild(_ v: Any) -> MacOSBuild? {
+        guard let o = object(v, ["version", "build"]), let version = o["version"] as? String, let build = o["build"] as? String,
+              version.wholeMatch(of: #/[0-9]{1,4}(\.[0-9]{1,4}){0,2}/#) != nil,
+              build.wholeMatch(of: #/[0-9]{1,3}[A-Z][0-9]{1,5}[a-z]?/#) != nil else { return nil }
+        return MacOSBuild(version: version, build: build)
     }
 
     public static func parse(_ data: Data) throws -> UpdateManifest {
@@ -86,10 +194,16 @@ public enum ManifestRules {
         }
         var kind: String?
         if let raw = o["kind"], !(raw is NSNull) {
-            guard raw as? String == SystemUpdate.appKind else { throw bad("unknown kind") }
-            kind = SystemUpdate.appKind
+            guard let s = raw as? String, s == SystemUpdate.appKind || s == SystemUpdate.driversKind else { throw bad("unknown kind") }
+            kind = s
         }
-        let app = kind != nil
+        let app = kind == SystemUpdate.appKind, drivers = kind == SystemUpdate.driversKind
+        var macos: MacOSBuild?
+        if let raw = o["macos"], !(raw is NSNull) {
+            guard kind == nil else { throw bad("only a system update names a macOS build") }
+            guard let b = macOSBuild(raw) else { throw bad("bad macos") }
+            macos = b
+        }
         guard let list = o["files"] as? [[String: Any]] else { throw bad("files must be a list") }
         guard (1...32).contains(list.count) else { throw bad("files must have 1 to 32 entries, has \(list.count)") }
         guard !app || list.count == 1 else { throw bad("an app update has exactly one file") }
@@ -98,17 +212,28 @@ public enum ManifestRules {
         for (i, f) in list.enumerated() {
             guard let name = f["name"] as? String, matches(name, max: 64),
                   ![RevocationList.listName, RevocationList.signatureName].contains(name.lowercased()) else { throw bad("file \(i + 1): bad name") }
-            guard let target = f["target"] as? String, app ? name == SystemUpdate.appTar && target == SystemUpdate.appTarget : validTarget(target) else { throw bad("file \(name): bad target") }
+            var match: DriverMatch?
+            if let raw = f["match"], !(raw is NSNull) {
+                guard drivers, let m = driverMatch(raw) else { throw bad("file \(name): bad match") }
+                match = m
+            }
+            if drivers {
+                let stem = name.dropLast(".kext.tar".count)
+                guard name.hasSuffix(".kext.tar"), !stem.isEmpty, !stem.hasPrefix("."), match != nil else { throw bad("file \(name): not a driver") }
+            }
+            guard let target = f["target"] as? String,
+                  app ? name == SystemUpdate.appTar && target == SystemUpdate.appTarget
+                      : drivers ? target == SystemUpdate.driversTarget + name : validTarget(target) else { throw bad("file \(name): bad target") }
             guard let size = integer(f["size"]), size >= 0, size <= SystemUpdate.maxFileSize else { throw bad("file \(name): bad size") }
             guard let sha = f["sha256"] as? String, sha.utf8.count == 64,
                   sha.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }) else { throw bad("file \(name): bad sha256") }
-            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : components.contains(comp) else { throw bad("file \(name): bad component") }
-            guard names.insert(name).inserted else { throw bad("file \(name): listed twice") }
-            guard targets.insert(target).inserted else { throw bad("file \(name): target used twice") }
-            files.append(UpdateFile(name: name, target: target, sha256: sha, size: size, component: comp))
+            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : drivers ? comp == "kexts" : components.contains(comp) else { throw bad("file \(name): bad component") }
+            guard names.insert(name.lowercased()).inserted else { throw bad("file \(name): listed twice") }
+            guard targets.insert(target.lowercased()).inserted else { throw bad("file \(name): target used twice") }
+            files.append(UpdateFile(name: name, target: target, sha256: sha, size: size, component: comp, match: match))
         }
         return UpdateManifest(kind: kind, version: version, released: o["released"] as? String ?? "", notes: o["notes"] as? String ?? "",
-                              minFrom: minFrom, files: files)
+                              minFrom: minFrom, files: files, macos: macos)
     }
 }
 
@@ -259,7 +384,8 @@ public struct UpdateStager: Sendable {
     }
 
     /// Fresh folder `dir`: manifest, signature, then every file with its size and sha256 checked while it arrives and again at the end.
-    public func stage(assets: [ReleaseAsset], expectedVersion: String, installed: String?, kind: String? = nil, into dir: URL,
+    /// `only` limits the files to those names (matched drivers, or none at all).
+    public func stage(assets: [ReleaseAsset], expectedVersion: String, installed: String?, kind: String? = nil, into dir: URL, only: Set<String>? = nil,
                       progress: @Sendable (StageProgress) async -> Void) async throws -> StagedUpdate {
         await progress(.verifyingManifest)
         let (manifest, raw, sig) = try await loadManifest(assets: assets, expectedVersion: expectedVersion, installed: installed, kind: kind)
@@ -271,10 +397,11 @@ public struct UpdateStager: Sendable {
             try sig.write(to: dir.appendingPathComponent(SystemUpdate.signatureName))
         } catch { throw StageError.disk(error.localizedDescription) }
 
-        let total = manifest.totalSize
+        let wanted = manifest.files.filter { only?.contains($0.name) ?? true }
+        let total = wanted.reduce(0) { $0 + $1.size }
         var done = 0, reported = -1
         await progress(.downloading(done: 0, total: total))
-        for f in manifest.files {
+        for f in wanted {
             guard let a = assets.first(where: { $0.name == f.name }), let url = URL(string: a.url) else { throw StageError.missingAsset(f.name) }
             let (status, body): (Int, AsyncThrowingStream<Data, Error>)
             do { (status, body) = try await transport.open(url) } catch { throw StageError.network(error.localizedDescription) }
@@ -303,7 +430,7 @@ public struct UpdateStager: Sendable {
 
         // A last look at what is on disk, so a bad write cannot slip through.
         await progress(.verifyingFiles)
-        for f in manifest.files {
+        for f in wanted {
             let p = dir.appendingPathComponent(f.name)
             let size = (try? fm.attributesOfItem(atPath: p.path)[.size] as? Int) ?? -1
             guard size == f.size else { throw StageError.sizeMismatch(f.name, expected: f.size, got: size) }
@@ -315,7 +442,8 @@ public struct UpdateStager: Sendable {
 
 // MARK: the root helper's files
 
-public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app" }
+public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app", stageDrivers = "stage-drivers",
+    unstageDrivers = "unstage-drivers", wantBuild = "want-build", cancelBuild = "cancel-build" }
 
 public enum HelperState: String, Sendable {
     case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown

@@ -97,6 +97,8 @@ struct Fake {
     fail_rename: Option<(&'static str, &'static str)>,
     /// what was in /Applications when the first self check ran
     apps_at_check: Mutex<Option<Vec<String>>>,
+    /// whether the launch marker was still there each time app-pending.json was removed
+    marker_at_pending_removal: Mutex<Vec<bool>>,
 }
 
 impl Runner for Fake {
@@ -120,6 +122,12 @@ impl Runner for Fake {
             return Err(std::io::Error::other("injected rename failure"));
         }
         fs::rename(from, to)
+    }
+
+    fn remove_pending(&self, pending: &Path) -> std::io::Result<()> {
+        let marker = pending.with_file_name("requests").join(".launched");
+        self.marker_at_pending_removal.lock().unwrap().push(marker.exists());
+        fs::remove_file(pending)
     }
 }
 
@@ -783,6 +791,24 @@ fn a_matching_marker_clears_the_pending_update() {
     r.updater().process_queue();
     assert!(!r.pending().exists() && !r.marker().exists());
     assert_eq!(r.running(&r.app()), "app 0.1.0", "the app is left alone");
+}
+
+/// Power loss between the two must leave the marker, or the next boot rolls back a good app and then refuses it.
+#[test]
+fn the_marker_outlives_the_pending_file() {
+    let r = Rig::new();
+    let (o, _) = r.apply_and_launch(&r.stage("0.2.0", &bundle("0.2.0", ID)), "0.2.0\n");
+    assert_eq!(o, Outcome::Done, "{}", r.message());
+    assert_eq!(*r.runner.marker_at_pending_removal.lock().unwrap(), [true]);
+    assert!(!r.marker().exists());
+
+    // the same when a later run finishes it
+    let r = Rig::new();
+    swapped_state(&r);
+    fs::write(r.marker(), "0.2.0\n").unwrap();
+    booted(&r, "boot-2").recover_app();
+    assert_eq!(*r.runner.marker_at_pending_removal.lock().unwrap(), [true]);
+    assert!(!r.marker().exists() && !r.pending().exists());
 }
 
 #[test]

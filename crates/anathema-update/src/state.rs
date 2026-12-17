@@ -47,6 +47,14 @@ impl Paths {
     pub fn app_version(&self) -> PathBuf {
         self.abs("/Library/Anathema/app-version")
     }
+    /// The version of the drivers last staged on the ESP, root only like app-version.
+    pub fn drivers_version(&self) -> PathBuf {
+        self.abs("/Library/Anathema/drivers-version")
+    }
+    /// What the last stage changed.
+    pub fn drivers_applied(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/drivers-applied.json")
+    }
     /// The helper launchd runs: root owned, never inside the admin writable /Applications.
     pub fn helper(&self) -> PathBuf {
         self.abs("/Library/Anathema/anathema-update-helper")
@@ -115,7 +123,9 @@ pub fn log_line(paths: &Paths, msg: &str) {
         let _ = fs::create_dir_all(d);
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{} {}", now_rfc3339(), msg);
+        // names from a staged folder end up here: one call is one line
+        let line: String = msg.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let _ = writeln!(f, "{} {}", now_rfc3339(), line);
     }
 }
 

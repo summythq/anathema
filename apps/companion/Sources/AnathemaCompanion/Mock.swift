@@ -150,8 +150,10 @@ enum CompanionBuild {
         // The hardware list is read from the copy inside the app: the app itself never downloads it.
         let offline = CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil)
         let prefs = Preferences(defaults: defaults)
-        func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?, _ s: UpdateServices, app: UpdateChecker? = nil) -> CompanionModel {
-            CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, appChecker: app, prefs: prefs, services: s)
+        func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?, _ s: UpdateServices, app: UpdateChecker? = nil,
+                   drivers: UpdateChecker? = nil) -> CompanionModel {
+            CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, appChecker: app, driversChecker: drivers,
+                           prefs: prefs, services: s)
         }
         if let mock {
             let checker = UpdateChecker(appVersion: MockUpdates.appVersion, bundle: BundleInfo(installer: MockUpdates.appVersion),
@@ -173,6 +175,12 @@ enum CompanionBuild {
             appVersion: v, bundle: BundleInfo(installer: v), transport: network,
             cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-app-update-check.json"),
             flavor: .app, feedURL: SystemUpdate.feedURL(defaults: defaults), serials: .defaults(defaults))
-        return model(v, RealSystemInfo(installFile: paths.installJSON), checker, services ?? .real(paths: paths), app: appChecker)
+        // "0.0.0": any drivers release counts, what is already staged is remembered in the preferences
+        let driversChecker = UpdateChecker(
+            appVersion: "0.0.0", bundle: BundleInfo(installer: "0.0.0"), transport: network,
+            cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-drivers-update-check.json"),
+            flavor: .drivers, feedURL: SystemUpdate.feedURL(defaults: defaults), serials: .defaults(defaults))
+        return model(v, RealSystemInfo(installFile: paths.installJSON), checker, services ?? .real(paths: paths), app: appChecker,
+                     drivers: driversChecker)
     }
 }

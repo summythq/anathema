@@ -89,10 +89,25 @@ To publish the first list, or to withdraw a version:
 1. Run [`revoke.sh`](../tools/release/revoke.sh) `<out-dir> <key.pem> --serial N [--system v,v] [--app v,v] [--drivers v,v]` with a serial higher than the last one. Name every version that is still withdrawn, because the new list replaces the old one.
 2. Replace both files on the `revoked` release. The app and the installer ask for that release by its tag, so its age does not matter.
 
+## Drivers and new macOS builds
+
+Both leave signed files on the ESP for Anathema Installer, which verifies them again and does the linking. The companion never loads a driver itself. Both are off by default because neither has passed an install test.
+
+```sh
+defaults write net.summyt.anathema EnableDriverUpdates -bool true
+defaults write net.summyt.anathema EnableMacOSBuildUpdates -bool true
+```
+
+**Drivers.** A release tagged `drivers-vX.Y.Z` holds `manifest.json`, `manifest.json.sig` (same key) and one `<name>.kext.tar` per driver, built by [`drivers-update.sh`](../tools/release/drivers-update.sh) `<version> <out-dir> <key.pem> <spec.json>`. The manifest has `"kind":"drivers"`, and each file has a `match` object: `pci` (vendor, device, optional `vvvv:dddd` subsystem), `acpi` (names), `usb` (vendor, product) and `cpu` (vendor, features). Ids are 4 lower case hex digits, and the script refuses a `match` the app and helper would not accept. Any rule within a kind matches, every kind present must match, and all listed CPU features are needed. The app matches this against the IORegistry and `sysctl` on the Mac, and downloads only the drivers that fit. The hardware list is not sent, but GitHub can see which driver files were downloaded. With the feature off, no drivers request is made.
+
+The helper gets `{"action":"stage-drivers","staged":"<dir>"}`. It checks the signature, the kind, that the version is newer than `/Library/Anathema/drivers-version`, each tar against the manifest and the [list of withdrawn updates](#withdrawn-updates) (the `drivers` list), refuses unlisted tars, then writes `anathema/drivers/` (the tars, `manifest.json`, `revoked.json` and both signatures, so the installer can check again), keeping replaced files as `.prev` and removing tars the new set does not include. A failed write puts back what was there. It is refused while a system update waits for a restart. `{"action":"unstage-drivers"}` removes the whole staged set (tars, manifest, list, signatures, `.prev` files and the drivers version record). It does not go back to an earlier set. It does not remove drivers the installer has already linked, and the app cannot tell whether that has happened.
+
+**A new macOS build.** A system manifest may carry `"macos":{"version":"27.3","build":"26C62"}` ([`system-update.sh`](../tools/release/system-update.sh) `--macos-version` and `--macos-build`). When the build differs from the running one (`kern.osversion`), the helper refuses to apply it as an ordinary update. With the feature on, the app sends `{"action":"want-build","staged":"<dir>"}` with only the signed manifest and list, and the helper checks the `system` list and writes `anathema/wanted-build.txt`. Beside it, `anathema/wanted/` holds `manifest.json`, `manifest.json.sig`, `revoked.json` and `revoked.json.sig` (the exact signed bytes), so the installer can check the request itself. No update can use those names as targets. While a build is wanted the app shows Cancel, which sends `{"action":"cancel-build"}` and removes all of these files.
+
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
-- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app, plus the list of withdrawn updates when there is a newer version. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
 - The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help. GitHub receives it when the page opens, the user sees all of it, and can delete any of it before posting.

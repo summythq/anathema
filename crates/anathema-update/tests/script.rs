@@ -70,6 +70,28 @@ fn release_script_output_verifies_with_the_library() {
     assert!(!bad.status.success());
 }
 
+const X86_64: u32 = 0x0100_0007;
+const ARM64: u32 = 0x0100_000c;
+
+/// Just the header of a thin Mach-O.
+fn thin(cpu: u32) -> Vec<u8> {
+    let mut b = 0xfeed_facf_u32.to_le_bytes().to_vec();
+    b.extend_from_slice(&cpu.to_le_bytes());
+    b.resize(32, 0);
+    b
+}
+
+/// Just the header of a universal binary, with 32 or 64 bit arch records.
+fn fat(wide: bool, cpus: &[u32]) -> Vec<u8> {
+    let mut b = (if wide { 0xcafe_babf_u32 } else { 0xcafe_babe }).to_be_bytes().to_vec();
+    b.extend_from_slice(&(cpus.len() as u32).to_be_bytes());
+    for c in cpus {
+        b.extend_from_slice(&c.to_be_bytes());
+        b.resize(b.len() + if wide { 28 } else { 16 }, 0);
+    }
+    b
+}
+
 #[cfg(unix)]
 #[test]
 fn app_release_script_output_verifies_and_unpacks() {
@@ -88,7 +110,9 @@ fn app_release_script_output_verifies_and_unpacks() {
         "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.0</string></dict></plist>",
     )
     .unwrap();
-    std::fs::write(app.join("Contents/MacOS/Anathema"), b"bin").unwrap();
+    let bin = fat(false, &[ARM64, X86_64]);
+    std::fs::write(app.join("Contents/MacOS/Anathema"), &bin).unwrap();
+    std::fs::write(app.join("Contents/MacOS/anathema-update-helper"), thin(X86_64)).unwrap();
     std::fs::set_permissions(app.join("Contents/MacOS/Anathema"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(app.join("Contents/._Info.plist"), b"appledouble").unwrap();
     if cfg!(target_os = "macos") {
@@ -119,14 +143,155 @@ fn app_release_script_output_verifies_and_unpacks() {
     }
     assert!(names.iter().all(|n| n.starts_with("Anathema.app/") && !n.contains("._")), "{names:?}");
     anathema_update::app::unpack(&p("out/Anathema.app.tar"), &p("unpacked")).unwrap();
-    assert_eq!(std::fs::read(p("unpacked/Contents/MacOS/Anathema")).unwrap(), b"bin");
+    assert_eq!(std::fs::read(p("unpacked/Contents/MacOS/Anathema")).unwrap(), bin);
     assert!(std::fs::metadata(p("unpacked/Contents/MacOS/Anathema")).unwrap().permissions().mode() & 0o111 != 0);
 
     // the wrong version, a bad version and something that is not Anathema.app are refused
     assert!(!run("0.3.0", "o2", &app).status.success());
     assert!(!run("1.2", "o3", &app).status.success());
     assert!(!run("0.2.0", "o4", &p("src")).status.success());
+
+    // PCs run x86_64: both executables need that slice
+    let mut truncated = fat(false, &[ARM64, X86_64]);
+    truncated.truncate(12);
+    for exe in ["Anathema", "anathema-update-helper"] {
+        let path = app.join("Contents/MacOS").join(exe);
+        let good = std::fs::read(&path).unwrap();
+        for (i, bad) in [thin(ARM64), fat(false, &[ARM64]), fat(true, &[ARM64]), b"#!/bin/sh\n".to_vec(), Vec::new(), truncated.clone()].iter().enumerate() {
+            std::fs::write(&path, bad).unwrap();
+            let out = run("0.2.0", "bad", &app);
+            assert!(!out.status.success(), "{exe} case {i}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("x86_64"), "{exe} case {i}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(!run("0.2.0", "bad", &app).status.success(), "{exe} missing");
+        std::fs::write(&path, fat(true, &[X86_64])).unwrap();
+        assert!(run("0.2.0", "wide", &app).status.success(), "{exe} fat64");
+        std::fs::write(&path, good).unwrap();
+    }
+    assert!(!p("bad/Anathema.app.tar").exists() && !p("bad/manifest.json").exists());
 }
+
+#[test]
+fn system_release_script_records_a_macos_build() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, _) = throwaway_key(t.path());
+    std::fs::write(p("xkc.bin"), b"k").unwrap();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
+    let run = |extra: &[&str], out: &str| {
+        Command::new("bash").arg(&script).args(extra).arg("0.2.0").arg(p(out)).arg(&key)
+            .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display())).output().unwrap()
+    };
+    let out = run(&["--macos-version", "27.3", "--macos-build", "26C62"], "out");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
+    let mac = m.macos.unwrap();
+    assert_eq!((mac.version.as_str(), mac.build.as_str()), ("27.3", "26C62"));
+    assert!(!run(&["--macos-version", "27.3"], "o2").status.success());
+    assert!(!run(&["--macos-build", "26C62"], "o3").status.success());
+    assert!(!run(&["--macos-version", "27.3", "--macos-build", "nope"], "o4").status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn drivers_release_script_output_verifies() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, pubkey) = throwaway_key(t.path());
+    let kext = |name: &str, id: &str| {
+        let k = p("src").join(name);
+        std::fs::create_dir_all(k.join("Contents/MacOS")).unwrap();
+        std::fs::write(k.join("Contents/Info.plist"), format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>")).unwrap();
+        std::fs::write(k.join("Contents/MacOS/bin"), b"bin").unwrap();
+        std::fs::write(k.join("Contents/._Info.plist"), b"appledouble").unwrap();
+    };
+    kext("Net.kext", "net.summyt.anathema.net");
+    kext("Bad.kext", "com.apple.driver.Bad");
+    kext("Outer.kext", "net.summyt.anathema.outer");
+    kext("Outer.kext/Contents/PlugIns/Inner.kext", "com.apple.inner");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/drivers-update.sh");
+    let run = |version: &str, out: &str, spec: serde_json::Value| {
+        std::fs::write(p("spec.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        Command::new("bash").arg(&script).arg(version).arg(p(out)).arg(&key).arg(p("spec.json")).output().unwrap()
+    };
+    let ok = serde_json::json!({"pci":[{"vendor":"10ec","device":"8125"}]});
+    // relative paths are relative to the spec
+    let out = run("1.0.0", "out", serde_json::json!([{"kext":"src/Net.kext","match":ok}]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mbytes = std::fs::read(p("out/manifest.json")).unwrap();
+    manifest::verify_signature(&mbytes, &std::fs::read(p("out/manifest.json.sig")).unwrap(), &pubkey).unwrap();
+    let m = manifest::parse(&mbytes).unwrap();
+    assert_eq!(m.kind.as_deref(), Some("drivers"));
+    assert_eq!(m.files[0].name, "Net.kext.tar");
+    assert_eq!(m.files[0].target, "esp:anathema/drivers/Net.kext.tar");
+    assert_eq!(m.files[0].matching.as_ref(), Some(&ok));
+    let data = std::fs::read(p("out/Net.kext.tar")).unwrap();
+    assert_eq!(sha_hex(&data), m.files[0].sha256);
+    assert_eq!(data.len() as u64, m.files[0].size);
+    let mut ar = tar::Archive::new(&data[..]);
+    let names: Vec<String> = ar.entries().unwrap().map(|e| String::from_utf8(e.unwrap().path_bytes().into_owned()).unwrap()).collect();
+    assert!(names.iter().all(|n| n.starts_with("Net.kext/") && !n.contains("._")), "{names:?}");
+
+    let every = serde_json::json!({"pci":[{"vendor":"10ec","device":"8125","subsystem":"1043:87d7"}],"acpi":["PNP0C50"],
+        "usb":[{"vendor":"0bda","product":"8153"}],"cpu":{"vendor":"AuthenticAMD","features":["avx2","sse4.2"]}});
+    let out = run("1.0.0", "every", serde_json::json!([{"kext":"src/Net.kext","match":every}]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    manifest::parse(&std::fs::read(p("every/manifest.json")).unwrap()).unwrap();
+
+    for (i, spec) in [
+        serde_json::json!([{"kext":"src/Bad.kext","match":ok}]),
+        serde_json::json!([{"kext":"src/Outer.kext","match":ok}]),
+        serde_json::json!([{"kext":"src/Net.kext","match":{}}]),
+        serde_json::json!([{"kext":"src/Net.kext"}]),
+        serde_json::json!([{"kext":"src/Missing.kext","match":ok}]),
+        serde_json::json!([{"kext":"src/Net.kext","match":ok},{"kext":"src/Net.kext","match":ok}]),
+        serde_json::json!([]),
+        serde_json::json!([{"kext":"src/Net.kext","match":ok,"extra":1}]),
+    ]
+    .into_iter()
+    .chain(
+        [
+            serde_json::json!({"pci":[{"vendor":"10EC","device":"8125"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"812"}]}),
+            serde_json::json!({"pci":[{"vendor":"0x10ec","device":"8125"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"8125","class":"0200"}]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"8125","subsystem":"104387d7"}]}),
+            serde_json::json!({"pci":{"vendor":"10ec","device":"8125"}}),
+            serde_json::json!({"pci":[]}),
+            serde_json::json!({"pci":[{"vendor":"10ec","device":"8125"}],"usb":[]}),
+            serde_json::json!({"usb":[{"vendor":"0bda","product":8153}]}),
+            serde_json::json!({"usb":[{"vendor":"0bda","product":"8153","x":"1"}]}),
+            serde_json::json!({"acpi":"PNP0C50"}),
+            serde_json::json!({"acpi":[""]}),
+            serde_json::json!({"cpu":{}}),
+            serde_json::json!({"cpu":{"features":[]}}),
+            serde_json::json!({"cpu":{"features":["AVX2"]}}),
+            serde_json::json!({"cpu":{"vendor":""}}),
+            serde_json::json!({"cpu":{"family":"25"}}),
+            serde_json::json!({"gpu":["x"]}),
+            serde_json::json!({"pci":null}),
+        ]
+        .map(|m| serde_json::json!([{"kext":"src/Net.kext","match":m}])),
+    )
+    .into_iter()
+    .enumerate()
+    {
+        assert!(!run("1.0.0", &format!("bad{i}"), spec.clone()).status.success(), "{spec}");
+        assert!(!p(&format!("bad{i}/manifest.json.sig")).exists(), "{spec}");
+        assert!(!p(&format!("bad{i}/Net.kext.tar")).exists(), "refused before anything is packed: {spec}");
+    }
+}
+
 
 #[test]
 fn revoke_script_output_is_a_signed_list() {

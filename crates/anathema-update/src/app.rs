@@ -32,6 +32,11 @@ pub trait Runner {
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         fs::rename(from, to)
     }
+
+    /// The end of an update, so tests can see what is still there at that moment.
+    fn remove_pending(&self, pending: &Path) -> std::io::Result<()> {
+        fs::remove_file(pending)
+    }
 }
 
 pub struct ProcessRunner;
@@ -415,7 +420,7 @@ impl Updater<'_> {
         swapped.map_err(|e| {
             // with no app in place the pending file stays, and a later run puts the previous one back
             if fs::symlink_metadata(&p.app).is_ok() {
-                let _ = fs::remove_file(self.paths.app_pending());
+                let _ = self.runner.remove_pending(&self.paths.app_pending());
             }
             not_placed(e)
         })
@@ -434,7 +439,6 @@ impl Updater<'_> {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let _ = clear(&p.marker);
         if started {
             self.install_helper(version);
         } else {
@@ -442,10 +446,13 @@ impl Updater<'_> {
             if let Err(e) = p.restore_previous() {
                 // app-pending.json stays, so a later run still knows
                 self.log(&format!("could not restore the app: {e}"));
+                let _ = clear(&p.marker);
                 return Err("The new version of the app did not start, and the previous one could not be put back.".into());
             }
         }
-        let _ = fs::remove_file(self.paths.app_pending());
+        let _ = self.runner.remove_pending(&self.paths.app_pending());
+        // last: with the pending file and no marker, the next boot would take a good app for one that never started
+        let _ = clear(&p.marker);
         if started {
             Ok(())
         } else {
@@ -464,14 +471,14 @@ impl Updater<'_> {
                     Ok(()) => {
                         self.log(&format!("put the previous app back after an interrupted update to {version}"));
                         let _ = fs::remove_file(self.kept_helper(version));
-                        let _ = fs::remove_file(self.paths.app_pending());
+                        let _ = self.runner.remove_pending(&self.paths.app_pending());
                     }
                     Err(e) => self.log(&format!("could not restore the app: {e}")),
                 }
             } else if self.launched(&p).as_deref() == Some(version) {
                 self.log(&format!("app {version} started"));
                 self.install_helper(version);
-                let _ = fs::remove_file(self.paths.app_pending());
+                let _ = self.runner.remove_pending(&self.paths.app_pending());
             } else if pending.as_ref().and_then(|v| v["session"].as_str()).is_some_and(|s| !s.is_empty() && !self.session.is_empty() && s != self.session) {
                 self.give_up_on(&p, version);
             }
@@ -495,7 +502,7 @@ impl Updater<'_> {
         };
         self.log(&format!("app update to {version} given up after a restart"));
         let _ = fs::remove_file(self.kept_helper(version));
-        let _ = fs::remove_file(self.paths.app_pending());
+        let _ = self.runner.remove_pending(&self.paths.app_pending());
         self.set("failed", "apply-app", version, "verify", 0.0, message);
     }
 

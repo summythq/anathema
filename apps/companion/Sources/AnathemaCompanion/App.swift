@@ -27,6 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closing the window must not cut an update off halfway.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         let model = AppContext.model
-        return !(model?.install.busy == true || model?.appInstall.busy == true)
+        return model?.busy != true
     }
 }
