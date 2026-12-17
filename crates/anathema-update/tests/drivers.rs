@@ -379,3 +379,15 @@ fn a_system_update_for_another_build_is_never_applied() {
     let dir = staged_build(&r, "0.2.0", Some(RUNNING));
     assert_eq!(r.updater().apply(dir.to_str().unwrap()), Outcome::Done, "{}", r.message());
 }
+
+#[test]
+fn a_file_name_cannot_forge_log_lines() {
+    let r = Rig::new();
+    let files: &[(&str, &[u8])] = &[("A.kext.tar", b"one")];
+    let dir = r.stage_dir("1.0.0", files, files);
+    fs::write(dir.join("x\nFORGED.tar"), b"x").unwrap();
+    assert_eq!(r.stage(&dir), Outcome::Failed);
+    let log = fs::read_to_string(r.env.root().join("Library/Logs/Anathema/updater.log")).unwrap();
+    assert!(log.contains("FORGED"), "{log}");
+    assert!(!log.lines().any(|l| l.starts_with("FORGED")), "{log}");
+}

@@ -55,6 +55,13 @@ fn rejects_bad_targets() {
         "esp:anathema/x.prev",
         "esp:anathema/x.new",
         "esp:anathema/x.prev-absent",
+        // FAT ignores case, and the drivers folder is not a file
+        "esp:anathema/Update-Pending",
+        "esp:anathema/UPDATE-ROLLED-BACK",
+        "esp:anathema/x.PREV",
+        "esp:anathema/x.New",
+        "esp:anathema/drivers",
+        "esp:anathema/Drivers",
         "esp:anathema/bad name",
         "esp:anathema/",
         "esp:anathema/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

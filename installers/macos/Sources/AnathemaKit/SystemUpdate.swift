@@ -108,7 +108,10 @@ public enum ManifestRules {
         if t == "esp:EFI/BOOT/BOOTX64.EFI" { return true }
         guard t.hasPrefix("esp:anathema/") else { return false }
         let n = String(t.dropFirst("esp:anathema/".count))
-        return matches(n, max: 40) && n != "update-pending" && !n.hasSuffix(".prev") && !n.hasSuffix(".new")
+        // FAT ignores case
+        let lower = n.lowercased()
+        return matches(n, max: 40) && !["update-pending", "update-rolled-back", "drivers"].contains(lower)
+            && ![".prev", ".new", ".prev-absent"].contains(where: lower.hasSuffix)
     }
 
     static func isHex4(_ s: String) -> Bool {

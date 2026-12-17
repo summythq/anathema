@@ -165,12 +165,11 @@ pub fn esp_path(target: &str) -> Result<&str, String> {
         return Ok(path);
     }
     let name = path.strip_prefix("anathema/").ok_or_else(bad)?;
+    // FAT ignores case
+    let lower = name.to_ascii_lowercase();
     if !name_ok(name, 40)
-        || name == "update-pending"
-        || name == "update-rolled-back"
-        || name.ends_with(".prev")
-        || name.ends_with(".new")
-        || name.ends_with(".prev-absent")
+        || ["update-pending", "update-rolled-back", "drivers"].contains(&lower.as_str())
+        || [".prev", ".new", ".prev-absent"].iter().any(|end| lower.ends_with(end))
     {
         return Err(bad());
     }

@@ -69,7 +69,9 @@ final class ManifestRulesTests: XCTestCase {
         }
         for t in ["esp:EFI/BOOT/OTHER.EFI", "esp:anathema/", "esp:anathema/" + String(repeating: "a", count: 41), "esp:anathema/update-pending",
                   "esp:anathema/xkc.prev", "esp:anathema/xkc.new", "esp:anathema/a/b", "esp:anathema/..", "esp:anathema/.", "esp:other/x",
-                  "anathema/x", "/anathema/x", "esp:anathema/a b", "esp:EFI/BOOT/BOOTX64.EFI/x"] {
+                  "anathema/x", "/anathema/x", "esp:anathema/a b", "esp:EFI/BOOT/BOOTX64.EFI/x",
+                  "esp:anathema/Update-Pending", "esp:anathema/UPDATE-ROLLED-BACK", "esp:anathema/x.PREV", "esp:anathema/x.New",
+                  "esp:anathema/x.prev-absent", "esp:anathema/drivers", "esp:anathema/Drivers"] {
             rejects(manifestJSON(target: t), t)
         }
         XCTAssertNoThrow(try parse(manifestJSON(target: "esp:anathema/update-pending2")))

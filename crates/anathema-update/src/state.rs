@@ -123,7 +123,9 @@ pub fn log_line(paths: &Paths, msg: &str) {
         let _ = fs::create_dir_all(d);
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{} {}", now_rfc3339(), msg);
+        // names from a staged folder end up here: one call is one line
+        let line: String = msg.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let _ = writeln!(f, "{} {}", now_rfc3339(), line);
     }
 }
 
