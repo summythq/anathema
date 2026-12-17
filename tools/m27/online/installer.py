@@ -567,12 +567,12 @@ def review(terms):
     return password
 
 
-def build(cache, out, size, terms, password):
+def build(cache, out, size, terms, password, *, jobs=2):
     digest = hashlib.sha256(terms.encode()).hexdigest()
     seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
     require(seen == terms, "License changed. Installation stopped.")
     engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
-           "--size", str(size), "--aot", "all", "--jobs", "2", "--password-stdin",
+           "--size", str(size), "--aot", "all", "--jobs", str(jobs), "--password-stdin",
            password=password)
 
 

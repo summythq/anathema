@@ -61,6 +61,13 @@ partition. Substitute its actual letter. The scripts never select a destination 
    ./tools/m27/online/windows/Build.ps1 -SizeMiB 65536
    ```
 
+   The default is two compiler jobs. Add `-Jobs 6` to compile up to three binaries
+   at once with two compiler jobs each. This uses more memory. The counter advances
+   once per binary, so a large app can take several minutes between updates.
+   Choose the job count when starting a build. Never run two builds in the same
+   workspace. Keep the checkout's `tools/m27/aot/rt/aot.h` with the scripts.
+   The preview verifies that header against the pinned runtime and compiles a probe.
+
 4. Copy the printed WSL output directory into `$stage` in the elevated terminal under the
    same Windows account. Leave WSL available. Keep this directory private and unchanged.
    Check the partition, volume UUID, APFS digest, boot files and actual ESP space.

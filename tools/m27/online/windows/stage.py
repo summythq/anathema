@@ -13,6 +13,18 @@ import installer as online
 from installer import GIB, MIB, require
 
 
+def prepare_header(tmp, header):
+    # PR 134's m27aot points to the CI checkout. Supply only the header matching
+    # the verified 8b13168 runtime, including on Windows checkouts with CRLF.
+    data = header.read_bytes().replace(b"\r\n", b"\n")
+    require(hashlib.sha256(data).hexdigest() == "c24e845d1bc002a5da29804ef11f6baec59eb444d74f60c5eaee3eb446c3e020",
+            "Expected tools/m27/aot/rt/aot.h from 8b13168")
+    include = tmp / "include"
+    include.mkdir()
+    (include / "aot.h").write_bytes(data)
+    return include
+
+
 def extract(image, digest, tmp):
     require(image.is_file() and image.stat().st_size == 1536 * MIB, "Expected the online USB image file")
     with image.open("rb") as f:
@@ -26,9 +38,11 @@ def extract(image, digest, tmp):
     online.ASSETS = bundle / "assets"
     online.check_assets(live=False)
     require(b"license-sha256" in online.CORE.read_bytes(), "Need a license-bound engine")
-    # Check that this distro can produce the required target before asking for terms.
-    online.run("clang-19", "-target", "x86_64-apple-macos14.0", "-ffreestanding", "-c",
-               "-x", "c", "-", "-o", tmp / "probe.o", input=b"int probe(void) { return 0; }")
+    # Exercise the portable compiler's header search before the long extraction.
+    os.environ["CPATH"] = str(prepare_header(tmp, Path(__file__).resolve().parents[2] / "aot/rt/aot.h"))
+    builtin = Path(online.output("clang-19", "-print-resource-dir")) / "include"
+    online.run("clang-19", "-target", "x86_64-apple-macos14.0", "-nostdinc", "-isystem", builtin,
+               "-c", "-x", "c", "-", "-o", tmp / "probe.o", input=b'#include "aot.h"\ncpu_t probe;\n')
 
 
 def main():
@@ -36,7 +50,10 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("sha256")
     parser.add_argument("--size-mib", type=int, help="exact size of the intended partition, omit for preview")
+    parser.add_argument("--jobs", type=int, default=2, help="compiler job budget (1-64, default 2)")
     args = parser.parse_args()
+    if not 1 <= args.jobs <= 64:
+        parser.error("--jobs must be between 1 and 64")
     require(os.geteuid() != 0, "Run as the normal WSL user")
     os.umask(0o077)
     work = Path.home() / ".local/share/anathema/windows"
@@ -59,7 +76,8 @@ def main():
         print(f"WSL workspace free: {shutil.disk_usage(work).free // GIB} GiB. "
               "Check the actual Windows host free space too.")
         password = online.review(terms)
-        online.build(work / "cache", out, size, terms, password)
+        print(f"Compiler job budget: {args.jobs}. Progress counts binaries, which vary in size.")
+        online.build(work / "cache", out, size, terms, password, jobs=args.jobs)
         apfs = out / "apfs.img"
         require(apfs.stat().st_size == size, "The built APFS image does not fit the selected partition")
         with apfs.open("rb") as f:
