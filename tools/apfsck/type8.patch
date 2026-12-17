@@ -1,0 +1,91 @@
+Teaches apfsck (linux-apfs/apfsprogs b9c4cb404f88ffab6c4f260bbab29a8fb4784907) type 8 decmpfs files: LZVN chunks
+in the resource fork behind a little-endian table of chunk offsets, what macOS writes and our core writes. Stock
+apfsck reads such a fork as a classic resource fork, reports "block metadata is too big." and stops there, so it
+checked nothing that comes after the first compressed file. LZVN contents are not decoded (our reader does that in
+the tests); the offsets, chunk sizes, chunk count and end of stream are checked.
+
+A change to apfsck, under apfsck's licence (GPL-2.0). CI builds apfsck with it; nothing of it ships.
+
+diff --git a/apfsck/compress.c b/apfsck/compress.c
+index a12e91f..f41f020 100644
+--- a/apfsck/compress.c
++++ b/apfsck/compress.c
+@@ -15,6 +15,15 @@
+ #include "extents.h"
+ #include "super.h"
+ 
++/*
++ * Types whose resource fork is a table of little-endian chunk offsets followed by
++ * the chunks, with no classic resource fork header: LZVN (8) and LZBITMAP (14)
++ */
++static inline bool apfs_compress_has_offset_table(u32 algo)
++{
++	return algo == APFS_COMPRESS_LZBITMAP_RSRC || algo == APFS_COMPRESS_LZVN_RSRC;
++}
++
+ /* maximum size of compressed data currently supported */
+ #define MAX_FBUF_SIZE        (1024 * 1024 * 1024)
+ 
+@@ -76,7 +85,7 @@ void apfs_compress_open(struct compress *compress)
+         report("Compressed file", "missing decmpfs xattr.");
+     memcpy(&fd->hdr, compress->decmpfs, sizeof(fd->hdr));
+ 
+-    if(apfs_compressed_in_dstream(compress) && le32_to_cpu(fd->hdr.algo) != APFS_COMPRESS_LZBITMAP_RSRC) {
++    if(apfs_compressed_in_dstream(compress) && !apfs_compress_has_offset_table(le32_to_cpu(fd->hdr.algo))) {
+         struct apfs_compress_rsrc_hdr *rsrc_hdr = NULL;
+         struct apfs_compress_rsrc_data *rsrc_data = NULL;
+     	u32 data_end;
+@@ -147,6 +156,9 @@ void apfs_compress_open(struct compress *compress)
+         compress->block_num = i;
+         if(compress->block_num == MAX_FBUF_SIZE)
+             report("LZBITMAP-compressed file", "missing final block offset.");
++        if(le32_to_cpu(fd->hdr.algo) == APFS_COMPRESS_LZVN_RSRC &&
++           le32_to_cpu(block_offs[0]) != (compress->block_num + 1) * sizeof(*block_offs))
++            report("LZVN-compressed file", "first block does not follow the offset table.");
+     } else {
+         if(le64_to_cpu(fd->hdr.size) > MAX_FBUF_SIZE)
+             report("Inline compressed file", "size is too big.");
+@@ -210,7 +222,7 @@ static ssize_t apfs_compress_read_block(struct compress *compress, char *buf, si
+         if(block >= compress->block_num)
+             return 0;
+ 
+-        if(le32_to_cpu(fd->hdr.algo) != APFS_COMPRESS_LZBITMAP_RSRC) {
++        if(!apfs_compress_has_offset_table(le32_to_cpu(fd->hdr.algo))) {
+             struct apfs_compress_rsrc_data *cd = fd->data + doffs;
+ 
+             bsize = le64_to_cpu(fd->hdr.size) - block * APFS_COMPRESS_BLOCK;
+@@ -259,6 +271,22 @@ static ssize_t apfs_compress_read_block(struct compress *compress, char *buf, si
+                 report("LZBITMAP compressed file", "invalid header.");
+             }
+             break;
++        case APFS_COMPRESS_LZVN_RSRC:
++            if(csize && cdata[0] == 0x06) {
++                /* a chunk stored as it is */
++                memcpy(tmp, &cdata[1], csize - 1);
++                bsize = csize - 1;
++            } else {
++                /* no LZVN decoder here: the stream must end in its end marker */
++                static const u8 end[8] = {0x06};
++
++                if(csize < sizeof(end) || memcmp(cdata + csize - sizeof(end), end, sizeof(end)))
++                    report("LZVN-compressed file", "no end of stream.");
++                /* only sealed volumes ask for the contents */
++                if(buf)
++                    report_unknown("Hash of an LZVN-compressed file");
++            }
++            break;
+         case APFS_COMPRESS_PLAIN_RSRC:
+             memcpy(tmp, &cdata[1], csize - 1);
+             bsize = csize - 1;
+diff --git a/include/apfs/raw.h b/include/apfs/raw.h
+index 08ba44e..3fe5834 100644
+--- a/include/apfs/raw.h
++++ b/include/apfs/raw.h
+@@ -1516,6 +1516,7 @@ struct apfs_compress_hdr {
+ 
+ #define APFS_COMPRESS_ZLIB_ATTR		3
+ #define APFS_COMPRESS_ZLIB_RSRC		4
++#define APFS_COMPRESS_LZVN_RSRC		8
+ #define APFS_COMPRESS_PLAIN_ATTR	9
+ #define APFS_COMPRESS_PLAIN_RSRC	10
+ #define APFS_COMPRESS_LZBITMAP_RSRC	14
