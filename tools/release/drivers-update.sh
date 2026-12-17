@@ -50,7 +50,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # every kext is checked before anything is packed
 python3 -I - "$spec" > "$tmp/kexts.tsv" <<'PY'
-import json, os, plistlib, re, sys
+import json, os, plistlib, re, stat, sys
 
 def die(msg):
     sys.exit("drivers-update.sh: " + msg)
@@ -108,6 +108,17 @@ for e in entries:
     if name.lower() in seen:
         die(name + " is listed twice")
     seen.add(name.lower())
+    # only real folders and files, checked before anything is opened: a link could reach outside the bundle
+    def plain(p, kind):
+        if not kind(os.lstat(p).st_mode):
+            die(p + " is a link or a special file, which is not allowed")
+    if os.path.lexists(path):
+        plain(path, stat.S_ISDIR)
+        for folder, folders, files in os.walk(path):
+            for n in folders:
+                plain(os.path.join(folder, n), stat.S_ISDIR)
+            for n in files:
+                plain(os.path.join(folder, n), stat.S_ISREG)
     if not os.path.isfile(os.path.join(path, "Contents/Info.plist")):
         die(path + " is not a kext bundle")
     # plug-ins inside the bundle count too: no Apple driver ever goes into a release

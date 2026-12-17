@@ -290,6 +290,28 @@ fn drivers_release_script_output_verifies() {
         assert!(!p(&format!("bad{i}/manifest.json.sig")).exists(), "{spec}");
         assert!(!p(&format!("bad{i}/Net.kext.tar")).exists(), "refused before anything is packed: {spec}");
     }
+
+    // nothing but plain files and folders: a link could reach outside the bundle, when packing or unpacking
+    let link = |name: &str, at: &str, to: &str| {
+        kext(name, "net.summyt.anathema.link");
+        let at = p("src").join(name).join(at);
+        let _ = std::fs::remove_file(&at);
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    std::fs::write(p("secret"), b"not for a release").unwrap();
+    link("File.kext", "Contents/MacOS/leak", p("secret").to_str().unwrap());
+    link("Inside.kext", "Contents/MacOS/alias", "bin");
+    link("Dir.kext", "Contents/Resources", "/etc");
+    kext("Real.kext", "net.summyt.anathema.real");
+    std::os::unix::fs::symlink(p("src/Real.kext"), p("src/Alias.kext")).unwrap();
+    kext("Fifo.kext", "net.summyt.anathema.fifo");
+    assert!(Command::new("mkfifo").arg(p("src/Fifo.kext/Contents/pipe")).status().unwrap().success());
+    for name in ["File.kext", "Inside.kext", "Dir.kext", "Alias.kext", "Fifo.kext"] {
+        let out = run("1.0.0", "links", serde_json::json!([{"kext": format!("src/{name}"), "match": ok}]));
+        assert!(!out.status.success(), "{name}");
+        assert!(!p(&format!("links/{name}.tar")).exists(), "{name}");
+        assert!(!p("links/manifest.json.sig").exists(), "{name}");
+    }
 }
 
 
