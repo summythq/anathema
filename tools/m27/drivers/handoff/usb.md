@@ -27,7 +27,7 @@ Evidence: `~/aiyansclaude-work/m27pipe/native/kprev.log` lines 244, 382 and 454.
   - an AML walker for `_ADR`/`_UPC`/`_PLD`, including Intel `GUPC`/`TUPC` and Method-local packages
   - xHCI protocol caps and port selection, writing `IODeviceTree:/anathema-usb/xhci@B,D,F/port@N`
   - overrides: `\anathema\usbmap.txt` (`00:14.0 1-6,16-21`) and `\anathema\no-usb-map`
-  - on native boots it dumps the DSDT/SSDTs once to `\anathema\acpi\`
+  - on native boots it keeps a copy of the DSDT/SSDTs in `\anathema\firmware-acpi\`
   - logs `usb map ...` lines to `boot.log`
   - `cargo test -p anathema-xboot`: all pass (14 new). The UEFI build is clean.
   - The parser was checked against the hand-built QEMU SSDT: it keeps 1-4, 16-20 and 23 of 30, as designed.
@@ -72,7 +72,7 @@ Evidence: `~/aiyansclaude-work/m27pipe/native/kprev.log` lines 244, 382 and 454.
 - Keep `anxlog=1` so the next boot captures `kernel-prev.log`.
 - Bring back:
   - `\anathema\boot.log` (`usb map` lines)
-  - `\anathema\acpi\*.aml` (the DSDT, so the parser can be checked against the real `_UPC`)
+  - `\anathema\firmware-acpi\*.aml` (the DSDT, so the parser can be checked against the real `_UPC`)
   - `\anathema\kernel-prev.log`. Look for: no fail-safe spin, no `pmDriverCallout ... XHC`, no "ports limit reached",
     and SSP ports present.
 - If the map picks wrong ports, `\anathema\usbmap.txt` overrides them without a rebuild.

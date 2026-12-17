@@ -4,7 +4,7 @@ Apple's software license agreement and getting the user's explicit acceptance.
 
 usage: fetch_apple.py BUILD --dest DIR [--lang en] [--license-only] [--accept-license]
 
-  BUILD   25G342 (macOS Tahoe 26.7.3, public catalog) or 26C5056a (macOS 27.3 beta, Apple's public seed catalog)
+  BUILD   25G342 (macOS Tahoe 26.7.3, public catalog) or M27_BUILD in builds.conf (macOS 27.3, public catalog)
 
 Steps (all from swscan.apple.com / swcdn.apple.com, no login):
   1. the software update catalog -> the product whose distribution file names BUILD -> its InstallAssistant.pkg URL
@@ -21,12 +21,13 @@ import argparse, datetime, gzip, hashlib, html, io, lzma, os, plistlib, re, stru
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import builds  # noqa: E402
 import xar_member  # noqa: E402
 
 CAT = 'https://swscan.apple.com/content/catalogs/others/index-{}-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-' \
       '10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz'
 CATALOGS = {'public': CAT.format('27-26'), 'beta': CAT.format('27beta-27-26')}
-KNOWN = {'25G342': ['public'], '26C5056a': ['beta', 'public']}
+KNOWN = {'25G342': ['public'], builds.M27_BUILD: ['public']}
 
 
 def curl(url, *extra):

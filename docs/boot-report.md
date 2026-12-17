@@ -9,7 +9,7 @@ One failed boot is usually enough.
 2. Boot Anathema as usual. If the kernel panics, the PC now restarts by itself instead of hanging.
 3. Boot Anathema once more. Before "leaving boot services" it writes `\anathema\report.txt` about the previous run.
    You can switch the PC off after that.
-4. Attach `report.txt` to your issue.
+4. Review `report.txt` for private data before attaching it. For a shorter [hardware report](hardware.md#reporting-your-hardware), run `cargo run -p anathema-test -- hwinfo --boot-report report.txt` on the tested PC. It omits the panic text and raw logs.
 
 A hang without a panic does not restart the PC, and switching it off clears the RAM used for this report.
 For hangs after userspace starts, a diagnostic build can also [save snapshots on the boot USB](#persistent-single-stick-logs).
@@ -28,7 +28,7 @@ can still lose the kernel log. The EFI journal shows the last loader stage in th
 1. Put the Intel macOS executable from the CI artifact `intel-bootlog` at
    `$WORK/prebuilt/anathema-bootlog`. CI builds it from `crates/anathema-bootlog` and signs it ad hoc.
 2. Export `M27_BOOTLOG=1` in the build shell before step 40 of the r273 pipeline. The build checks
-   `26C5056a` and adds ARM-only logger utilities to m27aot. Step 50 checks for Intel executable
+   `26C62` and adds ARM-only logger utilities to m27aot. Step 50 checks for Intel executable
    slices in the staged translations or the 27.3 source. Rebuild the payload and target. Both
    the host and guest apply paths install the daemon. A binary check cannot establish runtime compatibility.
 3. Keep that variable exported for `usb/make_stick.sh` (also used by `usb/build_stick.sh`).

@@ -9,8 +9,8 @@ The stick is a 27.3 disk: GPT, an EFI System Partition (FAT32) holding the anath
 container with one volume `M27` (the full root). `xargs.txt` carries `boot-uuid=<APFS volume UUID>`.
 
 When `/usr/local/m27/installer-mode` exists on the root, the LaunchDaemon `m27.installer` runs
-`m27-installer-agent.sh`: it waits for the autologin console user (anathema, uid 501) plus Finder/Dock, then
-starts `M27Installer.app` in that GUI session as root. The app lists eligible disks and partitions of at least 64 GB, asks for the exact identifier and confirms the erase in an alert. A whole-disk install excludes the disk backing `/`. Partition mode can use another partition on that same disk and overwrites the preceding EFI partition. The following sequence describes whole-disk mode in [install-to-disk.sh](agent/install-to-disk.sh).
+`m27-installer-agent.sh`: it waits for a console user (anathema, uid 501) plus Finder/Dock, then
+starts `M27Installer.app` in that GUI session as root. Shipped builds stop at the login window, so someone logs in with the account password first; a test stick built with `M27_AUTOLOGIN=1` logs in by itself, and `install-to-disk.sh` takes `autoLoginUser` and `/etc/kcpassword` off the copy, so the installed disk stops at the login window either way. The app lists eligible disks and partitions of at least 64 GB, asks for the exact identifier and confirms the erase in an alert. A whole-disk install excludes the disk backing `/`. Partition mode can use another partition on that same disk and overwrites the preceding EFI partition. The following sequence describes whole-disk mode in [install-to-disk.sh](agent/install-to-disk.sh).
 
 1. re-validates the target, `diskutil eraseDisk APFS M27 GPT`, resolves the new volume by device id, adds a VM-role
    volume to the new container (like the stick's)
@@ -47,7 +47,7 @@ must be >= 64 GB.
 
 ## Safety gate
 
-Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C5056a`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
+Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C62`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
 
 ## Dev / dry run
 

@@ -1,9 +1,9 @@
 #!/bin/bash
 # 70-stick.sh: build the boot stick (a 200 MiB FAT32 ESP image) for the 27.3 target on this Mac.
-#   inputs : KDK 26C5056a ($KDK_DIR), $WORK/target_uuid (written by an earlier step)
+#   inputs : KDK M27_KDK_BUILD (builds.conf) under $KDK_DIR, $WORK/target_uuid (written by an earlier step)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 #   env    : M27_NET=1 adds Ethernet (M27_WIFI=native|intel adds the AX200 Wi-Fi driver), M27_HDA=1 onboard HDA audio, M27_FB=1 the AnathemaFB framebuffer
-#            (all experimental, see step 4)
+#            (all experimental, see step 4). M27_CPUS=0 leaves cpus=1 out of the boot-args (every processor starts)
 # Rerunnable: every product is rebuilt (the loader and AnathemaAccel builds are incremental).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
@@ -44,7 +44,7 @@ python3 "$M27T/kpatch_csvalid.py" "$KDK273/Kernels/kernel" "$S/xkernel" >/dev/nu
 # ---- 2. kext overrides (copyClientEntitlement import renamed)
 log "kext overrides"
 rm -rf "$S/ext_ovr"
-python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" >/dev/null
+python3 -I "$P/gen_kext_overrides.py" "$S/ext_ovr" "$KDK273/Extensions" "$KDK273/Extensions" IOGraphicsFamily AppleGPUWrangler AppleGraphicsDeviceControl IOAcceleratorFamily2 CoreAnalyticsFamily IONetworkingFamily IOAudioFamily >/dev/null
 # AppleAHCIPort also matches Intel SATA controllers in RAID mode (8086:2822/2826/282a), common on real PCs
 python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Extensions/AppleAHCIPort.kext" >/dev/null
 
@@ -101,10 +101,10 @@ if [ "${M27_AUDIO:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.AppleUSBAudio"
   NET_OVR="$NET_OVR --override com.apple.iokit.IOUSBHostFamily=$S/ext_ovr/IOUSBHostFamily.kext --undefer com.apple.driver.AppleUSBAudio"
 fi
-# only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
+# only 27.3's own x86_64 kexts (from KDK M27_KDK_BUILD): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
 # not linked at all (NO_TAHOE.md).
 # M27_HDA=1 (experimental, off by default): onboard audio through Anathema's own HDA driver (kext/AnathemaHDA,
-# analog outputs only, 48 kHz 16-bit stereo). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
+# see its README). 27 ships no AppleHDA. IOAudioFamily comes from the 27.3 KDK.
 if [ "${M27_HDA:-0}" = 1 ]; then
   log "AnathemaHDA"
   rm -rf "$S/hda_src"
@@ -124,10 +124,11 @@ if [ "${M27_FB:-0}" = 1 ]; then
   cp -R "$S/fb_src/AnathemaFB.kext" "$S/ext_ana/"
   FB_ROOTS=net.summyt.anathema.fb; FB_ARGS=" anfb=${M27_ANFB:-3}"
 fi
-# M27_WIFI (experimental, needs M27_NET=1; tested only on an emulated AX200 in QEMU, no real card yet): an Intel Wi-Fi 6
-# AX200 driver, built from source. Intel's firmware is embedded at build time and never committed: unless IWL_FW names
-# a iwlwifi-cc-a0-77.ucode, drivers/wifi/fetch_firmware.py downloads the pinned linux-firmware file and Intel's licence
-# into $WORK/fw (hashes checked), and the licence is copied next to the stick (Intel requires it with the firmware).
+# M27_WIFI (experimental, needs M27_NET=1; tested only on emulated cards in QEMU, no real card yet): an Intel Wi-Fi 6
+# driver (AX200, AX210, and the integrated AX201/AX101/AX203/AX211), built from source. Intel's firmware is embedded at build time
+# and never committed: unless IWL_FW names one iwlwifi-*.ucode, drivers/wifi/fetch_firmware.py downloads the pinned
+# linux-firmware files for all those chips and Intel's licence into $WORK/fw (hashes checked); the driver picks the
+# file by chip, and the licence is copied next to the stick (Intel requires it with the firmware).
 #   native: AnxWiFi80211, a real macOS Wi-Fi interface (IO80211Family), so System Settings scans and joins
 #   intel (or 1): AnathemaWiFi, the same chip code behind a plain Ethernet interface; the network comes from boot-args
 #           (anxwifi_ssid=, anxwifi_psk=) or the net.anxwifi.* sysctls. Boot-args are plain text on the stick and
@@ -139,15 +140,15 @@ case ${M27_WIFI:-0} in
   native|intel|1)
     [ "${M27_NET:-0}" = 1 ] || die "M27_WIFI needs M27_NET=1 (the Wi-Fi drivers sit on IONetworkingFamily)"
     if [ -z "${IWL_FW:-}" ]; then
-      log "Intel AX200 firmware (linux-firmware, pinned)"
-      python3 -I "$M27T/drivers/wifi/fetch_firmware.py" "$WORK/fw" >&2 || die "firmware download failed (or set IWL_FW=path to iwlwifi-cc-a0-77.ucode)"
-      IWL_FW=$WORK/fw/iwlwifi-cc-a0-77.ucode
+      log "Intel Wi-Fi firmware (linux-firmware, pinned)"
+      python3 -I "$M27T/drivers/wifi/fetch_firmware.py" "$WORK/fw" >&2 || die "firmware download failed (or set IWL_FW=path to one iwlwifi-*.ucode)"
+      unset IWL_FW; export IWL_FW_DIR=$WORK/fw   # the build embeds every file the backend knows, and picks by chip
       cp "$WORK/fw/LICENCE.iwlwifi_firmware" "$S/LICENCE.iwlwifi_firmware"
     else
       [ -f "$IWL_FW" ] || die "IWL_FW=$IWL_FW: no such file"
-      log "Intel AX200 firmware from IWL_FW=$IWL_FW: hand the stick out only with Intel's LICENCE.iwlwifi_firmware"
+      log "Intel Wi-Fi firmware only from IWL_FW=$IWL_FW: hand the stick out only with Intel's LICENCE.iwlwifi_firmware"
+      export IWL_FW
     fi
-    export IWL_FW
     if [ "$M27_WIFI" = native ]; then W=AnxWiFi80211; else W=AnathemaWiFi; fi
     log "$W"
     rm -rf "$S/wifi_src"; cp -R "$M27T/kext/$W" "$S/wifi_src"
@@ -168,9 +169,12 @@ case ${M27_WIFI:-0} in
 esac
 # M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
 # touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
-# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet.
+# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet. Boot-arg anacpi_events=1 gives
+# them the firmware's ACPI events (Notify()); without it they poll.
+LAPTOP_ARGS=
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
-  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID; do
+  LAPTOP_ARGS=" anacpi_events=1"
+  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do
     [ -d "$M27T/kext/$k" ] || continue
     log "$k"
     rm -rf "$S/${k}_src"
@@ -183,7 +187,7 @@ fi
 # --drop-personality: AppleUSBHostResourcesTypeC(BPC) and AppleBusPowerController wait for an Apple SMC or the Apple
 # /product node (TypeC probe: 5 s for nameMatching("product") on every boot, and every USB port start waits for an
 # AppleUSBHostResources). The plain AppleUSBHostResources takes over. The installer (anathema-setup) drops the same three.
-# only 27.3's own x86_64 kexts (26C5056a): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
+# only 27.3's own x86_64 kexts (from KDK M27_KDK_BUILD): no Tahoe KDK. The 9 Intel platform kexts 27.3 no longer ships are
 # not linked at all (NO_TAHOE.md). apfs and IOUSBHostFamily still list two of them as libraries: --drop-lib.
 # the platform driver: 27.3 has no x86 AppleACPIPlatform/APIC/RTC, ours replaces them (kext/AnathemaACPIPlatform,
 # with Intel's ACPICA under its BSD licence, see THIRD_PARTY.md)
@@ -200,7 +204,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
-  --override com.apple.iokit.IOHIDFamily="$O/IOHIDFamily.kext" --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
+  --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext" $NET_OVR \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
@@ -234,7 +238,8 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}" >"$S/xargs.txt"
+CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy

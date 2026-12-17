@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "anathema-setup"
 path = "src/main.rs"
+required-features = ["gui"]
 
 [[bin]]
 name = "anathema-esp"
@@ -29,7 +30,11 @@ ratatui = "0.30"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"], optional = true }
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe"]
 
 [dependencies.windows-sys]
 version = "0.101"

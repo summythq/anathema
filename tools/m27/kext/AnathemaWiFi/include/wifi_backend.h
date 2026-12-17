@@ -38,7 +38,11 @@ enum : int {
 	kWiFiErrTimeout = -60,
 	kWiFiErrAuth = -13,       /* authentication, association or key agreement refused */
 	kWiFiErrUnsupported = -45,
+	kWiFiErrRadioOff = -46,   /* (1.6) the machine's radio switch is off, or the card is too hot */
 };
+
+/* (1.6) wifiRadioBlocked(): why the radio may not be used */
+enum : int { kRadioFree = 0, kRadioSwitchedOff = 1, kRadioTooHot = 2 };
 
 enum { kWiFiMaxSSID = 32, kWiFiMaxPassphrase = 63, kWiFiPMKLen = 32, kWiFiMaxScanChannels = 64 };
 
@@ -177,6 +181,11 @@ public:
 	/* (1.3) tx() said kWiFiErrBusy (the TX ring was full) and there is room again: the front end restarts its
 	 * output queue. Called from the backend's interrupt path; may come without a preceding Busy. */
 	virtual void wifiTxSpace() {}
+	/* (1.6) the backend stopped because the radio may not be used (kRadio*: the machine's switch, the heat), after
+	 * wifiLinkChanged(kLinkDown, kWiFiErrRadioOff). kRadioFree: it may again, and the front end calls powerOn() if it
+	 * still wants the card. powerOn() itself answers kWiFiErrRadioOff while the switch is off; the backend then
+	 * listens for it, and reports kRadioFree. Called from the backend's control thread. */
+	virtual void wifiRadioBlocked(int why) { (void)why; }
 };
 
 class WiFiBackend {
@@ -214,6 +223,11 @@ public:
 	 * MAC context, the 4-way handshake), survives powerOff()/powerOn(), and is what getCapabilities() reports
 	 * from then on. The front end updates the network interface's own address itself. */
 	virtual int setMacAddress(const uint8_t mac[6]) { (void)mac; return kWiFiErrUnsupported; }
+
+	/* (1.5) the country the machine is in: two capital letters, or "00" when nobody knows (the state at creation).
+	 * A backend that takes it applies the country's radio rules, and the world's strictest while it is "00".
+	 * Any time, before powerOn() too; returns at once. Pass only what someone said (the user, macOS): never a guess. */
+	virtual int setCountry(const char cc[2]) { (void)cc; return kWiFiErrUnsupported; }
 };
 
 } /* namespace anxwifi */
@@ -225,5 +239,10 @@ public:
  */
 class IOService;
 anxwifi::WiFiBackend *anxwifi_intel_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
+anxwifi::WiFiBackend *anxwifi_qwx_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
+anxwifi::WiFiBackend *anxwifi_mt76_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
+/* (1.4) the backend for whatever card PCI is, among those this kext was built with (src/backend_select.cpp): what a
+ * front end calls */
+anxwifi::WiFiBackend *anxwifi_backend_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
 
 #endif /* ANX_WIFI_BACKEND_H */

@@ -20,8 +20,11 @@ Anathema targets macOS 27.3 on x86_64 PCs. Join the [Discord](https://discord.gg
 ## Quick start
 The Rust toolchain is pinned in `rust-toolchain.toml`. On Windows, the [archive extraction test](crates/anathema-media/src/m27_apply.rs) creates a symbolic link. If `untar_puts_owner_and_mode_in_meta` fails with OS error 1314, run it in an environment with symlink support, such as a Windows development machine with Developer Mode enabled.
 
-Run host unit tests (no Apple binaries or QEMU needed):
+Run the host unit tests without Apple binaries or QEMU.
 ```sh
+cargo test --locked -p anathema-bootlog
+cargo test --locked -p anathema-translate
+cargo test --locked -p anathema-update
 cargo test -p anathema-media
 cargo test -p anathema-kc
 cargo test -p anathema-xboot
@@ -39,7 +42,7 @@ rustup target add x86_64-unknown-uefi
 cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
 ```
 
-The [architecture guide](ARCHITECTURE.md#crates) maps the crates to build stages. [CI](.github/workflows/ci.yml) runs the root workspace checks above. Run the separate m27aot suite for recompiler changes.
+The [architecture guide](ARCHITECTURE.md#crates) maps the crates to build stages. [CI](.github/workflows/ci.yml) also tests m27aot with `--features cranelift`. For the updater's release-script test on Windows, put Git Bash ahead of the WSL launcher on `PATH` so Bash can read Windows paths.
 
 ## Branches
 Main is the trunk. Docs and PROGRESS.md can be committed straight to main.

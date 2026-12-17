@@ -1,0 +1,8 @@
+ModifiedContent<Text, ConfirmationDialogModifier<ModifiedContent<TupleContent<Pack{Button<Text>, Button<Text>}>, PrimitiveButtonStyleContainerModifier<PlatformItemListButtonStyle>>, Text>>
+ModifiedContent<Text, ConfirmationDialogModifier<ModifiedContent<Button<Text>, PrimitiveButtonStyleContainerModifier<PlatformItemListButtonStyle>>, EmptyView>>
+ModifiedContent<Text, ConfirmationDialogModifier<ModifiedContent<Text, PrimitiveButtonStyleContainerModifier<PlatformItemListButtonStyle>>, Text>>
+ModifiedContent<Text, ConfirmationDialogModifier<ModifiedContent<Text, PrimitiveButtonStyleContainerModifier<PlatformItemListButtonStyle>>, Text>>
+ModifiedContent<Text, AlertModifier<ModifiedContent<Button<Text>, ActionsModifier>, Text>>
+ModifiedContent<Text, SheetPresentationModifier<Item, Text, NullSheetAnchor<Key>>>
+ModifiedContent<Text, _OverlayModifier<Text>>
+done

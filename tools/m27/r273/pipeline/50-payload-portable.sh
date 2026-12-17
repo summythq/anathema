@@ -13,7 +13,13 @@ if [ ! -s "$WORK/credentials/shd.b64" ] || [ "$(cat "$WORK/credentials/user" 2>/
 	python3 "$P/gen_credentials.py" "$WORK/credentials" --user "$M27_USER" >&2
 fi
 rm -rf "${D:?}/creds"; mkdir -p "$D/creds"
-cp "$WORK/credentials/user" "$WORK/credentials/shd.b64" "$WORK/credentials/kcpassword" "$D/creds/"
+cp "$WORK/credentials/user" "$WORK/credentials/shd.b64" "$D/creds/"
+# autologin is for test builds only (M27_AUTOLOGIN=1): only then does the payload carry kcpassword (the password XORed
+# with a fixed key, so as good as the password) and the marker that guest/apply.sh reads
+if [ "$M27_AUTOLOGIN" = 1 ]; then
+	cp "$WORK/credentials/kcpassword" "$D/creds/"; : > "$D/creds/autologin"
+	log "payload: AUTOLOGIN build (test only, the login window is skipped)"
+fi
 log "payload: dyld caches"
 [ -f "$D/cache/.done" ] || { rm -rf "${D:?}/cache"; python3 "$P/gen_cache.py" "$D/cache" "$SRC_ROOT/System/Volumes/Preboot/Cryptexes/Rosetta" >&2; : > "$D/cache/.done"; }
 rm -rf "${D:?}/bin"  # no Tahoe stand-ins any more: every binary comes from m27aot (../NO_TAHOE.md)

@@ -35,7 +35,7 @@ body:
     id: macos-build
     attributes:
       label: macOS build
-      placeholder: 27.3 26C5056a
+      placeholder: 27.3 26C62
     validations:
       required: true
   - type: input

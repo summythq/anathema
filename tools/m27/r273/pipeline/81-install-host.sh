@@ -5,6 +5,7 @@
 # (INSTALL=host). Space: the tree is ~28 GB and the container ~28 GB (btrfs with zstd: ~41 GB together on disk). With
 # less room put the tree in RAM: TREE=/dev/shm/tree273 (tmpfs, needs a 32 GB /dev/shm). The tree is deleted after mkfs
 # unless KEEP_TREE=1.
+# M27_AUTOLOGIN=1 (default 0) passes --autologin to m27-apply: test builds only, the payload (step 50) needs it too.
 #   inputs : $DEBDIR/$NAME.inst.img (main tar at MiB 1), $DEBDIR/$NAME.{overlay,signed}.tar, $WORK/payload (50-payload)
 #   outputs: $WORK/tree273 (+ .meta.json), $DEBDIR/$NAME.container.img (sparse raw APFS container), $WORK/target_uuid
 # The GPT wrap and the qcow2 conversion are step 82.
@@ -22,8 +23,11 @@ log "untar main (${MAIN_MB:-all} MiB), overlay, signed"
 # m27-untar stops at the tar end marker, so dd may get SIGPIPE (141) with pipefail: only the untar status counts
 dd if="$DEBDIR/$NAME.inst.img" bs=1M skip=1 ${MAIN_MB:+count="$MAIN_MB"} status=none | "$AM" m27-untar - --out "$TREE" --meta "$META" || [ "${PIPESTATUS[0]}:${PIPESTATUS[1]}" = 141:0 ]
 for t in overlay signed; do "$AM" m27-untar "$DEBDIR/$NAME.$t.tar" --out "$TREE" --meta "$META"; done
-log "apply (replaces guest/apply.sh)"
-"$AM" m27-apply "$TREE" --payload "$WORK/payload" --meta "$META" ${DONOR_DSLOCAL:+--donor-dslocal "$DONOR_DSLOCAL"}
+# Anathema.app and its updater (45-companion.sh); absent when the app was not built
+[ ! -f "$DEBDIR/$NAME.companion.tar" ] || "$AM" m27-untar "$DEBDIR/$NAME.companion.tar" --out "$TREE" --meta "$META"
+AUTOLOGIN=; [ "$M27_AUTOLOGIN" = 1 ] && AUTOLOGIN=1
+if [ -n "$AUTOLOGIN" ]; then log "apply (replaces guest/apply.sh), AUTOLOGIN on: test build"; else log "apply (replaces guest/apply.sh), autologin off: the login window"; fi
+"$AM" m27-apply "$TREE" --payload "$WORK/payload" --meta "$META" ${AUTOLOGIN:+--autologin} ${DONOR_DSLOCAL:+--donor-dslocal "$DONOR_DSLOCAL"}
 UUID=$(python3 -c 'import uuid; print(str(uuid.uuid4()).upper())')
 log "mkfs: volume UUID $UUID"
 "$AM" apfs-mkfs "$DEBDIR/$NAME.container.img" --name M27 --uuid "$UUID" --from-dir "$TREE" --meta "$META"

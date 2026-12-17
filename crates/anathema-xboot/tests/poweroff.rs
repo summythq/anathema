@@ -91,7 +91,7 @@ fn halt_all_cpus_takes_its_reboot_flag_in_edi() {
     let pa = va - KBASE;
     let s = info.segs.iter().find(|s| s.pa <= pa && pa < s.pa + s.fsize).expect("in a segment");
     let code = &k[(s.off + pa - s.pa) as usize..][..32];
-    // 27.2 (26B131) and 27.3 (26C5056a): push rbp; mov rbp,rsp; push rbx; push rax; xor ebx,ebx; test edi,edi; setne bl
+    // 27.2 (26B131) and 27.3 (26C60): push rbp; mov rbp,rsp; push rbx; push rax; xor ebx,ebx; test edi,edi; setne bl
     let at = code.windows(5).position(|w| w == [0x85, 0xff, 0x0f, 0x95, 0xc3]).expect("test edi,edi; setne bl");
     // in the prologue, before anything could change edi (the hook's jmp replaces the first 5 bytes)
     assert!(at <= 8, "test edi at +{at}: {:02x?}", &code[..at]);

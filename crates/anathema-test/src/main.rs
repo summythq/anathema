@@ -75,8 +75,12 @@ fn run() -> Result<bool> {
         return Ok(true);
     }
     if cli.hwinfo {
+        let previous = cli.boot_report.as_deref().map(hwinfo::previous_boot).transpose()?;
         let info = hwinfo::collect();
         print!("{}", hwinfo::render_hardware_report(&info));
+        if let Some(summary) = previous {
+            print!("\n{summary}");
+        }
         return Ok(true);
     }
     if let Some(sub) = cli.snapshot_cmd {

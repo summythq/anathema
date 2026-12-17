@@ -1,7 +1,8 @@
 #!/bin/sh
 # m27-installer-agent.sh: LaunchDaemon helper (m27.installer). Root, runs at boot.
 # Does nothing unless /usr/local/m27/installer-mode exists (the stick has it, the installed system does not).
-# Waits for the autologin console user + Finder/Dock, then starts the M27 Installer app in that user's GUI session.
+# Waits for a console user + Finder/Dock, then starts the M27 Installer app in that user's GUI session. The user is
+# logged in by autologin on a test stick (built with M27_AUTOLOGIN=1), otherwise somebody types the password at the login window.
 LOG=/var/log/m27-install.log
 MARK=/usr/local/m27/installer-mode
 APP=/usr/local/m27/M27Installer.app/Contents/MacOS/M27Installer

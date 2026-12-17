@@ -58,6 +58,9 @@ const VA_INT: &[(&str, usize)] = &[
     ("MGIsDeviceOneOfType", 1),
     // private (libsandbox): sandbox_check(pid, operation, filter type, filter argument...)
     ("sandbox_check", 3),
+    // same shape (reference or unique id instead of the pid; by_uniqueid has one more fixed argument)
+    ("sandbox_check_by_reference", 3),
+    ("sandbox_check_by_uniqueid", 4),
 ];
 
 const RECT: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -158,6 +161,15 @@ const CSIGS: &[(&str, &str)] = &[
     ("TCCAccessResetForBundleIdWithAuditToken", "C^v^vK"),
     ("TCCCreateDesignatedRequirementIdentityFromAuditTokenForService", "^vK^v^v^v"),
     ("tcc_credential_create_for_process_with_audit_token", "^vK"),
+    // from the bundle branch (aiyan's 9d77d5b3, 80723061, 3617d1d1), names main had no entry for; where both had one,
+    // main's is kept (main #119 checked the token position in both caches).
+    // SkyLight (WindowManager, ControlCenter): the transaction setters take their matrix or rect by value, a memory-class
+    // copy on the x86_64 stack but a pointer (CGAffineTransform, CATransform3D) or d0..d3 (CGRect) on arm64.
+    ("SLSTransactionSetWindowTransform", "v^viiiA"), ("SLSTransactionSetSpaceTransform", "v^vqiA"),
+    ("SLSTransactionSetWindowTransform3D", "v^viT"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^viiR"),
+    // found by find_byvalue.py: x0/x1 point at the two tokens on arm64; launchd calls the proc_* pair
+    ("proc_signal_delegate", "iKKi"), ("proc_terminate_delegate", "iKK^v"), ("CAColorMatrixConcat", "MMM"),
+    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "C^v^vK"), ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
@@ -262,6 +274,7 @@ fn base(name: &str) -> &str {
     n.split('$').next().unwrap_or(n)
 }
 
+#[derive(Debug)]
 pub enum Kind {
     Generic,
     VaList(usize, &'static str),
@@ -287,6 +300,12 @@ pub enum Kind {
     /// returns a C++ class by value: arm passes the result address in x8, x86 as a hidden first
     /// argument; shift x0..x6 up one and put x8 in x0
     SretX8,
+    /// C++ constructor or destructor: arm64 ones return `this` (itanium::returns_this)
+    ReturnsThis,
+    /// C++ function with `std::string` arguments or a `const std::string &` result (itanium::string_args): the arm
+    /// caller's strings have libc++'s alternate layout, the x86_64 callee's the standard one. The flag: a
+    /// constructor, which also returns `this`
+    CxxStr(crate::itanium::StrSig, bool),
     /// A Swift call with packed arm64 stack arguments: (x86 slot, arm offset, size).
     SwiftPk(&'static [(u16, u16, u16)]),
     /// ___chkstk_darwin: on arm64 the size is in x9 (bytes) and the probe is
@@ -529,6 +548,57 @@ fn ret_ext(name: &str) -> Option<char> {
     db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1)
 }
 
+/// Functions that return a `const std::string &` but say so nowhere: only a template's name has its return type.
+/// CLConnectionMessage::name(): CoreLocationAgent reads byte 23 of the result for the long-string flag (the alternate
+/// layout's), KNOWN-ISSUES C3.
+const RETURNS_STRING_REF: &[&str] = &["__ZNK19CLConnectionMessage4nameEv"];
+
+/// The classes the imports of the binary being translated show (itanium::class_of): a function under one of them takes
+/// `this` in x0. A namespace function is mangled the same way, so a prefix nothing shows to be a class gets no string
+/// conversion.
+static CLASSES: std::sync::RwLock<std::collections::BTreeSet<String>> = std::sync::RwLock::new(std::collections::BTreeSet::new());
+
+/// Learn the classes from the import names (call before lifting: classify() depends on them).
+pub fn note_imports<'a>(names: impl IntoIterator<Item = &'a str>) {
+    let found: Vec<String> = names.into_iter().filter_map(crate::itanium::class_of).collect();
+    CLASSES.write().unwrap().extend(found);
+}
+
+/// The string arguments and result of C++ import `name`, if it has any the bridge has to convert.
+pub fn string_sig(name: &str) -> Option<crate::itanium::StrSig> {
+    let classes = CLASSES.read().unwrap();
+    let mut sig = crate::itanium::string_args(name, &|p| classes.contains(p)).unwrap_or_default();
+    sig.ret_ref |= RETURNS_STRING_REF.contains(&name);
+    (sig != Default::default()).then_some(sig)
+}
+
+/// The statements around the call to `t_{i}` that convert the strings: before it each argument becomes an
+/// x86_64-layout copy (sharing the characters), after it what the callee may have changed or taken goes back, and a
+/// returned reference becomes one to an alternate-layout view. A callee that was recompiled too (aot_is_entry) is arm
+/// code and gets the strings as they are.
+fn string_conv(sig: &crate::itanium::StrSig, i: usize) -> (String, String) {
+    use crate::itanium::StrArg;
+    let mut pre = format!("aot_xstr xs[{}] = {{{{{{0}}}}}}; int x86 = !aot_is_entry((u64)t_{i}); if (x86) {{ ", sig.args.len().max(1));
+    let mut post = String::new();
+    // a static member has every argument one register lower
+    let shift = match sig.args.first() {
+        Some(&(r, _)) if sig.maybe_static => {
+            let _ = write!(pre, "u32 st = aot_xstr_static(c, {r}); ");
+            " - st"
+        }
+        _ => "",
+    };
+    for (k, &(reg, how)) in sig.args.iter().enumerate() {
+        let _ = write!(pre, "aot_xstr_in(c, {reg}{shift}, &xs[{k}]); ");
+        let _ = write!(post, " aot_xstr_out(&xs[{k}], {});", (how != StrArg::ConstRef) as u8);
+    }
+    pre.push_str("} ");
+    if sig.ret_ref {
+        post.push_str(" if (x86 && !CEXC(c)) c->x[0] = aot_xstr_ret(c->x[0]);");
+    }
+    (pre, post)
+}
+
 /// libc++ functions that return std::string by value (the ones rt/aot_cxx.cpp defines)
 pub fn returns_string(name: &str) -> bool {
     const SB: &str = "IcNS_11char_traitsIcEENS_9allocatorIcEEE3strEv";
@@ -555,6 +625,12 @@ pub fn classify(name: &str) -> Kind {
     }
     if returns_string(name) {
         return Kind::SretX8;
+    }
+    if let Some(sig) = string_sig(name) {
+        return Kind::CxxStr(sig, crate::itanium::returns_this(name));
+    }
+    if crate::itanium::returns_this(name) {
+        return Kind::ReturnsThis;
     }
     if let Ok(i) = TAKES_VA_LIST.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::TakesVaList(TAKES_VA_LIST[i].1);
@@ -612,6 +688,62 @@ pub fn is_generic(name: &str) -> bool {
     !(n.starts_with("$s") || n.starts_with("$S") || n.starts_with("swift_")) && matches!(classify(name), Kind::Generic)
 }
 
+/// Whether a result address in x8 can belong to import `name` at all: plain C and C++, and none of the functions that are
+/// known to return nothing in memory (their callers leave a dead value in x8 now and then).
+pub fn may_sret(name: &str) -> bool {
+    let n = name.trim_start_matches('_');
+    (name.starts_with("__Z") || is_generic(name))
+        && !returns_string(name)
+        && !["_Zdl", "_Zda", "_Znw", "_Zna", "Zdl", "Zda", "Znw", "Zna", "objc_", "str", "mem", "cxa_"].iter().any(|p| n.starts_with(p))
+        && !matches!(name, "__tlv_bootstrap" | "__Unwind_Resume")
+}
+
+/// What a call site adds to the generic bridge (callsites.rs).
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Extra {
+    /// the result goes to the address in x8: x86_64 takes it as a hidden first argument
+    pub sret: bool,
+    /// this argument is a va_list: wrap the arm pointer as the overflow area of an x86 one
+    pub va_list: Option<u8>,
+}
+
+impl Extra {
+    /// The name of the bridge for import `i`.
+    pub fn bridge(&self, i: usize) -> String {
+        format!("B_{i}{}{}", if self.sret { "s" } else { "" }, self.va_list.map(|k| format!("v{k}")).unwrap_or_default())
+    }
+}
+
+/// The bridges for `hinted` calls. Both changes are for an x86_64 callee: a dylib that was recompiled too is entered through
+/// aot_enter, which hands x8 (as rax) and the plain va_list pointer on to arm code as they are.
+pub fn emit_hinted(hinted: &[(usize, String, Extra)]) -> String {
+    let mut c = String::new();
+    for (i, name, x) in hinted {
+        let _ = write!(
+            c,
+            "void {}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); ",
+            x.bridge(*i),
+            quote(&crate::x86names::x86_name(name))
+        );
+        if let Some(k) = x.va_list {
+            let _ = write!(c, "aot_va va = {{ 48, 304, (void *)c->x[{k}], 0 }}; if (!aot_is_entry((u64)t_{i})) c->x[{k}] = (u64)&va; ");
+        }
+        // a constructor or destructor still returns `this` on arm64 (Kind::ReturnsThis), sret hint or not
+        let this = crate::itanium::returns_this(name);
+        if this {
+            let _ = write!(c, "u64 self = c->x[0]; ");
+        }
+        // string arguments are converted before the result address moves into x0 (their registers are the arm ones)
+        let (pre, post) = string_sig(name).map(|s| string_conv(&s, *i)).unwrap_or_default();
+        c.push_str(&pre);
+        if x.sret {
+            let _ = write!(c, "if (!aot_is_entry((u64)t_{i})) {{ for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; }} ");
+        }
+        let _ = writeln!(c, "aot_call_generic(c, (u64)t_{i});{post}{} }}", if this { " if (!CEXC(c)) c->x[0] = self;" } else { "" });
+    }
+    c
+}
+
 fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
@@ -624,12 +756,7 @@ fn c_str(s: &str) -> String {
 /// The C text of the runtime signature table for indirect calls (aot_icall looks the callee up by
 /// its dladdr symbol name): every name `csig()` knows, sorted in strcmp byte order.
 fn icsig_table() -> String {
-    let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
-        if let Some(e) = csig(n) {
-            m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
-        }
-    }
+    let m = icsig_entries();
     let mut names = String::from("const char *const aot_icsig_names[] = {\n");
     let mut ccs = String::from("csig_cache aot_icsig_cc[] = {\n");
     for (n, e) in &m {
@@ -641,11 +768,22 @@ fn icsig_table() -> String {
     format!("{names}{ccs}const unsigned aot_nicsig = {};\n", m.len())
 }
 
+/// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source).
+pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
+    let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
+    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
+        if let Some(e) = csig(n) {
+            m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
+        }
+    }
+    m.into_iter().collect()
+}
+
 /// Emit (asm, c) for the given (index, symbol) imports.
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_tlv(cpu_t *c);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -717,6 +855,18 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
                 let _ = writeln!(
                     c,
                     "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; aot_call_generic(c, (u64)t_{i}); }}",
+                    quote(name)
+                );
+            }
+            Kind::CxxStr(sig, this) => {
+                let (pre, post) = string_conv(&sig, *i);
+                let (save, restore) = if this { ("u64 self = c->x[0]; ", " if (!CEXC(c)) c->x[0] = self;") } else { ("", "") };
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); {save}{pre}aot_call_generic(c, (u64)t_{i});{post}{restore} }}", quote(name));
+            }
+            Kind::ReturnsThis => {
+                let _ = writeln!(
+                    c,
+                    "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); u64 self = c->x[0]; aot_call_generic(c, (u64)t_{i}); if (!CEXC(c)) c->x[0] = self; }}",
                     quote(name)
                 );
             }
@@ -944,6 +1094,27 @@ mod sret_tests {
         assert!(!returns_string("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm"));
         assert!(matches!(classify("__ZNSt3__19to_stringEd"), Kind::SretX8));
     }
+    #[test]
+    fn not_cxa() {
+        // a function that got its own result address and throws before it writes it leaves x8 unread at the call to
+        // __cxa_allocate_exception (Finder, Music, TV); a private C function behind a local wrapper still counts
+        assert!(!may_sret("___cxa_allocate_exception"));
+        assert!(!may_sret("___cxa_throw"));
+        assert!(may_sret("_TSUTransformMakeFree"));
+    }
+    #[test]
+    fn hinted_constructor_keeps_this() {
+        // a constructor whose call site looks like it returns a struct in memory: x0 is `this` before the shift and is
+        // put back after the call, as the ReturnsThis bridge does
+        let ctor = "__ZNSt3__16localeC1Ev";
+        let c = emit_hinted(&[(0, ctor.into(), Extra { sret: true, va_list: None })]);
+        let (save, shift, call, restore) = ("u64 self = c->x[0];", "c->x[0] = c->x[8];", "aot_call_generic(c, (u64)t_0);", "if (!CEXC(c)) c->x[0] = self;");
+        let at = |s: &str| c.find(s).unwrap_or_else(|| panic!("no {s:?} in {c}"));
+        assert!(at(save) < at(shift) && at(shift) < at(call) && at(call) < at(restore), "{c}");
+        // other hinted calls are unchanged
+        let c = emit_hinted(&[(0, "_TSUTransformMakeFree".into(), Extra { sret: true, va_list: None })]);
+        assert!(!c.contains("self"), "{c}");
+    }
 }
 
 #[cfg(test)]
@@ -989,7 +1160,67 @@ mod va_tests {
         assert!(matches!(classify("_sandbox_check"), Kind::VaInt(3)));
         let Kind::CsigVa(enc, 3) = classify("_sandbox_check_by_audit_token") else { panic!("not a typed variadic") };
         assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
+        assert!(matches!(classify("_sandbox_check_by_reference"), Kind::VaInt(3)));
+        assert!(matches!(classify("_sandbox_check_by_uniqueid"), Kind::VaInt(4)));
+        for (n, pre) in [("TCCAccessCheckAuditToken", "C^v{audit_token_t=[8I]}^v"), ("TCCAccessPreflightWithAuditToken", "i^v{audit_token_t=[8I]}^v")] {
+            let sig = csig(n).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert_eq!(sig, pre, "{n}");
+        }
+        let k = "{audit_token_t=[8I]}";
+        for (n, sig) in [("SLSTransactionSetWindowTransform", "v^viii"), ("SLSTransactionSetSpaceTransform", "v^vqi"),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(sig), "{n}");
+        }
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
+    }
+}
+
+#[cfg(test)]
+mod bundle_csig_tests {
+    use super::*;
+    /// the entries taken over from the bundle branch resolve to typed calls with their by-value aggregates
+    #[test]
+    fn bundle_entries_resolve() {
+        let k = "{audit_token_t=[8I]}";
+        for (n, pre) in [("SLSTransactionSetWindowTransform", "v^viii{CGAffineTransform="), ("SLSTransactionSetSpaceTransform", "v^vqi{CGAffineTransform="),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi{CATransform3D="), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(pre), "{n}: {:?}", csig(n));
+        }
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
+        assert_eq!(csig("CPCopyBundleIdentifierAndTeamFromAuditToken").unwrap(), format!("C^v^v{k}"));
+        assert_eq!(csig("TCCCreateIndirectObjectIdentityFromAuditToken").unwrap(), format!("^v{k}"));
+        // main's entries win where both branches had one: the token first for the sandbox checks
+        assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::*;
+    #[test]
+    fn converts_around_the_call() {
+        note_imports(["__ZN8SaClientD1Ev"]);
+        let set = "__ZN8SaClient10setHandlerERKNSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEi";
+        let ctor = "__ZN8SaClientC1ENSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE";
+        let dec = "__ZNK8SaClient8decorateERNSt3__112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE";
+        let name = "__ZNK19CLConnectionMessage4nameEv";
+        assert!(matches!(classify(ctor), Kind::CxxStr(_, true)));
+        assert!(!is_generic(set) && !is_generic(name));
+        let c = emit(&[(0, set.into()), (1, ctor.into()), (2, dec.into()), (3, name.into())]).1;
+        let x86 = |i: usize| format!("aot_xstr xs[1] = {{{{{{0}}}}}}; int x86 = !aot_is_entry((u64)t_{i}); if (x86) {{ ");
+        assert!(c.contains(&format!("{}u32 st = aot_xstr_static(c, 1); aot_xstr_in(c, 1 - st, &xs[0]); }} aot_call_generic(c, (u64)t_0); aot_xstr_out(&xs[0], 0); }}", x86(0))), "{c}");
+        assert!(c.contains(&format!("u64 self = c->x[0]; {}aot_xstr_in(c, 1, &xs[0]); }} aot_call_generic(c, (u64)t_1); aot_xstr_out(&xs[0], 1); if (!CEXC(c)) c->x[0] = self; }}", x86(1))), "{c}");
+        assert!(c.contains("aot_call_generic(c, (u64)t_2); aot_xstr_out(&xs[0], 1); }"), "{c}");
+        assert!(c.contains(&format!("{}}} aot_call_generic(c, (u64)t_3); if (x86 && !CEXC(c)) c->x[0] = aot_xstr_ret(c->x[0]); }}", x86(3))), "{c}");
+        // a call site that also passes a result address: the strings first, in their arm registers
+        let h = emit_hinted(&[(0, set.into(), Extra { sret: true, va_list: None })]);
+        assert!(h.contains("aot_xstr_in(c, 1 - st, &xs[0]); } if (!aot_is_entry((u64)t_0))"), "{h}");
+        assert!(h.contains("aot_call_generic(c, (u64)t_0); aot_xstr_out(&xs[0], 0); }"), "{h}");
     }
 }

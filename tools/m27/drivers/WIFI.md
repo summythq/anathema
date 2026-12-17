@@ -132,7 +132,7 @@ dongle does not avoid the transport work.
 - Stick: `M27_NET=1 M27_WIFI=native` (or `intel`; `1` still means `intel`) on `70-stick.sh` (Mac) or
   `70-stick-portable.sh` (Linux, with `M27_KEXT_LINUX=1` to build the kexts there). Both download the pinned firmware and Intel's licence with
   `wifi/fetch_firmware.py` unless `IWL_FW` names a file, and put the licence next to the stick.
-- `tools/qemu/ax200` builds QEMU with an emulated AX200 for testing without a card.
+- An emulated AX200 for testing without a card is a patch for QEMU, kept outside this repository because it is GPL: see [docs/qemu-patches.md](../../../docs/qemu-patches.md).
 
 ## 8. Hardware to test on
 

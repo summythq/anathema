@@ -21,6 +21,19 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+fn hwinfo_boot_report_is_input_only() {
+    let plain = parse_args(&["hwinfo".into()]).unwrap();
+    assert!(plain.hwinfo && plain.boot_report.is_none());
+    let cli = parse_args(&["hwinfo".into(), "--boot-report".into(), "saved report.txt".into()]).unwrap();
+    assert!(cli.hwinfo);
+    assert_eq!(cli.boot_report, Some(PathBuf::from("saved report.txt")));
+    assert_eq!(cli.report_path, None);
+    assert!(parse_args(&["hwinfo".into(), "--boot-report".into()]).is_err());
+    assert!(parse_args(&["hwinfo".into(), "--report".into(), "out.txt".into()]).is_err());
+    assert!(parse_args(&["--boot-report".into(), "report.txt".into()]).is_err());
+}
+
+#[test]
 fn parses_cli_flags() {
     let args: Vec<String> = [
         "--disk",

@@ -4,7 +4,7 @@ import struct
 import tempfile
 import unittest
 
-from bootlog_tools import TOOLS, check, machox
+from bootlog_tools import M27_BUILD, TOOLS, check, machox
 
 
 def header(cpu):
@@ -18,7 +18,7 @@ class BootlogTools(unittest.TestCase):
         self.root = Path(tmp.name)
         self.version = self.root / "System/Library/CoreServices/SystemVersion.plist"
         self.version.parent.mkdir(parents=True)
-        self.version.write_bytes(plistlib.dumps({"ProductBuildVersion": "26C5056a"}))
+        self.version.write_bytes(plistlib.dumps({"ProductBuildVersion": M27_BUILD}))
         for rel in TOOLS:
             path = self.root / rel
             path.parent.mkdir(exist_ok=True, parents=True)
@@ -40,7 +40,7 @@ class BootlogTools(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             check(self.root)
         self.version.write_bytes(plistlib.dumps({"ProductBuildVersion": "other"}))
-        with self.assertRaisesRegex(ValueError, "26C5056a"):
+        with self.assertRaisesRegex(ValueError, M27_BUILD):
             check(self.root)
 
 

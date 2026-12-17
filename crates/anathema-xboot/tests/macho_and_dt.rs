@@ -239,18 +239,20 @@ fn parse_dt_node(buf: &[u8], off: &mut usize) -> ParsedDtNode {
 }
 
 #[test]
-fn sleep_disabled_is_one_more_root_child() {
-    let mut dt = build_device_tree(&[0u8; 64], &[0u8; 16], &[], None, 100_000_000, &[]);
+fn sleep_disabled_is_in_the_defaults_node_the_kernel_finds() {
+    let extra = [node(&[("name", b"after\0")], &[])];
+    let mut dt = build_device_tree(&[0u8; 64], &[0u8; 16], &[], None, 100_000_000, &extra);
     let before = parse_dt_node(&dt, &mut 0).children.len();
     anathema_xboot::dt::add_sleep_disabled(&mut dt);
     let mut off = 0;
     let root = parse_dt_node(&dt, &mut off);
     assert_eq!(off, dt.len());
-    assert_eq!(root.children.len(), before + 1);
-    // PE_get_default copies only a value that fits sizeof(gSleepDisabledFlag) = 4 bytes
-    let d = root.children.last().unwrap();
-    assert_eq!(d.props[0], ("name".into(), b"defaults\0".to_vec()));
+    assert_eq!(root.children.len(), before);
+    // SecureDTLookupEntry takes the first child of the name; PE_get_default copies only a value that fits
+    // sizeof(gSleepDisabledFlag) = 4 bytes
+    let d = root.children.iter().find(|c| c.props[0] == ("name".into(), b"defaults\0".to_vec())).unwrap();
     assert_eq!(d.props[1], ("sleep-disabled".into(), 1u32.to_le_bytes().to_vec()));
+    assert_eq!(root.children.last().unwrap().props[0].1, b"after\0");
 }
 
 #[test]

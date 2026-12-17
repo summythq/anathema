@@ -18,6 +18,7 @@
   <a href="docs/hardware.md"><b>Hardware</b></a> ·
   <a href="FAQ.md"><b>FAQ</b></a> ·
   <a href="PROGRESS.md"><b>Progress</b></a> ·
+  <a href="docs/product-plan.md"><b>Roadmap</b></a> ·
   <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
   <a href="https://github.com/riftaway7-code/anathema-ideas"><b>Ideas</b></a>
 </p>
@@ -26,7 +27,7 @@
  
 # Anathema
 
-Anathema is a research project targeting **macOS 27.3 (26C5056a) on x86_64 PCs**. Its own UEFI loader starts Apple's Intel kernel directly, without OpenCore. The build tools reuse 27.3's Intel code and recompile selected arm64e programs to x86_64 ahead of time.
+Anathema is a research project targeting **macOS 27.3 (26C62) on x86_64 PCs**. Its own UEFI loader starts Apple's Intel kernel directly, without OpenCore. The build tools reuse 27.3's Intel code and recompile selected arm64e programs to x86_64 ahead of time.
 
 Project founder riftaway7-code continues to lead development under the [summythq organization](https://github.com/summythq/anathema).
 
@@ -37,13 +38,13 @@ Project founder riftaway7-code continues to lead development under the [summythq
 </p>
 
 > [!WARNING]
-> **Experimental, unaudited software.** The loader relaxes signature, entitlement and sandbox checks. The installer can erase disks. Use disposable test media and keep sensitive data off the test machine. See [security limitations](ARCHITECTURE.md#security-limitations).
+> **Experimental, unaudited software.** Use disposable test accounts and passwords only. Rebuild older sticks to get the [keyboard privacy fix](ARCHITECTURE.md#security-limitations). Signature, entitlement and sandbox checks remain relaxed. The installer can erase disks.
 
 ## Where it stands
 
-[PROGRESS.md](PROGRESS.md#where-it-stands) tracks boot results by machine and image. The QEMU desktop and Dell OptiPlex 9020 reports used different builds. The Dell report covers password login, USB input and the installer agreement on an older image. A completed installation of the current 27-only build on a PC remains unverified.
+A [four-CPU QEMU test](PROGRESS.md#reading-the-results) reached Finder, Dock and the menu bar clock on 26C62 using only macOS 27 inputs. The Dell OptiPlex 9020 reached password login and the installer agreement on an older image. A complete install and reboot of 26C62 on a PC remain unverified.
 
-See [hardware reports](docs/hardware.md) for device details and the [tester guide](docs/install.md) for the difference between the loader, a QEMU disk and a USB installer.
+Start with the [tester guide](docs/install.md) and [hardware reports](docs/hardware.md). The [product roadmap](docs/product-plan.md) tracks installer and update work. The [branch guide](ARCHITECTURE.md#work-on-other-branches) covers work outside `main`.
 
 ## How it works
 

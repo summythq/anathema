@@ -232,9 +232,13 @@ pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
         .iter()
         .map(|(loc, ports)| {
             let name = format!("xhci@{:x},{:x},{:x}\0", loc >> 16, loc >> 8 & 0xff, loc & 0xff);
+            // a port's place in the location ID of what is plugged in: four bits, and macOS takes the port number unless
+            // usb-port-location names another. Without it AppleUSBXHCIPCI cannot start a port above 15.
+            let mut spare = (1..=15u32).filter(|n| ports.iter().all(|p| p.port as u32 != *n));
             let ports: Vec<Vec<u8>> = ports
                 .iter()
                 .map(|p| {
+                    let place = if p.port > 15 { spare.next().map(|n| n.to_le_bytes()) } else { None };
                     let pname = format!("port@{}\0", p.port);
                     let num = (p.port as u32).to_le_bytes();
                     let conn = p.connector.map(|c| (c as u32).to_le_bytes());
@@ -244,6 +248,9 @@ pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
                         v
                     });
                     let mut props: Vec<(&str, &[u8])> = alloc::vec![("name", pname.as_bytes()), ("usb-port-number", &num)];
+                    if let Some(l) = place.as_ref() {
+                        props.push(("usb-port-location", l));
+                    }
                     if let Some(c) = conn.as_ref() {
                         props.push(("UsbConnector", c));
                     }
@@ -259,11 +266,48 @@ pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
     node(&[("name", b"anathema-usb\0")], &kids)
 }
 
-/// Adds `/defaults/sleep-disabled = 1` (u32) to a tree from `build_device_tree`: one more child of the root, appended
-/// after the others. IOPMrootDomain reads it with PE_get_default at boot complete and then refuses idle and demand
-/// sleep (kPMConfigPreventSystemSleep). The kernel's `test_sleep_in_vm` boot argument undoes it.
+/// Sets `/defaults/sleep-disabled = 1` (u32) in a tree from `build_device_tree`, 40 bytes more. IOPMrootDomain reads it
+/// with PE_get_default at boot complete and then refuses idle and demand sleep (kPMConfigPreventSystemSleep). The
+/// kernel's `test_sleep_in_vm` boot argument undoes it. The property goes into the `defaults` node that is there: the
+/// kernel looks only at the first one, so in a second node (as this did it at first) it had no effect.
 pub fn add_sleep_disabled(dt: &mut Vec<u8>) {
+    let mut at = end_of_props(dt, 0);
+    for _ in 0..word(dt, 4) {
+        let props = end_of_props(dt, at);
+        if dt[at + 8..props].windows(9).any(|w| w == b"defaults\0") {
+            let count = word(dt, at) as u32 + 1;
+            let property = node(&[("sleep-disabled", &1u32.to_le_bytes())], &[]).split_off(8);
+            dt[at..at + 4].copy_from_slice(&count.to_le_bytes());
+            dt.splice(props..props, property);
+            return;
+        }
+        at = end_of_node(dt, at);
+    }
+}
+
+fn word(dt: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(dt[at..at + 4].try_into().unwrap()) as usize
+}
+
+// behind the properties of the node at `at`: each is a 32-byte name, a length and the value padded to 4 bytes
+fn end_of_props(dt: &[u8], at: usize) -> usize {
+    (0..word(dt, at)).fold(at + 8, |p, _| p + 36 + word(dt, p + 32).next_multiple_of(4))
+}
+
+fn end_of_node(dt: &[u8], at: usize) -> usize {
+    (0..word(dt, at + 4)).fold(end_of_props(dt, at), |p, _| end_of_node(dt, p))
+}
+
+/// Takes the last child of the root off again; `at` is where it begins.
+pub fn drop_last_child(dt: &mut Vec<u8>, at: usize) {
+    let children = word(dt, 4) as u32 - 1;
+    dt[4..8].copy_from_slice(&children.to_le_bytes());
+    dt.truncate(at);
+}
+
+/// Appends a child to the root of a tree from `build_device_tree`.
+pub fn add_child(dt: &mut Vec<u8>, child: Vec<u8>) {
     let children = u32::from_le_bytes(dt[4..8].try_into().unwrap()) + 1;
     dt[4..8].copy_from_slice(&children.to_le_bytes());
-    dt.extend(node(&[("name", b"defaults\0"), ("sleep-disabled", &1u32.to_le_bytes())], &[]));
+    dt.extend(child);
 }

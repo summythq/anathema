@@ -145,6 +145,11 @@ fn get64(img: &[u8], at: u64, what: &str) -> Result<u64> {
     Ok(u64::from_le_bytes(img.get(at..at + 8).ok_or_else(|| anyhow!("{what} at {at:#x} is outside the image"))?.try_into().unwrap()))
 }
 
+fn get32(img: &[u8], at: u64, what: &str) -> Result<u32> {
+    let at = at as usize;
+    Ok(u32::from_le_bytes(img.get(at..at + 4).ok_or_else(|| anyhow!("{what} at {at:#x} is outside the image"))?.try_into().unwrap()))
+}
+
 pub fn link(cfg: &Config) -> Result<Output> {
     let kdata = std::fs::read(&cfg.kernel).with_context(|| format!("reading {}", cfg.kernel.display()))?;
     let kslice = x86_64_slice(&kdata).ok_or_else(|| anyhow!("{} has no x86_64 kernel", cfg.kernel.display()))?;
@@ -382,6 +387,20 @@ pub fn link(cfg: &Config) -> Result<Output> {
         for sc in x.m.sects.iter().filter(|sc| sc.seg != "__LINKEDIT") {
             let addr = sc.addr.checked_add(load).ok_or_else(|| anyhow!("{}: section address overflows", e.bid))?;
             put64(&mut x.img, sc.lc as u64 + 32, addr, "section header")?;
+        }
+        // the symbol table lived in the __LINKEDIT just dropped. XNU's panic backtrace (panic_print_macho_symbol_name)
+        // still follows LC_SYMTAB from this header to linkedit.vmaddr + stroff - fileoff, i.e. past the image, and
+        // faulted in its %s: every panic with a kext frame nested until the machine reset. Empty, it prints
+        // "<kext> + <offset>" instead.
+        let ncmds = u32::from_le_bytes(x.m.data[16..20].try_into().unwrap());
+        let mut off = 32u64;
+        for _ in 0..ncmds {
+            let (c, s) = (get32(&x.img, off, "load command")?, get32(&x.img, off + 4, "load command")?);
+            if c == 2 {
+                put64(&mut x.img, off + 8, 0, "LC_SYMTAB")?;
+                put64(&mut x.img, off + 16, 0, "LC_SYMTAB")?;
+            }
+            off += s as u64;
         }
         let flags = x.img.get_mut(24..28).ok_or_else(|| anyhow!("{}: header outside the image", e.bid))?;
         let fl = u32::from_le_bytes(flags[..].try_into().unwrap()) | MH_DYLIB_IN_CACHE;

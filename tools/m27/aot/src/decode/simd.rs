@@ -150,6 +150,148 @@ fn movi_imm(op: u32, cmode: u32, imm8: u32) -> Option<(u64, bool)> {
 }
 
 pub fn simd(w: u32) -> Insn {
+    match direct(w) {
+        Insn::Unsup(_) if interpreted(w) => Insn::VInterp { word: w },
+        i => i,
+    }
+}
+
+/// The encodings rt/aot_rt.c vsimd runs: Advanced SIMD and scalar forms without a direct lowering. Exactly the allocated
+/// ones (tests/neon_sweep.py compares with LLVM's decoder), so that an unallocated word stays a reported trap. Not here:
+/// BF16, SM3/SM4, FJCVTZS, FRINT32/64 on a scalar.
+fn interpreted(w: u32) -> bool {
+    let (q, u, scalar) = (bits(w, 30, 30), bits(w, 29, 29), bits(w, 28, 28) == 1);
+    let (size, opc5, misc) = (bits(w, 23, 22), bits(w, 15, 11), bits(w, 16, 12));
+    let (a, sz) = (size >> 1, size & 1);
+    // .1D is reserved, a scalar D register is not
+    let lanes_ok = |es: u32| es < 3 || q == 1 || scalar;
+    let hs = size == 1 || size == 2;
+    // scalar half precision: one, two and three sources
+    if w & 0xff20_0000 == 0x1e20_0000 && size == 3 {
+        let op = bits(w, 20, 15);
+        return (bits(w, 14, 10) == 0b10000 && matches!(op, 1..=3 | 8..=12 | 14 | 15)) || (bits(w, 11, 10) == 2 && bits(w, 15, 12) <= 8);
+    }
+    if w & 0xff00_0000 == 0x1f00_0000 {
+        return size == 3;
+    }
+    // SHA512H, SHA512H2, SHA512SU1, SHA512SU0
+    if matches!(w & 0xffe0_fc00, 0xce60_8000 | 0xce60_8400 | 0xce60_8800) || w & 0xffff_fc00 == 0xcec0_8000 {
+        return true;
+    }
+    // bit 31 clear, and a scalar form has bit 30 set
+    if w >> 31 != 0 || (scalar && q == 0) {
+        return false;
+    }
+    // by element
+    if w & 0x0f00_0400 == 0x0f00_0000 {
+        let op = bits(w, 15, 12);
+        let l = bits(w, 21, 21);
+        return match (op, u) {
+            (1 | 5 | 9, 0) | (9, 1) => size == 0 || size == 2 || (size == 3 && l == 0 && lanes_ok(3)),
+            // SQDMLAL, SQDMLSL, SQDMULL, SQDMULH, SQRDMULH; SQRDMLAH, SQRDMLSH
+            (3 | 7 | 11 | 12 | 13, 0) | (13 | 15, 1) => hs,
+            // FCMLA: a complex element is two lanes
+            (1 | 3 | 5 | 7, 1) => !scalar && ((size == 1 && (bits(w, 11, 11) == 0 || q == 1)) || (size == 2 && l == 0 && q == 1)),
+            // FMLAL, FMLSL and their upper halves
+            (0 | 4, 0) | (8 | 12, 1) => !scalar && size == 2,
+            // SUDOT, USDOT
+            (15, 0) => !scalar && (size == 0 || size == 2),
+            _ => false,
+        };
+    }
+    // shift by immediate
+    if w & 0x0f80_0400 == 0x0f00_0400 {
+        let immh = bits(w, 22, 19);
+        if immh == 0 {
+            return false;
+        }
+        let es = 31 - immh.leading_zeros();
+        return match (opc5, u) {
+            // SRI, SLI
+            (0x08 | 0x0a, 1) => if scalar { es == 3 } else { lanes_ok(es) },
+            // SQSHRUN, SQRSHRUN, [SU]QSHRN, [SU]QRSHRN
+            (0x10 | 0x11, 1) | (0x12 | 0x13, _) => es < 3,
+            // SQSHLU, [SU]QSHL
+            (0x0c, 1) | (0x0e, _) => lanes_ok(es),
+            // [SU]CVTF, FCVTZ[SU]
+            (0x1c | 0x1f, _) => es > 0 && lanes_ok(es),
+            _ => false,
+        };
+    }
+    // three same, half precision
+    if w & 0x0f60_c400 == 0x0e40_0400 {
+        return match (bits(w, 13, 11), u, a) {
+            (3, 0, 0) | (4, 0, 0) | (7, 0, _) | (4 | 5, 1, _) | (2, 1, 1) => true,
+            (0 | 6, _, _) | (1 | 2, 0, _) | (2 | 3 | 7, 1, 0) => !scalar,
+            _ => false,
+        };
+    }
+    // three same, extra
+    if w & 0x0f20_8400 == 0x0e00_8400 {
+        return match (bits(w, 14, 11), u) {
+            (0 | 1, 1) => hs,
+            (3, 0) | (5, 0) => !scalar && size == 2 && (opc5 & 15 == 3 || q == 1),
+            (4, _) => !scalar && size == 2 && q == 1,
+            (8..=12 | 14, 1) => !scalar && size > 0 && lanes_ok(size),
+            _ => false,
+        };
+    }
+    // three same
+    if w & 0x0f20_0400 == 0x0e20_0400 {
+        return match (opc5, u) {
+            (0x01 | 0x05 | 0x09 | 0x0b, _) => lanes_ok(size),
+            (0x0a, _) => if scalar { size == 3 } else { lanes_ok(size) },
+            (0x13, 1) => !scalar && size == 0,
+            (0x16, _) => hs,
+            (0x1b, 0) if a == 0 => lanes_ok(2 + sz),
+            (0x1d, 1) => lanes_ok(2 + sz),
+            // FMAXNMP, FMINNMP, FMAXP, FMINP
+            (0x18 | 0x1e, 1) => !scalar && lanes_ok(2 + sz),
+            // FMLAL, FMLSL and their upper halves
+            (0x1d, 0) | (0x19, 1) => !scalar && sz == 0,
+            _ => false,
+        };
+    }
+    // three different: SQDMLAL, SQDMLSL, SQDMULL
+    if w & 0x0f20_0c00 == 0x0e20_0000 {
+        return u == 0 && hs && matches!(bits(w, 15, 12), 9 | 11 | 13);
+    }
+    // across lanes; scalar pairwise
+    if w & 0x0f3e_0c00 == 0x0e30_0800 {
+        return match (misc, a) {
+            (0x0c | 0x0f, _) | (0x0d, 0) if scalar => u == 1 || sz == 0,
+            (0x0c | 0x0f, _) => sz == 0 && (u == 0 || q == 1),
+            _ => false,
+        };
+    }
+    // two registers, half precision
+    if w & 0x0f7e_0c00 == 0x0e78_0800 {
+        return match (misc, u, a) {
+            (0x0c | 0x0d, _, 1) | (0x0e, 0, 1) | (0x1a | 0x1b, _, _) | (0x1c, _, 0) | (0x1d, _, _) => true,
+            (0x1f, 0, 1) => scalar,
+            (0x0f, _, 1) | (0x18, 0, _) | (0x18, 1, 0) | (0x19, _, _) | (0x1f, 1, 1) => !scalar,
+            _ => false,
+        };
+    }
+    // two registers
+    if w & 0x0f3e_0c00 == 0x0e20_0800 {
+        return match (misc, u, a) {
+            (0x03 | 0x07, _, _) => lanes_ok(size),
+            (0x05, 1, _) => !scalar && size == 1,
+            (0x08 | 0x09 | 0x0b, _, _) | (0x0a, 0, _) => scalar && size == 3,
+            (0x12, 1, _) | (0x14, _, _) => scalar && size < 3,
+            (0x16, 1, 0) => sz == 1,
+            (0x1a | 0x1b, _, _) | (0x1c, _, 0) => lanes_ok(2 + sz),
+            (0x1c, _, 1) => !scalar && sz == 0,
+            (0x1e | 0x1f, _, 0) => !scalar && lanes_ok(2 + sz),
+            (0x1f, 0, 1) => scalar,
+            _ => false,
+        };
+    }
+    false
+}
+
+fn direct(w: u32) -> Insn {
     let rd = bits(w, 4, 0) as u8;
     let rn = bits(w, 9, 5) as u8;
     let rm = bits(w, 20, 16) as u8;
@@ -190,8 +332,8 @@ pub fn simd(w: u32) -> Insn {
         let ftype = bits(w, 23, 22);
         let sf = w >> 31 != 0;
         let scale = bits(w, 15, 10);
-        if ftype >= 2 {
-            return Insn::Unsup("fp-fixed-h");
+        if ftype == 2 {
+            return Insn::Unsup("fp-fixed");
         }
         if !sf && scale < 32 {
             return Insn::Unsup("fp-fixed");
@@ -216,8 +358,8 @@ pub fn simd(w: u32) -> Insn {
                 // FMOV Wd/Xd, Hn and FMOV Hd, Wn/Xn: the low 16 bits
                 return if opc == 6 { Insn::FmovToG { sf, ftype: 3, top: false, rd, rn } } else { Insn::FmovFromG { sf, ftype: 3, top: false, rd, rn } };
             }
-            if ftype == 2 && !(rmode == 1 && (opc == 6 || opc == 7)) || ftype == 3 {
-                return Insn::Unsup("fp-conv-h");
+            if ftype == 2 && !(rmode == 1 && (opc == 6 || opc == 7)) {
+                return Insn::Unsup("fp-conv");
             }
             return match (rmode, opc) {
                 (0, 2) => Insn::CvtIF { sf, ftype: ftype as u8, rd, rn, signed: true, fbits: 0 },
@@ -260,6 +402,9 @@ pub fn simd(w: u32) -> Insn {
             }
             if bits(w, 12, 10) == 0b100 && bits(w, 9, 5) == 0 {
                 return Insn::FmovI { ftype: 3, rd, imm: vfp_expand(bits(w, 20, 13), 3) };
+            }
+            if bits(w, 11, 10) == 1 {
+                return Insn::Fccmp { ftype: 3, rn, rm, cond: bits(w, 15, 12) as u8, nzcv: bits(w, 3, 0) as u8, e: bits(w, 4, 4) != 0 };
             }
             if bits(w, 11, 10) == 3 {
                 return Insn::Fcsel { ftype: 3, rd, rn, rm, cond: bits(w, 15, 12) as u8 };
@@ -447,6 +592,13 @@ pub fn simd(w: u32) -> Insn {
         let op = bits(w, 29, 29);
         let cmode = bits(w, 15, 12);
         let imm8 = (bits(w, 18, 16) << 5) | bits(w, 9, 5);
+        if bits(w, 11, 11) == 1 {
+            // o2: only FMOV (vector, immediate) to .4h/.8h
+            if cmode != 15 || op != 0 {
+                return Insn::Unsup("vec-modimm");
+            }
+            return Insn::Movi { q, rd, imm: vfp_expand(imm8, 3).wrapping_mul(0x0001_0001_0001_0001) };
+        }
         if cmode == 15 {
             // FMOV (vector, immediate): .2s/.4s (op=0) or .2d (op=1, Q=1)
             return match (op, q) {
@@ -605,7 +757,7 @@ pub fn simd(w: u32) -> Insn {
     if w & 0x9f000400 == 0x0f000400 {
         // shifts by immediate: SHL, right shifts, narrowing and widening
         let immh = bits(w, 22, 19);
-        if immh == 0 {
+        if immh == 0 || a == 1 {
             return Insn::Unsup("vec-shift-imm");
         }
         let size = 31 - immh.leading_zeros();
@@ -679,7 +831,7 @@ pub fn simd(w: u32) -> Insn {
         }
         return Insn::Unsup("vec-perm");
     }
-    if w & 0xbf208c00 == 0x0e00_0000 {
+    if w & 0xbfe08c00 == 0x0e00_0000 {
         return Insn::Tbl { q, len: bits(w, 14, 13) as u8 + 1, tbx: bits(w, 12, 12) != 0, rd, rn, rm };
     }
     if w & 0xbfe08400 == 0x2e000000 {
@@ -729,7 +881,7 @@ fn flanes(sz: u8, q: bool) -> Option<u8> {
     }
 }
 
-/// LD1/ST1 (single structure) to or from one lane, with optional post-index.
+/// LD1-LD4/ST1-ST4 (single structure) to or from one lane of each register, with optional post-index.
 pub fn vldst_lane(w: u32) -> Insn {
     let q = bits(w, 30, 30);
     let load = bits(w, 22, 22) != 0;
@@ -748,10 +900,8 @@ pub fn vldst_lane(w: u32) -> Insn {
         let selem = (((opcode & 1) << 1) | bits(w, 21, 21)) + 1;
         return Insn::LdRep { selem: selem as u8, size: size as u8, q: q != 0, rt, rn, wb };
     }
-    if bits(w, 21, 21) != 0 {
-        return Insn::Unsup("simd-ldst-struct");
-    }
-    let (sz, idx) = match opcode {
+    let selem = (((opcode & 1) << 1) | bits(w, 21, 21)) + 1;
+    let (sz, idx) = match opcode & 6 {
         0 => (0u8, (q << 3) | (s << 2) | size),
         2 if size & 1 == 0 => (1, (q << 2) | (s << 1) | (size >> 1)),
         4 if size == 0 => (2, (q << 1) | s),
@@ -759,7 +909,7 @@ pub fn vldst_lane(w: u32) -> Insn {
         _ => return Insn::Unsup("simd-ldst-struct"),
     };
     let wb = if post { Some(rm as u8) } else { None };
-    Insn::LdLane { store: !load, size: sz, idx: idx as u8, rt, rn, wb }
+    Insn::LdLane { store: !load, selem: selem as u8, size: sz, idx: idx as u8, rt, rn, wb }
 }
 
 /// LD1-LD4 / ST1-ST4 (multiple structures), no offset or post-index.
@@ -789,4 +939,38 @@ pub fn vldst_multi(w: u32) -> Insn {
     }
     let wb = if post { Some(rm as u8) } else { None };
     Insn::LdMul { store: !load, selem, rpt, size, q, rt, rn, wb }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpreted_forms() {
+        for w in [
+            0x4f7fc841u32, // sqdmulh v1.8h, v2.8h, v15.h[7]
+            0x5fbfd841,    // sqrdmulh s1, s2, v31.s[3]
+            0x4fa3b041,    // sqdmull2 v1.2d, v2.4s, v3.s[1]
+            0x4f3f1841,    // fmla v1.8h, v2.8h, v15.h[7]
+        ] {
+            assert_eq!(simd(w), Insn::VInterp { word: w }, "{w:#x}");
+        }
+        // what has a direct lowering keeps it
+        assert!(matches!(simd(0x4fc39841), Insn::VFp { op: FOp::Mul, sz: 1, idx: 1, .. })); // fmul v1.2d, v2.2d, v3.d[1]
+        // half precision .4h, not the single precision .2s next to it
+        assert_eq!(simd(0x0f03fe01), Insn::Movi { q: false, rd: 1, imm: 0x3c00_3c00_3c00_3c00 }); // fmov v1.4h, #1.0
+    }
+
+    #[test]
+    fn unallocated_words_stay_reported() {
+        for w in [
+            0x4f3fc841u32, // sqdmulh by element, size 0
+            0x4fffc841,    // the same, size 3
+            0x2f7fc841,    // U = 1 there
+            0x4fe39841,    // fmul by element, .2d with L set
+            0x0f887441,    // shift by immediate with bit 23 set
+        ] {
+            assert!(matches!(simd(w), Insn::Unsup(_)), "{w:#x}: {:?}", simd(w));
+        }
+    }
 }

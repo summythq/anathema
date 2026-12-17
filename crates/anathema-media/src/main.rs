@@ -1,9 +1,12 @@
 use anathema_media::readat::{FileAt, ReadAt};
-use anathema_media::{aea, apfs, dsc, download, feed, hash, http, im4p, manifest, tahoe, zip};
+use anathema_media::{aea, apfs, apfs_tree, apfs_tree_write, dsc, download, feed, hash, http, im4p, manifest, tahoe, zip};
 use anyhow::{bail, Context, Result};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+
+/// Options that take no value (an optional 0 or 1 right after them is read as one).
+const SWITCHES: [&str; 1] = ["autologin"];
 
 struct Args {
     pos: Vec<String>,
@@ -17,6 +20,13 @@ impl Args {
         let mut i = 0;
         while i < raw.len() {
             if let Some(name) = raw[i].strip_prefix("--") {
+                // a switch: --autologin alone, or --autologin 0 / --autologin 1
+                if SWITCHES.contains(&name) {
+                    let v = raw.get(i + 1).filter(|v| *v == "0" || *v == "1");
+                    opts.push((name.to_string(), v.cloned().unwrap_or_else(|| "1".into())));
+                    i += 1 + v.is_some() as usize;
+                    continue;
+                }
                 let v = raw.get(i + 1).cloned().unwrap_or_default();
                 opts.push((name.to_string(), v));
                 i += 2;
@@ -29,6 +39,10 @@ impl Args {
     }
     fn opt(&self, name: &str) -> Option<&str> {
         self.opts.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    /// A switch given on the command line (and not turned off with 0).
+    fn switch(&self, name: &str) -> bool {
+        self.opt(name).is_some_and(|v| v != "0")
     }
     fn product(&self) -> &str {
         self.opt("product").unwrap_or(feed::DEFAULT_PRODUCT)
@@ -119,6 +133,154 @@ impl Write for Sha256Sink {
     }
 }
 
+fn apfs_export(v: &apfs::Volume, outd: &Path, manifest: &Path) -> Result<()> {
+    use base64::Engine;
+    use serde_json::{json, Map, Value};
+    let t0 = std::time::Instant::now();
+    std::fs::create_dir_all(outd)?;
+    let mut mf = BufWriter::new(File::create(manifest)?);
+    let (mut nd, mut nf, mut nl, mut nh, mut no, mut bytes) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut seen: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
+    let mut stack = vec![(String::new(), 2u64)];
+    while let Some((path, id)) = stack.pop() {
+        let ino = v.inode(id)?;
+        let t = match ino.mode & 0xf000 {
+            0x4000 => "d",
+            0x8000 => "f",
+            0xa000 => "l",
+            0x2000 => "c",
+            0x6000 => "b",
+            0x1000 => "p",
+            0xc000 => "s",
+            m => bail!("{path}: unknown file type {m:#x}"),
+        };
+        let dest = outd.join(&path);
+        let mut o = Map::new();
+        o.insert("p".into(), json!(path));
+        o.insert("t".into(), json!(t));
+        let hard = t != "d" && ino.nlink > 1;
+        if let (true, Some(prev)) = (hard, seen.get(&id)) {
+            o.insert("h".into(), json!(prev));
+            let src = outd.join(prev);
+            if std::fs::hard_link(&src, &dest).is_err() {
+                std::fs::copy(&src, &dest)?;
+            }
+            nh += 1;
+            writeln!(mf, "{}", Value::Object(o))?;
+            continue;
+        }
+        if hard {
+            seen.insert(id, path.clone());
+        }
+        o.insert("u".into(), json!(ino.uid));
+        o.insert("g".into(), json!(ino.gid));
+        o.insert("m".into(), json!(ino.mode & 0o7777));
+        let fl = ino.bsd_flags & !0x20;
+        if fl != 0 {
+            o.insert("fl".into(), json!(fl));
+        }
+        o.insert("mt".into(), json!(ino.mtime));
+        o.insert("ct".into(), json!(ino.ctime));
+        o.insert("bt".into(), json!(ino.btime));
+        o.insert("at".into(), json!(ino.atime));
+        match t {
+            "d" => {
+                nd += 1;
+                std::fs::create_dir_all(&dest)?;
+            }
+            "l" => {
+                nl += 1;
+                let target = v.readlink(&ino)?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&target, &dest)?;
+                o.insert("l".into(), json!(target));
+            }
+            "f" => {
+                nf += 1;
+                let n = export_file(v, &ino, &dest).with_context(|| format!("exporting {path}"))?;
+                bytes += n;
+                o.insert("sz".into(), json!(n));
+            }
+            _ => {
+                no += 1;
+                if let Some(r) = ino.rdev {
+                    o.insert("rd".into(), json!(r));
+                }
+            }
+        }
+        let mut x = Map::new();
+        for (name, val) in v.xattrs(id)? {
+            if name == "com.apple.fs.symlink" || (ino.compressed() && (name == "com.apple.decmpfs" || name == "com.apple.ResourceFork")) {
+                continue;
+            }
+            x.insert(name, json!(base64::engine::general_purpose::STANDARD.encode(val)));
+        }
+        if !x.is_empty() {
+            o.insert("x".into(), Value::Object(x));
+        }
+        writeln!(mf, "{}", Value::Object(o))?;
+        if t == "d" {
+            let mut e = v.list_dir(id)?;
+            e.sort_by(|x, y| y.name.cmp(&x.name));
+            for d in e {
+                stack.push((if path.is_empty() { d.name } else { format!("{path}/{}", d.name) }, d.id));
+            }
+        }
+    }
+    mf.flush()?;
+    eprintln!("{nd} dirs, {nf} files, {nl} symlinks, {nh} hardlinks, {no} other, {bytes} bytes, {:.1}s", t0.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// Writes a file, seeking over all-zero 64 KiB chunks so the output stays sparse.
+fn export_file(v: &apfs::Volume, ino: &apfs::Inode, dest: &Path) -> Result<u64> {
+    use std::io::{Seek, SeekFrom};
+    struct Sparse {
+        f: File,
+        pos: u64,
+        buf: Vec<u8>,
+    }
+    const CH: usize = 64 << 10;
+    impl Sparse {
+        fn flush_chunk(&mut self, n: usize) -> std::io::Result<()> {
+            if self.buf[..n].iter().all(|&b| b == 0) {
+                self.f.seek(SeekFrom::Current(n as i64))?;
+            } else {
+                self.f.write_all(&self.buf[..n])?;
+            }
+            self.pos += n as u64;
+            Ok(())
+        }
+    }
+    impl Write for Sparse {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let mut rest = b;
+            while !rest.is_empty() {
+                let room = CH - self.buf.len();
+                let n = room.min(rest.len());
+                self.buf.extend_from_slice(&rest[..n]);
+                rest = &rest[n..];
+                if self.buf.len() == CH {
+                    self.flush_chunk(CH)?;
+                    self.buf.clear();
+                }
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut s = Sparse { f: File::create(dest)?, pos: 0, buf: Vec::with_capacity(CH) };
+    let n = v.write_file(ino, &mut s, &mut |_| {})?;
+    let tail = s.buf.len();
+    if tail > 0 {
+        s.flush_chunk(tail)?;
+    }
+    s.f.set_len(s.pos)?;
+    Ok(n)
+}
+
 fn run(args: Vec<String>) -> Result<()> {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     let a = Args::parse(&args[1.min(args.len())..]);
@@ -182,7 +344,7 @@ fn run(args: Vec<String>) -> Result<()> {
                     eprintln!();
                     println!("{} files, {} bytes, longest path {}", r.files, r.bytes, r.longest_path);
                 }
-                _ => bail!("usage: kdk fetch <25G342|26C5056a> [--out DIR] | kdk extract <dmg> <outdir>"),
+                _ => bail!("usage: kdk fetch <25G342|26C60> [--out DIR] | kdk extract <dmg> <outdir>"),
             }
         }
         "ls" => {
@@ -262,6 +424,7 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "root-apply" => anathema_rootapply::run(&args[1..])?,
         "volumes" => {
             let img = a.pos.first().context("usage: volumes <image>")?;
             let c = apfs::Container::open(open_source(img)?)?;
@@ -294,7 +457,7 @@ fn run(args: Vec<String>) -> Result<()> {
         "m27-apply" => {
             // the guest-free replacement for pipeline/guest/apply.sh, on a tree before apfs-mkfs --from-dir
             use anathema_media::m27_apply as m;
-            let root = a.pos.first().context("usage: m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]")?;
+            let root = a.pos.first().context("usage: m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin]")?;
             let mut t = m::Tree::new(Path::new(root));
             if let Some(mp) = a.opt("meta") {
                 if Path::new(mp).exists() {
@@ -309,6 +472,8 @@ fn run(args: Vec<String>) -> Result<()> {
                 uuid: a.opt("uuid").map(Into::into),
                 creation_time: a.opt("creation-time").map(str::parse).transpose()?,
                 donor_dslocal: a.opt("donor-dslocal").map(Into::into),
+                // TEST BUILDS ONLY, off unless asked: --autologin, or M27_AUTOLOGIN=1 in the environment
+                autologin: a.switch("autologin") || std::env::var("M27_AUTOLOGIN").is_ok_and(|v| v == "1"),
             };
             m::apply(&mut t, &cfg, now)?;
             if let Some(mp) = a.opt("meta") {
@@ -336,6 +501,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 std::fs::write(mp, t.meta_json())?;
             }
         }
+        "apfs-edit" => anathema_media::apfs_edit::cli::run(&args[1..])?,
         "apfs-mkfs" => {
             use anathema_media::apfs_write as w;
             let out = a.pos.first().context("usage: apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]")?;
@@ -372,10 +538,8 @@ fn run(args: Vec<String>) -> Result<()> {
             };
             let p = w::Params { blocks, name: a.opt("name").unwrap_or("M27").to_string(), vol_uuid, cont_uuid: uuid("container"), time_ns, sparse: true, preboot };
             let f = File::create(out)?;
-            // NTFS zero-fills (allocates) up to the highest write unless the file is sparse; best effort, unverified on real Windows
-            #[cfg(windows)]
-            if !matches!(std::process::Command::new("fsutil").args(["sparse", "setflag", out]).output(), Ok(o) if o.status.success()) {
-                eprintln!("warning: could not mark {out} sparse (fsutil); the file may take its full size on NTFS");
+            if let Err(e) = anathema_media::sparse::mark(&f) {
+                eprintln!("warning: could not mark {out} sparse ({e}); the file may take its full size on NTFS");
             }
             let t0 = std::time::Instant::now();
             let built = (|| -> Result<w::Summary> {
@@ -505,6 +669,80 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "m27-extract" => {
+            let usage = "usage: m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]] [--store tree|blobs|packs] [--full-images 1]";
+            let src = a.pos.first().context(usage)?;
+            let plan = a.opt("plan").is_some_and(|v| v != "0");
+            let outp = match a.opt("out") {
+                Some(o) => PathBuf::from(o),
+                None if plan => PathBuf::new(),
+                None => bail!("{usage}"),
+            };
+            let opts = anathema_media::m27::ExtractOpts {
+                parts: a.opt("parts").map(|p| p.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+                part_as: a.opt("as").map(str::to_string),
+                work: a.opt("work").map(PathBuf::from),
+                keep_going: a.opt("keep-going").is_some_and(|v| v != "0"),
+                systemos: a.opt("systemos").map(str::to_string),
+                plan,
+                filter: a.opts.iter().filter(|(k, _)| k == "filter").flat_map(|(_, v)| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                store: match a.opt("store") {
+                    None | Some("tree") => anathema_media::m27::Store::Tree,
+                    Some("blobs") => anathema_media::m27::Store::Blobs,
+                    Some("packs") => anathema_media::m27::Store::Packs,
+                    Some(o) => bail!("--store is tree or blobs, not {o}"),
+                },
+                full_images: a.opt("full-images").is_some_and(|v| v != "0"),
+            };
+            anathema_media::m27::extract(src, &outp, &opts)?;
+        }
+        "apfs-mkimage" => {
+            let usage = "usage: apfs-mkimage <tree> <manifest|-> <out.img> [--size 40G] [--uuid UUID] [--name M27] [--role none|system|data] [--case-sensitive 1] [--container-only 1]";
+            let (tree_dir, man, outp) = match (a.pos.first(), a.pos.get(1), a.pos.get(2)) {
+                (Some(t), Some(m), Some(o)) => (t, m, o),
+                _ => bail!(usage),
+            };
+            let manifest = if man == "-" { Default::default() } else {
+                apfs_tree::parse_manifest(&std::fs::read_to_string(man).with_context(|| format!("reading {man}"))?)?
+            };
+            let t = std::time::Instant::now();
+            let (tree, ls) = apfs_tree::load(Path::new(tree_dir), &manifest)?;
+            eprintln!("tree: {} inodes, {} entries ({} with manifest metadata, {} defaulted to root:wheel, {} manifest-only, {} manifest lines for missing paths ignored, {} stored decompressed)",
+                tree.inodes.len(), tree.ents.len() + 1, ls.from_manifest, ls.defaulted, ls.manifest_only, ls.ignored, ls.decompressed);
+            let size = match a.opt("size") { Some(s) => Some(parse_size(s)?), None => None };
+            let vol_uuid = match a.opt("uuid") { Some(u) => apfs_tree_write::parse_uuid(u)?, None => apfs_tree_write::random_uuid(outp.as_bytes()) };
+            let role = match a.opt("role").unwrap_or("none") {
+                "none" => 0,
+                "system" => 1,
+                "data" => 0x40,
+                r => bail!("unknown role {r}"),
+            };
+            let opts = apfs_tree_write::Opts {
+                size,
+                vol_uuid,
+                nx_uuid: apfs_tree_write::random_uuid(&vol_uuid),
+                volname: a.opt("name").unwrap_or("M27").to_string(),
+                case_sensitive: a.opt("case-sensitive").is_some_and(|v| v == "1"),
+                role,
+                preboot: None,
+                gpt: !a.opt("container-only").is_some_and(|v| v == "1"),
+                time: None,
+            };
+            let r = apfs_tree_write::write(&tree, Path::new(outp), &opts)?;
+            eprintln!("{} files, {} dirs, {} symlinks, {} other; {:.2} GB data ({:.2} GB sparse); {} of {} blocks used; {:.1}s",
+                r.files, r.dirs, r.symlinks, r.other, r.data_bytes as f64 / 1e9, r.sparse_bytes as f64 / 1e9, r.used_blocks, r.container_blocks, t.elapsed().as_secs_f64());
+            if r.part_offset > 0 {
+                eprintln!("APFS partition at byte offset {}", r.part_offset);
+            }
+            println!("{}", apfs_tree_write::fmt_uuid(&opts.vol_uuid));
+        }
+        "apfs-export" => {
+            let usage = "usage: apfs-export <image> <outdir> <manifest.jsonl> [--volume N] [--snapshot live|XID]";
+            let (img, outd, mf) = (a.pos.first().context(usage)?, a.pos.get(1).context(usage)?, a.pos.get(2).context(usage)?);
+            let c = apfs::open_image(Path::new(img))?;
+            let v = pick_volume(&c, &a)?;
+            apfs_export(&v, Path::new(outd), Path::new(mf))?;
+        }
         "prepare" => {
             let src = open_source(&resolve_source(&a)?)?;
             let z = zip::Zip::open(&*src)?;
@@ -601,6 +839,24 @@ fn run(args: Vec<String>) -> Result<()> {
             eprintln!();
             println!("{n} bytes -> {outp}");
         }
+        "m27-peek" => {
+            let src = a.pos.first().context("usage: m27-peek <src> <member>... [--len N]")?;
+            let len = a.opt("len").map(|v| v.parse()).transpose()?.unwrap_or(256);
+            anathema_media::m27::peek(src, &a.pos[1..], len)?;
+        }
+        "m27-member" => {
+            let usage = "usage: m27-member <src> <member> --out FILE [--limit BYTES]";
+            let src = a.pos.first().context(usage)?;
+            let name = a.pos.get(1).context(usage)?;
+            let outp = a.opt("out").context(usage)?;
+            let limit = a.opt("limit").map(|v| v.parse()).transpose()?;
+            let n = anathema_media::m27::member(src, name, Path::new(outp), limit)?;
+            println!("{n} bytes -> {outp}");
+        }
+        "m27-ls" => {
+            let src = a.pos.first().context("usage: m27-ls <pkg|dmg|app|url> [--all 1]")?;
+            anathema_media::m27::ls(src, a.opt("all").is_some())?;
+        }
         "tahoe-extract" => {
             let usage = "usage: tahoe-extract --dmg <SharedSupport.dmg|InstallAssistant.pkg|Install macOS.app> --manifest-dir DIR --out DIR [--build 25G342]";
             let src = a.opt("dmg").or_else(|| a.opt("src")).context(usage)?;
@@ -628,11 +884,23 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C5056a> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin (test builds only)]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [put|mkdir|rm|chmod|chown|xattr|stat|ls|get ...] (apfs-edit --help)\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]\n  apfs-mkimage <tree> <manifest|-> <out.img> [--size 40G] [--uuid UUID] [--name M27] [--role none|system|data] [--container-only 1]\n  apfs-export <image> <outdir> <manifest.jsonl> [--volume N] [--snapshot live|XID]\n  extract <image> <path> --out FILE"
             );
         }
     }
     Ok(())
+}
+
+fn parse_size(s: &str) -> Result<u64> {
+    let (num, mul) = match s.chars().last() {
+        Some('K' | 'k') => (&s[..s.len() - 1], 1u64 << 10),
+        Some('M' | 'm') => (&s[..s.len() - 1], 1 << 20),
+        Some('G' | 'g') => (&s[..s.len() - 1], 1 << 30),
+        Some('T' | 't') => (&s[..s.len() - 1], 1 << 40),
+        _ => (s, 1),
+    };
+    let v: f64 = num.parse().with_context(|| format!("bad size {s}"))?;
+    Ok((v * mul as f64) as u64)
 }
 
 fn main() {
@@ -640,5 +908,28 @@ fn main() {
     if let Err(e) = run(args) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(a: &[&str]) -> Args {
+        Args::parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn autologin_is_a_switch_that_eats_no_other_option() {
+        let a = parse(&["tree", "--autologin", "--payload", "pl", "--meta", "m.json"]);
+        assert!(a.switch("autologin"));
+        assert_eq!((a.opt("payload"), a.opt("meta"), a.pos.as_slice()), (Some("pl"), Some("m.json"), &["tree".to_string()][..]));
+        // at the end, and with an explicit value
+        assert!(parse(&["tree", "--payload", "pl", "--autologin"]).switch("autologin"));
+        assert!(parse(&["tree", "--autologin", "1", "--payload", "pl"]).switch("autologin"));
+        let off = parse(&["tree", "--autologin", "0", "--payload", "pl"]);
+        assert!(!off.switch("autologin") && off.opt("payload") == Some("pl") && off.pos.len() == 1);
+        // not given: off
+        assert!(!parse(&["tree", "--payload", "pl"]).switch("autologin"));
     }
 }

@@ -3,7 +3,7 @@
 
 usage: xmark-port.py OLD_KERNEL NEW_KERNEL IN OUT [--drop SITE ...] [--keep-htt]     (sites in hex, e.g. 102550)
 
-Used for 27.2.1 (26B131) -> 27.3 (26C5056a), but it works for any two builds of the same kernel. Both kernels
+Used for 27.2.1 (26B131) -> 27.3 RC -> 27.3 (KDK 26C60), and it works for any two builds of the same kernel. Both kernels
 are the unstripped KDK files (System/Library/Kernels/kernel), no tools needed. Every entry is moved by symbol:
 the site and the cave are found at the same offset inside the same function / data symbol in the new kernel, the
 expected bytes are re-read from the new kernel, and the two rel32s in each cave (the copy of the call it

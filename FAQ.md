@@ -12,11 +12,15 @@ Short answers for people who just found the project. For the technical details, 
 
 ### What is Anathema?
 
-Anathema is a research project for x86_64 PCs. Its UEFI loader starts Apple's Intel kernel without OpenCore or Clover. The project builds a matching kext collection and userspace from macOS 27.3 (26C5056a).
+Anathema is a research project for x86_64 PCs. Its UEFI loader starts Apple's Intel kernel without OpenCore or Clover. The project builds a matching kext collection and userspace from macOS 27.3 (26C62).
 
 ### What boots today?
 
-The [progress table](PROGRESS.md#where-it-stands) separates QEMU tests from reports on physical PCs. A single-CPU QEMU run reached Finder, the menu bar and a Dock with icons using 27.3 programs in place of all former Tahoe stand-ins. Spotlight's indexing service still crashed. Multi-CPU tests on a previous image failed before the desktop.
+A Linux build from macOS 27 alone reached Finder, Dock and the menu bar clock in QEMU with four CPUs. The [progress table](PROGRESS.md#where-it-stands) combines several tests. Some apps still have [missing menu-bar items or other translation issues](tools/m27/aot/KNOWN-ISSUES.md).
+
+### Why do I see two macOS 27.3 build numbers?
+
+The system is **26C62**. The kernel and kexts come from Kernel Debug Kit **26C60**, which carries the matching kernel. The [port notes](tools/m27/r273/PORT-26C62.md) explain the comparison. Older reports mention the release candidate, 26C5056a. Keep its loader, caches and build directory separate.
 
 ### Is it running on real hardware yet?
 
@@ -40,7 +44,7 @@ The old experiment translated an arm64 **kernel** at runtime. Its crates remain 
 
 ### Will Apple Software Update work?
 
-Treat the image as pinned to 26C5056a. Replacing patched files or the shared cache can break the next boot.
+Keep the image pinned to 26C62. Replacing patched files or the shared cache can break the next boot. Images with [Anathema.app](docs/companion-app.md) have a separate updater for signed Anathema releases.
 
 ### Is it related to Stela?
 
@@ -50,11 +54,11 @@ No. Stela is a separate project. Anathema looked at it only for ideas, contains 
 
 ### Can I try it on my PC?
 
-Use a spare machine and disks you can erase. The [tester guide](docs/install.md) explains the build paths and how to stop at a boot test. The Windows setup tool alone cannot produce the full desktop installer.
+Use a spare machine and disks you can erase. The [tester guide](docs/install.md) explains how to stop at a boot test. The Windows setup tool on `main` needs a separate desktop root. The [installer candidates](docs/install.md#experimental-installers) use different builders.
 
 ### Is there a download?
 
-The repository contains source and build tools. You supply Apple media separately. The [27.3 pipeline](tools/m27/r273/pipeline/) is on `main`. Some scripts still request old inputs, so check the [build limitations](docs/install.md#building-the-stick) before starting.
+The repository contains source and build tools. The [Linux pipeline](docs/m27-linux.md) can extract the 26C62 installer and build the disk on the host. Check the [media formats](docs/install.md#building-the-stick) before writing anything.
 
 ### Can I build it on a Mac?
 
@@ -64,7 +68,7 @@ You can [cross-compile the UEFI loader and run host tests](README.md#build-and-t
 
 ### Which CPUs work?
 
-The loader has Intel and AMD paths. Check the [hardware reports](docs/hardware.md) for the exact boards, image versions and CPU counts. The desktop pipeline sets `cpus=1`.
+The loader has Intel and AMD paths. Check the [hardware reports](docs/hardware.md) for boards, images and CPU counts. The desktop pipeline defaults to one CPU.
 
 ### Will my GPU / Wi-Fi / Ethernet / sound card work?
 
@@ -82,7 +86,7 @@ The experimental installer can erase an internal disk and copy the system to it.
 
 ### Is it safe to run?
 
-This is unaudited research code developed with AI assistance. The [loader relaxes security checks](ARCHITECTURE.md#security-limitations), including trusting entitlements without verifying signatures. Keep personal accounts, secrets and valuable data off the test system.
+Use test accounts with unique, disposable passwords. Rebuild older sticks to pick up the [keyboard privacy fix](ARCHITECTURE.md#security-limitations). Signatures and sandbox rules still lack normal enforcement. Keep personal accounts, secrets and valuable data off the test system.
 
 The kernel has storage drivers and can see internal disks. Writing USB media and installing to a target are separate destructive operations. Back up your data and disconnect drives you want to protect.
 
