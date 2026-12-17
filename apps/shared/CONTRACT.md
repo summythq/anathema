@@ -114,9 +114,10 @@ nothing.
 **Release assets.**
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
-- `SHA256SUMS`: first line `version: X.Y.Z` (the tag without `installer-v`), then `sha256sum` format, one line per
-  asset, `<hex>  <asset name>`. The Windows app refuses a missing or malformed version line, a version that is not the tag's, or one that is
-  not newer than its own, and offers only releases with a newer installer version.
+- `SHA256SUMS`: line 1 is `version: X.Y.Z` (the release tag without `installer-v`, LF ending), then `sha256sum`
+  format, one line per asset, `<hex>  <asset name>`. `sign-sums.sh` adds the version line before it signs. An installer
+  takes the version only from a `SHA256SUMS` whose signature verified, and refuses a missing line or a version that is
+  not newer than its own.
 - `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made on the
   machine that holds the release key with `tools/release/sign-sums.sh <tag>`, while the release is still a draft.
 - `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
@@ -131,9 +132,9 @@ Each app carries `bundle.json` in its resources, written at build time: `{"insta
 bundles: `{"format":1,"version":"X.Y.Z","macos":"26C62","notes":"","bundles":{"linux-x86_64":{"name":"...","sha256":"...","size":1,"aot_h_sha256":"..."}}}`.
 Welcome lists the verified ones, newest selected, plus the built-in bundle, which is the offline fallback.
 
-**Decision.** Offer an update when the manifest's `installer` is newer than the app's own version, or when the
-manifest's `core` or `assets` differs from the bundled strings while the release tag is newer than or equal to the
-app's version. A version string that is `"unknown"` on either side never counts as different. Otherwise offer nothing.
+**Decision.** Offer an update only when the release tag and the manifest's `installer` (the tag, without a usable
+manifest) are both newer than the app's own version. Otherwise offer nothing. `core` and `assets` alone never make an
+offer: a release that changes them needs a new installer version.
 
 **What the user sees.** A small banner that does not block anything, in the kit's style (white box, 2 px ink border,
 hard shadow, no hazard stripe because it is not a warning): "A new version of Anathema is available." with the buttons
@@ -142,9 +143,10 @@ back and an Update click is refused. The installer's version is always shown in 
 
 **Update action.**
 
-1. Download `SHA256SUMS`, `SHA256SUMS.sig` and this platform's asset. A missing or wrong signature refuses the update.
-2. Compute the asset's sha256 and compare it with its line in `SHA256SUMS`. A mismatch or a missing line refuses the
-   update.
+1. Download `SHA256SUMS` and `SHA256SUMS.sig` and verify the signature. A missing or wrong
+   signature refuses the update: say it isn't signed by Anathema and offer the release page.
+2. Download this platform's asset, compute its sha256 and compare it with its line in `SHA256SUMS`. A mismatch or a
+   missing line refuses the update.
 3. Check the platform signature. macOS: `codesign --verify --deep --strict` must pass, and if the running app has a Team
    ID the new app must have the same one.
 4. Replace the app and relaunch.
@@ -152,7 +154,7 @@ back and an Update click is refused. The installer's version is always shown in 
 If the app cannot replace itself (read-only location, translocated, or any failure), open the release page in the
 browser instead. Never leave a half-replaced app: the old one stays until the new one is in place.
 
-**Trust limit.** The Ed25519 signature says the project made `SHA256SUMS`, so a release published without the key
+**Trust limit.** The Ed25519 signature says the project made `SHA256SUMS`, so a compromised release without the key
 is refused.
 
 **Testing.** `--mock-update` replays a canned newer release with no network. `--mock-update=fail` does the same but the

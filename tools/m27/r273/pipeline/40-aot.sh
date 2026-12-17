@@ -6,6 +6,8 @@
 # The builds are then checked against the x86 dyld cache the root ships (importcheck.py): a dylib or symbol it lacks is
 # made weak and the build re-signed, so dyld still starts the binary ($WORK/aot/importcheck.log has each one).
 set -euo pipefail
+# what this builds may run on another PC: never FMA3, whatever the environment says
+export M27AOT_X86_FMA=0
 . "$(dirname "$0")/config.sh"
 O=$WORK/aot; mkdir -p "$O"
 log "building m27aot ($AOT_DIR)"

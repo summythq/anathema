@@ -5,11 +5,12 @@ import SwiftUI
 /// Pixelify Sans for everything the system says, condensed EB Garamond for everything we say,
 /// Martian Mono for machine text. Any failure falls back to system fonts with a warning.
 public enum AppFonts {
-    private static var warned = Set<String>()
+    // Written on the main thread at launch (`register`) and only read afterwards, so no lock is needed.
+    nonisolated(unsafe) private static var warned = Set<String>()
     /// The five font files, by name. Both Garamond files share a PostScript name, so every font is built from
     /// the descriptor of its own file rather than looked up by name.
     private static let files = ["PixelifySans-400", "PixelifySans-600", "EBGaramond", "EBGaramond-Greek", "MartianMono"]
-    private static var descriptors: [String: CTFontDescriptor] = [:]
+    nonisolated(unsafe) private static var descriptors: [String: CTFontDescriptor] = [:]
 
     /// Whether `register` found and read every font file.
     public static var allLoaded: Bool { files.allSatisfy { descriptors[$0] != nil } }
@@ -88,6 +89,10 @@ public enum AppFonts {
     public static func serif(_ size: CGFloat) -> Font {
         if let f = serifCT(size) { return Font(f) }
         return .system(size: size, design: .serif)
+    }
+
+    public static func monoNSFont(_ size: CGFloat) -> NSFont {
+        (make("MartianMono", size, noLigatures: true) as NSFont?) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
     public static func mono(_ size: CGFloat) -> Font {

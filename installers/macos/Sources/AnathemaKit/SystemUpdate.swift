@@ -610,6 +610,15 @@ public struct InstallInfo: Decodable, Equatable, Sendable {
     public var components: [String: String]
     public var previous: Previous?
     public var updated: Date?
+    /// An update kept the old kernel because drivers were added to it, and names those drivers.
+    public var kernelHeld = false
+    public var heldDriver: String?
+
+    public var heldNote: String? {
+        guard kernelHeld else { return nil }
+        let names = heldDriver.map { " (\($0))" } ?? ""
+        return "Your previous kernel is still in use because of added drivers\(names). Open Anathema Installer to finish updating them."
+    }
 
     public init(system: String, build: String? = nil, built: String? = nil, components: [String: String] = [:],
                 previous: Previous? = nil, updated: Date? = nil) {
@@ -617,7 +626,9 @@ public struct InstallInfo: Decodable, Equatable, Sendable {
         self.previous = previous; self.updated = updated
     }
 
-    enum CodingKeys: String, CodingKey { case format, system, build, built, components, previous, updated }
+    enum CodingKeys: String, CodingKey { case format, system, build, built, components, previous, updated
+        case kernelHeld = "kernel_held", heldDriver = "held_driver"
+    }
 
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -630,6 +641,8 @@ public struct InstallInfo: Decodable, Equatable, Sendable {
         components = ((try? c.decodeIfPresent([String: String].self, forKey: .components)) ?? nil) ?? [:]
         previous = (try? c.decodeIfPresent(Previous.self, forKey: .previous)).flatMap { $0 }
         updated = (try? c.decodeIfPresent(String.self, forKey: .updated)).flatMap { $0 }.flatMap(RFC3339.parse)
+        kernelHeld = ((try? c.decodeIfPresent(Bool.self, forKey: .kernelHeld)) ?? nil) ?? false
+        heldDriver = (try? c.decodeIfPresent(String.self, forKey: .heldDriver)).flatMap { $0 }
     }
 
     public static func parse(_ data: Data) -> InstallInfo? { try? JSONDecoder().decode(InstallInfo.self, from: data) }

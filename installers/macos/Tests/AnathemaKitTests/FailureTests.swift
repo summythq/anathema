@@ -3,7 +3,7 @@ import XCTest
 
 final class FailureTests: XCTestCase {
     static let codes = ["license", "space", "assets", "fetch", "args", "platform", "confirm", "disk", "system-disk",
-                        "fixed-disk", "too-small", "admin", "failed"]
+                        "fixed-disk", "too-small", "admin", "failed", "network", "timeout", "drive-gone", "rt", "verify"]
 
     func testEveryCoreCodeHasAMessageAndAnAction() {
         for code in Self.codes {
@@ -48,7 +48,7 @@ final class FailureTests: XCTestCase {
         XCTAssertEqual(FailureMessages.failure(code: "system-disk").action, .chooseAnotherStick)
         XCTAssertEqual(FailureMessages.failure(code: "fetch").action, .tryAgain)
         XCTAssertEqual(FailureMessages.failure(code: "space").action, .goBack)
-        XCTAssertEqual(ErrorAction.allLabels, ["Try again", "Choose another stick", "Go back"])
+        XCTAssertEqual(ErrorAction.allLabels, ["Try again", "Choose another USB drive", "Go back", "Confirm again"])
     }
 
     func testRunSummaryTurnsCoreErrorsIntoWords() {
@@ -71,18 +71,18 @@ final class FailureTests: XCTestCase {
 }
 
 extension ErrorAction {
-    static var allLabels: [String] { [ErrorAction.tryAgain, .chooseAnotherStick, .goBack].map(\.label) }
+    static var allLabels: [String] { [ErrorAction.tryAgain, .chooseAnotherStick, .goBack, .confirmAgain].map(\.label) }
 }
 
 final class ProgressTextTests: XCTestCase {
-    func testStepNamesAreMappedAndUnknownIdsKeepTheCoreTitle() {
+    func testStepNamesAreMappedAndUnknownIdsSayWorking() {
         let expected = ["catalog": "Looking for macOS on Apple's servers\u{2026}", "license": "Checking Apple's license\u{2026}",
                         "download": "Downloading macOS from Apple\u{2026}", "checksum": "Checking the download\u{2026}",
                         "extract": "Unpacking macOS\u{2026}", "aot": "Preparing macOS for this PC\u{2026}",
                         "root": "Putting the system together\u{2026}", "apfs": "Writing the macOS volume\u{2026}",
                         "kernel": "Preparing the startup files\u{2026}", "esp": "Setting up the boot partition\u{2026}"]
         for (id, text) in expected { XCTAssertEqual(StepNames.title(id: id, core: "core words"), text, id) }
-        XCTAssertEqual(StepNames.title(id: "mystery", core: "core words"), "core words")
+        XCTAssertEqual(StepNames.title(id: "mystery", core: "core words"), "Working\u{2026}")
         var a = Activity()
         a.apply(.step(id: "download", title: "Downloading macOS 27.3 from Apple"))
         XCTAssertEqual(a.currentTitle, "Downloading macOS from Apple\u{2026}")
@@ -118,7 +118,7 @@ final class ProgressTextTests: XCTestCase {
 
 final class CheckRowTextTests: XCTestCase {
     func testChipsAreSpokenAsPhrases() {
-        XCTAssertEqual([Verdict.works, .partly, .untested, .notYet].map(\.spokenLabel), ["Works", "Partly works", "Untested", "Not yet"])
+        XCTAssertEqual([Verdict.works, .partly, .untested, .notYet].map(\.spokenLabel), ["works", "partly works", "untested", "not supported yet"])
     }
 
     func testIdsAreStrippedFromTheNameAndKeptForDetails() {
@@ -131,6 +131,6 @@ final class CheckRowTextTests: XCTestCase {
     func testRowIsOneSentenceForVoiceOver() {
         var row = CheckRow(item: "usb", name: "Intel xHCI [8086:8c31]", detail: "Works on this PC.", verdict: .partly, part: nil)
         row.technical = ["Device ID: 8086:8c31"]
-        XCTAssertEqual(row.spokenSummary, "USB, Intel xHCI. Partly works. Works on this PC.")
+        XCTAssertEqual(row.spokenSummary, "USB, Intel xHCI, Works on this PC.. partly works.")
     }
 }

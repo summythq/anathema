@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const ASSET_DIR: &str = "com_apple_MobileAsset_MacSoftwareUpdate";
 const PAYLOAD_PREFIX: &str = "AssetData/payloadv2/payload.";
@@ -61,10 +61,10 @@ pub fn read_manifests(dir: &Path) -> Result<BTreeMap<String, Vec<(String, String
 }
 
 /// A byte range of a shared reader.
-struct OwnedSection {
-    inner: Arc<dyn ReadAt + Send + Sync>,
-    start: u64,
-    size: u64,
+pub(crate) struct OwnedSection {
+    pub(crate) inner: Arc<dyn ReadAt + Send + Sync>,
+    pub(crate) start: u64,
+    pub(crate) size: u64,
 }
 
 impl ReadAt for OwnedSection {
@@ -81,10 +81,10 @@ impl ReadAt for OwnedSection {
 }
 
 /// Sequential reader over a byte range of a shared reader.
-struct ArcCursor {
-    r: Arc<dyn ReadAt + Send + Sync>,
-    pos: u64,
-    end: u64,
+pub(crate) struct ArcCursor {
+    pub(crate) r: Arc<dyn ReadAt + Send + Sync>,
+    pub(crate) pos: u64,
+    pub(crate) end: u64,
 }
 
 impl Read for ArcCursor {
@@ -128,13 +128,28 @@ fn open_dmg(src: &Path) -> Result<Udif> {
 }
 
 /// The payload streams joined end to end, each decoded by its own pbzx worker pool.
-struct Chain {
+pub(crate) struct Chain {
     pending: VecDeque<(String, Box<dyn Read + Send>)>,
     total: usize,
-    cur: Option<Pbzx>,
+    cur: Option<(String, Pbzx, u64)>,
     threads: usize,
     done: u64,
     consumed: Arc<AtomicU64>,
+    sizes: Arc<Mutex<Vec<(String, u64)>>>,
+}
+
+impl Chain {
+    pub(crate) fn new(pending: VecDeque<(String, Box<dyn Read + Send>)>, threads: usize) -> Self {
+        Chain { total: pending.len(), pending, cur: None, threads, done: 0, consumed: Arc::new(AtomicU64::new(0)), sizes: Arc::new(Mutex::new(Vec::new())) }
+    }
+    /// Compressed bytes consumed so far.
+    pub(crate) fn consumed(&self) -> Arc<AtomicU64> {
+        self.consumed.clone()
+    }
+    /// (member, decoded bytes) of every payload stream that has been read to its end.
+    pub(crate) fn sizes(&self) -> Arc<Mutex<Vec<(String, u64)>>> {
+        self.sizes.clone()
+    }
 }
 
 impl Read for Chain {
@@ -143,17 +158,22 @@ impl Read for Chain {
             if self.cur.is_none() {
                 let Some((name, r)) = self.pending.pop_front() else { return Ok(0) };
                 eprintln!("\r{name} ({}/{})                    ", self.total - self.pending.len(), self.total);
-                self.cur = Some(Pbzx::new(r, self.threads).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {e:#}")))?);
+                let px = Pbzx::new(r, self.threads).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {e:#}")))?;
+                self.cur = Some((name, px, 0));
             }
-            let cur = self.cur.as_mut().unwrap();
+            let (name, cur, out) = self.cur.as_mut().unwrap();
             let n = cur.read(buf)?;
             let c = cur.consumed().load(Ordering::Relaxed);
             if n == 0 {
                 self.done += c;
+                let name = std::mem::take(name);
+                let out = *out;
                 self.cur = None;
+                self.sizes.lock().unwrap().push((name, out));
                 self.consumed.store(self.done, Ordering::Relaxed);
                 continue;
             }
+            *out += n as u64;
             self.consumed.store(self.done + c, Ordering::Relaxed);
             return Ok(n);
         }
@@ -279,8 +299,8 @@ pub fn extract(src: &Path, manifest_dir: &Path, out: &Path, expect_build: Option
         pending.push_back((e.name.clone(), r));
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    let consumed = Arc::new(AtomicU64::new(0));
-    let chain = Chain { total: pending.len(), pending, cur: None, threads, done: 0, consumed: consumed.clone() };
+    let chain = Chain::new(pending, threads);
+    let consumed = chain.consumed();
 
     let root = fsops::is_root();
     // Not as root, the owner always keeps read/write (and search on folders), or a 0111 file (visudo)

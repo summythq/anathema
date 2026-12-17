@@ -372,7 +372,7 @@ fn aligned_adapter_on_a_file() {
 
     // odd offsets and lengths round-trip, reads past the end stop
     let mem = Mem::new(vec![0u8; 4096]);
-    let s = Strict { inner: mem.clone(), writes: Default::default(), fail_at: None };
+    let s = Strict { inner: mem.clone(), writes: Default::default(), fail_at: None, fail_from: None };
     let mut a = Aligned::new(s, Some(4096)).unwrap();
     a.seek(SeekFrom::Start(509)).unwrap();
     a.write_all(&[1, 2, 3, 4, 5, 6, 7]).unwrap();

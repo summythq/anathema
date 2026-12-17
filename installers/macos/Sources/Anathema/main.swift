@@ -9,6 +9,8 @@ var snapshotDir: String?
 if let i = arguments.firstIndex(of: "--snapshots"), i + 1 < arguments.count { snapshotDir = arguments[i + 1] }
 
 AppFonts.register()
+// Light only, so text fields, scrollbars, sheets and alerts stay light in Dark Mode (DESIGN.md 9.5).
+NSApplication.shared.appearance = NSAppearance(named: .aqua)
 
 if snapshotDir != nil && !useMock {
     FileHandle.standardError.write(Data("--snapshots only works together with --mock\n".utf8))

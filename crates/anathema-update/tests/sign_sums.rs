@@ -73,6 +73,10 @@ fn sign_sums_output_verifies_with_the_library() {
             .env("PATH", &path)
             .env("FAKE_RELEASE", &release)
             .env("ANATHEMA_UPDATE_KEY", root.join("key.pem"))
+            // should the real gh ever be run instead of the stand-in, it has no login and no such repository
+            .env("GH_CONFIG_DIR", root.join("no-gh-login"))
+            .env("GH_TOKEN", "invalid")
+            .env("ANATHEMA_REPO", "invalid.invalid/none")
             .output()
             .unwrap()
     };
@@ -80,11 +84,31 @@ fn sign_sums_output_verifies_with_the_library() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let sig = std::fs::read(release.join("SHA256SUMS.sig")).unwrap();
     let key = manifest::parse_key(&public).unwrap();
-    manifest::verify_signature(sums.as_bytes(), &sig, &key).unwrap();
-    assert!(manifest::verify_signature(sums.as_bytes(), &sig, &anathema_update::embedded_key()).is_err());
+    // the version of the tag is now line 1, and it is inside what was signed
+    let signed = format!("version: 1.0.0\n{sums}");
+    assert_eq!(std::fs::read_to_string(release.join("SHA256SUMS")).unwrap(), signed);
+    manifest::verify_signature(signed.as_bytes(), &sig, &key).unwrap();
+    assert!(manifest::verify_signature(signed.as_bytes(), &sig, &anathema_update::embedded_key()).is_err());
+    // signing again adds nothing
+    assert!(run().status.success());
+    assert_eq!(std::fs::read_to_string(release.join("SHA256SUMS")).unwrap(), signed);
+
+    // another version, a second line, a line further down or a CRLF ending is refused
+    for bad in [
+        format!("version: 0.9.0\n{sums}"),
+        format!("version: 1.0.0\nversion: 1.0.0\n{sums}"),
+        format!("{sums}version: 1.0.0\n"),
+        format!("version: 1.0.0\r\n{sums}"),
+    ] {
+        std::fs::remove_file(release.join("SHA256SUMS.sig")).ok();
+        std::fs::write(release.join("SHA256SUMS"), &bad).unwrap();
+        assert!(!run().status.success(), "{bad:?}");
+        assert!(!release.join("SHA256SUMS.sig").exists());
+    }
+    std::fs::write(release.join("SHA256SUMS"), &signed).unwrap();
 
     // a file that is not the one listed is not signed for
-    std::fs::remove_file(release.join("SHA256SUMS.sig")).unwrap();
+    assert!(!release.join("SHA256SUMS.sig").exists());
     std::fs::write(release.join("a.tar.gz"), b"something else").unwrap();
     assert!(!run().status.success());
     assert!(!release.join("SHA256SUMS.sig").exists());
