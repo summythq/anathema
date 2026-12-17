@@ -14,6 +14,39 @@ EMPTY = {"name": "nvme0n1", "serial": "test-123456", "type": "disk", "tran": "nv
 
 
 class GuardTests(unittest.TestCase):
+    def test_rootapply_diagnostics_between_events(self):
+        with patch.object(i.sp, "Popen") as popen, patch("builtins.print") as printed:
+            proc = popen.return_value.__enter__.return_value
+            proc.stdout = [
+                '{"event":"step","id":"root","title":"Assembling"}\n',
+                'opened up 123 paths on the host\n',
+                '== inst.sh: stock dyld caches\n',
+                'fix37: private account info\n',
+                'rootapply done: 32 manifest entries -> apply.jsonl\n',
+                '{"event":"step","id":"apfs","title":"Writing volume"}\n',
+                '{"event":"built"}\n',
+            ]
+            proc.wait.return_value = 0
+            i.engine("build")
+            printed.assert_any_call("\nWriting volume")
+            self.assertNotIn("private account info", str(printed.call_args_list))
+
+    def test_build_protocol_failures(self):
+        root = '{"event":"step","id":"root","title":"Assembling"}'
+        apfs = '{"event":"step","id":"apfs","title":"Writing"}'
+        for lines, code, error in [
+            ([root, '== inst.sh'], 0, "without confirming"),
+            ([root, '{"event":'], 0, "Invalid engine event"),
+            ([root, apfs, 'unexpected'], 0, "Invalid engine event"),
+            ([root, 'apply done', '{"event":"built"}'], 1, "exit 1"),
+        ]:
+            with self.subTest(lines=lines), patch.object(i.sp, "Popen") as popen, patch("builtins.print"):
+                proc = popen.return_value.__enter__.return_value
+                proc.stdout = lines
+                proc.wait.return_value = code
+                with self.assertRaisesRegex(RuntimeError, error):
+                    i.engine("build")
+
     def test_staging_header_matches_runtime_on_windows(self):
         source = Path(__file__).resolve().parents[1] / "aot/rt/aot.h"
         data = source.read_bytes().replace(b"\r\n", b"\n")

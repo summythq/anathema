@@ -61,12 +61,23 @@ def check_assets(live=True):
 def engine(*args, password=None, preview=False):
     # Consume the core's JSON stream. Never put account credentials on the command line.
     license_text = None
+    building = args[0] == "build"
+    in_root = built = False
     with sp.Popen([CORE, *args], text=True, stdout=sp.PIPE, stdin=sp.PIPE) as p:
         if password is not None:
             p.stdin.write(password + "\n")
         p.stdin.close()
         for line in p.stdout:
-            event = json.loads(line)
+            # PR 134's rootapply mixes plain diagnostics with the core's events.
+            # Keep draining stdout, but don't echo paths or account details.
+            if in_root and not line.lstrip().startswith(("{", "[")):
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                raise RuntimeError(f"Invalid engine event during {args[0]}") from None
+            require(isinstance(event, dict) and isinstance(event.get("event"), str),
+                    "Expected an engine event object")
             kind = event["event"]
             if kind == "license":
                 license_text = event["text"]
@@ -80,11 +91,16 @@ def engine(*args, password=None, preview=False):
             elif kind == "progress":
                 print(f"\r{event['done']:,} / {event['total']:,} {event['unit']}   ", end="", flush=True)
             elif kind == "step":
+                in_root = building and event.get("id") == "root"
                 print("\n" + event["title"])
+            elif kind == "built":
+                in_root = False
+                built = True
             elif kind in ("error", "warn") and not (preview and event.get("code") == "license"):
                 print("\n", event["text"], event.get("hint", ""))
         code = p.wait()
     require(code == (3 if preview else 0), f"Engine stopped during {args[0]} (exit {code})")
+    require(not building or built, "Engine exited without confirming the build")
     if preview:
         require(license_text and license_text.strip(), "No Apple license returned")
     return license_text
