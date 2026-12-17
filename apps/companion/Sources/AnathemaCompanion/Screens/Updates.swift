@@ -106,6 +106,7 @@ struct UpdatesView: View {
     private var upToDateLine: String? {
         var parts: [String] = []
         if let i = model.info.install { parts.append("Anathema \(i.systemText) is installed.") }
+        if let held = model.info.install?.heldNote { parts.append(held) }
         if let t = model.lastChecked { parts.append("Last checked \(UpdateText.time(t)).") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
