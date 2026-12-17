@@ -1,0 +1,32 @@
+name: Windows partition installer
+on:
+  pull_request:
+    paths:
+      - 'tools/m27/online/**'
+      - '.github/workflows/partition.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8b13168b541ddfb2ff9c352060b411e0fc1ab288
+          path: engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.99.1"
+      - run: cargo build --locked --manifest-path engine/Cargo.toml -p anathema-media
+      - name: Check partition refusals, APFS identity and EFI paths
+        shell: pwsh
+        run: ./tools/m27/online/windows/Test-Plan.ps1 -Media ./engine/target/debug/anathema-media.exe
+      - name: Write an APFS fixture and verify its NTFS neighbor in a new VHDX
+        shell: pwsh
+        run: ./tools/m27/online/windows/Test-Vhd.ps1 -Media ./engine/target/debug/anathema-media.exe

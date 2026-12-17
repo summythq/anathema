@@ -38,6 +38,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-14
 
+- [Windows partition installer #135](docs/windows-partition.md) stages 27.3 in WSL for one empty partition and locks the target during final image verification. Windows CI verified a fixture APFS write and adjacent NTFS contents in a VHDX. QEMU launched xboot on internal NVMe without USB, stopping before kernel load. Physical dual boot and a full 27.3 install remain unverified.
 - [Online installer #134](https://github.com/summythq/anathema/pull/134) boots a 1,536 MiB USB under QEMU UEFI. Ethernet, Apple HTTPS, license preview and no-target refusal passed. A separate 230 GiB virtual NVMe test verified EFI and a 64 GiB synthetic payload, scratch removal and GPT. No full macOS download, install or physical boot yet.
 - [Offline boot report export](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) reads FAT32 EFI logs and the latest complete userspace snapshot into a new host folder. The Windows release reader passed disposable image tests with fragmented files, damaged chains and a torn save. The source hash stayed unchanged. No physical USB test.
 
