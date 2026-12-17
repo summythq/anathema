@@ -143,7 +143,7 @@ Check(await Releases.Signed(files,"m.json",signedDir,Get,Bad) == null,"A bad sig
 Check(await Releases.Signed(new() { ["m.json"] = "m" },"m.json",signedDir,Get,Good) == null,"An unsigned manifest is refused");
 Directory.Delete(signedDir,true);
 var hex = new string('a',64);
-Check(Releases.InstallerDigests($$"""{"installer":"1.2.3","sha256":{"a.zip":"{{hex}}"}}""","1.2.3")?["a.zip"] == hex &&
+Check(Releases.InstallerDigests("""{"installer":"1.2.3","sha256":{"a.zip":"HEX"}}""".Replace("HEX",hex),"1.2.3")?["a.zip"] == hex &&
     Releases.InstallerDigests("""{"installer":"1.2.2"}""","1.2.3") == null,"An installer manifest must match its release");
 var coreFeed = """
 [{"tag_name":"core-v1.9.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
@@ -152,7 +152,7 @@ var coreFeed = """
  {"tag_name":"core-v3.0.0","prerelease":true,"assets":[]}]
 """;
 Check(Releases.Cores(coreFeed).Select(c=>c.Version).SequenceEqual(["1.10.0","1.9.0"]),"Core releases: signed only, newest first");
-var coreJson = $$"""{"format":1,"version":"1.10.0","macos":"26C62","bundles":{"linux-x86_64":{"name":"b.tar.gz","sha256":"{{hex}}","size":5}}}""";
+var coreJson = """{"format":1,"version":"1.10.0","macos":"26C62","bundles":{"linux-x86_64":{"name":"b.tar.gz","sha256":"HEX","size":5}}}""".Replace("HEX",hex);
 var coreAssets = new Dictionary<string,string> { ["b.tar.gz"] = "u" };
 Check(Releases.Core(coreJson,"1.10.0",coreAssets) is { MacOS: "26C62", Size: 5 } &&
     Releases.Core(coreJson,"1.9.0",coreAssets) == null && Releases.Core(coreJson,"1.10.0",[]) == null,"A core manifest must fit its release");
