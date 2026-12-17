@@ -83,7 +83,8 @@ pub enum Kind {
 pub enum Data {
     None,
     Path(PathBuf),
-    /// `Ino::size` bytes of a host file from this offset (the x86_64 slice of a fat file, without copying it out)
+    /// `Ino::size` bytes of a host file from this offset (the x86_64 slice of a fat file, without copying it out;
+    /// or a resource fork in compress.rs's spill file)
     Slice(PathBuf, u64),
     Bytes(Vec<u8>),
 }
@@ -102,11 +103,22 @@ pub struct Ino {
     pub xattrs: Vec<(String, Vec<u8>)>,
     pub data: Data,
     pub size: u64,
+    /// A decmpfs-compressed file (see compress.rs): its uncompressed size, and the resource fork that holds the
+    /// compressed chunks (written as the com.apple.ResourceFork xattr's stream) when they did not fit inline. The
+    /// com.apple.decmpfs xattr is in `xattrs`; `data` is None and `size` 0.
+    pub compressed: Option<Compressed>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Compressed {
+    pub size: u64,
+    /// (source, length) of the resource fork
+    pub rsrc: Option<(Data, u64)>,
 }
 
 impl Ino {
     pub fn new(kind: Kind) -> Self {
-        Ino { kind, uid: 0, gid: 0, perm: 0o755, flags: 0, mtime: 0, ctime: 0, btime: 0, atime: 0, xattrs: vec![], data: Data::None, size: 0 }
+        Ino { kind, uid: 0, gid: 0, perm: 0o755, flags: 0, mtime: 0, ctime: 0, btime: 0, atime: 0, xattrs: vec![], data: Data::None, size: 0, compressed: None }
     }
     fn type_bits(&self) -> u16 {
         match self.kind {
@@ -959,6 +971,9 @@ pub fn estimate_blocks(tree: &Tree) -> u64 {
     let mut meta = 0u64;
     for i in &tree.inodes {
         b += i.size.div_ceil(BSU);
+        if let Some(Compressed { rsrc: Some((_, n)), .. }) = &i.compressed {
+            b += n.div_ceil(BSU);
+        }
         meta += 200;
         for (n, v) in &i.xattrs {
             meta += 16 + n.len() as u64;
@@ -1100,6 +1115,26 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
                 rep.sparse_bytes += st.sparse;
                 streams[i] = Some(st);
             }
+            if let Some(Compressed { rsrc: Some((src, len)), .. }) = &ino.compressed {
+                let id = next_obj;
+                next_obj += 1;
+                let mut p = Vec::new();
+                let st = match src {
+                    Data::Slice(path, off) => {
+                        use std::io::{Seek, SeekFrom};
+                        let mut fh = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+                        fh.seek(SeekFrom::Start(*off))?;
+                        copy_stream(&out, &mut pending, &mut alloc, &mut (&mut fh).take(*len), *len, false, &mut p)?
+                    }
+                    Data::Bytes(b) => copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], *len, false, &mut p)?,
+                    Data::Path(path) => copy_stream(&out, &mut pending, &mut alloc, &mut File::open(path)?, *len, false, &mut p)?,
+                    Data::None => bail!("inode {i}: resource fork without data"),
+                };
+                // owned by the inode, as macOS writes a compressed file's fork (its extents are keyed by the stream id)
+                phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
+                // keyed after the ordinary xattrs, as the record loop numbers them
+                xstreams.insert((i, ino.xattrs.len()), (id, st));
+            }
             for (xi, (_, v)) in ino.xattrs.iter().enumerate() {
                 if v.len() > XATTR_MAX_EMBEDDED {
                     let id = next_obj;
@@ -1148,7 +1183,13 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         p64(&mut v, 40, ino.atime);
         p64(&mut v, 48, iflags);
         p32(&mut v, 56, nlink);
-        p32(&mut v, 68, ino.flags & !UF_COMPRESSED);
+        match &ino.compressed {
+            Some(c) => {
+                p32(&mut v, 68, ino.flags | UF_COMPRESSED);
+                p64(&mut v, 84, c.size);
+            }
+            None => p32(&mut v, 68, ino.flags & !UF_COMPRESSED),
+        }
         p32(&mut v, 72, ino.uid);
         p32(&mut v, 76, ino.gid);
         p16(&mut v, 80, mode);
@@ -1178,15 +1219,24 @@ pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report
         };
         // xattrs (the symlink target is one too)
         let mut xs: Vec<(String, Vec<u8>)> = Vec::new();
-        let has = |n: &str| ino.xattrs.iter().any(|(x, _)| x == n);
+        // a compressed file's resource fork comes last, as a stream (its value is never in memory)
+        let mut all_x: Vec<(String, Vec<u8>)> = ino.xattrs.clone();
+        if matches!(&ino.compressed, Some(Compressed { rsrc: Some(_), .. })) {
+            all_x.push(("com.apple.ResourceFork".into(), Vec::new()));
+        }
+        let has = |n: &str| all_x.iter().any(|(x, _)| x == n);
         let mut iflags = if has("com.apple.ResourceFork") { 0x4000 } else { 0x8000 };
+        if ino.compressed.is_some() {
+            // INODE_HAS_UNCOMPRESSED_SIZE: the size the file reads as
+            iflags |= 0x40000;
+        }
         if has("com.apple.system.Security") {
             iflags |= 0x40;
         }
         if has("com.apple.FinderInfo") {
             iflags |= 0x100;
         }
-        for (xi, (xn, xv)) in ino.xattrs.iter().enumerate() {
+        for (xi, (xn, xv)) in all_x.iter().enumerate() {
             ensure!(!xn.is_empty() && xn.len() < 256 && !xn.contains('\0'), "bad xattr name {xn:?}");
             ensure!(xn != "com.apple.fs.symlink", "xattr com.apple.fs.symlink is reserved");
             let mut v = Vec::new();
