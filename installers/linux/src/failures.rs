@@ -8,6 +8,8 @@ pub enum Act {
     TryAgain,
     ChooseDrive,
     GoBack,
+    /// after a failed write: back to the Confirm screen, so nothing is erased without a fresh confirmation
+    ConfirmAgain,
 }
 
 impl Act {
@@ -16,6 +18,7 @@ impl Act {
             Act::TryAgain => "Try again",
             Act::ChooseDrive => "Choose another USB drive",
             Act::GoBack => "Go back",
+            Act::ConfirmAgain => "Confirm again",
         }
     }
 }
@@ -31,6 +34,14 @@ pub struct UserFail {
 impl UserFail {
     pub fn plain(message: &str, todo: &str, action: Act) -> UserFail {
         UserFail { message: message.into(), todo: todo.into(), action, details: String::new() }
+    }
+
+    /// For the write screen: "Try again" there would erase without asking.
+    pub fn after_write(mut self) -> UserFail {
+        if self.action == Act::TryAgain {
+            self.action = Act::ConfirmAgain;
+        }
+        self
     }
 }
 
@@ -58,6 +69,7 @@ fn entry(code: &str) -> Option<(&'static str, &'static str, Act)> {
         "too-small" => ("That USB drive is too small.", "Choose a drive of 32 GB or more. Nothing was written.", Act::ChooseDrive),
         "drive-gone" => ("The USB drive was removed or changed.", "Nothing was written. Choose the drive again.", Act::ChooseDrive),
         "admin" => ("Administrator access is needed to write the USB drive.", "Nothing was written. Try again and approve the prompt when Linux asks.", Act::TryAgain),
+        "verify" => ("The USB drive didn\u{2019}t save the data correctly.", "Try a different drive or USB port.", Act::ChooseDrive),
         "failed" => ("It stopped before it finished.", "Try again. It picks up where it stopped.", Act::TryAgain),
         _ => return None,
     })

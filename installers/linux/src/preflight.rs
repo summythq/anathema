@@ -20,6 +20,8 @@ pub fn missing_asset(assets: &Path) -> Option<&'static str> {
     .find(|f| !assets.join(f).exists())
 }
 
+const NEED_CLANG: &str = "A required tool is missing. Install \u{201C}clang\u{201D} (version 17 or later) from your software app, then choose Check again.";
+
 fn stdout_of(cmd: &str, arg: &str) -> Option<String> {
     let o = Command::new(cmd).arg(arg).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -35,7 +37,7 @@ pub fn compiler(assets: &Path) -> Result<(String, u32), String> {
     let found = ["clang", "clang-21", "clang-20", "clang-19", "clang-18", "clang-17"]
         .into_iter()
         .find_map(|c| major(&stdout_of(c, "-dumpversion")?).filter(|v| *v >= 17).map(|v| (c.to_string(), v)));
-    let Some((cc, version)) = found else { return Err("Install Clang 17 or later, then check again.".into()) };
+    let Some((cc, version)) = found else { return Err(NEED_CLANG.into()) };
     let resource = stdout_of(&cc, "-print-resource-dir").unwrap_or_default();
     let child = Command::new(&cc)
         .args(["-target", "x86_64-apple-macos14.0", "-mcx16", "-nostdinc", "-isystem"])
@@ -55,7 +57,7 @@ pub fn compiler(assets: &Path) -> Result<(String, u32), String> {
     });
     match ok {
         Some(s) if s.success() => Ok((cc, version)),
-        _ => Err(format!("Clang {version} could not read the Anathema runtime header. Install the full Clang package, then check again.")),
+        _ => Err(NEED_CLANG.into()),
     }
 }
 

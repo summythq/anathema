@@ -89,7 +89,7 @@ public enum Texts {
     public static let compilerMissing = "Apple\u{2019}s command line tools aren\u{2019}t installed, and the build needs their compiler."
     public static let compilerHowTo = "Open Terminal, run xcode-select --install, then choose Check again."
     public static let checkAgain = "Check again"
-    public static let checkSpaceAgain = "Check space again"
+    public static let checkSpaceAgain = "Check again"
 
     // MARK: build
 
@@ -128,8 +128,14 @@ public enum Texts {
 
     public static let eraseNotice = "Warning. This erases the selected drive completely. Everything on it will be lost."
     public static let internalWarning = "This is a drive inside a computer, not a USB drive. Check that it is the right one."
-    public static func onItNow(_ volumes: [String]) -> String {
-        volumes.isEmpty ? "On it now: nothing we can read." : "On it now: " + volumes.joined(separator: ", ") + "."
+    /// For a drive with partitions of which none has a readable name.
+    public static func unreadablePartitions(_ n: Int) -> String {
+        n == 1 ? "1 partition whose name we can\u{2019}t read. It may hold files."
+            : "\(n) partitions whose names we can\u{2019}t read. They may hold files."
+    }
+    public static func onItNow(_ volumes: [String], partitions: Int = 0) -> String {
+        if !volumes.isEmpty { return "On it now: " + volumes.joined(separator: ", ") + "." }
+        return "On it now: " + (partitions == 0 ? "nothing we can read." : unreadablePartitions(partitions))
     }
     public static let eraseTick = "Writing erases the drive I choose. All files, other systems and partitions on it will be permanently lost. I have a backup."
     public static func eraseType(name: String, size: String) -> String { "Type \(name) to confirm you want to erase this \(size) drive." }

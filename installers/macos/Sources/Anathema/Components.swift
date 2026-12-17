@@ -552,6 +552,7 @@ struct UpdateBanner: View {
     var state: UpdateState
     var update: () -> Void
     var later: () -> Void
+    var openPage: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 12) {
@@ -560,6 +561,9 @@ struct UpdateBanner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if state == .idle {
                 SysButton(title: "Update", action: update)
+            }
+            if state == .unsigned {
+                SysButton(title: "Open download page", action: openPage)
             }
             if state != .working {
                 SysButton(title: "Later", action: later)
@@ -578,6 +582,7 @@ struct UpdateBanner: View {
         switch state {
         case .idle: return "A new version of Anathema is available."
         case .working: return "Updating\u{2026} Anathema will restart."
+        case .unsigned: return "This update isn\u{2019}t signed by Anathema, so it wasn\u{2019}t installed."
         case .openedPage: return "We couldn\u{2019}t install the update here, so the download page is open in your browser."
         }
     }

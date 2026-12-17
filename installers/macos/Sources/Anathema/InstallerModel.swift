@@ -18,6 +18,8 @@ enum UpdateState: Equatable {
     case idle, working
     /// The update could not be done here, so the release page was opened in the browser.
     case openedPage
+    /// The release has no good signature: nothing was installed, and the page is offered.
+    case unsigned
 }
 
 enum AccountField { case user, password, repeatPassword }
@@ -274,7 +276,16 @@ final class InstallerModel {
         case .openPage(let url, _):
             updateState = .openedPage
             if mockUpdate == nil { NSWorkspace.shared.open(url) }
+        case .unsigned:
+            updateState = .unsigned
         }
+    }
+
+    /// The button beside the "isn't signed" message.
+    func openUpdatePage() {
+        guard let page = availableUpdate?.page else { return }
+        updateState = .openedPage
+        if mockUpdate == nil { NSWorkspace.shared.open(page) }
     }
 
     func dismissUpdate() { updateLater = true }
@@ -364,6 +375,14 @@ final class InstallerModel {
         writeActivity = Activity()
         recheckMessage = nil
         go(to: .stick)
+    }
+
+    /// After a failed write. `go(to:)` clears the tick and the typed name.
+    func backToConfirm() {
+        writeState = .idle
+        writeActivity = Activity()
+        recheckMessage = nil
+        go(to: .confirm)
     }
 
     // MARK: step 1 and 2: check

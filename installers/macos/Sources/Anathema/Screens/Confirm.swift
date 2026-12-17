@@ -12,7 +12,7 @@ struct ConfirmView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(name).voice(.state).fixedSize(horizontal: false, vertical: true)
                     Text("\(Safety.formatSize(disk.size))\(Texts.separator)\(Safety.locationText(disk))").sys(.body, bold: true)
-                    Text(Texts.onItNow(Safety.volumeNames(disk))).voice(.small, color: Theme.ink2)
+                    Text(Texts.onItNow(Safety.volumeNames(disk), partitions: disk.partitions.count)).voice(.small, color: Theme.ink2)
                 }
                 if !disk.removable { Notice(Texts.internalWarning) }
                 Rule()

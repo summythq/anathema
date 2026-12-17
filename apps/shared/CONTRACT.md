@@ -115,6 +115,8 @@ nothing.
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
 - `SHA256SUMS`: `sha256sum` format, one line per asset, `<hex>  <asset name>`.
+- `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made with the
+  project's release key (the one that signs system updates).
 - `installer-manifest.json`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
 
 Each app carries `bundle.json` in its resources, written at build time: `{"installer":"1.2.3","core":"...","assets":"..."}`
@@ -132,9 +134,10 @@ back and an Update click is refused. The installer's version is always shown in 
 
 **Update action.**
 
-1. Download this platform's asset and `SHA256SUMS`.
-2. Compute the asset's sha256 and compare it with its line in `SHA256SUMS`. A mismatch or a missing line refuses the
-   update.
+1. Download `SHA256SUMS` and `SHA256SUMS.sig` and verify the signature (macOS and Linux). A missing or wrong
+   signature refuses the update: say it isn't signed by Anathema and offer the release page.
+2. Download this platform's asset, compute its sha256 and compare it with its line in `SHA256SUMS`. A mismatch or a
+   missing line refuses the update.
 3. Check the platform signature. macOS: `codesign --verify --deep --strict` must pass, and if the running app has a Team
    ID the new app must have the same one.
 4. Replace the app and relaunch.
@@ -142,8 +145,8 @@ back and an Update click is refused. The installer's version is always shown in 
 If the app cannot replace itself (read-only location, translocated, or any failure), open the release page in the
 browser instead. Never leave a half-replaced app: the old one stays until the new one is in place.
 
-**Trust limit.** `SHA256SUMS` comes from the same release as the asset. It protects against a damaged download, not
-against a compromised release. The signature check is the real gate.
+**Trust limit.** The Ed25519 signature says the project made `SHA256SUMS`, so a compromised release without the key
+is refused. The Windows app does not check it yet.
 
 **Testing.** `--mock-update` replays a canned newer release with no network. `--mock-update=fail` does the same but the
 update itself fails, to show the browser fallback.

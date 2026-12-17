@@ -1,8 +1,10 @@
 //! Installer self-update (apps/shared/CONTRACT.md, "Installer updates"). The rules are the macOS app's: GitHub releases
-//! tagged `installer-vX.Y.Z`, a 6 hour cache, silent failures, a sha256 check against SHA256SUMS. On Linux the new
+//! tagged `installer-vX.Y.Z`, a 6 hour cache, silent failures, a signed SHA256SUMS and a sha256 check against it. On Linux the new
 //! program replaces the running one in place (an AppImage replaces the AppImage); anything that cannot be done here
 //! ends in "open the release page".
 
+use base64::{engine::general_purpose::STANDARD, Engine};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -14,6 +16,9 @@ pub const RELEASES_URL: &str = "https://api.github.com/repos/summythq/anathema/r
 pub const PLATFORM: &str = "linux";
 pub const MANIFEST_NAME: &str = "installer-manifest.json";
 pub const SUMS_NAME: &str = "SHA256SUMS";
+pub const SIG_NAME: &str = "SHA256SUMS.sig";
+/// The project's Ed25519 public key, raw 32 bytes in base64: the one system updates are signed with.
+pub const PROJECT_KEY: &str = "bo++Osqea+ROdaIokT0764V8K63te7v+SF35kVCUTZw=";
 pub const TTL_SECS: u64 = 6 * 3600;
 pub const TIMEOUT_SECS: u32 = 5;
 pub const UNKNOWN: &str = "unknown";
@@ -110,17 +115,18 @@ pub struct AvailableUpdate {
     pub asset_name: String,
     pub asset_url: Option<String>,
     pub sums_url: Option<String>,
+    pub sig_url: Option<String>,
     pub notes: Option<String>,
 }
 
 impl AvailableUpdate {
     fn to_json(&self) -> Value {
-        json!({"version": self.version, "page": self.page, "asset_name": self.asset_name, "asset_url": self.asset_url, "sums_url": self.sums_url, "notes": self.notes})
+        json!({"version": self.version, "page": self.page, "asset_name": self.asset_name, "asset_url": self.asset_url, "sums_url": self.sums_url, "sig_url": self.sig_url, "notes": self.notes})
     }
 
     fn from_json(v: &Value) -> Option<AvailableUpdate> {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
-        Some(AvailableUpdate { version: s("version")?, page: s("page")?, asset_name: s("asset_name")?, asset_url: s("asset_url"), sums_url: s("sums_url"), notes: s("notes") })
+        Some(AvailableUpdate { version: s("version")?, page: s("page")?, asset_name: s("asset_name")?, asset_url: s("asset_url"), sums_url: s("sums_url"), sig_url: s("sig_url"), notes: s("notes") })
     }
 }
 
@@ -177,6 +183,18 @@ pub fn parse_sums(text: &str) -> HashMap<String, String> {
         }
     }
     out
+}
+
+fn project_key() -> [u8; 32] {
+    STANDARD.decode(PROJECT_KEY).ok().and_then(|k| k.try_into().ok()).unwrap_or([0; 32])
+}
+
+/// SHA256SUMS comes from the same release as the download, so only the project's signature on it says who made it.
+/// `signature` is base64 of the raw 64 byte signature over exactly `sums`.
+pub fn signed_by(sums: &[u8], signature: &[u8], key: &[u8; 32]) -> bool {
+    let Ok(raw) = std::str::from_utf8(signature).map(str::trim) else { return false };
+    let Some(raw) = STANDARD.decode(raw).ok().and_then(|s| <[u8; 64]>::try_from(s).ok()) else { return false };
+    VerifyingKey::from_bytes(key).is_ok_and(|k| k.verify_strict(sums, &Signature::from_bytes(&raw)).is_ok())
 }
 
 #[derive(Debug, PartialEq)]
@@ -298,7 +316,7 @@ impl Checker {
         }
         let name = asset_name(&tag.text());
         let link = |n: &str| release.asset(n).filter(|a| is_trusted(&a.url)).map(|a| a.url.clone());
-        let update = Some(AvailableUpdate { version: tag.text(), page: release.page.clone(), asset_name: name.clone(), asset_url: link(&name), sums_url: link(SUMS_NAME), notes: manifest.and_then(|m| m.notes) });
+        let update = Some(AvailableUpdate { version: tag.text(), page: release.page.clone(), asset_name: name.clone(), asset_url: link(&name), sums_url: link(SUMS_NAME), sig_url: link(SIG_NAME), notes: manifest.and_then(|m| m.notes) });
         self.store(&update);
         update
     }
@@ -342,12 +360,16 @@ pub enum Outcome {
     Relaunch(PathBuf),
     /// It could not be done here: open this page.
     OpenPage(String, String),
+    /// The release has no good signature. Nothing was installed; the banner offers the release page.
+    Unsigned,
 }
 
 pub struct Installer {
     pub download: Box<dyn Fn(&str, &Path) -> bool + Send + Sync>,
     pub run: Box<dyn Fn(&str, &[String]) -> bool + Send + Sync>,
     pub temp_root: PathBuf,
+    /// The raw Ed25519 public key SHA256SUMS must be signed with.
+    pub key: [u8; 32],
 }
 
 impl Installer {
@@ -358,6 +380,7 @@ impl Installer {
             }),
             run: Box::new(|exe, args| std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)),
             temp_root: std::env::temp_dir(),
+            key: project_key(),
         }
     }
 
@@ -408,12 +431,13 @@ impl Installer {
         if let Some(why) = Self::cannot_replace(target) {
             return page(why);
         }
+        let Some(sig) = u.sig_url.as_deref() else { return Outcome::Unsigned };
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
         let work = self.temp_root.join(format!("anathema-update-{}-{nanos}", std::process::id()));
         if std::fs::create_dir_all(&work).is_err() {
             return page("the update could not be prepared");
         }
-        let out = self.install_in(u, target, asset, sums, &work);
+        let out = self.install_in(u, target, [asset, sums, sig], &work);
         let _ = std::fs::remove_dir_all(&work);
         match out {
             Ok(o) => o,
@@ -421,12 +445,20 @@ impl Installer {
         }
     }
 
-    fn install_in(&self, u: &AvailableUpdate, target: &Path, asset: &str, sums: &str, work: &Path) -> Result<Outcome, &'static str> {
-        let (archive, sums_file) = (work.join(&u.asset_name), work.join(SUMS_NAME));
-        if !(self.download)(asset, &archive) || !(self.download)(sums, &sums_file) {
+    fn install_in(&self, u: &AvailableUpdate, target: &Path, [asset, sums, sig]: [&str; 3], work: &Path) -> Result<Outcome, &'static str> {
+        let (archive, sums_file, sig_file) = (work.join(&u.asset_name), work.join(SUMS_NAME), work.join(SIG_NAME));
+        if !(self.download)(sums, &sums_file) || !(self.download)(sig, &sig_file) {
             return Err("the download failed");
         }
-        let table = parse_sums(&String::from_utf8_lossy(&std::fs::read(&sums_file).map_err(|_| "the download failed")?));
+        let read = |f: &Path| std::fs::read(f).map_err(|_| "the download failed");
+        let sums = read(&sums_file)?;
+        if !signed_by(&sums, &read(&sig_file)?, &self.key) {
+            return Ok(Outcome::Unsigned);
+        }
+        if !(self.download)(asset, &archive) {
+            return Err("the download failed");
+        }
+        let table = parse_sums(&String::from_utf8_lossy(&sums));
         let hash = sha256_hex(&archive).map_err(|_| "the download failed")?;
         verify(&hash, &u.asset_name, &table).map_err(|_| "the download did not match its checksum")?;
 
@@ -542,6 +574,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
     use std::sync::Mutex;
 
     fn sv(s: &str) -> SemVer {
@@ -756,14 +789,33 @@ mod tests {
     }
 
     fn update() -> AvailableUpdate {
-        AvailableUpdate { version: "9.9.9".into(), page: "https://github.com/o/r/releases/x".into(), asset_name: "Anathema-linux-9.9.9.tar.gz".into(), asset_url: Some("https://github.com/o/r/a".into()), sums_url: Some("https://github.com/o/r/s".into()), notes: None }
+        AvailableUpdate { version: "9.9.9".into(), page: "https://github.com/o/r/releases/x".into(), asset_name: "Anathema-linux-9.9.9.tar.gz".into(), asset_url: Some("https://github.com/o/r/a".into()), sums_url: Some("https://github.com/o/r/s".into()), sig_url: Some("https://github.com/o/r/g".into()), notes: None }
+    }
+
+    /// A throwaway keypair for this test run.
+    fn test_key() -> &'static SigningKey {
+        static KEY: std::sync::OnceLock<SigningKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| {
+            use std::io::Read;
+            let mut seed = [0u8; 32];
+            std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut seed).unwrap();
+            SigningKey::from_bytes(&seed)
+        })
+    }
+
+    fn signature(text: &str) -> String {
+        format!("{}\n", STANDARD.encode(test_key().sign(text.as_bytes()).to_bytes()))
     }
 
     fn installer(tar: PathBuf, sums_text: String, root: PathBuf) -> Installer {
+        let sig = signature(&sums_text);
         Installer {
+            key: test_key().verifying_key().to_bytes(),
             download: Box::new(move |url, dest| {
                 if url.ends_with("/a") {
                     std::fs::copy(&tar, dest).is_ok()
+                } else if url.ends_with("/g") {
+                    std::fs::write(dest, &sig).is_ok()
                 } else {
                     std::fs::write(dest, &sums_text).is_ok()
                 }
@@ -871,13 +923,46 @@ mod tests {
         u.asset_url = None;
         assert!(matches!(installer(tar.clone(), good.clone(), d.clone()).install(&u, &target), Outcome::OpenPage(..)));
         // a download that fails
-        let failing = Installer { download: Box::new(|_, _| false), run: Box::new(|_, _| true), temp_root: d.clone() };
+        let failing = Installer { download: Box::new(|_, _| false), run: Box::new(|_, _| true), temp_root: d.clone(), key: [0; 32] };
         refused(&failing, &target, "download failed");
         // a folder that cannot be written
         assert!(Installer::cannot_replace(&PathBuf::from("/proc/anathema-installer")).is_some());
         // a tar that fails
         let bad_tar = Installer { run: Box::new(|_, _| false), ..installer(tar, good, d.clone()) };
         refused(&bad_tar, &target, "unpacked");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_good_signature_on_the_sums_installs() {
+        let d = tmp("signature");
+        let target = d.join("anathema-installer");
+        std::fs::write(&target, b"OLD").unwrap();
+        let (tar, sum) = archive(&d, "a.tar.gz", "anathema-installer", true);
+        let good = format!("{sum}  Anathema-linux-9.9.9.tar.gz\n");
+        let unsigned = |i: &Installer, u: &AvailableUpdate| {
+            assert_eq!(i.install(u, &target), Outcome::Unsigned);
+            assert_eq!(std::fs::read(&target).unwrap(), b"OLD");
+        };
+        // the release has no signature
+        let mut u = update();
+        u.sig_url = None;
+        unsigned(&installer(tar.clone(), good.clone(), d.clone()), &u);
+        // signed by someone else
+        let mut i = installer(tar.clone(), good.clone(), d.clone());
+        i.key = SigningKey::from_bytes(&[9; 32]).verifying_key().to_bytes();
+        unsigned(&i, &update());
+        // the list changed after it was signed, and a signature that is not one
+        for bad in [signature("something else"), "not base64".to_string(), String::new()] {
+            let mut i = installer(tar.clone(), good.clone(), d.clone());
+            let text = good.clone();
+            i.download = Box::new(move |url, dest| std::fs::write(dest, if url.ends_with("/g") { &bad } else { &text }).is_ok());
+            unsigned(&i, &update());
+        }
+        // and the good one, so the refusals above are about the signature
+        assert_eq!(installer(tar, good.clone(), d.clone()).install(&update(), &target), Outcome::Relaunch(target.clone()));
+        assert!(signed_by(good.as_bytes(), signature(&good).as_bytes(), &test_key().verifying_key().to_bytes()));
+        assert!(VerifyingKey::from_bytes(&project_key()).is_ok() && project_key() != [0; 32]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

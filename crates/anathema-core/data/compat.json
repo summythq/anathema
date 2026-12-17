@@ -19,7 +19,7 @@
     {"match": {"class": 512}, "status": "unsupported", "detail": "no driver for this Ethernet controller yet"}
   ],
   "gpu": [
-    {"match": {"vendor": 32902}, "status": "partial", "detail": "framebuffer only, the desktop is drawn in software"},
+    {"match": {"vendor": 32902}, "status": "partial", "detail": "Works, but graphics will be slow."},
     {"match": {"vendor": 4318}, "status": "partial", "detail": "framebuffer only, no acceleration yet"},
     {"match": {"vendor": 4098}, "status": "partial", "detail": "framebuffer only, not tried"}
   ],

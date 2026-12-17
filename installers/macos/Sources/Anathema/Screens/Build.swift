@@ -103,7 +103,7 @@ struct BuildView: View {
                 ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error") {
                     switch failure.action {
                     case .tryAgain: Task { await model.startBuild() }
-                    case .goBack, .chooseAnotherStick: model.back()
+                    case .goBack, .chooseAnotherStick, .confirmAgain: model.back()
                     }
                 }
                 ActivityView(activity: model.buildActivity, failed: true, barLabel: "Download and build progress")

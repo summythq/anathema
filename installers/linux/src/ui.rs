@@ -97,6 +97,16 @@ impl Disk {
     fn volume_names(&self) -> Vec<String> {
         self.volumes.iter().map(|v| v.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(v).to_string()).collect()
     }
+
+    /// What is on the drive: the volume names, or how many partitions there are when none has a readable name.
+    fn contents(&self) -> Option<String> {
+        match (self.volumes.is_empty(), self.partitions) {
+            (false, _) => Some(self.volume_names().join(", ")),
+            (true, 0) => None,
+            (true, 1) => Some("1 partition whose name we can\u{2019}t read. It may hold files.".into()),
+            (true, n) => Some(format!("{n} partitions whose names we can\u{2019}t read. They may hold files.")),
+        }
+    }
 }
 
 fn size_text(bytes: u64) -> String {
@@ -157,6 +167,8 @@ struct Upd {
     later: bool,
     working: bool,
     opened_page: bool,
+    /// the release has no good signature: nothing was installed, and the page is offered
+    unsigned: bool,
     checks: u32,
 }
 
@@ -1664,7 +1676,7 @@ impl Ui {
                 }
                 ACCOUNT => {
                     if !self.space_ok() || matches!(self.st.borrow().compiler, Some(Err(_))) {
-                        add(link("Check space again"), Box::new(|u| {
+                        add(link("Check again"), Box::new(|u| {
                             u.refresh_space();
                             u.refresh();
                         }));
@@ -1728,12 +1740,12 @@ impl Ui {
     }
 
     fn refresh_update(self: &Rc<Self>) {
-        let (avail, later, working, opened) = {
+        let (avail, later, working, opened, unsigned) = {
             let u = self.upd.borrow();
-            (u.available.is_some(), u.later, u.working, u.opened_page)
+            (u.available.is_some(), u.later, u.working, u.opened_page, u.unsigned)
         };
         // held back while a build or a write runs; an update already under way keeps its message
-        let show = update::show_banner(avail, later, self.busy()) || ((working || opened) && avail && !later);
+        let show = update::show_banner(avail, later, self.busy()) || ((working || opened || unsigned) && avail && !later);
         self.banner.set_visible(show);
         if !show {
             return;
@@ -1741,6 +1753,8 @@ impl Ui {
         clear(&self.banner);
         let msg = if working {
             "Updating\u{2026} Anathema will restart."
+        } else if unsigned {
+            "This update isn\u{2019}t signed by Anathema, so it wasn\u{2019}t installed."
         } else if opened {
             "We couldn\u{2019}t install the update here, so the download page is open in your browser."
         } else {
@@ -1750,7 +1764,22 @@ impl Ui {
         l.set_hexpand(true);
         l.set_valign(gtk::Align::Center);
         self.banner.append(&l);
-        if !working && !opened {
+        if unsigned {
+            let page = btn("Open download page", Kind::Plain);
+            let u = self.clone();
+            page.connect_clicked(move |_| {
+                let Some(found) = u.upd.borrow().available.clone() else { return };
+                gtk::UriLauncher::new(&found.page).launch(Some(&u.win), gtk::gio::Cancellable::NONE, |_| {});
+                {
+                    let mut s = u.upd.borrow_mut();
+                    s.unsigned = false;
+                    s.opened_page = true;
+                }
+                u.refresh_update();
+            });
+            self.banner.append(&page);
+        }
+        if !working && !opened && !unsigned {
             let go = btn("Update", Kind::Plain);
             let u = self.clone();
             go.connect_clicked(move |_| u.start_update());
@@ -1823,6 +1852,14 @@ impl Ui {
                     open_page(&ui, &found.page);
                 }
                 Ok(update::Outcome::OpenPage(page, _why)) => open_page(&ui, &page),
+                Ok(update::Outcome::Unsigned) => {
+                    {
+                        let mut u = ui.upd.borrow_mut();
+                        u.working = false;
+                        u.unsigned = true;
+                    }
+                    ui.refresh_update();
+                }
                 Err(_) => open_page(&ui, &found.page),
             }
         });
@@ -1867,6 +1904,12 @@ impl Ui {
     }
 
     /// A failure: warning notice, one primary button, an optional plain one, then Details (DESIGN.md 5.10).
+    fn back_to_stick(self: &Rc<Self>) {
+        self.st.borrow_mut().write = None;
+        self.write_act.reset();
+        self.go(STICK);
+    }
+
     fn error_panel(self: &Rc<Self>, f: &UserFail, retry: impl Fn(&Rc<Ui>) + 'static, extra: Option<(&str, Box<dyn Fn(&Rc<Ui>)>)>) -> gtk::Box {
         self.err_seen.set(true);
         let key = format!("{}:{}:{}", self.screen(), f.message, self.st.borrow().drives_view);
@@ -1885,13 +1928,11 @@ impl Ui {
         let (u, act) = (self.clone(), f.action);
         go.connect_clicked(move |_| match act {
             Act::TryAgain => retry(&u),
-            Act::ChooseDrive => {
-                {
-                    let mut s = u.st.borrow_mut();
-                    s.write = None;
-                }
+            Act::ChooseDrive => u.back_to_stick(),
+            Act::ConfirmAgain => {
+                u.st.borrow_mut().write = None;
                 u.write_act.reset();
-                u.go(STICK);
+                u.go(CONFIRM);
             }
             Act::GoBack => u.go_back(),
         });
@@ -2053,10 +2094,11 @@ impl Ui {
         // the pci id is for Details, not for the person
         let shown = match name.rfind(" [") {
             Some(i) if name.ends_with(']') => name[..i].to_string(),
-            _ => name.clone(),
+            _ => generic_name(&item, &name).unwrap_or_else(|| name.clone()),
         };
         if name != shown {
-            tech = format!("{name}\n{tech}");
+            let id = if pci_id(&name).is_some() { format!("Device ID: {name}") } else { name.clone() };
+            tech = format!("{id}\n{tech}");
         }
         if !detail.is_empty() && tech.is_empty() {
             tech = detail;
@@ -2284,11 +2326,10 @@ impl Ui {
         for d in &list {
             let reason = unavailable_reason(d, show_fixed, if read_only { None } else { image });
             let selected = !read_only && sel.as_ref() == Some(&d.id);
-            let vols = d.volume_names();
             let mut meta = format!("{}{SEP}{}", size_text(d.size), d.location(show_fixed));
-            if !vols.is_empty() {
+            if let Some(contents) = d.contents() {
                 meta.push_str(SEP);
-                meta.push_str(&vols.join(", "));
+                meta.push_str(&contents);
             }
             let status = if reason.is_some() { "Unavailable" } else if read_only { "Eligible" } else if selected { "Selected" } else { "Select" };
             let u = self.clone();
@@ -2328,12 +2369,14 @@ impl Ui {
             return self.page(vec![body_text("No USB drive is chosen. Go back and choose one.")]);
         };
         let internal = !d.removable;
-        let on_it = if d.volumes.is_empty() { "nothing we can read".to_string() } else { d.volume_names().join(", ") };
+        // the partition sentence brings its own full stop
+        let on_it = d.contents().unwrap_or_else(|| "nothing we can read".to_string());
+        let stop = if on_it.ends_with('.') { "" } else { "." };
         let mut rows: Vec<gtk::Widget> = vec![
             notice(true, &notice_text(None, "Warning. This erases the selected drive completely. Everything on it will be lost.").iter().collect::<Vec<_>>()).upcast(),
             clamped(&voice(&d.name(), V_STATE)).upcast(),
             sys(&format!("{}{SEP}{}", size_text(d.size), d.location(true)), SYS_BODY, true).upcast(),
-            clamped(&voice2(&format!("On it now: {on_it}."), V_SMALL)).upcast(),
+            clamped(&voice2(&format!("On it now: {on_it}{stop}"), V_SMALL)).upcast(),
         ];
         if internal {
             rows.push(notice(true, &notice_text(None, "This is a drive inside a computer, not a USB drive. Check that it is the right one.").iter().collect::<Vec<_>>()).upcast());
@@ -2378,14 +2421,12 @@ impl Ui {
             Run::Cancelled => {}
             Run::AdminRefused => {
                 let f = failures::failure("admin", "", "", None, "");
-                rows.push(self.error_panel(&f, |u| u.start_write(), None).upcast());
+                rows.push(self.error_panel(&f, |u| u.start_write(), Some(("Choose another USB drive", Box::new(|u| u.back_to_stick())))).upcast());
             }
             Run::Failed(f) => {
-                rows.push(self.error_panel(f, |u| u.start_write(), Some(("Choose another USB drive", Box::new(|u| {
-                    u.st.borrow_mut().write = None;
-                    u.write_act.reset();
-                    u.go(STICK);
-                })))).upcast());
+                let f = f.clone().after_write();
+                let other: Option<(&str, Box<dyn Fn(&Rc<Ui>)>)> = (f.action != Act::ChooseDrive).then(|| ("Choose another USB drive", Box::new(|u: &Rc<Ui>| u.back_to_stick()) as Box<dyn Fn(&Rc<Ui>)>));
+                rows.push(self.error_panel(&f, |u| u.start_write(), other).upcast());
                 rows.push(body_text("If writing had started, the drive may be incomplete. Unplug it, plug it back in and confirm again before trying again."));
                 rows.push(self.write_act.root.clone().upcast());
             }
@@ -2710,6 +2751,52 @@ fn group_parts(parts: Vec<Part>) -> Vec<Part> {
     out
 }
 
+/// The core names a part it has no name for by its bare id, "8086:0412".
+fn pci_id(name: &str) -> Option<(u16, u16)> {
+    let (v, d) = name.split_once(':')?;
+    if v.len() != 4 || d.len() != 4 {
+        return None;
+    }
+    Some((u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(d, 16).ok()?))
+}
+
+/// "Intel graphics" for a bare id: the vendor and the kind of part. The id itself goes under Details.
+fn generic_name(item: &str, name: &str) -> Option<String> {
+    let (vendor, _) = pci_id(name)?;
+    let vendor = match vendor {
+        0x8086 => "Intel",
+        0x1002 | 0x1022 => "AMD",
+        0x10de => "NVIDIA",
+        0x10ec => "Realtek",
+        0x14e4 => "Broadcom",
+        0x168c => "Qualcomm Atheros",
+        0x144d => "Samsung",
+        0x15b7 => "SanDisk",
+        0x1c5c => "SK hynix",
+        0x1987 => "Phison",
+        0xc0a9 => "Micron",
+        0x1b4b => "Marvell",
+        0x1b21 => "ASMedia",
+        0x1106 => "VIA",
+        0x1af4 => "Virtio",
+        _ => "",
+    };
+    let kind = match item {
+        "gpu" => "graphics",
+        "storage" => "storage controller",
+        "network" => "network adapter",
+        "audio" => "audio controller",
+        "usb" => "USB controller",
+        _ => "device",
+    };
+    Some(if vendor.is_empty() {
+        let mut c = kind.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    } else {
+        format!("{vendor} {kind}")
+    })
+}
+
 fn part_title(item: &str) -> &'static str {
     match item {
         "cpu" => "Processor",
@@ -2747,6 +2834,20 @@ mod tests {
 
     fn disk(removable: bool, size: u64) -> Disk {
         Disk { id: "sdx".into(), model: "X".into(), size, bus: "usb".into(), removable, system: false, volumes: vec![], partitions: 0 }
+    }
+
+    #[test]
+    fn bare_ids_and_unnamed_partitions_read_as_words() {
+        assert_eq!(generic_name("gpu", "8086:0412").as_deref(), Some("Intel graphics"));
+        assert_eq!(generic_name("storage", "8086:2822").as_deref(), Some("Intel storage controller"));
+        assert_eq!(generic_name("network", "ffff:0001").as_deref(), Some("Network adapter"));
+        assert_eq!(generic_name("ram", "15.9 GB"), None);
+        let mut d = Disk { id: "sdx".into(), model: "X".into(), size: 1, bus: "usb".into(), removable: true, system: false, volumes: vec![], partitions: 0 };
+        assert_eq!(d.contents(), None);
+        d.partitions = 2;
+        assert_eq!(d.contents().unwrap(), "2 partitions whose names we can\u{2019}t read. They may hold files.");
+        d.volumes = vec!["/media/a/PHOTOS".into()];
+        assert_eq!(d.contents().unwrap(), "PHOTOS");
     }
 
     #[test]

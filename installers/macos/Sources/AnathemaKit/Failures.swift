@@ -3,12 +3,15 @@ import Foundation
 /// The one button an error offers.
 public enum ErrorAction: Equatable, Sendable {
     case tryAgain, chooseAnotherStick, goBack
+    /// After a failed write: back to the Confirm screen, so nothing is erased without a fresh confirmation.
+    case confirmAgain
 
     public var label: String {
         switch self {
         case .tryAgain: return "Try again"
         case .chooseAnotherStick: return "Choose another USB drive"
         case .goBack: return "Go back"
+        case .confirmAgain: return "Confirm again"
         }
     }
 }
@@ -23,6 +26,13 @@ public struct UserFailure: Equatable, Sendable {
 
     public init(message: String, todo: String, action: ErrorAction, details: String = "") {
         self.message = message; self.todo = todo; self.action = action; self.details = details
+    }
+
+    /// For the write screen: "Try again" there would erase without asking.
+    public var afterWrite: UserFailure {
+        var f = self
+        if f.action == .tryAgain { f.action = .confirmAgain }
+        return f
     }
 }
 
@@ -51,6 +61,7 @@ public enum FailureMessages {
         "drive-gone": ("The USB drive was removed or changed.", "Nothing was written. Choose the drive again.", .chooseAnotherStick),
         "admin": ("Administrator access is needed to write the USB drive.",
                   "Nothing was written. Try again and approve the prompt when macOS asks.", .tryAgain),
+        "verify": ("The USB drive didn\u{2019}t save the data correctly.", "Try a different drive or USB port.", .chooseAnotherStick),
         "failed": ("It stopped before it finished.", "Try again. It picks up where it stopped.", .tryAgain),
     ]
 

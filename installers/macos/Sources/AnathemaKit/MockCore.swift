@@ -24,7 +24,7 @@ public enum MockData {
             .init(item: "secure-boot", name: "Secure Boot off", status: .supported, detail: ""),
             .init(item: "usb", name: "Intel xHCI [8086:8c31]", status: .partial, detail: "xHCI works; at most 15 ports"),
             .init(item: "network", name: "Intel I217-LM [8086:153a]", status: .unsupported, detail: "no driver for this Ethernet controller yet"),
-            .init(item: "gpu", name: "Intel HD Graphics 4600 [8086:0412]", status: .partial, detail: "framebuffer only, the desktop is drawn in software"),
+            .init(item: "gpu", name: "Intel HD Graphics 4600 [8086:0412]", status: .partial, detail: "Works, but graphics will be slow."),
             .init(item: "storage", name: "Intel SATA RAID [8086:2822]", status: .supported, detail: "Intel RAID mode, driven as AHCI"),
             .init(item: "audio", name: "Intel HD Audio [8086:8c20]", status: .unsupported, detail: "no HD Audio codec driver yet: no sound"),
         ]

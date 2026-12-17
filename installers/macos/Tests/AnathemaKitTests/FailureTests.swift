@@ -3,7 +3,7 @@ import XCTest
 
 final class FailureTests: XCTestCase {
     static let codes = ["license", "space", "assets", "fetch", "args", "platform", "confirm", "disk", "system-disk",
-                        "fixed-disk", "too-small", "admin", "failed", "network", "timeout", "drive-gone", "rt"]
+                        "fixed-disk", "too-small", "admin", "failed", "network", "timeout", "drive-gone", "rt", "verify"]
 
     func testEveryCoreCodeHasAMessageAndAnAction() {
         for code in Self.codes {
@@ -48,7 +48,7 @@ final class FailureTests: XCTestCase {
         XCTAssertEqual(FailureMessages.failure(code: "system-disk").action, .chooseAnotherStick)
         XCTAssertEqual(FailureMessages.failure(code: "fetch").action, .tryAgain)
         XCTAssertEqual(FailureMessages.failure(code: "space").action, .goBack)
-        XCTAssertEqual(ErrorAction.allLabels, ["Try again", "Choose another USB drive", "Go back"])
+        XCTAssertEqual(ErrorAction.allLabels, ["Try again", "Choose another USB drive", "Go back", "Confirm again"])
     }
 
     func testRunSummaryTurnsCoreErrorsIntoWords() {
@@ -71,7 +71,7 @@ final class FailureTests: XCTestCase {
 }
 
 extension ErrorAction {
-    static var allLabels: [String] { [ErrorAction.tryAgain, .chooseAnotherStick, .goBack].map(\.label) }
+    static var allLabels: [String] { [ErrorAction.tryAgain, .chooseAnotherStick, .goBack, .confirmAgain].map(\.label) }
 }
 
 final class ProgressTextTests: XCTestCase {

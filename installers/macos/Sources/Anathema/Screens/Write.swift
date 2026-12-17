@@ -15,12 +15,14 @@ struct WriteView: View {
                 Text(Texts.waitingAdminBody).voice(.body, color: Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
             case .adminRefused:
-                ErrorPanel(failure: FailureMessages.failure(code: "admin")) { Task { await model.startWrite() } }
-            case .failed(let failure):
+                ErrorPanel(failure: FailureMessages.failure(code: "admin"),
+                           secondary: ("Choose another USB drive", { model.backToStick() })) { Task { await model.startWrite() } }
+            case .failed(let failed):
+                let failure = failed.afterWrite
                 ErrorPanel(failure: failure, detailsOpen: model.openDetailsItem == "error", extra: Texts.writeIncomplete,
-                           secondary: failure.action == .tryAgain ? ("Choose another USB drive", { model.backToStick() }) : nil) {
+                           secondary: failure.action != .chooseAnotherStick ? ("Choose another USB drive", { model.backToStick() }) : nil) {
                     switch failure.action {
-                    case .tryAgain: Task { await model.startWrite() }
+                    case .tryAgain, .confirmAgain: model.backToConfirm()
                     case .chooseAnotherStick, .goBack: model.backToStick()
                     }
                 }

@@ -96,7 +96,8 @@ struct DriveCard: View {
 
     private var volumes: String {
         let v = Safety.volumeNames(disk)
-        return v.isEmpty ? Texts.noVolumes : v.joined(separator: ", ")
+        if !v.isEmpty { return v.joined(separator: ", ") }
+        return disk.partitions.isEmpty ? Texts.noVolumes : Texts.unreadablePartitions(disk.partitions.count)
     }
 
     private var detailLine: String {

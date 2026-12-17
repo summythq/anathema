@@ -5,7 +5,7 @@
 use crate::disks::{self, Disk};
 use crate::{ev, fail, Args};
 use anathema_setup::fat32;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use flate2::Crc;
 use sha2::{Digest, Sha256};
 use std::sync::mpsc::{channel, sync_channel};
@@ -20,6 +20,7 @@ const ESP_START: u64 = MIB;
 const ESP_BYTES: u64 = 200 * MIB;
 const APFS_START: u64 = ESP_START + ESP_BYTES;
 const CHUNK: usize = 4 << 20;
+const VERIFY_HINT: &str = "The USB drive didn't save the data correctly. Try a different drive or USB port.";
 
 // mixed-endian on-disk form of the type GUIDs
 const ESP_TYPE: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
@@ -88,16 +89,38 @@ fn gpt(sectors: u64, apfs_bytes: u64) -> Result<Vec<(u64, Vec<u8>)>> {
     ])
 }
 
+/// Reads a file without following a symlink. The writer is elevated and the folder is the user's: a link there
+/// could otherwise put any file on the machine onto the drive.
+fn read_regular(p: &Path) -> Result<Vec<u8>> {
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // non blocking, so that a pipe swapped in after the folder was listed cannot hang the writer
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = o.open(p).with_context(|| format!("opening {}", p.display()))?;
+    anyhow::ensure!(f.metadata()?.is_file(), "{} is not a regular file", p.display());
+    let mut data = Vec::new();
+    f.read_to_end(&mut data).with_context(|| format!("reading {}", p.display()))?;
+    Ok(data)
+}
+
 /// Every file under `dir`, as ("EFI/BOOT/BOOTX64.EFI", bytes).
 fn esp_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+        let kind = std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?.file_type();
+        anyhow::ensure!(kind.is_dir(), "{} is not a folder", dir.display());
         for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
             let p = e?.path();
-            if p.is_dir() {
+            let kind = std::fs::symlink_metadata(&p)?.file_type();
+            if kind.is_dir() {
                 walk(root, &p, out)?;
             } else {
+                anyhow::ensure!(kind.is_file(), "{} is not a regular file", p.display());
                 let rel = p.strip_prefix(root)?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-                out.push((rel, std::fs::read(&p)?));
+                out.push((rel, read_regular(&p)?));
             }
         }
         Ok(())
@@ -341,7 +364,7 @@ pub fn run(a: &Args) -> Result<()> {
             Ok(())
         })?;
         if got != want {
-            bail!("{what} reads back differently: the stick is faulty or was removed");
+            return fail("verify", format!("{what} reads back differently: the stick is faulty or was removed"), VERIFY_HINT);
         }
         Ok(())
     };
@@ -422,6 +445,35 @@ mod tests {
         h[32] = b'X';
         assert!(!is_container(&h, 64 * MIB));
         assert!(!is_container(&h[..20], 64 * MIB));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_esp_folder_is_read_without_following_links() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("anathema-esp-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let esp = root.join("esp");
+        std::fs::create_dir_all(esp.join("anathema")).unwrap();
+        std::fs::write(esp.join("anathema/xargs.txt"), "args").unwrap();
+        std::fs::write(root.join("secret"), "secret").unwrap();
+        assert_eq!(esp_files(&esp).unwrap(), vec![("anathema/xargs.txt".to_string(), b"args".to_vec())]);
+
+        // a link to a file, to a folder, and the esp folder itself being a link
+        let link = esp.join("anathema/leak");
+        symlink(root.join("secret"), &link).unwrap();
+        assert!(esp_files(&esp).unwrap_err().to_string().contains("not a regular file"));
+        assert!(read_regular(&link).is_err(), "the open itself refuses a link");
+        std::fs::remove_file(&link).unwrap();
+        symlink(&root, &link).unwrap();
+        assert!(esp_files(&esp).is_err());
+        std::fs::remove_file(&link).unwrap();
+        symlink(&esp, root.join("linked")).unwrap();
+        assert!(esp_files(&root.join("linked")).is_err());
+        // not a file at all
+        let _socket = std::os::unix::net::UnixListener::bind(esp.join("s")).unwrap();
+        assert!(esp_files(&esp).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -6,6 +6,8 @@ public enum UpdateOutcome: Equatable, Sendable {
     case relaunching
     /// The update could not be done here: open this page instead.
     case openPage(URL, reason: String)
+    /// The release has no good signature. Nothing was installed; the page is offered, not opened.
+    case unsigned(URL)
 }
 
 /// The swap, as a script that outlives the app. Nothing is put into the text: every path arrives as an argument,
@@ -66,12 +68,15 @@ public struct UpdateInstaller: Sendable {
     public var run: @Sendable (String, [String]) -> (status: Int32, output: String)
     public var launchScript: @Sendable (URL, [String]) throws -> Void
     public var tempRoot: URL
+    /// The raw Ed25519 public key SHA256SUMS must be signed with.
+    public var key: Data
 
     public init(download: @escaping @Sendable (URL, URL) async throws -> Void = UpdateInstaller.networkDownload,
                 run: @escaping @Sendable (String, [String]) -> (status: Int32, output: String) = UpdateInstaller.runProcess,
                 launchScript: @escaping @Sendable (URL, [String]) throws -> Void = UpdateInstaller.launchDetached,
-                tempRoot: URL = FileManager.default.temporaryDirectory) {
-        self.download = download; self.run = run; self.launchScript = launchScript; self.tempRoot = tempRoot
+                tempRoot: URL = FileManager.default.temporaryDirectory,
+                key: Data = InstallerSignature.projectKey) {
+        self.download = download; self.run = run; self.launchScript = launchScript; self.tempRoot = tempRoot; self.key = key
     }
 
     public static let networkDownload: @Sendable (URL, URL) async throws -> Void = { url, dest in
@@ -143,6 +148,7 @@ public struct UpdateInstaller: Sendable {
         func page(_ why: String) -> UpdateOutcome { .openPage(update.page, reason: why) }
         guard let assetURL = update.assetURL, let sumsURL = update.sumsURL else { return page("the release has no file for this Mac") }
         if let why = Self.cannotReplace(appURL: appURL) { return page(why) }
+        guard let sigURL = update.sigURL else { return .unsigned(update.page) }
 
         let work = tempRoot.appendingPathComponent("anathema-update-\(UUID().uuidString)")
         let parent = appURL.deletingLastPathComponent()
@@ -156,10 +162,15 @@ public struct UpdateInstaller: Sendable {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let zip = work.appendingPathComponent(update.assetName)
             let sumsFile = work.appendingPathComponent("SHA256SUMS")
-            try await download(assetURL, zip)
+            let sigFile = work.appendingPathComponent(UpdateLogic.sigName)
             try await download(sumsURL, sumsFile)
+            try await download(sigURL, sigFile)
+            let sumsData = try Data(contentsOf: sumsFile)
+            let signature = String(decoding: try Data(contentsOf: sigFile), as: UTF8.self)
+            guard InstallerSignature.isValid(sums: sumsData, signatureText: signature, key: key) else { return .unsigned(update.page) }
+            try await download(assetURL, zip)
 
-            let sums = UpdateLogic.parseSums(String(decoding: try Data(contentsOf: sumsFile), as: UTF8.self))
+            let sums = UpdateLogic.parseSums(String(decoding: sumsData, as: UTF8.self))
             do { try UpdateLogic.verify(hash: try Self.sha256Hex(of: zip), asset: update.assetName, sums: sums) } catch {
                 return page("the download did not match its checksum")
             }

@@ -34,7 +34,7 @@ struct AccountView: View {
             } else if !model.spaceOK {
                 Notice(kind: .warning) {
                     Text(Texts.spaceShort(free: model.freeText, need: model.needText)).voice(.body, color: Theme.ink2)
-                    Text("Free up some space, then choose Check space again.").voice(.body, color: Theme.ink2)
+                    Text("Free up some space, then choose Check again.").voice(.body, color: Theme.ink2)
                 }
             } else {
                 Text(Texts.spaceEnough(free: model.freeText, need: model.needText)).voice(.small, color: Theme.ink2)
