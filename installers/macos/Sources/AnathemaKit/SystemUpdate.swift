@@ -96,7 +96,8 @@ public enum ManifestRules {
         var files: [UpdateFile] = []
         var names = Set<String>(), targets = Set<String>()
         for (i, f) in list.enumerated() {
-            guard let name = f["name"] as? String, matches(name, max: 64) else { throw bad("file \(i + 1): bad name") }
+            guard let name = f["name"] as? String, matches(name, max: 64),
+                  ![RevocationList.listName, RevocationList.signatureName].contains(name.lowercased()) else { throw bad("file \(i + 1): bad name") }
             guard let target = f["target"] as? String, app ? name == SystemUpdate.appTar && target == SystemUpdate.appTarget : validTarget(target) else { throw bad("file \(name): bad target") }
             guard let size = integer(f["size"]), size >= 0, size <= SystemUpdate.maxFileSize else { throw bad("file \(name): bad size") }
             guard let sha = f["sha256"] as? String, sha.utf8.count == 64,

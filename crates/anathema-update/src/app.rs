@@ -6,6 +6,7 @@
 //! /Library/Anathema, replaced from that folder once the new app has started.
 
 use crate::manifest::{self, Manifest};
+use crate::revoked::Channel;
 use crate::state::*;
 use crate::updater::{copy_in, fe, private_dir, read_request, Outcome, Updater};
 use serde_json::{json, Value};
@@ -330,6 +331,7 @@ impl Updater<'_> {
             return Err("Restart your Mac before installing another update.".into());
         }
         manifest::check_applies(&m, &installed)?;
+        self.check_revoked(staged, &incoming, Channel::App, &m.version)?;
 
         let wd = self.paths.work().join("app");
         let _ = fs::remove_dir_all(&wd);

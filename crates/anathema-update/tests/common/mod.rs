@@ -268,8 +268,19 @@ pub fn sign_b64(manifest: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(key().sign(manifest).to_bytes()) + "\n"
 }
 
+pub fn revoked_json(serial: u64, system: &[&str], app: &[&str]) -> Vec<u8> {
+    serde_json::to_vec(&json!({"format":1,"kind":"revoked","serial":serial,"revoked":{"system":system,"app":app,"drivers":[]}})).unwrap()
+}
+
+/// A correctly signed list, whatever is in it.
+pub fn write_revoked(dir: &Path, list: &[u8]) {
+    std::fs::write(dir.join("revoked.json"), list).unwrap();
+    std::fs::write(dir.join("revoked.json.sig"), sign_b64(list)).unwrap();
+}
+
 pub fn write_update(dir: &Path, manifest: &[u8], files: &[UpFile]) {
     std::fs::create_dir_all(dir).unwrap();
+    write_revoked(dir, &revoked_json(1, &[], &[]));
     std::fs::write(dir.join("manifest.json"), manifest).unwrap();
     std::fs::write(dir.join("manifest.json.sig"), sign_b64(manifest)).unwrap();
     for f in files {

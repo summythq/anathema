@@ -255,6 +255,8 @@ final class CompanionModel {
                 await stageProgress(p)
             }
             manifest = staged.manifest
+            // fetched now, not when the update was offered: it may have been withdrawn since
+            try await clearance(checker, for: u.version).write(into: staged.dir)
             install = .installing(step: nil, progress: 0)
             let (_, at) = try services.channel.write(HelperRequest(action: .apply, staged: staged.dir.path))
             let end = try await services.channel.wait(for: .apply, since: at) { [self] s in await helperProgress(s, action: .apply) }
@@ -267,8 +269,15 @@ final class CompanionModel {
         } catch is CancellationError {
             install = .idle
         } catch {
+            if error as? RevocationError == .withdrawn { update = .unchecked; manifest = nil }
             install = .failed(Self.failure(error, retry: .apply))
         }
+    }
+
+    /// Throws unless a fresh list of withdrawn updates says `version` may be applied.
+    func clearance(_ checker: UpdateChecker?, for version: String) async throws -> SignedRevocations {
+        guard let checker else { throw RevocationError.unavailable("no update check") }
+        return try await checker.clearance(for: version)
     }
 
     /// Asks the helper to put the previous version back.
@@ -339,6 +348,8 @@ final class CompanionModel {
 
     static func failure(_ error: Error, retry: HelperAction) -> UpdateFailure {
         switch error {
+        case let e as RevocationError:
+            return UpdateFailure(message: e.plain, todo: "Nothing was installed.", details: e.technical, retry: retry)
         case let e as StageError:
             return UpdateFailure(message: e.plain, todo: "Nothing was installed. Try again later.", details: e.technical, retry: retry)
         case HelperError.timedOut:

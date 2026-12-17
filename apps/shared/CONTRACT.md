@@ -115,8 +115,8 @@ nothing.
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
 - `SHA256SUMS`: `sha256sum` format, one line per asset, `<hex>  <asset name>`.
-- `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made with the
-  project's release key (the one that signs system updates).
+- `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made on the
+  machine that holds the release key with `tools/release/sign-sums.sh <tag>`, while the release is still a draft.
 - `installer-manifest.json`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
 
 Each app carries `bundle.json` in its resources, written at build time: `{"installer":"1.2.3","core":"...","assets":"..."}`

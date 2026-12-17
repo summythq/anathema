@@ -7,6 +7,7 @@ pub mod app;
 pub mod blockdev;
 pub mod esp;
 pub mod manifest;
+pub mod revoked;
 pub mod state;
 pub mod updater;
 
