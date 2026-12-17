@@ -135,6 +135,7 @@ def wait_online(seconds=60):
 def engine(*args, password=None, preview=False):
     # Consume the core's JSON stream. Never put account credentials on the command line.
     license_text = None
+    built = False
     # never depend on the translator's default: Cranelift is the backend the installer is built and timed with
     env = dict(os.environ, M27AOT_BACKEND="cranelift", M27AOT_CL_CGLUE="1")
     with sp.Popen([CORE, *args], text=True, stdout=sp.PIPE, stdin=sp.PIPE, env=env) as p:
@@ -147,7 +148,9 @@ def engine(*args, password=None, preview=False):
                 kind = event["event"]
             except (ValueError, TypeError, KeyError):
                 # the engine's helpers print plain progress text too; never stop reading, a closed pipe kills it
-                print(line.rstrip(), flush=True)
+                # Build diagnostics can include private account or host details.
+                if args[0] != "build":
+                    print(line.rstrip(), flush=True)
                 continue
             if kind == "license":
                 license_text = event["text"]
@@ -162,10 +165,13 @@ def engine(*args, password=None, preview=False):
                 print(f"\r{event['done']:,} / {event['total']:,} {event['unit']}   ", end="", flush=True)
             elif kind == "step":
                 note(event["title"])
+            elif kind == "built":
+                built = True
             elif kind in ("error", "warn") and not (preview and event.get("code") == "license"):
                 print("\n", event["text"], event.get("hint", ""))
         code = p.wait()
     require(code == (3 if preview else 0), f"Engine stopped during {args[0]} (exit {code})")
+    require(args[0] != "build" or built, "Engine exited without confirming the build")
     if preview:
         require(license_text and license_text.strip(), "No Apple license returned")
     return license_text
