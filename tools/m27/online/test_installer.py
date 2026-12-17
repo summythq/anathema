@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import installer as i
+from windows import stage
 
 
 EMPTY = {"name": "nvme0n1", "serial": "test-123456", "type": "disk", "tran": "nvme",
@@ -13,6 +14,28 @@ EMPTY = {"name": "nvme0n1", "serial": "test-123456", "type": "disk", "tran": "nv
 
 
 class GuardTests(unittest.TestCase):
+    def test_staging_header_matches_runtime_on_windows(self):
+        source = Path(__file__).resolve().parents[1] / "aot/rt/aot.h"
+        data = source.read_bytes().replace(b"\r\n", b"\n")
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            header = tmp / "aot.h"
+            header.write_bytes(data + b"changed")
+            with self.assertRaisesRegex(RuntimeError, "8b13168"):
+                stage.prepare_header(tmp, header)
+            header.write_bytes(data.replace(b"\n", b"\r\n"))
+            include = stage.prepare_header(tmp, header)
+            self.assertEqual((include / "aot.h").read_bytes(), data)
+
+    def test_build_job_budget(self):
+        for options, expected in [({}, "2"), ({"jobs": 6}, "6")]:
+            with self.subTest(options=options), patch.object(i, "engine", return_value="terms") as engine:
+                i.build(Path("cache"), Path("out"), i.ROOT, "terms", "test", **options)
+                args = engine.call_args.args
+                self.assertEqual(args[0], "build")
+                self.assertEqual(args[args.index("--jobs") + 1], expected)
+                self.assertIn("--password-stdin", args)
+
     def test_only_unused_internal_disks(self):
         self.assertTrue(i.eligible(EMPTY))
         self.assertTrue(i.eligible(dict(EMPTY, name="sda", tran="sata")))
