@@ -65,9 +65,9 @@ pub fn parse(bytes: &[u8]) -> Result<List, String> {
 }
 
 impl Updater<'_> {
-    /// Ok only when the staged list is good, no older than one seen before, and does not name `version`.
+    /// The staged list, only when it is good, no older than one seen before, and does not name `version`.
     /// `incoming` is the root only folder the list is copied into before it is read. The error is for the user.
-    pub(crate) fn check_revoked(&self, staged: &Path, incoming: &Path, channel: Channel, version: &str) -> Result<(), String> {
+    pub(crate) fn check_revoked(&self, staged: &Path, incoming: &Path, channel: Channel, version: &str) -> Result<List, String> {
         let list = self.accept_list(staged, incoming).map_err(|e| {
             self.log(&format!("list of withdrawn updates refused: {e}"));
             COULD_NOT_CHECK.to_string()
@@ -75,7 +75,7 @@ impl Updater<'_> {
         if list.withdraws(channel, version) {
             return Err(WITHDRAWN.into());
         }
-        Ok(())
+        Ok(list)
     }
 
     fn accept_list(&self, staged: &Path, incoming: &Path) -> Result<List, String> {

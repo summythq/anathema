@@ -21,6 +21,7 @@ mod report;
 mod root;
 mod rt;
 mod stick;
+mod update;
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
@@ -32,6 +33,7 @@ const USAGE: &str = "usage: anathema-core <command>
   disks
   fetch --accept-license [--cache DIR]
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt]
+  update --out DIR --assets DIR [--cache DIR] [--store DIR] [--esp-image FILE] [--test-vm] [--allow-new-build]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
@@ -125,13 +127,14 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "deterministic", "keep", "carry-meta", "test-vm"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "deterministic", "keep", "carry-meta", "test-vm", "allow-new-build"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
         "fetch" => return fetch::run(&a),
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
+        "update" => update::run(&a)?,
         "report" => report::run(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,

@@ -233,6 +233,20 @@ impl Env {
     pub fn status(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.root().join("Library/Anathema/Updates/status.json")).unwrap()).unwrap()
     }
+    /// A stored driver of `version`, as `anathema-core update` leaves it.
+    pub fn store_driver(&self, version: &str) -> PathBuf {
+        let tar = b"a driver";
+        let m = serde_json::to_vec(&json!({"format":1,"kind":"drivers","version":version,"files":[{"name":"AnathemaHDA.kext.tar",
+            "target":"esp:anathema/drivers/AnathemaHDA.kext.tar","component":"kexts","sha256":sha_hex(tar),"size":tar.len(),
+            "match":{"acpi":["X"]}}]}))
+        .unwrap();
+        let dir = self.root().join("Library/Anathema/Drivers").join(format!("{version}-{}", &sha_hex(&m)[..8]));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json.sig"), sign_b64(&m)).unwrap();
+        std::fs::write(dir.join("manifest.json"), m).unwrap();
+        std::fs::write(dir.join("AnathemaHDA.kext.tar"), tar).unwrap();
+        dir
+    }
     pub fn staged(&self, name: &str) -> PathBuf {
         self.dir.path().join("staged").join(name)
     }

@@ -59,6 +59,10 @@ impl Paths {
     pub fn features(&self) -> PathBuf {
         self.abs("/Library/Anathema/features.json")
     }
+    /// The drivers linked into the kernel collection (`store`).
+    pub fn drivers_store(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Drivers")
+    }
     /// What the last stage changed.
     pub fn drivers_applied(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/drivers-applied.json")
@@ -146,6 +150,11 @@ pub struct Status {
     pub step: &'static str,
     pub progress: f64,
     pub at: String,
+    /// The kernel was not replaced, for the added drivers (`install.json` says the same).
+    pub kernel_held: bool,
+    /// The stored drivers it was kept for, comma separated; only with `kernel_held`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_driver: Option<String>,
 }
 
 pub fn write_status(paths: &Paths, s: &Status) {
@@ -168,6 +177,26 @@ pub fn read_install(paths: &Paths) -> Result<Value, String> {
 pub fn write_install(paths: &Paths, v: &Value) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
     write_atomic(&paths.install(), &data, 0o644).map_err(|e| format!("could not write install.json: {e}"))
+}
+
+/// Set in install.json (and status.json) while the kernel is older than the system, for the added drivers.
+pub const KERNEL_HELD: &str = "kernel_held";
+/// Next to it: the drivers the kernel was kept for.
+pub const HELD_DRIVER: &str = "held_driver";
+
+/// Records that the kernel is kept for `driver`, or (None) that it no longer is.
+pub fn set_kernel_held(record: &mut Value, driver: Option<&Value>) {
+    let Some(o) = record.as_object_mut() else { return };
+    match driver {
+        Some(d) => {
+            o.insert(KERNEL_HELD.into(), json!(true));
+            o.insert(HELD_DRIVER.into(), d.clone());
+        }
+        None => {
+            o.remove(KERNEL_HELD);
+            o.remove(HELD_DRIVER);
+        }
+    }
 }
 
 /// New install.json after applying: unknown keys survive.
@@ -195,5 +224,6 @@ pub fn install_after_rollback(old: &Value) -> Result<Value, String> {
     o.insert("components".into(), prev.get("components").cloned().unwrap_or_else(|| json!({})));
     o.insert("previous".into(), Value::Null);
     o.insert("updated".into(), json!(now_rfc3339()));
+    set_kernel_held(&mut new, prev.get(KERNEL_HELD).map(|_| &prev[HELD_DRIVER]));
     Ok(new)
 }

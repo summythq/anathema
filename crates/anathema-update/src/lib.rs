@@ -11,6 +11,7 @@ pub mod esp;
 pub mod manifest;
 pub mod revoked;
 pub mod state;
+pub mod store;
 pub mod updater;
 
 #[cfg(target_os = "macos")]

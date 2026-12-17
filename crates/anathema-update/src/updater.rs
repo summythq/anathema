@@ -5,7 +5,7 @@ use crate::app::{clear, ProcessRunner, Runner};
 use crate::blockdev::Dev;
 use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest};
-use crate::revoked::Channel;
+use crate::revoked::{Channel, List};
 use crate::state::*;
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
@@ -15,10 +15,23 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(crate) type Fs = fatfs::FileSystem<Box<dyn Dev>>;
+pub type Fs = fatfs::FileSystem<Box<dyn Dev>>;
 type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 
-pub(crate) const PENDING: &str = "anathema/update-pending";
+pub const PENDING: &str = "anathema/update-pending";
+/// linked with the added drivers, so a system update leaves them while there are any
+const KERNEL_FILES: [&str; 2] = ["anathema/xkernel", "anathema/xkc.bin"];
+fn is_kernel(path: &str) -> bool {
+    KERNEL_FILES.iter().any(|k| path.eq_ignore_ascii_case(k))
+}
+fn kept(drivers: &str) -> String {
+    format!("Kept your current kernel because of {drivers}. Drivers need relinking. Restart to use the rest.")
+}
+
+/// `AnathemaGbE, AnathemaHDA` from the stored tars' names.
+fn driver_names<'a>(tars: impl Iterator<Item = &'a String>) -> String {
+    tars.map(|n| n.trim_end_matches(".kext.tar")).collect::<Vec<_>>().join(", ")
+}
 /// written by the loader after it put the old files back (anathema-xboot update.rs)
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
 pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
@@ -84,7 +97,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-pub(crate) fn sha_hex(b: &[u8]) -> String {
+pub fn sha_hex(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
 
@@ -92,7 +105,7 @@ pub(crate) fn fe<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-pub(crate) fn exists(root: &Root, path: &str) -> Result<bool, String> {
+pub fn exists(root: &Root, path: &str) -> Result<bool, String> {
     match root.open_file(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -100,14 +113,14 @@ pub(crate) fn exists(root: &Root, path: &str) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn remove_if(root: &Root, path: &str) -> Result<(), String> {
+pub fn remove_if(root: &Root, path: &str) -> Result<(), String> {
     if exists(root, path)? {
         root.remove(path).map_err(|e| format!("remove {path}: {e}"))?;
     }
     Ok(())
 }
 
-pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
+pub fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
     let mut f = root.open_file(path).map_err(|e| format!("{path}: {e}"))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
@@ -121,7 +134,7 @@ pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String>
     Ok(hex(&h.finalize()))
 }
 
-pub(crate) fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
+pub fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
     let dev = esp.open()?;
     fatfs::FileSystem::new(dev, fatfs::FsOptions::new()).map_err(|e| format!("Could not read the boot partition: {e}"))
 }
@@ -198,10 +211,20 @@ impl<'a> Updater<'a> {
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
+        let install = read_install(&self.paths).unwrap_or_default();
+        let kernel_held = install[KERNEL_HELD] == true;
+        let held_driver = install[HELD_DRIVER].as_str().filter(|_| kernel_held).map(String::from);
         write_status(
             &self.paths,
-            &Status { state, action, version: version.into(), message: msg.into(), step, progress, at: now_rfc3339() },
+            &Status { state, action, version: version.into(), message: msg.into(), step, progress, at: now_rfc3339(), kernel_held, held_driver },
         );
+    }
+
+    /// The names of the stored drivers that still verify and that `list`, if any, does not withdraw.
+    pub(crate) fn held_drivers(&self, list: Option<&List>) -> Result<Option<String>, String> {
+        let (drivers, _) = crate::store::read(&self.paths.drivers_store(), &self.key, &mut |w| self.log(&w))?;
+        let usable = drivers.iter().filter(|(_, d)| !list.is_some_and(|l| l.withdraws(Channel::Drivers, &d.version)));
+        Ok(Some(driver_names(usable.map(|(n, _)| n))).filter(|n| !n.is_empty()))
     }
 
     pub(crate) fn log(&self, m: &str) {
@@ -270,18 +293,19 @@ impl<'a> Updater<'a> {
                 mac.version, mac.build
             ));
         }
-        self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        let list = self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        let hold = self.held_drivers(Some(&list))?;
 
         let work = self.paths.work();
         let wd = work.join(&m.version);
         let _ = fs::remove_dir_all(&wd);
         fs::rename(&incoming, &wd).map_err(fe)?;
-        let result = self.apply_files(&m, staged, &wd, &install, &installed);
+        let result = self.apply_files(&m, staged, &wd, &install, &installed, hold.as_deref());
         let _ = fs::remove_dir_all(&wd);
         result
     }
 
-    fn apply_files(&self, m: &Manifest, staged: &Path, wd: &Path, install: &Value, installed: &str) -> Result<String, String> {
+    fn apply_files(&self, m: &Manifest, staged: &Path, wd: &Path, install: &Value, installed: &str, hold: Option<&str>) -> Result<String, String> {
         let n = m.files.len() as f64;
         // 1. copy out of the user's folder into the root-only work dir, hashing as we go
         for (i, f) in m.files.iter().enumerate() {
@@ -291,6 +315,18 @@ impl<'a> Updater<'a> {
                 return Err(format!("{} does not match the signed manifest.", f.name));
             }
         }
+
+        // what is left out here is in neither the pending file nor the undo record
+        let mut m = m.clone();
+        let listed = m.files.len();
+        if hold.is_some() {
+            m.files.retain(|f| !manifest::esp_path(&f.target).is_ok_and(is_kernel));
+        }
+        let held = m.files.len() < listed;
+        if m.files.is_empty() {
+            return Err("This update only replaces the kernel, which is kept for your added drivers. Nothing was changed.".into());
+        }
+        let m = &m;
 
         // 2. the boot partition
         let targets: Vec<Target> = m.files.iter().map(|f| Target::new(manifest::esp_path(&f.target).unwrap())).collect();
@@ -352,8 +388,27 @@ impl<'a> Updater<'a> {
         }
 
         let comps: Vec<(String, String)> = m.files.iter().map(|f| (f.component.clone(), m.version.clone())).collect();
-        write_install(&self.paths, &install_after_apply(install, &m.version, &comps))?;
-        Ok(format!("Update {} is installed. Restart to use it.", m.version))
+        let mut new = install_after_apply(install, &m.version, &comps);
+        let was_held = install[KERNEL_HELD] == true;
+        if was_held {
+            set_kernel_held(&mut new["previous"], Some(&install[HELD_DRIVER])); // an undo goes back to that too
+        }
+        // a kernel kept before stays kept until this update replaces it
+        let replaced = m.files.iter().any(|f| manifest::esp_path(&f.target).is_ok_and(|p| p.eq_ignore_ascii_case("anathema/xkc.bin")));
+        let driver = match hold.filter(|_| held) {
+            Some(names) => Some(json!(names)),
+            None => (was_held && !replaced).then(|| install[HELD_DRIVER].clone()),
+        };
+        set_kernel_held(&mut new, driver.as_ref());
+        write_install(&self.paths, &new)?;
+        let end = match hold.filter(|_| held) {
+            Some(names) => {
+                self.log(&format!("the kernel was kept for {names}"));
+                kept(names)
+            }
+            None => "Restart to use it.".into(),
+        };
+        Ok(format!("Update {} is installed. {end}", m.version))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -489,7 +544,7 @@ impl<'a> Updater<'a> {
     fn rollback_inner(&self, version: &mut String) -> Result<String, String> {
         let nothing = || "There is no update to undo.".to_string();
         let install = read_install(&self.paths)?;
-        let new_install = install_after_rollback(&install).map_err(|_| nothing())?;
+        let mut new_install = install_after_rollback(&install).map_err(|_| nothing())?;
         *version = new_install["system"].as_str().unwrap_or("").to_string();
         let mut applied: Value = fs::read(self.paths.applied())
             .ok()
@@ -503,6 +558,20 @@ impl<'a> Updater<'a> {
         }
         if targets.is_empty() {
             return Err(nothing());
+        }
+        // the kernel there now may be the only one with the added drivers. Undo has no list of withdrawn ones, so any
+        // that verifies counts.
+        let listed = targets.len();
+        let holding = self.held_drivers(None)?;
+        if holding.is_some() {
+            targets.retain(|t| !is_kernel(&t.path));
+        }
+        let held = holding.filter(|_| targets.len() < listed);
+        if targets.is_empty() {
+            return Err("That update only replaced the kernel, which is kept for your added drivers. Nothing was changed.".into());
+        }
+        if let Some(names) = &held {
+            set_kernel_held(&mut new_install, Some(&json!(names)));
         }
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
@@ -530,7 +599,14 @@ impl<'a> Updater<'a> {
         fs.unmount().map_err(fe)?;
         write_install(&self.paths, &new_install)?;
         let _ = fs::remove_file(self.paths.applied());
-        Ok(format!("Went back to version {version}. Restart to use it."))
+        let end = match held {
+            Some(names) => {
+                self.log(&format!("the kernel was kept for {names}"));
+                kept(&names)
+            }
+            None => "Restart to use it.".into(),
+        };
+        Ok(format!("Went back to version {version}. {end}"))
     }
 
     // -------------------------------------------------------------- confirm

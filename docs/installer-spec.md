@@ -18,10 +18,28 @@ Every command prints JSON lines on stdout: `{"event": "...", ...}`. Exit code 0 
 | `anathema-core fetch --accept-license` | Fetches Apple's 27.3 installer from Apple's catalog straight to a cache folder, with resume and sha256. Without the flag it prints the license and exits with code 3. |
 | `anathema-core build --cache DIR --out DIR` | Extracts the inputs, builds the root tree, applies the fixes and writes the APFS image plus the ESP tree. This is resumable per step. |
 | `anathema-core write-stick --disk ID --confirm ID` | Partitions the stick (GPT: ESP FAT32 + APFS), writes the ESP files and the APFS image, then verifies. `--confirm` must repeat the disk id. |
+| `anathema-core update --out DIR --assets DIR` | Run on the installed Anathema, as root. Adds the signed drivers the companion app staged (see below). |
 | `anathema-core report` | Collects logs and the last `\anathema\report.txt` from a stick into one zip for `#hardware-reports`. |
 
 Progress events: `step` (id, title), `progress` (done, total, unit), `log` (level, text), `warn`, `error`
 (code, text, hint), `done`.
+
+## `update`: signed drivers
+
+Options: `--cache DIR` (KDK download), `--store DIR` (default `/Library/Anathema/Drivers`), `--esp-image FILE` (a bare FAT32 image instead of the running system's partition), `--test-vm`, `--allow-new-build`.
+
+1. Reads `anathema/drivers/` on the raw ESP: the signed manifest and list of withdrawn versions, and the kext tars. Every tar must be listed with its size and sha256 and be one of the 7 kexts the core links (`AnathemaAccel`, `AnathemaACPIPlatform`, `AnathemaAMFI`, `AnathemaUSBMap`, `AnathemaGbE`, `AnathemaHDA`, `AnathemaFB`; enough for beta1, any other name refuses the whole set). It refuses withdrawn versions (the ESP list or the fetched one), a version older than one already added (drivers versions are their own line; `min_from` is checked against the newest added one, and not at all when none was added), and a system update that waits for a restart. Staged drivers also need `EnableDriverUpdates`, and a wanted build `EnableMacOSBuildUpdates`, in the root-owned `/Library/Anathema/features.json` (the [companion's switches](companion-app.md#drivers-and-new-macos-builds); code `off`); relinking from the store does not. A staged version older than `/Library/Anathema/drivers-highwater` is refused, and `update` raises that mark before it writes a newer one.
+2. Links the kernel collection: the kexts in `--assets`, replaced by those in the store (checked again, withdrawn ones dropped), replaced by the newly staged ones.
+3. Writes only `anathema/xkernel` and `anathema/xkc.bin`, keeps the old ones in `anathema/prev/`, reads them back and puts the old ones back on failure. `xargs.txt` and `EFI/` are not touched.
+4. Then saves what it linked, with the signed manifests, in the store and removes `anathema/drivers/`.
+
+With nothing staged it relinks from the store alone, which is how the drivers come back after a system update and how a withdrawn one is removed; `no-drivers` means both are empty.
+
+**System updates keep the drivers.** While the store holds a driver that verifies and is not withdrawn, the companion's helper replaces neither `anathema/xkernel` nor `anathema/xkc.bin`; it applies the rest, names only those files in `update-pending` and the undo record, ends with "Kept your current kernel because of <names>. Drivers need relinking. Restart to use the rest." and sets `kernel_held` (true) and `held_driver` (the stored drivers' names, comma separated) in `status.json` and `install.json` (both removed from `install.json` by `update`; `status.json` follows at the helper's next job). The relink links the `--assets` kexts, so the kernel the system update shipped is not used. Undo leaves both kernel files too while a stored driver verifies, and restores the rest. The loader's own rollback after failed boots restores every file named in `update-pending`; a held kernel is not named, and `update` does not run while one is pending. An update of only the kernel is refused, and so is asking for another macOS build.
+
+**Required before drivers are enabled: apply, then relink.** A held system update only takes full effect once the kernel is relinked with its own kexts. So system releases must carry signed kext inputs, and the image must carry an x86_64 `anathema-core` and a KDK cache to relink with. `update` itself links only the `--assets`, stored and staged kexts, not anything a system release brought.
+
+A wanted macOS build (`anathema/wanted-build.txt`) is verified and then refused; replacing the system is not implemented. There is no boot fallback: a kext that panics needs the USB stick to restore `anathema/prev/`.
 
 ## Flow (the same in every front end)
 

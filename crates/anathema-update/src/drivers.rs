@@ -3,22 +3,23 @@
 //! Nothing here is loaded at boot, and the installer verifies the signatures again before it links anything.
 
 use crate::app::clear;
+use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest, DRIVERS_DIR};
 use crate::revoked::{self, Channel};
-use crate::state::write_atomic;
+use crate::state::{write_atomic, Paths};
 use crate::updater::{copy_in, exists, fe, open_fs, remove_if, sha_of_esp_file, Fs, Outcome, Updater, PENDING};
 use serde_json::json;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
-const WANTED_BUILD: &str = "anathema/wanted-build.txt";
+pub const WANTED_BUILD: &str = "anathema/wanted-build.txt";
 /// The signed manifest and list behind `WANTED_BUILD`.
-const WANTED_DIR: &str = "anathema/wanted";
+pub const WANTED_DIR: &str = "anathema/wanted";
 /// What goes along with the tars and a wanted build, so the installer can check them and their withdrawal again.
-const SIGNED: [&str; 4] = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
+pub const SIGNED: [&str; 4] = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
 const FEATURES_MAX: u64 = 64 * 1024;
-const NOT_ON: &str = "This kind of update is not turned on for this Mac.";
+pub const NOT_ON: &str = "This kind of update is not turned on for this Mac.";
 
 /// A file to put in the drivers folder, from the root only work folder.
 struct Item {
@@ -30,7 +31,7 @@ fn path(name: &str) -> String {
     format!("{DRIVERS_DIR}/{name}")
 }
 
-fn read_if(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, p: &str) -> Result<Option<Vec<u8>>, String> {
+pub fn read_if(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, p: &str) -> Result<Option<Vec<u8>>, String> {
     if !exists(root, p)? {
         return Ok(None);
     }
@@ -40,7 +41,7 @@ fn read_if(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, p: &str) -> Result<
 }
 
 /// The names of the files in `dir`, none when it does not exist.
-fn files_in(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, dir: &str) -> Result<Vec<String>, String> {
+pub fn files_in(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, dir: &str) -> Result<Vec<String>, String> {
     let d = match root.open_dir(dir) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -57,13 +58,114 @@ fn files_in(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, dir: &str) -> Resu
 }
 
 /// Writes `bytes` to `to` under the temporary name `<to>.new`.
-fn write_new(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, to: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn write_new(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>, to: &str, bytes: &[u8]) -> Result<(), String> {
     let tmp = format!("{to}.new");
     remove_if(root, &tmp)?;
     let mut out = root.create_file(&tmp).map_err(|e| format!("create {tmp}: {e}"))?;
     out.truncate().map_err(fe)?;
     out.write_all(bytes).map_err(fe)?;
     out.flush().map_err(fe)?;
+    Ok(())
+}
+
+/// Every path back to the bytes it had, or gone when it was not there.
+pub fn restore(esp: &dyn EspOpener, before: &[(String, Option<Vec<u8>>)]) -> Result<(), String> {
+    let fs = open_fs(esp)?;
+    let root = fs.root_dir();
+    let mut errs: Vec<String> = Vec::new();
+    // the half written files first, they take space
+    for (p, _) in before {
+        if let Err(e) = remove_if(&root, &format!("{p}.new")) {
+            errs.push(e);
+        }
+    }
+    for (p, bytes) in before {
+        let r = (|| -> Result<(), String> {
+            match bytes {
+                None => remove_if(&root, p),
+                Some(b) if read_if(&root, p)?.as_ref() == Some(b) => Ok(()),
+                Some(b) => {
+                    write_new(&root, p, b)?;
+                    remove_if(&root, p)?;
+                    root.rename(&format!("{p}.new"), &root, p).map_err(|e| format!("restore {p}: {e}"))
+                }
+            }
+        })();
+        if let Err(e) = r {
+            errs.push(e);
+        }
+    }
+    drop(root);
+    if let Err(e) = fs.unmount() {
+        errs.push(e.to_string());
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("; "))
+    }
+}
+
+/// Removes the staged files, the signed ones first: a removal cut short then leaves nothing the installer would accept.
+pub fn remove_staged(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>) -> Result<(), String> {
+    let mut names = files_in(root, DRIVERS_DIR)?;
+    names.sort_by_key(|n| !SIGNED.iter().any(|s| n.eq_ignore_ascii_case(s)));
+    for n in &names {
+        remove_if(root, &path(n))?;
+    }
+    Ok(())
+}
+
+/// True only for a `true` under `key` in a small plain file that root owns and nobody else can write.
+pub fn feature_on(paths: &Paths, owner_ok: &dyn Fn(u32) -> bool, key: &str) -> bool {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(f) = o.open(paths.features()) else { return false };
+    let Ok(md) = f.metadata() else { return false };
+    if !md.is_file() || md.len() >= FEATURES_MAX {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !owner_ok(md.uid()) || md.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = owner_ok;
+    let mut buf = Vec::new();
+    if f.take(FEATURES_MAX).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&buf).is_ok_and(|v| v[key] == true)
+}
+
+/// The high-water mark, `None` before the first drivers.
+pub fn drivers_mark(paths: &Paths) -> Result<Option<String>, String> {
+    match fs::read_to_string(paths.drivers_highwater()) {
+        Ok(v) => Ok(Some(v.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("The record of the newest drivers could not be read: {e}.")),
+    }
+}
+
+/// On disk before it returns, folder entry included.
+pub fn set_drivers_mark(paths: &Paths, version: Option<&str>) -> Result<(), String> {
+    let p = paths.drivers_highwater();
+    match version {
+        Some(v) => write_atomic(&p, format!("{v}\n").as_bytes(), 0o600),
+        None => clear(&p),
+    }
+    .map_err(|e| format!("The newest drivers version could not be recorded: {e}."))?;
+    if let Some(dir) = p.parent().and_then(|d| fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -103,56 +205,6 @@ impl Updater<'_> {
         self.job("cancel-build", |_| self.cancel_build_inner())
     }
 
-    /// True only for a `true` under `key` in a small plain file that root owns and nobody else can write.
-    fn feature_on(&self, key: &str) -> bool {
-        let mut o = fs::OpenOptions::new();
-        o.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let Ok(f) = o.open(self.paths.features()) else { return false };
-        let Ok(md) = f.metadata() else { return false };
-        if !md.is_file() || md.len() >= FEATURES_MAX {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if !(self.features_owner_ok)(md.uid()) || md.mode() & 0o022 != 0 {
-                return false;
-            }
-        }
-        let mut buf = Vec::new();
-        if f.take(FEATURES_MAX).read_to_end(&mut buf).is_err() {
-            return false;
-        }
-        serde_json::from_slice::<serde_json::Value>(&buf).is_ok_and(|v| v[key] == true)
-    }
-
-    fn drivers_mark(&self) -> Result<Option<String>, String> {
-        match fs::read_to_string(self.paths.drivers_highwater()) {
-            Ok(v) => Ok(Some(v.trim().to_string())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("The record of the newest drivers could not be read: {e}.")),
-        }
-    }
-
-    /// On disk before it returns, folder entry included.
-    fn set_drivers_mark(&self, version: Option<&str>) -> Result<(), String> {
-        let p = self.paths.drivers_highwater();
-        match version {
-            Some(v) => write_atomic(&p, format!("{v}\n").as_bytes(), 0o600),
-            None => clear(&p),
-        }
-        .map_err(|e| format!("The newest drivers version could not be recorded: {e}."))?;
-        if let Some(dir) = p.parent().and_then(|d| fs::File::open(d).ok()) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
-    }
-
     fn staged_drivers_version(&self) -> Result<Option<String>, String> {
         match fs::read_to_string(self.paths.drivers_version()) {
             Ok(v) => Ok(Some(v.trim().to_string())),
@@ -171,7 +223,7 @@ impl Updater<'_> {
     }
 
     fn stage_drivers_inner(&self, staged: &Path, version: &mut String) -> Result<String, String> {
-        if !self.feature_on("EnableDriverUpdates") {
+        if !feature_on(&self.paths, self.features_owner_ok, "EnableDriverUpdates") {
             return Err(NOT_ON.into());
         }
         let (m, incoming) = self.signed_manifest(staged)?;
@@ -183,7 +235,7 @@ impl Updater<'_> {
         if let Some(v) = &installed {
             manifest::check_applies(&m, v)?;
         }
-        if let Some(v) = self.drivers_mark()? {
+        if let Some(v) = drivers_mark(&self.paths)? {
             if !manifest::is_newer(&m.version, &v)? {
                 return Err(format!("Version {} is not newer than {v}, which was added before. Only a newer set can be added.", m.version));
             }
@@ -258,8 +310,8 @@ impl Updater<'_> {
             before.push((p, bytes));
         }
         // raised before the first write, so drivers can never be on the partition without it
-        let old_mark = self.drivers_mark()?;
-        self.set_drivers_mark(Some(&m.version))?;
+        let old_mark = drivers_mark(&self.paths)?;
+        set_drivers_mark(&self.paths, Some(&m.version))?;
         let r = self.write_drivers(&fs, m, wd, items, &stale, installed);
         let r = match r {
             Ok(()) => fs.unmount().map_err(fe),
@@ -284,14 +336,14 @@ impl Updater<'_> {
         });
         if let Err(e) = r {
             self.log(&format!("stage error: {e}"));
-            let restored = self.restore_drivers(&before);
+            let restored = restore(self.esp, &before);
             let _ = match old_record {
                 Some(b) => write_atomic(&self.paths.drivers_applied(), &b, 0o600),
                 None => clear(&self.paths.drivers_applied()),
             };
             // nothing of the new set is left, so the same version can be tried again
             if restored.is_ok() {
-                if let Err(e) = self.set_drivers_mark(old_mark.as_deref()) {
+                if let Err(e) = set_drivers_mark(&self.paths, old_mark.as_deref()) {
                     self.log(&e);
                 }
             }
@@ -341,54 +393,17 @@ impl Updater<'_> {
         Ok(())
     }
 
-    /// Every path back to the bytes it had, or gone when it was not there.
-    fn restore_drivers(&self, before: &[(String, Option<Vec<u8>>)]) -> Result<(), String> {
-        let fs = open_fs(self.esp)?;
-        let root = fs.root_dir();
-        let mut errs: Vec<String> = Vec::new();
-        for (p, bytes) in before {
-            let r = (|| -> Result<(), String> {
-                remove_if(&root, &format!("{p}.new"))?;
-                match bytes {
-                    None => remove_if(&root, p),
-                    Some(b) if read_if(&root, p)?.as_ref() == Some(b) => Ok(()),
-                    Some(b) => {
-                        write_new(&root, p, b)?;
-                        remove_if(&root, p)?;
-                        root.rename(&format!("{p}.new"), &root, p).map_err(|e| format!("restore {p}: {e}"))
-                    }
-                }
-            })();
-            if let Err(e) = r {
-                errs.push(e);
-            }
-        }
-        drop(root);
-        if let Err(e) = fs.unmount() {
-            errs.push(e.to_string());
-        }
-        if errs.is_empty() {
-            Ok(())
-        } else {
-            Err(errs.join("; "))
-        }
-    }
-
     /// Removes everything that was staged and the records of it. Safe to run again.
     fn unstage_drivers_inner(&self, version: &mut String) -> Result<String, String> {
         *version = self.staged_drivers_version()?.unwrap_or_default();
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
-        let mut names = files_in(&root, DRIVERS_DIR)?;
+        let names = files_in(&root, DRIVERS_DIR)?;
         if names.is_empty() && version.is_empty() && !self.paths.drivers_applied().exists() {
             return Err("There are no added drivers to remove.".into());
         }
         self.set("working", "unstage-drivers", version, "swap", 0.5, "Removing the added drivers.");
-        // the signed files first: a removal cut short then leaves nothing the installer would accept
-        names.sort_by_key(|n| !SIGNED.iter().any(|s| n.eq_ignore_ascii_case(s)));
-        for n in &names {
-            remove_if(&root, &path(n))?;
-        }
+        remove_staged(&root)?;
         drop(root);
         fs.unmount().map_err(fe)?;
         self.record_drivers_version(None)?;
@@ -397,7 +412,7 @@ impl Updater<'_> {
     }
 
     fn want_build_inner(&self, staged: &Path, version: &mut String) -> Result<String, String> {
-        if !self.feature_on("EnableMacOSBuildUpdates") {
+        if !feature_on(&self.paths, self.features_owner_ok, "EnableMacOSBuildUpdates") {
             return Err(NOT_ON.into());
         }
         let (m, incoming) = self.signed_manifest(staged)?;
@@ -410,7 +425,10 @@ impl Updater<'_> {
         if mac.build == self.build {
             return Err("This Mac already runs that macOS build.".into());
         }
-        self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        let list = self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        if self.held_drivers(Some(&list))?.is_some() {
+            return Err("This Mac has added drivers, which another macOS build cannot use. It cannot change its build while it has them.".into());
+        }
         // the exact bytes that were just checked
         let mut proof = Vec::new();
         for name in SIGNED {
