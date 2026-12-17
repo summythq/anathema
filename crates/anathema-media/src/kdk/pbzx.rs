@@ -1,4 +1,4 @@
-//! pbzx: Apple's chunked xz container. After the magic and a u64 chunk size, each chunk is
+//! pbzx: Apple's chunked xz container (and its OS 27 variant pbzm, whose chunks are LZRAVEN). After the magic and a u64 chunk size, each chunk is
 //! `[u64 BE uncompressed size][u64 BE stored size][data]`; data is stored as is when the two
 //! sizes match, otherwise it is a complete xz stream. Chunks are independent, so they are
 //! decoded on worker threads and handed back in order.
@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 const XZ_MAGIC: &[u8] = &[0xfd, b'7', b'z', b'X', b'Z', 0];
+const LZRAVEN_MAGIC: &[u8] = &[0x2B, 0x00, 0xCA, 0xEC];
 
 type Decoded = (u64, std::result::Result<Vec<u8>, String>);
 
@@ -68,8 +69,11 @@ fn decode(usize_: u64, data: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
     if data.len() as u64 == usize_ {
         return Ok(data);
     }
+    if data.starts_with(LZRAVEN_MAGIC) {
+        return crate::lzraven::decode(&data, usize_ as usize).map_err(|e| format!("pbzm chunk: {e}"));
+    }
     if !data.starts_with(XZ_MAGIC) {
-        return Err("pbzx chunk is neither stored nor xz".into());
+        return Err("pbzx chunk is neither stored, xz nor lzraven".into());
     }
     let mut out = Vec::with_capacity(usize_ as usize);
     lzma_rs::xz_decompress(&mut &data[..], &mut out).map_err(|e| format!("pbzx xz chunk: {e}"))?;
@@ -129,8 +133,8 @@ impl Pbzx {
     pub fn new<R: Read + Send + 'static>(mut inner: R, threads: usize) -> Result<Pbzx> {
         let mut head = [0u8; 12];
         inner.read_exact(&mut head).map_err(|e| anyhow!("pbzx header: {e}"))?;
-        if &head[..4] != b"pbzx" {
-            bail!("not a pbzx stream");
+        if &head[..4] != b"pbzx" && &head[..4] != b"pbzm" {
+            bail!("not a pbzx/pbzm stream");
         }
         let consumed = Arc::new(AtomicU64::new(12));
         let threads = threads.max(1);

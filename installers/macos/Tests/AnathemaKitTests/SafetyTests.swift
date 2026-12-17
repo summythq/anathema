@@ -101,3 +101,30 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(Safety.formatSize(512), "512 B")
     }
 }
+
+final class DriveListTests: XCTestCase {
+    func testUnavailableDrivesAreListedWithTheirReason() {
+        let listed = Safety.listedDisks(MockData.disks, showFixed: false)
+        XCTAssertEqual(listed.map(\.id), ["disk1", "disk4", "disk5", "disk6"], "the system drive is never listed, order is by number")
+        XCTAssertEqual(Safety.unavailableReason(MockData.disks[1], showFixed: false), "This isn\u{2019}t a removable USB drive.")
+        XCTAssertNil(Safety.unavailableReason(MockData.disks[1], showFixed: true))
+        XCTAssertEqual(Safety.unavailableReason(MockData.disks[4], showFixed: false), "Use a drive of 32 GB or larger.")
+        XCTAssertNil(Safety.unavailableReason(MockData.disks[2], showFixed: false))
+    }
+
+    func testLocationAndNumber() {
+        XCTAssertEqual(Safety.driveNumber("disk12s3"), 12)
+        XCTAssertEqual(Safety.locationText(MockData.disks[2]), "Disk 4")
+        XCTAssertEqual(Safety.locationText(MockData.disks[1]), "Disk 1, Internal")
+    }
+
+    func testUserNameIsAtMost31Characters() {
+        XCTAssertTrue(Safety.isValidUsername("a" + String(repeating: "b", count: 30)))
+        XCTAssertFalse(Safety.isValidUsername("a" + String(repeating: "b", count: 31)))
+    }
+
+    func testStepTitlesAndUnknownId() {
+        XCTAssertEqual(StepNames.title(id: "verify", core: "raw core words"), "Reading the USB drive back\u{2026}")
+        XCTAssertEqual(StepNames.title(id: "nope", core: "raw core words"), "Working\u{2026}")
+    }
+}

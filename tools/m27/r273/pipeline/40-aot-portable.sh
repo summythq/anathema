@@ -12,6 +12,8 @@
 #     "thin x86_64" check is m27aot --arch, instead of `codesign -d` and `lipo -archs`.
 # Needs: bash, tar, find, cargo (or M27AOT=path of a built m27aot), clang >= 17 (M27AOT_CC selects one). Runs on macOS too.
 set -euo pipefail
+# what this builds may run on another PC: never FMA3, whatever the environment says
+export M27AOT_X86_FMA=0
 . "$(dirname "$0")/config.sh"
 : "${SRC_ROOT:=$WORK/root27}"
 : "${AOT_RT_OBJS:=$WORK/prebuilt/rt}"

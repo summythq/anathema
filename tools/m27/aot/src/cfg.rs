@@ -344,14 +344,48 @@ impl Program {
         }
         for &s in &starts {
             let e = self.range_end(s);
+            // At a join a register keeps its value if the write that gave it (D) reaches the join on every path: no path
+            // from the start or from another write of the register gets there without passing D. A table base loaded
+            // before a loop and used in it (Maccy's Sauce: `adrp/add x19, table` before the loop, `ldrb w9, [x19, x23];
+            // adr; add; br` inside) stays known; registers the epilogue restores are written again later, so "last
+            // write in the function" is not enough.
+            let mut wrote: [Vec<u64>; 33] = std::array::from_fn(|_| vec![]);
+            let mut defs = vec![];
+            for (&a, (_, ins)) in self.insns.range(s..e) {
+                defs.clear();
+                defs_of(ins, &mut defs);
+                for &d in &defs {
+                    wrote[d as usize].push(a);
+                }
+            }
+            let mut lastdef: [Option<u64>; 33] = [None; 33];
+            let mut bad: HashMap<(usize, u64), std::collections::HashSet<u64>> = HashMap::new();
             let mut r = [V::Unk; 33];
             let get = |r: &[V; 33], n: u8| if n == ZR { V::Const(0) } else { r[n as usize] };
             let mut prev: Option<(u64, bool)> = None; // previous instruction: address, falls through
             for (&a, (_, ins)) in self.insns.range(s..e) {
                 if joins.contains(&a) || prev.map_or(false, |(p, falls)| !falls || p + 4 != a) {
-                    r = [V::Unk; 33];
+                    for k in 0..33 {
+                        let keep = r[k] != V::Unk
+                            && lastdef[k].map_or(false, |d| {
+                                let set = bad.entry((k, d)).or_insert_with(|| {
+                                    let mut seeds = vec![s];
+                                    seeds.extend(wrote[k].iter().filter(|&&w| w != d).map(|&w| w + 4));
+                                    self.reach_avoiding(&seeds, s, e, d)
+                                });
+                                !set.contains(&a)
+                            });
+                        if !keep {
+                            r[k] = V::Unk;
+                        }
+                    }
                 }
                 prev = Some((a, !matches!(ins, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret)));
+                defs.clear();
+                defs_of(ins, &mut defs);
+                for &d in &defs {
+                    lastdef[d as usize] = Some(a);
+                }
                 let mut set = |r: &mut [V; 33], n: u8, v: V| {
                     if n != ZR {
                         r[n as usize] = v
@@ -459,6 +493,29 @@ impl Program {
         self.resolved = res;
         self.data.extend(tabs);
         self.data.sort();
+    }
+
+    /// The instructions of [s, e) reachable from `from` without passing w (all of them if an indirect jump is reachable).
+    fn reach_avoiding(&self, from: &[u64], s: u64, e: u64, w: u64) -> std::collections::HashSet<u64> {
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = from.to_vec();
+        while let Some(a) = todo.pop() {
+            if a == w || a < s || a >= e || !seen.insert(a) {
+                continue;
+            }
+            let Some((_, ins)) = self.insns.get(&a) else { continue };
+            match *ins {
+                Insn::B { off } => todo.push((a as i64 + off) as u64),
+                Insn::Bcond { off, .. } | Insn::Cbz { off, .. } | Insn::Tbz { off, .. } => {
+                    todo.push((a as i64 + off) as u64);
+                    todo.push(a + 4);
+                }
+                Insn::Br { .. } => return self.insns.range(s..e).map(|(&a, _)| a).collect(),
+                Insn::Ret { .. } | Insn::Eret => {}
+                _ => todo.push(a + 4),
+            }
+        }
+        seen
     }
 
     fn read_table(&self, m: &Macho, base: u64, tab: u64, lg: u8, signed: bool, sh: u8, fstart: u64) -> Vec<u64> {
@@ -610,6 +667,16 @@ impl Program {
 }
 
 /// General registers an instruction writes (approximate; used only to kill tracked values).
+/// The general registers an instruction may change, calls and system calls included (x0..x18 and x30).
+fn defs_of(ins: &Insn, out: &mut Vec<u8>) {
+    writes(ins, out);
+    if matches!(ins, Insn::Bl { .. } | Insn::Blr { .. } | Insn::Exc { .. }) {
+        out.extend(0..19u8);
+        out.push(30);
+    }
+    out.retain(|&d| d != ZR);
+}
+
 pub fn writes(ins: &Insn, out: &mut Vec<u8>) {
     use Insn::*;
     match *ins {
@@ -773,6 +840,52 @@ pub(crate) mod tests {
         //   0: cbz x0, 4   1: adrp  2: ldr  3: b 5   4: blr x8   5: ret
         let code = [cbz_x0(4), ADRP_X8_GOT, LDR_X8_SLOT, b(2), BLR_X8, RET];
         assert_eq!(resolved(&code), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn jump_table_base_set_before_a_loop_resolves_inside_it() {
+        // Maccy's Sauce (Sequence.first(where:) over key codes): the table base is loaded once before the loop, the
+        // `br` is in the loop body, after the loop head (a branch target). It was left unresolved, and at run time its
+        // case address "is not a known function start".
+        // An early exit jumps over the load, and the epilogue writes x19 again: neither reaches the br.
+        //   0: cbz x0, 10  1: adrp x19, table page  2: add x19, x19, #0x100  3: ldrb w9, [x19, x23]  4: adr x8, 7
+        //   5: add x8, x8, x9, lsl #2  6: br x8  7: nop  8: nop  9: cbnz x0, 3  10: ldp x20, x19, [sp, #0x40]  11: ret
+        const NOP: u32 = 0xd503_201f;
+        let code = [
+            cbz_x0(10),
+            0x9000_0033,
+            0x9104_0273,
+            0x3877_6a69,
+            0x1000_0068,
+            0x8b09_0908,
+            0xd61f_0100,
+            NOP,
+            NOP,
+            cbnz_x0(-6),
+            0xa944_4ff4,
+            RET,
+        ];
+        let mut m = image(&code);
+        let table = 0x1_0000_4100u64;
+        m.data[0x4100] = 0;
+        m.data[0x4101] = 1;
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA_CONST".into(),
+            name: "__const".into(),
+            addr: table,
+            size: 2,
+            offset: 0x4100,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        let p = Program::build(&m);
+        match p.resolved.get(&(CODE + 24)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 32]),
+            other => panic!("br x8 not resolved to the table: {:?}", other.is_some()),
+        }
     }
 
     const BR_X8: u32 = 0xd61f_0100;

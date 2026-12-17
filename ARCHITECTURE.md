@@ -15,36 +15,48 @@ UEFI firmware
 1. **Firmware and loader.** UEFI starts `EFI/BOOT/BOOTX64.EFI`. [xboot](crates/anathema-xboot/src/main.rs) reads the kernel, `xkc.bin`, `xargs.txt` and `xcp*.bin` from `\anathema\` on the EFI system partition (ESP). It prepares the device tree, memory map and boot arguments, exits boot services and transfers control to the Intel kernel. Check [patches.rs](crates/anathema-xboot/src/patches.rs) for expected bytes and build-specific addresses. A skipped patch can explain a failure after a kernel change.
 2. **Kernel and drivers.** The [Mac stick builder](tools/m27/r273/pipeline/70-stick.sh) links 26C60 Intel kexts with project drivers using `tools/kcbuild.py`. [AnathemaACPIPlatform](tools/m27/kext/AnathemaACPIPlatform/) supplies platform services. Driver selection varies by builder. Check the collection actually loaded before relying on a driver in the source tree.
 3. **Root volume.** The loader's `boot-uuid` argument selects the APFS system volume. QEMU can attach the ESP and root as separate disks. The [USB installer](tools/m27/r273/usb/) puts both on one GPT disk and updates the UUID when copying to a new target.
-4. **Userspace.** The builder keeps native x86_64 slices and the Rosetta cryptex's x86_64 shared cache. [m27aot](tools/m27/aot/) recompiles the [listed arm64e programs](tools/m27/r273/pipeline/aot_targets.txt) ahead of time. Its runtime bridges calls into Intel libraries. A mismatch in how a caller and callee pass a structure can compile cleanly and still crash a service such as `launchd`.
+4. **Userspace.** The builder keeps native x86_64 slices and the Rosetta cryptex's x86_64 shared cache, and puts the App cryptex (Safari) under `/System/Cryptexes/App`. [m27aot](tools/m27/aot/) recompiles the [listed arm64e programs](tools/m27/r273/pipeline/aot_targets.txt) ahead of time. Its runtime bridges calls into Intel libraries. A mismatch in how a caller and callee pass a structure can compile cleanly and still crash a service such as `launchd`.
 
 ## Security limitations
 
-The [AMFI stand-ins](crates/anathema-xboot/src/patches.rs) let processes read entitlements **without a verified signature**. A hash check against a code directory does not authenticate the signer. The kernel's own entitlement questions are answered from what the program declares ([source](tools/amfi_entitlement.c)): a program that declares nothing gets nothing, one that signs itself with an entitlement has it. Hardened process, hardened heap and dyld-ro, which the kernel asks about the file at exec, are not answered and stay off. The loader also skips the normal signature upcall to `taskgated`, changes the SIP status reported to programs and uses a [stand-in Sandbox policy](tools/xcp/loadkexts.c). Treat the entire image as an untrusted test environment.
+**Use disposable credentials.** Older r273 sticks allowed an ordinary program to receive keyboard events. [PR #173](https://github.com/summythq/anathema/pull/173) restored Apple's unchanged IOHIDFamily and changed how the loader answers entitlement queries. Rebuild the stick to get both changes. The same unentitled test program was refused in QEMU on 26C5056a and 26C62.
+
+The [AMFI stand-in](tools/amfi_entitlement.c) reads a program's declared entitlements **without verifying the signer**. A self-signed program can still grant itself entitlements. Hardened process, hardened heap and dyld-ro checks at exec remain unanswered and those protections stay off. Portable step 70 includes [AnathemaAMFI](tools/m27/kext/AnathemaAMFI/) by default when compiling kexts. It relaxes dyld launch policy for loads such as `@rpath`.
+
+The [loader](crates/anathema-xboot/src/patches.rs) skips the usual signature upcall to `taskgated` and changes the reported SIP status. The [Sandbox stand-in](tools/xcp/loadkexts.c) tracks state without enforcing isolation. Treat the whole machine as an untrusted test environment.
 
 ## Build pipeline and installer
 
-[run.sh](tools/m27/r273/pipeline/run.sh) selects a Mac or Linux path. The Mac path takes its source from a running 27.3 system. Linux can extract the installer and build APFS on the host with steps 81 and 82. The [tester guide](docs/install.md#building-the-stick) covers the remaining 26.x input dependencies, image formats and limits of the Windows setup tool.
+[Build settings](tools/m27/r273/pipeline/builds.conf) and [Rust pins](crates/anathema-media/src/kdk/pin.rs) pair the 26C62 system with KDK 26C60. The [port notes](tools/m27/r273/PORT-26C62.md) document the kernel comparison and patch checks.
+
+[run.sh](tools/m27/r273/pipeline/run.sh) selects the host path. On [Linux](docs/m27-linux.md), portable step 10 accepts `TAHOE=none`. Steps 81 and 82 prepare APFS and GPT on the host before step 70 uses the new volume UUID. The Mac and legacy guest workflows have different input requirements. See the [tester guide](docs/install.md#building-the-stick).
+
+The [companion app](docs/companion-app.md) and update helper are a separate overlay. [Step 45](tools/m27/r273/pipeline/45-companion.sh) packages them for step 81 when a built app is available. The default run list skips step 45.
 
 ### Work on other branches
 
-These snapshots were reviewed against `main` at `bbdcec0` on December 13, 2026. Follow the pinned links for code and test context.
+Checked against [4d5065f](https://github.com/summythq/anathema/commit/4d5065fd1cfd898b5dd242a599767c4c4170c792) on December 16, 2026.
 
-| Area | What to look for |
+| Area | What differs from this checkout |
 | --- | --- |
-| [Installer core at 3278b2a](https://github.com/summythq/anathema/tree/3278b2a170e7afa8a0272833c212b701c7f0242b/crates/anathema-core) | Library, CLI and build-time runtime manifest check. Compare with the [installer specification](docs/installer-spec.md). |
-| [Host patching at 57ab4d4](https://github.com/summythq/anathema/tree/57ab4d4e724f04bdc54d78157d247a2adde4a4d7/crates/anathema-rootapply) | Separate `anathema-rootapply` crate. This checkout has [m27_apply.rs](crates/anathema-media/src/m27_apply.rs) in the media crate. |
-| [Recompiler at 2460b14](https://github.com/summythq/anathema/tree/2460b14d6d2d32d1f767585e772bda568e7f1ffb/tools/m27/aot) | Runtime synchronization and handling of large structures passed by value. The `full5` boot predates those changes. |
-| [Driver notes at 05e1042](https://github.com/summythq/anathema/blob/05e10424b56005ad8664b04f101681c031f9402e/docs/handoff/drivers.md) | Framebuffer and multi-CPU experiments, including the four-CPU `launchd` crash. |
+| [Native Windows core, #189](https://github.com/summythq/anathema/pull/189) | The builder lives on a separate 26C62 core branch. [#185](https://github.com/summythq/anathema/pull/185) runs that core directly from Windows with WSL as a fallback. See [installer variants](docs/install.md#experimental-installers). |
+| [macOS and Linux front ends, #192](https://github.com/summythq/anathema/pull/192) | Updates to the [macOS installer](installers/macos/) and a Linux front end for the shared core. Compare the [installer specification](docs/installer-spec.md) with the implementation before using its CLI examples. |
+| [VM images, #124](https://github.com/summythq/anathema/pull/124) | Closed proposal for steps 91 and 92. The [Linux guide](docs/m27-linux.md#headless-and-desktop-vm-tests) distinguishes those tests from the scripts in this tree. |
+
+For recompiler work, see [m27aot known issues](tools/m27/aot/KNOWN-ISSUES.md). For hardware, start with the [device reports](docs/hardware.md#devices).
 
 ## Crates
 
 | Crate | What it is |
 | --- | --- |
 | `anathema-xboot` | The UEFI loader described above. |
+| [`anathema-bootlog`](crates/anathema-bootlog/) | Saves userspace snapshots on diagnostic media and [exports EFI and userspace logs](docs/boot-report.md#export-a-whole-stick-without-mounting-the-efi-partition) from a disk or image. |
 | `anathema-kc` | Rust port of `tools/kcbuild.py`: links Intel kexts from KDK `Extensions` directories into `xkc.bin`. |
 | `anathema-media` | Apple media tooling: update feed, ranged download, zip, plist, IM4P, AEA decryption, APFS reader, dyld shared cache reader, and KDK unpacking (`kdk/`). |
 | `anathema-setup` | Windows setup interfaces and the `anathema-esp` CLI for EFI and GPT images. A desktop root must be supplied separately. |
-| `anathema-test` | Cross-platform test runner: KDK and ESP setup, QEMU boots, parallel matrix runs, snapshots and reports. |
+| `anathema-test` | Cross-platform test runner for KDK and ESP setup, QEMU boots, snapshots and reports. |
+| [`anathema-translate`](crates/anathema-translate/) | Detects arm64 apps and manages optional translation, installation and undo. |
+| [`anathema-update`](crates/anathema-update/) | System update and fallback logic for Anathema. |
 
 ## Tools
 

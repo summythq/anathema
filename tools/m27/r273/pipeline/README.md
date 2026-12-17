@@ -3,7 +3,7 @@
 [run.sh](run.sh) assembles a target disk and a separate EFI image for QEMU. The [USB packaging step](../usb/README.md) creates a whole disk with both partitions. Both the EFI image and the whole disk can be named `stick.img`.
 
 > [!IMPORTANT]
-> The 27-only target and the build dependencies are at different stages. The [target list](aot_targets.txt) includes 1,008 programs, including `launchd`, and step 70 links 27.3 kexts. The scripts still check for legacy inputs in [preflight](00-preflight.sh), step 10 and the guest helper. The input list below documents those dependencies for maintainers. Do not introduce Tahoe binaries into new builds. See [current results](../../../../PROGRESS.md) and the [migration notes](../NO_TAHOE.md).
+> For new builds, follow the [Linux host workflow](../../../../docs/m27-linux.md) with `INSTALL=host` and `TAHOE=none`. [Portable step 10](10-tahoe-portable.sh) checks for empty stand-in directories. The Mac workflow below documents legacy dependencies in [step 10](10-tahoe.sh) and the guest helper. Do not use older binaries for new builds.
 
 ## Inputs
 
@@ -117,8 +117,8 @@ million. It's the replacement for step 20 once the caches come from installer me
 - **Install helper** (`~/m27/stick_inst.img` + `ws_inst.img`): Apple's stock x86_64 BaseSystem of 25G342 (from the
   installer's update zip, `AssetData/payloadv2/basesystem_patches`) plus 15 anathema edits from `tools/images/patchroot2.sh`
   (the boot hook that runs MiB 0 of the install disk, a pmset stub, `_Conclave` stripped from two plists). The stock
-  part is rebuilt from Apple's media by `debian/mk_helper.sh` (`anathema-media basesystem-extract`). The edits sit in
-  APFS and there is no Linux APFS writer, so a Linux-built helper can't run inst.sh yet; on a Mac `mk_helper_mac.sh`
+  part is rebuilt from Apple's media by `debian/mk_helper.sh` (`anathema-media basesystem-extract`). The legacy helper edits sit in
+  APFS. On a Mac `mk_helper_mac.sh`
   (or `tools/images/patchroot2.sh`) applies them. Step 80 depends on it, and the install copies its dslocal system users and
   groups into the target, because the host can't read 27's template dslocal without root.
   `ws_inst.img` comes from `mk_helper_mac.sh`. The boot stick for it, `stick_inst.img`, comes from

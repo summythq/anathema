@@ -662,6 +662,21 @@ cpu_t *aot_cpu(void) {
     return c;
 }
 
+/* Stack argument words carried across a call between two translated images, which goes through the
+ * x86_64 convention: arm regs -> x86 regs and stack (xstack_words) -> arm regs and stack (aot_enter_c).
+ * Neither side knows how many words the callee takes, so both copy a generous window. Words past
+ * XSTACK_MAX are still lost; Swift passes a String in two words, so the plain ABI's 16 is far too few. */
+#define XSTACK_MIN 16
+#define XSTACK_MAX 128
+
+/* How many words can be read at p, which should be in [lo, hi): at least XSTACK_MIN (what was always
+ * read), at most XSTACK_MAX, never past hi. */
+static u64 readable_words(u64 p, u64 lo, u64 hi) {
+    if (p < lo || p >= hi) return XSTACK_MIN;
+    u64 n = (hi - p) / 8;
+    return n < XSTACK_MIN ? XSTACK_MIN : n > XSTACK_MAX ? XSTACK_MAX : n;
+}
+
 /* x86 -> arm. Called from aot_enter with the caller's registers in f. */
 void aot_enter_c(eframe *f) {
     cpu_t *c = aot_cpu();
@@ -683,13 +698,15 @@ void aot_enter_c(eframe *f) {
     c->x[22] = f->r14;
     for (int i = 0; i < 8; i++)
         c->v[i] = f->xmm[i];
+    u64 top = (u64)pthread_get_stackaddr_np(pthread_self());
+    u64 nw = readable_words((u64)&f->rsp[3], top - pthread_get_stacksize_np(pthread_self()), top);
     u64 sp = (save_sp - 128) & ~15ull;
-    sp -= 128;
+    sp = (sp - nw * 8) & ~15ull;
     if (sp < c->stack_lo + 65536) {
         aot_err("m27aot: arm stack overflow in %s\n", aot_name);
         aot_die();
     }
-    memcpy((void *)sp, &f->rsp[3], 128);
+    memcpy((void *)sp, &f->rsp[3], nw * 8);
     c->sp = sp;
     c->x[30] = 0;
     c->depth++;
@@ -871,15 +888,21 @@ void aot_chkstk(cpu_t *c) {
 static const aot_fent *aot_lookup(u64 off);
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n);
 
+/* Native x86_64 callees get the 16 words they always did; another translated image gets the window. */
+static u64 xstack_words(cpu_t *c, u64 target) {
+    return target && aot_is_entry(target) ? readable_words(c->sp, c->stack_lo, c->stack_hi) : XSTACK_MIN;
+}
+
 /* aot_call_generic with the call trace on: the same call, logged before and after (kept out of the normal path) */
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n);
 __attribute__((noinline)) static void aot_call_generic_traced(cpu_t *c, u64 target, u64 ret) {
     int traced = trace_call(c, target, ret);
-    u64 st[18];
+    u64 st[2 + XSTACK_MAX];
     st[0] = c->x[6];
     st[1] = c->x[7];
-    memcpy(&st[2], (void *)c->sp, 16 * 8);
-    xcall_words(c, target, st, 18);
+    u64 n = xstack_words(c, target);
+    memcpy(&st[2], (void *)c->sp, n * 8);
+    xcall_words(c, target, st, n + 2);
     if (traced) trace_ret(c, target, ret);
 }
 
@@ -904,11 +927,12 @@ void aot_call_generic(cpu_t *c, u64 target) {
         aot_call_generic_traced(c, target, (u64)__builtin_return_address(0));
         return;
     }
-    u64 st[18];
+    u64 st[2 + XSTACK_MAX];
     st[0] = c->x[6];
     st[1] = c->x[7];
-    memcpy(&st[2], (void *)c->sp, 16 * 8);
-    xcall_words(c, target, st, 18);
+    u64 n = xstack_words(c, target);
+    memcpy(&st[2], (void *)c->sp, n * 8);
+    xcall_words(c, target, st, n + 2);
 }
 
 /* Whether target is the entry of a lifted function, of this image or of another one m27aot made: the arm entry, patched

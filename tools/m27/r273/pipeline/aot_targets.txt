@@ -1023,3 +1023,5 @@ System/Applications/Freeform.app/Contents/MacOS/Freeform
 System/Applications/Music.app/Contents/MacOS/Music
 
 sbin/launchd
+System/Cryptexes/App/usr/libexec/PasswordBreachAgent
+System/Cryptexes/App/usr/libexec/com.apple.Safari.History

@@ -35,29 +35,54 @@ final class ElevationTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: core.path)
 
         let args = ["write-stick", "--disk", "disk4", "--out", dir.path + "/out dir's", "it's \"x\" \\ $y"]
-        let events = dir.appendingPathComponent("events.jsonl").path
-        let stderr = dir.appendingPathComponent("stderr.txt").path
-        let exit = dir.appendingPathComponent("exit").path
-        let cmd = Elevation.shellCommand(core: core.path, arguments: args, eventsFile: events, stderrFile: stderr, exitFile: exit)
+        let output = dir.appendingPathComponent("root's out")
+        let cmd = Elevation.shellCommand(core: core.path, arguments: args, outputDirectory: output.path, cleanupDelay: 3)
 
+        let started = Date()
+        XCTAssertEqual(try osascript(cmd), 0)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3, "osascript does not wait for the cleanup")
+
+        let got = try String(contentsOf: output.appendingPathComponent("events.jsonl"), encoding: .utf8)
+        XCTAssertEqual(got, args.joined(separator: "\n") + "\n")
+        XCTAssertEqual(try String(contentsOf: output.appendingPathComponent("exit"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "7")
+        let mode = try FileManager.default.attributesOfItem(atPath: output.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o755)
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: output.path) { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path), "the folder is cleaned up")
+    }
+
+    func testAnExistingOutputFolderOrLinkStopsBeforeTheCoreRuns() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ana-exists-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ran = dir.appendingPathComponent("ran")
+        let target = dir.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let link = dir.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        for output in [target, link] {
+            let cmd = Elevation.shellCommand(core: "/usr/bin/touch", arguments: [ran.path], outputDirectory: output.path, cleanupDelay: 0)
+            XCTAssertNotEqual(try osascript(cmd), 0)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [])
+        }
+    }
+
+    private func osascript(_ command: String) throws -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = Elevation.osascriptArguments(shellCommand: cmd, administrator: false)
+        p.arguments = Elevation.osascriptArguments(shellCommand: command, administrator: false)
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try p.run()
         p.waitUntilExit()
-        XCTAssertEqual(p.terminationStatus, 0)
-
-        let got = try String(contentsOfFile: events, encoding: .utf8)
-        XCTAssertEqual(got, args.joined(separator: "\n") + "\n")
-        XCTAssertEqual(try String(contentsOfFile: exit, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "7")
+        return p.terminationStatus
     }
 
     func testAdminScriptShape() {
         let a = Elevation.osascriptArguments(shellCommand: "echo \"hi\"")
         XCTAssertEqual(a[0], "-e")
-        XCTAssertEqual(a[1], #"do shell script "echo \"hi\"" with administrator privileges"#)
+        XCTAssertEqual(a[1], #"do shell script "echo \"hi\"" with prompt "Anathema needs to write the installer to your USB drive." with administrator privileges"#)
         XCTAssertFalse(Elevation.osascriptArguments(shellCommand: "x", administrator: false)[1].contains("administrator"))
     }
 

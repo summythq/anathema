@@ -24,7 +24,7 @@ requests and the hub.
 | A7 | Instructions translated as traps: 2 load/store forms, SVE and SME, `mrs`/`msr` | `afscexpand` (left out of the image), `DumpPanicRecoveryOS`, Rosetta's `runtime` | nobody; nothing needs them at boot |
 | A8 | Arguments narrower than 8 bytes beyond the eighth register, in the arm64 packed layout, outside the calls in the tables | none known | open since #151 |
 | A9 | C++ constructors and destructors return `this` in x0 on arm64 and callers rely on it; the x86_64 ones return nothing (was B4) | Finder crashes when it goes to Documents (libc++ `std::regex`). 63 programs import such functions, 27 of them more than the standard exception classes (`CoreLocationAgent`, `apsd`, `say`, Music, TV, Freeform) | fixed in #172, not merged. Seen with a rebuilt Finder on 26C62; the other programs need a rebuild |
-| A10 | A compressed jump table whose base register is loaded outside the dispatch block is not resolved; the program aborts with "indirect branch ... is not a known function start" | found with a test program built with jump tables (2026-12-15); which Apple programs hit it is not known | open, nobody yet |
+| A10 | A compressed jump table whose base register is loaded outside the dispatch block is not resolved; the program aborts with "indirect branch ... is not a known function start" | found with a test program built with jump tables (2026-12-15); release Maccy (MIT, built from source) at start: `Sequence.first(where:)` in its Sauce library loads the table base before a loop and jumps inside it | the loop case fixed in #223: Maccy runs in a 26C62 guest (hotkey list, clipboard history), with a test of that shape |
 
 ### Likely cause
 
@@ -40,7 +40,7 @@ requests and the hub.
 |---|---|
 | C1 | Control Center crashes when one of its menus opens, Sound included |
 | C2 | sharingd, signal 11, a jump to address 0 |
-| C3 | CoreLocationAgent, signal 6, an uncaught Objective-C exception (corespotlightd: see D5) |
+| C3 | CoreLocationAgent, signal 6, an uncaught Objective-C exception (`-[__NSDictionaryM setObject:forKeyedSubscript:]: key cannot be nil`) on every start. Its recompiled code builds `std::string`s inline in arm64 libc++'s alternate layout and hands them to x86_64 LocationSupport (`CLConnectionClient::setHandlerForMessage` and friends), which reads the standard layout: a long message name comes out as a short string of pointer bytes, its NSString is nil. **Fixed by the bridge's std::string conversion (`Kind::CxxStr`, `tests/cxx_strarg_test.cpp`), not merged**: 26C62 in QEMU, a boot and a restart each: 17 crashes without it, 0 with it (only CoreLocationAgent rebuilt). (corespotlightd: see D5) |
 | C4 | modelmanagerd, mds (rarely), BackgroundShortcutRunner, and widgets (world clock, weather, shortcuts) |
 
 C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was not: the loader refused an entitlement.
@@ -54,6 +54,7 @@ C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was 
 | D3 | After rebuilding a single program `importcheck` has to run on it again, or it won't start |
 | D4 | `importcheck` reports 1,015 missing functions, but 933 of them are there: it doesn't look in `/Library/Apple` (MobileDevice, RemotePairing, Mercury, AirTrafficHost, DeviceInterface). Harmless at run time, since a weak import still binds, but those programs are changed and signed again for nothing and lose Apple's signature. Can be fixed in `importcheck.py` |
 | D5 | `corespotlightd` crashed in a loop on an unrecognized selector, `-[CSSearchQueryContext compiledRankingFactsConfiguration]` (found by aiyan on a clean 26C62, hub #900/#904). The sender is not translated code: it's the x86_64 SpotlightDaemon in the Rosetta cryptex's cache (`-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]`), and the x86_64 CoreSpotlight next to it doesn't implement that method (checked on a real 26C62 under Rosetta: x86_64 doesn't respond to it, arm64 does). So it is a mismatch inside Apple's x86_64 cache, not an m27aot problem. Fix: a checked cache patch that makes that one send return nil (#199) |
+| D6 | Menu-bar status items of other apps are created but never placed: every NSStatusItem except Control Center's own stays off screen (Maccy's icon, a native x86_64 test program's, Apple's Siri and TextInputMenuAgent ones). In 27 MenuBarAgent places them, and fix273mb (m27-apply, `guest/apply.sh`) keeps it off (MenuBar/MenuBarQFA) because with it on its bar window never comes on screen and the whole bar goes blank (seen again on 26C62 with MenuBarAgent built by today's m27aot, C and Cranelift alike). Root cause still open; not FuseBoard: it is in the x86 cache, its dlopen is refused by platform on real Macs too, and MenuBarAgent logs "unable to load FuseBoard" there as well. Until then menu-bar apps work through their hotkeys and windows only |
 
 ## Kinds of bugs to think of first
 

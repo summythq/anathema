@@ -2,7 +2,8 @@
 # Stages a built anathema-core and its assets for make-app.sh. Nothing is built here.
 #   bundle-core.sh --core PATH [--core PATH2] --assets DIR [--stage DIR]
 # --core can be given twice (x86_64 and arm64): the two are joined with lipo.
-# The core and m27aot must contain x86_64: they run on the PC's side of the tool chain.
+# The core and m27aot run on this Mac (m27aot only emits x86_64), so either arch will do, but m27aot has to
+# cover every arch the core has.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -19,17 +20,18 @@ while [ $# -gt 0 ]; do
 done
 [ ${#cores[@]} -ge 1 ] && [ -n "$assets" ] || { echo "usage: bundle-core.sh --core PATH [--core PATH2] --assets DIR [--stage DIR]" >&2; exit 2; }
 
-need_x86() {
-  local file="$1" archs
-  archs="$(lipo -archs "$file" 2>/dev/null)" || { echo "$file is not a Mach-O file" >&2; exit 1; }
-  case " $archs " in *" x86_64 "*) ;; *) echo "$file has no x86_64 slice (has: $archs)" >&2; exit 1 ;; esac
+archs_of() {
+  lipo -archs "$1" 2>/dev/null || { echo "$1 is not a Mach-O file" >&2; return 1; }
 }
 
 for c in "${cores[@]}"; do [ -f "$c" ] || { echo "missing core: $c" >&2; exit 1; }; done
 [ -d "$assets" ] || { echo "missing assets folder: $assets" >&2; exit 1; }
 for f in BOOTX64.EFI m27aot rt/rt.manifest; do [ -e "$assets/$f" ] || { echo "assets is missing $f" >&2; exit 1; }; done
-compgen -G "$assets/Anathema*.kext" > /dev/null || { echo "assets has no Anathema*.kext" >&2; exit 1; }
-need_x86 "$assets/m27aot"
+# `build` refuses to start without these three.
+for k in AnathemaAccel AnathemaACPIPlatform AnathemaAMFI; do
+  [ -e "$assets/$k.kext/Contents/Info.plist" ] || { echo "assets is missing $k.kext" >&2; exit 1; }
+done
+aot_archs="$(archs_of "$assets/m27aot")"
 # the core translates with m27aot's Cranelift backend (clang glue, default vector mode), so the m27aot
 # must be a `cargo build --release --features cranelift` build; the core checks it too (m27aot --backends), but only
 # on the user's machine. (Not run here: written on Linux, untested on a Mac.)
@@ -44,7 +46,10 @@ else
   lipo -create "${cores[@]}" -output "$stage/anathema-core"
 fi
 chmod 755 "$stage/anathema-core"
-need_x86 "$stage/anathema-core"
+core_archs="$(archs_of "$stage/anathema-core")"
+for a in $core_archs; do
+  case " $aot_archs " in *" $a "*) ;; *) echo "m27aot has no $a slice (has: $aot_archs), but the core does" >&2; exit 1 ;; esac
+done
 cp -R "$assets" "$stage/assets"
 # Optional version strings, for the installer's update check: PATH.version next to the core, VERSION in the assets.
 [ -f "${cores[0]}.version" ] && cp "${cores[0]}.version" "$stage/core.version"

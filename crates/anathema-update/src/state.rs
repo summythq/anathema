@@ -36,6 +36,40 @@ impl Paths {
     pub fn install(&self) -> PathBuf {
         self.abs("/Library/Anathema/install.json")
     }
+    pub fn app_pending(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/app-pending.json")
+    }
+    /// The highest serial of a list of withdrawn updates accepted so far.
+    pub fn revoked_serial(&self) -> PathBuf {
+        self.abs("/Library/Anathema/revoked-serial")
+    }
+    /// The installed app's version. Info.plist in /Applications can be edited by admins, so it is not trusted.
+    pub fn app_version(&self) -> PathBuf {
+        self.abs("/Library/Anathema/app-version")
+    }
+    /// The version of the drivers last staged on the ESP, root only like app-version.
+    pub fn drivers_version(&self) -> PathBuf {
+        self.abs("/Library/Anathema/drivers-version")
+    }
+    /// The newest drivers ever staged, root only. Removing drivers keeps it, so an older set cannot come back.
+    pub fn drivers_highwater(&self) -> PathBuf {
+        self.abs("/Library/Anathema/drivers-highwater")
+    }
+    /// Which optional kinds of update an admin has turned on. Nothing writes it.
+    pub fn features(&self) -> PathBuf {
+        self.abs("/Library/Anathema/features.json")
+    }
+    /// What the last stage changed.
+    pub fn drivers_applied(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/drivers-applied.json")
+    }
+    /// The helper launchd runs: root owned, never inside the admin writable /Applications.
+    pub fn helper(&self) -> PathBuf {
+        self.abs("/Library/Anathema/anathema-update-helper")
+    }
+    pub fn applications(&self) -> PathBuf {
+        self.abs("/Applications")
+    }
     pub fn log(&self) -> PathBuf {
         self.abs("/Library/Logs/Anathema/updater.log")
     }
@@ -97,7 +131,9 @@ pub fn log_line(paths: &Paths, msg: &str) {
         let _ = fs::create_dir_all(d);
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{} {}", now_rfc3339(), msg);
+        // names from a staged folder end up here: one call is one line
+        let line: String = msg.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let _ = writeln!(f, "{} {}", now_rfc3339(), line);
     }
 }
 

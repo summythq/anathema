@@ -87,6 +87,7 @@ final class InstallFlowTests: XCTestCase {
         var helper: FakeHelper
         var clock: TestClock
         var dir: URL
+        var revocations: TestRevocations
         var requests: URL { dir.appendingPathComponent("requests") }
         func requestFiles() -> [URL] {
             ((try? FileManager.default.contentsOfDirectory(at: requests, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -111,15 +112,16 @@ final class InstallFlowTests: XCTestCase {
         let services = UpdateServices(helper: helper, restarter: FakeRestarter(works: restart),
                                       stager: UpdateStager(transport: release.transport, key: release.key.publicKey.rawRepresentation),
                                       channel: channel, cacheRoot: dir.appendingPathComponent("updates"))
-        let json = release.feedJSON
+        let revocations = TestRevocations(key: release.key)
         let checker = UpdateChecker(appVersion: install?.system ?? "0.1.0", bundle: BundleInfo(installer: "0.1.0"),
-                                    transport: UpdateTransport { _ in (Data(json.utf8), 200) }, now: { clock.now }, cacheFile: nil, flavor: .system)
+                                    transport: revocations.transport(release.feedJSON), now: { clock.now }, cacheFile: nil, flavor: .system,
+                                    key: release.key.publicKey.rawRepresentation, serials: memorySerials())
         let model = CompanionModel(appVersion: "0.1.0", provider: FixedInfo(install: install),
                                    compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                                    checker: checker, prefs: Preferences(defaults: UserDefaults(suiteName: "t-\(UUID().uuidString)")!),
                                    now: { clock.now }, services: services)
         await model.loadHardware()
-        return Rig(model: model, release: release, helper: helper, clock: clock, dir: dir)
+        return Rig(model: model, release: release, helper: helper, clock: clock, dir: dir, revocations: revocations)
     }
 
     func testCheckReadsTheSignedManifestForSizeAndNotes() async {
@@ -153,6 +155,44 @@ final class InstallFlowTests: XCTestCase {
         XCTAssertEqual(String(decoding: try Data(contentsOf: files[0]), as: UTF8.self), #"{"action":"apply","staged":"\#(staged)"}"#)
         XCTAssertTrue(FileManager.default.fileExists(atPath: staged + "/xkc.bin"))
         XCTAssertGreaterThan(r.clock.sleeps, 1, "the status was polled")
+    }
+
+    func testTheStagedFolderCarriesAListFetchedRightBeforeTheRequest() async throws {
+        let r = await rig()
+        await r.model.checkForUpdates(manual: true)
+        let revocations = r.revocations
+        // published while the files download, after the offer was made
+        r.release.onOpen = { name in if name == "xkc.bin" { revocations.publish(serial: 2) } }
+        await r.model.installUpdate()
+        XCTAssertEqual(r.model.install, .installed(version: "0.2.0"))
+        let staged = r.dir.appendingPathComponent("updates/0.2.0")
+        XCTAssertEqual(try? Data(contentsOf: staged.appendingPathComponent("revoked.json")), revocations["revoked.json"])
+        XCTAssertEqual(try? Data(contentsOf: staged.appendingPathComponent("revoked.json.sig")), revocations["revoked.json.sig"])
+    }
+
+    func testAnUpdateWithdrawnAfterTheOfferIsNotApplied() async {
+        let r = await rig()
+        await r.model.checkForUpdates(manual: true)
+        r.revocations.publish(serial: 2, system: ["0.2.0"])
+        await r.model.installUpdate()
+        guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
+        XCTAssertEqual(f.message, "This update was withdrawn.")
+        XCTAssertEqual(r.requestFiles().count, 0)
+        XCTAssertEqual(r.model.update, .unchecked, "the offer is gone")
+        await r.model.tryAgain()
+        XCTAssertEqual(r.model.update, .upToDate)
+    }
+
+    func testWithoutTheListNothingIsApplied() async {
+        let r = await rig()
+        await r.model.checkForUpdates(manual: true)
+        r.revocations.take()
+        await r.model.installUpdate()
+        guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
+        XCTAssertEqual(f.message, "Anathema could not check whether this update was withdrawn. Try again later.")
+        XCTAssertEqual(r.requestFiles().count, 0)
+        await r.model.checkForUpdates(manual: true)
+        XCTAssertEqual(r.model.update, .couldNotCheck)
     }
 
     func testInstallingShowsTheHelpersStepAndProgress() async {
@@ -227,6 +267,7 @@ final class InstallFlowTests: XCTestCase {
         await r.model.installUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
         XCTAssertEqual(f.details, "not found")
+        XCTAssertEqual(f.message, "Anathema could not start the update.")
     }
 
     func testTheHelperFailingShowsItsMessageUnderDetailsAndTryAgainWorks() async {
@@ -239,7 +280,8 @@ final class InstallFlowTests: XCTestCase {
         await r.model.checkForUpdates(manual: true)
         await r.model.installUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
-        XCTAssertEqual(f.message, "The update could not be installed.")
+        XCTAssertEqual(f.message, "ESP is full", "the helper's reason is the main text")
+        XCTAssertEqual(f.todo, "If it keeps happening, tell us in Report.")
         XCTAssertTrue(f.details.contains("ESP is full") && f.details.contains("step: copy"), f.details)
         attempts.mutate { $0 += 1 }
         await r.model.tryAgain()
@@ -252,7 +294,7 @@ final class InstallFlowTests: XCTestCase {
         await r.model.checkForUpdates(manual: true)
         await r.model.installUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
-        XCTAssertEqual(f.message, "The installer service did not answer.")
+        XCTAssertEqual(f.message, "Anathema could not start the update.")
         XCTAssertGreaterThanOrEqual(r.clock.sleeps, 1200)
     }
 
@@ -286,7 +328,9 @@ final class InstallFlowTests: XCTestCase {
         await r.model.undoLastUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
         XCTAssertEqual(f.retry, .rollback)
-        XCTAssertEqual(f.message, "The previous version could not be put back.")
+        XCTAssertEqual(f.message, "no .prev")
+        XCTAssertEqual(CompanionModel.helperFailure(HelperStatus(state: .failed), retry: .rollback).message,
+                       "The previous version could not be put back.", "when the helper gives no reason")
     }
 
     func testUndoOnlyExistsWhenThereIsSomethingToUndo() async {
@@ -360,7 +404,7 @@ final class MockAndDashboardTests: XCTestCase {
                                     version: "9.9.9", paths: paths)
         await m.loadHardware()
         await m.checkForUpdates(manual: true)
-        XCTAssertEqual(seen.all, ["http://10.0.2.2:8000/releases.json"])
+        XCTAssertEqual(seen.all, Array(repeating: "http://10.0.2.2:8000/releases.json", count: 2), "the system and the app check")
         XCTAssertEqual(m.update, .upToDate, "0.5.0 is installed, whatever the app's own version says")
         XCTAssertEqual(m.info.install?.system, "0.5.0")
         XCTAssertEqual(m.info.loader, "0.5.0"); XCTAssertEqual(m.info.drivers, "0.4.0")
@@ -409,7 +453,10 @@ final class MockAndDashboardTests: XCTestCase {
             .appendingPathComponent("LaunchDaemons/net.summyt.anathema.updater.plist")
         let d = try XCTUnwrap(NSDictionary(contentsOf: plist) as? [String: Any])
         XCTAssertEqual(d["Label"] as? String, "net.summyt.anathema.updater")
-        XCTAssertEqual(d["BundleProgram"] as? String, "Contents/MacOS/anathema-update-helper")
+        // never from inside /Applications, which admins can write to
+        XCTAssertNil(d["BundleProgram"])
+        XCTAssertEqual(d["ProgramArguments"] as? [String], ["/Library/Anathema/anathema-update-helper"])
+        XCTAssertEqual(HelperPaths.system.installedHelper.path, "/Library/Anathema/anathema-update-helper")
         XCTAssertEqual(d["AssociatedBundleIdentifiers"] as? [String], ["net.summyt.anathema"])
         XCTAssertEqual(d["QueueDirectories"] as? [String], ["/Library/Anathema/Updates/requests"])
         XCTAssertEqual(d["RunAtLoad"] as? Bool, true)
