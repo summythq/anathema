@@ -201,8 +201,10 @@ static NSArray *CandidateDisks(NSString **note) {
 // GATE: real x86_64 hardware (not Apple Silicon, not Rosetta), macOS 27.3, installer-mode marker present,
 // root volume named M27. Returns nil when everything holds, else the reason. Nothing can override it.
 static NSString *GateFailure(void) {
-  struct utsname u;
-  if (uname(&u) != 0 || strcmp(u.machine, "x86_64") != 0) return @"This computer does not have a 64-bit Intel or AMD processor.";
+  // ask the CPU itself: uname() on anathema does not answer "x86_64"
+  char vendor[16] = {0}; size_t len = sizeof vendor - 1;
+  if (sysctlbyname("machdep.cpu.vendor", vendor, &len, NULL, 0) != 0 || (strcmp(vendor, "GenuineIntel") != 0 && strcmp(vendor, "AuthenticAMD") != 0))
+    return @"This computer does not have a 64-bit Intel or AMD processor.";
   int v = 0; size_t n = sizeof v;
   if (sysctlbyname("hw.optional.arm64", &v, &n, NULL, 0) == 0 && v != 0) return @"This is a Mac with an Apple chip.";
   v = 0; n = sizeof v;
