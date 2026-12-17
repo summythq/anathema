@@ -84,10 +84,7 @@ A release tagged `revoked` holds `revoked.json` and `revoked.json.sig`: the vers
 
 The app fetches the list again right before it asks the helper to install, and puts both files next to the manifest in the staged folder. The helper verifies them itself. The `serial` must go up with every publish. The app and the helper each remember the highest one they accepted (the helper in the root only `/Library/Anathema/revoked-serial`) and refuse a lower one, so an old list cannot be shown again.
 
-To publish the first list, or to withdraw a version:
-
-1. Run [`revoke.sh`](../tools/release/revoke.sh) `<out-dir> <key.pem> --serial N [--system v,v] [--app v,v] [--drivers v,v]` with a serial higher than the last one. Name every version that is still withdrawn, because the new list replaces the old one.
-2. Replace both files on the `revoked` release. The app and the installer ask for that release by its tag, so its age does not matter.
+To publish the first list, or to withdraw a version, run [`sign-revoked.sh`](../tools/release/sign-revoked.sh) on the machine that holds the key. It takes the next serial (never one used before), keeps the versions already withdrawn, signs with [`revoke.sh`](../tools/release/revoke.sh), uploads and checks both files. See the [release checklist](release-checklist.md).
 
 ## Privacy
 
