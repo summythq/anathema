@@ -10,6 +10,17 @@ fn openssl_major() -> Option<u32> {
     v.split('.').next()?.parse().ok()
 }
 
+/// A throwaway Ed25519 key and its public half.
+fn throwaway_key(dir: &std::path::Path) -> (std::path::PathBuf, ed25519_dalek::VerifyingKey) {
+    let key = dir.join("key.pem");
+    let gen = Command::new("openssl").args(["genpkey", "-algorithm", "ed25519", "-out"]).arg(&key).status().unwrap();
+    assert!(gen.success());
+    // raw public key = last 32 bytes of the DER SubjectPublicKeyInfo
+    let der = Command::new("openssl").args(["pkey", "-pubout", "-outform", "DER", "-in"]).arg(&key).output().unwrap().stdout;
+    use base64::Engine;
+    (key, manifest::parse_key(&base64::engine::general_purpose::STANDARD.encode(&der[der.len() - 32..])).unwrap())
+}
+
 #[test]
 fn release_script_output_verifies_with_the_library() {
     if openssl_major().map_or(true, |m| m < 3) {
@@ -18,12 +29,7 @@ fn release_script_output_verifies_with_the_library() {
     }
     let t = tempfile::tempdir().unwrap();
     let p = |n: &str| t.path().join(n);
-    let gen = Command::new("openssl").args(["genpkey", "-algorithm", "ed25519", "-out"]).arg(p("key.pem")).status().unwrap();
-    assert!(gen.success());
-    // raw public key = last 32 bytes of the DER SubjectPublicKeyInfo
-    let der = Command::new("openssl").args(["pkey", "-pubout", "-outform", "DER", "-in"]).arg(p("key.pem")).output().unwrap().stdout;
-    use base64::Engine;
-    let pubkey = manifest::parse_key(&base64::engine::general_purpose::STANDARD.encode(&der[der.len() - 32..])).unwrap();
+    let (_, pubkey) = throwaway_key(t.path());
 
     std::fs::write(p("BOOTX64.EFI"), vec![7u8; 1234]).unwrap();
     std::fs::write(p("xkc.bin"), vec![8u8; 4321]).unwrap();
@@ -62,4 +68,62 @@ fn release_script_output_verifies_with_the_library() {
     // bad input is refused
     let bad = Command::new("bash").arg(&script).arg("1.2").arg(p("o2")).arg(p("key.pem")).arg(format!("{}=esp:anathema/x", p("xkc.bin").display())).output().unwrap();
     assert!(!bad.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn app_release_script_output_verifies_and_unpacks() {
+    use std::os::unix::fs::PermissionsExt;
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, pubkey) = throwaway_key(t.path());
+    let app = p("src/Anathema.app");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.0</string></dict></plist>",
+    )
+    .unwrap();
+    std::fs::write(app.join("Contents/MacOS/Anathema"), b"bin").unwrap();
+    std::fs::set_permissions(app.join("Contents/MacOS/Anathema"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(app.join("Contents/._Info.plist"), b"appledouble").unwrap();
+    if cfg!(target_os = "macos") {
+        let x = Command::new("xattr").args(["-w", "com.example.mark", "1"]).arg(app.join("Contents/MacOS/Anathema")).status().unwrap();
+        assert!(x.success());
+    }
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/app-update.sh");
+    let run = |version: &str, out: &str, bundle: &std::path::Path| {
+        Command::new("bash").arg(&script).arg(version).arg(p(out)).arg(&key).arg(bundle).output().unwrap()
+    };
+    let out = run("0.2.0", "out", &app);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mbytes = std::fs::read(p("out/manifest.json")).unwrap();
+    manifest::verify_signature(&mbytes, &std::fs::read(p("out/manifest.json.sig")).unwrap(), &pubkey).unwrap();
+    let m = manifest::parse(&mbytes).unwrap();
+    assert_eq!(m.kind.as_deref(), Some("app"));
+    assert_eq!(m.version, "0.2.0");
+    let data = std::fs::read(p("out/Anathema.app.tar")).unwrap();
+    assert_eq!(sha_hex(&data), m.files[0].sha256);
+    assert_eq!(data.len() as u64, m.files[0].size);
+
+    let mut names = Vec::new();
+    let mut ar = tar::Archive::new(&data[..]);
+    for e in ar.entries().unwrap() {
+        let mut e = e.unwrap();
+        assert!(e.pax_extensions().unwrap().is_none(), "no xattr records");
+        names.push(String::from_utf8(e.path_bytes().into_owned()).unwrap());
+    }
+    assert!(names.iter().all(|n| n.starts_with("Anathema.app/") && !n.contains("._")), "{names:?}");
+    anathema_update::app::unpack(&p("out/Anathema.app.tar"), &p("unpacked")).unwrap();
+    assert_eq!(std::fs::read(p("unpacked/Contents/MacOS/Anathema")).unwrap(), b"bin");
+    assert!(std::fs::metadata(p("unpacked/Contents/MacOS/Anathema")).unwrap().permissions().mode() & 0o111 != 0);
+
+    // the wrong version, a bad version and something that is not Anathema.app are refused
+    assert!(!run("0.3.0", "o2", &app).status.success());
+    assert!(!run("1.2", "o3", &app).status.success());
+    assert!(!run("0.2.0", "o4", &p("src")).status.success());
 }

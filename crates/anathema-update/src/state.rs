@@ -36,6 +36,16 @@ impl Paths {
     pub fn install(&self) -> PathBuf {
         self.abs("/Library/Anathema/install.json")
     }
+    pub fn app_pending(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/app-pending.json")
+    }
+    /// The helper launchd runs: root owned, never inside the admin writable /Applications.
+    pub fn helper(&self) -> PathBuf {
+        self.abs("/Library/Anathema/anathema-update-helper")
+    }
+    pub fn applications(&self) -> PathBuf {
+        self.abs("/Applications")
+    }
     pub fn log(&self) -> PathBuf {
         self.abs("/Library/Logs/Anathema/updater.log")
     }

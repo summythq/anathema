@@ -13,11 +13,12 @@ struct UpdatesView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if model.install == .idle { check } else { installing }
                 if model.canUndo && !model.install.busy { undo }
+                if model.appChecker != nil { appSection }
                 Toggle(isOn: $model.autoCheck) {
                     Text("Check for updates automatically").font(AppFonts.sys(15, bold: true)).foregroundStyle(Theme.ink)
                 }
                 .toggleStyle(CheckboxStyle())
-                Text("When this is on, Anathema asks GitHub once when it opens whether a new version exists. GitHub can see your IP address, like any website you visit. Nothing else is sent: no name, no list of your hardware, no identifier. Files are only downloaded when you press Install update.")
+                Text("When this is on, Anathema asks GitHub when it opens whether there is a new version of Anathema or of this app. GitHub can see your IP address, like any website you visit. Nothing else is sent: no name, no list of your hardware, no identifier. Files are only downloaded when you press Install update or Update the app.")
                     .voice(18, color: Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.autoCheck {
@@ -97,6 +98,76 @@ struct UpdatesView: View {
         if let i = model.info.install { parts.append("Anathema \(i.systemText) is installed.") }
         if let t = model.lastChecked { parts.append("Last checked \(UpdateText.time(t)).") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    // MARK: the app itself
+
+    private var appSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Anathema app").sysText(14, bold: true).accessibilityAddTraits(.isHeader)
+            appState
+        }
+    }
+
+    @ViewBuilder private var appState: some View {
+        switch model.appInstall {
+        case .idle:
+            appCheck
+        case .preparing:
+            Text("Getting ready\u{2026}").voice(19)
+        case .needsApproval:
+            Text("macOS asks you to approve installing updates once. Open System Settings, find Anathema under Login Items, switch it on, then press Continue.")
+                .voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                SysButton(title: "Open System Settings") { model.openApprovalSettings() }
+                SysButton(title: "Continue") { Task { await model.installAppUpdate() } }
+            }
+        case .downloading(let done, let total):
+            Text("Downloading the new app\u{2026}").voice(19)
+            progress(total > 0 ? Double(done) / Double(total) : 0, label: "Download")
+            Text("\(Safety.formatSize(done)) of \(Safety.formatSize(total))").sysText(13, color: Theme.ink2)
+        case .verifying:
+            Text("Checking that the new app is genuine\u{2026}").voice(19)
+            progress(1, label: "Verifying")
+        case .installing(let step, let fraction):
+            Text("Updating the app\u{2026}").voice(19)
+            progress(fraction, label: "Install")
+            Text("\(UpdateText.appStep(step)). Keep your Mac on until this finishes.").sysText(13, color: Theme.ink2)
+        case .relaunching:
+            Text("Opening the new version\u{2026}").voice(19)
+        case .failed(let f):
+            VStack(alignment: .leading, spacing: 10) {
+                HazardBox {
+                    Text(f.message).sysText(14, bold: true)
+                    Text(f.todo).voice(18)
+                }
+                SysButton(title: "Try again") { Task { await model.tryAppUpdateAgain() } }
+                DetailsDisclosure(lines: f.details.components(separatedBy: "\n"), expanded: false)
+            }
+        }
+    }
+
+    @ViewBuilder private var appCheck: some View {
+        switch model.appStatus {
+        case .available(let u):
+            Text("A new version of the app is available: \(u.version).").voice(19)
+            if let notes = u.notes {
+                Text(notes).voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.services != nil {
+                Text("The app closes and opens again when it is done. Your Mac does not need to restart.")
+                    .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                SysButton(title: "Update the app") { Task { await model.installAppUpdate() } }
+            }
+        case .upToDate:
+            Text("The app is up to date. This is version \(model.appVersion).").voice(18, color: Theme.ink2)
+        case .checking:
+            Text("Checking\u{2026}").voice(18, color: Theme.ink2)
+        case .couldNotCheck:
+            Text("Could not check for a new app right now.").voice(18, color: Theme.ink2)
+        case .unchecked:
+            Text("This is version \(model.appVersion) of the app.").voice(18, color: Theme.ink2)
+        }
     }
 
     // MARK: install and undo

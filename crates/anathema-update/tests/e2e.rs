@@ -265,7 +265,7 @@ fn queue_processing() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/passwd", spool.join("link.json")).unwrap();
     assert_eq!(u.process_queue(), vec![Outcome::Done]);
-    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1); // only the directory is left
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0); // the directory is thrown away too
     assert_eq!(env.install()["system"], "0.2.0");
 
     // garbage and unknown actions fail without touching anything

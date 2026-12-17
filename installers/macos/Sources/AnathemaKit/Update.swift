@@ -127,6 +127,8 @@ public struct UpdateFlavor: Equatable, Sendable {
     public static let installer = UpdateFlavor(tagPrefix: "installer-v", assetStem: "Anathema-macos", manifestName: "installer-manifest.json")
     public static let system = UpdateFlavor(tagPrefix: "system-v", assetStem: "Anathema-system", manifestName: nil)
 
+    public static let app = UpdateFlavor(tagPrefix: "app-v", assetStem: "Anathema-app", manifestName: nil)
+
     public func assetName(version: String) -> String { "\(assetStem)-\(version).zip" }
 }
 

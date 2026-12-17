@@ -244,7 +244,7 @@ final class UpdateBehaviourTests: XCTestCase {
         await m.loadHardware()
         XCTAssertEqual(seen.count, 0, "reading the hardware and the database sends nothing")
         await m.checkForUpdates(manual: true)
-        XCTAssertEqual(seen.log, ["https://api.github.com/repos/summythq/anathema/releases?per_page=30"])
+        XCTAssertEqual(seen.log, Array(repeating: "https://api.github.com/repos/summythq/anathema/releases?per_page=30", count: 2), "the system and the app check")
     }
 }
 

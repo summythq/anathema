@@ -136,8 +136,8 @@ enum CompanionBuild {
         // The hardware list is read from the copy inside the app: the app itself never downloads it.
         let offline = CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil)
         let prefs = Preferences(defaults: defaults)
-        func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?, _ s: UpdateServices) -> CompanionModel {
-            CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, prefs: prefs, services: s)
+        func model(_ v: String, _ p: any SystemInfoProvider, _ c: UpdateChecker?, _ s: UpdateServices, app: UpdateChecker? = nil) -> CompanionModel {
+            CompanionModel(appVersion: v, provider: p, compatProvider: offline, checker: c, appChecker: app, prefs: prefs, services: s)
         }
         if let mock {
             let checker = UpdateChecker(appVersion: MockUpdates.appVersion, bundle: BundleInfo(installer: MockUpdates.appVersion),
@@ -154,6 +154,10 @@ enum CompanionBuild {
             appVersion: base, bundle: BundleInfo.load(from: AppVersion.bundleJSON, fallbackInstaller: base), transport: network,
             cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-update-check.json"),
             flavor: .system, feedURL: SystemUpdate.feedURL(defaults: defaults))
-        return model(v, RealSystemInfo(installFile: paths.installJSON), checker, services ?? .real(paths: paths))
+        let appChecker = SemVer(v) == nil ? nil : UpdateChecker(
+            appVersion: v, bundle: BundleInfo(installer: v), transport: network,
+            cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-app-update-check.json"),
+            flavor: .app, feedURL: SystemUpdate.feedURL(defaults: defaults))
+        return model(v, RealSystemInfo(installFile: paths.installJSON), checker, services ?? .real(paths: paths), app: appChecker)
     }
 }

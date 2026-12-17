@@ -20,11 +20,13 @@ It is a real macOS 27 app: Swift 6, SwiftUI with Observation, arm64, deployment 
 The Updates screen downloads, verifies and installs signed system updates:
 
 1. Check: one call to the GitHub Releases API (tags `system-vX.Y.Z`), then `manifest.json` and `manifest.json.sig` of the newest release, for the size and notes.
-2. Install update: registers the helper (`SMAppService`, once; the user approves it in Login Items), downloads the files into `~/Library/Caches/Anathema/updates/<version>/`, checks the Ed25519 signature on the manifest (project key embedded in `AnathemaKit`) and every file's size and sha256, then writes a request into `/Library/Anathema/Updates/requests/`.
+2. Install update: registers the daemon (`SMAppService`, once, only on a system without the preinstalled one; it runs `/Library/Anathema/anathema-update-helper`, which has to be there already), downloads the files into `~/Library/Caches/Anathema/updates/<version>/`, checks the Ed25519 signature on the manifest (project key embedded in `AnathemaKit`) and every file's size and sha256, then writes a request into `/Library/Anathema/Updates/requests/`.
 3. The root helper (`anathema-update-helper`, copied into the app by `make-app.sh` from `HELPER_BIN`) re-verifies and installs. The app polls `/Library/Anathema/Updates/status.json` for progress. Then Restart now (a native restart Apple event).
 4. Undo last update shows whenever `/Library/Anathema/install.json` has a `previous` set.
 
 `defaults write net.summyt.anathema UpdateFeedURL http://HOST:PORT/releases.json` points the check at a local feed with the same JSON shape (the app allows local network http). Trust comes from the signature, never the transport. `This Mac` reads `install.json` when it exists and falls back to `Resources/bundle.json`. The logic lives in `installers/macos/Sources/AnathemaKit/SystemUpdate.swift`; the model and states in `Model.swift`.
+
+The app also updates itself from `app-vX.Y.Z` releases, see [App self-update](../../docs/companion-app.md#app-self-update). The model is in `AppUpdate.swift`.
 
 ## Code rules
 
@@ -35,7 +37,7 @@ The Updates screen downloads, verifies and installs signed system updates:
 ## Privacy
 
 - No telemetry: no analytics, crash reporter, identifier or cookie.
-- The only network requests the app makes by itself are the update check: one unauthenticated call to the GitHub Releases API on launch plus the two small manifest files of a newer release, and only while "Check for updates automatically" is on (it is on by default). GitHub sees the IP address. The update files themselves are downloaded only when the user presses Install update.
+- The only network requests the app makes by itself are the update check: two unauthenticated calls to the GitHub Releases API on launch (system and app) plus the two small manifest files of a newer release, and only while "Check for updates automatically" is on (it is on by default). GitHub sees the IP address. The update files themselves are downloaded only when the user presses Install update.
 - The hardware list is made on the Mac from the copy of the database inside the app. It is never downloaded or sent.
 - The report buttons only open the browser on a prefilled page you can edit. Logs are only listed when you open "Attach logs", and they are only copied to a folder on your Desktop.
 - A test scans the sources for web views, `Process(`, `system(`, `posix_spawn` and `/usr/bin/`, so the app stays native.

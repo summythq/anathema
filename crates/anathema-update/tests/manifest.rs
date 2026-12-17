@@ -149,3 +149,59 @@ fn embedded_key_is_valid() {
     let k = anathema_update::embedded_key();
     assert_eq!(k.to_bytes().len(), 32);
 }
+
+fn app() -> Value {
+    json!({"format":1,"kind":"app","version":"0.2.0","files":[
+        {"name":"Anathema.app.tar","target":"app:Anathema.app","component":"app","sha256":"0".repeat(64),"size":10}]})
+}
+
+#[test]
+fn an_app_manifest_is_exactly_one_app_tar() {
+    let m = parse(&serde_json::to_vec(&app()).unwrap()).unwrap();
+    assert_eq!(m.kind.as_deref(), Some("app"));
+    assert!(parse(&serde_json::to_vec(&good()).unwrap()).unwrap().kind.is_none());
+    for (field, bad) in [
+        ("name", "Other.app.tar"),
+        ("target", "app:Other.app"),
+        ("target", "esp:anathema/x"),
+        ("target", "app:Anathema.app/x"),
+        ("component", "other"),
+        ("sha256", "abc"),
+    ] {
+        let mut v = app();
+        v["files"][0][field] = json!(bad);
+        rejects(v);
+    }
+    let mut v = app();
+    v["files"][0]["size"] = json!(256u64 * 1024 * 1024 + 1);
+    rejects(v);
+    let mut v = app();
+    let second = v["files"][0].clone();
+    v["files"].as_array_mut().unwrap().push(second);
+    rejects(v);
+    let mut v = app();
+    v["files"] = json!([]);
+    rejects(v);
+    let mut v = app();
+    v["format"] = json!(2);
+    rejects(v);
+}
+
+#[test]
+fn kind_is_app_or_absent() {
+    // without a kind, app targets and the app component are not allowed
+    let mut v = app();
+    v.as_object_mut().unwrap().remove("kind");
+    rejects(v);
+    let mut v = good();
+    v["files"][0]["component"] = json!("app");
+    rejects(v);
+    for bad in [json!("system"), json!(""), json!("APP"), json!(1)] {
+        let mut v = good();
+        v["kind"] = bad.clone();
+        rejects(v);
+        let mut v = app();
+        v["kind"] = bad;
+        rejects(v);
+    }
+}

@@ -83,6 +83,9 @@ final class CompanionModel {
     let provider: any SystemInfoProvider
     let compatProvider: CompatProvider
     let checker: UpdateChecker?
+    let appChecker: UpdateChecker?
+    var appStatus: UpdateStatus = .unchecked
+    var appInstall: AppInstallPhase = .idle
     let prefs: Preferences
     /// AppKit: SwiftUI has no "show this file in Finder" action (openURL only opens). Replaceable in tests.
     let reveal: (URL) -> Void
@@ -118,13 +121,14 @@ final class CompanionModel {
     }
 
     init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
-         prefs: Preferences,
+         appChecker: UpdateChecker? = nil, prefs: Preferences,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
          now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil) {
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
+        self.appChecker = appChecker
         self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
     }
 
@@ -147,12 +151,20 @@ final class CompanionModel {
 
     /// Runs on launch. Does nothing at all when the switch is off.
     func launch() async {
+        confirmLaunch()
         await loadHardware()
         if autoCheck { await checkForUpdates(manual: false) }
     }
 
+    /// Both checks: the system first, then the app.
     func checkForUpdates(manual: Bool) async {
-        guard let checker, !install.busy else { return }
+        guard !install.busy, !appInstall.busy else { return }
+        await checkForSystemUpdate(manual: manual)
+        await checkForAppUpdate(manual: manual)
+    }
+
+    private func checkForSystemUpdate(manual: Bool) async {
+        guard let checker else { return }
         if manual { update = .checking }
         manifest = nil
         switch await checker.outcome(useCache: !manual) {
@@ -178,13 +190,13 @@ final class CompanionModel {
 
     // MARK: install and undo
 
-    var canUndo: Bool { info.install?.previous != nil && services != nil && !install.busy }
+    var canUndo: Bool { info.install?.previous != nil && services != nil && !install.busy && !appInstall.busy }
 
     var undoVersion: String? { info.install?.previous?.system }
 
     /// Downloads, verifies and installs the available update through the root helper.
     func installUpdate() async {
-        guard let services, case .available(let u) = update, !install.busy else { return }
+        guard let services, case .available(let u) = update, !install.busy, !appInstall.busy else { return }
         restartFailed = false
         install = .preparing
         guard await prepareHelper(services) else { return }

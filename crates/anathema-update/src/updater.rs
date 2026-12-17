@@ -1,6 +1,7 @@
 //! apply / rollback / confirm, and the request queue. The helper trusts nothing in a request
 //! except what it can verify: a correctly signed, newer update, or undoing the last one.
 
+use crate::app::{clear, ProcessRunner, Runner};
 use crate::blockdev::Dev;
 use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest};
@@ -11,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 type Fs = fatfs::FileSystem<Box<dyn Dev>>;
 type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
@@ -18,7 +20,7 @@ type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 const PENDING: &str = "anathema/update-pending";
 /// written by the loader after it put the old files back (anathema-xboot update.rs)
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
-const SPOOL_MAX: u64 = 64 * 1024;
+pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
 
 pub struct Updater<'a> {
     pub paths: Paths,
@@ -26,6 +28,11 @@ pub struct Updater<'a> {
     pub esp: &'a dyn EspOpener,
     /// this boot's id: an update is confirmed by a later boot, never by the one that installed it
     pub session: String,
+    pub runner: &'a dyn Runner,
+    /// how long the new app has to say it started
+    pub launch_wait: Duration,
+    /// whether a request or marker owned by this user id counts
+    pub owner_ok: &'a dyn Fn(u32) -> bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -57,7 +64,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn fe<E: std::fmt::Display>(e: E) -> String {
+pub(crate) fn fe<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
@@ -97,7 +104,7 @@ fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
 
 /// Copy `src_dir/name` into `dst` (opened without following symlinks), hashing on the way.
 /// Fails when the file is not a regular file or grows past `max`.
-fn copy_in(src_dir: &Path, name: &str, dst: &Path, max: u64) -> Result<(String, u64), String> {
+pub(crate) fn copy_in(src_dir: &Path, name: &str, dst: &Path, max: u64) -> Result<(String, u64), String> {
     let src = src_dir.join(name);
     let mut o = fs::OpenOptions::new();
     o.read(true);
@@ -132,12 +139,12 @@ fn copy_in(src_dir: &Path, name: &str, dst: &Path, max: u64) -> Result<(String, 
 }
 
 #[cfg(unix)]
-fn private_dir(p: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(p: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
 }
 #[cfg(not(unix))]
-fn private_dir(p: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(p: &Path) -> std::io::Result<()> {
     fs::create_dir_all(p)
 }
 
@@ -162,17 +169,17 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session() }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root }
     }
 
-    fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
+    pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
         write_status(
             &self.paths,
             &Status { state, action, version: version.into(), message: msg.into(), step, progress, at: now_rfc3339() },
         );
     }
 
-    fn log(&self, m: &str) {
+    pub(crate) fn log(&self, m: &str) {
         log_line(&self.paths, m);
     }
 
@@ -196,14 +203,11 @@ impl<'a> Updater<'a> {
         }
     }
 
-    fn apply_inner(&self, staged: &str, version: &mut String) -> Result<String, String> {
-        let staged = Path::new(staged);
+    /// Copies manifest.json and its signature into the root-only work folder, then checks and reads them.
+    pub(crate) fn signed_manifest(&self, staged: &Path) -> Result<(Manifest, PathBuf), String> {
         if !staged.is_absolute() {
             return Err("The update location is not valid.".into());
         }
-        let install = read_install(&self.paths)?;
-        let installed = install["system"].as_str().unwrap().to_string();
-
         let work = self.paths.work();
         private_dir(&work).map_err(fe)?;
         let incoming = work.join("incoming");
@@ -216,18 +220,26 @@ impl<'a> Updater<'a> {
         let mbytes = fs::read(incoming.join("manifest.json")).map_err(fe)?;
         let sig = fs::read(incoming.join("manifest.json.sig")).map_err(fe)?;
         manifest::verify_signature(&mbytes, &sig, &self.key).map_err(|e| format!("This update is not trusted: {e}."))?;
-        let m: Manifest = manifest::parse(&mbytes).map_err(|e| format!("This update is not valid: {e}."))?;
+        let m = manifest::parse(&mbytes).map_err(|e| format!("This update is not valid: {e}."))?;
+        Ok((m, incoming))
+    }
+
+    fn apply_inner(&self, staged: &str, version: &mut String) -> Result<String, String> {
+        let staged = Path::new(staged);
+        if !staged.is_absolute() {
+            return Err("The update location is not valid.".into());
+        }
+        let install = read_install(&self.paths)?;
+        let installed = install["system"].as_str().unwrap().to_string();
+
+        let (m, incoming) = self.signed_manifest(staged)?;
         *version = m.version.clone();
-
-        if !manifest::is_newer(&m.version, &installed)? {
-            return Err(format!("Version {} is not newer than the installed {installed}.", m.version));
+        if m.kind.is_some() {
+            return Err("This update is not a system update.".into());
         }
-        if let Some(min) = &m.min_from {
-            if !manifest::at_least(&installed, min)? {
-                return Err(format!("Version {} needs {min} or newer installed first.", m.version));
-            }
-        }
+        manifest::check_applies(&m, &installed)?;
 
+        let work = self.paths.work();
         let wd = work.join(&m.version);
         let _ = fs::remove_dir_all(&wd);
         fs::rename(&incoming, &wd).map_err(fe)?;
@@ -541,7 +553,7 @@ impl<'a> Updater<'a> {
 
     pub fn process_queue(&self) -> Vec<Outcome> {
         let dir = self.paths.requests();
-        let mut reqs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        let mut reqs: Vec<(std::time::SystemTime, PathBuf, Vec<u8>)> = Vec::new();
         if let Ok(rd) = fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let p = e.path();
@@ -549,27 +561,32 @@ impl<'a> Updater<'a> {
                 if e.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }
-                let Ok(md) = fs::symlink_metadata(&p) else { continue };
-                if !md.is_file() || md.len() > SPOOL_MAX {
-                    self.log(&format!("ignoring {} (not a small regular file)", p.display()));
-                    let _ = fs::remove_file(&p);
-                    continue;
+                let modified = fs::symlink_metadata(&p).and_then(|md| md.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                match read_request(&p, self.owner_ok) {
+                    Some(body) => reqs.push((modified, p, body)),
+                    None => {
+                        self.log(&format!("ignoring {} (not a small regular file from an admin)", p.display()));
+                        let _ = clear(&p);
+                    }
                 }
-                reqs.push((md.modified().unwrap_or(std::time::UNIX_EPOCH), p));
             }
         }
         if reqs.is_empty() {
+            self.recover_app();
             return vec![self.confirm()];
         }
         reqs.sort();
         let mut out = Vec::new();
-        for (_, p) in reqs {
-            let body = read_request(&p);
+        for (_, p, body) in reqs {
             let _ = fs::remove_file(&p);
-            let v: Option<Value> = body.and_then(|b| serde_json::from_slice(&b).ok());
+            let v: Option<Value> = serde_json::from_slice(&body).ok();
             let o = match v.as_ref().and_then(|v| v["action"].as_str()) {
                 Some("apply") => match v.as_ref().unwrap()["staged"].as_str() {
                     Some(s) => self.apply(s),
+                    None => self.reject(),
+                },
+                Some("apply-app") => match v.as_ref().unwrap()["staged"].as_str() {
+                    Some(s) => self.apply_app(s),
                     None => self.reject(),
                 },
                 Some("rollback") => self.rollback(),
@@ -587,18 +604,30 @@ impl<'a> Updater<'a> {
     }
 }
 
-fn read_request(p: &Path) -> Option<Vec<u8>> {
+/// A request, or the marker of a started app. The folder is writable by admins, so only a small
+/// regular file that one of them owns counts, and opening it can neither follow a link nor block.
+pub(crate) fn read_request(p: &Path, owner_ok: &dyn Fn(u32) -> bool) -> Option<Vec<u8>> {
     let mut o = fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let f = o.open(p).ok()?;
-    if !f.metadata().ok()?.is_file() {
+    let md = f.metadata().ok()?;
+    if !md.is_file() || md.len() > SPOOL_MAX {
         return None;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !owner_ok(md.uid()) {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = owner_ok;
     let mut buf = Vec::new();
     f.take(SPOOL_MAX).read_to_end(&mut buf).ok()?;
     Some(buf)

@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const MAX_FILES: usize = 32;
 pub const MAX_FILE_SIZE: u64 = 256 * 1024 * 1024;
 pub const MANIFEST_MAX: u64 = 1024 * 1024;
+/// The one file of an app update.
+pub const APP_TAR: &str = "Anathema.app.tar";
+pub const APP_TARGET: &str = "app:Anathema.app";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
@@ -22,6 +25,8 @@ pub struct FileEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub format: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub version: String,
     #[serde(default)]
     pub released: String,
@@ -117,20 +122,34 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
     if m.files.len() > MAX_FILES {
         return Err(format!("the update has more than {MAX_FILES} files"));
     }
+    let app = match m.kind.as_deref() {
+        None => false,
+        Some("app") => true,
+        Some(k) => return Err(format!("unknown update kind {k:?}")),
+    };
+    if app && m.files.len() != 1 {
+        return Err("an app update has exactly one file".into());
+    }
     let mut names = Vec::new();
     let mut targets = Vec::new();
     for f in &m.files {
         if !name_ok(&f.name, 64) || f.name == "manifest.json" || f.name == "manifest.json.sig" {
             return Err(format!("bad file name {:?}", f.name));
         }
-        let path = esp_path(&f.target)?;
+        let path = if !app {
+            esp_path(&f.target)?
+        } else if f.name == APP_TAR && f.target == APP_TARGET && f.component == "app" {
+            APP_TARGET
+        } else {
+            return Err(format!("an app update is {APP_TAR} for {APP_TARGET}"));
+        };
         if f.size > MAX_FILE_SIZE {
             return Err(format!("{} is larger than 256 MiB", f.name));
         }
         if f.sha256.len() != 64 || !f.sha256.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(format!("bad sha256 for {}", f.name));
         }
-        if !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
+        if !app && !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
             return Err(format!("bad component {:?}", f.component));
         }
         // FAT is case-insensitive, so compare lowercase
@@ -157,4 +176,17 @@ pub fn at_least(have: &str, need: &str) -> Result<bool, String> {
     let h = parse_version(have).ok_or_else(|| format!("the installed version {have:?} is not readable"))?;
     let n = parse_version(need).ok_or_else(|| format!("bad version {need:?}"))?;
     Ok(h >= n)
+}
+
+/// Newer than what is installed, and what is installed is new enough for it.
+pub fn check_applies(m: &Manifest, installed: &str) -> Result<(), String> {
+    if !is_newer(&m.version, installed)? {
+        return Err(format!("Version {} is not newer than the installed {installed}.", m.version));
+    }
+    if let Some(min) = &m.min_from {
+        if !at_least(installed, min)? {
+            return Err(format!("Version {} needs {min} or newer installed first.", m.version));
+        }
+    }
+    Ok(())
 }

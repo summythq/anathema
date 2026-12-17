@@ -29,7 +29,7 @@ There is no settings sprawl. The only setting is the update check switch.
 
 [System release tooling](../tools/release/system-update.sh) produces a manifest, its Ed25519 signature and the individual payload files for a `system-vX.Y.Z` release. The [companion](../apps/companion/README.md) verifies the manifest and checks each download's size and SHA-256 before submitting an installation request.
 
-The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EFI system partition (ESP). The allowed targets are `EFI/BOOT/BOOTX64.EFI` and individual files under `anathema/`. Updating an app or other files on the APFS system volume is outside that scope. Keep Apple binaries out of release assets.
+The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EFI system partition (ESP). The allowed targets are `EFI/BOOT/BOOTX64.EFI` and individual files under `anathema/`. Other files on the APFS system volume are outside that scope; the app itself has [its own update](#app-self-update). Keep Apple binaries out of release assets.
 
 ### Staging and confirmation
 
@@ -52,10 +52,30 @@ After a successful install the screen offers "Restart now", which sends the rest
 
 `/Library/Anathema/install.json` (written by the image build and the helper, read only for the app) holds the installed system, build, component versions, the `previous` set and the last update time. The dashboard shows it (falling back to the app's `bundle.json`), the update check compares against its `system` version, and "Undo last update" appears whenever `previous` is not null. It asks for confirmation, sends a rollback request and shows the same progress.
 
+## App self-update
+
+The app updates itself through the same root helper, without a new image or a restart.
+
+**Where the helper lives.** `/Applications` is writable by admins, so root never runs anything from it. The launch daemon runs `/Library/Anathema/anathema-update-helper` (root:wheel 0755), installed by step 45 and replaced by app updates. The request folder is root:admin 1770, and the helper only accepts small regular files owned by root or an admin, for requests and for the `.launched` marker alike.
+
+**Release.** A GitHub release tagged `app-vX.Y.Z` with `manifest.json`, `manifest.json.sig` (same Ed25519 key) and `Anathema.app.tar`, built by [`app-update.sh`](../tools/release/app-update.sh) `<version> <out-dir> <key.pem> <Anathema.app>`. The manifest is format 1 with `"kind":"app"` and exactly one file, targeting `app:Anathema.app`. System manifests have no `kind` and cannot name `app:` targets. Give the script the bundle that runs on the installed machines: on a PC that is the translated one from step 45 (`$WORK/companion-aot/Anathema.app`), not the arm64 build, which would fail its self check there.
+
+**Install.** The Updates screen checks for the newest `app-v` release (subject to the same switch) and downloads nothing until Update the app is pressed. The helper gets `{"action":"apply-app","staged":"<dir>"}`, then:
+
+1. Verifies signature, size and SHA-256, and refuses a version that is not newer than the installed app's (or below `min_from`).
+2. Unpacks into the root-only `/Library/Anathema/Updates/work` (0700). Anything outside `Anathema.app/`, hard links, device nodes, escaping symlinks, more than 4000 entries or 512 MiB is rejected.
+3. Checks the new bundle id and version there, then runs both new executables with `--self-check`.
+4. Records `/Library/Anathema/Updates/app-pending.json`, moves the new app to `/Applications/.Anathema.app.new`, keeps the old one as `.Anathema.app.prev` and swaps them.
+5. Reports `relaunch`. The app opens the new copy and quits. The new copy writes its version into `requests/.launched`. Only then does the helper replace itself with the new one, via a temporary file and a rename. If that does not happen within 120 seconds, it puts the previous app back and keeps the old helper.
+
+If a swap is cut short and `Anathema.app` is missing, the next helper run restores `.Anathema.app.prev`.
+
+Limit: the daemon plist inside the app also points at `/Library/Anathema`, so registering it with `SMAppService` only works where the helper is already installed there. Images from step 45 preinstall both and do not use `SMAppService`.
+
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
-- The only network call the app makes by itself is the update check: one unauthenticated request to the GitHub Releases API. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
 - The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help, the user sees all of it, and can delete any of it before posting.

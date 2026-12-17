@@ -1,5 +1,5 @@
 //! anathema-update-helper: runs as root under launchd (QueueDirectories on the request spool).
-//! The only inputs are --root and --esp for tests; the signing key is always the embedded one.
+//! The only inputs are --root and --esp for tests, and --self-check; the signing key is always the embedded one.
 
 use anathema_update::blockdev::{Aligned, Dev};
 use anathema_update::esp::EspOpener;
@@ -42,6 +42,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
+            // the updater runs this on a new copy before trusting it: exit before touching anything
+            "--self-check" => std::process::exit(0),
             "--root" => root = args.next().map(PathBuf::from).unwrap_or_else(|| usage()),
             "--esp" => esp = Some(args.next().map(PathBuf::from).unwrap_or_else(|| usage())),
             _ => usage(),
@@ -59,6 +61,6 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: anathema-update-helper [--root DIR] [--esp IMAGE]");
+    eprintln!("usage: anathema-update-helper [--root DIR] [--esp IMAGE] [--self-check]");
     std::process::exit(2);
 }

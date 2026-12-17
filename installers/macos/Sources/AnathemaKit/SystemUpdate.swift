@@ -11,6 +11,10 @@ public enum SystemUpdate {
     public static var projectKey: Data { Data(base64Encoded: projectKeyBase64) ?? Data() }
     public static let manifestName = "manifest.json"
     public static let signatureName = "manifest.json.sig"
+    /// The manifest `kind` of an app release and its one file.
+    public static let appKind = "app"
+    public static let appTar = "Anathema.app.tar"
+    public static let appTarget = "app:Anathema.app"
     public static let maxFileSize = 256 * 1024 * 1024
     static let maxManifestBytes = 1024 * 1024
 
@@ -33,6 +37,8 @@ public struct UpdateFile: Equatable, Sendable {
 }
 
 public struct UpdateManifest: Equatable, Sendable {
+    /// nil for a system update.
+    public var kind: String? = nil
     public var version: String
     public var released: String
     public var notes: String
@@ -78,22 +84,29 @@ public enum ManifestRules {
             guard let s = raw as? String, SemVer(s) != nil else { throw bad("min_from must be X.Y.Z") }
             minFrom = s
         }
+        var kind: String?
+        if let raw = o["kind"], !(raw is NSNull) {
+            guard raw as? String == SystemUpdate.appKind else { throw bad("unknown kind") }
+            kind = SystemUpdate.appKind
+        }
+        let app = kind != nil
         guard let list = o["files"] as? [[String: Any]] else { throw bad("files must be a list") }
         guard (1...32).contains(list.count) else { throw bad("files must have 1 to 32 entries, has \(list.count)") }
+        guard !app || list.count == 1 else { throw bad("an app update has exactly one file") }
         var files: [UpdateFile] = []
         var names = Set<String>(), targets = Set<String>()
         for (i, f) in list.enumerated() {
             guard let name = f["name"] as? String, matches(name, max: 64) else { throw bad("file \(i + 1): bad name") }
-            guard let target = f["target"] as? String, validTarget(target) else { throw bad("file \(name): bad target") }
+            guard let target = f["target"] as? String, app ? name == SystemUpdate.appTar && target == SystemUpdate.appTarget : validTarget(target) else { throw bad("file \(name): bad target") }
             guard let size = integer(f["size"]), size >= 0, size <= SystemUpdate.maxFileSize else { throw bad("file \(name): bad size") }
             guard let sha = f["sha256"] as? String, sha.utf8.count == 64,
                   sha.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }) else { throw bad("file \(name): bad sha256") }
-            guard let comp = f["component"] as? String, components.contains(comp) else { throw bad("file \(name): bad component") }
+            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : components.contains(comp) else { throw bad("file \(name): bad component") }
             guard names.insert(name).inserted else { throw bad("file \(name): listed twice") }
             guard targets.insert(target).inserted else { throw bad("file \(name): target used twice") }
             files.append(UpdateFile(name: name, target: target, sha256: sha, size: size, component: comp))
         }
-        return UpdateManifest(version: version, released: o["released"] as? String ?? "", notes: o["notes"] as? String ?? "",
+        return UpdateManifest(kind: kind, version: version, released: o["released"] as? String ?? "", notes: o["notes"] as? String ?? "",
                               minFrom: minFrom, files: files)
     }
 }
@@ -223,7 +236,7 @@ public struct UpdateStager: Sendable {
     }
 
     /// Downloads manifest.json and its signature, checks the signature first and only then reads the manifest.
-    public func loadManifest(assets: [ReleaseAsset], expectedVersion: String, installed: String?) async throws -> (manifest: UpdateManifest, raw: Data, signature: Data) {
+    public func loadManifest(assets: [ReleaseAsset], expectedVersion: String, installed: String?, kind: String? = nil) async throws -> (manifest: UpdateManifest, raw: Data, signature: Data) {
         func link(_ n: String) throws -> URL {
             guard let a = assets.first(where: { $0.name == n }), let u = URL(string: a.url) else { throw StageError.missingAsset(n) }
             return u
@@ -234,6 +247,8 @@ public struct UpdateStager: Sendable {
         catch { throw StageError.signature("\(error)") }
         let manifest: UpdateManifest
         do { manifest = try ManifestRules.parse(raw) } catch { throw StageError.manifest("\(error)") }
+        // A system release is never installed as an app, or the other way round.
+        guard manifest.kind == kind else { throw StageError.manifest("manifest: the wrong kind of update") }
         // Only the version announced by the release is installed: an older signed manifest cannot be replayed under a new tag.
         guard manifest.version == expectedVersion else { throw StageError.versionMismatch(expected: expectedVersion, got: manifest.version) }
         if let need = manifest.minFrom, let n = SemVer(need), let have = installed.flatMap(SemVer.init), have < n {
@@ -243,10 +258,10 @@ public struct UpdateStager: Sendable {
     }
 
     /// Fresh folder `dir`: manifest, signature, then every file with its size and sha256 checked while it arrives and again at the end.
-    public func stage(assets: [ReleaseAsset], expectedVersion: String, installed: String?, into dir: URL,
+    public func stage(assets: [ReleaseAsset], expectedVersion: String, installed: String?, kind: String? = nil, into dir: URL,
                       progress: @Sendable (StageProgress) async -> Void) async throws -> StagedUpdate {
         await progress(.verifyingManifest)
-        let (manifest, raw, sig) = try await loadManifest(assets: assets, expectedVersion: expectedVersion, installed: installed)
+        let (manifest, raw, sig) = try await loadManifest(assets: assets, expectedVersion: expectedVersion, installed: installed, kind: kind)
         let fm = FileManager.default
         do {
             try? fm.removeItem(at: dir)
@@ -299,10 +314,10 @@ public struct UpdateStager: Sendable {
 
 // MARK: the root helper's files
 
-public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm }
+public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app" }
 
 public enum HelperState: String, Sendable {
-    case idle, working, done, failed, rolledBack = "rolled-back", confirmed, unknown
+    case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown
 }
 
 public struct HelperRequest: Codable, Equatable, Sendable {
@@ -363,7 +378,7 @@ public struct HelperStatus: Decodable, Equatable, Sendable {
         return at < Date(timeIntervalSince1970: requested.timeIntervalSince1970.rounded(.down))
     }
 
-    public var finished: Bool { state == .done || state == .failed || state == .rolledBack || state == .confirmed }
+    public var finished: Bool { state == .done || state == .failed || state == .rolledBack || state == .confirmed || state == .relaunch }
 }
 
 public struct HelperPaths: Sendable {
@@ -376,6 +391,13 @@ public struct HelperPaths: Sendable {
     public init(requests: URL, status: URL, installJSON: URL, preinstalledDaemon: URL) {
         self.requests = requests; self.status = status; self.installJSON = installJSON; self.preinstalledDaemon = preinstalledDaemon
     }
+
+    /// The root helper, outside /Applications so an admin account cannot swap it. The image installs it, app updates replace it.
+    public var installedHelper: URL { URL(fileURLWithPath: "/Library/Anathema/anathema-update-helper") }
+    /// Written by the helper while it waits for a new app to start.
+    public var appPending: URL { status.deletingLastPathComponent().appendingPathComponent("app-pending.json") }
+    /// Where the new app says that it did.
+    public var launchedMarker: URL { requests.appendingPathComponent(".launched") }
 
     public static let system = HelperPaths(
         requests: URL(fileURLWithPath: "/Library/Anathema/Updates/requests", isDirectory: true),
