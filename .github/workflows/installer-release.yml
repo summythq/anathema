@@ -25,6 +25,8 @@ env:
   # these run on other PCs: never FMA3
   M27AOT_X86_FMA: "0"
   BUNDLE: anathema-beta1-linux-x86_64.tar.gz
+  # the bundle in the draft release core-beta1, used until the core is built from source
+  PINNED_SHA256: 191005f844f1f3b00fc143cc222bcacf6aa97dbcca493eb857e4c1315b66ab56
 
 jobs:
   plan:
@@ -130,6 +132,7 @@ jobs:
           set -euo pipefail
           mkdir bundle
           gh release download core-beta1 --repo "$GITHUB_REPOSITORY" --pattern "$BUNDLE" --dir bundle
+          echo "$PINNED_SHA256  bundle/$BUNDLE" | sha256sum -c
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: needs.plan.outputs.core_source == 'true'
         with:
@@ -156,6 +159,11 @@ jobs:
           $s/anathema-core licenses > $s/LICENSES/THIRD_PARTY.txt
           printf 'Anathema core bundle, built by CI from commit\n  %s\n' "$GITHUB_SHA" > $s/BUILD-INFO.txt
           tar --owner=0 --group=0 -C stage -czf "bundle/$BUNDLE" anathema-beta1
+      - name: Refuse a bundle without the third party notices
+        run: |
+          set -euo pipefail
+          n=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/LICENSES/THIRD_PARTY.txt | wc -c) || n=0
+          [ "$n" -gt 1000 ] || { echo "::error::the core bundle has no LICENSES/THIRD_PARTY.txt"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-bundle
@@ -225,17 +233,14 @@ jobs:
       - name: Build and package
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-          BUILT: ${{ needs.plan.outputs.core_source }}
         run: |
           set -euo pipefail
           sudo apt-get update && sudo apt-get install -y libgtk-4-dev pkg-config
           sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" installers/linux/Cargo.toml
-          # a bundle built in this run is the one this installer pins
-          if [ "$BUILT" = true ]; then
-            sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
-            sed -i -E "s/^sha=[0-9a-f]{64}$/sha=$sum/" installers/linux/package.sh
-            grep -q "^sha=$sum$" installers/linux/package.sh || { echo "::error::no pin to set in package.sh"; exit 1; }
-          fi
+          # this installer pins the bundle of this run
+          sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
+          sed -i -E "s/^sha=[0-9a-f]{64}$/sha=$sum/" installers/linux/package.sh
+          grep -q "^sha=$sum$" installers/linux/package.sh || { echo "::error::no pin to set in package.sh"; exit 1; }
           bash installers/linux/package.sh --bundle "bundle/$BUNDLE"
           mkdir out && cp "installers/linux/target/package/Anathema-linux-$VERSION.tar.gz" out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -268,17 +273,14 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-          BUILT: ${{ needs.plan.outputs.core_source }}
         run: |
           set -euo pipefail
           sed -i "s|<Version>[^<]*</Version>|<Version>$VERSION</Version>|" installers/windows/App/Anathema.csproj
-          if [ "$BUILT" = true ]; then
-            sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
-            aoth=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/assets/rt/aot.h | sha256sum | cut -d' ' -f1)
-            rs=installers/windows/Bridge/src/wsl.rs
-            sed -i -E "s/^(const SHA: &str = \")[0-9a-f]{64}/\1$sum/; s/^(const AOT_H: &str = \")[0-9a-f]{64}/\1$aoth/" $rs
-            grep -q "\"$sum\"" $rs && grep -q "\"$aoth\"" $rs || { echo "::error::no pins to set in wsl.rs"; exit 1; }
-          fi
+          sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
+          aoth=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/assets/rt/aot.h | sha256sum | cut -d' ' -f1)
+          rs=installers/windows/Bridge/src/wsl.rs
+          sed -i -E "s/^(const SHA: &str = \")[0-9a-f]{64}/\1$sum/; s/^(const AOT_H: &str = \")[0-9a-f]{64}/\1$aoth/" $rs
+          grep -q "\"$sum\"" $rs && grep -q "\"$aoth\"" $rs || { echo "::error::no pins to set in wsl.rs"; exit 1; }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File installers/windows/build.ps1 -Bundle "$(cygpath -w "bundle/$BUNDLE")"
           mkdir out
           7z a -tzip "out/Anathema-windows-$VERSION.zip" ./installers/windows/dist/Anathema.exe
