@@ -4,8 +4,11 @@
 #           anathema-update-helper it embeds). Default $WORK/companion/Anathema.app. Our own code, no Apple binaries.
 #   output: $DEBDIR/$NAME.companion.tar with root owners and modes:
 #             Applications/Anathema.app            both executables translated by m27aot (x86_64), signed ad hoc
+#             Library/Anathema/anathema-update-helper   the copy of the helper launchd runs (root:wheel 0755), outside
+#                                                  the admin writable /Applications; app updates replace it
+#             Library/Anathema/app-version         the app's version, root only: what app updates compare against
 #             Library/Anathema/install.json        what this image is (the dashboard reads it, the updater rewrites it)
-#             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 0773)
+#             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 1770, sticky)
 #             Library/Logs/Anathema/
 #             Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
 #   81-install-host.sh unpacks it after the overlay and signed tars. Without COMPANION_APP the step only warns, so a
@@ -58,7 +61,7 @@ LOADER=$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/crates/anathema-xboot/Cargo.
 BUILD=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
 log "companion.tar: system $SYSTEM_VERSION, loader $LOADER, kernel $KERNEL, build $BUILD"
 python3 - "$O/Anathema.app" "$OUT" "$SYSTEM_VERSION" "$LOADER" "$KERNEL" "$BUILD" <<'EOF'
-import io, json, os, stat, sys, tarfile, time
+import io, json, os, plistlib, stat, sys, tarfile, time
 app, out, system, loader, kernel, build = sys.argv[1:]
 now = int(time.time())
 tf = tarfile.open(out, 'w', format=tarfile.PAX_FORMAT)
@@ -70,7 +73,7 @@ for d in ('Applications', 'Library', 'Library/Anathema', 'Library/Anathema/Updat
     # Applications is root:admin 0775 on a Mac; the rest root:wheel 0755
     entry(d, tarfile.DIRTYPE, 0o775 if d == 'Applications' else 0o755, gid=80 if d == 'Applications' else 0)
 # the spool: admins drop requests here, launchd starts the root helper; it trusts only what it verifies itself
-entry('Library/Anathema/Updates/requests', tarfile.DIRTYPE, 0o773, gid=80)
+entry('Library/Anathema/Updates/requests', tarfile.DIRTYPE, 0o1770, gid=80)
 info = {"format": 1, "system": system, "build": build, "built": time.strftime('%Y-%m-%d', time.gmtime(now)),
         "components": {"loader": loader, "kexts": system, "kernel": kernel}, "previous": None, "updated": None}
 # The root helper is preinstalled as a plain launch daemon: SMAppService needs a valid code signature and our translated
@@ -82,7 +85,7 @@ daemon = """<?xml version="1.0" encoding="UTF-8"?>
 <dict>
   <key>Label</key><string>net.summyt.anathema.updater</string>
   <key>ProgramArguments</key>
-  <array><string>/Applications/Anathema.app/Contents/MacOS/anathema-update-helper</string></array>
+  <array><string>/Library/Anathema/anathema-update-helper</string></array>
   <key>QueueDirectories</key>
   <array><string>/Library/Anathema/Updates/requests</string></array>
   <key>RunAtLoad</key><true/>
@@ -94,6 +97,13 @@ daemon = """<?xml version="1.0" encoding="UTF-8"?>
 entry('Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
 entry('Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
 entry('Library/Anathema/install.json', tarfile.REGTYPE, 0o644, data=(json.dumps(info, indent=2) + '\n').encode())
+# the helper trusts this over the Info.plist in /Applications, which admins can edit
+with open(os.path.join(app, 'Contents/Info.plist'), 'rb') as f:
+    version = plistlib.load(f)['CFBundleShortVersionString']
+entry('Library/Anathema/app-version', tarfile.REGTYPE, 0o600, data=(version + '\n').encode())
+# root runs this copy, never the one in /Applications
+entry('Library/Anathema/anathema-update-helper', tarfile.REGTYPE, 0o755,
+      data=open(os.path.join(app, 'Contents/MacOS/anathema-update-helper'), 'rb').read())
 for base, dirs, files in os.walk(app):
     dirs.sort()
     rel = 'Applications/Anathema.app' + base[len(app):]

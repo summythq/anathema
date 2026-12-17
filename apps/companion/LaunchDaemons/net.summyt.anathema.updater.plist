@@ -3,7 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>net.summyt.anathema.updater</string>
-  <key>BundleProgram</key><string>Contents/MacOS/anathema-update-helper</string>
+  <key>ProgramArguments</key>
+  <array><string>/Library/Anathema/anathema-update-helper</string></array>
   <key>AssociatedBundleIdentifiers</key>
   <array><string>net.summyt.anathema</string></array>
   <key>QueueDirectories</key>

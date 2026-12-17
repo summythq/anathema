@@ -30,9 +30,9 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            Text("Anathema \(model.appVersion)").font(AppFonts.sys(12)).foregroundStyle(Theme.ink3)
+            Text("App version \(model.appVersion)").font(AppFonts.sys(12)).foregroundStyle(Theme.ink3)
                 .padding(.leading, 26).padding(.bottom, 6)
-                .accessibilityLabel("Anathema version \(model.appVersion)")
+                .accessibilityLabel("App version \(model.appVersion)")
         }
         .frame(minWidth: 900, minHeight: 640)
         .sheet(item: $model.attachLogs) { _ in AttachLogsView().frame(minWidth: 560, minHeight: 420) }

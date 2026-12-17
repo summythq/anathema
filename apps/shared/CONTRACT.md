@@ -101,7 +101,7 @@ The installer checks for a newer installer and offers it. It never blocks, never
 runs during a build or a write.
 
 **Source.** GitHub Releases of `summythq/anathema`. Call
-`https://api.github.com/repos/summythq/anathema/releases?per_page=30` without a token, with
+`https://api.github.com/repos/summythq/anathema/releases?per_page=100` without a token, with
 `User-Agent: Anathema-Installer/<version>` and `Accept: application/vnd.github+json`. Take the newest release that is
 not a draft, not a prerelease, and whose `tag_name` matches `^installer-v(\d+)\.(\d+)\.(\d+)$`. Ignore every other tag.
 Versions are `major.minor.patch` numbers compared number by number (1.10.0 is newer than 1.9.0). There are no

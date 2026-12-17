@@ -31,7 +31,7 @@ struct ReportView: View {
                     }
                 }
             }
-            Text("Both open a page in your browser with the details filled in. You can read and change all of it there. This app sends nothing.")
+            Text("Both open GitHub in your browser with details about this Mac filled in. GitHub receives those details when the page opens. Nothing is posted until you submit it.")
                 .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
             Rectangle().fill(Theme.rule).frame(height: 1).padding(.vertical, 4)
             Text("Logs can help us find a problem. You choose which ones, and they only go into a folder on your Desktop. You attach them to your report yourself.")
@@ -62,7 +62,7 @@ struct AttachLogsView: View {
                 .background(Theme.white)
                 .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: Theme.line))
                 if let folder = model.collectedFolder {
-                    Text("Done. The folder is called \(folder.lastPathComponent). Drag it into your report.").voice(18)
+                    Text("Done. The folder is called \(folder.lastPathComponent). Open the folder and drag its files into your report.").voice(18)
                 }
                 if let e = model.collectError { Text(e).sysText(13, color: Theme.blade) }
                 HStack {
