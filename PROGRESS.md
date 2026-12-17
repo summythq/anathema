@@ -39,6 +39,12 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-17
+
+- [Windows staging #135](https://github.com/summythq/anathema/pull/135) recovery (26C5056a, local experiment). Two fresh QEMU/KVM snapshots reached the graphical password prompt and the virtual mouse moved. Using the cached x86_64 programs and the matching 27.3 sources, a private rebuild restored 563 missing entitlement sets and 148 more identifiers, leaving 357 unchanged. The current APFS writer added Preboot and `init_featureflags` exited 0 instead of 134. Both changes were tested together with the original kernel, kexts and EFI on a separate virtual USB disk. No password entry, desktop or hardware boot tested. The pinned installer still needs these fixes for fresh builds.
+- [Windows staging #135](https://github.com/summythq/anathema/pull/135) (`8c5c9ad`, USB #134, 26C5056a) completed all six stages. SHA-256 and boot UUID matched. A private GPT copy booted Darwin 27.3.0, mounted M27 over AHCI and started launchd in QEMU/KVM on Debian WSL (one EPYC-Rome vCPU, 8 GiB). No login screen or kernel panic observed in 3m36s. Of 681 binaries with saved entitlement files, 563 lacked embedded XML entitlements, including loginwindow in the assembled tree. This matches the issue fixed in [22bf638](https://github.com/summythq/anathema/commit/22bf638). A boot with the fix is still needed to confirm the cause. No physical install.
+- [Windows staging #135](https://github.com/summythq/anathema/pull/135) with USB #134 (26C5056a) reached 1,068 recompiled binaries and 459,030 assembly entries in Debian WSL. The JSON reader closed the pipe during rootapply, which emits plain text alongside events. Both cache keys matched and all 1,068 x86_64 headers were intact. `8c5c9ad` handles these diagnostics during assembly and requires a final build event. All 11 tests passed on Windows and Debian. No image or boot verified.
+
 ### 2026-12-16
 
 - [Windows staging #135](https://github.com/summythq/anathema/pull/135) (`4d9d71b`) adds a pinned header probe and optional `-Jobs`. In Debian WSL on a Ryzen 5 5500, six small binaries took 33.92/33.77 seconds with two jobs and 14.24/14.78 seconds with six. All outputs matched byte for byte while a separate two-job build ran. Nine tests passed on Windows and Debian. The preview reached Apple's catalog. Full build timing and boot remain unverified.
