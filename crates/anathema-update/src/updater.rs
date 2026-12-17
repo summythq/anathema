@@ -36,6 +36,8 @@ pub struct Updater<'a> {
     pub launch_wait: Duration,
     /// whether a request or marker owned by this user id counts
     pub owner_ok: &'a dyn Fn(u32) -> bool,
+    /// whether the file that turns features on counts when this user id owns it
+    pub features_owner_ok: &'a dyn Fn(u32) -> bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -192,7 +194,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
