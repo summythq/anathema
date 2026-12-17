@@ -10,7 +10,7 @@ use std::{
 };
 
 const BUNDLE: &str = "anathema-beta1-linux-x86_64.tar.gz";
-const SHA: &str = "75d9b1dca62de13fbf06f56dc28119cd1659210d884b59b17f922f187405ae32";
+const SHA: &str = "9c85524bff5939debeac4a2e9d3f0945199645b246844c3c439e4b3b1c1c2cc6";
 
 const AOT_H: &str = "abd6656be1f754aa2d4b5efa234ccbfcf5e9ada02a83faf135dda64843aa6761";
 
