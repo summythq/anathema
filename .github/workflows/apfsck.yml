@@ -32,4 +32,5 @@ jobs:
           git -C apfsprogs apply "$GITHUB_WORKSPACE/tools/apfsck/type8.patch"
           make -s -C apfsprogs/apfsck
           echo "APFSCK=$RUNNER_TEMP/apfsprogs/apfsck/apfsck" >> "$GITHUB_ENV"
-      - run: cargo test --locked -p anathema-media
+      # only the compression test: the other media tests also need apfs-fuse, and ci.yml runs them all
+      - run: cargo test --locked -p anathema-media --lib compressed_files_read_back
