@@ -13,7 +13,8 @@
 
 # ---- SAFETY GATE: real x86_64 (not Apple Silicon, not Rosetta), macOS 27.3 build 26C62, installer-mode marker, root volume M27
 gate_fail() { echo "m27inst: FAIL safety gate: $1 (this only runs from the anathema 27.3 usb stick)"; exit 3; }
-[ "$(/usr/bin/uname -m)" = x86_64 ] || gate_fail "not x86_64"
+# ask the CPU itself: uname on anathema does not answer x86_64
+case $(/usr/sbin/sysctl -n machdep.cpu.vendor 2>/dev/null) in GenuineIntel|AuthenticAMD) ;; *) gate_fail "not an Intel or AMD processor" ;; esac
 [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 0 ] || gate_fail "Apple Silicon"
 [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0 ] || gate_fail "Rosetta"
 [ "$(/usr/bin/sw_vers -buildVersion 2>/dev/null)" = 26C62 ] || gate_fail "not build 26C62"

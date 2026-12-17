@@ -34,13 +34,14 @@ enum System {
     }
 
     static func gateFacts() -> GateFacts {
-        var u = utsname()
-        let machine: String? = uname(&u) == 0
-            ? withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        var buf = [UInt8](repeating: 0, count: 16)
+        var len = buf.count - 1
+        let vendor: String? = sysctlbyname("machdep.cpu.vendor", &buf, &len, nil, 0) == 0
+            ? String(decoding: buf.prefix { $0 != 0 }, as: UTF8.self)
             : nil
         let sv = NSDictionary(contentsOfFile: "/System/Library/CoreServices/SystemVersion.plist")
         return GateFacts(
-            machine: machine,
+            cpuVendor: vendor,
             hasArm64: sysctlFlag("hw.optional.arm64"),
             translated: sysctlFlag("sysctl.proc_translated"),
             productVersion: sv?["ProductVersion"] as? String ?? "",
