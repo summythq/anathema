@@ -45,6 +45,9 @@ jobs:
       - name: AnathemaKit and the installer
         working-directory: installers/macos
         run: swift test
+      - name: The packaged installer carries its licences
+        working-directory: installers/macos
+        run: ./make-app.sh
       - name: Anathema.app
         working-directory: apps/companion
         run: swift test
@@ -65,6 +68,8 @@ jobs:
           workspaces: installers/linux
       - run: cargo test --locked --manifest-path installers/linux/Cargo.toml
       - run: cargo build --locked --manifest-path installers/linux/Cargo.toml
+      - name: The packaged tarball carries its licences
+        run: installers/linux/test-package.sh
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it

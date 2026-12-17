@@ -8,8 +8,8 @@
 # Anathema-linux-VERSION.tar.gz beside it.
 set -euo pipefail
 
-# the same pin as installers/windows/Bridge/src/wsl.rs
-sha=22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed
+# the same pin as installers/windows/Bridge/src/wsl.rs (CI packages a stand-in bundle to check the layout)
+sha=${ANATHEMA_TEST_BUNDLE_SHA:-22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed}
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 bundle= profile=release
 while (($#)); do
@@ -43,5 +43,10 @@ install -m755 "$target/$profile/anathema-installer" "$src/anathema-core" "$out/"
 cp -a "$src/assets" "$src/BUILD-INFO.txt" "$out/"
 cp -a "$here/dist" "$out/dist"
 rm -f "$out/dist/make_icons.py"
+# our licence; the core's notices, then those of the crates this app links
+mkdir "$out/LICENSES"
+cp "$here/../../LICENSE" "$out/LICENSES/LICENSE"
+{ "$src/anathema-core" licenses && echo && cat "$here/THIRD_PARTY.md"; } > "$out/LICENSES/THIRD_PARTY.txt"
 tar -czf "$target/package/Anathema-linux-$version.tar.gz" -C "$target/package" "$name"
+"$here/../check-licenses.sh" "$target/package/Anathema-linux-$version.tar.gz" >&2
 echo "$out"

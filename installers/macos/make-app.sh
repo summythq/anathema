@@ -94,4 +94,5 @@ PLIST
 [ -e "$APP/Contents/Resources/anathema-core" ] && codesign --force --sign - "$APP/Contents/Resources/anathema-core"
 codesign --force --sign - "$APP"
 codesign --verify --verbose=1 "$APP"
+../check-licenses.sh "$APP"
 echo "built $APP ($ARCHS)"
