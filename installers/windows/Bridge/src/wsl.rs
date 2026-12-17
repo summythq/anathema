@@ -10,9 +10,9 @@ use std::{
 };
 
 const BUNDLE: &str = "anathema-beta1-linux-x86_64.tar.gz";
-const SHA: &str = "22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed";
+const SHA: &str = "75d9b1dca62de13fbf06f56dc28119cd1659210d884b59b17f922f187405ae32";
 
-const AOT_H: &str = "51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9";
+const AOT_H: &str = "abd6656be1f754aa2d4b5efa234ccbfcf5e9ada02a83faf135dda64843aa6761";
 
 fn valid_username(user: &str) -> bool {
     (1..=31).contains(&user.len())
@@ -215,43 +215,6 @@ phase "$core" write-stick --disk "$image" --confirm "$image" --out "$stage/test"
         assert_eq!(&payload, b"sentinel");
         drop((src, dst));
         fs::remove_dir_all(dir)?;
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "requires WSL 2, Clang, ld64.lld and the pinned archive in App"]
-    fn translate_sample_with_bundled_header() -> Result<()> {
-        let token = session();
-        let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("App")
-            .join(BUNDLE);
-        let dir = env::temp_dir().join(format!("Anathema compiler test {token}"));
-        fs::create_dir(&dir)?;
-        let init = test_init();
-        let script = format!(
-            "{init}\n{}",
-            r#"
-cd "$stage"
-linker="/usr/lib/llvm-$version/bin/ld64.lld"
-[[ -x $linker ]] || linker=$(command -v ld64.lld || command -v "ld64.lld-$version")
-printf '%s\n' 'int main(void) { return 0; }' | "$M27AOT_CC" -target arm64-apple-macos14.0 -nostdlib -x c -c - -o sample.o
-"$linker" -arch arm64 -platform_version macos 14.0 14.0 -e _main -o sample sample.o
-phase "$assets/m27aot" sample -o output.x86 --work tmp --jobs 1 --portable --rt-objs "$assets/rt"
-grep -Fq '#include "aot.h"' tmp/*.c
-file output.x86 | grep -q 'Mach-O 64-bit x86_64'
-"#
-        );
-        let result = invoke(&script, &bundle, &dir, "build", &token, "Tester")
-            .stdin(Stdio::null())
-            .output()?;
-        fs::remove_dir_all(dir)?;
-        ensure!(
-            result.status.success(),
-            "Sample translation failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
         Ok(())
     }
 

@@ -4,7 +4,7 @@ This is the WinUI 3 installer for the macOS 27.3 (26C62) release. The release is
 
 ## Before starting
 
-- Use x64 Windows with WSL 2 and a default Linux distribution that has Bash, util-linux, tar, gzip, coreutils and Clang 17 or later. Launch the distribution once to complete setup.
+- Use x64 Windows with WSL 2 and a default Linux distribution that has Bash, util-linux, tar, gzip and coreutils. No C compiler is needed. Launch the distribution once to complete setup.
 - A fresh build needs roughly 62 GB free for the Linux workspace and 31 GB free for the Windows image. If both sit on the same physical drive, allow room for both. Anathema checks the host drive backing the WSL virtual disk when Windows reports its location.
 - Back up the target USB first. Use a removable drive sold as 32 GB or larger. The actual finished image must fit. Fixed, protected, system and ambiguous disks are rejected.
 - Hardware support varies. Use **Known limitations** before building and keep personal data off this test system.
@@ -26,11 +26,11 @@ Use Windows PowerShell with the .NET 10 SDK, Windows SDK, Visual Studio C++ buil
 .\build.ps1 -Bundle 'D:\builds\anathema-beta1-linux-x86_64.tar.gz' -Test
 ```
 
-The build pins the team-built Linux bundle (core with the AMD loader and volume root fixes, portable m27aot, the macOS 27.3 final (26C62) runtime and its matching `aot.h`). Its SHA-256 is `22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed`. The bridge checks the archive, runtime manifest and header, then asks Clang to compile a minimal include before the package download.
+The build pins the team-built Linux bundle v6.1, built from branch `claude/bundle-v6.1` at `42aac4c1` (core with the AMD loader and volume root fixes, portable m27aot with the Cranelift backend, the macOS 27.3 final (26C62) runtime and its matching `aot.h`). Its SHA-256 is `75d9b1dca62de13fbf06f56dc28119cd1659210d884b59b17f922f187405ae32`. The bridge checks the archive, runtime manifest and header before the package download.
 
 - Run `.\build.ps1 -Test` for local Rust and .NET tests once the archive is in `App`. Supply `-Dotnet` to select a particular SDK launcher.
-- Run `.\build.ps1 -Live` to add WSL integration, native hardware and USB scans, and a live license preview. The compiler fixture needs `ld64.lld` and `file` in Linux. It translates a tiny generated arm64 executable, tests a malformed package, and verifies a synthetic disk image in regular files. It never accepts terms, downloads the OS or writes a physical device.
-- Both builds run a packaged startup check before publishing `dist\Anathema.exe` and `dist\Anathema.exe.sha256`. The EXE also accepts `--self-test` for local checks and `--self-test-wsl` for hardware, USB enumeration and compiler preflight. Both exit with code 0 on success.
+- Run `.\build.ps1 -Live` to add WSL integration, native hardware and USB scans, and a live license preview. It tests a malformed package and verifies a synthetic disk image in regular files. It never accepts terms, downloads the OS or writes a physical device.
+- Both builds run a packaged startup check before publishing `dist\Anathema.exe` and `dist\Anathema.exe.sha256`. The EXE also accepts `--self-test` for local checks and `--self-test-wsl` for hardware, USB enumeration and WSL preflight. Both exit with code 0 on success.
 
 Passing these checks does not establish that a full installation or hardware boot succeeds.
 

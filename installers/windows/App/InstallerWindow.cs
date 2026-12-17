@@ -167,7 +167,7 @@ internal sealed partial class InstallerWindow : Window
     }
 
     /// Headless self-test hook (App.SelfTest): the welcome screen is built, the helper answers, and with `wsl`
-    /// the WSL check, the disk scan and the compiler preflight succeed. Nothing is written or downloaded.
+    /// the WSL check, the disk scan and the WSL preflight succeed. Nothing is written or downloaded.
     internal async Task TestWelcome(bool wsl)
     {
         if (current != Step.Welcome || body.Children.Count == 0 || rail.Children.Count != Texts.Names.Length)
@@ -178,8 +178,8 @@ internal sealed partial class InstallerWindow : Window
         if (wsl) {
             await bridge.Run("check");
             await bridge.Run("disks");
-            if ((await bridge.Run("probe")).Environment is not { LinuxFree: > 0, Clang: >= 17 })
-                throw new InvalidDataException("The WSL compiler check failed.");
+            if ((await bridge.Run("probe")).Environment is not { LinuxFree: > 0 })
+                throw new InvalidDataException("The WSL environment check failed.");
         }
     }
 
