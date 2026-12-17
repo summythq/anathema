@@ -75,6 +75,15 @@ pget() { /usr/sbin/diskutil info -plist "$2" 2>/dev/null | /usr/bin/plutil -extr
 # lget <plist key path> <diskutil list arg>
 lget() { /usr/sbin/diskutil list -plist "$2" 2>/dev/null | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
 
+# The stick has little room for swap; with less free than this the install can lock the machine up.
+# The same number is in M27Installer.m.
+MIN_STICK_FREE_MIB=1536
+if [ "$DRY" = 0 ]; then
+  FREE_MIB=$(/bin/df -k / | /usr/bin/awk 'NR==2{printf "%d", $4/1024}')
+  log "free space on the stick: $FREE_MIB MiB"
+  [ "$FREE_MIB" -ge "$MIN_STICK_FREE_MIB" ] || fail "the stick has only $FREE_MIB MiB free, the install needs $MIN_STICK_FREE_MIB MiB. Restart from the stick, open nothing else, and try again. Nothing was erased."
+fi
+
 # esp_foreign <raw ESP image>: prints the folders of other boot loaders found in it, nothing when there are none.
 # It matches FAT directory entries (the 8.3 name padded to 11 bytes, then an attribute byte with the directory bit), so
 # the same words inside a file don't count; long names show up as their short form (Microsoft is MICROS~1).

@@ -6,6 +6,7 @@
 // --dry-run (or M27_DRYRUN=1): never touches a disk; the script is run with --dry-run (prints only),
 //   the root disk is listed (flagged) instead of excluded, Restart does nothing.
 // SAFETY GATE (GateOK below, runs first, no flag or env var overrides it): only on the real anathema 27.3 stick.
+#include <sys/mount.h>
 #import <Cocoa/Cocoa.h>
 #include <sys/utsname.h>
 #include <sys/sysctl.h>
@@ -231,6 +232,18 @@ static void Front(NSWindow *w) {
   w.level = NSFloatingWindowLevel;
   [w orderFrontRegardless];
 }
+// The stick has little room for swap; with less free than this the install can lock the machine up.
+// The same number is in install-to-disk.sh.
+static const long long kMinStickFreeMiB = 1536;
+static long long StickFreeMiB(void) {
+  struct statfs s;
+  return statfs("/", &s) == 0 ? (long long)s.f_bavail * s.f_bsize / (1024 * 1024) : -1;
+}
+static NSString *LowSpaceText(long long freeMiB) {
+  return [NSString stringWithFormat:@"The USB stick has only %lld MB free and the install needs %lld MB. "
+                                    @"Restart from the stick, open nothing else, and try again. Nothing has been erased.", freeMiB, kMinStickFreeMiB];
+}
+
 static NSModalResponse RunFront(NSAlert *a) { [a layout]; Front(a.window); return [a runModal]; }
 
 static BOOL AcceptWarnings(void) {
@@ -366,6 +379,7 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
                             @"A partition means two partitions are erased, that one and the startup partition before it, "
                             @"and other systems that start from it will stop booting. "
                             @"The system you booted from this USB stick is copied onto your choice.\n"
+                            @"Quit other apps while installing, and do not open any until it finishes, or the PC can freeze.\n"
                             @"This is the live installer. It runs from the stick and isn't meant for daily use. "
                             @"Install to your disk, then restart and remove the stick. It is slow here, and that is expected. "
                             @"There may be no Wi-Fi: use Ethernet if you can. The install does not need the internet.", 13, NO, [NSColor systemRedColor]);
@@ -585,6 +599,15 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
 - (void)go:(id)sender {
   NSDictionary *d = [self selectedDisk];
   if (!d || _installing || ![_confirm.stringValue isEqualToString:d[@"id"]]) return;
+  long long freeMiB = StickFreeMiB();
+  if (!gDry && freeMiB >= 0 && freeMiB < kMinStickFreeMiB) {
+    NSAlert *low = [NSAlert new];
+    low.alertStyle = NSAlertStyleCritical;
+    low.messageText = @"Not enough free space on the USB stick";
+    low.informativeText = LowSpaceText(freeMiB);
+    [low beginSheetModalForWindow:_win completionHandler:nil];
+    return;
+  }
   NSAlert *a = [NSAlert new];
   a.alertStyle = NSAlertStyleCritical;
   BOOL part = [d[@"isPartition"] boolValue];
