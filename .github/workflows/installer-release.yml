@@ -101,8 +101,6 @@ jobs:
           done
           cargo build --locked --release -p anathema-xboot --target x86_64-unknown-uefi
           cp target/x86_64-unknown-uefi/release/anathema-xboot.efi "$out/BOOTX64.EFI"
-          # the disk installer every stick carries
-          bash tools/m27/r273/usb/app/build.sh "$out"
           tar -C "$out" -cf "$RUNNER_TEMP/mac-assets.tar" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,9 +109,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # the companion app every install carries; it needs Xcode 27
+  # our two arm64 or SwiftUI apps: the disk installer on every stick and the companion app. Both need Xcode 27; the
+  # core translates what is arm64 when it builds a stick, so nothing is translated here
   companion:
-    name: Core bundle (companion app)
+    name: Core bundle (disk installer, companion app)
     needs: plan
     if: needs.plan.outputs.core_source == 'true'
     runs-on: xcode-27
@@ -125,13 +124,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST }}
           targets: aarch64-apple-darwin
-      - name: Anathema.app and its update helper
+      - name: The disk installer, Anathema.app and its update helper
         run: |
           set -euo pipefail
           cargo build --locked --release --target aarch64-apple-darwin -p anathema-update
           OUT="$RUNNER_TEMP/companion" HELPER_BIN="$PWD/target/aarch64-apple-darwin/release/anathema-update-helper" \
             apps/companion/make-app.sh
-          tar -C "$RUNNER_TEMP/companion" -cf "$RUNNER_TEMP/companion.tar" Anathema.app
+          bash tools/m27/r273/usb/app/build.sh "$RUNNER_TEMP/companion"
+          tar -C "$RUNNER_TEMP/companion" -cf "$RUNNER_TEMP/companion.tar" Anathema.app M27Installer.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: companion-app
