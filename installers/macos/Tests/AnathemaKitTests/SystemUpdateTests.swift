@@ -416,3 +416,14 @@ final class FeedOverrideTests: XCTestCase {
         XCTAssertEqual(seen.value.last, UpdateLogic.releasesURL.absoluteString)
     }
 }
+
+/// The format tools/release/sign-sums.sh writes (`openssl pkeyutl -sign -rawin`, base64), made with a throwaway key.
+final class ReleaseSignatureTests: XCTestCase {
+    func testAnOpenSSLSignatureFromTheReleaseScriptIsAccepted() throws {
+        let key = try XCTUnwrap(Data(base64Encoded: "mO61iSUtkgTMwbqDB+ptdMAoz72hfr7YJH1x6PT/+JA="))
+        let sums = Data("2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  Anathema-macos-9.9.9.zip\n".utf8)
+        let sig = "F8tA46VGx3QUCpaVBbTjKvvFyDz5L1XvxksJg0LuMdql0kt+blqJggeHmrT2Ls89JgvNahEvs8mI6GUiFuERDg==\n"
+        XCTAssertNoThrow(try UpdateSignature.verify(manifest: sums, signatureText: sig, key: key))
+        XCTAssertThrowsError(try UpdateSignature.verify(manifest: sums + Data([10]), signatureText: sig, key: key))
+    }
+}
