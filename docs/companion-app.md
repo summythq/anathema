@@ -87,7 +87,7 @@ The app fetches the list again right before it asks the helper to install, and p
 To publish the first list, or to withdraw a version:
 
 1. Run [`revoke.sh`](../tools/release/revoke.sh) `<out-dir> <key.pem> --serial N [--system v,v] [--app v,v] [--drivers v,v]` with a serial higher than the last one. Name every version that is still withdrawn, because the new list replaces the old one.
-2. Replace both files on the `revoked` release. Keep that release among the newest 100, which is as far as the app looks.
+2. Replace both files on the `revoked` release. The app and the installer ask for that release by its tag, so its age does not matter.
 
 ## Privacy
 

@@ -27,7 +27,6 @@ final class Feed: @unchecked Sendable {
 
     var json: String {
         var releases = versions.map { #"{"tag_name":"system-v\#($0)","html_url":"https://github.com/summythq/anathema/releases/tag/system-v\#($0)","assets":[]}"# }
-        if hasRevoked { releases.append(Self.release) }
         return "[\(releases.joined(separator: ","))]"
     }
 
@@ -41,6 +40,7 @@ final class Feed: @unchecked Sendable {
             let name = r.url!.lastPathComponent
             fetched.append(name)
             if name == "releases" { return (Data(json.utf8), 200) }
+            if r.url!.path.hasSuffix("/releases/tags/revoked") { return hasRevoked ? (Data(Self.release.utf8), 200) : (Data(), 404) }
             guard let d = served[name] else { return (Data(), 404) }
             return (d, 200)
         }

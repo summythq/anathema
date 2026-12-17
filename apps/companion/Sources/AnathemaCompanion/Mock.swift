@@ -72,13 +72,16 @@ struct MockRestarter: Restarter {
 enum MockUpdates {
     static let appVersion = "1.0.0"
 
-    static var availableJSON: String {
-        let assets = MockRelease.shared.assets.map { #"{"name":"\#($0.name)","browser_download_url":"\#($0.url)"}"# }.joined(separator: ",")
+    static var revokedJSON: String {
         let list = [RevocationList.listName, RevocationList.signatureName]
             .map { #"{"name":"\#($0)","browser_download_url":"\#(MockRelease.revokedBase + $0)"}"# }.joined(separator: ",")
+        return #"{"tag_name":"revoked","html_url":"https://github.com/summythq/anathema/releases/tag/revoked","assets":[\#(list)]}"#
+    }
+
+    static var availableJSON: String {
+        let assets = MockRelease.shared.assets.map { #"{"name":"\#($0.name)","browser_download_url":"\#($0.url)"}"# }.joined(separator: ",")
         return """
-        [{"tag_name":"revoked","html_url":"https://github.com/summythq/anathema/releases/tag/revoked","assets":[\(list)]},
-         {"tag_name":"system-v1.1.0","draft":false,"prerelease":false,"html_url":"https://github.com/summythq/anathema/releases/tag/system-v1.1.0",
+        [{"tag_name":"system-v1.1.0","draft":false,"prerelease":false,"html_url":"https://github.com/summythq/anathema/releases/tag/system-v1.1.0",
           "body":"Better support for Intel graphics. A fix for the login window on slow disks.",
           "assets":[\(assets)]}]
         """
@@ -91,6 +94,7 @@ enum MockUpdates {
     static func transport(_ variant: MockUpdateVariant) -> UpdateTransport {
         UpdateTransport { request in
             if let file = MockRelease.shared.revocations[request.url?.lastPathComponent ?? ""] { return (file, 200) }
+            if variant != .fail, request.url == UpdateLogic.revokedURL { return (Data(revokedJSON.utf8), 200) }
             switch variant {
             case .available, .installing, .installed, .failed: return (Data(availableJSON.utf8), 200)
             case .current, .undo: return (Data(currentJSON.utf8), 200)

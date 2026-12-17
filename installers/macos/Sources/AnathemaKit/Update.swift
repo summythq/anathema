@@ -137,6 +137,8 @@ public struct UpdateFlavor: Equatable, Sendable {
 /// The pure rules: which release, which assets, whether to offer it.
 public enum UpdateLogic {
     public static let releasesURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases?per_page=100")!
+    /// Asked for by its tag: the list of releases only reaches back so far, and this one has to be found however old it is.
+    public static let revokedURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases/tags/revoked")!
     public static let platform = "macos"
     public static let manifestName = "installer-manifest.json"
     public static let sumsName = "SHA256SUMS"
@@ -286,7 +288,13 @@ public struct UpdateChecker: Sendable {
     /// The list from the `revoked` release: signed, well formed and not older than one seen before.
     private func revocations(in releases: [Release]) async throws -> SignedRevocations {
         func bad(_ s: String) -> RevocationError { .unavailable(s) }
-        guard let release = releases.first(where: { !$0.draft && $0.tag == RevocationList.tag }) else { throw bad("no release tagged revoked") }
+        // a test feed is one file, so the release is looked up in it
+        var tagged = releases.first { $0.tag == RevocationList.tag }
+        if !isOverridden {
+            tagged = await fetch(UpdateLogic.revokedURL, accept: "application/vnd.github+json")
+                .flatMap { try? JSONDecoder().decode(Release.self, from: $0) }
+        }
+        guard let release = tagged, !release.draft, release.tag == RevocationList.tag else { throw bad("no release tagged revoked") }
         func file(_ name: String) async throws -> Data {
             guard let asset = release.assets.first(where: { $0.name == name }), let url = trusted(asset.url),
                   let data = await fetch(url, accept: "application/octet-stream") else { throw bad("could not download \(name)") }

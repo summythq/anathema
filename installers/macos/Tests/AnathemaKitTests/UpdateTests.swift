@@ -279,6 +279,7 @@ final class SystemFlavorTests: XCTestCase {
         let t = UpdateTransport { req in
             let name = req.url?.lastPathComponent ?? ""
             hits.hit(name)
+            if name == "revoked" { return (Data(Feed.release.utf8), 200) }
             return (revoked.served[name] ?? Data(json.utf8), 200)
         }
         func checker(_ v: String) -> UpdateChecker {
@@ -289,7 +290,7 @@ final class SystemFlavorTests: XCTestCase {
         XCTAssertEqual(newer?.version, "1.1.0")
         XCTAssertEqual(newer?.notes, "Fixes the loader.")
         XCTAssertEqual(newer?.assetName, "Anathema-system-1.1.0.zip")
-        XCTAssertEqual(hits.seen, ["releases", "revoked.json", "revoked.json.sig"], "no manifest is fetched for the system flavor")
+        XCTAssertEqual(hits.seen, ["releases", "revoked", "revoked.json", "revoked.json.sig"], "no manifest is fetched for the system flavor")
         let same = await checker("1.1.0").check()
         XCTAssertNil(same)
         let ahead = await checker("1.2.0").check()

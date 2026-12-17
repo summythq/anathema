@@ -407,6 +407,7 @@ final class FeedOverrideTests: XCTestCase {
         let seen = Box<[String]>([])
         let t = UpdateTransport { r in
             if let file = revoked.served[r.url!.lastPathComponent] { return (file, 200) }
+            if r.url == UpdateLogic.revokedURL { return (Data(Feed.release.utf8), 200) }
             seen.mutate { $0.append(r.url!.absoluteString) }
             return (Data(json.utf8), 200)
         }
