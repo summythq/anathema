@@ -1,6 +1,7 @@
 //! manifest.json: parsing, validation and the Ed25519 signature check. The Swift app implements
 //! the same rules, so keep this file and the format description in sync.
 
+use crate::revoked;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -223,7 +224,8 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
     let mut names = Vec::new();
     let mut targets = Vec::new();
     for f in &m.files {
-        if !name_ok(&f.name, 64) || f.name == "manifest.json" || f.name == "manifest.json.sig" {
+        let reserved = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
+        if !name_ok(&f.name, 64) || reserved.iter().any(|r| f.name.eq_ignore_ascii_case(r)) {
             return Err(format!("bad file name {:?}", f.name));
         }
         if !drivers && f.matching.is_some() {

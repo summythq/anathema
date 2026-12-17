@@ -33,7 +33,7 @@ The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EF
 
 ### Staging and confirmation
 
-1. The app submits an apply or rollback request to `/Library/Anathema/Updates/requests/`. Step 45 packages the launch daemon for the privileged helper.
+1. The app submits an apply or rollback request to `/Library/Anathema/Updates/requests/`. An apply is checked against the [list of withdrawn updates](#withdrawn-updates). Step 45 packages the launch daemon for the privileged helper.
 2. The [Rust updater](../crates/anathema-update/src/updater.rs) rechecks the signed input and writes the ESP through the FAT filesystem library on the raw partition. The app reads progress from `/Library/Anathema/Updates/status.json`.
 3. The helper records the pending update. Another update is refused until the Mac restarts. An undo that is cut short can be run again. On a later boot it confirms the new version and removes the pending marker. [Integration tests](../crates/anathema-update/tests/loader_fallback.rs) cover the interaction with the loader.
 
@@ -62,7 +62,7 @@ The app updates itself through the same root helper, without a new image or a re
 
 **Install.** The Updates screen checks for the newest `app-v` release (subject to the same switch) and downloads nothing until Update the app is pressed. The helper gets `{"action":"apply-app","staged":"<dir>"}`, then:
 
-1. Verifies signature, size and SHA-256, and refuses a version that is not newer than the installed app's (or below `min_from`). The installed version is read from the root-only `/Library/Anathema/app-version`, not from the `Info.plist` in `/Applications`, which admins can edit. Step 45 writes it, the helper rewrites it after each confirmed update and fills it in from `Info.plist` when it is missing.
+1. Verifies signature, size and SHA-256, checks the [list of withdrawn updates](#withdrawn-updates), and refuses a version that is not newer than the installed app's (or below `min_from`). The installed version is read from the root-only `/Library/Anathema/app-version`, not from the `Info.plist` in `/Applications`, which admins can edit. Step 45 writes it, the helper rewrites it after each confirmed update and fills it in from `Info.plist` when it is missing.
 2. Unpacks into the root-only `/Library/Anathema/Updates/work` (0700). Anything outside `Anathema.app/`, hard links, device nodes, escaping symlinks, more than 4000 entries or 512 MiB is rejected.
 3. Checks the new bundle id and version there, then runs both new executables with `--self-check`.
 4. Records `/Library/Anathema/Updates/app-pending.json` with the version and the boot session, moves the old app to `Updates/work/app-previous` and the new one into `/Applications`. Both are plain renames on the data volume.
@@ -71,6 +71,23 @@ The app updates itself through the same root helper, without a new image or a re
 If a swap is cut short and `Anathema.app` is missing, the next helper run restores `work/app-previous`. If the Mac restarts before the new app has said it started, the next helper run puts the previous app back and reports the failure. Until one of these happens, another app update is refused. The helper deletes nothing in `/Applications` itself: a rejected app is moved into the work folder first.
 
 Limit: the daemon plist inside the app also points at `/Library/Anathema`, so registering it with `SMAppService` only works where the helper is already installed there. Images from step 45 preinstall both and do not use `SMAppService`.
+
+## Withdrawn updates
+
+A release tagged `revoked` holds `revoked.json` and `revoked.json.sig`: the versions that must no longer be installed, signed with the same key as the updates.
+
+```
+{"format":1,"kind":"revoked","serial":1,"revoked":{"system":[],"app":[],"drivers":[]}}
+```
+
+**This release must exist before any update can install**, even while its lists are empty. The app and the helper both fail closed. If the list cannot be fetched, is missing or does not verify, nothing is offered and installing stops with "Anathema could not check whether this update was withdrawn. Try again later." A listed version is not offered (an older newer version that is not listed is offered instead) and installing it stops with "This update was withdrawn." Undo is not affected.
+
+The app fetches the list again right before it asks the helper to install, and puts both files next to the manifest in the staged folder. The helper verifies them itself. The `serial` must go up with every publish. The app and the helper each remember the highest one they accepted (the helper in the root only `/Library/Anathema/revoked-serial`) and refuse a lower one, so an old list cannot be shown again.
+
+To publish the first list, or to withdraw a version:
+
+1. Run [`revoke.sh`](../tools/release/revoke.sh) `<out-dir> <key.pem> --serial N [--system v,v] [--app v,v] [--drivers v,v]` with a serial higher than the last one. Name every version that is still withdrawn, because the new list replaces the old one.
+2. Replace both files on the `revoked` release. The app and the installer ask for that release by its tag, so its age does not matter.
 
 ## Drivers and new macOS builds
 
@@ -90,7 +107,7 @@ The helper gets `{"action":"stage-drivers","staged":"<dir>"}`. It checks the sig
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
-- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on). It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
 - The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help. GitHub receives it when the page opens, the user sees all of it, and can delete any of it before posting.

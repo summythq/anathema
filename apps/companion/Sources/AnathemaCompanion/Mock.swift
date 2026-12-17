@@ -16,6 +16,9 @@ final class MockRelease: @unchecked Sendable {
 
     let key = Curve25519.Signing.PrivateKey()
     private(set) var served: [String: Data] = [:]
+    /// The `revoked` release: an empty list, signed with the same key.
+    private(set) var revocations: [String: Data] = [:]
+    static let revokedBase = "https://github.com/summythq/anathema/releases/download/revoked/"
 
     init() {
         func blob(_ n: Int, _ salt: Int) -> Data { Data((0..<n).map { UInt8(truncatingIfNeeded: ($0 &* 31) &+ salt) }) }
@@ -31,6 +34,9 @@ final class MockRelease: @unchecked Sendable {
         for f in files { served[f.name] = f.data }
         served["manifest.json"] = manifest
         served["manifest.json.sig"] = Data(((try? key.signature(for: manifest)) ?? Data()).base64EncodedString().utf8)
+        let list = Data(#"{"format":1,"kind":"revoked","serial":1,"revoked":{"system":[],"app":[],"drivers":[]}}"#.utf8)
+        revocations = [RevocationList.listName: list,
+                       RevocationList.signatureName: Data(((try? key.signature(for: list)) ?? Data()).base64EncodedString().utf8)]
     }
 
     var assets: [ReleaseAsset] { served.keys.sorted().map { ReleaseAsset(name: $0, url: Self.base + $0) } }
@@ -66,6 +72,12 @@ struct MockRestarter: Restarter {
 enum MockUpdates {
     static let appVersion = "1.0.0"
 
+    static var revokedJSON: String {
+        let list = [RevocationList.listName, RevocationList.signatureName]
+            .map { #"{"name":"\#($0)","browser_download_url":"\#(MockRelease.revokedBase + $0)"}"# }.joined(separator: ",")
+        return #"{"tag_name":"revoked","html_url":"https://github.com/summythq/anathema/releases/tag/revoked","assets":[\#(list)]}"#
+    }
+
     static var availableJSON: String {
         let assets = MockRelease.shared.assets.map { #"{"name":"\#($0.name)","browser_download_url":"\#($0.url)"}"# }.joined(separator: ",")
         return """
@@ -80,7 +92,9 @@ enum MockUpdates {
     """
 
     static func transport(_ variant: MockUpdateVariant) -> UpdateTransport {
-        UpdateTransport { _ in
+        UpdateTransport { request in
+            if let file = MockRelease.shared.revocations[request.url?.lastPathComponent ?? ""] { return (file, 200) }
+            if variant != .fail, request.url == UpdateLogic.revokedURL { return (Data(revokedJSON.utf8), 200) }
             switch variant {
             case .available, .installing, .installed, .failed: return (Data(availableJSON.utf8), 200)
             case .current, .undo: return (Data(currentJSON.utf8), 200)
@@ -143,7 +157,8 @@ enum CompanionBuild {
         }
         if let mock {
             let checker = UpdateChecker(appVersion: MockUpdates.appVersion, bundle: BundleInfo(installer: MockUpdates.appVersion),
-                                        transport: MockUpdates.transport(mock), cacheFile: nil, flavor: .system)
+                                        transport: MockUpdates.transport(mock), cacheFile: nil, flavor: .system,
+                                        key: MockRelease.shared.key.publicKey.rawRepresentation, serials: SerialStore(load: { 0 }, save: { _ in }))
             let m = model(MockUpdates.appVersion, MockSystemInfo(hasPrevious: mock == .undo), checker, services ?? MockUpdates.services())
             MockUpdates.preset(mock, on: m)
             return m
@@ -155,16 +170,16 @@ enum CompanionBuild {
         let checker = SemVer(base) == nil ? nil : UpdateChecker(
             appVersion: base, bundle: BundleInfo.load(from: AppVersion.bundleJSON, fallbackInstaller: base), transport: network,
             cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-update-check.json"),
-            flavor: .system, feedURL: SystemUpdate.feedURL(defaults: defaults))
+            flavor: .system, feedURL: SystemUpdate.feedURL(defaults: defaults), serials: .defaults(defaults))
         let appChecker = SemVer(v) == nil ? nil : UpdateChecker(
             appVersion: v, bundle: BundleInfo(installer: v), transport: network,
             cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-app-update-check.json"),
-            flavor: .app, feedURL: SystemUpdate.feedURL(defaults: defaults))
+            flavor: .app, feedURL: SystemUpdate.feedURL(defaults: defaults), serials: .defaults(defaults))
         // "0.0.0": any drivers release counts, what is already staged is remembered in the preferences
         let driversChecker = UpdateChecker(
             appVersion: "0.0.0", bundle: BundleInfo(installer: "0.0.0"), transport: network,
             cacheFile: UpdateChecker.defaultCacheFile?.deletingLastPathComponent().appendingPathComponent("companion-drivers-update-check.json"),
-            flavor: .drivers, feedURL: SystemUpdate.feedURL(defaults: defaults))
+            flavor: .drivers, feedURL: SystemUpdate.feedURL(defaults: defaults), serials: .defaults(defaults))
         return model(v, RealSystemInfo(installFile: paths.installJSON), checker, services ?? .real(paths: paths), app: appChecker,
                      drivers: driversChecker)
     }

@@ -128,6 +128,7 @@ final class DriverFlowTests: XCTestCase {
         var feed: LockedCounter
         var defaults: UserDefaults
         var dir: URL
+        var revoked: TestRevocations
         func requests() -> [String] {
             let d = dir.appendingPathComponent("requests")
             let files = (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
@@ -150,10 +151,12 @@ final class DriverFlowTests: XCTestCase {
         services.installer = installer
         services.hardware = { HardwareSnapshot(pci: [.init(vendor: "10ec", device: "8125")]) }
         let json = release.feedJSON, feed = LockedCounter()
+        let revoked = TestRevocations(key: release.key), serials = memorySerials()
         func checker(_ flavor: UpdateFlavor, _ version: String) -> UpdateChecker {
             UpdateChecker(appVersion: version, bundle: BundleInfo(installer: version),
-                          transport: UpdateTransport { r in feed.hit(r.url!.absoluteString); return (Data(json.utf8), 200) },
-                          now: { clock.now }, cacheFile: nil, flavor: flavor)
+                          transport: revoked.transport(json) { r in feed.hit(r.url!.absoluteString) },
+                          now: { clock.now }, cacheFile: nil, flavor: flavor,
+                          key: release.key.publicKey.rawRepresentation, serials: serials)
         }
         let defaults = UserDefaults(suiteName: "t-\(UUID().uuidString)")!
         if drivers { defaults.set(true, forKey: "EnableDriverUpdates") }
@@ -165,7 +168,7 @@ final class DriverFlowTests: XCTestCase {
                                    driversChecker: system ? nil : checker(.drivers, "0.0.0"),
                                    prefs: Preferences(defaults: defaults), now: { clock.now }, services: services)
         await model.loadHardware()
-        return Rig(model: model, release: release, installer: installer, feed: feed, defaults: defaults, dir: dir)
+        return Rig(model: model, release: release, installer: installer, feed: feed, defaults: defaults, dir: dir, revoked: revoked)
     }
 
     struct BuildInfo: SystemInfoProvider {

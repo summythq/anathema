@@ -87,6 +87,7 @@ final class InstallFlowTests: XCTestCase {
         var helper: FakeHelper
         var clock: TestClock
         var dir: URL
+        var revocations: TestRevocations
         var requests: URL { dir.appendingPathComponent("requests") }
         func requestFiles() -> [URL] {
             ((try? FileManager.default.contentsOfDirectory(at: requests, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -111,15 +112,16 @@ final class InstallFlowTests: XCTestCase {
         let services = UpdateServices(helper: helper, restarter: FakeRestarter(works: restart),
                                       stager: UpdateStager(transport: release.transport, key: release.key.publicKey.rawRepresentation),
                                       channel: channel, cacheRoot: dir.appendingPathComponent("updates"))
-        let json = release.feedJSON
+        let revocations = TestRevocations(key: release.key)
         let checker = UpdateChecker(appVersion: install?.system ?? "0.1.0", bundle: BundleInfo(installer: "0.1.0"),
-                                    transport: UpdateTransport { _ in (Data(json.utf8), 200) }, now: { clock.now }, cacheFile: nil, flavor: .system)
+                                    transport: revocations.transport(release.feedJSON), now: { clock.now }, cacheFile: nil, flavor: .system,
+                                    key: release.key.publicKey.rawRepresentation, serials: memorySerials())
         let model = CompanionModel(appVersion: "0.1.0", provider: FixedInfo(install: install),
                                    compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                                    checker: checker, prefs: Preferences(defaults: UserDefaults(suiteName: "t-\(UUID().uuidString)")!),
                                    now: { clock.now }, services: services)
         await model.loadHardware()
-        return Rig(model: model, release: release, helper: helper, clock: clock, dir: dir)
+        return Rig(model: model, release: release, helper: helper, clock: clock, dir: dir, revocations: revocations)
     }
 
     func testCheckReadsTheSignedManifestForSizeAndNotes() async {
@@ -153,6 +155,44 @@ final class InstallFlowTests: XCTestCase {
         XCTAssertEqual(String(decoding: try Data(contentsOf: files[0]), as: UTF8.self), #"{"action":"apply","staged":"\#(staged)"}"#)
         XCTAssertTrue(FileManager.default.fileExists(atPath: staged + "/xkc.bin"))
         XCTAssertGreaterThan(r.clock.sleeps, 1, "the status was polled")
+    }
+
+    func testTheStagedFolderCarriesAListFetchedRightBeforeTheRequest() async throws {
+        let r = await rig()
+        await r.model.checkForUpdates(manual: true)
+        let revocations = r.revocations
+        // published while the files download, after the offer was made
+        r.release.onOpen = { name in if name == "xkc.bin" { revocations.publish(serial: 2) } }
+        await r.model.installUpdate()
+        XCTAssertEqual(r.model.install, .installed(version: "0.2.0"))
+        let staged = r.dir.appendingPathComponent("updates/0.2.0")
+        XCTAssertEqual(try? Data(contentsOf: staged.appendingPathComponent("revoked.json")), revocations["revoked.json"])
+        XCTAssertEqual(try? Data(contentsOf: staged.appendingPathComponent("revoked.json.sig")), revocations["revoked.json.sig"])
+    }
+
+    func testAnUpdateWithdrawnAfterTheOfferIsNotApplied() async {
+        let r = await rig()
+        await r.model.checkForUpdates(manual: true)
+        r.revocations.publish(serial: 2, system: ["0.2.0"])
+        await r.model.installUpdate()
+        guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
+        XCTAssertEqual(f.message, "This update was withdrawn.")
+        XCTAssertEqual(r.requestFiles().count, 0)
+        XCTAssertEqual(r.model.update, .unchecked, "the offer is gone")
+        await r.model.tryAgain()
+        XCTAssertEqual(r.model.update, .upToDate)
+    }
+
+    func testWithoutTheListNothingIsApplied() async {
+        let r = await rig()
+        await r.model.checkForUpdates(manual: true)
+        r.revocations.take()
+        await r.model.installUpdate()
+        guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
+        XCTAssertEqual(f.message, "Anathema could not check whether this update was withdrawn. Try again later.")
+        XCTAssertEqual(r.requestFiles().count, 0)
+        await r.model.checkForUpdates(manual: true)
+        XCTAssertEqual(r.model.update, .couldNotCheck)
     }
 
     func testInstallingShowsTheHelpersStepAndProgress() async {

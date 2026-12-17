@@ -207,7 +207,8 @@ public enum ManifestRules {
         var files: [UpdateFile] = []
         var names = Set<String>(), targets = Set<String>()
         for (i, f) in list.enumerated() {
-            guard let name = f["name"] as? String, matches(name, max: 64) else { throw bad("file \(i + 1): bad name") }
+            guard let name = f["name"] as? String, matches(name, max: 64),
+                  ![RevocationList.listName, RevocationList.signatureName].contains(name.lowercased()) else { throw bad("file \(i + 1): bad name") }
             var match: DriverMatch?
             if let raw = f["match"], !(raw is NSNull) {
                 guard drivers, let m = driverMatch(raw) else { throw bad("file \(name): bad match") }
