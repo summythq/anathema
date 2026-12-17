@@ -122,9 +122,11 @@ fn stored_drivers_keep_the_kernel() {
     assert_eq!(after["anathema/update-pending"], b"version=0.2.0\nprevious=0.1.0\ntries=0\nsession=\ntarget=EFI/BOOT/BOOTX64.EFI\nend\n");
     let applied: serde_json::Value = serde_json::from_slice(&std::fs::read(env.root().join("Library/Anathema/Updates/applied.json")).unwrap()).unwrap();
     assert_eq!(applied["targets"], json!(["EFI/BOOT/BOOTX64.EFI"]));
-    assert_eq!(env.status()["message"], "Update 0.2.0 is installed. Kernel kept until drivers are relinked. Restart to use it.");
+    assert_eq!(env.status()["message"], "Update 0.2.0 is installed. Kept your current kernel because of AnathemaHDA. Drivers need relinking. Restart to use the rest.");
     assert_eq!(env.status()["kernel_held"], true);
     assert_eq!(env.install()["kernel_held"], true);
+    assert_eq!(env.status()["held_driver"], "AnathemaHDA");
+    assert_eq!(env.install()["held_driver"], "AnathemaHDA");
     assert_eq!(env.install()["system"], "0.2.0");
     assert_eq!(env.install()["components"]["kernel"], "27.3 (26C5056a)");
     assert_eq!(env.install()["components"]["kexts"], "0.1.0");
@@ -138,8 +140,10 @@ fn stored_drivers_keep_the_kernel() {
     write_revoked(&dir, &revoked_all(3, &[], &[], &[]));
     assert_eq!(u.apply(dir.to_str().unwrap()), Outcome::Done);
     assert_eq!(env.install()["kernel_held"], true);
+    assert_eq!(env.install()["held_driver"], "AnathemaHDA");
     assert_eq!(u.rollback(), Outcome::Done);
     assert_eq!(env.install()["kernel_held"], true);
+    assert_eq!(env.install()["held_driver"], "AnathemaHDA");
 
     // and the undo of the one that kept it
     let env = Env::new();
@@ -151,7 +155,8 @@ fn stored_drivers_keep_the_kernel() {
     assert_eq!(u.rollback(), Outcome::Done);
     assert_eq!(snapshot(&mem), before);
     assert_eq!(env.status()["kernel_held"], false);
-    assert!(env.install().get("kernel_held").is_none());
+    assert!(env.status().get("held_driver").is_none());
+    assert!(env.install().get("kernel_held").is_none() && env.install().get("held_driver").is_none());
 }
 
 #[test]
@@ -171,6 +176,7 @@ fn without_a_usable_stored_driver_the_kernel_is_replaced() {
         let after = snapshot(&mem);
         assert_eq!((&after["anathema/xkc.bin"], &after["anathema/xkernel"]), (&vec![12u8; 12000], &vec![14u8; 3000]), "{case}");
         assert_eq!(env.status()["kernel_held"], false);
+        assert!(env.status().get("held_driver").is_none() && env.install().get("held_driver").is_none(), "{case}");
         assert_eq!(env.status()["message"], "Update 0.2.0 is installed. Restart to use it.");
     }
 }
@@ -210,7 +216,9 @@ fn undo_keeps_the_kernel_once_drivers_were_added() {
     assert_eq!(env.install()["system"], "0.1.0");
     assert_eq!(env.install()["kernel_held"], true);
     assert_eq!(env.status()["kernel_held"], true);
-    assert_eq!(env.status()["message"], "Went back to version 0.1.0. Kernel kept until drivers are relinked. Restart to use it.");
+    assert_eq!(env.status()["held_driver"], "AnathemaHDA");
+    assert_eq!(env.install()["held_driver"], "AnathemaHDA");
+    assert_eq!(env.status()["message"], "Went back to version 0.1.0. Kept your current kernel because of AnathemaHDA. Drivers need relinking. Restart to use the rest.");
 
     // one that replaced nothing but the kernel has nothing left to undo
     let env = Env::new();

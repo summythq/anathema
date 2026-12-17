@@ -351,7 +351,7 @@ impl Updater<'_> {
             return Err("This Mac already runs that macOS build.".into());
         }
         let list = self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
-        if self.holds_drivers(&list)? {
+        if self.held_drivers(Some(&list))?.is_some() {
             return Err("This Mac has added drivers, which another macOS build cannot use. It cannot change its build while it has them.".into());
         }
         // the exact bytes that were just checked

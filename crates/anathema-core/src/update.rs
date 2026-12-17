@@ -9,7 +9,7 @@ use anathema_update::drivers::{files_in, read_if, remove_staged, restore, write_
 use anathema_update::esp::EspOpener;
 use anathema_update::manifest::{self, Manifest, DRIVERS_DIR};
 use anathema_update::revoked::{self, Channel};
-use anathema_update::state::{read_install, write_atomic, write_install, Paths, KERNEL_HELD};
+use anathema_update::state::{read_install, write_atomic, set_kernel_held, write_install, Paths, KERNEL_HELD};
 use anathema_update::store::{self, Driver, Signed};
 use anathema_update::updater::{exists, open_fs, remove_if, sha_hex, sha_of_esp_file, PENDING};
 use anyhow::{anyhow, Context, Result};
@@ -369,7 +369,8 @@ fn put(esp: &dyn EspOpener, new: &[(&str, Vec<u8>)]) -> Result<()> {
 fn clear_held(root: &Path) -> Result<(), String> {
     let paths = Paths::new(root);
     let Ok(mut install) = read_install(&paths) else { return Ok(()) };
-    if install.as_object_mut().is_some_and(|o| o.remove(KERNEL_HELD).is_some()) {
+    if install.get(KERNEL_HELD).is_some() {
+        set_kernel_held(&mut install, None);
         write_install(&paths, &install)?;
     }
     Ok(())
@@ -812,6 +813,7 @@ mod tests {
         assert_eq!(snapshot(&mem)["anathema/xkc.bin"], kernel);
         assert_eq!(mac.install()["system"], "0.2.0");
         assert_eq!(mac.install()[KERNEL_HELD], true);
+        assert_eq!(mac.install()["held_driver"], "AnathemaAccel");
 
         let out = tempfile::tempdir().unwrap();
         let link = |_: &Path, to: &Path| {
@@ -825,7 +827,7 @@ mod tests {
         let after = snapshot(&mem);
         assert_eq!((&after["anathema/xkc.bin"], &after["anathema/prev/xkc.bin"]), (&vec![42u8; 100], &kernel));
         assert_eq!(mac.install()["system"], "0.2.0");
-        assert!(mac.install().get(KERNEL_HELD).is_none());
+        assert!(mac.install().get(KERNEL_HELD).is_none() && mac.install().get("held_driver").is_none());
     }
 
     const A: &str = "AnathemaAccel.kext";
