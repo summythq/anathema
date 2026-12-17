@@ -319,6 +319,17 @@ fn staged_build(r: &Rig, version: &str, build: Option<&str>) -> PathBuf {
 }
 
 #[test]
+fn another_build_is_not_asked_for_while_drivers_are_stored() {
+    let r = Rig::new();
+    r.env.store_driver("1.0.0");
+    let dir = staged_build(&r, "0.2.0", Some("26D1"));
+    let before = r.files();
+    assert_eq!(r.updater().want_build(dir.to_str().unwrap()), Outcome::Failed);
+    assert!(r.message().contains("added drivers"), "{}", r.message());
+    assert_eq!(r.files(), before);
+}
+
+#[test]
 fn want_build_writes_the_build_string() {
     let r = Rig::new();
     let dir = staged_build(&r, "0.2.0", Some("26C62"));

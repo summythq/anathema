@@ -51,6 +51,10 @@ impl Paths {
     pub fn drivers_version(&self) -> PathBuf {
         self.abs("/Library/Anathema/drivers-version")
     }
+    /// The drivers linked into the kernel collection (`store`).
+    pub fn drivers_store(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Drivers")
+    }
     /// What the last stage changed.
     pub fn drivers_applied(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/drivers-applied.json")
@@ -138,6 +142,8 @@ pub struct Status {
     pub step: &'static str,
     pub progress: f64,
     pub at: String,
+    /// The kernel was not replaced, for the added drivers (`install.json` says the same).
+    pub kernel_held: bool,
 }
 
 pub fn write_status(paths: &Paths, s: &Status) {
@@ -161,6 +167,9 @@ pub fn write_install(paths: &Paths, v: &Value) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
     write_atomic(&paths.install(), &data, 0o644).map_err(|e| format!("could not write install.json: {e}"))
 }
+
+/// Set in install.json (and status.json) while the kernel is older than the system, for the added drivers.
+pub const KERNEL_HELD: &str = "kernel_held";
 
 /// New install.json after applying: unknown keys survive.
 pub fn install_after_apply(old: &Value, version: &str, comps: &[(String, String)]) -> Value {
@@ -187,5 +196,9 @@ pub fn install_after_rollback(old: &Value) -> Result<Value, String> {
     o.insert("components".into(), prev.get("components").cloned().unwrap_or_else(|| json!({})));
     o.insert("previous".into(), Value::Null);
     o.insert("updated".into(), json!(now_rfc3339()));
+    match prev.get(KERNEL_HELD) {
+        Some(held) => o.insert(KERNEL_HELD.into(), held.clone()),
+        None => o.remove(KERNEL_HELD),
+    };
     Ok(new)
 }

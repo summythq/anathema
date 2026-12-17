@@ -28,10 +28,14 @@ Progress events: `step` (id, title), `progress` (done, total, unit), `log` (leve
 
 Options: `--cache DIR` (KDK download), `--store DIR` (default `/Library/Anathema/Drivers`), `--esp-image FILE` (a bare FAT32 image instead of the running system's partition), `--test-vm`, `--allow-new-build`.
 
-1. Reads `anathema/drivers/` on the raw ESP: the signed manifest and list of withdrawn versions, and the kext tars. Every tar must be listed with its size and sha256 and be one of the kexts the core links. It refuses withdrawn versions (the ESP list or the fetched one), a version older than one already added (drivers versions are their own line; `min_from` is checked against the newest added one, and not at all when none was added), and a system update that waits for a restart.
+1. Reads `anathema/drivers/` on the raw ESP: the signed manifest and list of withdrawn versions, and the kext tars. Every tar must be listed with its size and sha256 and be one of the 7 kexts the core links (`AnathemaAccel`, `AnathemaACPIPlatform`, `AnathemaAMFI`, `AnathemaUSBMap`, `AnathemaGbE`, `AnathemaHDA`, `AnathemaFB`; enough for beta1, any other name refuses the whole set). It refuses withdrawn versions (the ESP list or the fetched one), a version older than one already added (drivers versions are their own line; `min_from` is checked against the newest added one, and not at all when none was added), and a system update that waits for a restart.
 2. Links the kernel collection: the kexts in `--assets`, replaced by those in the store (checked again, withdrawn ones dropped), replaced by the newly staged ones.
 3. Writes only `anathema/xkernel` and `anathema/xkc.bin`, keeps the old ones in `anathema/prev/`, reads them back and puts the old ones back on failure. `xargs.txt` and `EFI/` are not touched.
 4. Then saves what it linked, with the signed manifests, in the store and removes `anathema/drivers/`.
+
+With nothing staged it relinks from the store alone, which is how the drivers come back after a system update and how a withdrawn one is removed; `no-drivers` means both are empty.
+
+**System updates keep the drivers.** While the store holds a driver that verifies and is not withdrawn, the companion's helper replaces neither `anathema/xkernel` nor `anathema/xkc.bin`; it applies the rest, names only those files in `update-pending` and the undo record, ends with "Kernel kept until drivers are relinked." and sets `kernel_held` in `status.json` and `install.json` (cleared by `update`). The relink links the `--assets` kexts, so the kernel the system update shipped is not used. Undo leaves both kernel files too while a stored driver verifies, and restores the rest. The loader's own rollback after failed boots restores every file named in `update-pending`; a held kernel is not named, and `update` does not run while one is pending. An update of only the kernel is refused, and so is asking for another macOS build.
 
 A wanted macOS build (`anathema/wanted-build.txt`) is verified and then refused; replacing the system is not implemented. There is no boot fallback: a kext that panics needs the USB stick to restore `anathema/prev/`.
 

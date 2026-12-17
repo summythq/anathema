@@ -88,6 +88,144 @@ fn apply_confirm_rollback() {
     assert!(env.status()["message"].as_str().unwrap().contains("no update to undo"));
 }
 
+/// An update that brings both kernel files and the loader, and the list of withdrawn drivers.
+fn stage_kernel(env: &Env, loader: bool, withdrawn: &[&str]) -> String {
+    let mut files = vec![
+        UpFile { name: "xkc.bin", target: "esp:anathema/xkc.bin", component: "kexts", data: vec![12u8; 12000] },
+        UpFile { name: "xkernel", target: "esp:anathema/xkernel", component: "kernel", data: vec![14u8; 3000] },
+    ];
+    if loader {
+        files.push(UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data: vec![11u8; 4000] });
+    }
+    let dir = env.staged("0.2.0");
+    write_update(&dir, &manifest_json("0.2.0", None, &files), &files);
+    write_revoked(&dir, &revoked_all(2, &[], &[], withdrawn));
+    dir.to_str().unwrap().to_string()
+}
+
+#[test]
+fn stored_drivers_keep_the_kernel() {
+    let env = Env::new();
+    env.store_driver("1.0.0");
+    let mem = standard_image();
+    let before = snapshot(&mem);
+    let op = Opener::new(mem.clone());
+    let u = updater(&env, &op);
+    assert_eq!(u.apply(&stage_kernel(&env, true, &["0.9.0"])), Outcome::Done);
+
+    let after = snapshot(&mem);
+    for f in ["anathema/xkc.bin", "anathema/xkernel"] {
+        assert_eq!(after[f], before[f], "{f}");
+        assert!(!after.keys().any(|k| k.starts_with(&format!("{f}."))), "{f}");
+    }
+    assert_eq!(after["efi/boot/bootx64.efi"], vec![11u8; 4000]);
+    assert_eq!(after["anathema/update-pending"], b"version=0.2.0\nprevious=0.1.0\ntries=0\nsession=\ntarget=EFI/BOOT/BOOTX64.EFI\nend\n");
+    let applied: serde_json::Value = serde_json::from_slice(&std::fs::read(env.root().join("Library/Anathema/Updates/applied.json")).unwrap()).unwrap();
+    assert_eq!(applied["targets"], json!(["EFI/BOOT/BOOTX64.EFI"]));
+    assert_eq!(env.status()["message"], "Update 0.2.0 is installed. Kernel kept until drivers are relinked. Restart to use it.");
+    assert_eq!(env.status()["kernel_held"], true);
+    assert_eq!(env.install()["kernel_held"], true);
+    assert_eq!(env.install()["system"], "0.2.0");
+    assert_eq!(env.install()["components"]["kernel"], "27.3 (26C5056a)");
+    assert_eq!(env.install()["components"]["kexts"], "0.1.0");
+
+    assert_eq!(u.confirm(), Outcome::Done);
+    assert_eq!(env.status()["kernel_held"], true, "still after the restart");
+    // a later one that says nothing about the kernel, and its undo: the kernel is as old as before
+    let files = vec![UpFile { name: "xnew.bin", target: "esp:anathema/xnew.bin", component: "other", data: vec![13u8; 700] }];
+    let dir = env.staged("0.3.0");
+    write_update(&dir, &manifest_json("0.3.0", None, &files), &files);
+    write_revoked(&dir, &revoked_all(3, &[], &[], &[]));
+    assert_eq!(u.apply(dir.to_str().unwrap()), Outcome::Done);
+    assert_eq!(env.install()["kernel_held"], true);
+    assert_eq!(u.rollback(), Outcome::Done);
+    assert_eq!(env.install()["kernel_held"], true);
+
+    // and the undo of the one that kept it
+    let env = Env::new();
+    env.store_driver("1.0.0");
+    let mem = standard_image();
+    let op = Opener::new(mem.clone());
+    let u = updater(&env, &op);
+    assert_eq!(u.apply(&stage_kernel(&env, true, &[])), Outcome::Done);
+    assert_eq!(u.rollback(), Outcome::Done);
+    assert_eq!(snapshot(&mem), before);
+    assert_eq!(env.status()["kernel_held"], false);
+    assert!(env.install().get("kernel_held").is_none());
+}
+
+#[test]
+fn without_a_usable_stored_driver_the_kernel_is_replaced() {
+    for case in ["none", "withdrawn", "tampered"] {
+        let env = Env::new();
+        if case != "none" {
+            let dir = env.store_driver("1.0.0");
+            if case == "tampered" {
+                std::fs::write(dir.join("AnathemaHDA.kext.tar"), b"another").unwrap();
+            }
+        }
+        let mem = standard_image();
+        let op = Opener::new(mem.clone());
+        let withdrawn: &[&str] = if case == "withdrawn" { &["1.0.0"] } else { &[] };
+        assert_eq!(updater(&env, &op).apply(&stage_kernel(&env, true, withdrawn)), Outcome::Done, "{case}");
+        let after = snapshot(&mem);
+        assert_eq!((&after["anathema/xkc.bin"], &after["anathema/xkernel"]), (&vec![12u8; 12000], &vec![14u8; 3000]), "{case}");
+        assert_eq!(env.status()["kernel_held"], false);
+        assert_eq!(env.status()["message"], "Update 0.2.0 is installed. Restart to use it.");
+    }
+}
+
+#[test]
+fn an_update_of_only_the_kernel_changes_nothing_while_drivers_are_stored() {
+    let env = Env::new();
+    env.store_driver("1.0.0");
+    let mem = standard_image();
+    let before = snapshot(&mem);
+    let op = Opener::new(mem.clone());
+    assert_eq!(updater(&env, &op).apply(&stage_kernel(&env, false, &[])), Outcome::Failed);
+    assert_eq!(snapshot(&mem), before);
+    assert_eq!(env.install()["system"], "0.1.0");
+    assert!(env.status()["message"].as_str().unwrap().contains("only replaces the kernel"));
+}
+
+#[test]
+fn undo_keeps_the_kernel_once_drivers_were_added() {
+    let env = Env::new();
+    let mem = standard_image();
+    let before = snapshot(&mem);
+    let op = Opener::new(mem.clone());
+    let u = updater(&env, &op);
+    assert_eq!(u.apply(&stage_kernel(&env, true, &[])), Outcome::Done);
+    assert_eq!(u.confirm(), Outcome::Done);
+    let updated = snapshot(&mem);
+    assert_ne!(updated["anathema/xkc.bin"], before["anathema/xkc.bin"]);
+    env.store_driver("1.0.0");
+
+    assert_eq!(u.rollback(), Outcome::Done);
+    let after = snapshot(&mem);
+    for f in ["anathema/xkc.bin", "anathema/xkernel"] {
+        assert_eq!(after[f], updated[f], "{f}");
+    }
+    assert_eq!(after["efi/boot/bootx64.efi"], before["efi/boot/bootx64.efi"]);
+    assert_eq!(env.install()["system"], "0.1.0");
+    assert_eq!(env.install()["kernel_held"], true);
+    assert_eq!(env.status()["kernel_held"], true);
+    assert_eq!(env.status()["message"], "Went back to version 0.1.0. Kernel kept until drivers are relinked. Restart to use it.");
+
+    // one that replaced nothing but the kernel has nothing left to undo
+    let env = Env::new();
+    let mem = standard_image();
+    let op = Opener::new(mem.clone());
+    let u = updater(&env, &op);
+    assert_eq!(u.apply(&stage_kernel(&env, false, &[])), Outcome::Done);
+    assert_eq!(u.confirm(), Outcome::Done);
+    env.store_driver("1.0.0");
+    let updated = snapshot(&mem);
+    assert_eq!(u.rollback(), Outcome::Failed);
+    assert_eq!(snapshot(&mem), updated);
+    assert_eq!(env.install()["system"], "0.2.0");
+}
+
 #[test]
 fn second_update_replaces_undo_files() {
     let env = Env::new();

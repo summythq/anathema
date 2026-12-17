@@ -350,7 +350,10 @@ impl Updater<'_> {
         if mac.build == self.build {
             return Err("This Mac already runs that macOS build.".into());
         }
-        self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        let list = self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        if self.holds_drivers(&list)? {
+            return Err("This Mac has added drivers, which another macOS build cannot use. It cannot change its build while it has them.".into());
+        }
         // the exact bytes that were just checked
         let mut proof = Vec::new();
         for name in SIGNED {

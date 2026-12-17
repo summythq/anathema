@@ -9,7 +9,8 @@ use anathema_update::drivers::{files_in, read_if, remove_staged, restore, write_
 use anathema_update::esp::EspOpener;
 use anathema_update::manifest::{self, Manifest, DRIVERS_DIR};
 use anathema_update::revoked::{self, Channel};
-use anathema_update::state::write_atomic;
+use anathema_update::state::{read_install, write_atomic, write_install, Paths, KERNEL_HELD};
+use anathema_update::store::{self, Driver, Signed};
 use anathema_update::updater::{exists, open_fs, remove_if, sha_hex, sha_of_esp_file, PENDING};
 use anyhow::{anyhow, Context, Result};
 use ed25519_dalek::VerifyingKey;
@@ -23,12 +24,8 @@ const REVOKED_URL: &str = "https://github.com/summythq/anathema/releases/downloa
 /// What this command replaces, under `anathema/`.
 const WRITTEN: [&str; 2] = ["xkernel", "xkc.bin"];
 const PREV_DIR: &str = "anathema/prev";
-const STORE: &str = "/Library/Anathema/Drivers";
 
 type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
-
-/// A list and its signature.
-type Signed = (Vec<u8>, Vec<u8>);
 
 struct Env<'a> {
     esp: &'a dyn EspOpener,
@@ -39,6 +36,8 @@ struct Env<'a> {
     link: &'a dyn Fn(&Path, &Path) -> Result<()>,
     /// The drivers applied before, one folder per signed manifest.
     store: &'a Path,
+    /// `/`, where install.json is.
+    root: &'a Path,
 }
 
 /// `--esp-image`: a bare FAT32 image (tests and dry runs).
@@ -85,8 +84,8 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let test_vm = a.flag("test-vm");
     let link = |staged: &Path, to: &Path| kc::link_collection(&cache, &assets, Some(staged), test_vm, to);
-    let store = a.path("store").unwrap_or_else(|| STORE.into());
-    let env = Env { esp: &*esp, key: anathema_update::embedded_key(), online: &fetch_list, link: &link, store: &store };
+    let store = a.path("store").unwrap_or_else(|| Paths::new("/").drivers_store());
+    let env = Env { esp: &*esp, key: anathema_update::embedded_key(), online: &fetch_list, link: &link, store: &store, root: Path::new("/") };
     apply(&env, &out, a.flag("allow-new-build"))
 }
 
@@ -137,14 +136,6 @@ fn refuse_new_build(root: &Root, key: &VerifyingKey, allow: bool) -> Result<()> 
     fail("new-build", format!("updating to macOS build {want} is not supported yet"), "cancel the new macOS build in the Anathema app")
 }
 
-/// A driver's tar with the signed manifest that lists it, all checked.
-struct Driver {
-    name: String,
-    version: String,
-    signed: Signed,
-    bytes: Vec<u8>,
-}
-
 /// The signed drivers on the ESP.
 struct Staged {
     version: String,
@@ -160,7 +151,8 @@ fn restart_first(fs: &fatfs::FileSystem<Box<dyn Dev>>) -> Result<()> {
     Ok(())
 }
 
-fn read_staged(env: &Env, allow_new_build: bool) -> Result<Staged> {
+/// None when nothing is staged.
+fn read_staged(env: &Env, allow_new_build: bool) -> Result<Option<Staged>> {
     let fs = open_fs(env.esp).map_err(|e| anyhow!(e))?;
     restart_first(&fs)?;
     let root = fs.root_dir();
@@ -169,7 +161,7 @@ fn read_staged(env: &Env, allow_new_build: bool) -> Result<Staged> {
     names.retain(|n| n.to_ascii_lowercase().ends_with(".tar"));
     names.sort();
     if names.is_empty() {
-        return fail("no-drivers", "there are no added drivers on the boot partition", "add them in the Anathema app first");
+        return Ok(None);
     }
     let Checked { manifest: m, list, bytes: signed } = signed(&root, DRIVERS_DIR, &env.key)?;
     if m.kind.as_deref() != Some("drivers") {
@@ -186,74 +178,20 @@ fn read_staged(env: &Env, allow_new_build: bool) -> Result<Staged> {
         }
         drivers.push(Driver { name, version: m.version.clone(), signed: signed.clone(), bytes });
     }
-    Ok(Staged { version: m.version, min_from: m.min_from, list, drivers })
+    Ok(Some(Staged { version: m.version, min_from: m.min_from, list, drivers }))
 }
 
-/// `<version>-<start of the manifest's hash>`, the only folders of the store that are read or removed.
-fn store_folder(d: &Driver) -> String {
-    format!("{}-{}", d.version, &sha_hex(&d.signed.0)[..8])
-}
-
-fn store_folders(store: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(store) {
-        Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", store.display())),
-    };
-    let mut out = Vec::new();
-    for e in entries {
-        let e = e?;
-        let name = e.file_name().to_string_lossy().into_owned();
-        let ours = name.split_once('-').is_some_and(|(v, h)| manifest::parse_version(v).is_some() && h.len() == 8 && h.bytes().all(|c| c.is_ascii_hexdigit()));
-        if ours && e.file_type()?.is_dir() {
-            out.push(e.path());
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
-/// The drivers applied before, checked again, the newest of each name; and the newest signed version there.
+/// The drivers applied before that are kexts of ours, and the newest signed version there.
 fn read_store(env: &Env) -> Result<(BTreeMap<String, Driver>, Option<String>)> {
-    let mut found = Vec::new();
-    let mut newest: Option<String> = None;
-    for dir in store_folders(env.store)? {
-        let read = |n: &str| fs::read(dir.join(n)).map_err(|e| format!("{n}: {e}"));
-        let checked = read(SIGNED[0]).and_then(|m| {
-            let sig = read(SIGNED[1])?;
-            manifest::verify_signature(&m, &sig, &env.key)?;
-            let parsed = manifest::parse(&m)?;
-            if parsed.kind.as_deref() != Some("drivers") {
-                return Err("not a drivers update".into());
-            }
-            Ok((parsed, (m, sig)))
-        });
-        let (m, signed) = match checked {
-            Ok(c) => c,
-            Err(e) => {
-                ev::warn(format!("stored drivers in {} were dropped: {e}", dir.display()));
-                continue;
-            }
-        };
-        if newest.as_ref().is_none_or(|n| manifest::parse_version(&m.version) > manifest::parse_version(n)) {
-            newest = Some(m.version.clone());
+    let (mut drivers, newest) = store::read(env.store, &env.key, &mut |w| ev::warn(w)).map_err(|e| anyhow!(e))?;
+    drivers.retain(|name, _| {
+        let ours = is_ours(name);
+        if !ours {
+            ev::warn(format!("stored driver {name} was dropped: it is not one of Anathema's kexts"));
         }
-        for e in fs::read_dir(&dir)? {
-            let name = e?.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".kext.tar") {
-                continue;
-            }
-            let bytes = fs::read(dir.join(&name))?;
-            let listed = m.files.iter().any(|f| f.name == name && f.size == bytes.len() as u64 && f.sha256 == sha_hex(&bytes));
-            if !listed || !is_ours(&name) {
-                ev::warn(format!("stored driver {name} was dropped: it does not match its signed manifest"));
-                continue;
-            }
-            found.push(Driver { name, version: m.version.clone(), signed: signed.clone(), bytes });
-        }
-    }
-    found.sort_by_key(|d| manifest::parse_version(&d.version));
-    Ok((found.into_iter().map(|d| (d.name.clone(), d)).collect(), newest))
+        ours
+    });
+    Ok((drivers, newest))
 }
 
 /// The store becomes exactly what was just linked.
@@ -269,14 +207,14 @@ fn save_store(store: &Path, drivers: &BTreeMap<String, Driver>) -> Result<()> {
     make(store)?;
     let mut keep = BTreeSet::new();
     for d in drivers.values() {
-        let dir = store.join(store_folder(d));
+        let dir = store.join(store::folder_name(d));
         make(&dir)?;
         for (name, bytes) in [(SIGNED[0], &d.signed.0), (SIGNED[1], &d.signed.1), (d.name.as_str(), &d.bytes)] {
             write_atomic(&dir.join(name), bytes, 0o644)?;
         }
         keep.insert(dir.join(&d.name));
     }
-    for dir in store_folders(store)? {
+    for dir in store::folders(store).map_err(|e| anyhow!(e))? {
         if !keep.iter().any(|k| k.parent() == Some(&*dir)) {
             fs::remove_dir_all(&dir)?;
             continue;
@@ -296,16 +234,16 @@ fn current_list(env: &Env) -> Option<revoked::List> {
     match (env.online)() {
         Ok((bytes, sig)) => match manifest::verify_signature(&bytes, &sig, &env.key).and_then(|_| revoked::parse(&bytes)) {
             Ok(list) => return Some(list),
-            Err(e) => ev::warn(format!("the current list of withdrawn updates was ignored ({e}); using the one on the boot partition")),
+            Err(e) => ev::warn(format!("the current list of withdrawn updates was ignored ({e})")),
         },
-        Err(e) => ev::warn(format!("could not fetch the current list of withdrawn updates ({e:#}); using the one on the boot partition")),
+        Err(e) => ev::warn(format!("could not fetch the current list of withdrawn updates ({e:#})")),
     }
     None
 }
 
 /// Whether the list on the ESP or the current one withdraws `version`.
-fn withdrawn(esp: &revoked::List, online: Option<&revoked::List>, version: &str) -> bool {
-    [Some(esp), online].into_iter().flatten().any(|l| l.withdraws(Channel::Drivers, version))
+fn withdrawn(esp: Option<&revoked::List>, online: Option<&revoked::List>, version: &str) -> bool {
+    [esp, online].into_iter().flatten().any(|l| l.withdraws(Channel::Drivers, version))
 }
 
 fn refuse_withdrawn(version: &str) -> Result<()> {
@@ -427,6 +365,16 @@ fn put(esp: &dyn EspOpener, new: &[(&str, Vec<u8>)]) -> Result<()> {
     }
 }
 
+/// The kernel on the ESP has the drivers again.
+fn clear_held(root: &Path) -> Result<(), String> {
+    let paths = Paths::new(root);
+    let Ok(mut install) = read_install(&paths) else { return Ok(()) };
+    if install.as_object_mut().is_some_and(|o| o.remove(KERNEL_HELD).is_some()) {
+        write_install(&paths, &install)?;
+    }
+    Ok(())
+}
+
 /// The staged folder goes once its drivers are in. A failure here only leaves files behind.
 fn clear_staged(esp: &dyn EspOpener) -> Result<(), String> {
     let fs = open_fs(esp)?;
@@ -441,29 +389,43 @@ fn apply(env: &Env, out: &Path, allow_new_build: bool) -> Result<()> {
     ev::step("verify", "Checking the drivers");
     let staged = read_staged(env, allow_new_build)?;
     let online = current_list(env);
-    if withdrawn(&staged.list, online.as_ref(), &staged.version) {
-        return refuse_withdrawn(&staged.version);
+    let esp_list = staged.as_ref().map(|s| &s.list);
+    if online.is_none() {
+        ev::warn(if staged.is_some() { "using the list on the boot partition" } else { "the added drivers were not checked for withdrawal" });
+    }
+    if let Some(s) = &staged {
+        if withdrawn(esp_list, online.as_ref(), &s.version) {
+            return refuse_withdrawn(&s.version);
+        }
     }
     let (mut drivers, newest) = read_store(env)?;
+    if staged.is_none() && drivers.is_empty() {
+        return fail("no-drivers", "there are no added drivers", "add them in the Anathema app first");
+    }
     // drivers versions are their own line, compared with what was added before, as the companion does
-    if let Some(n) = &newest {
-        if manifest::parse_version(&staged.version) < manifest::parse_version(n) {
-            return refused(format!("drivers {} are older than the {n} already added", staged.version));
+    if let (Some(s), Some(n)) = (&staged, &newest) {
+        if manifest::parse_version(&s.version) < manifest::parse_version(n) {
+            return refused(format!("drivers {} are older than the {n} already added", s.version));
         }
-        if let Some(min) = &staged.min_from {
+        if let Some(min) = &s.min_from {
             if !manifest::at_least(n, min).map_err(|e| anyhow!(e))? {
-                return refused(format!("drivers {} need {min} or newer added first", staged.version));
+                return refused(format!("drivers {} need {min} or newer added first", s.version));
             }
         }
     }
     drivers.retain(|name, d| {
-        let gone = withdrawn(&staged.list, online.as_ref(), &d.version);
+        let gone = withdrawn(esp_list, online.as_ref(), &d.version);
         if gone {
             ev::warn(format!("{} {} was withdrawn, going back to the one Anathema came with", name.trim_end_matches(".tar"), d.version));
         }
         !gone
     });
-    drivers.extend(staged.drivers.into_iter().map(|d| (d.name.clone(), d)));
+    let (list, added) = match staged {
+        Some(s) => (Some(s.list), Some(s.drivers)),
+        None => (None, None),
+    };
+    let was_staged = added.is_some();
+    drivers.extend(added.into_iter().flatten().map(|d| (d.name.clone(), d)));
 
     let work = out.join("update");
     let _ = fs::remove_dir_all(&work);
@@ -484,17 +446,21 @@ fn apply(env: &Env, out: &Path, allow_new_build: bool) -> Result<()> {
 
     ev::step("write", "Writing the boot partition");
     let online = current_list(env);
-    if let Some(d) = drivers.values().find(|d| withdrawn(&staged.list, online.as_ref(), &d.version)) {
+    if let Some(d) = drivers.values().find(|d| withdrawn(list.as_ref(), online.as_ref(), &d.version)) {
         return refuse_withdrawn(&d.version);
     }
     put(env.esp, &new)?;
+    if let Err(e) = clear_held(env.root) {
+        ev::warn(format!("install.json still says the kernel is old: {e}"));
+    }
     // only now, with the new files read back; the staged folder stays when this fails, so update can run again
     match save_store(env.store, &drivers) {
-        Ok(()) => {
+        Ok(()) if was_staged => {
             if let Err(e) = clear_staged(env.esp) {
                 ev::warn(format!("the drivers are in, but their files could not be removed: {e}"));
             }
         }
+        Ok(()) => {}
         Err(e) => ev::warn(format!("the drivers are in, but they could not be kept for the next update: {e:#}")),
     }
     let _ = fs::remove_dir_all(&work);
@@ -507,7 +473,8 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use super::common::{key, make_image, revoked_all, sign_b64, snapshot, standard_files, Mem, Opener};
+    use super::common::{key, make_image, manifest_json, revoked_all, sign_b64, snapshot, standard_files, standard_update, write_update, Env as Mac, Mem, Opener, UpFile};
+    use anathema_update::updater::{Outcome, Updater};
     use super::*;
     use crate::Fail;
     use serde_json::json;
@@ -615,7 +582,7 @@ mod tests {
             fs::write(to.join("xkc.bin"), vec![22u8; 11000])?;
             Ok(())
         };
-        let env = Env { esp, key: key().verifying_key(), online: fetch, link: &link, store };
+        let env = Env { esp, key: key().verifying_key(), online: fetch, link: &link, store, root: out.path() };
         let r = apply(&env, out.path(), allow);
         (r, seen.into_inner())
     }
@@ -798,6 +765,69 @@ mod tests {
         assert!(r.unwrap_err().to_string().contains("not supported yet"));
     }
 
+    #[test]
+    fn the_store_alone_is_relinked_and_a_withdrawn_driver_removed() {
+        let d = tempfile::tempdir().unwrap();
+        update(d.path(), "1.0.0", &[(A, b"a")], &[]).0.unwrap();
+        update(d.path(), "1.1.0", &[(H, b"h")], &[]).0.unwrap();
+        let relink = |fetch: &dyn Fn() -> Result<Signed>| {
+            let mem = make_image(36, &standard_files().iter().map(|(p, d)| (*p, d.as_slice())).collect::<Vec<_>>());
+            let (r, got) = link_with(&Opener::new(mem.clone()), fetch, false, d.path(), &|| ());
+            r.map(|_| (got, snapshot(&mem)))
+        };
+        let (got, after) = relink(&offline).unwrap();
+        assert_eq!(got, linked(&[(A, b"a"), (H, b"h")]));
+        assert_eq!(after["anathema/xkc.bin"], vec![22u8; 11000]);
+        assert!(!after.keys().any(|k| k.starts_with("anathema/drivers")));
+
+        let (got, _) = relink(&online(&["1.1.0"])).unwrap();
+        assert_eq!(got, linked(&[(A, b"a")]));
+        assert_eq!(tars(d.path()), ["1.0.0/AnathemaAccel.kext.tar"]);
+        // the last one withdrawn: the kernel goes back to the assets alone
+        let (got, _) = relink(&online(&["1.0.0"])).unwrap();
+        assert!(got.is_empty() && tars(d.path()).is_empty());
+        assert_eq!(code(&relink(&offline).map(|_| ())), "no-drivers");
+    }
+
+    /// The system updater keeps the kernel; the relink after it starts from the assets and the store, not from
+    /// anything that update brought or from the version install.json now records.
+    #[test]
+    fn a_relink_after_a_held_system_update() {
+        let mac = Mac::new();
+        let store = Paths::new(mac.root()).drivers_store();
+        let mem = good();
+        let esp = Opener::new(mem.clone());
+        link_with(&esp, &offline, false, &store, &|| ()).0.unwrap();
+        let kernel = snapshot(&mem)["anathema/xkc.bin"].clone();
+
+        let files = standard_update();
+        let mut files = files;
+        files.push(UpFile { name: "xkernel", target: "esp:anathema/xkernel", component: "kernel", data: vec![33u8; 100] });
+        let dir = mac.staged("0.2.0");
+        write_update(&dir, &manifest_json("0.2.0", None, &files), &files);
+        let mut u = Updater::new(mac.root(), key().verifying_key(), &esp);
+        u.session = String::new();
+        assert_eq!(u.apply(dir.to_str().unwrap()), Outcome::Done);
+        assert_eq!(u.confirm(), Outcome::Done);
+        assert_eq!(snapshot(&mem)["anathema/xkc.bin"], kernel);
+        assert_eq!(mac.install()["system"], "0.2.0");
+        assert_eq!(mac.install()[KERNEL_HELD], true);
+
+        let out = tempfile::tempdir().unwrap();
+        let link = |_: &Path, to: &Path| {
+            fs::create_dir_all(to)?;
+            fs::write(to.join("xkernel"), vec![41u8; 100])?;
+            fs::write(to.join("xkc.bin"), vec![42u8; 100])?;
+            Ok(())
+        };
+        let env = Env { esp: &esp, key: key().verifying_key(), online: &offline, link: &link, store: &store, root: &mac.root() };
+        apply(&env, out.path(), false).unwrap();
+        let after = snapshot(&mem);
+        assert_eq!((&after["anathema/xkc.bin"], &after["anathema/prev/xkc.bin"]), (&vec![42u8; 100], &kernel));
+        assert_eq!(mac.install()["system"], "0.2.0");
+        assert!(mac.install().get(KERNEL_HELD).is_none());
+    }
+
     const A: &str = "AnathemaAccel.kext";
     const H: &str = "AnathemaHDA.kext";
     const G: &str = "AnathemaGbE.kext";
@@ -816,7 +846,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&store), 0o755);
-            let folder = store_folders(&store).unwrap().remove(0);
+            let folder = store::folders(&store).unwrap().remove(0);
             assert_eq!((mode(&folder), mode(&folder.join("manifest.json"))), (0o755, 0o644));
         }
         // the newly staged one wins over the stored one, the rest stays
@@ -837,7 +867,7 @@ mod tests {
         assert_eq!(got, linked(&[(G, b"g"), (H, b"h1")]), "the asset copy of the withdrawn one");
         assert_eq!(tars(store), ["1.1.0/AnathemaHDA.kext.tar", "1.2.0/AnathemaGbE.kext.tar"]);
 
-        let folders = store_folders(store).unwrap();
+        let folders = store::folders(store).unwrap();
         fs::write(folders[0].join("AnathemaHDA.kext.tar"), kext_tar_with(H, b"evil")).unwrap();
         fs::write(folders[1].join("manifest.json.sig"), sign_b64(b"other")).unwrap();
         let (r, got) = update(store, "1.3.0", &[(A, b"a3")], &[]);
