@@ -93,7 +93,7 @@ jobs:
           out="$RUNNER_TEMP/assets"; mkdir -p "$out"
           tools/m27/rt-manifest.sh "$out/rt"
           cp tools/m27/aot/rt/aot.h "$out/rt/"
-          for k in AnathemaAccel AnathemaACPIPlatform AnathemaAMFI AnathemaUSBMap AnathemaHDA AnathemaFB; do
+          for k in AnathemaAccel AnathemaACPIPlatform AnathemaAMFI AnathemaUSBMap AnathemaHDA AnathemaFB AnathemaEM AnathemaIGC AnathemaRE; do
             [ -d "tools/m27/kext/$k" ] || { echo "::notice::no $k in this tree"; continue; }
             cp -R "tools/m27/kext/$k" "$RUNNER_TEMP/$k"
             (cd "$RUNNER_TEMP/$k" && bash ./build.sh)
