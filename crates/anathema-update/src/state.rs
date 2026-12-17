@@ -43,6 +43,14 @@ impl Paths {
     pub fn app_version(&self) -> PathBuf {
         self.abs("/Library/Anathema/app-version")
     }
+    /// The version of the drivers last staged on the ESP, root only like app-version.
+    pub fn drivers_version(&self) -> PathBuf {
+        self.abs("/Library/Anathema/drivers-version")
+    }
+    /// What the last stage wrote, so it can be undone.
+    pub fn drivers_applied(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/drivers-applied.json")
+    }
     /// The helper launchd runs: root owned, never inside the admin writable /Applications.
     pub fn helper(&self) -> PathBuf {
         self.abs("/Library/Anathema/anathema-update-helper")

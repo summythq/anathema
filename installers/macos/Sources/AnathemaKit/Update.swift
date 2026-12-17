@@ -129,6 +129,8 @@ public struct UpdateFlavor: Equatable, Sendable {
 
     public static let app = UpdateFlavor(tagPrefix: "app-v", assetStem: "Anathema-app", manifestName: nil)
 
+    public static let drivers = UpdateFlavor(tagPrefix: "drivers-v", assetStem: "Anathema-drivers", manifestName: nil)
+
     public func assetName(version: String) -> String { "\(assetStem)-\(version).zip" }
 }
 

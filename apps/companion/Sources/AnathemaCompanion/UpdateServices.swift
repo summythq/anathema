@@ -103,6 +103,9 @@ struct UpdateServices: Sendable {
     /// `~/Library/Caches/Anathema/updates`. Each version gets a fresh folder inside it.
     var cacheRoot: URL
     var app: any AppSwitcher = WorkspaceAppSwitcher()
+    var installer: any InstallerOpener = AnathemaInstaller()
+    /// Read on this Mac for matching drivers, never sent anywhere.
+    var hardware: @Sendable () -> HardwareSnapshot = { HardwareSnapshot.read() }
     var bootTime: @Sendable () -> Date? = { UpdateServices.systemBootTime() }
     var wait: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 

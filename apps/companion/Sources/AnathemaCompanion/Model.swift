@@ -64,7 +64,19 @@ enum InstallPhase: Equatable, Sendable {
 /// The only setting (on by default), and which finished job has already been reported.
 struct Preferences {
     static let autoCheckKey = "checkForUpdatesAutomatically"
+    /// Off until driver updates have passed an install test.
+    static let driverUpdatesKey = "EnableDriverUpdates"
+    static let buildUpdatesKey = "EnableMacOSBuildUpdates"
     var defaults: UserDefaults
+
+    var driverUpdates: Bool { defaults.bool(forKey: Self.driverUpdatesKey) }
+    var buildUpdates: Bool { defaults.bool(forKey: Self.buildUpdatesKey) }
+
+    /// The drivers version last handed to the installer. The helper's own record is readable by root only.
+    var stagedDrivers: String? {
+        get { defaults.string(forKey: "stagedDriversVersion") }
+        nonmutating set { defaults.set(newValue, forKey: "stagedDriversVersion") }
+    }
 
     var autoCheck: Bool {
         get { defaults.object(forKey: Self.autoCheckKey) as? Bool ?? true }
@@ -94,6 +106,14 @@ final class CompanionModel {
     var appInstall: AppInstallPhase = .idle
     /// The new app could not be opened: the helper is about to put the old one back, so there is no second try yet.
     var appRetryHeld = false
+    let driversChecker: UpdateChecker?
+    var driversStatus: DriversStatus = .unchecked
+    var driversPhase: HandoffPhase = .idle
+    var buildPhase: HandoffPhase = .idle
+    /// macOS would not open the installer.
+    var installerOpenFailed = false
+    /// Anything the root helper is being asked to do, or about to be.
+    var busy: Bool { install.busy || appInstall.busy || driversPhase.busy || buildPhase.busy }
     /// Something that went wrong while the app was closed, shown on the Updates screen.
     var notice: String?
     @ObservationIgnored private var readLastResult = false
@@ -103,7 +123,7 @@ final class CompanionModel {
     let home: URL
     let desktop: URL
     let now: () -> Date
-    let services: UpdateServices?
+    var services: UpdateServices?
 
     var section: Pane = .thisMac
     var info: SystemInfo = .empty
@@ -132,14 +152,14 @@ final class CompanionModel {
     }
 
     init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
-         appChecker: UpdateChecker? = nil, prefs: Preferences,
+         appChecker: UpdateChecker? = nil, driversChecker: UpdateChecker? = nil, prefs: Preferences,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          desktop: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"),
          now: @escaping () -> Date = { Date() }, services: UpdateServices? = nil) {
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
-        self.appChecker = appChecker
+        self.appChecker = appChecker; self.driversChecker = driversChecker
         self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
     }
 
@@ -201,14 +221,15 @@ final class CompanionModel {
 
     /// Both checks: the system first, then the app.
     func checkForUpdates(manual: Bool) async {
-        guard !install.busy, !appInstall.busy else { return }
+        guard !busy else { return }
         await checkForSystemUpdate(manual: manual)
         await checkForAppUpdate(manual: manual)
+        await checkForDrivers(manual: manual)
     }
 
     private func checkForSystemUpdate(manual: Bool) async {
         guard let checker else { return }
-        if manual { update = .checking }
+        if manual { update = .checking; buildPhase = .idle }
         manifest = nil
         switch await checker.outcome(useCache: !manual) {
         case .available(let u):
@@ -233,13 +254,14 @@ final class CompanionModel {
 
     // MARK: install and undo
 
-    var canUndo: Bool { info.install?.previous != nil && services != nil && !install.busy && !appInstall.busy }
+    var canUndo: Bool { info.install?.previous != nil && services != nil && !busy }
 
     var undoVersion: String? { info.install?.previous?.system }
 
     /// Downloads, verifies and installs the available update through the root helper.
     func installUpdate() async {
-        guard let services, case .available(let u) = update, !install.busy, !appInstall.busy else { return }
+        // another macOS build is never installed as an ordinary update, the screen says why
+        guard let services, case .available(let u) = update, !busy, buildOffer == nil else { return }
         restartFailed = false
         notice = nil
         install = .preparing
@@ -255,6 +277,12 @@ final class CompanionModel {
                 await stageProgress(p)
             }
             manifest = staged.manifest
+            // the check may not have read the manifest, so look again
+            if let mac = buildOffer {
+                install = .failed(UpdateFailure(message: "This update is for macOS \(mac.version) (\(mac.build)), which this Mac does not run yet.",
+                                                todo: "Nothing was installed.", details: "running build \(info.macOSBuild)"))
+                return
+            }
             install = .installing(step: nil, progress: 0)
             let (_, at) = try services.channel.write(HelperRequest(action: .apply, staged: staged.dir.path))
             let end = try await services.channel.wait(for: .apply, since: at) { [self] s in await helperProgress(s, action: .apply) }

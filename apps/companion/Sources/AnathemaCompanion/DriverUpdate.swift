@@ -1,0 +1,171 @@
+import Foundation
+import AnathemaKit
+
+/// The matching drivers of a release.
+struct DriverOffer: Equatable, Sendable {
+    var update: AvailableUpdate
+    var files: [UpdateFile]
+    var names: [String] { files.map { String($0.name.dropLast(".kext.tar".count)) } }
+}
+
+enum DriversStatus: Equatable, Sendable {
+    case unchecked, checking
+    /// Nothing new that fits this PC.
+    case nothingNew
+    case available(DriverOffer)
+    case couldNotCheck
+}
+
+/// Leaving something on the boot partition for Anathema Installer. `ready` means it is there.
+enum HandoffPhase: Equatable, Sendable {
+    case idle
+    case preparing
+    case needsApproval
+    case downloading(done: Int, total: Int)
+    case working(step: String?, progress: Double)
+    case ready
+    case failed(UpdateFailure)
+
+    var busy: Bool {
+        switch self {
+        case .preparing, .downloading, .working: return true
+        default: return false
+        }
+    }
+}
+
+private enum Handoff: Sendable { case drivers, build }
+
+extension CompanionModel {
+    var driversEnabled: Bool { prefs.driverUpdates }
+    var buildUpdatesEnabled: Bool { prefs.buildUpdates }
+
+    /// The macOS build the available system update is for, when this Mac runs another one.
+    var buildOffer: MacOSBuild? {
+        guard case .available(let u) = update, let manifest, manifest.version == u.version,
+              let mac = manifest.macos, mac.build != info.macOSBuild else { return nil }
+        return mac
+    }
+
+    /// Does nothing at all, and asks nobody, while the feature is off.
+    func checkForDrivers(manual: Bool) async {
+        guard driversEnabled, let driversChecker, let services, !busy else { return }
+        let staged = prefs.stagedDrivers
+        driversPhase = staged == nil ? .idle : .ready
+        if manual { driversStatus = .checking }
+        switch await driversChecker.outcome(useCache: !manual) {
+        case .upToDate: driversStatus = .nothingNew
+        case .failed: driversStatus = manual ? .couldNotCheck : .unchecked
+        case .available(let u):
+            if let have = staged.flatMap(SemVer.init), let new = SemVer(u.version), new <= have {
+                driversStatus = .nothingNew
+                return
+            }
+            do {
+                let manifest = try await services.stager.loadManifest(assets: u.assets ?? [], expectedVersion: u.version, installed: staged,
+                                                                      kind: SystemUpdate.driversKind).manifest
+                let read = services.hardware
+                let hardware = await Task.detached(priority: .userInitiated) { read() }.value
+                let files = manifest.files.filter { $0.match.map(hardware.matches) ?? false }
+                if files.isEmpty {
+                    driversStatus = .nothingNew
+                } else {
+                    driversStatus = .available(DriverOffer(update: u, files: files))
+                    driversPhase = .idle
+                }
+            } catch {
+                driversStatus = manual ? .couldNotCheck : .unchecked
+            }
+        }
+    }
+
+    /// Downloads the matching drivers only and has the helper leave them for the installer.
+    func installDrivers() async {
+        guard driversEnabled, let services, case .available(let offer) = driversStatus, !busy else { return }
+        let version = offer.update.version
+        let done = await handOff(.stageDrivers, for: .drivers) { [self] in
+            let staged = try await services.stager.stage(
+                assets: offer.update.assets ?? [], expectedVersion: version, installed: prefs.stagedDrivers, kind: SystemUpdate.driversKind,
+                into: services.cacheRoot.appendingPathComponent("drivers-\(version)", isDirectory: true), only: Set(offer.files.map(\.name))
+            ) { [self] p in await driversStageProgress(p) }
+            return staged.dir
+        }
+        if done {
+            prefs.stagedDrivers = version
+            driversStatus = .nothingNew
+            driversPhase = .ready
+        }
+    }
+
+    func removeDrivers() async {
+        guard driversPhase == .ready, !busy else { return }
+        guard await handOff(.unstageDrivers, for: .drivers, staging: { nil }) else { return }
+        prefs.stagedDrivers = nil
+        driversPhase = .idle
+        await checkForDrivers(manual: true)
+    }
+
+    /// Sends the signed manifest only: no file of the new build is put on the old macOS.
+    func prepareBuild() async {
+        guard buildUpdatesEnabled, let services, case .available(let u) = update, buildOffer != nil, !busy else { return }
+        let done = await handOff(.wantBuild, for: .build) { [self] in
+            try await services.stager.stage(
+                assets: u.assets ?? [], expectedVersion: u.version, installed: info.install?.system,
+                into: services.cacheRoot.appendingPathComponent("build-\(u.version)", isDirectory: true), only: []
+            ) { _ in }.dir
+        }
+        if done { buildPhase = .ready }
+    }
+
+    func openInstaller() async {
+        guard let services else { return }
+        installerOpenFailed = !(await services.installer.open())
+    }
+
+    /// One helper request, its progress and its failure shown in that job's phase. True when the helper said done.
+    private func handOff(_ action: HelperAction, for job: Handoff, staging: () async throws -> URL?) async -> Bool {
+        guard let services else { return false }
+        installerOpenFailed = false
+        set(job, .preparing)
+        switch services.helper.prepare() {
+        case .ready: break
+        case .needsApproval: set(job, .needsApproval); return false
+        case .unavailable(let why):
+            set(job, .failed(UpdateFailure(message: "Anathema could not start the update.", todo: "Restart your Mac and try again.", details: why)))
+            return false
+        }
+        do {
+            let dir = try await staging()
+            set(job, .working(step: nil, progress: 0))
+            let (_, at) = try services.channel.write(HelperRequest(action: action, staged: dir?.path))
+            let end = try await services.channel.wait(for: action, since: at) { [self] s in
+                await handOffProgress(s, job)
+            }
+            guard end.state == .done else {
+                set(job, .failed(Self.helperFailure(end, retry: action)))
+                return false
+            }
+            return true
+        } catch is CancellationError {
+            set(job, .idle)
+        } catch {
+            set(job, .failed(Self.failure(error, retry: action)))
+        }
+        return false
+    }
+
+    private func handOffProgress(_ s: HelperStatus, _ job: Handoff) {
+        if s.state == .working { set(job, .working(step: s.step, progress: s.progress)) }
+    }
+
+    private func set(_ job: Handoff, _ phase: HandoffPhase) {
+        switch job {
+        case .drivers: driversPhase = phase
+        case .build: buildPhase = phase
+        }
+    }
+
+    private func driversStageProgress(_ p: StageProgress) {
+        if case .downloading(let done, let total) = p { driversPhase = .downloading(done: done, total: total) }
+    }
+}

@@ -72,10 +72,25 @@ If a swap is cut short and `Anathema.app` is missing, the next helper run restor
 
 Limit: the daemon plist inside the app also points at `/Library/Anathema`, so registering it with `SMAppService` only works where the helper is already installed there. Images from step 45 preinstall both and do not use `SMAppService`.
 
+## Drivers and new macOS builds
+
+Both leave signed files on the ESP for Anathema Installer, which verifies them again and does the linking. The companion never loads a driver itself. Both are off by default because neither has passed an install test.
+
+```sh
+defaults write net.summyt.anathema EnableDriverUpdates -bool true
+defaults write net.summyt.anathema EnableMacOSBuildUpdates -bool true
+```
+
+**Drivers.** A release tagged `drivers-vX.Y.Z` holds `manifest.json`, `manifest.json.sig` (same key) and one `<name>.kext.tar` per driver, built by [`drivers-update.sh`](../tools/release/drivers-update.sh) `<version> <out-dir> <key.pem> <spec.json>`. The manifest has `"kind":"drivers"`, and each file has a `match` object: `pci` (vendor, device, optional `vvvv:dddd` subsystem), `acpi` (names), `usb` (vendor, product) and `cpu` (vendor, features). Ids are 4 lower case hex digits. Any rule within a kind matches, every kind present must match, and all listed CPU features are needed. The app matches this against the IORegistry and `sysctl` on the Mac, and downloads only the drivers that fit. The hardware list is not sent, but GitHub can see which driver files were downloaded. With the feature off, no drivers request is made.
+
+The helper gets `{"action":"stage-drivers","staged":"<dir>"}`. It checks the signature, the kind, that the version is newer than `/Library/Anathema/drivers-version`, and each tar against the manifest, refuses unlisted tars, then writes `anathema/drivers/` (the tars, `manifest.json` and its signature), keeping replaced files as `.prev`. A failed write puts back what was there. It is refused while a system update waits for a restart. `{"action":"unstage-drivers"}` undoes the last stage. It does not remove drivers the installer has already linked, and the app cannot tell whether that has happened.
+
+**A new macOS build.** A system manifest may carry `"macos":{"version":"27.3","build":"26C62"}` ([`system-update.sh`](../tools/release/system-update.sh) `--macos-version` and `--macos-build`). When the build differs from the running one (`kern.osversion`), the helper refuses to apply it as an ordinary update. With the feature on, the app sends `{"action":"want-build","staged":"<dir>"}` with only the signed manifest, and the helper writes `anathema/wanted-build.txt`.
+
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
-- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on). It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
 - The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help. GitHub receives it when the page opens, the user sees all of it, and can delete any of it before posting.
