@@ -66,25 +66,20 @@ final class UpdateLogicTests: XCTestCase {
 
     func testDecision() {
         let app = SemVer(1, 2, 0)
-        let bundle = BundleInfo(installer: "1.2.0", core: "c1", assets: "a1")
         func m(_ inst: String, _ core: String = "c1", _ assets: String = "a1") -> InstallerManifest { .init(installer: inst, core: core, assets: assets) }
         // newer installer
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 3, 0), manifest: m("1.3.0")))
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 10, 0), manifest: m("1.10.0")))
+        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 3, 0), manifest: m("1.3.0")))
+        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 10, 0), manifest: m("1.10.0")))
         // nothing new
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: m("1.2.0")))
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 1, 0), manifest: m("1.1.0")))
-        // same version, new core or assets
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c2")))
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c1", "a2")))
-        // an older release with different content is not an update
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 1, 0), manifest: m("1.1.0", "c0", "a0")))
-        // a version we do not know never counts as different
-        let unknown = BundleInfo(installer: "1.2.0")
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: unknown, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c9", "a9")))
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: m("1.2.0")))
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 1, 0), manifest: m("1.1.0")))
+        // same version, new core or assets: needs a version bump
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c2", "a2")))
+        // a manifest that says newer on a tag that is not would be refused at install
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: m("1.3.0")))
         // no manifest: the tag decides
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 1), manifest: nil))
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: nil))
+        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 1), manifest: nil))
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: nil))
     }
 
     func testOnlyGitHubHttpsLinksAreFollowed() {
@@ -164,9 +159,9 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertNil(older)
     }
 
-    func testNewCoreInTheSameVersionIsOffered() async {
+    func testNewCoreInTheSameVersionIsNotOffered() async {
         let u = await checker(transport(releases: releasesJSON("installer-v1.2.0"), manifest: #"{"installer":"1.2.0","core":"c2","assets":"a1"}"#)).check()
-        XCTAssertEqual(u?.version, "1.2.0")
+        XCTAssertNil(u)
     }
 
     func testEveryKindOfFailureIsSilent() async {
