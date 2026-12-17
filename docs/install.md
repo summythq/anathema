@@ -61,7 +61,7 @@ Use the firmware's UEFI boot menu to select the test device. The loader expects 
 
 ## The installer app
 
-The [app](../tools/m27/r273/usb/app/M27Installer.m) and [copy script](../tools/m27/r273/usb/agent/install-to-disk.sh) check for an x86_64 27.3 system, build 26C62, root volume `M27` and the installer marker. The app asks for a target identifier and a second confirmation. The minimum target size is 64 GB.
+The [app](../tools/m27/r273/usb/app/Sources/M27Installer/main.swift) and [copy script](../tools/m27/r273/usb/agent/install-to-disk.sh) check for an x86_64 27.3 system, build 26C62, root volume `M27` and the installer marker. The app asks for a target identifier and a second confirmation. The minimum target size is 64 GB.
 
 * **Whole disk** erases every partition and creates a new GPT, EFI partition and APFS container.
 * **Partition** erases the selected partition and **overwrites the EFI partition immediately before it**. This can replace another system's boot files even if its data partition survives.

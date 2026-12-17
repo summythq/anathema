@@ -496,6 +496,9 @@ mod tests {
             list.extend(format!("Applications/Anathema.app/Contents/MacOS/{name}\t{name}.x86\n").bytes());
             w(&format!("aot/{name}.x86"), format!("x86 {name}").as_bytes());
         }
+        // the on-stick installer's program comes translated, like the companion's
+        list.extend(b"usr/local/m27/M27Installer.app/Contents/MacOS/M27Installer\tm27installer.x86\n");
+        w("aot/m27installer.x86", b"installer program");
         w("aot/list.tsv", &list);
         w("companion/Anathema.app/Contents/Info.plist", b"companion info");
         w("companion/Anathema.app/Contents/Resources/bundle.json", b"bundle");
@@ -503,7 +506,6 @@ mod tests {
         w("aot/usr_bin_armonly.x86", b"x86 build");
         w("Index.plist", b"bplist00");
         // written 0644, as a Windows host would: the volume's modes do not come from here
-        w("installer/M27Installer.app/Contents/MacOS/M27Installer", b"installer program");
         w("installer/M27Installer.app/Contents/Info.plist", b"installer info");
         p
     }

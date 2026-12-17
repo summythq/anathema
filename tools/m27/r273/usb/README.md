@@ -47,11 +47,11 @@ must be >= 64 GB.
 
 ## Safety gate
 
-Both the app (`GateFailure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C62`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
+Both the app (`Gate.failure`, called first in `applicationDidFinishLaunching`) and `install-to-disk.sh` (top of file, before argument parsing) refuse unless: x86_64, no `hw.optional.arm64`, not Rosetta, build `26C62`, version 27.3, `/usr/local/m27/installer-mode` exists, root volume named `M27`. No flag or env var overrides it; `--dry-run` is gated too, so it only works on the stick or the VM.
 
 ## Dev / dry run
 
-`app/build.sh` builds the x86_64 app. `M27Installer --dry-run` (or `M27_DRYRUN=1`) lists disks (the root disk
+`app/build.sh` builds the arm64 app, which `anathema-core` translates to x86_64 with m27aot (`ARCHS=x86_64`, used by `fix-usb/`, builds one that runs as it is). `M27Installer --snapshots DIR` draws the screens from made-up disks; `swift test --package-path app` runs the gate, disk list and confirmation tests. `M27Installer --dry-run` (or `M27_DRYRUN=1`) lists disks (the root disk
 is shown flagged instead of hidden) and runs the script with `--dry-run`, which only prints commands.
 
 

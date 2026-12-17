@@ -5,7 +5,7 @@ name: runtime objects
 on:
   push:
     branches: [main]
-    paths: ["tools/m27/aot/**", "tools/m27/rt-manifest.sh", "tools/m27/r273/usb/app/**"]
+    paths: ["tools/m27/aot/**", "tools/m27/rt-manifest.sh", "tools/m27/r273/usb/app/**", "installers/macos/Sources/AnathemaUI/**", "installers/macos/Sources/AnathemaKit/**"]
   workflow_dispatch:
 
 env:
@@ -24,9 +24,14 @@ jobs:
           name: m27aot-rt-${{ github.sha }}
           path: ${{ runner.temp }}/rt
           if-no-files-found: error
-      # the other asset only macOS can build: goes into assets/ next to rt/
       - name: Test the startup partition check
         run: tools/m27/r273/usb/test-esp-check.sh
+
+  # the other asset only macOS can build, goes into assets/ next to rt/ (SwiftUI, arm64: needs Xcode 27)
+  installer:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
       - name: Build the on-stick disk installer
         run: tools/m27/r273/usb/app/build.sh "$RUNNER_TEMP/app"
       - uses: actions/upload-artifact@v4

@@ -1,3 +1,4 @@
 out/
 app/M27Installer.app/
 *.stick.img
+app/.build/

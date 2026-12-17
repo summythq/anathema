@@ -52,6 +52,15 @@ jobs:
         working-directory: apps/companion
         run: swift test
 
+  # the disk installer on the USB stick: targets macOS 26, so not the job above
+  installer-stick:
+    name: USB stick disk installer (Swift)
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: swift test --package-path tools/m27/r273/usb/app
+      - run: tools/m27/r273/usb/app/build.sh "$RUNNER_TEMP/app"
+
   installer-linux:
     name: Linux installer (GTK4)
     runs-on: ubuntu-24.04

@@ -48,7 +48,7 @@ Error codes: `license`, `fetch`, `assets`, `space`, `platform`, `args`, `confirm
 | `BOOTX64.EFI` | `cargo build --release --target x86_64-unknown-uefi -p anathema-xboot` |
 | `AnathemaAccel.kext/` | `tools/m27/kext/AnathemaAccel/build.sh`, once per source change, on a Mac |
 | `AnathemaAMFI.kext/` | `tools/m27/kext/AnathemaAMFI/build.sh`, on a Mac (it relaxes a security check, see its `policy.c`) |
-| `M27Installer.app/` | `tools/m27/r273/usb/app/build.sh <assets>`, on macOS only (the CI job `runtime objects` builds and uploads it): the disk installer every stick carries |
+| `M27Installer.app/` | `tools/m27/r273/usb/app/build.sh <assets>`, on macOS with Xcode 27 (the CI job `runtime objects` builds and uploads it): the arm64 disk installer every stick carries; the `aot` step translates it |
 | `Anathema.app/` | `apps/companion/make-app.sh` with its update helper, from the main branch, on macOS with Xcode 27 (the CI jobs `runtime objects` and `native same image` build it at a pinned commit): the arm64 companion app; the `aot` step translates it |
 | `m27aot` | `cargo build --release` in `tools/m27/aot` |
 | `rt/` | `tools/m27/rt-manifest.sh rt`, on macOS only (the CI job `runtime objects` builds and uploads it) |

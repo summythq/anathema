@@ -19,7 +19,7 @@ fn shell_and_python_builds_match_the_pin() {
 /// The install guard of the USB stick runs on the stick, with no repository: it carries the system build itself.
 #[test]
 fn detached_copies_of_the_build_match_the_pin() {
-    for rel in ["tools/m27/r273/usb/agent/install-to-disk.sh", "tools/m27/r273/usb/app/M27Installer.m"] {
+    for rel in ["tools/m27/r273/usb/agent/install-to-disk.sh", "tools/m27/r273/usb/app/Sources/M27InstallerKit/Gate.swift"] {
         let text = repo_file(rel);
         // every 27.x build number in the file, "26C" and what follows it
         let builds: Vec<String> = text

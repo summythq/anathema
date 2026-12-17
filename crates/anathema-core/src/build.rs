@@ -76,8 +76,10 @@ pub(crate) fn assets_dir(a: &Args) -> Result<PathBuf> {
     })
 }
 
-/// The on-stick disk installer, in the assets folder (tools/m27/r273/usb/app/build.sh, on a Mac).
+/// The on-stick disk installer, in the assets folder (tools/m27/r273/usb/app/build.sh, on a Mac): arm64, like the
+/// companion app, and translated by the aot step.
 pub(crate) const INSTALLER_APP: &str = "M27Installer.app";
+pub(crate) const INSTALLER_PROGRAM: &str = "M27Installer";
 
 /// The companion app every system ships, in the assets folder: apps/companion/make-app.sh's arm64 bundle with its
 /// update helper, built on a Mac. The aot step translates its programs.
@@ -223,7 +225,7 @@ pub fn run(a: &Args) -> Result<()> {
     need(ctx.assets.join("AnathemaACPIPlatform.kext/Contents/Info.plist"), "the prebuilt AnathemaACPIPlatform.kext (the platform driver)")?;
     need(ctx.assets.join("AnathemaAMFI.kext/Contents/Info.plist"), "the prebuilt AnathemaAMFI.kext (without it third-party apps do not start)")?;
     let installer = ctx.assets.join(INSTALLER_APP);
-    need(installer.join("Contents/MacOS/M27Installer"), "the on-stick disk installer, built on macOS (tools/m27/r273/usb/app/build.sh)")?;
+    need(installer.join("Contents/MacOS").join(INSTALLER_PROGRAM), "the on-stick disk installer, built on macOS (tools/m27/r273/usb/app/build.sh)")?;
     let companion = ctx.assets.join(COMPANION_APP);
     let companion_hint = "the companion app with its update helper, built on macOS (apps/companion/make-app.sh)";
     need(companion.join("Contents/Info.plist"), companion_hint)?;
@@ -290,6 +292,7 @@ pub fn run(a: &Args) -> Result<()> {
     // the entitlements; before, every weakened build lost them)
     const AOT_REV: u32 = 2;
     let aot_params = format!("r{AOT_REV} {aot_mode} {} {} {} {:?}", fingerprint(&ctx.assets.join(executable("m27aot"))), fingerprint(&ctx.assets.join("rt")), fingerprint(&companion), aot_from);
+    let aot_params = format!("{aot_params} {}", fingerprint(&installer));
     let fma = if root::x86_fma() { " x86-fma" } else { "" };
     let aot_params = format!("{aot_params}{fma}");
     steps.run("aot", "Recompiling Apple's arm64 programs for this PC", &aot_params, || root::aot(&ctx, &aot_mode, aot_from.as_deref(), &aot_dir))?;

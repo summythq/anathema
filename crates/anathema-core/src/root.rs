@@ -1,7 +1,7 @@
 //! The x86_64 root (port of tools/m27/build_root.py, without Tahoe stand-ins) and the m27aot builds that fill the
 //! gaps (port of pipeline/40-aot-portable.sh). Everything is driven by the TSVs `m27-extract` wrote.
 
-use crate::build::{Ctx, COMPANION_APP, COMPANION_PROGRAMS};
+use crate::build::{Ctx, COMPANION_APP, COMPANION_PROGRAMS, INSTALLER_APP, INSTALLER_PROGRAM};
 use crate::ev;
 use crate::inputs::{Loc, Part};
 use anyhow::{bail, ensure, Context, Result};
@@ -264,15 +264,17 @@ pub(crate) fn flat(rel: &str) -> String {
     rel.replace(['/', ' '], "_")
 }
 
-/// The companion app's programs (assets/Anathema.app, arm64), translated whatever list `mode` names, so that every
-/// system gets them; `none` translates nothing.
-fn companion_programs(assets: &Path, mode: &str) -> Result<Vec<(String, Loc)>> {
+/// Our own arm64 programs: the companion app's (assets/Anathema.app, installed in /Applications) and the disk
+/// installer on the stick (assets/M27Installer.app, installed in /usr/local/m27). Translated whatever list `mode`
+/// names, so that every system gets them; `none` translates nothing.
+fn own_programs(assets: &Path, mode: &str) -> Result<Vec<(String, Loc)>> {
     let mut out = Vec::new();
     if mode != "none" {
-        for name in COMPANION_PROGRAMS {
-            let src = assets.join(COMPANION_APP).join("Contents/MacOS").join(name);
+        let companion = COMPANION_PROGRAMS.map(|name| ("Applications", COMPANION_APP, name));
+        for (dir, app, name) in companion.into_iter().chain([("usr/local/m27", INSTALLER_APP, INSTALLER_PROGRAM)]) {
+            let src = assets.join(app).join("Contents/MacOS").join(name);
             ensure!(matches!(slice_of(&head_of(&src)?), Slice::ArmOnly), "{} is not a thin arm64 program", src.display());
-            out.push((format!("Applications/{COMPANION_APP}/Contents/MacOS/{name}"), Loc::whole(src)));
+            out.push((format!("{dir}/{app}/Contents/MacOS/{name}"), Loc::whole(src)));
         }
     }
     Ok(out)
@@ -300,22 +302,22 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
             queue.push((rel.clone(), e.src.clone()));
         }
     }
-    let companion = companion_programs(&ctx.assets, mode)?;
+    let own = own_programs(&ctx.assets, mode)?;
     let mut h = sha2::Sha256::default();
-    for (rel, src) in &companion {
+    for (rel, src) in &own {
         sha2::Digest::update(&mut h, src.read()?);
         required.insert(rel.clone());
     }
-    // its programs are not Apple's: the key below does not cover them, so their builds go when they change
-    let companion_key = format!("{:x}", sha2::Digest::finalize(h));
-    let companion_key_file = out.join(".companion-key");
-    if fs::read_to_string(&companion_key_file).ok().as_deref() != Some(companion_key.as_str()) {
-        for (rel, _) in &companion {
+    // our own programs are not Apple's: the key below does not cover them, so their builds go when they change
+    let own_key = format!("{:x}", sha2::Digest::finalize(h));
+    let own_key_file = out.join(".own-key");
+    if fs::read_to_string(&own_key_file).ok().as_deref() != Some(own_key.as_str()) {
+        for (rel, _) in &own {
             let _ = fs::remove_file(out.join(format!("{}.x86", flat(rel))));
         }
-        fs::write(&companion_key_file, &companion_key)?;
+        fs::write(&own_key_file, &own_key)?;
     }
-    queue.extend(companion);
+    queue.extend(own);
     queue.sort();
     let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
     let rt = ctx.assets.join("rt");
@@ -703,21 +705,26 @@ mod tests {
     }
 
     #[test]
-    fn the_companion_programs_are_translated_in_every_mode_but_none() {
-        let assets = std::env::temp_dir().join(format!("anathema-companion-{}", std::process::id()));
+    fn our_own_programs_are_translated_in_every_mode_but_none() {
+        let assets = std::env::temp_dir().join(format!("anathema-own-programs-{}", std::process::id()));
         let macos = assets.join("Anathema.app/Contents/MacOS");
+        let installer = assets.join("M27Installer.app/Contents/MacOS");
         fs::create_dir_all(&macos).unwrap();
-        for name in COMPANION_PROGRAMS {
+        fs::create_dir_all(&installer).unwrap();
+        for p in [macos.join(COMPANION_PROGRAMS[0]), macos.join(COMPANION_PROGRAMS[1]), installer.join(INSTALLER_PROGRAM)] {
             // thin, 64 bit, arm64
-            fs::write(macos.join(name), [0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1]).unwrap();
+            fs::write(p, [0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1]).unwrap();
         }
         for mode in ["all", "minimal", "list:x"] {
-            let got: Vec<String> = companion_programs(&assets, mode).unwrap().into_iter().map(|x| x.0).collect();
-            assert_eq!(got, ["Applications/Anathema.app/Contents/MacOS/Anathema", "Applications/Anathema.app/Contents/MacOS/anathema-update-helper"]);
+            let got: Vec<String> = own_programs(&assets, mode).unwrap().into_iter().map(|x| x.0).collect();
+            assert_eq!(got, ["Applications/Anathema.app/Contents/MacOS/Anathema", "Applications/Anathema.app/Contents/MacOS/anathema-update-helper", "usr/local/m27/M27Installer.app/Contents/MacOS/M27Installer"]);
         }
-        assert!(companion_programs(&assets, "none").unwrap().is_empty());
+        assert!(own_programs(&assets, "none").unwrap().is_empty());
+        // an x86_64 installer is not what the stick carries
+        fs::write(installer.join(INSTALLER_PROGRAM), [0xCF, 0xFA, 0xED, 0xFE, 0x07, 0, 0, 1]).unwrap();
+        assert!(own_programs(&assets, "all").is_err());
         fs::remove_file(macos.join(COMPANION_PROGRAMS[1])).unwrap();
-        assert!(companion_programs(&assets, "all").is_err());
+        assert!(own_programs(&assets, "all").is_err());
         fs::remove_dir_all(&assets).unwrap();
     }
 

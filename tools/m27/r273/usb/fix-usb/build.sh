@@ -6,7 +6,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 usb=$(cd "$here/.." && pwd)
 out=${1:-$here/out}
 mkdir -p "$out"
-bash "$usb/app/build.sh" "$out" >/dev/null
+# x86_64: nothing here translates the app, so it has to run as it is
+ARCHS=x86_64 bash "$usb/app/build.sh" "$out" >/dev/null
 stage=$out/pay
 rm -rf "$stage"; mkdir -p "$stage"
 cp "$here/pay/apply.sh" "$usb/agent/install-to-disk.sh" "$usb/agent/m27-installer-agent.sh" "$usb/agent/m27.installer.plist" "$stage/"
