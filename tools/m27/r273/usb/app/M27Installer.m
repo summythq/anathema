@@ -201,11 +201,17 @@ static NSArray *CandidateDisks(NSString **note) {
 // GATE: real x86_64 hardware (not Apple Silicon, not Rosetta), macOS 27.3, installer-mode marker present,
 // root volume named M27. Returns nil when everything holds, else the reason. Nothing can override it.
 static NSString *GateFailure(void) {
-  struct utsname u;
-  if (uname(&u) != 0 || strcmp(u.machine, "x86_64") != 0) return @"This computer does not have a 64-bit Intel or AMD processor.";
+  // ask the CPU itself: anathema's userland may call itself arm64. A real Apple chip has no x86 vendor string.
+  char vendor[16] = {0}; size_t len = sizeof vendor - 1;
+  BOOL x86 = NO;
+  if (sysctlbyname("machdep.cpu.vendor", vendor, &len, NULL, 0) == 0 && vendor[0]) {
+    x86 = strcmp(vendor, "GenuineIntel") == 0 || strcmp(vendor, "AuthenticAMD") == 0;
+  } else {
+    char brand[128] = {0}; size_t blen = sizeof brand - 1;
+    x86 = sysctlbyname("machdep.cpu.brand_string", brand, &blen, NULL, 0) == 0 && (strstr(brand, "Intel") || strstr(brand, "AMD"));
+  }
+  if (!x86) return @"This computer does not have a 64-bit Intel or AMD processor.";
   int v = 0; size_t n = sizeof v;
-  if (sysctlbyname("hw.optional.arm64", &v, &n, NULL, 0) == 0 && v != 0) return @"This is a Mac with an Apple chip.";
-  v = 0; n = sizeof v;
   if (sysctlbyname("sysctl.proc_translated", &v, &n, NULL, 0) == 0 && v != 0) return @"The installer is running through Apple's Rosetta translation.";
   NSDictionary *sv = [NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
   if (![StrOf(sv[@"ProductVersion"]) hasPrefix:@"27.3"]) return @"This is not the version of macOS that is on the USB stick.";
