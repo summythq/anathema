@@ -88,6 +88,11 @@ extension CompanionModel {
                 assets: offer.update.assets ?? [], expectedVersion: version, installed: prefs.stagedDrivers, kind: SystemUpdate.driversKind,
                 into: services.cacheRoot.appendingPathComponent("drivers-\(version)", isDirectory: true), only: Set(offer.files.map(\.name))
             ) { [self] p in await driversStageProgress(p) }
+            // fetched now, not when the drivers were offered: they may have been withdrawn since
+            do { try await clearance(driversChecker, for: version).write(into: staged.dir) } catch {
+                if error as? RevocationError == .withdrawn { driversStatus = .unchecked }
+                throw error
+            }
             return staged.dir
         }
         if done {
@@ -109,10 +114,12 @@ extension CompanionModel {
     func prepareBuild() async {
         guard buildUpdatesEnabled, let services, case .available(let u) = update, buildOffer != nil, !busy else { return }
         let done = await handOff(.wantBuild, for: .build) { [self] in
-            try await services.stager.stage(
+            let dir = try await services.stager.stage(
                 assets: u.assets ?? [], expectedVersion: u.version, installed: info.install?.system,
                 into: services.cacheRoot.appendingPathComponent("build-\(u.version)", isDirectory: true), only: []
             ) { _ in }.dir
+            try await clearance(checker, for: u.version).write(into: dir)
+            return dir
         }
         if done { buildPhase = .ready }
     }
@@ -149,7 +156,14 @@ extension CompanionModel {
         } catch is CancellationError {
             set(job, .idle)
         } catch {
-            set(job, .failed(Self.failure(error, retry: action)))
+            if job == .build, error as? RevocationError == .withdrawn {
+                // no offer is left to show this on, so it goes where a withdrawn update does
+                update = .unchecked; manifest = nil
+                install = .failed(Self.failure(error, retry: action))
+                set(job, .idle)
+            } else {
+                set(job, .failed(Self.failure(error, retry: action)))
+            }
         }
         return false
     }

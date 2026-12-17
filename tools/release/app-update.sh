@@ -4,7 +4,7 @@
 #
 #   app-update.sh [--notes FILE] [--min-from V] <version> <out-dir> <key.pem> <path/to/Anathema.app>
 #
-# The bundle must be the one that runs on the installed machines and carry <version> in its Info.plist.
+# The bundle must be the one that runs on the installed machines (x86_64) and carry <version> in its Info.plist.
 # The key is the Ed25519 private key in PEM that system-update.sh uses.
 set -euo pipefail
 
@@ -35,6 +35,31 @@ app=${args[3]%/}
 [ -z "$(find "$app" -type f -links +1)" ] || die "$app has hard linked files, which the updater refuses"
 have=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleShortVersionString", ""))' "$app/Contents/Info.plist")
 [ "$have" = "$version" ] || die "the app says version $have, not $version"
+
+# PCs run x86_64. The header is read here because lipo is not on every release machine.
+python3 -I - "$app/Contents/MacOS" <<'PY'
+import os, struct, sys
+X86_64 = 0x01000007
+
+def has_x86_64(path):
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    if len(head) < 8:
+        return False
+    if head[:4] == b"\xcf\xfa\xed\xfe":  # thin, 64 bit, little endian
+        return struct.unpack_from("<I", head, 4)[0] == X86_64
+    magic, count = struct.unpack_from(">II", head)
+    size = {0xcafebabe: 20, 0xcafebabf: 32}.get(magic)  # universal
+    if size is None or count > 30 or len(head) < 8 + count * size:
+        return False
+    return any(struct.unpack_from(">I", head, 8 + i * size)[0] == X86_64 for i in range(count))
+
+for name in ("Anathema", "anathema-update-helper"):
+    if not has_x86_64(os.path.join(sys.argv[1], name)):
+        sys.exit(f"app-update.sh: Contents/MacOS/{name} has no x86_64 slice")
+PY
 
 # raw Ed25519 signing needs OpenSSL 3 or newer (LibreSSL, the macOS default, cannot do it)
 ver=$(openssl version)

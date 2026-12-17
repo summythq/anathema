@@ -269,7 +269,11 @@ pub fn sign_b64(manifest: &[u8]) -> String {
 }
 
 pub fn revoked_json(serial: u64, system: &[&str], app: &[&str]) -> Vec<u8> {
-    serde_json::to_vec(&json!({"format":1,"kind":"revoked","serial":serial,"revoked":{"system":system,"app":app,"drivers":[]}})).unwrap()
+    revoked_all(serial, system, app, &[])
+}
+
+pub fn revoked_all(serial: u64, system: &[&str], app: &[&str], drivers: &[&str]) -> Vec<u8> {
+    serde_json::to_vec(&json!({"format":1,"kind":"revoked","serial":serial,"revoked":{"system":system,"app":app,"drivers":drivers}})).unwrap()
 }
 
 /// A correctly signed list, whatever is in it.

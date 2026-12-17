@@ -71,6 +71,9 @@ fn stages_the_present_drivers_with_the_signed_manifest() {
     assert!(!f.contains_key("anathema/drivers/b.kext.tar"), "only the matched one");
     assert_eq!(f["anathema/drivers/manifest.json"], fs::read(dir.join("manifest.json")).unwrap());
     assert_eq!(f["anathema/drivers/manifest.json.sig"], fs::read(dir.join("manifest.json.sig")).unwrap());
+    // the installer checks the withdrawal again, so the list goes along
+    assert_eq!(f["anathema/drivers/revoked.json"], fs::read(dir.join("revoked.json")).unwrap());
+    assert_eq!(f["anathema/drivers/revoked.json.sig"], fs::read(dir.join("revoked.json.sig")).unwrap());
     assert!(!f.keys().any(|k| k.ends_with(".new")));
     assert_eq!(r.version().as_deref(), Some("1.0.0"));
     let s = r.env.status();
@@ -232,6 +235,80 @@ fn requests_from_the_queue() {
         fs::write(requests.join("3.json"), bad).unwrap();
         assert_eq!(r.updater().process_queue(), [Outcome::Failed]);
     }
+}
+
+// ------------------------------------------------------------- withdrawn
+
+const COULD_NOT_CHECK: &str = "Anathema could not check whether this update was withdrawn. Try again later.";
+const WITHDRAWN: &str = "This update was withdrawn.";
+
+#[test]
+fn drivers_need_a_good_list() {
+    let files: &[(&str, &[u8])] = &[("A.kext.tar", b"one")];
+    let r = Rig::new();
+    let before = r.files();
+    for name in ["revoked.json", "revoked.json.sig"] {
+        let dir = r.stage_dir("1.0.0", files, files);
+        fs::remove_file(dir.join(name)).unwrap();
+        assert_eq!(r.stage(&dir), Outcome::Failed, "{name}");
+        assert_eq!(r.message(), COULD_NOT_CHECK, "{name}");
+    }
+    let dir = r.stage_dir("1.0.0", files, files);
+    fs::write(dir.join("revoked.json.sig"), sign_b64(b"other")).unwrap();
+    assert_eq!(r.stage(&dir), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    assert_eq!(r.files(), before);
+    assert_eq!(r.version(), None);
+}
+
+#[test]
+fn withdrawn_drivers_and_replayed_lists_are_refused() {
+    let files: &[(&str, &[u8])] = &[("A.kext.tar", b"one")];
+    let r = Rig::new();
+    let before = r.files();
+    let dir = r.stage_dir("1.0.0", files, files);
+    write_revoked(&dir, &revoked_all(4, &[], &[], &["1.0.0"]));
+    assert_eq!(r.stage(&dir), Outcome::Failed);
+    assert_eq!(r.message(), WITHDRAWN);
+    write_revoked(&dir, &revoked_all(3, &[], &[], &[]));
+    assert_eq!(r.stage(&dir), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    assert_eq!(r.files(), before);
+    // the other channels do not count
+    write_revoked(&dir, &revoked_all(5, &["1.0.0"], &["1.0.0"], &[]));
+    assert_eq!(r.stage(&dir), Outcome::Done, "{}", r.message());
+}
+
+#[test]
+fn unstage_keeps_the_newest_list_beside_the_older_drivers() {
+    let r = Rig::new();
+    assert_eq!(r.stage_all("1.0.0", &[("A.kext.tar", b"one")]), Outcome::Done);
+    let files: &[(&str, &[u8])] = &[("A.kext.tar", b"two")];
+    let dir = r.stage_dir("1.1.0", files, files);
+    write_revoked(&dir, &revoked_all(2, &[], &[], &["1.0.0"]));
+    assert_eq!(r.stage(&dir), Outcome::Done, "{}", r.message());
+    assert_eq!(r.updater().unstage_drivers(), Outcome::Done, "{}", r.message());
+    let f = r.files();
+    assert_eq!(f["anathema/drivers/a.kext.tar"], b"one");
+    assert_eq!(f["anathema/drivers/revoked.json"], fs::read(dir.join("revoked.json")).unwrap());
+    assert_eq!(f["anathema/drivers/revoked.json.sig"], fs::read(dir.join("revoked.json.sig")).unwrap());
+}
+
+#[test]
+fn want_build_obeys_the_system_list() {
+    let r = Rig::new();
+    let before = r.files();
+    let dir = staged_build(&r, "0.2.0", Some("26C62"));
+    write_revoked(&dir, &revoked_all(4, &["0.2.0"], &[], &[]));
+    assert_eq!(r.updater().want_build(dir.to_str().unwrap()), Outcome::Failed);
+    assert_eq!(r.message(), WITHDRAWN);
+    write_revoked(&dir, &revoked_all(3, &[], &[], &[]));
+    assert_eq!(r.updater().want_build(dir.to_str().unwrap()), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    fs::remove_file(dir.join("revoked.json")).unwrap();
+    assert_eq!(r.updater().want_build(dir.to_str().unwrap()), Outcome::Failed);
+    assert_eq!(r.message(), COULD_NOT_CHECK);
+    assert_eq!(r.files(), before);
 }
 
 // ------------------------------------------------------------- new builds

@@ -4,6 +4,7 @@
 
 use crate::app::clear;
 use crate::manifest::{self, Manifest, DRIVERS_DIR};
+use crate::revoked::{self, Channel};
 use crate::state::write_atomic;
 use crate::updater::{copy_in, exists, fe, open_fs, remove_if, sha_of_esp_file, Fs, Outcome, Updater, PENDING};
 use serde_json::{json, Value};
@@ -12,7 +13,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 const WANTED_BUILD: &str = "anathema/wanted-build.txt";
-const SIGNED: [&str; 2] = ["manifest.json", "manifest.json.sig"];
+/// What goes along with the tars, so the installer can check them and their withdrawal again.
+const SIGNED: [&str; 4] = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
 
 /// A file to put in the drivers folder, from the root only work folder.
 struct Item {
@@ -103,12 +105,13 @@ impl Updater<'_> {
         if let Some(v) = &installed {
             manifest::check_applies(&m, v)?;
         }
+        self.check_revoked(staged, &incoming, Channel::Drivers, &m.version)?;
         let result = self.copy_drivers(&m, staged, &incoming).and_then(|items| self.put_drivers(&m, &incoming, &items, installed.as_deref()));
         let _ = fs::remove_dir_all(&incoming);
         result
     }
 
-    /// The tars that are there, verified into the work folder, followed by the manifest and its signature.
+    /// The tars that are there, verified into the work folder, followed by the signed manifest and list.
     fn copy_drivers(&self, m: &Manifest, staged: &Path, wd: &Path) -> Result<Vec<Item>, String> {
         let mut present = Vec::new();
         for e in fs::read_dir(staged).map_err(fe)? {
@@ -281,6 +284,11 @@ impl Updater<'_> {
             let name = f["name"].as_str().filter(|n| !n.contains('/')).ok_or_else(nothing)?;
             let to = path(name);
             let prev = format!("{to}.prev");
+            // the newest list stays: putting an older one back would hide what was withdrawn since
+            if previous.is_some() && (name == revoked::LIST || name == revoked::SIGNATURE) {
+                remove_if(&root, &prev)?;
+                continue;
+            }
             if f["replaced"] != true {
                 remove_if(&root, &to)?;
             } else if exists(&root, &prev)? {
@@ -297,7 +305,6 @@ impl Updater<'_> {
 
     fn want_build_inner(&self, staged: &Path, version: &mut String) -> Result<String, String> {
         let (m, incoming) = self.signed_manifest(staged)?;
-        let _ = fs::remove_dir_all(incoming);
         *version = m.version.clone();
         let Some(mac) = m.macos.as_ref().filter(|_| m.kind.is_none()) else {
             return Err("This update does not name a macOS build.".into());
@@ -307,6 +314,8 @@ impl Updater<'_> {
         if mac.build == self.build {
             return Err("This Mac already runs that macOS build.".into());
         }
+        self.check_revoked(staged, &incoming, Channel::System, &m.version)?;
+        let _ = fs::remove_dir_all(incoming);
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
         root.create_dir("anathema").map_err(|e| format!("create anathema: {e}"))?;

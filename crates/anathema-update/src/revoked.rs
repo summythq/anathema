@@ -15,7 +15,6 @@ pub const LIST: &str = "revoked.json";
 pub const SIGNATURE: &str = "revoked.json.sig";
 const SERIAL_MAX: u64 = 9_000_000_000_000_000;
 
-/// `drivers` has no updates yet: its list is here so a later channel only has to ask.
 #[derive(Debug, Clone, Copy)]
 pub enum Channel {
     System,

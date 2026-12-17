@@ -70,6 +70,28 @@ fn release_script_output_verifies_with_the_library() {
     assert!(!bad.status.success());
 }
 
+const X86_64: u32 = 0x0100_0007;
+const ARM64: u32 = 0x0100_000c;
+
+/// Just the header of a thin Mach-O.
+fn thin(cpu: u32) -> Vec<u8> {
+    let mut b = 0xfeed_facf_u32.to_le_bytes().to_vec();
+    b.extend_from_slice(&cpu.to_le_bytes());
+    b.resize(32, 0);
+    b
+}
+
+/// Just the header of a universal binary, with 32 or 64 bit arch records.
+fn fat(wide: bool, cpus: &[u32]) -> Vec<u8> {
+    let mut b = (if wide { 0xcafe_babf_u32 } else { 0xcafe_babe }).to_be_bytes().to_vec();
+    b.extend_from_slice(&(cpus.len() as u32).to_be_bytes());
+    for c in cpus {
+        b.extend_from_slice(&c.to_be_bytes());
+        b.resize(b.len() + if wide { 28 } else { 16 }, 0);
+    }
+    b
+}
+
 #[cfg(unix)]
 #[test]
 fn app_release_script_output_verifies_and_unpacks() {
@@ -88,7 +110,9 @@ fn app_release_script_output_verifies_and_unpacks() {
         "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.0</string></dict></plist>",
     )
     .unwrap();
-    std::fs::write(app.join("Contents/MacOS/Anathema"), b"bin").unwrap();
+    let bin = fat(false, &[ARM64, X86_64]);
+    std::fs::write(app.join("Contents/MacOS/Anathema"), &bin).unwrap();
+    std::fs::write(app.join("Contents/MacOS/anathema-update-helper"), thin(X86_64)).unwrap();
     std::fs::set_permissions(app.join("Contents/MacOS/Anathema"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(app.join("Contents/._Info.plist"), b"appledouble").unwrap();
     if cfg!(target_os = "macos") {
@@ -119,13 +143,33 @@ fn app_release_script_output_verifies_and_unpacks() {
     }
     assert!(names.iter().all(|n| n.starts_with("Anathema.app/") && !n.contains("._")), "{names:?}");
     anathema_update::app::unpack(&p("out/Anathema.app.tar"), &p("unpacked")).unwrap();
-    assert_eq!(std::fs::read(p("unpacked/Contents/MacOS/Anathema")).unwrap(), b"bin");
+    assert_eq!(std::fs::read(p("unpacked/Contents/MacOS/Anathema")).unwrap(), bin);
     assert!(std::fs::metadata(p("unpacked/Contents/MacOS/Anathema")).unwrap().permissions().mode() & 0o111 != 0);
 
     // the wrong version, a bad version and something that is not Anathema.app are refused
     assert!(!run("0.3.0", "o2", &app).status.success());
     assert!(!run("1.2", "o3", &app).status.success());
     assert!(!run("0.2.0", "o4", &p("src")).status.success());
+
+    // PCs run x86_64: both executables need that slice
+    let mut truncated = fat(false, &[ARM64, X86_64]);
+    truncated.truncate(12);
+    for exe in ["Anathema", "anathema-update-helper"] {
+        let path = app.join("Contents/MacOS").join(exe);
+        let good = std::fs::read(&path).unwrap();
+        for (i, bad) in [thin(ARM64), fat(false, &[ARM64]), fat(true, &[ARM64]), b"#!/bin/sh\n".to_vec(), Vec::new(), truncated.clone()].iter().enumerate() {
+            std::fs::write(&path, bad).unwrap();
+            let out = run("0.2.0", "bad", &app);
+            assert!(!out.status.success(), "{exe} case {i}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("x86_64"), "{exe} case {i}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(!run("0.2.0", "bad", &app).status.success(), "{exe} missing");
+        std::fs::write(&path, fat(true, &[X86_64])).unwrap();
+        assert!(run("0.2.0", "wide", &app).status.success(), "{exe} fat64");
+        std::fs::write(&path, good).unwrap();
+    }
+    assert!(!p("bad/Anathema.app.tar").exists() && !p("bad/manifest.json").exists());
 }
 
 #[test]

@@ -204,7 +204,7 @@ final class DriverFlowTests: XCTestCase {
         XCTAssertFalse(r.release.hits.all.contains("Other.kext.tar"))
         let staged = r.dir.appendingPathComponent("updates/drivers-1.0.0").path
         XCTAssertEqual(r.requests(), [#"{"action":"stage-drivers","staged":"\#(staged)"}"#])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["Net.kext.tar", "manifest.json", "manifest.json.sig"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["Net.kext.tar", "manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"])
 
         // the same version is not offered again, and the reminder stays
         await r.model.checkForUpdates(manual: true)
@@ -237,6 +237,62 @@ final class DriverFlowTests: XCTestCase {
         XCTAssertEqual(r.model.driversStatus, .nothingNew)
     }
 
+    // MARK: withdrawn
+
+    func testAWithdrawnDriversVersionIsNotOffered() async {
+        let r = await rig(drivers: true)
+        r.revoked.publish(serial: 2, system: ["1.0.0"], app: ["1.0.0"])
+        await r.model.checkForUpdates(manual: true)
+        guard case .available = r.model.driversStatus else { return XCTFail("other channels do not count: \(r.model.driversStatus)") }
+        r.revoked.publish(serial: 3, drivers: ["1.0.0"])
+        await r.model.checkForUpdates(manual: true)
+        XCTAssertEqual(r.model.driversStatus, .nothingNew)
+    }
+
+    func testDriversAreNotOfferedWithoutAList() async {
+        let r = await rig(drivers: true)
+        r.revoked.take()
+        await r.model.checkForUpdates(manual: true)
+        XCTAssertEqual(r.model.driversStatus, .couldNotCheck)
+    }
+
+    func testTheListIsFetchedAgainBeforeDriversAreSubmitted() async throws {
+        for (change, message) in [("withdraw", RevocationError.withdrawn.plain), ("take", RevocationError.unavailable("").plain)] {
+            let r = await rig(drivers: true)
+            await r.model.checkForUpdates(manual: true)
+            guard case .available = r.model.driversStatus else { return XCTFail("\(r.model.driversStatus)") }
+            if change == "take" { r.revoked.take() } else { r.revoked.publish(serial: 2, drivers: ["1.0.0"]) }
+            await r.model.installDrivers()
+            XCTAssertEqual(r.requests(), [], change)
+            XCTAssertNil(r.model.prefs.stagedDrivers, change)
+            guard case .failed(let f) = r.model.driversPhase else { return XCTFail("\(r.model.driversPhase)") }
+            XCTAssertEqual(f.message, message)
+            if change == "withdraw" { XCTAssertEqual(r.model.driversStatus, .unchecked) }
+        }
+    }
+
+    func testAWithdrawnBuildIsNotAskedFor() async {
+        let r = await rig(.system(build: "26C62"), builds: true)
+        await r.model.checkForUpdates(manual: true)
+        r.revoked.publish(serial: 2, system: ["0.2.0"])
+        await r.model.prepareBuild()
+        XCTAssertEqual(r.requests(), [])
+        XCTAssertNil(r.model.buildOffer)
+        guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
+        XCTAssertEqual(f.message, RevocationError.withdrawn.plain)
+        XCTAssertEqual(r.model.buildPhase, .idle)
+    }
+
+    func testABuildIsNotAskedForWithoutAList() async {
+        let r = await rig(.system(build: "26C62"), builds: true)
+        await r.model.checkForUpdates(manual: true)
+        r.revoked.take()
+        await r.model.prepareBuild()
+        XCTAssertEqual(r.requests(), [])
+        guard case .failed(let f) = r.model.buildPhase else { return XCTFail("\(r.model.buildPhase)") }
+        XCTAssertEqual(f.message, RevocationError.unavailable("").plain)
+    }
+
     // MARK: a new macOS build
 
     func testAnUpdateForAnotherBuildIsNeverInstalledAsAnOrdinaryOne() async {
@@ -265,7 +321,7 @@ final class DriverFlowTests: XCTestCase {
         XCTAssertEqual(r.model.buildPhase, .ready)
         let staged = r.dir.appendingPathComponent("updates/build-0.2.0").path
         XCTAssertEqual(r.requests(), [#"{"action":"want-build","staged":"\#(staged)"}"#])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["manifest.json", "manifest.json.sig"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staged).sorted(), ["manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"])
         XCTAssertFalse(r.release.hits.all.contains("xkc.bin"))
     }
 
