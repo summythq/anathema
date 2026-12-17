@@ -68,7 +68,8 @@ pub struct Disk {
     pub removable: bool,
     pub system: bool,
     pub volumes: Vec<String>,
-    pub partitions: usize,
+    /// (id, size) of each partition.
+    pub partitions: Vec<(String, u64)>,
 }
 
 impl Disk {
@@ -81,7 +82,7 @@ impl Disk {
             removable: v.get("removable").and_then(|x| x.as_bool()).unwrap_or(false),
             system: v.get("system").and_then(|x| x.as_bool()).unwrap_or(true),
             volumes: v.get("volumes").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default(),
-            partitions: v.get("partitions").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0),
+            partitions: v.get("partitions").and_then(|x| x.as_array()).map(|a| a.iter().map(|p| (p.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(), p.get("size").and_then(|x| x.as_u64()).unwrap_or(0))).collect()).unwrap_or_default(),
         })
     }
 
@@ -94,13 +95,25 @@ impl Disk {
         if !self.removable && with_internal { format!("/dev/{} (Internal)", self.id) } else { format!("/dev/{}", self.id) }
     }
 
+    /// Whether `now`, listed again under the same id, is still the drive the user saw. The core reports no serial, so
+    /// the partitions and volume names are what tells two drives of one model apart.
+    fn still_same(&self, now: &Disk) -> bool {
+        let layout = |d: &Disk| {
+            let (mut parts, mut names) = (d.partitions.clone(), d.volume_names());
+            parts.sort();
+            names.sort();
+            (parts, names)
+        };
+        !now.system && now.model == self.model && now.size == self.size && now.removable == self.removable && layout(now) == layout(self)
+    }
+
     fn volume_names(&self) -> Vec<String> {
         self.volumes.iter().map(|v| v.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(v).to_string()).collect()
     }
 
     /// What is on the drive: the volume names, or how many partitions there are when none has a readable name.
     fn contents(&self) -> Option<String> {
-        match (self.volumes.is_empty(), self.partitions) {
+        match (self.volumes.is_empty(), self.partitions.len()) {
             (false, _) => Some(self.volume_names().join(", ")),
             (true, 0) => None,
             (true, 1) => Some("1 partition whose name we can\u{2019}t read. It may hold files.".into()),
@@ -1292,7 +1305,7 @@ impl Ui {
                 let now = found.borrow().clone();
                 let gone = match &now {
                     None => true,
-                    Some(d) => d.system || d.model != sel.model || d.size != sel.size,
+                    Some(d) => !sel.still_same(d),
                 };
                 if gone {
                     let mut f = failures::failure("drive-gone", "", "", None, "");
@@ -2893,7 +2906,35 @@ mod tests {
     use super::*;
 
     fn disk(removable: bool, size: u64) -> Disk {
-        Disk { id: "sdx".into(), model: "X".into(), size, bus: "usb".into(), removable, system: false, volumes: vec![], partitions: 0 }
+        Disk { id: "sdx".into(), model: "X".into(), size, bus: "usb".into(), removable, system: false, volumes: vec![], partitions: vec![] }
+    }
+
+    #[test]
+    fn the_recheck_tells_identical_drives_apart() {
+        let mut seen = disk(true, 64_000_000_000);
+        seen.partitions = vec![("sdx1".into(), 100), ("sdx2".into(), 200)];
+        seen.volumes = vec!["/media/a/PHOTOS".into(), "/media/a/MUSIC".into()];
+        let changed = |f: fn(&mut Disk)| {
+            let mut now = seen.clone();
+            f(&mut now);
+            !seen.still_same(&now)
+        };
+        assert!(!changed(|_| {}));
+        assert!(!changed(|d| {
+            d.partitions.reverse();
+            d.volumes.reverse();
+        }));
+        assert!(changed(|d| d.removable = false));
+        assert!(changed(|d| d.system = true));
+        assert!(changed(|d| d.model = "Y".into()));
+        assert!(changed(|d| d.size += 1));
+        assert!(changed(|d| d.partitions[0].1 = 101));
+        assert!(changed(|d| d.partitions[0].0 = "sdx3".into()));
+        assert!(changed(|d| {
+            d.partitions.pop();
+        }));
+        assert!(changed(|d| d.volumes[0] = "/media/a/BACKUP".into()));
+        assert!(changed(|d| d.volumes.clear()));
     }
 
     #[test]
@@ -2902,9 +2943,9 @@ mod tests {
         assert_eq!(generic_name("storage", "8086:2822").as_deref(), Some("Intel storage controller"));
         assert_eq!(generic_name("network", "ffff:0001").as_deref(), Some("Network adapter"));
         assert_eq!(generic_name("ram", "15.9 GB"), None);
-        let mut d = Disk { id: "sdx".into(), model: "X".into(), size: 1, bus: "usb".into(), removable: true, system: false, volumes: vec![], partitions: 0 };
+        let mut d = Disk { id: "sdx".into(), model: "X".into(), size: 1, bus: "usb".into(), removable: true, system: false, volumes: vec![], partitions: vec![] };
         assert_eq!(d.contents(), None);
-        d.partitions = 2;
+        d.partitions = vec![("sdx1".into(), 1), ("sdx2".into(), 1)];
         assert_eq!(d.contents().unwrap(), "2 partitions whose names we can\u{2019}t read. They may hold files.");
         d.volumes = vec!["/media/a/PHOTOS".into()];
         assert_eq!(d.contents().unwrap(), "PHOTOS");

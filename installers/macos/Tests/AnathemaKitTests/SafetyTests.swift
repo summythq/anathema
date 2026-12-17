@@ -25,6 +25,25 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(adv, ["disk1", "disk4", "disk5"])
     }
 
+    func testRecheckTellsIdenticalDrivesApart() {
+        var sel = disk()
+        sel.partitions = [.init(id: "disk4s1", size: 100), .init(id: "disk4s2", size: 200)]
+        sel.volumes = ["/Volumes/PHOTOS", "/Volumes/MUSIC"]
+        func verdict(_ change: (inout Disk) -> Void) -> Safety.Recheck {
+            var now = sel
+            change(&now)
+            return Safety.recheck(selected: sel, current: [now])
+        }
+        XCTAssertEqual(verdict { _ in }, .ok)
+        XCTAssertEqual(verdict { $0.partitions.reverse(); $0.volumes.reverse() }, .ok)
+        XCTAssertEqual(verdict { $0.partitions[0].size = 101 }, .changed)
+        XCTAssertEqual(verdict { $0.partitions[0].id = "disk4s3" }, .changed)
+        XCTAssertEqual(verdict { $0.partitions.removeLast() }, .changed)
+        XCTAssertEqual(verdict { $0.volumes[0] = "/Volumes/BACKUP" }, .changed)
+        XCTAssertEqual(verdict { $0.volumes = [] }, .changed)
+        XCTAssertEqual(verdict { $0.removable = false }, .gone)
+    }
+
     func testConfirmationName() {
         XCTAssertEqual(Safety.confirmationName(for: disk(model: "SanDisk Ultra")), "SanDisk Ultra")
         XCTAssertEqual(Safety.confirmationName(for: disk(model: "")), "disk4")
@@ -48,6 +67,7 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(model: "Other")]), .changed)
         XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(size: 62_000_000_000)]), .changed)
         XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(system: true)]), .nowSystem)
+        XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(removable: false)]), .gone)
         XCTAssertNotNil(Safety.recheckMessage(.gone))
         XCTAssertNil(Safety.recheckMessage(.ok))
     }

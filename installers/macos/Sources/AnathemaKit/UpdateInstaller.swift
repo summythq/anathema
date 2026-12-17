@@ -6,7 +6,8 @@ public enum UpdateOutcome: Equatable, Sendable {
     case relaunching
     /// The update could not be done here: open this page instead.
     case openPage(URL, reason: String)
-    /// The release has no good signature. Nothing was installed; the page is offered, not opened.
+    /// The release has no good signature, or its signed version is missing, not newer than this app or not the one
+    /// offered. Nothing was installed; the page is offered, not opened.
     case unsigned(URL)
 }
 
@@ -70,12 +71,16 @@ public struct UpdateInstaller: Sendable {
     public var tempRoot: URL
     /// The raw Ed25519 public key SHA256SUMS must be signed with.
     public var key: Data
+    /// The running app's version: an update must be newer. Unknown refuses every update.
+    public var appVersion: String?
 
     public init(download: @escaping @Sendable (URL, URL) async throws -> Void = UpdateInstaller.networkDownload,
                 run: @escaping @Sendable (String, [String]) -> (status: Int32, output: String) = UpdateInstaller.runProcess,
                 launchScript: @escaping @Sendable (URL, [String]) throws -> Void = UpdateInstaller.launchDetached,
                 tempRoot: URL = FileManager.default.temporaryDirectory,
-                key: Data = InstallerSignature.projectKey) {
+                key: Data = InstallerSignature.projectKey,
+                appVersion: String? = AppVersion.current) {
+        self.appVersion = appVersion
         self.download = download; self.run = run; self.launchScript = launchScript; self.tempRoot = tempRoot; self.key = key
     }
 
@@ -168,6 +173,9 @@ public struct UpdateInstaller: Sendable {
             let sumsData = try Data(contentsOf: sumsFile)
             let signature = String(decoding: try Data(contentsOf: sigFile), as: UTF8.self)
             guard InstallerSignature.isValid(sums: sumsData, signatureText: signature, key: key) else { return .unsigned(update.page) }
+            // An older release has a good signature too: the signed version says which one this is.
+            guard let version = UpdateLogic.sumsVersion(sumsData), let own = appVersion.flatMap({ SemVer($0) }),
+                  version > own, version == SemVer(update.version) else { return .unsigned(update.page) }
             try await download(assetURL, zip)
 
             let sums = UpdateLogic.parseSums(String(decoding: sumsData, as: UTF8.self))

@@ -135,21 +135,10 @@ pub fn newest(releases: &[Release]) -> Option<(&Release, SemVer)> {
     releases.iter().filter(|r| !r.draft && !r.prerelease).filter_map(|r| Some((r, SemVer::from_tag(&r.tag)?))).max_by_key(|(_, v)| *v)
 }
 
-fn differs(a: &str, b: &str) -> bool {
-    a != b && a != UNKNOWN && b != UNKNOWN
-}
-
-/// Offer when the installer is newer, or when the core or assets differ from what is bundled while the release is
-/// not older than the app. A version that is not known never counts as different.
-pub fn should_offer(app: SemVer, bundle: &BundleInfo, tag: SemVer, manifest: Option<&Manifest>) -> bool {
+/// Offer only a newer installer version: installing refuses anything else, so a new core or assets need a version bump.
+pub fn should_offer(app: SemVer, tag: SemVer, manifest: Option<&Manifest>) -> bool {
     let announced = manifest.and_then(|m| SemVer::parse(&m.installer)).unwrap_or(tag);
-    if announced > app {
-        return true;
-    }
-    match manifest {
-        Some(m) if tag >= app => differs(&m.core, &bundle.core) || differs(&m.assets, &bundle.assets),
-        _ => false,
-    }
+    announced > app && tag > app
 }
 
 pub fn asset_name(version: &str) -> String {
@@ -183,6 +172,12 @@ pub fn parse_sums(text: &str) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Line 1 of SHA256SUMS: `version: X.Y.Z` and LF. Only worth something once the file's signature has been verified.
+pub fn sums_version(sums: &[u8]) -> Option<SemVer> {
+    let end = sums.iter().position(|&b| b == b'\n')?;
+    SemVer::parse(std::str::from_utf8(&sums[..end]).ok()?.strip_prefix("version: ")?)
 }
 
 fn project_key() -> [u8; 32] {
@@ -310,7 +305,7 @@ impl Checker {
             return None;
         };
         let manifest = release.asset(MANIFEST_NAME).filter(|a| is_trusted(&a.url)).and_then(|a| (self.get)(&a.url, "application/octet-stream")).and_then(|b| Manifest::from_json(&b));
-        if !should_offer(app, &self.bundle, tag, manifest.as_ref()) || !is_trusted(&release.page) {
+        if !should_offer(app, tag, manifest.as_ref()) || !is_trusted(&release.page) {
             self.store(&None);
             return None;
         }
@@ -360,7 +355,8 @@ pub enum Outcome {
     Relaunch(PathBuf),
     /// It could not be done here: open this page.
     OpenPage(String, String),
-    /// The release has no good signature. Nothing was installed; the banner offers the release page.
+    /// The release has no good signature, or its signed version is missing, not newer than this program or not the
+    /// one offered. Nothing was installed; the banner offers the release page.
     Unsigned,
 }
 
@@ -370,6 +366,8 @@ pub struct Installer {
     pub temp_root: PathBuf,
     /// The raw Ed25519 public key SHA256SUMS must be signed with.
     pub key: [u8; 32],
+    /// The running program's version: an update must be newer.
+    pub app_version: String,
 }
 
 impl Installer {
@@ -381,6 +379,7 @@ impl Installer {
             run: Box::new(|exe, args| std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)),
             temp_root: std::env::temp_dir(),
             key: project_key(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
         }
     }
 
@@ -453,6 +452,11 @@ impl Installer {
         let read = |f: &Path| std::fs::read(f).map_err(|_| "the download failed");
         let sums = read(&sums_file)?;
         if !signed_by(&sums, &read(&sig_file)?, &self.key) {
+            return Ok(Outcome::Unsigned);
+        }
+        // an older release has a good signature too: the signed version says which one this is
+        let newer = sums_version(&sums).filter(|v| SemVer::parse(&self.app_version).is_some_and(|app| *v > app));
+        if newer.is_none() || newer != SemVer::parse(&u.version) {
             return Ok(Outcome::Unsigned);
         }
         if !(self.download)(asset, &archive) {
@@ -624,20 +628,16 @@ mod tests {
     #[test]
     fn decision() {
         let m = |i: &str, c: &str, a: &str| Manifest { installer: i.into(), core: c.into(), assets: a.into(), notes: None };
-        let b = bundle("c1", "a1");
-        assert!(should_offer(sv("1.0.0"), &b, sv("1.1.0"), None));
-        assert!(should_offer(sv("1.0.0"), &b, sv("1.0.0"), Some(&m("1.1.0", "c1", "a1"))));
-        assert!(!should_offer(sv("1.0.0"), &b, sv("1.0.0"), Some(&m("1.0.0", "c1", "a1"))));
-        // same version, new core or assets
-        assert!(should_offer(sv("1.0.0"), &b, sv("1.0.0"), Some(&m("1.0.0", "c2", "a1"))));
-        assert!(should_offer(sv("1.0.0"), &b, sv("1.0.0"), Some(&m("1.0.0", "c1", "a2"))));
+        assert!(should_offer(sv("1.0.0"), sv("1.1.0"), None));
+        assert!(should_offer(sv("1.0.0"), sv("1.1.0"), Some(&m("1.1.0", "c1", "a1"))));
+        assert!(!should_offer(sv("1.0.0"), sv("1.0.0"), Some(&m("1.0.0", "c1", "a1"))));
+        // same version, new core or assets: needs a version bump
+        assert!(!should_offer(sv("1.0.0"), sv("1.0.0"), Some(&m("1.0.0", "c2", "a2"))));
+        // a manifest that says newer on a tag that is not would be refused at install
+        assert!(!should_offer(sv("1.0.0"), sv("1.0.0"), Some(&m("1.1.0", "c1", "a1"))));
         // an older release never wins
-        assert!(!should_offer(sv("2.0.0"), &b, sv("1.0.0"), Some(&m("1.0.0", "c2", "a2"))));
-        // unknown never counts as different, on either side
-        assert!(!should_offer(sv("1.0.0"), &bundle(UNKNOWN, UNKNOWN), sv("1.0.0"), Some(&m("1.0.0", "c2", "a2"))));
-        assert!(!should_offer(sv("1.0.0"), &b, sv("1.0.0"), Some(&m("1.0.0", UNKNOWN, UNKNOWN))));
-        // no manifest: only the tag counts
-        assert!(!should_offer(sv("1.0.0"), &b, sv("1.0.0"), None));
+        assert!(!should_offer(sv("2.0.0"), sv("1.0.0"), Some(&m("1.0.0", "c2", "a2"))));
+        assert!(!should_offer(sv("1.0.0"), sv("1.0.0"), None));
     }
 
     #[test]
@@ -713,11 +713,11 @@ mod tests {
     }
 
     #[test]
-    fn new_core_in_the_same_version_is_offered() {
+    fn new_core_in_the_same_version_is_not_offered() {
         let n = Arc::new(Mutex::new(0));
         let m = r#"{"installer":"1.0.0","core":"c2","assets":"a1"}"#;
         let g = fake(&release_json("installer-v1.0.0", "https://github.com/o/r/releases/x"), Some(m), n);
-        assert!(checker("1.0.0", g, None).check().is_some());
+        assert!(checker("1.0.0", g, None).check().is_none());
     }
 
     #[test]
@@ -807,7 +807,12 @@ mod tests {
         format!("{}\n", STANDARD.encode(test_key().sign(text.as_bytes()).to_bytes()))
     }
 
+    /// The signed list as the release script writes it: the version line, then the sums.
     fn installer(tar: PathBuf, sums_text: String, root: PathBuf) -> Installer {
+        signed(tar, format!("version: 9.9.9\n{sums_text}"), root)
+    }
+
+    fn signed(tar: PathBuf, sums_text: String, root: PathBuf) -> Installer {
         let sig = signature(&sums_text);
         Installer {
             key: test_key().verifying_key().to_bytes(),
@@ -822,6 +827,7 @@ mod tests {
             }),
             run: Box::new(|exe, args| std::process::Command::new(exe).args(args).status().map(|s| s.success()).unwrap_or(false)),
             temp_root: root,
+            app_version: "1.0.0".into(),
         }
     }
 
@@ -923,7 +929,7 @@ mod tests {
         u.asset_url = None;
         assert!(matches!(installer(tar.clone(), good.clone(), d.clone()).install(&u, &target), Outcome::OpenPage(..)));
         // a download that fails
-        let failing = Installer { download: Box::new(|_, _| false), run: Box::new(|_, _| true), temp_root: d.clone(), key: [0; 32] };
+        let failing = Installer { download: Box::new(|_, _| false), run: Box::new(|_, _| true), temp_root: d.clone(), key: [0; 32], app_version: "1.0.0".into() };
         refused(&failing, &target, "download failed");
         // a folder that cannot be written
         assert!(Installer::cannot_replace(&PathBuf::from("/proc/anathema-installer")).is_some());
@@ -952,22 +958,58 @@ mod tests {
         let mut i = installer(tar.clone(), good.clone(), d.clone());
         i.key = SigningKey::from_bytes(&[9; 32]).verifying_key().to_bytes();
         unsigned(&i, &update());
+        let good_file = format!("version: 9.9.9\n{good}");
         // the list changed after it was signed, and a signature that is not one
         for bad in [signature("something else"), "not base64".to_string(), String::new()] {
             let mut i = installer(tar.clone(), good.clone(), d.clone());
-            let text = good.clone();
+            let text = good_file.clone();
             i.download = Box::new(move |url, dest| std::fs::write(dest, if url.ends_with("/g") { &bad } else { &text }).is_ok());
             unsigned(&i, &update());
         }
         // the list edited after it was signed, with its real signature still beside it
         let mut i = installer(tar.clone(), good.clone(), d.clone());
-        let (sig, edited) = (signature(&good), format!("{good}0000  extra.tar.gz\n"));
+        let (sig, edited) = (signature(&good_file), format!("{good_file}0000  extra.tar.gz\n"));
         i.download = Box::new(move |url, dest| std::fs::write(dest, if url.ends_with("/g") { &sig } else { &edited }).is_ok());
         unsigned(&i, &update());
         // and the good one, so the refusals above are about the signature
         assert_eq!(installer(tar, good.clone(), d.clone()).install(&update(), &target), Outcome::Relaunch(target.clone()));
         assert!(signed_by(good.as_bytes(), signature(&good).as_bytes(), &test_key().verifying_key().to_bytes()));
         assert!(VerifyingKey::from_bytes(&project_key()).is_ok() && project_key() != [0; 32]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_signed_version_must_be_there_newer_and_the_offered_one() {
+        let d = tmp("version");
+        let target = d.join("anathema-installer");
+        std::fs::write(&target, b"OLD").unwrap();
+        let (tar, sum) = archive(&d, "a.tar.gz", "anathema-installer", true);
+        let line = format!("{sum}  Anathema-linux-9.9.9.tar.gz\n");
+        let refused = |sums: String, app: &str| {
+            let mut i = signed(tar.clone(), sums.clone(), d.clone());
+            i.app_version = app.into();
+            assert_eq!(i.install(&update(), &target), Outcome::Unsigned, "{sums:?} on {app}");
+            assert_eq!(std::fs::read(&target).unwrap(), b"OLD");
+        };
+        // no version line, or not on line 1
+        refused(line.clone(), "1.0.0");
+        refused(format!("{line}version: 9.9.9\n"), "1.0.0");
+        for bad in ["version: 9.9.9-test\n", "version: 9.9\n", "version: v9.9.9\n", "version:9.9.9\n", "Version: 9.9.9\n", "version:  9.9.9\n", "version: 9.9.9 \n", "version: 9.9.9\r\n", "version: \n"] {
+            refused(format!("{bad}{line}"), "1.0.0");
+        }
+        refused("version: 9.9.9".into(), "1.0.0");
+        // not newer than the running program
+        refused(format!("version: 9.9.9\n{line}"), "9.9.9");
+        refused(format!("version: 9.9.9\n{line}"), "10.0.0");
+        refused(format!("version: 9.9.9\n{line}"), UNKNOWN);
+        // newer, but not the release that was offered
+        refused(format!("version: 9.9.8\n{line}"), "1.0.0");
+        refused(format!("version: 10.0.0\n{line}"), "1.0.0");
+        // the version line is not a checksum line
+        let good = format!("version: 9.9.9\n{line}");
+        assert_eq!(parse_sums(&good), parse_sums(&line));
+        assert_eq!(sums_version(good.as_bytes()), Some(SemVer(9, 9, 9)));
+        assert_eq!(signed(tar, good, d.clone()).install(&update(), &target), Outcome::Relaunch(target.clone()));
         let _ = std::fs::remove_dir_all(&d);
     }
 

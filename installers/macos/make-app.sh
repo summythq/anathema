@@ -51,7 +51,10 @@ if [ -e "$STAGE/anathema-core" ]; then
   "$STAGE/anathema-core" licenses > "$NOTICES" || { echo "the staged core cannot print its licenses (too old?)" >&2; exit 1; }
   # The command line ends every run with a "done" event, which is not part of the notices.
   sed -i '' '/^{"event":"done"}$/d' "$NOTICES"
-  grep -qF "Copyright (c) 2015-2016, Apple Inc." "$NOTICES" || { echo "the licenses lack the LZVN notice" >&2; exit 1; }
+  # Only a core that has the LZVN port owes its notice.
+  if [ -e ../../crates/anathema-media/src/lzvn_enc.rs ]; then
+    grep -qF "Copyright (c) 2015-2016, Apple Inc." "$NOTICES" || { echo "the licenses lack the LZVN notice" >&2; exit 1; }
+  fi
 else
   # No core, so no core licenses: the repo's own notices stand in. Such an app cannot build anything.
   cp ../../THIRD_PARTY.md "$NOTICES"
