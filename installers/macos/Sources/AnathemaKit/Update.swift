@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// major.minor.patch, nothing else: no pre-release parts.
@@ -106,10 +107,24 @@ public struct AvailableUpdate: Codable, Equatable, Sendable {
     public var notes: String?
     /// Every file of the release, for signed system updates (manifest.json and the files it names).
     public var assets: [ReleaseAsset]?
-    public init(version: String, page: URL, assetName: String, assetURL: URL?, sumsURL: URL?, notes: String? = nil,
+    public var sigURL: URL?
+    public init(version: String, page: URL, assetName: String, assetURL: URL?, sumsURL: URL?, sigURL: URL? = nil, notes: String? = nil,
                 assets: [ReleaseAsset]? = nil) {
         self.version = version; self.page = page; self.assetName = assetName
-        self.assetURL = assetURL; self.sumsURL = sumsURL; self.notes = notes; self.assets = assets
+        self.assetURL = assetURL; self.sumsURL = sumsURL; self.sigURL = sigURL; self.notes = notes; self.assets = assets
+    }
+}
+
+/// SHA256SUMS comes from the same release as the download, so only the project's signature on it says who made it.
+public enum InstallerSignature {
+    /// The project's Ed25519 public key: the one system updates are signed with.
+    public static var projectKey: Data { SystemUpdate.projectKey }
+
+    /// `signatureText` is base64 of the raw 64 byte signature over exactly `sums`.
+    public static func isValid(sums: Data, signatureText: String, key: Data) -> Bool {
+        guard let sig = Data(base64Encoded: signatureText.trimmingCharacters(in: .whitespacesAndNewlines)), sig.count == 64,
+              let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: key) else { return false }
+        return pub.isValidSignature(sig, for: sums)
     }
 }
 
@@ -138,6 +153,7 @@ public enum UpdateLogic {
     public static let platform = "macos"
     public static let manifestName = "installer-manifest.json"
     public static let sumsName = "SHA256SUMS"
+    public static let sigName = "SHA256SUMS.sig"
 
     /// The newest release that is not a draft or a prerelease and has an `installer-vX.Y.Z` tag. Other tags are ignored.
     public static func newest(_ releases: [Release], prefix: String = "installer-v") -> (release: Release, version: SemVer)? {
@@ -305,7 +321,7 @@ public struct UpdateChecker: Sendable {
         let name = flavor.assetName(version: tag.string)
         func link(_ n: String) -> URL? { release.assets.first { $0.name == n }.flatMap { trusted($0.url) } }
         let update = AvailableUpdate(version: tag.string, page: page, assetName: name, assetURL: link(name),
-                                     sumsURL: link(UpdateLogic.sumsName),
+                                     sumsURL: link(UpdateLogic.sumsName), sigURL: link(UpdateLogic.sigName),
                                      notes: manifest?.notes ?? (release.body.isEmpty ? nil : release.body),
                                      assets: release.assets.filter { trusted($0.url) != nil })
         store(update)
@@ -345,8 +361,10 @@ public enum UpdateGate {
     public static func canStart(busy: Bool, working: Bool) -> Bool { !busy && !working }
 }
 
-public enum UpdateState: Equatable {
+public enum UpdateState: Equatable, Sendable {
     case idle, working
     /// The update could not be done here, so the release page was opened in the browser.
     case openedPage
+    /// The release has no good signature: nothing was installed, and the page is offered.
+    case unsigned
 }

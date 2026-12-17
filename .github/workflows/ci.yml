@@ -49,6 +49,23 @@ jobs:
         working-directory: apps/companion
         run: swift test
 
+  installer-linux:
+    name: Linux installer (GTK4)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - name: GTK4 development packages
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev pkg-config
+      # a workspace of its own: the workspace jobs never build it
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: installers/linux
+      - run: cargo test --locked --manifest-path installers/linux/Cargo.toml
+      - run: cargo build --locked --manifest-path installers/linux/Cargo.toml
+
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
     name: m27aot (${{ matrix.features }})

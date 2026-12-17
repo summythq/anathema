@@ -24,7 +24,7 @@ public enum MockData {
             .init(item: "secure-boot", name: "Secure Boot off", status: .supported, detail: ""),
             .init(item: "usb", name: "Intel xHCI [8086:8c31]", status: .partial, detail: "xHCI works; at most 15 ports"),
             .init(item: "network", name: "Intel I217-LM [8086:153a]", status: .unsupported, detail: "no driver for this Ethernet controller yet"),
-            .init(item: "gpu", name: "Intel HD Graphics 4600 [8086:0412]", status: .partial, detail: "framebuffer only, the desktop is drawn in software"),
+            .init(item: "gpu", name: "Intel HD Graphics 4600 [8086:0412]", status: .partial, detail: "Works, but graphics will be slow."),
             .init(item: "storage", name: "Intel SATA RAID [8086:2822]", status: .supported, detail: "Intel RAID mode, driven as AHCI"),
             .init(item: "audio", name: "Intel HD Audio [8086:8c20]", status: .unsupported, detail: "no HD Audio codec driver yet: no sound"),
         ]
@@ -74,6 +74,8 @@ public final class MockCore: CoreBackend {
 
     public func freeBytes(atOrAbove path: String) -> Int64? { 120_000_000_000 }
     public func doneEspExists(out: String) -> Bool { false }
+    /// The same size the mock write reports.
+    public func installerBytes(out: String) -> Int? { 30_279_000_000 }
 
     public func start(_ command: CoreCommand, password: String?) -> CoreRun {
         let scenario = self.scenario, speed = self.speed
@@ -166,7 +168,7 @@ struct MockScript {
         await step("download", "Downloading macOS 27.3 from Apple")
         guard await progress(total: size, unit: "bytes", seconds: 4) else { return 143 }
         await step("checksum", "Checking the download")
-        emit(.fetched(path: "/mock/cache/InstallAssistant.pkg", build: "26C5056a"))
+        emit(.fetched(path: "/mock/cache/InstallAssistant.pkg", build: "26C62"))
         return 0
     }
 

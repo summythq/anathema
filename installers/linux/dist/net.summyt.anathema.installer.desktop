@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Anathema USB Installer
+GenericName=macOS installer USB maker
+Comment=Check this PC, download macOS 27 from Apple and build a USB drive to start up from
+Exec=anathema-installer
+Icon=net.summyt.anathema.installer
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true
+StartupWMClass=net.summyt.anathema.installer
+Keywords=macOS;Anathema;USB;installer;
