@@ -1,12 +1,10 @@
 # Anathema.app, the companion app
 
-Every Anathema install of macOS 27 has `/Applications/Anathema.app` on it. It is the one place to see what this PC is running, to get updates, and to tell us about a problem. It is built like an OEM companion app from a PC maker, with none of the clutter: no bundled offers, no analytics, no tracking, no background services that phone home.
-
-The app is required, because Anathema ships every update itself and Apple Software Update is never used. Everything else in it is opt-in.
+Images built with the companion overlay include `/Applications/Anathema.app`. It shows hardware and build details, prepares reports and checks for signed system updates. If the app is missing, check [how the image was assembled](#how-it-gets-into-the-image).
 
 ## Native only
 
-The companion is fully native: 100% Swift, SwiftUI plus AppKit where needed. No WKWebView or embedded HTML for any screen, no Rust or C bridge, and no shelling out to a command line tool for its core features (no `ioreg`, `sysctl`, `codesign`, `ditto`, `shasum` or `open` run as a process). It reads hardware with IOKit and `sysctlbyname`, talks to the network with URLSession, hashes with CryptoKit, checks signatures with the Security framework, opens links with SwiftUI's `openURL` action, and reveals files with `NSWorkspace.activateFileViewerSelecting`. A test scans the app's sources for the forbidden patterns so the rule stays true.
+The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sysctlbyname` and checks downloads with CryptoKit. The privileged helper is a separate Rust executable in the bundle.
 
 ## What it is not
 
@@ -27,36 +25,17 @@ There is no settings sprawl. The only setting is the update check switch.
 
 ## Updates
 
-### Principles
+### Release files
 
-- One source: GitHub Releases of `summythq/anathema`, the same release, `SHA256SUMS` and signature model as the installer (`apps/shared/CONTRACT.md`, "Installer updates"). The companion uses tags `system-vX.Y.Z`, so installer and system updates version independently.
-- The release carries one bundle: `Anathema-system-<ver>.zip` with `manifest.json` (versions of loader, drivers, core files, assets) and `SHA256SUMS`. Every file inside is ours. The companion app is built for arm64 and translated to x86_64 by m27aot before it goes into the bundle (see "How it gets into the image"). Apple code is never in it.
-- Nothing is installed without a click. "Install update" is real: the app downloads the release's `manifest.json` and `manifest.json.sig`, checks the Ed25519 signature against the project key embedded in the app, downloads each file named in the manifest into `~/Library/Caches/Anathema/updates/<version>/`, checks every size and sha256, and only then asks the root helper to install.
-- Testing: the user default `UpdateFeedURL` (the app's own defaults domain) replaces the GitHub releases URL with any http or https address serving the same JSON, and the app allows local network http. Trust comes from the signature, not the transport.
+[System release tooling](../tools/release/system-update.sh) produces a manifest, its Ed25519 signature and the individual payload files for a `system-vX.Y.Z` release. The [companion](../apps/companion/README.md) verifies the manifest and checks each download's size and SHA-256 before submitting an installation request.
 
-### What gets replaced where
+The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EFI system partition (ESP). The allowed targets are `EFI/BOOT/BOOTX64.EFI` and individual files under `anathema/`. Updating an app or other files on the APFS system volume is outside that scope. Keep Apple binaries out of release assets.
 
-| Part | Lives in | How it changes |
-| --- | --- | --- |
-| Loader (`BOOTX64.EFI`) | ESP, `EFI/BOOT/` | file replaced after staging |
-| Kernel and kext collection (`xkernel`, `xkc.bin`) | ESP, `anathema/` | rebuilt on the Mac from the new driver set and the user's own macOS 27.3 Kernel Debug Kit, then replaced. The collection contains Apple code, so we ship the drivers and the linker, never the collection |
-| Boot arguments (`xargs.txt`) | ESP, `anathema/` | rewritten, keeping the volume uuid |
-| Companion app and core files | `/Applications/Anathema.app` | replaced like the installer's self update (translated the same way as at install, see "How it gets into the image") |
-| macOS system files | the APFS volume | only changed by an Anathema release, never by Apple |
+### Staging and confirmation
 
-### Staging and the root part
-
-The ESP and the collection need root and a reboot. The design:
-
-1. The app (as the user) downloads the bundle to a private folder, verifies sha256 against `SHA256SUMS` and the code signature, and unpacks to `~/Library/Application Support/Anathema/staged/<ver>/`.
-2. "Update now" asks for confirmation in plain words: what changes, that the Mac will restart, that the previous version is kept.
-3. A small privileged helper (the Rust `anathema-update-helper`) does the root work. It is a launchd daemon inside the app bundle (`Contents/Library/LaunchDaemons/net.summyt.anathema.updater.plist`, binary `Contents/MacOS/anathema-update-helper`), registered through `SMAppService` only when the first update is installed, and approved by the user in the system's Login Items settings. An image may preinstall `/Library/LaunchDaemons/net.summyt.anathema.updater.plist`, and then the app skips registration. There is no XPC: launchd `QueueDirectories` starts the helper when the app drops a request file into `/Library/Anathema/Updates/requests/` (`{"action":"apply","staged":"<dir>"}` or `{"action":"rollback"}`, written under a dot name and renamed), and the helper reports through `/Library/Anathema/Updates/status.json`, which the app polls every half second (a status older than the request is ignored, and it gives up after 10 minutes). The helper re-verifies everything itself and never trusts the app. It does:
-   - mounts the ESP with the DiskArbitration framework (not `diskutil`) and checks free space,
-   - links the new collection (see the open question below about how),
-   - writes the new files to `anathema.next/` on the ESP and verifies them by hash with CryptoKit,
-   - swaps with renames: `anathema/` becomes `anathema.prev/`, `anathema.next/` becomes `anathema/`, and the loader likewise (`BOOTX64.EFI` keeps a `BOOTX64.EFI.prev`),
-   - writes a `pending` marker with the new version and asks for a restart.
-4. After the restart the helper (launchd `RunAtLoad`) sees `anathema/update-pending` from an earlier boot, confirms it and removes the marker. The `.prev` files stay until the next update.
+1. The app submits an apply or rollback request to `/Library/Anathema/Updates/requests/`. Step 45 packages the launch daemon for the privileged helper.
+2. The [Rust updater](../crates/anathema-update/src/updater.rs) rechecks the signed input and writes the ESP through the FAT filesystem library on the raw partition. The app reads progress from `/Library/Anathema/Updates/status.json`.
+3. The helper records the pending update. On a later boot it confirms the new version and removes the pending marker. [Integration tests](../crates/anathema-update/tests/loader_fallback.rs) cover the interaction with the loader.
 
 ### Rollback
 
@@ -88,35 +67,11 @@ The companion is a real macOS 27 app: Swift 6, arm64, deployment target 27.0, li
 
 It is ours end to end: our Swift code, fonts under the OFL, no Apple binaries. Apple's frameworks (SwiftUI, AppKit, IOKit, CryptoKit, the Swift runtime) are linked dynamically from the image like in any app. The finished `Anathema.app` ships in the release bundle, never in git.
 
-### What core's root step needs to do
+### Packaging on the Linux host
 
-Today `root::aot` (crates/anathema-core/src/root.rs) only queues paths that exist in Apple's tree: `all.get(rel).filter(|e| e.kind == 'f')` skips anything else without a word. `Applications/Anathema.app/Contents/MacOS/Anathema` is now listed in `aot_targets.txt` (which is also core's "minimal" set: `aot_list("minimal")` is exactly that file, `--aot all` only adds the stand-ins), but the app is not in Apple's tree, so core must be given it. This is a request for the core owner, no core code was changed:
+1. Build the arm64 app **with** its update helper using [the app build instructions](../apps/companion/README.md). A UI-only build lacks the second executable.
+2. After portable step 40, point `COMPANION_APP` at the bundle or put it at `$WORK/companion/Anathema.app`. Run [`45-companion.sh`](../tools/m27/r273/pipeline/45-companion.sh) explicitly. The default [run list](../tools/m27/r273/pipeline/run.sh) skips this step.
+3. Step 45 translates both executables, checks imports against the x86 cache and writes `$DEBDIR/$NAME.companion.tar`. The archive contains the app, install metadata, request and log directories and the updater's launch daemon.
+4. [Step 81](../tools/m27/r273/pipeline/81-install-host.sh) unpacks the archive if present. A missing app makes step 45 warn and remove the old overlay. A present app missing its helper stops that step.
 
-1. **An extra input root.** Core takes an input directory of our own files laid out like a root (`<dir>/Applications/Anathema.app/...`), taken from the release bundle: `--extra-root DIR` on the root step, or the app unpacked into `ctx.out/inputs/ours/`. It is merged by `layers()` as the last layer, so `all.get("Applications/Anathema.app/Contents/MacOS/Anathema")` is a file with `src` pointing into it. Both `aot()` (the queue) and the tree build below it then see the app with no special case.
-2. **Translate the executable.** Same call as every other target (`one()` in root.rs): `m27aot <src> -o <tmp> --work <dir> --jobs N --portable --rt-objs <rt>`, with `--entitlements` only when `m27aot --dump-ents` prints something. The app has no entitlements, so none are passed. The output is `Applications_Anathema.app_Contents_MacOS_Anathema.x86` in the aot folder and a line in `list.tsv`. It goes through `importcheck::run` with the others: its path is in `aot_paths`, so imports the shipped x86 cache lacks get weakened.
-3. **Other Mach-O files.** There are none today: the app's code is one executable, the Swift packages are linked in statically, and the two resource bundles (`Anathema_AnathemaKit.bundle`, `Anathema_AnathemaUI.bundle`) hold only JSON and fonts. Core should still test the head of every file in the bundle with `slice_of` and fail the step with the file name if an unlisted arm64 Mach-O turns up (a framework or helper added later), instead of shipping an arm64 file the PC cannot run.
-4. **Install.** The translated file replaces `Contents/MacOS/Anathema`. Everything else is copied as is: `Info.plist`, `PkgInfo`, `Resources/` (`bundle.json`, the two resource bundles, the fonts they hold). Owner root:wheel (uid 0, gid 0), directories 0755, `Contents/MacOS/Anathema` 0755, other files 0644, recorded in the manifest like the rest of the root. Destination `/Applications/Anathema.app` on the system's data side, as the table above says.
-5. **The signature seal.** The bundle's ad hoc `Contents/_CodeSignature/CodeResources` hashes the arm64 executable, so it is wrong once the file is replaced. m27aot signs the translated executable ad hoc itself. Drop `Contents/_CodeSignature` from the installed copy so no stale seal exists. Not verified on a booted PC yet: check that the app launches from Finder with the seal gone.
-6. **Failure policy.** Everything in `aot_targets.txt` counts as required: if m27aot fails on one, `aot()` bails the whole root step ("which the desktop needs"). The desktop does not need the companion, so core should treat this one path as optional: warn, leave the app out and carry on. That needs a second, optional list or a prefix rule. Until then, a failure on it stops the build.
-7. **The Mac-side script.** `40-aot.sh` takes every line of the list from `/$rel` on the build Mac and dies with "missing on this Mac" when it is not there, so `Applications/Anathema.app/Contents/MacOS/Anathema` will stop it unless the app is installed at `/Applications/Anathema.app` on that Mac. `40-aot-portable.sh` and `build_root.py` read the same list. Whoever owns those scripts decides: skip paths that do not exist, or read a second list.
-
-A trial run on the M1 (macOS 27.3, m27aot built from this repo at the commit of `tools/m27/aot`, runtime objects from `m27aot --build-rt`, the flags above) translated the built app in under five seconds with no warnings: 1,049 imports, `importcheck` against the 26C5056a x86 cache reported 0 missing dylibs and 0 missing symbols. The translated binary was not run: there is no 27 ABI runtime on the M1 to run an x86_64 27.3 binary.
-
-## v0 scope (apps/companion)
-
-Dashboard, Report (prefilled issues and the attach-logs preview), Links, and an update check. A `--mock` flag replays canned data so every screen can be shot.
-
-The app side of signed updates is done (download, signature and hash checks, helper registration, progress, restart, undo, real install facts on the dashboard). The helper itself and the release tooling are separate work.
-
-## Later
-
-- Update now (the staging helper above), once the loader fallback exists.
-- A first run page that explains the app in three sentences.
-- Localisation.
-
-## Open questions
-
-- Who signs release bundles. A project key held offline would make the signature check a real gate and not just a validity check.
-- Whether the KDK can be cached from install time so updates do not download it again.
-- The loader fallback to `anathema.prev/` and its boot counter need an owner.
-- How the root helper links the kernel collection. Today that is the Rust `anathema-kc` / core `kernel` step, and "no shelling out to a command line tool" conflicts with the helper running the bundled core. Options: a Swift port of the linker step, or an explicit, documented exception where only the root helper runs the signed bundled core for that one step, never the UI. Not decided: this is for the coordinator.
+See the [Linux build guide](m27-linux.md) for the full sequence.

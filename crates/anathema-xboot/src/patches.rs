@@ -536,6 +536,35 @@ pub const CSR_INTERNAL_PATCHES: &[Patch] = &[Patch {
     why: "csrctl: programs are also told allow-apple-internal",
 }];
 
+// applied only under a hypervisor (CPUID.1:ECX bit 31, the same test that adds slto_us). xnu's x86 spin limit for
+// lck_rw, lck_mtx interlocks, hw_lock_t/hw_lock_bit_t, hw_lck_ptr and hw_wait_while_equals is the __DATA global
+// `uint64_t _Atomic lock_panic_timeout = 0xf000000` TSC ticks (osfmk/i386/locks_i386.c): about 70 ms at 3.6 GHz.
+// ml_init_lock_timeout (osfmk/i386/machine_routines.c) shifts it left by vti (default 6) only when it sees the
+// hypervisor bit, which xmark's cpuid cave hides, and no x86 boot-arg sets it (slto_us does not). So a vcpu the host
+// holds up past 70 ms while it owns a kernel lock panics another vcpu ("RWLock ... timeout after 251658240 ticks",
+// "wait_while_equals32 timeout"). The patch writes the value the kernel would pick itself in a VM: 0xf000000 << 6.
+pub const LOCK_PANIC_TIMEOUT_PA: u64 = 0xe7_8de8;
+pub const LOCK_PANIC_TIMEOUT: u64 = 0xf00_0000;
+pub const VM_TIMEOUT_SHIFT: u32 = 6;
+const LOCK_PANIC_TIMEOUT_BYTES: [u8; 8] = LOCK_PANIC_TIMEOUT.to_le_bytes();
+const LOCK_PANIC_TIMEOUT_VM_BYTES: [u8; 8] = (LOCK_PANIC_TIMEOUT << VM_TIMEOUT_SHIFT).to_le_bytes();
+pub const VM_LOCK_PANIC_PATCHES: &[Patch] = &[Patch {
+    va: KBASE + LOCK_PANIC_TIMEOUT_PA,
+    expect: &LOCK_PANIC_TIMEOUT_BYTES,
+    replace: &LOCK_PANIC_TIMEOUT_VM_BYTES,
+    why: "lock_panic_timeout: 0xf000000 << 6 tsc ticks under a hypervisor, the kernel's own vm value (xmark hides the hypervisor bit)",
+}];
+
+/// The patches only a VM gets: `hypervisor` is CPUID.1:ECX bit 31, as the loader reads it before xmark hides it.
+/// Real hardware gets none of them.
+pub fn vm_patches(hypervisor: bool) -> &'static [Patch] {
+    if hypervisor {
+        VM_LOCK_PANIC_PATCHES
+    } else {
+        &[]
+    }
+}
+
 // \anathema\xpat-wc: the "fix PAT" value above is Linux's PAT layout (PA1/PA5 WC, PA6 UC-), but xnu's pat_init sets
 // PA6 to WC and its pmap maps VM_WIMG_WCOMB pages (PAT+PCD) through entry 6, so with it every write-combined mapping,
 // the framebuffer first of all, is uncached. Byte 10 of both replacements is PA6 (edx imm32 byte 2).

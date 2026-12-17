@@ -40,7 +40,10 @@ SANDBOX = '/usr/lib/system/libsystem_sandbox.dylib'
 XPC = '/usr/lib/system/libxpc.dylib'
 DISPATCH = '/usr/lib/system/libdispatch.dylib'
 OBJC = '/usr/lib/libobjc.A.dylib'
+SPD = '/System/Library/PrivateFrameworks/SpotlightDaemon.framework/Versions/A/SpotlightDaemon'
 DISPLAY_STATE = '__ZL32get_current_display_system_statev'
+EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/ExtensionFoundation'
+PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
 ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
@@ -59,6 +62,25 @@ PATCHES = [
     (TCC, '_TCCAccessLaunchDisclosurePromptIfNeeded', 0x0, '554889e5', 'c34889e5', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
     (XPC, '__xpc_objc_main', 0xe0, '85c07510', '85c0eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
     (SL, '__XSecureCursorPositionTakeAssertion', 0x5e, '84c0742e', '84c0eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
+    # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
+    (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
+     '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
+    # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
+    # sandbox or container: error 22": every app extension died at launch. SECURITY: this accepts a missing container
+    # only when the extension's own executable (proc_pidpath) is under /System, and not under /System/V(olumes).
+    # /System is root-writable on Anathema: the point is that only root can add an extension that skips the check.
+    # Every other extension is refused as before. Replaces the refusal's log-and-zero block with:
+    #   flag = proc_pidpath(...) != 0 && !strncmp(path, "/System/", 8) && path[8] != 'V'
+    # A failed proc_pidpath refuses (the buffer is not read). cdq + mov dh,4 is edx = 0x400, in the room there is.
+    # The call targets are relative and belong to 26C62's cache (main() checks its UUID and the old bytes).
+    (EXF, '-[EXPKService checkEnvironment:]', 0x5e,
+     'bf04000000e8a5fe10004889c7e80dfe10004989c64889c7be10000000e84bfe100084c00f85670100004c89f7ff15125f0b3031dbeb13',
+     'e880a969f399b604974c89f6e81ebc69f391e31748b82f53797374656d2f4939060f94c341807e0856750231dbeb1b9090909090909090',
+     'fix273pk ExtensionFoundation /System extension without a sandbox container accepted'),
+    (PKIT, '_pkIsServiceAccount', 0xbd9a,
+     'bf04000000e87ce5fdff4889c7e8c27a01004989c64889c7be10000000e8f47a010084c00f856b0100004c89f7ff15231af4274531e4eb14',
+     'e8916452eb99b604974c8db5d0fbffff4c89f6e8287752eb91e31848b82f53797374656d2f493906410f94c441807e085675034531e4eb14',
+     'fix273pk PlugInKit /System extension without a sandbox container accepted'),
 ]
 
 
