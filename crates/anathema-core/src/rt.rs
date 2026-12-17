@@ -57,6 +57,12 @@ pub fn verify(dir: &Path, dev: bool) -> Result<()> {
     }
 }
 
+/// The short hash of the commit the runtime objects in `dir` were built from, for the image's install.json: the same
+/// on every host that builds from the same assets.
+pub(crate) fn commit(dir: &Path) -> String {
+    check(dir).map(|c| c[..8].to_string()).unwrap_or_else(|_| "unknown".into())
+}
+
 /// The pinned commit when `dir` holds a verified set, otherwise what is wrong with it.
 fn check(dir: &Path) -> std::result::Result<String, String> {
     let manifest = std::fs::read_to_string(dir.join("rt.manifest")).map_err(|_| "rt.manifest is missing".to_string())?;

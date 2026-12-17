@@ -6,7 +6,7 @@ use crate::app::clear;
 use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest, DRIVERS_DIR};
 use crate::revoked::{self, Channel};
-use crate::state::write_atomic;
+use crate::state::{write_atomic, Paths};
 use crate::updater::{copy_in, exists, fe, open_fs, remove_if, sha_of_esp_file, Fs, Outcome, Updater, PENDING};
 use serde_json::json;
 use std::fs;
@@ -18,6 +18,8 @@ pub const WANTED_BUILD: &str = "anathema/wanted-build.txt";
 pub const WANTED_DIR: &str = "anathema/wanted";
 /// What goes along with the tars and a wanted build, so the installer can check them and their withdrawal again.
 pub const SIGNED: [&str; 4] = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
+const FEATURES_MAX: u64 = 64 * 1024;
+pub const NOT_ON: &str = "This kind of update is not turned on for this Mac.";
 
 /// A file to put in the drivers folder, from the root only work folder.
 struct Item {
@@ -114,6 +116,59 @@ pub fn remove_staged(root: &fatfs::Dir<Box<dyn crate::blockdev::Dev>>) -> Result
     Ok(())
 }
 
+/// True only for a `true` under `key` in a small plain file that root owns and nobody else can write.
+pub fn feature_on(paths: &Paths, owner_ok: &dyn Fn(u32) -> bool, key: &str) -> bool {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(f) = o.open(paths.features()) else { return false };
+    let Ok(md) = f.metadata() else { return false };
+    if !md.is_file() || md.len() >= FEATURES_MAX {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !owner_ok(md.uid()) || md.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = owner_ok;
+    let mut buf = Vec::new();
+    if f.take(FEATURES_MAX).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&buf).is_ok_and(|v| v[key] == true)
+}
+
+/// The high-water mark, `None` before the first drivers.
+pub fn drivers_mark(paths: &Paths) -> Result<Option<String>, String> {
+    match fs::read_to_string(paths.drivers_highwater()) {
+        Ok(v) => Ok(Some(v.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("The record of the newest drivers could not be read: {e}.")),
+    }
+}
+
+/// On disk before it returns, folder entry included.
+pub fn set_drivers_mark(paths: &Paths, version: Option<&str>) -> Result<(), String> {
+    let p = paths.drivers_highwater();
+    match version {
+        Some(v) => write_atomic(&p, format!("{v}\n").as_bytes(), 0o600),
+        None => clear(&p),
+    }
+    .map_err(|e| format!("The newest drivers version could not be recorded: {e}."))?;
+    if let Some(dir) = p.parent().and_then(|d| fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 impl Updater<'_> {
     /// Status and log around one job, like `apply`.
     fn job(&self, action: &'static str, job: impl FnOnce(&mut String) -> Result<String, String>) -> Outcome {
@@ -168,6 +223,9 @@ impl Updater<'_> {
     }
 
     fn stage_drivers_inner(&self, staged: &Path, version: &mut String) -> Result<String, String> {
+        if !feature_on(&self.paths, self.features_owner_ok, "EnableDriverUpdates") {
+            return Err(NOT_ON.into());
+        }
         let (m, incoming) = self.signed_manifest(staged)?;
         *version = m.version.clone();
         if m.kind.as_deref() != Some("drivers") {
@@ -176,6 +234,11 @@ impl Updater<'_> {
         let installed = self.staged_drivers_version()?;
         if let Some(v) = &installed {
             manifest::check_applies(&m, v)?;
+        }
+        if let Some(v) = drivers_mark(&self.paths)? {
+            if !manifest::is_newer(&m.version, &v)? {
+                return Err(format!("Version {} is not newer than {v}, which was added before. Only a newer set can be added.", m.version));
+            }
         }
         self.check_revoked(staged, &incoming, Channel::Drivers, &m.version)?;
         let result = self.copy_drivers(&m, staged, &incoming).and_then(|items| self.put_drivers(&m, &incoming, &items, installed.as_deref()));
@@ -246,6 +309,9 @@ impl Updater<'_> {
             let bytes = read_if(&fs.root_dir(), &p)?;
             before.push((p, bytes));
         }
+        // raised before the first write, so drivers can never be on the partition without it
+        let old_mark = drivers_mark(&self.paths)?;
+        set_drivers_mark(&self.paths, Some(&m.version))?;
         let r = self.write_drivers(&fs, m, wd, items, &stale, installed);
         let r = match r {
             Ok(()) => fs.unmount().map_err(fe),
@@ -275,6 +341,12 @@ impl Updater<'_> {
                 Some(b) => write_atomic(&self.paths.drivers_applied(), &b, 0o600),
                 None => clear(&self.paths.drivers_applied()),
             };
+            // nothing of the new set is left, so the same version can be tried again
+            if restored.is_ok() {
+                if let Err(e) = set_drivers_mark(&self.paths, old_mark.as_deref()) {
+                    self.log(&e);
+                }
+            }
             return Err(match restored {
                 Ok(()) => "Could not write the drivers to the boot partition. Nothing was changed.".to_string(),
                 Err(re) => {
@@ -340,6 +412,9 @@ impl Updater<'_> {
     }
 
     fn want_build_inner(&self, staged: &Path, version: &mut String) -> Result<String, String> {
+        if !feature_on(&self.paths, self.features_owner_ok, "EnableMacOSBuildUpdates") {
+            return Err(NOT_ON.into());
+        }
         let (m, incoming) = self.signed_manifest(staged)?;
         *version = m.version.clone();
         let Some(mac) = m.macos.as_ref().filter(|_| m.kind.is_none()) else {

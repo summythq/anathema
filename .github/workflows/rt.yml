@@ -5,7 +5,7 @@ name: runtime objects
 on:
   push:
     branches: [main]
-    paths: ["tools/m27/aot/**", "tools/m27/rt-manifest.sh"]
+    paths: ["tools/m27/aot/**", "tools/m27/rt-manifest.sh", "tools/m27/r273/usb/app/**"]
   workflow_dispatch:
 
 env:
@@ -23,4 +23,37 @@ jobs:
         with:
           name: m27aot-rt-${{ github.sha }}
           path: ${{ runner.temp }}/rt
+          if-no-files-found: error
+      # the other asset only macOS can build: goes into assets/ next to rt/
+      - name: Test the startup partition check
+        run: tools/m27/r273/usb/test-esp-check.sh
+      - name: Build the on-stick disk installer
+        run: tools/m27/r273/usb/app/build.sh "$RUNNER_TEMP/app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m27installer-app-${{ github.sha }}
+          path: ${{ runner.temp }}/app
+          if-no-files-found: error
+
+  # the companion app lives on main: built there at a pinned commit, with its own make-app.sh (needs Xcode 27)
+  companion:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1e02907fdd6e672cc95b961cf23a7a82dbb074aa
+          path: companion
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Anathema.app and its update helper
+        run: |
+          cd companion
+          cargo build --locked --release --target aarch64-apple-darwin -p anathema-update
+          OUT="$RUNNER_TEMP/companion-app" HELPER_BIN="$PWD/target/aarch64-apple-darwin/release/anathema-update-helper" \
+            apps/companion/make-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anathema-app-${{ github.sha }}
+          path: ${{ runner.temp }}/companion-app
           if-no-files-found: error

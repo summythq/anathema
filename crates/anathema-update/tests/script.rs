@@ -1,5 +1,6 @@
 mod common;
 use anathema_update::manifest;
+use anathema_update::revoked::Channel;
 use common::*;
 use std::process::Command;
 
@@ -290,6 +291,28 @@ fn drivers_release_script_output_verifies() {
         assert!(!p(&format!("bad{i}/manifest.json.sig")).exists(), "{spec}");
         assert!(!p(&format!("bad{i}/Net.kext.tar")).exists(), "refused before anything is packed: {spec}");
     }
+
+    // nothing but plain files and folders: a link could reach outside the bundle, when packing or unpacking
+    let link = |name: &str, at: &str, to: &str| {
+        kext(name, "net.summyt.anathema.link");
+        let at = p("src").join(name).join(at);
+        let _ = std::fs::remove_file(&at);
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    std::fs::write(p("secret"), b"not for a release").unwrap();
+    link("File.kext", "Contents/MacOS/leak", p("secret").to_str().unwrap());
+    link("Inside.kext", "Contents/MacOS/alias", "bin");
+    link("Dir.kext", "Contents/Resources", "/etc");
+    kext("Real.kext", "net.summyt.anathema.real");
+    std::os::unix::fs::symlink(p("src/Real.kext"), p("src/Alias.kext")).unwrap();
+    kext("Fifo.kext", "net.summyt.anathema.fifo");
+    assert!(Command::new("mkfifo").arg(p("src/Fifo.kext/Contents/pipe")).status().unwrap().success());
+    for name in ["File.kext", "Inside.kext", "Dir.kext", "Alias.kext", "Fifo.kext"] {
+        let out = run("1.0.0", "links", serde_json::json!([{"kext": format!("src/{name}"), "match": ok}]));
+        assert!(!out.status.success(), "{name}");
+        assert!(!p(&format!("links/{name}.tar")).exists(), "{name}");
+        assert!(!p("links/manifest.json.sig").exists(), "{name}");
+    }
 }
 
 
@@ -334,3 +357,103 @@ fn revoke_script_output_is_a_signed_list() {
     }
     assert!(!p("bad/revoked.json").exists());
 }
+
+/// sign-revoked.sh with a throwaway key and a stand-in `gh`: the serial goes up, entries are kept, and what lands on
+/// the release is a list the updater accepts.
+#[cfg(unix)]
+#[test]
+fn sign_revoked_counts_up_and_keeps_what_was_withdrawn() {
+    use std::os::unix::fs::PermissionsExt;
+    if openssl_major().map_or(true, |m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    for d in ["tools/release", "crates/anathema-update/src", "bin"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release");
+    for f in ["sign-revoked.sh", "revoke.sh"] {
+        std::fs::copy(here.join(f), root.join("tools/release").join(f)).unwrap();
+    }
+    let openssl = |args: &[&str]| {
+        let out = Command::new("openssl").args(args).current_dir(root).output().unwrap();
+        assert!(out.status.success(), "openssl {args:?}");
+        out.stdout
+    };
+    openssl(&["genpkey", "-algorithm", "ed25519", "-out", "key.pem"]);
+    let der = openssl(&["pkey", "-in", "key.pem", "-pubout", "-outform", "DER"]);
+    use base64::Engine;
+    let public = base64::engine::general_purpose::STANDARD.encode(&der[der.len() - 32..]);
+    let key = manifest::parse_key(&public).unwrap();
+    std::fs::write(root.join("crates/anathema-update/src/lib.rs"), format!("pub const PUBLIC_KEY_B64: &str = \"{public}\";\n")).unwrap();
+    let gh = root.join("bin/gh");
+    std::fs::write(&gh, FAKE_GH).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let release = root.join("release");
+    let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        Command::new("bash")
+            .arg(root.join("tools/release/sign-revoked.sh"))
+            .args(args)
+            .env("PATH", &path)
+            .env("FAKE_RELEASE", &release)
+            .env("ANATHEMA_UPDATE_KEY", root.join("key.pem"))
+            // should the real gh ever be run instead of the stand-in, it has no login and no such repository
+            .env("GH_CONFIG_DIR", root.join("no-gh-login"))
+            .env("GH_TOKEN", "invalid")
+            .env("ANATHEMA_REPO", "invalid.invalid/none")
+            .output()
+            .unwrap()
+    };
+    let list = |out: std::process::Output| {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let bytes = std::fs::read(release.join("revoked.json")).unwrap();
+        manifest::verify_signature(&bytes, &std::fs::read(release.join("revoked.json.sig")).unwrap(), &key).unwrap();
+        let parsed = anathema_update::revoked::parse(&bytes).unwrap();
+        (parsed, String::from_utf8(bytes).unwrap())
+    };
+
+    let (first, text) = list(run(&[]));
+    assert_eq!(first.serial, 1);
+    assert_eq!(text, r#"{"format":1,"kind":"revoked","serial":1,"revoked":{"system":[],"app":[],"drivers":[]}}"#);
+    let (second, _) = list(run(&["--system", "0.2.0"]));
+    assert_eq!(second.serial, 2);
+    let (third, _) = list(run(&["--app", "1.0.0"]));
+    assert_eq!(third.serial, 3);
+    assert!(third.withdraws(Channel::System, "0.2.0") && third.withdraws(Channel::App, "1.0.0"));
+
+    // the release is gone: the record beside the key still keeps 3 from being used again
+    std::fs::remove_dir_all(&release).unwrap();
+    assert_eq!(list(run(&[])).0.serial, 4);
+
+    // a published release is live, so it wants --live
+    std::fs::write(release.join(".published"), "").unwrap();
+    assert!(!run(&[]).status.success());
+    assert_eq!(list(run(&["--live"])).0.serial, 5);
+}
+
+/// The release is the folder $FAKE_RELEASE; a .published file in it means it is no draft.
+#[cfg(unix)]
+const FAKE_GH: &str = r#"#!/usr/bin/env bash
+cmd=$2; shift 3
+dir=; files=(); patterns=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --dir) dir=$2; shift 2 ;;
+        --pattern) patterns+=("$2"); shift 2 ;;
+        --repo|--json|--jq|--title|--notes) shift 2 ;;
+        --*) shift ;;
+        *) files+=("$1"); shift ;;
+    esac
+done
+case $cmd in
+    view)
+        [ -d "$FAKE_RELEASE" ] || { echo "release not found" >&2; exit 1; }
+        if [ -e "$FAKE_RELEASE/.published" ]; then echo false; else echo true; fi ;;
+    download) mkdir -p "$dir"; for p in "${patterns[@]}"; do cp "$FAKE_RELEASE/$p" "$dir/"; done ;;
+    create|upload) mkdir -p "$FAKE_RELEASE"; cp "${files[@]}" "$FAKE_RELEASE/" ;;
+esac
+"#;

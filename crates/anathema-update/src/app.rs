@@ -74,6 +74,18 @@ pub fn admin_or_root(uid: u32) -> bool {
     uid == 0
 }
 
+/// Who may turn features on: root.
+#[cfg(target_os = "macos")]
+pub fn root_only(uid: u32) -> bool {
+    uid == 0
+}
+
+/// Development hosts only: root, or whoever runs it.
+#[cfg(not(target_os = "macos"))]
+pub fn root_only(uid: u32) -> bool {
+    admin_or_root(uid)
+}
+
 impl Runner for ProcessRunner {
     fn self_check(&self, exe: &Path, timeout: Duration) -> Result<(), String> {
         let mut child = Command::new(exe)

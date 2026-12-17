@@ -19,6 +19,47 @@ const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/an
 const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
 
+// the on-stick disk installer (the app comes with the payload), as tools/m27/r273/usb/fix-usb/pay/apply.sh installs it
+const INSTALL_SH: &str = include_str!("../../../tools/m27/r273/usb/agent/install-to-disk.sh");
+const AGENT_SH: &str = include_str!("../../../tools/m27/r273/usb/agent/m27-installer-agent.sh");
+const AGENT_PLIST: &str = include_str!("../../../tools/m27/r273/usb/agent/m27.installer.plist");
+/// The embedded installer files, for build stamps.
+pub const INSTALLER_SCRIPTS: [&str; 3] = [INSTALL_SH, AGENT_SH, AGENT_PLIST];
+
+// Anathema.app, the companion every install ships (docs/companion-app.md), as pipeline/45-companion.sh installs it.
+// The root update helper is a plain launch daemon: SMAppService needs a valid signature and the translated app has
+// none. launchd starts it whenever a request lands in the spool, and once at boot.
+const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>net.summyt.anathema.updater</string>
+  <key>ProgramArguments</key>
+  <array><string>/Library/Anathema/anathema-update-helper</string></array>
+  <key>QueueDirectories</key>
+  <array><string>/Library/Anathema/Updates/requests</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardErrorPath</key><string>/Library/Logs/Anathema/updater.err</string>
+  <key>StandardOutPath</key><string>/Library/Logs/Anathema/updater.log</string>
+</dict>
+</plist>
+"#;
+/// Names the whole system; system-vX.Y.Z releases compare to it.
+const SYSTEM_VERSION: &str = "0.1.0";
+const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
+
+/// YYYY-MM-DD (UTC) of a Unix time.
+fn utc_date(secs: i64) -> String {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{month:02}-{:02}", yoe + era * 400 + i64::from(month <= 2), doy - (153 * mp + 2) / 5 + 1)
+}
+
 const USAGE: &str = "usage: root-apply <TREE> <PAYLOAD> --manifest OUT.jsonl [--base-manifest BASE.jsonl] [--dslocal-src DIR] [--move-cache]";
 
 #[cfg(unix)]
@@ -723,6 +764,37 @@ impl Applier {
         self.t.chown(du, 0, 0);
         self.t.chmod(du, 0o644);
 
+        let app = pay.join("installer/M27Installer.app");
+        if app.is_dir() {
+            say("== on-stick disk installer");
+            let m = "/usr/local/m27";
+            self.t.mkdir_p(m)?;
+            let mut files = Vec::new();
+            files_under(&app, "", &mut files)?;
+            for r in files {
+                // not the source's mode: a Windows host has none
+                let mode = if r.starts_with("Contents/MacOS/") { 0o755 } else { 0o644 };
+                self.t.place(&format!("{m}/M27Installer.app/{r}"), mode, 0, Some(0), Content::Copy(app.join(&r)))?;
+            }
+            for (name, text) in [("install-to-disk.sh", INSTALL_SH), ("m27-installer-agent.sh", AGENT_SH)] {
+                self.t.write_bytes(&format!("{m}/{name}"), text.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
+            }
+            self.t.write_bytes("/Library/LaunchDaemons/m27.installer.plist", AGENT_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+            self.t.write_bytes(&format!("{m}/installer-mode"), b"", 0o644, 0, Some(0))?;
+            self.t.chown_r(m, 0, 0);
+            self.t.chmod(m, 0o755);
+            // the blank target disk must not raise "not readable" behind the installer; install-to-disk.sh
+            // takes this key out of the installed copy
+            self.defaults(dub, "com.apple.DiskArbitrationAgent", Value::Boolean(true))?;
+            say(&format!("installed {}/M27Installer.app and its agent", rel(m)));
+        }
+
+        let app = pay.join("companion/Anathema.app");
+        if app.is_dir() {
+            say("== companion app");
+            self.companion(&app)?;
+        }
+
         // --test-vm (test machines only): the boot marker and nocry-adbd, an UNAUTHENTICATED root shell on the VirtIO
         // console and a TCP port, as the engine's m27-vm does
         let vm = pay.join("vm");
@@ -736,6 +808,80 @@ impl Applier {
         }
 
         say("apply done");
+        Ok(())
+    }
+
+    /// The bundle (its translated programs are already in from the aot list), install.json, the updater's folders
+    /// and its launch daemon.
+    fn companion(&mut self, app: &Path) -> Result<()> {
+        let dir = "/Applications/Anathema.app";
+        let mut files = Vec::new();
+        files_under(app, "", &mut files)?;
+        for r in files {
+            self.t.place(&format!("{dir}/{r}"), 0o644, 0, Some(0), Content::Copy(app.join(&r)))?;
+        }
+        // folders made under /Applications take its group
+        self.t.chown_r(dir, 0, 0);
+
+        let build = fs::read_to_string(self.pay.join("companion/build")).context("reading companion/build")?;
+        let now = match self.fixed.now {
+            Some(t) => t as i64,
+            None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64,
+        };
+        let loader = LOADER_MANIFEST.lines().find_map(|l| l.strip_prefix("version = \"")?.split('"').next()).context("the loader's version")?;
+        let kernel = self
+            .read_dict("/System/Library/CoreServices/SystemVersion.plist")
+            .ok()
+            .and_then(|v| {
+                let d = v.as_dictionary()?;
+                let get = |k: &str| d.get(k).and_then(Value::as_string);
+                Some(format!("{} ({})", get("ProductVersion")?, get("ProductBuildVersion")?))
+            })
+            .unwrap_or_else(|| "27.3".to_string());
+        let info = format!(
+            r#"{{
+  "format": 1,
+  "system": "{SYSTEM_VERSION}",
+  "build": "{}",
+  "built": "{}",
+  "components": {{
+    "loader": "{loader}",
+    "kexts": "{SYSTEM_VERSION}",
+    "kernel": "{kernel}"
+  }},
+  "previous": null,
+  "updated": null
+}}
+"#,
+            build.trim(),
+            utc_date(now),
+        );
+
+        // Applications is root:admin 0775 on a Mac; admins drop update requests into the spool
+        for (d, gid, mode) in [
+            ("/Applications", 80, 0o775),
+            ("/Library", 0, 0o755),
+            ("/Library/LaunchDaemons", 0, 0o755),
+            ("/Library/Anathema", 0, 0o755),
+            ("/Library/Anathema/Updates", 0, 0o755),
+            ("/Library/Anathema/Updates/requests", 80, 0o1770),
+            ("/Library/Logs", 0, 0o755),
+            ("/Library/Logs/Anathema", 0, 0o755),
+        ] {
+            self.t.mkdir_p(d)?;
+            self.t.chown(d, 0, gid);
+            self.t.chmod(d, mode);
+        }
+        // launchd runs the helper from a root-only folder: any admin process can swap an app under /Applications
+        let helper = format!("{dir}/Contents/MacOS/anathema-update-helper");
+        let key = self.t.resolve(&helper, false);
+        if self.t.key_exists(&key) {
+            let bytes = self.t.read(&helper)?;
+            self.t.write_bytes("/Library/Anathema/anathema-update-helper", &bytes, 0o755, 0, Some(0))?;
+        }
+        self.t.write_bytes("/Library/Anathema/install.json", info.as_bytes(), 0o644, 0, Some(0))?;
+        self.t.write_bytes("/Library/LaunchDaemons/net.summyt.anathema.updater.plist", UPDATER_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say("installed Applications/Anathema.app, install.json and the updater daemon");
         Ok(())
     }
 
@@ -765,6 +911,13 @@ impl Applier {
 #[cfg(test)]
 mod embedded_tests {
     // these go into the volume byte for byte; a CRLF checkout on Windows changed the image (see .gitattributes)
+    #[test]
+    fn utc_dates() {
+        for (t, d) in [(0, "1970-01-01"), (951_782_400, "2000-02-29"), (1_796_594_400, "2026-12-06"), (1_798_761_599, "2026-12-31")] {
+            assert_eq!(super::utc_date(t), d);
+        }
+    }
+
     #[test]
     fn embedded_files_have_unix_line_endings() {
         for b in [super::NECP, super::NETDETECT, super::MENUBAR] {

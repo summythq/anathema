@@ -61,22 +61,50 @@ enum InstallPhase: Equatable, Sendable {
     }
 }
 
+/// The optional kinds of update an admin has turned on: the same file the root helper reads, with the same rules.
+struct FeatureFile {
+    var url = URL(fileURLWithPath: "/Library/Anathema/features.json")
+    var ownerOK: (uid_t) -> Bool = { $0 == 0 }
+
+    /// True only for a `true` under `key` in a small plain file that root owns and nobody else can write.
+    func isOn(_ key: String) -> Bool {
+        let max = 64 * 1024
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, ownerOK(st.st_uid), st.st_mode & 0o022 == 0, st.st_size < max,
+              let data = try? file.read(upToCount: max),
+              let flags = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = flags[key] as? NSNumber else { return false }
+        // a JSON true, not the number 1
+        return CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
+    }
+}
+
 /// The only setting (on by default), and which finished job has already been reported.
 struct Preferences {
     static let autoCheckKey = "checkForUpdatesAutomatically"
-    /// Off until driver updates have passed an install test.
+    /// Off until driver updates have passed an install test. Keys of the feature file, not of the preferences.
     static let driverUpdatesKey = "EnableDriverUpdates"
     static let buildUpdatesKey = "EnableMacOSBuildUpdates"
     static let wantedBuildKey = "wantedMacOSBuild"
     var defaults: UserDefaults
+    var features = FeatureFile()
 
-    var driverUpdates: Bool { defaults.bool(forKey: Self.driverUpdatesKey) }
-    var buildUpdates: Bool { defaults.bool(forKey: Self.buildUpdatesKey) }
+    var driverUpdates: Bool { features.isOn(Self.driverUpdatesKey) }
+    var buildUpdates: Bool { features.isOn(Self.buildUpdatesKey) }
 
     /// The drivers version last handed to the installer. The helper's own record is readable by root only.
     var stagedDrivers: String? {
         get { defaults.string(forKey: "stagedDriversVersion") }
         nonmutating set { defaults.set(newValue, forKey: "stagedDriversVersion") }
+    }
+
+    /// The newest drivers version ever handed to the helper. Kept when they are removed: the helper refuses it and older.
+    var driversHighWater: String? {
+        get { defaults.string(forKey: "driversHighWater") }
+        nonmutating set { defaults.set(newValue, forKey: "driversHighWater") }
     }
 
     /// The macOS build last asked of the installer. It outlives the app, so it can still be cancelled.

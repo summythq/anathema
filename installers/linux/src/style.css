@@ -1,0 +1,150 @@
+/* Anathema installer, DESIGN.md tokens. Light only: every widget is painted here, so nothing depends on the desktop
+   theme. Hard edges, no blur, and one gradient: the overflow fade. Text faces and sizes of labels are set in code (widgets.rs); this file does
+   the boxes, the states and the focus ring.
+
+   desk #D1D1D2  paper #FFFFFF  ink #111111  ink2 #3A3A3C  muted #55555A  line #BDBDBF  pale #EFEFF0
+   red #D7191F  red-dark #AB1016  on-red #FFF6F3  works #C6F04E/#141A04  no #4C070B/#FFDAD6 */
+
+window.anathema { background-color: #D1D1D2; color: #111111; }
+window.anathema selection, window.dialogwin selection { background-color: #111111; color: #FFFFFF; }
+
+/* the panel and its title bar */
+.win {
+  background-color: #FFFFFF;
+  border: 2px solid #111111;
+  box-shadow: 4px 4px 0 #111111;
+  border-radius: 0;
+}
+/* not "titlebar": the desktop theme styles that class */
+.wintitle { background-color: #FFFFFF; border-bottom: 2px solid #111111; }
+.caption { background-color: #FFFFFF; padding: 0 13px 1px 13px; }
+.footer { padding: 12px 16px 12px 20px; }
+
+/* buttons (5.1) */
+button.pbtn {
+  background-color: #FFFFFF;
+  background-image: none;
+  color: #111111;
+  border: 2px solid #111111;
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 6px 16px 8px 16px;
+  min-height: 20px;
+  min-width: 0;
+  margin: 0;
+  outline: none;
+  font-family: "Pixelify Sans", monospace;
+  font-weight: 600;
+  font-size: 17px;
+  font-variant-ligatures: none;
+  text-shadow: none;
+}
+button.pbtn:hover { background-color: #EFEFF0; }
+button.pbtn:active { background-color: #111111; color: #FFFFFF; }
+button.pbtn:disabled { color: #55555A; border-color: #BDBDBF; background-color: #EFEFF0; }
+button.pbtn.ring { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 5px #111111; }
+button.pbtn.ring:disabled { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 5px #BDBDBF; }
+button.pbtn.danger { background-color: #D7191F; color: #FFF6F3; }
+button.pbtn.danger:hover { background-color: #AB1016; color: #FFF6F3; }
+button.pbtn.danger:active { background-color: #111111; color: #FFFFFF; }
+button.pbtn.danger:disabled { background-color: #EFEFF0; color: #55555A; }
+
+/* the keyboard focus ring: 2 px red, 3 px outside the border (and outside the ring) */
+button.pbtn:focus-visible { outline: 2px solid #D7191F; outline-offset: 3px; }
+button.pbtn.ring:focus-visible { outline: 2px solid #D7191F; outline-offset: 8px; }
+checkbutton.tick:focus-visible, button.card:focus-visible { outline: 2px solid #D7191F; outline-offset: 3px; }
+label.headline:focus, label.headline:focus-visible { outline: none; }
+
+/* links (5.2) */
+button.plain-link, button.plain-link:hover, button.plain-link:active, button.plain-link:disabled {
+  border: none; border-radius: 0; box-shadow: none; background-color: transparent; background-image: none;
+  padding: 2px 4px; min-height: 0; min-width: 0;
+}
+button.plain-link:focus-visible { outline: 2px solid #D7191F; outline-offset: 1px; }
+label.linklabel { font-family: "Pixelify Sans", monospace; font-size: 15px; font-weight: 600; font-variant-ligatures: none; color: #3A3A3C; text-decoration: underline; }
+label.linktri { font-family: "Pixelify Sans", monospace; font-size: 15px; font-weight: 600; color: #3A3A3C; }
+button.plain-link:hover label.linklabel, button.plain-link:hover label.linktri { color: #111111; }
+button.plain-link:active label.linklabel, button.plain-link:active label.linktri { color: #D7191F; }
+
+/* fields (5.5) */
+entry.pfield {
+  background-color: #FFFFFF; background-image: none; color: #111111;
+  border: 2px solid #111111; border-radius: 0; box-shadow: none; outline: none;
+  padding: 8px 10px; min-height: 18px; margin: 0;
+  font-family: "Pixelify Sans", monospace; font-size: 16px; font-variant-ligatures: none;
+  caret-color: #111111;
+}
+entry.pfield text { background-color: transparent; color: #111111; }
+entry.pfield placeholder, entry.pfield text placeholder { color: #55555A; }
+entry.pfield:focus-within { outline: 2px solid #D7191F; outline-offset: 3px; }
+entry.pfield selection { background-color: #111111; color: #FFFFFF; }
+
+/* ticks (5.4): the square is drawn in code, the toolkit's own box is flattened away */
+checkbutton.tick { padding: 4px 0; border-spacing: 0; min-height: 0; background: none; box-shadow: none; }
+checkbutton.tick check { -gtk-icon-size: 0px; min-width: 0; min-height: 0; margin: 0; padding: 0; border: none; background: none; box-shadow: none; -gtk-icon-source: none; }
+
+/* notices (5.3) */
+.notice { padding-left: 12px; border-left: 4px solid #111111; }
+.notice-warn { border-left-color: #D7191F; }
+.notice-note { border-left-color: #111111; }
+
+/* verdict chips (5.6) */
+.chip { padding: 4px 9px; border-radius: 0; border: none; }
+.chip-works { background-color: #C6F04E; }
+.chip-partly { background-color: #111111; }
+.chip-no { background-color: #4C070B; }
+.chip-untested { background-color: #EFEFF0; }
+
+/* drive cards (5.11) */
+button.card, .card {
+  background-color: #FFFFFF; background-image: none; color: #111111;
+  border: 2px solid #BDBDBF; border-radius: 0; box-shadow: none; outline: none;
+  padding: 10px 14px 12px 14px; min-height: 0; margin: 0;
+}
+button.card.selected { border-color: #111111; background-color: #EFEFF0; }
+button.card:hover { background-color: #EFEFF0; }
+.card.unavailable { border-color: #BDBDBF; }
+
+/* Details (5.9) and the license box (5.14) */
+.detailbox { border: 1px solid #BDBDBF; padding: 8px; background-color: #FFFFFF; }
+.licbox { border: 1px solid #111111; background-color: #FFFFFF; }
+textview.license, textview.license text {
+  background-color: #FFFFFF; color: #3A3A3C;
+  font-family: "EB Garamond Cond", serif; font-size: 18px; line-height: 1.17;
+}
+textview.license { padding: 14px; }
+textview.license text selection { background-color: #111111; color: #FFFFFF; }
+textview.notices, textview.notices text {
+  background-color: #FFFFFF; color: #3A3A3C;
+  font-family: "Martian Mono", "Martian Mono SemiExpanded", monospace; font-size: 11px; font-variant-ligatures: none;
+}
+textview.notices { padding: 12px; }
+textview.notices text selection { background-color: #111111; color: #FFFFFF; }
+.licbox.kbfocus { outline: 2px solid #D7191F; outline-offset: 3px; }
+
+/* update banner (5.8) */
+.banner { background-color: #FFFFFF; border: 2px solid #111111; box-shadow: 4px 4px 0 #111111; padding: 4px 14px; }
+
+/* dialogs (5.13): the desk behind is dimmed by ink at 40 percent, the only translucency */
+.scrim { background-color: rgba(17, 17, 17, 0.4); }
+window.dialogwin { background-color: transparent; color: #111111; }
+.dlgouter { margin: 0 4px 4px 0; }
+.dlg { background-color: #FFFFFF; border: 2px solid #111111; box-shadow: 4px 4px 0 #111111; padding: 24px; }
+
+/* scrollbars: thin, ink coloured, light */
+scrollbar { background-color: transparent; border: none; }
+scrollbar slider { background-color: #55555A; border-radius: 0; min-width: 6px; min-height: 30px; border: none; margin: 2px; }
+scrollbar slider:hover { background-color: #111111; }
+.licbox scrollbar { background-color: #EFEFF0; }
+scrolledwindow { border: none; }
+/* more of the page is below */
+.fade { background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0), #FFFFFF); }
+
+/* context menus and popovers stay light */
+popover > contents, popover.background > contents { background-color: #FFFFFF; color: #111111; border: 1px solid #111111; border-radius: 0; box-shadow: none; }
+popover modelbutton { color: #111111; }
+popover modelbutton:hover { background-color: #EFEFF0; }
+
+/* high contrast: line becomes ink */
+.hc button.pbtn:disabled, .hc button.card, .hc .card.unavailable, .hc .detailbox { border-color: #111111; }
+.hc button.pbtn.ring:disabled { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 5px #111111; }

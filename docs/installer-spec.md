@@ -28,7 +28,7 @@ Progress events: `step` (id, title), `progress` (done, total, unit), `log` (leve
 
 Options: `--cache DIR` (KDK download), `--store DIR` (default `/Library/Anathema/Drivers`), `--esp-image FILE` (a bare FAT32 image instead of the running system's partition), `--test-vm`, `--allow-new-build`.
 
-1. Reads `anathema/drivers/` on the raw ESP: the signed manifest and list of withdrawn versions, and the kext tars. Every tar must be listed with its size and sha256 and be one of the 7 kexts the core links (`AnathemaAccel`, `AnathemaACPIPlatform`, `AnathemaAMFI`, `AnathemaUSBMap`, `AnathemaGbE`, `AnathemaHDA`, `AnathemaFB`; enough for beta1, any other name refuses the whole set). It refuses withdrawn versions (the ESP list or the fetched one), a version older than one already added (drivers versions are their own line; `min_from` is checked against the newest added one, and not at all when none was added), and a system update that waits for a restart.
+1. Reads `anathema/drivers/` on the raw ESP: the signed manifest and list of withdrawn versions, and the kext tars. Every tar must be listed with its size and sha256 and be one of the 7 kexts the core links (`AnathemaAccel`, `AnathemaACPIPlatform`, `AnathemaAMFI`, `AnathemaUSBMap`, `AnathemaGbE`, `AnathemaHDA`, `AnathemaFB`; enough for beta1, any other name refuses the whole set). It refuses withdrawn versions (the ESP list or the fetched one), a version older than one already added (drivers versions are their own line; `min_from` is checked against the newest added one, and not at all when none was added), and a system update that waits for a restart. Staged drivers also need `EnableDriverUpdates`, and a wanted build `EnableMacOSBuildUpdates`, in the root-owned `/Library/Anathema/features.json` (the [companion's switches](companion-app.md#drivers-and-new-macos-builds); code `off`); relinking from the store does not. A staged version older than `/Library/Anathema/drivers-highwater` is refused, and `update` raises that mark before it writes a newer one.
 2. Links the kernel collection: the kexts in `--assets`, replaced by those in the store (checked again, withdrawn ones dropped), replaced by the newly staged ones.
 3. Writes only `anathema/xkernel` and `anathema/xkc.bin`, keeps the old ones in `anathema/prev/`, reads them back and puts the old ones back on failure. `xargs.txt` and `EFI/` are not touched.
 4. Then saves what it linked, with the signed manifests, in the store and removes `anathema/drivers/`.
@@ -59,7 +59,9 @@ A wanted macOS build (`anathema/wanted-build.txt`) is verified and then refused;
    pick the boot device, and what to send if it fails (`report`).
 
 The install onto the PC's internal disk happens later, from the booted stick (the r273 USB installer app), not
-in these front ends.
+in these front ends. `build` puts that app on every stick, from `assets/M27Installer.app`.
+`build` also puts the companion app (`/Applications/Anathema.app`, translated from the arm64 bundle in
+`assets/Anathema.app`) and its update daemon into every system.
 
 ## Rules
 

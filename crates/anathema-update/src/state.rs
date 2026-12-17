@@ -51,6 +51,14 @@ impl Paths {
     pub fn drivers_version(&self) -> PathBuf {
         self.abs("/Library/Anathema/drivers-version")
     }
+    /// The newest drivers ever staged, root only. Removing drivers keeps it, so an older set cannot come back.
+    pub fn drivers_highwater(&self) -> PathBuf {
+        self.abs("/Library/Anathema/drivers-highwater")
+    }
+    /// Which optional kinds of update an admin has turned on. Nothing writes it.
+    pub fn features(&self) -> PathBuf {
+        self.abs("/Library/Anathema/features.json")
+    }
     /// The drivers linked into the kernel collection (`store`).
     pub fn drivers_store(&self) -> PathBuf {
         self.abs("/Library/Anathema/Drivers")

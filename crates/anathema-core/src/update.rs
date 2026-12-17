@@ -5,7 +5,9 @@
 
 use crate::{default_cache, ev, fail, kc, Args};
 use anathema_update::blockdev::{Aligned, Dev};
-use anathema_update::drivers::{files_in, read_if, remove_staged, restore, write_new, SIGNED, WANTED_BUILD, WANTED_DIR};
+use anathema_update::drivers::{
+    drivers_mark, feature_on, files_in, read_if, remove_staged, restore, set_drivers_mark, write_new, NOT_ON, SIGNED, WANTED_BUILD, WANTED_DIR,
+};
 use anathema_update::esp::EspOpener;
 use anathema_update::manifest::{self, Manifest, DRIVERS_DIR};
 use anathema_update::revoked::{self, Channel};
@@ -36,8 +38,10 @@ struct Env<'a> {
     link: &'a dyn Fn(&Path, &Path) -> Result<()>,
     /// The drivers applied before, one folder per signed manifest.
     store: &'a Path,
-    /// `/`, where install.json is.
+    /// `/`, where install.json, features.json and the drivers high-water mark are.
     root: &'a Path,
+    /// Who may own features.json.
+    features_owner_ok: &'a dyn Fn(u32) -> bool,
 }
 
 /// `--esp-image`: a bare FAT32 image (tests and dry runs).
@@ -85,7 +89,7 @@ pub fn run(a: &Args) -> Result<()> {
     let test_vm = a.flag("test-vm");
     let link = |staged: &Path, to: &Path| kc::link_collection(&cache, &assets, Some(staged), test_vm, to);
     let store = a.path("store").unwrap_or_else(|| Paths::new("/").drivers_store());
-    let env = Env { esp: &*esp, key: anathema_update::embedded_key(), online: &fetch_list, link: &link, store: &store, root: Path::new("/") };
+    let env = Env { esp: &*esp, key: anathema_update::embedded_key(), online: &fetch_list, link: &link, store: &store, root: Path::new("/"), features_owner_ok: &anathema_update::app::root_only };
     apply(&env, &out, a.flag("allow-new-build"))
 }
 
@@ -122,10 +126,19 @@ fn signed(root: &Root, dir: &str, key: &VerifyingKey) -> Result<Checked> {
     }
 }
 
+/// The same switches the helper asks before it adds drivers or asks for a build.
+fn need_on(env: &Env, key: &str) -> Result<()> {
+    if feature_on(&Paths::new(env.root), env.features_owner_ok, key) {
+        return Ok(());
+    }
+    fail("off", NOT_ON, format!("nothing was changed; {key} is not true in /Library/Anathema/features.json"))
+}
+
 /// A new macOS build asked for is checked, and then refused: replacing the system is not written yet.
-fn refuse_new_build(root: &Root, key: &VerifyingKey, allow: bool) -> Result<()> {
+fn refuse_new_build(env: &Env, root: &Root, allow: bool) -> Result<()> {
     let Some(txt) = read_if(root, WANTED_BUILD).map_err(|e| anyhow!(e))? else { return Ok(()) };
-    let m = signed(root, WANTED_DIR, key)?.manifest;
+    need_on(env, "EnableMacOSBuildUpdates")?;
+    let m = signed(root, WANTED_DIR, &env.key)?.manifest;
     let want = String::from_utf8_lossy(&txt).trim().to_string();
     if m.macos.as_ref().is_none_or(|mac| mac.build != want) {
         return refused(format!("{WANTED_BUILD} asks for {want:?}, which the signed manifest does not name"));
@@ -156,13 +169,15 @@ fn read_staged(env: &Env, allow_new_build: bool) -> Result<Option<Staged>> {
     let fs = open_fs(env.esp).map_err(|e| anyhow!(e))?;
     restart_first(&fs)?;
     let root = fs.root_dir();
-    refuse_new_build(&root, &env.key, allow_new_build)?;
+    refuse_new_build(env, &root, allow_new_build)?;
     let mut names: Vec<String> = files_in(&root, DRIVERS_DIR).map_err(|e| anyhow!(e))?;
     names.retain(|n| n.to_ascii_lowercase().ends_with(".tar"));
     names.sort();
     if names.is_empty() {
         return Ok(None);
     }
+    // only staged drivers: the stored ones were added already, and have to survive a system update
+    need_on(env, "EnableDriverUpdates")?;
     let Checked { manifest: m, list, bytes: signed } = signed(&root, DRIVERS_DIR, &env.key)?;
     if m.kind.as_deref() != Some("drivers") {
         return refused("the signed manifest is not a drivers update");
@@ -414,6 +429,14 @@ fn apply(env: &Env, out: &Path, allow_new_build: bool) -> Result<()> {
             }
         }
     }
+    // equal is fine: the helper raised the mark to this version when it staged it. The stored ones may be older.
+    let paths = Paths::new(env.root);
+    let mark = drivers_mark(&paths).map_err(|e| anyhow!(e))?;
+    if let (Some(s), Some(m)) = (&staged, &mark) {
+        if manifest::is_newer(m, &s.version).map_err(|e| anyhow!(e))? {
+            return refused(format!("drivers {} are older than {m}, which was added before", s.version));
+        }
+    }
     drivers.retain(|name, d| {
         let gone = withdrawn(esp_list, online.as_ref(), &d.version);
         if gone {
@@ -425,6 +448,7 @@ fn apply(env: &Env, out: &Path, allow_new_build: bool) -> Result<()> {
         Some(s) => (Some(s.list), Some(s.drivers)),
         None => (None, None),
     };
+    let version = added.iter().flatten().next().map(|d| d.version.clone());
     let was_staged = added.is_some();
     drivers.extend(added.into_iter().flatten().map(|d| (d.name.clone(), d)));
 
@@ -449,6 +473,10 @@ fn apply(env: &Env, out: &Path, allow_new_build: bool) -> Result<()> {
     let online = current_list(env);
     if let Some(d) = drivers.values().find(|d| withdrawn(list.as_ref(), online.as_ref(), &d.version)) {
         return refuse_withdrawn(&d.version);
+    }
+    // raised before the first write, as the helper does. It stays if the write fails: the same version is still accepted.
+    if let Some(v) = version.filter(|v| mark.as_ref() != Some(v)) {
+        set_drivers_mark(&paths, Some(&v)).map_err(|e| anyhow!(e))?;
     }
     put(env.esp, &new)?;
     if let Err(e) = clear_held(env.root) {
@@ -566,6 +594,96 @@ mod tests {
         move || Ok((list.clone(), sign_b64(&list).into_bytes()))
     }
 
+    const BOTH_ON: &str = r#"{"EnableDriverUpdates":true,"EnableMacOSBuildUpdates":true}"#;
+
+    fn switches(root: &Path, text: &str) {
+        let p = Paths::new(root).features();
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+
+    /// The update on a Mac whose root is `root`, which keeps its switches and mark from one call to the next.
+    fn apply_on(root: &Path, mem: &Mem, owner_ok: &dyn Fn(u32) -> bool) -> Result<()> {
+        let out = tempfile::tempdir().unwrap();
+        let link = |_: &Path, to: &Path| {
+            fs::create_dir_all(to)?;
+            fs::write(to.join("xkernel"), vec![21u8; 6000])?;
+            fs::write(to.join("xkc.bin"), vec![22u8; 11000])?;
+            Ok(())
+        };
+        let esp = Opener::new(mem.clone());
+        let store = Paths::new(root).drivers_store();
+        let env = Env { esp: &esp, key: key().verifying_key(), online: &offline, link: &link, store: &store, root, features_owner_ok: owner_ok };
+        apply(&env, out.path(), false)
+    }
+
+    fn versioned(version: &str) -> Mem {
+        let tar = kext_tar("AnathemaAccel.kext");
+        image(&folder_of(version, &[(ACCEL, &tar)], &[(ACCEL, &tar)], &[]), &[])
+    }
+
+    fn unwritten(root: &Path, mem: Mem, owner_ok: &dyn Fn(u32) -> bool, want: &str) {
+        let before = mem.data.lock().unwrap().clone();
+        let r = apply_on(root, &mem, owner_ok);
+        assert_eq!(code(&r), want, "{r:?}");
+        assert!(*mem.data.lock().unwrap() == before);
+    }
+
+    #[test]
+    fn the_switches_gate_what_was_staged_and_not_the_store() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        unwritten(root, good(), &|_| true, "off");
+        for text in [r#"{"EnableDriverUpdates":false}"#, r#"{"EnableDriverUpdates":"true"}"#, r#"{"EnableMacOSBuildUpdates":true}"#] {
+            switches(root, text);
+            unwritten(root, good(), &|_| true, "off");
+        }
+        switches(root, BOTH_ON);
+        unwritten(root, good(), &|_| false, "off");
+        assert!(!Paths::new(root).drivers_highwater().exists());
+
+        // a wanted build asks its own switch
+        switches(root, r#"{"EnableDriverUpdates":true}"#);
+        let tar = kext_tar("AnathemaAccel.kext");
+        let wanted = image(&folder(&[(ACCEL, &tar)], &[(ACCEL, &tar)], &[]), &[("anathema/wanted-build.txt", b"26E1\n")]);
+        unwritten(root, wanted, &|_| true, "off");
+
+        apply_on(root, &good(), &|_| true).unwrap();
+        fs::remove_file(Paths::new(root).features()).unwrap();
+        let plain = make_image(36, &standard_files().iter().map(|(p, d)| (*p, d.as_slice())).collect::<Vec<_>>());
+        apply_on(root, &plain, &|_| true).unwrap();
+        assert_eq!(snapshot(&plain)["anathema/xkc.bin"], vec![22u8; 11000]);
+    }
+
+    #[test]
+    fn the_high_water_mark_refuses_older_drivers_and_advances() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        switches(root, BOTH_ON);
+        let paths = Paths::new(root);
+        let mark = || drivers_mark(&paths).unwrap();
+        // raised by the helper and removed again: the store is empty, the mark still counts
+        set_drivers_mark(&paths, Some("1.2.0")).unwrap();
+        unwritten(root, versioned("1.1.9"), &|_| true, "refused");
+        assert_eq!(mark().as_deref(), Some("1.2.0"));
+        // the version the helper just staged
+        apply_on(root, &versioned("1.2.0"), &|_| true).unwrap();
+        apply_on(root, &versioned("1.3.0"), &|_| true).unwrap();
+        assert_eq!(mark().as_deref(), Some("1.3.0"));
+        fs::remove_dir_all(paths.drivers_store()).unwrap();
+        unwritten(root, versioned("1.2.0"), &|_| true, "refused");
+        fs::write(paths.drivers_highwater(), "junk\n").unwrap();
+        let mem = versioned("9.0.0");
+        let before = mem.data.lock().unwrap().clone();
+        assert!(apply_on(root, &mem, &|_| true).is_err());
+        assert!(*mem.data.lock().unwrap() == before);
+    }
+
     /// What the linker was given: folder name and its program.
     type Linked = BTreeMap<String, Vec<u8>>;
 
@@ -583,7 +701,8 @@ mod tests {
             fs::write(to.join("xkc.bin"), vec![22u8; 11000])?;
             Ok(())
         };
-        let env = Env { esp, key: key().verifying_key(), online: fetch, link: &link, store, root: out.path() };
+        switches(out.path(), BOTH_ON);
+        let env = Env { esp, key: key().verifying_key(), online: fetch, link: &link, store, root: out.path(), features_owner_ok: &|_| true };
         let r = apply(&env, out.path(), allow);
         (r, seen.into_inner())
     }
@@ -822,7 +941,7 @@ mod tests {
             fs::write(to.join("xkc.bin"), vec![42u8; 100])?;
             Ok(())
         };
-        let env = Env { esp: &esp, key: key().verifying_key(), online: &offline, link: &link, store: &store, root: &mac.root() };
+        let env = Env { esp: &esp, key: key().verifying_key(), online: &offline, link: &link, store: &store, root: &mac.root(), features_owner_ok: &|_| true };
         apply(&env, out.path(), false).unwrap();
         let after = snapshot(&mem);
         assert_eq!((&after["anathema/xkc.bin"], &after["anathema/prev/xkc.bin"]), (&vec![42u8; 100], &kernel));

@@ -8,6 +8,9 @@
 # core manifests), signs SHA256SUMS, installer-manifest.json and core-manifest.json (those the draft has), uploads each
 # <file>.sig, then downloads them again and verifies them with the public key built into the installers.
 #
+# On an installer-vX.Y.Z release, line 1 of SHA256SUMS is `version: X.Y.Z` (the tag without installer-v), added here
+# if missing, so the signed file says which release it belongs to and installers can refuse an older one.
+#
 # The format the installers verify: <file>.sig is base64 (one line) of the raw 64 byte Ed25519 signature over the exact
 # bytes of <file>.
 #
@@ -78,7 +81,21 @@ def digest(name):
 listed = []
 sums = os.path.join(d, "SHA256SUMS")
 if os.path.isfile(sums):
-    for line in open(sums, encoding="utf-8"):
+    lines = open(sums, "rb").read().decode("utf-8").split("\n")
+    if tag.startswith("installer-v"):
+        version = "version: " + tag.removeprefix("installer-v")
+        found = [i for i, l in enumerate(lines) if l.strip().lower().startswith("version:")]
+        if found:
+            if found != [0] or lines[0] != version:
+                die(f"SHA256SUMS must say `{version}` once, on line 1, with an LF ending")
+            lines = lines[1:]
+        else:
+            with open(sums, "rb") as f:
+                body = f.read()
+            with open(sums, "wb") as f:
+                f.write(version.encode() + b"\n" + body)
+            open(os.path.join(os.path.dirname(d), "version-added"), "w").close()
+    for line in lines:
         if line.strip():
             hexsum, _, name = line.strip().partition(" ")
             name = name.strip().removeprefix("*").removeprefix("./")
@@ -113,6 +130,9 @@ done
 
 # still a draft, so nothing that is already public changes
 is_draft || die "$tag was published meanwhile: not uploading"
+if [ -e "$tmp/version-added" ]; then
+    gh release upload "$tag" "$tmp/assets/SHA256SUMS" --repo "$repo" --clobber
+fi
 for name in "${signed[@]}"; do
     gh release upload "$tag" "$tmp/$name.sig" --repo "$repo" --clobber
 done
@@ -120,6 +140,7 @@ done
 # what GitHub now serves is what has to verify
 for name in "${signed[@]}"; do
     gh release download "$tag" --repo "$repo" --dir "$tmp/again" --pattern "$name" --pattern "$name.sig" --clobber
+    cmp -s "$tmp/again/$name" "$tmp/assets/$name" || die "the uploaded $name is not what was signed: do not publish $tag"
     verify "$tmp/again/$name" "$tmp/again/$name.sig" || die "the uploaded $name.sig does NOT verify: do not publish $tag"
     echo "sign-sums: $name.sig uploaded and verified"
 done

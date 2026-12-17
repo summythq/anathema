@@ -159,16 +159,23 @@ final class DriverFlowTests: XCTestCase {
                           key: release.key.publicKey.rawRepresentation, serials: serials)
         }
         let defaults = UserDefaults(suiteName: "t-\(UUID().uuidString)")!
-        if drivers { defaults.set(true, forKey: "EnableDriverUpdates") }
-        if builds { defaults.set(true, forKey: "EnableMacOSBuildUpdates") }
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let features = FeatureFile(url: dir.appendingPathComponent("features.json"), ownerOK: { $0 == getuid() })
+        writeFeatures(#"{"EnableDriverUpdates":\#(drivers),"EnableMacOSBuildUpdates":\#(builds)}"#, to: features.url)
         let system = release.tag.hasPrefix("system-v")
         let model = CompanionModel(appVersion: "0.1.0", provider: BuildInfo(build: "27D5105a"),
                                    compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
                                    checker: system ? checker(.system, "0.1.0") : nil,
                                    driversChecker: system ? nil : checker(.drivers, "0.0.0"),
-                                   prefs: Preferences(defaults: defaults), now: { clock.now }, services: services)
+                                   prefs: Preferences(defaults: defaults, features: features), now: { clock.now }, services: services)
         await model.loadHardware()
         return Rig(model: model, release: release, installer: installer, feed: feed, defaults: defaults, dir: dir, revoked: revoked)
+    }
+
+    func writeFeatures(_ text: String, to url: URL, mode: Int = 0o644) {
+        try? FileManager.default.removeItem(at: url)
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: Data(text.utf8)))
+        try! FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
     }
 
     struct BuildInfo: SystemInfoProvider {
@@ -185,7 +192,11 @@ final class DriverFlowTests: XCTestCase {
 
     func testOffMeansNoRequestAtAll() async {
         let r = await rig()
+        // the old switches do nothing now
+        r.defaults.set(true, forKey: "EnableDriverUpdates")
+        r.defaults.set(true, forKey: "EnableMacOSBuildUpdates")
         XCTAssertFalse(r.model.driversEnabled)
+        XCTAssertFalse(r.model.buildUpdatesEnabled)
         await r.model.checkForUpdates(manual: true)
         await r.model.launch()
         await r.model.installDrivers()
@@ -218,7 +229,8 @@ final class DriverFlowTests: XCTestCase {
         await r.model.removeDrivers()
         XCTAssertTrue(r.requests().contains(#"{"action":"unstage-drivers"}"#), "names of the same millisecond do not sort by age")
         XCTAssertEqual(r.model.driversPhase, .idle)
-        guard case .available = r.model.driversStatus else { return XCTFail("\(r.model.driversStatus)") }
+        // the helper refuses that version from now on, so it is not offered
+        XCTAssertEqual(r.model.driversStatus, .nothingNew)
     }
 
     func testAHelperFailureIsShownAndNothingIsRemembered() async {
@@ -235,6 +247,52 @@ final class DriverFlowTests: XCTestCase {
         r.model.services?.hardware = { HardwareSnapshot() }
         await r.model.checkForUpdates(manual: true)
         XCTAssertEqual(r.model.driversStatus, .nothingNew)
+    }
+
+    func testOnlyNewerThanAnyAddedBeforeIsOffered() async {
+        let r = await rig(drivers: true)
+        for mark in ["1.0.0", "1.2.0"] {
+            r.model.prefs.driversHighWater = mark
+            await r.model.checkForUpdates(manual: true)
+            XCTAssertEqual(r.model.driversStatus, .nothingNew, mark)
+        }
+        r.model.prefs.driversHighWater = "0.9.0"
+        await r.model.checkForUpdates(manual: true)
+        guard case .available = r.model.driversStatus else { return XCTFail("\(r.model.driversStatus)") }
+        await r.model.installDrivers()
+        XCTAssertEqual(r.model.prefs.driversHighWater, "1.0.0")
+    }
+
+    // MARK: the switch
+
+    func testTheFeatureFileMustBePlainOwnedAndNotWritableByOthers() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("feat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("features.json")
+        let file = FeatureFile(url: url, ownerOK: { $0 == getuid() })
+        let key = "EnableDriverUpdates", on = #"{"EnableDriverUpdates":true}"#
+        XCTAssertFalse(file.isOn(key), "missing")
+        writeFeatures(on, to: url)
+        XCTAssertTrue(file.isOn(key))
+        XCTAssertFalse(file.isOn("EnableMacOSBuildUpdates"), "its own key only")
+        XCTAssertFalse(FeatureFile(url: url).isOn(key), "not owned by root")
+        let huge = on + String(repeating: " ", count: 64 * 1024)
+        for text in ["", "junk", "[true]", #"{"EnableDriverUpdates":"true"}"#, #"{"EnableDriverUpdates":1}"#, #"{"EnableDriverUpdates":false}"#, huge] {
+            writeFeatures(text, to: url)
+            XCTAssertFalse(file.isOn(key), String(text.prefix(60)))
+        }
+        for mode in [0o664, 0o646] {
+            writeFeatures(on, to: url, mode: mode)
+            XCTAssertFalse(file.isOn(key), "writable by others")
+        }
+        let real = dir.appendingPathComponent("real.json")
+        writeFeatures(on, to: real)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: real)
+        XCTAssertFalse(file.isOn(key), "symlink")
+        try FileManager.default.removeItem(at: url)
+        XCTAssertEqual(mkfifo(url.path, 0o644), 0)
+        XCTAssertFalse(file.isOn(key), "fifo")
     }
 
     // MARK: withdrawn
