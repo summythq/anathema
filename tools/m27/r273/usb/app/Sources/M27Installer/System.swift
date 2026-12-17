@@ -33,16 +33,20 @@ enum System {
         return sysctlbyname(name, &v, &n, nil, 0) == 0 && v != 0
     }
 
-    static func gateFacts() -> GateFacts {
-        var buf = [UInt8](repeating: 0, count: 16)
+    private static func sysctlText(_ name: String) -> String? {
+        var buf = [UInt8](repeating: 0, count: 128)
         var len = buf.count - 1
-        let vendor: String? = sysctlbyname("machdep.cpu.vendor", &buf, &len, nil, 0) == 0
-            ? String(decoding: buf.prefix { $0 != 0 }, as: UTF8.self)
-            : nil
+        guard sysctlbyname(name, &buf, &len, nil, 0) == 0 else { return nil }
+        let s = String(decoding: buf.prefix { $0 != 0 }, as: UTF8.self)
+        return s.isEmpty ? nil : s
+    }
+
+    static func gateFacts() -> GateFacts {
+        let vendor = sysctlText("machdep.cpu.vendor")
         let sv = NSDictionary(contentsOfFile: "/System/Library/CoreServices/SystemVersion.plist")
         return GateFacts(
             cpuVendor: vendor,
-            hasArm64: sysctlFlag("hw.optional.arm64"),
+            cpuBrand: sysctlText("machdep.cpu.brand_string") ?? "",
             translated: sysctlFlag("sysctl.proc_translated"),
             productVersion: sv?["ProductVersion"] as? String ?? "",
             productBuild: sv?["ProductBuildVersion"] as? String ?? "",

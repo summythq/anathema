@@ -39,7 +39,7 @@ func part(_ id: String, _ content: String, _ size: Int, _ name: String = "") -> 
 
 final class GateTests: XCTestCase {
     func facts(_ change: (inout GateFacts) -> Void = { _ in }) -> GateFacts {
-        var f = GateFacts(cpuVendor: "GenuineIntel", hasArm64: false, translated: false, productVersion: "27.3", productBuild: "26C62",
+        var f = GateFacts(cpuVendor: "GenuineIntel", cpuBrand: "", translated: false, productVersion: "27.3", productBuild: "26C62",
                           markerExists: true, rootVolumeName: { "M27" })
         change(&f)
         return f
@@ -48,8 +48,9 @@ final class GateTests: XCTestCase {
     func testOnlyTheStickPasses() {
         XCTAssertNil(Gate.failure(facts()))
         XCTAssertNil(Gate.failure(facts { $0.cpuVendor = "AuthenticAMD" }))
+        XCTAssertNil(Gate.failure(facts { $0.cpuVendor = nil; $0.cpuBrand = "AMD Ryzen 7 5800X" }))
         let broken: [(inout GateFacts) -> Void] = [
-            { $0.cpuVendor = "Apple" }, { $0.cpuVendor = nil }, { $0.hasArm64 = true }, { $0.translated = true },
+            { $0.cpuVendor = "Apple" }, { $0.cpuVendor = nil }, { $0.cpuVendor = nil; $0.cpuBrand = "Apple M3 Pro" }, { $0.translated = true },
             { $0.productVersion = "27.2" }, { $0.productBuild = "26C5056a" }, { $0.markerExists = false },
             { $0.rootVolumeName = { "Macintosh HD" } }, { $0.rootVolumeName = { "" } },
         ]
