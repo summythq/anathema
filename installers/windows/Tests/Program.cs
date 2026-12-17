@@ -151,16 +151,21 @@ var updateDir = Path.Combine(Path.GetTempPath(),"anathema-update-checks-" + Guid
 Directory.CreateDirectory(updateDir);
 var payload = Path.Combine(updateDir,"a.zip");
 File.WriteAllText(payload,"genuine");
-var sumsText = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(payload))) + "  a.zip\n";
+var sumsText = "version: 1.2.4\n" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(payload))) + "  a.zip\n";
 var release = new Dictionary<string,string> { ["SHA256SUMS"] = "sums", ["SHA256SUMS.sig"] = "sig" };
 Task<byte[]> Sums(string url) => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(url == "sums" ? sumsText : "sig"));
-async Task<bool> Accepts(Dictionary<string,string> assets, Func<string,Task> verify) {
-    try { await using var held = await Releases.SignedDownload(assets,"a.zip",payload,updateDir,Sums,verify); return true; }
+async Task<bool> Accepts(Dictionary<string,string> assets, Func<string,Task> verify, string current = "1.2.3") {
+    try { await using var held = await Releases.SignedDownload(assets,"a.zip",payload,updateDir,Sums,verify,current); return true; }
     catch (IOException) { return false; }
 }
 Check(await Accepts(release,Good),"A download matching the signed SHA256SUMS is accepted");
 Check(!await Accepts(release,Bad),"A SHA256SUMS with a bad signature is refused");
 Check(!await Accepts(new() { ["SHA256SUMS"] = "sums" },Good),"An unsigned SHA256SUMS is refused");
+Check(!await Accepts(release,Good,"1.2.4") && !await Accepts(release,Good,"1.3.0"),"A signed release that isn't newer is refused");
+var signedSums = sumsText;
+sumsText = signedSums[(signedSums.IndexOf('\n')+1)..];
+Check(!await Accepts(release,Good),"A SHA256SUMS without a version line is refused");
+sumsText = signedSums;
 File.WriteAllText(payload,"tampered");
 Check(!await Accepts(release,Good),"A tampered download is refused");
 Directory.Delete(updateDir,true);

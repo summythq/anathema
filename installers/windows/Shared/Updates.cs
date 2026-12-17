@@ -86,6 +86,17 @@ internal static class Updates
     }
 
 
+    /// The signed `version: X.Y.Z` first line must name something newer than `current`, so an old signed release
+    /// can't be served as an update.
+    internal static bool NewerThan(string sums, string current)
+    {
+        var first = sums.Split('\n')[0].TrimEnd('\r');
+        if (!first.StartsWith("version: ",StringComparison.Ordinal)) return false;
+        var next = ParseVersion(first["version: ".Length..]);
+        var own = ParseVersion(current);
+        return next != null && own != null && next.AsSpan().SequenceCompareTo(own) > 0;
+    }
+
     /// `sha256sum` format, `<hex>  <asset name>`.
     internal static Dictionary<string,string> ParseSums(string text)
     {

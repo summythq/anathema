@@ -118,7 +118,7 @@ internal sealed partial class InstallerWindow
         var fresh = Path.Combine(work,"new");
         // Extract from the handle that was verified.
         await using (var held = await Releases.SignedDownload(release.Assets,name,zip,work,
-            url => Http.GetByteArrayAsync(url), verify))
+            url => Http.GetByteArrayAsync(url), verify, Updates.AppVersion))
             System.IO.Compression.ZipFile.ExtractToDirectory(held,fresh);
         var exe = Path.Combine(fresh,"Anathema.exe");
         // As on macOS: if this app carries a platform signature, the new one must too.

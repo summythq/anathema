@@ -114,7 +114,8 @@ nothing.
 **Release assets.**
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
-- `SHA256SUMS`: `sha256sum` format, one line per asset, `<hex>  <asset name>`.
+- `SHA256SUMS`: first line `version: X.Y.Z` (the tag without `installer-v`), then `sha256sum` format, one line per
+  asset, `<hex>  <asset name>`. The Windows app refuses a missing version line or a version that is not newer than its own.
 - `SHA256SUMS.sig`: signed like the manifest below, over the exact bytes of `SHA256SUMS`.
 - `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
   The `.sig` is base64 of the raw Ed25519 signature over the exact bytes, with the system update key. A missing or bad
