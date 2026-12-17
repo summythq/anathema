@@ -32,7 +32,7 @@ The app also updates itself from `app-vX.Y.Z` releases, see [App self-update](..
 
 - Observation only: `@Observable` models, `@State`, `@Bindable`, `@Environment`. A test rejects `ObservableObject`, `@Published`, `@StateObject`, `@ObservedObject` and `@EnvironmentObject`.
 - Swift 6 language mode with complete concurrency checking. The registry and sysctl reads run off the main actor.
-- AppKit only where SwiftUI cannot: `NSWorkspace` to show a folder in Finder, `NSApplicationDelegateAdaptor` to quit when the last window closes, and `NSApplication.shared` for the snapshot renderer.
+- AppKit only where SwiftUI cannot: `NSWorkspace` to show a folder in Finder, `NSApplicationDelegateAdaptor` to quit when the last window closes (not while an update is running), and `NSApplication.shared` for the snapshot renderer.
 
 ## Privacy
 

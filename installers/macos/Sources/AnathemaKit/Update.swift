@@ -134,7 +134,7 @@ public struct UpdateFlavor: Equatable, Sendable {
 
 /// The pure rules: which release, which assets, whether to offer it.
 public enum UpdateLogic {
-    public static let releasesURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases?per_page=30")!
+    public static let releasesURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases?per_page=100")!
     public static let platform = "macos"
     public static let manifestName = "installer-manifest.json"
     public static let sumsName = "SHA256SUMS"

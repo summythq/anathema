@@ -11,6 +11,7 @@ use crate::updater::{copy_in, fe, private_dir, read_request, Outcome, Updater};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -229,7 +230,21 @@ pub fn unpack(tar: &Path, dest: &Path) -> Result<(), String> {
 
 /// (CFBundleIdentifier, CFBundleShortVersionString) of a bundle's Info.plist, binary or XML.
 fn info(app: &Path) -> Option<(String, String)> {
-    let v = plist::Value::from_file(app.join("Contents/Info.plist")).ok()?;
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        // a FIFO there must not hang the helper
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK);
+    }
+    let f = o.open(app.join("Contents/Info.plist")).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(1 << 20).read_to_end(&mut bytes).ok()?;
+    let v = plist::Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
     let d = v.as_dictionary()?;
     let get = |k: &str| d.get(k).and_then(|v| v.as_string()).unwrap_or("").to_string();
     Some((get("CFBundleIdentifier"), get("CFBundleShortVersionString")))
@@ -247,22 +262,36 @@ pub(crate) fn clear(p: &Path) -> std::io::Result<()> {
 
 struct AppPaths {
     app: PathBuf,
-    new: PathBuf,
+    /// the app that was replaced, kept in the root only work folder
     prev: PathBuf,
+    /// a new app that did not start, on its way out
+    rejected: PathBuf,
     marker: PathBuf,
 }
 
 impl AppPaths {
     fn new(p: &Paths) -> Self {
-        let apps = p.applications();
         AppPaths {
-            app: apps.join(BUNDLE),
-            new: apps.join(format!(".{BUNDLE}.new")),
-            prev: apps.join(format!(".{BUNDLE}.prev")),
+            app: p.applications().join(BUNDLE),
+            prev: p.work().join("app-previous"),
+            rejected: p.work().join("app-rejected"),
             marker: p.requests().join(".launched"),
         }
     }
 
+    /// The previous app back in place. The one the helper put there leaves /Applications by rename and is deleted
+    /// in the work folder.
+    fn restore_previous(&self) -> std::io::Result<()> {
+        fs::symlink_metadata(&self.prev)?;
+        clear(&self.rejected)?;
+        match fs::rename(&self.app, &self.rejected) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        fs::rename(&self.prev, &self.app)?;
+        let _ = clear(&self.rejected);
+        Ok(())
+    }
 }
 
 impl Updater<'_> {
@@ -292,7 +321,14 @@ impl Updater<'_> {
             return Err("This update is not an app update.".into());
         }
         let p = AppPaths::new(&self.paths);
-        let installed = info(&p.app).map(|i| i.1).ok_or("The installed app could not be read.")?;
+        let installed = match fs::read_to_string(self.paths.app_version()) {
+            Ok(v) => v.trim().to_string(),
+            Err(_) => info(&p.app).map(|i| i.1).ok_or("The installed app could not be read.")?,
+        };
+        // the only good copy of the app must not make way for another one
+        if self.paths.app_pending().exists() && p.prev.exists() {
+            return Err("Restart your Mac before installing another update.".into());
+        }
         manifest::check_applies(&m, &installed)?;
 
         let wd = self.paths.work().join("app");
@@ -303,7 +339,6 @@ impl Updater<'_> {
         let result = self.unpack_and_swap(&m, staged, &wd, &p, &installed);
         let _ = fs::remove_dir_all(&wd);
         if let Err(e) = result {
-            let _ = clear(&p.new);
             let _ = fs::remove_file(&kept);
             return Err(e);
         }
@@ -324,6 +359,13 @@ impl Updater<'_> {
             self.log(&format!("could not install the new helper: {e}"));
         }
         let _ = fs::remove_file(kept);
+        self.record_app_version(version);
+    }
+
+    fn record_app_version(&self, version: &str) {
+        if let Err(e) = write_atomic(&self.paths.app_version(), format!("{version}\n").as_bytes(), 0o600) {
+            self.log(&format!("could not record the app version: {e}"));
+        }
     }
 
     fn launched(&self, p: &AppPaths) -> Option<String> {
@@ -355,21 +397,24 @@ impl Updater<'_> {
         self.set("working", "apply-app", version, "swap", 0.8, "Switching to the new version.");
         let not_placed = |e: std::io::Error| format!("The new app could not be put in place: {e}.");
         fs::copy(unpacked.join("Contents/MacOS/anathema-update-helper"), self.kept_helper(version)).map_err(not_placed)?;
-        clear(&p.new).map_err(not_placed)?;
-        // /Library and /Applications share the data volume, so this is a plain rename
-        self.runner.rename(&unpacked, &p.new).map_err(not_placed)?;
+        // cleared before the pending file exists: a previous app found with one is always from this swap
+        clear(&p.prev).map_err(not_placed)?;
         clear(&p.marker).map_err(fe)?;
-        let pending = serde_json::to_vec(&json!({"version": version, "previous": installed})).map_err(fe)?;
+        let pending = serde_json::to_vec(&json!({"version": version, "previous": installed, "session": self.session})).map_err(fe)?;
         write_atomic(&self.paths.app_pending(), &pending, 0o644).map_err(fe)?;
-        let swapped = clear(&p.prev).and_then(|_| self.runner.rename(&p.app, &p.prev)).and_then(|_| {
-            self.runner.rename(&p.new, &p.app).inspect_err(|_| {
+        // /Library and /Applications share the data volume, so these are plain renames
+        let swapped = self.runner.rename(&p.app, &p.prev).and_then(|_| {
+            self.runner.rename(&unpacked, &p.app).inspect_err(|_| {
                 if let Err(e) = self.runner.rename(&p.prev, &p.app) {
                     self.log(&format!("could not restore the app: {e}"));
                 }
             })
         });
         swapped.map_err(|e| {
-            let _ = fs::remove_file(self.paths.app_pending());
+            // with no app in place the pending file stays, and a later run puts the previous one back
+            if fs::symlink_metadata(&p.app).is_ok() {
+                let _ = fs::remove_file(self.paths.app_pending());
+            }
             not_placed(e)
         })
     }
@@ -392,13 +437,11 @@ impl Updater<'_> {
             self.install_helper(version);
         } else {
             let _ = fs::remove_file(self.kept_helper(version));
-            let back = clear(&p.new).and_then(|_| fs::rename(&p.app, &p.new)).and_then(|_| fs::rename(&p.prev, &p.app));
-            if let Err(e) = back {
+            if let Err(e) = p.restore_previous() {
                 // app-pending.json stays, so a later run still knows
                 self.log(&format!("could not restore the app: {e}"));
                 return Err("The new version of the app did not start, and the previous one could not be put back.".into());
             }
-            let _ = clear(&p.new);
         }
         let _ = fs::remove_file(self.paths.app_pending());
         if started {
@@ -427,10 +470,40 @@ impl Updater<'_> {
                 self.log(&format!("app {version} started"));
                 self.install_helper(version);
                 let _ = fs::remove_file(self.paths.app_pending());
+            } else if pending.as_ref().and_then(|v| v["session"].as_str()).is_some_and(|s| !s.is_empty() && !self.session.is_empty() && s != self.session) {
+                self.give_up_on(&p, version);
             }
         }
+        self.seed_app_version(&p);
         if let Err(e) = clear(&p.marker) {
             self.log(&format!("could not remove {}: {e}", p.marker.display()));
+        }
+    }
+
+    /// The Mac restarted and the new app never said it started: nobody is waiting for it any more.
+    fn give_up_on(&self, p: &AppPaths, version: &str) {
+        let message = if fs::symlink_metadata(&p.prev).is_err() {
+            // cut short before the old app was moved
+            "The app update was interrupted, so nothing was changed."
+        } else if let Err(e) = p.restore_previous() {
+            self.log(&format!("could not restore the app: {e}"));
+            return;
+        } else {
+            DID_NOT_START
+        };
+        self.log(&format!("app update to {version} given up after a restart"));
+        let _ = fs::remove_file(self.kept_helper(version));
+        let _ = fs::remove_file(self.paths.app_pending());
+        self.set("failed", "apply-app", version, "verify", 0.0, message);
+    }
+
+    /// Images from before the version was recorded. Never while an update waits for its new app.
+    fn seed_app_version(&self, p: &AppPaths) {
+        if self.paths.app_pending().exists() || self.paths.app_version().exists() {
+            return;
+        }
+        if let Some((_, v)) = info(&p.app).filter(|i| manifest::parse_version(&i.1).is_some()) {
+            self.record_app_version(&v);
         }
     }
 }

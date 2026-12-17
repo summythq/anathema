@@ -227,6 +227,7 @@ final class InstallFlowTests: XCTestCase {
         await r.model.installUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
         XCTAssertEqual(f.details, "not found")
+        XCTAssertEqual(f.message, "Anathema could not start the update.")
     }
 
     func testTheHelperFailingShowsItsMessageUnderDetailsAndTryAgainWorks() async {
@@ -239,7 +240,8 @@ final class InstallFlowTests: XCTestCase {
         await r.model.checkForUpdates(manual: true)
         await r.model.installUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
-        XCTAssertEqual(f.message, "The update could not be installed.")
+        XCTAssertEqual(f.message, "ESP is full", "the helper's reason is the main text")
+        XCTAssertEqual(f.todo, "If it keeps happening, tell us in Report.")
         XCTAssertTrue(f.details.contains("ESP is full") && f.details.contains("step: copy"), f.details)
         attempts.mutate { $0 += 1 }
         await r.model.tryAgain()
@@ -252,7 +254,7 @@ final class InstallFlowTests: XCTestCase {
         await r.model.checkForUpdates(manual: true)
         await r.model.installUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
-        XCTAssertEqual(f.message, "The installer service did not answer.")
+        XCTAssertEqual(f.message, "Anathema could not start the update.")
         XCTAssertGreaterThanOrEqual(r.clock.sleeps, 1200)
     }
 
@@ -286,7 +288,9 @@ final class InstallFlowTests: XCTestCase {
         await r.model.undoLastUpdate()
         guard case .failed(let f) = r.model.install else { return XCTFail("\(r.model.install)") }
         XCTAssertEqual(f.retry, .rollback)
-        XCTAssertEqual(f.message, "The previous version could not be put back.")
+        XCTAssertEqual(f.message, "no .prev")
+        XCTAssertEqual(CompanionModel.helperFailure(HelperStatus(state: .failed), retry: .rollback).message,
+                       "The previous version could not be put back.", "when the helper gives no reason")
     }
 
     func testUndoOnlyExistsWhenThereIsSomethingToUndo() async {

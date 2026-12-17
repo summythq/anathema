@@ -111,7 +111,8 @@ pub(crate) fn copy_in(src_dir: &Path, name: &str, dst: &Path, max: u64) -> Resul
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
+        // non blocking: a FIFO there must not hang the helper
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut f = o.open(&src).map_err(|_| format!("The update is missing {name}, or it is not a plain file."))?;
     let md = f.metadata().map_err(fe)?;
@@ -262,6 +263,10 @@ impl<'a> Updater<'a> {
         // 2. the boot partition
         let targets: Vec<Target> = m.files.iter().map(|f| Target::new(manifest::esp_path(&f.target).unwrap())).collect();
         let fs = open_fs(self.esp)?;
+        // its pending file and undo files are still needed, so nothing may be written over them
+        if exists(&fs.root_dir(), PENDING)? {
+            return Err("Restart your Mac before installing another update.".into());
+        }
         let total: u64 = m.files.iter().map(|f| f.size).sum();
         let st = fs.stats().map_err(fe)?;
         let free = st.free_clusters() as u64 * st.cluster_size() as u64;
@@ -454,7 +459,7 @@ impl<'a> Updater<'a> {
         let install = read_install(&self.paths)?;
         let new_install = install_after_rollback(&install).map_err(|_| nothing())?;
         *version = new_install["system"].as_str().unwrap_or("").to_string();
-        let applied: Value = fs::read(self.paths.applied())
+        let mut applied: Value = fs::read(self.paths.applied())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(nothing)?;
@@ -469,17 +474,21 @@ impl<'a> Updater<'a> {
         }
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
+        // Set before the first change: an undo cut short has already used up the backups of what it restored.
+        let resumed = applied["undoing"] == true;
         for t in &targets {
-            if !exists(&root, &t.prev())? && !exists(&root, &t.absent())? {
+            if !resumed && !exists(&root, &t.prev())? && !exists(&root, &t.absent())? {
                 return Err("The earlier version is no longer on the boot partition, so there is nothing to undo.".into());
             }
         }
         self.set("working", "rollback", version, "swap", 0.5, "Going back to the earlier version.");
+        applied["undoing"] = json!(true);
+        write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).map_err(fe)?, 0o644).map_err(fe)?;
         for t in &targets {
             if exists(&root, &t.prev())? {
                 remove_if(&root, &t.path)?;
                 root.rename(&t.prev(), &root, &t.path).map_err(|e| format!("restore {}: {e}", t.path))?;
-            } else {
+            } else if exists(&root, &t.absent())? {
                 remove_if(&root, &t.path)?;
                 remove_if(&root, &t.absent())?;
             }
@@ -558,10 +567,15 @@ impl<'a> Updater<'a> {
             for e in rd.flatten() {
                 let p = e.path();
                 // the app writes .<uuid>.tmp and renames it into place: a dot file is a request still being written
-                if e.file_name().to_string_lossy().starts_with('.') {
+                let name = e.file_name();
+                let modified = fs::symlink_metadata(&p).and_then(|md| md.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                if name.to_string_lossy().starts_with('.') {
+                    // one that was abandoned would have launchd restart the helper forever
+                    if name != ".launched" && modified.elapsed().unwrap_or_else(|e| e.duration()) > Duration::from_secs(30) {
+                        let _ = clear(&p);
+                    }
                     continue;
                 }
-                let modified = fs::symlink_metadata(&p).and_then(|md| md.modified()).unwrap_or(std::time::UNIX_EPOCH);
                 match read_request(&p, self.owner_ok) {
                     Some(body) => reqs.push((modified, p, body)),
                     None => {

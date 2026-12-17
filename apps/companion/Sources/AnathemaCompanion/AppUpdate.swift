@@ -23,7 +23,7 @@ enum AppInstallPhase: Equatable, Sendable {
 extension CompanionModel {
     /// The same kind of check as for the system, against the `app-v` releases. Nothing is downloaded.
     func checkForAppUpdate(manual: Bool) async {
-        guard let appChecker, !install.busy, !appInstall.busy else { return }
+        guard let appChecker, !install.busy, !appInstall.busy, !appRetryHeld else { return }
         if manual { appStatus = .checking; appInstall = .idle }
         switch await appChecker.outcome(useCache: !manual) {
         case .available(let u): appStatus = .available(u)
@@ -34,13 +34,14 @@ extension CompanionModel {
 
     /// Downloads and verifies the new app, has the root helper put it in place, then opens it and quits.
     func installAppUpdate() async {
-        guard let services, case .available(let u) = appStatus, !install.busy, !appInstall.busy else { return }
+        guard let services, case .available(let u) = appStatus, !install.busy, !appInstall.busy, !appRetryHeld else { return }
+        notice = nil
         appInstall = .preparing
         switch services.helper.prepare() {
         case .ready: break
         case .needsApproval: appInstall = .needsApproval; return
         case .unavailable(let why):
-            appInstall = .failed(UpdateFailure(message: "The installer service could not be started.", todo: "Restart your Mac and try again.", details: why))
+            appInstall = .failed(UpdateFailure(message: "Anathema could not start the update.", todo: "Restart your Mac and try again.", details: why))
             return
         }
         do {
@@ -62,8 +63,13 @@ extension CompanionModel {
             } else {
                 // The helper waits for the new app and puts this one back when it does not show up.
                 appInstall = .failed(UpdateFailure(message: "The new version of the app could not be opened.",
-                                                   todo: "Wait two minutes for the previous version to be put back, then try again.",
+                                                   todo: "Your previous version will be put back in about two minutes.",
                                                    details: "macOS did not open /Applications/Anathema.app"))
+                appRetryHeld = true
+                Task {
+                    await services.wait(120)
+                    appRetryHeld = false
+                }
             }
         } catch is CancellationError {
             appInstall = .idle
@@ -73,6 +79,7 @@ extension CompanionModel {
     }
 
     func tryAppUpdateAgain() async {
+        guard !appRetryHeld else { return }
         appInstall = .idle
         if case .available = appStatus { await installAppUpdate() } else { await checkForAppUpdate(manual: true) }
     }

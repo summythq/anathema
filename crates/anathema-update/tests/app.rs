@@ -163,6 +163,16 @@ impl Rig {
     fn pending(&self) -> PathBuf {
         self.env.root().join("Library/Anathema/Updates/app-pending.json")
     }
+    /// where the previous app waits until the new one has started
+    fn previous(&self) -> PathBuf {
+        self.work().join("app-previous")
+    }
+    fn app_version(&self) -> PathBuf {
+        self.env.root().join("Library/Anathema/app-version")
+    }
+    fn app_version_text(&self) -> String {
+        fs::read_to_string(self.app_version()).unwrap().trim().to_string()
+    }
     fn install_app(&self, version: &str) {
         fs::create_dir_all(self.app().join("Contents/MacOS")).unwrap();
         fs::write(self.app().join("Contents/Info.plist"), info_plist(ID, version)).unwrap();
@@ -222,7 +232,8 @@ impl Rig {
         assert_eq!(self.env.status()["state"], "failed", "{why}");
         assert_eq!(self.env.status()["action"], "apply-app", "{why}");
         assert_eq!(self.running(&self.app()), "app 0.1.0", "{why}");
-        assert!(!self.apps().join(".Anathema.app.new").exists(), "{why}");
+        assert_eq!(fs::read_dir(self.apps()).unwrap().count(), 1, "{why}: only the app in /Applications");
+        assert!(!self.previous().exists(), "{why}");
         assert!(!self.pending().exists(), "{why}");
         assert_eq!(self.helper_text(), "helper 0.1.0", "{why}: the old helper stays");
         assert!(!self.work().join("app").exists(), "{why}: no staging left");
@@ -238,20 +249,25 @@ fn a_good_update_swaps_waits_for_the_new_app_and_finishes() {
     b.push(file("Anathema.app/Contents/MacOS/loose", 0o6777, b"x"));
     b.push(dir("Anathema.app/Contents/Frameworks/"));
     b.push(symlink("Anathema.app/Contents/Frameworks/link", "../MacOS/Anathema"));
-    // a stale unpack and an older previous app are thrown away
+    // whatever else is in /Applications is not ours to delete, but an older previous app is
     fs::create_dir_all(r.apps().join(".Anathema.app.new/junk")).unwrap();
     fs::create_dir_all(r.apps().join(".Anathema.app.prev/older")).unwrap();
+    fs::create_dir_all(r.previous().join("older")).unwrap();
+    fs::set_permissions(r.work(), fs::Permissions::from_mode(0o700)).unwrap();
     let staged = r.stage("0.2.0", &b);
     let (o, pending) = r.apply_and_launch(&staged, "0.2.0\n");
     assert_eq!(o, Outcome::Done, "{}", r.message());
-    assert_eq!(pending.unwrap(), json!({"version":"0.2.0","previous":"0.1.0"}));
+    let pending = pending.unwrap();
+    assert_eq!((&pending["version"], &pending["previous"]), (&json!("0.2.0"), &json!("0.1.0")));
+    assert_eq!(pending["session"], json!(r.updater().session));
+    assert_eq!(r.app_version_text(), "0.2.0");
     assert_eq!(r.env.status()["state"], "done");
     assert_eq!(r.env.status()["version"], "0.2.0");
     assert_eq!(r.running(&r.app()), "app 0.2.0");
-    assert_eq!(r.running(&r.apps().join(".Anathema.app.prev")), "app 0.1.0");
-    assert!(!r.apps().join(".Anathema.app.prev/older").exists());
+    assert_eq!(r.running(&r.previous()), "app 0.1.0");
+    assert!(!r.previous().join("older").exists());
+    assert!(r.apps().join(".Anathema.app.new/junk").exists() && r.apps().join(".Anathema.app.prev/older").exists());
     assert!(!r.app().join("junk").exists());
-    assert!(!r.apps().join(".Anathema.app.new").exists());
     assert!(!r.marker().exists() && !r.pending().exists());
     let mode = |p: &str| fs::metadata(r.app().join(p)).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode("Contents/MacOS/Anathema"), 0o755);
@@ -264,7 +280,7 @@ fn a_good_update_swaps_waits_for_the_new_app_and_finishes() {
     assert_eq!(calls, vec![new.join("Anathema"), new.join("anathema-update-helper")]);
     let mut seen = r.runner.apps_at_check.lock().unwrap().clone().unwrap();
     seen.sort();
-    assert_eq!(seen, vec![".Anathema.app.new", ".Anathema.app.prev", "Anathema.app"], "only the stale ones from before");
+    assert_eq!(seen, vec![".Anathema.app.new", ".Anathema.app.prev", "Anathema.app"], "only what was there before");
     assert_eq!(fs::metadata(r.work()).unwrap().permissions().mode() & 0o777, 0o700);
     assert!(!r.work().join("app").exists());
     // the new helper is installed where launchd runs it from
@@ -403,7 +419,7 @@ fn bad_unpack(extra: Vec<Entry>, why: &str) {
     assert!(r.message().contains("unpacked"), "{why}: {}", r.message());
     r.assert_untouched(why);
     assert!(r.runner.calls.lock().unwrap().is_empty(), "{why}: nothing from it is run");
-    for p in ["evil", "Applications/evil", "Applications/.Anathema.app.new"] {
+    for p in ["evil", "Applications/evil", "Library/Anathema/Updates/work/evil"] {
         assert!(fs::symlink_metadata(r.env.root().join(p)).is_err(), "{why}: {p}");
     }
 }
@@ -494,9 +510,8 @@ fn a_failing_self_check_stops_before_the_swap() {
 #[test]
 fn a_failed_rename_leaves_the_old_app() {
     for (from, to) in [
-        ("Anathema.app", ".Anathema.app.new"), // out of the work folder, e.g. another volume
-        ("Anathema.app", ".Anathema.app.prev"),
-        (".Anathema.app.new", "Anathema.app"),
+        ("Anathema.app", "app-previous"), // the old app out of /Applications
+        ("Anathema.app", "Anathema.app"),  // the new app out of the work folder, e.g. another volume
     ] {
         let mut r = Rig::new();
         r.runner.fail_rename = Some((from, to));
@@ -586,8 +601,155 @@ fn crash_state(r: &Rig, app_there: bool) {
     fs::create_dir_all(r.pending().parent().unwrap()).unwrap();
     fs::write(r.pending(), r#"{"version":"0.2.0","previous":"0.1.0"}"#).unwrap();
     if !app_there {
-        fs::rename(r.app(), r.apps().join(".Anathema.app.prev")).unwrap();
+        fs::create_dir_all(r.work()).unwrap();
+        fs::rename(r.app(), r.previous()).unwrap();
     }
+}
+
+/// The swap happened in the boot "one", and nobody has heard from the new app.
+fn swapped_state(r: &Rig) {
+    fs::create_dir_all(r.work()).unwrap();
+    fs::rename(r.app(), r.previous()).unwrap();
+    r.install_app("0.2.0");
+    fs::write(r.work().join("helper-0.2.0"), "helper 0.2.0").unwrap();
+    fs::write(r.pending(), r#"{"version":"0.2.0","previous":"0.1.0","session":"one"}"#).unwrap();
+}
+
+fn booted<'a>(r: &'a Rig, session: &str) -> Updater<'a> {
+    let mut u = r.updater();
+    u.session = session.into();
+    u
+}
+
+#[test]
+fn a_new_app_still_silent_after_a_restart_is_swapped_back() {
+    let r = Rig::new();
+    swapped_state(&r);
+    booted(&r, "one").process_queue();
+    assert_eq!(r.running(&r.app()), "app 0.2.0", "same boot: it may still start");
+    assert!(r.pending().exists());
+    booted(&r, "two").process_queue();
+    assert_eq!(r.running(&r.app()), "app 0.1.0");
+    assert_eq!(r.env.status()["state"], "failed");
+    assert_eq!(r.env.status()["action"], "apply-app");
+    assert_eq!(r.env.status()["version"], "0.2.0");
+    assert_eq!(r.message(), ROLLED_BACK_MSG);
+    assert!(!r.pending().exists() && !r.previous().exists() && !r.work().join("helper-0.2.0").exists());
+    assert_eq!(r.helper_text(), "helper 0.1.0");
+    assert_eq!(fs::read_dir(r.apps()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_marker_still_counts_after_a_restart() {
+    let r = Rig::new();
+    swapped_state(&r);
+    fs::write(r.marker(), "0.2.0").unwrap();
+    booted(&r, "two").process_queue();
+    assert_eq!(r.running(&r.app()), "app 0.2.0");
+    assert_eq!(r.helper_text(), "helper 0.2.0");
+    assert_eq!(r.app_version_text(), "0.2.0");
+    assert!(!r.pending().exists());
+}
+
+#[test]
+fn a_restart_before_the_swap_changes_nothing() {
+    let r = Rig::new();
+    fs::create_dir_all(r.pending().parent().unwrap()).unwrap();
+    fs::write(r.pending(), r#"{"version":"0.2.0","previous":"0.1.0","session":"one"}"#).unwrap();
+    booted(&r, "two").process_queue();
+    assert_eq!(r.running(&r.app()), "app 0.1.0");
+    assert!(!r.pending().exists());
+    assert_eq!(r.env.status()["state"], "failed");
+    assert_eq!(r.message(), "The app update was interrupted, so nothing was changed.");
+}
+
+#[test]
+fn an_unconfirmed_previous_app_is_not_thrown_away_by_another_update() {
+    let r = Rig::new();
+    swapped_state(&r);
+    assert_eq!(r.apply(&r.stage("0.3.0", &bundle("0.3.0", ID))), Outcome::Failed);
+    assert_eq!(r.message(), "Restart your Mac before installing another update.");
+    assert_eq!(r.running(&r.previous()), "app 0.1.0");
+    assert!(r.pending().exists());
+}
+
+// ------------------------------------------------- the recorded app version
+
+#[test]
+fn the_recorded_version_wins_over_an_edited_info_plist() {
+    let r = Rig::new();
+    fs::write(r.app_version(), "0.3.0\n").unwrap();
+    assert_eq!(r.apply(&r.stage("0.2.0", &bundle("0.2.0", ID))), Outcome::Failed);
+    assert!(r.message().contains("not newer than the installed 0.3.0"), "{}", r.message());
+    r.install_app("9.0.0");
+    fs::write(r.app_version(), "0.1.0").unwrap();
+    let t = tar_of(&bundle("0.4.0", ID));
+    assert_eq!(r.apply(&r.stage_manifest(&app_manifest("0.4.0", Some("0.2.0"), &t), &t)), Outcome::Failed);
+    assert!(r.message().contains("needs 0.2.0 or newer"), "{}", r.message());
+}
+
+#[test]
+fn an_idle_run_records_a_missing_app_version() {
+    let r = Rig::new();
+    swapped_state(&r);
+    booted(&r, "one").process_queue();
+    assert!(!r.app_version().exists(), "not from an app that has not started yet");
+    let r = Rig::new();
+    r.updater().process_queue();
+    assert_eq!(r.app_version_text(), "0.1.0");
+    r.install_app("0.0.1");
+    r.updater().process_queue();
+    assert_eq!(r.app_version_text(), "0.1.0", "what is recorded stays");
+}
+
+/// Runs `f`, and if it is still reading `fifo` after a while, lets it go and fails.
+fn must_not_block(fifo: &Path, f: impl FnOnce()) {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let fifo = fifo.to_path_buf();
+    let dog = std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(10)).is_err() {
+            drop(fs::OpenOptions::new().write(true).open(&fifo));
+            return true;
+        }
+        false
+    });
+    f();
+    let _ = done.send(());
+    assert!(!dog.join().unwrap(), "blocked on a FIFO");
+}
+
+#[test]
+fn a_fifo_for_the_manifest_or_info_plist_never_blocks() {
+    for name in ["manifest.json", "manifest.json.sig"] {
+        let r = Rig::new();
+        let staged = r.stage("0.2.0", &bundle("0.2.0", ID));
+        fs::remove_file(staged.join(name)).unwrap();
+        mkfifo(&staged.join(name));
+        must_not_block(&staged.join(name), || assert_eq!(r.apply(&staged), Outcome::Failed));
+    }
+    let r = Rig::new();
+    let plist = r.app().join("Contents/Info.plist");
+    fs::remove_file(&plist).unwrap();
+    mkfifo(&plist);
+    let staged = r.stage("0.2.0", &bundle("0.2.0", ID));
+    must_not_block(&plist, || assert_eq!(r.apply(&staged), Outcome::Failed));
+    assert_eq!(r.message(), "The installed app could not be read.");
+    must_not_block(&plist, || drop(r.updater().process_queue()));
+}
+
+#[test]
+fn an_abandoned_half_written_request_is_deleted() {
+    let r = Rig::new();
+    let age = |name: &str, secs: u64| {
+        let p = r.requests().join(name);
+        fs::write(&p, "{").unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        p
+    };
+    let (old, fresh) = (age(".old.tmp", 40), age(".fresh.tmp", 5));
+    r.updater().process_queue();
+    assert!(!old.exists() && fresh.exists());
 }
 
 #[test]

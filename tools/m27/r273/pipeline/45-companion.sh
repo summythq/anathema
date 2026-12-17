@@ -6,6 +6,7 @@
 #             Applications/Anathema.app            both executables translated by m27aot (x86_64), signed ad hoc
 #             Library/Anathema/anathema-update-helper   the copy of the helper launchd runs (root:wheel 0755), outside
 #                                                  the admin writable /Applications; app updates replace it
+#             Library/Anathema/app-version         the app's version, root only: what app updates compare against
 #             Library/Anathema/install.json        what this image is (the dashboard reads it, the updater rewrites it)
 #             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 1770, sticky)
 #             Library/Logs/Anathema/
@@ -60,7 +61,7 @@ LOADER=$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/crates/anathema-xboot/Cargo.
 BUILD=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
 log "companion.tar: system $SYSTEM_VERSION, loader $LOADER, kernel $KERNEL, build $BUILD"
 python3 - "$O/Anathema.app" "$OUT" "$SYSTEM_VERSION" "$LOADER" "$KERNEL" "$BUILD" <<'EOF'
-import io, json, os, stat, sys, tarfile, time
+import io, json, os, plistlib, stat, sys, tarfile, time
 app, out, system, loader, kernel, build = sys.argv[1:]
 now = int(time.time())
 tf = tarfile.open(out, 'w', format=tarfile.PAX_FORMAT)
@@ -96,6 +97,10 @@ daemon = """<?xml version="1.0" encoding="UTF-8"?>
 entry('Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
 entry('Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
 entry('Library/Anathema/install.json', tarfile.REGTYPE, 0o644, data=(json.dumps(info, indent=2) + '\n').encode())
+# the helper trusts this over the Info.plist in /Applications, which admins can edit
+with open(os.path.join(app, 'Contents/Info.plist'), 'rb') as f:
+    version = plistlib.load(f)['CFBundleShortVersionString']
+entry('Library/Anathema/app-version', tarfile.REGTYPE, 0o600, data=(version + '\n').encode())
 # root runs this copy, never the one in /Applications
 entry('Library/Anathema/anathema-update-helper', tarfile.REGTYPE, 0o755,
       data=open(os.path.join(app, 'Contents/MacOS/anathema-update-helper'), 'rb').read())

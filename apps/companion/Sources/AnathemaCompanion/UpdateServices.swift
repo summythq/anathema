@@ -103,6 +103,15 @@ struct UpdateServices: Sendable {
     /// `~/Library/Caches/Anathema/updates`. Each version gets a fresh folder inside it.
     var cacheRoot: URL
     var app: any AppSwitcher = WorkspaceAppSwitcher()
+    var bootTime: @Sendable () -> Date? = { UpdateServices.systemBootTime() }
+    var wait: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+
+    static func systemBootTime() -> Date? {
+        var time = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0, time.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
+    }
 
     static func real(paths: HelperPaths = .system) -> UpdateServices {
         UpdateServices(helper: SMAppServiceHelper(preinstalled: paths.preinstalledDaemon, installed: paths.installedHelper), restarter: LoginWindowRestarter(),

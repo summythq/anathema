@@ -24,5 +24,9 @@ struct CompanionApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Closing the window must not cut an update off halfway.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        let model = AppContext.model
+        return !(model?.install.busy == true || model?.appInstall.busy == true)
+    }
 }

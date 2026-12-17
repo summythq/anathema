@@ -11,6 +11,11 @@ struct UpdatesView: View {
         @Bindable var model = model
         Scrolling {
             VStack(alignment: .leading, spacing: 14) {
+                if let notice = model.notice {
+                    HazardBox {
+                        Text(notice).sysText(14, bold: true).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if model.install == .idle { check } else { installing }
                 if model.canUndo && !model.install.busy { undo }
                 if model.appChecker != nil { appSection }
@@ -18,7 +23,7 @@ struct UpdatesView: View {
                     Text("Check for updates automatically").font(AppFonts.sys(15, bold: true)).foregroundStyle(Theme.ink)
                 }
                 .toggleStyle(CheckboxStyle())
-                Text("When this is on, Anathema asks GitHub when it opens whether there is a new version of Anathema or of this app. GitHub can see your IP address, like any website you visit. Nothing else is sent: no name, no list of your hardware, no identifier. Files are only downloaded when you press Install update or Update the app.")
+                Text("Anathema checks GitHub for new versions \(model.autoCheck ? "when it opens" : "only when you press Check now"). GitHub can see your IP address. Your name and hardware list are not sent. The update itself downloads only when you press Install update or Update the app.")
                     .voice(18, color: Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.autoCheck {
@@ -50,7 +55,7 @@ struct UpdatesView: View {
     @ViewBuilder private var check: some View {
         switch model.update {
         case .available(let u):
-            Text("A new version of Anathema is available.").voice(23).accessibilityAddTraits(.isHeader)
+            Text("A system update is available.").voice(23).accessibilityAddTraits(.isHeader)
             Text(versionLine(u)).sysText(14, bold: true)
             if let notes = model.manifest.flatMap({ $0.notes.isEmpty ? nil : $0.notes }) ?? u.notes {
                 Text(notes).voice(19, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
@@ -121,6 +126,7 @@ struct UpdatesView: View {
             HStack {
                 SysButton(title: "Open System Settings") { model.openApprovalSettings() }
                 SysButton(title: "Continue") { Task { await model.installAppUpdate() } }
+                SysButton(title: "Not now") { model.appInstall = .idle }
             }
         case .downloading(let done, let total):
             Text("Downloading the new app\u{2026}").voice(19)
@@ -141,7 +147,9 @@ struct UpdatesView: View {
                     Text(f.message).sysText(14, bold: true)
                     Text(f.todo).voice(18)
                 }
-                SysButton(title: "Try again") { Task { await model.tryAppUpdateAgain() } }
+                if !model.appRetryHeld {
+                    SysButton(title: "Try again") { Task { await model.tryAppUpdateAgain() } }
+                }
                 DetailsDisclosure(lines: f.details.components(separatedBy: "\n"), expanded: false)
             }
         }
@@ -185,6 +193,7 @@ struct UpdatesView: View {
             HStack {
                 SysButton(title: "Open System Settings", isDefault: true) { model.openApprovalSettings() }
                 SysButton(title: "Continue") { Task { await model.installUpdate() } }
+                SysButton(title: "Not now") { model.install = .idle }
             }
         case .downloading(let done, let total):
             Text("Downloading the update\u{2026}").voice(23).accessibilityAddTraits(.isHeader)

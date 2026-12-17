@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import XCTest
 import AnathemaKit
@@ -68,7 +69,8 @@ final class AppUpdateTests: XCTestCase {
              script: @escaping @Sendable (Date, Int) -> HelperStatus? = { at, n in
                  n < 2 ? HelperStatus(state: .working, action: .applyApp, step: "write", progress: 0.4, at: at)
                        : HelperStatus(state: .relaunch, action: .applyApp, progress: 1, at: at)
-             }) -> Rig {
+             },
+             wait: (@Sendable (TimeInterval) async -> Void)? = nil) -> Rig {
         let clock = TestClock()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("app-\(UUID().uuidString)")
         let polls = Box(0)
@@ -78,6 +80,7 @@ final class AppUpdateTests: XCTestCase {
                                       stager: UpdateStager(transport: release.transport, key: release.key.publicKey.rawRepresentation),
                                       channel: channel, cacheRoot: dir.appendingPathComponent("updates"))
         services.app = switcher
+        if let wait { services.wait = wait }
         let json = release.feedJSON, feed = LockedCounter()
         let checker = UpdateChecker(appVersion: app, bundle: BundleInfo(installer: app),
                                     transport: UpdateTransport { r in feed.hit(r.url!.absoluteString); return (Data(json.utf8), 200) },
@@ -193,7 +196,130 @@ final class AppUpdateTests: XCTestCase {
         await r.model.installAppUpdate()
         guard case .failed(let f) = r.model.appInstall else { return XCTFail("\(r.model.appInstall)") }
         XCTAssertEqual(f.message, "The new version of the app could not be opened.")
+        XCTAssertEqual(f.todo, "Your previous version will be put back in about two minutes.")
         XCTAssertEqual(r.switcher.calls.all, ["open"], "no quit")
+    }
+
+    func testNoSecondTryWhileTheHelperIsPuttingTheAppBack() async {
+        let waited = Box<[TimeInterval]>([])
+        let gate = AsyncStream<Void>.makeStream()
+        let r = rig(switcher: FakeSwitcher(works: false), wait: { s in
+            waited.mutate { $0.append(s) }
+            for await _ in gate.stream {}
+        })
+        await r.model.checkForAppUpdate(manual: true)
+        await r.model.installAppUpdate()
+        XCTAssertTrue(r.model.appRetryHeld)
+        let failed = r.model.appInstall
+        await r.model.tryAppUpdateAgain()
+        await r.model.checkForUpdates(manual: true)
+        await r.model.installAppUpdate()
+        XCTAssertEqual(r.model.appInstall, failed)
+        XCTAssertEqual(r.requestFiles().count, 1)
+        gate.continuation.finish()
+        for _ in 0..<200 where r.model.appRetryHeld { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertFalse(r.model.appRetryHeld)
+        XCTAssertEqual(waited.value, [120])
+    }
+
+    // MARK: what happened while the app was closed
+
+    nonisolated static let boot = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// Launches with this status.json, as `runs` separate starts of the app. Automatic checks are off.
+    func launched(_ status: String, install: InstallInfo = InstallInfo(system: "0.1.0"), runs: Int = 1) async throws -> [CompanionModel] {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(status.utf8).write(to: dir.appendingPathComponent("status.json"))
+        var services = UpdateServices(helper: FakeHelper(), restarter: FakeRestarter(works: true), stager: UpdateStager(),
+                                      channel: HelperChannel(paths: paths(dir)), cacheRoot: dir)
+        services.bootTime = { Self.boot }
+        let suite = "t-\(UUID().uuidString)"
+        var models: [CompanionModel] = []
+        for _ in 0..<runs {
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.set(false, forKey: Preferences.autoCheckKey)
+            let m = CompanionModel(appVersion: "0.1.0", provider: FixedInfo(install: install),
+                                   compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
+                                   checker: nil, prefs: Preferences(defaults: defaults), services: services)
+            await m.launch()
+            models.append(m)
+        }
+        return models
+    }
+
+    func statusJSON(_ state: String, _ action: String, _ version: String, _ message: String, after: TimeInterval = 60) -> String {
+        #"{"state":"\#(state)","action":"\#(action)","version":"\#(version)","message":"\#(message)","at":"\#(RFC3339.string(Self.boot.addingTimeInterval(after)))"}"#
+    }
+
+    func testAnAppThatDidNotStartIsToldOnce() async throws {
+        let m = try await launched(statusJSON("failed", "apply-app", "0.2.0", "The new version of the app did not start, so the previous one was put back."), runs: 2)
+        XCTAssertEqual(m[0].section, .updates)
+        XCTAssertEqual(m[0].notice, "The app was not updated. Version 0.2.0 did not start, so your previous version was put back.")
+        XCTAssertEqual(m[1].section, .thisMac)
+        XCTAssertNil(m[1].notice)
+    }
+
+    func testAnyOtherAppFailureShowsTheHelpersWords() async throws {
+        for message in ["The app update was interrupted, so nothing was changed.",
+                        "The new version of the app did not start, and the previous one could not be put back."] {
+            let m = try await launched(statusJSON("failed", "apply-app", "0.2.0", message))
+            XCTAssertEqual(m[0].notice, message)
+        }
+    }
+
+    func testASystemUpdateTheLoaderUndidIsTold() async throws {
+        let m = try await launched(statusJSON("rolled-back", "rollback", "0.2.0", "Update 0.2.0 did not start, so Anathema went back to 0.1.0."), runs: 2)
+        XCTAssertEqual(m[0].section, .updates)
+        XCTAssertEqual(m[0].notice, "The last update did not start, so Anathema went back to version 0.1.0.")
+        XCTAssertNil(m[1].notice)
+        let undo = try await launched(statusJSON("rolled-back", "rollback", "0.1.0", "Went back to version 0.1.0. Restart to use it."))
+        XCTAssertNil(undo[0].notice, "an undo the user asked for")
+        XCTAssertEqual(undo[0].section, .thisMac)
+    }
+
+    func testAFinishedUpdateStillAsksForTheRestart() async throws {
+        let m = try await launched(statusJSON("done", "apply", "0.2.0", "Update 0.2.0 is installed. Restart to use it."), runs: 2)
+        XCTAssertEqual(m.map(\.install), [.installed(version: "0.2.0"), .installed(version: "0.2.0")])
+        let restarted = try await launched(statusJSON("done", "apply", "0.2.0", "x", after: -60))
+        XCTAssertEqual(restarted[0].install, .idle)
+        let app = try await launched(statusJSON("done", "apply-app", "0.2.0", "x"))
+        XCTAssertEqual(app[0].install, .idle)
+        XCTAssertNotNil(UpdateServices.systemBootTime())
+    }
+
+    func testClosingTheWindowDoesNotQuitDuringAnUpdate() {
+        let r = rig()
+        AppContext.model = r.model
+        let delegate = AppDelegate()
+        func quits() -> Bool { delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared) }
+        XCTAssertTrue(quits())
+        r.model.install = .verifying
+        XCTAssertFalse(quits())
+        r.model.install = .idle
+        r.model.appInstall = .relaunching
+        XCTAssertFalse(quits())
+    }
+
+    func testTheMarkerIsWrittenOnlyOnceTheFirstScreenHasLoaded() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mark-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("requests"), withIntermediateDirectories: true)
+        try Data(#"{"version":"0.2.0"}"#.utf8).write(to: dir.appendingPathComponent("app-pending.json"))
+        let marker = dir.appendingPathComponent("requests/.launched")
+        struct Watching: SystemInfoProvider {
+            var marker: URL
+            var early: Box<Bool>
+            func read() -> SystemInfo { early.mutate { $0 = FileManager.default.fileExists(atPath: marker.path) }; return .empty }
+        }
+        let early = Box(true)
+        let services = UpdateServices(helper: FakeHelper(), restarter: FakeRestarter(works: true), stager: UpdateStager(),
+                                      channel: HelperChannel(paths: paths(dir)), cacheRoot: dir)
+        let m = CompanionModel(appVersion: "0.2.0", provider: Watching(marker: marker, early: early),
+                               compatProvider: CompatProvider(fetch: { _ in throw URLError(.notConnectedToInternet) }, cacheFile: nil),
+                               checker: nil, prefs: Preferences(defaults: UserDefaults(suiteName: "t-\(UUID().uuidString)")!), services: services)
+        await m.launch()
+        XCTAssertFalse(early.value, "not before the screen is there")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
     }
 
     func testABadDownloadOrAWrongKindNeverReachesTheHelper() async {
