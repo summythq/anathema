@@ -157,6 +157,9 @@ internal sealed class Phase
     internal EnvironmentInfo? Environment { get; private set; }
     internal bool Done { get; private set; }
     internal bool Fetched { get; private set; }
+    internal const string BuiltInBuild = "26C62";
+    /// The macOS build of the core in use.
+    internal static string ExpectedBuild = BuiltInBuild;
     internal bool Built { get; private set; }
     internal string[] Next { get; private set; } = [];
     internal BuiltImage? Image { get; private set; }
@@ -191,7 +194,7 @@ internal sealed class Phase
                 case "probe": Environment = EnvironmentInfo.From(e); break;
                 case "next": Next = e.Strings("steps"); break;
                 case "image": Image = new(e.Number("size"),e.Text("digest"),Next); break;
-                case "fetched": Fetched = e.Text("build") == "26C62"; break;
+                case "fetched": Fetched = e.Text("build") == ExpectedBuild; break;
                 case "built": Built = !string.IsNullOrEmpty(e.Text("out")); break;
                 case "done": Done = true; break;
                 case "step" or "progress" or "warn" or "log": progress?.Invoke(e); break;

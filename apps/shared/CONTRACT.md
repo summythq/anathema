@@ -115,11 +115,17 @@ nothing.
 
 - `Anathema-macos-<ver>.zip`, `Anathema-windows-<ver>.zip`, `Anathema-linux-<ver>.tar.gz`: one per platform.
 - `SHA256SUMS`: `sha256sum` format, one line per asset, `<hex>  <asset name>`.
-- `installer-manifest.json`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
+- `installer-manifest.json` and `installer-manifest.json.sig`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"...","sha256":{"<asset name>":"<hex>"}}`.
+  The `.sig` is base64 of the raw Ed25519 signature over the exact bytes, with the system update key. A missing or bad
+  signature, or an `installer` that is not the tag's version, means no offer. Where a platform checks `sha256` from this
+  signed manifest, it uses that instead of `SHA256SUMS`.
 
 Each app carries `bundle.json` in its resources, written at build time: `{"installer":"1.2.3","core":"...","assets":"..."}`
-(`"unknown"` when a version is not known). A new core always arrives as an installer update. It is never fetched
-separately.
+(`"unknown"` when a version is not known).
+
+**Core releases.** Tag `core-vX.Y.Z` with `core-manifest.json`, `core-manifest.json.sig` (signed the same way) and the
+bundles: `{"format":1,"version":"X.Y.Z","macos":"26C62","notes":"","bundles":{"linux-x86_64":{"name":"...","sha256":"...","size":1,"aot_h_sha256":"..."}}}`.
+Welcome lists the verified ones, newest selected, plus the built-in bundle, which is the offline fallback.
 
 **Decision.** Offer an update when the manifest's `installer` is newer than the app's own version, or when the
 manifest's `core` or `assets` differs from the bundled strings while the release tag is newer than or equal to the

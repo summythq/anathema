@@ -35,6 +35,7 @@ bundle=$(wslpath -u "$3")
 windows=$(wslpath -u "$4")
 expected=$5
 value=$6
+aot_h=$7
 # The download cache stays on the WSL filesystem: whole write() calls are silently lost on drvfs (/mnt/c).
 cache="$HOME/.cache/anathema"
 if [[ $action == license ]]; then cache="$stage/terms-cache"; fi
@@ -68,7 +69,7 @@ fi
 
 # Portable m27aot reads its header from --rt-objs. The runtime manifest
 # does not list that header, so check it separately before the download.
-if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != 51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9 ]]; then
+if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != "$aot_h" ]]; then
     echo 'The compiler header does not match m27aot. Reinstall Anathema.' >&2
     exit 1
 fi

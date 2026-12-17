@@ -145,12 +145,13 @@ internal sealed partial class InstallerWindow
         var agree=ActionButton(Texts.Agree,ShowAccount); // no ring, never the Return default
         agree.IsEnabled=false;
         _=Busy(async token=>{
+            await UseCore(token);
             var phase=await bridge.Run("license",token);
             token.ThrowIfCancellationRequested();
             body.Children.Clear();
             var head=Stack(12,true);
-            head.Children.Add(SystemText("macOS 27.3",16,Ink,true));
-            var id=MonoText("26C62",Muted);
+            head.Children.Add(SystemText(chosenCore == null ? "macOS 27.3" : "macOS",16,Ink,true));
+            var id=MonoText(Phase.ExpectedBuild,Muted);
             id.IsTextSelectionEnabled=false;
             id.VerticalAlignment=VerticalAlignment.Center;
             head.Children.Add(id);

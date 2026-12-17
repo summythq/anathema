@@ -3,6 +3,7 @@
 mod disks;
 mod hardware;
 mod image;
+mod signed;
 mod wsl;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -54,6 +55,12 @@ fn run() -> Result<i32> {
         }
         ["check"] => hardware::check()?,
         ["disks"] => disks::list()?,
+        ["verify", path] => {
+            if let Err(e) = signed::read(std::path::Path::new(path)) {
+                emit(json!({"event":"error","code":"signature","text":format!("{e:#}"),"hint":""}));
+                return Ok(1);
+            }
+        }
         ["write", session] => return disks::write(session).map(|_| 0),
         ["probe" | "license" | "fetch" | "build" | "cancel", ..] => return wsl::run(&fields),
         _ => bail!("Expected check, limits, disks, probe, license, fetch, build or cancel"),

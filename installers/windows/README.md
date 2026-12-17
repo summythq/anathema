@@ -33,3 +33,12 @@ The build pins the team-built Linux bundle (core with the AMD loader and volume 
 - Both builds run a packaged startup check before publishing `dist\Anathema.exe` and `dist\Anathema.exe.sha256`. The EXE also accepts `--self-test` for local checks and `--self-test-wsl` for hardware, USB enumeration and compiler preflight. Both exit with code 0 on success.
 
 Passing these checks does not establish that a full installation or hardware boot succeeds.
+
+## Releases the installer reads
+
+Both manifests are signed like system updates: `<file>.sig` is base64 of the raw Ed25519 signature over the exact file
+bytes (`openssl pkeyutl -sign -rawin`, the key in `tools/release/system-update.sh`). Unsigned or badly signed
+manifests are ignored.
+
+- `installer-vX.Y.Z`: `installer-manifest.json` = `{"installer","core","assets","notes","sha256":{"<asset>":"<hex>"}}`.
+- `core-vX.Y.Z`: `core-manifest.json` = `{"format":1,"version":"X.Y.Z","macos":"26C62","notes":"","bundles":{"linux-x86_64":{"name","sha256","size","aot_h_sha256"}}}`.

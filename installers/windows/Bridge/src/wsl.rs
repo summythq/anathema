@@ -1,4 +1,4 @@
-use crate::{app_data, emit, image, system_binary};
+use crate::{app_data, emit, image, signed, system_binary};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use std::{
@@ -11,6 +11,8 @@ use std::{
 
 const BUNDLE: &str = "anathema-beta1-linux-x86_64.tar.gz";
 const SHA: &str = "22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed";
+
+const AOT_H: &str = "51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9";
 
 fn valid_username(user: &str) -> bool {
     (1..=31).contains(&user.len())
@@ -30,6 +32,22 @@ fn invoke(
     token: &str,
     value: &str,
 ) -> Command {
+    let core = signed::Core {
+        bundle: bundle.to_owned(),
+        sha256: SHA.into(),
+        aot_h_sha256: AOT_H.into(),
+    };
+    invoke_core(script, &core, data, action, token, value)
+}
+
+fn invoke_core(
+    script: &str,
+    core: &signed::Core,
+    data: &Path,
+    action: &str,
+    token: &str,
+    value: &str,
+) -> Command {
     let mut cmd = Command::new(system_binary("wsl.exe"));
     cmd.creation_flags(0x0800_0000)
         .args([
@@ -43,9 +61,9 @@ fn invoke(
         ])
         .arg(script.replace('\r', ""))
         .args(["anathema", action, token])
-        .arg(bundle)
+        .arg(&core.bundle)
         .arg(data)
-        .args([SHA, value]);
+        .args([&core.sha256, value, &core.aot_h_sha256]);
     if action != "build" {
         cmd.stdin(Stdio::null());
     }
@@ -60,17 +78,25 @@ pub fn run(args: &[&str]) -> Result<i32> {
         ["build", id, user] if hex(id, 32) && valid_username(user) => ("build", *id, *user),
         _ => bail!("Invalid build session, account name or license digest"),
     };
-    let bundle = env::current_exe()?.with_file_name(BUNDLE);
+    // ANATHEMA_CORE names a downloaded core release. Its manifest has to carry our signature.
+    let core = match env::var_os("ANATHEMA_CORE") {
+        Some(dir) if action != "cancel" => signed::core(Path::new(&dir))?,
+        _ => signed::Core {
+            bundle: env::current_exe()?.with_file_name(BUNDLE),
+            sha256: SHA.into(),
+            aot_h_sha256: AOT_H.into(),
+        },
+    };
     let data = app_data()?;
     if action != "cancel" {
         ensure!(
-            bundle.is_file(),
+            core.bundle.is_file(),
             "The Linux bundle is missing. Reinstall Anathema."
         );
         fs::create_dir_all(data.join("out"))?;
     }
     let partial = data.join("out").join(format!("stick-{token}.partial"));
-    let status = invoke(include_str!("wsl.sh"), &bundle, &data, action, token, value)
+    let status = invoke_core(include_str!("wsl.sh"), &core, &data, action, token, value)
         .status()
         .context("Cannot launch WSL. Install and start a WSL 2 Linux distribution.")?;
     if !status.success() {

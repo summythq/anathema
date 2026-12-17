@@ -31,6 +31,7 @@ internal sealed partial class InstallerWindow
         art.VerticalAlignment = VerticalAlignment.Center;
         intro.Put(art,1);
         body.Children.Add(intro);
+        if (!coreMissing) AddCorePicker();
         body.Children.Add(Rule());
         body.Children.Add(SystemText(Texts.BeforeYouBegin,18,Ink,true));
         var needs=Stack(8);

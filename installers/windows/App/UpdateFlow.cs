@@ -34,9 +34,14 @@ internal sealed partial class InstallerWindow
                 offer = new("installer-v9.9.9","9.9.9",Repository+"/releases/tag/installer-v9.9.9",[]);
             } else {
                 var release = Updates.Newest(await Http.GetStringAsync("https://api.github.com/repos/summythq/anathema/releases?per_page=30"));
-                if (release == null || !release.Assets.TryGetValue("installer-manifest.json",out var manifestUrl)) return;
-                if (!Updates.Offer(BundleInfo.Load(),Updates.AppVersion,release.Version,await Http.GetStringAsync(manifestUrl))) return;
-                offer = release;
+                if (release == null) return;
+                // An unsigned or badly signed manifest is the same as no update.
+                var folder = Path.Combine(Path.GetTempPath(),"anathema-manifest-" + Guid.NewGuid().ToString("N"));
+                var manifest = await Releases.Signed(release.Assets,Releases.InstallerManifestName,folder,
+                    url => Http.GetByteArrayAsync(url), path => bridge.Run("verify",argument:path));
+                if (manifest == null || Releases.InstallerDigests(manifest,release.Version) is not { } digests) return;
+                if (!Updates.Offer(BundleInfo.Load(),Updates.AppVersion,release.Version,manifest)) return;
+                offer = release with { Digests = digests };
             }
             updateState = UpdateState.Available;
             RefreshBanner();
@@ -98,23 +103,22 @@ internal sealed partial class InstallerWindow
         }
     }
 
-    /// Download, check the sha256 against SHA256SUMS, check the signature, then swap the files after this app exits.
+    /// Download, check the sha256 against the signed manifest, check the signature, then swap the files after this app exits.
     private static async Task Install(ReleaseOffer release)
     {
         string name = $"Anathema-windows-{release.Version}.zip";
-        if (!release.Assets.TryGetValue(name,out var zipUrl) || !release.Assets.TryGetValue("SHA256SUMS",out var sumsUrl))
+        if (!release.Assets.TryGetValue(name,out var zipUrl) || !release.Digests.TryGetValue(name,out var expected))
             throw new IOException("The release has no Windows download.");
         var work = Path.Combine(Path.GetTempPath(),"anathema-update-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         using var long5 = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         long5.DefaultRequestHeaders.UserAgent.ParseAdd("Anathema-Installer/" + Updates.AppVersion);
-        var sums = Updates.ParseSums(await Http.GetStringAsync(sumsUrl));
         var zip = Path.Combine(work,name);
         await using (var file = File.Create(zip))
             await (await long5.GetStreamAsync(zipUrl)).CopyToAsync(file);
         string actual;
         await using (var file = File.OpenRead(zip)) actual = Convert.ToHexString(await SHA256.HashDataAsync(file)).ToLowerInvariant();
-        if (!sums.TryGetValue(name,out var expected) || expected != actual) throw new IOException("The download did not match its checksum.");
+        if (expected != actual) throw new IOException("The download did not match its checksum.");
         var fresh = Path.Combine(work,"new");
         System.IO.Compression.ZipFile.ExtractToDirectory(zip,fresh);
         var exe = Path.Combine(fresh,"Anathema.exe");

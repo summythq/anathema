@@ -132,7 +132,30 @@ Check(Updates.Offer(bundle,"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-
     !Updates.Offer(bundle,"1.2.3","1.2.2","""{"installer":"1.2.2","core":"core-b"}""") &&
     !Updates.Offer(bundle with {Core="unknown"},"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-b"}"""),
     "A different core counts only from a release that is not older, and unknown never does");
-Check(Updates.ParseSums(new string('a',64) + "  Anathema-windows-1.0.0.zip\n").ContainsKey("Anathema-windows-1.0.0.zip"),"SHA256SUMS parsing");
+// Signed manifests: the helper's `verify` decides (its crypto is tested in Bridge/src/signed.rs).
+var files = new Dictionary<string,string> { ["m.json"] = "m", ["m.json.sig"] = "s" };
+Task<byte[]> Get(string url) => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(url == "m" ? "{}" : "sig"));
+Task Good(string path) => Task.CompletedTask;
+Task Bad(string path) => Task.FromException(new CoreFailure("signature","the signature does not match"));
+var signedDir = Path.Combine(Path.GetTempPath(),"anathema-checks-" + Guid.NewGuid().ToString("N"));
+Check(await Releases.Signed(files,"m.json",signedDir,Get,Good) == "{}","A signed manifest is accepted");
+Check(await Releases.Signed(files,"m.json",signedDir,Get,Bad) == null,"A bad signature is refused");
+Check(await Releases.Signed(new() { ["m.json"] = "m" },"m.json",signedDir,Get,Good) == null,"An unsigned manifest is refused");
+Directory.Delete(signedDir,true);
+var hex = new string('a',64);
+Check(Releases.InstallerDigests($$"""{"installer":"1.2.3","sha256":{"a.zip":"{{hex}}"}}""","1.2.3")?["a.zip"] == hex &&
+    Releases.InstallerDigests("""{"installer":"1.2.2"}""","1.2.3") == null,"An installer manifest must match its release");
+var coreFeed = """
+[{"tag_name":"core-v1.9.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
+ {"tag_name":"core-v1.10.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
+ {"tag_name":"core-v2.0.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"}]},
+ {"tag_name":"core-v3.0.0","prerelease":true,"assets":[]}]
+""";
+Check(Releases.Cores(coreFeed).Select(c=>c.Version).SequenceEqual(["1.10.0","1.9.0"]),"Core releases: signed only, newest first");
+var coreJson = $$"""{"format":1,"version":"1.10.0","macos":"26C62","bundles":{"linux-x86_64":{"name":"b.tar.gz","sha256":"{{hex}}","size":5}}}""";
+var coreAssets = new Dictionary<string,string> { ["b.tar.gz"] = "u" };
+Check(Releases.Core(coreJson,"1.10.0",coreAssets) is { MacOS: "26C62", Size: 5 } &&
+    Releases.Core(coreJson,"1.9.0",coreAssets) == null && Releases.Core(coreJson,"1.10.0",[]) == null,"A core manifest must fit its release");
 Check(Texts.Names.Length == 9 && Texts.Names[5] == "Choose a USB drive" && Texts.Headlines.Length == 9,"Nine step names, with USB drive in the picker");
 
 if (args.Contains("--live")) {

@@ -160,6 +160,7 @@ internal sealed partial class InstallerWindow : Window
             ShowWelcome();
             if (loadLimits) {
                 _ = LoadLimits();
+                if (!options.Mock) _ = LoadCores();
                 _ = CheckUpdates();
             }
         }

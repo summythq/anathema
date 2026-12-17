@@ -24,6 +24,9 @@ internal static class Texts
     internal const string KnownLimitations = "Known limitations";
     internal const string ProjectFaq = "Project FAQ";
     internal const string UsbDrives = "USB drives";
+    internal const string VersionLabel = "Version";
+    internal const string BuiltInVersion = "Built into this installer · macOS 27.3 (26C62)";
+    internal const string CoreDownloadBad = "The downloaded version did not match its signed checksum. Try again, or go back and pick the built-in version.";
     internal const string LicensesTitle = "Licenses";
     internal const string LicensesBody = "Anathema and the open source software it includes.";
     internal const string LimitationsTitle = "What does not work yet";
