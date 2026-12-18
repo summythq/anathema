@@ -182,6 +182,8 @@ fn applies_like_apply_sh() {
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").unwrap().as_boolean(), Some(false));
     assert_eq!(fs::read(tree.join("private/etc/kcpassword")).unwrap(), b"kc");
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
+    let da = Value::from_file(tree.join("Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist")).unwrap();
+    assert_eq!(da.as_dictionary().unwrap().get("DADisableUnreadableNotification").unwrap().as_boolean(), Some(true));
     let moved = tree.join("System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file");
     assert!(moved.exists());
     assert!(!tree.join("System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle").exists());

@@ -20,6 +20,9 @@ Notes on the native-boot work for macOS 27.3 on real PCs and QEMU, newest areas 
   change clears it. fix273cs (gen_cache.py, SkyLight XSecureCursorPositionTakeAssertion always refused) removes the
   denials: apps become frontmost with keyboard focus. Second layer, open: the front app idles in its event loop and
   never gets the activation event or input, so the bar still doesn't draw.
+- The alert itself: fix273du (`guest/apply.sh`, `m27_apply.rs`, `anathema-rootapply`) sets
+  `DADisableUnreadableNotification` in diskarbitrationd's preferences, so disks macOS can't read (Linux, Windows,
+  unknown partition types) no longer raise it on installed systems. Eject and repair notices stay.
 - SMP: with the 1baa6de loader (msr 0x35 patches skipped on Intel) and xmark-273.bin keeping cpuid HTT, the installed
   system boots to the desktop at 2 and 4 cores in QEMU/KVM on a Haswell host (every AP TSC-synced). The stick default
   stays cpus=1 until real hardware and AMD are tested.

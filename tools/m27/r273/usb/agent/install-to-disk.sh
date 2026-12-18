@@ -354,7 +354,7 @@ for st in "$DST"/Users/*/Library/Saved\ Application\ State/*M27Installer*; do
   [ -e "$st" ] && run /bin/rm -rf "$st"
 done
 # the stick hides "disk not readable" dialogs (DiskArbitrationAgent disabled for uid 501, see fix-usb/pay/apply.sh);
-# the installed system gets them back
+# the installed system gets the agent back (the "not readable" alert itself stays off, fix273du)
 DU="$DST/private/var/db/com.apple.xpc.launchd/disabled.501.plist"
 if [ "$DRY" = 1 ]; then
   echo "m27inst: + PlistBuddy -c 'Delete :com.apple.DiskArbitrationAgent' $DU"

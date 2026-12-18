@@ -348,6 +348,17 @@ done
 /usr/sbin/chown 0:0 "$DU"; /bin/chmod 644 "$DU"
 say "disabled.501: $(/usr/bin/plutil -p "$DU" | /usr/bin/tr -d '\n')"
 
+say "== fix273du: no 'disk not readable' alert"
+# A PC's Linux or Windows disks make DiskArbitrationAgent post "The disk you attached was not readable by this
+# computer" at every login (the stick turns the agent off for uid 501, installs turn it back on). Its Initialize...
+# button opens Disk Utility on that disk, and the alert takes SkyLight's secure cursor assertion (fix273cs).
+# DADisableUnreadableNotification turns off only this alert: eject and repair notices stay.
+DA=$MP/Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist
+/bin/mkdir -p "$(/usr/bin/dirname "$DA")"
+/usr/bin/defaults write "${DA%.plist}" DADisableUnreadableNotification -bool true
+/usr/sbin/chown 0:0 "$DA"; /bin/chmod 644 "$DA"
+say "diskarbitrationd: $(/usr/bin/plutil -p "$DA" | /usr/bin/tr -d '\n')"
+
 say "== checks"
 for f in sbin/launchd usr/lib/dyld System/Library/dyld/dyld_shared_cache_x86_64 \
 	System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer \

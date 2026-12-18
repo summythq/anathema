@@ -764,6 +764,14 @@ impl Applier {
         self.t.chown(du, 0, 0);
         self.t.chmod(du, 0o644);
 
+        // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
+        // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
+        say("== fix273du: no 'disk not readable' alert");
+        let da = "/Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd";
+        self.defaults(da, "DADisableUnreadableNotification", Value::Boolean(true))?;
+        self.t.chown(&format!("{da}.plist"), 0, 0);
+        self.t.chmod(&format!("{da}.plist"), 0o644);
+
         let app = pay.join("installer/M27Installer.app");
         if app.is_dir() {
             say("== on-stick disk installer");

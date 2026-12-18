@@ -711,8 +711,15 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     t.say("== fix273sa: siriactionsd off for the user");
     t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.501.plist", "com.apple.siriactionsd", Value::Bool(true), 0o644)?;
     t.set("private/var/db/com.apple.xpc.launchd/disabled.501.plist", Some(0), Some(0), Some(0o644));
+    // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
+    // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
+    t.say("== fix273du: no 'disk not readable' alert");
+    t.defaults_write(DA_PREFS, "DADisableUnreadableNotification", Value::Bool(true), 0o644)?;
+    t.set(DA_PREFS, Some(0), Some(0), Some(0o644));
     Ok(())
 }
+
+const DA_PREFS: &str = "Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist";
 
 /// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
 pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
@@ -1263,6 +1270,9 @@ mod tests {
         let (d, _) = t.read_plist(du).unwrap();
         assert!(matches!(d.get("com.apple.siriactionsd"), Some(Value::Bool(true))));
         assert_eq!((t.meta[du]["uid"].as_u64(), t.meta[du]["gid"].as_u64(), t.meta[du]["mode"].as_u64()), (Some(0), Some(0), Some(0o644)));
+        let (da, _) = t.read_plist(DA_PREFS).unwrap();
+        assert!(matches!(da.get("DADisableUnreadableNotification"), Some(Value::Bool(true))));
+        assert_eq!(t.meta[DA_PREFS]["mode"].as_u64(), Some(0o644));
         // a second pass (KSA already moved) changes nothing and doesn't fail
         menu_bar(&mut t).unwrap();
     }
