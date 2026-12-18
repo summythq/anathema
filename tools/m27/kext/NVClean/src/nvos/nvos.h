@@ -49,14 +49,33 @@ void nvc_steps_begin(void);                         /* reads nvc_pause and nvc_s
 void nvc_steps_end(void);                           /* no more pauses and no more refusals */
 int nvc_steps_stage(const char *name);              /* a stage as a step; 1: stop here (nvc_stop was reached) */
 
+void nvc_steps_on(void);                            /* nvc_mock: numbering from now, without RM's VT switch */
+int nvc_pramin_open(const nvc_gpu_desc *g);         /* video memory through BAR0's PRAMIN window, for mock.c */
+NvU32 nvc_pramin_rd32(NvU64 fb);
+void nvc_pramin_close(void);
+
+/* mock.c: nvc_mock=1, the test hook for a mock PCI device without GSP or display engine; off by default */
+int nvc_mock(void);
+int nvc_mock_injected(const char *stage);           /* that stage was named for injection (no log line) */
+int nvc_mock_at(const char *stage);                 /* nvc_mock_fail / nvc_mock_hang: 1 = this stage fails */
+unsigned nvc_mock_offsets(NvU64 size, NvU64 extra, NvU64 *out, unsigned max);
+void nvc_mock_bar1_test(nvc_dev *d);                /* sets d->bar1_ok */
+int nvc_mock_display_start(nvc_display *out);       /* kms.c */
+
 /* gpu.c: the start's time limit, and the way back to the boot screen */
+int nvc_card_gone(const nvc_gpu_desc *desc);       /* PMC_BOOT_0 reads all-ones: recorded once */
 int nvc_start_late(void);                           /* 1: the limit passed; drawing was released without us */
 int nvc_start_done(void);                           /* stops the limit; 0 if it already passed */
 void nvc_display_failed(void);                      /* after nvc_display_stop: BAR1 physical, drawing released */
 
 /* firmware.c */
-int nvc_fw_get(nv_firmware_type_t type, const void **data, NvU32 *size);
+int nvc_fw_get(nv_firmware_type_t type, nv_firmware_chip_family_t family, const void **data, NvU32 *size);
 void nvc_fw_release_all(void);
+
+#include "regs.h"
+
+/* firmware.c: images too large for the kext, read from the Data volume before rm_init_adapter */
+int nvc_fw_preload(int family);
 
 /* stage reporting (gpu.c): the last stage reached goes to the log, the console and the breadcrumb */
 void nvc_stage(const char *stage);
