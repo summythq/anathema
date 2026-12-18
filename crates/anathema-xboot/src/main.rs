@@ -28,6 +28,7 @@ mod uefi_app {
         DEFAULT_ARGS,
     };
     use anathema_xboot::dt::{boot_uuid_arg, build_device_tree_with_display_props, display_pci_path, usb_map_node};
+    use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
@@ -912,6 +913,31 @@ mod uefi_app {
         alloc::vec![0u8; 0x2000]
     }
 
+    /// QEMU fw_cfg's selector and data ports; only used after fwcfg::qemu_signs said yes
+    struct FwCfgPorts;
+    impl fwcfg::Ports for FwCfgPorts {
+        fn select(&mut self, key: u16) {
+            unsafe { asm!("out dx, ax", in("dx") fwcfg::SELECTOR_PORT, in("ax") key, options(nomem, nostack)) };
+        }
+        fn read_byte(&mut self) -> u8 {
+            let v: u8;
+            unsafe { asm!("in al, dx", out("al") v, in("dx") fwcfg::DATA_PORT, options(nomem, nostack)) };
+            v
+        }
+    }
+
+    /// CPUID vendor signatures at 0x40000000 and 0x40000100 (KVM moves its own there when it also offers Hyper-V's)
+    fn hv_vendors() -> [[u8; 12]; 2] {
+        [0x4000_0000u32, 0x4000_0100].map(|leaf| {
+            let r = core::arch::x86_64::__cpuid(leaf);
+            let mut v = [0u8; 12];
+            v[..4].copy_from_slice(&r.ebx.to_le_bytes());
+            v[4..8].copy_from_slice(&r.ecx.to_le_bytes());
+            v[8..].copy_from_slice(&r.edx.to_le_bytes());
+            v
+        })
+    }
+
     /// PCI config through ports 0xcf8/0xcfc for the LPC bridge at 0:31:0, plus port and mmio access for the iTCO
     struct LpcHw;
     impl tco::Hw for LpcHw {
@@ -1473,6 +1499,17 @@ mod uefi_app {
         if hypervisor {
             println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
         }
+        // Anthem's -fw_cfg opt/anthem/scanout=1: its display can show direct-scanout blobs, tell the framebuffer kext.
+        // The cpuid vendor leaves are only meaningful with the hypervisor bit, so they are read only then.
+        let fwcfg_probe = if hypervisor
+            && fwcfg::qemu_signs(true, &hv_vendors(), acpi_find(b"FACP").and_then(|t| t.get(10..16)))
+        {
+            fwcfg::probe_file(&mut FwCfgPorts, fwcfg::SCANOUT_FILE, fwcfg::SCANOUT_MAX)
+        } else {
+            fwcfg::Probe::NotQemu
+        };
+        let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
+        println!("{}", fwcfg_note);
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
@@ -2307,6 +2344,8 @@ mod uefi_app {
             Err(_) => {}
         }
         hw.push_str(&acpi_note);
+        hw.push_str(&fwcfg_note);
+        hw.push('\n');
         hw.push_str(&nosmt_note);
         hw.push_str(&gop_note);
         if want_pat_wc {
