@@ -134,3 +134,54 @@ ordinary app cannot load its own frameworks.
 - **This relaxes a security check.** `sysctl kern.anx_dyld_flags=0`, or the boot argument `anx_dyld_flags=0`, gives
   the old deny-all answer back (-1 is the policy above).
 - `70-stick-portable.sh` builds and links it when our kexts are built; `M27_AMFI_POLICY=0` leaves it out.
+
+## The build-time trust cache (AMFI call 0x5f)
+
+`anchor apple` is decided in the asking process by Security.framework, and its first step asks the policy named "AMFI"
+whether the code's cdhash is in a trust cache (`__mac_syscall("AMFI", 0x5f, &block)`). AnathemaAMFI answers that call
+from a list of cdhashes made by our build, so our recompiled system programs (which Apple never signed) and the Apple
+x86_64 binaries the image ships, unchanged or patched by our build, pass `anchor apple`, the keychain's "apple:" partition and every Apple-made
+requirement of the form `identifier "x" and anchor apple`. Nothing else changes: no process is marked as a platform
+binary, and every AMFI call other than 0x5a and 0x5f still gets ENOPOLICY.
+
+- **This relaxes a security check.** On a Mac a cdhash counts only if Apple signed the trust cache that holds it; here
+  the list is unsigned and comes from our build pipeline, so whoever controls the build, or can write the kext
+  collection on the ESP, decides what passes `anchor apple`. Code Apple never signed (our m27aot builds) gets the
+  access Apple's own programs have: Apple-made keychain ACLs, every item in the "apple:" partition, Apple-identity TCC
+  records. `anchor apple generic` and certificate-field requirements are not affected (they still fail for ad-hoc code).
+- What is listed (owner decisions D1 and Q1), each slice by the cdhash it has on the finished volume:
+  - every x86_64 slice whose cdhash is one of the payload's m27aot outputs (`payload/aot/list.tsv` and its files,
+    signed ad hoc by m27aot, page hashes intact), wherever the install step put it (m27-apply moves some aside);
+  - every x86_64 slice that carries Apple's CMS signature (with the macOS software signing marker) and whose page
+    hashes still match; dyld must be among them;
+  - every Apple binary our build patched and re-signed ad hoc (importcheck's weakened imports, m27-apply's patches):
+    the extracted 27.3 system (`SRC_ROOT`) has an Apple-signed original at the same path (system, Rosetta cryptex or
+    Data template layer), under the same signing identifier.
+  Left out: our own helpers (no Apple original at their path), unsigned files, third-party signatures. Each
+  CodeDirectory of a listed slice contributes its cdhash (Security.framework and the kernel rank them differently).
+- m27aot copies the original's designated requirement (only type 3; other types are logged, not copied) into its
+  signatures only for builds that make a trust cache (`M27AOT_KEEP_REQS=1`, set by `r273/pipeline/config.sh` for
+  `INSTALL=host` with `M27_TRUST_CACHE=1`): without the list our ad-hoc code could not satisfy it. The CodeDirectory
+  platform byte (27) is always copied; it feeds only `platform N` requirements and reporting.
+- Where the list comes from: `r273/pipeline/81-install-host.sh` runs `anathema-media m27-trust-cache` on the finished
+  tree, after `m27-apply` and before `apfs-mkfs`, and writes `$WORK/trustcache.bin` (stamped with the new volume's UUID)
+  and `$WORK/trustcache.tsv` (per slice: path, class or the reason it is out, cdhashes). The walk is sorted, so the same
+  tree and UUID give the same bytes.
+- How it gets into the kext collection (D6): step 70 passes the file to `build.sh` as `ANX_TRUST_CACHE`, which writes
+  it into `tc_data.c` as a const array, so it is compiled into AnathemaAMFI's `__TEXT,__const` and linked into the
+  collection with the kext: as protected as kernel code, and with no separate file to edit between boots. Step 70
+  refuses a list whose UUID is not the boot-uuid's (`anathema-media trust-cache-info`), and after `kcbuild` checks
+  that the collection holds the file's bytes exactly once. Changing a listed binary later (m27-apply without rebuilding
+  the stick) makes it untrusted: fail closed. There is no way to add entries at run time.
+- At start (`trustcache.c`) the kext checks magic, version, size, order and the SHA-256 trailer before the policy is
+  registered; any fault rejects the whole table (log: `rejected trust cache (...)`, every query answers 0). The format
+  is in `crates/anathema-media/src/trustcache.rs`.
+- Call 0x5f: copy in the caller's 24-byte block (+0 hash address, +8 hash length, +16 result), length outside 20..64
+  is EINVAL, unreadable memory is EFAULT, else look up the first 20 bytes and write 1 or 0 as a 64-bit result; return 0.
+- Read-only sysctls: `kern.anx_tc_entries`, `kern.anx_tc_uuid`, `kern.anx_tc_status` (0 = loaded), `kern.anx_tc_hits`,
+  `kern.anx_tc_misses`. The first 24 queries per boot are logged with the caller's name and the cdhash's first bytes.
+- Tests: `AnathemaAMFI/tests/run.sh` (table checks, lookup, the call's argument handling on a simulated user address
+  space; also run by `cargo test -p anathema-media`, which feeds it the pipeline's own output);
+  `AnathemaAMFI/tests/vm_trust_cache.sh` is the in-guest test for a VM (codesign `anchor apple` on recompiled programs,
+  a tampered copy fails, the sysctls); `tests/tctest.c` (built on Linux by `build_tctest.sh`) asks call 0x5f directly
+  and runs Security's static and dynamic checks.

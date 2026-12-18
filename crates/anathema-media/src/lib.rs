@@ -27,4 +27,5 @@ pub mod sparse;
 pub mod ridiff;
 pub mod zip;
 pub mod tahoe;
+pub mod trustcache;
 pub mod m27;
