@@ -888,6 +888,26 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn tlv_descriptor_range() {
+        // aot_icall changes only x0 on a call whose x0 is one of these descriptors and whose target is its thunk
+        let mut m = image(&[RET]);
+        assert_eq!(m.tlv_descriptors(), [0, 0]);
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA".into(),
+            name: "__thread_vars".into(),
+            addr: 0x1_0000_4200,
+            size: 0x30,
+            offset: 0x4200,
+            align: 3,
+            flags: 0x13,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        assert_eq!(m.tlv_descriptors(), [0x4200, 0x4230]);
+    }
+
     const BR_X8: u32 = 0xd61f_0100;
     const ORR_X29_ASYNC: u32 = 0xb244_03bd; // orr x29, x29, #0x1000000000000000
     const LDR_X0_X22: u32 = 0xf941_a2c0; // ldr x0, [x22, #0x340]

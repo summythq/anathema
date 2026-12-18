@@ -414,6 +414,16 @@ impl Macho {
         self.segs.iter().flat_map(|s| s.sects.iter()).find(|s| s.seg == seg && s.name == name)
     }
 
+    /// The thread-local variable descriptors (sections of type S_THREAD_LOCAL_VARIABLES, `__thread_vars`) as
+    /// {offset from the image base, end offset}; {0, 0} if there are none.
+    pub fn tlv_descriptors(&self) -> [u64; 2] {
+        let v: Vec<&Sect> = self.segs.iter().flat_map(|s| s.sects.iter()).filter(|s| s.flags & 0xff == 0x13).collect();
+        match (v.iter().map(|s| s.addr).min(), v.iter().map(|s| s.addr + s.size).max()) {
+            (Some(lo), Some(hi)) => [lo - self.base, hi - self.base],
+            _ => [0, 0],
+        }
+    }
+
     pub fn sect_at(&self, a: u64) -> Option<&Sect> {
         self.segs.iter().flat_map(|s| s.sects.iter()).find(|s| s.contains(a))
     }

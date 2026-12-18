@@ -6,6 +6,7 @@ pub mod acpi;
 pub mod boot_data;
 pub mod dt;
 pub mod early;
+pub mod fwcfg;
 pub mod fwvars;
 pub mod macho;
 pub mod patches;

@@ -1057,6 +1057,67 @@ int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry) {
     return 1;
 }
 
+/* Callbacks that return a struct in memory. SpotlightIndex calls the path filter that mds hands SIPathFilterCreate for a
+ * 32-byte result (seen filled with {flags, 0x1d, 1, 0}): x86 callers pass the result's address as a hidden first
+ * argument (rdi) and take it back in rax, arm64 callers pass it in x8 and the real arguments from x0. Entered
+ * the generic way (rdi -> x0), the filter took the caller's result buffer for its _MDSPathFilter object and mds died in
+ * objc_msgSend (addr 0x18) on every user query (Finder Recents, Finder and Spotlight searches). aot_sret_callbacks
+ * gives the x86 function a native adapter instead of every argument that is a function of this image: rdi goes to
+ * x8, rsi.. to x0.., and rax returns the result address. */
+#define SRET_CB_SLOTS 16
+static struct { u64 addr; void (*fn)(cpu_t *, u32); u32 entry; } sret_cb[SRET_CB_SLOTS];
+static int sret_cb_n;
+static pthread_mutex_t sret_cb_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *sret_cb_call(int k, void *ret, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8) {
+    /* aot_enter_c's frame: x0..x5 from gpr, x6 x7 from rsp[1..2], the arm stack's arguments from rsp[3..], x8 from rax */
+    u64 stk[3 + 16] = {0};
+    stk[1] = a7;
+    stk[2] = a8;
+    eframe f;
+    memset(&f, 0, sizeof f);
+    f.gpr[0] = a1, f.gpr[1] = a2, f.gpr[2] = a3, f.gpr[3] = a4, f.gpr[4] = a5, f.gpr[5] = a6;
+    f.rax = (u64)ret;
+    f.fn = sret_cb[k].fn;
+    f.entry = sret_cb[k].entry;
+    f.rsp = stk;
+    aot_enter_c(&f);
+    if (f.exc) {
+        aot_err("m27aot: an exception left a struct-returning callback of %s\n", aot_name);
+        aot_die();
+    }
+    return ret;
+}
+#define SRET_CB(k) \
+    static void *sret_cb##k(void *r, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8) { \
+        return sret_cb_call(k, r, a1, a2, a3, a4, a5, a6, a7, a8); \
+    }
+SRET_CB(0) SRET_CB(1) SRET_CB(2) SRET_CB(3) SRET_CB(4) SRET_CB(5) SRET_CB(6) SRET_CB(7)
+SRET_CB(8) SRET_CB(9) SRET_CB(10) SRET_CB(11) SRET_CB(12) SRET_CB(13) SRET_CB(14) SRET_CB(15)
+static void *const sret_cb_fns[SRET_CB_SLOTS] = {
+    (void *)sret_cb0, (void *)sret_cb1, (void *)sret_cb2, (void *)sret_cb3, (void *)sret_cb4, (void *)sret_cb5,
+    (void *)sret_cb6, (void *)sret_cb7, (void *)sret_cb8, (void *)sret_cb9, (void *)sret_cb10, (void *)sret_cb11,
+    (void *)sret_cb12, (void *)sret_cb13, (void *)sret_cb14, (void *)sret_cb15};
+
+/* Before a call to an import that registers such callbacks (bridge.rs SRET_CALLBACKS): x0..x7 that are functions of this
+ * image become their adapters. One adapter per function, kept for the process (the callback outlives the call). */
+void aot_sret_callbacks(cpu_t *c) {
+    for (int i = 0; i < 8; i++) {
+        void (*fn)(cpu_t *, u32);
+        u32 entry;
+        if (!c->x[i] || !aot_find_fn(c->x[i], &fn, &entry)) continue;
+        int k;
+        pthread_mutex_lock(&sret_cb_mu);
+        for (k = 0; k < sret_cb_n && sret_cb[k].addr != c->x[i]; k++) {}
+        if (k == sret_cb_n && k < SRET_CB_SLOTS) {
+            sret_cb[k].addr = c->x[i], sret_cb[k].fn = fn, sret_cb[k].entry = entry;
+            sret_cb_n++;
+        }
+        pthread_mutex_unlock(&sret_cb_mu);
+        if (k < SRET_CB_SLOTS) c->x[i] = (u64)sret_cb_fns[k];
+        else aot_err("m27aot: %s: more than %d struct-returning callbacks; x%d left as it is\n", aot_name, SRET_CB_SLOTS, i);
+    }
+}
+
 /* Typed C signatures for calls through function pointers (dlsym results): the bridge file emits
  * aot_icsig_names (sorted, strcmp order) with a parallel csig_cache array for every C function whose
  * signature is known (see bridge.rs csig()). A callee is found by the symbol dladdr names at exactly
@@ -1108,6 +1169,49 @@ static csig_cache *icsig_for(u64 target, int *swift) {
     return k ? &aot_icsig_cc[k - 1] : NULL;
 }
 
+/* {offset from the image base, end} of this image's thread-local variable descriptors (__thread_vars) */
+extern const u64 aot_tlv_sect[2] __attribute__((visibility("hidden")));
+
+/* A call to a thread-local variable's getter: x0 is one of this image's descriptors and the target is the thunk dyld
+ * put in it (x86 tlv_get_addr). Darwin's convention for it keeps every register but x0, and callers rely on that:
+ * LLVM's machine outliner turns `ldr x9, [x0]; blr x9` into `bl fragment` with the fragment `ldr x9, [x0]; br x9`,
+ * which the lifter cannot tell from any other call through a pointer, and the caller reads x1 after it (KeyEcho).
+ * The generic x86 call would write rdx, rcx, r8 and r12 back into x1, x2, x3 and x21. Checked here, at run time, so
+ * every shape gets it: whichever register the outliner picks, a fragment shared by many callers, a tail call or a
+ * call. The inline `ldr x8, [desc]; blr x8` bound to __tlv_bootstrap goes to aot_tlv through its bridge. */
+static inline int tlv_call(cpu_t *c, u64 target) {
+    u64 d = c->x[0] - IMG(0);
+    return d >= aot_tlv_sect[0] && d < aot_tlv_sect[1] && target == *(const u64 *)c->x[0];
+}
+
+/* A message send through a pointer to objc_msgSend, objc_msgSendSuper2 or objc_msgSendSuper (the Rust `objc` crate's
+ * objc_exception::try calls the function it was handed: `ldr x8, [x8]; ...; blr x8`). Taken as a plain C call, a method
+ * returning a struct in memory on x86_64 (an NSRect) got self in rdi where x86 objc_msgSend_stret wants the result
+ * pointer (GitLight: SIGSEGV at 0 in NSViewGetVisibleRect). aot_msgsend types it by the method as a direct call is. */
+void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);
+static int msgsend_call(cpu_t *c, u64 target) {
+    static struct { const char *name, *stret; int sup; u64 fn, st; } s[] = {
+        { "objc_msgSend", "objc_msgSend_stret", 0, 0, 0 },
+        { "objc_msgSendSuper2", "objc_msgSendSuper2_stret", 1, 0, 0 },
+        { "objc_msgSendSuper", "objc_msgSendSuper_stret", 2, 0, 0 },
+    };
+    static int ready;
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        /* racing threads find the same addresses */
+        for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++) {
+            s[i].fn = (u64)dlsym(RTLD_DEFAULT, s[i].name);
+            s[i].st = (u64)dlsym(RTLD_DEFAULT, s[i].stret);
+        }
+        __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+    }
+    for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++)
+        if (target == s[i].fn && target) {
+            aot_msgsend(c, target, s[i].st, s[i].sup);
+            return 1;
+        }
+    return 0;
+}
+
 void aot_icall(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
     if (off >= aot_code_lo && off < aot_code_hi) {
@@ -1124,12 +1228,17 @@ void aot_icall(cpu_t *c, u64 target) {
         aot_err("m27aot[%s]: call through NULL, lr=arm+0x%llx\n", aot_name, (unsigned long long)(c->x[30] - IMG(0)));
         aot_die();
     }
+    if (tlv_call(c, target)) {
+        aot_tlv(c);
+        return;
+    }
     void (*fn)(cpu_t *, u32);
     u32 entry;
     if (aot_stub_fn(target, &fn, &entry)) { /* a function of this image that has no room for a jump */
         fn(c, entry);
         return;
     }
+    if (msgsend_call(c, target)) return;
     if (aot_regarg_call(c, target)) return;
     int sw;
     csig_cache *cc = icsig_for(target, &sw);
@@ -1141,16 +1250,18 @@ void aot_icall(cpu_t *c, u64 target) {
 }
 
 /* aot_icall for a call site that set x8 to a stack buffer just before (see Lifter::sret_indirect).
- * Arm callees of this image read x8 themselves. An x86 C/C++ callee returning a struct in memory
+ * Arm callees, of this image or of another translated one (KeePassXC: QtGui calling a QtWidgets virtual that returns a
+ * QStringList), read x8 themselves. An x86 C/C++ callee returning a struct in memory
  * takes the buffer as a hidden first argument instead, so shift x0..x6 up and put x8 in x0. Swift
  * callees keep the indirect result in rax (x8 -> rax in the bridge), so they are left alone. A callee
  * with a known C signature is marshalled by it instead (aot_call_csig does its own x8 handling). */
 void aot_icall_sret(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
-    if ((off >= aot_code_lo && off < aot_code_hi) || target == 0) {
+    if ((off >= aot_code_lo && off < aot_code_hi) || target == 0 || tlv_call(c, target)) {
         aot_icall(c, target);
         return;
     }
+    if (msgsend_call(c, target)) return;
     void (*fn)(cpu_t *, u32);
     u32 entry;
     if (aot_stub_fn(target, &fn, &entry)) { /* a function of this image that has no room for a jump */
@@ -1164,7 +1275,8 @@ void aot_icall_sret(cpu_t *c, u64 target) {
         aot_call_csig(c, target, cc);
         return;
     }
-    if (!sw) {
+    /* a function of another translated image is arm code too: it reads x8 itself, through aot_enter (rax) */
+    if (!sw && !aot_is_entry(target)) {
         for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1];
         c->x[0] = c->x[8];
     }
@@ -1270,6 +1382,12 @@ u64 aot_pacga(u64 a, u64 b) {
  * copy up to and including the first zero word (never past the arm stack, at most VAINT_MAXW words). */
 #define VAINT_MAXW 1024
 void aot_call_vaint(cpu_t *c, u64 target, u32 nfixed) {
+    /* a callee that was translated too (a library the app brings, translated beside it) is arm code: it reads the
+     * variadic part from the arm stack, where the caller left it */
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
     u64 sp = c->sp;
     for (u32 i = nfixed; i < 8; i++)
         c->x[i] = M64(sp + 8 * (i - nfixed));

@@ -1,0 +1,7 @@
+SSLCipherSuite is 2 bytes
+supported count: ok
+supported: status 0, count ok, values ok, guard ok
+enabled count: ok
+enabled: status 0, count ok, values ok, guard ok
+set three: status 0/0, read back same, guard ok
+negotiated before a handshake: error, guard ok
