@@ -81,7 +81,7 @@ internal sealed class MockBridge : Bridge
                 if (Scenario == "wsl-missing") throw new CoreFailure("wsl","Cannot launch WSL.");
                 // The Windows numbers come from the real machine in a real run. Here they are fixed.
                 phase.SetEnvironment(new EnvironmentInfo(650_000_000_000,Scenario == "space" ? 21_000_000_000 : 212_400_000_000,
-                    Scenario == "space" ? null : 480_000_000_000,"C:",true,0,false));
+                    Scenario == "space" ? null : 480_000_000_000,"C:",true,0,21,false));
                 return phase;
             case "license":
                 await Wait("license");

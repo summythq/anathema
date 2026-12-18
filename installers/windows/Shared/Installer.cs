@@ -49,7 +49,7 @@ internal sealed record BuiltImage(long Size, string Digest, string[] Instruction
 }
 
 internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? VirtualDiskFree,
-    string VirtualDiskDrive, bool SameDrive, long Cached, bool Resume, bool Busy = false)
+    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume, bool Busy = false)
 {
     internal const long GiB = 1L << 30;
     internal const long WorkingMinimum = 40 * GiB;
@@ -61,6 +61,7 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
     internal string Problem()
     {
         if (Busy) return Texts.BusyShort;
+        if (Clang < 17) return Texts.ClangShort;
         if (LinuxFree < LinuxNeed) return Texts.WslFreeShort(Rules.GB(LinuxNeed));
         if (WindowsFree < WindowsNeed) return Texts.WindowsProfileShort(Rules.GB(WindowsNeed), Rules.GB(WindowsFree));
         if (VirtualDiskFree is long physical && physical < LinuxNeed + (SameDrive ? WindowsNeed : 0))
@@ -94,7 +95,7 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
         return new(ev.Number("free"), new DriveInfo(profile).AvailableFreeSpace, hostFree,
             host?.TrimEnd('\\') ?? "the WSL host", string.Equals(profile,host,StringComparison.OrdinalIgnoreCase),
-            ev.Number("cached"), ev.Flag("resume"), ev.Flag("busy"));
+            ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"), ev.Flag("busy"));
     }
 }
 

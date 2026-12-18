@@ -46,7 +46,7 @@ early.Read("""{"event":"built","out":"example"}""");
 early.Read("""{"event":"done"}""");
 Refuses(()=>early.Require("build",0,""),"Do not mistake an intermediate done for a complete image");
 Refuses(()=>new Phase().Require("write",0,""),"Require readback completion");
-var free = new EnvironmentInfo(650_000_000_000,80_000_000_000,28_000_000_000,"E:",false,0,false);
+var free = new EnvironmentInfo(650_000_000_000,80_000_000_000,28_000_000_000,"E:",false,0,21,false);
 Check(free.Problem().Contains("E:"),"Host storage limits take precedence over virtual capacity");
 Check((free with {VirtualDiskFree=65_000_000_000}).Problem()=="","Enough space on both physical drives");
 Check((free with {VirtualDiskFree=50_000_000_000,Cached=18_754_553_255}).Problem()=="","Use the existing WSL download");
@@ -185,7 +185,7 @@ if (args.Contains("--live")) {
     var drives = await bridge.Run("disks");
     Check(drives.Disks.All(d=>!d.SystemDisk),"Only non-system USB devices");
     var env = (await bridge.Run("probe")).Environment!;
-    Check(env.LinuxFree>0,"Pinned WSL 2 bundle");
+    Check(env.LinuxFree>0 && env.Clang >= 17,"Pinned WSL 2 bundle and Clang");
     Console.WriteLine("Storage check: " + env.Problem());
     var terms=await bridge.Run("license");
     Check(terms.License.Length>0 && Rules.LicenseMatches(terms.License,terms.Digest),"Preview real terms without accepting");

@@ -92,8 +92,9 @@ internal sealed partial class InstallerWindow
             token.ThrowIfCancellationRequested();
             space=probe.Environment!;
             buildInfo.Children.Clear();
+            string ready=space.Clang>=17 ? $"WSL 2 is ready with Clang {space.Clang}." : "WSL 2 is available.";
             string problem=space.Problem();
-            if (problem.Length==0) buildInfo.Children.Add(Voice("WSL 2 is ready. You have room to start the build.",20,Ink2));
+            if (problem.Length==0) buildInfo.Children.Add(Voice(ready+" You have room to start the build.",20,Ink2));
             else buildInfo.Children.Add(Notice(problem+" "+Texts.StillReviewLicense));
             done(true);
         }

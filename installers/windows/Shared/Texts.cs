@@ -15,7 +15,7 @@ internal static class Texts
     internal const string BeforeYouBegin = "Before you begin";
     internal static readonly string[] BeforeItems = [
         "A 32 GB or larger USB drive. Back it up first. Writing erases it.",
-        "WSL 2 with a Linux distribution. We’ll check this PC before the build.",
+        "WSL 2 with Clang 17 or newer. We’ll check this PC before the build.",
         "A fast connection and room to build. The download is about 19 GB.",
     ];
     internal const string EarlyResearch = "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won’t boot.";
@@ -210,6 +210,7 @@ internal static class Texts
     internal static string WslHostShort(string drive, string free, string need) =>
         $"Your WSL drive ({drive}) has {free} free. Allow at least {need} there before starting.";
     internal const string BusyShort = "Anathema is already building in WSL. Finish or cancel that build before starting another.";
+    internal const string ClangShort = "Install Clang 17 or later in your default WSL 2 distribution, then check again.";
 
     internal static string VerdictSpoken(string status) => status switch {
         "supported" => "works", "partial" => "partly works", "unsupported" => "not supported yet", _ => "untested"
@@ -268,7 +269,7 @@ internal static class Failures
         ["drive-gone"] = ("The USB drive was removed or changed.", "Nothing was written. Choose the drive again.", ErrorAction.ChooseAnother),
         ["admin"] = ("Administrator access is needed to write the USB drive.",
             "Nothing was written. Try again and approve the prompt when Windows asks.", ErrorAction.TryAgain),
-        ["wsl"] = ("WSL 2 isn’t ready.", "Install WSL 2 and a Linux distribution, then check again.", ErrorAction.CheckAgain),
+        ["wsl"] = ("WSL 2 isn’t ready.", "Install WSL 2 and Clang 17 or newer, then check again.", ErrorAction.CheckAgain),
         ["failed"] = ("It stopped before it finished.", "Try again. It picks up where it stopped.", ErrorAction.TryAgain),
     };
 
