@@ -1500,15 +1500,17 @@ mod uefi_app {
             println!("hypervisor: kernel lock and tlb shootdown timeouts at the kernel's own vm value (slto_us)");
         }
         // Anthem's -fw_cfg opt/anthem/scanout=1: its display can show direct-scanout blobs, tell the framebuffer kext.
+        // opt/anthem/guestblob=1: its QEMU can also scan out guest-memory blobs (the display pipe shows IOSurfaces in
+        // place); anfb_guestblob=1 for the framebuffer kext, the same way.
         // The cpuid vendor leaves are only meaningful with the hypervisor bit, so they are read only then.
-        let fwcfg_probe = if hypervisor
-            && fwcfg::qemu_signs(true, &hv_vendors(), acpi_find(b"FACP").and_then(|t| t.get(10..16)))
-        {
-            fwcfg::probe_file(&mut FwCfgPorts, fwcfg::SCANOUT_FILE, fwcfg::SCANOUT_MAX)
-        } else {
-            fwcfg::Probe::NotQemu
+        let qemu = hypervisor && fwcfg::qemu_signs(true, &hv_vendors(), acpi_find(b"FACP").and_then(|t| t.get(10..16)));
+        let probe = |file: &str| {
+            if qemu { fwcfg::probe_file(&mut FwCfgPorts, file, fwcfg::SCANOUT_MAX) } else { fwcfg::Probe::NotQemu }
         };
-        let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
+        let (args, scanout_note) = fwcfg::with_scanout_arg(&args, &probe(fwcfg::SCANOUT_FILE));
+        let (args, guestblob_note) =
+            fwcfg::with_switch_arg(&args, &probe(fwcfg::GUESTBLOB_FILE), fwcfg::GUESTBLOB_FILE, fwcfg::GUESTBLOB_ARG);
+        let fwcfg_note = alloc::format!("{}\n{}", scanout_note, guestblob_note);
         println!("{}", fwcfg_note);
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one

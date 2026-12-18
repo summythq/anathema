@@ -25,6 +25,11 @@ pub const SCANOUT_FILE: &str = "opt/anthem/scanout";
 pub const SCANOUT_ARG: &str = "anfb_scanout";
 /// The switch is one character; anything longer is not a value we know
 pub const SCANOUT_MAX: u32 = 64;
+/// Set by Anthem (`-fw_cfg name=opt/anthem/guestblob,string=1`) when its QEMU can scan out guest-memory blobs (memfd
+/// guest RAM, a usable /dev/udmabuf with room for a whole surface): the display pipe may then show IOSurfaces in place
+pub const GUESTBLOB_FILE: &str = "opt/anthem/guestblob";
+/// The boot-arg AnathemaFB reads for it
+pub const GUESTBLOB_ARG: &str = "anfb_guestblob";
 
 /// CPUID 0x40000000 vendor signatures of QEMU's own accelerators (KVM and TCG)
 pub const QEMU_HV_VENDORS: [&[u8; 12]; 2] = [b"KVMKVMKVM\0\0\0", b"TCGTCGTCGTCG"];
@@ -130,23 +135,28 @@ fn shown(content: &[u8]) -> String {
 /// `args` with ` anfb_scanout=1` appended when the probe found the switch on and `args` sets no `anfb_scanout=` of
 /// its own (xargs.txt wins), plus the one line for boot.log
 pub fn with_scanout_arg(args: &str, probe: &Probe) -> (String, String) {
+    with_switch_arg(args, probe, SCANOUT_FILE, SCANOUT_ARG)
+}
+
+/// The same for any one-character fw_cfg switch: ` ARG=1` appended when FILE holds "1" and `args` has no `ARG=`
+pub fn with_switch_arg(args: &str, probe: &Probe, file: &str, arg: &str) -> (String, String) {
     let line = match probe {
         Probe::NotQemu => String::from("fw_cfg: not probed (no QEMU signs in cpuid or acpi)"),
         Probe::NoDevice => String::from("fw_cfg: not present"),
-        Probe::NoFile => alloc::format!("fw_cfg: no {}, nothing added", SCANOUT_FILE),
-        Probe::TooBig(n) => alloc::format!("fw_cfg: {} is {} bytes, not a switch, nothing added", SCANOUT_FILE, n),
+        Probe::NoFile => alloc::format!("fw_cfg: no {}, nothing added", file),
+        Probe::TooBig(n) => alloc::format!("fw_cfg: {} is {} bytes, not a switch, nothing added", file, n),
         Probe::Content(c) if !scanout_wanted(c) => {
-            alloc::format!("fw_cfg: {}=\"{}\" -> nothing added", SCANOUT_FILE, shown(c))
+            alloc::format!("fw_cfg: {}=\"{}\" -> nothing added", file, shown(c))
         }
         Probe::Content(_) => {
-            let prefix = alloc::format!("{}=", SCANOUT_ARG);
+            let prefix = alloc::format!("{}=", arg);
             if let Some(own) = args.split_whitespace().find(|t| t.starts_with(&prefix)) {
-                return (args.into(), alloc::format!("fw_cfg: {}=1, but the command line already has {}, kept", SCANOUT_FILE, own));
+                return (args.into(), alloc::format!("fw_cfg: {}=1, but the command line already has {}, kept", file, own));
             }
             let sep = if args.is_empty() { "" } else { " " };
             return (
-                alloc::format!("{}{}{}=1", args, sep, SCANOUT_ARG),
-                alloc::format!("fw_cfg: {}=1 -> {}=1", SCANOUT_FILE, SCANOUT_ARG),
+                alloc::format!("{}{}{}=1", args, sep, arg),
+                alloc::format!("fw_cfg: {}=1 -> {}=1", file, arg),
             );
         }
     };

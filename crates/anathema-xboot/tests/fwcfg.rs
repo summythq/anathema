@@ -1,6 +1,6 @@
 use anathema_xboot::fwcfg::{
-    find_file, probe_file, qemu_signs, scanout_wanted, with_scanout_arg, FileEntry, Ports, Probe, KEY_FILE_DIR,
-    KEY_SIGNATURE, SCANOUT_FILE, SCANOUT_MAX,
+    find_file, probe_file, qemu_signs, scanout_wanted, with_scanout_arg, with_switch_arg, FileEntry, Ports, Probe,
+    KEY_FILE_DIR, KEY_SIGNATURE, GUESTBLOB_ARG, GUESTBLOB_FILE, SCANOUT_FILE, SCANOUT_MAX,
 };
 use std::collections::HashMap;
 
@@ -186,4 +186,27 @@ fn everything_else_adds_nothing() {
         assert_eq!(a, args);
         assert_eq!(line, want);
     }
+}
+
+// opt/anthem/guestblob: found next to opt/anthem/scanout, and turned into anfb_guestblob=1 the same way
+#[test]
+fn guestblob_switch() {
+    let mut files = other_files();
+    files.push((SCANOUT_FILE, 0x23, b"1"));
+    files.push((GUESTBLOB_FILE, 0x24, b"1\0"));
+    let mut f = Fake::qemu(&files);
+    assert_eq!(probe_file(&mut f, GUESTBLOB_FILE, SCANOUT_MAX), Probe::Content(b"1\0".to_vec()));
+    let (args, note) = with_switch_arg("-v anfb=1", &Probe::Content(b"1".to_vec()), GUESTBLOB_FILE, GUESTBLOB_ARG);
+    assert_eq!(args, "-v anfb=1 anfb_guestblob=1");
+    assert!(note.contains("opt/anthem/guestblob=1 -> anfb_guestblob=1"), "{}", note);
+    let (args, note) = with_switch_arg("anfb_guestblob=0", &Probe::Content(b"1".to_vec()), GUESTBLOB_FILE, GUESTBLOB_ARG);
+    assert_eq!(args, "anfb_guestblob=0", "the command line wins");
+    assert!(note.contains("kept"), "{}", note);
+    let (args, _) = with_switch_arg("-v", &Probe::NoFile, GUESTBLOB_FILE, GUESTBLOB_ARG);
+    assert_eq!(args, "-v");
+    let (args, _) = with_switch_arg("-v", &Probe::Content(b"0".to_vec()), GUESTBLOB_FILE, GUESTBLOB_ARG);
+    assert_eq!(args, "-v");
+    // scanout's own wrapper is unchanged
+    let (args, _) = with_scanout_arg("-v", &Probe::Content(b"1".to_vec()));
+    assert_eq!(args, "-v anfb_scanout=1");
 }
