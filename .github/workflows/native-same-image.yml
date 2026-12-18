@@ -132,11 +132,11 @@ jobs:
           rm -rf "$T/llvm"
           cp target/release/anathema-core$exe tools/m27/aot/target/release/m27aot$exe "$A/"
           echo "T=$T" >> "$GITHUB_ENV"; echo "EXE=$exe" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
           name: same-image-inputs
           path: ${{ runner.temp }}/assets
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
           name: same-image-companion
           path: ${{ runner.temp }}/assets
@@ -176,7 +176,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
           pattern: same-image-{windows,linux,linux-tree}
           merge-multiple: true

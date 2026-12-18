@@ -148,7 +148,7 @@ jobs:
           mkdir -p "$T/llvm"
           zstd -dc --long=31 "$T/llvm.tar.zst" | tar --force-local -xf - -C "$T/llvm" --strip-components=1 --wildcards '*/bin/clang*' '*/lib/clang/*/include/*'
           "$T/llvm/bin/clang" --version | head -1
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
           name: aot-inputs
           path: ${{ runner.temp }}/in
@@ -176,7 +176,7 @@ jobs:
     needs: translate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
           pattern: sums-*
           merge-multiple: true

@@ -15,11 +15,11 @@ jobs:
   rt:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Build and pin the runtime objects
         run: tools/m27/rt-manifest.sh "$RUNNER_TEMP/rt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: m27aot-rt-${{ github.sha }}
           path: ${{ runner.temp }}/rt
@@ -29,7 +29,7 @@ jobs:
         run: tools/m27/r273/usb/test-esp-check.sh
       - name: Build the on-stick disk installer
         run: tools/m27/r273/usb/app/build.sh "$RUNNER_TEMP/app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: m27installer-app-${{ github.sha }}
           path: ${{ runner.temp }}/app
@@ -39,7 +39,7 @@ jobs:
   companion:
     runs-on: xcode-27
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: 1e02907fdd6e672cc95b961cf23a7a82dbb074aa
           path: companion
@@ -52,7 +52,7 @@ jobs:
           cargo build --locked --release --target aarch64-apple-darwin -p anathema-update
           OUT="$RUNNER_TEMP/companion-app" HELPER_BIN="$PWD/target/aarch64-apple-darwin/release/anathema-update-helper" \
             apps/companion/make-app.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: anathema-app-${{ github.sha }}
           path: ${{ runner.temp }}/companion-app
