@@ -8,7 +8,9 @@
 _aot_enter:
 	push rbp
 	mov rbp, rsp
-	sub rsp, 368
+	sub rsp, 400
+	mov [rsp+368], rbx
+	mov [rsp+376], r15
 	mov [rsp+0], rdi
 	mov [rsp+8], rsi
 	mov [rsp+16], rdx
@@ -33,6 +35,11 @@ _aot_enter:
 	movdqu [rsp+224], xmm7
 	mov rdi, rsp
 	call _aot_enter_c
+	# an exception left the lifted code (aot_eh.c): go on unwinding in our caller. Every callee-saved
+	# register still holds the caller's value here.
+	mov rdi, [rsp+384]
+	test rdi, rdi
+	jnz Lenter_resume
 	mov rax, [rsp+240]
 	mov rdx, [rsp+248]
 	mov rcx, [rsp+256]
@@ -47,15 +54,26 @@ _aot_enter:
 	# Swift async (swifttailcc) callers on x86_64 expect the callee to pop 8 bytes and follow
 	# the call with `sub rsp, 8` (48 83 ec 08). The runtime calls a task's resume function that
 	# way (swift_job_run), and async code reaches continuations by jmp, which keeps that return
-	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off.
+	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off. Only an async function
+	# can be called that way: an entry whose arm code returns with `ret` (bit 32 of the entry word, set by
+	# m27aot) always returns plainly, since an ordinary call can be followed by the same bytes (padding before
+	# the next call's stack arguments; SwiftUI's confirmationDialog calls its message closure so).
+	test byte ptr [rsp+92], 1
+	jnz Lenter_plain
 	mov r11, [rbp+8]
 	cmp dword ptr [r11], 0x08ec8348
 	je Lenter_pop8
+Lenter_plain:
 	leave
 	ret
 Lenter_pop8:
 	leave
 	ret 8
+Lenter_resume:
+	call qword ptr [rip + __Unwind_Resume@GOTPCREL]
+	ud2
+	.globl _aot_enter_end
+_aot_enter_end:
 
 # void aot_xcall(xframe *f)
 	.globl _aot_xcall
@@ -70,6 +88,9 @@ _aot_xcall:
 	push r15
 	sub rsp, 8
 	mov rbx, rdi
+	# the frame at [rbp-48], where the unwind rule and the personality of this function look for it
+	mov [rbp-48], rdi
+	mov qword ptr [rbx+296], 0
 	mov rcx, [rbx+88]
 	lea rax, [rcx*8+15]
 	and rax, -16
@@ -114,6 +135,7 @@ _aot_xcall:
 	movdqu [rbx+320], xmm1
 	movdqu [rbx+336], xmm2
 	movdqu [rbx+352], xmm3
+Lxcall_out:
 	lea rsp, [rbp-40]
 	pop r15
 	pop r14
@@ -122,6 +144,15 @@ _aot_xcall:
 	pop rbx
 	pop rbp
 	ret
+# An exception thrown under the call above is brought here by the unwinder (aot_eh.c), with rax = the
+# _Unwind_Exception: hand it to the caller in the frame instead of a result.
+	.globl _aot_xcall_land
+_aot_xcall_land:
+	mov rbx, [rbp-48]
+	mov [rbx+296], rax
+	jmp Lxcall_out
+	.globl _aot_xcall_end
+_aot_xcall_end:
 
 # u64 aot_svc_raw(u64 nr, u64 *args, u64 *carry)
 	.globl _aot_svc_raw
@@ -156,7 +187,9 @@ _aot_gs_read:
 _aot_enter_typed:
 	push rbp
 	mov rbp, rsp
-	sub rsp, 368
+	sub rsp, 400
+	mov [rsp+368], rbx
+	mov [rsp+376], r15
 	mov [rsp+0], rdi
 	mov [rsp+8], rsi
 	mov [rsp+16], rdx
@@ -181,6 +214,11 @@ _aot_enter_typed:
 	movdqu [rsp+224], xmm7
 	mov rdi, rsp
 	call _aot_enter_typed_c
+	# an exception left the lifted code (aot_eh.c): go on unwinding in our caller. Every callee-saved
+	# register still holds the caller's value here.
+	mov rdi, [rsp+384]
+	test rdi, rdi
+	jnz Ltyped_resume
 	mov rax, [rsp+240]
 	mov rdx, [rsp+248]
 	mov rcx, [rsp+256]
@@ -192,15 +230,12 @@ _aot_enter_typed:
 	movdqu xmm1, [rsp+320]
 	movdqu xmm2, [rsp+336]
 	movdqu xmm3, [rsp+352]
-	# Swift async (swifttailcc) callers on x86_64 expect the callee to pop 8 bytes and follow
-	# the call with `sub rsp, 8` (48 83 ec 08). The runtime calls a task's resume function that
-	# way (swift_job_run), and async code reaches continuations by jmp, which keeps that return
-	# address. Answer such a call with `ret 8`, or the caller's stack ends up 8 bytes off.
-	mov r11, [rbp+8]
-	cmp dword ptr [r11], 0x08ec8348
-	je Ltyped_pop8
+	# an Objective-C method, never an async (callee-pop) function: a plain `ret` whatever follows the call
+	# (see aot_enter)
 	leave
 	ret
-Ltyped_pop8:
-	leave
-	ret 8
+Ltyped_resume:
+	call qword ptr [rip + __Unwind_Resume@GOTPCREL]
+	ud2
+	.globl _aot_enter_typed_end
+_aot_enter_typed_end:

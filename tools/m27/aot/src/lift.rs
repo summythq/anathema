@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 /// Debugging: `AOT_PROBE=pc,pc,...` (arm addresses, hex) at recompile time makes the lifted code dump
 /// the registers and the frame (`aot_probe`) to stderr before each of those instructions.
-fn probe_pcs() -> &'static std::collections::HashSet<u64> {
+pub(crate) fn probe_pcs() -> &'static std::collections::HashSet<u64> {
     static P: std::sync::OnceLock<std::collections::HashSet<u64>> = std::sync::OnceLock::new();
     P.get_or_init(|| {
         std::env::var("AOT_PROBE")
@@ -20,9 +20,6 @@ fn probe_pcs() -> &'static std::collections::HashSet<u64> {
     })
 }
 
-/// x86 takes a by-value result's address as the first argument; arm in x8
-const SRET_SHIFT: &str = "for (int k = 7; k > 0; k--) c->x[k] = c->x[k - 1]; c->x[0] = c->x[8]; ";
-
 pub struct Lifter<'a> {
     pub m: &'a Macho,
     pub p: &'a Program,
@@ -31,7 +28,14 @@ pub struct Lifter<'a> {
     pub unsup: std::collections::BTreeMap<String, usize>,
     /// unsupported words no control flow inside their unit reaches (data in __text)
     pub dead_unsup: std::collections::BTreeMap<String, usize>,
-    live: std::collections::HashSet<u64>,
+    /// what call sites say about imports no table knows (callsites.rs)
+    pub hints: std::collections::HashMap<u64, crate::callsites::Hint>,
+    /// the bridges that takes: import, and what to do before the plain call
+    pub hinted: BTreeSet<(usize, crate::bridge::Extra)>,
+    /// entries with no room for a jump, and the addresses of them that code computes (entries.rs)
+    pub noroom: BTreeSet<u64>,
+    pub refs: crate::entries::CodeRefs,
+    pub(crate) live: std::collections::HashSet<u64>,
     /// the unit being lifted keeps NZCV live across unit boundaries (in c->nzcv)
     fl: bool,
 }
@@ -236,7 +240,7 @@ fn plain_loads_only(p: &Program, u: usize, pc: u64, rd: u8) -> bool {
 
 /// `movk xd, #imm16` at `pc` in unit `u` finishing a comm page address that `orr xd, xzr, #0xfffff0000` just began (the
 /// only way clang builds one): the x86_64 address of that field instead.
-fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -> Option<String> {
+pub(crate) fn commpage_ref(p: &Program, u: usize, pc: u64, rd: u8, imm16: u16) -> Option<String> {
     let prev = pc.checked_sub(4)?;
     let &(_, Insn::LogImm { sf: true, op: LogOp::Orr, rd: prd, rn: ZR, imm }) = p.insns.get(&prev)? else { return None };
     if prd != rd || imm != COMMPAGE_ARM_BASE || p.unit_of.get(&prev) != Some(&u) || p.units[u].labels.contains(&pc) {
@@ -256,7 +260,20 @@ const ST: [&str; 4] = ["i8", "i16", "i32", "i64"];
 
 impl<'a> Lifter<'a> {
     pub fn new(m: &'a Macho, p: &'a Program) -> Self {
-        Lifter { m, p, used_imports: BTreeSet::new(), unsup: Default::default(), dead_unsup: Default::default(), live: Default::default(), fl: false }
+        Lifter { m, p, used_imports: BTreeSet::new(), unsup: Default::default(), dead_unsup: Default::default(), live: Default::default(), fl: false, refs: Default::default(), noroom: Default::default(), hints: Default::default(), hinted: Default::default() }
+    }
+
+    /// The C value of an address `adr`/`add` computes at `pc`, when entries.rs decided it: the stub of an entry that has
+    /// no room for a jump, or the plain arm address of a sum on top of one.
+    /// What code_ref decided at `pc`: the arm address, and whether it is an entry without room (its stub stands for it).
+    pub(crate) fn code_target(&self, pc: u64) -> Option<(u64, bool)> {
+        let t = *self.refs.sites.get(&pc)?;
+        Some((t, self.noroom.contains(&t)))
+    }
+
+    fn code_ref(&self, pc: u64) -> Option<String> {
+        let t = *self.refs.sites.get(&pc)?;
+        Some(if self.noroom.contains(&t) { format!("(u64)S_{t:x}") } else { self.img(t) })
     }
 
     /// Flags leave the unit (return, tail call, call): store them for whoever runs next.
@@ -381,9 +398,11 @@ impl<'a> Lifter<'a> {
     /// targets, following fallthrough and direct branches. An unresolved indirect jump in a
     /// unit with BTI landing pads can only reach those pads; without pads it may reach any
     /// label or adr target.
-    fn live_addrs(&self, u: &Unit) -> std::collections::HashSet<u64> {
+    pub(crate) fn live_addrs(&self, u: &Unit) -> std::collections::HashSet<u64> {
         let ins_at = |x: &u64| self.p.insns.get(x);
         let mut work: Vec<u64> = u.entries.clone();
+        // landing pads are reached from the checks after calls (eh_check)
+        work.extend(u.labels.iter().copied().filter(|a| self.p.eh.pads.contains(a)));
         let unresolved = u.addrs.iter().any(|x| matches!(ins_at(x), Some((_, Insn::Br { .. }))) && !self.p.resolved.contains_key(x));
         if unresolved {
             let pads: Vec<u64> =
@@ -425,7 +444,7 @@ impl<'a> Lifter<'a> {
         live
     }
 
-    fn unsup(&mut self, pc: u64, word: u32, what: &str) -> String {
+    pub(crate) fn unsup(&mut self, pc: u64, word: u32, what: &str) -> String {
         if self.live.contains(&pc) {
             *self.unsup.entry(what.to_string()).or_default() += 1;
         } else {
@@ -437,19 +456,11 @@ impl<'a> Lifter<'a> {
         format!("aot_unsup(c, 0x{pc:x}, 0x{word:08x}, \"{what}\");")
     }
 
-    /// The import a stub at `t` jumps to.
-    fn stub_import(&self, t: u64) -> Option<usize> {
-        (0..4).map(|k| t + 4 * k).find_map(|a| match (self.p.insns.get(&a).map(|x| &x.1), self.p.resolved.get(&a)) {
-            (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
-            _ => None,
-        })
-    }
-
     /// A call to C++ import `i` at `pc` that passes a result address in x8 (a class returned by
     /// value). arm64 passes that address in x8, x86_64 as a hidden first argument. The mangled
     /// name does not say, so look at the caller: x8 set to a stack or saved-register address in
     /// the same block and not read again before the call means the callee is its only user.
-    fn sret_call(&self, u: usize, pc: u64, i: usize) -> bool {
+    pub(crate) fn sret_call(&self, u: usize, pc: u64, i: usize) -> bool {
         let name = &self.m.imports[i].name;
         // C++ imports, and plain C imports that go through the generic bridge: C functions that
         // return a struct > 16 bytes also take the result address in x8 (first case:
@@ -460,7 +471,7 @@ impl<'a> Lifter<'a> {
         // Never sret: operator new/delete, the TLV resolver, strlen (Finder false positives where x8
         // was set for some other consumer).
         let n = name.as_str();
-        if ["__Zdl", "__Zda", "__Znw", "__Zna"].iter().any(|p| n.starts_with(p)) || n == "__tlv_bootstrap" || n == "_strlen" {
+        if ["__Zdl", "__Zda", "__Znw", "__Zna"].iter().any(|p| n.starts_with(p)) || n == "__tlv_bootstrap" || n == "_strlen" || n == "__Unwind_Resume" {
             return false;
         }
         let cxx = n.starts_with("__Z");
@@ -508,7 +519,7 @@ impl<'a> Lifter<'a> {
 
     /// An unresolved `blr` right after `add x8, sp/fp, #imm` (x8 not otherwise read): the callee
     /// probably returns a struct through x8. The runtime decides per target (aot_icall_sret).
-    fn sret_indirect(&self, u: usize, pc: u64) -> bool {
+    pub(crate) fn sret_indirect(&self, u: usize, pc: u64) -> bool {
         let labels = &self.p.units[u].labels;
         let mut a = pc;
         for _ in 0..24 {
@@ -539,21 +550,67 @@ impl<'a> Lifter<'a> {
         false
     }
 
+    /// The bridge for the call at `pc` when its import is one the generic bridge would handle and the call site shows that
+    /// this is not enough.
+    fn hinted_call(&mut self, u: usize, pc: u64, i: usize) -> Option<String> {
+        self.hinted_bridge(u, pc, i).map(|b| format!("{b}(c);"))
+    }
+
+    /// The name of that bridge (both backends).
+    pub(crate) fn hinted_bridge(&mut self, u: usize, pc: u64, i: usize) -> Option<String> {
+        let name = &self.m.imports[i].name;
+        let h = self.hints.get(&pc).copied().unwrap_or_default();
+        let plain = matches!(crate::bridge::classify(name), crate::bridge::Kind::Generic);
+        let x = crate::bridge::Extra {
+            sret: h.sret && crate::bridge::may_sret(name) || self.sret_call(u, pc, i),
+            va_list: h.va_list.filter(|_| plain && crate::callsites::named_for_va_list(name)),
+        };
+        if x == Default::default() {
+            return None;
+        }
+        self.used_imports.insert(i);
+        self.hinted.insert((i, x));
+        Some(x.bridge(i))
+    }
+
     fn import_call(&mut self, i: usize) -> String {
+        // The end of a cleanup: the exception goes on to the next frame. Lifted frames unwind by returning
+        // (rt/aot_eh.c), so park it again; the check after the call that got here does the rest.
+        if self.m.imports[i].name == "__Unwind_Resume" {
+            return "CEXC(c) = c->x[0];".into();
+        }
         self.used_imports.insert(i);
         format!("B_{i}(c);")
+    }
+
+    /// What follows every call. An exception that reached lifted code is parked in CEXC(c), and the frames
+    /// between it and its handler return one by one: the runtime either finds a landing pad for this call
+    /// site (x0/x1 hold the exception and the selector, CEXC(c) is clear again) or pops the arm frame.
+    fn eh_check(&self, u: usize, pc: u64) -> String {
+        let s = self.p.eh.site(pc);
+        let key = s.key.wrapping_sub(self.m.base);
+        match s.pad {
+            Some(lp) if self.p.unit_of.get(&lp) == Some(&u) => {
+                format!(" if (EXC) {{ if (aot_eh_unwind(c, 0x{key:x})) goto L_{lp:x}; return; }}")
+            }
+            // bit 0: this site has nothing to land on. For a range with one unwind rule the key is the
+            // range start, so the compiler can share the block between the calls of a function.
+            _ => format!(" if (EXC) {{ aot_eh_unwind(c, 0x{key:x} | 1); return; }}"),
+        }
     }
 
     pub fn lift_insn(&mut self, u: usize, pc: u64, word: u32, ins: &Insn) -> String {
         use Insn::*;
         match *ins {
-            Adr { rd, imm } => setx(rd, &self.img((pc as i64 + imm) as u64)),
+            Adr { rd, imm } => setx(rd, &self.code_ref(pc).unwrap_or_else(|| self.img((pc as i64 + imm) as u64))),
             Adrp { rd, imm } => setx(rd, &self.img(((pc & !0xfff) as i64 + imm) as u64)),
             AddSubImm { sf, sub, set, rd, rn, imm } => {
                 let a = rv(sf, rn);
                 if set {
                     let op = if sub { "SUBS" } else { "ADDS" };
                     setr(sf, rd, &format!("{op}{}({a}, {imm}u)", bitsz(sf)))
+                } else if let Some(t) = self.code_ref(pc) {
+                    setx(rd, &t)
                 } else {
                     let o = if sub { '-' } else { '+' };
                     setr(sf, rd, &format!("{a} {o} {imm}u"))
@@ -875,15 +932,18 @@ impl<'a> Lifter<'a> {
             Prfm => String::new(),
             B { off } => {
                 let t = (pc as i64 + off) as u64;
-                self.jump_to(u, t, pc)
+                match self.p.stub_import(t).filter(|_| self.hints.contains_key(&pc)).and_then(|i| self.hinted_call(u, pc, i)) {
+                    Some(b) => format!("{}{b} return;", self.fsave()),
+                    None => self.jump_to(u, t, pc),
+                }
             }
             Bl { off } => {
                 let t = (pc as i64 + off) as u64;
-                let shift = match self.stub_import(t) {
-                    Some(i) if self.sret_call(u, pc, i) => SRET_SHIFT,
-                    _ => "",
+                let call = match self.p.stub_import(t).and_then(|i| self.hinted_call(u, pc, i)) {
+                    Some(b) => format!("{}{b}{}", self.fsave(), self.fload()),
+                    None => self.call_to(t, pc),
                 };
-                format!("{shift}c->x[30] = {}; {}", self.img(pc + 4), self.call_to(t, pc))
+                format!("c->x[30] = {}; {call}{}", self.img(pc + 4), self.eh_check(u, pc))
             }
             Bcond { cond: cc, off } => {
                 let t = (pc as i64 + off) as u64;
@@ -915,12 +975,11 @@ impl<'a> Lifter<'a> {
             },
             Blr { rn } => {
                 let call = match self.p.resolved.get(&pc).cloned() {
-                    Some(Resolved::Import(i)) if self.sret_call(u, pc, i) => format!("{SRET_SHIFT}{}", self.import_call(i)),
-                    Some(Resolved::Import(i)) => self.import_call(i),
+                    Some(Resolved::Import(i)) => self.hinted_call(u, pc, i).unwrap_or_else(|| self.import_call(i)),
                     _ if self.sret_indirect(u, pc) => format!("aot_icall_sret(c, t);"),
                     _ => format!("aot_icall(c, t);"),
                 };
-                format!("u64 t = {}; c->x[30] = {}; {}{call}{}", x(rn), self.img(pc + 4), self.fsave(), self.fload())
+                format!("u64 t = {}; c->x[30] = {}; {}{call}{}{}", x(rn), self.img(pc + 4), self.fsave(), self.fload(), self.eh_check(u, pc))
             }
             Ret { .. } => format!("{}return;", self.fsave()),
             Eret => self.unsup(pc, word, "eret"),
@@ -1132,8 +1191,9 @@ impl<'a> Lifter<'a> {
             }
             CvtFI { sf, ftype, rd, rn, signed, mode, fbits } => {
                 let (get, _) = fpacc(ftype);
+                let src = if ftype == 3 { format!("H2F(c->v[{rn}].h[0])") } else { format!("(double)c->v[{rn}].{get}[0]") };
                 let f = format!("FCVTZ{}{}", if signed { "S" } else { "U" }, bitsz(sf));
-                let mut e = format!("(double)c->v[{rn}].{get}[0]");
+                let mut e = src;
                 if fbits != 0 {
                     e = format!("{e} * 0x1p{fbits}");
                 }
@@ -1142,6 +1202,11 @@ impl<'a> Lifter<'a> {
                     e = format!("__builtin_{rnd}({e})");
                 }
                 setr(sf, rd, &format!("{f}({e})"))
+            }
+            CvtIF { sf, ftype: 3, rd, rn, signed, fbits } => {
+                // through double: exact for anything that does not overflow half precision
+                let src = if signed { format!("({})({})", sty(sf), rv(sf, rn)) } else { rv(sf, rn) };
+                format!("c->v[{rd}].q = D2H((double){src} / 0x1p{fbits});")
             }
             CvtIF { sf, ftype, rd, rn, signed, fbits } => {
                 let (_, set) = fpacc(ftype);
@@ -1155,9 +1220,12 @@ impl<'a> Lifter<'a> {
             }
             Fccmp { ftype, rn, rm, cond: cc, nzcv, .. } => {
                 let (get, _) = fpacc(ftype);
+                let v = |r: u8| if ftype == 3 { format!("H2F(c->v[{r}].h[0])") } else { format!("c->v[{r}].{get}[0]") };
                 format!(
-                    "if ({}) {{ FCMP(c->v[{rn}].{get}[0], c->v[{rm}].{get}[0]); }} else {{ N = {}; Z = {}; C = {}; V = {}; }}",
+                    "if ({}) {{ FCMP({}, {}); }} else {{ N = {}; Z = {}; C = {}; V = {}; }}",
                     cond(cc),
+                    v(rn),
+                    v(rm),
                     (nzcv >> 3) & 1,
                     (nzcv >> 2) & 1,
                     (nzcv >> 1) & 1,
@@ -1545,19 +1613,21 @@ impl<'a> Lifter<'a> {
                 }
                 format!("{o} {wbs}")
             }
-            LdLane { store, size, idx, rt, rn, wb } => {
+            LdLane { store, selem, size, idx, rt, rn, wb } => {
                 let s = size as usize;
                 let fl = ["b", "h", "s", "d"][s];
                 let wbs = match wb {
                     None => String::new(),
-                    Some(31) => setx(rn, &format!("a + {}", 1u32 << size)),
+                    Some(31) => setx(rn, &format!("a + {}", (selem as u32) << size)),
                     Some(rm) => setx(rn, &format!("a + {}", x(rm))),
                 };
-                if store {
-                    format!("u64 a = {}; {}(a) = c->v[{rt}].{fl}[{idx}]; {wbs}", x(rn), MEM[s])
-                } else {
-                    format!("u64 a = {}; c->v[{rt}].{fl}[{idx}] = {}(a); {wbs}", x(rn), MEM[s])
+                let mut out = format!("u64 a = {};", x(rn));
+                for k in 0..selem {
+                    let lane = format!("c->v[{}].{fl}[{idx}]", (rt + k) % 32);
+                    let mem = format!("{}(a + {})", MEM[s], (k as u32) << size);
+                    let _ = if store { write!(out, " {mem} = {lane};") } else { write!(out, " {lane} = {mem};") };
                 }
+                format!("{out} {wbs}")
             }
             VLog { op, q, rd, rn, rm } => {
                 let n = format!("c->v[{rn}].vd");
@@ -1735,6 +1805,7 @@ mod commpage_tests {
             resolved: Default::default(),
             tiny: vec![],
             data: vec![],
+            eh: Default::default(),
         }
     }
     fn at(words: &[u32], labels: &[u64], k: usize) -> Option<String> {
@@ -1780,5 +1851,107 @@ mod commpage_tests {
         assert_eq!(at(&[orr(8), movk(8, 0xc030), ldr(19, 8, 0xd4)], &[], 1), None);
         // a later load that replaces x8 ends the check
         assert_eq!(at(&[orr(8), movk(8, 0xc030), ldr(8, 8, 0), ldr(19, 8, 0xd4)], &[], 1).as_deref(), Some("0x7fffffe0002cull"));
+    }
+}
+
+#[cfg(test)]
+mod eh_tests {
+    use super::*;
+    use crate::decode::decode;
+    use crate::macho::Import;
+
+    const BASE: u64 = 0x1_0000_0000;
+
+    fn macho() -> Macho {
+        Macho {
+            data: vec![],
+            ncmds: 0,
+            flags: 0,
+            filetype: 2,
+            cpusubtype: 0,
+            segs: vec![],
+            cmds: vec![],
+            entryoff: None,
+            func_starts: vec![],
+            data_in_code: vec![],
+            imports: ["_puts", "__Unwind_Resume"].iter().map(|n| Import { name: n.to_string(), lib_ordinal: 1, weak: false }).collect(),
+            fixups: Default::default(),
+            syms: vec![],
+            indirect: vec![],
+            undef_names: vec![],
+            exports_trie: None,
+            encrypted: false,
+            base: BASE,
+        }
+    }
+
+    /// 0x1000: bl 0x1010; 0x1004: bl 0x1010; 0x1008: ret; 0x100c: nop (a landing pad); 0x1010: ret (the callee).
+    /// The first call is in a call-site range whose landing pad is 0x100c; `enc` is the unwind encoding.
+    fn prog(enc: u32) -> Program {
+        let words = [0x9400_0004u32, 0x9400_0003, 0xd65f_03c0, 0xd503_201f, 0xd65f_03c0];
+        let a = |k: u64| BASE + 0x1000 + 4 * k;
+        let mut eh = crate::eh::EhInfo::default();
+        eh.ranges.insert(a(0), (enc, BASE + 0x3000));
+        eh.end = a(4);
+        eh.sites.insert(a(0), (a(1), a(3)));
+        eh.pads.insert(a(3));
+        Program {
+            insns: words.iter().enumerate().map(|(k, &w)| (a(k as u64), (w, decode(w)))).collect(),
+            code: vec![],
+            starts: Default::default(),
+            units: vec![
+                Unit { id: 0, addrs: (0..4).map(a).collect(), entries: vec![a(0)], labels: [a(0), a(3)].into_iter().collect() },
+                Unit { id: 1, addrs: vec![a(4)], entries: vec![a(4)], labels: [a(4)].into_iter().collect() },
+            ],
+            entry_of: [(a(0), (0, 0)), (a(4), (1, 0))].into_iter().collect(),
+            unit_of: (0..5).map(|k| (a(k), if k == 4 { 1 } else { 0 })).collect(),
+            resolved: Default::default(),
+            tiny: vec![],
+            data: vec![],
+            eh,
+        }
+    }
+
+    fn lift(p: &Program, m: &Macho, k: u64) -> String {
+        let pc = BASE + 0x1000 + 4 * k;
+        let (w, ins) = p.insns[&pc];
+        Lifter::new(m, p).lift_insn(0, pc, w, &ins)
+    }
+
+    #[test]
+    fn every_call_checks_for_a_parked_exception() {
+        let m = macho();
+        let p = prog(0x5400_0001); // frame-based, with an LSDA
+        // in a call-site range with a landing pad: land there if the runtime says so, else return
+        assert_eq!(
+            lift(&p, &m, 0),
+            "c->x[30] = IMG(0x1004); U_100001010(c, 0); if (EXC) { if (aot_eh_unwind(c, 0x1000)) goto L_10000100c; return; }"
+        );
+        // no pad: pop the frame by the range's rule (bit 0), named by the range start
+        assert_eq!(lift(&p, &m, 1), "c->x[30] = IMG(0x1008); U_100001010(c, 0); if (EXC) { aot_eh_unwind(c, 0x1000 | 1); return; }");
+        // a DWARF rule depends on the pc, so the call names itself
+        let p = prog(0x0300_0040);
+        assert_eq!(lift(&p, &m, 1), "c->x[30] = IMG(0x1008); U_100001010(c, 0); if (EXC) { aot_eh_unwind(c, 0x1004 | 1); return; }");
+    }
+
+    #[test]
+    fn landing_pads_are_live() {
+        let m = macho();
+        let p = prog(0x5400_0001);
+        let l = Lifter::new(&m, &p);
+        let live = l.live_addrs(&p.units[0]);
+        // 0x100c follows a ret and nothing branches to it: only the check after the first call reaches it
+        assert!(live.contains(&(BASE + 0x100c)));
+    }
+
+    #[test]
+    fn unwind_resume_parks_the_exception() {
+        let m = macho();
+        let p = prog(0x5400_0001);
+        let mut l = Lifter::new(&m, &p);
+        assert_eq!(l.import_call(0), "B_0(c);");
+        assert_eq!(l.import_call(1), "CEXC(c) = c->x[0];");
+        // no bridge is generated for it
+        assert_eq!(l.used_imports.iter().copied().collect::<Vec<_>>(), [0]);
     }
 }

@@ -15,7 +15,7 @@ internal static class Texts
     internal const string BeforeYouBegin = "Before you begin";
     internal static readonly string[] BeforeItems = [
         "A 32 GB or larger USB drive. Back it up first. Writing erases it.",
-        "WSL 2 with Clang 17 or newer. We’ll check this PC before the build.",
+        "WSL 2 with a Linux distribution. We’ll check this PC before the build.",
         "A fast connection and room to build. The download is about 19 GB.",
     ];
     internal static readonly string[] BeforeItemsNative = [
@@ -29,6 +29,12 @@ internal static class Texts
     internal const string KnownLimitations = "Known limitations";
     internal const string ProjectFaq = "Project FAQ";
     internal const string UsbDrives = "USB drives";
+    internal const string VersionLabel = "Version";
+    internal const string BuiltInVersion = "Built into this installer · macOS 27.3 (26C62)";
+    internal static string CoreDownloading(string version) => $"Downloading version {version}…";
+    internal static string CoreDownloaded(long percent) => $"{percent}% downloaded";
+    internal const string LicensesTitle = "Licenses";
+    internal const string LicensesBody = "Anathema and the open source software it includes.";
     internal const string LimitationsTitle = "What does not work yet";
     internal static readonly string[] LimitationsFallback = [
         "The desktop uses software rendering, so graphics are slow.",
@@ -218,7 +224,6 @@ internal static class Texts
         $"The build needs {need} free on this PC. You have {free}.";
     internal const string NativeBusyShort = "Anathema is already building on this PC.";
     internal const string NativeNotReady = "The bundled compiler can’t run on this PC.";
-    internal const string ClangShort = "Install Clang 17 or later in your default WSL 2 distribution, then check again.";
 
     internal static string VerdictSpoken(string status) => status switch {
         "supported" => "works", "partial" => "partly works", "unsupported" => "not supported yet", _ => "untested"
@@ -256,6 +261,8 @@ internal static class Failures
 
     /// Every error code, in one table (DESIGN.md 7.1).
     private static readonly Dictionary<string,(string Message, string Todo, ErrorAction Action)> Table = new() {
+        ["core"] = ("That version couldn’t be downloaded.",
+            "Check your connection and try again, or go back to Welcome and choose the built-in version.", ErrorAction.TryAgain),
         ["license"] = ("Apple’s license couldn’t be checked.", "Check your internet connection, then try again.", ErrorAction.TryAgain),
         ["network"] = ("You appear to be offline.", "Connect to the internet, then try again.", ErrorAction.TryAgain),
         ["timeout"] = ("This step is taking too long.", "Check your connection, then try again.", ErrorAction.TryAgain),
@@ -275,7 +282,7 @@ internal static class Failures
         ["drive-gone"] = ("The USB drive was removed or changed.", "Nothing was written. Choose the drive again.", ErrorAction.ChooseAnother),
         ["admin"] = ("Administrator access is needed to write the USB drive.",
             "Nothing was written. Try again and approve the prompt when Windows asks.", ErrorAction.TryAgain),
-        ["wsl"] = ("WSL 2 isn’t ready.", "Install WSL 2 and Clang 17 or newer, then check again.", ErrorAction.CheckAgain),
+        ["wsl"] = ("WSL 2 isn’t ready.", "Install WSL 2 and a Linux distribution, then check again.", ErrorAction.CheckAgain),
         ["native"] = ("This PC isn’t ready to build.", "Check the free space and try again.", ErrorAction.CheckAgain),
         ["failed"] = ("It stopped before it finished.", "Try again. It picks up where it stopped.", ErrorAction.TryAgain),
     };

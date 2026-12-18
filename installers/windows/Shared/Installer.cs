@@ -49,8 +49,8 @@ internal sealed record BuiltImage(long Size, string Digest, string[] Instruction
 }
 
 internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? VirtualDiskFree,
-    string VirtualDiskDrive, bool SameDrive, long Cached, int Clang, bool Resume, bool Busy = false,
-    string Mode = "wsl", int Cores = 0, int Jobs = 0)
+    string VirtualDiskDrive, bool SameDrive, long Cached, bool Resume, bool Busy = false,
+    string Mode = "wsl", int Cores = 0, int Jobs = 0, int Clang = 0)
 {
     internal bool Native => Mode == "native";
     internal const long GiB = 1L << 30;
@@ -69,7 +69,6 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
             return LinuxFree < LinuxNeed + WindowsNeed
                 ? Texts.NativeSpaceShort(Rules.GB(LinuxNeed + WindowsNeed),Rules.GB(LinuxFree)) : "";
         }
-        if (Clang < 17) return Texts.ClangShort;
         if (LinuxFree < LinuxNeed) return Texts.WslFreeShort(Rules.GB(LinuxNeed));
         if (WindowsFree < WindowsNeed) return Texts.WindowsProfileShort(Rules.GB(WindowsNeed), Rules.GB(WindowsFree));
         if (VirtualDiskFree is long physical && physical < LinuxNeed + (SameDrive ? WindowsNeed : 0))
@@ -82,8 +81,8 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
         var profile = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))!;
         if (ev.Text("mode") == "native")
             return new(ev.Number("free"), new DriveInfo(profile).AvailableFreeSpace, null, profile.TrimEnd('\\'), true,
-                ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"), ev.Flag("busy"),
-                "native", (int)ev.Number("cores"), (int)ev.Number("jobs"));
+                ev.Number("cached"), ev.Flag("resume"), ev.Flag("busy"),
+                "native", (int)ev.Number("cores"), (int)ev.Number("jobs"), (int)ev.Number("clang"));
         string? host = null;
         long? hostFree = null;
         try {
@@ -107,7 +106,7 @@ internal sealed record EnvironmentInfo(long LinuxFree, long WindowsFree, long? V
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
         return new(ev.Number("free"), new DriveInfo(profile).AvailableFreeSpace, hostFree,
             host?.TrimEnd('\\') ?? "the WSL host", string.Equals(profile,host,StringComparison.OrdinalIgnoreCase),
-            ev.Number("cached"), (int)ev.Number("clang"), ev.Flag("resume"), ev.Flag("busy"));
+            ev.Number("cached"), ev.Flag("resume"), ev.Flag("busy"));
     }
 }
 
@@ -169,6 +168,9 @@ internal sealed class Phase
     internal EnvironmentInfo? Environment { get; private set; }
     internal bool Done { get; private set; }
     internal bool Fetched { get; private set; }
+    internal const string BuiltInBuild = "26C62";
+    /// The macOS build of the core in use.
+    internal static string ExpectedBuild = BuiltInBuild;
     internal bool Built { get; private set; }
     internal string[] Next { get; private set; } = [];
     internal BuiltImage? Image { get; private set; }
@@ -203,7 +205,7 @@ internal sealed class Phase
                 case "probe": Environment = EnvironmentInfo.From(e); break;
                 case "next": Next = e.Strings("steps"); break;
                 case "image": Image = new(e.Number("size"),e.Text("digest"),Next); break;
-                case "fetched": Fetched = e.Text("build") == "26C62"; break;
+                case "fetched": Fetched = e.Text("build") == ExpectedBuild; break;
                 case "built": Built = !string.IsNullOrEmpty(e.Text("out")); break;
                 case "done": Done = true; break;
                 case "step" or "progress" or "warn" or "log": progress?.Invoke(e); break;

@@ -64,6 +64,21 @@ static NSString *HumanSize(unsigned long long b) {
   return [NSByteCountFormatter stringFromByteCount:(long long)b countStyle:NSByteCountFormatterCountStyleDecimal];
 }
 
+static NSString *FriendlyContent(NSString *content) {
+  if ([content isEqualToString:@"EFI"]) return @"Startup";
+  if ([content isEqualToString:@"Apple_APFS"]) return @"Mac";
+  return content;
+}
+
+// what the confirmation says is erased: the volume names that can be read, and how many partitions have none
+static NSString *Erases(NSArray *names, NSUInteger unnamed) {
+  NSString *u = unnamed == 1 ? @"1 partition whose name we can't read"
+                             : [NSString stringWithFormat:@"%lu partitions whose names we can't read", (unsigned long)unnamed];
+  if (!names.count) return unnamed ? u : @"the whole disk (no partitions found)";
+  NSString *n = [names componentsJoinedByString:@", "];
+  return unnamed ? [NSString stringWithFormat:@"%@, and %@", n, u] : n;
+}
+
 // APFS physical store partitions (diskNsM) of the container that holds /
 static NSSet *RootStores(void) {
   NSMutableSet *s = [NSMutableSet set];
@@ -75,7 +90,8 @@ static NSSet *RootStores(void) {
   return s;
 }
 
-// returns array of dicts: id, model, size (NSNumber), sizeText, bus, kind, contents, isRoot
+// returns array of dicts: id, model, size (NSNumber), sizeText, kind, contents, erases, isRoot, isPartition
+// (and esp, the startup partition that is erased with it, for a partition)
 static NSArray *CandidateDisks(NSString **note) {
   unsigned long long minBytes = kMinBytes;
   NSSet *roots = RootDisks();
@@ -132,15 +148,17 @@ static NSArray *CandidateDisks(NSString **note) {
         NSArray *vols = volsByStore[pid];
         if (!pname.length && vols.count) pname = [vols componentsJoinedByString:@", "];
         BOOL internal = [info[@"Internal"] boolValue];
+        NSString *esp = [NSString stringWithFormat:@"%@, %@", eid, HumanSize([prev[@"Size"] unsignedLongLongValue])];
         [out addObject:@{
           @"id" : pid,
-          @"model" : [NSString stringWithFormat:@"%@ \u2014 partition %@ (%@)", dmodel, pname.length ? pname : content, HumanSize(psize)],
+          @"model" : [NSString stringWithFormat:@"%@ \u2014 partition %@", dmodel, pname.length ? pname : FriendlyContent(content)],
           @"size" : @(psize),
-          @"sizeText" : [NSString stringWithFormat:@"%@ (%llu bytes)", HumanSize(psize), psize],
-          @"bus" : StrOf(info[@"BusProtocol"]).length ? info[@"BusProtocol"] : @"?",
-          @"kind" : [NSString stringWithFormat:@"%@ partition: only this partition is erased", internal ? @"internal" : @"external"],
-          @"contents" : [NSString stringWithFormat:@"%@ %@%@; ESP %@; rest of %@ is kept", pid, content,
-                         pname.length ? [NSString stringWithFormat:@" \"%@\"", pname] : @"", eid, ident],
+          @"sizeText" : HumanSize(psize),
+          @"kind" : [NSString stringWithFormat:@"%@ partition", internal ? @"internal" : @"external"],
+          @"contents" : [NSString stringWithFormat:@"Erases %@ %@%@ and the startup partition before it (%@)", pid,
+                         FriendlyContent(content), pname.length ? [NSString stringWithFormat:@" \"%@\"", pname] : @"", esp],
+          @"erases" : Erases(pname.length ? @[ pname ] : @[], pname.length ? 0 : 1),
+          @"esp" : esp,
           @"isRoot" : @NO, @"isPartition" : @YES,
         }];
       }
@@ -151,23 +169,24 @@ static NSArray *CandidateDisks(NSString **note) {
     NSString *model = StrOf(info[@"MediaName"]);
     if (!model.length) model = StrOf(info[@"IORegistryEntryName"]);
     if (!model.length) model = @"(unknown)";
-    NSString *bus = StrOf(info[@"BusProtocol"]);
     BOOL internal = [info[@"Internal"] boolValue];
     BOOL removable = [info[@"RemovableMedia"] boolValue] || [info[@"Removable"] boolValue] || [info[@"Ejectable"] boolValue];
-    NSMutableArray *parts = [NSMutableArray array];
+    NSMutableArray *parts = [NSMutableArray array], *names = [NSMutableArray array];
+    NSUInteger unnamed = 0;
     for (NSDictionary *p in d[@"Partitions"] ?: @[]) {
       NSString *pid = StrOf(p[@"DeviceIdentifier"]), *name = StrOf(p[@"VolumeName"]), *content = StrOf(p[@"Content"]);
       NSArray *vols = volsByStore[pid];
       if (!name.length && vols.count) name = [vols componentsJoinedByString:@", "];
-      [parts addObject:[NSString stringWithFormat:@"%@ %@%@", pid, content, name.length ? [NSString stringWithFormat:@" \"%@\"", name] : @""]];
+      if (name.length) [names addObject:name]; else unnamed++;
+      [parts addObject:[NSString stringWithFormat:@"%@ %@%@", pid, FriendlyContent(content), name.length ? [NSString stringWithFormat:@" \"%@\"", name] : @""]];
     }
     NSString *kind = [NSString stringWithFormat:@"%@%@", internal ? @"internal" : @"external", removable ? @", removable" : @""];
     if (isRoot) kind = @"RUNNING SYSTEM";
     [out addObject:@{
       @"id" : ident, @"model" : model, @"size" : @(size),
-      @"sizeText" : [NSString stringWithFormat:@"%@ (%llu bytes)", HumanSize(size), size],
-      @"bus" : bus.length ? bus : @"?", @"kind" : kind,
+      @"sizeText" : HumanSize(size), @"kind" : kind,
       @"contents" : parts.count ? [parts componentsJoinedByString:@"; "] : @"(no partitions)",
+      @"erases" : Erases(names, unnamed),
       @"isRoot" : @(isRoot), @"isPartition" : @NO,
     }];
   }
@@ -182,17 +201,23 @@ static NSArray *CandidateDisks(NSString **note) {
 // GATE: real x86_64 hardware (not Apple Silicon, not Rosetta), macOS 27.3, installer-mode marker present,
 // root volume named M27. Returns nil when everything holds, else the reason. Nothing can override it.
 static NSString *GateFailure(void) {
-  struct utsname u;
-  if (uname(&u) != 0 || strcmp(u.machine, "x86_64") != 0) return @"not an x86_64 machine";
+  // ask the CPU itself: anathema's userland may call itself arm64. A real Apple chip has no x86 vendor string.
+  char vendor[16] = {0}; size_t len = sizeof vendor - 1;
+  BOOL x86 = NO;
+  if (sysctlbyname("machdep.cpu.vendor", vendor, &len, NULL, 0) == 0 && vendor[0]) {
+    x86 = strcmp(vendor, "GenuineIntel") == 0 || strcmp(vendor, "AuthenticAMD") == 0;
+  } else {
+    char brand[128] = {0}; size_t blen = sizeof brand - 1;
+    x86 = sysctlbyname("machdep.cpu.brand_string", brand, &blen, NULL, 0) == 0 && (strstr(brand, "Intel") || strstr(brand, "AMD"));
+  }
+  if (!x86) return @"This computer does not have a 64-bit Intel or AMD processor.";
   int v = 0; size_t n = sizeof v;
-  if (sysctlbyname("hw.optional.arm64", &v, &n, NULL, 0) == 0 && v != 0) return @"Apple Silicon";
-  v = 0; n = sizeof v;
-  if (sysctlbyname("sysctl.proc_translated", &v, &n, NULL, 0) == 0 && v != 0) return @"running under Rosetta";
+  if (sysctlbyname("sysctl.proc_translated", &v, &n, NULL, 0) == 0 && v != 0) return @"The installer is running through Apple's Rosetta translation.";
   NSDictionary *sv = [NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
-  if (![StrOf(sv[@"ProductVersion"]) hasPrefix:@"27.3"]) return @"not macOS 27.3";
-  if (![StrOf(sv[@"ProductBuildVersion"]) isEqualToString:@"26C5056a"]) return @"not build 26C5056a";
-  if (![[NSFileManager defaultManager] fileExistsAtPath:@"/usr/local/m27/installer-mode"]) return @"no installer-mode marker";
-  if (![StrOf(DiskutilPlist(@[ @"info", @"-plist", @"/" ])[@"VolumeName"]) isEqualToString:@"M27"]) return @"root volume is not named M27";
+  if (![StrOf(sv[@"ProductVersion"]) hasPrefix:@"27.3"]) return @"This is not the version of macOS that is on the USB stick.";
+  if (![StrOf(sv[@"ProductBuildVersion"]) isEqualToString:@"26C62"]) return @"This is not the version of macOS that is on the USB stick.";
+  if (![[NSFileManager defaultManager] fileExistsAtPath:@"/usr/local/m27/installer-mode"]) return @"This system was not started from the installer USB stick.";
+  if (![StrOf(DiskutilPlist(@[ @"info", @"-plist", @"/" ])[@"VolumeName"]) isEqualToString:@"M27"]) return @"This system was not started from the installer USB stick.";
   return nil;
 }
 
@@ -211,7 +236,7 @@ static NSModalResponse RunFront(NSAlert *a) { [a layout]; Front(a.window); retur
 static BOOL AcceptWarnings(void) {
   NSArray *items = @[
     @"This is BETA software. It can fail, lose data, or leave the computer unable to boot.",
-    @"Installing ERASES the disk or partition I choose. Everything on it (files, other systems, and on a whole disk all its partitions) is permanently lost. I have a backup.",
+    @"Installing ERASES the disk or partition I choose. With a partition it also erases the startup partition before it. Everything on them (files, other systems, and on a whole disk all its partitions) is permanently lost. I have a backup.",
     @"anathema is not made, supported or endorsed by Apple. Running macOS on non-Apple hardware is against Apple's software license terms; I take responsibility for that.",
     @"iCloud, iMessage, FaceTime, the App Store and Continuity probably will not work. Some hardware (Wi-Fi, Bluetooth, sleep, audio, graphics acceleration) may not work.",
     @"Never use Apple's Software Update on this system: it would break it. Updates come only from anathema.",
@@ -261,13 +286,15 @@ static BOOL AcceptWarnings(void) {
   NSWindow *_win;
   NSTableView *_table;
   NSTextField *_status, *_confirm, *_confirmLabel;
-  NSButton *_go, *_refresh, *_restart;
+  NSImageView *_statusIcon;
+  NSButton *_go, *_refresh, *_restart, *_details;
+  NSScrollView *_logScroll;
+  BOOL _finishing;
   NSProgressIndicator *_bar;
   double _copyMiB;
   NSTextView *_log;
   NSArray *_disks;
   BOOL _installing;
-  NSMutableString *_tail;
   id<NSObject> _activity;          // keeps App Nap and idle sleep away while installing
   NSTimer *_follow;                // follows the install log file
   NSString *_followPath;
@@ -281,7 +308,33 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   t.lineBreakMode = NSLineBreakByWordWrapping;
   t.maximumNumberOfLines = 0;
   t.translatesAutoresizingMaskIntoConstraints = NO;
+  // wrap inside the window instead of widening it
+  [t setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
   return t;
+}
+
+// Quit and Copy only: without a menu their keyboard shortcuts do nothing
+- (void)buildMenu {
+  NSMenu *bar = [NSMenu new], *app = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+  [app addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+  [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+  for (NSMenu *m in @[ app, edit ]) {
+    NSMenuItem *i = [NSMenuItem new];
+    i.submenu = m;
+    [bar addItem:i];
+  }
+  NSApp.mainMenu = bar;
+}
+
+// status text stays in the label colour, the coloured symbol carries the state; VoiceOver hears every change
+- (void)setStatus:(NSString *)s symbol:(NSString *)symbol color:(NSColor *)color {
+  BOOL changed = ![_status.stringValue isEqualToString:s];
+  _status.stringValue = s;
+  _statusIcon.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  _statusIcon.contentTintColor = color;
+  if (changed)
+    NSAccessibilityPostNotificationWithUserInfo(_win, NSAccessibilityAnnouncementRequestedNotification, @{
+      NSAccessibilityAnnouncementKey : s, NSAccessibilityPriorityKey : @(NSAccessibilityPriorityHigh) });
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -292,13 +345,14 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
     NSAlert *a = [NSAlert new];
     a.alertStyle = NSAlertStyleInformational;
     a.messageText = @"This installer only runs from the anathema 27.3 USB stick.";
-    a.informativeText = [NSString stringWithFormat:@"Nothing was changed. (%@)", why];
+    a.informativeText = [NSString stringWithFormat:@"%@ Nothing was changed.", why];
     [a addButtonWithTitle:@"Quit"];
     RunFront(a);
     exit(2);
   }
   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
   [NSApp activateIgnoringOtherApps:YES];
+  [self buildMenu];
   if (!AcceptWarnings()) exit(0);
   _win =[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
                                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
@@ -308,16 +362,23 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   NSView *c = _win.contentView;
 
   NSTextField *title = Label(@"Install macOS 27 (anathema beta)", 22, YES, nil);
-  NSTextField *warn = Label(@"Warning: this erases the selected disk completely. Everything on it is lost. "
-                            @"The system you booted from this USB stick is copied onto it.", 13, NO, [NSColor systemRedColor]);
+  NSTextField *warn = Label(@"Warning: installing erases what you choose, and everything on it is lost. A disk is erased completely. "
+                            @"A partition means two partitions are erased, that one and the startup partition before it, "
+                            @"and other systems that start from it will stop booting. "
+                            @"The system you booted from this USB stick is copied onto your choice.\n"
+                            @"This is the live installer. It runs from the stick and isn't meant for daily use. "
+                            @"Install to your disk, then restart and remove the stick. It is slow here, and that is expected. "
+                            @"There may be no Wi-Fi: use Ethernet if you can. The install does not need the internet.", 13, NO, [NSColor systemRedColor]);
   NSTextField *pick = Label(@"Choose the disk to install onto:", 13, YES, nil);
 
   _table = [NSTableView new];
-  NSArray *cols = @[ @[ @"id", @"Disk", @80 ], @[ @"model", @"Model", @170 ], @[ @"sizeText", @"Size", @250 ],
-                     @[ @"bus", @"Bus", @90 ], @[ @"kind", @"Type", @140 ], @[ @"contents", @"Contents", @300 ] ];
+  // narrow enough together that no column is off screen at the default 960 pt width
+  NSArray *cols = @[ @[ @"id", @"Disk", @60 ], @[ @"contents", @"Contents", @340 ], @[ @"model", @"Model", @180 ],
+                     @[ @"sizeText", @"Size", @70 ], @[ @"kind", @"Type", @140 ] ];
   for (NSArray *cd in cols) {
     NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:cd[0]];
     col.title = cd[1]; col.width = [cd[2] doubleValue]; col.minWidth = 40;
+    [col.dataCell setLineBreakMode:NSLineBreakByTruncatingTail];
     [_table addTableColumn:col];
   }
   _table.dataSource = self; _table.delegate = self;
@@ -326,7 +387,9 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   ts.documentView = _table; ts.hasVerticalScroller = YES; ts.hasHorizontalScroller = YES; ts.borderType = NSBezelBorder;
   ts.translatesAutoresizingMaskIntoConstraints = NO;
 
-  _status = Label(@"", 12, NO, [NSColor secondaryLabelColor]);
+  _status = Label(@"", 12, NO, [NSColor labelColor]);
+  _statusIcon = [NSImageView new];
+  _statusIcon.translatesAutoresizingMaskIntoConstraints = NO;
   _confirmLabel = Label(@"Type the disk identifier of the disk you chose (for example disk2) to confirm:", 13, NO, nil);
   _confirm = [NSTextField textFieldWithString:@""];
   _confirm.placeholderString = @"diskN"; _confirm.delegate = self; _confirm.enabled = NO;
@@ -337,6 +400,8 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   _refresh.translatesAutoresizingMaskIntoConstraints = NO;
   _restart = [NSButton buttonWithTitle:@"Restart" target:self action:@selector(restart:)];
   _restart.hidden = YES; _restart.translatesAutoresizingMaskIntoConstraints = NO;
+  _details = [NSButton buttonWithTitle:@"Show Details" target:self action:@selector(toggleDetails:)];
+  _details.hidden = YES; _details.translatesAutoresizingMaskIntoConstraints = NO;
 
   _bar = [NSProgressIndicator new];
   _bar.style = NSProgressIndicatorStyleBar; _bar.indeterminate = YES; _bar.displayedWhenStopped = NO;
@@ -346,10 +411,14 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   _log.editable = NO; _log.font = [NSFont userFixedPitchFontOfSize:11];
   _log.autoresizingMask = NSViewWidthSizable;
   NSScrollView *ls = [NSScrollView new];
+  _logScroll = ls;
+  _confirm.accessibilityLabel = @"Disk identifier to confirm the erase";
+  _bar.accessibilityLabel = @"Installation progress";
+  _log.accessibilityLabel = @"Installation log";
   ls.documentView = _log; ls.hasVerticalScroller = YES; ls.borderType = NSBezelBorder;
   ls.translatesAutoresizingMaskIntoConstraints = NO;
 
-  for (NSView *v in @[ title, warn, pick, ts, _status, _confirmLabel, _confirm, _go, _refresh, _restart, _bar, ls ]) [c addSubview:v];
+  for (NSView *v in @[ title, warn, pick, ts, _statusIcon, _status, _confirmLabel, _confirm, _go, _refresh, _restart, _details, _bar, ls ]) [c addSubview:v];
   CGFloat m = 20;
   [NSLayoutConstraint activateConstraints:@[
     [title.topAnchor constraintEqualToAnchor:c.topAnchor constant:m],
@@ -366,10 +435,15 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
     [ts.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-m],
     [ts.heightAnchor constraintGreaterThanOrEqualToConstant:130],
     [_status.topAnchor constraintEqualToAnchor:ts.bottomAnchor constant:6],
-    [_status.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:m],
+    [_statusIcon.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:m],
+    [_statusIcon.topAnchor constraintEqualToAnchor:_status.topAnchor],
+    [_statusIcon.widthAnchor constraintEqualToConstant:16],
+    [_statusIcon.heightAnchor constraintEqualToConstant:16],
+    [_status.leadingAnchor constraintEqualToAnchor:_statusIcon.trailingAnchor constant:6],
     [_status.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-m],
     [_confirmLabel.topAnchor constraintEqualToAnchor:_status.bottomAnchor constant:12],
     [_confirmLabel.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:m],
+    [_confirmLabel.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-m],
     [_confirm.topAnchor constraintEqualToAnchor:_confirmLabel.bottomAnchor constant:6],
     [_confirm.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:m],
     [_confirm.widthAnchor constraintEqualToConstant:160],
@@ -377,6 +451,8 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
     [_go.centerYAnchor constraintEqualToAnchor:_confirm.centerYAnchor],
     [_restart.leadingAnchor constraintEqualToAnchor:_go.trailingAnchor constant:12],
     [_restart.centerYAnchor constraintEqualToAnchor:_confirm.centerYAnchor],
+    [_details.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-m],
+    [_details.centerYAnchor constraintEqualToAnchor:_confirm.centerYAnchor],
     [_bar.topAnchor constraintEqualToAnchor:_confirm.bottomAnchor constant:14],
     [_bar.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:m],
     [_bar.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-m],
@@ -423,8 +499,6 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   }
   if (!s.length) return;
   [self appendLog:s];
-  [_tail appendString:s];
-  if (_tail.length > 4000) [_tail deleteCharactersInRange:NSMakeRange(0, _tail.length - 4000)];
   [self updateProgress:s];
 }
 
@@ -441,14 +515,24 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
     _copyMiB = [[s substringWithRange:[m rangeAtIndex:1]] doubleValue];
     if (_copyMiB > 0) { _bar.indeterminate = NO; _bar.minValue = 0; _bar.maxValue = 100; _bar.doubleValue = 0; }
   }
-  if (_copyMiB <= 0) return;
+  if ([s containsString:@"root copy done"]) { [self showFinishing]; return; }
+  if (_copyMiB <= 0 || _finishing) return;
   for (NSTextCheckingResult *u in [usedRe matchesInString:s options:0 range:NSMakeRange(0, s.length)]) {
     double used = [[s substringWithRange:[u rangeAtIndex:1]] doubleValue];
-    double pct = MIN(99.0, 100.0 * used / _copyMiB);
+    double pct = 100.0 * used / _copyMiB;
+    if (pct >= 99.0) { [self showFinishing]; return; }  // the size is approximate: don't sit at 99%
     _bar.doubleValue = pct;
-    _status.stringValue = [NSString stringWithFormat:@"Copying the system: %.0f%% (%.1f of about %.1f GB). Do not power off or remove the stick.",
-                           pct, used / 1024.0, _copyMiB / 1024.0];
+    [self setStatus:[NSString stringWithFormat:@"Copying the system: %.0f%% (%.1f of about %.1f GB). Do not power off or remove the stick.",
+                     pct, used / 1024.0, _copyMiB / 1024.0]
+             symbol:@"arrow.down.circle.fill" color:[NSColor systemBlueColor]];
   }
+}
+
+- (void)showFinishing {
+  _finishing = YES;
+  _bar.indeterminate = YES;
+  [_bar startAnimation:nil];
+  [self setStatus:@"Finishing\u2026 Do not power off or remove the stick." symbol:@"arrow.down.circle.fill" color:[NSColor systemBlueColor]];
 }
 
 - (void)rescan:(id)sender {
@@ -458,15 +542,16 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   [_table reloadData];
   [_table deselectAll:nil];
   _confirm.stringValue = @""; _confirm.enabled = NO; _go.enabled = NO;
+  [self tableViewSelectionDidChange:[NSNotification notificationWithName:NSTableViewSelectionDidChangeNotification object:_table]];
   if (!_disks.count) {
-    _status.stringValue = note ?: @"No suitable disk found. The installer needs an internal or external disk of at least 64 GB "
-                                  @"(the USB stick you booted from is never offered). Connect one and press Rescan. "
-                                  @"If your disk is installed but not listed, set SATA mode to AHCI in your firmware settings "
-                                  @"(RAID / Intel RST mode hides SATA disks from macOS).";
-    _status.textColor = [NSColor systemOrangeColor];
+    [self setStatus:note ?: @"No suitable disk found. The installer needs an internal or external disk of at least 64 GB "
+                            @"(the USB stick you booted from is never offered). Connect one and press Rescan. "
+                            @"If your disk is installed but not listed, set SATA mode to AHCI in your firmware settings "
+                            @"(RAID / Intel RST mode hides SATA disks from macOS)."
+             symbol:@"exclamationmark.triangle.fill" color:[NSColor systemOrangeColor]];
   } else {
-    _status.stringValue = [NSString stringWithFormat:@"%lu target%@ found (disks and partitions). Select one.", (unsigned long)_disks.count, _disks.count == 1 ? @"" : @"s"];
-    _status.textColor = [NSColor secondaryLabelColor];
+    [self setStatus:[NSString stringWithFormat:@"%lu target%@ found (disks and partitions). Select one.", (unsigned long)_disks.count, _disks.count == 1 ? @"" : @"s"]
+             symbol:@"info.circle" color:[NSColor secondaryLabelColor]];
   }
 }
 
@@ -479,8 +564,10 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   _confirm.stringValue = @"";
   _go.enabled = NO;
   if (d) {
-    _confirmLabel.stringValue = [NSString stringWithFormat:@"Type %@ to confirm that %@ (%@) will be erased%@:", d[@"id"], d[@"model"], HumanSize([d[@"size"] unsignedLongLongValue]),
-                               [d[@"isPartition"] boolValue] ? @" (only this partition, the rest of the disk is kept)" : @""];
+    _confirmLabel.stringValue = [d[@"isPartition"] boolValue]
+        ? [NSString stringWithFormat:@"Two partitions are erased: %@ (%@) and the startup partition before it (%@). Other systems that "
+                                     @"start from it will stop booting. Type %@ to confirm:", d[@"id"], d[@"sizeText"], d[@"esp"], d[@"id"]]
+        : [NSString stringWithFormat:@"Type %@ to confirm that %@ (%@) will be erased:", d[@"id"], d[@"model"], d[@"sizeText"]];
     [_win makeFirstResponder:_confirm];
   } else {
     _confirmLabel.stringValue = @"Type the disk identifier of the disk you chose (for example disk2) to confirm:";
@@ -501,15 +588,34 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
   NSAlert *a = [NSAlert new];
   a.alertStyle = NSAlertStyleCritical;
   BOOL part = [d[@"isPartition"] boolValue];
-  a.messageText = [NSString stringWithFormat:@"Erase %@ (%@, %@)? This cannot be undone.", d[@"model"], HumanSize([d[@"size"] unsignedLongLongValue]), d[@"id"]];
-  a.informativeText = part ? [NSString stringWithFormat:@"All data on the partition %@ will be destroyed, then macOS 27 is installed on it. The rest of the disk is not touched.", d[@"id"]]
-                           : [NSString stringWithFormat:@"All data on %@ will be destroyed, then macOS 27 is installed on it.", d[@"id"]];
-  [a addButtonWithTitle:@"Cancel"];                       // first button = default (Return)
+  a.messageText = [NSString stringWithFormat:@"Erase %@ (%@)?", d[@"model"], d[@"sizeText"]];
+  a.informativeText = part
+      ? [NSString stringWithFormat:@"This erases: %@, and the startup partition before it (%@). Everything on them is permanently lost. "
+                                   @"Other systems that start from that startup partition will stop booting. This cannot be undone.", d[@"erases"], d[@"esp"]]
+      : [NSString stringWithFormat:@"This erases: %@. Everything on them is permanently lost. This cannot be undone.", d[@"erases"]];
+  NSButton *cancel = [a addButtonWithTitle:@"Cancel"];
   NSButton *erase = [a addButtonWithTitle:@"Erase and Install"];
   erase.hasDestructiveAction = YES;
   [a beginSheetModalForWindow:_win completionHandler:^(NSModalResponse r) {
-    if (r == NSAlertSecondButtonReturn) [self startInstall:d];
+    if (r != NSAlertSecondButtonReturn) return;
+    // disks can be swapped or renumbered while the question is on screen: look again before erasing
+    NSArray *now = CandidateDisks(NULL);
+    for (NSString *k in @[ @"id", @"model", @"size", @"contents" ]) {
+      if ([[now valueForKey:k] isEqual:[self->_disks valueForKey:k]]) continue;
+      [self rescan:nil];
+      [self setStatus:@"The disks changed. Nothing was erased. Choose the disk again."
+               symbol:@"exclamationmark.triangle.fill" color:[NSColor systemOrangeColor]];
+      return;
+    }
+    [self startInstall:d];
   }];
+  // AppKit gives a button titled "Cancel" Escape and drops it again for the sheet, so Return is set once it is up
+  cancel.keyEquivalent = @"\r";                           // the safe button is the default
+}
+
+- (void)toggleDetails:(id)sender {
+  _logScroll.hidden = !_logScroll.hidden;
+  _details.title = _logScroll.hidden ? @"Show Details" : @"Hide Details";
 }
 
 - (void)setBusy:(BOOL)busy {
@@ -520,11 +626,11 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
 
 - (void)startInstall:(NSDictionary *)d {
   [self setBusy:YES];
-  _tail = [NSMutableString string];
-  _copyMiB = 0; _bar.indeterminate = YES;
+  _copyMiB = 0; _finishing = NO; _bar.indeterminate = YES;
   _log.string = @"";
-  _status.stringValue = [NSString stringWithFormat:@"Installing onto %@ ... do not power off or remove the stick.", d[@"id"]];
-  _status.textColor = [NSColor labelColor];
+  _logScroll.hidden = NO; _details.hidden = YES;
+  [self setStatus:[NSString stringWithFormat:@"Installing onto %@ ... do not power off or remove the stick.", d[@"id"]]
+           symbol:@"arrow.down.circle.fill" color:[NSColor systemBlueColor]];
   [[NSFileManager defaultManager] createFileAtPath:kStartedPath contents:[NSData data] attributes:nil];  // tells the agent not to relaunch
   // The display follows the log file rather than a pipe, so the script can never block on its output, and the
   // activity keeps App Nap, idle system sleep and idle display sleep away for the whole install (the copy takes long
@@ -591,30 +697,41 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSColor *color) 
 - (void)finished:(int)rc {
   [self setBusy:NO];
   if (rc == 0) {
-    _status.stringValue = gDry ? @"Dry run finished: nothing was changed." :
-      @"Done. Remove the USB stick and restart; pick the internal disk in your firmware boot menu.";
-    _status.textColor = [NSColor systemGreenColor];
+    [self setStatus:gDry ? @"Dry run finished: nothing was changed." :
+      @"Done. Restart now, and remove the stick when the screen goes dark. If the PC starts the stick again, pick the disk you installed onto in your firmware boot menu."
+             symbol:@"checkmark.circle.fill" color:[NSColor systemGreenColor]];
     _restart.hidden = NO;
     _refresh.enabled = NO; _table.enabled = NO;
     _go.hidden = YES; _confirm.hidden = YES; _confirmLabel.hidden = YES;
   } else {
-    NSArray *lines = [_tail componentsSeparatedByString:@"\n"];
-    NSUInteger from = lines.count > 12 ? lines.count - 12 : 0;
-    NSString *last = [[lines subarrayWithRange:NSMakeRange(from, lines.count - from)] componentsJoinedByString:@"\n"];
-    _status.stringValue = [NSString stringWithFormat:@"Install failed (exit %d). Log: %@. You can fix the problem and try again.", rc, gDry ? @"see the log above" : kLogPath];
-    _status.textColor = [NSColor systemRedColor];
+    [self appendLog:[NSString stringWithFormat:@"exit %d, full log: %@\n", rc, _followPath]];
+    // the script logs "erasing now" before its first destructive command
+    // only this run's part of the log; if it can't be read, assume the worst
+    NSFileHandle *lh = [NSFileHandle fileHandleForReadingAtPath:_followPath];
+    [lh seekToFileOffset:_followOff];
+    NSData *run = [lh readDataToEndOfFile];
+    BOOL erased = !run.length || [run rangeOfData:[@"m27inst: erasing now" dataUsingEncoding:NSUTF8StringEncoding]
+                                          options:0 range:NSMakeRange(0, run.length)].location != NSNotFound;
+    NSString *what = erased ? @"The chosen disk may already be erased and will not start. Choose Rescan, select it and try again."
+                            : @"Nothing was erased. Choose Show Details for the reason, or Rescan and choose another disk.";
+    [self setStatus:[@"The installation didn't finish. " stringByAppendingString:what]
+             symbol:@"xmark.octagon.fill" color:[NSColor systemRedColor]];
+    _logScroll.hidden = YES; _details.hidden = NO; _details.title = @"Show Details";
     NSAlert *a = [NSAlert new];
     a.alertStyle = NSAlertStyleCritical;
-    a.messageText = @"The installation failed";
-    a.informativeText = [NSString stringWithFormat:@"Last lines:\n%@\n\nFull log: %@", last, kLogPath];
-    [a addButtonWithTitle:@"OK"];
-    [a beginSheetModalForWindow:_win completionHandler:nil];
-    [_table reloadData];
+    a.messageText = @"The installation didn't finish.";
+    a.informativeText = what;
+    [a addButtonWithTitle:@"Rescan"];
+    [a addButtonWithTitle:@"Show Details"];
+    [a beginSheetModalForWindow:_win completionHandler:^(NSModalResponse r) {
+      if (r == NSAlertFirstButtonReturn) [self rescan:nil];
+      else [self toggleDetails:nil];
+    }];
   }
 }
 
 - (void)restart:(id)sender {
-  if (gDry) { _status.stringValue = @"Dry run: would run /sbin/shutdown -r now."; return; }
+  if (gDry) { [self setStatus:@"Dry run: would run /sbin/shutdown -r now." symbol:@"info.circle" color:[NSColor secondaryLabelColor]]; return; }
   NSTask *t = [NSTask new];
   t.executableURL = [NSURL fileURLWithPath:@"/sbin/shutdown"];
   t.arguments = @[ @"-r", @"now" ];

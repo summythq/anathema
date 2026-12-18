@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>net.summyt.anathema.updater</string>
+  <key>ProgramArguments</key>
+  <array><string>/Library/Anathema/anathema-update-helper</string></array>
+  <key>AssociatedBundleIdentifiers</key>
+  <array><string>net.summyt.anathema</string></array>
+  <key>QueueDirectories</key>
+  <array><string>/Library/Anathema/Updates/requests</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardErrorPath</key><string>/Library/Logs/Anathema/updater.err</string>
+</dict>
+</plist>

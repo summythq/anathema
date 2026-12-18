@@ -2,66 +2,195 @@
 """Build the target's x86_64 dyld shared caches from the host's Rosetta cryptex: patch, then re-sign with 4 KiB pages.
 
 usage: gen_cache.py OUTDIR [ROSETTA_ROOT]
-ROSETTA_ROOT may also be an earlier build of this payload cache (a host that has moved past 26C5056a has no original
+ROSETTA_ROOT may also be an earlier build of this payload cache (a host that has moved past 26C62 has no original
 cache left): patches already present are skipped, missing ones applied, and every file is re-signed again.
 50-payload.sh passes $CACHE_SRC here when it is set.
 
 Writes OUTDIR/<rel> for every cache file in CACHES (rel = path on the target), ready to drop on the target as is.
-Every patch site is checked against its expected original bytes first; any mismatch (a host that isn't 27.3
-26C5056a) stops the build, since the offsets are build specific (re-port with tools/m27/cacheport.py).
+A patch names a function in the cache, not a file offset: the cache's own symbol tables give the address, and the bytes
+there must be the expected original ones (or the replacement). Any difference stops the build: that function changed
+and the patch has to be looked at again (../PORT-26C62.md).
 
 Re-signing (the x86_64 kernel rejects the Rosetta caches' 16 KiB pages): tools/m27/resign_cache.py computes a 4 KiB
 code directory over the patched file; the new superblob is written at codeSignatureOffset (overwriting, the file grows
 if it is bigger, exactly like the fix passes' `dd conv=notrunc`) and its size at header offset 0x30.
 """
-import os, shutil, struct, subprocess, sys
+import mmap, os, shutil, struct, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESIGN = os.path.normpath(os.path.join(HERE, '..', '..', 'resign_cache.py'))
 
+# the x86_64 cache of builds.conf's M27_BUILD (26C62). The symbol lookup would also patch a newer host's cache without
+# complaint, and the target must not get another build's cache, so a new target updates this too.
+CACHE_UUID = '2faf0e8b-2109-3e8d-a587-e0885e369d8f'
+
 MAIN = 'System/Library/dyld/dyld_shared_cache_x86_64'
-CACHES = [MAIN] + [f'{MAIN}.0{i}' for i in range(1, 7)] + [
+SPLIT = [MAIN] + [f'{MAIN}.0{i}' for i in range(1, 7)]  # one cache in seven files
+CACHES = SPLIT + [
     'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64',
     'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64.symbols',
 ]
 
-# (file, offset, old hex, new hex, what) -- 27.3 26C5056a, INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
+CD = '/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay'
+QC = '/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore'
+SL = '/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight'
+TCC = '/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC'
+SECINIT = '/usr/lib/system/libsystem_secinit.dylib'
+SANDBOX = '/usr/lib/system/libsystem_sandbox.dylib'
+XPC = '/usr/lib/system/libxpc.dylib'
+DISPATCH = '/usr/lib/system/libdispatch.dylib'
+OBJC = '/usr/lib/libobjc.A.dylib'
+SPD = '/System/Library/PrivateFrameworks/SpotlightDaemon.framework/Versions/A/SpotlightDaemon'
+DISPLAY_STATE = '__ZL32get_current_display_system_statev'
+EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/ExtensionFoundation'
+PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
+ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
+
+# (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
+# old covers the patched instruction, for short patches also a neighbour, so a changed function can't match by chance.
+# unwind273 is not in this list: it is data, located by cie_site().
 PATCHES = [
-    (MAIN, 127250272, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
-    (MAIN, 127477335, '740a', '9090', 'fix42 MetalDevice assert'),
-    (MAIN, 96363027, 'e8c030faff', '0f1f440000', 'fix43 SkyLight display-state header decode'),
-    (MAIN, 96365144, '05', '7f', 'fix45 mode gate'),
-    (MAIN, 96366544, '04', '7f', 'fix45 record gate'),
-    (MAIN, 287514501, '0f847b0f0000', '660f1f440000', 'fix63 ogl prepare_layers_roi assert'),
-    (MAIN + '.06', 545962601, '741c', 'eb1c', 'fix273m libsecinit skip AppSandbox'),
-    (MAIN, 355387396, '554889e5', '31c0c390', 'fix273m sandbox_init_with_parameters -> 0'),
-    (MAIN, 355398258, '554889e5', '31c0c390', 'fix273m sandbox_apply_bytecode -> 0'),
-    (MAIN, 239446580, '55', 'c3', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
-    (MAIN, 133792766, '7510', 'eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
-    (MAIN, 99416983, '742e', 'eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
-    (MAIN, 144165337, '9b04000000', '1b48abbbfa', 'unwind273 libdispatch CIE personality -> ___objc_personality_v0'),
+    (CD, '__ZN11CoreDisplay16UseIOPresentmentEv', 0x0, '803d16', '31c0c3', 'fix40 CoreDisplay UseIOPresentment() -> false'),
+    (CD, '_CoreDisplay_CreateDisplayForCGXDisplayDevice', 0xb1d, '80b84c01000001740a', '80b84c010000019090', 'fix42 MetalDevice assert'),
+    (SL, DISPLAY_STATE, 0x4dc, 'e8c030faff41807c243401', '0f1f44000041807c243401', 'fix43 SkyLight display-state header decode'),
+    (SL, DISPLAY_STATE, 0xd1b, '83bdf0fcffff05', '83bdf0fcffff7f', 'fix45 mode gate'),
+    (SL, DISPLAY_STATE, 0x1293, '83bdd0fdffff04', '83bdd0fdffff7f', 'fix45 record gate'),
+    (QC, ROI, 0x103, '0f847b0f0000', '660f1f440000', 'fix63 ogl prepare_layers_roi assert'),
+    (SECINIT, '__libsecinit_initializer', 0x87, '84c0741c', '84c0eb1c', 'fix273m libsecinit skip AppSandbox'),
+    (SANDBOX, '_sandbox_init_with_parameters', 0x0, '554889e5', '31c0c390', 'fix273m sandbox_init_with_parameters -> 0'),
+    (SANDBOX, '_sandbox_apply_bytecode', 0x0, '554889e5', '31c0c390', 'fix273m sandbox_apply_bytecode -> 0'),
+    (TCC, '_TCCAccessLaunchDisclosurePromptIfNeeded', 0x0, '554889e5', 'c34889e5', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
+    (XPC, '__xpc_objc_main', 0xe0, '85c07510', '85c0eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
+    (SL, '__XSecureCursorPositionTakeAssertion', 0x5e, '84c0742e', '84c0eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
+    # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
+    (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
+     '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
+    # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
+    # sandbox or container: error 22": every app extension died at launch. SECURITY: this accepts a missing container
+    # only when the extension's own executable (proc_pidpath) is under /System, and not under /System/V(olumes).
+    # /System is root-writable on Anathema: the point is that only root can add an extension that skips the check.
+    # Every other extension is refused as before. Replaces the refusal's log-and-zero block with:
+    #   flag = proc_pidpath(...) != 0 && !strncmp(path, "/System/", 8) && path[8] != 'V'
+    # A failed proc_pidpath refuses (the buffer is not read). cdq + mov dh,4 is edx = 0x400, in the room there is.
+    # The call targets are relative and belong to 26C62's cache (main() checks its UUID and the old bytes).
+    (EXF, '-[EXPKService checkEnvironment:]', 0x5e,
+     'bf04000000e8a5fe10004889c7e80dfe10004989c64889c7be10000000e84bfe100084c00f85670100004c89f7ff15125f0b3031dbeb13',
+     'e880a969f399b604974c89f6e81ebc69f391e31748b82f53797374656d2f4939060f94c341807e0856750231dbeb1b9090909090909090',
+     'fix273pk ExtensionFoundation /System extension without a sandbox container accepted'),
+    (PKIT, '_pkIsServiceAccount', 0xbd9a,
+     'bf04000000e87ce5fdff4889c7e8c27a01004989c64889c7be10000000e8f47a010084c00f856b0100004c89f7ff15231af4274531e4eb14',
+     'e8916452eb99b604974c8db5d0fbffff4c89f6e8287752eb91e31848b82f53797374656d2f493906410f94c441807e085675034531e4eb14',
+     'fix273pk PlugInKit /System extension without a sandbox container accepted'),
 ]
+
+
+class Cache:
+    """The split x86_64 cache under root: addresses, images, their symbols and sections."""
+
+    def __init__(self, root):
+        self.maps = []  # (vmaddr, size, file offset, rel, mmap)
+        for rel in SPLIT:
+            with open(os.path.join(root, rel), 'rb') as f:
+                m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            table, n = struct.unpack_from('<II', m, 0x10)  # mappingOffset/Count
+            for i in range(n):
+                va, size, off = struct.unpack_from('<QQQ', m, table + 32 * i)
+                self.maps.append((va, size, off, rel, m))
+        m = self.maps[0][4]
+        table, n = struct.unpack_from('<II', m, 0x1c0)  # imagesOffset/Count
+        self.images = {}
+        for i in range(n):
+            va, _mtime, _inode, path = struct.unpack_from('<QQQI', m, table + 32 * i)
+            self.images[m[path:m.find(b'\0', path)].decode()] = va
+
+    def loc(self, va):
+        for base, size, off, rel, m in self.maps:
+            if base <= va < base + size:
+                return rel, off + va - base, m
+        sys.exit(f'address {va:#x} is not in the cache')
+
+    def read(self, va, n):
+        _rel, off, m = self.loc(va)
+        return m[off:off + n]
+
+    def load_commands(self, image):
+        if image not in self.images:
+            sys.exit(f'{image} is not in the cache')
+        va = self.images[image]
+        n, size = struct.unpack('<II', self.read(va + 16, 8))
+        lc, p = self.read(va + 32, size), 0
+        for _ in range(n):
+            cmd, size = struct.unpack_from('<II', lc, p)
+            yield cmd, lc[p:p + size]
+            p += size
+
+    def symbol(self, image, name):
+        for cmd, c in self.load_commands(image):
+            if cmd == 0x19 and c[8:24].rstrip(b'\0') == b'__LINKEDIT':
+                le_va, _vmsize, le_off = struct.unpack_from('<QQQ', c, 24)
+            elif cmd == 2:  # LC_SYMTAB
+                symoff, nsyms, stroff, _strsize = struct.unpack_from('<IIII', c, 8)
+        _rel, strs, m = self.loc(le_va + stroff - le_off)
+        want = name.encode() + b'\0'
+        hits = {value for strx, ntype, _sect, _desc, value
+                in struct.iter_unpack('<IBBHQ', self.read(le_va + symoff - le_off, 16 * nsyms))
+                if ntype & 0xee == 0x0e and m[strs + strx:strs + strx + len(want)] == want}  # defined, not a stab
+        if len(hits) != 1:
+            sys.exit(f'{image}: {len(hits)} symbols named {name}')
+        return hits.pop()
+
+    def section(self, image, name):
+        for cmd, c in self.load_commands(image):
+            if cmd == 0x19:
+                for i in range(struct.unpack_from('<I', c, 64)[0]):
+                    s = c[72 + 80 * i:152 + 80 * i]
+                    if s[:16].rstrip(b'\0') == name:
+                        return struct.unpack_from('<QQ', s, 32)
+        sys.exit(f'{image}: no section {name.decode()}')
+
+
+def cie_site(cache):
+    """unwind273: libdispatch's one 'zPR' CIE (the _dispatch_client_callout* FDEs) takes its personality through a slot
+    that holds its own CFA bytes; point it (pcrel sdata4) straight at ___objc_personality_v0. tools/m27/ehscan.py checks
+    every CIE of a cache."""
+    what = 'unwind273 libdispatch CIE personality -> ___objc_personality_v0'
+    va, size = cache.section(DISPATCH, b'__eh_frame')
+    eh = cache.read(va, size)
+    i = eh.find(b'zPR\0')
+    # code and data alignment, return register, augmentation length; the personality encoding and value follow
+    if i < 0 or eh.find(b'zPR\0', i + 1) >= 0 or eh[i + 4:i + 8] != bytes.fromhex('01781006'):
+        sys.exit(f'{DISPATCH}: the zPR CIE is not the expected one ({what})')
+    at = va + i + 8
+    new = b'\x1b' + struct.pack('<i', cache.symbol(OBJC, '___objc_personality_v0') - (at + 1))
+    return at, '9b04000000', new.hex(), what
 
 
 def main():
     out = sys.argv[1]
     root = sys.argv[2] if len(sys.argv) > 2 else '/System/Volumes/Preboot/Cryptexes/Rosetta'
+    cache = Cache(root)
+    found = str(uuid.UUID(bytes=cache.maps[0][4][0x58:0x68]))
+    if found != CACHE_UUID:
+        sys.exit(f'{root}: dyld cache {found}, not {CACHE_UUID}: this is not the 26C62 cache')
+    sites = [(cache.symbol(image, func) + off, old, new, what) for image, func, off, old, new, what in PATCHES]
+    todo = {}
+    for va, old, new, what in sites + [cie_site(cache)]:
+        rel, off, _m = cache.loc(va)
+        todo.setdefault(rel, []).append((off, old, new, what))
     for rel in CACHES:
         src, dst = os.path.join(root, rel), os.path.join(out, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copyfile(src, dst + '.tmp')
         with open(dst + '.tmp', 'r+b') as f:
-            for prel, off, old, new, what in PATCHES:
-                if prel != rel:
-                    continue
+            for off, old, new, what in todo.get(rel, []):
                 f.seek(off)
                 have = f.read(len(old) // 2).hex()
                 if have == new:
-                    # rebuilding from an earlier payload cache (the host may have moved past 26C5056a): already there
+                    # rebuilding from an earlier payload cache (the host may have moved past 26C62): already there
                     print(f'already {rel}+{off} {what}')
                     continue
                 if have != old:
-                    sys.exit(f'{rel}+{off}: expected {old}, found {have} ({what}); host cache is not 27.3 26C5056a')
+                    sys.exit(f'{rel}+{off}: expected {old}, found {have} ({what}); not the code this patch was made for')
                 f.seek(off)
                 f.write(bytes.fromhex(new))
                 print(f'patched {rel}+{off} {old}->{new} {what}')

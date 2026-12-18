@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net.Http;
-using System.Security.Cryptography;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using static Anathema.Desk;
@@ -34,8 +33,13 @@ internal sealed partial class InstallerWindow
                 offer = new("installer-v9.9.9","9.9.9",Repository+"/releases/tag/installer-v9.9.9",[]);
             } else {
                 var release = Updates.Newest(await Http.GetStringAsync("https://api.github.com/repos/summythq/anathema/releases?per_page=30"));
-                if (release == null || !release.Assets.TryGetValue("installer-manifest.json",out var manifestUrl)) return;
-                if (!Updates.Offer(BundleInfo.Load(),Updates.AppVersion,release.Version,await Http.GetStringAsync(manifestUrl))) return;
+                if (release == null) return;
+                // An unsigned or badly signed manifest is the same as no update.
+                var folder = Path.Combine(Path.GetTempPath(),"anathema-manifest-" + Guid.NewGuid().ToString("N"));
+                var manifest = await Releases.Signed(release.Assets,Releases.InstallerManifestName,folder,
+                    url => Http.GetByteArrayAsync(url), path => bridge.Run("verify",argument:path));
+                if (manifest == null || !Releases.InstallerMatches(manifest,release.Version)) return;
+                if (!Updates.Offer(Updates.AppVersion,release.Version,manifest)) return;
                 offer = release;
             }
             updateState = UpdateState.Available;
@@ -90,7 +94,7 @@ internal sealed partial class InstallerWindow
         try {
             if (options.MockUpdate == "fail") throw new IOException("mock");
             if (options.MockUpdate != null) return;
-            await Task.Run(()=>Install(offer));
+            await Task.Run(()=>Install(offer, path => bridge.Run("verify",argument:path)));
         } catch (Exception) {
             updateState = UpdateState.FellBack;
             RefreshBanner();
@@ -98,36 +102,38 @@ internal sealed partial class InstallerWindow
         }
     }
 
-    /// Download, check the sha256 against SHA256SUMS, check the signature, then swap the files after this app exits.
-    private static async Task Install(ReleaseOffer release)
+    /// Download, check the sha256 against the Ed25519-signed SHA256SUMS, then swap the files after this app exits.
+    private static async Task Install(ReleaseOffer release, Func<string,Task> verify)
     {
         string name = $"Anathema-windows-{release.Version}.zip";
-        if (!release.Assets.TryGetValue(name,out var zipUrl) || !release.Assets.TryGetValue("SHA256SUMS",out var sumsUrl))
+        if (!release.Assets.TryGetValue(name,out var zipUrl))
             throw new IOException("The release has no Windows download.");
         var work = Path.Combine(Path.GetTempPath(),"anathema-update-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         using var long5 = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         long5.DefaultRequestHeaders.UserAgent.ParseAdd("Anathema-Installer/" + Updates.AppVersion);
-        var sums = Updates.ParseSums(await Http.GetStringAsync(sumsUrl));
         var zip = Path.Combine(work,name);
         await using (var file = File.Create(zip))
             await (await long5.GetStreamAsync(zipUrl)).CopyToAsync(file);
-        string actual;
-        await using (var file = File.OpenRead(zip)) actual = Convert.ToHexString(await SHA256.HashDataAsync(file)).ToLowerInvariant();
-        if (!sums.TryGetValue(name,out var expected) || expected != actual) throw new IOException("The download did not match its checksum.");
         var fresh = Path.Combine(work,"new");
-        System.IO.Compression.ZipFile.ExtractToDirectory(zip,fresh);
+        // Extract from the handle that was verified.
+        await using (var held = await Releases.SignedDownload(release.Assets,name,zip,work,
+            url => Http.GetByteArrayAsync(url), verify, Updates.AppVersion, release.Version))
+            System.IO.Compression.ZipFile.ExtractToDirectory(held,fresh);
         var exe = Path.Combine(fresh,"Anathema.exe");
-        if (!File.Exists(exe) || !SignatureValid(exe)) throw new IOException("The new app is not signed.");
-        var here = AppContext.BaseDirectory.TrimEnd('\\');
-        var probe = Path.Combine(here,".write-test");
+        // As on macOS: if this app carries a platform signature, the new one must too.
+        if (!File.Exists(exe) || Environment.ProcessPath is { } running && SignatureValid(running) && !SignatureValid(exe))
+            throw new IOException("The new app is not signed.");
+        // Replace the file the person started. AppContext.BaseDirectory is the temporary unpack folder.
+        var current = Environment.ProcessPath ?? throw new IOException("Cannot find this app.");
+        var probe = current + ".write-test";
         File.WriteAllText(probe,"");
         File.Delete(probe);
         var script = Path.Combine(work,"swap.cmd");
         File.WriteAllText(script,
-            "@echo off\r\nping -n 3 127.0.0.1 >nul\r\n" +
-            $"xcopy /y /e /q \"{fresh}\\*\" \"{here}\\\" >nul\r\n" +
-            $"start \"\" \"{Path.Combine(here,"Anathema.exe")}\"\r\n");
+            "@echo off\r\nchcp 65001 >nul\r\nping -n 3 127.0.0.1 >nul\r\n" +
+            $"copy /y \"{exe}\" \"{current.Replace("%","%%")}\" >nul\r\n" +
+            $"start \"\" \"{current.Replace("%","%%")}\"\r\n");
         Process.Start(new ProcessStartInfo("cmd.exe","/c \"" + script + "\"") { CreateNoWindow = true, UseShellExecute = false });
         Environment.Exit(0);
     }

@@ -31,9 +31,19 @@
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
     <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="anathema-bridge.exe" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest"
-             Condition="Exists('anathema-beta1-linux-x86_64.tar.gz')" />
+    <!-- The core the installer runs: the Windows bundle, always. The Linux bundle is only for ANATHEMA_WSL=1. -->
     <Content Include="anathema-beta1-windows-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('anathema-beta1-windows-x86_64.tar.gz')" />
+    <Content Include="anathema-beta1-linux-x86_64.tar.gz" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('anathema-beta1-linux-x86_64.tar.gz')" />
+    <!-- Compared with the unpacked helper before it is elevated. -->
+    <EmbeddedResource Include="anathema-bridge.exe" LogicalName="helper" />
+    <!-- The Licenses screen. A missing file fails the build. -->
+    <EmbeddedResource Include="..\..\..\LICENSE" LogicalName="licenses.anathema" />
+    <EmbeddedResource Include="..\..\..\THIRD_PARTY.md" LogicalName="licenses.third-party" />
+    <EmbeddedResource Include="..\..\..\tools\m27\kext\AnathemaACPIPlatform\acpica\LICENSE.BSD-3-Clause" LogicalName="licenses.acpica" />
+    <EmbeddedResource Include="Assets\Fonts\OFL-eb-garamond.txt" LogicalName="licenses.eb-garamond" />
+    <EmbeddedResource Include="Assets\Fonts\OFL-martian-mono.txt" LogicalName="licenses.martian-mono" />
+    <EmbeddedResource Include="Assets\Fonts\OFL-pixelify-sans.txt" LogicalName="licenses.pixelify-sans" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,64 @@
+//! macOS side: the boot-uuid from the IORegistry and the /dev/disk devices.
+
+use crate::blockdev::{Aligned, Dev};
+use crate::esp::DiskSource;
+use core_foundation::base::{kCFAllocatorDefault, CFType, TCFType};
+use core_foundation::data::CFData;
+use core_foundation::string::{CFString, CFStringRef};
+use std::ffi::CString;
+use std::os::raw::c_char;
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IORegistryEntryFromPath(main_port: u32, path: *const c_char) -> u32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: CFStringRef,
+        allocator: core_foundation::base::CFAllocatorRef,
+        options: u32,
+    ) -> core_foundation::base::CFTypeRef;
+    fn IOObjectRelease(object: u32) -> i32;
+}
+
+/// `boot-uuid` of IODeviceTree:/chosen (our loader sets it from xargs.txt).
+pub fn chosen_boot_uuid() -> Result<String, String> {
+    let path = CString::new("IODeviceTree:/chosen").unwrap();
+    // SAFETY: plain IOKit calls; the entry is released and the property follows the create rule.
+    unsafe {
+        let entry = IORegistryEntryFromPath(0, path.as_ptr());
+        if entry == 0 {
+            return Err("Could not read the boot information of this Mac.".into());
+        }
+        let key = CFString::new("boot-uuid");
+        let raw = IORegistryEntryCreateCFProperty(entry, key.as_concrete_TypeRef(), kCFAllocatorDefault, 0);
+        IOObjectRelease(entry);
+        if raw.is_null() {
+            return Err("This Mac did not record which volume it booted from.".into());
+        }
+        let v = CFType::wrap_under_create_rule(raw);
+        if let Some(d) = v.downcast::<CFData>() {
+            let b = d.bytes();
+            let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+            return Ok(String::from_utf8_lossy(&b[..end]).trim().to_string());
+        }
+        if let Some(s) = v.downcast::<CFString>() {
+            return Ok(s.to_string().trim().to_string());
+        }
+        Err("The boot volume record has an unexpected type.".into())
+    }
+}
+
+pub struct MacDisks;
+
+impl DiskSource for MacDisks {
+    fn whole_disks(&self) -> Vec<String> {
+        (0..32).map(|n| format!("/dev/disk{n}")).filter(|p| std::path::Path::new(p).exists()).collect()
+    }
+    fn partition_path(&self, disk: &str, number: usize) -> String {
+        format!("{disk}s{number}")
+    }
+    fn open(&self, path: &str, write: bool, len: Option<u64>) -> std::io::Result<Box<dyn Dev>> {
+        let f = std::fs::OpenOptions::new().read(true).write(write).open(path)?;
+        Ok(Box::new(Aligned::new(f, Some(len.unwrap_or(1 << 62)))?))
+    }
+}

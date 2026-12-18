@@ -1,4 +1,4 @@
-use crate::{app_data, image, system_binary};
+use crate::{app_data, image, signed, system_binary};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     env,
@@ -9,7 +9,11 @@ use std::{
 };
 
 const BUNDLE: &str = "anathema-beta1-linux-x86_64.tar.gz";
-const SHA: &str = "22227adf6f9d56e240820e3760735165854f2d712b6e04371ddae3156014d3ed";
+const SHA: &str = "e4d19a38227f7b8afb72d7b5ebb55e375c1920b231922179fa0a44a7aebad98f";
+
+/// SHA-256 of rt/aot.h of the pinned Linux bundle. The Windows bundle is made from the same Linux bundle, so native.rs
+/// uses this one pin too.
+pub(crate) const AOT_H: &str = "abd6656be1f754aa2d4b5efa234ccbfcf5e9ada02a83faf135dda64843aa6761";
 
 pub(crate) fn valid_username(user: &str) -> bool {
     (1..=31).contains(&user.len())
@@ -21,9 +25,26 @@ pub(crate) fn hex(value: &str, n: usize) -> bool {
     value.len() == n && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(test)]
 fn invoke(
     script: &str,
     bundle: &Path,
+    data: &Path,
+    action: &str,
+    token: &str,
+    value: &str,
+) -> Command {
+    let core = signed::Core {
+        bundle: bundle.to_owned(),
+        sha256: SHA.into(),
+        aot_h_sha256: AOT_H.into(),
+    };
+    invoke_core(script, &core, data, action, token, value)
+}
+
+fn invoke_core(
+    script: &str,
+    core: &signed::Core,
     data: &Path,
     action: &str,
     token: &str,
@@ -42,9 +63,9 @@ fn invoke(
         ])
         .arg(script.replace('\r', ""))
         .args(["anathema", action, token])
-        .arg(bundle)
+        .arg(&core.bundle)
         .arg(data)
-        .args([SHA, value]);
+        .args([&core.sha256, value, &core.aot_h_sha256]);
     if action != "build" {
         cmd.stdin(Stdio::null());
     }
@@ -59,17 +80,25 @@ pub fn run(args: &[&str]) -> Result<i32> {
         ["build", id, user] if hex(id, 32) && valid_username(user) => ("build", *id, *user),
         _ => bail!("Invalid build session, account name or license digest"),
     };
-    let bundle = env::current_exe()?.with_file_name(BUNDLE);
+    // ANATHEMA_CORE names a downloaded core release. Its manifest has to carry our signature.
+    let core = match env::var_os("ANATHEMA_CORE") {
+        Some(dir) if action != "cancel" => signed::core(Path::new(&dir))?,
+        _ => signed::Core {
+            bundle: env::current_exe()?.with_file_name(BUNDLE),
+            sha256: SHA.into(),
+            aot_h_sha256: AOT_H.into(),
+        },
+    };
     let data = app_data()?;
     if action != "cancel" {
         ensure!(
-            bundle.is_file(),
+            core.bundle.is_file(),
             "The Linux bundle is missing. Reinstall Anathema."
         );
         fs::create_dir_all(data.join("out"))?;
     }
     let partial = data.join("out").join(format!("stick-{token}.partial"));
-    let status = invoke(include_str!("wsl.sh"), &bundle, &data, action, token, value)
+    let status = invoke_core(include_str!("wsl.sh"), &core, &data, action, token, value)
         .status()
         .context("Cannot launch WSL. Install and start a WSL 2 Linux distribution.")?;
     if !status.success() {
@@ -175,43 +204,6 @@ phase "$core" write-stick --disk "$image" --confirm "$image" --out "$stage/test"
         assert_eq!(&payload, b"sentinel");
         drop((src, dst));
         fs::remove_dir_all(dir)?;
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "requires WSL 2, Clang, ld64.lld and the pinned archive in App"]
-    fn translate_sample_with_bundled_header() -> Result<()> {
-        let token = session();
-        let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("App")
-            .join(BUNDLE);
-        let dir = env::temp_dir().join(format!("Anathema compiler test {token}"));
-        fs::create_dir(&dir)?;
-        let init = test_init();
-        let script = format!(
-            "{init}\n{}",
-            r#"
-cd "$stage"
-linker="/usr/lib/llvm-$version/bin/ld64.lld"
-[[ -x $linker ]] || linker=$(command -v ld64.lld || command -v "ld64.lld-$version")
-printf '%s\n' 'int main(void) { return 0; }' | "$M27AOT_CC" -target arm64-apple-macos14.0 -nostdlib -x c -c - -o sample.o
-"$linker" -arch arm64 -platform_version macos 14.0 14.0 -e _main -o sample sample.o
-phase "$assets/m27aot" sample -o output.x86 --work tmp --jobs 1 --portable --rt-objs "$assets/rt"
-grep -Fq '#include "aot.h"' tmp/*.c
-file output.x86 | grep -q 'Mach-O 64-bit x86_64'
-"#
-        );
-        let result = invoke(&script, &bundle, &dir, "build", &token, "Tester")
-            .stdin(Stdio::null())
-            .output()?;
-        fs::remove_dir_all(dir)?;
-        ensure!(
-            result.status.success(),
-            "Sample translation failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
         Ok(())
     }
 

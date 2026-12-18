@@ -68,9 +68,9 @@ public partial class App : Application
                 var entry = new FileInfo(Path.Combine(AppContext.BaseDirectory,file));
                 if (!entry.Exists || entry.Length == 0) throw new InvalidDataException("Missing resource " + file);
             }
-            if (!File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-windows-x86_64.tar.gz")) &&
-                !File.Exists(Path.Combine(AppContext.BaseDirectory,"anathema-beta1-linux-x86_64.tar.gz")))
-                throw new InvalidDataException("Missing resource core bundle");
+            _ = Licenses.Text();
+            var core = wsl ? "anathema-beta1-linux-x86_64.tar.gz" : "anathema-beta1-windows-x86_64.tar.gz";
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory,core))) throw new InvalidDataException("Missing resource " + core);
             var installer = new InstallerWindow(new AppOptions(),false);
             window = installer;
             await installer.TestWelcome(wsl);

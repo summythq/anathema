@@ -1,0 +1,36 @@
+name: apfsck (compressed volumes)
+
+# compressed_files_read_back with apfsck built with our type 8 patch (tools/apfsck/type8.patch)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["crates/anathema-media/**", "tools/apfsck/**", ".github/workflows/apfsck.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apfsck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+          targets: x86_64-unknown-uefi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build apfsck with the type 8 patch
+        run: |
+          cd "$RUNNER_TEMP"
+          git init -q apfsprogs
+          git -C apfsprogs fetch -q --depth 1 https://github.com/linux-apfs/apfsprogs b9c4cb404f88ffab6c4f260bbab29a8fb4784907
+          git -C apfsprogs checkout -q FETCH_HEAD
+          git -C apfsprogs apply "$GITHUB_WORKSPACE/tools/apfsck/type8.patch"
+          make -s -C apfsprogs/apfsck
+          echo "APFSCK=$RUNNER_TEMP/apfsprogs/apfsck/apfsck" >> "$GITHUB_ENV"
+      # only the compression test: the other media tests also need apfs-fuse, and ci.yml runs them all
+      - run: cargo test --locked -p anathema-media --lib compressed_files_read_back

@@ -148,6 +148,18 @@ impl Tree {
         dict_set(&mut v, key, val)?;
         self.write_plist(rel, &v, bin, mode)
     }
+    /// `defaults delete FILE KEY`: true when the key was there. A missing file or key leaves the tree alone.
+    pub fn defaults_delete(&mut self, rel: &str, key: &str) -> Result<bool> {
+        if !self.exists(rel) {
+            return Ok(false);
+        }
+        let (mut v, bin) = self.read_plist(rel)?;
+        if !dict_remove(&mut v, key) {
+            return Ok(false);
+        }
+        self.write_plist(rel, &v, bin, 0o644)?;
+        Ok(true)
+    }
     /// Make `rel` and everything below it owned by uid:gid (meta entries; modes untouched).
     pub fn chown_tree(&mut self, rel: &str, uid: u32, gid: u32) -> Result<()> {
         let mut stack = vec![rel.trim_matches('/').to_string()];
@@ -241,17 +253,19 @@ pub fn shadow_hash_data(pw: &[u8], salt: &[u8; 32], iters: u32) -> Result<Vec<u8
 
 pub struct Creds {
     pub user: String,
+    /// ShadowHashData of the account password: this is what the login window checks what is typed against
     pub shd: Vec<u8>,
+    /// /etc/kcpassword for autologin, empty when the payload has none (only an autologin build needs it)
     pub kcpassword: Vec<u8>,
 }
 
 impl Creds {
-    /// Load what gen_credentials.py wrote (`user`, `shd.b64`, `kcpassword`).
+    /// Load what gen_credentials.py wrote (`user`, `shd.b64`; `kcpassword` only when the payload was made for autologin).
     pub fn load(dir: &Path) -> Result<Self> {
         use base64::Engine;
         let rd = |n: &str| fs::read(dir.join(n)).with_context(|| format!("reading {}/{n}", dir.display()));
         let shd = base64::engine::general_purpose::STANDARD.decode(String::from_utf8(rd("shd.b64")?)?.trim())?;
-        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), shd, kcpassword: rd("kcpassword")? })
+        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), shd, kcpassword: fs::read(dir.join("kcpassword")).unwrap_or_default() })
     }
 }
 
@@ -316,6 +330,9 @@ pub struct Cfg {
     pub creation_time: Option<f64>,
     /// optional dslocal/nodes/Default of a donor system: records missing in the tree are copied (fix273b)
     pub donor_dslocal: Option<PathBuf>,
+    /// TEST BUILDS ONLY: log the user in without a password (autoLoginUser + /etc/kcpassword + no lock screen after
+    /// an auto-login). Off for every shipped build: boots stop at the login window and the user types the password.
+    pub autologin: bool,
 }
 
 /// inst.sh: the stock x86_64 dyld caches go before the payload's patched ones come in.
@@ -445,7 +462,12 @@ pub fn admin_group(t: &mut Tree, user: &str) -> Result<()> {
     t.write_plist(&rel, &v, bin, 0o600)
 }
 
-/// inst.sh login user + fix37 + fix89: dslocal record, home, autologin.
+/// The system loginwindow preferences (autoLoginUser lives here).
+pub const LOGINWINDOW: &str = "Library/Preferences/com.apple.loginwindow.plist";
+
+/// inst.sh login user + fix37 + fix89: dslocal record (with the password hash), home, and autologin only when
+/// `cfg.autologin` is set. Without it nothing in the tree logs the user in: a leftover `autoLoginUser` or
+/// `kcpassword` (an earlier apply, a donor) is taken out.
 pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String> {
     let uuid = cfg.uuid.clone().unwrap_or_else(random_uuid);
     let rec = user_record(c, cfg.uid, cfg.gid, &uuid, cfg.creation_time.unwrap_or(now));
@@ -454,7 +476,20 @@ pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String
     let home = format!("Users/{}", c.user);
     t.mkdir(&home)?;
     t.set(&home, Some(cfg.uid), Some(cfg.gid), Some(0o755));
-    t.defaults_write("Library/Preferences/com.apple.loginwindow.plist", "autoLoginUser", Value::Str(c.user.clone()), 0o644)?;
+    if cfg.autologin {
+        t.say("== autologin ON (test build): the account is logged in without its password");
+        t.defaults_write(LOGINWINDOW, "autoLoginUser", Value::Str(c.user.clone()), 0o644)?;
+    } else {
+        t.say("== autologin off: the boot stops at the login window");
+        for k in ["autoLoginUser", "autoLoginUserScreenLocked"] {
+            if t.defaults_delete(LOGINWINDOW, k)? {
+                t.say(format!("removed a stale {k}"));
+            }
+        }
+        if t.remove("private/etc/kcpassword")? {
+            t.say("removed a stale private/etc/kcpassword");
+        }
+    }
     t.say(format!("user {} uid {} uuid {uuid}", c.user, cfg.uid));
     Ok(uuid)
 }
@@ -595,9 +630,12 @@ fn xml_text(s: &str) -> String {
 }
 
 /// The nocry-adbd job, run by launchd at boot and restarted when it exits; its stderr goes to /var/log/nocry-adbd.log.
+/// ProcessType Interactive, as Apple's own sshd job (POSIXSpawnType Interactive): a daemon without it runs clamped
+/// to utility QoS, its shells inherit the clamp, and xnu then gives their timers latency tier 3 coalescing (up to 4x
+/// the interval, 75 ms, doubled while no one types), so usleep(16 ms) took 140 ms in anything started over adb.
 pub fn adbd_plist(args: &[String]) -> String {
     let a: String = args.iter().map(|x| format!("\t\t<string>{}</string>\n", xml_text(x))).collect();
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{a}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n")
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.nocry-adbd</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{a}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>StandardErrorPath</key>\n\t<string>/private/var/log/nocry-adbd.log</string>\n</dict>\n</plist>\n")
 }
 
 /// M27_HEADLESS / `m27-headless`: no GUI stack, a boot marker on the console, and optionally nocry-adbd
@@ -614,6 +652,35 @@ pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
         t.put("Library/LaunchDaemons/com.anathema.nocry-adbd.plist", adbd_plist(args).as_bytes(), 0o644)?;
     }
     Ok(())
+}
+
+/// The part of [`system_fixes`] that has to be done on the running system. launchd runs it at boot and again
+/// whenever loginwindow's preferences change. Every part checks first and does nothing when it is already done.
+pub const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
+
+pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
+
+/// coreaudiod only stayed up with this HAL plug-in out of the way (it is for Apple's own audio hardware).
+pub const VM_MACAUDIO: &str = "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver";
+
+/// What every image gets from apply so the desktop works without hand fixes: coreaudiod stays up, and
+/// [`BOOTFIX_SH`] runs at boot (Data stand-in volume for Spotlight, the dyld cache link, no sleep). With `autologin`
+/// (test builds) an auto-login does not land on the lock screen either; without it the lock screen and the login
+/// window keep Apple's behaviour. The crash reporter jobs are simply no longer turned off. No login keychain is
+/// shipped: loginwindow makes one with the account's password at the first login.
+pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
+    if t.exists(VM_MACAUDIO) {
+        t.say("== MacAudio.driver aside (coreaudiod dies with it)");
+        t.rename(VM_MACAUDIO, &format!("{VM_MACAUDIO}.disabled-by-anathema"))?;
+    }
+    if autologin {
+        t.say("== no lock screen at auto-login");
+        t.defaults_write(LOGINWINDOW, "autoLoginUserScreenLocked", Value::Bool(false), 0o644)?;
+    }
+    t.say("== boot-time fixes (anathema-bootfix)");
+    // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
+    t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273mb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center) from drawing.
@@ -647,6 +714,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     Ok(())
 }
 
+/// launchd daemons of Apple silicon hardware a PC does not have (see apply), mirrored in guest/apply.sh.
+pub const AS_HW_DAEMONS: [&str; 6] = ["centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
+
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
 
 /// fix273c: put init_featureflags behind an exit-0 wrapper. A second run must not move the wrapper itself to
@@ -666,6 +736,7 @@ pub fn featureflags_wrapper(t: &mut Tree) -> Result<()> {
 pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     let c = Creds::load(&cfg.payload.join("creds"))?;
     ensure!(c.user.chars().all(|x| x.is_ascii_alphanumeric() || x == '_'), "bad user name");
+    ensure!(!cfg.autologin || !c.kcpassword.is_empty(), "autologin needs creds/kcpassword in the payload (make the payload with M27_AUTOLOGIN=1)");
     let pay = |r: &str| cfg.payload.join(r);
     let ld = |n: &str| format!("{LD}/{n}");
 
@@ -683,16 +754,24 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.say("== fix2");
     remove_panic_on_crash(t)?;
     t.say("== fix5/fix68, fix7");
-    for j in ["AirPlayXPCHelper", "ReportCrash.Root", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "mobileassetd", "osanalytics.osanalyticshelper", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+    // the crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) used to be in this list: they stay on
+    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "mobileassetd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
-    for f in glob_dir(t, LA, "com.apple.ReportCrash", ".plist") {
-        t.off(&f)?;
-    }
+    system_fixes(t, cfg.autologin)?;
     t.say("== no SMC: PerfPowerServices spins");
     // with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;
     // KeepAlive would relaunch it, so take it out. Costs the power and energy history in Settings.
     t.off(&ld("com.apple.PerfPowerServices.plist"))?;
+    t.say("== no Apple silicon hardware: its daemons");
+    // 27 runs only on Apple silicon Macs, so these start unconditionally. On a PC the hardware they drive is not there:
+    // centaurid (Centauri wireless chip, CentauriController is missing from the x86 cache: calls through a null import,
+    // KeepAlive relaunches it forever), corerepaird (parts pairing, CoreRepairCore missing: same), the IOMFB display
+    // daemons (CFDataGetLength(NULL) on the absent IOMFB node, "Failed to connect to IOMFB"), the H13 ISP camera
+    // assistant (exit 78) and peakpowermanagerd (exit 1 every 30 min).
+    for j in AS_HW_DAEMONS {
+        t.off(&ld(&format!("com.apple.{j}.plist")))?;
+    }
     for d in [LD, LA] {
         for f in glob_dir(t, d, "com.apple.mediaremoted", ".plist").into_iter().chain(glob_dir(t, d, "com.apple.mediaremoteagent", ".plist")) {
             t.off(&f)?;
@@ -700,8 +779,11 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     // fix21/61, fix74, fix88 (Tahoe WindowServer, logind, diskarbitrationd) are gone: 50-payload no longer ships
     // bin/, and m27aot builds of all three come in through aot/list.tsv below (aot_targets.txt NO_TAHOE 1-3)
-    t.say("== fix37: password hash (ShadowHashData already in the record), fix89: kcpassword");
-    t.put("private/etc/kcpassword", &c.kcpassword, 0o600)?;
+    t.say("== fix37: password hash (ShadowHashData already in the record)");
+    if cfg.autologin {
+        t.say("== fix89: kcpassword (autologin, test build)");
+        t.put("private/etc/kcpassword", &c.kcpassword, 0o600)?;
+    }
     t.say("== fix39: CoreDisplay IOPresentment off");
     for k in ["useIOP", "useIOP_onIG"] {
         t.defaults_write("Library/Preferences/com.apple.CoreDisplay.plist", k, Value::Bool(false), 0o644)?;
@@ -1036,17 +1118,26 @@ mod tests {
         assert_eq!(remove_panic_on_crash(&mut t).unwrap(), 0);
     }
 
-    #[test]
-    fn user_record_and_admin_group() {
-        let tmp = Tmp::new("user");
-        let mut t = Tree::new(&tmp.0);
+    /// A tree with the admin group record login_user edits.
+    fn user_tree(tag: &str) -> (Tmp, Tree) {
+        let tmp = Tmp::new(tag);
+        let t = Tree::new(&tmp.0);
         let g = t.p(&format!("{DSLOCAL}/groups"));
         fs::create_dir_all(&g).unwrap();
         let admin = Value::Dict(vec![("name".into(), arr("admin")), ("users".into(), arr("root")), ("groupmembers".into(), arr("FFFF"))]);
         fs::write(g.join("admin.plist"), crate::plist_io::to_binary(&admin).unwrap()).unwrap();
+        (tmp, t)
+    }
+
+    fn cfg(autologin: bool) -> Cfg {
+        Cfg { payload: PathBuf::new(), uid: 501, gid: 20, uuid: Some("U-U".into()), creation_time: Some(1.5), donor_dslocal: None, autologin }
+    }
+
+    #[test]
+    fn user_record_and_admin_group() {
+        let (_tmp, mut t) = user_tree("user");
         let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
-        let cfg = Cfg { payload: PathBuf::new(), uid: 501, gid: 20, uuid: Some("U-U".into()), creation_time: Some(1.5), donor_dslocal: None };
-        login_user(&mut t, &c, &cfg, 0.0).unwrap();
+        login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         let (u, bin) = t.read_plist(&format!("{DSLOCAL}/users/anathema.plist")).unwrap();
         assert!(bin);
         assert_eq!(u.get("uid").unwrap().as_array().unwrap()[0].as_str(), Some("501"));
@@ -1054,9 +1145,84 @@ mod tests {
         let (a, _) = t.read_plist(&format!("{DSLOCAL}/groups/admin.plist")).unwrap();
         assert_eq!(normalize(a.get("users").unwrap()), normalize(&Value::Array(vec![Value::Str("root".into()), Value::Str("anathema".into())])));
         assert_eq!(normalize(a.get("groupmembers").unwrap()), "[]");
-        let (l, _) = t.read_plist("Library/Preferences/com.apple.loginwindow.plist").unwrap();
-        assert_eq!(l.get("autoLoginUser").unwrap().as_str(), Some("anathema"));
         assert_eq!(t.meta["Users/anathema"]["uid"], 501);
+    }
+
+    #[test]
+    fn no_autologin_by_default() {
+        let (_tmp, mut t) = user_tree("noauto");
+        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![9; 12] };
+        login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
+        // nothing wrote the loginwindow preferences at all, and there is no kcpassword
+        assert!(!t.exists(LOGINWINDOW), "loginwindow plist was made without autologin");
+        assert!(!t.exists("private/etc/kcpassword"));
+    }
+
+    #[test]
+    fn autologin_off_removes_stale_values_and_keeps_the_rest() {
+        let (_tmp, mut t) = user_tree("stale");
+        t.defaults_write(LOGINWINDOW, "autoLoginUser", Value::Str("someone".into()), 0o644).unwrap();
+        t.defaults_write(LOGINWINDOW, "autoLoginUserScreenLocked", Value::Bool(false), 0o644).unwrap();
+        t.defaults_write(LOGINWINDOW, "GuestEnabled", Value::Bool(false), 0o644).unwrap();
+        t.put("private/etc/kcpassword", b"old", 0o600).unwrap();
+        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
+        let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
+        assert!(l.get("autoLoginUser").is_none() && l.get("autoLoginUserScreenLocked").is_none());
+        assert!(matches!(l.get("GuestEnabled"), Some(Value::Bool(false))));
+        assert!(!t.exists("private/etc/kcpassword") && !t.meta.contains_key("private/etc/kcpassword"));
+        // a second run changes nothing
+        login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
+        assert!(t.read_plist(LOGINWINDOW).unwrap().0.get("autoLoginUser").is_none());
+    }
+
+    #[test]
+    fn autologin_flag_writes_the_user() {
+        let (_tmp, mut t) = user_tree("auto");
+        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        login_user(&mut t, &c, &cfg(true), 0.0).unwrap();
+        let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
+        assert_eq!(l.get("autoLoginUser").unwrap().as_str(), Some("anathema"));
+    }
+
+    #[test]
+    fn user_record_carries_the_password_hash() {
+        let salt = [7u8; 32];
+        let shd = shadow_hash_data(b"correct horse", &salt, 1000).unwrap();
+        let c = Creds { user: "anathema".into(), shd: shd.clone(), kcpassword: vec![] };
+        let rec = user_record(&c, 501, 20, "U-U", 1.5);
+        // what loginwindow and opendirectoryd read: ShadowHashData[0] is the SALTED-SHA512-PBKDF2 plist of the password
+        let Some(Value::Array(a)) = rec.get("ShadowHashData") else { panic!("no ShadowHashData") };
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].as_data().unwrap(), &shd[..]);
+        let inner = crate::plist_io::parse_binary(a[0].as_data().unwrap()).unwrap();
+        let e = inner.get("SALTED-SHA512-PBKDF2").unwrap();
+        assert_eq!(e.get("entropy").unwrap().as_data().unwrap(), &pbkdf2_sha512(b"correct horse", &salt, 1000, 128)[..]);
+        assert_ne!(e.get("entropy").unwrap().as_data().unwrap(), &pbkdf2_sha512(b"wrong horse", &salt, 1000, 128)[..]);
+        assert_eq!(e.get("salt").unwrap().as_data().unwrap(), &salt[..]);
+        assert_eq!(e.get("iterations").unwrap().as_int(), Some(1000));
+        assert_eq!(rec.get("authentication_authority").unwrap().as_array().unwrap()[0].as_str(), Some(";ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>"));
+        assert_eq!(rec.get("passwd").unwrap().as_array().unwrap()[0].as_str(), Some("********"));
+    }
+
+    #[test]
+    fn creds_load_needs_only_the_hash_and_autologin_needs_kcpassword() {
+        use base64::Engine;
+        let tmp = Tmp::new("creds");
+        let cd = tmp.0.join("creds");
+        fs::create_dir_all(&cd).unwrap();
+        fs::write(cd.join("user"), "anathema\n").unwrap();
+        fs::write(cd.join("shd.b64"), base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3])).unwrap();
+        let c = Creds::load(&cd).unwrap();
+        assert_eq!((c.user.as_str(), c.shd.as_slice(), c.kcpassword.len()), ("anathema", &[1u8, 2, 3][..], 0));
+        // apply refuses an autologin build whose payload has no kcpassword before it touches the tree
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let mut cf = cfg(true);
+        cf.payload = tmp.0.clone();
+        let e = apply(&mut t, &cf, 0.0).unwrap_err().to_string();
+        assert!(e.contains("kcpassword"), "{e}");
+        fs::write(cd.join("kcpassword"), [5u8; 12]).unwrap();
+        assert_eq!(Creds::load(&cd).unwrap().kcpassword, [5u8; 12]);
     }
 
     #[test]
@@ -1099,6 +1265,14 @@ mod tests {
         assert_eq!((t.meta[du]["uid"].as_u64(), t.meta[du]["gid"].as_u64(), t.meta[du]["mode"].as_u64()), (Some(0), Some(0), Some(0o644)));
         // a second pass (KSA already moved) changes nothing and doesn't fail
         menu_bar(&mut t).unwrap();
+    }
+
+    #[test]
+    fn apple_silicon_daemons_match_apply_sh() {
+        let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
+        let line = sh.lines().find(|l| l.contains("iomfb_bics_daemon") && l.starts_with("for j in")).expect("apply.sh loop");
+        let list: Vec<&str> = line["for j in ".len()..line.find("; do").unwrap()].split(' ').collect();
+        assert_eq!(list, AS_HW_DAEMONS);
     }
 
     #[test]
@@ -1185,9 +1359,9 @@ mod tests {
         }
         let h = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
         let p: [(&str, u64, &str); 11] = [
-            ("", 127250272, "31c0c3"), ("", 127477335, "9090"), ("", 96363027, "0f1f440000"), ("", 96365144, "7f"), ("", 96366544, "7f"),
-            ("", 287514501, "660f1f440000"), (".06", 545962601, "eb1c"), ("", 355387396, "31c0c390"), ("", 355398258, "31c0c390"),
-            ("", 239446580, "c3"), ("", 133792766, "eb10"),
+            ("", 127225696, "31c0c3"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
+            ("", 287489933, "660f1f440000"), (".06", 546241129, "eb1c"), ("", 355342340, "31c0c390"), ("", 355353202, "31c0c390"),
+            ("", 239422004, "c3"), ("", 133768190, "eb10"),
         ];
         for (suffix, off, new) in p {
             let f = PathBuf::from(format!("{}{suffix}", main.display()));
@@ -1208,6 +1382,42 @@ mod tests {
         let mut d = crate::apfs_write::DirTree::new(&tmp.0, Some((0, 0)));
         d.load_overrides(&t.meta_json()).unwrap();
         assert_eq!(d.overrides["a"].gid, Some(7));
+    }
+
+    #[test]
+    fn system_fixes_twice() {
+        let tmp = Tmp::new("sysfix");
+        let r = tmp.0.join("root");
+        fs::create_dir_all(r.join(VM_MACAUDIO)).unwrap();
+        let mut t = Tree::new(&r);
+        let pl = |rel: &str| parse_any(&fs::read(r.join(rel)).unwrap()).unwrap().0;
+        // a second run changes nothing
+        for _ in 0..2 {
+            system_fixes(&mut t, true).unwrap();
+            assert!(!r.join(VM_MACAUDIO).exists() && r.join(format!("{VM_MACAUDIO}.disabled-by-anathema")).is_dir());
+        }
+        assert!(matches!(pl("Library/Preferences/com.apple.loginwindow.plist").get("autoLoginUserScreenLocked"), Some(Value::Bool(false))));
+        let w = pl("Library/LaunchDaemons/com.anathema.bootfix.plist");
+        assert!(matches!(w.get("RunAtLoad"), Some(Value::Bool(true))));
+        let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
+        assert!(matches!(&wp[0], Value::Str(s) if s == "/Library/Preferences/com.apple.loginwindow.plist"));
+        let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-bootfix")).unwrap();
+        assert!(sh.starts_with("#!/bin/sh\n") && sh.contains("autoLoginUserScreenLocked") && sh.contains("/System/Volumes/Data"));
+        assert!(!sh.contains('\r'));
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
+    }
+
+    #[test]
+    fn system_fixes_without_autologin_leave_the_lock_screen_alone() {
+        let tmp = Tmp::new("sysfix-noauto");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        system_fixes(&mut t, false).unwrap();
+        // no loginwindow preference is written, so nothing changes what happens at the login window or after a lock
+        assert!(!t.exists(LOGINWINDOW));
+        assert!(t.exists("usr/local/sbin/anathema-bootfix") && t.exists("Library/LaunchDaemons/com.anathema.bootfix.plist"));
+        // and the boot-time script only clears the lock flag of a machine that has an auto-login user
+        let sh = fs::read_to_string(t.p("usr/local/sbin/anathema-bootfix")).unwrap();
+        assert!(sh.contains("read $P autoLoginUser "), "bootfix must check autoLoginUser before it touches the lock flag");
     }
 
     #[test]
@@ -1239,6 +1449,8 @@ mod tests {
         let pa: Vec<_> = pa.iter().map(|v| match v { Value::Str(s) => s.as_str(), _ => panic!() }).collect();
         assert_eq!(pa, args.iter().map(String::as_str).collect::<Vec<_>>());
         assert!(matches!(p.get("KeepAlive"), Some(Value::Bool(true))));
+        // shells over adb must not inherit a daemon's utility clamp (timers then run up to 9x long)
+        assert!(matches!(p.get("ProcessType"), Some(Value::Str(s)) if s == "Interactive"));
         assert_eq!(fs::read(r.join("usr/local/sbin/nocry-adbd")).unwrap(), b"\xcf\xfa\xed\xfe");
         assert!(pl("Library/LaunchDaemons/com.anathema.bootmark.plist").get("RunAtLoad").is_some());
     }

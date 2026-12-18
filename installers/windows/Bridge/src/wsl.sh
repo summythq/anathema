@@ -35,6 +35,7 @@ bundle=$(wslpath -u "$3")
 windows=$(wslpath -u "$4")
 expected=$5
 value=$6
+aot_h=$7
 # The download cache stays on the WSL filesystem: whole write() calls are silently lost on drvfs (/mnt/c).
 cache="$HOME/.cache/anathema"
 if [[ $action == license ]]; then cache="$stage/terms-cache"; fi
@@ -68,31 +69,13 @@ fi
 
 # Portable m27aot reads its header from --rt-objs. The runtime manifest
 # does not list that header, so check it separately before the download.
-if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != 51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9 ]]; then
+if [[ $(sha256sum "$assets/rt/aot.h" | cut -d' ' -f1) != "$aot_h" ]]; then
     echo 'The compiler header does not match m27aot. Reinstall Anathema.' >&2
     exit 1
 fi
 unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
 
 if [[ $action == probe || $action == build ]]; then
-    version=0
-    for tool in clang clang-21 clang-20 clang-19 clang-18 clang-17; do
-        if command -v "$tool" >/dev/null; then
-            number=$("$tool" -dumpversion)
-            if [[ ${number%%.*} =~ ^[0-9]+$ ]] && (( ${number%%.*} >= 17 )); then
-                version=${number%%.*}
-                export M27AOT_CC="$tool"
-                break
-            fi
-        fi
-    done
-    if (( version >= 17 )); then
-        inc=$("$M27AOT_CC" -print-resource-dir)/include
-        printf '#include "aot.h"\n' | "$M27AOT_CC" -target x86_64-apple-macos14.0 -mcx16 -nostdinc -isystem "$inc" -I"$assets/rt" -fsyntax-only -x c - || {
-            echo 'Clang could not include the Anathema runtime header.' >&2
-            exit 1
-        }
-    fi
     free=$(df -B1 --output=avail "$out" | tail -1 | tr -d ' ')
     # Blocks the distribution already uses. Windows compares this with the size of its virtual disk:
     # space freed inside Linux is reused by the virtual disk without growing it on the host drive.
@@ -104,11 +87,10 @@ if [[ $action == probe || $action == build ]]; then
     resume=false
     if [[ -s $out/.done/esp && -s $out/apfs.img && -s $out/esp/anathema/xargs.txt ]]; then resume=true; fi
     if [[ $action == probe ]]; then
-        printf '{"event":"probe","free":%s,"used":%s,"clang":%s,"cached":%s,"resume":%s,"busy":%s}\n' "$free" "$used" "$version" "$cached" "$resume" "$busy"
+        printf '{"event":"probe","free":%s,"used":%s,"cached":%s,"resume":%s,"busy":%s}\n' "$free" "$used" "$cached" "$resume" "$busy"
         printf '{"event":"done"}\n'
         exit 0
     fi
-    (( version >= 17 )) || { echo 'Install clang 17 or later in the WSL distribution.' >&2; exit 1; }
     if [[ $resume != true ]] && (( free < 42949672960 )); then
         echo 'The Linux build directory needs at least 40 GiB free.' >&2; exit 1
     fi

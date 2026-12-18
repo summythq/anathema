@@ -30,8 +30,9 @@ $archive = Join-Path $app 'anathema-beta1-linux-x86_64.tar.gz'
 $nativeArchive = Join-Path $app 'anathema-beta1-windows-x86_64.tar.gz'
 if (!$NativeBundle -and (Test-Path -LiteralPath $nativeArchive -PathType Leaf)) { $NativeBundle = $nativeArchive }
 if (!$Bundle -and (Test-Path -LiteralPath $archive -PathType Leaf)) { $Bundle = $archive }
-# The Windows bundle runs the core directly. The Linux bundle is only the WSL fallback, so one of them is enough.
-if (!$Bundle -and !$NativeBundle) { throw 'Provide the pinned Windows archive using -NativeBundle or the Linux archive using -Bundle.' }
+# The Windows bundle runs the core directly and is always required: a package without it would only work through WSL,
+# and that must never ship by accident. The Linux bundle only adds the opt-in WSL path (ANATHEMA_WSL=1).
+if (!$NativeBundle) { throw 'Provide the pinned Windows archive using -NativeBundle. The Linux archive (-Bundle) only adds the opt-in WSL path.' }
 $utf8 = [Text.UTF8Encoding]::new($false)
 $inputs = @()
 if ($Bundle) {

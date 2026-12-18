@@ -1,4 +1,7 @@
-# Anathema m27 beta: macOS 27.3 on x86_64
+# Anathema m27 beta archive (26C5056a)
+
+> [!WARNING]
+> These are historical beta notes. Rebuild older sticks for the [keyboard privacy fix](../../../ARCHITECTURE.md#security-limitations). Use the [26C62 tester guide](../../../docs/install.md) and [current hardware reports](../../../docs/hardware.md) for new tests.
 
 The first public build of the 27.3 pipeline. You build your own install stick from your own Apple media. It boots
 macOS 27.3 (26C5056a) on an x86_64 machine with Anathema's own UEFI loader, and it can install itself onto an
@@ -6,12 +9,12 @@ internal disk.
 
 ## Status
 
-Tested in QEMU/KVM only. **Nobody has booted this on a real PC yet.** If you try it on hardware, you are the first:
-please report what happened (serial log, a photo of the screen) in #builds.
+At the time of this beta test, the team had only run this image in QEMU/KVM.
+
 
 What works in QEMU (2026-12-07, release candidate `stick-final`):
 
-- The stick boots 27.3 to the desktop with autologin: WindowServer, Dock, Finder, SystemUIServer, wallpaper.
+- The stick boots 27.3 to the desktop (this release candidate logged in by itself; builds now stop at the login window, autologin is a test-only option): WindowServer, Dock, Finder, SystemUIServer, wallpaper.
 - The USB keyboard and a USB mouse work (IOUSBHostHIDDevice + IOHIDEventDriver in the kernel collection).
 - The installer app on the stick lists internal disks (it was tested with an NVMe disk), erases the one you
   confirm, copies the system, sets up the EFI partition, and the installed disk then boots on its own without the
@@ -42,11 +45,13 @@ on 27.3 they are **untested on real hardware**):
 
 Known issues:
 
+- Security: nothing is sandboxed. Extensions under `/System` (root-writable on Anathema, not a protected volume)
+  skip the sandbox-container check (fix273pk). App extensions from anywhere else are still refused, so they do not work.
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If
   your keyboard is ISO or JIS, some keys may be swapped.
 - The menu bar is not there yet (MenuBarAgent work is separate).
 - The wallpaper sometimes comes up as 27's default instead of the one you chose.
-- Login is automatic. Typing the password at the lock screen currently hangs, so autologin stays on.
+- Login is with the account password at the login window; autologin is a test-only build option (`M27_AUTOLOGIN=1`). The first unlock can take about two minutes (see the Dell report in PROGRESS.md).
 - Use a USB keyboard and mouse. PS/2 ports have no driver (Apple never shipped one). USB works through Apple's
   generic xHCI driver, which matches any xHCI controller by PCI class, so AMD and Intel chipsets should both work,
   but only QEMU's xHCI has been tried.

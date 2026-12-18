@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -110,6 +111,17 @@ internal class Bridge
     [DllImport("kernel32.dll",SetLastError=true)]
     private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
 
+    private FileStream HoldHelper()
+    {
+        var held = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var original = typeof(Bridge).Assembly.GetManifestResourceStream("helper");
+        if (original == null || !SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(held))) {
+            held.Dispose();
+            throw new CoreFailure("assets","The USB writer on disk is not the one built into this app. Nothing was written.");
+        }
+        return held;
+    }
+
     /// Writes the image. `allowFixed` is true only when the person turned on "Show internal drives (advanced)".
     /// `onApproved` runs once the administrator prompt was approved and the writer connected.
     internal virtual async Task Write(UsbDrive selected, BuiltImage image, bool backup, string typed,
@@ -121,6 +133,9 @@ internal class Bridge
         if (!fresh.Disks.Any(d => d.Number == selected.Number && d.Fingerprint == selected.Fingerprint &&
             d.Name == selected.Name && d.Size == selected.Size && d.Problem(image.Size,allowFixed) == ""))
             throw new CoreFailure("drive-gone", "The USB drive changed since it was chosen.");
+        // The helper was unpacked into a folder any program of this user can write to. Hold it open (no writes,
+        // renames or deletes) and check it is the one built into this app before asking Windows to elevate it.
+        using var held = HoldHelper();
         var session = Guid.NewGuid().ToString("N");
         await using var pipe = new NamedPipeServerStream("Anathema-"+session, PipeDirection.InOut,1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);

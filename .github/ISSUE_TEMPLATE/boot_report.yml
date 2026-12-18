@@ -14,7 +14,7 @@ body:
     id: version
     attributes:
       label: Anathema commit or release and macOS build
-      placeholder: "v0.1.0, 27.3 26C5056a"
+      placeholder: "v0.1.0, 27.3 26C62"
     validations:
       required: true
   - type: dropdown

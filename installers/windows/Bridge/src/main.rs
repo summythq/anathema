@@ -4,6 +4,7 @@ mod disks;
 mod hardware;
 mod image;
 mod native;
+mod signed;
 mod wsl;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -27,7 +28,8 @@ fn app_data() -> Result<PathBuf> {
 fn powershell<T: DeserializeOwned>(script: &str) -> Result<T> {
     let output = Command::new(system_binary(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoLogo", "-NonInteractive", "-NoProfile", "-Command"])
-        .arg(format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n{script}"))
+        // The writer is elevated: never auto-load a module from the user's Documents folder.
+        .arg(format!("$env:PSModulePath=[Environment]::SystemDirectory+'\\WindowsPowerShell\\v1.0\\Modules'; $ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n{script}"))
         .creation_flags(0x0800_0000).output().context("Could not start Windows PowerShell")?;
     ensure!(
         output.status.success(),
@@ -55,12 +57,19 @@ fn run() -> Result<i32> {
         }
         ["check"] => hardware::check()?,
         ["disks"] => disks::list()?,
+        ["verify", path] => {
+            if let Err(e) = signed::read(std::path::Path::new(path)) {
+                emit(json!({"event":"error","code":"signature","text":format!("{e:#}"),"hint":""}));
+                return Ok(1);
+            }
+        }
         ["write", session] => return disks::write(session).map(|_| 0),
         ["probe" | "license" | "fetch" | "build" | "cancel", ..] => {
-            return if native::available() {
-                native::run(&fields)
-            } else {
+            // The Windows core is the default. WSL only when ANATHEMA_WSL=1 asks for it.
+            return if native::wsl_requested() {
                 wsl::run(&fields)
+            } else {
+                native::run(&fields)
             };
         }
         _ => bail!("Expected check, limits, disks, probe, license, fetch, build or cancel"),
@@ -73,7 +82,13 @@ fn main() {
     match run() {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            emit(json!({"event":"error","code":"windows","text":format!("{e:#}"),"hint":""}));
+            // A missing or altered bundle is the app's own packaging problem, not a stopped build.
+            let code = if e.downcast_ref::<native::BundleError>().is_some() {
+                "assets"
+            } else {
+                "windows"
+            };
+            emit(json!({"event":"error","code":code,"text":format!("{e:#}"),"hint":""}));
             std::process::exit(1);
         }
     }

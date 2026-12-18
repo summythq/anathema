@@ -9,7 +9,7 @@ One failed boot is usually enough.
 2. Boot Anathema as usual. If the kernel panics, the PC now restarts by itself instead of hanging.
 3. Boot Anathema once more. Before "leaving boot services" it writes `\anathema\report.txt` about the previous run.
    You can switch the PC off after that.
-4. Attach `report.txt` to your issue.
+4. Review `report.txt` for private data before attaching it. For a shorter [hardware report](hardware.md#reporting-your-hardware), run `cargo run -p anathema-test -- hwinfo --boot-report report.txt` on the tested PC. It omits the panic text and raw logs.
 
 A hang without a panic does not restart the PC, and switching it off clears the RAM used for this report.
 For hangs after userspace starts, a diagnostic build can also [save snapshots on the boot USB](#persistent-single-stick-logs).
@@ -28,7 +28,7 @@ can still lose the kernel log. The EFI journal shows the last loader stage in th
 1. Put the Intel macOS executable from the CI artifact `intel-bootlog` at
    `$WORK/prebuilt/anathema-bootlog`. CI builds it from `crates/anathema-bootlog` and signs it ad hoc.
 2. Export `M27_BOOTLOG=1` in the build shell before step 40 of the r273 pipeline. The build checks
-   `26C5056a` and adds ARM-only logger utilities to m27aot. Step 50 checks for Intel executable
+   `26C62` and adds ARM-only logger utilities to m27aot. Step 50 checks for Intel executable
    slices in the staged translations or the 27.3 source. Rebuild the payload and target. Both
    the host and guest apply paths install the daemon. A binary check cannot establish runtime compatibility.
 3. Keep that variable exported for `usb/make_stick.sh` (also used by `usb/build_stick.sh`).
@@ -64,6 +64,8 @@ last valid file and alternates the other two. The journal stops before `ExitBoot
 
 Copy the early files from the EFI partition into one folder and run the reader on that folder.
 It checks each file's CRC32 and prints the complete record with the highest save number.
+Missing or unreadable files do not block recovery from the other two. Use regular files
+up to 4 MiB each. The reader skips symbolic links and larger files.
 
     anathema-bootlog recover-early saved-efi-logs
 
@@ -101,6 +103,18 @@ The two 32 MiB slots alternate. Each starts with a reserved 4 KiB marker. The ne
 hold matching little-endian sequence, byte count and CRC32 fields. The daemon syncs the body before writing
 the final stamp and syncs again afterwards. Recovery selects the highest complete sequence with a valid checksum.
 An interrupted write can lose the newest sample. Flash or controller failures can still damage both slots.
+
+### Reading damaged media
+
+The read-only commands check each slot independently. If a read fails or a marker is
+damaged, the reader warns on standard error and can still return a verified save from
+the other slot. That save may be older. Recording still requires both markers.
+
+If the primary GPT header or partition array is unreadable or fails its checksum,
+`recover-disk` and `export-disk` try the backup at the last 512-byte sector. This requires
+a source that supports seeking to its end. When the primary header is intact, the backup
+must match its disk identifier, bounds and partition array checksum. A readable table
+with overlapping partitions is rejected. The reader never repairs the source.
 
 ### Export a whole stick without mounting the EFI partition
 

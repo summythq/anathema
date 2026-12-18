@@ -1,0 +1,3 @@
+# The elevated writer must not load a runtime DLL from the folder it was unpacked into.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

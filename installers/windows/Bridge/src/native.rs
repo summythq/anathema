@@ -31,9 +31,9 @@ use windows_sys::Win32::{
 
 pub const NATIVE_BUNDLE: &str = "anathema-beta1-windows-x86_64.tar.gz";
 pub const NATIVE_SHA: &str = "58746a5f245eb8a649dd6e75d03077080b64e606c19917aacd984dd0ce01eed2";
-/// SHA-256 of rt/aot.h, the header m27aot was built against (wsl.sh keeps the same literal).
-pub(crate) const AOT_H_SHA: &str =
-    "51f752f8144507c6f51831e99b1ed03dc1a74874403575a74efa94ef13c2c4b9";
+/// SHA-256 of rt/aot.h, the header m27aot was built against. One pin with the WSL path (wsl.rs): the Windows bundle
+/// is made from the same Linux bundle, so the two cannot disagree.
+pub(crate) const AOT_H_SHA: &str = crate::wsl::AOT_H;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GIB: u64 = 1 << 30;
@@ -74,10 +74,27 @@ fn bundle_path() -> Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(NATIVE_BUNDLE))
 }
 
-/// True when the native bundle sits next to the exe and WSL was not asked for.
-pub fn available() -> bool {
-    env::var_os("ANATHEMA_WSL").is_none_or(|v| v != "1")
-        && bundle_path().is_ok_and(|bundle| bundle.is_file())
+/// True only when WSL was asked for explicitly. The native core is the default, and a missing or altered bundle is an
+/// error (`BundleError`), never a quiet switch to WSL: a packaging mistake must not ship the WSL path unnoticed.
+pub fn wsl_requested() -> bool {
+    env::var_os("ANATHEMA_WSL").is_some_and(|v| v == "1")
+}
+
+/// The Windows bundle of this package is missing, altered or does not match the compiler header. The UI shows this
+/// as "this app is missing some files" (error code `assets`).
+#[derive(Debug)]
+pub struct BundleError(String);
+
+impl std::fmt::Display for BundleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BundleError {}
+
+fn bundle_error(text: &str) -> anyhow::Error {
+    BundleError(text.to_string()).into()
 }
 
 /// Formula for `--jobs`: one program per core, at most one per 1.2 GiB of RAM.
@@ -244,10 +261,11 @@ fn clang_major(assets: &Path) -> usize {
 /// Unpacks the bundle once into `core\<sha>`. Returns the `anathema-beta1` folder inside it.
 fn prepare(bundle: &Path, data: &Path, may_clean: bool) -> Result<PathBuf> {
     let digest = hash_path(bundle, 1 << 20, || false)?.unwrap_or_default();
-    ensure!(
-        digest == NATIVE_SHA,
-        "The bundled core failed its SHA-256 check. Reinstall Anathema."
-    );
+    if digest != NATIVE_SHA {
+        return Err(bundle_error(
+            "The bundled Windows core failed its SHA-256 check. Download Anathema again.",
+        ));
+    }
     let root = data.join("core");
     let dir = root.join(NATIVE_SHA);
     if !dir.join(".ok").is_file() {
@@ -321,10 +339,11 @@ pub fn run(args: &[&str]) -> Result<i32> {
 }
 
 fn execute(request: &Request, bundle: &Path, data: &Path) -> Result<i32> {
-    ensure!(
-        bundle.is_file(),
-        "The Windows bundle is missing. Reinstall Anathema."
-    );
+    if !bundle.is_file() {
+        return Err(bundle_error(
+            "The Windows core bundle is missing from this package. Download Anathema again.",
+        ));
+    }
     let runs = data.join("run");
     let (cache, work, out) = (data.join("cache"), data.join("work"), data.join("out"));
     for dir in [&runs, &cache, &work, &out] {
@@ -357,7 +376,7 @@ fn execute(request: &Request, bundle: &Path, data: &Path) -> Result<i32> {
     let header = hash_path(&ctx.assets.join("rt").join("aot.h"), 1 << 20, || false)?;
     ensure!(
         header.as_deref() == Some(AOT_H_SHA),
-        "The compiler header does not match m27aot. Reinstall Anathema."
+        "The compiler header does not match m27aot. Download Anathema again."
     );
     let clang = clang_major(&ctx.assets);
     let terms = runs.join(format!("terms-{}", request.token));
@@ -523,6 +542,47 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         )
+    }
+
+    #[test]
+    fn a_missing_bundle_is_a_loud_bundle_error() -> Result<()> {
+        let dir = env::temp_dir().join(format!("anathema-native-test-{}", session()));
+        fs::create_dir_all(&dir)?;
+        let request = parse(&["probe"])?;
+        let err = execute(&request, &dir.join(NATIVE_BUNDLE), &dir).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.downcast_ref::<BundleError>().is_some(), "{err:#}");
+        assert!(format!("{err:#}").contains("Download Anathema again"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_altered_bundle_is_a_loud_bundle_error() -> Result<()> {
+        let dir = env::temp_dir().join(format!("anathema-native-test-{}", session()));
+        fs::create_dir_all(&dir)?;
+        let bundle = dir.join(NATIVE_BUNDLE);
+        fs::write(&bundle, b"not the pinned bundle")?;
+        let request = parse(&["probe"])?;
+        let err = execute(&request, &bundle, &dir).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.downcast_ref::<BundleError>().is_some(), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_explicit_request_selects_wsl() {
+        // set_var is not thread safe, so the cases run in one test
+        let saved = env::var_os("ANATHEMA_WSL");
+        env::remove_var("ANATHEMA_WSL");
+        assert!(!wsl_requested());
+        env::set_var("ANATHEMA_WSL", "0");
+        assert!(!wsl_requested());
+        env::set_var("ANATHEMA_WSL", "1");
+        assert!(wsl_requested());
+        match saved {
+            Some(v) => env::set_var("ANATHEMA_WSL", v),
+            None => env::remove_var("ANATHEMA_WSL"),
+        }
     }
 
     #[test]

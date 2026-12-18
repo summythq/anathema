@@ -203,6 +203,10 @@ pub fn update_boot(disk: &Disk, efi: &[u8], files: &[fat32::FileSpec], ctx: &mut
             return Err(format!("verification failed: {} differs from what was written", target.display()));
         }
     }
+    // before the loader, which reads it
+    if !ctx.dry_run && kernel_files::remove_stale_xcpu(&esp, files)? {
+        (ctx.log)("Deleted a processor requirement left by an earlier image (anathema\\xcpu.txt)".into());
+    }
     (ctx.progress)(0.85, "Writing the Anathema boot image");
     let boot_dir = efi_dir.join("BOOT");
     let anathema_dir = efi_dir.join("anathema");

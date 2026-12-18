@@ -63,7 +63,7 @@ Contrast (measured): `ink` on `paper` 18.9, `ink2` on `paper` 11.3, `muted` on `
 `on-red` on `red` 4.9, `works-ink` on `works` 13.5, `no-ink` on `no` 12.1. `red` on `desk` is only 3.4, so `red` text
 is used on `paper` only.
 
-No other colours. No gradients, glows, blur or translucency. Disabled is shown by `muted` text, `line` border and
+No other colours. No gradients (except the overflow fade of section 3), glows, blur or translucency. Disabled is shown by `muted` text, `line` border and
 `pale` fill, never by opacity.
 
 ### 2.2 Typefaces
@@ -213,6 +213,10 @@ resizable is a native choice (section 9). The layout rules below hold at every s
   One line, never wraps, never truncates. If it does not fit, it drops to 38 first.
 - **Update banner** sits between the headline and the panel (section 5.8).
 - **Body**: scrolls vertically when it does not fit. Never scrolls sideways. Scroll position resets on each screen.
+  When there is overflow, and only then, two things say so: a 24 px fade from clear to `paper` over the bottom edge
+  while there is more below, and a scroll indicator that stays visible. At heights below 610, Confirm tightens its
+  spacing and puts the size beside the drive name, so the drive name field shows without scrolling. With an
+  internal drive's second warning, or the update banner, it opens scrolled to the end.
   Scrollbars follow the OS (overlay on macOS, thin on Windows and Linux), coloured by the OS in light.
 - **Panel**: fills the rest. 4 px of the right and bottom margin is the shadow.
 
@@ -318,6 +322,7 @@ red. Padding 14 and 4. Message in `sys-label` bold, then the buttons (not primar
 | Available | A new version of Anathema is available. | Update, Later |
 | Working | Updating… Anathema will restart. | none |
 | Fell back | We couldn’t install the update here, so the download page is open in your browser. | Later |
+| Not signed | This update isn’t signed by Anathema, so it wasn’t installed. | Open download page, Later |
 
 Later hides it until the next launch. It is held back while a build or a write runs. It is never shown as an error
 (CONTRACT.md "Installer updates").
@@ -512,7 +517,7 @@ Body:
 6. Space block:
    - checking: `muted` **Checking free space…**
    - enough: `voice-small` `ink2` **You have {free} free. The build needs about {need}.**
-   - not enough: warning notice with the text from 7.4 and, in the footer, the link **Check space again**.
+   - not enough: warning notice with the text from 7.4 and, in the footer, the link **Check again**.
    - always, `voice-small` `ink2`: **Most of it is the macOS download from Apple.**
 
 Messages (exact):
@@ -579,6 +584,8 @@ Body:
 1. Warning notice: **Warning. This erases the selected drive completely. Everything on it will be lost.**
 2. `voice-state`: the drive name. Under it `sys-body` bold: `{size}  /  {location}`.
 3. `voice-small` `ink2`: **On it now: {volume names}.** or **On it now: nothing we can read.** **(from macOS)**
+   A drive with partitions and no readable volume name instead reads **On it now: {n} partitions whose names we can’t
+   read. They may hold files.** The drive card (5.11) shows the same sentence in the volumes position.
 4. If it is an internal drive (advanced): second warning notice **This is a drive inside a computer, not a USB drive.
    Check that it is the right one.**
 5. Rule.
@@ -596,7 +603,7 @@ Body:
 | macOS | macOS will ask for your password. |
 | Linux | Your system will ask you to approve this. |
 
-Footer: Back, danger **Erase and write** (disabled until the tick is on and the name matches exactly). No Return key
+Footer: Back, danger **Erase and write** (disabled until the tick is on and the name matches exactly, spaces around it ignored). No Return key
 default. Before writing starts, the drive list is read again. If the drive is gone or changed, stop with the
 `drive-gone` error (7.1).
 
@@ -615,9 +622,10 @@ Body:
 
 States:
 
-- **Admin refused**: error panel `admin`. Buttons `Try again`.
+- **Admin refused**: error panel `admin`. Buttons `Try again`, `Choose another USB drive`.
 - **Failed**: error panel plus a line `voice-body`: **If writing had started, the drive may be incomplete. Unplug it,
-  plug it back in and confirm again before trying again.** Buttons `Try again`, `Choose another USB drive`.
+  plug it back in and confirm again before trying again.** Buttons `Confirm again` (back to Confirm, which starts
+  blank), `Choose another USB drive`. Where the table says `Choose another USB drive` or `Go back`, that is the primary.
 - **Finished**: the screen moves to Done by itself after the bar shows 100 percent for one second.
 - **Closing the window**: not allowed. Dialog: title **The USB drive is still being written**, body **Closing now
   would leave it half written, and it won’t start up. Keep this window open until it finishes.** One button
@@ -665,6 +673,7 @@ text, hint, exit code and stderr tail go to Details with the code. Unknown codes
 | drive-gone | The USB drive was removed or changed. | Nothing was written. Choose the drive again. | Choose another USB drive |
 | admin | Administrator access is needed to write the USB drive. | Nothing was written. Try again and approve the prompt when {OS} asks. | Try again |
 | wsl (Windows) | WSL 2 isn’t ready. | Install WSL 2 and Clang 17 or newer, then check again. | Check again, link How to set up WSL 2 |
+| verify | The USB drive didn’t save the data correctly. | Try a different drive or USB port. | Choose another USB drive |
 | failed | It stopped before it finished. | Try again. It picks up where it stopped. | Try again |
 | fallback | Something went wrong. | Try again. If it keeps happening, copy the details below and ask on the Anathema Discord. | Try again |
 
@@ -713,6 +722,7 @@ Progress units: bytes shown as `{done} of {total}`, `binaries` as `{done} of {to
 | WSL free space | Free at least 40 GB in your WSL distribution before starting the build. |
 | WSL host drive | WSL is stored on {drive}. It has {free} free. Allow at least {need} there before starting. |
 | Clang | Install Clang 17 or newer in your default WSL 2 distribution, then check again. |
+| Clang (Linux) | A required tool is missing. Install “clang” (version 17 or later) from your software app, then choose Check again. |
 
 `{need}` and `{free}` are decimal GB with one decimal. Windows adds: **Allow about 90 GB across Windows and WSL.**
 

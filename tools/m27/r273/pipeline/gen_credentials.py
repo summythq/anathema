@@ -7,7 +7,8 @@ Writes into OUTDIR:
   user          the short name (default: anathema)
   password      the password (random 16 chars unless --password is given), mode 600
   shd.b64       base64 of the ShadowHashData bplist (SALTED-SHA512-PBKDF2, the format loginwindow/opendirectoryd use)
-  kcpassword    /etc/kcpassword for autologin (password XOR Apple's fixed key, padded to a multiple of 12)
+  kcpassword    /etc/kcpassword for autologin (password XOR Apple's fixed key, padded to a multiple of 12); only a TEST
+                build (M27_AUTOLOGIN=1) copies it into the payload, shipped builds never carry it
 """
 import argparse, base64, hashlib, os, plistlib, secrets, string, sys
 

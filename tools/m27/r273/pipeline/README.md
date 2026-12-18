@@ -3,14 +3,16 @@
 [run.sh](run.sh) assembles a target disk and a separate EFI image for QEMU. The [USB packaging step](../usb/README.md) creates a whole disk with both partitions. Both the EFI image and the whole disk can be named `stick.img`.
 
 > [!IMPORTANT]
-> The 27-only target and the build dependencies are at different stages. The [target list](aot_targets.txt) includes 1,008 programs, including `launchd`, and step 70 links 27.3 kexts. The scripts still check for legacy inputs in [preflight](00-preflight.sh), step 10 and the guest helper. The input list below documents those dependencies for maintainers. Do not introduce Tahoe binaries into new builds. See [current results](../../../../PROGRESS.md) and the [migration notes](../NO_TAHOE.md).
+> For new builds, follow the [Linux host workflow](../../../../docs/m27-linux.md) with `INSTALL=host` and `TAHOE=none`. [Portable step 10](10-tahoe-portable.sh) checks for empty stand-in directories. The Mac workflow below documents legacy dependencies in [step 10](10-tahoe.sh) and the guest helper. Do not use older binaries for new builds.
 
 ## Inputs
 
-- **This Mac:** Apple Silicon, macOS 27.3 (26C5056a) exactly, with Rosetta installed. The 27.3 system, its data
+- **This Mac:** Apple Silicon, macOS 27.3 (26C62) exactly, with Rosetta installed. The 27.3 system, its data
   template and the Rosetta x86_64 dyld cache are the source of the root. The recompiler processes the paths in `aot_targets.txt`. The Mac steps use Xcode (clang, ld, codesign, SDK), Rust from rustup with the `x86_64-unknown-uefi` target, python3 and zstd.
 - **Legacy extraction.** Step 10 still fills the old stand-in directories using the 25G342 manifests. The root builders skip stand-ins for the paths handled by step 40.
-- **Target KDK.** Extract 26C5056a under `$KDK_DIR/k_26C5056a/kdk_files` (`KDK_DIR` defaults to `$WORK/kdk`). Preflight and both step 70 scripts check for a nonempty `System/Library/Kernels/kernel` file and a `System/Library/Extensions` directory. See [KDK preparation](../../../../docs/m27-linux.md#2-apple-inputs).
+- **Target KDK.** Extract 26C60 under `$KDK_DIR/k_26C60/kdk_files` (`KDK_DIR` defaults to `$WORK/kdk`). There is no
+  26C62 KDK, and 26C60 has the same kernel source. Both builds are set in `builds.conf`; `../PORT-26C62.md` lists what
+  is ported to 26C62 and what is not yet. Preflight and both step 70 scripts check for a nonempty `System/Library/Kernels/kernel` file and a `System/Library/Extensions` directory. See [KDK preparation](../../../../docs/m27-linux.md#2-apple-inputs).
 - **m27aot** (`AOT_DIR`, default `tools/m27/aot` in this repo), the arm64e -> x86_64 recompiler with
   the 27.3 runtime fixes (sret, TLV, typed send, HFA, indirect sret).
 - **A QEMU/KVM host** (`DEB`, default `debian-lan`, work dir `DEBDIR`, ~70 GB): qemu-system-x86_64, OVMF, socat,
@@ -19,15 +21,15 @@
 ## Getting Apple's installers (`fetch_apple.py`)
 
 `fetch_apple.py BUILD --dest DIR` finds BUILD in Apple's own software update catalogs (swscan.apple.com, no login:
-25G342 is product 142-54128 in the public catalog, 26C5056a is 142-68308 in the public beta catalog). It downloads
+25G342 is product 142-54128 and 26C62 is product 142-81311, both in the public catalog). It downloads
 only the installer app (the pkg's `Payload` member, 13-18 MB), shows that app's `License.html` and asks the user to
 type `AGREE`. Anything else stops it before SharedSupport.dmg is downloaded. The license text and an acceptance
 record (build, sha256 of the text, UTC time) go to `DIR/license/`. `--license-only` fetches and saves the license
 without downloading anything else. `--accept-license` (or `ACCEPT_APPLE_LICENSE=1` for step 10) is for unattended
 runs by someone who has already read and accepted it. It needs only python3 and curl.
 
-Note: 26C5056a's license is Apple's *pre-release seed* agreement (confidential beta software), not the release
-SLA. Tahoe 25G342's is the normal macOS SLA.
+Note: 26C62 and Tahoe 25G342 come under the normal macOS software license agreement (the release candidate this tree
+targeted before, 26C5056a, came under Apple's pre-release seed agreement).
 
 ## Step order
 
@@ -35,7 +37,7 @@ The table below follows the Mac workflow. On [Linux](../../../../docs/m27-linux.
 
 Settings are in `config.sh`, and any of them can be overridden from the environment: `WORK` (host work dir, default
 `~/m27pipe`), `NAME` (image names on the QEMU host, default `pipe273`), `M27_USER` (login user, default
-`anathema`), `JOBS`. The workflow stores the login password in `$WORK/credentials/password` and prints it when `run.sh` finishes. Keep build logs and autologin images private.
+`anathema`), `JOBS`. The workflow stores the login password in `$WORK/credentials/password` and prints it when `run.sh` finishes: the installed system stops at the login window and that password is typed there. `M27_AUTOLOGIN=1` (default `0`, test builds only: VM test machines, the USB installer test stick) adds autologin (`autoLoginUser`, `/etc/kcpassword`, no lock screen after an auto-login); step 50 then puts `creds/kcpassword` and the marker `creds/autologin` into the payload, `81-install-host.sh` passes `--autologin` to `m27-apply`, and `guest/apply.sh` (step 80) reads the marker. Keep build logs and autologin images private.
 
 | step | what | output |
 |---|---|---|
@@ -44,7 +46,7 @@ Settings are in `config.sh`, and any of them can be overridden from the environm
 | 20-exports | symbol export list (x86 cache via `dsc_extractor.bundle`, on-disk x86_64 files, the arm64e cache's exports via `dyld_info` as the working target had them, stand-ins) | `$WORK/exports_all.txt` |
 | 30-root | `build_root.py` (main root tar), `build_overlay.py` (2nd stand-in batch, no diag daemon), `build_signed.py` (weakened/DSMOS-decrypted stand-ins re-signed), streamed to the QEMU host. Every thin x86_64 slice is checked against the x86 dyld cache the root ships and what it lacks is made weak (`importcheck.py`, logged in `build_root.log`) | `$DEBDIR/$NAME.inst.img`, `.overlay.tar`, `.signed.tar` |
 | 40-aot | m27aot builds of every path in `aot_targets.txt` (Dock, Finder, SystemUIServer, WallpaperAgent + its 2 appexes, WindowManager, MenuBarAgent (+ its bundle resources), and the former Tahoe stand-ins converted so far, see `../NO_TAHOE.md`); `build_root.py` puts no stand-in at those paths. The builds get the same cache check (`$WORK/aot/importcheck.log`) | `$WORK/aot` |
-| 50-payload | `gen_cache.py` (12 dyld cache patches + 4 KiB re-sign), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
+| 50-payload | `gen_cache.py` (13 dyld cache patches + 4 KiB re-sign), `gen_credentials.py`, `gen_wallpaper_index.py`, `guest/apply.sh` | `$WORK/payload.tar` |
 | 60-target | blank APFS volume `M27` (fresh UUID) -> `$NAME.target.qcow2`; `debian/assemble_inst.sh` lays out the install image | `$WORK/target_uuid` |
 | 70-stick | xkernel (`kpatch_csvalid.py`), xkc.bin (kcbuild + 27.3 KDK + AnathemaACPIPlatform + selected drivers), loader, xcp/xmark, xargs with the new boot-uuid | `$WORK/stick/stick.img` |
 | 80-install | install helper boots with the install image: untar root + overlays, then `apply.sh` (the folded fix passes) | populated `$NAME.target.qcow2` |
@@ -54,14 +56,15 @@ Settings are in `config.sh`, and any of them can be overridden from the environm
 drops the probes (m27.wtest, m27diag, winprobe/winlist, the WindowServer stderr redirect, private-data logging) and
 the backup copies. Inventory sections 2 (KEEP rows), 3 (cache) and 4 (stick) map onto steps 50, 50 and 70.
 
-## Rebuilding on a host past 26C5056a
+## Cache patches and the host build
 
-`gen_cache.py` patches the build Mac's own Rosetta x86_64 cache, and its offsets only fit 27.3 26C5056a. A host that
-has updated (26C60 and later) has no original 26C5056a cache left. Point `CACHE_SRC` at an earlier build of the payload
+`gen_cache.py` patches the build Mac's own Rosetta x86_64 cache. It finds each patched function by symbol, checks the
+bytes there, and takes the 26C62 cache only (`../PORT-26C62.md`).
+A host that has moved past 26C62 has no original cache left. Point `CACHE_SRC` at an earlier build of the payload
 cache instead (move `$WORK/payload/cache` aside before the rebuild, the step deletes it): patches already present are
 skipped, missing ones applied, and every file is re-signed again.
 
-    CACHE_SRC=$WORK/cache-26C5056a-built NAME=fix273 ./run.sh 50
+    CACHE_SRC=$WORK/cache-26C62-built NAME=fix273 ./run.sh 50
 
 Use a new `NAME` when other overlays are backed by `$NAME.target.qcow2` on the QEMU host, and copy
 `$NAME.{inst.img,main.mb,overlay.tar,signed.tar}` from the old name first when you skip step 30.
@@ -114,15 +117,15 @@ million. It's the replacement for step 20 once the caches come from installer me
 - **Install helper** (`~/m27/stick_inst.img` + `ws_inst.img`): Apple's stock x86_64 BaseSystem of 25G342 (from the
   installer's update zip, `AssetData/payloadv2/basesystem_patches`) plus 15 anathema edits from `tools/images/patchroot2.sh`
   (the boot hook that runs MiB 0 of the install disk, a pmset stub, `_Conclave` stripped from two plists). The stock
-  part is rebuilt from Apple's media by `debian/mk_helper.sh` (`anathema-media basesystem-extract`). The edits sit in
-  APFS and there is no Linux APFS writer, so a Linux-built helper can't run inst.sh yet; on a Mac `mk_helper_mac.sh`
+  part is rebuilt from Apple's media by `debian/mk_helper.sh` (`anathema-media basesystem-extract`). The legacy helper edits sit in
+  APFS. On a Mac `mk_helper_mac.sh`
   (or `tools/images/patchroot2.sh`) applies them. Step 80 depends on it, and the install copies its dslocal system users and
   groups into the target, because the host can't read 27's template dslocal without root.
   `ws_inst.img` comes from `mk_helper_mac.sh`. The boot stick for it, `stick_inst.img`, comes from
   `mk_helper_stick.sh OUT.img WS_INST.img` (or a BOOT_UUID instead of the disk; it reads the UUID of the helper's
   role-1 volume with `apfs_uuid.py`). It is a Tahoe-era boot: the 26B131 (27.2.1) kernel, a kext collection of 25G342
-  and 26B131 kexts, the loader of an older commit that the script pins and takes with `git archive`, and the Tahoe-era xcp blobs kept in `pipeline/helper_xcp`
-  (not the 27.3 ones in the working tree). It needs the KDKs 26B131, 25G342 and 26C5056a under `$KDK_DIR`; 26B131
+  and 26B131 kexts, the loader of an older commit that the script pins and takes with `git archive`, and the xcp and xmark blobs kept in `pipeline/helper_xcp`
+  (not the 27.3 ones in the working tree). It needs the KDKs 26B131 and 25G342 under `$KDK_DIR`; 26B131
   is not pinned in `anathema-media`, the script's header says where to get it. Against the stick the helper was proven
   on: xkernel, xkc.bin and xcp*.bin are byte-identical, BOOTX64.EFI differs in 14 bytes (build timestamp), xmark.bin
   has 33 of its 34 entries (the `__HIB` #GP trampoline hook is left out), xklog.bin is not made because the loader

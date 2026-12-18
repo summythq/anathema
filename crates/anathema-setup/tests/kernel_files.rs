@@ -35,7 +35,7 @@ fn stamp_mismatch_forces_rebuild() {
     let cache = temp("stale");
     seed_cache(&cache, "an older setup");
     let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-    assert_eq!(err, "fetch called for 26C5056a");
+    assert_eq!(err, "fetch called for 26C60");
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn kc_config_matches_mkkc() {
 mod review_fixes {
     use super::*;
     use anathema_media::kdk::extract::MARKER;
-    use anathema_media::kdk::pin::{KDK_27, KDK_TAHOE};
+    use anathema_media::kdk::pin::{KDK_27, KDK_TAHOE, KERNEL_PATH};
     use anathema_setup::kernel_files::{space_needed, stamp_inputs, update_order, PIN_FILE};
     use anathema_setup::stick::{same_stick, StickId};
 
@@ -206,7 +206,7 @@ mod review_fixes {
         let cache = temp("otherpin");
         mark(&cache.join(KDK_27.build), "an older sha256");
         let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]
@@ -216,10 +216,124 @@ mod review_fixes {
         assert_eq!(space_needed(&cache), KDK_27.size + 1_100_000_000 + 200_000_000);
         assert!(stamp_inputs().contains(KDK_27.sha256));
         assert!(!stamp_inputs().contains(KDK_TAHOE.sha256));
+    }
+
+    #[test]
+    fn pinned_tree_with_missing_or_corrupt_kernel_retries_the_fetch() {
+        let cache = temp("damaged-kernel");
+        let tree = cache.join(KDK_27.build);
+        let kernel = tree.join(KERNEL_PATH);
+        mark(&tree, KDK_27.sha256);
+        std::fs::create_dir_all(kernel.parent().unwrap()).unwrap();
+        for contents in [None, Some(b"truncated kernel".as_slice())] {
+            if let Some(data) = contents {
+                std::fs::write(&kernel, data).unwrap();
+            }
+            let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+            assert_eq!(err, "fetch called for 26C60");
+            assert_eq!(std::fs::read(&kernel).ok().as_deref(), contents);
+            assert!(tree.join(PIN_FILE).exists());
+        }
+    }
+
+    #[test]
+    fn damaged_tree_requires_space_for_a_replacement() {
+        let cache = temp("damaged-space");
+        let fresh = space_needed(&cache);
         mark(&cache.join(KDK_27.build), KDK_27.sha256);
-        assert_eq!(space_needed(&cache), 200_000_000);
-        let err = prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert!(err.contains("cannot read") && err.contains(KDK_27.build), "{err}");
+        assert_eq!(space_needed(&cache), fresh);
+        let err = prepare_with(&cache, fresh - 1, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+        assert!(err.contains("Not enough free space"), "{err}");
+    }
+
+    #[test]
+    fn failed_replacement_extraction_preserves_the_previous_tree() {
+        let cache = temp("repair-extract");
+        let tree = cache.join(KDK_27.build);
+        mark(&tree, KDK_27.sha256);
+        let kernel = tree.join(KERNEL_PATH);
+        std::fs::create_dir_all(kernel.parent().unwrap()).unwrap();
+        std::fs::write(&kernel, b"old bytes").unwrap();
+        let err = prepare_with(
+            &cache,
+            u64::MAX,
+            &mut |_, dmg, _| std::fs::write(dmg, b"not a dmg").map_err(|e| e.to_string()),
+            &mut |_, _| {},
+            &mut |_| {},
+        ).err().unwrap();
+        assert!(err.contains("unpacking"), "{err}");
+        assert_eq!(std::fs::read(kernel).unwrap(), b"old bytes");
+        assert_eq!(std::fs::read_to_string(tree.join(PIN_FILE)).unwrap(), KDK_27.sha256);
+        assert!(tree.join(MARKER).is_file());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 3, "only the original tree, the dmg and the lock file remain");
+    }
+
+    /// A run cut off in the middle of a repair (power loss, kill) leaves its staging tree: the next run
+    /// removes it, counts the space it gets back, and leaves everything else in the cache alone.
+    #[test]
+    fn interrupted_repair_leftovers_are_removed_and_their_space_counted() {
+        let cache = temp("repair-stale");
+        let tree = cache.join(KDK_27.build);
+        mark(&tree, KDK_27.sha256);
+        let kernel = tree.join(KERNEL_PATH);
+        std::fs::create_dir_all(kernel.parent().unwrap()).unwrap();
+        std::fs::write(&kernel, b"old bytes").unwrap();
+        // two leftovers, one with a nested file; a file and a folder that only look similar must stay
+        let stale = cache.join("repair-Ab3xZ9");
+        std::fs::create_dir_all(stale.join("System/Library")).unwrap();
+        std::fs::write(stale.join("System/Library/big"), vec![0u8; 3000]).unwrap();
+        std::fs::write(stale.join("top"), vec![0u8; 1000]).unwrap();
+        std::fs::create_dir_all(cache.join("repair-empty")).unwrap();
+        std::fs::write(cache.join("repair-notes.txt"), b"a file, not a staging tree").unwrap();
+        std::fs::create_dir_all(cache.join("my-repair-x")).unwrap();
+
+        let need = space_needed(&cache);
+        let mut lines = Vec::new();
+        // 4000 bytes short without the leftovers' space: with it the run gets as far as the download
+        let err = prepare_with(&cache, need - 4000, &mut refusing_fetch(), &mut |_, _| {}, &mut |l| lines.push(l)).err().unwrap();
+        assert_eq!(err, "fetch called for 26C60", "{lines:?}");
+        assert!(!stale.exists() && !cache.join("repair-empty").exists());
+        assert!(cache.join("repair-notes.txt").is_file() && cache.join("my-repair-x").is_dir());
+        assert_eq!(std::fs::read(&kernel).unwrap(), b"old bytes", "the previous tree is untouched");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("Removed an unfinished replacement")).count(), 2, "{lines:?}");
+
+        // one byte less than that and it refuses, as before
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("top"), vec![0u8; 1000]).unwrap();
+        let err = prepare_with(&cache, need - 1001, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+        assert!(err.contains("Not enough free space"), "{err}");
+        assert!(!stale.exists(), "removed even when the run then stops for space");
+    }
+
+    /// A second setup on the same cache must not take the first one's staging tree for a leftover.
+    #[test]
+    fn a_running_repair_is_not_a_leftover() {
+        let cache = temp("repair-live");
+        let live = cache.join("repair-Live01");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("kext"), b"in use").unwrap();
+        let open = || std::fs::File::options().write(true).create(true).truncate(false).open(cache.join(kernel_files::LOCK_FILE)).unwrap();
+        let other_run = open();
+        other_run.lock_shared().unwrap();
+        let run = || prepare_with(&cache, u64::MAX, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
+        assert_eq!(run(), "fetch called for 26C60", "two runs at once still both work");
+        assert_eq!(std::fs::read(live.join("kext")).unwrap(), b"in use");
+        drop(other_run);
+        run();
+        assert!(!live.exists(), "removed once nobody uses the cache");
+        // and a run holds the lock itself while it works
+        let mut locked = false;
+        let _ = prepare_with(
+            &cache,
+            u64::MAX,
+            &mut |_, _, _| {
+                locked = open().try_lock().is_err();
+                Err("stop".into())
+            },
+            &mut |_, _| {},
+            &mut |_| {},
+        );
+        assert!(locked);
     }
 
     #[test]
@@ -231,7 +345,7 @@ mod review_fixes {
         assert!(need < 2_200_000_000, "{need}");
         // the reviewer's case: 2.4 GB free goes on to the download instead of refusing
         let err = prepare_with(&cache, 2_400_000_000, &mut refusing_fetch(), &mut |_, _| {}, &mut |_| {}).err().unwrap();
-        assert_eq!(err, "fetch called for 26C5056a");
+        assert_eq!(err, "fetch called for 26C60");
     }
 
     #[test]
@@ -344,4 +458,23 @@ fn apfs_patch_only_clears_the_wait_flag() {
     assert_eq!(&std::fs::read(&exe).unwrap()[0x200..0x205], ps[0].replace);
     assert!(kernel_files::apfs_no_aks_wait(&temp("apfs-aks-empty")).is_err(), "a missing kext is an error");
     assert!(kernel_files::stamp_inputs().contains("AKS_service"));
+}
+
+#[test]
+fn update_removes_a_stale_cpu_requirement() {
+    use anathema_setup::fat32::FileSpec;
+    use anathema_setup::kernel_files::remove_stale_xcpu;
+    let esp = tempfile::tempdir().unwrap();
+    let file = esp.path().join("anathema").join("xcpu.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let baseline = [FileSpec { path: "anathema/xkernel", data: b"k" }];
+    let with_fma = [FileSpec { path: "anathema/xcpu.txt", data: b"fma avx\n" }];
+    // nothing to delete is not an error
+    assert_eq!(remove_stale_xcpu(esp.path(), &baseline), Ok(false));
+    std::fs::write(&file, "fma avx\n").unwrap();
+    // an image that writes the file keeps it
+    assert_eq!(remove_stale_xcpu(esp.path(), &with_fma), Ok(false));
+    assert!(file.exists());
+    assert_eq!(remove_stale_xcpu(esp.path(), &baseline), Ok(true));
+    assert!(!file.exists());
 }

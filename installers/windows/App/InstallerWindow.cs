@@ -160,6 +160,7 @@ internal sealed partial class InstallerWindow : Window
             ShowWelcome();
             if (loadLimits) {
                 _ = LoadLimits();
+                if (!options.Mock) _ = LoadCores();
                 _ = CheckUpdates();
             }
         }
@@ -177,8 +178,9 @@ internal sealed partial class InstallerWindow : Window
         if (wsl) {
             await bridge.Run("check");
             await bridge.Run("disks");
-            if ((await bridge.Run("probe")).Environment is not { LinuxFree: > 0, Clang: >= 17 })
-                throw new InvalidDataException("The compiler check failed.");
+            if ((await bridge.Run("probe")).Environment is not { LinuxFree: > 0 } probed ||
+                (probed.Native && probed.Clang < 17))
+                throw new InvalidDataException("The build environment check failed.");
         }
     }
 

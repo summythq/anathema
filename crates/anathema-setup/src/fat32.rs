@@ -67,6 +67,8 @@ enum Kind<'a> {
 }
 
 struct Node<'a> {
+    /// The VFAT long name, for names that are not 8.3 (xpatch-amd).
+    long: Option<String>,
     short: [u8; 11],
     case: u8,
     parent: usize,
@@ -90,8 +92,47 @@ fn entry(name: &[u8; 11], attr: u8, case: u8, cluster: u32, size: u32) -> [u8; 3
     e
 }
 
+/// The 8.3 alias of a name that needs a long name entry: `XPATCH~1`.
+fn alias(name: &str) -> Result<[u8; 11], String> {
+    if name.len() > 255 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || ALLOWED.contains(&c)) {
+        return Err(format!("{name} is not an 8.3 name, nor a long name this writer takes"));
+    }
+    let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut out = [b' '; 11];
+    for (slot, c) in out.iter_mut().zip(base.bytes().filter(|&c| c != b'.').take(6).chain(*b"~1")) {
+        *slot = c.to_ascii_uppercase();
+    }
+    for (slot, c) in out[8..].iter_mut().zip(ext.bytes()) {
+        *slot = c.to_ascii_uppercase();
+    }
+    Ok(out)
+}
+
+/// The long name entries that precede the 8.3 entry `short`, last piece first.
+fn long_entries(name: &str, short: &[u8; 11]) -> Vec<u8> {
+    let sum = short.iter().fold(0u8, |a, &c| a.rotate_right(1).wrapping_add(c));
+    let mut units: Vec<u16> = name.encode_utf16().collect();
+    if units.len() % 13 != 0 {
+        units.push(0);
+        units.resize(units.len().div_ceil(13) * 13, 0xFFFF);
+    }
+    let pieces: Vec<&[u16]> = units.chunks(13).collect();
+    let mut out = Vec::new();
+    for (i, piece) in pieces.iter().enumerate().rev() {
+        let mut e = [0u8; 32];
+        e[0] = (i + 1) as u8 | if i + 1 == pieces.len() { 0x40 } else { 0 };
+        e[11] = 0x0F;
+        e[13] = sum;
+        for (at, u) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].into_iter().zip(*piece) {
+            put16(&mut e, at, *u);
+        }
+        out.extend_from_slice(&e);
+    }
+    out
+}
+
 fn tree<'a>(files: &[FileSpec<'a>]) -> Result<Vec<Node<'a>>, String> {
-    let mut nodes = vec![Node { short: [b' '; 11], case: 0, parent: 0, kind: Kind::Dir(Vec::new()), first: 0, clusters: 0 }];
+    let mut nodes = vec![Node { long: None, short: [b' '; 11], case: 0, parent: 0, kind: Kind::Dir(Vec::new()), first: 0, clusters: 0 }];
     for f in files {
         let parts: Vec<&str> = f.path.split('/').collect();
         if parts.iter().any(|p| p.is_empty()) {
@@ -99,7 +140,10 @@ fn tree<'a>(files: &[FileSpec<'a>]) -> Result<Vec<Node<'a>>, String> {
         }
         let mut dir = 0usize;
         for (i, part) in parts.iter().enumerate() {
-            let (short, case) = short_name(part)?;
+            let (short, case, long) = match short_name(part) {
+                Ok((short, case)) => (short, case, None),
+                Err(_) => (alias(part)?, 0, Some(part.to_string())),
+            };
             let last = i + 1 == parts.len();
             let Kind::Dir(children) = &nodes[dir].kind else { unreachable!() };
             let found = children.iter().copied().find(|&c| nodes[c].short == short);
@@ -109,7 +153,7 @@ fn tree<'a>(files: &[FileSpec<'a>]) -> Result<Vec<Node<'a>>, String> {
                 (Some(_), false) => return Err(format!("{part} in {} is both a file and a folder", f.path)),
                 (None, _) => {
                     let kind = if last { Kind::File(f.data) } else { Kind::Dir(Vec::new()) };
-                    nodes.push(Node { short, case, parent: dir, kind, first: 0, clusters: 0 });
+                    nodes.push(Node { long, short, case, parent: dir, kind, first: 0, clusters: 0 });
                     let id = nodes.len() - 1;
                     if let Kind::Dir(children) = &mut nodes[dir].kind {
                         children.push(id);
@@ -143,7 +187,10 @@ pub fn build(total_sectors: u64, hidden: u32, label: &str, files: &[FileSpec]) -
         .collect();
     for &i in &order {
         let n = match &nodes[i].kind {
-            Kind::Dir(children) => (((children.len() + if i == 0 { 0 } else { 2 }) * 32) as u64).div_ceil(SECTOR).max(1),
+            Kind::Dir(children) => {
+                let long: usize = children.iter().filter_map(|&c| nodes[c].long.as_ref()).map(|n| n.len().div_ceil(13)).sum();
+                (((children.len() + long + if i == 0 { 0 } else { 2 }) * 32) as u64).div_ceil(SECTOR).max(1)
+            }
             Kind::File(data) => (data.len() as u64).div_ceil(SECTOR),
         };
         if n > 0 {
@@ -231,6 +278,9 @@ pub fn build(total_sectors: u64, hidden: u32, label: &str, files: &[FileSpec]) -
                         Kind::Dir(_) => (0x10, 0),
                         Kind::File(f) => (0x20, f.len() as u32),
                     };
+                    if let Some(name) = &ch.long {
+                        d.extend_from_slice(&long_entries(name, &ch.short));
+                    }
                     d.extend_from_slice(&entry(&ch.short, attr, ch.case, ch.first, size));
                 }
                 d

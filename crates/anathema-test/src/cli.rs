@@ -34,6 +34,7 @@ pub struct Cli {
     pub skip_kdk: bool,
     pub skip_boot: bool,
     pub hwinfo: bool,
+    pub boot_report: Option<PathBuf>,
     pub help: bool,
     pub snapshot_cmd: Option<SnapshotCommand>,
 }
@@ -59,6 +60,7 @@ impl Default for Cli {
             skip_kdk: false,
             skip_boot: false,
             hwinfo: false,
+            boot_report: None,
             help: false,
             snapshot_cmd: None,
         }
@@ -67,7 +69,7 @@ impl Default for Cli {
 
 pub const USAGE: &str = "\
 usage: anathema-test [OPTIONS]
-       anathema-test hwinfo
+       anathema-test hwinfo [--boot-report FILE]
        anathema-test snapshot <SUBCOMMAND> [ARGS]
 
 One-command runner that:
@@ -105,6 +107,9 @@ options:
   --skip-kdk             skip KDK download/link and ESP image build (implies --skip-boot unless --disk)
   --skip-boot            skip QEMU kernel boot attempt
   -h, --help             show this help
+
+hwinfo:
+  --boot-report FILE     append selected previous-boot settings and checkpoint from xboot report.txt
 
 snapshot subcommands:
   snapshot create-overlay --base IMG --out OVERLAY.qcow2 [--qemu-img PATH]
@@ -202,10 +207,14 @@ pub fn parse_args(args: &[String]) -> Result<Cli> {
         if args.get(1).is_some_and(|a| matches!(a.as_str(), "-h" | "--help")) {
             return Ok(Cli { help: true, ..Cli::default() });
         }
-        if args.len() > 1 {
-            bail!("`anathema-test hwinfo` takes no extra arguments");
-        }
-        return Ok(Cli { hwinfo: true, ..Cli::default() });
+        let boot_report = match &args[1..] {
+            [] => None,
+            [flag, path] if flag == "--boot-report" && !path.is_empty() && !path.starts_with('-') => {
+                Some(PathBuf::from(path))
+            }
+            _ => bail!("usage: anathema-test hwinfo [--boot-report FILE]"),
+        };
+        return Ok(Cli { hwinfo: true, boot_report, ..Cli::default() });
     }
     if args.first().map(String::as_str) == Some("snapshot") {
         return parse_snapshot_subcommand(&args[1..]);

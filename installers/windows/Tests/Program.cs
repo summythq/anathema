@@ -46,14 +46,14 @@ early.Read("""{"event":"built","out":"example"}""");
 early.Read("""{"event":"done"}""");
 Refuses(()=>early.Require("build",0,""),"Do not mistake an intermediate done for a complete image");
 Refuses(()=>new Phase().Require("write",0,""),"Require readback completion");
-var free = new EnvironmentInfo(650_000_000_000,80_000_000_000,28_000_000_000,"E:",false,0,21,false);
+var free = new EnvironmentInfo(650_000_000_000,80_000_000_000,28_000_000_000,"E:",false,0,false);
 Check(free.Problem().Contains("E:"),"Host storage limits take precedence over virtual capacity");
 Check((free with {VirtualDiskFree=65_000_000_000}).Problem()=="","Enough space on both physical drives");
 Check((free with {VirtualDiskFree=50_000_000_000,Cached=18_754_553_255}).Problem()=="","Use the existing WSL download");
 Check((free with {Busy=true}).Problem().Contains("already building"),"A running build blocks a second download");
 Check((free with {VirtualDiskFree=80_000_000_000,SameDrive=true}).Problem()!="","Count shared-drive space once");
 Check((free with {Resume=true}).Problem()=="","Recognize a complete cached build");
-var native = new EnvironmentInfo(120_000_000_000,120_000_000_000,null,"C:",true,0,21,false,false,"native",16,13);
+var native = new EnvironmentInfo(120_000_000_000,120_000_000_000,null,"C:",true,0,false,false,"native",16,13,21);
 Check(native.Native && native.Problem()=="","Native mode: enough space on the profile drive");
 Check((native with {LinuxFree=60_000_000_000,WindowsFree=60_000_000_000}).Problem().Contains("needs"),"Native mode: the build and the image must fit together");
 Check((native with {LinuxFree=75_000_000_000,Cached=18_754_553_255,Resume=true}).Problem()=="","Native mode: a complete cached build only needs the image");
@@ -135,14 +135,57 @@ var releases = """
 """;
 var newest = Updates.Newest(releases);
 Check(newest is { Version: "1.10.0", PageUrl: "u10" } && newest.Assets["SHA256SUMS"] == "s","Newest release skips drafts, prereleases and other tags");
-var bundle = new BundleInfo("1.2.3","core-a","assets-a");
-Check(Updates.Offer(bundle,"1.2.3","1.3.0","""{"installer":"1.3.0"}""") &&
-    !Updates.Offer(bundle,"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-a","assets":"assets-a"}"""),"Offer when the installer is newer, not when equal");
-Check(Updates.Offer(bundle,"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-b"}""") &&
-    !Updates.Offer(bundle,"1.2.3","1.2.2","""{"installer":"1.2.2","core":"core-b"}""") &&
-    !Updates.Offer(bundle with {Core="unknown"},"1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-b"}"""),
-    "A different core counts only from a release that is not older, and unknown never does");
-Check(Updates.ParseSums(new string('a',64) + "  Anathema-windows-1.0.0.zip\n").ContainsKey("Anathema-windows-1.0.0.zip"),"SHA256SUMS parsing");
+Check(Updates.Offer("1.2.3","1.3.0","""{"installer":"1.3.0"}""") &&
+    !Updates.Offer("1.2.3","1.2.3","""{"installer":"1.2.3","core":"core-b"}""") &&
+    !Updates.Offer("1.2.3","1.2.2","""{"installer":"1.3.0"}"""),"Offer only a newer installer version");
+Check(Failures.For("core").Message == "That version couldn’t be downloaded.","A failed version download says what to do");
+var files = new Dictionary<string,string> { ["m.json"] = "m", ["m.json.sig"] = "s" };
+Task<byte[]> Get(string url) => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(url == "m" ? "{}" : "sig"));
+Task Good(string path) => Task.CompletedTask;
+Task Bad(string path) => Task.FromException(new CoreFailure("signature","the signature does not match"));
+var signedDir = Path.Combine(Path.GetTempPath(),"anathema-checks-" + Guid.NewGuid().ToString("N"));
+Check(await Releases.Signed(files,"m.json",signedDir,Get,Good) == "{}","A signed manifest is accepted");
+Check(await Releases.Signed(files,"m.json",signedDir,Get,Bad) == null,"A bad signature is refused");
+Check(await Releases.Signed(new() { ["m.json"] = "m" },"m.json",signedDir,Get,Good) == null,"An unsigned manifest is refused");
+Directory.Delete(signedDir,true);
+var hex = new string('a',64);
+Check(Releases.InstallerMatches("""{"installer":"1.2.3"}""","1.2.3") &&
+    !Releases.InstallerMatches("""{"installer":"1.2.2"}""","1.2.3"),"An installer manifest must match its release");
+// Self-update: the download has to match a SHA256SUMS the helper accepts.
+var updateDir = Path.Combine(Path.GetTempPath(),"anathema-update-checks-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(updateDir);
+var payload = Path.Combine(updateDir,"a.zip");
+File.WriteAllText(payload,"genuine");
+var sumsText = "version: 1.2.4\n" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(payload))) + "  a.zip\n";
+var release = new Dictionary<string,string> { ["SHA256SUMS"] = "sums", ["SHA256SUMS.sig"] = "sig" };
+Task<byte[]> Sums(string url) => Task.FromResult(System.Text.Encoding.UTF8.GetBytes(url == "sums" ? sumsText : "sig"));
+async Task<bool> Accepts(Dictionary<string,string> assets, Func<string,Task> verify, string current = "1.2.3", string releaseVersion = "1.2.4") {
+    try { await using var held = await Releases.SignedDownload(assets,"a.zip",payload,updateDir,Sums,verify,current,releaseVersion); return true; }
+    catch (IOException) { return false; }
+}
+Check(await Accepts(release,Good),"A download matching the signed SHA256SUMS is accepted");
+Check(!await Accepts(release,Bad),"A SHA256SUMS with a bad signature is refused");
+Check(!await Accepts(new() { ["SHA256SUMS"] = "sums" },Good),"An unsigned SHA256SUMS is refused");
+Check(!await Accepts(release,Good,"1.2.4") && !await Accepts(release,Good,"1.3.0"),"A signed release that isn't newer is refused");
+Check(!await Accepts(release,Good,releaseVersion:"1.2.5"),"A signed version that differs from the tag is refused");
+var signedSums = sumsText;
+sumsText = signedSums[(signedSums.IndexOf('\n')+1)..];
+Check(!await Accepts(release,Good),"A SHA256SUMS without a version line is refused");
+sumsText = signedSums;
+File.WriteAllText(payload,"tampered");
+Check(!await Accepts(release,Good),"A tampered download is refused");
+Directory.Delete(updateDir,true);
+var coreFeed = """
+[{"tag_name":"core-v1.9.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
+ {"tag_name":"core-v1.10.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"},{"name":"core-manifest.json.sig","browser_download_url":"b"}]},
+ {"tag_name":"core-v2.0.0","assets":[{"name":"core-manifest.json","browser_download_url":"a"}]},
+ {"tag_name":"core-v3.0.0","prerelease":true,"assets":[]}]
+""";
+Check(Releases.Cores(coreFeed).Select(c=>c.Version).SequenceEqual(["1.10.0","1.9.0"]),"Core releases: signed only, newest first");
+var coreJson = """{"format":1,"version":"1.10.0","macos":"26C62","bundles":{"linux-x86_64":{"name":"b.tar.gz","sha256":"HEX","size":5}}}""".Replace("HEX",hex);
+var coreAssets = new Dictionary<string,string> { ["b.tar.gz"] = "u" };
+Check(Releases.Core(coreJson,"1.10.0",coreAssets) is { MacOS: "26C62", Size: 5 } &&
+    Releases.Core(coreJson,"1.9.0",coreAssets) == null && Releases.Core(coreJson,"1.10.0",[]) == null,"A core manifest must fit its release");
 Check(Texts.Names.Length == 9 && Texts.Names[5] == "Choose a USB drive" && Texts.Headlines.Length == 9,"Nine step names, with USB drive in the picker");
 
 if (args.Contains("--live")) {
@@ -152,7 +195,7 @@ if (args.Contains("--live")) {
     var drives = await bridge.Run("disks");
     Check(drives.Disks.All(d=>!d.SystemDisk),"Only non-system USB devices");
     var env = (await bridge.Run("probe")).Environment!;
-    Check(env.LinuxFree>0 && env.Clang >= 17,"Pinned bundle and Clang (" + env.Mode + ")");
+    Check(env.LinuxFree>0 && (!env.Native || env.Clang >= 17),"Pinned bundle (" + env.Mode + ")");
     Console.WriteLine("Storage check: " + env.Problem());
     var terms=await bridge.Run("license");
     Check(terms.License.Length>0 && Rules.LicenseMatches(terms.License,terms.Digest),"Preview real terms without accepting");
