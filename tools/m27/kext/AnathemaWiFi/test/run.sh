@@ -29,3 +29,6 @@ clang $CF src/iwl/amrr.c test/test_amrr.c -o "$t/test_amrr"
 # MediaTek; MT76_FW="patch.bin ram.bin ..." also checks the real firmware files
 clang $CF src/mt76/mt76_fw.c src/mt76/mt76_air.c src/mt76/test_fw.c -o "$t/test_mt76_fw"
 "$t/test_mt76_fw" ${MT76_FW:-}
+# MT7925; MT7925_FW="patch.bin ram.bin" also walks the real files (both sections, the country records)
+clang $CF src/mt76/mt76_fw.c src/mt76/mt76_air.c src/mt76/mt7925_cmd.c src/mt76/test_mt7925.c -o "$t/test_mt7925"
+"$t/test_mt7925" ${MT7925_FW:-}

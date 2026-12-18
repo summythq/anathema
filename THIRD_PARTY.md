@@ -130,7 +130,7 @@ repository. A build with `M27_WIFI_QWX=1` embeds it in the kext; a built kext or
 Qualcomm's licence (`LICENSE.QualcommAtheros_ath10k`, for use only with a Qualcomm Atheros chipset) and the `Notice.txt`
 of each chip.
 
-## Linux mt76 (Wi-Fi drivers, MediaTek MT7921 and MT7922)
+## Linux mt76 (Wi-Fi drivers, MediaTek MT7921, MT7922 and MT7925)
 
 `tools/m27/kext/AnathemaWiFi/src/mt76/` drives MediaTek's connac2 PCIe chips. It was ported from **Linux v6.18.67**
 (commit 18432203ad73), `drivers/net/wireless/mediatek/mt76`, the last series where those files are ISC: newer kernels
@@ -150,7 +150,12 @@ for the rest says `SPDX-License-Identifier: ISC` in v6.18.67:
 - `Mt76Backend.cpp`: start-up, rings, firmware download, commands and descriptors follow `mt792x_dma.c`,
   `mt792x_core.c`, `mt792x_mac.c`, `mt7921/pci.c`, `mt7921/pci_mcu.c`, `mt7921/pci_mac.c`, `mt7921/mcu.c`,
   `mt7921/mac.c`, `mt7921/main.c`, `mt7921/init.c`, `mt76_connac_mcu.c`, `mt76_connac_mac.c` and `dma.c`, rewritten for
-  IOKit. The station MLME around them is this project's own (the AX200 backend's design).
+  IOKit. The station MLME around them is this project's own (the AX200 backend's design);
+- `mt7925.h`, `mt7925_cmd.c`, `test_mt7925.c` and the MT7925 path of `Mt76Backend.cpp` (connac3): registers, rings,
+  descriptors, events and commands from `mt7925/regs.h`, `mt7925/pci.c`, `mt7925/pci_mcu.c`, `mt7925/init.c`,
+  `mt7925/main.c`, `mt7925/mcu.c`, `mt7925/mcu.h`, `mt7925/mac.c`, `mt7925/mt7925.h`, `mt76_connac3_mac.h`,
+  `mt792x_regs.h`, `mt792x.h` and `mt792x_dma.c` of the same v6.18.67, all ISC there (Copyright (C) 2023 MediaTek
+  Inc.). Nothing from any other MT7925 driver was used.
 
 Copyright (C) 2016 Felix Fietkau <nbd@nbd.name>; Copyright (C) 2020-2023 MediaTek Inc. The ISC terms are in
 `mt76_regs.h`, `mt76_mcu.h` and `mt76_fw.c`. Not used: `util.h` (GPL-2.0-only), and nothing from mac80211 or cfg80211
@@ -170,7 +175,8 @@ Copyright (C) 2020, 2023 MediaTek Inc. A built kext contains both, so a copy tha
 notice, its conditions and its disclaimer: step 70 writes them next to the stick (`NOTICE.mt76-BSD-3-Clause-Clear`).
 
 MediaTek's firmware (`WIFI_MT7961_patch_mcu_1_2_hdr.bin`, `WIFI_RAM_CODE_MT7961_1.bin`,
-`WIFI_MT7922_patch_mcu_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7922_1.bin` in linux-firmware 20261124) is not in this
+`WIFI_MT7922_patch_mcu_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7922_1.bin`, `mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin`,
+`mt7925/WIFI_RAM_CODE_MT7925_1_1.bin` in linux-firmware 20261124) is not in this
 repository. A build with `M27_WIFI_MT76=1` embeds it in the kext; a built kext or stick that is handed out must carry
 MediaTek's licence (`LICENCE.mediatek`, for use only with MediaTek chipsets).
 

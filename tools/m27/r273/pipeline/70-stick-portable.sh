@@ -328,8 +328,8 @@ fi
 # QCA6390 (17cb:1101). Tested only on an emulated card too. Qualcomm's firmware (17 MB) is fetched and embedded the same way,
 # and its licence and notices are copied next to the stick.
 # M27_WIFI_MT76=1 (with M27_WIFI) adds the MediaTek backend to whichever driver it is: MT7921 (14c3:7961, 0608 = AMD
-# RZ608) and MT7922 (14c3:7922, 0616 = AMD RZ616). Tested only on emulated cards too. MediaTek's firmware (2.2 MB) is
-# fetched and embedded the same way, and its licence is copied next to the stick.
+# RZ608), MT7922 (14c3:7922, 0616 = AMD RZ616) and MT7925 (14c3:7925, 0717; host tests only). Tested only on emulated
+# cards too. MediaTek's firmware (3.8 MB) is fetched and embedded the same way, and its licence is copied next to the stick.
 [ "${M27_WIFI:-}" = 1 ] && M27_WIFI=intel   # as 70-stick.sh and the docs: 1 means intel
 case ${M27_WIFI:-} in
   "") ;;
@@ -353,7 +353,7 @@ case ${M27_WIFI:-} in
       for c in WCN6855 QCA6390; do cp "$QWX_FW_DIR/$c/hw2.0/Notice.txt" "$S/Notice.ath11k-$c.txt"; done
     fi
     if [ "${M27_WIFI_MT76:-0}" = 1 ]; then
-      log "MediaTek MT7921/MT7922 firmware (linux-firmware, pinned)"
+      log "MediaTek MT7921/MT7922/MT7925 firmware (linux-firmware, pinned)"
       python3 -I "$M27T/drivers/wifi/fetch_firmware_mt76.py" "$WORK/fw/mt76" >&2 || die "MediaTek firmware download failed"
       export MT76_FW_DIR=$WORK/fw/mt76
       cp "$MT76_FW_DIR/LICENCE.mediatek" "$S/LICENCE.mediatek"
