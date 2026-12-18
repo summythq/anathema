@@ -23,6 +23,11 @@ pub struct Ctx {
     /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
     /// root shell (assets/nocry-adbd)
     pub test_vm: bool,
+    /// `--gpu` (opt-in, QEMU's virtio-gpu 3D only): the GPU display path. IOPresentment stays on (no fix39, no fix40),
+    /// the CoreDisplay vendor byte patch, the Vulkan package (assets/anathema-vulkan-macos-x86_64.tar.gz) and the Metal
+    /// layer (assets/AnathemaMetal.bundle) in the system, and the boot-args that turn them on. The patch changes Apple's
+    /// signed shared cache (signed again ad hoc, as the other cache patches are).
+    pub gpu: bool,
 }
 
 /// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
@@ -174,6 +179,7 @@ pub fn run(a: &Args) -> Result<()> {
         },
         clang: None,
         test_vm: a.flag("test-vm"),
+        gpu: a.flag("gpu"),
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -316,6 +322,14 @@ pub fn run(a: &Args) -> Result<()> {
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
     let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    let root_params = if ctx.gpu { format!("{root_params} gpu {} {}", fingerprint(&ctx.assets.join(payload::GPU_VULKAN)), fingerprint(&ctx.assets.join(payload::GPU_METAL))) } else { root_params };
+    if ctx.gpu {
+        for a in [payload::GPU_VULKAN, payload::GPU_METAL, "AnathemaFB.kext"] {
+            if !ctx.assets.join(a).exists() {
+                return fail("assets", format!("--gpu needs assets/{a} (docs/gpu-acceleration.md)"), "");
+            }
+        }
+    }
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
     }
@@ -328,6 +342,9 @@ pub fn run(a: &Args) -> Result<()> {
             if ctx.test_vm {
                 payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
             }
+            if ctx.gpu {
+                payload::gpu(&pay, &ctx.assets)?;
+            }
             return Ok(());
         }
         let base = ctx.out.join("base.jsonl");
@@ -335,6 +352,9 @@ pub fn run(a: &Args) -> Result<()> {
         payload::make(&inputs, &aot_dir, &pay, &account, &installer, &companion, &companion_build)?;
         if ctx.test_vm {
             payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
+        }
+        if ctx.gpu {
+            payload::gpu(&pay, &ctx.assets)?;
         }
         let applied = ctx.out.join("apply.jsonl");
         let mut t = anathema_rootapply::Tree::new(&tree, anathema_rootapply::tree::load_manifest(&base)?);
@@ -421,7 +441,7 @@ pub fn run(a: &Args) -> Result<()> {
     // the volume uuid is part of the boot arguments, so a new apfs volume needs a new esp
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();
     let esp_params = format!("{} {} {} {}", fingerprint(&ctx.assets.join("BOOTX64.EFI")), fingerprint(&ctx.assets.join("anfb")), fingerprint(&ctx.assets.join("AnathemaFB.kext")), vol_uuid_now.trim());
-    let esp_params = format!("{esp_params}{fma}");
+    let esp_params = format!("{esp_params}{fma}{}", if ctx.gpu { " gpu" } else { "" });
     steps.run("esp", "Laying out the boot partition", &esp_params, || {
         let _ = std::fs::remove_dir_all(&esp);
         let uuid = std::fs::read_to_string(&uuid_file)?;

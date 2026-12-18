@@ -326,6 +326,61 @@ pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `--gpu`: the Vulkan package (build-vulkan.sh's tarball) and the Metal layer's bundle, as they sit in the assets
+pub const GPU_VULKAN: &str = "anathema-vulkan-macos-x86_64.tar.gz";
+pub const GPU_METAL: &str = "AnathemaMetal.bundle";
+/// fix40's site (CoreDisplay::UseIOPresentment, 26C62): `--gpu` gives it its own code back
+const FIX40_AT: u64 = 127225696;
+/// The CoreDisplay vendor byte (26C62): CoreDisplay classifies each framebuffer by its class name and keeps
+/// IOPresentment off when none is Intel, AMD, NVIDIA or Apple's paravirtual one. The byte is the constant its
+/// classifier answers for "none of them" (1, unknown); 2 makes that the integrated-GPU answer, so IOPresentment and
+/// display-pipe info follow CoreDisplay's preferences for an integrated GPU, without naming our classes after a GPU
+/// maker. Checked against the bytes around it, which are unique in the file.
+const VENDOR_AT: u64 = 128084084;
+const VENDOR_BEFORE: [u8; 8] = [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9];
+const VENDOR_AFTER: [u8; 13] = [0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9];
+
+/// `--gpu` on the main cache `make` wrote: fix40 out, the vendor byte in, signed again. Changes Apple's signed code.
+fn gpu_cache(f: &mut fs::File) -> Result<()> {
+    gpu_bytes(f)?;
+    resign(f)
+}
+
+fn gpu_bytes(f: &mut fs::File) -> Result<()> {
+    let fix40 = PATCHES.iter().find(|p| p.file.is_empty() && p.at == FIX40_AT).context("fix40 is not in the patch list")?;
+    let mut have = vec![0u8; fix40.old.len()];
+    f.seek(SeekFrom::Start(FIX40_AT))?;
+    f.read_exact(&mut have)?;
+    ensure!(have == fix40.new || have == fix40.old, "main cache+{FIX40_AT}: unexpected bytes for fix40");
+    let mut ctx = [0u8; 22];
+    f.seek(SeekFrom::Start(VENDOR_AT - 8))?;
+    f.read_exact(&mut ctx)?;
+    ensure!(ctx[..8] == VENDOR_BEFORE && ctx[9..] == VENDOR_AFTER, "main cache+{VENDOR_AT}: not CoreDisplay's vendor classifier");
+    ensure!(ctx[8] == 1 || ctx[8] == 2, "main cache+{VENDOR_AT}: unexpected vendor byte {:#x}", ctx[8]);
+    // both sites checked before either is written
+    f.seek(SeekFrom::Start(FIX40_AT))?;
+    f.write_all(fix40.old)?;
+    f.seek(SeekFrom::Start(VENDOR_AT))?;
+    f.write_all(&[2])?;
+    Ok(())
+}
+
+/// `--gpu`: the main cache for the GPU display path (`gpu_cache`), and for root-apply the Vulkan package (unpacked from
+/// its gzip into gpu/vulkan.tar) and the Metal bundle (gpu/AnathemaMetal.bundle). root-apply also leaves fix39 out.
+pub fn gpu(out: &Path, assets: &Path) -> Result<()> {
+    ev::log("--gpu: IOPresentment left on, CoreDisplay vendor byte patch (the shared cache is signed again ad hoc)");
+    let mut f = OpenOptions::new().read(true).write(true).open(out.join("cache").join(MAIN)).context("the payload's main cache")?;
+    gpu_cache(&mut f)?;
+    let g = out.join("gpu");
+    let _ = fs::remove_dir_all(&g);
+    fs::create_dir_all(&g)?;
+    let gz = fs::File::open(assets.join(GPU_VULKAN)).with_context(|| format!("assets/{GPU_VULKAN}"))?;
+    let mut tar = fs::File::create(g.join("vulkan.tar"))?;
+    std::io::copy(&mut flate2::read::GzDecoder::new(gz), &mut tar).with_context(|| format!("unpacking assets/{GPU_VULKAN}"))?;
+    copy_dir(&assets.join(GPU_METAL), &g.join(GPU_METAL))?;
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
@@ -385,6 +440,41 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: &Pat
 
 #[cfg(test)]
 mod tests {
+    /// `--gpu`'s two bytes, on a sparse file with only those sites: fix40 back to CoreDisplay's code, the vendor byte
+    /// 1 -> 2; a second run changes nothing; a file without CoreDisplay's classifier there is refused untouched.
+    #[test]
+    fn gpu_bytes_restore_fix40_and_set_the_vendor_byte() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let p = std::env::temp_dir().join(format!("anathema-gpu-bytes-{}", std::process::id()));
+        let mut f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&p).unwrap();
+        f.set_len(super::VENDOR_AT + 64).unwrap();
+        f.seek(SeekFrom::Start(super::FIX40_AT)).unwrap();
+        f.write_all(&[0x31, 0xc0, 0xc3]).unwrap();
+        f.seek(SeekFrom::Start(super::VENDOR_AT - 8)).unwrap();
+        f.write_all(&super::VENDOR_BEFORE).unwrap();
+        f.write_all(&[1]).unwrap();
+        f.write_all(&super::VENDOR_AFTER).unwrap();
+        let read = |f: &mut fs::File, at: u64, n: usize| {
+            let mut b = vec![0u8; n];
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.read_exact(&mut b).unwrap();
+            b
+        };
+        for _ in 0..2 {
+            super::gpu_bytes(&mut f).unwrap();
+            assert_eq!(read(&mut f, super::FIX40_AT, 3), [0x80, 0x3d, 0x16]);
+            assert_eq!(read(&mut f, super::VENDOR_AT, 1), [2]);
+        }
+        f.seek(SeekFrom::Start(super::VENDOR_AT - 8)).unwrap();
+        f.write_all(&[0x90; 8]).unwrap();
+        f.seek(SeekFrom::Start(super::FIX40_AT)).unwrap();
+        f.write_all(&[0x31, 0xc0, 0xc3]).unwrap();
+        assert!(super::gpu_bytes(&mut f).is_err());
+        assert_eq!(read(&mut f, super::FIX40_AT, 3), [0x31, 0xc0, 0xc3], "nothing written when a site is wrong");
+        drop(f);
+        let _ = fs::remove_file(&p);
+    }
+
     #[test]
     fn no_autologin_unless_asked() {
         let d = std::env::temp_dir().join(format!("anathema-creds-{}", std::process::id()));

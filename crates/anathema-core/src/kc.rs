@@ -336,6 +336,17 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `--gpu`: AnathemaFB drives virtio-gpu with its cursor (anfb=1) and its 3D user client (anvgpu3d=1); the Metal
+/// device for WindowServer and the apps that opt in (anametal=1); AnathemaGA's display pipes (anaiop=1). The same as the
+/// portable stick build's M27_VULKAN=venus M27_GPU_ACCEL=1.
+pub fn gpu_args(args: &str, gpu: bool) -> String {
+    if !gpu {
+        return args.to_string();
+    }
+    let kept: Vec<&str> = args.split_whitespace().filter(|w| !w.starts_with("anfb=")).collect();
+    format!("{} anfb=1 anvgpu3d=1 anametal=1 anaiop=1", kept.join(" "))
+}
+
 /// Lays out the EFI partition's files under `esp`.
 pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()> {
     let a = esp.join("anathema");
@@ -357,7 +368,7 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     } else {
         args
     };
-    fs::write(a.join("xargs.txt"), args)?;
+    fs::write(a.join("xargs.txt"), gpu_args(&args, ctx.gpu))?;
     fs::write(a.join("xpatch-amd"), "1")?;
     // what the recompiled programs need beyond the baseline: the loader refuses a processor without it. No file when
     // there is nothing to need.
@@ -369,6 +380,14 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gpu_boot_args_only_with_gpu() {
+        let a = "-v rd=uuid anxcsrint=1 anfb=5";
+        assert_eq!(super::gpu_args(a, false), a);
+        assert_eq!(super::gpu_args(a, true), "-v rd=uuid anxcsrint=1 anfb=1 anvgpu3d=1 anametal=1 anaiop=1");
+        assert_eq!(super::gpu_args("-v", true), "-v anfb=1 anvgpu3d=1 anametal=1 anaiop=1");
+    }
+
     use super::*;
 
     /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
