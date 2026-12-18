@@ -1,5 +1,7 @@
 # Install guide for testers
 
+Installing beta1? Use the [beta1 install guide](beta1-guide.md). This page covers building sticks from the pipeline and identifying older images.
+
 Use this guide to identify an image and decide what you can test. The [Dell report](hardware.md#tested-machines) covers password login and the installer agreement on an older image. A complete install and reboot on the current 27-only build still need verification.
 
 > [!WARNING]
