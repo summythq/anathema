@@ -5,8 +5,8 @@ name: Installer release
 # that holds the key: tools/release/sign-sums.sh installer-vX.Y.Z
 #
 # A platform whose source is not in the tree is skipped with a notice. The core bundle (core, m27aot, runtime objects,
-# loader, kexts) is built from source when crates/anathema-core is in the tree; until then it is the pinned one in the
-# draft release core-beta1.
+# loader, kexts) is the pinned one in the draft release core-beta1, checked against PINNED_SHA256. Building the core
+# from source in CI is opt-in only: run this workflow by hand with "Build the core bundle from source" ticked.
 on:
   push:
     tags: ["installer-v*"]
@@ -15,6 +15,10 @@ on:
       version:
         description: "Installer version, X.Y.Z"
         required: true
+      build_core:
+        description: "Build the core bundle from source instead of using the pinned core-beta1 bundle"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +29,7 @@ env:
   # these run on other PCs: never FMA3
   M27AOT_X86_FMA: "0"
   BUNDLE: anathema-beta1-linux-x86_64.tar.gz
-  # the bundle in the draft release core-beta1, used until the core is built from source
+  # the bundle in the draft release core-beta1, used unless a manual run asks for a source build
   PINNED_SHA256: 191005f844f1f3b00fc143cc222bcacf6aa97dbcca493eb857e4c1315b66ab56
 
 jobs:
@@ -48,6 +52,7 @@ jobs:
       - id: plan
         env:
           INPUT: ${{ inputs.version }}
+          BUILD_CORE: ${{ inputs.build_core }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = push ]; then tag=$GITHUB_REF_NAME; else tag=installer-v$INPUT; fi
@@ -55,9 +60,14 @@ jobs:
           [[ $tag =~ ^installer-v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::bad tag $tag"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          # core: the core's source is in the tree (the macOS and Linux installers are built from the bundle of it)
           core=false
           [ -f crates/anathema-core/Cargo.toml ] && [ -f tools/m27/rt-manifest.sh ] && core=true
-          echo "core_source=$core" >> "$GITHUB_OUTPUT"
+          # core_source: build that bundle here. Opt-in, by a manual run only; a tag push always uses the pinned bundle
+          src=false
+          if [ "$core" = true ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BUILD_CORE" = true ]; then src=true; fi
+          echo "core_source=$src" >> "$GITHUB_OUTPUT"
+          [ "$src" = true ] && echo "::notice title=Core built from source::this bundle is not the pinned core-beta1 one"
           have() { # platform, needs-core-source, file
             if [ ! -f "$3" ]; then
               echo "::notice title=$1 installer skipped::$3 is not in this tree yet"
