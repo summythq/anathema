@@ -122,6 +122,16 @@ In the companion app, a "Translated apps" list: name, icon, state (translating w
 
 The UI says "getting <App> ready for this Mac", never "translating arm64 to x86_64". Technical detail goes in the log.
 
+### Getting it into the companion app
+
+**Off by default.** The companion gets a "Translated apps" screen with one switch, "Get newer Mac apps ready for this Mac", and one paragraph under it: apps made only for Apple silicon are rebuilt on this PC, the original is kept, the developer's signature is replaced by a local one, and nothing leaves the machine. The image ships `anathema-translated` and `m27aot` with a launchd job that stays idle until the switch is on. This is the second setting in the app, next to the update check (`docs/companion-app.md` needs that line changed).
+
+**Talking to the daemon.** Same pattern as the update helper, no XPC. The app drops a request file into `/Library/Anathema/Translation/requests/` (`{"action":"enable"}`, `disable`, `undo` or `retry` with an app path), written under a dot name and renamed. The daemon trusts nothing in it: the file's owner must be an administrator, and an app path must be one the daemon already has in its manifest or finds in a watched folder. The daemon answers by writing `status.json`, readable by everyone, and the existing read-only socket stays for the stub.
+
+**Progress.** `status.json` lists each app with a name, a state (`waiting`, `working`, `ready`, `failed`, `undone`), files done and total, and bytes used. The screen polls it every half second while anything is working. A working row reads "Getting <App> ready for this Mac" with a determinate bar (files done of total, from the queue the daemon already builds). A finished one says "Ready" and offers "Undo". A failed one says "<App> could not be made ready. It was left as it was." with "Try again" and the report button. Turning the switch off stops new work. It does not undo apps already done.
+
+**Where it stands.** `anathema-translated --install` installs in place with an atomic exchange and `--undo` restores the original. The daemon also reseals the bundles it changed (`seal.rs`), in the clone before the exchange. A bundle whose main program has an Intel slice keeps its developer's signature and is not resealed. Not built yet: the request and status files, the switch, the screen, and the trust check for downloaded apps (until then they are left untouched, so most apps from a browser are not translated).
+
 ## AOT, JIT or hybrid
 
 | | AOT (m27aot) | Dynamic translator (Rosetta's JIT half, FEX-style) |

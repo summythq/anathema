@@ -229,6 +229,11 @@ tables, so it rejects names whose folding changed after Unicode 10 even though m
 - `apfsck` rejects the reference's own two inodes with only `HAS_UNCOMPRESSED_SIZE` set (`0x40000`); the writer never emits that.
 - A hand-made resource fork in the type-4 layout passes `apfsck` and our reader but macOS refuses to read it; callers must
   provide real forks (type 8 from a real compressed file decompresses correctly).
+- Stock `apfsck` does not know type 8 (LZVN) forks: it reads them as classic resource forks, reports "Resource
+  compressed file: block metadata is too big." and exits, so it checks nothing after the first one.
+  `tools/apfsck/type8.patch` teaches it the offset table (contents are not decoded); CI builds `apfsck` with it, and
+  `compressed_files_read_back` requires the compressed image to pass clean, requires damage behind the first
+  compressed file to be found, and reads every file back and compares it.
 - Files larger than 2^56 bytes, a full-size build on a second machine and the first-mount behaviour of other macOS versions are untested.
 
 ## Host-side apply (`m27-untar`, `m27-apply`)

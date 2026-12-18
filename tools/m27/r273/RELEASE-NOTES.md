@@ -1,4 +1,7 @@
-# Anathema m27 beta: macOS 27.3 on x86_64
+# Anathema m27 beta archive (26C5056a)
+
+> [!WARNING]
+> These are historical beta notes. Rebuild older sticks for the [keyboard privacy fix](../../../ARCHITECTURE.md#security-limitations). Use the [26C62 tester guide](../../../docs/install.md) and [current hardware reports](../../../docs/hardware.md) for new tests.
 
 The first public build of the 27.3 pipeline. You build your own install stick from your own Apple media. It boots
 macOS 27.3 (26C5056a) on an x86_64 machine with Anathema's own UEFI loader, and it can install itself onto an
@@ -6,8 +9,8 @@ internal disk.
 
 ## Status
 
-Tested in QEMU/KVM only. **Nobody has booted this on a real PC yet.** If you try it on hardware, you are the first:
-please report what happened (serial log, a photo of the screen) in #builds.
+At the time of this beta test, the team had only run this image in QEMU/KVM.
+
 
 What works in QEMU (2026-12-07, release candidate `stick-final`):
 
@@ -48,6 +51,8 @@ Known issues:
   so it uses the tool's grant. Likely the same on a real Mac; not verified.
 - A program that execs a granted tool in place (same process) is likewise attributed to the tool if launchd started
   that process. Likely the same on a real Mac; not verified.
+- Security: nothing is sandboxed. Extensions under `/System` (root-writable on Anathema, not a protected volume)
+  skip the sandbox-container check (fix273pk). App extensions from anywhere else are still refused, so they do not work.
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If
   your keyboard is ISO or JIS, some keys may be swapped.
 - The menu bar is not there yet (MenuBarAgent work is separate).

@@ -57,7 +57,7 @@ final class CommandTests: XCTestCase {
 
         var admin = RunSummary()
         admin.add(.exited(ExitInfo(code: 1, adminRefused: true)))
-        XCTAssertEqual(admin.failure(.writeStick(disk: "d", out: "o", allowFixed: false))?.text, "Administrator access is needed to write the stick")
+        XCTAssertEqual(admin.failure(.writeStick(disk: "d", out: "o", allowFixed: false))?.text, "Administrator access is needed to write the USB drive")
 
         var cancelled = RunSummary()
         cancelled.add(.exited(ExitInfo(code: 143, cancelled: true)))

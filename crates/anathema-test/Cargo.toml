@@ -11,4 +11,5 @@ name = "anathema-test"
 path = "src/main.rs"
 
 [dependencies]
+anathema-xboot = { path = "../anathema-xboot" }
 anyhow = "1"

@@ -18,7 +18,7 @@ The kernel of KDK 26C60 is the 26C62 kernel: `System/Library/Kernels/kernel` (x8
 the dmg are byte for byte the files a Mac on 26C62 has installed (sha256 `7c4084c5...2f8b7` and `327af14c...71d95`;
 UUIDs `A1AA6C15-5137-356B-8795-9A135D3E8A0A` and `1447E398-A893-3E6E-9E30-51FF659D1EC5`).
 
-**Nothing here has been booted.** Everything below is checked against files on disk, not on a machine.
+The checks below compare files on disk. A [subsequent four-CPU QEMU boot](../../../PROGRESS.md#2026-12-15) reached Finder, Dock and the menu bar clock on 26C62.
 
 ## How it was checked
 
@@ -322,7 +322,7 @@ booted.
 
 ## Uncertain
 
-- Not booted, in QEMU or on hardware.
+- The QEMU desktop result still needs a 26C62 hardware retest.
 - The Linux path takes the cache from the installer image; its UUID was not compared for 26C62. For the RC, the cache
   from the installer and the one on an installed Mac had the same UUID.
 - `_vm_map_enter_mem_object`, which `xcp2.bin` calls, was compiled differently in this xnu build (1255 to 1242
@@ -334,4 +334,4 @@ booted.
 
 - `beta1/bootlog.rs` and `beta1/logger_stage.rs`: CI compiles them into the pinned beta1 core checkout, which builds a
   26C5056a tree.
-- The status table in `PROGRESS.md`: its marks come from RC boots.
+- The Dell and HP columns of the [status table](../../../PROGRESS.md#where-it-stands) still describe RC boots.

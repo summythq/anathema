@@ -417,6 +417,21 @@ pub fn update_order<'a>(files: &[FileSpec<'a>]) -> Vec<FileSpec<'a>> {
     v
 }
 
+/// Deletes `anathema\\xcpu.txt` from an existing EFI partition when the new files do not write one. It names what the
+/// image on the partition needs from the processor, so a leftover would make the loader refuse an image that needs
+/// nothing. Returns whether a file was deleted.
+pub fn remove_stale_xcpu(esp: &Path, files: &[FileSpec]) -> Result<bool, String> {
+    if files.iter().any(|f| f.path.eq_ignore_ascii_case("anathema/xcpu.txt")) {
+        return Ok(false);
+    }
+    let path = esp.join("anathema").join("xcpu.txt");
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot delete {}: {e}", path.display())),
+    }
+}
+
 /// Checks that updating an existing EFI partition fits, before anything is written. Each file
 /// is written next to the old one and then renamed over it, so the old copy is only freed after
 /// the new one exists. Sizes are rounded up to 64 KiB for cluster slack.

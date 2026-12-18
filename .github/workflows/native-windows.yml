@@ -1,0 +1,186 @@
+name: native windows core
+
+# The Windows installer runs anathema-core.exe and m27aot.exe directly (no WSL). This builds both for
+# x86_64-pc-windows-msvc, runs the host-neutral tests on Windows, and checks that m27aot on Windows gives the same
+# bytes as on Linux for the same programs, runtime objects and clang (LLVM's official 23.1.5 builds on both).
+on:
+  push:
+    branches: [agent/native-core-26c62]
+    paths: ["crates/**", "tools/**", ".gitattributes", "tools/m27/windows-bundle.py", "Cargo.lock", ".cargo/**", ".github/workflows/native-windows.yml"]
+  pull_request:
+    branches: [main, claude/bundle-26c62, agent/native-core-26c62]
+    paths: ["crates/anathema-core/**", "crates/anathema-media/**", "crates/**", "tools/**", ".gitattributes", ".github/workflows/native-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  M27AOT_X86_FMA: "0"
+  CARGO_TERM_COLOR: always
+  LLVM: "23.1.5"
+
+jobs:
+  # our own small test programs for arm64 macOS, and the runtime objects built with the real SDK, as the installer
+  # ships them. No Apple binaries leave the runner.
+  inputs:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - name: Runtime objects
+        run: tools/m27/rt-manifest.sh "$RUNNER_TEMP/in/rt" && cp tools/m27/aot/rt/aot.h "$RUNNER_TEMP/in/rt/"
+      - name: Test programs (arm64)
+        run: |
+          mkdir -p "$RUNNER_TEMP/in/progs"
+          cd tools/m27/aot/tests
+          for t in crypto_test neon_test fixedpoint_test satshift_test; do
+            clang -arch arm64 -O2 -o "$RUNNER_TEMP/in/progs/$t" $t.c
+          done
+          clang -arch arm64 -O2 -framework CoreFoundation -o "$RUNNER_TEMP/in/progs/valist_test" valist_test.c
+          clang -arch arm64 -O2 -Wno-deprecated-declarations -framework Accelerate -framework CoreFoundation -o "$RUNNER_TEMP/in/progs/packed_stack_test" packed_stack_test.c
+          clang++ -arch arm64 -O2 -fobjc-exceptions -framework Foundation -o "$RUNNER_TEMP/in/progs/eh_test" eh_test.mm
+          clang++ -arch arm64 -O2 -std=c++17 -o "$RUNNER_TEMP/in/progs/cxx_string_test" cxx_string_test.cpp
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-inputs
+          path: ${{ runner.temp }}/in
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-bin:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No CR bytes in embedded files
+        shell: bash
+        run: python tools/m27/ci/embedded-eol.py
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            tools/m27/aot
+      - name: Build core and m27aot
+        shell: bash
+        run: |
+          cargo build --locked --release -p anathema-core
+          (cd tools/m27/aot && cargo build --locked --release)
+          mkdir -p bin && cp target/release/anathema-core.exe tools/m27/aot/target/release/m27aot.exe bin/
+          sha256sum bin/*
+      - name: No Visual C++ runtime DLLs (a clean Windows 11 has none)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $bad = $false
+          foreach ($exe in Get-ChildItem bin\*.exe) {
+            $deps = & $vs /nologo /dependents $exe.FullName | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            Write-Host "$($exe.Name): $($deps -join ', ')"
+            if ($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-)' }) { Write-Host "::error::$($exe.Name) needs the Visual C++ runtime"; $bad = $true }
+          }
+          if ($bad) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-core-bin
+          path: bin
+          if-no-files-found: error
+
+  translate:
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, host: linux }
+          - { os: windows-latest, host: windows }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            tools/m27/aot
+      - name: Build core and m27aot
+        run: |
+          cargo build --locked --release -p anathema-core
+          (cd tools/m27/aot && cargo build --locked --release)
+      # the outside APFS checkers, built from pinned sources (GPL, used only to check our images, never shipped):
+      # without them the apfsck and apfs-fuse tests would have nothing to check with
+      - name: Build apfsck and apfs-fuse
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq cmake fuse3 libfuse3-dev zlib1g-dev libbz2-dev
+          cd "$RUNNER_TEMP"
+          fetch() { git init -q "$1" && git -C "$1" fetch -q --depth 1 "https://github.com/$2" "$3" && git -C "$1" checkout -q FETCH_HEAD; }
+          fetch apfsprogs linux-apfs/apfsprogs b9c4cb404f88ffab6c4f260bbab29a8fb4784907
+          git -C apfsprogs apply "$GITHUB_WORKSPACE/tools/apfsck/type8.patch"  # apfsck rejects type 8 forks without it
+          make -s -C apfsprogs/apfsck
+          fetch apfs-fuse sgan81/apfs-fuse 66b86bd525e8cb90f9012543be89b1f092b75cf3
+          git -C apfs-fuse submodule update -q --init --depth 1
+          cmake -S apfs-fuse -B apfs-fuse/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_CXX_FLAGS="-include cstdint" > /dev/null
+          cmake --build apfs-fuse/build --target apfs-fuse -j"$(nproc)" > /dev/null
+          echo "APFSCK=$RUNNER_TEMP/apfsprogs/apfsck/apfsck" >> "$GITHUB_ENV"
+          echo "APFS_FUSE=$RUNNER_TEMP/apfs-fuse/build/apfs-fuse" >> "$GITHUB_ENV"
+      - name: Tests (core, rootapply, media)
+        run: cargo test --locked --release -p anathema-core -p anathema-rootapply -p anathema-media
+      - name: LLVM ${{ env.LLVM }} (official release, pinned)
+        run: |
+          T=$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")  # D:/a/_temp on windows: msys tools and windows exes both take it
+          if [ "${{ matrix.host }}" = windows ]; then
+            name="clang+llvm-$LLVM-x86_64-pc-windows-msvc.tar.zst"; sum=b2be33385ddc86e83511417a060de927ae8b09d1f3017cc3cdce5c73cd5029d7
+          else
+            name="LLVM-$LLVM-Linux-X64.tar.zst"; sum=c3107384835f788768f614db610e87fba7077f125ca950eb02a78bab0a308065
+          fi
+          curl -sSfL -o "$T/llvm.tar.zst" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/$name"
+          echo "$sum  $T/llvm.tar.zst" | sha256sum -c -
+          mkdir -p "$T/llvm"
+          zstd -dc --long=31 "$T/llvm.tar.zst" | tar --force-local -xf - -C "$T/llvm" --strip-components=1 --wildcards '*/bin/clang*' '*/lib/clang/*/include/*'
+          "$T/llvm/bin/clang" --version | head -1
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          name: aot-inputs
+          path: ${{ runner.temp }}/in
+      - name: Translate
+        run: |
+          T=$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")  # D:/a/_temp on windows: msys tools and windows exes both take it
+          exe=; [ "${{ matrix.host }}" = windows ] && exe=.exe
+          export M27AOT_CC="$T/llvm/bin/clang$exe"
+          aot="tools/m27/aot/target/release/m27aot$exe"
+          mkdir -p out
+          for p in "$T"/in/progs/*; do
+            n=$(basename "$p")
+            start=$(date +%s)
+            "$aot" "$p" -o "out/$n.x86" --work "work-$n" --jobs 4 --portable --rt-objs "$T/in/rt" --name "$n"
+            echo "$n $(( $(date +%s) - start ))s"
+          done
+          # windows' sha256sum marks binary mode with "*" before the name; the hashes are what we compare
+          (cd out && sha256sum * | sed 's/ [ *]/  /' | sort -k2) | tee sums-${{ matrix.host }}.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums-${{ matrix.host }}
+          path: sums-${{ matrix.host }}.txt
+
+  same-bytes:
+    needs: translate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          pattern: sums-*
+          merge-multiple: true
+      - name: Windows and Linux translations are byte-identical
+        run: |
+          cat sums-linux.txt
+          diff sums-linux.txt sums-windows.txt && echo "identical: $(wc -l < sums-linux.txt) programs"

@@ -1,11 +1,25 @@
-# Anathema product plan (draft, 2026-12-10)
+# Anathema product roadmap
 
-**Implementation note, December 13.** This draft records the options considered on December 10. Linux now has a [host-side APFS path](m27-linux.md), and the [installer core prototype](../ARCHITECTURE.md#work-on-other-branches) is on a separate branch. Use the [tester guide](install.md) for current prerequisites.
+The goal is for someone with a supported PC to build a USB installer, boot a macOS 27 desktop and receive Anathema updates on that same machine. The installer retrieves the Apple files directly from Apple. The user should not need a separate Mac or Linux build host.
 
-The goal is that anyone with a supported PC goes from "found anathema" to a booted macOS 27 desktop without building
-anything, and gets updates from anathema afterwards. This covers everything around the OS itself.
+## Implementation status
 
-## The decision everything hangs on: how a user gets the macOS bits
+December 16, 2026 · [Test results](../PROGRESS.md) · [Tester guide](install.md) · [Branch guide](../ARCHITECTURE.md#work-on-other-branches)
+
+| Goal | Evidence so far | What remains to verify |
+| --- | --- | --- |
+| Build the system locally | The [Linux host workflow](m27-linux.md) builds from 27 alone using `TAHOE=none`. A four-CPU [26C62 QEMU run](../PROGRESS.md#2026-12-15) reached the desktop. | Repeat the build and boot on physical Intel and AMD systems. Record the runtime, loader and driver selection. |
+| Prepare media on the user's PC | The [installer design](installer-spec.md) calls for a shared core. This tree includes the [macOS app](../installers/macos/). Branches add [macOS and Linux changes](https://github.com/summythq/anathema/pull/192) and a [native Windows helper](https://github.com/summythq/anathema/pull/185). | Check each packaged installer from a clean host through a verified USB write and boot. The [online and partition installers](install.md#experimental-installers) have different target requirements. |
+| Install and reboot on a PC | The [Dell test](hardware.md#tested-machines) reached the agreement on an older image. | Record a complete 26C62 install, a reboot without the USB and a usable desktop. Check input, storage, networking and graphics on each board. |
+| Deliver updates | [Anathema.app](companion-app.md) and the [update helper](../crates/anathema-update/) support signed updates and rollback. The host pipeline needs a separate companion overlay. | Verify a signed update, reboot and recovery on a physical test system. |
+| Run arm64 apps | A [26C62 guest test](../PROGRESS.md#2026-12-16) showed a translated AppKit test window. Automatic installation is opt-in. | Test more applications and track [recompiler failures](../tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar items. |
+| Collect reproducible hardware reports | The [boot report guide](boot-report.md) covers early loader logs and persistent snapshots. Use `#hardware-support` for questions and `#hardware-reports` for results. | Include the build, boot arguments and [last stage observed](hardware.md#reporting-your-hardware). Review logs for private data before sharing. |
+
+## Original design decisions
+
+The December 10 draft below records the options and proposed components. The table above tracks implementation separately.
+
+### How users get macOS
 
 Anathema cannot host macOS. The original r273 pipeline required a Mac
 (Rosetta cache, `lipo`, `codesign`) and a Linux/KVM box. The team considered three options.
@@ -21,7 +35,7 @@ Anathema cannot host macOS. The original r273 pipeline required a Mac
 
 **Decided (aiyan, 2026-12-10): option 1, everything on one device.** The user's own PC (Windows, Linux or macOS) downloads Apple's installer, builds the stick and installs. No second Mac and no separate Linux/KVM box. So the pipeline has to become host-portable first, and the native installers are front ends over that one portable core.
 
-## Pieces (each its own session/branch)
+### Proposed components
 
 | # | Piece | Language / stack | Depends on |
 |---|---|---|---|
@@ -35,41 +49,4 @@ Anathema cannot host macOS. The original r273 pipeline required a Mac
 | 8 | Site: downloads page, install guide, hardware list, FAQ, status | `anathema-web` (Vite) | 6, 7 |
 | 9 | Discord: `#hardware-support` set up properly through the aiyansclaude bot | bot tools (`hwreport-setup.js` etc.) | rift's OK (his server) |
 
-The shared spec (to write first, in `docs/installer-spec.md`):
-- hardware checks (CPU vendor/model, RAM, SATA mode, GPU, NIC),
-- stick layout (ESP + APFS),
-- target selection and erase warnings (same wording as M27Installer),
-- license flow,
-- logging and the hardware report.
-
-## Known issues the docs must state today
-
-- Real PCs: the first native boot (OptiPlex 9020) panics 32 s in, which is under investigation.
-- No Ethernet driver on Intel I217, no GPU acceleration on HD 4600. The xHCI 15-port limit applies.
-- Spotlight has no UI and `say` is silent.
-- Apple Account services don't work.
-
-## Fix now
-
-- The docs say `#hardware-support`, but the bot's report channel is named `hardware-reports`. Pick one name.
-
-## Portable core (from the host-dependency map, 2026-12-10)
-
-Steps 10, 40, 60 and 70 already have portable variants (`*-portable.sh`, `anathema-media`, `m27aot --portable`).
-What still ties the pipeline to a Mac or to KVM:
-
-1. **27.3 inputs.** `/System`, the Data template, the Rosetta x86 cache (`gen_cache.py`) and the arm64e cache all come
-   from the build Mac. They have to come out of Apple's 27.3 installer download instead. Open question: does the full
-   installer carry the Rosetta cryptex and the shared caches? Under research.
-2. **The install VM (80/90).** It exists only to create APFS and run `dscl`/`plutil`/`defaults` on the target. The
-   replacement has two parts:
-   - patch the root tree on the host (plist and dslocal edits in Rust);
-   - write a fresh APFS container from that tree with a new **APFS image writer** in `anathema-media`. It only needs
-     unencrypted, unsealed, no snapshots, and a single volume plus Data.
-
-   With both, there is no VM: download, extract, patch, write the image, write the stick.
-3. **Mac-built artifacts.** The AnathemaAccel kext (kernel SDK link stubs) and the installer app. They get prebuilt by the
-   maintainers and shipped, if the licensing call allows it. Otherwise they are rebuilt without the SDK.
-
-Order: settle (1) first, then build the APFS writer and host-side patching (2), then the CLI core
-(`anathema build-stick`), then the native front ends over it.
+The [installer specification](installer-spec.md) covers hardware checks, disk layout, target selection, erase warnings, licensing and report collection. See the [Linux pipeline](m27-linux.md) for current build dependencies.

@@ -17,7 +17,7 @@ use anathema_xboot::patches::{
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
-    PLATFORM_UUID_DONE_PA,
+    PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
 
 /// Every kernel address the loader and its stubs use: (physical address, symbol, offset into it). Many patches expect a
@@ -118,6 +118,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0xb0b54b, "_i386_init", 0x7b),
     (0xb0ba2b, "_i386_init", 0x55b),
     (0xb0c73d, "_csblob_entitlements_dictionary_set", 0x11d),
+    (0xe78de8, "_lock_panic_timeout", 0x0),
     (0xe90ee8, "_msgbuf", 0x0),
     (0xe9ab48, "_debug_buf_base", 0x0),
     (0xea3d28, "_debug_buf", 0x38),
@@ -143,7 +144,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
 fn addresses_in_use() -> Vec<u64> {
     let mut va: Vec<u64> = [
         EARLY_VM_PATCHES, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, WORK_INTERVAL_PATCHES, AMD_PATCHES,
-        NOKEXT_PATCHES,
+        NOKEXT_PATCHES, VM_LOCK_PANIC_PATCHES,
     ]
     .iter()
     .flat_map(|l| l.iter())
@@ -269,12 +270,21 @@ fn every_patch_applies_in_loader_order() {
             CSR_INTERNAL_PATCHES,
             KEXTD_BUSY_PATCHES,
             WORK_INTERVAL_PATCHES,
+            VM_LOCK_PANIC_PATCHES,
             AMD_PATCHES,
         ],
     );
     // "force PENRYN" shares its site with the AMD cpuid spoof cave, which the loader writes first: it logs a skip
     let bad: Vec<_> = bad.into_iter().filter(|b| !b.contains("force PENRYN")).collect();
     assert!(bad.is_empty(), "patches that do not apply:\n{}", bad.join("\n"));
+}
+
+/// the loader scales lock_panic_timeout only from the kernel's own initial value: it is a plain data word, so it is
+/// read at the symbol and checked against xnu's 0xf000000
+#[test]
+fn lock_panic_timeout_holds_the_bare_metal_value() {
+    let Some(img) = kernel_image() else { return };
+    assert_eq!(rd64(&img, LOCK_PANIC_TIMEOUT_PA as usize), LOCK_PANIC_TIMEOUT);
 }
 
 #[test]

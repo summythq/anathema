@@ -1,4 +1,7 @@
-//! Host hardware summary collector for `#hardware-support` reports.
+//! Host hardware summary collector for `#hardware-reports`.
+
+mod previous;
+pub use previous::previous_boot;
 
 use std::fmt::Write as _;
 use std::process::Command;
@@ -37,7 +40,7 @@ pub fn collect() -> HardwareSummary {
     info
 }
 
-/// Render a copy-pasteable Markdown summary for `#hardware-support`.
+/// Render a copy-pasteable Markdown summary for `#hardware-reports`.
 pub fn render_hardware_report(info: &HardwareSummary) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "### Hardware Report");

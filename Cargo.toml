@@ -1,9 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/anathema-core",
     "crates/anathema-bootlog",
     "crates/anathema-kc",
     "crates/anathema-media",
+    "crates/anathema-rootapply",
     "crates/anathema-setup",
     "crates/anathema-test",
     "crates/anathema-translate",
@@ -23,6 +25,15 @@ default-members = [
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+# The rest is built for size; the LZBITMAP encoder in here is the bulk of the CPU time of an
+# install on Linux and Windows, and its loops only vectorize at 3.
+[profile.release.package.anathema-media]
+opt-level = 3
+
+# Hashing the stick is one core of work for minutes on a PC without SHA instructions.
+[profile.release.package.sha2]
+opt-level = 3
 
 [profile.dev]
 panic = "abort"
