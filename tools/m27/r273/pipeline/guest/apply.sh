@@ -318,6 +318,29 @@ EOF
 /usr/bin/plutil -lint "$FF/MenuBar.plist"
 say "installed ${FF#$MP/}/MenuBar.plist"
 
+say "== fix273sb: SkyBridge off (FuseBoard/enable_skybridge)"
+# 27.3 turns enable_skybridge on. Then WindowServer calls FUSBBeginTrackingProcess on its main thread for every new
+# client connection, and that waits on a synchronous runningboardd lookup. When runningboardd is slow (seen for up to
+# 6.8 s on real hardware), the whole WindowServer stalls: no pointer, the Apple menu hangs. Off, _WSInitialize logs
+# 'SkyBridge is not enabled.' and never registers the FuseBoard handlers. SkyLight's _WSInitialize is the flag's only
+# user in the 27.3 cache.
+/bin/cat > "$FF/FuseBoard.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>enable_skybridge</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+</dict>
+</plist>
+EOF
+/usr/sbin/chown 0:0 "$FF/FuseBoard.plist"; /bin/chmod 644 "$FF/FuseBoard.plist"
+/usr/bin/plutil -lint "$FF/FuseBoard.plist"
+say "installed ${FF#$MP/}/FuseBoard.plist"
+
 say "== fix273ksa: Keyboard Setup Assistant can't start"
 # It opens for any keyboard macOS can't identify (QEMU's, and many PC keyboards). At login it took the front, never
 # took the activation, and left the session with no active app: no menu bar and a beachball until something else
