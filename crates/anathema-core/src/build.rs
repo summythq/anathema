@@ -102,7 +102,7 @@ fn fingerprint(p: &Path) -> String {
 }
 
 /// Free space the live system gets in its volume (caches, logs, the account's first files).
-pub(crate) const HEADROOM: u64 = 2 << 30;
+pub(crate) const HEADROOM: u64 = 3328 << 20; // 3.25 GiB: the stick keeps >= 1.5 GB free after install-to-disk (v6.4 gate: 2.3 GB used)
 
 /// The APFS container: the writer's own block estimate of data and metadata and HEADROOM. The estimate is rough: it
 /// leaves out the checkpoint areas and the space manager, and for a tree of small files with long names the writer

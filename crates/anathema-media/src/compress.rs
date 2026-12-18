@@ -79,6 +79,10 @@ pub fn mapped_data(path: &str) -> bool {
         "system", "gaze", "weights", "weights_nonane", "nlembedding", "mlmodel", "nnet",
     ];
     let name = path.rsplit('/').next().unwrap_or(path);
+    // libc maps the locale tables (usr/share/locale/*/LC_COLLATE and friends): no extension, 81 KB, seen in the v6.4 gate
+    if name.starts_with("LC_") {
+        return true;
+    }
     name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && EXT.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
@@ -437,7 +441,7 @@ mod tests {
     fn mapped_data_files() {
         for p in ["System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Aqua.car", "usr/share/icu/icudt78l.dat", "System/Library/Fonts/SFNS.ttf", "usr/share/langid/langid.inv", "x/com.apple.datadetectorscore.cache.full.default.system", "a/Assets.CAR",
             "System/Library/PrivateFrameworks/SensitiveContentAnalysisML.framework/Versions/A/Resources/gaze/misc/persons/persons.gaze",
-            "m/ivs-1.8.0_quantized.espresso.weights_nonane", "m/model.espresso.weights"] {
+            "m/ivs-1.8.0_quantized.espresso.weights_nonane", "m/model.espresso.weights", "usr/share/locale/en_US.UTF-8/LC_COLLATE", "usr/share/locale/de_DE.UTF-8/LC_CTYPE"] {
             assert!(mapped_data(p), "{p}");
         }
         for p in ["System/Library/CoreServices/SystemVersion.plist", "usr/share/man/man1/ls.1", "a/.car", "a/car", "a/bin/ls", "a/x.strings"] {
