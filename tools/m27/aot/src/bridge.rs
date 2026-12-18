@@ -52,12 +52,15 @@ const VA_INT: &[(&str, usize)] = &[
     ("syscall", 1),
     ("open_dprotected_np", 4),
     ("guarded_open_np", 4),
-    ("execl", 1),
-    ("execlp", 1),
+    ("execl", 2),
+    ("execlp", 2),
     // private (MobileGestalt): NULL-terminated list of device-type strings
     ("MGIsDeviceOneOfType", 1),
     // private (libsandbox): sandbox_check(pid, operation, filter type, filter argument...)
     ("sandbox_check", 3),
+    // same shape (reference or unique id instead of the pid; by_uniqueid has one more fixed argument)
+    ("sandbox_check_by_reference", 3),
+    ("sandbox_check_by_uniqueid", 4),
 ];
 
 const RECT: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -1157,6 +1160,20 @@ mod va_tests {
         assert!(matches!(classify("_sandbox_check"), Kind::VaInt(3)));
         let Kind::CsigVa(enc, 3) = classify("_sandbox_check_by_audit_token") else { panic!("not a typed variadic") };
         assert!(enc.starts_with("i{audit_token_t=[8I]}^ci^v"), "{enc}");
+        assert!(matches!(classify("_sandbox_check_by_reference"), Kind::VaInt(3)));
+        assert!(matches!(classify("_sandbox_check_by_uniqueid"), Kind::VaInt(4)));
+        for (n, pre) in [("TCCAccessCheckAuditToken", "C^v{audit_token_t=[8I]}^v"), ("TCCAccessPreflightWithAuditToken", "i^v{audit_token_t=[8I]}^v")] {
+            let sig = csig(n).unwrap_or_else(|| panic!("{n} has no signature"));
+            assert_eq!(sig, pre, "{n}");
+        }
+        let k = "{audit_token_t=[8I]}";
+        for (n, sig) in [("SLSTransactionSetWindowTransform", "v^viii"), ("SLSTransactionSetSpaceTransform", "v^vqi"),
+                         ("SLSTransactionSetWindowTransform3D", "v^vi"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^vii")] {
+            assert!(csig(n).unwrap().starts_with(sig), "{n}");
+        }
+        assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
+        assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
+        assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
         let c = emit(&[(0, "_sandbox_check_by_audit_token".into())]).1;
         assert!(c.contains("aot_call_csig_va(c, (u64)t_0, &cs_0, 3)"), "{c}");
     }
@@ -1205,5 +1222,19 @@ mod string_tests {
         let h = emit_hinted(&[(0, set.into(), Extra { sret: true, va_list: None })]);
         assert!(h.contains("aot_xstr_in(c, 1 - st, &xs[0]); } if (!aot_is_entry((u64)t_0))"), "{h}");
         assert!(h.contains("aot_call_generic(c, (u64)t_0); aot_xstr_out(&xs[0], 0); }"), "{h}");
+    }
+}
+
+#[cfg(test)]
+mod va_table_tests {
+    /// VA_INT overrides the generated prototype table, so a name in both must agree on the fixed count.
+    /// execl at 1 instead of 2 dropped argv[0] of every child (vsdbutil -> mount: no volume ownership).
+    #[test]
+    fn hand_table_agrees_with_prototypes() {
+        for &(name, n) in super::VA_INT {
+            if let Ok(i) = crate::variadic_db::C_VARIADIC.binary_search_by(|e| e.0.cmp(name)) {
+                assert_eq!(crate::variadic_db::C_VARIADIC[i].1 as usize, n, "{name}");
+            }
+        }
     }
 }

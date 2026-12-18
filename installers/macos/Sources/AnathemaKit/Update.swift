@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// major.minor.patch, nothing else: no pre-release parts.
@@ -106,10 +107,24 @@ public struct AvailableUpdate: Codable, Equatable, Sendable {
     public var notes: String?
     /// Every file of the release, for signed system updates (manifest.json and the files it names).
     public var assets: [ReleaseAsset]?
-    public init(version: String, page: URL, assetName: String, assetURL: URL?, sumsURL: URL?, notes: String? = nil,
+    public var sigURL: URL?
+    public init(version: String, page: URL, assetName: String, assetURL: URL?, sumsURL: URL?, sigURL: URL? = nil, notes: String? = nil,
                 assets: [ReleaseAsset]? = nil) {
         self.version = version; self.page = page; self.assetName = assetName
-        self.assetURL = assetURL; self.sumsURL = sumsURL; self.notes = notes; self.assets = assets
+        self.assetURL = assetURL; self.sumsURL = sumsURL; self.sigURL = sigURL; self.notes = notes; self.assets = assets
+    }
+}
+
+/// SHA256SUMS comes from the same release as the download, so only the project's signature on it says who made it.
+public enum InstallerSignature {
+    /// The project's Ed25519 public key: the one system updates are signed with.
+    public static var projectKey: Data { SystemUpdate.projectKey }
+
+    /// `signatureText` is base64 of the raw 64 byte signature over exactly `sums`.
+    public static func isValid(sums: Data, signatureText: String, key: Data) -> Bool {
+        guard let sig = Data(base64Encoded: signatureText.trimmingCharacters(in: .whitespacesAndNewlines)), sig.count == 64,
+              let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: key) else { return false }
+        return pub.isValidSignature(sig, for: sums)
     }
 }
 
@@ -119,23 +134,32 @@ public struct UpdateFlavor: Equatable, Sendable {
     public var assetStem: String
     /// nil: there is no manifest, the tag alone decides.
     public var manifestName: String?
+    /// Set: nothing is offered without the signed list of withdrawn updates.
+    public var channel: RevocationChannel?
 
-    public init(tagPrefix: String, assetStem: String, manifestName: String?) {
-        self.tagPrefix = tagPrefix; self.assetStem = assetStem; self.manifestName = manifestName
+    public init(tagPrefix: String, assetStem: String, manifestName: String?, channel: RevocationChannel? = nil) {
+        self.tagPrefix = tagPrefix; self.assetStem = assetStem; self.manifestName = manifestName; self.channel = channel
     }
 
     public static let installer = UpdateFlavor(tagPrefix: "installer-v", assetStem: "Anathema-macos", manifestName: "installer-manifest.json")
-    public static let system = UpdateFlavor(tagPrefix: "system-v", assetStem: "Anathema-system", manifestName: nil)
+    public static let system = UpdateFlavor(tagPrefix: "system-v", assetStem: "Anathema-system", manifestName: nil, channel: .system)
+
+    public static let app = UpdateFlavor(tagPrefix: "app-v", assetStem: "Anathema-app", manifestName: nil, channel: .app)
+
+    public static let drivers = UpdateFlavor(tagPrefix: "drivers-v", assetStem: "Anathema-drivers", manifestName: nil, channel: .drivers)
 
     public func assetName(version: String) -> String { "\(assetStem)-\(version).zip" }
 }
 
 /// The pure rules: which release, which assets, whether to offer it.
 public enum UpdateLogic {
-    public static let releasesURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases?per_page=30")!
+    public static let releasesURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases?per_page=100")!
+    /// Asked for by its tag: the list of releases only reaches back so far, and this one has to be found however old it is.
+    public static let revokedURL = URL(string: "https://api.github.com/repos/summythq/anathema/releases/tags/revoked")!
     public static let platform = "macos"
     public static let manifestName = "installer-manifest.json"
     public static let sumsName = "SHA256SUMS"
+    public static let sigName = "SHA256SUMS.sig"
 
     /// The newest release that is not a draft or a prerelease and has an `installer-vX.Y.Z` tag. Other tags are ignored.
     public static func newest(_ releases: [Release], prefix: String = "installer-v") -> (release: Release, version: SemVer)? {
@@ -145,17 +169,10 @@ public enum UpdateLogic {
         }.max { $0.1 < $1.1 }.map { (release: $0.0, version: $0.1) }
     }
 
-    static func differs(_ a: String, _ b: String) -> Bool {
-        a != b && a != BundleInfo.unknown && b != BundleInfo.unknown
-    }
-
-    /// Offer when the installer is newer, or when the core or assets differ from what is bundled
-    /// while the release is not older than the app. A version that is not known never counts as different.
-    public static func shouldOffer(app: SemVer, bundle: BundleInfo, tag: SemVer, manifest: InstallerManifest?) -> Bool {
+    /// Offer only a newer version: installing refuses anything else, so a new core or assets need a version bump.
+    public static func shouldOffer(app: SemVer, tag: SemVer, manifest: InstallerManifest?) -> Bool {
         let announced = manifest.flatMap { SemVer($0.installer) } ?? tag
-        if announced > app { return true }
-        guard let manifest, tag >= app else { return false }
-        return differs(manifest.core, bundle.core) || differs(manifest.assets, bundle.assets)
+        return announced > app && tag > app
     }
 
     public static func assetName(version: String) -> String { "Anathema-\(platform)-\(version).zip" }
@@ -180,6 +197,13 @@ public enum UpdateLogic {
             if !name.isEmpty { out[name] = hex }
         }
         return out
+    }
+
+    /// Line 1 of SHA256SUMS: `version: X.Y.Z` and LF. Only worth something once the file's signature has been verified.
+    public static func sumsVersion(_ sums: Data) -> SemVer? {
+        guard let end = sums.firstIndex(of: 0x0A), let line = String(data: sums[sums.startIndex..<end], encoding: .utf8),
+              line.hasPrefix("version: ") else { return nil }
+        return SemVer(String(line.dropFirst("version: ".count)))
     }
 
     public enum SumError: Error, Equatable { case missingLine, mismatch }
@@ -215,13 +239,19 @@ public struct UpdateChecker: Sendable {
     /// GitHub, unless a test feed was set (`SystemUpdate.feedOverrideKey`). A test feed may be plain http and point anywhere:
     /// trust then comes from the signature on the manifest, not from the transport.
     public var feedURL: URL
+    /// The raw 32 byte public key the list of withdrawn updates is signed with.
+    public var key: Data
+    /// The highest serial of that list seen so far.
+    public var serials: SerialStore
 
     public init(appVersion: String, bundle: BundleInfo, transport: UpdateTransport = .network,
                 now: @escaping @Sendable () -> Date = { Date() }, cacheFile: URL? = UpdateChecker.defaultCacheFile,
-                flavor: UpdateFlavor = .installer, feedURL: URL = UpdateLogic.releasesURL) {
+                flavor: UpdateFlavor = .installer, feedURL: URL = UpdateLogic.releasesURL,
+                key: Data = SystemUpdate.projectKey, serials: SerialStore = .defaults(.standard)) {
         self.appVersion = appVersion; self.bundle = bundle; self.transport = transport; self.now = now; self.cacheFile = cacheFile
-        self.flavor = flavor; self.feedURL = feedURL
+        self.flavor = flavor; self.feedURL = feedURL; self.key = key; self.serials = serials
     }
+
 
     var isOverridden: Bool { feedURL != UpdateLogic.releasesURL }
 
@@ -268,6 +298,46 @@ public struct UpdateChecker: Sendable {
         try? data.write(to: cacheFile)
     }
 
+    private func releases() async -> [Release]? {
+        guard let data = await fetch(feedURL, accept: "application/vnd.github+json") else { return nil }
+        return try? JSONDecoder().decode([Release].self, from: data)
+    }
+
+    /// The list from the `revoked` release: signed, well formed and not older than one seen before.
+    private func revocations(in releases: [Release]) async throws -> SignedRevocations {
+        func bad(_ s: String) -> RevocationError { .unavailable(s) }
+        // a test feed is one file, so the release is looked up in it
+        var tagged = releases.first { $0.tag == RevocationList.tag }
+        if !isOverridden {
+            tagged = await fetch(UpdateLogic.revokedURL, accept: "application/vnd.github+json")
+                .flatMap { try? JSONDecoder().decode(Release.self, from: $0) }
+        }
+        guard let release = tagged, !release.draft, release.tag == RevocationList.tag else { throw bad("no release tagged revoked") }
+        func file(_ name: String) async throws -> Data {
+            guard let asset = release.assets.first(where: { $0.name == name }), let url = trusted(asset.url),
+                  let data = await fetch(url, accept: "application/octet-stream") else { throw bad("could not download \(name)") }
+            return data
+        }
+        let raw = try await file(RevocationList.listName)
+        let signature = try await file(RevocationList.signatureName)
+        do { try UpdateSignature.verify(manifest: raw, signatureText: String(decoding: signature, as: UTF8.self), key: key) }
+        catch { throw bad("signature: \(error)") }
+        let list = try RevocationList.parse(raw)
+        let seen = serials.load()
+        guard list.serial >= seen else { throw bad("serial \(list.serial) is older than \(seen)") }
+        if list.serial > seen { serials.save(list.serial) }
+        return SignedRevocations(list: list, raw: raw, signature: signature)
+    }
+
+    /// Asked right before an update is applied: fetches the list afresh and throws unless it is good and does not name `version`.
+    public func clearance(for version: String) async throws -> SignedRevocations {
+        guard let channel = flavor.channel, let v = SemVer(version) else { throw RevocationError.unavailable("nothing to check \(version) against") }
+        guard let releases = await releases() else { throw RevocationError.unavailable("could not reach the releases") }
+        let signed = try await revocations(in: releases)
+        guard !signed.list.withdraws(v, on: channel) else { throw RevocationError.withdrawn }
+        return signed
+    }
+
     public enum Outcome: Equatable, Sendable {
         case available(AvailableUpdate)
         case upToDate
@@ -283,13 +353,16 @@ public struct UpdateChecker: Sendable {
     /// Like `check`, but says whether there was simply nothing new or the check could not be done.
     /// `useCache: false` is for a button the user pressed.
     public func outcome(useCache: Bool = true) async -> Outcome {
-        // A test feed is never cached, and an older cache entry without the release's files cannot be installed.
-        if useCache, !isOverridden, let c = cached(), flavor.manifestName != nil || c.update == nil || c.update?.assets != nil {
+        // A test feed is never cached. A remembered offer is not repeated when it could have been withdrawn since.
+        if useCache, !isOverridden, let c = cached(), flavor.channel == nil || c.update == nil {
             return c.update.map(Outcome.available) ?? .upToDate
         }
-        guard let app = SemVer(appVersion),
-              let data = await fetch(feedURL, accept: "application/vnd.github+json"),
-              let releases = try? JSONDecoder().decode([Release].self, from: data) else { return .failed }
+        guard let app = SemVer(appVersion), var releases = await releases() else { return .failed }
+        // the list is only needed when there is something it could withdraw
+        if let channel = flavor.channel, let newest = UpdateLogic.newest(releases, prefix: flavor.tagPrefix), newest.version > app {
+            guard let list = try? await revocations(in: releases).list else { return .failed }
+            releases.removeAll { r in SemVer(tag: r.tag, prefix: flavor.tagPrefix).map { list.withdraws($0, on: channel) } ?? false }
+        }
         guard let (release, tag) = UpdateLogic.newest(releases, prefix: flavor.tagPrefix) else { store(nil); return .upToDate }
 
         var manifest: InstallerManifest?
@@ -297,13 +370,13 @@ public struct UpdateChecker: Sendable {
            let m = await fetch(url, accept: "application/octet-stream") {
             manifest = try? JSONDecoder().decode(InstallerManifest.self, from: m)
         }
-        guard UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: tag, manifest: manifest), let page = trusted(release.page) else {
+        guard UpdateLogic.shouldOffer(app: app, tag: tag, manifest: manifest), let page = trusted(release.page) else {
             store(nil); return .upToDate
         }
         let name = flavor.assetName(version: tag.string)
         func link(_ n: String) -> URL? { release.assets.first { $0.name == n }.flatMap { trusted($0.url) } }
         let update = AvailableUpdate(version: tag.string, page: page, assetName: name, assetURL: link(name),
-                                     sumsURL: link(UpdateLogic.sumsName),
+                                     sumsURL: link(UpdateLogic.sumsName), sigURL: link(UpdateLogic.sigName),
                                      notes: manifest?.notes ?? (release.body.isEmpty ? nil : release.body),
                                      assets: release.assets.filter { trusted($0.url) != nil })
         store(update)
@@ -343,8 +416,10 @@ public enum UpdateGate {
     public static func canStart(busy: Bool, working: Bool) -> Bool { !busy && !working }
 }
 
-public enum UpdateState: Equatable {
+public enum UpdateState: Equatable, Sendable {
     case idle, working
     /// The update could not be done here, so the release page was opened in the browser.
     case openedPage
+    /// The release has no good signature or signed version: nothing was installed, and the page is offered.
+    case unsigned
 }

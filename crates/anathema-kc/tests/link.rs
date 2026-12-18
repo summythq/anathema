@@ -210,6 +210,7 @@ fn prelink_keys_and_codeless_and_strip_edit_plist() {
     c.strip = vec![("com.test.a".into(), "Drop".into())];
     c.drop_personality = vec![("com.test.a".into(), "Gone".into())];
     c.set_true = vec![("com.test.a".into(), "OSBundleRequired".into())];
+    c.personality_string = vec![("com.test.a".into(), "Keep".into(), "HIDDefaultBehavior".into(), "".into())];
     let out = link(&c).unwrap();
     let all = infos(&out.xkc);
     assert_eq!(all.len(), 3, "roots plus the kernel resource");
@@ -218,7 +219,8 @@ fn prelink_keys_and_codeless_and_strip_edit_plist() {
     for key in ["IOKitPersonalities", "IOKitPersonalities_x86_64"] {
         assert!(a.get(key).expect(key).get("Gone").is_none(), "{key}");
     }
-    assert!(a.get("IOKitPersonalities").unwrap().get("Keep").is_some());
+    let keep = a.get("IOKitPersonalities").unwrap().get("Keep").expect("Keep");
+    assert_eq!(keep.get("HIDDefaultBehavior").and_then(Value::as_str), Some(""));
     assert_eq!(a.get("OSBundleRequired").and_then(Value::as_bool), Some(true));
     assert_eq!(a.get("_PrelinkBundlePath").and_then(Value::as_str), Some("/System/Library/Extensions/A.kext"));
     assert_eq!(a.get("_PrelinkExecutableRelativePath").and_then(Value::as_str), Some("Contents/MacOS/A"));

@@ -1,14 +1,21 @@
 //! manifest.json: parsing, validation and the Ed25519 signature check. The Swift app implements
 //! the same rules, so keep this file and the format description in sync.
 
+use crate::revoked;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const MAX_FILES: usize = 32;
 pub const MAX_FILE_SIZE: u64 = 256 * 1024 * 1024;
 pub const MANIFEST_MAX: u64 = 1024 * 1024;
+/// The one file of an app update.
+pub const APP_TAR: &str = "Anathema.app.tar";
+pub const APP_TARGET: &str = "app:Anathema.app";
+/// Where a drivers update puts its files on the ESP. The installer links them from there.
+pub const DRIVERS_DIR: &str = "anathema/drivers";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
@@ -17,11 +24,24 @@ pub struct FileEntry {
     pub sha256: String,
     pub size: u64,
     pub component: String,
+    /// Drivers only: the hardware this driver is for (see `check_match`).
+    #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
+    pub matching: Option<Value>,
+}
+
+/// The macOS build a system update is made for.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MacOs {
+    pub version: String,
+    pub build: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub format: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub version: String,
     #[serde(default)]
     pub released: String,
@@ -29,6 +49,8 @@ pub struct Manifest {
     pub notes: String,
     #[serde(default)]
     pub min_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<MacOs>,
     pub files: Vec<FileEntry>,
 }
 
@@ -70,6 +92,71 @@ fn name_ok(s: &str, max: usize) -> bool {
         && !s.bytes().all(|c| c == b'.')
 }
 
+fn hex4(s: &str) -> bool {
+    s.len() == 4 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An object with these keys and no others, `required` of them present. A null counts as absent.
+fn object<'a>(v: &'a Value, allowed: &[&str], required: &[&str]) -> Option<&'a serde_json::Map<String, Value>> {
+    let o = v.as_object()?;
+    let known = o.keys().all(|k| allowed.contains(&k.as_str()));
+    (known && required.iter().all(|k| o.get(*k).is_some_and(|v| !v.is_null()))).then_some(o)
+}
+
+fn non_empty_list(v: &Value, each: impl Fn(&Value) -> bool) -> bool {
+    v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(each))
+}
+
+fn pci_rule(v: &Value) -> bool {
+    let Some(o) = object(v, &["vendor", "device", "subsystem"], &["vendor", "device"]) else { return false };
+    o.iter().all(|(k, v)| match (k.as_str(), v.as_str()) {
+        ("subsystem", Some(s)) => s.split_once(':').is_some_and(|(a, b)| hex4(a) && hex4(b)),
+        ("subsystem", None) => v.is_null(),
+        (_, s) => s.is_some_and(hex4),
+    })
+}
+
+fn usb_rule(v: &Value) -> bool {
+    object(v, &["vendor", "product"], &["vendor", "product"]).is_some_and(|o| o.values().all(|v| v.as_str().is_some_and(hex4)))
+}
+
+fn cpu_rule(v: &Value) -> bool {
+    let Some(o) = object(v, &["vendor", "features"], &[]) else { return false };
+    let feature = |f: &Value| {
+        f.as_str().is_some_and(|s| name_ok(s, 32) && !s.bytes().any(|c| c.is_ascii_uppercase()))
+    };
+    o.values().any(|v| !v.is_null())
+        && o.iter().all(|(k, v)| {
+            v.is_null() || if k == "vendor" { v.as_str().is_some_and(|s| name_ok(s, 32)) } else { non_empty_list(v, feature) }
+        })
+}
+
+/// {"pci":[..], "acpi":[..], "usb":[..], "cpu":{..}}: any rule within a kind matches, every kind present must match.
+pub fn check_match(m: &Value) -> bool {
+    let kinds = ["pci", "acpi", "usb", "cpu"];
+    let Some(o) = object(m, &kinds, &[]) else { return false };
+    o.values().any(|v| !v.is_null())
+        && o.iter().all(|(k, v)| {
+            v.is_null()
+                || match k.as_str() {
+                    "pci" => non_empty_list(v, pci_rule),
+                    "usb" => non_empty_list(v, usb_rule),
+                    "acpi" => non_empty_list(v, |a| a.as_str().is_some_and(|s| name_ok(s, 32))),
+                    _ => cpu_rule(v),
+                }
+        })
+}
+
+/// "27.3" and "26C62" (beta builds end in a letter).
+fn check_macos(m: &MacOs) -> bool {
+    let digits = |s: &str, max: usize| !s.is_empty() && s.len() <= max && s.bytes().all(|c| c.is_ascii_digit());
+    let parts: Vec<&str> = m.version.split('.').collect();
+    let version = parts.len() <= 3 && parts.iter().all(|p| digits(p, 4));
+    let b = m.build.strip_suffix(|c: char| c.is_ascii_lowercase()).unwrap_or(&m.build);
+    let build = b.find(|c: char| c.is_ascii_uppercase()).is_some_and(|i| digits(&b[..i], 3) && digits(&b[i + 1..], 5));
+    version && build
+}
+
 /// Returns the path on the ESP (without the `esp:` prefix) for an allowed target.
 pub fn esp_path(target: &str) -> Result<&str, String> {
     let bad = || format!("target {target:?} is not allowed");
@@ -78,12 +165,11 @@ pub fn esp_path(target: &str) -> Result<&str, String> {
         return Ok(path);
     }
     let name = path.strip_prefix("anathema/").ok_or_else(bad)?;
+    // FAT ignores case
+    let lower = name.to_ascii_lowercase();
     if !name_ok(name, 40)
-        || name == "update-pending"
-        || name == "update-rolled-back"
-        || name.ends_with(".prev")
-        || name.ends_with(".new")
-        || name.ends_with(".prev-absent")
+        || ["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt"].contains(&lower.as_str())
+        || [".prev", ".new", ".prev-absent"].iter().any(|end| lower.ends_with(end))
     {
         return Err(bad());
     }
@@ -117,20 +203,60 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
     if m.files.len() > MAX_FILES {
         return Err(format!("the update has more than {MAX_FILES} files"));
     }
+    let (app, drivers) = match m.kind.as_deref() {
+        None => (false, false),
+        Some("app") => (true, false),
+        Some("drivers") => (false, true),
+        Some(k) => return Err(format!("unknown update kind {k:?}")),
+    };
+    if let Some(mac) = &m.macos {
+        if m.kind.is_some() {
+            return Err("only a system update names a macOS build".into());
+        }
+        if !check_macos(mac) {
+            return Err(format!("bad macOS version or build {:?} {:?}", mac.version, mac.build));
+        }
+    }
+    if app && m.files.len() != 1 {
+        return Err("an app update has exactly one file".into());
+    }
     let mut names = Vec::new();
     let mut targets = Vec::new();
     for f in &m.files {
-        if !name_ok(&f.name, 64) || f.name == "manifest.json" || f.name == "manifest.json.sig" {
+        let reserved = ["manifest.json", "manifest.json.sig", revoked::LIST, revoked::SIGNATURE];
+        if !name_ok(&f.name, 64) || reserved.iter().any(|r| f.name.eq_ignore_ascii_case(r)) {
             return Err(format!("bad file name {:?}", f.name));
         }
-        let path = esp_path(&f.target)?;
+        if !drivers && f.matching.is_some() {
+            return Err(format!("{}: only drivers say which hardware they are for", f.name));
+        }
+        let driver_path;
+        let path = if drivers {
+            if !f.name.strip_suffix(".kext.tar").is_some_and(|s| !s.is_empty() && !s.starts_with('.')) {
+                return Err(format!("bad driver name {:?}", f.name));
+            }
+            driver_path = format!("{DRIVERS_DIR}/{}", f.name);
+            if f.target.strip_prefix("esp:") != Some(driver_path.as_str()) || f.component != "kexts" {
+                return Err(format!("a driver is a kext for esp:{driver_path}"));
+            }
+            if !f.matching.as_ref().is_some_and(check_match) {
+                return Err(format!("bad or missing match for {}", f.name));
+            }
+            &driver_path
+        } else if !app {
+            esp_path(&f.target)?
+        } else if f.name == APP_TAR && f.target == APP_TARGET && f.component == "app" {
+            APP_TARGET
+        } else {
+            return Err(format!("an app update is {APP_TAR} for {APP_TARGET}"));
+        };
         if f.size > MAX_FILE_SIZE {
             return Err(format!("{} is larger than 256 MiB", f.name));
         }
         if f.sha256.len() != 64 || !f.sha256.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(format!("bad sha256 for {}", f.name));
         }
-        if !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
+        if !app && !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
             return Err(format!("bad component {:?}", f.component));
         }
         // FAT is case-insensitive, so compare lowercase
@@ -157,4 +283,17 @@ pub fn at_least(have: &str, need: &str) -> Result<bool, String> {
     let h = parse_version(have).ok_or_else(|| format!("the installed version {have:?} is not readable"))?;
     let n = parse_version(need).ok_or_else(|| format!("bad version {need:?}"))?;
     Ok(h >= n)
+}
+
+/// Newer than what is installed, and what is installed is new enough for it.
+pub fn check_applies(m: &Manifest, installed: &str) -> Result<(), String> {
+    if !is_newer(&m.version, installed)? {
+        return Err(format!("Version {} is not newer than the installed {installed}.", m.version));
+    }
+    if let Some(min) = &m.min_from {
+        if !at_least(installed, min)? {
+            return Err(format!("Version {} needs {min} or newer installed first.", m.version));
+        }
+    }
+    Ok(())
 }

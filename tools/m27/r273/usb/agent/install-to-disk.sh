@@ -4,6 +4,7 @@
 #   usage: install-to-disk.sh [--dry-run] diskN|diskNsM
 #   diskN:   whole-disk mode, erases the entire disk (GPT + new ESP + APFS).
 #   diskNsM: partition mode, erases only that partition and uses the EFI partition right before it as the ESP;
+#            that ESP is overwritten, so it is read first and refused if it holds other boot loaders;
 #            the rest of the disk (including the stick and its ESP) is left alone.
 # Every step logs "m27inst: ..." to stdout and appends to $M27_LOG (default /var/log/m27-install.log).
 # --dry-run: validation (read-only diskutil queries) still runs; everything that would change a disk
@@ -12,8 +13,12 @@
 
 # ---- SAFETY GATE: real x86_64 (not Apple Silicon, not Rosetta), macOS 27.3 build 26C62, installer-mode marker, root volume M27
 gate_fail() { echo "m27inst: FAIL safety gate: $1 (this only runs from the anathema 27.3 usb stick)"; exit 3; }
-[ "$(/usr/bin/uname -m)" = x86_64 ] || gate_fail "not x86_64"
-[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 0 ] || gate_fail "Apple Silicon"
+# ask the CPU itself: anathema's userland may call itself arm64. A real Apple chip has no x86 vendor string.
+case $(/usr/sbin/sysctl -n machdep.cpu.vendor 2>/dev/null) in
+  GenuineIntel|AuthenticAMD) ;;
+  "") case $(/usr/sbin/sysctl -n machdep.cpu.brand_string 2>/dev/null) in *Intel*|*AMD*) ;; *) gate_fail "not an Intel or AMD processor" ;; esac ;;
+  *) gate_fail "not an Intel or AMD processor" ;;
+esac
 [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0 ] || gate_fail "Rosetta"
 [ "$(/usr/bin/sw_vers -buildVersion 2>/dev/null)" = 26C62 ] || gate_fail "not build 26C62"
 case $(/usr/bin/sw_vers -productVersion 2>/dev/null) in 27.3|27.3.*) ;; *) gate_fail "not macOS 27.3" ;; esac
@@ -69,6 +74,34 @@ run() {
 pget() { /usr/sbin/diskutil info -plist "$2" 2>/dev/null | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
 # lget <plist key path> <diskutil list arg>
 lget() { /usr/sbin/diskutil list -plist "$2" 2>/dev/null | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
+
+# esp_foreign <raw ESP image>: prints the folders of other boot loaders found in it, nothing when there are none.
+# It matches FAT directory entries (the 8.3 name padded to 11 bytes, then an attribute byte with the directory bit), so
+# the same words inside a file don't count; long names show up as their short form (Microsoft is MICROS~1).
+# Returns non-zero when the image could not be checked.
+esp_foreign() {
+  [ -r "$1" ] && [ -s "$1" ] || return 2
+  _pat=
+  for _n in 'MICROS~1' MICROSOF UBUNTU DEBIAN FEDORA CENTOS REDHAT ROCKY 'ALMALI~1' ARCH OPENSUSE MANJARO 'ENDEAV~1' \
+            GARUDA GENTOO NIXOS KALI ZORIN LINUX 'LINUXM~1' 'POP_OS~1' SYSTEMD GRUB REFIND LIMINE OC CLOVER APPLE; do
+    _pat="$_pat|$(printf '%-11s' "$_n")"
+  done
+  # NULs become newlines so that grep never has to hold a long run of empty space as one line
+  _hits=$(LC_ALL=C /usr/bin/tr '\000' '\n' <"$1" |
+    LC_ALL=C /usr/bin/grep -a -o -E "(${_pat#|})[$(printf '\020\021\022\023\024\025\026\027')]")
+  case $? in 0|1) ;; *) return 2 ;; esac
+  printf '%s' "$_hits" | LC_ALL=C /usr/bin/cut -c1-11 | LC_ALL=C /usr/bin/sort -u | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' '
+  # EFI/BOOT/BOOTX64.EFI is all that many systems install. It is ours only if our loader is on the volume (the
+  # marker is a string it prints). Attribute after the name: any file bit set, or none (a NUL, so end of line here).
+  _file="BOOTX64 EFI([$(printf '\001\002\003\004\005\006\007\040\041\042\043\044\045\046\047')]|$)"
+  LC_ALL=C /usr/bin/tr '\000' '\n' <"$1" | LC_ALL=C /usr/bin/grep -a -q -E "$_file"
+  case $? in
+    0) LC_ALL=C /usr/bin/grep -a -q -F 'anathema-xboot: ' "$1"
+       case $? in 0) ;; 1) printf 'EFI/BOOT/BOOTX64.EFI ' ;; *) return 2 ;; esac ;;
+    1) ;;
+    *) return 2 ;;
+  esac
+}
 
 # whole physical disk(s) backing the running root: APFS physical stores of / (the stick), else ParentWholeDisk
 root_disks() {
@@ -159,8 +192,24 @@ if [ "$MODE" = partition ]; then
     [ -n "$PREV_SZ" ] && [ "$PREV_SZ" -ge "$STICK_SZ" ] || fail "ESP $PREV ($PREV_SZ bytes) is smaller than the stick ESP ($STICK_SZ bytes)"
   elif [ "$DRY" = 0 ]; then fail "cannot read the stick ESP size"; fi
   ESP_PART=$PREV
+  # that ESP gets overwritten with ours: before anything destructive, read it raw (never mounted) and refuse if another
+  # system starts from it, or if it cannot be read
+  if [ "$DRY" = 1 ]; then
+    echo "m27inst: + dd if=/dev/r$ESP_PART of=<tmp image> bs=1m, then refuse if it holds other boot loaders"
+  else
+    [ -n "$PREV_SZ" ] || fail "cannot read the size of the startup partition $ESP_PART; nothing was erased"
+    IMG=$(/usr/bin/mktemp /private/var/tmp/m27esp.XXXXXX) || fail "mktemp"
+    /usr/sbin/diskutil unmount force "/dev/$ESP_PART" >/dev/null 2>&1
+    /bin/dd if="/dev/r$ESP_PART" of="$IMG" bs=1m 2>/dev/null && [ "$(/usr/bin/stat -f %z "$IMG")" = "$PREV_SZ" ] \
+      || { /bin/rm -f "$IMG"; fail "cannot read the startup partition $ESP_PART, so it is not safe to overwrite; nothing was erased"; }
+    OTHER=$(esp_foreign "$IMG") || { /bin/rm -f "$IMG"; fail "cannot check the startup partition $ESP_PART; nothing was erased"; }
+    /bin/rm -f "$IMG"
+    [ -z "$OTHER" ] \
+      || fail "the startup partition $ESP_PART holds other boot loaders (${OTHER% }) and installing here would overwrite it; nothing was erased"
+    log "startup partition $ESP_PART holds no other boot loader"
+  fi
   MODEL=$(pget MediaName "$TARGET")
-  log "mode: PARTITION. erasing only $TARGET ($SIZE bytes) on $PARENT; ESP will be $ESP_PART; the rest of $PARENT is kept"
+  log "mode: PARTITION. erasing only $TARGET ($SIZE bytes) on $PARENT; ESP $ESP_PART is overwritten too; the rest of $PARENT is kept"
   log "target ok: $TARGET; running root is on: $ROOTS"
 else
   log "mode: WHOLE DISK. erasing all of $TARGET"
@@ -168,6 +217,7 @@ fi
 
 # ---------------------------------------------------------------- b. erase + APFS
 START=$(/bin/date +%s)
+log "erasing now"   # the app reads this: a failure before this line changed nothing
 if [ "$MODE" = partition ]; then
   echo "m27inst: + diskutil unmount force /dev/$TARGET (errors ignored)"
   [ "$DRY" = 1 ] || /usr/sbin/diskutil unmount force "/dev/$TARGET" >/dev/null 2>&1

@@ -16,6 +16,9 @@ struct LaunchOptions {
     }
 }
 
+// Before anything else: the updater runs this as root, with no screen.
+if CommandLine.arguments.contains("--self-check") { exit(SelfCheck.run() ? 0 : 1) }
+
 let options = LaunchOptions(CommandLine.arguments)
 
 // CoreText through the shared UI library: the brand fonts ship inside the app and SwiftUI cannot register font files.

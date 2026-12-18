@@ -394,6 +394,9 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
   --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
+  --personality-string com.apple.driver.AppleVirtIO:AppleVirtIOInputKeyboard:HIDDefaultBehavior= \
+  --personality-string com.apple.driver.AppleVirtIO:AppleVirtIOInputMouse:HIDDefaultBehavior= \
+  --personality-string com.apple.driver.AppleVirtIO:AppleVirtIOInputTrackpad:HIDDefaultBehavior= \
   --undefer com.apple.driver.usb.IOUSBHostHIDDevice --undefer com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot \
   --undefer com.apple.iokit.IOHIDEventDriver --undefer com.apple.iokit.IOHIDEventDriverSafeBoot \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \

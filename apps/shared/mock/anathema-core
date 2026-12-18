@@ -56,7 +56,7 @@ def check():
         ("secure-boot", "Secure Boot off", "supported", ""),
         ("usb", "Intel xHCI [8086:8c31]", "partial", "xHCI works; at most 15 ports"),
         ("network", "Intel I217-LM [8086:153a]", "unsupported", "no driver for this Ethernet controller yet"),
-        ("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "framebuffer only, the desktop is drawn in software"),
+        ("gpu", "Intel HD Graphics 4600 [8086:0412]", "partial", "Works, but graphics will be slow."),
         ("storage", "Intel SATA RAID [8086:2822]", "supported", "Intel RAID mode, driven as AHCI"),
         ("audio", "Intel HD Audio [8086:8c20]", "unsupported", "no HD Audio codec driver yet: no sound"),
     ]
@@ -107,7 +107,7 @@ def fetch(opts):
         step("checksum", "Checking the download")
         with open(package, "w") as f:
             f.write("mock\n")
-    emit("fetched", path=package, build="26C5056a")
+    emit("fetched", path=package, build="26C62")
 
 
 def build(opts):

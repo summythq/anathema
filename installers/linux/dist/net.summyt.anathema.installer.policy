@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<!-- Install to /usr/share/polkit-1/actions/. pkexec shows `message` instead of the raw command line when the program it
+     runs is exactly the path below, so a package puts the writer there (the tarball and AppImage fall back to the
+     generic prompt). Only the write is elevated: the app itself never runs as root. -->
+<policyconfig>
+  <vendor>Anathema</vendor>
+  <vendor_url>https://github.com/summythq/anathema</vendor_url>
+  <action id="net.summyt.anathema.installer.write">
+    <description>Write the Anathema installer to a USB drive</description>
+    <message>Anathema needs permission to write the installer to a USB drive</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/anathema/anathema-core</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>
