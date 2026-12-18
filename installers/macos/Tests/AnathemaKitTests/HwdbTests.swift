@@ -98,7 +98,7 @@ final class HwdbTests: XCTestCase {
         XCTAssertEqual(Verdict(CheckStatus.partial), .partly)
         XCTAssertEqual(Verdict(HwVerdict.untested), .untested)
         XCTAssertEqual(Verdict(CheckStatus.unsupported), .notYet)
-        XCTAssertEqual([Verdict.works, .partly, .untested, .notYet, .unknown].map(\.label), ["works", "partly", "untested", "not yet", "unknown"])
+        XCTAssertEqual([Verdict.works, .partly, .untested, .notYet, .unknown].map(\.label), ["Works", "Partly", "Untested", "Not yet", "Untested"])
     }
 
     func testIdExtractionShapes() {

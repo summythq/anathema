@@ -1,0 +1,30 @@
+[package]
+name = "anathema-installer-linux"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Anathema installer for Linux: GTK4, runs anathema-core and links anathema-hwdb as a library"
+
+# not part of the root workspace: it needs the GTK4 development packages, which plain `cargo test --workspace` must not
+[workspace]
+
+[[bin]]
+name = "anathema-installer"
+path = "src/main.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
+anathema-media = { path = "../../crates/anathema-media" }
+anathema-hwdb = { git = "https://github.com/summythq/anathema-hwdb", branch = "agent/hwdb-rust" }
+pangocairo = "0.20"
+async-channel = "2"
+serde_json = "1"
+sha2 = "0.10"
+libc = "0.2"
+base64 = "0.22"
+ed25519-dalek = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true

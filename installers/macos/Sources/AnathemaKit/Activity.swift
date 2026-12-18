@@ -13,7 +13,10 @@ public struct Activity: Equatable, Sendable {
     public var logs: [String] = []
     public var warnings: [String] = []
 
-    public init() {}
+    /// Set for the build, where `write` and `verify` are about the image file.
+    public var imageOnly = false
+
+    public init(imageOnly: Bool = false) { self.imageOnly = imageOnly }
 
     public static func == (a: Activity, b: Activity) -> Bool {
         a.steps == b.steps && a.logs == b.logs && a.warnings == b.warnings
@@ -26,7 +29,7 @@ public struct Activity: Equatable, Sendable {
         switch event {
         case .step(let id, let title):
             for i in steps.indices { steps[i].done = true }
-            steps.append(StepInfo(id: id, title: StepNames.title(id: id, core: title), done: false))
+            steps.append(StepInfo(id: id, title: StepNames.title(id: id, core: title, imageOnly: imageOnly), done: false))
             progress = nil
         case .progress(let done, let total, let unit):
             progress = (done, total, unit)

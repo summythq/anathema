@@ -1,0 +1,379 @@
+name: Installer release
+
+# A pushed installer-vX.Y.Z tag (or a manual run) builds the installer apps and puts them, with SHA256SUMS and
+# installer-manifest.json, into a DRAFT release. Nothing is published here. Signing happens afterwards on the machine
+# that holds the key: tools/release/sign-sums.sh installer-vX.Y.Z
+#
+# A platform whose source is not in the tree is skipped with a notice. The core bundle (core, m27aot, runtime objects,
+# loader, kexts) is built from source when crates/anathema-core is in the tree; until then it is the pinned one in the
+# draft release core-beta1.
+on:
+  push:
+    tags: ["installer-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version, X.Y.Z"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST: "1.99.1"
+  # these run on other PCs: never FMA3
+  M27AOT_X86_FMA: "0"
+  BUNDLE: anathema-beta1-linux-x86_64.tar.gz
+  # the bundle in the draft release core-beta1, used until the core is built from source
+  PINNED_SHA256: 191005f844f1f3b00fc143cc222bcacf6aa97dbcca493eb857e4c1315b66ab56
+
+jobs:
+  plan:
+    name: What to build
+    # the repository check keeps tags mirrored to anathema-dev from releasing there
+    if: github.repository == 'summythq/anathema'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      macos: ${{ steps.plan.outputs.macos }}
+      linux: ${{ steps.plan.outputs.linux }}
+      windows: ${{ steps.plan.outputs.windows }}
+      core_source: ${{ steps.plan.outputs.core_source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then tag=$GITHUB_REF_NAME; else tag=installer-v$INPUT; fi
+          # a suffix (installer-v0.0.0-test) is for trials: the installers ignore such tags
+          [[ $tag =~ ^installer-v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::bad tag $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          core=false
+          [ -f crates/anathema-core/Cargo.toml ] && [ -f tools/m27/rt-manifest.sh ] && core=true
+          echo "core_source=$core" >> "$GITHUB_OUTPUT"
+          have() { # platform, needs-core-source, file
+            if [ ! -f "$3" ]; then
+              echo "::notice title=$1 installer skipped::$3 is not in this tree yet"
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            elif [ "$2" = yes ] && [ "$core" = false ]; then
+              echo "::notice title=$1 installer skipped::crates/anathema-core is not in this tree yet"
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          have macos yes installers/macos/make-app.sh
+          have linux yes installers/linux/package.sh
+          have windows no installers/windows/build.ps1
+
+  # the parts of the core bundle that need the macOS SDK
+  core-macos:
+    name: Core bundle (runtime, kexts, loader)
+    needs: plan
+    if: needs.plan.outputs.core_source == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST }}
+          targets: x86_64-unknown-uefi
+      - name: Runtime objects, kexts and loader
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/assets"; mkdir -p "$out"
+          tools/m27/rt-manifest.sh "$out/rt"
+          cp tools/m27/aot/rt/aot.h "$out/rt/"
+          for k in AnathemaAccel AnathemaACPIPlatform AnathemaAMFI AnathemaUSBMap AnathemaHDA AnathemaFB AnathemaEM AnathemaIGC AnathemaRE; do
+            [ -d "tools/m27/kext/$k" ] || { echo "::notice::no $k in this tree"; continue; }
+            cp -R "tools/m27/kext/$k" "$RUNNER_TEMP/$k"
+            (cd "$RUNNER_TEMP/$k" && bash ./build.sh)
+            cp -R "$RUNNER_TEMP/$k/$k.kext" "$out/"
+          done
+          cargo build --locked --release -p anathema-xboot --target x86_64-unknown-uefi
+          cp target/x86_64-unknown-uefi/release/anathema-xboot.efi "$out/BOOTX64.EFI"
+          # the disk installer every stick carries
+          bash tools/m27/r273/usb/app/build.sh "$out"
+          tar -C "$out" -cf "$RUNNER_TEMP/mac-assets.tar" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-assets
+          path: ${{ runner.temp }}/mac-assets.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # the companion app every install carries; it needs Xcode 27
+  companion:
+    name: Core bundle (companion app)
+    needs: plan
+    if: needs.plan.outputs.core_source == 'true'
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST }}
+          targets: aarch64-apple-darwin
+      - name: Anathema.app and its update helper
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target aarch64-apple-darwin -p anathema-update
+          OUT="$RUNNER_TEMP/companion" HELPER_BIN="$PWD/target/aarch64-apple-darwin/release/anathema-update-helper" \
+            apps/companion/make-app.sh
+          tar -C "$RUNNER_TEMP/companion" -cf "$RUNNER_TEMP/companion.tar" Anathema.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: companion-app
+          path: ${{ runner.temp }}/companion.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # the bundle every installer is made from: built here, or the pinned one
+  core:
+    name: Core bundle
+    needs: [plan, core-macos, companion]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.core-macos.result != 'failure' &&
+      needs.companion.result != 'failure' &&
+      (needs.plan.outputs.linux == 'true' || needs.plan.outputs.windows == 'true' || needs.plan.outputs.macos == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      # a draft release can only be read with write access; no step below writes
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned bundle
+        if: needs.plan.outputs.core_source != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir bundle
+          gh release download core-beta1 --repo "$GITHUB_REPOSITORY" --pattern "$BUNDLE" --dir bundle
+          echo "$PINNED_SHA256  bundle/$BUNDLE" | sha256sum -c
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: needs.plan.outputs.core_source == 'true'
+        with:
+          toolchain: ${{ env.RUST }}
+          targets: x86_64-unknown-linux-musl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.core_source == 'true'
+        with:
+          name: mac-assets
+          path: in
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.core_source == 'true'
+        with:
+          name: companion-app
+          path: in
+      - name: Build and pack the bundle
+        if: needs.plan.outputs.core_source == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          t=x86_64-unknown-linux-musl
+          CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release -p anathema-core --target $t
+          CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --manifest-path tools/m27/aot/Cargo.toml --target $t
+          s=stage/anathema-beta1
+          mkdir -p $s/assets $s/LICENSES bundle
+          tar -xf in/mac-assets.tar -C $s/assets
+          tar -xf in/companion.tar -C $s/assets
+          install -m755 target/$t/release/anathema-core $s/
+          install -m755 tools/m27/aot/target/$t/release/m27aot $s/assets/
+          $s/anathema-core licenses > $s/LICENSES/THIRD_PARTY.txt
+          printf 'Anathema core bundle, built by CI from commit\n  %s\n' "$GITHUB_SHA" > $s/BUILD-INFO.txt
+          tar --owner=0 --group=0 -C stage -czf "bundle/$BUNDLE" anathema-beta1
+      - name: Refuse a bundle without the third party notices or the two apps
+        run: |
+          set -euo pipefail
+          list=$(tar -tzf "bundle/$BUNDLE" | sed 's|^\./||')
+          for f in M27Installer.app/Contents/MacOS/M27Installer Anathema.app/Contents/MacOS/Anathema \
+            Anathema.app/Contents/MacOS/anathema-update-helper; do
+            grep -qxF "anathema-beta1/assets/$f" <<< "$list" || { echo "::error::the core bundle is missing assets/$f"; exit 1; }
+          done
+          n=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/LICENSES/THIRD_PARTY.txt | wc -c) || n=0
+          [ "$n" -gt 1000 ] || { echo "::error::the core bundle has no LICENSES/THIRD_PARTY.txt"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-bundle
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    name: macOS installer (universal)
+    needs: [plan, core]
+    if: ${{ !cancelled() && needs.core.result == 'success' && needs.plan.outputs.macos == 'true' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-bundle
+          path: bundle
+      - name: Core and m27aot for both Macs, then the app
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir unpack out && tar -xzf "bundle/$BUNDLE" -C unpack
+          assets=$PWD/unpack/anathema-beta1/assets
+          commit=$(grep -oE -m1 '[0-9a-f]{40}' unpack/anathema-beta1/BUILD-INFO.txt)
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --locked --release -p anathema-core --target $t
+            cargo build --locked --release --manifest-path tools/m27/aot/Cargo.toml --target $t
+          done
+          lipo -create tools/m27/aot/target/{aarch64,x86_64}-apple-darwin/release/m27aot -output "$assets/m27aot"
+          echo "$commit" > "$assets/VERSION"
+          echo "$commit" > target/aarch64-apple-darwin/release/anathema-core.version
+          installers/macos/bundle-core.sh --core "$PWD/target/aarch64-apple-darwin/release/anathema-core" \
+            --core "$PWD/target/x86_64-apple-darwin/release/anathema-core" --assets "$assets" --stage "$PWD/stage"
+          STAGE="$PWD/stage" OUT="$PWD/app" VERSION="$VERSION" installers/macos/make-app.sh
+          ditto -c -k --keepParent app/Anathema.app "out/Anathema-macos-$VERSION.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-macos
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    name: Linux installer
+    needs: [plan, core]
+    if: ${{ !cancelled() && needs.core.result == 'success' && needs.plan.outputs.linux == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-bundle
+          path: bundle
+      - name: Build and package
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y libgtk-4-dev pkg-config
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" installers/linux/Cargo.toml
+          # this installer pins the bundle of this run
+          sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
+          sed -i -E "s/^sha=[0-9a-f]{64}$/sha=$sum/" installers/linux/package.sh
+          grep -q "^sha=$sum$" installers/linux/package.sh || { echo "::error::no pin to set in package.sh"; exit 1; }
+          bash installers/linux/package.sh --bundle "bundle/$BUNDLE"
+          mkdir out && cp "installers/linux/target/package/Anathema-linux-$VERSION.tar.gz" out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-linux
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Windows installer
+    needs: [plan, core]
+    if: ${{ !cancelled() && needs.core.result == 'success' && needs.plan.outputs.windows == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST }}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-bundle
+          path: bundle
+      - name: Build and package
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "s|<Version>[^<]*</Version>|<Version>$VERSION</Version>|" installers/windows/App/Anathema.csproj
+          sum=$(sha256sum "bundle/$BUNDLE" | cut -d' ' -f1)
+          aoth=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/assets/rt/aot.h | sha256sum | cut -d' ' -f1)
+          rs=installers/windows/Bridge/src/wsl.rs
+          sed -i -E "s/^(const SHA: &str = \")[0-9a-f]{64}/\1$sum/; s/^(const AOT_H: &str = \")[0-9a-f]{64}/\1$aoth/" $rs
+          grep -q "\"$sum\"" $rs && grep -q "\"$aoth\"" $rs || { echo "::error::no pins to set in wsl.rs"; exit 1; }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File installers/windows/build.ps1 -Bundle "$(cygpath -w "bundle/$BUNDLE")"
+          mkdir out
+          7z a -tzip "out/Anathema-windows-$VERSION.zip" ./installers/windows/dist/Anathema.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-windows
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    name: Draft release
+    needs: [plan, core, macos, linux, windows]
+    # a skipped platform is fine, a failed one is not
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.core.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-bundle
+          path: bundle
+      - name: Checksums, manifest and the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          commit=$(tar -xzOf "bundle/$BUNDLE" anathema-beta1/BUILD-INFO.txt | grep -oE -m1 '[0-9a-f]{40}')
+          cd release
+          ls Anathema-* > /dev/null || { echo "::error::no platform was built"; exit 1; }
+          sha256sum -- Anathema-* > ../SHA256SUMS
+          python3 -I - "$VERSION" "$commit" ../SHA256SUMS > installer-manifest.json <<'PY'
+          import json, sys
+          version, commit, sums = sys.argv[1:]
+          files = {name: hexsum for hexsum, name in (line.split() for line in open(sums))}
+          print(json.dumps({"installer": version, "core": commit, "assets": commit, "notes": "", "sha256": files}))
+          PY
+          sha256sum -- installer-manifest.json >> ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists"; exit 1
+          fi
+          where=(--verify-tag); [ "$GITHUB_EVENT_NAME" = push ] || where=(--target "$GITHUB_SHA")
+          gh release create "$TAG" ./* --repo "$GITHUB_REPOSITORY" --draft "${where[@]}" --title "$TAG" \
+            --notes "Draft. Sign with tools/release/sign-sums.sh $TAG before publishing. Built: $(ls Anathema-* | tr '\n' ' ')"

@@ -1,7 +1,9 @@
 import Foundation
 
 /// write-stick on macOS: osascript "do shell script ... with administrator privileges".
-/// osascript only returns output at the end, so the core writes to files in a private folder and we follow them.
+/// osascript only returns output at the end, so the core writes to files and we follow them. Root must not redirect
+/// into a folder the user controls (a link planted there would be written through), so the root shell makes its own
+/// fresh folder under /var/run, which only root can write, and removes it afterwards.
 public enum Elevation {
     /// POSIX single quotes: safe for any text.
     public static func shellQuote(_ s: String) -> String {
@@ -24,15 +26,22 @@ public enum Elevation {
         return out + "\""
     }
 
-    public static func shellCommand(core: String, arguments: [String], eventsFile: String,
-                                    stderrFile: String, exitFile: String) -> String {
+    /// Fails before running anything when `outputDirectory` is already there. The folder is left for `cleanupDelay`
+    /// seconds after the core ends so the app can read the last lines: the user cannot delete it.
+    public static func shellCommand(core: String, arguments: [String], outputDirectory: String, cleanupDelay: Int = 60) -> String {
         let run = ([core] + arguments).map(shellQuote).joined(separator: " ")
-        return "umask 022; \(run) > \(shellQuote(eventsFile)) 2> \(shellQuote(stderrFile)); echo $? > \(shellQuote(exitFile))"
+        let dir = shellQuote(outputDirectory)
+        let events = shellQuote(outputDirectory + "/events.jsonl"), stderr = shellQuote(outputDirectory + "/stderr.txt")
+        let exit = shellQuote(outputDirectory + "/exit")
+        return "umask 022; /bin/mkdir -m 755 \(dir) || exit 1; \(run) > \(events) 2> \(stderr); echo $? > \(exit); "
+            + "(/bin/sleep \(cleanupDelay); /bin/rm -rf \(dir)) < /dev/null > /dev/null 2>&1 &"
     }
 
     /// `administrator: false` exists so the tests can run the whole quoting chain without a prompt.
     public static func osascriptArguments(shellCommand: String, administrator: Bool = true) -> [String] {
-        let script = "do shell script " + appleScriptLiteral(shellCommand) + (administrator ? " with administrator privileges" : "")
+        // `with prompt` is the sentence macOS shows in its own password dialog. The dialog itself is the system's.
+        let script = "do shell script " + appleScriptLiteral(shellCommand)
+            + (administrator ? " with prompt " + appleScriptLiteral(Texts.authorizationPrompt) + " with administrator privileges" : "")
         return ["-e", script]
     }
 }
@@ -44,27 +53,18 @@ enum ElevatedRunner {
                 run(core: core, arguments: arguments, continuation: continuation)
             }.start()
         }
-        // The elevated process is not ours to kill, and half a stick is useless.
+        // The elevated process is not ours to kill, and half a written drive is useless.
         return CoreRun(outputs: stream, canCancel: false) {}
     }
 
     private static func run(core: String, arguments: [String], continuation: AsyncStream<CoreOutput>.Continuation) {
-        var template = Array((NSTemporaryDirectory() + "anathema-XXXXXX").utf8CString)
-        guard mkdtemp(&template) != nil else {
-            continuation.yield(.exited(ExitInfo(code: 1, stderrTail: "could not make a private temporary folder")))
-            continuation.finish()
-            return
-        }
-        let dir = String(cString: template)
-        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let dir = "/var/run/anathema-\(UUID().uuidString)"
         let events = dir + "/events.jsonl", stderrFile = dir + "/stderr.txt", exitFile = dir + "/exit"
-        // Made by us so the user can read it while root appends to it.
-        FileManager.default.createFile(atPath: events, contents: nil, attributes: [.posixPermissions: 0o600])
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = Elevation.osascriptArguments(shellCommand:
-            Elevation.shellCommand(core: core, arguments: arguments, eventsFile: events, stderrFile: stderrFile, exitFile: exitFile))
+            Elevation.shellCommand(core: core, arguments: arguments, outputDirectory: dir))
         let errPipe = Pipe()
         proc.standardError = errPipe
         proc.standardOutput = FileHandle.nullDevice

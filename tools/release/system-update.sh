@@ -2,8 +2,11 @@
 # Builds the assets of a system update release (tag system-vX.Y.Z): manifest.json, its Ed25519
 # signature manifest.json.sig and a copy of every file. Upload everything in <out-dir> to the release.
 #
-#   system-update.sh [--notes FILE] [--min-from V] <version> <out-dir> <key.pem> <file>=<target>[:component] ...
+#   system-update.sh [--notes FILE] [--min-from V] [--macos-version V --macos-build B]
+#                    <version> <out-dir> <key.pem> <file>=<target>[:component] ...
 #
+# --macos-version and --macos-build (together, for example 27.3 and 26C62) say which macOS build the files are for.
+# Machines on another build are not given them as an ordinary update.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
 # loader|kernel|kexts|boot-args|other (default other). The key is an Ed25519 private key in PEM.
 set -euo pipefail
@@ -12,16 +15,20 @@ die() { echo "system-update.sh: $*" >&2; exit 1; }
 
 notes_file=""
 min_from=""
+macos_version=""
+macos_build=""
 args=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --notes) [ $# -ge 2 ] || die "--notes needs a file"; notes_file=$2; shift 2 ;;
         --min-from) [ $# -ge 2 ] || die "--min-from needs a version"; min_from=$2; shift 2 ;;
+        --macos-version) [ $# -ge 2 ] || die "--macos-version needs a version"; macos_version=$2; shift 2 ;;
+        --macos-build) [ $# -ge 2 ] || die "--macos-build needs a build"; macos_build=$2; shift 2 ;;
         --*) die "unknown option $1" ;;
         *) args+=("$1"); shift ;;
     esac
 done
-[ ${#args[@]} -ge 4 ] || die "usage: system-update.sh [--notes FILE] [--min-from V] <version> <out-dir> <key.pem> <file>=<target>[:component] ..."
+[ ${#args[@]} -ge 4 ] || die "usage: system-update.sh [--notes FILE] [--min-from V] [--macos-version V --macos-build B] <version> <out-dir> <key.pem> <file>=<target>[:component] ..."
 version=${args[0]}
 out=${args[1]}
 key=${args[2]}
@@ -29,6 +36,10 @@ specs=("${args[@]:3}")
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like 1.2.3"
 [ -z "$min_from" ] || [[ $min_from =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--min-from must look like 1.2.3"
+if [ -n "$macos_version$macos_build" ]; then
+    [[ $macos_version =~ ^[0-9]{1,4}(\.[0-9]{1,4}){0,2}$ ]] || die "--macos-version must look like 27.3, and goes with --macos-build"
+    [[ $macos_build =~ ^[0-9]{1,3}[A-Z][0-9]{1,5}[a-z]?$ ]] || die "--macos-build must look like 26C62, and goes with --macos-version"
+fi
 [ -f "$key" ] || die "no key file $key"
 [ -z "$notes_file" ] || [ -f "$notes_file" ] || die "no notes file $notes_file"
 [ ${#specs[@]} -le 32 ] || die "at most 32 files"
@@ -71,9 +82,9 @@ for spec in "${specs[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rest" "$(sha "$path")" "$(wc -c < "$path" | tr -d ' ')" "$component" >> "$rows"
 done
 
-python3 -I - "$version" "$min_from" "$notes_file" "$rows" "$out/manifest.json" <<'PY'
+python3 -I - "$version" "$min_from" "$notes_file" "$rows" "$out/manifest.json" "$macos_version" "$macos_build" <<'PY'
 import json, sys, datetime
-version, min_from, notes_file, rows, dest = sys.argv[1:]
+version, min_from, notes_file, rows, dest, macos_version, macos_build = sys.argv[1:]
 notes = open(notes_file, encoding="utf-8").read().strip() if notes_file else ""
 files = []
 for line in open(rows, encoding="utf-8"):
@@ -84,6 +95,8 @@ m = {"format": 1, "version": version,
      "notes": notes}
 if min_from:
     m["min_from"] = min_from
+if macos_build:
+    m["macos"] = {"version": macos_version, "build": macos_build}
 m["files"] = files
 with open(dest, "w", encoding="utf-8") as f:
     json.dump(m, f, ensure_ascii=False, separators=(",", ":"))

@@ -25,6 +25,25 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(adv, ["disk1", "disk4", "disk5"])
     }
 
+    func testRecheckTellsIdenticalDrivesApart() {
+        var sel = disk()
+        sel.partitions = [.init(id: "disk4s1", size: 100), .init(id: "disk4s2", size: 200)]
+        sel.volumes = ["/Volumes/PHOTOS", "/Volumes/MUSIC"]
+        func verdict(_ change: (inout Disk) -> Void) -> Safety.Recheck {
+            var now = sel
+            change(&now)
+            return Safety.recheck(selected: sel, current: [now])
+        }
+        XCTAssertEqual(verdict { _ in }, .ok)
+        XCTAssertEqual(verdict { $0.partitions.reverse(); $0.volumes.reverse() }, .ok)
+        XCTAssertEqual(verdict { $0.partitions[0].size = 101 }, .changed)
+        XCTAssertEqual(verdict { $0.partitions[0].id = "disk4s3" }, .changed)
+        XCTAssertEqual(verdict { $0.partitions.removeLast() }, .changed)
+        XCTAssertEqual(verdict { $0.volumes[0] = "/Volumes/BACKUP" }, .changed)
+        XCTAssertEqual(verdict { $0.volumes = [] }, .changed)
+        XCTAssertEqual(verdict { $0.removable = false }, .gone)
+    }
+
     func testConfirmationName() {
         XCTAssertEqual(Safety.confirmationName(for: disk(model: "SanDisk Ultra")), "SanDisk Ultra")
         XCTAssertEqual(Safety.confirmationName(for: disk(model: "")), "disk4")
@@ -48,6 +67,7 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(model: "Other")]), .changed)
         XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(size: 62_000_000_000)]), .changed)
         XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(system: true)]), .nowSystem)
+        XCTAssertEqual(Safety.recheck(selected: sel, current: [disk(removable: false)]), .gone)
         XCTAssertNotNil(Safety.recheckMessage(.gone))
         XCTAssertNil(Safety.recheckMessage(.ok))
     }
@@ -99,5 +119,32 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(Safety.formatSize(500_107_862_016), "500.1 GB")
         XCTAssertEqual(Safety.formatSize(1_000_204_886_016), "1 TB")
         XCTAssertEqual(Safety.formatSize(512), "512 B")
+    }
+}
+
+final class DriveListTests: XCTestCase {
+    func testUnavailableDrivesAreListedWithTheirReason() {
+        let listed = Safety.listedDisks(MockData.disks, showFixed: false)
+        XCTAssertEqual(listed.map(\.id), ["disk1", "disk4", "disk5", "disk6"], "the system drive is never listed, order is by number")
+        XCTAssertEqual(Safety.unavailableReason(MockData.disks[1], showFixed: false), "This isn\u{2019}t a removable USB drive.")
+        XCTAssertNil(Safety.unavailableReason(MockData.disks[1], showFixed: true))
+        XCTAssertEqual(Safety.unavailableReason(MockData.disks[4], showFixed: false), "Use a drive of 32 GB or larger.")
+        XCTAssertNil(Safety.unavailableReason(MockData.disks[2], showFixed: false))
+    }
+
+    func testLocationAndNumber() {
+        XCTAssertEqual(Safety.driveNumber("disk12s3"), 12)
+        XCTAssertEqual(Safety.locationText(MockData.disks[2]), "Disk 4")
+        XCTAssertEqual(Safety.locationText(MockData.disks[1]), "Disk 1, Internal")
+    }
+
+    func testUserNameIsAtMost31Characters() {
+        XCTAssertTrue(Safety.isValidUsername("a" + String(repeating: "b", count: 30)))
+        XCTAssertFalse(Safety.isValidUsername("a" + String(repeating: "b", count: 31)))
+    }
+
+    func testStepTitlesAndUnknownId() {
+        XCTAssertEqual(StepNames.title(id: "verify", core: "raw core words"), "Reading the USB drive back\u{2026}")
+        XCTAssertEqual(StepNames.title(id: "nope", core: "raw core words"), "Working\u{2026}")
     }
 }

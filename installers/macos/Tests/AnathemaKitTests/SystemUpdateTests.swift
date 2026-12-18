@@ -69,7 +69,10 @@ final class ManifestRulesTests: XCTestCase {
         }
         for t in ["esp:EFI/BOOT/OTHER.EFI", "esp:anathema/", "esp:anathema/" + String(repeating: "a", count: 41), "esp:anathema/update-pending",
                   "esp:anathema/xkc.prev", "esp:anathema/xkc.new", "esp:anathema/a/b", "esp:anathema/..", "esp:anathema/.", "esp:other/x",
-                  "anathema/x", "/anathema/x", "esp:anathema/a b", "esp:EFI/BOOT/BOOTX64.EFI/x"] {
+                  "anathema/x", "/anathema/x", "esp:anathema/a b", "esp:EFI/BOOT/BOOTX64.EFI/x",
+                  "esp:anathema/Update-Pending", "esp:anathema/UPDATE-ROLLED-BACK", "esp:anathema/x.PREV", "esp:anathema/x.New",
+                  "esp:anathema/x.prev-absent", "esp:anathema/drivers", "esp:anathema/Drivers",
+                  "esp:anathema/wanted", "esp:anathema/Wanted-Build.txt"] {
             rejects(manifestJSON(target: t), t)
         }
         XCTAssertNoThrow(try parse(manifestJSON(target: "esp:anathema/update-pending2")))
@@ -402,17 +405,36 @@ final class FeedOverrideTests: XCTestCase {
     }
 
     func testTheCheckerAsksTheOverrideAndAcceptsItsLocalLinksOnlyThen() async {
-        let json = #"[{"tag_name":"system-v0.2.0","html_url":"http://10.0.2.2:8000/page","assets":[{"name":"manifest.json","browser_download_url":"http://10.0.2.2:8000/manifest.json"}]}]"#
+        let json = #"[{"tag_name":"system-v0.2.0","html_url":"http://10.0.2.2:8000/page","assets":[{"name":"manifest.json","browser_download_url":"http://10.0.2.2:8000/manifest.json"}]},"# + Feed.release + "]"
+        let revoked = Feed()
         let seen = Box<[String]>([])
-        let t = UpdateTransport { r in seen.mutate { $0.append(r.url!.absoluteString) }; return (Data(json.utf8), 200) }
+        let t = UpdateTransport { r in
+            if let file = revoked.served[r.url!.lastPathComponent] { return (file, 200) }
+            if r.url == UpdateLogic.revokedURL { return (Data(Feed.release.utf8), 200) }
+            seen.mutate { $0.append(r.url!.absoluteString) }
+            return (Data(json.utf8), 200)
+        }
         let feed = URL(string: "http://10.0.2.2:8000/releases.json")!
-        let over = UpdateChecker(appVersion: "0.1.0", bundle: BundleInfo(installer: "0.1.0"), transport: t, cacheFile: nil, flavor: .system, feedURL: feed)
+        let over = UpdateChecker(appVersion: "0.1.0", bundle: BundleInfo(installer: "0.1.0"), transport: t, cacheFile: nil, flavor: .system, feedURL: feed,
+                                 key: revoked.key.publicKey.rawRepresentation, serials: revoked.serials)
         guard case .available(let u) = await over.outcome() else { return XCTFail("not offered") }
         XCTAssertEqual(seen.value, [feed.absoluteString])
         XCTAssertEqual(u.assets?.map(\.name), ["manifest.json"])
-        let normal = UpdateChecker(appVersion: "0.1.0", bundle: BundleInfo(installer: "0.1.0"), transport: t, cacheFile: nil, flavor: .system)
+        let normal = UpdateChecker(appVersion: "0.1.0", bundle: BundleInfo(installer: "0.1.0"), transport: t, cacheFile: nil, flavor: .system,
+                                   key: revoked.key.publicKey.rawRepresentation, serials: revoked.serials)
         let normalOutcome = await normal.outcome()
         XCTAssertEqual(normalOutcome, .upToDate, "plain http links are not trusted on the real feed")
         XCTAssertEqual(seen.value.last, UpdateLogic.releasesURL.absoluteString)
+    }
+}
+
+/// The format tools/release/sign-sums.sh writes (`openssl pkeyutl -sign -rawin`, base64), made with a throwaway key.
+final class ReleaseSignatureTests: XCTestCase {
+    func testAnOpenSSLSignatureFromTheReleaseScriptIsAccepted() throws {
+        let key = try XCTUnwrap(Data(base64Encoded: "mO61iSUtkgTMwbqDB+ptdMAoz72hfr7YJH1x6PT/+JA="))
+        let sums = Data("2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  Anathema-macos-9.9.9.zip\n".utf8)
+        let sig = "F8tA46VGx3QUCpaVBbTjKvvFyDz5L1XvxksJg0LuMdql0kt+blqJggeHmrT2Ls89JgvNahEvs8mI6GUiFuERDg==\n"
+        XCTAssertNoThrow(try UpdateSignature.verify(manifest: sums, signatureText: sig, key: key))
+        XCTAssertThrowsError(try UpdateSignature.verify(manifest: sums + Data([10]), signatureText: sig, key: key))
     }
 }

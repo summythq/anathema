@@ -57,6 +57,13 @@ fn parse(args: &[String]) -> Result<(Config, PathBuf)> {
             "strip" => c.strip.push(pair(&value, ':', "--strip")?),
             "drop-personality" => c.drop_personality.push(pair(&value, ':', "--drop-personality")?),
             "set-true" => c.set_true.push(pair(&value, ':', "--set-true")?),
+            "personality-string" => {
+                let mut it = value.splitn(3, ':');
+                match (it.next(), it.next(), it.next().and_then(|kv| kv.split_once('='))) {
+                    (Some(b), Some(n), Some((k, v))) => c.personality_string.push((b.into(), n.into(), k.into(), v.into())),
+                    _ => bail!("--personality-string wants BUNDLE_ID:NAME:KEY=VALUE, got {value}"),
+                }
+            }
             "rename" => c.rename.push(pair(&value, '=', "--rename")?),
             "drop-lib" => c.drop_lib.push(value),
             "add-lib" => {

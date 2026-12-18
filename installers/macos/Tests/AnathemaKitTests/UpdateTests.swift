@@ -66,25 +66,20 @@ final class UpdateLogicTests: XCTestCase {
 
     func testDecision() {
         let app = SemVer(1, 2, 0)
-        let bundle = BundleInfo(installer: "1.2.0", core: "c1", assets: "a1")
         func m(_ inst: String, _ core: String = "c1", _ assets: String = "a1") -> InstallerManifest { .init(installer: inst, core: core, assets: assets) }
         // newer installer
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 3, 0), manifest: m("1.3.0")))
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 10, 0), manifest: m("1.10.0")))
+        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 3, 0), manifest: m("1.3.0")))
+        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 10, 0), manifest: m("1.10.0")))
         // nothing new
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: m("1.2.0")))
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 1, 0), manifest: m("1.1.0")))
-        // same version, new core or assets
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c2")))
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c1", "a2")))
-        // an older release with different content is not an update
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 1, 0), manifest: m("1.1.0", "c0", "a0")))
-        // a version we do not know never counts as different
-        let unknown = BundleInfo(installer: "1.2.0")
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: unknown, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c9", "a9")))
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: m("1.2.0")))
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 1, 0), manifest: m("1.1.0")))
+        // same version, new core or assets: needs a version bump
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: m("1.2.0", "c2", "a2")))
+        // a manifest that says newer on a tag that is not would be refused at install
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: m("1.3.0")))
         // no manifest: the tag decides
-        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 1), manifest: nil))
-        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, bundle: bundle, tag: SemVer(1, 2, 0), manifest: nil))
+        XCTAssertTrue(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 1), manifest: nil))
+        XCTAssertFalse(UpdateLogic.shouldOffer(app: app, tag: SemVer(1, 2, 0), manifest: nil))
     }
 
     func testOnlyGitHubHttpsLinksAreFollowed() {
@@ -164,9 +159,9 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertNil(older)
     }
 
-    func testNewCoreInTheSameVersionIsOffered() async {
+    func testNewCoreInTheSameVersionIsNotOffered() async {
         let u = await checker(transport(releases: releasesJSON("installer-v1.2.0"), manifest: #"{"installer":"1.2.0","core":"c2","assets":"a1"}"#)).check()
-        XCTAssertEqual(u?.version, "1.2.0")
+        XCTAssertNil(u)
     }
 
     func testEveryKindOfFailureIsSilent() async {
@@ -271,18 +266,26 @@ final class SystemFlavorTests: XCTestCase {
         let json = """
         [{"tag_name":"system-v1.1.0","html_url":"https://github.com/summythq/anathema/releases/tag/system-v1.1.0","body":"Fixes the loader.",
           "assets":[{"name":"Anathema-system-1.1.0.zip","browser_download_url":"https://github.com/summythq/anathema/releases/download/system-v1.1.0/Anathema-system-1.1.0.zip"}]},
-         {"tag_name":"installer-v9.0.0","html_url":"https://github.com/summythq/anathema/releases/tag/installer-v9.0.0","assets":[]}]
+         {"tag_name":"installer-v9.0.0","html_url":"https://github.com/summythq/anathema/releases/tag/installer-v9.0.0","assets":[]},
+         \(Feed.release)]
         """
+        let revoked = Feed()
         let hits = Counter()
-        let t = UpdateTransport { req in hits.hit(req.url?.lastPathComponent ?? ""); return (Data(json.utf8), 200) }
+        let t = UpdateTransport { req in
+            let name = req.url?.lastPathComponent ?? ""
+            hits.hit(name)
+            if name == "revoked" { return (Data(Feed.release.utf8), 200) }
+            return (revoked.served[name] ?? Data(json.utf8), 200)
+        }
         func checker(_ v: String) -> UpdateChecker {
-            UpdateChecker(appVersion: v, bundle: BundleInfo(installer: v), transport: t, cacheFile: nil, flavor: .system)
+            UpdateChecker(appVersion: v, bundle: BundleInfo(installer: v), transport: t, cacheFile: nil, flavor: .system,
+                          key: revoked.key.publicKey.rawRepresentation, serials: revoked.serials)
         }
         let newer = await checker("1.0.0").check()
         XCTAssertEqual(newer?.version, "1.1.0")
         XCTAssertEqual(newer?.notes, "Fixes the loader.")
         XCTAssertEqual(newer?.assetName, "Anathema-system-1.1.0.zip")
-        XCTAssertEqual(hits.seen, ["releases"], "no manifest is fetched for the system flavor")
+        XCTAssertEqual(hits.seen, ["releases", "revoked", "revoked.json", "revoked.json.sig"], "no manifest is fetched for the system flavor")
         let same = await checker("1.1.0").check()
         XCTAssertNil(same)
         let ahead = await checker("1.2.0").check()

@@ -1,0 +1,22 @@
+name: Crate notices
+
+# THIRD_PARTY_CRATES.txt, which the core embeds and bundles ship, must match the crates the programs are built from
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["**/Cargo.toml", "**/Cargo.lock", "tools/notices/**", "THIRD_PARTY_CRATES.txt", ".github/workflows/notices.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+          targets: x86_64-unknown-uefi
+      - run: python3 tools/notices/crates.py --check
