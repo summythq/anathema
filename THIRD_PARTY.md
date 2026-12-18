@@ -409,3 +409,11 @@ wasmtime repository, https://github.com/bytecodealliance/wasmtime) and their dep
 Cranelift is licensed Apache-2.0 WITH LLVM-exception. An m27aot binary built with the feature must carry the
 Apache-2.0 licence text and the crates' NOTICE files where they have one; the LLVM exception removes the
 attribution requirement for the x86 code it generates.
+
+## AMD amdgpu headers (AnathemaRadeon)
+
+`tools/m27/kext/AnathemaRadeon/probe/amd/discovery.h` and `soc15_hw_ip.h` are AMD's headers from drm-kmod's amdgpu
+(`drivers/gpu/drm/amd/include/`), unchanged, MIT (Copyright 2018 Advanced Micro Devices, Inc., notice in each file).
+`probe/hwnames.h` and `probe/fwtable.h` hold names from the same MIT sources. The kext itself compiles drm-kmod,
+FreeBSD and linuxkpi sources from checkouts outside the repo (see that README); none of them is copied here. AMD's
+firmware is fetched by `fetch_firmware.py` (linux-firmware, `LICENSE.amdgpu`) and never committed.
