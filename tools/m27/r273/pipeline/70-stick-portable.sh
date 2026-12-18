@@ -14,6 +14,8 @@
 #            x86_64-unknown-uefi rust target),
 #            $WORK/target_uuid if it exists (else a placeholder: the stick is not bootable until --set-uuid)
 #   env    : M27_CPUS=0 leaves cpus=1 out of the boot-args (every processor starts)
+#            M27_FB=1 AnathemaFB, M27_VULKAN=venus|all what Venus needs (AnathemaFB, anfb=1 anvgpu3d=1), M27_GPU_ACCEL=1 the GPU
+#            display path (anametal, anaiop)
 #   outputs: $WORK/stick/{xkernel,xkc.bin,BOOTX64.EFI,xcp*.bin,xmark.bin,xargs.txt,xpatch-amd,stick.img}
 # Needs: python3 mkfs.vfat mmd mcopy mdir md5sum (+ cargo when no prebuilt loader). DEB=local: DEBDIR is a local path.
 set -euo pipefail
@@ -370,6 +372,33 @@ case ${M27_WIFI:-} in
   *) die "M27_WIFI must be native or intel, not '$M27_WIFI'" ;;
 esac
 
+# M27_FB=1 (experimental, off by default; as in 70-stick.sh): AnathemaFB, our own IOFramebuffer for Intel Gen7.5/Gen9
+# display engines, QEMU's stdvga and virtio-gpu (several outputs, and the 3D user client Vulkan's Venus driver uses),
+# plus boot-arg anfb=$M27_ANFB (default 5 here: take over, no scaled modes, no cursor, the first step of
+# tools/m27/drivers/IGPU.md). Without anfb the kext stays out of the way and IONDRV keeps the firmware framebuffer.
+# M27_VULKAN=venus or all (Vulkan through virtio-gpu 3D, tools/m27/virtio3d) needs it: it sets M27_FB=1 and anfb=1
+# unless M27_ANFB says otherwise, and anvgpu3d=1 (AnathemaFB's 3D user client, off without it). lavapipe alone needs
+# nothing on the stick.
+FB_ROOTS=; FB_ARGS=; VGPU_ARGS=
+case "${M27_VULKAN:-}" in
+  "") ;;
+  venus|all) M27_FB=1; M27_ANFB=${M27_ANFB:-1}; VGPU_ARGS=" anvgpu3d=1" ;;
+  *) die "M27_VULKAN must be venus or all, not '$M27_VULKAN'" ;;
+esac
+if [ "${M27_FB:-0}" = 1 ]; then
+  [ -n "$KEXT_BUILD" ] || die "M27_FB=1 builds AnathemaFB from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
+  log "AnathemaFB ($KEXT_BUILD build)"; kext_build AnathemaFB
+  FB_ROOTS=net.summyt.anathema.fb; FB_ARGS=" anfb=${M27_ANFB:-5}$VGPU_ARGS"
+fi
+# M27_GPU_ACCEL=1 (experimental, off by default; needs a system disk made for it, docs/gpu-acceleration.md): the GPU
+# display path on virtio-gpu 3D. Boot-args anametal=$M27_ANAMETAL (default 1: the Metal device for WindowServer and
+# for apps that opt in; 2: for every app) and anaiop=1 (AnathemaGA's display pipes, so WindowServer composites with
+# Metal through IOPresentment). Off: no accelerator names a Metal device and CoreDisplay keeps IOPresentment off.
+if [ "${M27_GPU_ACCEL:-0}" = 1 ]; then
+  [ -n "$VGPU_ARGS" ] || die "M27_GPU_ACCEL=1 needs Vulkan through virtio-gpu 3D (M27_VULKAN=venus)"
+  FB_ARGS="$FB_ARGS anametal=${M27_ANAMETAL:-1} anaiop=1"
+fi
+
 # M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh): Anathema's own laptop drivers. PS/2 keyboard and
 # touchpad (kext/AnathemaPS2), ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform) and HID
 # over I2C touchpads (kext/AnathemaI2CHID), with the AMD GPIO controller their interrupt comes through on AMD laptops
@@ -399,7 +428,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT $ACPI_ROOTS $NET_ROOTS $LAPTOP_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT $ACPI_ROOTS $NET_ROOTS $LAPTOP_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 # a symbol of one of our own kexts that nothing defines is a call to address 0 at run time (seen: a C header without
 # extern "C" for a C++ caller), and kcbuild only lists it: stop here (Apple's AMFI entries are expected)
 if grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q "\['net\.summyt\."; then
@@ -434,7 +463,7 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
 CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}${FB_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy, written with mkfs.vfat + mtools (no mount, no root)
