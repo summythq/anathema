@@ -45,6 +45,12 @@ on 27.3 they are **untested on real hardware**):
 
 Known issues:
 
+- Privacy permissions (TCC) are attributed approximately: a program's grant covers what it launches, a spawn cannot
+  disclaim that, and app extensions and XPC services need their own grant instead of their app's.
+- A job started with `launchctl submit` or as a LaunchAgent that runs a granted tool is attributed to the tool itself,
+  so it uses the tool's grant. Likely the same on a real Mac; not verified.
+- A program that execs a granted tool in place (same process) is likewise attributed to the tool if launchd started
+  that process. Likely the same on a real Mac; not verified.
 - Security: nothing is sandboxed. Extensions under `/System` (root-writable on Anathema, not a protected volume)
   skip the sandbox-container check (fix273pk). App extensions from anywhere else are still refused, so they do not work.
 - Keyboard Setup Assistant is turned off (it popped up for every PC keyboard), so the keyboard type stays ANSI. If

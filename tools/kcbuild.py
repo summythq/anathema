@@ -172,6 +172,8 @@ def main():
     ap.add_argument("--strip", action="append", default=[], help="BUNDLE_ID:KEY removed from that bundle's plist record")
     ap.add_argument("--drop-personality", action="append", default=[], help="BUNDLE_ID:NAME removed from that bundle's IOKitPersonalities")
     ap.add_argument("--set-true", action="append", default=[], help="BUNDLE_ID:KEY set to true in that bundle's plist record")
+    ap.add_argument("--personality-string", action="append", default=[],
+                    help="BUNDLE_ID:NAME:KEY=VALUE string property added to one of that bundle's IOKitPersonalities")
     ap.add_argument("--rename", action="append", default=[], help="OLD_ID=NEW_ID rename in the plist record only")
     ap.add_argument("--drop-lib", action="append", default=[], help="LIB_ID: remove it from every record's OSBundleLibraries (the kext it names is left out of the collection)")
     ap.add_argument("--add-lib", action="append", default=[], help="BUNDLE_ID:LIB_ID:VERSION added to that record's OSBundleLibraries")
@@ -428,6 +430,14 @@ def main():
                 for key in ("IOKitPersonalities", "IOKitPersonalities_x86_64"):
                     if key in d:
                         d[key] = {k: v for k, v in d[key].items() if k != pn}
+        for ps in a.personality_string:
+            pb, pn, kv = ps.split(":", 2)
+            pk, pv = kv.split("=", 1)
+            if pb == e["bid"]:
+                for key in ("IOKitPersonalities", "IOKitPersonalities_x86_64"):
+                    if pn in d.get(key, {}):
+                        d[key] = dict(d[key])
+                        d[key][pn] = dict(d[key][pn], **{pk: pv})
         for key in ("OSBundleLibraries", "OSBundleLibraries_x86_64"):
             if key in d:
                 d[key] = {k: v for k, v in d[key].items() if k not in a.drop_lib}

@@ -24,7 +24,7 @@ The system is **26C62**. The kernel and kexts come from Kernel Debug Kit **26C60
 
 ### Is it running on real hardware yet?
 
-The Dell OptiPlex 9020 passed its earlier kernel panic. The tester reached a desktop and the installer agreement after typing a password on an older image. The HP report covers recovery, and the Ryzen report stops before a desktop. See [tested machines](docs/hardware.md#tested-machines) before comparing results.
+A Ryzen 5 5500 on a BIOSTAR A520MHP reached Finder and the Dock with a locally repaired 26C5056a image on SATA and a patched USB loader. The separate B550 tests stopped earlier. The Dell OptiPlex 9020 reached a desktop and the installer agreement after password entry on an older image. The HP report covers recovery. See [tested machines](docs/hardware.md#tested-machines) before comparing results.
 
 ### What still needs testing?
 

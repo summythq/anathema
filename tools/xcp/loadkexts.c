@@ -170,7 +170,9 @@ static void register_sandbox(void)
 	*(void **)(ops + 0x3a8) = (void *)sbx_syscall;
 	int r = ((reg_t)MAC_POLICY_REGISTER)(conf, conf + 0x50, 0);
 	((int (*)(const char *, ...))KPRINTF)(fmt2, r);
-	/* the Quarantine stand-in shares the sandbox ops table */
+	/* the Quarantine stand-in shares the sandbox ops table. AnathemaAMFI (quarantine.c) registers a Quarantine policy
+	 * of its own long before this runs, which answers libquarantine's audit token lookup; this registration then gets
+	 * EEXIST and only stands in on a collection without AnathemaAMFI */
 	unsigned char *q = conf + 0x1800;
 	*(const char **)(q + 0x0) = qn;
 	*(const char **)(q + 0x8) = qfn;

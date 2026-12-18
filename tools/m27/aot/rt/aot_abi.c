@@ -530,8 +530,8 @@ static int xpc_kinds(const char *f, char *kinds, int max) {
     return n;
 }
 
-/* Kinds of the variadic arguments of a printf/NSString format: 'i' or 'd'. Returns the
- * count, or -1. */
+/* Kinds of the variadic arguments of a printf/NSString format: 'i', 'd', or 'L' for a long double (%Lf: a double on
+ * arm64, an x87 one in memory on x86_64). Returns the count, or -1. */
 static int fmt_kinds(const char *f, char *kinds, int max, int coreutils) {
     int n = 0, maxpos = 0;
     char pos[64] = {0};
@@ -560,11 +560,12 @@ static int fmt_kinds(const char *f, char *kinds, int max, int coreutils) {
                 else if (n < max) kinds[n++] = 'i';
             } else while (*p >= '0' && *p <= '9') p++;
         }
-        while (*p && strchr("hlqLzjtv", *p)) p++;
+        int ld = 0;
+        for (; *p && strchr("hlqLzjtv", *p); p++) ld |= *p == 'L';
         char k;
         switch (*p) {
-        case 'a': case 'A': k = coreutils ? 'i' : 'd'; break; /* CoreUtils %a: a pointer to a network address */
-        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': k = 'd'; break;
+        case 'a': case 'A': k = coreutils ? 'i' : ld ? 'L' : 'd'; break; /* CoreUtils %a: a pointer to a network address */
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': k = ld ? 'L' : 'd'; break;
         case 0: return -1;
         default: k = 'i'; break;
         }
@@ -578,6 +579,46 @@ static int fmt_kinds(const char *f, char *kinds, int max, int coreutils) {
     return n;
 }
 
+/* The pointers a scanf format takes: 'i', or 'L' for a long double's (%Lf). Returns the count, or -1. */
+static int scanf_kinds(const char *f, char *kinds, int max) {
+    int n = 0, maxpos = 0;
+    char pos[64] = {0};
+    for (const char *p = f; *p; p++) {
+        if (*p != '%') continue;
+        p++;
+        if (*p == '%') continue;
+        int position = 0, num = 0;
+        const char *q = p;
+        while (*q >= '0' && *q <= '9') num = num * 10 + (*q++ - '0');
+        if (*q == '$' && num) { position = num; p = q + 1; }
+        int skip = *p == '*'; /* assignment suppressed: no argument */
+        if (skip) p++;
+        while (*p >= '0' && *p <= '9') p++;
+        int ld = 0;
+        for (; *p && strchr("hlqLzjt", *p); p++) ld |= *p == 'L';
+        if (!*p) return -1;
+        if (*p == '[') { /* a scanset: a ']' right after the '[' or '[^' is one of its characters */
+            p++;
+            if (*p == '^') p++;
+            if (*p == ']') p++;
+            while (*p && *p != ']') p++;
+            if (!*p) return -1;
+        }
+        if (skip) continue;
+        char k = ld && strchr("aAeEfFgG", *p) ? 'L' : 'i';
+        if (position) { if (position < 64) pos[position] = k; if (position > maxpos) maxpos = position; }
+        else if (n < max) kinds[n++] = k;
+    }
+    if (maxpos) {
+        for (int i = 1; i <= maxpos && i <= max; i++) kinds[i - 1] = pos[i] ? pos[i] : 'i';
+        return maxpos;
+    }
+    return n;
+}
+
+/* Format flavors (bridge.rs FMT_FAMILY, aot_call_fmt's objc_fmt): */
+enum { F_C, F_CF, F_COREUTILS, F_XPC, F_SCANF, F_WPRINTF, F_WSCANF };
+
 static void *rt_sym(const char *name) {
     void *p = dlsym(RTLD_DEFAULT, name);
     return p;
@@ -585,8 +626,8 @@ static void *rt_sym(const char *name) {
 
 #define VA_MAX 256
 
-/* Call a variadic x86 function: `fixed` integer arguments from x0.., then the n arm stack slots typed by kinds. */
-static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
+/* Call a variadic x86 function: `fixed` integer arguments from x0.., then the n arm stack words va typed by kinds. */
+static void call_va_words(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n, const u64 *va) {
     xframe f;
     memset(&f, 0, sizeof f);
     u64 stk[VA_MAX + 8];
@@ -595,10 +636,18 @@ static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
         if (gp < 6) f.gpr[gp++] = c->x[i];
         else stk[ns++] = c->x[i];
     }
-    u64 *va = (u64 *)c->sp;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && ns + 3 <= VA_MAX + 8; i++) {
         u64 w = va[i];
-        if (kinds[i] == 'd') {
+        if (kinds[i] == 'L') {
+            /* x86_64 passes a long double in memory, 16-byte aligned (stk[0] is at the callee's rsp) */
+            double d;
+            memcpy(&d, &w, 8);
+            long double v = d;
+            ns += ns & 1;
+            memset(&stk[ns], 0, 16);
+            memcpy(&stk[ns], &v, 10);
+            ns += 2;
+        } else if (kinds[i] == 'd') {
             if (fp < 8) { f.xmm[fp].q = 0; f.xmm[fp++].d[0] = w; }
             else stk[ns++] = w;
         } else {
@@ -621,9 +670,19 @@ static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
     c->v[0] = f.oxmm[0];
 }
 
+static void call_va(cpu_t *c, u64 target, u32 fixed, const char *kinds, int n) {
+    call_va_words(c, target, fixed, kinds, n, (const u64 *)c->sp);
+}
+
 /* XPC dictionary fillers (IMInsert...ToXPCDictionary, APSInsert...): (dict, key, value, key, value, ..., NULL).
  * A value may be nil or 0, so only a key ends the list. dbl: the values are read as double. They return BOOL. */
 void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
+    /* a callee that was translated too (a library the app brings, translated beside it) is arm code: it reads the
+     * variadic part from the arm stack, where the caller left it */
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
     char kinds[VA_MAX];
     int n = 0;
     const u64 *va = (const u64 *)c->sp;
@@ -636,9 +695,21 @@ void aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl) {
 }
 
 /* The argument kinds a format string asks for, 0 if there is none. objc_fmt: 0 a C format, 1 an NSString/CFString,
- * 2 a CoreUtils C format, 3 an XPC one. kinds holds 64. */
+ * 2 a CoreUtils C format, 3 an XPC one, 4 a scanf format, 5 a wchar_t printf one, 6 a wchar_t scanf one (F_*).
+ * kinds holds 64. */
 static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
-    char tmp[4096];
+    char tmp[4096], *heap = NULL;
+    if ((objc_fmt == F_WPRINTF || objc_fmt == F_WSCANF) && fs) {
+        /* a wchar_t format: the conversions are all ASCII, anything else can stand as '?' */
+        const u32 *w = (const u32 *)fs;
+        size_t len = 0;
+        while (w[len]) len++;
+        char *nf = len < sizeof tmp ? tmp : (heap = malloc(len + 1));
+        if (!nf) return 0;
+        for (size_t i = 0; i < len; i++) nf[i] = w[i] < 0x80 ? (char)w[i] : '?';
+        nf[len] = 0;
+        fs = nf;
+    }
     if (objc_fmt == 1 && fs) {
         /* Lazy init shared by all threads: publish the dependent pointer first, the flag last (release/acquire). */
         static const char *(*getptr)(const void *, u32);
@@ -654,7 +725,11 @@ static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
         fs = p;
     }
     int cu = objc_fmt == 2;
-    int n = !fs ? -1 : objc_fmt == 3 ? xpc_kinds(fs, kinds, 56) : fmt_kinds(fs, kinds, 56, cu);
+    int n = !fs ? -1
+            : objc_fmt == F_XPC ? xpc_kinds(fs, kinds, 56)
+            : objc_fmt == F_SCANF || objc_fmt == F_WSCANF ? scanf_kinds(fs, kinds, 56)
+                                                           : fmt_kinds(fs, kinds, 56, cu);
+    free(heap);
     if (n < 0) n = 0;
     /* CoreUtils extensions can take several arguments each (%H: pointer, length, limit). Extra trailing integer
      * words are harmless, missing ones are not. */
@@ -662,12 +737,146 @@ static int fmt_args(const char *fs, u32 objc_fmt, char *kinds) {
     return n;
 }
 
+/* scanf stores the 10 bytes of an x87 long double where the arm code has an 8-byte double. Each %L pointer in w is
+ * pointed at a long double of ours holding the double's value; ld_out converts back what the call changed. */
+typedef struct ldtmp {
+    int n;
+    u64 arm[64];
+    long double v[64], was[64];
+} ldtmp;
+
+static void ld_in(ldtmp *t, u64 *w, const char *kinds, int n) {
+    t->n = 0;
+    for (int i = 0; i < n && t->n < 64; i++) {
+        if (kinds[i] != 'L' || !w[i]) continue;
+        double d;
+        memcpy(&d, (void *)w[i], 8);
+        int k = t->n++;
+        t->arm[k] = w[i];
+        t->v[k] = t->was[k] = d;
+        w[i] = (u64)&t->v[k];
+    }
+}
+
+static void ld_out(cpu_t *c, ldtmp *t) {
+    if (CEXC(c)) return;
+    for (int k = 0; k < t->n; k++) {
+        if (!memcmp(&t->v[k], &t->was[k], 10)) continue;
+        double d = (double)t->v[k];
+        memcpy((void *)t->arm[k], &d, 8);
+    }
+}
+
+static int has_ld(const char *kinds, int n) {
+    return n > 0 && memchr(kinds, 'L', (size_t)n) != NULL;
+}
+
+void aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);
+
 /* fixed: number of leading integer arguments in x0.. (including self/_cmd for messages);
  * fmtreg: index of the format argument; objc_fmt: see fmt_args. */
 void aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt) {
+    /* a callee that was translated too (a library the app brings, translated beside it) is arm code: it reads the
+     * variadic part from the arm stack, where the caller left it */
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
     char kinds[64];
     int n = fmt_args((const char *)c->x[fmtreg], objc_fmt, kinds);
+    if (objc_fmt == F_SCANF || objc_fmt == F_WSCANF) {
+        /* only pointers: without a %L the call goes as it always has */
+        if (!has_ld(kinds, n)) {
+            aot_call_vaint(c, target, fixed);
+            return;
+        }
+        u64 w[64];
+        memcpy(w, (void *)c->sp, (size_t)n * 8);
+        ldtmp t;
+        ld_in(&t, w, kinds, n);
+        char ints[64];
+        memset(ints, 'i', sizeof ints);
+        call_va_words(c, target, fixed, ints, n, w);
+        ld_out(c, &t);
+        return;
+    }
     call_va(c, target, fixed, kinds, n);
+}
+
+typedef struct xva { u32 gp, fp; void *ov, *rs; } xva;
+
+/* The x86 va_list for the arm one (a pointer to 8-byte slots) of a printf or scanf call. An x86 va_list whose register
+ * areas are used up reads the slots the same way, except a long double: x86 wants it 16-byte aligned and 16 bytes
+ * wide (printf), or stores 10 bytes through its pointer (scanf). Only a format with a %L gets a converted copy of the
+ * slots, in area (3 * 64 words, 16-byte aligned), with t for ld_out. */
+static void va_for(xva *va, const u64 *arm, const char *kinds, int n, u32 flavor, u64 *area, ldtmp *t) {
+    *va = (xva){ 48, 304, (void *)arm, 0 };
+    t->n = 0;
+    if (!has_ld(kinds, n)) return;
+    va->ov = area;
+    if (flavor == F_SCANF || flavor == F_WSCANF) {
+        memcpy(area, arm, (size_t)n * 8);
+        ld_in(t, area, kinds, n);
+        return;
+    }
+    int na = 0;
+    for (int i = 0; i < n; i++) {
+        if (kinds[i] != 'L') {
+            area[na++] = arm[i];
+            continue;
+        }
+        double d;
+        memcpy(&d, &arm[i], 8);
+        long double v = d;
+        na += na & 1;
+        memset(&area[na], 0, 16);
+        memcpy(&area[na], &v, 10);
+        na += 2;
+    }
+}
+
+/* A printf or scanf that takes a va_list (vprintf, vsscanf, CFStringCreateWithFormatAndArguments ...): the va_list in
+ * x[k], the format in x[k-1]. */
+void aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor) {
+    char kinds[64];
+    int n = fmt_args((const char *)c->x[k - 1], flavor, kinds);
+    /* a recompiled callee is arm code (as Kind::TakesVaList, which this was before it read formats) */
+    if (aot_is_entry(target)) n = 0;
+    u64 area[3 * 64] __attribute__((aligned(16)));
+    ldtmp t;
+    xva va;
+    va_for(&va, (const u64 *)c->x[k], kinds, n, flavor, area, &t);
+    c->x[k] = (u64)&va;
+    aot_call_generic(c, target);
+    ld_out(c, &t);
+}
+
+/* A variadic printf or scanf passed on to its va_list twin fn (Kind::VaFmtVia; printf -> vprintf): x[0..n) the fixed
+ * arguments, the format last, and the arm variadic slots at sp are the va_list. A direct call, as the plain VaList
+ * bridge makes. */
+void aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor) {
+    char kinds[64];
+    int nk = fmt_args((const char *)c->x[n - 1], flavor, kinds);
+    u64 area[3 * 64] __attribute__((aligned(16)));
+    ldtmp t;
+    xva va;
+    va_for(&va, (const u64 *)c->sp, kinds, nk, flavor, area, &t);
+    u64 *x = c->x, r;
+    switch (n) {
+    case 1: r = ((u64(*)(u64, xva *))fn)(x[0], &va); break;
+    case 2: r = ((u64(*)(u64, u64, xva *))fn)(x[0], x[1], &va); break;
+    case 3: r = ((u64(*)(u64, u64, u64, xva *))fn)(x[0], x[1], x[2], &va); break;
+    case 4: r = ((u64(*)(u64, u64, u64, u64, xva *))fn)(x[0], x[1], x[2], x[3], &va); break;
+    default: r = ((u64(*)(u64, u64, u64, u64, u64, xva *))fn)(x[0], x[1], x[2], x[3], x[4], &va); break;
+    }
+    c->x[0] = r;
+    ld_out(c, &t);
+}
+
+/* nexttowardf(float, long double): x86_64's takes an x87 value, arm code passes a double (bound by x86names.rs) */
+float nexttowardf(float, long double);
+float aot_nexttowardf(float x, double y) {
+    return nexttowardf(x, (long double)y);
 }
 
 /* ---------- Objective-C messages ---------- */
@@ -803,8 +1012,10 @@ static void ret_ext(cpu_t *c, const aty *t) {
     else if (t->size == 2) c->x[0] = t->sgn ? (u64)(u32)(i32)(i16)c->x[0] : (u64)(u16)c->x[0];
 }
 
-/* objc_msgSend / objc_msgSendSuper2 from lifted code. */
-void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
+/* objc_msgSend (sup 0), objc_msgSendSuper2 (1) and objc_msgSendSuper (2) from lifted code. The supers get an
+ * objc_super * in x0; objc_msgSendSuper2's class is the caller's own (the lookup starts at its superclass),
+ * objc_msgSendSuper's is where the lookup starts. */
+void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
     /* Lazy init shared by all threads: both pointers are written before the flag is released. */
     static u64 (*getclass)(u64);
     static u64 (*superclass)(u64);
@@ -815,10 +1026,10 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
         __atomic_store_n(&cls_ready, 1, __ATOMIC_RELEASE);
     }
     u64 self, cls;
-    if (super2) {
+    if (sup) {
         objc_super_s *s = (objc_super_s *)c->x[0];
         self = s ? s->receiver : 0;
-        cls = s ? superclass(s->cls) : 0;
+        cls = !s ? 0 : sup == 1 ? superclass(s->cls) : s->cls;
     } else {
         self = c->x[0];
         cls = self ? getclass(self) : 0;
@@ -875,14 +1086,14 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
         static const char *(*selname)(u64);
         static const char *(*clsname)(u64);
         if (!selname) { selname = rt_sym("sel_getName"); clsname = rt_sym("class_getName"); }
-        dprintf(2, "[aot] %s[%s %s] kind=%d lr=+0x%llx\n", super2 ? "super " : "", clsname(cls), selname(c->x[1]), own ? (blk ? -2 : -1) : p->kind,
+        dprintf(2, "[aot] %s[%s %s] kind=%d lr=+0x%llx\n", sup ? "super " : "", clsname(cls), selname(c->x[1]), own ? (blk ? -2 : -1) : p->kind,
                 (unsigned long long)(c->x[30] - IMG(0)));
     }
     if (own) {
         if (blk) {
             c->x[1] = self;
             c->x[0] = blk;
-        } else if (super2) c->x[0] = self;
+        } else if (sup) c->x[0] = self;
         own_fn(c, own_entry);
         return;
     }
@@ -938,6 +1149,11 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int super2) {
 /* Typed C call with a static encoding (from the generated tables). */
 typedef struct csig_cache { const char *enc; asig *sig; } csig_cache;
 void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
+    /* the signature describes the x86_64 convention; a callee that was translated too takes the arm registers as they are */
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
     asig *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
     if (!s) {
         s = calloc(1, sizeof *s);
@@ -1157,4 +1373,213 @@ u64 aot_xstr_ret(u64 s) {
     u64 r = (u64)aot_xret[k].a;
     __atomic_clear(&aot_xret_lock, __ATOMIC_RELEASE);
     return r;
+}
+
+/* SSLCipherSuite is uint16_t on arm64 macOS and uint32_t on x86_64 (Security/CipherSuite.h). The SecureTransport calls
+ * that pass arrays of it, or a pointer to one, get a buffer of the x86_64 width and the values copied over (KeyEcho
+ * callocs SSLGetNumberEnabledCiphers x 2 bytes, and SSLGetEnabledCiphers wrote 4-byte entries into it: a damaged heap).
+ *   how 0: SSLGetEnabledCiphers / SSLGetSupportedCiphers (ctx, SSLCipherSuite *out, size_t *n in/out)
+ *   how 1: SSLSetEnabledCiphers (ctx, const SSLCipherSuite *in, size_t n)
+ *   how 2: SSLGetNegotiatedCipher (ctx, SSLCipherSuite *out)
+ * A callee that was recompiled too (aot_is_entry) is arm code and gets the arguments as they are. */
+void aot_ssl_cipher(cpu_t *c, u64 target, u32 how) {
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
+    if (how == 0) {
+        uint16_t *arm = (uint16_t *)c->x[1];
+        size_t *np = (size_t *)c->x[2];
+        size_t cap = np ? *np : 0;
+        uint32_t *w = arm && cap ? calloc(cap, sizeof *w) : NULL;
+        if (arm && cap && !w) {
+            c->x[0] = (u64)(int64_t)-108; /* memFullErr */
+            return;
+        }
+        if (w)
+            c->x[1] = (u64)w;
+        aot_call_generic(c, target);
+        if (w) {
+            size_t n = *np < cap ? *np : cap;
+            if (!CEXC(c))
+                for (size_t i = 0; i < n; i++)
+                    arm[i] = (uint16_t)w[i];
+            free(w);
+        }
+    } else if (how == 1) {
+        const uint16_t *arm = (const uint16_t *)c->x[1];
+        size_t n = c->x[2];
+        uint32_t *w = arm && n ? calloc(n, sizeof *w) : NULL;
+        if (arm && n && !w) {
+            c->x[0] = (u64)(int64_t)-108;
+            return;
+        }
+        for (size_t i = 0; w && i < n; i++)
+            w[i] = arm[i];
+        if (w)
+            c->x[1] = (u64)w;
+        aot_call_generic(c, target);
+        free(w);
+    } else {
+        uint16_t *arm = (uint16_t *)c->x[1];
+        uint32_t v = 0;
+        if (arm)
+            c->x[1] = (u64)&v;
+        aot_call_generic(c, target);
+        if (arm && !CEXC(c))
+            *arm = (uint16_t)v;
+    }
+}
+
+/* ---- CoreMIDI packet lists ----
+ * MIDIPacket ({u64 timeStamp; u16 length; u8 data[]}, pack(4): 10 bytes before the data) is the same on both, but in a
+ * MIDIPacketList the next packet starts right after the data on x86_64 and at the next 4-byte boundary on arm64
+ * (MIDIPacketNext rounds the address up). A list arm code built and walks has the arm spacing, one x86 CoreMIDI
+ * builds or reads has the packed one. MIDIEventList (UMP, 32-bit words) is the same on both. */
+static u16 midi_len(const u8 *p) { u16 n; memcpy(&n, p + 8, 2); return n; }
+static u32 midi_num(const u8 *l) { u32 n; memcpy(&n, l, 4); return n; }
+static const u8 *midi_next(const u8 *p, int arm) {
+    const u8 *e = p + 10 + midi_len(p);
+    return arm ? (const u8 *)(((u64)e + 3) & ~(u64)3) : e;
+}
+
+/* A copy of list `l` (arm spacing if from_arm, else packed) with the other spacing, malloc'd (4-byte aligned). */
+static u8 *midi_copy(const u8 *l, int from_arm) {
+    u32 n = midi_num(l);
+    size_t sz = 4;
+    const u8 *p = l + 4;
+    for (u32 i = 0; i < n; i++, p = midi_next(p, from_arm)) sz += 10 + midi_len(p) + 3;
+    u8 *out = malloc(sz + 4);
+    if (!out) return NULL;
+    memcpy(out, l, 4);
+    u8 *q = out + 4;
+    p = l + 4;
+    for (u32 i = 0; i < n; i++) {
+        size_t k = 10 + midi_len(p);
+        memcpy(q, p, k);
+        q = (u8 *)midi_next(q, !from_arm);
+        p = midi_next(p, from_arm);
+    }
+    return out;
+}
+
+/* MIDIPacketListAdd on an arm-spaced list: x86's adds to a packed list. It is given a packed copy of just the current
+ * packet (or none in an empty list); what it did to that copy (data added to the packet, or packets after it) is
+ * written back from cur on with the arm spacing, if the list has room for it that way. */
+static void midi_add(cpu_t *c, u64 target) {
+    u8 *list = (u8 *)c->x[0], *cur = (u8 *)c->x[2];
+    u64 size = c->x[1], n = c->x[4];
+    u32 num = midi_num(list), one = num ? 1 : 0;
+    size_t cl = num ? 10 + midi_len(cur) : 0, cap = 4 + cl + 2 * (10 + n) + 256;
+    u8 *x = calloc(1, cap);
+    c->x[0] = 0;
+    if (!x) return;
+    memcpy(x, &one, 4);
+    memcpy(x + 4, cur, cl);
+    u8 *(*add)(u8 *, u64, u8 *, u64, u64, const u8 *) = (u8 * (*)(u8 *, u64, u8 *, u64, u64, const u8 *)) target;
+    const u8 *r = add(x, cap, x + 4, c->x[3], n, (const u8 *)c->x[5]);
+    u32 got = r ? midi_num(x) : 0;
+    if (r && got >= one && got <= 64) {
+        u8 *at[64], *ret = NULL;
+        const u8 *src[64], *p = x + 4;
+        int fits = 1;
+        for (u32 k = 0; k < got; k++, p = midi_next(p, 0)) {
+            src[k] = p;
+            at[k] = k ? (u8 *)(((u64)(at[k - 1] + 10 + midi_len(src[k - 1])) + 3) & ~(u64)3) : cur;
+            if (p == r) ret = at[k];
+            if (at[k] + 10 + midi_len(p) > list + size) fits = 0;
+        }
+        if (fits && ret) {
+            for (u32 k = 0; k < got; k++) memmove(at[k], src[k], 10 + midi_len(src[k]));
+            num += got - one;
+            memcpy(list, &num, 4);
+            c->x[0] = (u64)ret;
+        }
+    }
+    free(x);
+}
+
+/* A MIDIReadProc or MIDIReadBlock of arm code gets the list x86 CoreMIDI made: hand it an arm-spaced copy. */
+typedef struct midiwrap {
+    void (*proc)(const void *, void *, void *);
+    void *refcon;
+} midiwrap;
+
+static void midi_read(const void *list, void *w, void *src) {
+    midiwrap *m = w;
+    u8 *a = list ? midi_copy(list, 0) : NULL;
+    m->proc(a ? a : list, m->refcon, src);
+    free(a);
+}
+
+struct midi_bdesc {
+    unsigned long reserved, size;
+};
+typedef struct midiblk {
+    void *isa;
+    int flags, reserved;
+    void (*invoke)(struct midiblk *, const void *, void *);
+    const struct midi_bdesc *desc;
+    u64 arm; /* the arm block (a heap copy) */
+} midiblk;
+extern void *_NSConcreteGlobalBlock[32];
+void *_Block_copy(const void *);
+static const struct midi_bdesc midiblk_desc = {0, sizeof(midiblk)};
+
+static void midiblk_invoke(midiblk *b, const void *list, void *src) {
+    u8 *a = list ? midi_copy(list, 0) : NULL;
+    void (*inv)(u64, const void *, void *) = *(void (**)(u64, const void *, void *))(b->arm + 16); /* Block_layout.invoke */
+    inv(b->arm, a ? a : list, src);
+    free(a);
+}
+
+/* how: 0 MIDISend (list in x2), 1 MIDIReceived (x1), 2 MIDIPacketListAdd, 3 MIDIInputPortCreate and
+ * 4 MIDIDestinationCreate (read proc x2, refcon x3), 5 MIDIInputPortCreateWithBlock and 6 MIDIDestinationCreateWithBlock
+ * (read block x3). A CoreMIDI that was translated too is arm code: nothing to convert. */
+void aot_midi(cpu_t *c, u64 target, u32 how) {
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
+    switch (how) {
+    case 0:
+    case 1: {
+        u32 k = how == 0 ? 2 : 1;
+        u8 *x = c->x[k] ? midi_copy((const u8 *)c->x[k], 1) : NULL;
+        if (x) c->x[k] = (u64)x;
+        aot_call_generic(c, target);
+        free(x);
+        return;
+    }
+    case 2:
+        midi_add(c, target);
+        return;
+    case 3:
+    case 4:
+        if (c->x[2]) {
+            midiwrap *m = malloc(sizeof *m); /* lives as long as the port, which is the life of the client */
+            if (m) {
+                m->proc = (void (*)(const void *, void *, void *))c->x[2];
+                m->refcon = (void *)c->x[3];
+                c->x[2] = (u64)midi_read;
+                c->x[3] = (u64)m;
+            }
+        }
+        aot_call_generic(c, target);
+        return;
+    default:
+        if (c->x[3]) {
+            midiblk *b = calloc(1, sizeof *b);
+            if (b) {
+                b->isa = _NSConcreteGlobalBlock;
+                b->flags = 1 << 28; /* BLOCK_IS_GLOBAL: copies and releases leave it be */
+                b->invoke = midiblk_invoke;
+                b->desc = &midiblk_desc;
+                b->arm = (u64)_Block_copy((const void *)c->x[3]);
+                c->x[3] = (u64)b;
+            }
+        }
+        aot_call_generic(c, target);
+        return;
+    }
 }

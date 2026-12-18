@@ -35,6 +35,8 @@ pub struct Config {
     pub drop_personality: Vec<(String, String)>,
     /// (bundle id, key)
     pub set_true: Vec<(String, String)>,
+    /// (bundle id, personality name, key, value): a string property added to that personality
+    pub personality_string: Vec<(String, String, String, String)>,
     /// (old id, new id)
     pub rename: Vec<(String, String)>,
     /// library ids removed from every record's OSBundleLibraries (the kext is left out of the collection)
@@ -522,6 +524,19 @@ pub fn link(cfg: &Config) -> Result<Output> {
                 for key in ["IOKitPersonalities", "IOKitPersonalities_x86_64"] {
                     if let Some((_, v)) = d.iter_mut().find(|(k, _)| k == key) {
                         dict_remove(dict_mut(v).with_context(|| format!("{key} in {}", e.bid))?, pn);
+                    }
+                }
+            }
+        }
+        for (pb, pn, pk, pv) in &cfg.personality_string {
+            if *pb == e.bid {
+                for key in ["IOKitPersonalities", "IOKitPersonalities_x86_64"] {
+                    if let Some((_, v)) = d.iter_mut().find(|(k, _)| k == key) {
+                        let ps = dict_mut(v).with_context(|| format!("{key} in {}", e.bid))?;
+                        if let Some((_, p)) = ps.iter_mut().find(|(k, _)| k == pn) {
+                            let p = dict_mut(p).with_context(|| format!("{pn} in {key} of {}", e.bid))?;
+                            dict_set(p, pk, Value::Str(pv.clone()));
+                        }
                     }
                 }
             }

@@ -8,3 +8,7 @@ tools/** text=auto eol=lf
 # embedded in anathema-core (`anathema-core licenses`)
 THIRD_PARTY.md text eol=lf
 THIRD_PARTY_CRATES.txt text eol=lf
+# the Linux installer embeds these too (tools/m27/ci/embedded-eol.py checks them on Windows)
+installers/linux/** text=auto eol=lf
+apps/shared/** text=auto eol=lf
+LICENSE text eol=lf

@@ -48,14 +48,26 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 4] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 7] = [
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
+    ("AnathemaEM.kext", "net.summyt.anathema.em"),
+    ("AnathemaIGC.kext", "net.summyt.anathema.igc"),
+    ("AnathemaRE.kext", "net.summyt.anathema.re"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
 ];
-/// What Apple's networking stack needs next to AnathemaGbE (the entitlement shim below, and these drivers).
-const NET_ROOTS: [&str; 3] = ["com.apple.iokit.IONetworkingFamily", "com.apple.driver.usb.cdc.ecm", "com.apple.driver.AppleVirtIO"];
+/// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
+/// cards, so a bundle carries one of the two.
+const NET_DRIVERS: [&str; 4] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re"];
+/// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125, USB adapters, VirtIO.
+const NET_ROOTS: [&str; 5] = [
+    "com.apple.iokit.IONetworkingFamily",
+    "com.apple.driver.AppleEthernetRL",
+    "com.apple.driver.usb.cdc.ecm",
+    "com.apple.driver.usb.ethernet.asix",
+    "com.apple.driver.AppleVirtIO",
+];
 const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ecm"];
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
@@ -259,7 +271,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
-    let net = have.iter().any(|(_, id)| id.ends_with(".gbe"));
+    let net = have.iter().any(|(_, id)| NET_DRIVERS.contains(id));
     let mut shim: Vec<&str> = Vec::new();
     if net {
         shim.push("com.apple.iokit.IONetworkingFamily");

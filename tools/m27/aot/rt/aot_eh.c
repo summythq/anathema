@@ -610,6 +610,17 @@ static void eh_register(const u8 *prog, int nprog, void *pers, char *lo, char *h
     __register_frame(e->b + fde);
 }
 
+/* For rt/aot_cxx.cpp: ordinary rbp frames over [lo, hi) (CFA rbp + 16, rbp at CFA-16), saved: more DW_CFA_offset
+ * rules, pers: a personality or NULL. */
+void aot_eh_rbp_frames(const u8 *saved, int nsaved, void *pers, char *lo, char *hi) {
+    eh_buf n = {{0}, 0};
+    put8(&n, 0x0c); put8(&n, 6); put8(&n, 16);
+    put_off(&n, 16, 1);
+    put_off(&n, 6, 2);
+    for (int k = 0; k < nsaved && k < 16; k++) put8(&n, saved[k]);
+    eh_register(n.b, n.n, pers, lo, hi);
+}
+
 void aot_eh_init(void) {
     eh_trace = getenv("M27AOT_EH_TRACE") != NULL;
     /* aot_xcall, at its call: the frame is at [rbp-48], its erec holds the rbp of the aot_enter above

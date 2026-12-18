@@ -1,0 +1,23 @@
+1 filesystem error: one: Input/output error ["/first/path/long/enough/for/the/heap"] ["/second/path/long/enough/for/the/heap"]|/first/path/long/enough/for/the/heap|/second/path/long/enough/for/the/heap|1
+2 filesystem error: in canonical: No such file or directory ["/nonexistent-m27aot-fspath/a-path-long-enough-for-the-heap"] [""]|/nonexistent-m27aot-fspath/a-path-long-enough-for-the-heap|[]|1
+3 1 1
+4 m27aot-fspath-test
+5 1 12 0
+6 -1 1
+7 filesystem error: in create_directories: Not a directory ["a-directory-name-long-enough-for-the-heap/file-with-a-name-long-enough.txt/sub"]|a-directory-name-long-enough-for-the-heap/file-with-a-name-long-enough.txt/sub|1
+8 a-directory-name-long-enough-for-the-heap/sub/a-directory-name-long-enough-for-the-heap
+9 file-with-a-name-long-enough.txt sub/
+10 0:file-with-a-name-long-enough.txt 0:sub 1:sub/a-directory-name-long-enough-for-the-heap
+11 archive.tar.gz|archive.tar|.gz|/usr/local/a-directory-name-long-enough-for-the-heap|/
+12 [/][usr][local][a-directory-name-long-enough-for-the-heap][archive.tar.gz]
+13 archive.tar.zst archive.tar.zst 1
+14 1
+15 24
+16 0 1 4
+17 1 1
+18 filesystem error: in directory_iterator::directory_iterator(...): No such file or directory ["a-directory-name-long-enough-for-the-heap/gone"]|a-directory-name-long-enough-for-the-heap/gone
+19 a what argument long enough for the heap: Permission denied|13
+20 ok
+21 File exists
+22 44 42 7
+23 1

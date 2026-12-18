@@ -1,0 +1,8 @@
+1 [UCS-4LE] 7
+2 [a wide string long enough to live on the heap] 45
+3 [short plus a fairly long tail that f] 36
+4 [abczz] 5
+5 [[[via out-of-line call] 22
+6 6 18 0
+7 [a wide string long enough to live on the heap and morevia] 57
+8 [UCS4] 4

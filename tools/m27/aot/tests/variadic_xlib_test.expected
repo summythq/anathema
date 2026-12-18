@@ -1,0 +1,7 @@
+1 0
+log [the log argument] code 7 msg [first 2 message]
+log [the log argument] code 28 msg [statement aborts at 9: [PRAGMA journal_mode=WAL]]
+2 calls 2
+3 5324
+4 [a-5-b]
+5 [x 3 2.50 !]
