@@ -6,7 +6,7 @@ The installer runs anathema-core.exe directly, no WSL. The bundle holds:
   anathema-beta1/assets/m27aot.exe          the same for tools/m27/aot
   anathema-beta1/assets/clang/              clang.exe, its own headers and LLVM's license, from LLVM's official
                                             release archive (pinned below by version and SHA-256)
-  anathema-beta1/assets/rt, *.kext, BOOTX64.EFI
+  anathema-beta1/assets/rt, *.kext, BOOTX64.EFI, M27Installer.app, Anathema.app
                                             taken unchanged from the Linux bundle of the same commit: they are
                                             Mach-O and UEFI files, the same on every host
 Only clang.exe is taken from LLVM: m27aot's generated C needs the compiler and its own headers, nothing else
@@ -106,7 +106,9 @@ def main():
             if m.isfile() and m.name.startswith(f"{TOP}/assets/") and m.name not in SKIP_FROM_LINUX:
                 files[m.name] = (t.extractfile(m).read(), m.mode & 0o777)
         linux_info = t.extractfile(f"{TOP}/BUILD-INFO.txt").read().decode()
-    for need in ("rt/rt.manifest", "rt/aot.h", "BOOTX64.EFI"):
+    for need in ("rt/rt.manifest", "rt/aot.h", "BOOTX64.EFI", "M27Installer.app/Contents/MacOS/M27Installer",
+                 "Anathema.app/Contents/Info.plist", "Anathema.app/Contents/MacOS/Anathema",
+                 "Anathema.app/Contents/MacOS/anathema-update-helper"):
         if f"{TOP}/assets/{need}" not in files:
             sys.exit(f"the Linux bundle has no assets/{need}")
     files[f"{TOP}/anathema-core.exe"] = (open(a.core, "rb").read(), 0o755)
@@ -124,7 +126,7 @@ def main():
         f"  release {LLVM_URL}",
         f"  (archive sha256 {LLVM_SHA256}), unchanged. Apache-2.0 WITH LLVM-exception.",
         f"  clang.exe sha256 {hashlib.sha256(files[f'{TOP}/assets/clang/bin/clang.exe'][0]).hexdigest()}",
-        f"assets/rt, kexts, BOOTX64.EFI: unchanged from {os.path.basename(a.linux_bundle)} (sha256 {sha256(a.linux_bundle)})",
+        f"assets/rt, kexts, BOOTX64.EFI, M27Installer.app, Anathema.app: unchanged from {os.path.basename(a.linux_bundle)} (sha256 {sha256(a.linux_bundle)})",
         "",
     ]
     if a.info:

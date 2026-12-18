@@ -347,6 +347,11 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     };
     fs::write(a.join("xargs.txt"), args)?;
     fs::write(a.join("xpatch-amd"), "1")?;
+    // what the recompiled programs need beyond the baseline: the loader refuses a processor without it. No file when
+    // there is nothing to need.
+    if crate::root::x86_fma() {
+        fs::write(a.join("xcpu.txt"), "fma avx\n")?;
+    }
     Ok(())
 }
 

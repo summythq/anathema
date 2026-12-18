@@ -1,7 +1,7 @@
 //! The x86_64 root (port of tools/m27/build_root.py, without Tahoe stand-ins) and the m27aot builds that fill the
 //! gaps (port of pipeline/40-aot-portable.sh). Everything is driven by the TSVs `m27-extract` wrote.
 
-use crate::build::Ctx;
+use crate::build::{Ctx, COMPANION_APP, COMPANION_PROGRAMS};
 use crate::ev;
 use crate::inputs::{Loc, Part};
 use anyhow::{bail, ensure, Context, Result};
@@ -20,8 +20,18 @@ const STANDINS_A: &str = include_str!("../../../tools/m27/r273/pipeline/manifest
 const STANDINS_B: &str = include_str!("../../../tools/m27/r273/pipeline/manifests/tahoe_x86b.sha256");
 const KEEP: &str = include_str!("../../../tools/m27/aot/standin_keep.tsv");
 
-/// The parts of the installer the build reads: everything below comes from these two.
-pub const INPUT_PARTS: [&str; 2] = ["system", "cryptex-rosetta"];
+/// The parts of the installer the build reads: everything below comes from these.
+pub const INPUT_PARTS: [&str; 3] = ["system", "cryptex-app", "cryptex-rosetta"];
+
+/// Where macOS looks for the App cryptex, which holds Safari: /Applications/Safari.app is a symlink into it.
+const APP_CRYPTEX: &str = "System/Cryptexes/App/";
+/// What every assembled system must have.
+pub(crate) const SAFARI: &str = "System/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari";
+
+pub(crate) fn require_safari(present: bool) -> Result<()> {
+    ensure!(present, "the assembled system has no Safari: /{SAFARI} is missing (the App cryptex, part cryptex-app, is incomplete)");
+    Ok(())
+}
 
 const TEMPLATE: &str = "System/Library/Templates/Data/";
 const SKIP: [&str; 10] = [
@@ -86,7 +96,8 @@ fn read_part(part: &Part, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) 
     Ok(())
 }
 
-/// The root as build_root.py layers it: Data template, then the system volume, then the Rosetta cryptex.
+/// The root as build_root.py layers it: Data template, then the system volume, then the Rosetta cryptex; and the
+/// App cryptex under System/Cryptexes/App.
 /// The extractor keeps Apple's real modes, so some directories (dslocal) and programs (visudo) are not
 /// readable by their owner. The real modes live in the TSVs; here the owner gets access back.
 #[cfg(unix)]
@@ -118,6 +129,7 @@ pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
     let skipped = |p: &str| SKIP.iter().any(|s| p.starts_with(s) || (p.len() + 1 == s.len() && s.starts_with(p)));
     let mut out = BTreeMap::new();
     let system = Part::load(inputs, "system")?;
+    let app = Part::load(inputs, "cryptex-app")?;
     let rosetta = Part::load(inputs, "cryptex-rosetta")?;
     read_part(&system, &mut out, |p| p.strip_prefix(TEMPLATE).map(str::to_string))?;
     read_part(&system, &mut out, |p| {
@@ -125,6 +137,8 @@ pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
         let wanted = matches!(top, "System" | "usr" | "bin" | "sbin") || matches!(p, "etc" | "tmp" | "var" | ".file");
         (wanted && !skipped(p)).then(|| p.to_string())
     })?;
+    // SKIP is the system volume's: everything in the App cryptex ships
+    read_part(&app, &mut out, |p| (!p.is_empty()).then(|| format!("{APP_CRYPTEX}{p}")))?;
     // x86Support holds the cryptex's stock x86 caches a second time (3.3 GB): the volume runs the patched ones in
     // System/Library/dyld, and importcheck reads these from the inputs, not from the volume
     read_part(&rosetta, &mut out, |p| (!p.starts_with("System/Library/dyld/aot_shared_cache") && p != "System/x86Support" && !p.starts_with("System/x86Support/")).then(|| p.to_string()))?;
@@ -222,6 +236,12 @@ fn aot_list(mode: &str) -> HashSet<String> {
     if mode == "none" {
         return out;
     }
+    // test-only: `list:FILE` builds just the paths FILE names (one per line), for quick equivalence checks
+    if let Some(f) = mode.strip_prefix("list:") {
+        let text = fs::read_to_string(f).unwrap_or_default();
+        out.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
+        return out;
+    }
     out.extend(lines(AOT_TARGETS).map(str::to_string));
     if mode == "all" {
         let keep: HashSet<&str> = lines(KEEP).filter_map(|l| l.split('\t').next()).collect();
@@ -244,6 +264,27 @@ pub(crate) fn flat(rel: &str) -> String {
     rel.replace(['/', ' '], "_")
 }
 
+/// The companion app's programs (assets/Anathema.app, arm64), translated whatever list `mode` names, so that every
+/// system gets them; `none` translates nothing.
+fn companion_programs(assets: &Path, mode: &str) -> Result<Vec<(String, Loc)>> {
+    let mut out = Vec::new();
+    if mode != "none" {
+        for name in COMPANION_PROGRAMS {
+            let src = assets.join(COMPANION_APP).join("Contents/MacOS").join(name);
+            ensure!(matches!(slice_of(&head_of(&src)?), Slice::ArmOnly), "{} is not a thin arm64 program", src.display());
+            out.push((format!("Applications/{COMPANION_APP}/Contents/MacOS/{name}"), Loc::whole(src)));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether m27aot may use FMA3 (its M27AOT_X86_FMA switch). Only an explicit "1" from whoever runs the core turns it on:
+/// an image can be built on one machine and booted on another. The core sets the variable for every m27aot run, so
+/// nothing else decides it, and writes what the image needs to the boot partition (kc::esp).
+pub(crate) fn x86_fma() -> bool {
+    std::env::var_os("M27AOT_X86_FMA").is_some_and(|v| v == "1")
+}
+
 /// Builds every listed arm64-only binary with m27aot, several at a time. OUT/list.tsv names the ones that built;
 /// a build that already exists is kept, so an interrupted step resumes.
 /// `from` holds results of an earlier m27aot run (the same flat `<path>.x86` names), used instead of recompiling.
@@ -251,7 +292,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     fs::create_dir_all(out)?;
     let all = layers(&ctx.out.join("inputs"))?;
     let wanted = aot_list(mode);
-    let required: HashSet<String> = aot_list("minimal");
+    let mut required: HashSet<String> = if mode.starts_with("list:") { HashSet::new() } else { aot_list("minimal") };
     let mut queue = Vec::new();
     for rel in &wanted {
         let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
@@ -259,6 +300,22 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
             queue.push((rel.clone(), e.src.clone()));
         }
     }
+    let companion = companion_programs(&ctx.assets, mode)?;
+    let mut h = sha2::Sha256::default();
+    for (rel, src) in &companion {
+        sha2::Digest::update(&mut h, src.read()?);
+        required.insert(rel.clone());
+    }
+    // its programs are not Apple's: the key below does not cover them, so their builds go when they change
+    let companion_key = format!("{:x}", sha2::Digest::finalize(h));
+    let companion_key_file = out.join(".companion-key");
+    if fs::read_to_string(&companion_key_file).ok().as_deref() != Some(companion_key.as_str()) {
+        for (rel, _) in &companion {
+            let _ = fs::remove_file(out.join(format!("{}.x86", flat(rel))));
+        }
+        fs::write(&companion_key_file, &companion_key)?;
+    }
+    queue.extend(companion);
     queue.sort();
     let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
     let rt = ctx.assets.join("rt");
@@ -268,6 +325,10 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(crate::fetch::BUILD);
+        // only when on: the key of a build without it does not change
+        if x86_fma() {
+            h.update(b"x86-fma");
+        }
         h.update(fs::read(&tool).unwrap_or_default());
         for f in crate::rt::FILES {
             h.update(fs::read(rt.join(f)).unwrap_or_default());
@@ -396,6 +457,7 @@ fn one_from(tool: &Path, rt: &Path, clang: Option<&Path>, rel: &str, src: &Path,
     let _ = fs::remove_dir_all(&work);
     let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
     let mut cmd = Command::new(tool);
+    cmd.env("M27AOT_X86_FMA", if x86_fma() { "1" } else { "0" });
     cmd.arg(src).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--jobs").arg(jobs.to_string()).arg("--portable").arg("--rt-objs").arg(rt);
     // the program's name goes into the build (its logs, its watch file): never a blob's number
     cmd.arg("--name").arg(rel.rsplit('/').next().unwrap_or(rel));
@@ -574,6 +636,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
             *stats.entry(stat).or_default() += 1;
         }
     }
+    require_safari(tree.join(SAFARI).is_file())?;
     // last, so that a read-only folder does not stop its own content
     for (d, mode) in dir_modes.iter().rev() {
         set_mode(d, *mode)?;
@@ -586,6 +649,15 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_aot_list_file_names_exactly_what_is_translated() {
+        let f = std::env::temp_dir().join(format!("anathema-aot-list-{}", std::process::id()));
+        fs::write(&f, "# comment\n\n  usr/bin/one \nusr/bin/two\n").unwrap();
+        let got = aot_list(&format!("list:{}", f.display()));
+        fs::remove_file(&f).unwrap();
+        assert_eq!(got, HashSet::from(["usr/bin/one".to_string(), "usr/bin/two".to_string()]));
+    }
 
     #[test]
     fn slices() {
@@ -614,6 +686,7 @@ mod tests {
         fs::create_dir_all(d.join("system")).unwrap();
         fs::create_dir_all(d.join("cryptex-rosetta")).unwrap();
         fs::write(d.join("system.tsv"), "header\n").unwrap();
+        fs::write(d.join("cryptex-app.tsv"), "header\n").unwrap();
         let rows: String = [
             "System/Library/Rosetta",
             "System/Library/dyld/dyld_shared_cache_x86_64",
@@ -627,6 +700,25 @@ mod tests {
         let got: Vec<String> = layers(&d).unwrap().into_keys().collect();
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(got, ["System/Library/Rosetta", "System/Library/dyld/dyld_shared_cache_x86_64"]);
+    }
+
+    #[test]
+    fn the_companion_programs_are_translated_in_every_mode_but_none() {
+        let assets = std::env::temp_dir().join(format!("anathema-companion-{}", std::process::id()));
+        let macos = assets.join("Anathema.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        for name in COMPANION_PROGRAMS {
+            // thin, 64 bit, arm64
+            fs::write(macos.join(name), [0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1]).unwrap();
+        }
+        for mode in ["all", "minimal", "list:x"] {
+            let got: Vec<String> = companion_programs(&assets, mode).unwrap().into_iter().map(|x| x.0).collect();
+            assert_eq!(got, ["Applications/Anathema.app/Contents/MacOS/Anathema", "Applications/Anathema.app/Contents/MacOS/anathema-update-helper"]);
+        }
+        assert!(companion_programs(&assets, "none").unwrap().is_empty());
+        fs::remove_file(macos.join(COMPANION_PROGRAMS[1])).unwrap();
+        assert!(companion_programs(&assets, "all").is_err());
+        fs::remove_dir_all(&assets).unwrap();
     }
 
     #[test]

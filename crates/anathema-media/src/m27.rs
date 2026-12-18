@@ -5,7 +5,7 @@ use crate::kdk::{hfs::Hfs, udif::Udif, xar::Xar};
 use crate::readat::{FileAt, ReadAt};
 use crate::tahoe::OwnedSection;
 use crate::{aea, apfs, hash, http, manifest, plist, zip};
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use sha2::Digest;
 use std::collections::HashMap;
 use std::io::Write;
@@ -728,10 +728,15 @@ pub struct ExtractOpts {
     pub full_images: bool,
 }
 
-const PARTS: [(&str, &str); 3] = [("system", "OS"), ("cryptex-os", "Cryptex1,SystemOS"), ("cryptex-rosetta", "Cryptex1,RosettaOS")];
+const PARTS: [(&str, &str); 4] = [
+    ("system", "OS"),
+    ("cryptex-os", "Cryptex1,SystemOS"),
+    ("cryptex-app", "Cryptex1,AppOS"),
+    ("cryptex-rosetta", "Cryptex1,RosettaOS"),
+];
 
 fn component(part: &str) -> Result<&'static str> {
-    PARTS.iter().find(|(p, _)| *p == part).map(|(_, c)| *c).ok_or_else(|| anyhow!("unknown part {part:?}, expected system, cryptex-os or cryptex-rosetta"))
+    PARTS.iter().find(|(p, _)| *p == part).map(|(_, c)| *c).ok_or_else(|| anyhow!("unknown part {part:?}, expected system, cryptex-os, cryptex-app or cryptex-rosetta"))
 }
 
 /// The path the most identities agree on (first seen wins a tie), with every candidate and its count.
@@ -1026,6 +1031,7 @@ fn skeleton_image(patch: &OwnedSection, fd: &crate::ridiff::ForkData, work: &Pat
 
 const INSTALLER_CRYPTEX: &[(&str, &str)] = &[
     ("cryptex-os", "AssetData/payloadv2/image_patches/cryptex-system-arm64e"),
+    ("cryptex-app", "AssetData/payloadv2/image_patches/cryptex-app"),
     ("cryptex-rosetta", "AssetData/payloadv2/image_patches/cryptex-system-rosetta"),
 ];
 
@@ -1059,18 +1065,26 @@ fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[St
     std::fs::create_dir_all(out)?;
     for (part, member) in wanted {
         let e = z.find(member).ok_or_else(|| anyhow!("{member}: not in {zname}"))?.clone();
-        ensure!(e.method == 0, "{member} is compressed in the zip (method {}), expected stored", e.method);
-        let patch = OwnedSection { inner: zip_file.clone(), start: z.data_offset(&e)?, size: e.csize };
+        // RIDIFF10 is read at random offsets: a stored member is read in place, a deflated one (cryptex-app) is
+        // inflated into the work directory first
+        let patch = if e.method == 0 {
+            OwnedSection { inner: zip_file.clone(), start: z.data_offset(&e)?, size: e.csize }
+        } else {
+            let file = work.join(format!("{part}.patch"));
+            materialize(&file, |w| z.copy_to(&e, w, &mut |_| {}).map(|_| ()))?;
+            let inner = file_source(&file)?;
+            OwnedSection { size: inner.len(), inner, start: 0 }
+        };
         let img = work.join(format!("{part}.img"));
         let t = std::time::Instant::now();
         let mut forks: Option<std::rc::Rc<crate::ridiff::ForkData>> = None;
         // A complete image from an earlier run is as good as the skeleton and the patch.
         let c = if opts.full_images || done_marker(&img).exists() && img.exists() {
-            full_image(&patch, &img, part, member, e.csize)?;
+            full_image(&patch, &img, part, member, patch.size)?;
             open_container(file_source(&img)?)?
         } else {
-            let fd = std::rc::Rc::new(crate::ridiff::ForkData::open(Box::new(OwnedSection { inner: zip_file.clone(), start: patch.start, size: patch.size }), 0).with_context(|| format!("reading {member}"))?);
-            let skel = skeleton_image(&patch, &fd, work, part, member, e.csize)?;
+            let fd = std::rc::Rc::new(crate::ridiff::ForkData::open(Box::new(OwnedSection { inner: patch.inner.clone(), start: patch.start, size: patch.size }), 0).with_context(|| format!("reading {member}"))?);
+            let skel = skeleton_image(&patch, &fd, work, part, member, patch.size)?;
             let mut c = open_container(file_source(&skel)?)?;
             c.set_external_forks(Box::new(fd.clone()));
             forks = Some(fd);
@@ -1112,7 +1126,7 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
     let mut build = None;
     let mut version = None;
     let image_part = || -> Result<String> {
-        let p = opts.part_as.clone().ok_or_else(|| anyhow!("this is a single image: say which part it is with --as system|cryptex-os|cryptex-rosetta"))?;
+        let p = opts.part_as.clone().ok_or_else(|| anyhow!("this is a single image: say which part it is with --as system|cryptex-os|cryptex-app|cryptex-rosetta"))?;
         component(&p)?;
         Ok(p)
     };

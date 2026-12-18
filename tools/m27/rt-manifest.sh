@@ -3,6 +3,8 @@
 # Writes OUTDIR/{aot_rt.c.o,aot_abi.c.o,aot_eh.c.o,aot_x86.s.o,aot_cxx.cpp.o,rt.stamp,rt.manifest}. anathema-core refuses a runtime
 # without that manifest (crates/anathema-core/src/rt.rs): an SDK-free or Linux build of the same sources never booted.
 set -euo pipefail
+# what this builds may run on another PC: never FMA3, whatever the environment says
+export M27AOT_X86_FMA=0
 [ "$(uname -s)" = Darwin ] || { echo "rt-manifest.sh only runs on macOS: the runtime must be built with the real SDK" >&2; exit 1; }
 out=${1:?usage: rt-manifest.sh OUTDIR}
 root=$(cd "$(dirname "$0")/../.." && pwd)

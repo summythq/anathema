@@ -16,6 +16,8 @@ recompile candidate: dyld, or no readable 27 original). Executables, dylibs and 
 import concurrent.futures as cf, json, os, re, struct, subprocess, sys, tempfile, time, shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# these builds may run on another PC: never FMA3, whatever the environment says
+os.environ['M27AOT_X86_FMA'] = '0'
 AOT = os.path.join(HERE, 'target', 'release', 'm27aot')
 OUT = os.environ.get('OUT') or os.path.join(HERE, 'work', 'all')
 STANDINS = os.environ.get('STANDINS', os.path.expanduser('~/aiyansclaude-work/m27'))

@@ -8,7 +8,7 @@
 //! owners, modes, flags, contents, hard links and inode order. Times differ only where the host path stamps the
 //! build time (folders, links and files made during the build), and there one build time is used.
 
-use crate::root::{layers, slice_of, Slice, MOUNT_POINTS};
+use crate::root::{layers, require_safari, slice_of, Slice, MOUNT_POINTS, SAFARI};
 use anathema_media::apfs_tree_write::{Data as AData, Ent, Ino, Kind, Tree as ATree};
 use anathema_rootapply::tree::join;
 use anathema_rootapply::{Data, Fixed, MemFs, Meta, Node, Tree};
@@ -128,6 +128,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
         }
         base.insert(key, Meta { uid: e.uid, gid: e.gid, mode: e.mode & 0o7777, flags });
     }
+    require_safari(matches!(m.node(&format!("/{SAFARI}")), Some(Node::File(_))))?;
     crate::ev::log(format!("root: {} recompiled, {} dropped, {} thinned, {} copied, {} implied folders", st.recompiled, st.dropped, st.thinned, st.copied, st.implied));
     Ok((m, base, st))
 }
@@ -355,6 +356,11 @@ mod tests {
             l("/etc", "private/etc"),
             l("/tmp", "private/tmp"),
             l("/System/Library/up", "../../usr/bin/plain"),
+            // as on the installer: the cryptex's mount point is a link, and Safari a link into it
+            d("/System/Cryptexes"),
+            l("/System/Cryptexes/App", "../../System/Volumes/Preboot/Cryptexes/App"),
+            d("/System/Library/Templates/Data/Applications"),
+            l("/System/Library/Templates/Data/Applications/Safari.app", "../System/Cryptexes/App/System/Applications/Safari.app"),
         ];
         let mut deep = String::from("/usr/share/deep");
         v.push(d(&deep));
@@ -364,6 +370,21 @@ mod tests {
         }
         v.push(f(&format!("{deep}/far.txt"), b"far away"));
         v
+    }
+
+    fn app_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
+        let d = |p: &str| (p.to_string(), 'd', 0o755, 0, 0, vec![]);
+        vec![
+            d("/System"),
+            d("/System/Applications"),
+            d("/System/Applications/Safari.app"),
+            d("/System/Applications/Safari.app/Contents"),
+            d("/System/Applications/Safari.app/Contents/MacOS"),
+            ("/System/Applications/Safari.app/Contents/MacOS/Safari".into(), 'f', 0o755, 0, 0, fat()),
+            d("/usr"),
+            d("/usr/libexec"),
+            ("/usr/libexec/SafariArmOnly".into(), 'f', 0o755, 0, 0, vec![0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 1, 0, 0, 0, 0]),
+        ]
     }
 
     fn rosetta_rows() -> Vec<(String, char, u32, u32, u32, Vec<u8>)> {
@@ -451,6 +472,7 @@ mod tests {
     fn inputs(dir: &Path, store: Store) -> (PathBuf, PathBuf) {
         let inp = dir.join("inputs");
         write_part(&inp, "system", &system_rows(), store);
+        write_part(&inp, "cryptex-app", &app_rows(), store);
         write_part(&inp, "cryptex-rosetta", &rosetta_rows(), store);
         let aot = dir.join("aot");
         std::fs::create_dir_all(&aot).unwrap();
@@ -469,9 +491,20 @@ mod tests {
         w("creds/user", b"anathema\n");
         w("creds/shd.b64", b"YWJj");
         w("cache/System/Library/dyld/dyld_shared_cache_x86_64", b"patched cache");
-        w("aot/list.tsv", &std::fs::read(aot.join("list.tsv")).unwrap());
+        let mut list = std::fs::read(aot.join("list.tsv")).unwrap();
+        for name in crate::build::COMPANION_PROGRAMS {
+            list.extend(format!("Applications/Anathema.app/Contents/MacOS/{name}\t{name}.x86\n").bytes());
+            w(&format!("aot/{name}.x86"), format!("x86 {name}").as_bytes());
+        }
+        w("aot/list.tsv", &list);
+        w("companion/Anathema.app/Contents/Info.plist", b"companion info");
+        w("companion/Anathema.app/Contents/Resources/bundle.json", b"bundle");
+        w("companion/build", b"0123abcd");
         w("aot/usr_bin_armonly.x86", b"x86 build");
         w("Index.plist", b"bplist00");
+        // written 0644, as a Windows host would: the volume's modes do not come from here
+        w("installer/M27Installer.app/Contents/MacOS/M27Installer", b"installer program");
+        w("installer/M27Installer.app/Contents/Info.plist", b"installer info");
         p
     }
 
@@ -568,6 +601,12 @@ mod tests {
         assert!(b.contains_key("/usr/share/ttk::button.ntcl") && b.contains_key("/usr/share/hash.") && b.contains_key("/usr/share/CON"));
         assert!(b.keys().any(|k| k.len() > 300));
         assert!(b.contains_key("/System/Library/Rosetta") && !b.contains_key("/System/Library/dyld/aot_shared_cache.0"));
+        // the App cryptex is under its mount point, thinned; what has no x86_64 code and no build is left out
+        assert!(b["/System/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"].0.starts_with("f 16 "));
+        assert!(b.contains_key("/System/Cryptexes/App/usr/libexec"));
+        assert!(!b.contains_key("/System/Cryptexes/App/usr/libexec/SafariArmOnly"));
+        assert!(!b.contains_key("/usr/libexec/SafariArmOnly"));
+        assert!(b.contains_key("/Applications/Safari.app"));
         // the stock caches' second copy stays out of the volume (both paths)
         assert!(!b.keys().any(|k| k.starts_with("/System/x86Support")));
 
@@ -654,6 +693,9 @@ mod tests {
         want("/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ae}\u{30ce}.ttc", "f nfc");
         want("/var", "l private/var");
         want("/System/Library/up", "l ../../usr/bin/plain");
+        want("/System/Cryptexes/App", "d");
+        want("/System/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari", "f x86_64 slice!!!!");
+        want("/Applications/Safari.app", "l ../System/Cryptexes/App/System/Applications/Safari.app");
         want("/usr/bin/plainlink", "f plain n2");
         want("/usr/bin/fat", "f x86_64 slice!!!!");
         want("/usr/bin/armonly", "f x86 build");
@@ -663,6 +705,42 @@ mod tests {
         want("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off", "f ");
         want("/private/var/db/dslocal/nodes/Default/users/anathema.plist", "f ");
         assert!(back.keys().any(|k| k.ends_with("/far.txt") && k.len() > 300));
+        // the on-stick disk installer, all root:wheel
+        for p in ["", "/M27Installer.app", "/M27Installer.app/Contents", "/M27Installer.app/Contents/MacOS"] {
+            assert_eq!(back[&format!("/usr/local/m27{p}")], "d 0:0 755", "{p}");
+        }
+        assert_eq!(back["/usr/local/m27/M27Installer.app/Contents/MacOS/M27Installer"], "f installer program n1 0:0 755");
+        assert_eq!(back["/usr/local/m27/M27Installer.app/Contents/Info.plist"], "f installer info n1 0:0 644");
+        assert_eq!(back["/usr/local/m27/installer-mode"], "f  n1 0:0 644");
+        for (p, src, mode) in [
+            ("/usr/local/m27/install-to-disk.sh", "install-to-disk.sh", "755"),
+            ("/usr/local/m27/m27-installer-agent.sh", "m27-installer-agent.sh", "755"),
+            ("/Library/LaunchDaemons/m27.installer.plist", "m27.installer.plist", "644"),
+        ] {
+            let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/r273/usb/agent").join(src)).unwrap();
+            assert_eq!(back[p], format!("f {} n1 0:0 {mode}", text.replace("\r\n", "\n")), "{p}");
+        }
+        let du = &back["/private/var/db/com.apple.xpc.launchd/disabled.501.plist"];
+        assert!(du.contains("com.apple.DiskArbitrationAgent") && du.ends_with(" 0:0 644"), "{du}");
+        // the companion app, install.json and the update helper's job, as pipeline/45-companion.sh lays them out
+        assert_eq!(back["/Applications"], "d 0:80 775");
+        for p in ["/Library", "/Library/LaunchDaemons", "/Library/Anathema", "/Library/Anathema/Updates", "/Library/Logs", "/Library/Logs/Anathema"] {
+            assert_eq!(back[p], "d 0:0 755", "{p}");
+        }
+        assert_eq!(back["/Library/Anathema/Updates/requests"], "d 0:80 1770");
+        for p in ["", "/Contents", "/Contents/MacOS", "/Contents/Resources"] {
+            assert_eq!(back[&format!("/Applications/Anathema.app{p}")], "d 0:0 755", "{p}");
+        }
+        for name in crate::build::COMPANION_PROGRAMS {
+            assert_eq!(back[&format!("/Applications/Anathema.app/Contents/MacOS/{name}")], format!("f x86 {name} n1 0:0 755"));
+        }
+        assert_eq!(back["/Library/Anathema/anathema-update-helper"], "f x86 anathema-update-helper n1 0:0 755");
+        assert_eq!(back["/Applications/Anathema.app/Contents/Info.plist"], "f companion info n1 0:0 644");
+        assert_eq!(back["/Applications/Anathema.app/Contents/Resources/bundle.json"], "f bundle n1 0:0 644");
+        let info = "{\n  \"format\": 1,\n  \"system\": \"0.1.0\",\n  \"build\": \"0123abcd\",\n  \"built\": \"2026-12-06\",\n  \"components\": {\n    \"loader\": \"0.1.0\",\n    \"kexts\": \"0.1.0\",\n    \"kernel\": \"27.3\"\n  },\n  \"previous\": null,\n  \"updated\": null\n}\n";
+        assert_eq!(back["/Library/Anathema/install.json"], format!("f {info} n1 0:0 644"));
+        let daemon = &back["/Library/LaunchDaemons/net.summyt.anathema.updater.plist"];
+        assert!(daemon.contains("<string>/Library/Anathema/anathema-update-helper</string>") && daemon.ends_with(" 0:0 644"), "{daemon}");
         // nothing named by Apple was written on the host: only the blobs and our own files
         let mut stack = vec![inp.clone()];
         while let Some(x) = stack.pop() {
@@ -675,6 +753,20 @@ mod tests {
                 }
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without Safari's program neither path gives a system.
+    #[test]
+    fn a_system_without_safari_fails_the_build() {
+        let d = tmp("nosafari");
+        let (inp, aot) = inputs(&d, Store::Blobs);
+        let rows: Vec<_> = app_rows().into_iter().filter(|r| !r.0.ends_with("/MacOS/Safari")).collect();
+        write_part(&inp, "cryptex-app", &rows, Store::Blobs);
+        let check = |e: anyhow::Error| assert!(format!("{e:#}").contains("has no Safari"), "{e:#}");
+        check(build(&inp, &aot, &payload(&d, &aot), &fixed(), T_BUILD, false).map(|_| ()).unwrap_err());
+        #[cfg(unix)]
+        check(crate::root::assemble(&inp, &aot, &d.join("tree"), &d.join("base.jsonl")).unwrap_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
