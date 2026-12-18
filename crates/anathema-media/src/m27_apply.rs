@@ -706,8 +706,8 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // siriactionsd checks that its sandbox took effect and exits 1 when it didn't (always: the sandbox stand-in keeps
     // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
     // while building its main menu, so the clock and Control Center item never appear. Disabled, the lookup fails.
-    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, modelmanagerd, ...) are not here:
-    // this image has m27aot builds of the 27.3 binaries in their place.
+    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, ...) are not here: this image has
+    // m27aot builds of the 27.3 binaries in their place. modelmanagerd's m27aot build crashes too: off in apply.
     t.say("== fix273sa: siriactionsd off for the user");
     t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.501.plist", "com.apple.siriactionsd", Value::Bool(true), 0o644)?;
     t.set("private/var/db/com.apple.xpc.launchd/disabled.501.plist", Some(0), Some(0), Some(0o644));
@@ -871,7 +871,9 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
     t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
-    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+    // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
+    // launchd respawns it on demand, 20+ crash reports per boot
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
         t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
     }
     t.say("== networking");
