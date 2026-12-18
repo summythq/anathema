@@ -1,0 +1,634 @@
+wsi: Metal surfaces presented through IOSurfaces
+
+Venus and lavapipe cannot render into CAMetalLayer drawables: frames go to the layer as IOSurfaces (copied once,
+FIFO paced by a CVDisplayLink), plus VK_MVK_macos_surface and Venus' WSI on macOS.
+
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+index 8e6236b..12da92b 100644
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -144,7 +144,7 @@ endif
+ 
+ if with_platform_wayland or with_platform_x11 or \
+    (system_has_kms_drm and not with_platform_android) or \
+-   with_platform_windows
++   with_platform_windows or with_platform_macos
+   libvn_files += files('vn_wsi.c')
+   vn_c_args += '-DVN_USE_WSI_PLATFORM'
+ endif
+diff --git a/src/virtio/vulkan/vn_common.h b/src/virtio/vulkan/vn_common.h
+index 86235f6..3af28de 100644
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -648,6 +648,11 @@ vn_gettid(void)
+    return syscall(SYS_thr_self);
+ #elif DETECT_OS_WINDOWS
+    return GetCurrentThreadId();
++#elif DETECT_OS_APPLE
++   /* macOS' SYS_gettid is another call (it returns credentials) */
++   uint64_t tid = 0;
++   pthread_threadid_np(NULL, &tid);
++   return (pid_t)tid;
+ #else
+    return syscall(SYS_gettid);
+ #endif
+diff --git a/src/virtio/vulkan/vn_instance.c b/src/virtio/vulkan/vn_instance.c
+index 3af0561..657d349 100644
+--- a/src/virtio/vulkan/vn_instance.c
++++ b/src/virtio/vulkan/vn_instance.c
+@@ -59,6 +59,12 @@ static const struct vk_instance_extension_table
+ #ifndef VK_USE_PLATFORM_WIN32_KHR
+       .EXT_headless_surface = true,
+ #endif
++#ifdef VK_USE_PLATFORM_METAL_EXT
++      .EXT_metal_surface = true,
++#endif
++#ifdef VK_USE_PLATFORM_MACOS_MVK
++      .MVK_macos_surface = true,
++#endif
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+       .KHR_display = true,
+       .KHR_get_display_properties2 = true,
+diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
+index 0721e05..f2127d0 100644
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -1002,8 +1002,12 @@ vn_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *pPresentInfo)
+    VK_FROM_HANDLE(vk_queue, queue_vk, _queue);
+    struct vn_device *dev = vn_device_from_vk(queue_vk->base.device);
+ 
++   /* macOS (Anathema): the Metal WSI's IOSurface present waits for the blit itself and copies the frame out
++    * before it returns; handing that to the async present thread only adds a thread round trip per frame
++    * (measured: 170 fps against 900 at 640x480)
++    */
+    if (!dev->renderer->info.has_implicit_fencing &&
+-       !VN_PERF(NO_ASYNC_PRESENT)) {
++       !VN_PERF(NO_ASYNC_PRESENT) && !DETECT_OS_APPLE) {
+       struct vn_queue *queue = vn_queue_from_handle(_queue);
+       return vn_wsi_present_async(dev, queue, pPresentInfo);
+    }
+diff --git a/src/vulkan/meson.build b/src/vulkan/meson.build
+index a24d9d3..5dbe003 100644
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -73,7 +73,7 @@ if with_platform_macos
+   vulkan_wsi_list += '-DVK_USE_PLATFORM_METAL_EXT'
+   vulkan_wsi_deps += dependency(
+     'appleframeworks',
+-    modules : ['QuartzCore', 'Metal']
++    modules : ['QuartzCore', 'Metal', 'IOSurface', 'CoreGraphics', 'CoreVideo', 'Foundation']
+   )
+ endif
+ 
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index 54542c6..f476fb7 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -240,6 +240,22 @@ get_sorted_vk_formats(bool force_bgra8_unorm_first, VkFormat *sorted_formats)
+    }
+ }
+ 
++/* Software drivers, and every driver when there is no Metal device, render to their own images that are copied to a
++ * CPU buffer for the present (instead of blitting to a drawable's MTLTexture) */
++static bool
++wsi_metal_cpu_images(const struct wsi_device *wsi)
++{
++   return wsi->sw || wsi_metal_layer_ios_mode();
++}
++
++/* IOSurfaces are BGRA8: the other formats need Metal to convert */
++static bool
++wsi_metal_format_allowed(VkFormat format)
++{
++   return !wsi_metal_layer_ios_mode() || format == VK_FORMAT_B8G8R8A8_UNORM ||
++          format == VK_FORMAT_B8G8R8A8_SRGB;
++}
++
+ static VkResult
+ wsi_metal_surface_get_formats(VkIcdSurfaceBase *icd_surface,
+                                  struct wsi_device *wsi_device,
+@@ -257,6 +273,8 @@ wsi_metal_surface_get_formats(VkIcdSurfaceBase *icd_surface,
+          : 1u;
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(sorted_formats); i++) {
++      if (!wsi_metal_format_allowed(sorted_formats[i]))
++         continue;
+       for (unsigned j = 0; j < color_space_count; j++) {
+          vk_outarray_append_typed(VkSurfaceFormatKHR, &out, f) {
+             f->format = sorted_formats[i];
+@@ -286,6 +304,8 @@ wsi_metal_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
+          : 1u;
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(sorted_formats); i++) {
++      if (!wsi_metal_format_allowed(sorted_formats[i]))
++         continue;
+       for (unsigned j = 0; j < color_space_count; j++) {
+          vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, f) {
+             assert(f->sType == VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR);
+@@ -366,6 +386,10 @@ struct wsi_metal_swapchain {
+    /* VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR */
+    bool opaque_composition;
+ 
++   /* no Metal device: frames go out as IOSurfaces (wsi_metal_layer_ios_mode) */
++   struct wsi_metal_layer_ios *ios;
++   bool ios_fifo;
++
+    struct wsi_metal_image images[0];
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(wsi_metal_swapchain, base.base, VkSwapchainKHR,
+@@ -597,6 +621,12 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+    struct timespec start_time, end_time;
+    struct timespec rel_timeout;
+ 
++   /* IOSurface presents copy the frame out before they return: every image is free again by then */
++   if (chain->ios) {
++      *image_index = (chain->current_image_index++) % chain->base.image_count;
++      return VK_SUCCESS;
++   }
++
+    timespec_from_nsec(&rel_timeout, info->timeout);
+ 
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+@@ -641,7 +671,7 @@ wsi_metal_swapchain_release_images(struct wsi_swapchain *wsi_chain,
+    for (uint32_t idx = 0; idx < count; idx++) {
+       struct wsi_metal_image *image = &chain->images[indices[idx]];
+ 
+-      if (!wsi->sw) {
++      if (!wsi_metal_cpu_images(wsi)) {
+          /* Free the command buffers recording the drawable present, in case
+           * they retain any references */
+          for (uint32_t queue_idx = 0; queue_idx < queue_count; queue_idx++) {
+@@ -667,6 +697,10 @@ wsi_metal_swapchain_set_present_mode(struct wsi_swapchain *wsi_chain,
+ {
+    struct wsi_metal_swapchain *chain = (struct wsi_metal_swapchain *)wsi_chain;
+    const bool immediate_mode = mode == VK_PRESENT_MODE_IMMEDIATE_KHR;
++   if (chain->ios) {
++      chain->ios_fifo = !immediate_mode;
++      return;
++   }
+    wsi_metal_layer_set_immediate(chain->surface->pLayer, immediate_mode);
+ }
+ 
+@@ -698,6 +732,21 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+ 
+    struct wsi_metal_image *image = &chain->images[image_index];
+ 
++   if (chain->ios) {
++      /* (a software device's chain already waited for the blit to the CPU buffer) */
++      if (!wsi_chain->wsi->sw)
++         wsi_chain->wsi->WaitForFences(wsi_chain->device, 1, &wsi_chain->fences[image_index], true, ~0ull);
++      wsi_metal_layer_ios_present(chain->ios, image->base.cpu_map, image->base.row_pitches[0],
++                                  chain->ios_fifo);
++      if (present_id && wsi_chain->present_wait_enabled) {
++         wsi_metal_retain_present_info(chain->present_info);
++         wsi_metal_present_complete(chain->present_info, present_id);
++      }
++      uint32_t w = 0u, h = 0u;
++      wsi_metal_layer_size(chain->surface->pLayer, &w, &h);
++      return (w == chain->extent.width && h == chain->extent.height) ? VK_SUCCESS : VK_SUBOPTIMAL_KHR;
++   }
++
+    if (present_id && wsi_chain->present_wait_enabled) {
+       wsi_metal_retain_present_info(chain->present_info);
+       wsi_metal_layer_add_presented_handler(
+@@ -782,7 +831,7 @@ wsi_metal_destroy_image(const struct wsi_metal_swapchain *metal_chain,
+    struct wsi_image *image = &metal_image->base;
+ 
+    /* Software backends can just call common and return */
+-   if (wsi->sw) {
++   if (wsi_metal_cpu_images(wsi)) {
+       wsi_destroy_image(chain, image);
+       return;
+    }
+@@ -823,7 +872,7 @@ wsi_metal_create_image(const struct wsi_metal_swapchain *metal_chain,
+    VkResult result = wsi_create_image(chain, info, image);
+ 
+    /* Software backends can just call common and return */
+-   if (wsi->sw || result != VK_SUCCESS)
++   if (wsi_metal_cpu_images(wsi) || result != VK_SUCCESS)
+       return result;
+ 
+    /* We perform blit through rendering */
+@@ -856,7 +905,9 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+          wsi_metal_destroy_image(chain, image);
+    }
+ 
+-   if (chain->base.wsi->sw)
++   if (chain->ios)
++      wsi_metal_layer_ios_destroy(chain->ios);
++   else if (chain->base.wsi->sw)
+       wsi_destroy_metal_layer_blit_context(chain->blit_context);
+ 
+    wsi_metal_release_present_info(chain->present_info);
+@@ -901,13 +952,20 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+     */
+    const bool layer_opaque = opaque_composition && wsi_device->sw;
+    const bool framebuffer_only = !wsi_device->sw;
++   const bool ios_mode = wsi_metal_layer_ios_mode();
+ 
+-   VkResult result = wsi_metal_layer_configure(metal_surface->pLayer,
+-      pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
+-      num_images, pCreateInfo->imageFormat, pCreateInfo->imageColorSpace,
+-      layer_opaque, immediate_mode, framebuffer_only);
+-   if (result != VK_SUCCESS)
+-      return result;
++   VkResult result = VK_SUCCESS;
++   if (ios_mode) {
++      if (!wsi_metal_format_allowed(pCreateInfo->imageFormat))
++         return VK_ERROR_FORMAT_NOT_SUPPORTED;
++   } else {
++      result = wsi_metal_layer_configure(metal_surface->pLayer,
++         pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
++         num_images, pCreateInfo->imageFormat, pCreateInfo->imageColorSpace,
++         layer_opaque, immediate_mode, framebuffer_only);
++      if (result != VK_SUCCESS)
++         return result;
++   }
+ 
+    struct wsi_metal_swapchain *chain;
+    size_t size = sizeof(*chain) + num_images * sizeof(chain->images[0]);
+@@ -920,7 +978,8 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+     * Metal backend that uses MTLTexture as render target. The software path
+     * will render to a CPU texture, and blit it to the presentation MTLTexture
+     * at the last moment. */
+-   const bool is_sw_driver = wsi_device->sw;
++   /* without Metal every driver renders to its own image, blitted to a CPU buffer the present copies out */
++   const bool is_sw_driver = wsi_device->sw || ios_mode;
+    struct wsi_cpu_image_params cpu_params = {
+       .base.image_type = WSI_IMAGE_TYPE_CPU,
+    };
+@@ -974,13 +1033,25 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       created_image_count++;
+    }
+ 
+-   if (is_sw_driver)
++   if (ios_mode) {
++      chain->ios_fifo = !immediate_mode;
++      chain->ios = wsi_metal_layer_ios_create(metal_surface->pLayer, chain->extent.width,
++                                              chain->extent.height, num_images + 1,
++                                              opaque_composition);
++      if (!chain->ios) {
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail_init_images_all;
++      }
++   } else if (is_sw_driver) {
+       chain->blit_context = wsi_create_metal_layer_blit_context();
++   }
+ 
+    *swapchain_out = &chain->base;
+ 
+    return VK_SUCCESS;
+ 
++fail_init_images_all:
++   created_image_count = chain->base.image_count;
+ fail_init_images:
+    for (uint32_t i = 0; i < created_image_count; i++)
+       wsi_metal_destroy_image(chain, &chain->images[i]);
+@@ -1143,3 +1214,31 @@ wsi_metal_configure_image(const struct wsi_swapchain *chain,
+ 
+    return VK_SUCCESS;
+ }
++
++#ifdef VK_USE_PLATFORM_MACOS_MVK
++/* VK_MVK_macos_surface (deprecated, still used by older apps): an NSView or a CAMetalLayer, made a Metal surface */
++VKAPI_ATTR VkResult VKAPI_CALL
++wsi_CreateMacOSSurfaceMVK(
++   VkInstance _instance,
++   const VkMacOSSurfaceCreateInfoMVK* pCreateInfo,
++   const VkAllocationCallbacks* pAllocator,
++   VkSurfaceKHR* pSurface)
++{
++   VK_FROM_HANDLE(vk_instance, instance, _instance);
++
++   const CAMetalLayer *layer = wsi_metal_layer_from_view(pCreateInfo->pView);
++   if (!layer)
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   VkIcdSurfaceMetal *surface = vk_alloc2(&instance->alloc, pAllocator, sizeof *surface, 8,
++                                          VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (surface == NULL)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   surface->base.platform = VK_ICD_WSI_PLATFORM_METAL;
++   surface->pLayer = layer;
++
++   *pSurface = VkIcdSurfaceBase_to_handle(&surface->base);
++   return VK_SUCCESS;
++}
++#endif
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.h b/src/vulkan/wsi/wsi_common_metal_layer.h
+index f98fd1a..6c6ac65 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.h
++++ b/src/vulkan/wsi/wsi_common_metal_layer.h
+@@ -67,4 +67,25 @@ void
+ wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
+    void *mtl4_command_queue);
+ 
++/* Without a Metal device (macOS guests on a virtual GPU, Anathema): the swapchain's CPU copy of each frame is
++ * presented as an IOSurface set as the layer's contents, which WindowServer composites as it is. */
++bool
++wsi_metal_layer_ios_mode(void);
++
++struct wsi_metal_layer_ios;
++
++struct wsi_metal_layer_ios *
++wsi_metal_layer_ios_create(const CAMetalLayer *metal_layer, uint32_t width, uint32_t height,
++                           uint32_t surface_count, bool opaque);
++
++void
++wsi_metal_layer_ios_destroy(struct wsi_metal_layer_ios *ios);
++
++void
++wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, const void *buffer, uint32_t row_pitch,
++                            bool fifo);
++
++const CAMetalLayer *
++wsi_metal_layer_from_view(const void *view);
++
+ #endif // WSI_COMMON_METAL_LAYER_H
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 6308d70..3c3e9e7 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -9,7 +9,27 @@
+ #include "vk_format.h"
+ 
+ #import <QuartzCore/CAMetalLayer.h>
++#import <QuartzCore/CATransaction.h>
+ #import <Metal/Metal.h>
++#import <IOSurface/IOSurface.h>
++#import <CoreGraphics/CoreGraphics.h>
++#import <CoreVideo/CoreVideo.h>
++#include <pthread.h>
++#import <objc/runtime.h>
++
++/* NSView and NSWindow as far as VK_MVK_macos_surface needs them, without linking AppKit into every Vulkan process
++ * (the view's process has AppKit loaded anyway) */
++@interface NSObject (WsiMetalView)
++- (id)layer;
++- (void)setLayer:(id)layer;
++- (void)setWantsLayer:(BOOL)wants;
++- (id)window;
++- (CGFloat)backingScaleFactor;
++@end
++
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
+ 
+ void
+ wsi_metal_layer_size(const CAMetalLayer *metal_layer,
+@@ -395,3 +415,250 @@ wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
+    }
+ #endif
+ }
++
++/* ---- presenting through IOSurfaces, for drivers that cannot render into a CAMetalLayer's drawables ---- */
++
++bool
++wsi_metal_layer_ios_mode(void)
++{
++   static int mode = -1;
++   static dispatch_once_t once;
++   dispatch_once(&once, ^{
++      const char *env = getenv("MESA_WSI_METAL_IOSURFACE");
++      /* Venus and lavapipe cannot render into a CAMetalLayer's drawables, whether or not the system has a Metal
++       * device (Anathema's Metal layer gives one, and the drawable path then called a missing function): always
++       * present through IOSurfaces unless MESA_WSI_METAL_IOSURFACE=0 says otherwise */
++      mode = env ? atoi(env) != 0 : 1;
++   });
++   return mode;
++}
++
++#define WSI_IOS_MAX_SURFACES 8
++
++struct wsi_metal_layer_ios {
++   CAMetalLayer *layer;
++   IOSurfaceRef surfaces[WSI_IOS_MAX_SURFACES];
++   uint32_t count, next;
++   uint32_t width, height;
++   uint64_t period_ns, last_ns;
++
++   /* FIFO: one present per display refresh, counted by a display link. Sleeping to the next refresh is not an
++    * option here: in the macOS guests this was written for, a sleep of 16 ms lasts about 80. */
++   CVDisplayLinkRef link;
++   pthread_mutex_t mutex;
++   pthread_cond_t cond;
++   uint64_t vblank, last_vblank;
++
++   /* MESA_WSI_METAL_IOSURFACE_STATS=1: time spent per stage, printed every 300 presents */
++   bool stats;
++   uint64_t n, copy_ns, wait_ns, commit_ns;
++};
++
++static CVReturn
++ios_vblank(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *out, CVOptionFlags flags,
++           CVOptionFlags *flags_out, void *ctx)
++{
++   struct wsi_metal_layer_ios *ios = ctx;
++   pthread_mutex_lock(&ios->mutex);
++   ios->vblank++;
++   pthread_cond_broadcast(&ios->cond);
++   pthread_mutex_unlock(&ios->mutex);
++   return kCVReturnSuccess;
++}
++
++static uint64_t
++ios_now_ns(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
++}
++
++struct wsi_metal_layer_ios *
++wsi_metal_layer_ios_create(const CAMetalLayer *metal_layer, uint32_t width, uint32_t height,
++                           uint32_t surface_count, bool opaque)
++{
++   struct wsi_metal_layer_ios *ios = calloc(1, sizeof(*ios));
++   if (!ios)
++      return NULL;
++
++   @autoreleasepool {
++      ios->layer = [(CAMetalLayer *)metal_layer retain];
++      ios->width = width;
++      ios->height = height;
++      ios->count = MIN2(MAX2(surface_count, 2), WSI_IOS_MAX_SURFACES);
++
++      /* FIFO paces presents to the display's refresh */
++      double hz = 0;
++      CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
++      if (mode) {
++         hz = CGDisplayModeGetRefreshRate(mode);
++         CGDisplayModeRelease(mode);
++      }
++      const char *env = getenv("MESA_WSI_METAL_IOSURFACE_HZ");
++      if (env)
++         hz = atof(env);
++      if (!(hz >= 10 && hz <= 1000))
++         hz = 60;
++      ios->period_ns = (uint64_t)(1e9 / hz);
++      ios->stats = getenv("MESA_WSI_METAL_IOSURFACE_STATS") != NULL;
++      pthread_mutex_init(&ios->mutex, NULL);
++      pthread_cond_init(&ios->cond, NULL);
++      if (CVDisplayLinkCreateWithActiveCGDisplays(&ios->link) == kCVReturnSuccess) {
++         CVDisplayLinkSetOutputCallback(ios->link, ios_vblank, ios);
++         if (CVDisplayLinkStart(ios->link) != kCVReturnSuccess) {
++            CVDisplayLinkRelease(ios->link);
++            ios->link = NULL;
++         }
++      }
++
++      NSDictionary *props = @{
++         (id)kIOSurfaceWidth : @(width),
++         (id)kIOSurfaceHeight : @(height),
++         (id)kIOSurfaceBytesPerElement : @4,
++         (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
++      };
++      for (uint32_t i = 0; i < ios->count; i++) {
++         ios->surfaces[i] = IOSurfaceCreate((CFDictionaryRef)props);
++         if (!ios->surfaces[i]) {
++            wsi_metal_layer_ios_destroy(ios);
++            return NULL;
++         }
++      }
++
++      [CATransaction begin];
++      [CATransaction setDisableActions:YES];
++      ios->layer.opaque = opaque;
++      [CATransaction commit];
++   }
++
++   return ios;
++}
++
++void
++wsi_metal_layer_ios_destroy(struct wsi_metal_layer_ios *ios)
++{
++   if (!ios)
++      return;
++   if (ios->link) {
++      CVDisplayLinkStop(ios->link);
++      CVDisplayLinkRelease(ios->link);
++   }
++   pthread_cond_destroy(&ios->cond);
++   pthread_mutex_destroy(&ios->mutex);
++   for (uint32_t i = 0; i < WSI_IOS_MAX_SURFACES; i++) {
++      if (ios->surfaces[i])
++         CFRelease(ios->surfaces[i]);
++   }
++   [ios->layer release];
++   free(ios);
++}
++
++/* One CPU copy into a surface WindowServer is not reading (it may still show the last one), then the surface
++ * becomes the layer's contents. */
++void
++wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, const void *buffer, uint32_t row_pitch,
++                            bool fifo)
++{
++   uint32_t pick = ios->next;
++   for (uint32_t k = 0; k < ios->count; k++) {
++      uint32_t i = (ios->next + k) % ios->count;
++      if (!IOSurfaceIsInUse(ios->surfaces[i])) {
++         pick = i;
++         break;
++      }
++   }
++   ios->next = (pick + 1) % ios->count;
++   const uint64_t t0 = ios_now_ns();
++
++   IOSurfaceRef surface = ios->surfaces[pick];
++   IOSurfaceLock(surface, 0, NULL);
++   uint8_t *dst = IOSurfaceGetBaseAddress(surface);
++   const size_t dst_pitch = IOSurfaceGetBytesPerRow(surface);
++   const size_t row = (size_t)ios->width * 4;
++   const uint8_t *src = buffer;
++   if (dst_pitch == row_pitch) {
++      memcpy(dst, src, row * (ios->height - 1) + row);
++   } else {
++      for (uint32_t y = 0; y < ios->height; y++)
++         memcpy(dst + y * dst_pitch, src + (size_t)y * row_pitch, row);
++   }
++   IOSurfaceUnlock(surface, 0, NULL);
++   const uint64_t t1 = ios_now_ns();
++
++   if (fifo && ios->link) {
++      /* the next refresh after the last present (a display that stops refreshing costs 100 ms, not a hang) */
++      pthread_mutex_lock(&ios->mutex);
++      if (ios->vblank == ios->last_vblank) {
++         uint64_t until = ios_now_ns() + 100000000ull;
++         struct timespec ts;
++         clock_gettime(CLOCK_REALTIME, &ts);
++         ts.tv_nsec += 100000000;
++         if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
++         while (ios->vblank == ios->last_vblank && ios_now_ns() < until)
++            pthread_cond_timedwait(&ios->cond, &ios->mutex, &ts);
++      }
++      ios->last_vblank = ios->vblank;
++      pthread_mutex_unlock(&ios->mutex);
++   } else if (fifo) {
++      uint64_t now = ios_now_ns(), due = ios->last_ns + ios->period_ns;
++      if (now < due) {
++         struct timespec ts = { .tv_sec = (due - now) / 1000000000ull,
++                                .tv_nsec = (due - now) % 1000000000ull };
++         nanosleep(&ts, NULL);
++         now = due;
++      }
++      ios->last_ns = now;
++   }
++
++   @autoreleasepool {
++      [CATransaction begin];
++      [CATransaction setDisableActions:YES];
++      const uint64_t t2 = ios_now_ns();
++      ios->layer.contents = (id)surface;
++      [CATransaction commit];
++      [CATransaction flush];
++      if (ios->stats) {
++         ios->copy_ns += t1 - t0;
++         ios->wait_ns += t2 - t1;
++         ios->commit_ns += ios_now_ns() - t2;
++         if (++ios->n == 300) {
++            fprintf(stderr, "wsi iosurface %ux%u: copy %.3f ms, vsync wait %.3f ms, commit %.3f ms per present\n",
++                    ios->width, ios->height, ios->copy_ns / 300e6, ios->wait_ns / 300e6, ios->commit_ns / 300e6);
++            ios->n = ios->copy_ns = ios->wait_ns = ios->commit_ns = 0;
++         }
++      }
++   }
++}
++
++/* VK_MVK_macos_surface: an NSView, or already a CAMetalLayer. A view gets a CAMetalLayer of its own if it has
++ * none (on the main thread, as AppKit wants). */
++const CAMetalLayer *
++wsi_metal_layer_from_view(const void *view)
++{
++   __block CAMetalLayer *layer = nil;
++   @autoreleasepool {
++      id obj = (id)view;
++      if ([obj isKindOfClass:[CAMetalLayer class]])
++         return (const CAMetalLayer *)obj;
++      Class view_class = objc_getClass("NSView");
++      if (!view_class || ![obj isKindOfClass:view_class])
++         return NULL;
++      id v = obj;
++      void (^attach)(void) = ^{
++         if (![[v layer] isKindOfClass:[CAMetalLayer class]]) {
++            CAMetalLayer *l = [CAMetalLayer layer];
++            id window = [v window];
++            l.contentsScale = window ? [window backingScaleFactor] : 1.0;
++            [v setWantsLayer:YES];
++            [v setLayer:l];
++         }
++         layer = (CAMetalLayer *)[v layer];
++      };
++      if ([NSThread isMainThread])
++         attach();
++      else
++         dispatch_sync(dispatch_get_main_queue(), attach);
++   }
++   return layer;
++}

@@ -1,0 +1,599 @@
+wsi: zero-copy present and direct scanout on Anathema
+
+The swapchain image's host-visible buffer is wrapped as the IOSurface WindowServer composites (MESA_WSI_METAL_ZERO_COPY=0
+for the copy); a full-screen window can be scanned out directly (MESA_WSI_METAL_SCANOUT=1, off by default).
+
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
+diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
+index f2127d0..c9d9080 100644
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -14,6 +14,7 @@
+ #include "wsi_common_entrypoints.h"
+ 
+ #include "vn_device.h"
++#include "vn_device_memory.h"
+ #include "vn_image.h"
+ #include "vn_instance.h"
+ #include "vn_physical_device.h"
+@@ -128,6 +129,25 @@ vn_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+       &physical_dev->instance->base.vk, pName);
+ }
+ 
++#ifdef __APPLE__
++/* vn_renderer_anathema.c */
++VkResult
++vn_renderer_anathema_scanout(struct vn_renderer *renderer, struct vn_renderer_bo *bo, uint32_t width,
++                             uint32_t height, uint32_t stride);
++bool
++vn_renderer_anathema_scanout_shown(struct vn_renderer *renderer);
++
++static VkResult
++vn_wsi_scanout_memory(VkDevice device, VkDeviceMemory memory, uint32_t width, uint32_t height, uint32_t stride)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++   struct vn_device_memory *mem = vn_device_memory_from_handle(memory);
++   if (mem && !mem->base_bo)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   return vn_renderer_anathema_scanout(dev->renderer, mem ? mem->base_bo : NULL, width, height, stride);
++}
++#endif
++
+ VkResult
+ vn_wsi_init(struct vn_physical_device *physical_dev)
+ {
+@@ -187,6 +207,22 @@ vn_wsi_init(struct vn_physical_device *physical_dev)
+       return result;
+ 
+    physical_dev->wsi_device.supports_scanout = false;
++#ifdef __APPLE__
++   /* macOS guests (Anathema): WindowServer reads the blit buffers (zero-copy IOSurfaces) with the CPU, and a
++    * full-screen swapchain's buffer can go to the display directly */
++   /* MESA_ANATHEMA_BLIT=coherent|vram: other memory for the blit buffers (tests) */
++   /* (cached blit memory goes with zero copy, the default; MESA_WSI_METAL_ZERO_COPY=0 turns both off) */
++   const char *blit = getenv("MESA_ANATHEMA_BLIT");
++   const char *zc = getenv("MESA_WSI_METAL_ZERO_COPY");
++   physical_dev->wsi_device.cpu_blit_cached = blit ? !strcmp(blit, "cached") : (!zc || atoi(zc));
++   physical_dev->wsi_device.cpu_blit_device_local = blit && !strcmp(blit, "vram");
++   /* IOSurfaces want rows in 64-byte steps (zero copy wraps the blit buffers as they are) */
++   physical_dev->wsi_device.optimalBufferCopyRowPitchAlignment =
++      MAX2(physical_dev->wsi_device.optimalBufferCopyRowPitchAlignment, 64);
++   physical_dev->wsi_device.scanout_memory = vn_wsi_scanout_memory;
++   physical_dev->wsi_device.scanout_by_default =
++      vn_renderer_anathema_scanout_shown(physical_dev->instance->renderer);
++#endif
+    physical_dev->wsi_device.supports_modifiers =
+       physical_dev->base.vk.supported_extensions.EXT_image_drm_format_modifier;
+    physical_dev->base.vk.wsi_device = &physical_dev->wsi_device;
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index f40f078..2dd0bd8 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -3083,8 +3083,10 @@ wsi_select_host_memory_type(const struct wsi_device *wsi,
+ {
+    VkMemoryPropertyFlags req_props = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+ 
+-   if (wsi->sw)
++   if (wsi->sw || wsi->cpu_blit_cached)
+       req_props |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++   if (wsi->cpu_blit_device_local)
++      req_props |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 
+    return wsi_select_memory_type(wsi, req_props, 0 /* deny_props */, type_bits);
+ }
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921d..898de2b 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -168,6 +168,18 @@ struct wsi_device {
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+ 
++   /* Anathema (macOS guests on a virtual GPU, no Metal device): the CPU-visible blit buffers WindowServer reads are
++    * better in cached memory; and a driver that can put a buffer on the display itself (direct scanout) says how.
++    * scanout_memory shows rows of `stride` bytes of `memory` (BGRA8, from offset 0) on the first display, once per
++    * call; VK_NULL_HANDLE gives the display back to the desktop. NULL: not offered. */
++   bool cpu_blit_cached;
++   bool cpu_blit_device_local;
++   VkResult (*scanout_memory)(VkDevice device, VkDeviceMemory memory, uint32_t width, uint32_t height,
++                              uint32_t stride);
++   /* the host's display is known to show what scanout_memory puts on the display: full-screen windows use it by
++    * default (MESA_WSI_METAL_SCANOUT=0/1 overrides) */
++   bool scanout_by_default;
++
+    /* Whether present_wait functionality is enabled on the device.
+     * In this case, we have to create an extra timeline semaphore
+     * to be able to synchronize with the WSI present semaphore being unsignalled.
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index f476fb7..b181982 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -9,6 +9,7 @@
+ #include "vk_util.h"
+ 
+ #include "util/cnd_monotonic.h"
++#include "util/os_time.h"
+ #include "util/timespec.h"
+ #include "util/u_vector.h"
+ 
+@@ -389,6 +390,8 @@ struct wsi_metal_swapchain {
+    /* no Metal device: frames go out as IOSurfaces (wsi_metal_layer_ios_mode) */
+    struct wsi_metal_layer_ios *ios;
+    bool ios_fifo;
++   bool ios_direct;                 /* the last present went to the display directly (wsi_device.scanout_memory) */
++   uint32_t ios_acquired;           /* images the app holds (acquired, not presented yet), a bit each */
+ 
+    struct wsi_metal_image images[0];
+ };
+@@ -623,7 +626,30 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+ 
+    /* IOSurface presents copy the frame out before they return: every image is free again by then */
+    if (chain->ios) {
+-      *image_index = (chain->current_image_index++) % chain->base.image_count;
++      /* any image the app does not hold whose buffer WindowServer is not reading; else the next one in turn, once
++       * WindowServer lets go of it */
++      const uint32_t n = chain->base.image_count;
++      uint32_t pick = UINT32_MAX, fallback = UINT32_MAX;
++      for (uint32_t k = 0; k < n; k++) {
++         const uint32_t i = (chain->current_image_index + k) % n;
++         if (chain->ios_acquired & (1u << i))
++            continue;
++         if (fallback == UINT32_MAX)
++            fallback = i;
++         if (!wsi_metal_layer_ios_busy(chain->ios, i)) {
++            pick = i;
++            break;
++         }
++      }
++      if (pick == UINT32_MAX) {
++         if (fallback == UINT32_MAX)
++            return VK_NOT_READY;
++         pick = fallback;
++         wsi_metal_layer_ios_wait_free(chain->ios, pick);
++      }
++      chain->current_image_index = pick + 1;
++      chain->ios_acquired |= 1u << pick;
++      *image_index = pick;
+       return VK_SUCCESS;
+    }
+ 
+@@ -734,10 +760,24 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+ 
+    if (chain->ios) {
+       /* (a software device's chain already waited for the blit to the CPU buffer) */
+-      if (!wsi_chain->wsi->sw)
+-         wsi_chain->wsi->WaitForFences(wsi_chain->device, 1, &wsi_chain->fences[image_index], true, ~0ull);
+-      wsi_metal_layer_ios_present(chain->ios, image->base.cpu_map, image->base.row_pitches[0],
+-                                  chain->ios_fifo);
++      const struct wsi_device *wsi = wsi_chain->wsi;
++      chain->ios_acquired &= ~(1u << image_index);
++      if (!wsi->sw)
++         wsi->WaitForFences(wsi_chain->device, 1, &wsi_chain->fences[image_index], true, ~0ull);
++      wsi_metal_layer_ios_pace(chain->ios, chain->ios_fifo);
++      /* a full-screen window in front: the buffer goes to the display itself, no compositing (and back to the
++       * layer as soon as that stops being so, or the driver cannot) */
++      bool direct = false;
++      const int64_t s0 = os_time_get_nano();
++      if (wsi->scanout_memory && image->base.blit.memory != VK_NULL_HANDLE &&
++          wsi_metal_layer_ios_fullscreen(chain->ios, wsi->scanout_by_default))
++         direct = wsi->scanout_memory(wsi_chain->device, image->base.blit.memory, chain->extent.width,
++                                      chain->extent.height, image->base.row_pitches[0]) == VK_SUCCESS;
++      if (!direct && chain->ios_direct)
++         wsi->scanout_memory(wsi_chain->device, VK_NULL_HANDLE, 0, 0, 0);
++      chain->ios_direct = direct;
++      wsi_metal_layer_ios_present(chain->ios, image_index, image->base.cpu_map, image->base.row_pitches[0],
++                                  direct, (uint64_t)(os_time_get_nano() - s0));
+       if (present_id && wsi_chain->present_wait_enabled) {
+          wsi_metal_retain_present_info(chain->present_info);
+          wsi_metal_present_complete(chain->present_info, present_id);
+@@ -894,6 +934,10 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+    struct wsi_metal_swapchain *chain =
+       (struct wsi_metal_swapchain *)wsi_chain;
+ 
++   /* the display goes back to the desktop before the buffer it shows is freed */
++   if (chain->ios_direct)
++      chain->base.wsi->scanout_memory(chain->base.device, VK_NULL_HANDLE, 0, 0, 0);
++
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+       struct wsi_metal_image *image = &chain->images[i];
+       if (image->drawable) {
+@@ -938,7 +982,9 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+ 
+    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
+ 
+-   const int num_images = pCreateInfo->minImageCount;
++   /* zero copy (IOSurfaces over the images' own buffers): WindowServer keeps reading a surface for a frame or two
++    * after the next one replaced it, so two more images keep the app from waiting for it */
++   const int num_images = MIN2(pCreateInfo->minImageCount + (wsi_metal_layer_ios_zero_copy() ? 2 : 0), 16);
+    const bool opaque_composition =
+       pCreateInfo->compositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    const bool immediate_mode =
+@@ -1042,6 +1088,13 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+          result = VK_ERROR_OUT_OF_HOST_MEMORY;
+          goto fail_init_images_all;
+       }
++      /* zero copy where every image's buffer can be an IOSurface itself (else each present copies) */
++      for (uint32_t i = 0; i < chain->base.image_count; i++) {
++         const struct wsi_image *img = &chain->images[i].base;
++         const uint64_t size = align64((uint64_t)img->row_pitches[0] * chain->extent.height, 4096);
++         if (!wsi_metal_layer_ios_wrap(chain->ios, i, img->cpu_map, img->row_pitches[0], size))
++            break;
++      }
+    } else if (is_sw_driver) {
+       chain->blit_context = wsi_create_metal_layer_blit_context();
+    }
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.h b/src/vulkan/wsi/wsi_common_metal_layer.h
+index 6c6ac65..827d6ca 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.h
++++ b/src/vulkan/wsi/wsi_common_metal_layer.h
+@@ -72,6 +72,10 @@ wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
+ bool
+ wsi_metal_layer_ios_mode(void);
+ 
++/* zero-copy presents (each image's buffer is an IOSurface itself): the default; MESA_WSI_METAL_ZERO_COPY=0: a copy */
++bool
++wsi_metal_layer_ios_zero_copy(void);
++
+ struct wsi_metal_layer_ios;
+ 
+ struct wsi_metal_layer_ios *
+@@ -81,9 +85,34 @@ wsi_metal_layer_ios_create(const CAMetalLayer *metal_layer, uint32_t width, uint
+ void
+ wsi_metal_layer_ios_destroy(struct wsi_metal_layer_ios *ios);
+ 
++/* Zero copy: image `index`'s CPU-visible buffer becomes an IOSurface of its own that WindowServer composites from
++ * where it is. false: not possible here (the present then copies into surfaces of its own). */
++bool
++wsi_metal_layer_ios_wrap(struct wsi_metal_layer_ios *ios, uint32_t index, void *buffer, uint32_t row_pitch,
++                         uint64_t size);
++
++/* WindowServer still reads image `index`'s buffer */
++bool
++wsi_metal_layer_ios_busy(struct wsi_metal_layer_ios *ios, uint32_t index);
++
++/* before image `index` is handed out again: WindowServer no longer reads its buffer */
++void
++wsi_metal_layer_ios_wait_free(struct wsi_metal_layer_ios *ios, uint32_t index);
++
++/* the layer fills the first display, its window is in front and the swapchain is the display's size: the frame may
++ * go to the display directly (decided on the main thread, so it can lag one present behind) */
++bool
++wsi_metal_layer_ios_fullscreen(struct wsi_metal_layer_ios *ios, bool by_default);
++
++/* FIFO: waits for the next display refresh after the last present */
++void
++wsi_metal_layer_ios_pace(struct wsi_metal_layer_ios *ios, bool fifo);
++
++/* image `index` becomes the layer's contents (its own surface, or a copy into one); direct: it is on the display
++ * already, nothing to composite (scanout_ns: what putting it there took, for the statistics) */
+ void
+-wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, const void *buffer, uint32_t row_pitch,
+-                            bool fifo);
++wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, uint32_t index, const void *buffer,
++                            uint32_t row_pitch, bool direct, uint64_t scanout_ns);
+ 
+ const CAMetalLayer *
+ wsi_metal_layer_from_view(const void *view);
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 3c3e9e7..5af1a1f 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -25,6 +25,14 @@
+ - (void)setWantsLayer:(BOOL)wants;
+ - (id)window;
+ - (CGFloat)backingScaleFactor;
++- (id)screen;
++- (NSRect)frame;
++- (BOOL)isKeyWindow;
++- (BOOL)isVisible;
++- (NSUInteger)occlusionState;
++- (BOOL)isActive;
+++ (id)sharedApplication;
+++ (NSArray *)screens;
+ @end
+ 
+ #include <stdlib.h>
+@@ -418,6 +426,14 @@ wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
+ 
+ /* ---- presenting through IOSurfaces, for systems without a Metal device ---- */
+ 
++bool
++wsi_metal_layer_ios_zero_copy(void)
++{
++   /* on unless MESA_WSI_METAL_ZERO_COPY=0 (the copy path, for comparisons) */
++   const char *env = getenv("MESA_WSI_METAL_ZERO_COPY");
++   return wsi_metal_layer_ios_mode() && (!env || atoi(env));
++}
++
+ bool
+ wsi_metal_layer_ios_mode(void)
+ {
+@@ -439,6 +455,7 @@ wsi_metal_layer_ios_mode(void)
+ }
+ 
+ #define WSI_IOS_MAX_SURFACES 8
++#define WSI_IOS_MAX_IMAGES 16
+ 
+ struct wsi_metal_layer_ios {
+    CAMetalLayer *layer;
+@@ -447,6 +464,15 @@ struct wsi_metal_layer_ios {
+    uint32_t width, height;
+    uint64_t period_ns, last_ns;
+ 
++   /* zero copy: every swapchain image's buffer is an IOSurface itself (MESA_WSI_METAL_IOSURFACE_COPY=1: off) */
++   IOSurfaceRef wrapped[WSI_IOS_MAX_IMAGES];
++   bool copy_only;
++
++   /* direct scanout: whether the layer is full screen and in front, as last seen on the main thread */
++   _Atomic bool fullscreen, checking;
++   uint64_t checked_ns;             /* when the full-screen check was last asked for */
++   bool was_direct;
++
+    /* FIFO: one present per display refresh, counted by a display link. Sleeping to the next refresh is not an
+     * option here: in the macOS guests this was written for, a sleep of 16 ms lasts about 80. */
+    CVDisplayLinkRef link;
+@@ -456,7 +482,7 @@ struct wsi_metal_layer_ios {
+ 
+    /* MESA_WSI_METAL_IOSURFACE_STATS=1: time spent per stage, printed every 300 presents */
+    bool stats;
+-   uint64_t n, copy_ns, wait_ns, commit_ns;
++   uint64_t n, copy_ns, wait_ns, commit_ns, direct_n, zero_n, scan_ns;
+ };
+ 
+ static CVReturn
+@@ -507,6 +533,8 @@ wsi_metal_layer_ios_create(const CAMetalLayer *metal_layer, uint32_t width, uint
+          hz = 60;
+       ios->period_ns = (uint64_t)(1e9 / hz);
+       ios->stats = getenv("MESA_WSI_METAL_IOSURFACE_STATS") != NULL;
++      /* zero copy unless MESA_WSI_METAL_ZERO_COPY=0 */
++      ios->copy_only = !wsi_metal_layer_ios_zero_copy();
+       pthread_mutex_init(&ios->mutex, NULL);
+       pthread_cond_init(&ios->cond, NULL);
+       if (CVDisplayLinkCreateWithActiveCGDisplays(&ios->link) == kCVReturnSuccess) {
+@@ -555,42 +583,138 @@ wsi_metal_layer_ios_destroy(struct wsi_metal_layer_ios *ios)
+       if (ios->surfaces[i])
+          CFRelease(ios->surfaces[i]);
+    }
++   @autoreleasepool {
++      /* WindowServer lets go of a wrapped buffer only once the layer shows something else */
++      [CATransaction begin];
++      [CATransaction setDisableActions:YES];
++      ios->layer.contents = nil;
++      [CATransaction commit];
++      [CATransaction flush];
++   }
++   for (uint32_t i = 0; i < WSI_IOS_MAX_IMAGES; i++) {
++      if (ios->wrapped[i])
++         CFRelease(ios->wrapped[i]);
++   }
+    [ios->layer release];
+    free(ios);
+ }
+ 
+-/* One CPU copy into a surface WindowServer is not reading (it may still show the last one), then the surface
+- * becomes the layer's contents. */
++/* MESA_WSI_METAL_IOSURFACE_CACHE: the zero-copy surfaces' cache mode (kIOSurfaceMap*Cache; default copyback) */
++static uint32_t
++ios_cache_mode(void)
++{
++   const char *env = getenv("MESA_WSI_METAL_IOSURFACE_CACHE");
++   return env ? (uint32_t)strtoul(env, NULL, 0) : kIOSurfaceMapCopybackCache;
++}
++
++/* IOSurfaceCreate takes memory the caller already has ("IOSurfaceAddress", seen working in the 27.3 guests): the
++ * surface is then the swapchain image's own CPU-visible buffer, which the GPU blits into and WindowServer reads, with
++ * no copy in between. The buffer is device memory in a Venus host-visible blob; the kernel then treats the range as
++ * shared and keeps it for this client until the client is gone (AnathemaFB's mappingPrivate). */
++bool
++wsi_metal_layer_ios_wrap(struct wsi_metal_layer_ios *ios, uint32_t index, void *buffer, uint32_t row_pitch,
++                         uint64_t size)
++{
++   if (ios->copy_only || index >= WSI_IOS_MAX_IMAGES || ((uintptr_t)buffer & 4095) || (row_pitch & 63))
++      return false;
++   @autoreleasepool {
++      NSDictionary *props = @{
++         (id)kIOSurfaceWidth : @(ios->width),
++         (id)kIOSurfaceHeight : @(ios->height),
++         (id)kIOSurfaceBytesPerElement : @4,
++         (id)kIOSurfaceBytesPerRow : @(row_pitch),
++         (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
++         (id)kIOSurfaceAllocSize : @(size),
++         @"IOSurfaceAddress" : @((uint64_t)(uintptr_t)buffer),
++         /* WindowServer composites it with the CPU: cached reads (the host memory behind it is ordinary RAM) */
++         (id)kIOSurfaceCacheMode : @(ios_cache_mode()),
++      };
++      IOSurfaceRef s = IOSurfaceCreate((CFDictionaryRef)props);
++      if (!s)
++         return false;
++      if (IOSurfaceGetBaseAddress(s) != buffer || IOSurfaceGetBytesPerRow(s) != row_pitch) {
++         CFRelease(s);
++         return false;
++      }
++      ios->wrapped[index] = s;
++   }
++   return true;
++}
++
++bool
++wsi_metal_layer_ios_busy(struct wsi_metal_layer_ios *ios, uint32_t index)
++{
++   return index < WSI_IOS_MAX_IMAGES && ios->wrapped[index] && IOSurfaceIsInUse(ios->wrapped[index]);
++}
++
+ void
+-wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, const void *buffer, uint32_t row_pitch,
+-                            bool fifo)
+-{
+-   uint32_t pick = ios->next;
+-   for (uint32_t k = 0; k < ios->count; k++) {
+-      uint32_t i = (ios->next + k) % ios->count;
+-      if (!IOSurfaceIsInUse(ios->surfaces[i])) {
+-         pick = i;
+-         break;
++wsi_metal_layer_ios_wait_free(struct wsi_metal_layer_ios *ios, uint32_t index)
++{
++   if (index >= WSI_IOS_MAX_IMAGES || !ios->wrapped[index])
++      return;
++   /* WindowServer reads the layer's current surface until the next one replaces it: with more than two images the
++    * oldest is normally free at once; give up after 100 ms (a torn frame is better than a stuck app) */
++   const uint64_t until = ios_now_ns() + 100000000ull;
++   while (IOSurfaceIsInUse(ios->wrapped[index]) && ios_now_ns() < until) {
++      struct timespec ts = { 0, 250000 };
++      nanosleep(&ts, NULL);
++   }
++}
++
++static void
++ios_check_fullscreen(struct wsi_metal_layer_ios *ios)
++{
++   bool full = false;
++   @autoreleasepool {
++      id view = ios->layer.delegate;
++      Class view_class = objc_getClass("NSView");
++      id window = view && view_class && [view isKindOfClass:view_class] ? [view window] : nil;
++      id app = [objc_getClass("NSApplication") sharedApplication];
++      NSArray *screens = [objc_getClass("NSScreen") screens];
++      id screen = window ? [window screen] : nil;
++      if (window && app && screens.count && screen == screens[0] && [app isActive] && [window isKeyWindow] &&
++          [window isVisible] && ([window occlusionState] & 2 /* NSWindowOcclusionStateVisible */)) {
++         const NSRect wf = [window frame], sf = [screen frame];
++         const CGFloat scale = [window backingScaleFactor];
++         full = NSEqualRects(wf, sf) && ios->width == (uint32_t)(sf.size.width * scale) &&
++                ios->height == (uint32_t)(sf.size.height * scale) &&
++                NSEqualRects(NSRectFromCGRect(ios->layer.frame), NSMakeRect(0, 0, wf.size.width, wf.size.height));
+       }
+    }
+-   ios->next = (pick + 1) % ios->count;
+-   const uint64_t t0 = ios_now_ns();
++   ios->fullscreen = full;
++   ios->checking = false;
++}
+ 
+-   IOSurfaceRef surface = ios->surfaces[pick];
+-   IOSurfaceLock(surface, 0, NULL);
+-   uint8_t *dst = IOSurfaceGetBaseAddress(surface);
+-   const size_t dst_pitch = IOSurfaceGetBytesPerRow(surface);
+-   const size_t row = (size_t)ios->width * 4;
+-   const uint8_t *src = buffer;
+-   if (dst_pitch == row_pitch) {
+-      memcpy(dst, src, row * (ios->height - 1) + row);
+-   } else {
+-      for (uint32_t y = 0; y < ios->height; y++)
+-         memcpy(dst + y * dst_pitch, src + (size_t)y * row_pitch, row);
++bool
++wsi_metal_layer_ios_fullscreen(struct wsi_metal_layer_ios *ios, bool by_default)
++{
++   /* where the driver says the host's display shows it (QEMU's egl-headless showed it black; Anthem's own window
++    * shows it); MESA_WSI_METAL_SCANOUT=0/1 decides instead */
++   static int on = -1;
++   if (on < 0) {
++      const char *env = getenv("MESA_WSI_METAL_SCANOUT");
++      on = env ? atoi(env) != 0 : by_default;
+    }
+-   IOSurfaceUnlock(surface, 0, NULL);
+-   const uint64_t t1 = ios_now_ns();
++   if (!on)
++      return false;
++   /* AppKit is asked at most every 100 ms, not every frame: going full screen or leaving it shows within that */
++   const uint64_t now = ios_now_ns();
++   if (now - ios->checked_ns < 100000000ull)
++      return ios->fullscreen;
++   ios->checked_ns = now;
++   if ([NSThread isMainThread]) {
++      ios_check_fullscreen(ios);
++   } else if (!ios->checking) {
++      ios->checking = true;
++      dispatch_async(dispatch_get_main_queue(), ^{ ios_check_fullscreen(ios); });
++   }
++   return ios->fullscreen;
++}
+ 
++void
++wsi_metal_layer_ios_pace(struct wsi_metal_layer_ios *ios, bool fifo)
++{
++   const uint64_t t0 = ios_now_ns();
+    if (fifo && ios->link) {
+       /* the next refresh after the last present (a display that stops refreshing costs 100 ms, not a hang) */
+       pthread_mutex_lock(&ios->mutex);
+@@ -615,22 +739,68 @@ wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, const void *buffer,
+       }
+       ios->last_ns = now;
+    }
++   ios->wait_ns += ios_now_ns() - t0;
++}
++
++/* Zero copy: the image's own surface becomes the layer's contents. Otherwise one CPU copy into a surface
++ * WindowServer is not reading (it may still show the last one). Direct scanout: the display shows the buffer
++ * already; the layer is left alone. */
++void
++wsi_metal_layer_ios_present(struct wsi_metal_layer_ios *ios, uint32_t index, const void *buffer,
++                            uint32_t row_pitch, bool direct, uint64_t scanout_ns)
++{
++   const uint64_t t0 = ios_now_ns();
++   IOSurfaceRef surface = index < WSI_IOS_MAX_IMAGES ? ios->wrapped[index] : NULL;
++   if (direct) {
++      ios->direct_n++;
++      surface = NULL;
++   } else if (surface) {
++      ios->zero_n++;
++   } else {
++      uint32_t pick = ios->next;
++      for (uint32_t k = 0; k < ios->count; k++) {
++         uint32_t i = (ios->next + k) % ios->count;
++         if (!IOSurfaceIsInUse(ios->surfaces[i])) {
++            pick = i;
++            break;
++         }
++      }
++      ios->next = (pick + 1) % ios->count;
++      surface = ios->surfaces[pick];
++      IOSurfaceLock(surface, 0, NULL);
++      uint8_t *dst = IOSurfaceGetBaseAddress(surface);
++      const size_t dst_pitch = IOSurfaceGetBytesPerRow(surface);
++      const size_t row = (size_t)ios->width * 4;
++      const uint8_t *src = buffer;
++      if (dst_pitch == row_pitch) {
++         memcpy(dst, src, row * (ios->height - 1) + row);
++      } else {
++         for (uint32_t y = 0; y < ios->height; y++)
++            memcpy(dst + y * dst_pitch, src + (size_t)y * row_pitch, row);
++      }
++      IOSurfaceUnlock(surface, 0, NULL);
++   }
++   const uint64_t t1 = ios_now_ns();
+ 
+    @autoreleasepool {
+-      [CATransaction begin];
+-      [CATransaction setDisableActions:YES];
+-      const uint64_t t2 = ios_now_ns();
+-      ios->layer.contents = (id)surface;
+-      [CATransaction commit];
+-      [CATransaction flush];
++      if (surface) {
++         [CATransaction begin];
++         [CATransaction setDisableActions:YES];
++         ios->layer.contents = (id)surface;
++         [CATransaction commit];
++         [CATransaction flush];
++      }
+       if (ios->stats) {
+          ios->copy_ns += t1 - t0;
+-         ios->wait_ns += t2 - t1;
+-         ios->commit_ns += ios_now_ns() - t2;
++         ios->commit_ns += ios_now_ns() - t1;
++         ios->scan_ns += scanout_ns;
+          if (++ios->n == 300) {
+-            fprintf(stderr, "wsi iosurface %ux%u: copy %.3f ms, vsync wait %.3f ms, commit %.3f ms per present\n",
+-                    ios->width, ios->height, ios->copy_ns / 300e6, ios->wait_ns / 300e6, ios->commit_ns / 300e6);
+-            ios->n = ios->copy_ns = ios->wait_ns = ios->commit_ns = 0;
++            fprintf(stderr, "wsi iosurface %ux%u: %llu direct, %llu zero-copy, %llu copied; copy %.3f ms, vsync wait "
++                    "%.3f ms, commit %.3f ms, scanout %.3f ms per present\n", ios->width, ios->height,
++                    (unsigned long long)ios->direct_n, (unsigned long long)ios->zero_n,
++                    (unsigned long long)(300 - ios->direct_n - ios->zero_n), ios->copy_ns / 300e6,
++                    ios->wait_ns / 300e6, ios->commit_ns / 300e6, ios->scan_ns / 300e6);
++            ios->n = ios->copy_ns = ios->wait_ns = ios->commit_ns = ios->direct_n = ios->zero_n = ios->scan_ns = 0;
+          }
+       }
+    }
