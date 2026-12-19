@@ -724,6 +724,8 @@ fn run(args: Vec<String>) -> Result<()> {
                     Some(o) => bail!("--store is tree or blobs, not {o}"),
                 },
                 full_images: a.opt("full-images").is_some_and(|v| v != "0"),
+                cryptexes_first: a.opt("cryptexes-first").is_some_and(|v| v != "0"),
+                on_file: None,
             };
             anathema_media::m27::extract(src, &outp, &opts)?;
         }

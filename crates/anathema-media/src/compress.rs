@@ -240,6 +240,9 @@ pub fn compress(t: &mut Tree, spill: &Path, threads: usize) -> Result<Stats> {
             s.spawn(|| loop {
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 let Some(&i) = todo.get(k) else { break };
+                if k % 512 == 0 {
+                    crate::progress::report("apfs/compress", k as u64, todo.len() as u64, "files");
+                }
                 let r = read_all(&tree.inodes[i]).and_then(|d| one(paths[i].as_deref().unwrap_or(""), &d, &spill_file)).with_context(|| format!("compressing {}", paths[i].as_deref().unwrap_or("?")));
                 match r {
                     Ok(o) => results.lock().unwrap().push((i, o)),

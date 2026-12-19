@@ -1184,7 +1184,11 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
         let small = &small;
         s.spawn(move || read_ahead(small, tx));
         let mut ready = std::collections::VecDeque::new();
+        // progress: file bytes (as they are before compression) gone through, of all of them
+        let total_bytes: u64 = tree.inodes.iter().map(|i| i.size + i.compressed.as_ref().map_or(0, |c| c.size)).sum();
+        let mut through = 0u64;
         for i in 0..ni {
+            through += tree.inodes[i].size + tree.inodes[i].compressed.as_ref().map_or(0, |c| c.size);
             let ino = &tree.inodes[i];
             if matches!(ino.kind, Kind::File) && ino.size > 0 {
                 let mut p = Vec::new();
@@ -1252,8 +1256,9 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
                     xstreams.insert((i, xi), (id, st));
                 }
             }
-            if last.elapsed().as_secs() >= 2 {
+            if last.elapsed().as_millis() >= 500 {
                 eprint!("\rdata {:.2} GB  ", rep.data_bytes as f64 / 1e9);
+                crate::progress::report("apfs/volume", through, total_bytes, "bytes");
                 last = std::time::Instant::now();
             }
         }
