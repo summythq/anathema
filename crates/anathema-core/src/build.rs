@@ -177,7 +177,9 @@ pub fn run(a: &Args) -> Result<()> {
         image_from_entries: match a.opt("image-from") {
             Some("entries") => true,
             Some("tree") => false,
-            None => cfg!(windows),
+            // a volume written onto its partition needs no host tree either: the same volume (26C62, checked byte for
+            // byte), 11 GB less scratch space and a root step of 27 s instead of 38-102 s
+            None => cfg!(windows) || a.opt("target").is_some(),
             Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
         },
         clang: None,
