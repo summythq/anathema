@@ -104,7 +104,7 @@ fn stubs_fit_the_loader() {
     // tools/xcp/mkxcp.sh builds with -Os, the same 496 bytes the commpage_stub.c build gives
     assert_eq!(XCP.len(), 0x1f0);
     assert!((0x40..=0x3c0).contains(&XCP2.len()), "xcp2.bin is {:#x} bytes", XCP2.len());
-    assert!((0x40..=0x700).contains(&XCP3.len()), "xcp3.bin is {:#x} bytes", XCP3.len());
+    assert!((0x40..=0x1000).contains(&XCP3.len()), "xcp3.bin is {:#x} bytes", XCP3.len());
     // xboot patches this placeholder with the address of the stub's store
     let store = 0x1122_3344_5566_7788u64.to_le_bytes();
     assert!(XCP2.windows(8).any(|w| w == store));

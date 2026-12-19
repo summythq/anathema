@@ -7,20 +7,39 @@ typedef unsigned long u64;
 #define SYSCTL_REGISTER_OID 0xffffff8000816c10ul
 #define SYSCTL_HANDLE_STRING 0xffffff8000817470ul
 #define SYSCTL_SECURITY_MAC_CHILDREN 0xffffff80011885c8ul
-#define COPYIN 0xffffff80003f56c0ul
-#define COPYOUT 0xffffff80003f5870ul
-#define PROC_FIND 0xffffff80007f8330ul
-#define PROC_RELE 0xffffff80007f85f0ul
-#define PROC_UNIQUEID 0xffffff80007f7f20ul
 #define PROC_PID 0xffffff80007f8d00ul
-#define PROC_TASK 0xffffff80007faf20ul
 #define IOTASK_GET_ENTITLEMENT 0xffffff8000a8ce30ul
 #define KFREE_EXT 0xffffff8000284c20ul
 #define KHEAP_DATA_PRIVATE 0xffffff8001188e00ul
 #define STRLEN 0xffffff80003b5800ul
 
+/* 27.3 (26C62, KDK 26C60) kernel functions the Quarantine responsibility answers use; a host test defines its own */
+#ifndef COPYIN
+#define COPYIN 0xffffff80003f56c0ul
+#define COPYOUT 0xffffff80003f5870ul
+#define COPYOUTSTR 0xffffff8000960550ul
+#define PROC_FIND 0xffffff80007f8330ul
+#define PROC_RELE 0xffffff80007f85f0ul
+#define PROC_PIDVERSION 0xffffff80007f8d80ul
+#define PROC_UNIQUEID 0xffffff80007f7f20ul
+#define PROC_TASK 0xffffff80007faf20ul
+#define TASK_GET_AUDIT_TOKEN 0xffffff80002c86d0ul
+#define PROC_PIDPATHINFO_INTERNAL 0xffffff800089b6e0ul
+#define CSPROC_GET_TEAMID 0xffffff80007bf760ul
+#define CS_IDENTITY_GET 0xffffff80007c0240ul
+#define CSPROC_GET_BLOB 0xffffff80007bf470ul
+#define CSPROC_GET_PLATFORM_BINARY 0xffffff80007bf8d0ul
+#define PROC_CSFLAGS 0xffffff80007fa110ul
+#define PROC_PLATFORM 0xffffff80007fa2c0ul
+#define PROC_SDK 0xffffff80007fa3e0ul
+#endif
+
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
 typedef int (*reg_t)(void *, void *, void *);
+typedef void *(*pfn_t)(void *);
+typedef int (*ifn_t)(void *);
+#define copyin(u, k, n) ((int (*)(u64, void *, u64))COPYIN)(u, k, n)
+#define copyout(k, u, n) ((int (*)(const void *, u64, u64))COPYOUT)(k, u, n)
 
 /* aligned(1): clang pads each string array to 16 bytes otherwise, which the 0x700 bytes cannot spare */
 static const char k1[] __attribute__((section(".text"), aligned(1))) = "com.apple.filesystems.tmpfs";
@@ -45,6 +64,69 @@ static const char fmt_a[] __attribute__((section(".text"), aligned(1))) = "A";
  * IOTaskHasEntitlement answers yes to everything) and returns as a KHEAP_DATA_PRIVATE copy the caller frees */
 static const char emb[] __attribute__((section(".text"), aligned(1))) = "com.apple.private.sandbox.profile:embedded";
 static const char sentinel[] __attribute__((section(".text"), aligned(1))) = "anathema-sandbox-sentinel-0001";
+
+__attribute__((noinline)) static int put(u64 uaddr, u64 v, u64 n)
+{
+	return uaddr ? copyout(&v, uaddr, n) : 0;
+}
+
+/* a[i] points at a u64 buffer size, a[i + 1] at the buffer; the size comes back as bytes written (0: none) */
+static int str(const u64 *a, int i, const char *s)
+{
+	u64 cap = 0, done = 0;
+	if (!a[i] || !a[i + 1] || copyin(a[i], &cap, 8) || !cap)
+		return 0;
+	int e = s ? ((int (*)(const char *, u64, u64, u64 *))COPYOUTSTR)(s, a[i + 1], cap, &done) : 0;
+	return e ? e : put(a[i], done, 8);
+}
+
+/*
+ * Quarantine 0xb4 (pid responsible for pid) and 0xb6 (responsible audit token and identity), argument layout from
+ * libquarantine __qtn_syscall_responsibility_get2/get3 and the 27.3 Quarantine kext. Nothing tracks responsibility
+ * without that kext, so each process is responsible for itself. Answering 0 without filling the buffers left tccd
+ * with an uninitialized token ("Failed to create attribution chain"), so every TCC check failed.
+ * 0xb6: a[0] pid, a[1] pidversion, a[2] audit token out, a[3]/a[4] path, a[6]/a[7] team id, a[8]/a[9] signing id,
+ * a[11] platform binary, a[12]/a[13] entitlements xml, a[17] platform, a[18] sdk, a[19] csflags; 0xb4 uses a[0..4]
+ * (a[1] pid out, a[2] unique id out, a[3]/a[4] path). Fields left out (uuid, fs ids) stay as the caller zeroed them.
+ * shortcut: no same-uid or PRIV_GLOBAL_PROC_INFO check like the real kext, add one if untrusted callers matter.
+ */
+static int resp(int call, u64 uarg)
+{
+	u64 a[25];
+	char path[1024];
+	int r, e = copyin(uarg, a, call == 0xb4 ? 0x28 : 0xc8);
+	if (e)
+		return e;
+	void *p = ((pfn_t)PROC_FIND)((void *)a[0]);
+	if (!p)
+		return 3;
+	void *t = ((pfn_t)PROC_TASK)(p);
+	if (call == 0xb4) {
+		e = put(a[1], a[0], 8) ?: put(a[2], ((u64 (*)(void *))PROC_UNIQUEID)(p), 8);
+	} else if (!t || (int)a[1] != ((ifn_t)PROC_PIDVERSION)(p)) {
+		e = 3;
+	} else {
+		unsigned tok[8];
+		((void (*)(void *, unsigned *))TASK_GET_AUDIT_TOKEN)(t, tok);
+		u64 fl = 0;
+		((int (*)(void *, u64 *))PROC_CSFLAGS)(p, &fl);
+		e = (a[2] ? copyout(tok, a[2], 32) : 0) ?: str(a, 6, ((pfn_t)CSPROC_GET_TEAMID)(p)) ?:
+			str(a, 8, ((pfn_t)CS_IDENTITY_GET)(p)) ?: put(a[11], ((ifn_t)CSPROC_GET_PLATFORM_BINARY)(p) != 0, 8) ?:
+			put(a[17], ((ifn_t)PROC_PLATFORM)(p), 4) ?: put(a[18], ((ifn_t)PROC_SDK)(p), 4) ?: put(a[19], fl, 8);
+		/* the entitlement xml unverified, like the amfi stand-in: cs_blob+0xc0 is a blob with an 8 byte header */
+		unsigned char *b = ((pfn_t)CSPROC_GET_BLOB)(p);
+		b = b ? *(unsigned char **)(b + 0xc0) : 0;
+		u64 n = b ? __builtin_bswap32(*(unsigned *)(b + 4)) : 0, cap = 0;
+		n = n > 8 ? n - 8 : 0;
+		/* ERANGE with the needed size makes libquarantine retry with a larger buffer */
+		if (!e && a[12] && a[13])
+			e = copyin(a[12], &cap, 8) ?: put(a[12], n, 8) ?: (n > cap ? 34 : n ? copyout(b + 8, a[13], n) : 0);
+	}
+	if (!e)
+		e = str(a, 3, ((int (*)(void *, u64, char *, unsigned, int *))PROC_PIDPATHINFO_INTERNAL)(p, 0, path, sizeof path, &r) ? 0 : path);
+	((void (*)(void *))PROC_RELE)(p);
+	return e;
+}
 
 /* sandbox_check(pid, NULL, ...) asks whether a process is sandboxed at all, and daemons exit when the answer to
  * "did my sandbox take effect?" is no. this table remembers who entered one through sandbox_init (calls 0 and 1):
@@ -114,6 +196,8 @@ static void sbx_record(void *p)
  * NULL-operation question about a recorded process now gets the true answer */
 static int sbx_syscall(void *p, int call, u64 arg)
 {
+	if (call == 0xb4 || call == 0xb6)
+		return resp(call, arg);
 	if (call == 0 || call == 1) {
 		sbx_record(p);
 		return 0;

@@ -584,8 +584,9 @@ pub fn link(cfg: &Config) -> Result<Output> {
     }
     let plist = document(&infos);
     let plist_off = (total + PAGE - 1) & !(PAGE - 1);
-    if plist.len() as u64 > PLIST_RESERVE {
-        bail!("plist larger than the reserved {PLIST_RESERVE:#x} bytes");
+    // the reserve's last 0x3000 bytes are the loader's: xcp3.bin over 0x700 bytes, then the sandbox stand-in's tables
+    if plist.len() as u64 > PLIST_RESERVE - 0x3000 {
+        bail!("plist larger than the reserved {:#x} bytes", PLIST_RESERVE - 0x3000);
     }
     let mut blob = vec![0u8; plist_off as usize];
     blob[..total as usize].copy_from_slice(&block);

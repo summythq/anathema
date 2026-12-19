@@ -23,7 +23,7 @@ UEFI firmware
 
 The [AMFI stand-in](tools/amfi_entitlement.c) reads a program's declared entitlements **without verifying the signer**. A self-signed program can still grant itself entitlements. Hardened process, hardened heap and dyld-ro checks at exec remain unanswered and those protections stay off. Portable step 70 includes [AnathemaAMFI](tools/m27/kext/AnathemaAMFI/) by default when compiling kexts. It relaxes dyld launch policy for loads such as `@rpath`.
 
-The [loader](crates/anathema-xboot/src/patches.rs) skips the usual signature upcall to `taskgated` and changes the reported SIP status. The [Sandbox stand-in](tools/xcp/loadkexts.c) tracks state without enforcing isolation. Treat the whole machine as an untrusted test environment.
+The [loader](crates/anathema-xboot/src/patches.rs) skips the usual signature upcall to `taskgated` and changes the reported SIP status. The [Sandbox stand-in](tools/xcp/loadkexts.c) tracks state without enforcing isolation. Its Quarantine stand-in (used when AnathemaAMFI is not in the collection) reports each process as responsible for itself, without a responsibility chain or privilege checks. Treat the whole machine as an untrusted test environment.
 
 ## Build pipeline and installer
 

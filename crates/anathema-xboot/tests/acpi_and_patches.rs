@@ -3,7 +3,7 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, commpage_enter_blob_fits, loadkexts_blob_fits,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, commpage_enter_blob_fits, loadkexts_blob_fits, loadkexts_dst,
     patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
@@ -315,7 +315,7 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
 
     // loadkexts (xcp3.bin)
     assert!(prepare_loadkexts_blob(&[0u8; 0x3f], 0x1000, 0x2000).is_none());
-    assert!(prepare_loadkexts_blob(&[0u8; 0x701], 0x1000, 0x2000).is_none());
+    assert!(prepare_loadkexts_blob(&[0u8; 0x1001], 0x1000, 0x2000).is_none());
     assert!(prepare_loadkexts_blob(&[0u8; 0x50], 0, 0x2000).is_none());
     let mut xcp3 = vec![0u8; 0x100];
     xcp3[32..40].copy_from_slice(&0xaabb_ccdd_eeff_1122u64.to_le_bytes());
@@ -336,8 +336,12 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     assert!(commpage_enter_blob_fits(0x40, 1) && commpage_enter_blob_fits(0x3c0, 1));
     assert!(!commpage_enter_blob_fits(0x3f, 1) && !commpage_enter_blob_fits(0x3c1, 1));
     assert!(!commpage_enter_blob_fits(0x80, 0));
-    assert!(loadkexts_blob_fits(0x40, 1) && loadkexts_blob_fits(0x700, 1));
-    assert!(!loadkexts_blob_fits(0x701, 1) && !loadkexts_blob_fits(0x80, 0));
+    assert!(loadkexts_blob_fits(0x40, 1) && loadkexts_blob_fits(0x701, 1) && loadkexts_blob_fits(0x1000, 1));
+    assert!(!loadkexts_blob_fits(0x1001, 1) && !loadkexts_blob_fits(0x80, 0));
+    // up to 0x700 bytes the old spot after the runtime stub, larger blobs the 4 KB below the sandbox area
+    assert_eq!(loadkexts_dst(0x6ff, KBASE + 0x200_8800, KBASE + 0x207_e000), KBASE + 0x200_8900);
+    assert_eq!(loadkexts_dst(0x700, KBASE + 0x200_8800, KBASE + 0x207_e000), KBASE + 0x200_8900);
+    assert_eq!(loadkexts_dst(0x701, KBASE + 0x200_8800, KBASE + 0x207_e000), KBASE + 0x207_d000);
     // the real stubs shipped with setup
     let xcp2_real = include_bytes!("../../anathema-setup/assets/xcp2.bin");
     let xcp3_real = include_bytes!("../../anathema-setup/assets/xcp3.bin");

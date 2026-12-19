@@ -2,7 +2,7 @@
 # build the three stubs anathema-xboot installs into the kernel:
 #   xcp.bin   commpage map stubs (tools/xcp/commpage_stub.c): .text.a at 0, .text.b at 0x100
 #   xcp2.bin  commpage enter + fixed locator hooks (tools/xcp/commpage_enter.c): .anxcave at 0, .anxcave2 at 0x40
-#   xcp3.bin  starts tmpfs and the fs compression kexts (tools/xcp/loadkexts.c): .anxcave at 0
+#   xcp3.bin  starts tmpfs and the fs compression kexts, registers the Sandbox/Quarantine stand-ins (tools/xcp/loadkexts.c): .anxcave at 0
 # the size limits are the ones the loader checks. works with apple clang or linux clang
 # (CC=...); needs python3 for tools/xcp/xcplink.py.
 # usage: tools/xcp/mkxcp.sh [OUTDIR]   (default crates/anathema-setup/assets)
@@ -20,4 +20,4 @@ build() { # source, output, linker options
 }
 build commpage_stub.c xcp.bin --at .text.a=0 --at .text.b=0x100 --max 0x400
 build commpage_enter.c xcp2.bin --at .anxcave=0 --at .anxcave2=0x40 --max 0x3c0
-build loadkexts.c xcp3.bin --at .anxcave=0 --max 0x700
+build loadkexts.c xcp3.bin --at .anxcave=0 --max 0x1000

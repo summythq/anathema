@@ -710,7 +710,15 @@ pub fn commpage_enter_blob_fits(len: usize, cp_store_va: u64) -> bool {
 
 /// Whether an `xcp3.bin` of `len` bytes can be installed with this commpage store address.
 pub fn loadkexts_blob_fits(len: usize, cp_store_va: u64) -> bool {
-    cp_store_va != 0 && (0x40..=0x700).contains(&len)
+    cp_store_va != 0 && (0x40..=0x1000).contains(&len)
+}
+
+/// Where `xcp3.bin` goes: up to 0x700 bytes the old spot after the runtime stub (`cp_store_va + 0x100`, the 27.2
+/// blobs keep sysctl oids and a pid ring at sandbox area + 0x1000..0x1e04), larger ones the 4 KB of the plist reserve
+/// right below the sandbox area (the 27.3 sandbox area is full: tables, the per-process table at +0xc00..+0x1800 and
+/// the Quarantine conf at +0x1800, see tools/xcp/loadkexts.c). The kext collection builders keep the plist out of it.
+pub fn loadkexts_dst(len: usize, cp_store_va: u64, sbx_va: u64) -> u64 {
+    if len <= 0x700 { cp_store_va + 0x100 } else { sbx_va - 0x1000 }
 }
 
 /// Relocates the `xcp2.bin` placeholder with `cp_store_va` into a new buffer (for tools and tests;
