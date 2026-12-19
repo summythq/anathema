@@ -552,6 +552,31 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
 /// are neither written nor listed, and a skipped file's contents are never read (for a cryptex, its chunks of the
 /// patch are never decoded).
 pub fn write_tree_skipping(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String]) -> Result<TreeReport> {
+    write_tree_progress(v, out, meta, keep_going, store, skip, None)
+}
+
+/// Bytes of the files a volume walk under `skip` will write (for progress).
+fn tree_bytes(v: &apfs::Volume, skip: &[String]) -> Result<u64> {
+    let (mut n, mut stack) = (0u64, vec![(String::new(), 2u64)]);
+    while let Some((dir, id)) = stack.pop() {
+        for d in v.list_dir(id)? {
+            let rel = format!("{dir}/{}", d.name);
+            if skip.iter().any(|p| rel.trim_start_matches('/').starts_with(p.as_str())) {
+                continue;
+            }
+            let i = v.inode(d.id)?;
+            if i.is_dir() {
+                stack.push((rel, d.id));
+            } else if i.is_file() {
+                n += i.logical_size();
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// [`write_tree_skipping`], reporting (bytes written, of `progress.1`) as stage `progress.0`.
+fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String], progress: Option<(&str, u64)>) -> Result<TreeReport> {
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     meta.write_all(META_HEADER.as_bytes())?;
     let mut sink = Sink::new(store, out);
@@ -632,6 +657,9 @@ pub fn write_tree_skipping(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, k
                 writeln!(meta, "{}", meta_row(&rel, 'f', i.mode, i.uid, i.gid, i.bsd_flags, i.logical_size(), &sha, "", &xattr_list(v, &i), mt, &blob))?;
                 if last.elapsed() > std::time::Duration::from_secs(2) {
                     eprint!("\r  {} files {:.2} GB   ", rep.files, rep.bytes as f64 / 1e9);
+                    if let Some((stage, total)) = progress {
+                        crate::progress::report(stage, rep.bytes, total, "bytes");
+                    }
                     last = std::time::Instant::now();
                 }
             } else {
@@ -1124,7 +1152,10 @@ fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool, stor
     eprintln!("{part}: volume {name:?} snapshot {snapshot:?}");
     let t = std::time::Instant::now();
     let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{part}.tsv")))?);
-    let rep = write_tree_skipping(&vol, &out.join(part), &mut meta, keep_going, store, &skip)?;
+    let stage = format!("extract/{}", part.trim_start_matches("cryptex-"));
+    let total = tree_bytes(&vol, &skip)?;
+    let rep = write_tree_progress(&vol, &out.join(part), &mut meta, keep_going, store, &skip, Some((&stage, total)))?;
+    crate::progress::report(&stage, total, total, "bytes");
     meta.flush()?;
     eprintln!("{part}: done in {:.0}s", t.elapsed().as_secs_f64());
     Ok((name, snapshot, rep))
@@ -1187,6 +1218,29 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     let chain = crate::tahoe::Chain::new(pending, threads);
     let sizes = chain.sizes();
+    // progress: compressed payload bytes read, polled while the archive is written out
+    let consumed = chain.consumed();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let poll = {
+        let (consumed, stop) = (consumed.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::progress::report("extract/system", consumed.load(std::sync::atomic::Ordering::Relaxed), total, "bytes");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            crate::progress::report("extract/system", total, total, "bytes");
+        })
+    };
+    struct StopPoll(std::sync::Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for StopPoll {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(h) = self.1.take() {
+                let _ = h.join();
+            }
+        }
+    }
+    let _poll = StopPoll(stop, Some(poll));
     std::fs::create_dir_all(out)?;
     let filter = Filter::new(&opts.filter);
     let t = std::time::Instant::now();

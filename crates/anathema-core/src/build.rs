@@ -61,13 +61,16 @@ impl Steps {
         self.key = key.clone();
         let stamp = self.done.join(id);
         ev::step(id, title);
+        let t = std::time::Instant::now();
         if std::fs::read_to_string(&stamp).is_ok_and(|s| s == key) {
             ev::log(format!("{id}: already done"));
+            ev::step_end(id, 0.0, true);
             return Ok(());
         }
         let _ = std::fs::remove_file(&stamp);
         f().with_context(|| format!("step {id}"))?;
         std::fs::write(&stamp, key)?;
+        ev::step_end(id, t.elapsed().as_secs_f64(), false);
         Ok(())
     }
 }
@@ -283,6 +286,7 @@ pub fn run(a: &Args) -> Result<()> {
     }
     std::fs::create_dir_all(ctx.out.join(".done"))?;
     ev::log_to(&ctx.out.join("build.log"));
+    ev::media_progress();
     if let Some(free) = fetch::free_space(&ctx.out) {
         if free < 40 << 30 && !ctx.out.join(".done/apfs").exists() {
             ev::warn(format!("only {} GB free in {}: a full build needs about 90 GB", free >> 30, ctx.out.display()));

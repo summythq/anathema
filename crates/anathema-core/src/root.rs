@@ -524,9 +524,12 @@ impl Early {
         // what the cryptexes put in the root, read once they are done (before the first system file arrives)
         let taken: std::sync::Arc<std::sync::OnceLock<HashSet<String>>> = Default::default();
         let jobs = ctx.jobs.div_ceil(workers.max(1));
+        // progress beside the extraction: the total is the list's length, an upper bound (some are not arm64-only)
+        let prog = std::sync::Arc::new(Mutex::new(ev::Progress::for_step("aot-early", "binaries")));
+        let listed = wanted.len() as u64;
         let mut handles = Vec::new();
         for _ in 0..workers.max(1) {
-            let (rx, wanted, taken, built) = (rx.clone(), wanted.clone(), taken.clone(), built.clone());
+            let (rx, wanted, taken, built, prog) = (rx.clone(), wanted.clone(), taken.clone(), built.clone(), prog.clone());
             let (tool, rt, clang, out, inputs) = (tool.clone(), rt.clone(), ctx.clang.clone(), out.to_path_buf(), inputs.to_path_buf());
             let (backend, glue) = (ctx.aot_backend.clone(), ctx.aot_glue.clone());
             handles.push(std::thread::spawn(move || loop {
@@ -554,7 +557,8 @@ impl Early {
                 // a failure is left to aot(), which tries again and reports it
                 let how = How { backend: &backend, glue: &glue, clang: clang.as_deref() };
                 if one(&tool, &rt, how, &rel, &src, &out, jobs).is_ok() {
-                    built.fetch_add(1, Ordering::Relaxed);
+                    let n = built.fetch_add(1, Ordering::Relaxed) + 1;
+                    prog.lock().unwrap().at(n as u64, listed);
                 }
             }));
         }

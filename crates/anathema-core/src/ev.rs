@@ -45,8 +45,22 @@ pub fn emit(v: Value) {
     }
 }
 
+/// The step a progress event belongs to when it does not say (the last one begun).
+static CURRENT: Mutex<String> = Mutex::new(String::new());
+
+fn now_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// A step begins. `t` is the wall clock (seconds since 1970), for a front end's time estimates.
 pub fn step(id: &str, title: &str) {
-    emit(json!({"event": "step", "id": id, "title": title}));
+    *CURRENT.lock().unwrap() = id.to_string();
+    emit(json!({"event": "step", "id": id, "title": title, "t": now_s()}));
+}
+
+/// A step is over (`secs` from its `step` event; `skipped`: it was already done).
+pub fn step_end(id: &str, secs: f64, skipped: bool) {
+    emit(json!({"event": "step_end", "id": id, "secs": secs, "skipped": skipped, "t": now_s()}));
 }
 
 pub fn log(text: impl AsRef<str>) {
@@ -61,21 +75,55 @@ pub fn error(code: &str, text: &str, hint: &str) {
     emit(json!({"event": "error", "code": code, "text": text, "hint": hint}));
 }
 
-/// Progress events, at most two a second (and always the last one).
+/// Progress events, at most two a second (and always the last one). Each says which step it belongs to (steps can
+/// run side by side), and once there is enough to go on, the rate (units a second, over the last ~10 s) and the
+/// seconds left at that rate.
 pub struct Progress {
     unit: &'static str,
+    step: String,
     last: Option<Instant>,
+    /// (when, done) samples for the rate
+    window: std::collections::VecDeque<(Instant, u64)>,
 }
 
 impl Progress {
+    /// Progress of the step begun last.
     pub fn new(unit: &'static str) -> Self {
-        Progress { unit, last: None }
+        Self::for_step(&CURRENT.lock().unwrap().clone(), unit)
+    }
+
+    /// Progress of `step` (a part of the work that runs beside the current step).
+    pub fn for_step(step: &str, unit: &'static str) -> Self {
+        Progress { unit, step: step.to_string(), last: None, window: Default::default() }
     }
 
     pub fn at(&mut self, done: u64, total: u64) {
+        let now = Instant::now();
+        self.window.push_back((now, done));
+        while self.window.len() > 2 && self.window.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(10)) {
+            self.window.pop_front();
+        }
         if done >= total || self.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
-            self.last = Some(Instant::now());
-            emit(json!({"event": "progress", "done": done, "total": total, "unit": self.unit}));
+            self.last = Some(now);
+            let mut v = json!({"event": "progress", "step": self.step, "done": done, "total": total, "unit": self.unit});
+            if let (Some(&(t0, d0)), true) = (self.window.front(), done < total) {
+                let secs = now.duration_since(t0).as_secs_f64();
+                if secs >= 2.0 && done > d0 {
+                    let rate = (done - d0) as f64 / secs;
+                    v["rate"] = json!(rate);
+                    v["eta_s"] = json!(((total - done) as f64 / rate).round());
+                }
+            }
+            emit(v);
         }
     }
+}
+
+/// Progress reported by anathema-media (extraction, compression, the volume write), per stage name.
+pub fn media_progress() {
+    let stages: Mutex<std::collections::HashMap<String, Progress>> = Mutex::new(Default::default());
+    anathema_media::progress::set(move |stage: &str, done: u64, total: u64, unit: &'static str| {
+        let mut m = stages.lock().unwrap();
+        m.entry(stage.to_string()).or_insert_with(|| Progress::for_step(stage, unit)).at(done, total);
+    });
 }
