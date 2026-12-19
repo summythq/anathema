@@ -330,7 +330,10 @@ pub fn run(a: &Args) -> Result<()> {
     // translating while extracting: when both steps have to run, the programs go to m27aot as they come out of the
     // installer (half the jobs, the extraction has the rest), the cryptexes first so it is known which they replace.
     // The aot step then builds what is left; its outputs are the same either way.
-    let early_ok = aot_mode != "none" && ctx.store == m27::Store::Tree && a.opt("aot-from").is_none() && !ctx.out.join(".done/aot").exists();
+    // Opt-in (--aot-during-extract): on a CPU-bound machine (an NVMe disk, 8 jobs) it slowed the extraction from 233 to
+    // 417 s and the two steps took 759 s instead of ~550 s; it is for machines whose extraction waits on the disk
+    // (a SATA SSD or a virtual disk unpacked in 648-901 s), where the translators would otherwise sit idle.
+    let early_ok = a.flag("aot-during-extract") && aot_mode != "none" && ctx.store == m27::Store::Tree && a.opt("aot-from").is_none() && !ctx.out.join(".done/aot").exists();
     extract_and_release(&ctx.cache, keep_store, || steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
         if consumed {
             return fail("fetch", "the download store was removed after an earlier extraction, and the inputs have to be extracted again", "run `anathema-core fetch --accept-license` again (build --keep-store keeps the store)");
