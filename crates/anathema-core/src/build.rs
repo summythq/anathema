@@ -9,6 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Ctx {
     pub cache: PathBuf,
     pub out: PathBuf,
@@ -293,6 +294,15 @@ pub fn run(a: &Args) -> Result<()> {
         }
     }
     let mut steps = Steps { done: ctx.out.join(".done"), key: env!("CARGO_PKG_VERSION").into() };
+    // the kernel collection depends on the KDK and the kexts only: built beside the extraction and translation, with
+    // its own stamp (it does not wait for, or redo after, the steps before it)
+    let kernel_job = {
+        let (ctx, kernel) = (ctx.clone(), ctx.out.join("kernel"));
+        let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
+            + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
+        let mut ksteps = Steps { done: ctx.out.join(".done"), key: format!("{} kernel", env!("CARGO_PKG_VERSION")) };
+        std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel)))
+    };
 
     let inputs = ctx.out.join("inputs");
     let source_id = if source.starts_with("http") {
@@ -527,10 +537,10 @@ pub fn run(a: &Args) -> Result<()> {
         Ok(())
     })?;
 
+    // the kernel step (the KDK's kernel and kexts, the kernel collection) needs none of the steps before it: it ran
+    // beside them from the start
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
-        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
-    steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
+    kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
 
     let esp = ctx.out.join("esp");
     // the volume uuid is part of the boot arguments, so a new apfs volume needs a new esp
