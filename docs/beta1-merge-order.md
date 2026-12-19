@@ -14,6 +14,7 @@ Gate for each merge: CI green, mergeable, the previous row has landed. #341, #35
 | 6 | #351 `build --target` in-place write | #355 | `build.rs`, `lib.rs` | red: `Linux installer (GTK4)` (log shows only the cleanup step, may be a flake, rerun first) | rerun or fix GTK4, rebase after #355, qemu e2e on exact head |
 | 7 | #328 allowlist, LC_ guard, 3.25 GiB headroom | #351 (same `build.rs`) | `PROGRESS.md` today, `build.rs` likely once the others land | none ran (conflicting, no checks) | rebase, CI has to run and pass |
 | 8 | GUI installer, destinal fork `agent/gui-installer` (d4a1e573) | #341, #351 | unknown | no PR yet | PR not opened. Hub #1418 reports a 22 min qemu install to login on a stack without #328, so it needs a rerun on the final main. |
+| 9 | #337 host apps become USB flashers + TUI (deletes Windows/macOS core paths) | #341 | none in a trial merge after #342, #354, #341 | green, mergeable | none: no e2e needed. Rebase on main if the earlier rows change shared files. Slotted last by the coordinator. |
 
 ## Not merged on purpose
 
@@ -24,3 +25,5 @@ Gate for each merge: CI green, mergeable, the previous row has landed. #341, #35
 
 - Trial merges onto main in this order: #342, #354, #339, #340 and #341 apply cleanly. #347, #355, #351 conflict in `crates/anathema-core/src/lib.rs` (each adds to the same module and flag list), #328 conflicts only in `PROGRESS.md`. Each needs one rebase on the row above it.
 - No release is published and the `revoked` and `core-beta1` drafts are not touched by any of this.
+
+- #356 (menu 7 boot entry, installer.py) is stacked on #341's branch and conflicts with it today. It follows #341 and is slotted by the coordinator. #354 is slotted right after #342.
