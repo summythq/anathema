@@ -496,6 +496,8 @@ fn aot_key(tool: &Path, rt: &Path, backend: &str, glue: &str) -> String {
 /// importcheck, so the outputs are the ones [`aot`] alone makes.
 pub(crate) struct Early {
     tx: Option<std::sync::mpsc::Sender<String>>,
+    /// set when the extraction failed: what is still queued is not translated
+    abort: std::sync::Arc<std::sync::atomic::AtomicBool>,
     workers: Vec<std::thread::JoinHandle<()>>,
     pub(crate) built: std::sync::Arc<AtomicUsize>,
 }
@@ -521,6 +523,7 @@ impl Early {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let rx = std::sync::Arc::new(Mutex::new(rx));
         let built = std::sync::Arc::new(AtomicUsize::new(0));
+        let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // what the cryptexes put in the root, read once they are done (before the first system file arrives)
         let taken: std::sync::Arc<std::sync::OnceLock<HashSet<String>>> = Default::default();
         let jobs = ctx.jobs.div_ceil(workers.max(1));
@@ -529,11 +532,14 @@ impl Early {
         let listed = wanted.len() as u64;
         let mut handles = Vec::new();
         for _ in 0..workers.max(1) {
-            let (rx, wanted, taken, built, prog) = (rx.clone(), wanted.clone(), taken.clone(), built.clone(), prog.clone());
+            let (rx, wanted, taken, built, prog, abort) = (rx.clone(), wanted.clone(), taken.clone(), built.clone(), prog.clone(), abort.clone());
             let (tool, rt, clang, out, inputs) = (tool.clone(), rt.clone(), ctx.clang.clone(), out.to_path_buf(), inputs.to_path_buf());
             let (backend, glue) = (ctx.aot_backend.clone(), ctx.aot_glue.clone());
             handles.push(std::thread::spawn(move || loop {
                 let Ok(rel) = rx.lock().unwrap().recv() else { return };
+                if abort.load(Ordering::Relaxed) {
+                    return;
+                }
                 let taken = taken.get_or_init(|| {
                     let mut t = HashSet::new();
                     if let Ok(p) = Part::load(&inputs, "cryptex-rosetta") {
@@ -566,11 +572,13 @@ impl Early {
         let hook = anathema_media::m27::FileHook(std::sync::Arc::new(move |rel: &str| {
             let _ = hook_tx.lock().unwrap().send(rel.to_string());
         }));
-        Ok((Early { tx: Some(tx), workers: handles, built }, hook))
+        Ok((Early { tx: Some(tx), abort, workers: handles, built }, hook))
     }
 
-    /// Waits for the translations already handed out (call once the extraction is over).
-    pub(crate) fn finish(mut self) -> usize {
+    /// Waits for the translations already handed out (call once the extraction is over); after a failed one, only
+    /// for those already running.
+    pub(crate) fn finish(mut self, failed: bool) -> usize {
+        self.abort.store(failed, Ordering::Relaxed);
         self.tx = None;
         for h in self.workers.drain(..) {
             let _ = h.join();

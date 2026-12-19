@@ -369,7 +369,7 @@ pub fn run(a: &Args) -> Result<()> {
         drop(opts);
         if let Some(e) = early {
             let t = std::time::Instant::now();
-            let n = e.finish();
+            let n = e.finish(r.is_err());
             ev::log(format!("{n} programs recompiled while extracting ({:.0} s after the extraction for the last of them)", t.elapsed().as_secs_f64()));
         }
         r
