@@ -1,0 +1,12 @@
+# regex	cause (diagnosed root causes; see notes-blockers.md)	
+NSMenuItem\.m:713|NSMenuItem initWithTitle:action:keyEquivalent:|-\[NSMenuItem copyNormalizedTitle:\]	m27aot bridge: objc_msgSendSuper bridged as variadic (VaInt): objc2 super calls get stack garbage (NSMenuItem init)
+is not a known function start	m27aot cfg: unresolved jump table (indirect branch to a case that is not a function start)
+pc i\+9f56f1 addr ffffffffffffffff	m27aot runtime: TLV access through an outlined thunk call (generic x86 call path writes x1..x3)
+could not load resource bundle: from /Applications/Petdex.app	app bug (upstream crafter-station/petdex#854): SwiftPM executable-target Bundle.module ignores Contents/Resources
+NSViewGetVisibleRect.*-\[NSView visibleRect\]|try_objc_execute_closure	m27aot runtime: objc_msgSend through a function pointer skips the message-send bridge (struct return)
+command not found: nvim	app needs Neovim installed (a front end for nvim); not the translator
+nanov2_guard_corruption_detected|free list is damaged	heap corruption (malloc caught it later; trace with libgmalloc to find the writer: see notes-blockers 12b/14)
+filesystem_error8_Storage|filesystem.*path	m27aot bridge: std::filesystem::path (std::string layout) not converted for x86 libc++
+runtime/cgo: bad stack bounds	m27aot runtime: Go cgo stack-bounds check sees the native pthread stack, not the arm stack
+jit_machine_stack_exec	arm64 code JIT-generated at run time (PCRE2 JIT) cannot run translated
+non-Go code set up signal handler without SA_ONSTACK	m27aot runtime: Go needs SA_ONSTACK handlers and branches to return sites (gogo/morestack)
