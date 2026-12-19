@@ -325,20 +325,7 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     let rt = ctx.assets.join("rt");
     // every output embeds the runtime and was made by this m27aot from this build's programs: outputs from another m27aot
     // or build are stale
-    let key = {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(crate::fetch::BUILD);
-        // only when on: the key of a build without it does not change
-        if x86_fma() {
-            h.update(b"x86-fma");
-        }
-        h.update(fs::read(&tool).unwrap_or_default());
-        for f in crate::rt::FILES {
-            h.update(fs::read(rt.join(f)).unwrap_or_default());
-        }
-        format!("{:x}", h.finalize())
-    };
+    let key = aot_key(&tool, &rt, &ctx.aot_backend, &ctx.aot_glue);
     let key_file = out.join(".m27aot-key");
     if fs::read_to_string(&key_file).ok().as_deref() != Some(key.as_str()) {
         let mut purged = 0;
@@ -463,6 +450,24 @@ struct How<'a> {
     backend: &'a str,
     glue: &'a str,
     clang: Option<&'a Path>,
+}
+
+/// What every output was made with (this build, m27aot, its backend and glue, its runtime objects): outputs under
+/// another key are stale.
+fn aot_key(tool: &Path, rt: &Path, backend: &str, glue: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(crate::fetch::BUILD);
+    // only when on: the key of a build without it does not change
+    if x86_fma() {
+        h.update(b"x86-fma");
+    }
+    h.update(format!("{backend} {glue}\n"));
+    h.update(fs::read(tool).unwrap_or_default());
+    for f in crate::rt::FILES {
+        h.update(fs::read(rt.join(f)).unwrap_or_default());
+    }
+    format!("{:x}", h.finalize())
 }
 
 fn one(tool: &Path, rt: &Path, how: How, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
@@ -769,6 +774,15 @@ mod tests {
         assert!(aot_list("all").len() > 900);
         assert!(!aot_list("all").contains("usr/bin/shortcuts"));
         assert!(aot_list("none").is_empty());
+    }
+
+    #[test]
+    fn another_backend_makes_the_outputs_stale() {
+        let none = Path::new("/nonexistent");
+        let key = |backend, glue| super::aot_key(none, none, backend, glue);
+        assert_eq!(key("cranelift", "clang"), key("cranelift", "clang"));
+        assert_ne!(key("cranelift", "clang"), key("c", "clang"));
+        assert_ne!(key("cranelift", "clang"), key("cranelift", "cranelift"));
     }
 
     #[cfg(unix)]
