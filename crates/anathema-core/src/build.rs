@@ -9,6 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Ctx {
     pub cache: PathBuf,
     pub out: PathBuf,
@@ -61,13 +62,16 @@ impl Steps {
         self.key = key.clone();
         let stamp = self.done.join(id);
         ev::step(id, title);
+        let t = std::time::Instant::now();
         if std::fs::read_to_string(&stamp).is_ok_and(|s| s == key) {
             ev::log(format!("{id}: already done"));
+            ev::step_end(id, 0.0, true);
             return Ok(());
         }
         let _ = std::fs::remove_file(&stamp);
         f().with_context(|| format!("step {id}"))?;
         std::fs::write(&stamp, key)?;
+        ev::step_end(id, t.elapsed().as_secs_f64(), false);
         Ok(())
     }
 }
@@ -165,15 +169,19 @@ pub fn run(a: &Args) -> Result<()> {
             Some("tree") => m27::Store::Tree,
             Some("blobs") => m27::Store::Blobs,
             Some("packs") => m27::Store::Packs,
+            // what the volume keeps as it is goes onto the target while it is extracted, the rest into packs
+            Some("target") => m27::Store::Packs,
             // a few large files: a virus scanner looks at every new file, and 300,000 blobs cost 12-20x there
             None if cfg!(windows) => m27::Store::Packs,
             None => m27::Store::Tree,
-            Some(o) => return fail("args", format!("--store is tree, blobs or packs, not {o}"), ""),
+            Some(o) => return fail("args", format!("--store is tree, blobs, packs or target, not {o}"), ""),
         },
         image_from_entries: match a.opt("image-from") {
             Some("entries") => true,
             Some("tree") => false,
-            None => cfg!(windows),
+            // a volume written onto its partition needs no host tree either: the same volume (26C62, checked byte for
+            // byte), 11 GB less scratch space and a root step of 27 s instead of 38-102 s
+            None => cfg!(windows) || a.opt("target").is_some(),
             Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
         },
         clang: None,
@@ -199,6 +207,32 @@ pub fn run(a: &Args) -> Result<()> {
             return fail("args", "--aot-glue clang needs a compiler", "pass --clang PATH, or leave --aot-glue out");
         }
     }
+    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
+    let target = a.path("target");
+    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
+    // space, never written)
+    let reserve: u64 = match a.opt("target-reserve") {
+        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
+        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
+        None => 0,
+    };
+    let size_arg = a.opt("size").map(str::to_string);
+    // --store target: file contents go to their place in the volume while they are extracted (media's apfs_place)
+    let placing = if a.opt("store") == Some("target") {
+        let Some(t) = &target else { return fail("args", "--store target goes with --target", "") };
+        if !ctx.image_from_entries || a.flag("no-compress") {
+            return fail("args", "--store target writes the volume from the entry lists, compressed", "leave out --image-from tree and --no-compress");
+        }
+        let t = t.canonicalize().with_context(|| format!("opening {}", t.display()))?;
+        let size = match &size_arg {
+            Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
+            None => target_size(&t)?,
+        };
+        Some((t, size))
+    } else {
+        None
+    };
+    let target = placing.as_ref().map(|p| p.0.clone()).or(target);
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
     if let Some(f) = aot_mode.strip_prefix("list:") {
         if !Path::new(f).is_file() {
@@ -283,12 +317,22 @@ pub fn run(a: &Args) -> Result<()> {
     }
     std::fs::create_dir_all(ctx.out.join(".done"))?;
     ev::log_to(&ctx.out.join("build.log"));
+    ev::media_progress();
     if let Some(free) = fetch::free_space(&ctx.out) {
         if free < 40 << 30 && !ctx.out.join(".done/apfs").exists() {
             ev::warn(format!("only {} GB free in {}: a full build needs about 90 GB", free >> 30, ctx.out.display()));
         }
     }
     let mut steps = Steps { done: ctx.out.join(".done"), key: env!("CARGO_PKG_VERSION").into() };
+    // the kernel collection depends on the KDK and the kexts only: built beside the extraction and translation, with
+    // its own stamp (it does not wait for, or redo after, the steps before it)
+    let kernel_job = {
+        let (ctx, kernel) = (ctx.clone(), ctx.out.join("kernel"));
+        let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
+            + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
+        let mut ksteps = Steps { done: ctx.out.join(".done"), key: format!("{} kernel", env!("CARGO_PKG_VERSION")) };
+        std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel)))
+    };
 
     let inputs = ctx.out.join("inputs");
     let source_id = if source.starts_with("http") {
@@ -308,10 +352,31 @@ pub fn run(a: &Args) -> Result<()> {
         m27::Store::Blobs => format!("{source_id} {parts} blobs"),
         m27::Store::Packs => format!("{source_id} {parts} packs"),
     };
+    let extract_params = match &placing {
+        Some((t, size)) => format!("{extract_params} onto {} {size} reserving {reserve}", t.display()),
+        None => extract_params,
+    };
+    let placed_file = inputs.join("placed.json");
+    if placing.is_some() && ctx.out.join(".done/extract").exists() {
+        // the stamp is in OUT, the contents are on the target: something else may have been written there since
+        let intact = anathema_media::apfs_place::Placed::load(&placed_file).and_then(|p| p.intact(32)).unwrap_or(false);
+        if !intact {
+            ev::log("the target no longer holds the files extracted onto it: extracting them again");
+            std::fs::remove_file(ctx.out.join(".done/extract"))?;
+        }
+    }
     // the store is only read by this step: once it has gone through (every needed block read and checked) the
     // 10 GB of blocks go, unless --keep-store; a failed extraction keeps them for the next try
     let store_dir = (a.opt("source").is_none() && source == ctx.cache.join(fetch::STORE_NAME).display().to_string()).then(|| ctx.cache.join(fetch::STORE_NAME));
     let keep_store = a.flag("keep-store") || store_dir.is_none();
+    let aot_dir = ctx.out.join("aot");
+    // translating while extracting: when both steps have to run, the programs go to m27aot as they come out of the
+    // installer (half the jobs, the extraction has the rest), the cryptexes first so it is known which they replace.
+    // The aot step then builds what is left; its outputs are the same either way.
+    // Opt-in (--aot-during-extract): on a CPU-bound machine (an NVMe disk, 8 jobs) it slowed the extraction from 233 to
+    // 417 s and the two steps took 759 s instead of ~550 s; it is for machines whose extraction waits on the disk
+    // (a SATA SSD or a virtual disk unpacked in 648-901 s), where the translators would otherwise sit idle.
+    let early_ok = a.flag("aot-during-extract") && aot_mode != "none" && ctx.store == m27::Store::Tree && a.opt("aot-from").is_none() && !ctx.out.join(".done/aot").exists();
     extract_and_release(&ctx.cache, keep_store, || steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
         if consumed {
             return fail("fetch", "the download store was removed after an earlier extraction, and the inputs have to be extracted again", "run `anathema-core fetch --accept-license` again (build --keep-store keeps the store)");
@@ -334,11 +399,41 @@ pub fn run(a: &Args) -> Result<()> {
             skip: root::ROSETTA_UNUSED.iter().map(|p| ("cryptex-rosetta".to_string(), p.to_string())).collect(),
             store: ctx.store,
             full_images: false,
+            cryptexes_first: early_ok,
+            on_file: None,
+            place: match &placing {
+                Some((t, size)) => {
+                    let start = apfs_tree_write::place_start(*size)?;
+                    let place = anathema_media::apfs_place::Place::new(t, start, size.saturating_sub(reserve + PLACE_ROOM), Box::new(root::stays_as_is))?;
+                    Some(std::sync::Arc::new(place))
+                }
+                None => None,
+            },
         };
-        m27::extract(&source, &inputs, &opts)
+        let place = opts.place.clone();
+        let mut opts = opts;
+        let early = if early_ok {
+            let (e, hook) = root::Early::start(&ctx, &aot_mode, &aot_dir, &inputs, (ctx.jobs / 2).max(1))?;
+            opts.on_file = Some(hook);
+            Some(e)
+        } else {
+            None
+        };
+        let r = m27::extract(&source, &inputs, &opts).and_then(|()| match &place {
+            Some(p) => p.finish(&placed_file),
+            None => Ok(()),
+        });
+        // the hook holds the translators' queue open: it goes first
+        drop(opts);
+        if let Some(e) = early {
+            let t = std::time::Instant::now();
+            // what has not started yet goes to the aot step, which uses all the jobs
+            let n = e.finish(true);
+            ev::log(format!("{n} programs recompiled while extracting ({:.0} s after the extraction for those still running)", t.elapsed().as_secs_f64()));
+        }
+        r
     }))?;
 
-    let aot_dir = ctx.out.join("aot");
     let aot_from = a.opt("aot-from").map(PathBuf::from);
     // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
     // the entitlements; before, every weakened build lost them)
@@ -373,7 +468,7 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
-    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
     if ctx.test_vm && !ctx.assets.join("nocry-adbd").is_file() {
         return fail("assets", "--test-vm needs assets/nocry-adbd (tools/m27/adbd)", "");
     }
@@ -382,7 +477,7 @@ pub fn run(a: &Args) -> Result<()> {
         let _ = std::fs::remove_file(&manifest);
         if from_entries {
             // the root is put together in memory when the volume is written; only the payload goes to disk
-            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build)?;
+            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, true)?;
             if ctx.test_vm {
                 payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
             }
@@ -390,7 +485,7 @@ pub fn run(a: &Args) -> Result<()> {
         }
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
-        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build)?;
+        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false)?;
         if ctx.test_vm {
             payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
         }
@@ -407,21 +502,11 @@ pub fn run(a: &Args) -> Result<()> {
 
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
-    let size_arg = a.opt("size").map(str::to_string);
     // files decmpfs-compressed (LZVN) as macOS 27.3 compresses them (anathema_media::compress), only the kinds
     // compress::compressible allows (text the system never maps); --no-compress writes them all plain
     let compress = !a.flag("no-compress");
     // "auto5": sized from the writer's block estimate + HEADROOM (3.25 GiB since auto5); no clock or random values
-    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
-    let target = a.path("target");
-    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
-    // space, never written)
-    let reserve: u64 = match a.opt("target-reserve") {
-        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
-        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
-        None => 0,
-    };
-    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
+    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), match (compress, target.is_some()) { (true, true) => " compress-lzvn8 allowlist2 fused", (true, false) => " compress-lzvn8 allowlist2", _ => "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -435,7 +520,10 @@ pub fn run(a: &Args) -> Result<()> {
             t
         };
         let spill = ctx.out.join("compress.spill");
-        if compress {
+        // onto a partition the container's size is known up front, so the files are compressed while the volume is
+        // written (no spill file); an image is sized from the compressed files, so it is compressed first
+        let fused = compress && target.is_some();
+        if compress && !fused {
             let t0 = std::time::Instant::now();
             let st = anathema_media::compress::compress(&mut t, &spill, ctx.jobs)?;
             ev::log(format!(
@@ -460,7 +548,27 @@ pub fn run(a: &Args) -> Result<()> {
             // straight onto the partition: no image in the scratch space, no copy and read-back of it afterwards
             Some(dev) => {
                 let _ = std::fs::remove_file(&apfs);
-                let (r, ip) = apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?;
+                let t0 = std::time::Instant::now();
+                let (r, ip) = if fused {
+                    let (r, ip, st) = match &placing {
+                        Some(_) => apfs_tree_write::write_in_place_placed(&t, dev, &opts, reserve, ctx.jobs, &anathema_media::apfs_place::Placed::load(&placed_file)?)?,
+                        None => apfs_tree_write::write_in_place_compressing(&t, dev, &opts, reserve, ctx.jobs)?,
+                    };
+                    if placing.is_some() {
+                        ev::log(format!("{:.2} GB of the volume's files stayed where they were extracted; {:.2} GB extracted there is not part of it (free space)", ip.placed_bytes as f64 / 1e9, ip.placed_free as f64 / 1e9));
+                    }
+                    ev::log(format!(
+                        "compressed {} files while writing (LZVN, type 8; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s with the write",
+                        st.files,
+                        st.kept,
+                        (st.blocks_before * 4096) as f64 / 1e9,
+                        (st.blocks_after * 4096) as f64 / 1e9,
+                        t0.elapsed().as_secs_f64()
+                    ));
+                    (r, ip)
+                } else {
+                    apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?
+                };
                 ev::log(format!(
                     "wrote the volume onto {}: {:.2} GB used ({:.3} GB of it zeros where an image has holes); read back and checked {} pieces, {:.2} GB",
                     dev.display(),
@@ -474,7 +582,8 @@ pub fn run(a: &Args) -> Result<()> {
             None => {
                 let part = apfs.with_extension("img.part");
                 let r = apfs_tree_write::write(&t, &part, &opts)?;
-                if size + STICK_OVERHEAD > SMALLEST_STICK {
+                // a stick's limit: an installed volume goes onto its own disk
+                if !installed && size + STICK_OVERHEAD > SMALLEST_STICK {
                     ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
                 }
                 std::fs::rename(&part, &apfs)?;
@@ -501,10 +610,10 @@ pub fn run(a: &Args) -> Result<()> {
         Ok(())
     })?;
 
+    // the kernel step (the KDK's kernel and kexts, the kernel collection) needs none of the steps before it: it ran
+    // beside them from the start
     let kernel = ctx.out.join("kernel");
-    let kc_params = format!("{}{} {} {} {}", kc::stamp(), if ctx.test_vm { " test-vm" } else { "" }, fingerprint(&ctx.assets.join("AnathemaAccel.kext")), fingerprint(&ctx.assets.join("AnathemaACPIPlatform.kext")), fingerprint(&ctx.assets.join("AnathemaAMFI.kext")))
-        + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&ctx.assets.join(k))).collect::<String>();
-    steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))?;
+    kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
 
     let esp = ctx.out.join("esp");
     // the volume uuid is part of the boot arguments, so a new apfs volume needs a new esp
@@ -519,6 +628,10 @@ pub fn run(a: &Args) -> Result<()> {
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
 }
+
+/// What extraction leaves free on the target for what comes after it: the translated programs (3.3 GB), the
+/// compressed files (0.6 GB), other new files and the volume's metadata. Files that do not fit go to the scratch space.
+const PLACE_ROOM: u64 = 4608 << 20;
 
 /// Where [`release_store`] leaves the identity of the store it removed.
 fn consumed_marker(cache: &Path) -> PathBuf {

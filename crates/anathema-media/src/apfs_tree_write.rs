@@ -8,6 +8,7 @@
 //! space-manager internal pool, then the volume (superblock, omap, snapshot
 //! tree, file data, fs tree, extent-ref tree, omap tree).
 
+use crate::apfs_place::{Placed, Plan, Src};
 use anyhow::{bail, ensure, Context, Result};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -62,7 +63,7 @@ const MIN_USER_INO: u64 = 16;
 const XATTR_MAX_EMBEDDED: usize = 3804;
 const UF_COMPRESSED: u32 = 0x20;
 /// Runs of zero blocks at least this long become holes.
-const HOLE_MIN_BLOCKS: u64 = 16;
+pub(crate) const HOLE_MIN_BLOCKS: u64 = 16;
 
 pub const APFS_GPT_TYPE: [u8; 16] = [0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC];
 
@@ -87,6 +88,8 @@ pub enum Data {
     /// or a resource fork in compress.rs's spill file)
     Slice(PathBuf, u64),
     Bytes(Vec<u8>),
+    /// a host file with a few byte ranges replaced on the fly (a patched dyld cache, never copied)
+    Patched(std::sync::Arc<anathema_rootapply::tree::Patched>),
 }
 
 #[derive(Debug, Clone)]
@@ -1018,7 +1021,7 @@ pub fn estimate_blocks(tree: &Tree) -> u64 {
 pub fn write(tree: &Tree, out_path: &std::path::Path, o: &Opts) -> Result<Report> {
     let f = File::options().read(true).write(true).create(true).truncate(true).open(out_path).with_context(|| format!("creating {}", out_path.display()))?;
     crate::sparse::mark(&f).with_context(|| format!("marking {} sparse", out_path.display()))?;
-    Ok(write_to(tree, f, o, false, 0)?.0)
+    Ok(write_to(tree, f, o, false, 0, None, None)?.0)
 }
 
 /// What an in-place write checked after it was done.
@@ -1030,6 +1033,10 @@ pub struct InPlace {
     pub samples: u64,
     pub sampled_bytes: u64,
     pub used_bytes: u64,
+    /// bytes of file data taken over where extraction had placed them (see apfs_place), and what the placed area
+    /// leaves as free space
+    pub placed_bytes: u64,
+    pub placed_free: u64,
 }
 
 /// [`write`] straight onto `target` (a disk partition, or a file standing in for one) instead of into a new image
@@ -1048,9 +1055,227 @@ pub struct InPlace {
 pub fn write_in_place(tree: &Tree, target: &std::path::Path, o: &Opts, reserve: u64) -> Result<(Report, InPlace)> {
     ensure!(!o.gpt, "an in-place volume goes onto a partition: no GPT of its own");
     let f = File::options().read(true).write(true).open(target).with_context(|| format!("opening {}", target.display()))?;
-    let (rep, ip) = write_to(tree, f, o, true, reserve)?;
+    let (rep, ip, _) = write_to(tree, f, o, true, reserve, None, None)?;
     Ok((rep, ip.unwrap_or_default()))
 }
+
+/// [`write_in_place`] of a tree that has not been through [`crate::compress::compress`]: the files are compressed on
+/// `threads` threads while the volume is written, ahead of the writer in inode order, so there is no spill file (9.3
+/// GB for 26C62, written and read back once more) and compressing overlaps writing. The volume is byte for byte the
+/// one `compress` then `write_in_place` make.
+pub fn write_in_place_compressing(tree: &Tree, target: &std::path::Path, o: &Opts, reserve: u64, threads: usize) -> Result<(Report, InPlace, crate::compress::Stats)> {
+    ensure!(!o.gpt, "an in-place volume goes onto a partition: no GPT of its own");
+    let f = File::options().read(true).write(true).open(target).with_context(|| format!("opening {}", target.display()))?;
+    let (rep, ip, st) = write_to(tree, f, o, true, reserve, Some(threads.max(1)), None)?;
+    Ok((rep, ip.unwrap_or_default(), st))
+}
+
+/// [`write_in_place_compressing`] for a target that already holds file contents (see [`crate::apfs_place`]): a file
+/// whose bytes are there keeps those blocks, and only the rest is written, behind the placed area. The files,
+/// their metadata and their holes are the ones a copy gives; the block addresses differ, and the parts of the placed
+/// area no file uses are free space. That free space keeps its old bytes: it is the extracted input of this build.
+pub fn write_in_place_placed(tree: &Tree, target: &std::path::Path, o: &Opts, reserve: u64, threads: usize, placed: &Placed) -> Result<(Report, InPlace, crate::compress::Stats)> {
+    ensure!(!o.gpt, "an in-place volume goes onto a partition: no GPT of its own");
+    ensure!(placed.target == target, "the extracted files are on {}, not on {}", placed.target.display(), target.display());
+    let f = File::options().read(true).write(true).open(target).with_context(|| format!("opening {}", target.display()))?;
+    let (rep, ip, st) = write_to(tree, f, o, true, reserve, Some(threads.max(1)), Some(placed))?;
+    Ok((rep, ip.unwrap_or_default(), st))
+}
+
+/// Where the placed area of a container of `size` bytes begins: after its fixed structures and the volume's first
+/// three blocks (superblock, object map, snapshot tree).
+pub fn place_start(size: u64) -> Result<u64> {
+    Ok((Geo::new(size / BSU)?.vol_start + 3) * BSU)
+}
+
+/// Where a file's bytes are placed: offset, length, and the edits over them.
+fn placed_at<'a>(placed: Option<&Placed>, ino: &'a Ino) -> Option<(u64, u64, &'a [(u64, Vec<u8>)])> {
+    let p = placed?;
+    match &ino.data {
+        Data::Slice(path, off) if p.holds(path, *off, ino.size) => Some((*off, ino.size, &[])),
+        Data::Patched(f) if p.holds(&f.base, f.base_off, f.base_len) => Some((f.base_off, f.base_len, &f.edits)),
+        _ => None,
+    }
+}
+
+/// Reads a placed file's bytes (with its edits) through `f`, the open target.
+fn read_placed(ino: &Ino, f: &File, at: u64, buf: &mut [u8]) -> Result<()> {
+    match &ino.data {
+        Data::Slice(_, off) => crate::apfs_place::read_at(f, buf, off + at),
+        Data::Patched(p) => p.read_at(f, at, buf),
+        _ => bail!("not a placed file"),
+    }
+}
+
+fn plan_placed(placed: Option<&Placed>, ino: &Ino, f: &File) -> Result<Option<Plan>> {
+    let (Some(p), Some((off, len, edits))) = (placed, placed_at(placed, ino)) else { return Ok(None) };
+    p.plan(off, len, ino.size, edits, f, &|at, buf| read_placed(ino, f, at, buf)).map(Some)
+}
+
+/// The placed blocks files have taken, by address: a block belongs to one file (several programs thinned out of one
+/// hard-linked fat file name the same bytes; the first takes them, the others get copies).
+#[derive(Default)]
+struct Claims(std::collections::BTreeMap<u64, u64>);
+
+impl Claims {
+    fn free(&self, a: u64, n: u64) -> bool {
+        self.0.range(..a + n).next_back().is_none_or(|(&s, &l)| s + l <= a)
+    }
+    /// Takes the plan's placed blocks, or none of them when one is taken already.
+    fn take(&mut self, plan: &Plan) -> bool {
+        let at = || plan.iter().filter_map(|(n, s)| if let Src::At(b) = s { Some((*b, *n)) } else { None });
+        if !at().all(|(b, n)| self.free(b, n)) {
+            return false;
+        }
+        self.0.extend(at());
+        true
+    }
+    /// What is left of `lo..hi`, as (first, end).
+    fn gaps(&self, lo: u64, hi: u64) -> Vec<(u64, u64)> {
+        let (mut v, mut at) = (Vec::new(), lo);
+        for (&a, &n) in self.0.range(lo..hi) {
+            if a > at {
+                v.push((at, a));
+            }
+            at = a + n;
+        }
+        if at < hi {
+            v.push((at, hi));
+        }
+        v
+    }
+}
+
+/// A placed file's stream: its blocks where they are, new ones written behind the placed area.
+fn adopt(plan: Plan, size: u64, out: &Out, pending: &mut Coalesce, alloc: &mut Alloc, phys: &mut Vec<(u64, u64)>) -> Result<Stream> {
+    let mut st = Stream { size, extents: vec![], sparse: 0 };
+    let mut lb = 0;
+    for (n, src) in plan {
+        let at = match src {
+            Src::At(b) => b,
+            Src::Hole => 0,
+            Src::New(d) => {
+                let at = alloc.take(n)?;
+                for (i, blk) in d.chunks_exact(BS).enumerate() {
+                    pending.block(out, at + i as u64, blk)?;
+                }
+                at
+            }
+        };
+        match st.extents.last_mut() {
+            Some(e) if at != 0 && e.phys != 0 && e.phys + e.bytes / BSU == at => {
+                e.bytes += n * BSU;
+                phys.last_mut().expect("an extent before").1 += n;
+            }
+            _ => {
+                st.extents.push(Extent { logical: lb * BSU, bytes: n * BSU, phys: at });
+                if at == 0 {
+                    st.sparse += n * BSU;
+                } else {
+                    phys.push((at, n));
+                }
+            }
+        }
+        lb += n;
+    }
+    Ok(st)
+}
+
+/// What a compressor leaves for the writer.
+enum Made {
+    Bytes(crate::compress::Outcome),
+    /// the file keeps its placed blocks: not on the allowlist (`plain`), or not smaller compressed
+    Stays { plan: Plan, plain: bool },
+}
+
+/// [`crate::compress::compress_bytes`] for a file that may be placed: one that stays as it is, which its first bytes
+/// tell for nearly all, is not read.
+fn make(placed: Option<&Placed>, f: &File, ino: &Ino, path: &str) -> Result<Made> {
+    use crate::compress::{compress_bytes, compressible, read_data, Outcome};
+    if placed_at(placed, ino).is_none() {
+        return Ok(Made::Bytes(compress_bytes(path, read_data(&ino.data, ino.size)?)?));
+    }
+    let stays = |plain| Ok(Made::Stays { plan: plan_placed(placed, ino, f)?.context("not placed")?, plain });
+    let mut head = vec![0u8; ino.size.min(BSU) as usize];
+    read_placed(ino, f, 0, &mut head)?;
+    if !compressible(path, &head) {
+        return stays(true);
+    }
+    // one block cannot get smaller
+    if ino.size <= BSU {
+        return stays(false);
+    }
+    match compress_bytes(path, read_data(&ino.data, ino.size)?)? {
+        Outcome::Keep(_) => stays(false),
+        o => Ok(Made::Bytes(o)),
+    }
+}
+
+/// Compressors ahead of the writer: each takes the next eligible inode (while the files in flight stay within the
+/// window), compresses it and leaves the outcome for the writer, which takes them in inode order.
+struct CompressPipe {
+    /// outcomes by inode, files and bytes done but not taken
+    done: std::sync::Mutex<(HashMap<usize, Result<Made>>, usize, u64)>,
+    ready: std::sync::Condvar,
+    /// next job to hand out, and bytes handed out so far
+    next: std::sync::Mutex<(usize, u64)>,
+    room: std::sync::Condvar,
+    /// jobs and bytes the writer has taken
+    consumed: std::sync::Mutex<(usize, u64)>,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl CompressPipe {
+    fn work(&self, tree: &Tree, jobs: &[usize], paths: &[Option<String>], placed: Option<&Placed>, target: &File) {
+        use std::sync::atomic::Ordering::Relaxed;
+        loop {
+            let k = {
+                let mut n = self.next.lock().unwrap();
+                loop {
+                    if self.stop.load(Relaxed) || n.0 >= jobs.len() {
+                        return;
+                    }
+                    let c = *self.consumed.lock().unwrap();
+                    if n.0 - c.0 < COMPRESS_WINDOW_FILES && n.1 - c.1 < COMPRESS_WINDOW_BYTES {
+                        break;
+                    }
+                    n = self.room.wait_timeout(n, std::time::Duration::from_millis(50)).unwrap().0;
+                }
+                let k = n.0;
+                n.0 += 1;
+                n.1 += tree.inodes[jobs[k]].size;
+                k
+            };
+            let i = jobs[k];
+            let ino = &tree.inodes[i];
+            let path = paths[i].as_deref().unwrap_or("");
+            let r = make(placed, target, ino, path).with_context(|| format!("compressing {path}"));
+            self.done.lock().unwrap().0.insert(i, r);
+            self.ready.notify_all();
+        }
+    }
+
+    /// The outcome for inode `i` (its turn has come), waiting for it.
+    fn take(&self, i: usize, size: u64) -> Result<Made> {
+        let mut d = self.done.lock().unwrap();
+        loop {
+            if let Some(r) = d.0.remove(&i) {
+                drop(d);
+                let mut c = self.consumed.lock().unwrap();
+                c.0 += 1;
+                c.1 += size;
+                drop(c);
+                self.room.notify_all();
+                return r;
+            }
+            d = self.ready.wait(d).unwrap();
+        }
+    }
+}
+
+/// Files being compressed ahead of the writer hold at most this many bytes, or this many files.
+const COMPRESS_WINDOW_BYTES: u64 = 1 << 30;
+const COMPRESS_WINDOW_FILES: usize = 4096;
 
 /// Size of a file or a block device (whose metadata says 0).
 fn target_len(f: &File) -> Result<u64> {
@@ -1089,7 +1314,7 @@ fn read_exact_at(f: &File, buf: &mut [u8], off: u64) -> Result<()> {
     Ok(())
 }
 
-fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Result<(Report, Option<InPlace>)> {
+fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64, comp: Option<usize>, placed: Option<&Placed>) -> Result<(Report, Option<InPlace>, crate::compress::Stats)> {
     let out_path = std::path::Path::new("the volume");
     ensure!(!tree.inodes.is_empty() && tree.inodes[0].is_dir(), "tree has no root directory");
     ensure!(o.volname.len() < 256, "volume name too long");
@@ -1164,6 +1389,15 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
     let vsb_at = alloc.take(1)?;
     let vomap_at = alloc.take(1)?;
     let snap_at = alloc.take(1)?;
+    let area = match placed {
+        Some(p) => {
+            ensure!(p.start == alloc.next * BSU, "the placed area starts at {}, this container's at {}", p.start, alloc.next * BSU);
+            alloc.take((p.end - p.start) / BSU)?;
+            (p.start / BSU, p.end / BSU)
+        }
+        None => (alloc.next, alloc.next),
+    };
+    let mut claims = Claims::default();
 
     // ---- data
     let mut phys: Vec<(u64, u64, u64)> = Vec::new(); // paddr, blocks, owner
@@ -1175,18 +1409,90 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
     let mut pending = Coalesce::new();
     // Most files are small, and opening them one at a time is most of this loop: they are read ahead on their own
     // threads, and written here in the order of the inodes.
-    let small: Vec<(&std::path::Path, u64)> = tree.inodes.iter().filter(|i| matches!(i.kind, Kind::File) && i.size > 0 && i.size <= AHEAD_MAX).filter_map(|i| match &i.data {
+    // compressing while writing: the files compress() would look at come from the compressors, in inode order
+    let elig: Vec<Option<String>> = if comp.is_some() { crate::compress::eligible(tree) } else { vec![None; ni] };
+    let jobs: Vec<usize> = (0..ni).filter(|&i| elig[i].is_some()).collect();
+    let mut over: HashMap<usize, Ino> = HashMap::new();
+    let mut cst = crate::compress::Stats::default();
+    let small: Vec<(&std::path::Path, u64)> = tree.inodes.iter().enumerate().filter(|(k, i)| elig[*k].is_none() && matches!(i.kind, Kind::File) && i.size > 0 && i.size <= AHEAD_MAX).filter_map(|(_, i)| match &i.data {
         Data::Path(p) => Some((p.as_path(), i.size)),
         _ => None,
     }).collect();
+    let pipe = CompressPipe { done: std::sync::Mutex::new((HashMap::new(), 0, 0u64)), ready: std::sync::Condvar::new(), next: std::sync::Mutex::new((0usize, 0u64)), room: std::sync::Condvar::new(), consumed: std::sync::Mutex::new((0usize, 0u64)), stop: std::sync::atomic::AtomicBool::new(false) };
     std::thread::scope(|s| -> Result<()> {
         let (tx, ahead) = std::sync::mpsc::sync_channel(2);
         let small = &small;
         s.spawn(move || read_ahead(small, tx));
+        for _ in 0..comp.unwrap_or(0) {
+            let (pipe, jobs, elig, target) = (&pipe, &jobs, &elig, &out.f);
+            s.spawn(move || pipe.work(tree, jobs, elig, placed, target));
+        }
+        // the compressors stop when the writer does, whatever happens to it
+        struct Stop<'a>(&'a CompressPipe);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.0.room.notify_all();
+            }
+        }
+        let _stop = Stop(&pipe);
         let mut ready = std::collections::VecDeque::new();
+        let mut kept: Option<Vec<u8>> = None;
+        let mut plan: Option<Plan> = None;
+        // progress: file bytes (as they are before compression) gone through, of all of them
+        let total_bytes: u64 = tree.inodes.iter().map(|i| i.size + i.compressed.as_ref().map_or(0, |c| c.size)).sum();
+        let mut through = 0u64;
         for i in 0..ni {
-            let ino = &tree.inodes[i];
-            if matches!(ino.kind, Kind::File) && ino.size > 0 {
+            through += tree.inodes[i].size + tree.inodes[i].compressed.as_ref().map_or(0, |c| c.size);
+            if elig[i].is_some() {
+                match pipe.take(i, tree.inodes[i].size)? {
+                    Made::Stays { plan: p, plain } => {
+                        if plain {
+                            cst.plain += 1;
+                            cst.plain_blocks += tree.inodes[i].size.div_ceil(BSU);
+                        } else {
+                            cst.kept += 1;
+                        }
+                        plan = Some(p);
+                    }
+                    Made::Bytes(crate::compress::Outcome::Plain(data)) => {
+                        cst.plain += 1;
+                        cst.plain_blocks += tree.inodes[i].size.div_ceil(BSU);
+                        kept = Some(data);
+                    }
+                    Made::Bytes(crate::compress::Outcome::Keep(data)) => {
+                        cst.kept += 1;
+                        kept = Some(data);
+                    }
+                    Made::Bytes(crate::compress::Outcome::Fork { header, fork }) => {
+                        let mut c = tree.inodes[i].clone();
+                        let len = fork.len() as u64;
+                        crate::compress::apply(&mut c, header, Data::Bytes(fork), len, &mut cst);
+                        over.insert(i, c);
+                    }
+                }
+            }
+            let ino = over.get(&i).unwrap_or(&tree.inodes[i]);
+            if elig[i].is_none() && matches!(ino.kind, Kind::File) && ino.size > 0 {
+                plan = plan_placed(placed, ino, &out.f).with_context(|| format!("inode {i}"))?;
+            }
+            if let Some(plan) = plan.take().filter(|p| claims.take(p)) {
+                let mut p = Vec::new();
+                let st = adopt(plan, ino.size, &out, &mut pending, &mut alloc, &mut p)?;
+                phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
+                rep.data_bytes += ino.size;
+                rep.sparse_bytes += st.sparse;
+                streams[i] = Some(st);
+            } else if let (Some(data), true) = (kept.take(), matches!(ino.kind, Kind::File) && ino.size > 0) {
+                // a file compression did not make smaller: as it is, from the bytes the compressor read
+                let mut p = Vec::new();
+                ensure!(data.len() as u64 == ino.size, "inode {i}: size changed while compressing");
+                let st = copy_stream(&out, &mut pending, &mut alloc, &mut &data[..], ino.size, true, &mut p)?;
+                phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
+                rep.data_bytes += ino.size;
+                rep.sparse_bytes += st.sparse;
+                streams[i] = Some(st);
+            } else if matches!(ino.kind, Kind::File) && ino.size > 0 {
                 let mut p = Vec::new();
                 let st = match &ino.data {
                     Data::Path(path) if ino.size <= AHEAD_MAX => {
@@ -1215,6 +1521,10 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
                         ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");
                         copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
                     }
+                    Data::Patched(pf) => {
+                        ensure!(pf.len == ino.size, "inode {i}: patched file size mismatch");
+                        copy_stream(&out, &mut pending, &mut alloc, &mut pf.reader()?, ino.size, true, &mut p)?
+                    }
                     Data::None => bail!("inode {i}: regular file of {} bytes without data", ino.size),
                 };
                 phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
@@ -1235,6 +1545,7 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
                     }
                     Data::Bytes(b) => copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], *len, false, &mut p)?,
                     Data::Path(path) => copy_stream(&out, &mut pending, &mut alloc, &mut File::open(path)?, *len, false, &mut p)?,
+                    Data::Patched(pf) => copy_stream(&out, &mut pending, &mut alloc, &mut pf.reader()?, *len, false, &mut p)?,
                     Data::None => bail!("inode {i}: resource fork without data"),
                 };
                 // owned by the inode, as macOS writes a compressed file's fork (its extents are keyed by the stream id)
@@ -1242,6 +1553,11 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
                 // keyed after the ordinary xattrs, as the record loop numbers them
                 xstreams.insert((i, ino.xattrs.len()), (id, st));
             }
+            if let Some(Compressed { rsrc: Some((d @ Data::Bytes(_), _)), .. }) = over.get_mut(&i).map(|c| &mut c.compressed).and_then(|c| c.as_mut()) {
+                // written: only its length is needed from here on
+                *d = Data::None;
+            }
+            let ino = over.get(&i).unwrap_or(&tree.inodes[i]);
             for (xi, (_, v)) in ino.xattrs.iter().enumerate() {
                 if v.len() > XATTR_MAX_EMBEDDED {
                     let id = next_obj;
@@ -1252,8 +1568,9 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
                     xstreams.insert((i, xi), (id, st));
                 }
             }
-            if last.elapsed().as_secs() >= 2 {
+            if last.elapsed().as_millis() >= 500 {
                 eprint!("\rdata {:.2} GB  ", rep.data_bytes as f64 / 1e9);
+                crate::progress::report("apfs/volume", through, total_bytes, "bytes");
                 last = std::time::Instant::now();
             }
         }
@@ -1312,7 +1629,7 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
         recs.push((jkey(PRIV_INO, J_INODE), inode_val(ROOT_PARENT, PRIV_INO, &pd, 0, 0x8000, 0x4000 | 0o644, xf)));
     }
     for i in 0..ni {
-        let ino = &tree.inodes[i];
+        let ino = over.get(&i).unwrap_or(&tree.inodes[i]);
         let id = ino_id[i];
         match ino.kind {
             Kind::Dir => rep.dirs += (i != 0) as u64,
@@ -1481,7 +1798,10 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
         Ok((p, p))
     })?;
     let mut end = alloc.next;
-    let vol_blocks = end - vsb_at - 1;
+    // the placed blocks no file took are free space
+    let gaps = claims.gaps(area.0, area.1);
+    let gap_blocks: u64 = gaps.iter().map(|g| g.1 - g.0).sum();
+    let vol_blocks = end - vsb_at - 1 - gap_blocks;
 
     // ---- volume superblock
     let vsb = {
@@ -1590,7 +1910,9 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
     let cab_first = cib_first + g.cibs;
     let ip_used = used_chunks + g.cibs + g.cabs;
     ensure!(ip_used <= g.ip_blocks, "internal pool overflow");
-    // main bitmap: blocks [0, end) are in use
+    // main bitmap: blocks [0, end) are in use, but for the gaps
+    let mut gap_at = 0;
+    let mut gap_in = vec![0u64; used_chunks as usize];
     for c in 0..used_chunks {
         let mut b = vec![0u8; BS];
         let lo = c * BPC;
@@ -1598,6 +1920,17 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
         for blk in lo..hi {
             let r = (blk - lo) as usize;
             b[r / 8] |= 1 << (r % 8);
+        }
+        while let Some(&(a, z)) = gaps.get(gap_at).filter(|g| g.0 < hi) {
+            for blk in a.max(lo)..z.min(hi) {
+                let r = (blk - lo) as usize;
+                b[r / 8] &= !(1 << (r % 8));
+                gap_in[c as usize] += 1;
+            }
+            if z > hi {
+                break;
+            }
+            gap_at += 1;
         }
         out.block(bm_first + c, &b)?;
     }
@@ -1613,7 +1946,7 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
             let o = 40 + j as usize * 32;
             let addr = c * BPC;
             let bc = (g.n - addr).min(BPC);
-            let used = end.saturating_sub(addr).min(bc);
+            let used = end.saturating_sub(addr).min(bc) - gap_in.get(c as usize).copied().unwrap_or(0);
             p64(&mut b, o, XID);
             p64(&mut b, o + 8, addr);
             p32(&mut b, o + 16, bc as u32);
@@ -1660,7 +1993,7 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
         p64(&mut b, 56, g.chunks);
         p32(&mut b, 64, g.cibs as u32);
         p32(&mut b, 68, g.cabs as u32);
-        p64(&mut b, 72, g.n - end);
+        p64(&mut b, 72, g.n - end + gap_blocks);
         p32(&mut b, 80, g.addr_off as u32);
         // tier2 device: empty, address array right after main's
         let entries = if g.cabs > 0 { g.cabs } else { g.cibs } as usize;
@@ -1790,6 +2123,8 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
         // the image's holes inside the used part are zeros on the target too
         let used = part_off + end * BSU;
         let mut w = std::mem::take(&mut t.lock().unwrap().written);
+        // the placed area is written already; what is free in it stays as it is (see write_in_place_placed)
+        w.push((part_off + area.0 * BSU, part_off + area.1 * BSU));
         w.sort_unstable();
         let (mut at, mut zeroed) = (part_off, 0u64);
         let zeros = vec![0u8; 1 << 20];
@@ -1824,14 +2159,22 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64) -> Res
             ensure!(sha2::Sha256::digest(&buf)[..] == want[..], "read-back: the {len} bytes written at {off} are not on the target");
             sampled += len;
         }
-        ip = Some(InPlace { zeroed, samples: samples.len() as u64, sampled_bytes: sampled, used_bytes: used });
+        let placed_samples = placed.map_or(&[][..], |p| &p.samples);
+        for (off, len, want) in placed_samples {
+            buf.resize(*len as usize, 0);
+            read_exact_at(&out.f, &mut buf, *off)?;
+            ensure!(crate::hash::hex(&<sha2::Sha256 as sha2::Digest>::digest(&buf)) == *want, "read-back: the {len} bytes extracted to {off} are not on the target");
+            sampled += len;
+        }
+        let placed_bytes = claims.0.values().sum::<u64>() * BSU;
+        ip = Some(InPlace { zeroed, samples: (samples.len() + placed_samples.len()) as u64, sampled_bytes: sampled, used_bytes: used, placed_bytes, placed_free: gap_blocks * BSU });
     } else {
         out.f.sync_all()?;
     }
     rep.container_blocks = g.n;
     rep.used_blocks = end;
     rep.part_offset = part_off;
-    Ok((rep, ip))
+    Ok((rep, ip, cst))
 }
 
 // ---------------------------------------------------------------- GPT
@@ -1969,6 +2312,54 @@ mod tests {
         let small = dir.join("small");
         std::fs::write(&small, vec![0u8; 1 << 20]).unwrap();
         assert!(write_in_place(&t, &small, &o, 0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /// Compressing while writing gives the volume compress() and then write_in_place give, byte for byte.
+    #[test]
+    fn compressing_writer_matches_compress_then_write() {
+        let dir = std::env::temp_dir().join(format!("anathema-fused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = || {
+            let mut t = Tree::default();
+            t.inodes.push(Ino::new(Kind::Dir));
+            for i in 0..200usize {
+                let mut n = Ino::new(Kind::File);
+                // text compresses, noise does not (kept), tiny files are not worth it, one excluded path
+                let data: Vec<u8> = match i % 4 {
+                    0 => b"the quick brown fox jumps over the lazy dog ".iter().cycle().take(5000 + i * 900).copied().collect(),
+                    1 => (0..20_000u32).map(|k| (k.wrapping_mul(2654435761).wrapping_add(i as u32) >> 13) as u8).collect(),
+                    2 => vec![7u8; 30],
+                    _ => [vec![1u8; 70_000], b"abcabcabc".repeat(9000)].concat(),
+                };
+                let p = dir.join(format!("src{i}"));
+                std::fs::write(&p, &data).unwrap();
+                n.size = data.len() as u64;
+                n.data = Data::Path(p);
+                t.inodes.push(n);
+                // the allowlist decides by name too: text kinds compress, a .bin stays plain (#328)
+                let ext = ["txt", "json", "txt", "bin"][i % 4];
+                t.ents.push(Ent { parent: 0, name: format!("f{i}.{ext}"), ino: i + 1 });
+            }
+            t
+        };
+        let o = Opts { size: Some(64 << 20), vol_uuid: [5; 16], nx_uuid: [6; 16], volname: "v".into(), case_sensitive: false, role: 0, preboot: None, gpt: false, time: Some(0) };
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::write(&a, vec![0x11u8; 64 << 20]).unwrap();
+        std::fs::write(&b, vec![0x22u8; 64 << 20]).unwrap();
+        let mut t1 = make();
+        let st1 = crate::compress::compress(&mut t1, &dir.join("spill"), 3).unwrap();
+        let (r1, _) = write_in_place(&t1, &a, &o, 0).unwrap();
+        let t2 = make();
+        let (r2, _, st2) = write_in_place_compressing(&t2, &b, &o, 0, 3).unwrap();
+        assert!(st1.files > 0 && st1.kept > 0 && st1.plain > 0, "compressed, kept and plain files all present");
+        assert_eq!((st1.files, st1.kept, st1.plain, st1.plain_blocks, st1.blocks_after), (st2.files, st2.kept, st2.plain, st2.plain_blocks, st2.blocks_after));
+        assert_eq!(r1.used_blocks, r2.used_blocks);
+        let used = (r1.used_blocks * BSU) as usize;
+        assert!(std::fs::read(&a).unwrap()[..used] == std::fs::read(&b).unwrap()[..used]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
