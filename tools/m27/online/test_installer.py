@@ -222,5 +222,52 @@ class TailTests(unittest.TestCase):
         self.assertEqual(sgdisk[1:3], ("-d", "3"))
 
 
+class ShareBootFilesTests(unittest.TestCase):
+    def tree(self, root):
+        for name, data in (("EFI/BOOT/BOOTX64.EFI", b"loader"), ("anathema/xkernel", b"kernel"),
+                           ("anathema/xkc.bin", b"kc"), ("anathema/xargs.txt", b"-v")):
+            f = Path(root) / "tree" / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+        return Path(root) / "tree"
+
+    def test_copies_to_the_installer_partition_and_remounts_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(i, "note"):
+            tree, medium, calls = self.tree(tmp), Path(tmp) / "medium", []
+            medium.mkdir()
+            with patch.object(i, "run", side_effect=lambda *a, **k: calls.append(a)):
+                i.share_boot_files(tree, medium)
+            self.assertEqual((medium / "EFI/anathema/BOOTX64.EFI").read_bytes(), b"loader")
+            self.assertEqual((medium / "anathema/xkernel").read_bytes(), b"kernel")
+            self.assertEqual((medium / "anathema/xargs.txt").read_bytes(), b"-v")
+            self.assertEqual(calls[0], ("mount", "-o", "remount,rw", medium))
+            self.assertEqual(calls[-1], ("mount", "-o", "remount,ro", medium))
+
+    def test_goes_read_only_again_after_a_failed_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree, medium, calls = self.tree(tmp), Path(tmp) / "medium", []
+            medium.mkdir()
+            with patch.object(i, "run", side_effect=lambda *a, **k: calls.append(a)), \
+                 patch.object(i.shutil, "copyfile", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    i.share_boot_files(tree, medium)
+            self.assertEqual(calls[-1], ("mount", "-o", "remount,ro", medium))
+
+    def test_refuses_without_room_before_touching_the_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree, medium = self.tree(tmp), Path(tmp) / "medium"
+            medium.mkdir()
+            free = type("U", (), {"free": 1024})()
+            with patch.object(i, "run") as command, patch.object(i.shutil, "disk_usage", return_value=free):
+                with self.assertRaisesRegex(RuntimeError, "room"):
+                    i.share_boot_files(tree, medium)
+            command.assert_not_called()
+
+    def test_grub_entry_chainloads_from_the_installer_volume(self):
+        cfg = (Path(__file__).parent / "grub.cfg").read_text()
+        self.assertIn("chainloader /EFI/anathema/BOOTX64.EFI", cfg)
+        self.assertNotIn("($mac)", cfg)
+
+
 if __name__ == "__main__":
     unittest.main()

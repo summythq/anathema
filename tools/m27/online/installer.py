@@ -369,6 +369,33 @@ def populate(efi, out, disk, seq):
     note(f"boot partition written and read back in {time.monotonic() - t:.0f} s")
 
 
+def share_boot_files(tree, medium=Path("/run/live/medium")):
+    """Menu 7 only: also put the loader and its files on the installer's own EFI partition.
+
+    The loader reads its kernel from the volume it was loaded from. GRUB's chainloader does not give it the device
+    of a second EFI partition under OVMF, so the loader read the installer partition and found nothing. From the
+    installer partition the loader finds its files, and the GRUB entry chainloads EFI/anathema/BOOTX64.EFI there."""
+    pairs = [(tree / "EFI/BOOT/BOOTX64.EFI", medium / "EFI/anathema/BOOTX64.EFI")]
+    for src in sorted((tree / "anathema").rglob("*")):
+        if src.is_file():
+            pairs.append((src, medium / "anathema" / src.relative_to(tree / "anathema")))
+    need = sum(src.stat().st_size for src, _ in pairs)
+    require(shutil.disk_usage(medium).free >= need + 64 * MIB, "Not enough room on the installer partition")
+    run("mount", "-o", "remount,rw", medium)
+    try:
+        for src, dst in pairs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+        run("sync")
+        for src, dst in pairs:
+            with open(src, "rb") as a, open(dst, "rb") as b:
+                require(hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest(),
+                        f"Copy of {dst.name} differs")
+    finally:
+        run("mount", "-o", "remount,ro", medium)
+    note(f"boot files also copied to the installer partition ({need / 1e6:.0f} MB)")
+
+
 def install(usb=False, tail=False):
     check_assets()
     require(Path("/run/live/medium/live/filesystem.squashfs").is_file(), "Start from the installer USB")
@@ -429,6 +456,8 @@ def install(usb=False, tail=False):
                    "--target", apfs, "--clang", CLANG, "--size", str(root), "--aot", "all",
                    "--jobs", str(max(2, os.cpu_count() or 2)), "--password-stdin", password=password)
             populate(efi, out, disk, seq)
+            if tail:
+                share_boot_files(out / "esp")
         finally:
             os.environ.pop("TMPDIR", None)
             run("umount", WORK)
