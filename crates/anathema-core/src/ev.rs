@@ -79,11 +79,14 @@ pub fn error(code: &str, text: &str, hint: &str) {
 }
 
 /// Progress events, at most two a second (and always the last one). Each says which step it belongs to (steps can
-/// run side by side), and once there is enough to go on, the rate (units a second, over the last ~10 s) and the
-/// seconds left at that rate.
+/// run side by side; a part of a step is named `step/part`, so a front end that does not know it folds it into
+/// `step`), and once there is enough to go on, the rate (units a second, over the last ~10 s) and the seconds left
+/// at that rate.
 pub struct Progress {
     unit: &'static str,
     step: String,
+    /// false: `total` is only an upper bound (a front end should not let a bar run backwards)
+    exact: bool,
     last: Option<Instant>,
     /// (when, done) samples for the rate
     window: std::collections::VecDeque<(Instant, u64)>,
@@ -97,7 +100,13 @@ impl Progress {
 
     /// Progress of `step` (a part of the work that runs beside the current step).
     pub fn for_step(step: &str, unit: &'static str) -> Self {
-        Progress { unit, step: step.to_string(), last: None, window: Default::default() }
+        Progress { unit, step: step.to_string(), exact: true, last: None, window: Default::default() }
+    }
+
+    /// The total is an upper bound, not the real amount (the event says `"total_exact": false`).
+    pub fn upper_bound(mut self) -> Self {
+        self.exact = false;
+        self
     }
 
     pub fn at(&mut self, done: u64, total: u64) {
@@ -109,6 +118,9 @@ impl Progress {
         if done >= total || self.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
             self.last = Some(now);
             let mut v = json!({"event": "progress", "step": self.step, "done": done, "total": total, "unit": self.unit});
+            if !self.exact {
+                v["total_exact"] = json!(false);
+            }
             if let (Some(&(t0, d0)), true) = (self.window.front(), done < total) {
                 let secs = now.duration_since(t0).as_secs_f64();
                 if secs >= 2.0 && done > d0 {
@@ -149,11 +161,13 @@ mod tests {
         });
         other.join().unwrap();
         Progress::new("files").at(10, 10);
-        Progress::for_step("aot-early", "binaries").at(1, 3);
+        Progress::for_step("aot/early", "binaries").upper_bound().at(1, 3);
         clear_sink();
         let v = got.lock().unwrap();
         let prog: Vec<(&str, &str)> = v.iter().filter(|e| e["event"] == "progress").map(|e| (e["step"].as_str().unwrap(), e["unit"].as_str().unwrap())).collect();
-        assert!(prog.contains(&("kernel", "bytes")) && prog.contains(&("extract", "files")) && prog.contains(&("aot-early", "binaries")), "{prog:?}");
+        assert!(prog.contains(&("kernel", "bytes")) && prog.contains(&("extract", "files")) && prog.contains(&("aot/early", "binaries")), "{prog:?}");
+        assert!(v.iter().any(|e| e["step"] == "aot/early" && e["total_exact"] == false));
+        assert!(v.iter().filter(|e| e["step"] == "kernel" && e["event"] == "progress").all(|e| e.get("total_exact").is_none()));
         let end = v.iter().find(|e| e["event"] == "step_end").unwrap();
         assert_eq!((end["id"].as_str(), end["secs"].as_f64(), end["skipped"].as_bool()), (Some("kernel"), Some(1.5), Some(false)));
         assert!(v.iter().filter(|e| e["event"] == "step").all(|e| e["t"].as_f64().is_some_and(|t| t > 1.7e9)));

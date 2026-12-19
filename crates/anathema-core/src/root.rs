@@ -372,6 +372,9 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         order.sort_by_key(|i| std::cmp::Reverse(size(i)));
     }
     let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
+    // biggest first: the count of programs runs far from linear in time, the bytes of code done much closer
+    let code_total: u64 = queue.iter().map(|(_, src)| src.len().unwrap_or(0)).sum();
+    let code = Mutex::new((0u64, ev::Progress::for_step("aot/code", "bytes")));
     let times = Mutex::new(String::from("program\tinput_bytes\tseconds\n"));
     let t_all = std::time::Instant::now();
     std::thread::scope(|s| {
@@ -383,6 +386,12 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
                 let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
                 let r = one(&tool, &rt, how, rel, src, out, ctx.jobs.div_ceil(workers));
                 times.lock().unwrap().push_str(&format!("{rel}\t{}\t{:.2}\n", src.len().unwrap_or(0), t.elapsed().as_secs_f64()));
+                {
+                    let mut c = code.lock().unwrap();
+                    c.0 += src.len().unwrap_or(0);
+                    let n = c.0;
+                    c.1.at(n, code_total);
+                }
                 let mut d = done.lock().unwrap();
                 d.0 += 1;
                 let n = d.0;
@@ -528,7 +537,7 @@ impl Early {
         let taken: std::sync::Arc<std::sync::OnceLock<HashSet<String>>> = Default::default();
         let jobs = ctx.jobs.div_ceil(workers.max(1));
         // progress beside the extraction: the total is the list's length, an upper bound (some are not arm64-only)
-        let prog = std::sync::Arc::new(Mutex::new(ev::Progress::for_step("aot-early", "binaries")));
+        let prog = std::sync::Arc::new(Mutex::new(ev::Progress::for_step("aot/early", "binaries").upper_bound()));
         let listed = wanted.len() as u64;
         let mut handles = Vec::new();
         for _ in 0..workers.max(1) {
