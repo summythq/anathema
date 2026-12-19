@@ -68,7 +68,9 @@ partition table from scratch and refuses unless that partition is unmounted, not
 enough. The erase phrase is `ERASE PARTITION <name> <serial tail>`. The installer partition is kept.
 
 Afterwards the stick has two EFI partitions. The installer's GRUB menu gains **Boot Anathema macOS
-installed on this USB**, which finds `/anathema/xkernel` on the new partition and chainloads its loader.
+installed on this USB**, which chainloads `/EFI/anathema/BOOTX64.EFI` from the installer partition. Menu 7 copies the
+loader and its files there at the end of the install (about 35 MB), because the loader reads its kernel from the volume
+it was loaded from and GRUB does not hand it the second EFI partition.
 Verified on real hardware so far: menu **7** picks the right partition on a stick. Not verified: the
 partition rewrite, the GRUB chainload, and macOS booting from USB. Menu 7 stays marked experimental
 until one end-to-end run has passed.
