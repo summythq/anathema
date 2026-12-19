@@ -9,6 +9,7 @@
 #include <IOKit/storage/IOBlockStorageDriver.h>
 #include <pexpert/pexpert.h>
 #include <kern/clock.h>
+#include "storage_batch.h"
 
 class AnathemaStorageTrace : public IOService {
     OSDeclareDefaultStructors(AnathemaStorageTrace)
@@ -16,7 +17,7 @@ class AnathemaStorageTrace : public IOService {
     IOTimerEventSource *timer = nullptr;
     unsigned tick = 0, seen = 0;
     uint64_t startMS = 0, previousMS = 0;
-    uint64_t lastReads = 0, lastTotal = 0, lastID = 0, lastSampleMS = 0;
+    StorageBatchSample lastBatch{};
     unsigned batches = 0, lastMedia = 0, lastUAS = ~0u;
     static uint64_t nowMS() {
         uint64_t t, ns;
@@ -113,12 +114,17 @@ class AnathemaStorageTrace : public IOService {
     void sample() {
         unsigned usbDisk = 0, counters = 0, allDisk = 0, apfs = 0, media = 0;
         Binding binding;
+        StorageBatchScan scan;
         uint64_t ops = 0, bytes = 0, errors = 0, retries = 0;
         auto it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
         if (it) {
+            bool complete = false;
             for (unsigned scanned = 0; scanned < 4096; ++scanned) {
                 auto e = it->getNextObject();
-                if (!e) break;
+                if (!e) {
+                    complete = it->isValid();
+                    break;
+                }
                 inspectBinding(e, binding);
                 if (e->metaCast("AppleAPFSVolume")) ++apfs;
                 if (e->metaCast("IOMedia")) {
@@ -130,32 +136,14 @@ class AnathemaStorageTrace : public IOService {
                 bool target;
                 if (!usbOrigin(e, &target) || !target) continue;
                 ++usbDisk;
+                const auto id = e->getRegistryEntryID();
+                scan.observe(lastBatch.id, id);
                 auto object = e->copyProperty(kIOBlockStorageDriverStatisticsKey);
                 if (auto stats = OSDynamicCast(OSDictionary, object)) {
                     ++counters;
                     const auto reads = counter(stats, kIOBlockStorageDriverStatisticsReadsKey);
                     const auto total = counter(stats, kIOBlockStorageDriverStatisticsTotalReadTimeKey);
-                    const auto id = e->getRegistryEntryID();
-                    const auto sampled = nowMS() - startMS;
-                    // Keep batch deltas on the first target only. Other target
-                    // disks still contribute to the aggregate counters below.
-                    if (!lastID) lastID = id;
-                    if (id == lastID && (reads < lastReads || total < lastTotal)) {
-                        lastReads = lastTotal = lastSampleMS = 0;
-                    }
-                    // Aggregate service time only. A single completed operation
-                    // gives its own duration, never a USB submission timestamp.
-                    if (id == lastID && reads > lastReads && batches < 32 && !(seen & 8)) {
-                        IOLog("ANST batch from_ms=%llu to_ms=%llu n=%llu service_ns=%llu\n",
-                              (unsigned long long)lastSampleMS, (unsigned long long)sampled,
-                              (unsigned long long)(reads - lastReads), (unsigned long long)(total - lastTotal));
-                        ++batches;
-                    }
-                    if (id == lastID) {
-                        lastReads = reads;
-                        lastTotal = total;
-                        lastSampleMS = sampled;
-                    }
+                    scan.record(lastBatch.id, {id, reads, total, nowMS() - startMS});
                     if (reads && !(seen & 2)) {
                         IOLog("ANST first-batch reads=%llu total_ns=%llu at_ms=%llu\n",
                               (unsigned long long)reads, (unsigned long long)total,
@@ -169,6 +157,15 @@ class AnathemaStorageTrace : public IOService {
                 OSSafeReleaseNULL(object);
             }
             it->release();
+            StorageBatchSample from;
+            // Per-disk service time, not a USB submission timestamp.
+            if (scan.finish(complete, lastBatch, from) && batches < 32 && !(seen & 8)) {
+                IOLog("ANST batch from_ms=%llu to_ms=%llu n=%llu service_ns=%llu\n",
+                      (unsigned long long)from.ms, (unsigned long long)lastBatch.ms,
+                      (unsigned long long)(lastBatch.reads - from.reads),
+                      (unsigned long long)(lastBatch.total - from.total));
+                ++batches;
+            }
         }
         auto resources = IOService::getResourceService();
         auto root = resources ? resources->copyProperty("boot-uuid-media") : nullptr;
