@@ -75,25 +75,72 @@ fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
         f.seek(SeekFrom::Start(p.at))?;
         f.write_all(p.new)?;
     }
-    resign(&mut f).with_context(|| format!("signing {rel}"))
+    let len = f.metadata()?.len();
+    let mut read = |at: u64, buf: &mut [u8]| -> Result<()> {
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(buf)?;
+        Ok(())
+    };
+    let (sig_off, sig, header) = resign(len, &mut read).with_context(|| format!("signing {rel}"))?;
+    f.seek(SeekFrom::Start(sig_off))?;
+    f.write_all(&sig)?;
+    f.seek(SeekFrom::Start(0x30))?;
+    f.write_all(&header)?;
+    Ok(())
+}
+
+/// The same cache as [`cache`] makes, described instead of copied: the stock file in the inputs with the patches,
+/// the new signature size and the new signature laid over it. root-apply places it from the description, and the
+/// volume writer reads the stock bytes and the edits as it goes, so the 9.8 GB of patched copies never exist.
+fn cache_described(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
+    use anathema_rootapply::tree::Patched;
+    let base_len = src.len()?;
+    let f = crate::root::open_readable(&src.path)?;
+    let mut p = Patched { base: src.path.clone(), base_off: src.off, base_len, len: base_len, edits: Vec::new() };
+    for x in PATCHES.iter().filter(|x| format!("{MAIN}{}", x.file) == rel) {
+        let mut have = vec![0u8; x.old.len()];
+        p.read_at(&f, x.at, &mut have)?;
+        if have == x.new {
+            continue;
+        }
+        ensure!(have == x.old, "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", x.at, x.what, crate::fetch::BUILD);
+        p.edits.push((x.at, x.new.to_vec()));
+    }
+    p.edits.sort();
+    let (sig_off, sig, header) = {
+        let mut read = |at: u64, buf: &mut [u8]| p.read_at(&f, at, buf);
+        resign(base_len, &mut read).with_context(|| format!("signing {rel}"))?
+    };
+    for (at, b) in [(0x30, header.to_vec()), (sig_off, sig)] {
+        let end = at + b.len() as u64;
+        ensure!(p.edits.iter().all(|(o, e)| o + e.len() as u64 <= at || *o >= end), "{rel}: a patch overlaps the signature");
+        p.len = p.len.max(end);
+        p.edits.push((at, b));
+    }
+    p.edits.sort();
+    fs::create_dir_all(dst.parent().context("no parent")?)?;
+    let name = format!("{}{}", dst.file_name().context("no name")?.to_string_lossy(), Patched::SUFFIX);
+    fs::write(dst.with_file_name(name), p.encode())?;
+    Ok(())
 }
 
 fn be32(b: &[u8], at: usize) -> Result<u32> {
     Ok(u32::from_be_bytes(b.get(at..at + 4).context("signature blob is cut short")?.try_into()?))
 }
 
-/// Replaces the 16 KiB-page ad hoc code directory with a 4 KiB-page one (the x86_64 kernel rejects the former).
-fn resign(f: &mut fs::File) -> Result<()> {
+/// The 4 KiB-page ad hoc code directory that replaces the 16 KiB-page one (the x86_64 kernel rejects the latter):
+/// returns where the signature goes, the signature (padded) and the new signature size for the header at 0x30.
+/// `read` gives the cache's bytes (already patched).
+fn resign(len: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>) -> Result<(u64, Vec<u8>, [u8; 8])> {
     const PAGE: u64 = 4096;
     let mut header = vec![0u8; 0x1000];
-    f.seek(SeekFrom::Start(0))?;
-    f.read_exact(&mut header)?;
+    read(0, &mut header)?;
     let q = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
     let (sig_off, sig_size) = (q(0x28), q(0x30));
     ensure!(sig_size > 12 && sig_size < 64 << 20, "implausible code signature size {sig_size}");
+    ensure!(sig_off + sig_size <= len, "the code signature runs past the end of the file");
     let mut sb = vec![0u8; sig_size as usize];
-    f.seek(SeekFrom::Start(sig_off))?;
-    f.read_exact(&mut sb)?;
+    read(sig_off, &mut sb)?;
     ensure!(be32(&sb, 0)? == 0xFADE_0CC0, "no embedded signature");
     let mut cd = None;
     let mut other: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -122,11 +169,10 @@ fn resign(f: &mut fs::File) -> Result<()> {
     header[0x30..0x38].copy_from_slice(&padded.to_le_bytes());
     let mut hashes = Vec::with_capacity((pages * 32) as usize);
     let mut buf = vec![0u8; 1 << 20];
-    f.seek(SeekFrom::Start(0))?;
     let mut done = 0;
     while done < limit {
         let n = (limit - done).min(buf.len() as u64) as usize;
-        f.read_exact(&mut buf[..n])?;
+        read(done, &mut buf[..n])?;
         if done == 0 {
             let h = n.min(header.len());
             buf[..h].copy_from_slice(&header[..h]);
@@ -156,11 +202,7 @@ fn resign(f: &mut fs::File) -> Result<()> {
     out.extend(body);
     ensure!(out.len() as u64 == sb_len, "signature length mismatch");
     out.resize(padded as usize, 0);
-    f.seek(SeekFrom::Start(sig_off))?;
-    f.write_all(&out)?;
-    f.seek(SeekFrom::Start(0x30))?;
-    f.write_all(&padded.to_le_bytes())?;
-    Ok(())
+    Ok((sig_off, out, padded.to_le_bytes()))
 }
 
 const KC_KEY: [u8; 11] = [0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F];
@@ -343,7 +385,10 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 /// `app` is the on-stick disk installer (assets/M27Installer.app) and `companion` the companion app
 /// (assets/Anathema.app), built from commit `build`. `app` is None for a volume written straight to its disk
 /// (`build --installed`), which gets no disk installer.
-pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str) -> Result<()> {
+/// `describe_caches`: the dyld caches go in as descriptions over the stock files in `inputs` (see [`cache_described`]);
+/// only for a root put together in memory, while `inputs` stays where it is until the volume is written.
+#[allow(clippy::too_many_arguments)]
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str, describe_caches: bool) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
@@ -368,7 +413,11 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
         let src = rosetta.file(&rel).with_context(|| format!("{rel} is not in the Rosetta cryptex"))?;
-        cache(&src, &out.join("cache").join(&rel), &rel)?;
+        if describe_caches {
+            cache_described(&src, &out.join("cache").join(&rel), &rel)?;
+        } else {
+            cache(&src, &out.join("cache").join(&rel), &rel)?;
+        }
     }
     // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
     let aot = out.join("aot");
@@ -431,7 +480,7 @@ mod tests {
                 fs::create_dir_all(companion.join(f).parent().unwrap()).unwrap();
                 fs::write(companion.join(f), text).unwrap();
             }
-            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd").is_err());
+            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false).is_err());
             assert!(!pay.join("companion/Anathema.app/Contents/MacOS").exists());
             fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
             fs::write(pay.join("aot/MenuBarAgent.app/Contents/Info.plist"), b"info").unwrap();
@@ -494,5 +543,66 @@ mod tests {
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
         assert!(wallpaper_index().unwrap().starts_with(b"bplist00"));
+    }
+
+    /// A small cache with a 16 KiB-page signature, laid out as the real ones are (signature at the end).
+    fn fake_cache(path: &std::path::Path) {
+        let (body, cd_hash_off) = (3 * 4096 + 123u64, 88u32);
+        let mut f = vec![0u8; body as usize];
+        for (i, b) in f.iter_mut().enumerate() {
+            *b = (i * 7 % 251) as u8;
+        }
+        let mut cd = vec![0u8; cd_hash_off as usize];
+        cd[0..4].copy_from_slice(&0xFADE_0C02u32.to_be_bytes());
+        cd[16..20].copy_from_slice(&cd_hash_off.to_be_bytes());
+        cd[32..36].copy_from_slice(&(body as u32).to_be_bytes());
+        cd[36] = 32;
+        cd[37] = 2;
+        cd[39] = 14;
+        cd.extend(vec![0xAB; 32]);
+        let cd_len = cd.len() as u32;
+        cd[4..8].copy_from_slice(&cd_len.to_be_bytes());
+        let mut other = vec![0u8; 20];
+        other[0..4].copy_from_slice(&0xFADE_0C01u32.to_be_bytes());
+        other[4..8].copy_from_slice(&20u32.to_be_bytes());
+        let mut sb = Vec::new();
+        let total = 12 + 16 + cd.len() + other.len();
+        for w in [0xFADE_0CC0u32, total as u32, 2, 0, 28, 0x10000, 28 + cd.len() as u32] {
+            sb.extend(w.to_be_bytes());
+        }
+        sb.extend(&cd);
+        sb.extend(&other);
+        f[0x28..0x30].copy_from_slice(&body.to_le_bytes());
+        f[0x30..0x38].copy_from_slice(&(sb.len() as u64).to_le_bytes());
+        f.extend(sb);
+        std::fs::write(path, f).unwrap();
+    }
+
+    #[test]
+    fn described_cache_reads_as_the_copied_one() {
+        let d = std::env::temp_dir().join(format!("anathema-dcache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let stock = d.join("stock");
+        fake_cache(&stock);
+        let rel = super::DRIVERKIT;
+        let src = crate::inputs::Loc::whole(stock.clone());
+        super::cache(&src, &d.join("copied"), rel).unwrap();
+        super::cache_described(&src, &d.join("described"), rel).unwrap();
+        let desc = std::fs::read(d.join(format!("described{}", anathema_rootapply::tree::Patched::SUFFIX))).unwrap();
+        let p = std::sync::Arc::new(anathema_rootapply::tree::Patched::decode(&desc).unwrap());
+        assert_eq!(p.encode(), desc);
+        let made = anathema_rootapply::Data::Patched(p.clone()).read().unwrap();
+        let copied = std::fs::read(d.join("copied")).unwrap();
+        assert_ne!(copied, std::fs::read(&stock).unwrap(), "the signature was replaced");
+        assert_eq!(made, copied);
+        // reads that start and end inside edits and inside the stock bytes
+        let f = std::fs::File::open(&stock).unwrap();
+        for (at, n) in [(0x2c, 9), (0, 4096), (12000, 1000), (copied.len() as u64 - 77, 77)] {
+            let mut b = vec![0u8; n];
+            p.read_at(&f, at, &mut b).unwrap();
+            assert_eq!(b, copied[at as usize..at as usize + n], "at {at}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

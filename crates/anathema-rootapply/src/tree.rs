@@ -25,6 +25,8 @@ pub struct Meta {
 
 /// What a new file is made of.
 pub enum Content {
+    /// a host file with a few byte ranges replaced (made on the fly, never copied: a patched dyld cache)
+    Patched(Arc<Patched>),
     /// a copy of this host file
     Copy(PathBuf),
     /// this host file itself (moved into a host tree; referenced from a memory tree)
@@ -33,8 +35,132 @@ pub enum Content {
 }
 
 /// Where the bytes of a file in a memory tree are.
+/// `len` bytes made of `base` (from `base_off`) with `edits` laid over them: a file that differs from one already on
+/// disk in a few places (the patched and re-signed dyld caches) is described, not copied. Bytes past the base's end
+/// that no edit covers are zeros.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patched {
+    pub base: PathBuf,
+    pub base_off: u64,
+    pub base_len: u64,
+    pub len: u64,
+    /// (offset, bytes), sorted, not overlapping
+    pub edits: Vec<(u64, Vec<u8>)>,
+}
+
+impl Patched {
+    /// Fills `buf` with the bytes at `off`.
+    pub fn read_at(&self, f: &fs::File, off: u64, buf: &mut [u8]) -> Result<()> {
+        let end = off + buf.len() as u64;
+        anyhow::ensure!(end <= self.len, "read past the end of a patched file");
+        buf.fill(0);
+        if off < self.base_len {
+            let n = (self.base_len - off).min(buf.len() as u64) as usize;
+            read_exact_at(f, &mut buf[..n], self.base_off + off)?;
+        }
+        let i = self.edits.partition_point(|(o, b)| o + b.len() as u64 <= off);
+        for (o, b) in &self.edits[i..] {
+            if *o >= end {
+                break;
+            }
+            let (a, z) = ((*o).max(off), (o + b.len() as u64).min(end));
+            buf[(a - off) as usize..(z - off) as usize].copy_from_slice(&b[(a - o) as usize..(z - o) as usize]);
+        }
+        Ok(())
+    }
+
+    /// The suffix of a file that describes a patched file in a payload folder (root-apply places the patched file at
+    /// the name without it).
+    pub const SUFFIX: &'static str = ".anathema-patched";
+
+    /// `ANAPATCH1`, then little-endian: base path length and bytes, base_off, base_len, len, edit count, and per edit
+    /// offset, length and bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = b"ANAPATCH1".to_vec();
+        let base = self.base.to_string_lossy();
+        for n in [base.len() as u64] {
+            v.extend(n.to_le_bytes());
+        }
+        v.extend(base.as_bytes());
+        for n in [self.base_off, self.base_len, self.len, self.edits.len() as u64] {
+            v.extend(n.to_le_bytes());
+        }
+        for (o, b) in &self.edits {
+            v.extend(o.to_le_bytes());
+            v.extend((b.len() as u64).to_le_bytes());
+            v.extend(b);
+        }
+        v
+    }
+
+    pub fn decode(d: &[u8]) -> Result<Patched> {
+        anyhow::ensure!(d.starts_with(b"ANAPATCH1"), "not a patched-file description");
+        fn take<'a>(d: &'a [u8], at: &mut usize, n: usize) -> Result<&'a [u8]> {
+            let b = d.get(*at..*at + n).context("patched-file description cut short")?;
+            *at += n;
+            Ok(b)
+        }
+        fn u(d: &[u8], at: &mut usize) -> Result<u64> {
+            Ok(u64::from_le_bytes(take(d, at, 8)?.try_into().unwrap()))
+        }
+        let mut at = 9usize;
+        let n = u(d, &mut at)? as usize;
+        let base = PathBuf::from(String::from_utf8(take(d, &mut at, n)?.to_vec())?);
+        let (base_off, base_len, len, count) = (u(d, &mut at)?, u(d, &mut at)?, u(d, &mut at)?, u(d, &mut at)?);
+        let mut edits = Vec::new();
+        for _ in 0..count {
+            let o = u(d, &mut at)?;
+            let l = u(d, &mut at)? as usize;
+            edits.push((o, take(d, &mut at, l)?.to_vec()));
+        }
+        anyhow::ensure!(at == d.len(), "trailing bytes in a patched-file description");
+        Ok(Patched { base, base_off, base_len, len, edits })
+    }
+
+    /// A reader over the whole file.
+    pub fn reader(self: &Arc<Self>) -> Result<PatchedReader> {
+        let f = fs::File::open(&self.base).with_context(|| format!("opening {}", self.base.display()))?;
+        Ok(PatchedReader { p: self.clone(), f, pos: 0 })
+    }
+}
+
+fn read_exact_at(f: &fs::File, buf: &mut [u8], off: u64) -> Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::read_exact_at(f, buf, off)?;
+    #[cfg(windows)]
+    {
+        let mut done = 0;
+        while done < buf.len() {
+            let n = std::os::windows::fs::FileExt::seek_read(f, &mut buf[done..], off + done as u64)?;
+            anyhow::ensure!(n > 0, "short read");
+            done += n;
+        }
+    }
+    Ok(())
+}
+
+pub struct PatchedReader {
+    p: Arc<Patched>,
+    f: fs::File,
+    pos: u64,
+}
+
+impl std::io::Read for PatchedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (self.p.len - self.pos).min(buf.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        self.p.read_at(&self.f, self.pos, &mut buf[..n]).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Data {
+    /// a host file with edits laid over it (see [`Patched`])
+    Patched(Arc<Patched>),
     /// the whole host file
     Path(PathBuf),
     /// `len` bytes of the host file from `off` (the x86_64 slice of a fat file)
@@ -55,6 +181,11 @@ impl Data {
                 Ok(v)
             }
             Data::Bytes(b) => Ok(b.to_vec()),
+            Data::Patched(p) => {
+                let mut v = Vec::with_capacity(p.len as usize);
+                std::io::Read::read_to_end(&mut p.reader()?, &mut v)?;
+                Ok(v)
+            }
         }
     }
 
@@ -63,6 +194,7 @@ impl Data {
             Data::Path(p) => fs::metadata(p).with_context(|| format!("reading {}", p.display()))?.len(),
             Data::Slice(_, _, len) => *len,
             Data::Bytes(b) => b.len() as u64,
+            Data::Patched(p) => p.len,
         })
     }
 
@@ -508,6 +640,11 @@ impl Tree {
                         let mut f = fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
                         f.write_all(&b)?;
                     }
+                    // a host tree holds real files: the patched one is written out
+                    Content::Patched(p) => {
+                        let mut f = fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+                        std::io::copy(&mut p.reader()?, &mut f)?;
+                    }
                 }
                 fs::rename(&tmp, &host).with_context(|| format!("installing {key}")).inspect_err(|_| {
                     let _ = fs::remove_file(&tmp);
@@ -520,6 +657,10 @@ impl Tree {
                         Data::Path(src)
                     }
                     Content::Bytes(b) => Data::Bytes(b.into()),
+                    Content::Patched(p) => {
+                        ensure_file(&p.base)?;
+                        Data::Patched(p)
+                    }
                 };
                 let i = m.add_inode(data, None);
                 m.attach(key, Node::File(i))

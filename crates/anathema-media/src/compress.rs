@@ -135,6 +135,11 @@ pub fn read_data(data: &Data, size: u64) -> Result<Vec<u8>> {
             v
         }
         Data::Bytes(b) => b.clone(),
+        Data::Patched(p) => {
+            let mut v = Vec::with_capacity(p.len as usize);
+            p.reader()?.read_to_end(&mut v)?;
+            v
+        }
         Data::None => bail!("file without data"),
     })
 }

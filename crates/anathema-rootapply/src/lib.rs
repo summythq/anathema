@@ -338,6 +338,15 @@ impl Applier {
         }
         for r in cache {
             let src = cdir.join(&r);
+            // a described cache (the stock one with its patches and new signature laid over it) is never copied
+            if let Some(name) = r.strip_suffix(tree::Patched::SUFFIX) {
+                let p = tree::Patched::decode(&fs::read(&src)?).with_context(|| format!("reading {}", src.display()))?;
+                let dst = format!("/{name}");
+                self.t.place(&dst, 0o755, 0, Some(0), Content::Patched(std::sync::Arc::new(p)))?;
+                let size = self.t.size(&dst);
+                say(&format!("installed {name} ({size} B, patched in place)"));
+                continue;
+            }
             let dst = format!("/{r}");
             let content = if self.move_cache { Content::Move(src) } else { Content::Copy(src) };
             self.t.place(&dst, 0o755, 0, Some(0), content)?;

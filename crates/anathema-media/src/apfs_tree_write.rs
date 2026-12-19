@@ -87,6 +87,8 @@ pub enum Data {
     /// or a resource fork in compress.rs's spill file)
     Slice(PathBuf, u64),
     Bytes(Vec<u8>),
+    /// a host file with a few byte ranges replaced on the fly (a patched dyld cache, never copied)
+    Patched(std::sync::Arc<anathema_rootapply::tree::Patched>),
 }
 
 #[derive(Debug, Clone)]
@@ -1344,6 +1346,10 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64, comp: 
                         ensure!(b.len() as u64 == ino.size, "inode {i}: data size mismatch");
                         copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], ino.size, true, &mut p)?
                     }
+                    Data::Patched(pf) => {
+                        ensure!(pf.len == ino.size, "inode {i}: patched file size mismatch");
+                        copy_stream(&out, &mut pending, &mut alloc, &mut pf.reader()?, ino.size, true, &mut p)?
+                    }
                     Data::None => bail!("inode {i}: regular file of {} bytes without data", ino.size),
                 };
                 phys.extend(p.into_iter().map(|(a, b)| (a, b, ino_id[i])));
@@ -1364,6 +1370,7 @@ fn write_to(tree: &Tree, f: File, o: &Opts, in_place: bool, reserve: u64, comp: 
                     }
                     Data::Bytes(b) => copy_stream(&out, &mut pending, &mut alloc, &mut &b[..], *len, false, &mut p)?,
                     Data::Path(path) => copy_stream(&out, &mut pending, &mut alloc, &mut File::open(path)?, *len, false, &mut p)?,
+                    Data::Patched(pf) => copy_stream(&out, &mut pending, &mut alloc, &mut pf.reader()?, *len, false, &mut p)?,
                     Data::None => bail!("inode {i}: resource fork without data"),
                 };
                 // owned by the inode, as macOS writes a compressed file's fork (its extents are keyed by the stream id)

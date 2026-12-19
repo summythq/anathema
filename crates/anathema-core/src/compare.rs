@@ -36,6 +36,7 @@ fn content_hash(t: &Tree, i: usize) -> Result<[u8; 32]> {
             feed(&mut f.take(ino.size))?
         }
         Data::Bytes(b) => h.update(b),
+        Data::Patched(p) => feed(&mut p.reader()?)?,
         Data::None => {}
     }
     Ok(h.finalize().into())
@@ -83,7 +84,7 @@ pub fn run(a: &Args) -> Result<()> {
     let pay = out.join("payload-direct");
     let assets = crate::build::assets_dir(a)?;
     let (installer, companion) = (assets.join(crate::build::INSTALLER_APP), assets.join(crate::build::COMPANION_APP));
-    payload::make(&inputs, &aot, &pay, &out.join("creds"), Some(&installer), &companion, &crate::rt::commit(&assets.join("rt")))?;
+    payload::make(&inputs, &aot, &pay, &out.join("creds"), Some(&installer), &companion, &crate::rt::commit(&assets.join("rt")), false)?;
     // the account's generated uid and creation time as the host tree has them (fixed with --deterministic, drawn
     // otherwise): the direct tree gets the same, so a build made without --deterministic compares too
     let fixed = account_of(&tree_dir, &out.join("creds"))?;
