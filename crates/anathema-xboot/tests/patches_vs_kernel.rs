@@ -17,7 +17,7 @@ use anathema_xboot::patches::{
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
-    PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
+    LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
 
 /// Every kernel address the loader and its stubs use: (physical address, symbol, offset into it). Many patches expect a
@@ -96,8 +96,6 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x816c10, "_sysctl_register_oid", 0x0),
     (0x817470, "_sysctl_handle_string", 0x0),
     (0x82dbd0, "_trust_cache_runtime_init", 0x0),
-    (0x82ff97, "_usrctl", 0x197),
-    (0x830067, "_get_lockdown_mode_state", 0x17),
     (0x8410e2, "_work_interval_ctl", 0x422),
     (0x851900, "_ubc_cs_blob_get", 0x0),
     (0x8a9ee9, "_shared_region_map_and_slide_2_np", 0x2059),
@@ -105,9 +103,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x9731a0, "__ZNK12OSDictionary9getObjectEPKc", 0x0),
     (0x98cfe0, "__ZN6OSKext22loadKextWithIdentifierEPKcbbhhP7OSArray", 0x0),
     (0x9a0430, "__Z16OSUnserializeXMLPKcmPP8OSString", 0x0),
-    (0x9dcb79, "_StartIOKitMatching", 0x19),
     (0x9dcb9d, "_StartIOKitMatching", 0x3d),
-    (0xa3e465, "__ZN22IOPlatformExpertDevice20generatePlatformUUIDEv", 0x405),
     (0xa8ce30, "_IOTaskGetEntitlement", 0x0),
     (0xabeac0, "_PE_get_primary_kc_format", 0x20),
     (0xabfabb, "_kprintf", 0x27b),
@@ -156,7 +152,7 @@ fn addresses_in_use() -> Vec<u64> {
     va.extend(
         [
             VM_MAP_EXEC_PA, FIXED_LOCATOR_PA, LOAD_INIT_PA, CP_INIT_PA, CP_TEXT_INIT_PA, AMD_SITE_PA, AMD_BACK_PA,
-            TSC_RATIO_SITE_PA, KPUTC_SITE_PA, PE_KPUTC_PA, MSGBUF_PA, DEBUG_BUF_BASE_PA, PLATFORM_UUID_DONE_PA,
+            TSC_RATIO_SITE_PA, KPUTC_SITE_PA, PE_KPUTC_PA, MSGBUF_PA, DEBUG_BUF_BASE_PA,
             CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
         ]
         .map(|pa| KBASE + pa),
