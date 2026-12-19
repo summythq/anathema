@@ -1797,6 +1797,14 @@ mod uefi_app {
                 println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
             }
         }
+        // Independent of PCI interrupt selection. Never activate this for a normal boot.
+        if fs.read(cstr16!("\\anathema\\xusb-primary")).is_ok() {
+            if !vectors.is_empty() && xhci::route_primary(&mut kext_blob) {
+                println!("xhci: xusb-primary applied, control and bulk completion target 0");
+            } else {
+                println!("xhci: xusb-primary skipped, controller missing or unrecognized transfer layout");
+            }
+        }
         let xkc = parse_xkc_header(&kext_blob);
         checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
         let have_kext = xkc.is_some();

@@ -229,3 +229,91 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
         }
     }
 }
+
+// The 26C5056a AppleUSBXHCIRequest::prepare path sets target 1 on setup,
+// data (including the TD-size calculation), status and event-data TRBs.
+// addTD also builds event-data TRBs from a runtime target. Keep length,
+// TD size and control intact. Do not change the isochronous request class.
+// Offsets are relative to the same text image, never absolute KC addresses.
+const PRIMARY_SITES: &[(usize, &[u8], usize)] = &[
+    (0x175e, &[0xc7,0x41,8,8,0,0x40,0,0x49,0x8b,7], 5),
+    (0x1b5a, &[0xb9,0,0,0x40,0,0x4c,0x89,0xad,0xd0,0xfe,0xff,0xff], 3),
+    (0x1b8d, &[0x83,0xc9,0x20,0xc1,0xe1,0x11,0x4c,0x8d,0x2c,0x2b], 2),
+    (0x1d67, &[0xc7,0x44,8,8,0,0,0x40,0,0xc7,0x44,8,0x0c,0x21,4,0,0], 6),
+    (0x1dfd, &[0xc7,0x44,0x18,8,0,0,0x40,0,0x49,0x8b,7,0x4c,0x89,0xff], 6),
+    (0x1e51, &[0xc7,0x44,8,8,0,0,0x40,0,0xc7,0x44,8,0x0c,0,0x18,0,0], 6),
+];
+const ADD_TD: &[u8] = &[0x41,0xc1,0xe4,0x16,0x44,0x89,0x64,0x32,8,0x41,0x81,0xcf,1,0x18,0,0];
+const ADD_TD_OFFSET: usize = 0x3c32;
+
+/// Explicit xusb-primary only. Validate every site before editing the RAM copy.
+/// This changes all controllers using the matched driver in this boot.
+pub fn route_primary(blob: &mut [u8]) -> bool {
+    let Some(h) = crate::macho::parse_xkc_header(blob) else { return false };
+    if h.kext_bytes > h.plist_off || h.plist_off > h.blob_len {
+        return false;
+    }
+    let code = &mut blob[64..][..h.kext_bytes as usize];
+    let mut hits = code.windows(ADD_TD.len()).enumerate().filter(|(_, w)| *w == ADD_TD);
+    let Some((anchor, _)) = hits.next() else { return false };
+    if hits.next().is_some() || anchor < ADD_TD_OFFSET {
+        return false;
+    }
+    let text = &mut code[anchor - ADD_TD_OFFSET..];
+    for &(offset, expected, _) in PRIMARY_SITES {
+        if text.get(offset..offset + expected.len()) != Some(expected) {
+            return false;
+        }
+    }
+    for &(offset, _, index) in PRIMARY_SITES {
+        text[offset + index] = 0;
+    }
+    // shl r12d,22 -> xor r12d,r12d; nop. Only the target goes into this word.
+    text[ADD_TD_OFFSET..ADD_TD_OFFSET + 4].copy_from_slice(&[0x45,0x31,0xe4,0x90]);
+    true
+}
+
+#[cfg(test)]
+mod primary_tests {
+    use super::*;
+    use alloc::vec;
+    #[test]
+    fn primary_changes_only_the_verified_target_fields() {
+        let mut blob = vec![0u8; 64 + 0x5000];
+        blob[..8].copy_from_slice(&crate::macho::XKC_MAGIC.to_le_bytes());
+        blob[8..16].copy_from_slice(&0xffffff8002000000u64.to_le_bytes());
+        for i in [16, 24, 56] {
+            blob[i..i+8].copy_from_slice(&0x5000u64.to_le_bytes());
+        }
+        let base = 128;
+        for &(off, bytes, _) in PRIMARY_SITES {
+            blob[base+off..base+off+bytes.len()].copy_from_slice(bytes);
+        }
+        let at = base + ADD_TD_OFFSET;
+        blob[at..at+ADD_TD.len()].copy_from_slice(ADD_TD);
+        let reject = |mut data: alloc::vec::Vec<u8>| {
+            let before = data.clone();
+            assert!(!route_primary(&mut data));
+            assert_eq!(before, data);
+        };
+        for &(off, _, _) in PRIMARY_SITES {
+            let mut partial = blob.clone();
+            partial[base+off] ^= 1;
+            reject(partial);
+        }
+        let mut dup = blob.clone();
+        dup[100..100+ADD_TD.len()].copy_from_slice(ADD_TD);
+        reject(dup);
+        let mut plist = blob.clone();
+        plist[16..24].copy_from_slice(&0x3000u64.to_le_bytes());
+        reject(plist);
+        let mut expected = blob.clone();
+        for off in [0x1763, 0x1b5d, 0x1b8f, 0x1d6d, 0x1e03, 0x1e57] {
+            expected[base + off] = 0;
+        }
+        expected[at..at+4].copy_from_slice(&[0x45,0x31,0xe4,0x90]);
+        assert!(route_primary(&mut blob));
+        assert_eq!(expected, blob);
+        reject(blob);
+    }
+}
