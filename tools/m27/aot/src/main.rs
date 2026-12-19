@@ -14,6 +14,9 @@
 //!   --dump-ident FILE    print FILE's code signing identifier
 //!   --arch FILE          print FILE's architecture: x86_64, arm64, arm64e, fat or other (instead of lipo -archs)
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
+//!   --x86-fma            fused multiply-adds as FMA3 instructions instead of fma() calls (both backends; the same
+//!                        results). The output then needs a CPU with FMA3 and AVX: only for the machine it runs on, when
+//!                        its machdep.cpu.features (or /proc/cpuinfo) has FMA and AVX. Also M27AOT_X86_FMA=1.
 
 mod bridge;
 mod callsites;
@@ -120,6 +123,10 @@ fn cc_command(cc: &str, file: &Path, obj: &Path, opt: &str, rtdir: &Path, work: 
         .args(["-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-mcx16", "-ffp-contract=off"])
         .args(["-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-but-set-variable"])
         .arg(opt);
+    // the lifter's fma() calls become vfmadd; -ffp-contract=off still keeps a separate multiply and add apart
+    if x86_fma() {
+        cmd.args(["-mfma", "-mavx"]);
+    }
     if let Some(inc) = portable_inc {
         cmd.arg("-nostdinc").arg("-isystem").arg(inc);
     }
@@ -315,7 +322,8 @@ fn report_stamp() -> String {
 /// `--stamp`: the contents of `__ANATHEMA,__xlate`, which says the file is an m27aot translation and of what
 fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
     let h = codesign::sha256_hex(input);
-    format!("m27aot {} backend={backend} rt={rt} input-sha256={h}\n\0", env!("CARGO_PKG_VERSION")).into_bytes()
+    let fma = if x86_fma() { " x86-fma" } else { "" };
+    format!("m27aot {} backend={backend} rt={rt} input-sha256={h}{fma}\n\0", env!("CARGO_PKG_VERSION")).into_bytes()
 }
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
@@ -418,8 +426,14 @@ struct Report {
     instructions: usize,
     unsupported: Vec<(String, usize)>,
     rt_stamp: String,
+    x86_fma: bool,
 }
 static REPORT: std::sync::Mutex<Option<Report>> = std::sync::Mutex::new(None);
+/// `--x86-fma` (or M27AOT_X86_FMA=1): FMA3 and AVX may be used (see the usage at the top)
+pub static X86_FMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn x86_fma() -> bool {
+    X86_FMA.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// `--progress`: `progress done/total` lines on stderr while units are compiled
 pub static PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -448,7 +462,7 @@ fn write_report(path: &str, code: i32, message: Option<&str>) {
     let r = r.as_ref().unwrap_or(&d);
     let uns: Vec<String> = r.unsupported.iter().map(|(k, n)| format!("{}: {n}", json_str(k))).collect();
     let txt = format!(
-        "{{\"ok\": {}, \"exit_code\": {code}, \"backend\": {}, \"input\": {}, \"output\": {}, \"units\": {}, \"units_to_c\": {}, \"instructions\": {}, \"unsupported_as_traps\": {{{}}}, \"rt_stamp\": {}, \"message\": {}}}\n",
+        "{{\"ok\": {}, \"exit_code\": {code}, \"backend\": {}, \"input\": {}, \"output\": {}, \"units\": {}, \"units_to_c\": {}, \"instructions\": {}, \"unsupported_as_traps\": {{{}}}, \"rt_stamp\": {}, \"x86_fma\": {}, \"message\": {}}}\n",
         code == 0,
         json_str(&r.backend),
         json_str(&r.input),
@@ -458,6 +472,7 @@ fn write_report(path: &str, code: i32, message: Option<&str>) {
         r.instructions,
         uns.join(", "),
         json_str(&r.rt_stamp),
+        r.x86_fma,
         message.map(json_str).unwrap_or_else(|| "null".into())
     );
     let _ = std::fs::write(path, txt);
@@ -497,6 +512,9 @@ fn real_main() -> Result<(), String> {
     let mut opt = "-O2".to_string();
     // M27AOT_BACKEND=cranelift picks the backend for callers that cannot pass --backend (anathema-core)
     let mut backend = std::env::var("M27AOT_BACKEND").unwrap_or_else(|_| "c".to_string());
+    if std::env::var_os("M27AOT_X86_FMA").is_some_and(|v| v == "1") {
+        X86_FMA.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let mut portable = cfg!(not(target_os = "macos")) || std::env::var_os("M27AOT_PORTABLE").is_some();
     let (mut no_sign, mut rust_sign_flag, mut linker_signed) = (false, false, false);
     let mut sdkfree = cfg!(not(target_os = "macos")) || std::env::var_os("M27AOT_SDKFREE").is_some();
@@ -524,6 +542,7 @@ fn real_main() -> Result<(), String> {
                 i += 1
             }
             "--portable" => portable = true,
+            "--x86-fma" => X86_FMA.store(true, std::sync::atomic::Ordering::Relaxed),
             "--no-sign" => no_sign = true,
             "--sdkfree" => sdkfree = true,
             "--rust-sign" => rust_sign_flag = true,
@@ -603,6 +622,7 @@ fn real_main() -> Result<(), String> {
         r.backend = backend.clone();
         r.input = input.clone();
         r.output = output.clone();
+        r.x86_fma = x86_fma();
     });
     // the program's own name (logs, /usr/local/aot/watch.NAME): the input file's, unless the input is stored under
     // another name (a content blob on a Windows build host)

@@ -160,6 +160,39 @@ fn daemon_translates_and_leaves_the_app_alone() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn fma_and_avx_from_the_processor_features() {
+    use anathema_translate::daemon::fma_avx_in;
+    // macOS machdep.cpu.features, a Haswell and an older one
+    assert!(fma_avx_in("FPU VME DE PSE TSC MSR PAE MCE CX8 APIC SEP MTRR PGE MCA CMOV PAT PSE36 CLFSH DS ACPI MMX FXSR SSE SSE2 SS HTT TM PBE SSE3 PCLMULQDQ DTES64 MON DSCPL VMX EST TM2 SSSE3 FMA CX16 TPR PDCM SSE4.1 SSE4.2 x2APIC MOVBE POPCNT AES PCID XSAVE OSXSAVE SEGLIM64 TSCTMR AVX1.0 RDRAND F16C"));
+    assert!(!fma_avx_in("FPU VME DE PSE TSC MSR PAE SSE SSE2 SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT AES"));
+    // Linux /proc/cpuinfo flags
+    assert!(fma_avx_in("flags\t\t: fpu vme de pse tsc msr pae sse sse2 ssse3 fma cx16 sse4_1 sse4_2 avx f16c avx2"));
+    assert!(!fma_avx_in("flags\t\t: fpu vme sse sse2 ssse3 cx16 sse4_1 sse4_2 avx"));
+}
+
+#[cfg(unix)]
+#[test]
+fn x86_fma_goes_to_m27aot_and_into_the_cache_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("fma");
+    let app = app(&root);
+    let fake = put(&root, "m27aot", b"#!/bin/sh\n[ \"$1\" = --dump-ident ] && exit 0\necho \"$@\" >> \"$0.args\"\ncp \"$1\" \"$3\"\n");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = app.join("Contents/MacOS/demo");
+    Daemon::new(root.join("state"), fake.clone()).unwrap().x86_fma(false).process(&app).unwrap();
+    let args = std::fs::read_to_string(root.join("m27aot.args")).unwrap();
+    assert!(!args.contains("--x86-fma"), "{args}");
+    // the same files on a processor with FMA3: translated again, with the flag
+    let d = Daemon::new(root.join("state"), fake.clone()).unwrap().x86_fma(true);
+    d.process(&app).unwrap();
+    assert!(d.status(&exe).starts_with("ready "), "{}", d.status(&exe));
+    let args = std::fs::read_to_string(root.join("m27aot.args")).unwrap();
+    assert_eq!(args.lines().filter(|l| l.contains("--x86-fma")).count(), args.lines().count() / 2, "{args}");
+    assert!(d.status(&exe).ends_with("-fma"), "{}", d.status(&exe));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Layout and architectures as seen in shipping apps (Sparkle-style versioned frameworks,
 /// XPC services inside them, login items, app extensions, universal and Intel-only parts, an
 /// iOS app in a Wrapper), rebuilt from headers alone.

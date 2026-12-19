@@ -122,7 +122,19 @@ fn isa() -> Result<OwnedTargetIsa, String> {
     for k in ["has_sse3", "has_ssse3", "has_sse41", "has_cmpxchg16b"] {
         b.enable(k).map_err(|e| format!("{k}: {e}"))?;
     }
+    // --x86-fma: the fused multiply-adds as FMA3 instructions instead of fma() calls. Cranelift's FMA needs its VEX encodings
+    // (has_avx), which other SSE operations then use too, so the output needs a CPU with FMA3 and AVX (Haswell and later,
+    // AMD since Piledriver): only for a translation made for such a machine
+    if fma3() {
+        for k in ["has_avx", "has_fma"] {
+            b.enable(k).map_err(|e| format!("{k}: {e}"))?;
+        }
+    }
     b.finish(flags).map_err(|e| e.to_string())
+}
+
+fn fma3() -> bool {
+    crate::x86_fma()
 }
 
 fn unit_sig() -> Signature {
@@ -562,6 +574,9 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         self.b.inst_results(call).first().copied()
     }
     fn fma(&mut self, a: Value, b: Value, c: Value) -> Value {
+        if fma3() {
+            return self.b.ins().fma(a, b, c);
+        }
         let f = if self.b.func.dfg.value_type(a) == F32 { "fmaf" } else { "fma" };
         self.rt(f, &[a, b, c]).unwrap()
     }

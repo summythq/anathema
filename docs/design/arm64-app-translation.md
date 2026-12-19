@@ -92,7 +92,9 @@ A file needs (re)translating when any of these change:
 2. Its stamp's m27aot version or rt stamp is older than the installed translator (a translator update, shipped by Anathema like every other update).
 3. Its stamp's OS build or metadata-table hash differs from the installed ones (an Anathema OS update changes the x86_64 cache, and a translator update can change only the tables).
 
-Case 2 and 3 retranslate from `originals/`, in the background, oldest-used first. App updates (case 1) are just new files. The daemon can tell an update from a fresh install by bundle id and drop the old originals.
+4. The processor changed between one with FMA3 and AVX and one without (a disk moved to another PC). Translations made on a machine with them use them (`m27aot --x86-fma`, below), and the daemon's cache key includes that, so they run nowhere else.
+
+Case 2, 3 and 4 retranslate from `originals/`, in the background, oldest-used first. App updates (case 1) are just new files. The daemon can tell an update from a fresh install by bundle id and drop the old originals.
 
 Disk cost: an output is 1.4 to 1.6 times the input with Cranelift (hub #786), plus the kept original. A 300 MB app costs roughly 750 MB to 1 GB in total. The companion app shows this per app with an "undo translation" button that puts the original back.
 
@@ -170,6 +172,7 @@ m27aot <input> -o <output> --backend cranelift --work <dir> --jobs N
 - The input is the daemon's own copy of the original. The output is a temporary path the daemon renames. m27aot writes nothing outside `-o` and `--work`, and parallel runs are safe. The prebuilt rt objects ship beside the binary (`--rt-objs`).
 - Signing is ad-hoc with no team ID, and keeps the input's identifier and entitlements. Until m27aot does that by default, the daemon passes `--entitlements` from `--dump-ents`.
 - Exit status 0 means the output is complete.
+- `--x86-fma` when this machine's `machdep.cpu.features` has `FMA` and `AVX1.0`. Fused multiply-adds then become FMA3 instructions instead of `fma()` calls, with the same results (2 to 5 times faster FP code). The output then needs a processor with FMA3 and AVX, so the flag is part of the cache key (case 4 above). The installer passes it the same way, from the target PC's processor (`M27AOT_X86_FMA=1` where it cannot add an argument). Images built for other machines leave it off.
 
 Asked of destinal and netshadow (hub, answering #998), not agreed yet: entitlements carried by default (already on their list, hub #910), `--ident` for translation, exit codes 2 (input not supported), 3 (translation failed) and 4 (out of memory or disk), a JSON `--report <file>`, and progress lines on stderr.
 

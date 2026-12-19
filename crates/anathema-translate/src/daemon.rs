@@ -31,6 +31,30 @@ pub struct Daemon {
     translator: PathBuf,
     manifest: Mutex<Manifest>,
     install: bool,
+    /// this machine's processor has FMA3 and AVX: translations use them (m27aot --x86-fma)
+    fma: bool,
+}
+
+/// Whether a processor feature list (macOS `machdep.cpu.features`, or the `flags` of Linux's /proc/cpuinfo) has FMA3 and
+/// AVX, which m27aot's --x86-fma output needs.
+pub fn fma_avx_in(features: &str) -> bool {
+    let has = |w: &str| features.split_whitespace().any(|f| f.eq_ignore_ascii_case(w));
+    has("FMA") && (has("AVX1.0") || has("avx"))
+}
+
+/// This machine's answer to fma_avx_in. ANATHEMA_TRANSLATE_X86_FMA=0 or 1 decides instead (tests, a disk made for another
+/// machine).
+fn machine_has_fma() -> bool {
+    match std::env::var("ANATHEMA_TRANSLATE_X86_FMA").as_deref() {
+        Ok("1") => return true,
+        Ok("0") => return false,
+        _ => {}
+    }
+    #[cfg(target_os = "macos")]
+    let features = Command::new("/usr/sbin/sysctl").args(["-n", "machdep.cpu.features"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
+    let features = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().find(|l| l.starts_with("flags")).unwrap_or_default().to_string();
+    fma_avx_in(&features)
 }
 
 fn file_sha(p: &Path) -> std::io::Result<String> {
@@ -46,7 +70,13 @@ impl Daemon {
         std::fs::create_dir_all(state.join("staging"))?;
         std::fs::create_dir_all(state.join("logs"))?;
         let manifest = Manifest::load(&state.join("manifest.tsv"))?;
-        Ok(Daemon { state, translator, manifest: Mutex::new(manifest), install: false })
+        Ok(Daemon { state, translator, manifest: Mutex::new(manifest), install: false, fma: machine_has_fma() })
+    }
+
+    /// Translations with FMA3 instructions (m27aot --x86-fma) or without; the default is what this machine has.
+    pub fn x86_fma(mut self, on: bool) -> Daemon {
+        self.fma = on;
+        self
     }
 
     /// Put translated apps in place of the originals.
@@ -91,6 +121,10 @@ impl Daemon {
         cmd.arg(input).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--report").arg(&report);
         // --name: the input is a blob named by hash, so logs and crash lines need the real name (m27aot #217)
         cmd.args(["--backend", "cranelift", "--name", name]);
+        // FMA3 instructions where this processor has them; the cache key says so (translate_items)
+        if self.fma {
+            cmd.arg("--x86-fma");
+        }
         // only an unsigned input needs a name; otherwise m27aot keeps its identifier and entitlements
         if ident.stdout.trim_ascii().is_empty() {
             cmd.arg("--ident").arg(name);
@@ -232,7 +266,9 @@ impl Daemon {
     fn translate_items(&self, app: &Path, src: &Path) -> Result<Vec<(Item, PathBuf, Entry)>> {
         let items = scan::scan(src)?;
         let src = src.canonicalize()?;
-        let translator = file_sha(&self.translator).with_context(|| format!("translator {}", self.translator.display()))?;
+        // the translator's hash, and whether it used FMA3: a disk moved to a processor without it translates again
+        let tsha = file_sha(&self.translator).with_context(|| format!("translator {}", self.translator.display()))?;
+        let translator = if self.fma { format!("{tsha}+x86-fma") } else { tsha.clone() };
         let mut done = vec![];
         let mut queue = vec![];
         for item in items {
@@ -267,7 +303,7 @@ impl Daemon {
         for (item, live, mut entry) in queue {
             let result = self.keep_original(&item.path).and_then(|(sha, original)| {
                 entry.input = sha;
-                entry.output = self.state.join("staging").join(format!("{}-{}", entry.input, &translator[..12]));
+                entry.output = self.state.join("staging").join(format!("{}-{}{}", entry.input, &tsha[..12], if self.fma { "-fma" } else { "" }));
                 let name = live.file_name().unwrap_or_default().to_string_lossy();
                 self.translate(&original, &entry.output, &name)
             });

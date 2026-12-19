@@ -29,3 +29,16 @@ fn two_inputs_are_an_error() {
     assert_ne!(code, 0);
     assert!(err.contains("two inputs"), "{err}");
 }
+
+#[test]
+fn x86_fma_is_an_option_and_the_report_says_so() {
+    let dir = std::env::temp_dir().join(format!("m27aot-fma-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rep = dir.join("r.json");
+    let (code, err) = m27aot(&["/nonexistent/in", "-o", "/nonexistent/out", "--x86-fma", "--report", rep.to_str().unwrap()]);
+    let txt = std::fs::read_to_string(&rep).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(code, 0);
+    assert!(!err.contains("unknown option"), "{err}");
+    assert!(txt.contains("\"x86_fma\": true"), "{txt}");
+}
