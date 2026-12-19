@@ -312,6 +312,11 @@ pub fn run(a: &Args) -> Result<()> {
     // 10 GB of blocks go, unless --keep-store; a failed extraction keeps them for the next try
     let store_dir = (a.opt("source").is_none() && source == ctx.cache.join(fetch::STORE_NAME).display().to_string()).then(|| ctx.cache.join(fetch::STORE_NAME));
     let keep_store = a.flag("keep-store") || store_dir.is_none();
+    let aot_dir = ctx.out.join("aot");
+    // translating while extracting: when both steps have to run, the programs go to m27aot as they come out of the
+    // installer (half the jobs, the extraction has the rest), the cryptexes first so it is known which they replace.
+    // The aot step then builds what is left; its outputs are the same either way.
+    let early_ok = aot_mode != "none" && ctx.store == m27::Store::Tree && a.opt("aot-from").is_none() && !ctx.out.join(".done/aot").exists();
     extract_and_release(&ctx.cache, keep_store, || steps.run("extract", "Extracting macOS from Apple's installer", &extract_params, || {
         if consumed {
             return fail("fetch", "the download store was removed after an earlier extraction, and the inputs have to be extracted again", "run `anathema-core fetch --accept-license` again (build --keep-store keeps the store)");
@@ -334,11 +339,28 @@ pub fn run(a: &Args) -> Result<()> {
             skip: root::ROSETTA_UNUSED.iter().map(|p| ("cryptex-rosetta".to_string(), p.to_string())).collect(),
             store: ctx.store,
             full_images: false,
+            cryptexes_first: early_ok,
+            on_file: None,
         };
-        m27::extract(&source, &inputs, &opts)
+        let mut opts = opts;
+        let early = if early_ok {
+            let (e, hook) = root::Early::start(&ctx, &aot_mode, &aot_dir, &inputs, (ctx.jobs / 2).max(1))?;
+            opts.on_file = Some(hook);
+            Some(e)
+        } else {
+            None
+        };
+        let r = m27::extract(&source, &inputs, &opts);
+        // the hook holds the translators' queue open: it goes first
+        drop(opts);
+        if let Some(e) = early {
+            let t = std::time::Instant::now();
+            let n = e.finish();
+            ev::log(format!("{n} programs recompiled while extracting ({:.0} s after the extraction for the last of them)", t.elapsed().as_secs_f64()));
+        }
+        r
     }))?;
 
-    let aot_dir = ctx.out.join("aot");
     let aot_from = a.opt("aot-from").map(PathBuf::from);
     // AOT_REV: bumped when importcheck's output changes for the same inputs (2: re-signing keeps the identifier and
     // the entitlements; before, every weakened build lost them)
