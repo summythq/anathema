@@ -2,6 +2,7 @@ pub mod aa;
 pub mod aea;
 pub mod apfs;
 pub mod apfs_edit;
+pub mod apfs_place;
 pub mod apfs_unicode;
 pub mod apfs_tree;
 pub mod apfs_write;
