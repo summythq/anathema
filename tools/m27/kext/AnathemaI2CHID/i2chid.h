@@ -129,7 +129,15 @@ static inline uint8_t crs_i2c_address(const uint8_t *crs, size_t len) {
             size = 1 + (size_t)(tag & 7);
         }
         if (i + size > len || (tag >> 3) == 0x0f) break;
-        if (tag == 0x8e && size >= 18 && crs[i + 5] == 1) return (uint8_t)(le16(crs + i + 16) & 0x7f);
+        if (tag == 0x8e && size >= 6 && crs[i + 5] == 1) {
+            // ACPI I2cSerialBus: dw_init only supports 7-bit addressing.
+            // Never mask a 10-bit address into a different device on this bus.
+            if (size < 18 || (crs[i + 7] & 1)) return 0;
+            size_t data = le16(crs + i + 10);
+            if (data < 6 || data > size - 12) return 0;
+            uint16_t address = le16(crs + i + 16);
+            return address <= 0x7f ? (uint8_t)address : 0;
+        }
         i += size;
     }
     return 0;
@@ -187,3 +195,76 @@ static inline int crs_gpio_int(const uint8_t *crs, size_t len, uint16_t *pin, ui
     }
     return 0;
 }
+
+struct HIDDispatchTrace {
+    enum : unsigned { FirstAttempt = 1u, FirstSuccess = 2u };
+    unsigned seen = 0;
+
+    unsigned record(bool enabled, bool success) {
+        if (!enabled) return 0;
+        const unsigned now = FirstAttempt | (success ? FirstSuccess : 0u);
+        const unsigned fresh = now & ~seen;
+        seen |= now;
+        return fresh;
+    }
+};
+
+// UM5606WA ETPD on I2CC, GPIO 8. Leave the separate I2CA.TPL0
+// touchscreen and other HID devices on their usual interrupt paths.
+inline bool zenbook_pad(unsigned flag, unsigned want, const char *bus, const char *child, unsigned address, unsigned reg) {
+    return flag == want && bus && child && address == 0x15 && reg == 1 &&
+           !__builtin_strcmp(bus, "I2CC") && !__builtin_strcmp(child, "ETPD");
+}
+inline bool zenbook_poll_pad(unsigned flag, const char *bus, const char *child, unsigned address, unsigned reg) {
+    return zenbook_pad(flag, 1, bus, child, address, reg);
+}
+// antouch=1: the ELAN9008 touchscreen, I2CA.TPL0 (ZenTouch.h); its address is read from _CRS, not required here.
+// antouch=2: the same, read by polling and not by its GPIO interrupt (the pad's interrupt never came on this machine either)
+inline bool zenbook_touch(unsigned flag, const char *bus, const char *child) {
+    return (flag == 1 || flag == 2) && bus && child && !__builtin_strcmp(bus, "I2CA") && !__builtin_strcmp(child, "TPL0");
+}
+// anpadgesture=2: the same pad, its fingers given to Apple's multitouch stack (ZenTrackpad.h)
+inline bool zenbook_mt_pad(unsigned flag, const char *bus, const char *child, unsigned address, unsigned reg) {
+    return zenbook_pad(flag, 2, bus, child, address, reg);
+}
+
+/* How often a device without an interrupt is read, in ms. It may make reports faster than we read them, and keeps
+ * those we are late for: one read per tick then runs ever further behind the finger. So each tick reads until the
+ * device has nothing more (at most kReports, a broken one could answer for ever), and ticks come faster for a while
+ * after a report. */
+struct PollPace {
+    enum : unsigned { kIdleMs = 8, kActiveMs = 4, kHold = 12, kReports = 4 };
+    unsigned active = 0;
+
+    unsigned next(bool input) {
+        if (input) active = kHold;
+        else if (active) active--;
+        return active ? kActiveMs : kIdleMs;
+    }
+};
+
+/* The next tick, counted from when this one was due and not from when its reads ended, so that their time does not
+ * add to the period. A tick that is more than half a period late does not try to catch up. Any unit of time. */
+static inline uint64_t next_tick(uint64_t due, uint64_t now, uint64_t period) {
+    uint64_t next = due + period;
+    return next < now + period / 2 ? now + period / 2 : next > now + period ? now + period : next;
+}
+
+/* For the log (ani2ctrace=1): how evenly a moving finger's reports come. A pause over 100 ms is a finger lifted. */
+struct InputStats {
+    enum : unsigned { kReports = 256, kPauseUs = 100000 };
+    uint64_t last = 0, moving = 0;
+    unsigned reports = 0, longest = 0, late = 0, burst = 0;
+
+    bool record(uint64_t us, unsigned inTick) {     /* true: log the numbers, then clear() */
+        uint64_t gap = last ? us - last : 0;
+        last = us;
+        if (inTick > burst) burst = inTick;
+        if (!gap || gap > kPauseUs) return false;
+        moving += gap;
+        if (gap > longest) longest = (unsigned)gap;
+        if (gap > 20000) late++;
+        return ++reports >= kReports;
+    }
+    void clear() { moving = 0; reports = longest = late = burst = 0; }
+};

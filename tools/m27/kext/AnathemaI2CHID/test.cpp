@@ -35,8 +35,31 @@ static void wr(void *c, uint32_t r, uint32_t v) {
 static void dl(void *, uint32_t) {}
 
 int main() {
+    assert(zenbook_poll_pad(1, "I2CC", "ETPD", 0x15, 1));
+    assert(!zenbook_poll_pad(0, "I2CC", "ETPD", 0x15, 1));
+    assert(!zenbook_poll_pad(1, "I2CA", "TPL0", 0x10, 1));
+    assert(!zenbook_poll_pad(1, "I2CC", "ETPD", 0x15, 2));
+    assert(zenbook_mt_pad(2, "I2CC", "ETPD", 0x15, 1));                 // anpadgesture=2 is its own mode
+    assert(!zenbook_mt_pad(1, "I2CC", "ETPD", 0x15, 1) && !zenbook_poll_pad(2, "I2CC", "ETPD", 0x15, 1));
+    assert(zenbook_touch(1, "I2CA", "TPL0") && !zenbook_touch(0, "I2CA", "TPL0") && zenbook_touch(2, "I2CA", "TPL0") && !zenbook_touch(3, "I2CA", "TPL0") &&
+           !zenbook_touch(1, "I2CC", "ETPD") && !zenbook_touch(1, "I2CA", "ETPD") && !zenbook_touch(1, nullptr, "TPL0"));
+    assert(!zenbook_mt_pad(2, "I2CA", "TPL0", 0x10, 1) && !zenbook_mt_pad(2, "I2CC", "ETPD", 0x15, 2));
+    assert(!zenbook_mt_pad(0, "I2CC", "ETPD", 0x15, 1) && !zenbook_mt_pad(2, nullptr, "ETPD", 0x15, 1));
+    assert(!zenbook_poll_pad(1, "I2CC", "ETPD", 0x10, 1));
+    assert(!zenbook_poll_pad(1, nullptr, "ETPD", 0x15, 1));
+    HIDDispatchTrace touchpad, touchscreen;
+    using Trace = HIDDispatchTrace;
+    assert(touchscreen.record(false, false) == 0);
+    assert(touchscreen.record(false, true) == 0);
+    assert(touchscreen.record(true, false) == Trace::FirstAttempt);
+    assert(touchpad.record(true, true) == (Trace::FirstAttempt | Trace::FirstSuccess));
+    assert(touchscreen.record(true, true) == Trace::FirstSuccess);
+    assert(touchscreen.record(true, true) == 0);
+    assert(touchpad.record(true, false) == 0);
+    assert(touchpad.record(true, true) == 0);
+
     Fake f;
-    DWBus b = {rd, wr, dl, &f};
+    DWBus b = {rd, wr, dl, &f, {}};
     assert(dw_init(&b, 0x2c) && f.reg[DW_TAR / 4] == 0x2c && f.reg[DW_ENABLE / 4] == 1 && f.reg[DW_FS_HCNT / 4]);
 
     const uint8_t w[2] = {0x20, 0x00};
@@ -98,5 +121,71 @@ int main() {
     assert(crs_i2c_address(crs, sizeof(crs)) == 0x2c);
     assert(crs_memory32(crs, sizeof(crs)) == 0xfedc2000);
     assert(!crs_i2c_address(crs, 12));
+
+    // The controller is 7-bit only. A 10-bit device must not alias a
+    // different device at the low seven bits of its firmware address.
+    uint8_t *bus = crs + 12;
+    for (size_t len = 0; len < 18; ++len) assert(!crs_i2c_address(bus, len));
+    bus[7] = 1;
+    assert(!crs_i2c_address(bus, 18)); // 10-bit mode even at address 0x02c
+    bus[17] = 1;
+    assert(!crs_i2c_address(bus, 18)); // 0x12c is not 0x2c
+    bus[7] = 0;
+    assert(!crs_i2c_address(bus, 18)); // high byte in 7-bit mode
+    bus[17] = 0;
+    bus[16] = 0xac;
+    assert(!crs_i2c_address(bus, 18)); // bit 7 in 7-bit mode
+    bus[16] = 0x2c;
+    bus[10] = 5;
+    assert(!crs_i2c_address(bus, 18)); // address straddles the type data
+    bus[10] = 7;
+    assert(!crs_i2c_address(bus, 18)); // type data exceeds this descriptor
+    bus[10] = 6;
+    assert(crs_i2c_address(bus, 18) == 0x2c);
+    const uint8_t vendor[] = {0x8e, 19, 0, 2, 0, 1, 0, 0, 0, 1, 7, 0,
+                              0x80, 0x1a, 0x06, 0, 0x15, 0, 0xaa, 'I', '2', 0, 0x79, 0};
+    assert(crs_i2c_address(vendor, sizeof(vendor)) == 0x15);
+
+    // polling: faster while reports come, back to idle after kHold empty ticks
+    PollPace pace;
+    assert(pace.next(false) == 8 && pace.next(true) == 4);
+    for (unsigned i = 1; i < PollPace::kHold; i++) assert(pace.next(false) == 4);
+    assert(pace.next(false) == 8 && pace.next(false) == 8);
+
+    // ticks are counted from when they were due; late ones are not made up for
+    assert(next_tick(1000, 1300, 1000) == 2000);             // 300 spent reading
+    assert(next_tick(1000, 1900, 1000) == 2400 && next_tick(1000, 90000, 1000) == 90500);
+    assert(next_tick(0, 5000, 1000) == 5500);                // the first one
+    assert(next_tick(9000, 5000, 1000) == 6000);
+
+    // A pad that makes a report every 7 ms and keeps those not read yet, each read taking 1.5 ms. One read every
+    // 8 ms after the last (as it was) falls ever further behind; now the queue is empty after each tick.
+    for (int drain = 0; drain < 2; drain++) {
+        uint64_t now = 0, due = 0;
+        unsigned read = 0, worst = 0;
+        PollPace p;
+        while (now < 2000000) {
+            unsigned n = 0, limit = drain ? (unsigned)PollPace::kReports : 1;
+            for (;;) {
+                unsigned waiting = (unsigned)(now / 7000) - read;
+                if (waiting > worst) worst = waiting;
+                now += 1500;
+                if (!waiting) break;
+                read++;
+                if (++n == limit) break;
+            }
+            unsigned ms = p.next(n != 0);
+            due = drain ? next_tick(due, now, ms * 1000) : now + 8000;
+            now = due;
+        }
+        assert(drain ? worst <= 2 : worst > 50);
+    }
+
+    InputStats stats;
+    for (unsigned i = 0; i < InputStats::kReports; i++) assert(!stats.record(1000 + i * 8000, 1 + i % 3));
+    assert(stats.record(1000 + 256 * 8000 + 22000, 1));      // 30 ms after the last
+    assert(stats.reports == 256 && stats.longest == 30000 && stats.late == 1 && stats.burst == 3);
+    stats.clear();
+    assert(!stats.record(90000000, 1) && !stats.reports);    // a finger put down again is no gap
     puts("i2chid: ok");
 }
