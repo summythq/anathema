@@ -45,8 +45,11 @@ pub fn emit(v: Value) {
     }
 }
 
-/// The step a progress event belongs to when it does not say (the last one begun).
-static CURRENT: Mutex<String> = Mutex::new(String::new());
+thread_local! {
+    /// The step a progress event belongs to when it does not say: the last one this thread began (steps run on
+    /// several threads side by side).
+    static CURRENT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
 
 fn now_s() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
@@ -54,7 +57,7 @@ fn now_s() -> f64 {
 
 /// A step begins. `t` is the wall clock (seconds since 1970), for a front end's time estimates.
 pub fn step(id: &str, title: &str) {
-    *CURRENT.lock().unwrap() = id.to_string();
+    CURRENT.with(|c| *c.borrow_mut() = id.to_string());
     emit(json!({"event": "step", "id": id, "title": title, "t": now_s()}));
 }
 
@@ -89,7 +92,7 @@ pub struct Progress {
 impl Progress {
     /// Progress of the step begun last.
     pub fn new(unit: &'static str) -> Self {
-        Self::for_step(&CURRENT.lock().unwrap().clone(), unit)
+        Self::for_step(&CURRENT.with(|c| c.borrow().clone()), unit)
     }
 
     /// Progress of `step` (a part of the work that runs beside the current step).
@@ -126,4 +129,33 @@ pub fn media_progress() {
         let mut m = stages.lock().unwrap();
         m.entry(stage.to_string()).or_insert_with(|| Progress::for_step(stage, unit)).at(done, total);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A progress event names its step: the one its own thread began, so steps running side by side stay apart.
+    #[test]
+    fn progress_names_the_step_of_its_thread() {
+        let got: std::sync::Arc<Mutex<Vec<Value>>> = Default::default();
+        let g = got.clone();
+        set_sink(move |v| g.lock().unwrap().push(v.clone()));
+        step("extract", "Extracting");
+        let other = std::thread::spawn(|| {
+            step("kernel", "Preparing the kernel");
+            Progress::new("bytes").at(5, 10);
+            step_end("kernel", 1.5, false);
+        });
+        other.join().unwrap();
+        Progress::new("files").at(10, 10);
+        Progress::for_step("aot-early", "binaries").at(1, 3);
+        clear_sink();
+        let v = got.lock().unwrap();
+        let prog: Vec<(&str, &str)> = v.iter().filter(|e| e["event"] == "progress").map(|e| (e["step"].as_str().unwrap(), e["unit"].as_str().unwrap())).collect();
+        assert!(prog.contains(&("kernel", "bytes")) && prog.contains(&("extract", "files")) && prog.contains(&("aot-early", "binaries")), "{prog:?}");
+        let end = v.iter().find(|e| e["event"] == "step_end").unwrap();
+        assert_eq!((end["id"].as_str(), end["secs"].as_f64(), end["skipped"].as_bool()), (Some("kernel"), Some(1.5), Some(false)));
+        assert!(v.iter().filter(|e| e["event"] == "step").all(|e| e["t"].as_f64().is_some_and(|t| t > 1.7e9)));
+    }
 }
