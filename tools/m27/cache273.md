@@ -30,6 +30,11 @@ The VM kernel has no Sandbox MAC policy, so sandbox setup fails and the callers 
 
 Re-signed: main .sig 7143424 bytes at 913637376, .06 .sig 8912896 bytes at 1139245056 (4 KiB pages).
 
+2026-12-19: the two libsystem_sandbox rows are dropped. The kernel now registers a Sandbox stand-in (`tools/xcp/loadkexts.c`)
+that answers calls 0 and 1 and records the caller for `sandbox_check(getpid())`. With the no-ops the call never reached it,
+so a process that sandboxes itself through `sandbox_init_with_parameters` read as unsandboxed (Chrome 159's GPU and network
+helpers trap on that, exit code 5). The secinit row stays.
+
 ## TCC launch disclosure (fix273o)
 
 | file | offset | vmaddr | what | old -> new |

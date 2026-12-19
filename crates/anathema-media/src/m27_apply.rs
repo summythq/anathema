@@ -1350,7 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_caches_carry_the_11_patches() {
+    fn payload_caches_carry_the_9_patches() {
         // gen_cache.py PATCHES (new bytes); read-only check of the pipeline's finished caches
         let base = PathBuf::from(std::env::var("M27_WORK").unwrap_or_default()).join("payload/cache/System/Library/dyld");
         let main = base.join("dyld_shared_cache_x86_64");
@@ -1358,9 +1358,9 @@ mod tests {
             return eprintln!("skip: M27_WORK/payload/cache not found");
         }
         let h = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
-        let p: [(&str, u64, &str); 11] = [
+        let p: [(&str, u64, &str); 9] = [
             ("", 127225696, "31c0c3"), ("", 127452759, "9090"), ("", 96375315, "0f1f440000"), ("", 96377432, "7f"), ("", 96378832, "7f"),
-            ("", 287489933, "660f1f440000"), (".06", 546241129, "eb1c"), ("", 355342340, "31c0c390"), ("", 355353202, "31c0c390"),
+            ("", 287489933, "660f1f440000"), (".06", 546241129, "eb1c"),
             ("", 239422004, "c3"), ("", 133768190, "eb10"),
         ];
         for (suffix, off, new) in p {

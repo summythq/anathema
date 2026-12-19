@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-19
+
+- Chrome 159's GPU and network helpers exited with code 5 (SIGTRAP at `CHECK(sandbox_check(getpid(), NULL, 0))`). Its libaperitif applies their source-mode policies with `sandbox_init_with_parameters`, which fix273m had turned into `return 0`, so the call never reached the kernel's Sandbox stand-in and the helper read as unsandboxed; renderers use `sandbox_apply` and were fine. The two libsystem_sandbox no-ops are dropped (the secinit skip stays). Tested in QEMU (26C62 clone) with the bytes put back and the page hashes redone: desktop up, `--headless --dump-dom` loads a page with no helper crash. Nothing is enforced either way, so no security check changes.
+
 ### 2026-12-18
 
 - [Ryzen 5 5500 / A520MHP](docs/hardware.md#tested-machines) with a GTX 1650 (TU116), native, 26C5056a, 12 threads: NVClean, our own clean-room MIT driver, lit the card at its native 1920x1080, 143.981 Hz over DisplayPort, and macOS reached the desktop. **One boot** of build `8487728b4d03`, on branch [`agent/nvclean`](https://github.com/summythq/anathema/tree/agent/nvclean/tools/m27/kext/NVClean) (`4033433b`), not merged. Its record says `result ok`, `stage display up`, lit 15.0 s after the driver loaded. Tester photos show the desktop and Displays with "Odyssey G30B", "1080p (Default)". Display only: WindowServer still draws in software. Repeat boots, other cards, HDMI, 26C62 and the failure paths on real hardware are untested. Turing cards only for now. It relaxes no security check. [Handoff](https://github.com/summythq/anathema/blob/agent/nvclean/tools/m27/kext/NVClean/HANDOFF.md)
