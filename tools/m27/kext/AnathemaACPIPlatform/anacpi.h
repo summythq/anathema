@@ -9,7 +9,11 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <IOKit/IOInterrupts.h>
 #include <IOKit/IOInterruptController.h>
 #include <IOKit/IOPlatformExpert.h>
+// AnathemaPCIRoot overrides constructRange, which IOPCIBridge declares private; a private virtual can be overridden
+// but not called through super, and the layout does not depend on access
+#define private public
 #include <IOKit/pci/IOPCIBridge.h>
+#undef private
 #include <IOKit/acpi/IOACPIPlatformExpert.h>
 #include <mach/machine.h>
 
@@ -17,6 +21,7 @@ void     anacpiSetRsdp(uint64_t pa);
 uint32_t anacpiConfigRead(unsigned bus, unsigned dev, unsigned fn, unsigned reg, unsigned width);
 void     anacpiConfigWrite(unsigned bus, unsigned dev, unsigned fn, unsigned reg, uint64_t value, unsigned width);
 void     anacpiSetEcam(uint64_t base, unsigned startBus, unsigned endBus);
+bool     anacpiVTd(void);
 
 // the CMOS clock and its alarm (platform.cpp), for sleep.cpp
 long     anacpiSeconds(long year, unsigned month, unsigned day, unsigned hour, unsigned minute, unsigned second);
@@ -163,6 +168,7 @@ class AnathemaIOAPIC : public IOInterruptController {
 public:
     struct Chip { volatile uint32_t *regs; IOMemoryMap *map; UInt32 gsiBase, pins; } chips[8];
     UInt32 nchips, count, destination;
+    bool remap;                        // anvtd=1: entries go through AppleVTD's interrupt remapping table
     uint8_t flags[kAnIOAPICMaxGSI];    // bit 0 level, bit 1 active low
     uint64_t saved[8][kAnIOAPICMaxPins];
     bool addChip(uint64_t pa, UInt32 gsiBase);
@@ -274,6 +280,8 @@ public:
     virtual UInt8      configRead8(IOPCIAddressSpace space, UInt8 offset) APPLE_KEXT_OVERRIDE;
     virtual void       configWrite8(IOPCIAddressSpace space, UInt8 offset, UInt8 data) APPLE_KEXT_OVERRIDE;
     void addWindow(UInt32 type, bool prefetchable, uint64_t base, uint64_t length);
+    virtual bool       constructRange(IOPCIAddressSpace *flags, IOPhysicalAddress64 phys, IOPhysicalLength64 len,
+                                      OSArray *array) APPLE_KEXT_OVERRIDE;
 protected:
     // IOPCIHostBridge has these, but does not export them
     virtual IOReturn   setLinkSpeed(tIOPCILinkSpeed speed, bool retrain) APPLE_KEXT_OVERRIDE;

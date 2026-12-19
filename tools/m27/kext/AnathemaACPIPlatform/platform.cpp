@@ -64,10 +64,19 @@ bool AnathemaPlatform::initACPI() {
     return true;
 }
 
+// anvtd=1 (experimental, a machine with an Intel IOMMU and a stick without dart=0): VT-d DMA remapping. Apple's
+// Aquantia and BCM5701 drivers need an IOMapper: they treat a multi-page DMA buffer as one device-address range.
+bool anacpiVTd() {
+    uint32_t vtd = 0;
+    return PE_parse_boot_argn("anvtd", &vtd, sizeof(vtd)) && vtd;
+}
+
 void AnathemaPlatform::publishTables() {
     tables = OSDictionary::withCapacity(24);
     OSDictionary *visible = OSDictionary::withCapacity(24);
     ACPI_TABLE_HEADER *h;
+    // with anvtd=1 DMAR stays visible: IOPCIPlatformInitialize hands it to AppleVTD
+    bool vtd = anacpiVTd();
     for (UINT32 i = 0; ACPI_SUCCESS(AcpiGetTableByIndex(i, &h)); i++) {
         char key[12];
         char sig[5] = { 0 };
@@ -76,8 +85,8 @@ void AnathemaPlatform::publishTables() {
         for (int n = 1; tables->getObject(key); n++) snprintf(key, sizeof(key), "%s-%d", sig, n);
         if (OSData *d = OSData::withBytes(h, h->Length)) {
             tables->setObject(key, d);
-            // IOPCIFamily turns VT-d on when it sees DMAR; there is no interrupt remapping support here
-            if (strcmp(sig, "DMAR")) visible->setObject(key, d);
+            // IOPCIFamily turns VT-d on when it sees DMAR; the I/O APIC needs remapping support then (AnathemaIOAPIC::remap)
+            if (strcmp(sig, "DMAR") || vtd) visible->setObject(key, d);
             d->release();
         }
         if (!strcmp(sig, "MCFG") && h->Length >= 60) {
@@ -103,6 +112,7 @@ void AnathemaPlatform::parseMADT(UInt32 *lapics, UInt32 *ncpus) {
     if (ACPI_FAILURE(AcpiGetTable((char *)"APIC", 1, &h))) return;
     ioapic = new AnathemaIOAPIC;
     if (ioapic && !ioapic->init()) OSSafeReleaseNULL(ioapic);
+    if (ioapic) ioapic->remap = anacpiVTd();
     const uint8_t *p = (const uint8_t *)h + 44, *end = (const uint8_t *)h + h->Length;
     for (; p + 2 <= end && p[1] >= 2; p += p[1]) {
         uint32_t v, w; uint16_t f;
@@ -168,6 +178,11 @@ bool AnathemaPlatform::start(IOService *provider) {
     nextMessagedVector = 0x70;
     if (!initACPI()) return false;
     publishTables();
+    // IOPlatformExpert::start passes whether this property is set to IOMapper::setMapperRequired, and AppleVTD
+    // (IOPCIFamily's AppleVTD.cpp, initHardware) takes fIsSystem from it: without it AppleVTD starts disabled,
+    // quiesces its units and never becomes IOMapper::gSystem ("AppleVTD is not yet installed as gSystem"), so every
+    // device kept physical addresses. Nothing else sets it here (27 has no x86 AppleACPIPlatform).
+    if (anacpiVTd()) setProperty(kIOPlatformMapperPresentKey, kOSBooleanTrue);
     if (!super::start(provider)) return false;      // calls configure()
     publishResource("ACPI", this);
     publishResource("IORTC", this);
