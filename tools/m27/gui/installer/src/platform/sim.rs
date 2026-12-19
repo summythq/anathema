@@ -47,11 +47,13 @@ pub struct Scenario {
     pub no_pack: bool,
     /// the Wi-Fi scan takes several seconds, as a real one does (tests: what the installer does meanwhile)
     pub slow_scan: bool,
+    /// joining a Wi-Fi network takes several seconds, as a real one does with a wrong password
+    pub slow_join: bool,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, battery: false, weak_pc: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false }
+        Scenario { net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, battery: false, weak_pc: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, slow_join: false }
     }
 }
 
@@ -81,6 +83,7 @@ impl Scenario {
                 "fail" => sc.fail = Some(v.to_string()),
                 "battery" => sc.battery = true,
                 "slowscan" => sc.slow_scan = true,
+                "slowjoin" => sc.slow_join = true,
                 "weak" => sc.weak_pc = true,
                 "leak" => sc.leak = true,
                 "sidebyside" => sc.side_by_side = true,
@@ -279,7 +282,7 @@ impl Platform for Sim {
         Ok(demo_wifi())
     }
     fn wifi_join(&self, _iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError> {
-        self.pause(2.5);
+        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
         match net.security {
             WifiSecurity::Enterprise => Err(JoinError::Other("this network asks for a user name and a certificate".into())),
             WifiSecurity::Open => Ok(()),

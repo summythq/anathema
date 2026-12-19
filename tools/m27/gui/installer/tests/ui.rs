@@ -399,6 +399,34 @@ fn settings_by_hand_work_while_wifi_is_still_being_scanned() {
     assert_eq!(st.app.backend.state(|s| s.net.ip.address.clone()), "10.20.0.57");
 }
 
+/// Settings by hand sent while the installer is still joining a Wi-Fi network are used when that attempt ends.
+/// (They were dropped without a word: the join held the network guard and nothing waited for it. The list and the
+/// Join button are switched off during a join, "Settings by hand" is not.)
+#[test]
+fn settings_by_hand_sent_during_a_wifi_join_are_used_next() {
+    let mut st = stage("net=nodhcp,speed=900,slowjoin");
+    st.wait("the attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+    assert!(st.click("Begin"));
+    assert!(st.click("FRITZ!Box 7590 KL"));
+    assert!(st.click("Password"));
+    // a wrong password: the join takes its time before it is refused
+    st.type_text("not the password");
+    assert!(st.click("Join"));
+    st.wait("the join to begin", |s| s.net.wifi.joining.is_some()).unwrap();
+    assert!(!st.widget("Join").unwrap().enabled, "a second Join cannot be sent during a join");
+    // the person gives up on Wi-Fi and enters the cable's settings
+    assert!(st.click("Back"));
+    assert!(st.click("Settings by hand"));
+    assert!(st.click("IP address"));
+    st.type_text("10.20.0.57");
+    assert!(st.click("Router"));
+    st.type_text("10.20.0.1");
+    assert!(st.app.backend.state(|s| s.net.wifi.joining.is_some()), "the join is still under way when the settings are sent");
+    assert!(st.click("Use these settings"));
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.net.ip.address.clone()), "10.20.0.57");
+}
+
 /// The menu bar names the debug port only when the boot parameter opened it, and names the kind of connection.
 #[test]
 fn the_debug_note_is_there_only_when_the_parameter_opened_the_port() {

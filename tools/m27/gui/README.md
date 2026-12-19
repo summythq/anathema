@@ -26,7 +26,7 @@ Pictures from `anathema-installer --shots` (the simulated PC and the fake core, 
 | Drives | seen in QEMU: NVMe and SATA, an empty drive, one with an earlier install, one with an unfinished install; the stick refused as the installer's own; a second drive that was not chosen came out byte for byte the same |
 | A whole installation | seen in QEMU several times (2026-12-18/19), each followed by the installed disk starting to the login window and the desktop, twice in a row. The last of them (installer `d6861d4`) used main's own engine and nothing else; the earlier ones used an engine with extra commits that are not on main. On the real PC the first run ended at 84 % when the PC switched itself off (heat or power supply suspected); the installer has since learned to watch temperatures and to keep its log on the drive |
 | Debug port and its client | works in QEMU, on a desktop (`--headless … --debug-port`) and from another PC on the same network against the real PC |
-| Tests | `cargo test`: 32 unit tests, 15 UI tests (flow, safety, fuzzed input, secrets, a hot PC, steps side by side); `e2e.py` for the whole thing in QEMU, with a bystander drive, two starts of the installed system and a stop test |
+| Tests | `cargo test`: 32 unit tests, 16 UI tests (flow, safety, fuzzed input, secrets, a hot PC, steps side by side); `e2e.py` for the whole thing in QEMU, with a bystander drive, two starts of the installed system and a stop test |
 | Not done | installing beside another system (the text installer can); carrying on after a power cut; the UI surviving its own crash; `image/build.sh` run from an empty folder |
 
 Every one of these installations was made with a test image: the translator's runtime objects were built on

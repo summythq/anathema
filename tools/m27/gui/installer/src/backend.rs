@@ -47,6 +47,8 @@ pub struct Shared {
     licence_sha: Mutex<String>,
     macos_size: Mutex<Option<u64>>,
     busy_net: AtomicBool,
+    /// the newest network command that arrived while another one was under way; it runs when that one ends
+    net_next: Mutex<Option<NetWork>>,
     busy_licence: AtomicBool,
     busy_hw: AtomicBool,
     busy_install: AtomicBool,
@@ -134,6 +136,7 @@ impl Backend {
             licence_sha: Mutex::new(String::new()),
             macos_size: Mutex::new(None),
             busy_net: AtomicBool::new(false),
+            net_next: Mutex::new(None),
             busy_licence: AtomicBool::new(false),
             busy_hw: AtomicBool::new(false),
             busy_install: AtomicBool::new(false),
@@ -194,18 +197,14 @@ impl Backend {
 
 fn run(sh: &Arc<Shared>, cmd: Cmd) {
     match cmd {
-        Cmd::NetAuto => net_auto_then_wifi(sh),
-        Cmd::NetDhcp(iface) => guarded(&sh.busy_net, || {
-            if !net_dhcp(sh, &iface) {
-                offline(sh, Some("The network did not give this PC an address. If your network needs fixed settings, enter them by hand.".into()));
-            }
-        }),
-        Cmd::NetStatic(iface, ip) => guarded(&sh.busy_net, || net_static(sh, &iface, ip)),
+        Cmd::NetAuto => net_command(sh, NetWork::Auto),
+        Cmd::NetDhcp(iface) => net_command(sh, NetWork::Dhcp(iface)),
+        Cmd::NetStatic(iface, ip) => net_command(sh, NetWork::Static(iface, ip)),
         // also looks again for adapters that cannot work as they are (a cable having worked, nobody looked yet)
         Cmd::WifiScan => wifi_prepare(sh),
         Cmd::WifiJoin(net, password) => {
             sh.secret(&password);
-            guarded(&sh.busy_net, || wifi_join(sh, net, &password))
+            net_command(sh, NetWork::Join(net, password))
         }
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
@@ -303,19 +302,51 @@ fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     check_apple(sh);
 }
 
-/// The silent attempt: a cable and automatic addressing. Only when that fails does the wizard have work.
-/// The automatic attempt, and after it the look for Wi-Fi when it found no way out.
-/// The Wi-Fi scan runs after the network guard is released: it takes seconds, and while the guard is held every
-/// other network command (settings by hand, "try again") is dropped. A person who pressed "Use these settings"
-/// during the scan got no answer at all.
-fn net_auto_then_wifi(sh: &Arc<Shared>) {
-    let mut offline = false;
-    guarded(&sh.busy_net, || offline = net_auto(sh));
-    if offline {
+/// One piece of network work asked for by the user or by a cable being plugged in.
+enum NetWork {
+    Auto,
+    Dhcp(String),
+    Static(String, Ipv4),
+    Join(WifiNet, String),
+}
+
+/// Runs a network command; if another is under way (joining a Wi-Fi network takes seconds, longer with a wrong
+/// password), keeps it and runs it when that one ends. Only the newest is kept: it is what the person wants now.
+/// Before this, a command that arrived at such a moment was dropped without a word: choosing another network or
+/// sending settings by hand during a join did nothing.
+fn net_command(sh: &Arc<Shared>, work: NetWork) {
+    *sh.net_next.lock().unwrap() = Some(work);
+    let mut scan = false;
+    loop {
+        if sh.busy_net.swap(true, Ordering::SeqCst) {
+            // whoever holds the guard looks at net_next when it is done
+            break;
+        }
+        let next = sh.net_next.lock().unwrap().take();
+        match next {
+            Some(NetWork::Auto) => scan = net_auto(sh),
+            Some(NetWork::Dhcp(iface)) => {
+                if !net_dhcp(sh, &iface) {
+                    offline(sh, Some("The network did not give this PC an address. If your network needs fixed settings, enter them by hand.".into()));
+                }
+            }
+            Some(NetWork::Static(iface, ip)) => net_static(sh, &iface, ip),
+            Some(NetWork::Join(net, password)) => wifi_join(sh, net, &password),
+            None => {}
+        }
+        sh.busy_net.store(false, Ordering::SeqCst);
+        if sh.net_next.lock().unwrap().is_none() {
+            break;
+        }
+    }
+    if scan {
+        // The look for Wi-Fi after a failed automatic attempt runs with the guard released and after anything that
+        // was waiting: it takes seconds, and settings by hand or "try again" must be taken meanwhile.
         wifi_prepare(sh);
     }
 }
 
+/// The silent attempt: a cable and automatic addressing. Only when that fails does the wizard have work.
 /// True when it ended without a connection.
 fn net_auto(sh: &Arc<Shared>) -> bool {
     sh.set(|s| {
@@ -558,7 +589,10 @@ fn net_watch(sh: &Arc<Shared>) {
             NetPhase::Offline if link && !had_link => {
                 sh.log("info", "network: a cable was plugged in");
                 let sh = sh.clone();
-                std::thread::spawn(move || net_auto_then_wifi(&sh));
+                // never in place of something the person asked for a moment ago
+                if !sh.busy_net.load(Ordering::SeqCst) {
+                    std::thread::spawn(move || net_command(&sh, NetWork::Auto));
+                }
             }
             NetPhase::Online => {
                 let gone = active.as_ref().is_some_and(|a| !ifs.iter().any(|i| &i.name == a && i.carrier));
