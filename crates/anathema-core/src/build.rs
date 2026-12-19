@@ -461,7 +461,7 @@ pub fn run(a: &Args) -> Result<()> {
         Some(_) => return fail("args", "--target-reserve goes with --target", ""),
         None => 0,
     };
-    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
+    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), match (compress, target.is_some()) { (true, true) => " compress-lzvn8 allowlist2 fused", (true, false) => " compress-lzvn8 allowlist2", _ => "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -475,7 +475,10 @@ pub fn run(a: &Args) -> Result<()> {
             t
         };
         let spill = ctx.out.join("compress.spill");
-        if compress {
+        // onto a partition the container's size is known up front, so the files are compressed while the volume is
+        // written (no spill file); an image is sized from the compressed files, so it is compressed first
+        let fused = compress && target.is_some();
+        if compress && !fused {
             let t0 = std::time::Instant::now();
             let st = anathema_media::compress::compress(&mut t, &spill, ctx.jobs)?;
             ev::log(format!(
@@ -500,7 +503,21 @@ pub fn run(a: &Args) -> Result<()> {
             // straight onto the partition: no image in the scratch space, no copy and read-back of it afterwards
             Some(dev) => {
                 let _ = std::fs::remove_file(&apfs);
-                let (r, ip) = apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?;
+                let t0 = std::time::Instant::now();
+                let (r, ip) = if fused {
+                    let (r, ip, st) = apfs_tree_write::write_in_place_compressing(&t, dev, &opts, reserve, ctx.jobs)?;
+                    ev::log(format!(
+                        "compressed {} files while writing (LZVN, type 8; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s with the write",
+                        st.files,
+                        st.kept,
+                        (st.blocks_before * 4096) as f64 / 1e9,
+                        (st.blocks_after * 4096) as f64 / 1e9,
+                        t0.elapsed().as_secs_f64()
+                    ));
+                    (r, ip)
+                } else {
+                    apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?
+                };
                 ev::log(format!(
                     "wrote the volume onto {}: {:.2} GB used ({:.3} GB of it zeros where an image has holes); read back and checked {} pieces, {:.2} GB",
                     dev.display(),
