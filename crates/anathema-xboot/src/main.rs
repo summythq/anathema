@@ -829,6 +829,7 @@ mod uefi_app {
     }
 
     static mut CP_STORE_VA: u64 = 0;
+    static mut BAND_BASE: u64 = 0;
     static mut FB_BASE: u64 = 0;
     static mut FB_STRIDE: u64 = 0;
     static mut SBX_VA: u64 = 0;
@@ -1007,12 +1008,12 @@ mod uefi_app {
     }
 
     unsafe fn paint_band(row: u64, color: u32) {
-        if FB_BASE == 0 {
+        if BAND_BASE == 0 {
             return;
         }
-        let p = (FB_BASE + row * FB_STRIDE * 4) as *mut u32;
+        let p = (BAND_BASE + row * FB_STRIDE * 4) as *mut u32;
         for i in 0..(6 * FB_STRIDE) {
-            *p.add(i as usize) = color;
+            core::ptr::write_volatile(p.add(i as usize), color);
         }
     }
 
@@ -1789,7 +1790,9 @@ mod uefi_app {
         if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
             println!("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi");
         }
-        if xhci::intx_wanted(&vectors) {
+        if fs.read(cstr16!("\\anathema\\no-xintx")).is_ok() {
+            println!("xhci: no-xintx overrides the automatic fallback; stock interrupt selection");
+        } else if xhci::intx_wanted(&vectors) {
             let hits = patch_xhci_intx(&mut kext_blob);
             if hits == 1 {
                 println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");
@@ -2359,11 +2362,18 @@ mod uefi_app {
                     hgt as u32,
                     args.split_whitespace().any(|a| a == "-v"),
                 ) {
-                    // the loader's own band and marker caves address the framebuffer with 32 bits
-                    if fb < 0x1_0000_0000 {
+                    // Zenbook GOP is at 0x8000000000. Keep high addresses out of
+                    // the 32-bit marker caves, but show verbose handoff progress.
+                    let verbose = args.split_whitespace().any(|a| a == "-v");
+                    if let Some(addr) = anathema_xboot::boot_data::loader_band_base(
+                        fb, gop.frame_buffer().size(), stride, hgt, verbose,
+                    ) {
                         unsafe {
-                            FB_BASE = fb;
+                            BAND_BASE = addr;
                             FB_STRIDE = stride as u64;
+                            if addr < 1 << 32 {
+                                FB_BASE = addr;
+                            }
                         }
                     }
                     println!("framebuffer: {}x{} stride {} at {:#x}", w, hgt, stride, fb);
@@ -2577,7 +2587,7 @@ mod uefi_app {
                 if show_boot_graphic(&mask) {
                     // Suppress only drawing markers. Keep the kernel's Video
                     // description and serial diagnostics intact.
-                    unsafe { FB_BASE = 0; }
+                    unsafe { FB_BASE = 0; BAND_BASE = 0; }
                     com1("anathema-xboot: custom boot graphic displayed\n");
                 }
             }

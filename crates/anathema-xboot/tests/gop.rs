@@ -26,3 +26,19 @@ fn gop_mode_file_is_parsed() {
     assert_eq!(parse_gop_mode("x900"), None);
     assert_eq!(parse_gop_mode(""), None);
 }
+
+#[test]
+fn zenbook_verbose_bands_are_bounded_and_do_not_truncate_gop() {
+    use anathema_xboot::boot_data::loader_band_base as band;
+    let fb = 0x80_0000_0000;
+    let size = 2880 * 1800 * 4;
+    assert_eq!(band(fb, size, 2880, 1800, true), Some(fb));
+    assert_eq!(band(fb, size, 2880, 1800, false), None);
+    assert_eq!(band(0xe0000000, size, 2880, 1800, false), Some(0xe0000000));
+    assert_eq!(band(fb, 2880 * 58 * 4 - 1, 2880, 1800, true), None);
+    assert_eq!(band(fb, size, 2880, 57, true), None);
+    assert_eq!(band(fb, size, usize::MAX, 1800, true), None);
+    for bad in [0, fb + 1, u64::MAX - 3, 1 << 47] {
+        assert_eq!(band(bad, size, 2880, 1800, true), None);
+    }
+}
