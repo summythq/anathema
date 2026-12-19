@@ -369,8 +369,9 @@ pub fn run(a: &Args) -> Result<()> {
         drop(opts);
         if let Some(e) = early {
             let t = std::time::Instant::now();
-            let n = e.finish(r.is_err());
-            ev::log(format!("{n} programs recompiled while extracting ({:.0} s after the extraction for the last of them)", t.elapsed().as_secs_f64()));
+            // what has not started yet goes to the aot step, which uses all the jobs
+            let n = e.finish(true);
+            ev::log(format!("{n} programs recompiled while extracting ({:.0} s after the extraction for those still running)", t.elapsed().as_secs_f64()));
         }
         r
     }))?;

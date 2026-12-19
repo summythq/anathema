@@ -584,10 +584,10 @@ impl Early {
         Ok((Early { tx: Some(tx), abort, workers: handles, built }, hook))
     }
 
-    /// Waits for the translations already handed out (call once the extraction is over); after a failed one, only
-    /// for those already running.
-    pub(crate) fn finish(mut self, failed: bool) -> usize {
-        self.abort.store(failed, Ordering::Relaxed);
+    /// Waits for the translations already running (call once the extraction is over); with `stop`, those not started
+    /// are left to [`aot`] (all the jobs), without it they are done here first.
+    pub(crate) fn finish(mut self, stop: bool) -> usize {
+        self.abort.store(stop, Ordering::Relaxed);
         self.tx = None;
         for h in self.workers.drain(..) {
             let _ = h.join();
