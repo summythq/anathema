@@ -510,7 +510,8 @@ pub fn run(a: &Args) -> Result<()> {
             None => {
                 let part = apfs.with_extension("img.part");
                 let r = apfs_tree_write::write(&t, &part, &opts)?;
-                if size + STICK_OVERHEAD > SMALLEST_STICK {
+                // a stick's limit: an installed volume goes onto its own disk
+                if !installed && size + STICK_OVERHEAD > SMALLEST_STICK {
                     ev::warn(format!("the stick needs {:.2} GB: more than the {:.1} GB of the smallest 32 GB stick", (size + STICK_OVERHEAD) as f64 / 1e9, SMALLEST_STICK as f64 / 1e9));
                 }
                 std::fs::rename(&part, &apfs)?;
