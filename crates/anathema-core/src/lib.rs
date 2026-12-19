@@ -31,7 +31,7 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--target PARTITION [--target-reserve BYTES]]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--target PARTITION [--target-reserve BYTES]]
   write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)

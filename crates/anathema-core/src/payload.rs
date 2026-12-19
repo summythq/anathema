@@ -218,10 +218,11 @@ fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
 /// Writes the login account into `dir`: the name, the PBKDF2 blob loginwindow checks the password against and, only
 /// for test machines, the autologin `kcpassword`. The salt is kept, so the same password gives the same blob and the
 /// returned stamp only changes when the account does. The password itself is not written anywhere.
-pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> Result<String> {
+pub fn credentials(dir: &Path, user: &str, full_name: &str, password: &str, autologin: bool) -> Result<String> {
     let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ensure!(ok, "the user name must be ascii letters, digits or _, starting with a letter");
     ensure!(password.chars().count() >= 4 && !password.chars().any(char::is_control), "the password must be at least 4 characters");
+    ensure!(full_name.chars().count() <= 80 && !full_name.chars().any(char::is_control), "the full name must be one line of at most 80 characters");
     fs::create_dir_all(dir)?;
     let salt = match fs::read(dir.join("salt")) {
         Ok(s) if s.len() == 32 => s,
@@ -241,6 +242,13 @@ pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> R
     )]);
     let blob = base64(&bplist(&shadow)?);
     fs::write(dir.join("user"), format!("{user}\n"))?;
+    // the name the login window shows; without one it is the account name, as before
+    let full = dir.join("fullname");
+    if full_name.trim().is_empty() {
+        let _ = fs::remove_file(&full);
+    } else {
+        fs::write(&full, format!("{}\n", full_name.trim()))?;
+    }
     fs::write(dir.join("shd.b64"), &blob)?;
     let kc = dir.join("kcpassword");
     let _ = fs::remove_file(&kc);
@@ -251,7 +259,9 @@ pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> R
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         o.open(&kc)?.write_all(&kcpassword(password.as_bytes()))?;
     }
-    let digest = Sha256::digest(format!("{user} {autologin} {blob}"));
+    // the stamp of an account without a full name is what it was before there were full names
+    let named = if full_name.trim().is_empty() { String::new() } else { format!(" {}", full_name.trim()) };
+    let digest = Sha256::digest(format!("{user} {autologin} {blob}{named}"));
     Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
@@ -347,7 +357,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -391,15 +401,31 @@ mod tests {
     #[test]
     fn no_autologin_unless_asked() {
         let d = std::env::temp_dir().join(format!("anathema-creds-{}", std::process::id()));
-        let a = super::credentials(&d, "alice", "correct horse", false).unwrap();
+        let a = super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
-        assert_eq!(super::credentials(&d, "alice", "correct horse", false).unwrap(), a);
-        assert_ne!(super::credentials(&d, "alice", "other pass", false).unwrap(), a);
-        super::credentials(&d, "alice", "correct horse", true).unwrap();
+        assert_eq!(super::credentials(&d, "alice", "", "correct horse", false).unwrap(), a);
+        assert_ne!(super::credentials(&d, "alice", "", "other pass", false).unwrap(), a);
+        super::credentials(&d, "alice", "", "correct horse", true).unwrap();
         assert!(d.join("kcpassword").exists());
-        super::credentials(&d, "alice", "correct horse", false).unwrap();
+        super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
-        assert!(super::credentials(&d, "alice", "abc", false).is_err());
+        assert!(super::credentials(&d, "alice", "", "abc", false).is_err());
+        // a full name is kept beside the account name and changes the stamp; taking it away removes it again
+        let named = super::credentials(&d, "alice", "Alice Liddell", "correct horse", false).unwrap();
+        assert_ne!(named, a);
+        assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), "Alice Liddell\n");
+        assert_eq!(super::credentials(&d, "alice", "", "correct horse", false).unwrap(), a);
+        assert!(!d.join("fullname").exists());
+        assert!(super::credentials(&d, "alice", "two\nlines", "correct horse", false).is_err());
+        // names are counted in characters, not bytes: 80 two-byte letters pass, 81 do not; nothing is cut or changed
+        for name in ["Zoë O’Brien-Núñez", "D'Arcy O'Neil", "李小龍", &"é".repeat(80)] {
+            super::credentials(&d, "alice", name, "correct horse", false).unwrap();
+            assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), format!("{name}\n"));
+        }
+        assert!(super::credentials(&d, "alice", &"é".repeat(81), "correct horse", false).is_err());
+        // spaces around the name are not part of it
+        super::credentials(&d, "alice", "  Ada Lovelace ", "correct horse", false).unwrap();
+        assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), "Ada Lovelace\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -415,7 +441,10 @@ mod tests {
         let ll = "Library/Preferences/com.apple.loginwindow.plist";
         for autologin in [false, true] {
             let (account, pay, tree) = (work.join(format!("account-{autologin}")), work.join(format!("pay-{autologin}")), work.join(format!("tree-{autologin}")));
-            credentials(&account, "mallory", "correct horse", autologin).unwrap();
+            // one of the two accounts has a full name: it must reach the record the login window reads
+            // with an accent, an apostrophe and a letter outside Latin-1, which the record must keep as they are
+            let full = if autologin { "" } else { "Zoë O’Brien-Núñez Šimić" };
+            credentials(&account, "mallory", full, "correct horse", autologin).unwrap();
             assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
             assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
             assert_eq!(account.join("kcpassword").exists(), autologin);
@@ -465,6 +494,9 @@ mod tests {
 
             // the record carries the PBKDF2 blob of exactly this password and salt
             let rec = Value::from_file(tree.join("private/var/db/dslocal/nodes/Default/users/mallory.plist")).unwrap();
+            let text = |k: &str| rec.as_dictionary().unwrap().get(k).unwrap().as_array().unwrap()[0].as_string().unwrap().to_string();
+            assert_eq!(text("name"), "mallory");
+            assert_eq!(text("realname"), if full.is_empty() { "mallory" } else { full }, "the login window's name");
             let shd = rec.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap()[0].as_data().unwrap().to_vec();
             let shd = Value::from_reader(std::io::Cursor::new(shd)).unwrap();
             let p = shd.as_dictionary().unwrap().get("SALTED-SHA512-PBKDF2").unwrap().as_dictionary().unwrap();

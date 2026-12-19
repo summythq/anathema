@@ -78,14 +78,15 @@ fn src_mode(p: &Path) -> u32 {
 
 /// The record `dscl -create /Local/Target/Users/U ...` leaves in the user's dslocal plist, in key order.
 /// Edit here once the exact key set is known from a real VM run.
-fn dscl_user_record(u: &str, uuid: &str) -> Vec<(&'static str, Vec<String>)> {
+/// `real` is the person's name as the login window shows it; when empty it is the account name.
+fn dscl_user_record(u: &str, real: &str, uuid: &str) -> Vec<(&'static str, Vec<String>)> {
     vec![
         ("generateduid", vec![uuid.to_string()]),
         ("name", vec![u.to_string()]),
         ("uid", vec!["501".to_string()]),
         ("gid", vec!["20".to_string()]),
         ("shell", vec!["/bin/zsh".to_string()]),
-        ("realname", vec![u.to_string()]),
+        ("realname", vec![if real.is_empty() { u } else { real }.to_string()]),
         ("home", vec![format!("/Users/{u}")]),
     ]
 }
@@ -191,11 +192,14 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
     if u.is_empty() {
         bail!("creds/user is empty");
     }
+    // optional: the person's own name ("Ada Lovelace") beside the account name ("ada")
+    let real = fs::read_to_string(payload.join("creds/fullname")).unwrap_or_default().trim().to_string();
     let mut a = Applier {
         t,
         pay: payload.to_path_buf(),
         uh: format!("/Users/{u}"),
         u,
+        real,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
@@ -212,6 +216,7 @@ struct Applier {
     t: Tree,
     pay: PathBuf,
     u: String,
+    real: String,
     uh: String,
     n: String,
     ld: String,
@@ -312,6 +317,7 @@ impl Applier {
     }
 
     fn go(&mut self) -> Result<()> {
+        let real = self.real.clone();
         let (u, uh, n, ld, la, cs) = (self.u.clone(), self.uh.clone(), self.n.clone(), self.ld.clone(), self.la.clone(), self.cs.clone());
         let pay = self.pay.clone();
         let ll = "/Library/Preferences/com.apple.loginwindow";
@@ -424,7 +430,7 @@ impl Applier {
         };
         if self.t.is_file(&p) {
             self.edit(&p, |d| {
-                for (k, vals) in dscl_user_record(&u, &fresh) {
+                for (k, vals) in dscl_user_record(&u, &real, &fresh) {
                     if k == "generateduid" && d.get(k).is_some() {
                         continue;
                     }
@@ -434,7 +440,7 @@ impl Applier {
             })?;
         } else {
             let mut d = Dictionary::new();
-            for (k, vals) in dscl_user_record(&u, &fresh) {
+            for (k, vals) in dscl_user_record(&u, &real, &fresh) {
                 d.insert(k.to_string(), Value::Array(vals.into_iter().map(Value::String).collect()));
             }
             let bytes = pl::dump(&Value::Dictionary(d), true)?;
