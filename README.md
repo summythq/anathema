@@ -44,7 +44,7 @@ Project founder riftaway7-code continues to lead development under the [summythq
 
 A [four-CPU QEMU test](PROGRESS.md#reading-the-results) reached Finder, Dock and the menu bar clock on 26C62 using only macOS 27 inputs. The Dell OptiPlex 9020 reached password login and the installer agreement on an older image. A complete install and reboot of 26C62 on a PC remain unverified.
 
-Start with the [tester guide](docs/install.md) and [hardware reports](docs/hardware.md). The [product roadmap](docs/product-plan.md) tracks installer and update work. The [branch guide](ARCHITECTURE.md#work-on-other-branches) covers work outside `main`.
+Beta1 testers start with the [beta1 install guide](docs/beta1-guide.md). The [build and stick notes](docs/install.md) cover older images and the pipeline, and see the [hardware reports](docs/hardware.md). The [product roadmap](docs/product-plan.md) tracks installer and update work. The [branch guide](ARCHITECTURE.md#work-on-other-branches) covers work outside `main`.
 
 ## How it works
 
