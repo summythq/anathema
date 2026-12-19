@@ -1,4 +1,53 @@
-use anathema_xboot::acpi::aml_names_s3;
+use anathema_xboot::acpi::{aml_hidden_s3, aml_names_s3, build_s3_ssdt};
+
+fn aml_table(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut t = vec![0u8; 36];
+    t[..4].copy_from_slice(sig);
+    t.extend_from_slice(body);
+    t
+}
+
+#[test]
+fn a_hidden_s3_package_is_found_and_given_back_as_s3() {
+    // the UM5606WA's DSDT, byte for byte: Name (_S0 …), Name (XS3, Package (0x04) {0x03, Zero, Zero, Zero}), Name (_S4 …)
+    let zenbook = aml_table(
+        b"DSDT",
+        b"\x08_S0_\x12\x06\x04\x00\x00\x00\x00\x08XS3_\x12\x07\x04\x0a\x03\x00\x00\x00\x08_S4_\x12\x07\x04\x0a\x04\x00\x00\x00",
+    );
+    assert!(!aml_names_s3(&[&zenbook]));
+    assert_eq!(aml_hidden_s3(&[&zenbook]), Some((3, 0)));
+
+    let ssdt = build_s3_ssdt(3, 0);
+    assert_eq!(&ssdt[..4], b"SSDT");
+    assert_eq!(u32::from_le_bytes(ssdt[4..8].try_into().unwrap()) as usize, ssdt.len());
+    assert_eq!(ssdt.iter().fold(0u8, |s, b| s.wrapping_add(*b)), 0, "checksum");
+    assert!(aml_names_s3(&[&zenbook, &ssdt]));
+    assert_eq!(&ssdt[36..], b"\x08\\_S3_\x12\x08\x04\x0a\x03\x0a\x00\x00\x00");
+    if let Some(out) = std::env::var_os("XS3_SSDT_OUT") {
+        std::fs::write(out, &ssdt).unwrap(); // for acpiexec: load it with the firmware's tables and evaluate \_S3
+    }
+}
+
+#[test]
+fn hidden_s3_variants_and_lookalikes() {
+    // a root path, One and a word for the types, a two-byte PkgLength
+    let rooted = aml_table(b"SSDT", b"\x08\\XS3_\x12\x47\x00\x02\x01\x0b\x05\x00");
+    assert_eq!(aml_hidden_s3(&[&rooted]), Some((1, 5)));
+    // one element: PM1b is 0
+    let single = aml_table(b"DSDT", b"\x08XS3_\x12\x04\x01\x0a\x05");
+    assert_eq!(aml_hidden_s3(&[&single]), Some((5, 0)));
+    // no S3 anywhere, a method called XS3_, a sleep type that does not fit SLP_TYP, the name in the header only
+    let none = aml_table(b"DSDT", b"\x08_S0_\x12\x06\x04\x00\x00\x00\x00\x14\x06XS3_\x00\xa4\x00");
+    assert_eq!(aml_hidden_s3(&[&none]), None);
+    let wide = aml_table(b"DSDT", b"\x08XS3_\x12\x07\x04\x0a\x09\x00\x00\x00");
+    assert_eq!(aml_hidden_s3(&[&wide]), None);
+    let mut header = aml_table(b"DSDT", b"");
+    header[10..15].copy_from_slice(b"XS3_\x12");
+    assert_eq!(aml_hidden_s3(&[&header]), None);
+    // truncated after the package opcode
+    let cut = aml_table(b"DSDT", b"\x08XS3_\x12");
+    assert_eq!(aml_hidden_s3(&[&cut]), None);
+}
 
 #[test]
 fn s3_is_found_in_any_aml_table_but_not_in_a_header() {

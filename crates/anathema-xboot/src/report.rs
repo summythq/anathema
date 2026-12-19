@@ -121,6 +121,10 @@ pub const CHECKPOINTS: &[&str] = &[
     "_panic_double_fault64",
     "_panic_machine_check64",
     "_mca_dump",
+    // the shutdown path (reboot(2) with RB_HALT never reached _halt_all_cpus on the zenbook): where the ring ends shows how far it got
+    "_reboot_kernel",
+    "_vfs_unmountall",
+    "_PE_halt_restart",
 ];
 
 /// Where the kernel ends up after a panic: each gets a reset stub, so a panic reboots and the next start reports it.

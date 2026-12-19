@@ -47,6 +47,14 @@ bool AnathemaPlatform::initACPI() {
     if (!rsdp) { IOLog("AnathemaACPI: no RSDP in /efi/configuration-table\n"); return false; }
     anacpiSetRsdp(rsdp);
     anacpiFindS3Block();
+    // Windows lets a method that ends without Return hand back a value (an implicit return), and firmware counts on it:
+    // on the UM5606WA \_SB.ALIB stores the result of A026, which returns nothing, so EC0._INI and AC0._PSR abort with
+    // AE_AML_NO_RETURN_VALUE (native boot logs, and acpiexec on its tables; with slack both finish). ACPICA's slack mode
+    // gives the same leniency. Off unless boot-arg anacpislack=1: it lets _INI code run that has never run here.
+    uint32_t slack = 0;
+    PE_parse_boot_argn("anacpislack", &slack, sizeof(slack));
+    AcpiGbl_EnableInterpreterSlack = slack != 0;
+    IOLog("AnathemaACPI: interpreter slack %s\n", slack ? "on (anacpislack=1: implicit returns, as Windows)" : "off");
     const char *step = "AcpiInitializeSubsystem";
     ACPI_STATUS s = AcpiInitializeSubsystem();
     if (ACPI_SUCCESS(s)) { step = "AcpiInitializeTables"; s = AcpiInitializeTables(NULL, 32, FALSE); }
@@ -604,12 +612,24 @@ IOReturn AnathemaPlatform::getDevicePowerState(IOACPIPlatformDevice *device, UIn
     return kIOReturnSuccess;
 }
 
+// Reached on a shutdown or restart before haltRestart. The 26C62 boots that ended with reboot(2) flags 0x8 reset before
+// _halt_all_cpus, so this line (kprintf, into the loader log) shows whether IOKit's shutdown got as far as the platform.
+void AnathemaPlatform::systemWillShutdown(IOOptionBits specifier) {
+    kprintf("AnathemaACPI: systemWillShutdown(%#x)\n", (unsigned)specifier);
+    super::systemWillShutdown(specifier);
+}
+
 int AnathemaPlatform::haltRestart(unsigned int type) {
+    // kprintf, not IOLog: this runs with the system going down, and the log must show how far it got (a boot that ends
+    // with no reset hook and none of these lines never got here)
+    kprintf("AnathemaACPI: haltRestart(%u)\n", type);
     if (type == kPERestartCPU) {
         AcpiReset();
         out8(0xcf9, 0x06);
     } else if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
-        if (ACPI_SUCCESS(AcpiEnterSleepStatePrep(ACPI_STATE_S5))) {
+        ACPI_STATUS s = AcpiEnterSleepStatePrep(ACPI_STATE_S5);
+        kprintf("AnathemaACPI: S5 prepared (_PTS): %u\n", (unsigned)s);
+        if (ACPI_SUCCESS(s)) {
             __asm__ volatile("cli");
             AcpiEnterSleepState(ACPI_STATE_S5);
         }
