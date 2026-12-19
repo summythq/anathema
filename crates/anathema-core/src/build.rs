@@ -169,10 +169,12 @@ pub fn run(a: &Args) -> Result<()> {
             Some("tree") => m27::Store::Tree,
             Some("blobs") => m27::Store::Blobs,
             Some("packs") => m27::Store::Packs,
+            // what the volume keeps as it is goes onto the target while it is extracted, the rest into packs
+            Some("target") => m27::Store::Packs,
             // a few large files: a virus scanner looks at every new file, and 300,000 blobs cost 12-20x there
             None if cfg!(windows) => m27::Store::Packs,
             None => m27::Store::Tree,
-            Some(o) => return fail("args", format!("--store is tree, blobs or packs, not {o}"), ""),
+            Some(o) => return fail("args", format!("--store is tree, blobs, packs or target, not {o}"), ""),
         },
         image_from_entries: match a.opt("image-from") {
             Some("entries") => true,
@@ -205,6 +207,32 @@ pub fn run(a: &Args) -> Result<()> {
             return fail("args", "--aot-glue clang needs a compiler", "pass --clang PATH, or leave --aot-glue out");
         }
     }
+    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
+    let target = a.path("target");
+    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
+    // space, never written)
+    let reserve: u64 = match a.opt("target-reserve") {
+        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
+        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
+        None => 0,
+    };
+    let size_arg = a.opt("size").map(str::to_string);
+    // --store target: file contents go to their place in the volume while they are extracted (media's apfs_place)
+    let placing = if a.opt("store") == Some("target") {
+        let Some(t) = &target else { return fail("args", "--store target goes with --target", "") };
+        if !ctx.image_from_entries || a.flag("no-compress") {
+            return fail("args", "--store target writes the volume from the entry lists, compressed", "leave out --image-from tree and --no-compress");
+        }
+        let t = t.canonicalize().with_context(|| format!("opening {}", t.display()))?;
+        let size = match &size_arg {
+            Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
+            None => target_size(&t)?,
+        };
+        Some((t, size))
+    } else {
+        None
+    };
+    let target = placing.as_ref().map(|p| p.0.clone()).or(target);
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
     if let Some(f) = aot_mode.strip_prefix("list:") {
         if !Path::new(f).is_file() {
@@ -324,6 +352,19 @@ pub fn run(a: &Args) -> Result<()> {
         m27::Store::Blobs => format!("{source_id} {parts} blobs"),
         m27::Store::Packs => format!("{source_id} {parts} packs"),
     };
+    let extract_params = match &placing {
+        Some((t, size)) => format!("{extract_params} onto {} {size} reserving {reserve}", t.display()),
+        None => extract_params,
+    };
+    let placed_file = inputs.join("placed.json");
+    if placing.is_some() && ctx.out.join(".done/extract").exists() {
+        // the stamp is in OUT, the contents are on the target: something else may have been written there since
+        let intact = anathema_media::apfs_place::Placed::load(&placed_file).and_then(|p| p.intact(32)).unwrap_or(false);
+        if !intact {
+            ev::log("the target no longer holds the files extracted onto it: extracting them again");
+            std::fs::remove_file(ctx.out.join(".done/extract"))?;
+        }
+    }
     // the store is only read by this step: once it has gone through (every needed block read and checked) the
     // 10 GB of blocks go, unless --keep-store; a failed extraction keeps them for the next try
     let store_dir = (a.opt("source").is_none() && source == ctx.cache.join(fetch::STORE_NAME).display().to_string()).then(|| ctx.cache.join(fetch::STORE_NAME));
@@ -360,7 +401,16 @@ pub fn run(a: &Args) -> Result<()> {
             full_images: false,
             cryptexes_first: early_ok,
             on_file: None,
+            place: match &placing {
+                Some((t, size)) => {
+                    let start = apfs_tree_write::place_start(*size)?;
+                    let place = anathema_media::apfs_place::Place::new(t, start, size.saturating_sub(reserve + PLACE_ROOM), Box::new(root::stays_as_is))?;
+                    Some(std::sync::Arc::new(place))
+                }
+                None => None,
+            },
         };
+        let place = opts.place.clone();
         let mut opts = opts;
         let early = if early_ok {
             let (e, hook) = root::Early::start(&ctx, &aot_mode, &aot_dir, &inputs, (ctx.jobs / 2).max(1))?;
@@ -369,7 +419,10 @@ pub fn run(a: &Args) -> Result<()> {
         } else {
             None
         };
-        let r = m27::extract(&source, &inputs, &opts);
+        let r = m27::extract(&source, &inputs, &opts).and_then(|()| match &place {
+            Some(p) => p.finish(&placed_file),
+            None => Ok(()),
+        });
         // the hook holds the translators' queue open: it goes first
         drop(opts);
         if let Some(e) = early {
@@ -449,20 +502,10 @@ pub fn run(a: &Args) -> Result<()> {
 
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
-    let size_arg = a.opt("size").map(str::to_string);
     // files decmpfs-compressed (LZVN) as macOS 27.3 compresses them (anathema_media::compress), only the kinds
     // compress::compressible allows (text the system never maps); --no-compress writes them all plain
     let compress = !a.flag("no-compress");
     // "auto5": sized from the writer's block estimate + HEADROOM (3.25 GiB since auto5); no clock or random values
-    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
-    let target = a.path("target");
-    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
-    // space, never written)
-    let reserve: u64 = match a.opt("target-reserve") {
-        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
-        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
-        None => 0,
-    };
     let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), match (compress, target.is_some()) { (true, true) => " compress-lzvn8 allowlist2 fused", (true, false) => " compress-lzvn8 allowlist2", _ => "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
@@ -507,7 +550,13 @@ pub fn run(a: &Args) -> Result<()> {
                 let _ = std::fs::remove_file(&apfs);
                 let t0 = std::time::Instant::now();
                 let (r, ip) = if fused {
-                    let (r, ip, st) = apfs_tree_write::write_in_place_compressing(&t, dev, &opts, reserve, ctx.jobs)?;
+                    let (r, ip, st) = match &placing {
+                        Some(_) => apfs_tree_write::write_in_place_placed(&t, dev, &opts, reserve, ctx.jobs, &anathema_media::apfs_place::Placed::load(&placed_file)?)?,
+                        None => apfs_tree_write::write_in_place_compressing(&t, dev, &opts, reserve, ctx.jobs)?,
+                    };
+                    if placing.is_some() {
+                        ev::log(format!("{:.2} GB of the volume's files stayed where they were extracted; {:.2} GB extracted there is not part of it (free space)", ip.placed_bytes as f64 / 1e9, ip.placed_free as f64 / 1e9));
+                    }
                     ev::log(format!(
                         "compressed {} files while writing (LZVN, type 8; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s with the write",
                         st.files,
@@ -579,6 +628,10 @@ pub fn run(a: &Args) -> Result<()> {
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
 }
+
+/// What extraction leaves free on the target for what comes after it: the translated programs (3.3 GB), the
+/// compressed files (0.6 GB), other new files and the volume's metadata. Files that do not fit go to the scratch space.
+const PLACE_ROOM: u64 = 4608 << 20;
 
 /// Where [`release_store`] leaves the identity of the store it removed.
 fn consumed_marker(cache: &Path) -> PathBuf {

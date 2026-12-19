@@ -658,7 +658,10 @@ impl Tree {
                     }
                     Content::Bytes(b) => Data::Bytes(b.into()),
                     Content::Patched(p) => {
-                        ensure_file(&p.base)?;
+                        // the base may be on a partition, at an offset
+                        if fs::metadata(&p.base).with_context(|| format!("reading {}", p.base.display()))?.is_dir() {
+                            bail!("{} is a folder", p.base.display());
+                        }
                         Data::Patched(p)
                     }
                 };
