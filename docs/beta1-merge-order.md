@@ -8,12 +8,12 @@ Gate for each merge: CI green, mergeable, the previous row has landed. #341, #35
 |---|----|-----------|----------------------------------------------|----|---------|
 | 1 | #342 core flags (`build --installed`, `fetch --license-sha256`) | none | none on main today. Touches `build.rs`, `fetch.rs`, `lib.rs`. | green | draft: author marks ready |
 | 2 | #354 hardware-check table (Realtek, I217/I218) | none | none (`check.rs`, `compat.json`) | green | none. Can land any time. |
-| 3 | #341 online installer (Debian live image) | #342 at runtime (the bundle needs the flags). Contains #134's 5 commits. | none on main (`tools/m27/online`, docs only). Conflicts with #134. | green, except 3 `build` jobs with no result | draft. Needs qemu e2e on the exact head (hand-over says it passed at 89a5ed61, confirm on the hub). |
+| 3 | #341 online installer (Debian live image) | #342 at runtime (the bundle needs the flags). Contains #134's 5 commits. | none on main (`tools/m27/online`, docs only). Conflicts with #134. | green, 3 `build` jobs still running | draft. The qemu e2e on the hub (login window in 335 s) ran on 3cf9ecda and the range-fetch run on a cherry-pick stack. Head is 89a5ed61 and #353 (USB modes) was merged into this branch, so the author must repost an e2e on the final head. |
 | 4 | #347 range fetch | #342. Contains #339 and #340 as its first two commits. | `lib.rs` (+ `http.rs`, `m27.rs` if #339/#340 land separately) | green | rebase onto main after #342 (`lib.rs` conflict) |
 | 5 | #355 Cranelift default translator | #347 | `lib.rs` | red: `build (windows)`, `build (linux)`, `build (linux-tree)`; `same-image` skipped | fix the 3 build jobs, rebase after #347 |
 | 6 | #351 `build --target` in-place write | #355 | `build.rs`, `lib.rs` | red: `Linux installer (GTK4)` (log shows only the cleanup step, may be a flake, rerun first) | rerun or fix GTK4, rebase after #355, qemu e2e on exact head |
 | 7 | #328 allowlist, LC_ guard, 3.25 GiB headroom | #351 (same `build.rs`) | `PROGRESS.md` today, `build.rs` likely once the others land | none ran (conflicting, no checks) | rebase, CI has to run and pass |
-| 8 | GUI installer, destinal fork `agent/gui-installer` (d4a1e573) | #341, #351 | unknown | no PR yet | PR not opened, qemu e2e on exact head |
+| 8 | GUI installer, destinal fork `agent/gui-installer` (d4a1e573) | #341, #351 | unknown | no PR yet | PR not opened. Hub #1418 reports a 22 min qemu install to login on a stack without #328, so it needs a rerun on the final main. |
 
 ## Not merged on purpose
 
