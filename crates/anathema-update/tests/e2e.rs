@@ -455,6 +455,7 @@ const ESP_GUID: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA
 
 struct Fake {
     disks: Vec<(String, Mem)>,
+    opened_for_writing: std::sync::Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -479,7 +480,10 @@ impl DiskSource for Fake {
     fn partition_path(&self, disk: &str, n: usize) -> String {
         format!("{disk}s{n}")
     }
-    fn open(&self, path: &str, _write: bool, len: Option<u64>) -> std::io::Result<Box<dyn Dev>> {
+    fn open(&self, path: &str, write: bool, len: Option<u64>) -> std::io::Result<Box<dyn Dev>> {
+        if write {
+            self.opened_for_writing.lock().unwrap().push(path.into());
+        }
         let (disk, part) = self.find(path);
         match part {
             None => Ok(Box::new(Aligned::new(disk.clone(), Some(disk.len()))?)),
@@ -510,7 +514,7 @@ fn discovery_picks_the_matching_esp() {
     let data = make_image(34, &[]);
     let disk = gpt_disk(&[(None, &data), (Some(ESP_GUID), &a), (Some(ESP_GUID), &c), (Some(ESP_GUID), &b)]);
     let other_disk = gpt_disk(&[(Some(ESP_GUID), &c)]);
-    let src = Fake { disks: vec![("d0".into(), other_disk), ("d1".into(), disk)] };
+    let src = Fake { disks: vec![("d0".into(), other_disk), ("d1".into(), disk)], opened_for_writing: Default::default() };
 
     let (path, len) = esp::discover(&src, UUID).unwrap();
     assert_eq!(path, "d1s4");
@@ -524,6 +528,8 @@ fn discovery_picks_the_matching_esp() {
     let op = esp::Discovering::new(src, UUID.to_string());
     use anathema_update::esp::EspOpener;
     let dev = op.open().unwrap();
+    // and only that one, the search included, was ever opened for writing
+    assert_eq!(*op.source.opened_for_writing.lock().unwrap(), ["d1s4"]);
     let fs = fatfs::FileSystem::new(dev, fatfs::FsOptions::new()).unwrap();
     assert!(fs.root_dir().open_file("anathema/xargs.txt").is_ok());
 }
@@ -533,7 +539,7 @@ fn discovery_refuses_two_matches() {
     let a = image_with_uuid(UUID);
     let b = image_with_uuid(UUID);
     let disk = gpt_disk(&[(Some(ESP_GUID), &a), (Some(ESP_GUID), &b)]);
-    let src = Fake { disks: vec![("d0".into(), disk)] };
+    let src = Fake { disks: vec![("d0".into(), disk)], opened_for_writing: Default::default() };
     assert!(esp::discover(&src, UUID).unwrap_err().contains("More than one"));
 }
 

@@ -96,7 +96,8 @@ pub fn discover(src: &dyn DiskSource, boot_uuid: &str) -> Result<(String, u64), 
             cands.push((disk.clone(), None));
         }
         for (path, len) in cands {
-            let Ok(dev) = src.open(&path, true, len) else { continue };
+            // read-only: these are the EFI partitions of every drive, other systems' included
+            let Ok(dev) = src.open(&path, false, len) else { continue };
             if let Some(x) = read_xargs(dev) {
                 if boot_uuid_of(&x).as_deref() == Some(want.as_str()) {
                     found.push((path, len.unwrap_or(0)));
