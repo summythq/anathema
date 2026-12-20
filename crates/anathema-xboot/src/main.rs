@@ -46,7 +46,7 @@ mod uefi_app {
     use core::fmt::Write;
     use anathema_xboot::patches::{
         apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
-        commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site, patch_xhci_write64_split,
+        commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site, patch_xhci_read64_split, patch_xhci_write64_split,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
@@ -2059,10 +2059,13 @@ mod uefi_app {
                 println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
             }
         }
-        // an Intel xHCI freezes the machine on the 64-bit register writes of AppleUSBXHCI: write them as two 32-bit halves
+        // an Intel xHCI freezes the machine on the 64-bit register writes of AppleUSBXHCI and answers its 64-bit reads with junk: do both as
+        // two 32-bit halves
         if intel_xhci {
             let n = patch_xhci_write64_split(&mut kext_blob);
             println!("xhci: {} call(s) of the driver's 64-bit register write now write two 32-bit halves", n);
+            let n = patch_xhci_read64_split(&mut kext_blob);
+            println!("xhci: {} call(s) of the driver's 64-bit register read now read two 32-bit halves", n);
         }
         let xkc = parse_xkc_header(&kext_blob);
         checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());

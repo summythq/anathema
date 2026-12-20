@@ -4,7 +4,7 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, patch_xhci_write64_split, prepare_commpage_enter_blob,
+    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, patch_xhci_read64_split, patch_xhci_write64_split, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
@@ -534,4 +534,42 @@ fn xhci_write64_split_leaves_other_builds_alone() {
     let before = one_block.clone();
     assert_eq!(patch_xhci_write64_split(&mut one_block), 0);
     assert_eq!(one_block, before);
+}
+
+#[test]
+fn xhci_read64_split_replaces_every_call_with_a_call_to_the_routine() {
+    let (mut blob, _) = xhci_write64_blob();
+    let sites: [u64; 17] = [
+        0x350bda, 0x35385c, 0x3538e2, 0x353f68, 0x353f89, 0x35429e, 0x3542c0, 0x354310, 0x354330, 0x35440c, 0x35a803, 0x35a925, 0x35aa18,
+        0x35ab01, 0x35adc6, 0x35aeac, 0x35f7be,
+    ];
+    for (i, rel) in sites.iter().enumerate() {
+        let at = *rel as usize + 64;
+        blob[at..at + 6].copy_from_slice(&[0xff, if i == 9 { 0x91 } else { 0x90 }, 0xe8, 0x0c, 0x00, 0x00]);
+    }
+    let before = blob.clone();
+    assert_eq!(patch_xhci_read64_split(&mut blob), 17);
+    let cave = 0x1000 + 29;
+    // two reads through vtable slot 0xce0, low half first, then the halves are joined
+    assert_eq!(&blob[cave..cave + 4], &[0x55, 0x48, 0x89, 0xe5]);
+    assert_eq!(blob[cave + 77], 0xc3);
+    assert_eq!(blob[cave..cave + 78].windows(6).filter(|w| *w == [0xff, 0x90, 0xe0, 0x0c, 0x00, 0x00]).count(), 2);
+    assert_eq!(&blob[0x2000..0x2000 + 29 + 0xf2], &before[0x2000..0x2000 + 29 + 0xf2]);
+    for rel in sites {
+        let o = rel as usize + 64;
+        assert_eq!(blob[o], 0xe8);
+        let r = i32::from_le_bytes(blob[o + 1..o + 5].try_into().unwrap()) as i64;
+        assert_eq!((o as i64 + 5 + r) as usize, cave);
+        assert_eq!(blob[o + 5], 0x90);
+    }
+    // the signature of both blocks is still there, so the write split can still find them
+    assert_eq!(patch_xhci_write64_split(&mut blob), 14);
+}
+
+#[test]
+fn xhci_read64_split_leaves_other_builds_alone() {
+    let (mut blob, _) = xhci_write64_blob();
+    let before = blob.clone();
+    assert_eq!(patch_xhci_read64_split(&mut blob), 0); // none of the read call sites is there
+    assert_eq!(blob, before);
 }
