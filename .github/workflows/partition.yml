@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 jobs:
-  fixtures:
+  linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -21,6 +21,11 @@ jobs:
       - run: cargo build --locked -p anathema-media
       - run: python3 -B tools/m27/online/partition_fixture.py target/debug/anathema-media fixture
       - run: ANATHEMA_TEST_FIXTURE=fixture python3 -B tools/m27/online/test_partition.py
+      - name: Exercise exclusive access, readback and FAT32 publication on a disposable GPT image
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdisk mtools
+          sudo unshare --mount --propagation private python3 -B tools/m27/online/test_partition_loop.py fixture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: partition-fixture
@@ -28,7 +33,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
   windows:
-    needs: fixtures
+    needs: linux
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
