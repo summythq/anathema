@@ -1,4 +1,4 @@
-use anathema_xboot::update::{check, Esp, Outcome, PENDING, ROLLED_BACK};
+use anathema_xboot::update::{check, recount, Esp, Outcome, PENDING, ROLLED_BACK};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -119,6 +119,30 @@ fn three_tries_then_the_old_files_come_back() {
     assert_eq!(run(&mut m), Outcome::RolledBack);
     assert_old(&m);
     assert_eq!(run(&mut m), Outcome::Nothing);
+}
+
+// what the loader does around the question about copied drives: the start counts only if it goes on
+#[test]
+fn starts_that_stop_at_a_question_do_not_undo_the_update() {
+    let mut m = updated(0);
+    for _ in 0..10 {
+        assert_eq!(run(&mut m), Outcome::Counted(1));
+        let back = recount(m.get(PENDING).unwrap(), 0).unwrap();
+        assert_eq!(back.as_bytes(), pending(0, &T));
+        m.files.insert(PENDING.into(), back.into_bytes());
+    }
+    for n in 1..=3 {
+        assert_eq!(run(&mut m), Outcome::Counted(n));
+        // stopped, then gone on with C: it counts after all
+        let back = recount(m.get(PENDING).unwrap(), n - 1).unwrap();
+        let on = recount(back.as_bytes(), n).unwrap();
+        assert_eq!(on.as_bytes(), pending(n, &T));
+        m.files.insert(PENDING.into(), on.into_bytes());
+    }
+    assert_eq!(run(&mut m), Outcome::RolledBack);
+    assert_old(&m);
+    let full = pending(1, &T);
+    assert_eq!(recount(&full[..full.len() - 5], 0), None);
 }
 
 #[test]

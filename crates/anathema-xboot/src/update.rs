@@ -88,11 +88,7 @@ pub fn check(esp: &mut impl Esp, log: &mut String) -> Outcome {
     };
     if p.tries < MAX_TRIES {
         let n = p.tries + 1;
-        let next: String = text
-            .lines()
-            .map(|l| if l.starts_with("tries=") { format!("tries={n}\n") } else { format!("{l}\n") })
-            .collect();
-        if !esp.write(PENDING, next.as_bytes()) {
+        if !esp.write(PENDING, with_tries(text, n).as_bytes()) {
             let _ = writeln!(log, "update {}: cannot count this boot", p.version);
             return Outcome::Failed;
         }
@@ -100,6 +96,17 @@ pub fn check(esp: &mut impl Esp, log: &mut String) -> Outcome {
         return Outcome::Counted(n);
     }
     roll_back(esp, &p, log)
+}
+
+fn with_tries(text: &str, n: u32) -> String {
+    text.lines().map(|l| if l.starts_with("tries=") { format!("tries={n}\n") } else { format!("{l}\n") }).collect()
+}
+
+/// The pending file `raw` with another count, None if it is not a whole one. For a start that stops to ask something
+/// before the kernel: that says nothing about the update, and three such stops must not undo it.
+pub fn recount(raw: &[u8], n: u32) -> Option<String> {
+    let text = core::str::from_utf8(raw).ok()?;
+    parse(text).map(|_| with_tries(text, n))
 }
 
 fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {

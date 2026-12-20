@@ -696,7 +696,7 @@ mod uefi_app {
 
     // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any. Returns
     // lines for the log.
-    fn check_copies(fs: &mut FileSystem, choice: twin::Choice, tsc_per_us: u64) -> String {
+    fn check_copies(fs: &mut FileSystem, choice: twin::Choice, tsc_per_us: u64, update: anathema_xboot::update::Outcome) -> String {
         use uefi::proto::device_path::DevicePath;
         use uefi::proto::media::block::BlockIO;
         let t0 = unsafe { core::arch::x86_64::_rdtsc() };
@@ -754,6 +754,16 @@ mod uefi_app {
         blog.extend_from_slice(note.as_bytes());
         blog.extend_from_slice(b"copies: stopped before macOS\n");
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
+        // an update waiting to be confirmed counts this start only if it goes on
+        let recount = |fs: &mut FileSystem, less: u32| {
+            let anathema_xboot::update::Outcome::Counted(n) = update else { return };
+            let path = cstr16!("\\anathema\\update-pending");
+            let new = fs.read(path).ok().and_then(|raw| anathema_xboot::update::recount(&raw, n.saturating_sub(less)));
+            if let Some(new) = new {
+                let _ = fs.write(path, new.as_bytes());
+            }
+        };
+        recount(fs, 1);
         let text = twin::screen(&places);
         let _ = uefi::system::with_stdout(|o| o.clear());
         print!("\n{}", text);
@@ -769,6 +779,7 @@ mod uefi_app {
             }
             boot::stall(core::time::Duration::from_millis(50));
         }
+        recount(fs, 0);
         let _ = writeln!(note, "copies: going on, C was pressed");
         note
     }
@@ -2759,7 +2770,7 @@ mod uefi_app {
         // the last moment with the firmware's usb drivers: they lose the controllers in the handoff below
         if twin_choice != twin::Choice::Off {
             checkpoint!("looking for copies of the drive");
-            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000);
+            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000, update);
             print!("{}", checked);
             com1(&checked);
             copies_note.push_str(&checked);
