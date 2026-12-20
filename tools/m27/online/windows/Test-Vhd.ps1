@@ -16,8 +16,9 @@ $tree = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'tree')
 Set-Content -LiteralPath (Join-Path $tree.FullName 'proof') -Value 'APFS validation'
 $Fixture = (Get-Item -LiteralPath $Fixture).FullName
 $img = Join-Path $Fixture 'apfs.img'
-$id = (Get-Content -LiteralPath "$Fixture\volume-uuid" -Raw).Trim()
-$hash = (Get-FileHash -LiteralPath $img).Hash
+$receipt = Get-AnathemaReceipt $Fixture 640MB
+$id = $receipt.volume_uuid
+$hash = $receipt.sha256
 
 # Diskpart creates a new file only. Resolve the attached VHDX by its unique image path.
 $create = Join-Path $folder.FullName 'create.txt'
@@ -42,9 +43,9 @@ try {
     $efiPart | Format-Volume -FileSystem FAT32 -NewFileSystemLabel 'EFITEST' -Confirm:$false | Out-Null
     $efi = (Get-Volume -Partition $efiPart).Path
     $dummy = Join-Path $tree.FullName 'proof'
-    Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi
+    Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi @{ 'EFI/Microsoft/Boot/bootmgfw.efi'=(Get-BootFileHash $dummy) }
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
-    Copy-AnathemaBootFiles @{'EFI\Anathema\BOOTX64.EFI'=$dummy; 'anathema\xkernel'=$dummy} $efi
+    Copy-AnathemaBootFiles (Get-AnathemaFiles $Fixture $receipt) $efi $receipt.boot
     $part = New-Partition -DiskNumber $disk.Number -Size 640MB -AssignDriveLetter
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter

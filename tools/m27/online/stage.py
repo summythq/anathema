@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 
 import installer as online
+import staged
 from installer import GIB, MIB, require
 
 
@@ -91,7 +92,7 @@ def main():
             return
         size = args.size_mib * MIB
         out = work / "out"
-        receipt = out / "apfs.sha256"
+        receipt = out / staged.RECEIPT
         os.environ["TMPDIR"] = str(tmp)
         print(f"Workspace free: {shutil.disk_usage(work).free // GIB} GiB.")
         if args.windows_path:
@@ -100,10 +101,8 @@ def main():
         receipt.unlink(missing_ok=True)
         print(f"Compiler job budget: {args.jobs}. Progress counts binaries, which vary in size.")
         online.build(work / "cache", out, size, terms, password, jobs=args.jobs)
-        apfs = out / "apfs.img"
-        require(apfs.stat().st_size == size, "The built APFS image does not fit the selected partition")
-        with apfs.open("rb") as f:
-            receipt.write_text(hashlib.file_digest(f, "sha256").hexdigest() + "\n")
+        print("Checking the system volume, Preboot and boot files...")
+        staged.finish(out, size)
         print("Staged. No target partition has been modified.")
         print(online.output("wslpath", "-w", out) if args.windows_path else out)
 

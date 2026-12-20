@@ -69,22 +69,41 @@ function Assert-SamePlan($Before, $After) {
     }
 }
 
-function Get-AnathemaFiles([string]$Stage, [string]$Uuid) {
+function Get-AnathemaReceipt([string]$Stage, [long]$Bytes) {
+    $receipt = [IO.File]::ReadAllText([IO.Path]::Combine($Stage, 'partition.json')) | ConvertFrom-Json -AsHashtable
+    $uuid = [IO.File]::ReadAllText([IO.Path]::Combine($Stage, 'volume-uuid')).Trim()
+    if ($receipt.version -ne 1 -or $receipt.bytes -ne $Bytes -or
+        $receipt.volume_uuid -ne $uuid -or [guid]::ParseExact($uuid,'D') -eq [guid]::Empty -or
+        $receipt.sha256 -notmatch '^[0-9a-f]{64}$' -or $receipt.boot -isnot [Collections.IDictionary]) {
+        throw 'Staging receipt does not match the requested partition or volume.'
+    }
+    return $receipt
+}
+
+function Get-AnathemaFiles([string]$Stage, $Receipt) {
     $files = [ordered]@{}
     foreach ($name in 'xargs.txt','xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin','xpatch-amd') {
         $files["anathema\$name"] = [IO.Path]::Combine($Stage, 'esp', 'anathema', $name)
     }
+    $cpu = [IO.Path]::Combine($Stage, 'esp', 'anathema', 'xcpu.txt')
+    if ([IO.File]::Exists($cpu)) { $files['anathema\xcpu.txt'] = $cpu }
     # xboot resolves \anathema from the ESP it was launched from. Keep both Windows boot paths intact.
     $files['EFI\Anathema\BOOTX64.EFI'] = [IO.Path]::Combine($Stage, 'esp', 'EFI', 'BOOT', 'BOOTX64.EFI')
-    foreach ($source in $files.Values) {
-        $file = [IO.FileInfo]::new($source)
+    if ($files.Count -ne $Receipt.boot.Count) { throw 'Boot file list changed since staging.' }
+    foreach ($entry in $files.GetEnumerator()) {
+        $file = [IO.FileInfo]::new($entry.Value)
         if (!$file.Exists -or $file.Length -le 0 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw "Missing, empty or redirected boot file $source"
+            throw "Missing, empty or redirected boot file $($entry.Key)"
+        }
+        if ((Get-BootFileHash $entry.Value) -ne $Receipt.boot[$entry.Key.Replace('\','/')]) {
+            throw "Boot file changed since staging: $($entry.Key)"
         }
     }
     $tokens = [IO.File]::ReadAllText($files['anathema\xargs.txt']).Trim() -split '\s+'
     $ids = @($tokens | Where-Object { $_ -like 'boot-uuid=*' })
-    if ($ids.Count -ne 1 -or $ids[0] -ne "boot-uuid=$Uuid") { throw 'EFI boot UUID mismatch.' }
+    if ($ids.Count -ne 1 -or $ids[0] -ne "boot-uuid=$($Receipt.volume_uuid)" -or $tokens -cnotcontains 'rd=uuid') {
+        throw 'EFI boot UUID mismatch.'
+    }
     return $files
 }
 
@@ -107,12 +126,12 @@ function Get-BootFileHash([string]$Path) {
     finally { $stream.Dispose() }
 }
 
-function Copy-AnathemaBootFiles($Files, [string]$Root) {
+function Copy-AnathemaBootFiles($Files, [string]$Root, $Hashes) {
     foreach ($entry in $Files.GetEnumerator()) {
         $dest = [IO.Path]::Combine($Root, $entry.Key)
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
         [IO.File]::Copy($entry.Value, $dest, $false)
-        if ((Get-BootFileHash $entry.Value) -ne (Get-BootFileHash $dest)) {
+        if ((Get-BootFileHash $dest) -ne $Hashes[$entry.Key.Replace('\','/')]) {
             throw "Boot file verification failed for $($entry.Key)"
         }
     }

@@ -53,8 +53,10 @@ try {
     $stage = $dir.FullName
     $Fixture = (Get-Item -LiteralPath $Fixture).FullName
     $image = "$Fixture\apfs.img"
-    $uuid = (Get-Content -LiteralPath "$Fixture\volume-uuid" -Raw).Trim()
-    $hash = (Get-FileHash -LiteralPath $image).Hash
+    $receipt = Get-AnathemaReceipt $Fixture 640MB
+    Expect-Refusal { Get-AnathemaReceipt $Fixture 641MB } 'receipt'
+    $uuid = $receipt.volume_uuid
+    $hash = $receipt.sha256
     $src = [IO.File]::OpenRead($image)
     try {
         [Anathema.Partition]::CheckImage($src,640MB,$uuid,$hash)
@@ -68,28 +70,32 @@ try {
     } finally { $src.Dispose() }
 
     $efi = "$stage\windows-esp"
-    foreach ($subdir in 'esp\anathema','esp\EFI\BOOT','windows-esp\EFI\Microsoft\Boot','windows-esp\EFI\BOOT') {
+    foreach ($subdir in 'windows-esp\EFI\Microsoft\Boot','windows-esp\EFI\BOOT') {
         [void][IO.Directory]::CreateDirectory("$stage\$subdir")
     }
     [IO.File]::WriteAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi", 'windows')
     [IO.File]::WriteAllText("$efi\EFI\BOOT\BOOTX64.EFI", 'fallback')
-    [IO.File]::WriteAllText("$stage\esp\EFI\BOOT\BOOTX64.EFI", 'loader')
-    foreach ($file in 'xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin','xpatch-amd') {
-        [IO.File]::WriteAllText("$stage\esp\anathema\$file", 'fixture')
-    }
-    [IO.File]::WriteAllText("$stage\esp\anathema\xargs.txt", "rd=uuid boot-uuid=$uuid")
-    Expect-Refusal { Get-AnathemaFiles $stage 'incorrect' } 'UUID mismatch'
-    $files = Get-AnathemaFiles $stage $uuid
+    Copy-Item -LiteralPath "$Fixture\esp" -Destination $stage -Recurse
+    $receipt.volume_uuid = [guid]::NewGuid().ToString()
+    Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'UUID mismatch'
+    $receipt.volume_uuid = $uuid
+    $files = Get-AnathemaFiles $stage $receipt
     $plan = @{Esp=$efi; Free=100MB}
     Assert-EspSpace $plan $files
     Expect-Refusal { Assert-EspSpace @{Esp=$efi; Free=1MB} $files } 'EFI needs'
-    Copy-AnathemaBootFiles $files $efi
+    Copy-AnathemaBootFiles $files $efi $receipt.boot
     Expect-Refusal { Assert-EspSpace $plan $files } 'Existing'
     if ([IO.File]::ReadAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi") -ne 'windows' -or
         [IO.File]::ReadAllText("$efi\EFI\BOOT\BOOTX64.EFI") -ne 'fallback' -or
-        [IO.File]::ReadAllText("$efi\EFI\Anathema\BOOTX64.EFI") -ne 'loader') {
+        [IO.File]::ReadAllText("$efi\EFI\Anathema\BOOTX64.EFI") -ne 'fixture loader' -or
+        [IO.File]::ReadAllText("$efi\anathema\xcpu.txt").Trim() -ne 'fma avx') {
         throw 'EFI isolation failed'
     }
+    [IO.File]::WriteAllText("$stage\esp\anathema\xcpu.txt", 'changed')
+    Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'changed since staging'
+    Expect-Refusal { Copy-AnathemaBootFiles $files "$stage\changed" $receipt.boot } 'verification failed'
+    [IO.File]::Delete("$stage\esp\anathema\xcpu.txt")
+    Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'list changed'
     'Partition policy, extent, APFS UUID, readback hash and EFI isolation passed.'
 } finally {
     $dir.Delete($true)

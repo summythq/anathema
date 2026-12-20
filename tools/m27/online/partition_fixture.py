@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 import uuid
 
+import staged
+
 
 def make_fixture(media, root):
     root.mkdir()
@@ -14,6 +16,16 @@ def make_fixture(media, root):
                     "--uuid", identity, "--demo"], check=True)
     subprocess.run([media, "apfs-mkfs", root / "single.img", "--blocks", "32768",
                     "--uuid", identity, "--preboot", "no"], check=True)
+    support = root / "esp/anathema"
+    support.mkdir(parents=True)
+    for name in staged.SUPPORT:
+        (support / name).write_text(f"fixture {name}")
+    (support / "xargs.txt").write_text(f"rd=uuid boot-uuid={identity.upper()}")
+    (support / "xcpu.txt").write_text("fma avx\n")
+    loader = root / "esp/EFI/BOOT/BOOTX64.EFI"
+    loader.parent.mkdir(parents=True)
+    loader.write_bytes(b"fixture loader")
+    staged.finish(root, 640 << 20)
 
 
 if __name__ == "__main__":

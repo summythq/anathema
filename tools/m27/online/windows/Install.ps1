@@ -24,9 +24,10 @@ if (!$Stage) {
 
 Add-Type -Path "$PSScriptRoot\Partition.cs"
 $Stage = (Get-Item -LiteralPath $Stage).FullName
-$uuid = [IO.File]::ReadAllText([IO.Path]::Combine($Stage, 'volume-uuid')).Trim()
-$hash = [IO.File]::ReadAllText([IO.Path]::Combine($Stage, 'apfs.sha256')).Trim()
-$files = Get-AnathemaFiles $Stage $uuid
+$receipt = Get-AnathemaReceipt $Stage $plan.Bytes
+$uuid = $receipt.volume_uuid
+$hash = $receipt.sha256
+$files = Get-AnathemaFiles $Stage $receipt
 Assert-EspSpace $plan $files
 $src = [IO.File]::OpenRead([IO.Path]::Combine($Stage, 'apfs.img'))
 try {
@@ -46,7 +47,7 @@ try {
     [void][IO.Directory]::CreateDirectory($temp)
     try {
         # Verify the EFI copy and available space before any destructive I/O.
-        Copy-AnathemaBootFiles $files $temp
+        Copy-AnathemaBootFiles $files $temp $receipt.boot
         Assert-SamePlan $plan (Get-AnathemaPlan $letter)
         Write-Host 'Writing and verifying the selected partition. Do not interrupt.'
         [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
