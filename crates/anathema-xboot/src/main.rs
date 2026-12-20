@@ -594,8 +594,8 @@ mod uefi_app {
         }
     }
 
-    // the drive's own name: asked only when there is something to show, not on a normal start
-    fn drive_model(drive: uefi::Handle) -> Option<String> {
+    // the drive's own name and serial number: asked only when there is something to show, not on a normal start
+    fn drive_names(drive: uefi::Handle) -> Option<twin::Names> {
         use uefi::proto::media::disk_info::{DiskInfo, DiskInfoInterface};
         use uefi::proto::nvme::{pass_thru::NvmePassThru, NvmeQueueType, NvmeRequestBuilder};
         if let Some(dp) = protocol::<uefi::proto::device_path::DevicePath>(drive) {
@@ -609,17 +609,17 @@ mod uefi_app {
                     .ok()?
                     .build();
                 let answer = nvme.controller().execute_command(request).ok()?;
-                return twin::nvme_model(answer.transfer_buffer()?);
+                return Some(twin::nvme_names(answer.transfer_buffer()?));
             }
         }
         let info = protocol::<DiskInfo>(drive)?;
         let mut buf = [0u8; 512];
         if matches!(info.interface(), DiskInfoInterface::AHCI | DiskInfoInterface::IDE) {
             info.identify(&mut buf).ok()?;
-            twin::ata_model(&buf)
+            Some(twin::ata_names(&buf))
         } else {
             info.inquiry(&mut buf[..96]).ok()?;
-            twin::scsi_model(&buf)
+            Some(twin::scsi_names(&buf))
         }
     }
 
@@ -630,8 +630,8 @@ mod uefi_app {
         use uefi::proto::media::block::BlockIO;
         let t0 = unsafe { core::arch::x86_64::_rdtsc() };
         let mut note = String::new();
-        let mut parts: Vec<(uefi::Handle, Vec<u8>)> = Vec::new();
-        let mut found = Vec::new();
+        let mut handles = Vec::new();
+        let mut found: Vec<(Vec<u8>, Option<twin::Container>)> = Vec::new();
         for h in boot::find_handles::<BlockIO>().unwrap_or_default() {
             let Some(io) = protocol::<BlockIO>(h) else { continue };
             if !io.media().is_media_present() {
@@ -640,12 +640,13 @@ mod uefi_app {
             let path = path_bytes(h);
             let (drive, number) = twin::drive_path(&path);
             let name = alloc::format!("{}, partition {}", twin::port(drive, None), number.unwrap_or(0));
-            found.push(twin::identify(&name, &mut Partition(io), &mut note));
-            parts.push((h, path));
+            let container = twin::identify(&name, &mut Partition(io), &mut note);
+            handles.push(h);
+            found.push((path, container));
         }
         let ticks = unsafe { core::arch::x86_64::_rdtsc() } - t0;
-        let containers = found.iter().flatten().count();
-        let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers", parts.len(), containers);
+        let containers = found.iter().filter(|f| f.1.is_some()).count();
+        let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers", found.len(), containers);
         let groups = twin::copies(&found);
         if groups.is_empty() {
             return (note, ticks);
@@ -660,13 +661,13 @@ mod uefi_app {
             .map(|g| {
                 g.iter()
                     .map(|&i| {
-                        let (path, partition) = twin::drive_path(&parts[i].1);
-                        let drive = parts.iter().find(|p| p.1 == path).map_or(parts[i].0, |p| p.0);
+                        let (path, partition) = twin::drive_path(&found[i].0);
+                        let drive = handles[found.iter().position(|f| f.0 == path).unwrap_or(i)];
                         let pci = protocol::<DevicePath>(drive).and_then(|dp| pci_address(&dp));
                         let bytes = protocol::<BlockIO>(drive)
                             .map_or(0, |io| (io.media().last_block() + 1) * io.media().block_size() as u64);
                         let started_from = !own.is_empty() && path == own;
-                        twin::Place { model: drive_model(drive), bytes, port: twin::port(path, pci), partition, started_from }
+                        twin::Place { names: drive_names(drive).unwrap_or_default(), bytes, port: twin::port(path, pci), partition, started_from }
                     })
                     .collect()
             })

@@ -1,6 +1,6 @@
 // the check for exact copies of a drive, on image files made by our own APFS writer
 use anathema_media::apfs_tree_write::{self as apfs, Ino, Kind, Opts, Tree};
-use anathema_xboot::twin::{allowed, ata_model, copies, drive_path, identify, nvme_model, port, screen, scsi_model, Blocks, Container, Place};
+use anathema_xboot::twin::{allowed, ata_names, copies, drive_path, identify, nvme_names, port, screen, scsi_names, Blocks, Names, Place};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -67,7 +67,7 @@ fn part(path: &Path, start: u64, block: u32) -> Image {
 
 fn check(parts: &mut [Image]) -> (Vec<Vec<usize>>, String) {
     let mut log = String::new();
-    let found: Vec<Option<Container>> = parts.iter_mut().enumerate().map(|(i, p)| identify(&format!("drive {i}"), p, &mut log)).collect();
+    let found: Vec<_> = parts.iter_mut().enumerate().map(|(i, p)| (vec![i as u8 + 1], identify(&format!("drive {i}"), p, &mut log))).collect();
     (copies(&found), log)
 }
 
@@ -101,6 +101,17 @@ fn exact_copies_are_found_in_any_order_and_with_any_block_size() {
     f.seek(SeekFrom::Start(APFS + 16)).unwrap();
     f.write_all(&77u64.to_le_bytes()).unwrap();
     assert_eq!(check(&mut [part(&a, APFS, 512), part(&c, APFS, 512)]).0, [[0, 1]]);
+}
+
+#[test]
+fn one_partition_listed_twice_is_no_copy_but_two_paths_are() {
+    let d = Dir::new("listed");
+    let a = d.install("a.img");
+    let groups = |paths: &[&[u8]]| copies(&paths.iter().map(|p| (p.to_vec(), identify("", &mut part(&a, APFS, 512), &mut String::new()))).collect::<Vec<_>>());
+    assert!(groups(&[b"usb1", b"usb1"]).is_empty());
+    assert_eq!(groups(&[b"usb1", b"usb2", b"usb1", b"usb2"]), [[0, 1]]);
+    // without a path nobody can say that it is the same one
+    assert_eq!(groups(&[b"", b""]), [[0, 1]]);
 }
 
 #[test]
@@ -172,30 +183,35 @@ fn paths_ports_and_names() {
     }
 
     let mut ata = [0u8; 512];
-    let padded = format!("{:40}", "Samsung SSD 860 EVO");
-    for (to, from) in ata[54..94].chunks_mut(2).zip(padded.as_bytes().chunks(2)) {
-        to.copy_from_slice(&[from[1], from[0]]);
+    for (at, padded) in [(54, format!("{:40}", "Samsung SSD 860 EVO")), (20, format!("{:>20}", "S3Z9NB0K123456A"))] {
+        for (to, from) in ata[at..].chunks_mut(2).zip(padded.as_bytes().chunks(2)) {
+            to.copy_from_slice(&[from[1], from[0]]);
+        }
     }
-    assert_eq!(ata_model(&ata).as_deref(), Some("Samsung SSD 860 EVO"));
+    let names = |m: &str, s: Option<&str>| Names { model: Some(m.into()), serial: s.map(Into::into) };
+    assert_eq!(ata_names(&ata), names("Samsung SSD 860 EVO", Some("S3Z9NB0K123456A")));
     let mut id = [0u8; 4096];
     id[24..64].copy_from_slice(format!("{:40}", "QEMU NVMe Ctrl").as_bytes());
-    assert_eq!(nvme_model(&id).as_deref(), Some("QEMU NVMe Ctrl"));
+    id[4..24].copy_from_slice(format!("{:20}", "COPY").as_bytes());
+    assert_eq!(nvme_names(&id), names("QEMU NVMe Ctrl", Some("COPY")));
     let mut inq = [0u8; 96];
     inq[8..32].copy_from_slice(format!("{:24}", "SanDisk Ultra USB 3.0").as_bytes());
-    assert_eq!(scsi_model(&inq).as_deref(), Some("SanDisk Ultra USB 3.0"));
-    assert_eq!(nvme_model(&[0; 4096]), None);
-    assert_eq!(ata_model(&[0; 10]), None);
+    assert_eq!(scsi_names(&inq), names("SanDisk Ultra USB 3.0", None));
+    assert_eq!(nvme_names(&[0; 4096]), Names::default());
+    assert_eq!(ata_names(&[0; 10]), Names::default());
 }
 
 #[test]
 fn the_screen_says_what_to_do_and_fits() {
-    let place = |model: Option<&str>, port: &str, started_from| Place { model: model.map(Into::into), bytes: 1_000_204_886_016, port: port.into(), partition: Some(2), started_from };
+    let place = |model: Option<&str>, serial: Option<&str>, port: &str, started_from| Place { names: Names { model: model.map(Into::into), serial: serial.map(Into::into) }, bytes: 1_000_204_886_016, port: port.into(), partition: Some(2), started_from };
     let s = screen(&[vec![
-        place(Some("Samsung SSD 860 EVO 1TB"), "SATA port 2 (the first is 0) at PCI 00:1f.2", true),
-        place(None, "NVMe at PCI 01:00.0", false),
+        place(Some("Samsung SSD 860 EVO 1TB"), Some("S3Z9NB0K123456A"), "SATA port 2 (the first is 0) at PCI 00:1f.2", true),
+        place(None, Some("AB1"), "NVMe at PCI 01:00.0", false),
+        place(None, None, "USB port 3", false),
     ]]);
-    assert!(s.contains("  - Samsung SSD 860 EVO 1TB, 1000 GB, SATA port 2 (the first is 0) at PCI 00:1f.2, partition 2\n    (this PC started Anathema from this drive)\n"), "{s}");
-    assert!(s.contains("  - Drive without a name, 1000 GB, NVMe at PCI 01:00.0, partition 2\n"));
+    assert!(s.contains("  - Samsung SSD 860 EVO 1TB, 1000 GB, SATA port 2 (the first is 0) at PCI 00:1f.2, partition 2\n    serial ending 23456A\n    (this PC started Anathema from this drive)\n"), "{s}");
+    assert!(s.contains("  - Drive without a name, 1000 GB, NVMe at PCI 01:00.0, partition 2\n    serial ending AB1\n"));
+    assert!(s.contains("USB port 3, partition 2\n\nmacOS"), "{s}");
     assert!(s.contains("disconnect all but one"));
     assert!(s.contains("press C. macOS may then change any of these drives."));
     assert!(s.is_ascii(), "the firmware's font");

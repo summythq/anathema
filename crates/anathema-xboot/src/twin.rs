@@ -59,11 +59,13 @@ pub fn identify(name: &str, p: &mut impl Blocks, log: &mut String) -> Option<Con
     }
 }
 
-/// The indexes of the partitions that hold the same container, one group per container found more than once.
-pub fn copies(found: &[Option<Container>]) -> Vec<Vec<usize>> {
+/// The indexes of the partitions that hold the same container, one group per container found more than once. Each
+/// comes with its device path: firmware that lists one partition twice under the same path has not found a copy.
+pub fn copies(found: &[(Vec<u8>, Option<Container>)]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    for (i, c) in found.iter().enumerate().filter(|(_, c)| c.is_some()) {
-        match groups.iter_mut().find(|g| found[g[0]] == *c) {
+    for (i, (path, c)) in found.iter().enumerate().filter(|(_, f)| f.1.is_some()) {
+        match groups.iter_mut().find(|g| found[g[0]].1 == *c) {
+            Some(g) if !path.is_empty() && g.iter().any(|&k| found[k].0 == *path) => {}
             Some(g) => g.push(i),
             None => groups.push(alloc::vec![i]),
         }
@@ -121,31 +123,40 @@ pub fn port(path: &[u8], pci: Option<(u8, u8, u8)>) -> String {
     text
 }
 
-/// A drive's own name for itself: printable ASCII, padding removed.
-fn model(bytes: impl Iterator<Item = u8>) -> Option<String> {
+/// What a drive says of itself: printable ASCII, padding removed.
+fn words(bytes: impl Iterator<Item = u8>) -> Option<String> {
     let s: String = bytes.filter(|b| (0x20..0x7f).contains(b)).map(char::from).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     (!s.is_empty()).then_some(s)
 }
 
-/// From ATA IDENTIFY DEVICE: words 27 to 46, the bytes of each word swapped.
-pub fn ata_model(identify: &[u8]) -> Option<String> {
-    model(identify.get(54..94)?.chunks(2).flat_map(|w| [w[1], w[0]]))
+/// A drive's name and serial number, as far as it gives them.
+#[derive(Default, Debug, PartialEq)]
+pub struct Names {
+    pub model: Option<String>,
+    pub serial: Option<String>,
+}
+
+/// From ATA IDENTIFY DEVICE: words 27 to 46 and 10 to 19, the bytes of each word swapped.
+pub fn ata_names(identify: &[u8]) -> Names {
+    let text = |r: core::ops::Range<usize>| words(identify.get(r)?.chunks(2).flat_map(|w: &[u8]| [w[1], w[0]]));
+    Names { model: text(54..94), serial: text(20..40) }
 }
 
 /// From NVMe Identify Controller.
-pub fn nvme_model(identify: &[u8]) -> Option<String> {
-    model(identify.get(24..64)?.iter().copied())
+pub fn nvme_names(identify: &[u8]) -> Names {
+    let text = |r: core::ops::Range<usize>| words(identify.get(r)?.iter().copied());
+    Names { model: text(24..64), serial: text(4..24) }
 }
 
-/// From a SCSI INQUIRY answer (USB drives too): vendor and product.
-pub fn scsi_model(inquiry: &[u8]) -> Option<String> {
-    model(inquiry.get(8..32)?.iter().copied())
+/// From a SCSI INQUIRY answer (USB drives too): vendor and product. The serial number would be another command.
+pub fn scsi_names(inquiry: &[u8]) -> Names {
+    Names { model: inquiry.get(8..32).and_then(|b| words(b.iter().copied())), serial: None }
 }
 
 /// One copy, for the screen.
 pub struct Place {
-    pub model: Option<String>,
+    pub names: Names,
     pub bytes: u64,
     pub port: String,
     pub partition: Option<u32>,
@@ -153,8 +164,9 @@ pub struct Place {
 }
 
 impl Place {
+    /// For the log, which people send along with problem reports: without the serial number.
     pub fn line(&self) -> String {
-        let mut s = self.model.clone().unwrap_or_else(|| "Drive without a name".into());
+        let mut s = self.names.model.clone().unwrap_or_else(|| "Drive without a name".into());
         if self.bytes > 0 {
             let _ = write!(s, ", {} GB", (self.bytes + 500_000_000) / 1_000_000_000);
         }
@@ -175,6 +187,11 @@ pub fn screen(groups: &[Vec<Place>]) -> String {
         s.push_str("\nThese drives are exact copies of each other:\n\n");
         for p in g {
             let _ = writeln!(s, "  - {}", p.line());
+            // two drives of one model are told apart by this; the installers show it in the same words
+            if let Some(n) = &p.names.serial {
+                let end = n.len().saturating_sub(6); // ASCII, see words()
+                let _ = writeln!(s, "    serial ending {}", &n[end..]);
+            }
             if p.started_from {
                 s.push_str("    (this PC started Anathema from this drive)\n");
             }
