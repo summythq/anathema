@@ -7,10 +7,10 @@ Use this guide to identify an image and decide what you can test. The [Dell repo
 >
 > **Use disposable test passwords only.** Rebuild older sticks with the [keyboard fix](../ARCHITECTURE.md#security-limitations). The system still trusts self-declared entitlements.
 
-## Building the stick
+For an existing Linux or Windows PC with a dedicated empty partition, see the experimental
+[USB-free partition installer](partition-install.md). Installation erases that partition and adds files to the ESP.
 
-Windows users can also [build in Debian WSL and install to a dedicated partition](windows-partition.md).
-This experimental path uses the online image as a file and needs no USB or whole blank disk.
+## Building the stick
 
 The [27.3 pipeline](../tools/m27/r273/pipeline/) lives on `main`. Identify your output by its producer and partition layout before using it.
 
@@ -65,7 +65,7 @@ These are separate proposals outside `main`. Check which tool produced your medi
 | --- | --- | --- |
 | [Windows app, #139](https://github.com/summythq/anathema/pull/139) | Builds 26C62 in WSL 2, then writes a whole removable USB device from Windows. | The [candidate's guide](https://github.com/summythq/anathema/blob/9712cc33f7e5e7508e9eb666075b376ed562a001/installers/windows/README.md) separates preflight and fixture checks from a full installation. |
 | [Online USB, #134](https://github.com/summythq/anathema/pull/134) | Boots a small Linux USB and uses an entire empty internal SATA or NVMe disk of at least 220 GiB for the build and destination. | QEMU and a [physical Ryzen 5 5500 PC](hardware.md#tested-machines) reached the license preview. A separate virtual disk test used a synthetic payload. Installation on the Ryzen PC remains untested. |
-| [Windows partition, #135](https://github.com/summythq/anathema/pull/135) | Builds in WSL, erases one dedicated empty partition and adds files to the Windows EFI system partition. | Tests covered a virtual disk write and xboot starting from virtual NVMe. Physical dual boot remains unverified. |
+| [Linux or Windows partition](partition-install.md), [#400](https://github.com/summythq/anathema/pull/400) | Builds in Linux or Debian WSL2, erases one dedicated empty partition and adds files to the existing ESP. | The plan and write tests use synthetic APFS images. Physical dual boot remains unverified. |
 
 The [native Windows helper, #185](https://github.com/summythq/anathema/pull/185) uses [a separate 26C62 core, #189](https://github.com/summythq/anathema/pull/189) and keeps WSL as a fallback. Check the candidate's revision before choosing prerequisites. The [macOS and Linux installers, #192](https://github.com/summythq/anathema/pull/192) are also separate from the shell pipeline.
 

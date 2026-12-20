@@ -11,6 +11,9 @@ catalog after license review. The engine fetches the matching kernel kit (KDK) i
 > [relaxes macOS security checks](../../../ARCHITECTURE.md#security-limitations).
 > There is no dual boot, rollback or automatic recovery of a failed install.
 
+For a dedicated partition from a running Linux or Windows system, see the separate
+[USB-free partition guide](../../../docs/partition-install.md). Its commands default to a plan.
+
 ## Try the installer without installing
 
 1. Verify the image with `sha256sum -c anathema-online.img.sha256` or compare

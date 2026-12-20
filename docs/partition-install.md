@@ -1,0 +1,97 @@
+# Install to one dedicated partition without a USB
+
+This experimental path stages an installed macOS 27.3 (26C62) system in Linux storage. You can run it from native Linux or from Windows with Debian WSL2. The machine keeps its existing operating system and EFI boot entries. No USB stick or whole blank disk is required.
+
+> [!WARNING]
+> **Installation erases the entire selected partition** and adds files to the existing EFI System Partition (ESP). Use a disposable test machine, verified backups, a test password and accessible recovery keys. A failed write can leave an unusable partition. There is no rollback. Anathema [relaxes macOS security checks](../ARCHITECTURE.md#security-limitations).
+
+## Before you start
+
+- Use an x86-64 UEFI PC with Secure Boot off and a firmware option to boot an EFI file. The scripts refuse installation when they cannot confirm Secure Boot is off. They leave firmware settings alone.
+- Prepare a **dedicated, empty 40–512 GiB partition**, sized in whole MiB and aligned to 4 KiB, on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. The scripts do not create, delete, move or resize partitions. Each host has different preparation requirements below.
+- The existing FAT32 ESP needs space for the kernel, kernel collection, loader, support files and 16 MiB of headroom. Existing `/anathema` or `/EFI/Anathema` entries block installation. If space is short, stop. Do not delete another system’s boot files.
+- Use a trusted **Linux x86-64 core bundle** (`.tar.gz`) or the uncompressed **1,536 MiB text installer image** (`.img`) with the 26C62 engine, Cranelift and a verified runtime. Obtain the SHA-256 of that exact file from its publisher. The GUI USB image, compressed USB downloads and the old #134 build are incompatible. The staging script checks the digest before extracting or executing the tools.
+- Use Debian 13 or equivalent with Python 3.12 or newer, `less`, coreutils and CA certificates. Reading the raw text image also needs `mtools` and `squashfs-tools`. Staging uses a private directory on ext4, XFS or Btrfs. Allow roughly 100–150 GiB of free space for a typical build, plus room for larger images if needed. On Windows check free space on the physical drive holding WSL too.
+
+Run commands from the repository root. The preview fetches catalog and license data and stops **before acceptance or full download**. Only supply a size after inspecting the plan. That starts the interactive license review and prompts for a new password for the `anathema` account. The engine checks the license digest again before downloading the installer and KDK. The default compiler job budget is two.
+
+## Native Linux
+
+The target must already have GPT type **Apple APFS** (`7C3457EF-0000-11AA-AA11-00306543ECAC`, gdisk `AF0A`) and GPT partition name **ANATHEMA**. This is a partition type and name only. It must have **no filesystem**, signatures, mounts, holders or data. The installer checks every byte for zeros before writing. A partition created over old data can fail this check. Linux leaves the GPT unchanged.
+
+The FAT32 ESP must be mounted read-write on the **same disk**, with an existing `EFI` directory. The planner uses `lsblk`, `findmnt`, `sfdisk`, `wipefs` and `udevadm` from util-linux, fdisk and udev. Use the actual mount point and the direct device name of the prepared partition.
+
+```sh
+lsblk -o NAME,MODEL,SIZE,TYPE,PARTTYPE,PARTLABEL,FSTYPE,MOUNTPOINTS
+read -r -p 'Dedicated empty partition device: ' target
+read -r -p 'Mounted ESP directory: ' esp
+sudo python3 -B tools/m27/online/partition.py --target "$target" --esp "$esp"
+```
+
+Record the exact size printed in MiB. Preview and build **as your ordinary user**.
+
+```sh
+read -r -p 'Linux bundle or raw text image: ' image
+read -r -p 'Published SHA-256: ' digest
+python3 -B tools/m27/online/stage.py "$image" "$digest"
+read -r -p 'MiB from the plan: ' size
+python3 -B tools/m27/online/stage.py "$image" "$digest" --size-mib "$size"
+```
+
+Use `--work-dir /path/to/private/storage` for another native filesystem or `--jobs 6` to change the job budget. Copy the output directory printed on success. Run the verification plan first.
+
+```sh
+read -r -p 'Staged output directory: ' stage
+sudo python3 -B tools/m27/online/partition.py --target "$target" --esp "$esp" --stage "$stage"
+```
+
+Only if the device, size, GPT partition UUID and ESP are correct and the target can be erased, enable installation.
+
+```sh
+sudo python3 -B tools/m27/online/partition.py --target "$target" --esp "$esp" --stage "$stage" --install
+```
+
+Type the displayed phrase containing the device and partition UUID. The writer holds an exclusive partition handle, rechecks the target and image, copies the boot files to a temporary directory, writes the partition and verifies a complete readback. It then publishes the boot files with the loader last.
+
+## Windows with WSL2
+
+Use PowerShell 7.3 or newer with the Windows Storage and BitLocker modules. The target must be a healthy, fully decrypted, empty NTFS basic data partition with a drive letter and **volume label ANATHEMA**. The Windows, system and recovery partitions are ineligible. Empty the target’s Recycle Bin. Windows must have one accessible FAT32 system ESP containing Microsoft Boot Manager.
+
+In **elevated PowerShell**, inspect the plan. Replace `T` with the disposable partition’s letter. Record `SizeMiB`.
+
+```powershell
+./tools/m27/online/windows/Install.ps1 -DriveLetter T
+```
+
+In **ordinary PowerShell**, preview and stage in Debian WSL2. Leave WSL available. Use `-Distro` to select a different distribution or `-Jobs` to change the job budget.
+
+```powershell
+$image = Read-Host 'Linux bundle or raw text image'
+$digest = Read-Host 'Published SHA-256'
+./tools/m27/online/windows/Build.ps1 -Image $image -Sha256 $digest
+$size = Read-Host 'SizeMiB from the plan'
+./tools/m27/online/windows/Build.ps1 -Image $image -Sha256 $digest -SizeMiB $size
+```
+
+Back in **elevated PowerShell** under the same Windows account, verify the output path printed by the build.
+
+```powershell
+$stage = Read-Host 'WSL output directory'
+./tools/m27/online/windows/Install.ps1 -DriveLetter T -Stage $stage
+```
+
+Only after verifying the disk, drive letter, partition GUID and available EFI space, enable installation.
+
+```powershell
+./tools/m27/online/windows/Install.ps1 -DriveLetter T -Stage $stage -Install
+```
+
+The erase phrase includes the drive letter and partition GUID. The writer checks the open volume’s single disk extent, locks the volume, verifies the image again and dismounts NTFS. After a full readback it changes only the selected GPT type to APFS and publishes the loader last. Decline any Windows offer to format the result.
+
+## Boot and verification limits
+
+Use **Boot from EFI file** in firmware and choose `\EFI\Anathema\BOOTX64.EFI` on the specified ESP. Neither path requests a restart or changes BCD, NVRAM, the default boot order, the fallback loader or existing OS loaders.
+
+Keep the build private and intact until boot is verified. By default, the Linux or WSL workspace is `~/.local/share/anathema/partition/<source-sha256>/`. The `partition.json` receipt records the image size, volume UUID and SHA-256 hashes for the APFS image and each boot file. These detect changes since staging. Trust only a build you produced yourself.
+
+The [partition workflow](../.github/workflows/partition.yml) uses generated APFS data, a Linux loop disk and a Windows VHDX. The [progress log](../PROGRESS.md) distinguishes those checks from a macOS boot. Physical dual boot and a fresh full 26C62 installation through this path remain unverified.
