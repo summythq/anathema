@@ -565,13 +565,13 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
 }
 
-/// fix65: WindowServer launchd plist gets exactly the five QuartzCore switches as EnvironmentVariables (PlistBuddy).
+/// fix65: WindowServer's launchd plist gets one QuartzCore switch as its EnvironmentVariables. Without it the software
+/// renderer crashes in prepare_layers_roi; the four others it came with only forced full redraws (#314).
 pub fn windowserver_env(t: &mut Tree) -> Result<()> {
     let rel = format!("{LD}/com.apple.WindowServer.plist");
     let (mut v, bin) = t.read_plist(&rel)?;
     dict_remove(&mut v, "EnvironmentVariables");
-    let env = ["CA_DISABLE_DIRTY_REGIONS", "CA_DISABLE_BACKDROP_CACHE", "CA_DISABLE_WINDOW_FLATTENING", "CA_DISABLE_OCCLUSION_CULLING", "CA_ALWAYS_RENDER"];
-    dict_set(&mut v, "EnvironmentVariables", Value::Dict(env.iter().map(|k| (k.to_string(), Value::Str("1".into()))).collect()))?;
+    dict_set(&mut v, "EnvironmentVariables", Value::Dict(vec![("CA_DISABLE_OCCLUSION_CULLING".to_string(), Value::Str("1".into()))]))?;
     t.write_plist(&rel, &v, bin, 0o644)
 }
 
@@ -1250,7 +1250,7 @@ mod tests {
         let (v, bin) = t.read_plist(&format!("{LD}/com.apple.WindowServer.plist")).unwrap();
         assert!(!bin);
         let Some(Value::Dict(e)) = v.get("EnvironmentVariables") else { panic!() };
-        assert_eq!(e.len(), 5);
+        assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
         assert!(v.get("Label").is_some());
     }
 

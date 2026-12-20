@@ -593,15 +593,14 @@ impl Applier {
             say("removed .AppleSetupDone");
         }
 
-        say("== fix65: WindowServer QuartzCore switches");
+        say("== fix65: WindowServer QuartzCore switch");
         let ws = format!("{ld}/com.apple.WindowServer.plist");
         if self.t.is_file(&ws) {
             self.edit(&ws, |d| {
                 pl::remove_key(d, "EnvironmentVariables");
                 let mut env = Dictionary::new();
-                for v in ["CA_DISABLE_DIRTY_REGIONS", "CA_DISABLE_BACKDROP_CACHE", "CA_DISABLE_WINDOW_FLATTENING", "CA_DISABLE_OCCLUSION_CULLING", "CA_ALWAYS_RENDER"] {
-                    env.insert(v.to_string(), Value::String("1".to_string()));
-                }
+                // the software renderer crashes in prepare_layers_roi without it (#314)
+                env.insert("CA_DISABLE_OCCLUSION_CULLING".to_string(), Value::String("1".to_string()));
                 d.insert("EnvironmentVariables".to_string(), Value::Dictionary(env));
                 true
             })?;

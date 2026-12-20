@@ -32,7 +32,7 @@ is our code.
 - On real PCs the display is `IONDRVFramebuffer` over the firmware's GOP framebuffer: one mode, no cursor plane,
   no acceleration.
 - WindowServer composites in software. The pipeline supports that with `useIOP=NO` for CoreDisplay (fix39) and the
-  `CA_*` environment switches on WindowServer (fix65), plus the WindowServer launcher stand-in (fix21/61).
+  `CA_DISABLE_OCCLUSION_CULLING` environment switch on WindowServer (fix65), plus the WindowServer launcher stand-in (fix21/61).
 - `AnathemaAccel` (`../kext/`) only matches QEMU's VGA device, so it does nothing on a real PC.
 - Earlier notes ([`../kc-timing-id.md`](../kc-timing-id.md)) say 27's WindowServer presents only through
   IOPresentment, which wants an `IOAccelerator` and an AGDC service. The OptiPlex reaches the desktop without

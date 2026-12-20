@@ -151,11 +151,11 @@ fn applies_like_apply_sh() {
     assert!(b);
     assert_eq!(keys(&v), ["Label", "Z"]);
 
-    // WindowServer stays XML with the five variables
+    // WindowServer stays XML with its one variable
     let (v, b) = load(&tree.join(format!("{ld}/com.apple.WindowServer.plist")));
     assert!(!b);
     let env = v.as_dictionary().unwrap().get("EnvironmentVariables").unwrap().as_dictionary().unwrap();
-    assert_eq!(env.keys().cloned().collect::<Vec<_>>(), ["CA_DISABLE_DIRTY_REGIONS", "CA_DISABLE_BACKDROP_CACHE", "CA_DISABLE_WINDOW_FLATTENING", "CA_DISABLE_OCCLUSION_CULLING", "CA_ALWAYS_RENDER"]);
+    assert_eq!(env.keys().cloned().collect::<Vec<_>>(), ["CA_DISABLE_OCCLUSION_CULLING"]);
     assert_eq!(keys(&v), ["Label", "EnvironmentVariables"]);
 
     // user record

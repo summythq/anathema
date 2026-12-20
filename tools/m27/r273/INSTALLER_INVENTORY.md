@@ -67,7 +67,7 @@ Notation: **KEEP** = needed for the current desktop; **REMOVE** = diagnostic/pro
 | 1.6 | `/var/db/.AppleSetupDone` moved to `.AppleSetupDone.anathema-off`; `/System/Installation` rmdir'd (so WindowServer lets windows order in pre-login) | fix56 | KEEP (note: contradicts inst.sh `touch`; fix56 wins) |
 | 1.7 | WindowServer launcher re-signed with 27's ~50 entitlements (taken from the host's arm64e WindowServer); `.noent` kept | fix61 (binary `fix273/pay/f61/WindowServer`) | KEEP |
 | 1.8 | `com.apple.WindowServer.plist`: StandardOut/ErrorPath -> `/var/log/ws.err` | fix62 | REMOVE (diag) |
-| 1.9 | `com.apple.WindowServer.plist` EnvironmentVariables: `CA_DISABLE_DIRTY_REGIONS`, `CA_DISABLE_BACKDROP_CACHE`, `CA_DISABLE_WINDOW_FLATTENING`, `CA_DISABLE_OCCLUSION_CULLING`, `CA_ALWAYS_RENDER` = 1 (not bisected which are needed) | fix65 | KEEP |
+| 1.9 | `com.apple.WindowServer.plist` EnvironmentVariables: `CA_DISABLE_OCCLUSION_CULLING` = 1 (bisected in #314: needed, the four others only forced full redraws) | fix65 | KEEP |
 | 1.10 | `com.apple.InstallerProgress.plist` -> `.off` | fix67 | KEEP |
 | 1.11 | logind (Tahoe stand-in) replaced by same binary re-signed with 27's logind entitlements (`com.apple.private.sessionowner.spi`, `sessionagent.spi`); `logind.tahoe-sig` kept | fix74 (`fixes/fix74-logind.ent`) | KEEP |
 | 1.12 | diskarbitrationd (Tahoe) binary-patched: 22-entry 27-ordered MIG routine table built by an injected `dispatch_mach_mig_demux` redirect, re-signed; `.tahoe` kept | fix88 (`fixes/fix88-patch-da.py`, `fix88-demux27.S`; binary `f88/diskarbitrationd.fix88`) | KEEP (the .fix88 binary derives from the Tahoe binary; must be regenerated from user input) |

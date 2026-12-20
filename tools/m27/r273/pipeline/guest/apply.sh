@@ -143,13 +143,12 @@ say "== fix56: no .AppleSetupDone, no /System/Installation (WindowServer lets wi
 /bin/rmdir $MP/System/Installation 2>/dev/null && say "removed System/Installation"
 [ -e $MP/var/db/.AppleSetupDone ] && /bin/rm -f $MP/var/db/.AppleSetupDone && say "removed .AppleSetupDone"
 
-say "== fix65: WindowServer QuartzCore switches (software render path without the ROI pass)"
+# without it the software renderer crashes in prepare_layers_roi; the other switches only forced full redraws (#314)
+say "== fix65: WindowServer QuartzCore switch"
 P=$LD/com.apple.WindowServer.plist
 /usr/libexec/PlistBuddy -c "Delete :EnvironmentVariables" $P 2>/dev/null
 /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" $P
-for v in CA_DISABLE_DIRTY_REGIONS CA_DISABLE_BACKDROP_CACHE CA_DISABLE_WINDOW_FLATTENING CA_DISABLE_OCCLUSION_CULLING CA_ALWAYS_RENDER; do
-	/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:$v string 1" $P
-done
+/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:CA_DISABLE_OCCLUSION_CULLING string 1" $P
 
 say "== fix67: Installer Progress off"
 off $LD/com.apple.InstallerProgress.plist
