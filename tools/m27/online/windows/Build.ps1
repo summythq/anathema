@@ -1,10 +1,9 @@
 # Run as a normal Windows user. With no size, only preview the Apple catalog.
 [CmdletBinding()]
 param(
-    [string]$Image = (Join-Path $PSScriptRoot '..\..\..\..\artifacts\online-134\anathema-online.img'),
-    [ValidatePattern('^[A-Fa-f0-9]{64}$')]
-    [string]$Sha256 = 'e821463b8b33dc94603f4e32059b81ec2b6cde52e36915180510ae4363667af4',
-    [ValidateRange(32768, 2147483647)][int]$SizeMiB,
+    [Parameter(Mandatory)][string]$Image,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$Sha256,
+    [ValidateRange(40960, 524288)][int]$SizeMiB,
     [string]$Distro = 'Debian',
     [ValidateRange(1, 64)][int]$Jobs = 2
 )

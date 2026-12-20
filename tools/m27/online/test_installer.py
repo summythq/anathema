@@ -48,18 +48,25 @@ class GuardTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, error):
                     i.engine("build")
 
-    def test_staging_header_matches_runtime_on_windows(self):
-        source = Path(__file__).resolve().parents[1] / "aot/rt/aot.h"
-        data = source.read_bytes().replace(b"\r\n", b"\n")
-        with tempfile.TemporaryDirectory() as name:
-            tmp = Path(name)
-            header = tmp / "aot.h"
-            header.write_bytes(data + b"changed")
-            with self.assertRaisesRegex(RuntimeError, "8b13168"):
-                stage.prepare_header(tmp, header)
-            header.write_bytes(data.replace(b"\n", b"\r\n"))
-            include = stage.prepare_header(tmp, header)
-            self.assertEqual((include / "aot.h").read_bytes(), data)
+    def test_stage_refuses_old_engine_or_missing_backend(self):
+        with patch.object(i, "check_assets"), patch.object(i, "CORE") as core, patch.object(i, "output") as backends:
+            core.read_bytes.return_value = b"license-sha256 26C5056a"
+            with self.assertRaisesRegex(RuntimeError, "26C62"):
+                stage.check_engine()
+            backends.assert_not_called()
+            core.read_bytes.return_value = b"license-sha256 --installed --aot-glue 26C62"
+            backends.return_value = "c"
+            with self.assertRaisesRegex(RuntimeError, "Cranelift"):
+                stage.check_engine()
+            backends.return_value = "c\ncranelift"
+            stage.check_engine()
+
+    def test_stage_stops_if_terms_change(self):
+        with patch.object(i, "engine", return_value="different") as engine:
+            with self.assertRaisesRegex(RuntimeError, "License changed"):
+                i.build(Path("cache"), Path("out"), i.ROOT_DEFAULT, "terms", "test")
+            self.assertEqual(engine.call_count, 1)
+            self.assertIn("--license-sha256", engine.call_args.args)
 
     def test_build_job_budget(self):
         for options, expected in [({}, "2"), ({"jobs": 6}, "6")]:
@@ -69,6 +76,11 @@ class GuardTests(unittest.TestCase):
                 self.assertEqual(args[0], "build")
                 self.assertEqual(args[args.index("--jobs") + 1], expected)
                 self.assertIn("--password-stdin", args)
+                self.assertNotIn("test", args)
+                self.assertIn("--installed", args)
+                self.assertNotIn("--target", args)
+                self.assertEqual(args[args.index("--aot-glue") + 1], "cranelift")
+                self.assertEqual(args[args.index("--size") + 1], str(i.ROOT_DEFAULT))
 
     def test_only_unused_internal_disks(self):
         self.assertTrue(i.eligible(EMPTY))

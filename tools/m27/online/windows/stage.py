@@ -13,16 +13,14 @@ import installer as online
 from installer import GIB, MIB, require
 
 
-def prepare_header(tmp, header):
-    # PR 134's m27aot points to the CI checkout. Supply only the header matching
-    # the verified 8b13168 runtime, including on Windows checkouts with CRLF.
-    data = header.read_bytes().replace(b"\r\n", b"\n")
-    require(hashlib.sha256(data).hexdigest() == "c24e845d1bc002a5da29804ef11f6baec59eb444d74f60c5eaee3eb446c3e020",
-            "Expected tools/m27/aot/rt/aot.h from 8b13168")
-    include = tmp / "include"
-    include.mkdir()
-    (include / "aot.h").write_bytes(data)
-    return include
+def check_engine():
+    online.check_assets(live=False)
+    # Older bundles accept unknown options. Refuse them before fetching any payload.
+    core = online.CORE.read_bytes()
+    require(all(marker in core for marker in (b"license-sha256", b"--installed", b"--aot-glue", b"26C62")),
+            "Expected a 26C62 engine with license binding and installed-system support")
+    require("cranelift" in online.output(online.ASSETS / "m27aot", "--backends").splitlines(),
+            "The bundle needs m27aot with Cranelift")
 
 
 def extract(image, digest, tmp):
@@ -36,13 +34,7 @@ def extract(image, digest, tmp):
     bundle = tmp / "root/opt/anathema"
     online.CORE = bundle / "anathema-core"
     online.ASSETS = bundle / "assets"
-    online.check_assets(live=False)
-    require(b"license-sha256" in online.CORE.read_bytes(), "Need a license-bound engine")
-    # Exercise the portable compiler's header search before the long extraction.
-    os.environ["CPATH"] = str(prepare_header(tmp, Path(__file__).resolve().parents[2] / "aot/rt/aot.h"))
-    builtin = Path(online.output("clang-19", "-print-resource-dir")) / "include"
-    online.run("clang-19", "-target", "x86_64-apple-macos14.0", "-nostdinc", "-isystem", builtin,
-               "-c", "-x", "c", "-", "-o", tmp / "probe.o", input=b'#include "aot.h"\ncpu_t probe;\n')
+    check_engine()
 
 
 def main():
@@ -54,9 +46,11 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.jobs <= 64:
         parser.error("--jobs must be between 1 and 64")
+    if args.size_mib is not None and not online.ROOT_MIN <= args.size_mib * MIB <= online.ROOT_MAX:
+        parser.error("Select a partition of 40 to 512 GiB")
     require(os.geteuid() != 0, "Run as the normal WSL user")
     os.umask(0o077)
-    work = Path.home() / ".local/share/anathema/windows"
+    work = Path.home() / ".local/share/anathema/partition"
     work.mkdir(parents=True, exist_ok=True)
     require(online.output("stat", "-f", "-c", "%T", work) == "ext2/ext3",
             "WSL needs an ext4 workspace for Unix permissions and links")
@@ -68,7 +62,6 @@ def main():
             print("27.3 catalog and license available. No acceptance, download or target write.")
             return
         size = args.size_mib * MIB
-        require(size >= 32 * GIB, "Select a partition of at least 32 GiB")
         out = work / "out"
         receipt = out / "apfs.sha256"
         receipt.unlink(missing_ok=True)

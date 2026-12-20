@@ -16,7 +16,7 @@ function Expect-Refusal([scriptblock]$Action, [string]$Reason) {
 $disk = @{PartitionStyle='GPT'; BusType='NVMe'; IsOffline=$false; IsReadOnly=$false
           LogicalSectorSize=512; UniqueId='test'; Number=2}
 $p = @{DiskNumber=2; IsBoot=$false; IsSystem=$false; IsReadOnly=$false; IsOffline=$false; IsHidden=$false
-       DriveLetter='T'; Guid=[guid]::NewGuid(); GptType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'; Size=32GB; Offset=1MB}
+       DriveLetter='T'; Guid=[guid]::NewGuid(); GptType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'; Size=40GB; Offset=1MB}
 $v = @{DriveType='Fixed'; DriveLetter='T'; FileSystem='NTFS'; FileSystemLabel='ANATHEMA';
        HealthStatus='Healthy'; Path='\\?\Volume{e45412f5-8616-46bc-923f-26cedde0927b}\'}
 Assert-AnathemaTarget $disk $p $v FullyDecrypted @()
@@ -26,9 +26,11 @@ foreach ($flag in 'IsBoot','IsSystem','IsReadOnly','IsHidden','IsOffline') {
     $bad[$flag] = $true
     Expect-Refusal { Assert-AnathemaTarget $disk $bad $v FullyDecrypted @() } 'dedicated'
 }
-$bad = $p.Clone()
-$bad.Size = 31GB
-Expect-Refusal { Assert-AnathemaTarget $disk $bad $v FullyDecrypted @() } 'dedicated'
+foreach ($size in (40GB - 1MB), (512GB + 1MB), (40GB + 4096)) {
+    $bad = $p.Clone()
+    $bad.Size = $size
+    Expect-Refusal { Assert-AnathemaTarget $disk $bad $v FullyDecrypted @() } 'dedicated'
+}
 $bad = $disk.Clone()
 $bad.BusType = 'USB'
 Expect-Refusal { Assert-AnathemaTarget $bad $p $v FullyDecrypted @() } 'internal GPT'

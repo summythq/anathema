@@ -54,9 +54,9 @@ def output(*cmd):
 
 
 def check_assets(live=True):
-    tools = ("clang-19", "less")
+    tools = ("less",)
     if live:
-        tools += ("nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
+        tools += ("clang-19", "nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
                   "cryptsetup", "wipefs", "lsblk", "udevadm", "curl", "nm-online")
     for tool in tools:
         require(shutil.which(tool), f"Missing {tool}")
@@ -577,7 +577,8 @@ def build(cache, out, size, terms, password, *, jobs=2):
     digest = hashlib.sha256(terms.encode()).hexdigest()
     seen = engine("fetch", "--cache", cache, "--accept-license", "--license-sha256", digest)
     require(seen == terms, "License changed. Installation stopped.")
-    engine("build", "--cache", cache, "--out", out, "--assets", ASSETS,
+    engine("build", "--cache", cache, "--out", out, "--assets", ASSETS, "--installed",
+           "--aot-backend", "cranelift", "--aot-glue", "cranelift",
            "--size", str(size), "--aot", "all", "--jobs", str(jobs), "--password-stdin",
            password=password)
 
