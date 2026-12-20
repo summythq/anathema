@@ -1,0 +1,13 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+current-version: 1
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _xpc_get_type, _xpc_connection_create_mach_service, _xpc_connection_set_event_handler,
+               _xpc_connection_resume, _xpc_connection_send_message, _xpc_dictionary_create_reply, _xpc_release,
+               __xpc_type_connection, __xpc_type_dictionary, _dispatch_main, __dispatch_main_q,
+               __NSConcreteStackBlock, __NSConcreteGlobalBlock, __Block_object_assign, __Block_object_dispose,
+               ___stack_chk_fail, ___stack_chk_guard ]
+...

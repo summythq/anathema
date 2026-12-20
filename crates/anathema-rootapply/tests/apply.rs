@@ -118,6 +118,17 @@ fn applies_like_apply_sh() {
     // renames, removals
     assert!(tree.join(format!("{ld}/com.apple.bluetoothd.plist.off")).exists());
     assert!(!tree.join(format!("{ld}/com.apple.bluetoothd.plist")).exists());
+    // the stub holds bluetoothd's name: an x86_64 program, the name launchd gives it is the one it listens on, not root
+    let stub = fs::read(tree.join("usr/local/sbin/anathema-btstub")).unwrap();
+    assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+    let job = Value::from_file(tree.join(format!("{ld}/com.anathema.btstub.plist"))).unwrap();
+    let job = job.as_dictionary().unwrap();
+    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-btstub"));
+    assert_eq!(job["UserName"].as_string(), Some("nobody"));
+    let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
+    assert_eq!(services, ["com.apple.server.bluetooth.general.xpc"]);
+    let c = [services[0].as_bytes(), b"\0"].concat();
+    assert!(stub.windows(c.len()).any(|w| w == c));
     assert!(!tree.join("private/var/db/.AppleSetupDone").exists());
     assert!(!tree.join("System/Library/dyld/dyld_shared_cache_x86_64.03").exists());
     assert_eq!(fs::read(tree.join("System/Library/dyld/dyld_shared_cache_x86_64")).unwrap(), b"patched");
@@ -219,6 +230,8 @@ fn applies_like_apply_sh() {
     assert!(m.contains_key("/System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file"));
     assert!(!m.contains_key("/System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle"));
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
+    assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
+    assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.btstub.plist"], (0, 0, 0o644));
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);
     let _ = uuid;

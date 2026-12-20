@@ -5,6 +5,7 @@ tools/** text=auto eol=lf
 # binary files the core embeds: never convert
 *.bin -text
 *.aa -text
+tools/m27/r273/pipeline/guest/anathema-btstub -text
 # embedded in anathema-core (`anathema-core licenses`)
 THIRD_PARTY.md text eol=lf
 THIRD_PARTY_CRATES.txt text eol=lf

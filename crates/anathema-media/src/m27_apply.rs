@@ -660,6 +660,20 @@ pub const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 
+/// Holds bluetoothd's service name while bluetoothd is off, so that its clients ask once instead of thousands of times a
+/// second; it answers "nothing here". Source and build: tools/m27/r273/btstub.
+pub const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
+
+pub const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
+
+/// bluetoothd off, [`BTSTUB`] in its place. In /System, so that the name is there before WindowServer first asks.
+pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
+    t.say("== inst.sh: no Bluetooth controller in QEMU");
+    t.off(&format!("{LD}/com.apple.bluetoothd.plist"))?;
+    t.put("usr/local/sbin/anathema-btstub", BTSTUB, 0o755)?;
+    t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+}
+
 /// coreaudiod only stayed up with this HAL plug-in out of the way (it is for Apple's own audio hardware).
 pub const VM_MACAUDIO: &str = "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver";
 
@@ -742,8 +756,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
 
     t.say("== dyld caches");
     install_caches(t, &cfg.payload)?;
-    t.say("== inst.sh: no Bluetooth controller in QEMU");
-    t.off(&ld("com.apple.bluetoothd.plist"))?;
+    bluetooth_off(t)?;
     if let Some(d) = &cfg.donor_dslocal {
         t.say("== fix273b: system users and groups from the donor dslocal");
         let n = copy_missing_dslocal(t, d)?;
@@ -1379,6 +1392,21 @@ mod tests {
         let mut d = crate::apfs_write::DirTree::new(&tmp.0, Some((0, 0)));
         d.load_overrides(&t.meta_json()).unwrap();
         assert_eq!(d.overrides["a"].gid, Some(7));
+    }
+
+    #[test]
+    fn bluetooth_off_leaves_the_stub_behind_the_name() {
+        let tmp = Tmp::new("btstub");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let bt = format!("{LD}/com.apple.bluetoothd.plist");
+        t.put(&bt, b"x", 0o644).unwrap();
+        for _ in 0..2 {
+            bluetooth_off(&mut t).unwrap();
+            assert!(!t.exists(&bt) && t.exists(&format!("{bt}.off")));
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-btstub")).unwrap(), BTSTUB);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-btstub").unwrap(), 0o755);
+            assert_eq!(t.mode_of(&format!("{LD}/com.anathema.btstub.plist")).unwrap(), 0o644);
+        }
     }
 
     #[test]

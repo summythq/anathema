@@ -31,6 +31,10 @@ done
 
 say "== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)"
 off $LD/com.apple.bluetoothd.plist
+# With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good. The stub
+# (../../btstub) holds it and answers "nothing here". In /System, so that the name is there before WindowServer first asks.
+inst $W/anathema-btstub $MP/usr/local/sbin/anathema-btstub 755 0:0
+inst $W/com.anathema.btstub.plist $LD/com.anathema.btstub.plist 644 0:0
 
 say "== fix273b: system users and groups from the helper's dslocal (the host can't read the template's)"
 # Before the login user is made: the admin group only exists after this. The helper's own accounts (uid >= 500) are

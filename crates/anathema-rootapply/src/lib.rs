@@ -17,6 +17,9 @@ const MENUBAR: &[u8] = include_bytes!("../data/MenuBar.plist");
 // apply.sh takes these two from next to itself (see anathema-bootfix.sh for what the job does at boot)
 const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
+// Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
+const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
+const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\nexit 0\n";
 
 // the on-stick disk installer (the app comes with the payload), as tools/m27/r273/usb/fix-usb/pay/apply.sh installs it
@@ -347,6 +350,16 @@ impl Applier {
 
         say("== inst.sh: no Bluetooth controller in QEMU (bluetoothd hangs the session)");
         self.off(&format!("{ld}/com.apple.bluetoothd.plist"))?;
+        // With nobody behind its name, ContextStoreAgent and sharingd look it up thousands of times a second, for good.
+        // In /System, so that the name is there before WindowServer first asks.
+        say("== a stub that answers \"nothing here\" in bluetoothd's place");
+        for (p, b, mode) in [
+            ("/usr/local/sbin/anathema-btstub".to_string(), BTSTUB, 0o755),
+            (format!("{ld}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
+        ] {
+            self.t.write_bytes(&p, b, mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(&p)));
+        }
 
         say("== fix273b: system users and groups from the helper's dslocal");
         if let Some(s) = self.dslocal.clone() {
