@@ -42,6 +42,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-20
 
+- [Linux partition writer](tools/m27/online/partition.py) holds an exclusive handle through readback and publishes the loader last. Tests with temporary files refused nonzero data at the last byte, changed input and corrupt readback. A blank Linux partition may inherit the parent’s GPT type in lsblk, so the planner also compares PTUUID and probes signatures on the partition.
 - [Linux partition planner](tools/m27/online/partition.py) checks one pre-existing APFS-type GPT partition against the kernel and a mounted FAT32 ESP on the same disk. Synthetic layouts covered occupied targets, changed identity, USB, overlapping entries and EFI conflicts. No partition write in this step.
 - [USB-free staging](docs/windows-partition.md) now records checksums for every boot file together with the exact-size APFS image. Windows tests preserved the optional CPU requirements in `xcpu.txt` and rejected its removal or modification.
 - [Partition installer #135](docs/windows-partition.md) uses Linux to generate fixtures because `a6911d96` removed Windows media I/O. Windows PowerShell accepted the current 640 MiB M27 + Preboot image, refused a single volume and a bad digest, and preserved both EFI sentinels in a test directory. No physical install.

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Plan a USB-free Linux installation on one explicitly prepared, empty GPT partition."""
+"""USB-free Linux installation on one explicitly prepared, empty GPT partition. Plans by default."""
 import argparse
+from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from uuid import UUID
 
 import installer as online
@@ -20,6 +24,7 @@ import staged
 APFS = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 SECURE_BOOT = Path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+CHUNK = 4 * MIB
 
 
 @dataclass(frozen=True)
@@ -85,9 +90,13 @@ def validate(disk, table, target, mount, generation):
     children = disk.get("children") or []
     part, entry = checked([p for p in children if "/dev/" + p["name"] == target], APFS)
     efi, esp_entry = checked([p for p in children if p["maj:min"] == mount["maj:min"]], ESP)
+    # lsblk can repeat the parent's PTTYPE and PTUUID on a blank partition.
+    # wipefs checks the device itself for any nested table or filesystem.
+    inherited = part["pttype"] == "gpt" and part.get("ptuuid") == disk["ptuuid"]
     require(entry["name"] == "ANATHEMA" and part["partlabel"] == "ANATHEMA"
             and part["partflags"] in (None, "", "0x0") and part["maj:min"] != efi["maj:min"]
-            and not (part["fstype"] or part["pttype"] or part.get("children") or any(part["mountpoints"])),
+            and (not part["pttype"] or inherited)
+            and not (part["fstype"] or part.get("children") or any(part["mountpoints"])),
             "Expected an unused, unformatted APFS-type partition named ANATHEMA")
     require(online.ROOT_MIN <= part["size"] <= online.ROOT_MAX and not part["size"] % MIB
             and not (entry["start"] * SECTOR) % staged.BLOCK, "Expected an aligned, whole-MiB partition of 40 to 512 GiB")
@@ -136,13 +145,128 @@ def check_esp(esp, files):
         require(shutil.disk_usage(esp).free >= needed, f"EFI needs {needed} free bytes including headroom")
 
 
+def check_open_target(dst, selected):
+    import fcntl
+
+    fd = dst.fileno()
+    info = os.fstat(fd)
+    # BLKGETDISKSEQ and BLKGETSIZE64 on x86-64 Linux, from the open partition itself.
+    seq = int.from_bytes(fcntl.ioctl(fd, 0x80081280, bytes(8)), "little")
+    size = int.from_bytes(fcntl.ioctl(fd, 0x80081272, bytes(8)), "little")
+    require(stat.S_ISBLK(info.st_mode) and device_id(info.st_rdev) == selected.device
+            and seq == selected.generation and size == selected.size
+            and online.sysfs(Path(selected.target).name, "start") == selected.start,
+            "The open partition no longer matches the confirmed target")
+
+
+@contextmanager
+def exclusive(selected):
+    import fcntl
+
+    # O_EXCL rejects mounted or claimed block devices. Keep this handle through readback.
+    fd = os.open(selected.target, os.O_RDWR | os.O_NOFOLLOW | os.O_EXCL)
+    with os.fdopen(fd, "r+b", buffering=0) as dst:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check_open_target(dst, selected)
+        yield dst
+
+
+def require_blank(dst, size):
+    dst.seek(0)
+    zero = bytes(CHUNK)
+    for offset in range(0, size, CHUNK):
+        n = min(CHUNK, size - offset)
+        require(dst.read(n) == zero[:n], "Target is not completely zero-filled or could not be read")
+    dst.seek(0)
+
+
+def write_verified(src, dst, size, digest):
+    import fcntl
+
+    src.seek(0)
+    dst.seek(0)
+    for offset in range(0, size, CHUNK):
+        n = min(CHUNK, size - offset)
+        data = src.read(n)
+        require(len(data) == n, "Short APFS image")
+        require(dst.write(data) == n, "Short partition write")
+    os.fsync(dst.fileno())
+    fcntl.ioctl(dst.fileno(), 0x1261)  # BLKFLSBUF: discard cached blocks before readback
+    dst.seek(0)
+    check = hashlib.sha256()
+    for offset in range(0, size, CHUNK):
+        n = min(CHUNK, size - offset)
+        data = dst.read(n)
+        require(len(data) == n, "Short partition read")
+        check.update(data)
+    require(check.hexdigest() == digest, "Partition readback failed")
+
+
+def copy_boot_files(files, hashes, tmp):
+    for name, src in files.items():
+        dst = tmp / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with staged.regular(src).open("rb") as source, dst.open("xb") as dest:
+            shutil.copyfileobj(source, dest)
+            dest.flush()
+            os.fsync(dest.fileno())
+        require(staged.sha256(dst) == hashes[name], f"Boot file verification failed for {name}")
+
+
+def publish(tmp, esp, fd):
+    # rename() can silently replace an empty directory created while the image was being written.
+    libc = ctypes.CDLL(None, use_errno=True)
+    for name in ("anathema", "EFI/Anathema"):
+        if libc.renameat2(-100, os.fsencode(tmp / name), fd, os.fsencode(name), 1):  # RENAME_NOREPLACE
+            raise OSError(ctypes.get_errno(), f"Could not publish {name} on {esp}")
+        if libc.syncfs(fd):
+            raise OSError(ctypes.get_errno(), "Could not sync the ESP")
+
+
+def install(selected, src, receipt, files):
+    print("This erases the selected partition and adds Anathema files to the existing ESP.")
+    print("Use a disposable test PC with backups. Anathema relaxes macOS security checks.")
+    phrase = f"ERASE {selected.target} {selected.guid}"
+    require(input(f"Type {phrase} to install > ") == phrase, "Cancelled")
+    require(plan(selected.target, selected.esp) == selected, "Target or ESP changed after confirmation")
+    with exclusive(selected) as dst:
+        print("Checking every target byte and rechecking the staged image...")
+        require_blank(dst, selected.size)
+        src.seek(0)
+        require(hashlib.file_digest(src, "sha256").hexdigest() == receipt["sha256"],
+                "Staged APFS image changed")
+        fd = os.open(selected.esp, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # Keep all EFI operations on the same mount, even if the path is detached.
+            require(device_id(os.fstat(fd).st_dev) == selected.esp_device, "ESP changed")
+            esp = Path(f"/proc/self/fd/{fd}")
+            check_esp(esp, files)
+            with tempfile.TemporaryDirectory(prefix="ana-", dir=esp) as directory:
+                tmp = Path(directory)
+                copy_boot_files(files, receipt["boot"], tmp)
+                require(plan(selected.target, selected.esp) == selected, "Target or ESP changed before writing")
+                check_open_target(dst, selected)
+                print("Writing and verifying the selected partition. Do not interrupt.")
+                write_verified(src, dst, selected.size, receipt["sha256"])
+                check_open_target(dst, selected)
+                check_esp(esp, {})
+                publish(tmp, esp, fd)
+        finally:
+            os.close(fd)
+    print(r"Verified. Use Boot from EFI file and select \EFI\Anathema\BOOTX64.EFI.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="explicit partition device")
     parser.add_argument("--esp", type=Path, required=True, help="existing EFI mount on that disk")
     parser.add_argument("--stage", type=Path, help="output directory printed by stage.py")
+    parser.add_argument("--install", action="store_true", help="enable writing after typed confirmation")
     args = parser.parse_args()
+    if args.install and not args.stage:
+        parser.error("--install requires --stage")
     require(sys.platform == "linux" and os.geteuid() == 0, "Run the partition planner as root on Linux")
+    os.umask(0o077)
     selected = plan(args.target, args.esp)
     print(f"Target {selected.target}  {selected.guid}  {selected.size // MIB} MiB  disk {selected.serial}")
     print(f"Existing ESP {selected.esp}  {selected.esp_guid}")
@@ -151,13 +275,16 @@ def main():
         print(f"Plan only. Stage as a normal user with --size-mib {selected.size // MIB}.")
         return
     with staged.regular(args.stage / "apfs.img").open("rb") as src:
-        _, files = staged.verify(args.stage, src, selected.size)
+        receipt, files = staged.verify(args.stage, src, selected.size)
         check_esp(selected.esp, files)
-        print("Verified. Plan only. No changes made.")
+        if args.install:
+            install(selected, src, receipt, files)
+        else:
+            print("Verified staging files. Plan only. No changes made.")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, EOFError, subprocess.CalledProcessError) as error:
         sys.exit(f"Stopped. {error}")

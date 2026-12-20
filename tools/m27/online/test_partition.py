@@ -1,8 +1,12 @@
 """Partition-only tests. Set ANATHEMA_TEST_FIXTURE to partition_fixture.py's output."""
+from contextlib import nullcontext
+from dataclasses import replace
+import hashlib
 import io
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -49,6 +53,8 @@ class PlanTests(unittest.TestCase):
 
     def test_one_target_next_to_a_mounted_os(self):
         selected = self.select()
+        with patch.dict(self.disk["children"][2], pttype="gpt", ptuuid=self.disk["ptuuid"]):
+            self.assertEqual(self.select(), selected)
         self.assertEqual(selected.size, online.ROOT_MIN)
         self.assertEqual(selected.guid, self.table["parts"][2]["uuid"])
         self.assertEqual(selected.esp_guid, self.table["parts"][0]["uuid"])
@@ -95,6 +101,121 @@ class PlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Existing"):
                     p.check_esp(esp, {})
                 path.unlink()
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux file and mount operations")
+class WriteTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.esp = root / "esp"
+        for path in ("EFI/BOOT/BOOTX64.EFI", "EFI/Microsoft/Boot/bootmgfw.efi", "EFI/debian/grubx64.efi"):
+            file = self.esp / path
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"keep")
+        self.data = b"test" * (p.CHUNK // 4 + 1024)
+        self.src = io.BytesIO(self.data)
+        self.dst = (root / "target").open("w+b", buffering=0)
+        self.addCleanup(self.dst.close)
+        self.dst.truncate(len(self.data))
+        self.files = {"anathema/xkernel": root / "kernel", staged.LOADER: root / "loader"}
+        for name, file in self.files.items():
+            file.write_text(name)
+        self.receipt = {"sha256": hashlib.sha256(self.data).hexdigest(),
+                        "boot": {name: staged.sha256(file) for name, file in self.files.items()}}
+        self.selected = p.Plan("sda", "test", str(uuid4()), 2, "/dev/sda4", "8:4", str(uuid4()),
+                               2048, len(self.data), self.esp, p.device_id(self.esp.stat().st_dev), str(uuid4()), 1)
+        self.phrase = f"ERASE /dev/sda4 {self.selected.guid}"
+        # Exercise the real copy, readback and publish using private regular files only.
+        self.prompt = self.enterContext(patch("builtins.input", return_value=self.phrase))
+        self.discover = self.enterContext(patch.object(p, "plan", return_value=self.selected))
+        self.opened = self.enterContext(patch.object(p, "exclusive", return_value=nullcontext(self.dst)))
+        self.enterContext(patch.object(p, "check_open_target"))
+        self.flush = self.enterContext(patch("fcntl.ioctl"))
+        self.enterContext(patch("builtins.print"))
+
+    def run_install(self):
+        p.install(self.selected, self.src, self.receipt, self.files)
+
+    def assert_preserved(self):
+        for path in ("EFI/BOOT/BOOTX64.EFI", "EFI/Microsoft/Boot/bootmgfw.efi", "EFI/debian/grubx64.efi"):
+            self.assertEqual((self.esp / path).read_bytes(), b"keep")
+        self.assertFalse(list(self.esp.glob("ana-*")))
+
+    def assert_untouched(self):
+        self.dst.seek(0)
+        self.assertEqual(self.dst.read(), bytes(len(self.data)))
+        self.assertFalse((self.esp / "anathema").exists())
+        self.assertFalse((self.esp / staged.LOADER).exists())
+        self.assert_preserved()
+
+    def test_write_and_verify_exact_bytes_and_efi(self):
+        self.run_install()
+        self.flush.assert_called_once_with(self.dst.fileno(), 0x1261)
+        self.dst.seek(0)
+        self.assertEqual(self.dst.read(), self.data)
+        for name in self.files:
+            self.assertEqual((self.esp / name).read_text(), name)
+        self.assert_preserved()
+
+    def test_cancellation_never_opens_target(self):
+        self.prompt.return_value = self.phrase.upper() + " "
+        with self.assertRaisesRegex(RuntimeError, "Cancelled"):
+            self.run_install()
+        self.opened.assert_not_called()
+        self.assert_untouched()
+
+    def test_changed_generation_during_efi_copy(self):
+        self.discover.side_effect = [self.selected, replace(self.selected, generation=3)]
+        with self.assertRaisesRegex(RuntimeError, "changed before writing"):
+            self.run_install()
+        self.assert_untouched()
+
+    def test_data_at_last_byte_refuses_before_copy(self):
+        self.dst.seek(-1, 2)
+        self.dst.write(b"!")
+        with self.assertRaisesRegex(RuntimeError, "zero-filled"):
+            self.run_install()
+        self.dst.seek(0)
+        self.assertEqual(self.dst.read(), bytes(len(self.data) - 1) + b"!")
+        self.assert_preserved()
+
+    def test_changed_image_or_boot_file(self):
+        self.src = io.BytesIO(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "image changed"):
+            self.run_install()
+        self.assert_untouched()
+        self.src = io.BytesIO(self.data)
+        self.files[staged.LOADER].write_text("replaced")
+        with self.assertRaisesRegex(RuntimeError, "Boot file verification"):
+            self.run_install()
+        self.assert_untouched()
+
+    def test_bad_readback_never_publishes_efi(self):
+        def corrupt(*args):
+            self.dst.seek(11)
+            self.dst.write(b"!")
+        self.flush.side_effect = corrupt
+        with self.assertRaisesRegex(RuntimeError, "readback failed"):
+            self.run_install()
+        self.assertFalse((self.esp / "anathema").exists())
+        self.assertFalse((self.esp / staged.LOADER).exists())
+        self.assert_preserved()
+
+    def test_publish_refuses_even_an_empty_existing_directory(self):
+        (self.esp / "anathema").mkdir()
+        with tempfile.TemporaryDirectory(dir=self.esp) as name:
+            tmp = Path(name)
+            p.copy_boot_files(self.files, self.receipt["boot"], tmp)
+            fd = os.open(self.esp, os.O_DIRECTORY)
+            try:
+                with self.assertRaises(FileExistsError):
+                    p.publish(tmp, self.esp, fd)
+            finally:
+                os.close(fd)
+        self.assertFalse(list((self.esp / "anathema").iterdir()))
+        self.assertFalse((self.esp / staged.LOADER).exists())
 
 
 @unittest.skipUnless(os.environ.get("ANATHEMA_TEST_FIXTURE"), "needs a generated APFS fixture")
