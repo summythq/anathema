@@ -66,6 +66,19 @@ def validate(disk, table, target, mount, generation):
             "Expected a fixed, writable internal GPT SATA or NVMe disk with 512-byte sectors")
     require(mount["fstype"] == "vfat" and mount["fsroot"] == "/" and "rw" in mount["options"].split(","),
             "The ESP must be a writable FAT32 mount")
+    require(guid(table["id"]) == guid(disk["ptuuid"]), "GPT disk identity mismatch")
+    children = disk.get("children") or []
+    # A running OS may still have the old partition bounds after an on-disk edit.
+    # Even if our target agrees, a mounted neighbor could still extend into it.
+    entries = {online.partition(name, p["num"]): p for p in table["parts"]}
+    require(len(entries) == len(table["parts"]) == len(children)
+            and set(entries) == {p["name"] for p in children}, "Kernel and GPT partition lists disagree")
+    for part in children:
+        entry = entries[part["name"]]
+        require(part["type"] == "part" and
+                (entry["type"], entry["uuid"], entry["start"], entry["size"] * SECTOR) ==
+                ((part["parttype"] or "").upper(), guid(part["partuuid"]), part["start"], part["size"]),
+                "GPT type, identity or extent mismatch")
     cursor = table["first"]
     seen = set()
     for entry in table["parts"]:
@@ -79,21 +92,16 @@ def validate(disk, table, target, mount, generation):
     def checked(matches, kind):
         require(len(matches) == 1, "Target and ESP must be distinct partitions on this disk")
         part = matches[0]
-        entries = [p for p in table["parts"] if online.partition(name, p["num"]) == part["name"]]
-        require(len(entries) == 1 and part["type"] == "part" and not part["ro"], "Invalid partition")
-        entry = entries[0]
-        require((entry["type"], entry["uuid"], entry["start"], entry["size"] * SECTOR) ==
-                (kind, guid(part["partuuid"]), part["start"], part["size"])
-                and (part["parttype"] or "").upper() == kind, "GPT type, identity or extent mismatch")
+        entry = entries[part["name"]]
+        require(entry["type"] == kind and not part["ro"], "Wrong partition type or read-only device")
         return part, entry
 
-    children = disk.get("children") or []
     part, entry = checked([p for p in children if "/dev/" + p["name"] == target], APFS)
     efi, esp_entry = checked([p for p in children if p["maj:min"] == mount["maj:min"]], ESP)
     # lsblk can repeat the parent's PTTYPE and PTUUID on a blank partition.
     # wipefs checks the device itself for any nested table or filesystem.
     inherited = part["pttype"] == "gpt" and part.get("ptuuid") == disk["ptuuid"]
-    require(entry["name"] == "ANATHEMA" and part["partlabel"] == "ANATHEMA"
+    require(entry["name"] == "ANATHEMA" and part["partlabel"] == "ANATHEMA" and not entry.get("attrs")
             and part["partflags"] in (None, "", "0x0") and part["maj:min"] != efi["maj:min"]
             and (not part["pttype"] or inherited)
             and not (part["fstype"] or part.get("children") or any(part["mountpoints"])),

@@ -25,7 +25,7 @@ class PlanTests(unittest.TestCase):
         self.disk = {"type": "disk", "tran": "nvme", "size": 80 << 30, "serial": "test-123",
                      "name": "nvme0n1", "pttype": "gpt", "ptuuid": str(uuid4()), "fstype": None,
                      "log-sec": 512, "rm": False, "ro": False, "hotplug": False, "children": []}
-        self.table = {"first": 34, "last": self.disk["size"] // 512 - 34, "parts": []}
+        self.table = {"id": self.disk["ptuuid"].upper(), "first": 34, "last": self.disk["size"] // 512 - 34, "parts": []}
         for number, start, mib, kind in [(1, 1, 256, p.ESP), (2, 257, 4096, str(uuid4()).upper()),
                                          (3, 4353, 40960, p.APFS)]:
             name = "ANATHEMA" if number == 3 else "keep"
@@ -63,6 +63,15 @@ class PlanTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.select()
 
+    def test_refuse_stale_neighbor_or_disk(self):
+        neighbor = self.disk["children"][1]
+        with patch.dict(neighbor, size=neighbor["size"] + p.MIB), self.assertRaisesRegex(RuntimeError, "extent"):
+            self.select()
+        with patch.dict(self.table, id=str(uuid4())), self.assertRaisesRegex(RuntimeError, "disk identity"):
+            self.select()
+        with patch.dict(self.disk, children=self.disk["children"][::2]), self.assertRaisesRegex(RuntimeError, "lists"):
+            self.select()
+
     def test_refuse_unsafe_or_stale_identity(self):
         for obj, changed in [
             (self.disk, {"tran": "usb", "type": "loop", "pttype": "dos", "rm": True, "ro": True,
@@ -73,7 +82,7 @@ class PlanTests(unittest.TestCase):
             (self.disk["children"][0], {"fsver": "FAT16", "fstype": "ext4", "ro": True,
                                         "parttype": p.APFS, "mountpoints": ["/mnt"]}),
             (self.mount, {"maj:min": "8:1", "fsroot": "/EFI", "options": "ro", "fstype": "ext4"}),
-            (self.table["parts"][2], {"start": 2048, "type": p.ESP, "name": "recovery",
+            (self.table["parts"][2], {"start": 2048, "type": p.ESP, "name": "recovery", "attrs": "RequiredPartition",
                                        "size": 123, "uuid": self.table["parts"][1]["uuid"]}),
         ]:
             for key, value in changed.items():

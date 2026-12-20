@@ -372,8 +372,10 @@ def gpt(path):
     parts = []
     for p in t.get("partitions", []):
         parts.append({"num": int(re.search(r"(\d+)$", p["node"]).group(1)), "start": p["start"], "size": p["size"],
-                      "type": p["type"].upper(), "uuid": p.get("uuid", "").upper(), "name": p.get("name", "")})
-    return {"first": t["firstlba"], "last": t["lastlba"], "parts": sorted(parts, key=lambda p: p["start"])}
+                      "type": p["type"].upper(), "uuid": p.get("uuid", "").upper(), "name": p.get("name", ""),
+                      "attrs": p.get("attrs", "")})
+    return {"id": t.get("id"), "first": t["firstlba"], "last": t["lastlba"],
+            "parts": sorted(parts, key=lambda p: p["start"])}
 
 
 def free_regions(t):
