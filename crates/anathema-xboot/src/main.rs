@@ -32,6 +32,7 @@ mod uefi_app {
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
+    use anathema_xboot::twin;
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
         fake_kc, parse_kernel, parse_xkc_header, patch_prelink_text_segment, rd32, rd64, sandbox_tables_va, KBASE,
@@ -549,6 +550,156 @@ mod uefi_app {
         get_location: unsafe extern "efiapi" fn(*mut PciIoLocation, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
     }
 
+    // the pci controller a device hangs on: the nearest handle on its path with pci io
+    fn pci_address(dp: &uefi::proto::device_path::DevicePath) -> Option<(u8, u8, u8)> {
+        let mut path = dp;
+        let ch = boot::locate_device_path::<PciIoLocation>(&mut path).ok()?;
+        let mut pio = protocol::<PciIoLocation>(ch)?;
+        let (mut seg, mut bus, mut dev, mut func) = (0usize, 0usize, 0usize, 0usize);
+        let me: *mut PciIoLocation = &mut *pio;
+        let st = unsafe { ((*me).get_location)(me, &mut seg, &mut bus, &mut dev, &mut func) };
+        st.is_success().then_some((bus as u8, dev as u8, func as u8))
+    }
+
+    // a look at a protocol the firmware's own drivers keep using
+    fn protocol<P: uefi::proto::ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<boot::ScopedProtocol<P>> {
+        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
+    }
+
+    // a device path's nodes as bytes, without the end node
+    fn path_bytes(handle: uefi::Handle) -> Vec<u8> {
+        let Some(dp) = protocol::<uefi::proto::device_path::DevicePath>(handle) else { return Vec::new() };
+        dp.node_iter()
+            .flat_map(|n| unsafe { core::slice::from_raw_parts(n as *const _ as *const u8, n.length() as usize) }.to_vec())
+            .collect()
+    }
+
+    struct Partition(boot::ScopedProtocol<uefi::proto::media::block::BlockIO>);
+
+    impl twin::Blocks for Partition {
+        fn block_size(&self) -> u32 {
+            self.0.media().block_size()
+        }
+        fn last_block(&self) -> u64 {
+            self.0.media().last_block()
+        }
+        fn read(&mut self, len: usize) -> Result<Vec<u8>, String> {
+            let (id, align) = (self.0.media().media_id(), self.0.media().io_align().max(1) as usize);
+            let mut buf = uefi::mem::AlignedBuffer::from_size_align(len, align).map_err(|_| String::from("buffer"))?;
+            let data = unsafe { core::slice::from_raw_parts_mut(buf.ptr_mut().cast::<u8>(), len) };
+            data.fill(0);
+            self.0.read_blocks(id, 0, data).map_err(|e| alloc::format!("{}", e.status()))?;
+            Ok(data.to_vec())
+        }
+    }
+
+    // the drive's own name: asked only when there is something to show, not on a normal start
+    fn drive_model(drive: uefi::Handle) -> Option<String> {
+        use uefi::proto::media::disk_info::{DiskInfo, DiskInfoInterface};
+        use uefi::proto::nvme::{pass_thru::NvmePassThru, NvmeQueueType, NvmeRequestBuilder};
+        if let Some(dp) = protocol::<uefi::proto::device_path::DevicePath>(drive) {
+            let mut path: &uefi::proto::device_path::DevicePath = &dp;
+            if let Some(nvme) = boot::locate_device_path::<NvmePassThru>(&mut path).ok().and_then(protocol::<NvmePassThru>) {
+                // admin command 6, Identify, of the controller
+                let request = NvmeRequestBuilder::new(nvme.io_align(), 6, NvmeQueueType::ADMIN)
+                    .with_timeout(core::time::Duration::from_secs(2))
+                    .with_cdw10(1)
+                    .with_transfer_buffer(4096)
+                    .ok()?
+                    .build();
+                let answer = nvme.controller().execute_command(request).ok()?;
+                return twin::nvme_model(answer.transfer_buffer()?);
+            }
+        }
+        let info = protocol::<DiskInfo>(drive)?;
+        let mut buf = [0u8; 512];
+        if matches!(info.interface(), DiskInfoInterface::AHCI | DiskInfoInterface::IDE) {
+            info.identify(&mut buf).ok()?;
+            twin::ata_model(&buf)
+        } else {
+            info.inquiry(&mut buf[..96]).ok()?;
+            twin::scsi_model(&buf)
+        }
+    }
+
+    // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any.
+    fn check_copies(fs: &mut FileSystem) -> String {
+        use uefi::proto::device_path::DevicePath;
+        use uefi::proto::media::block::BlockIO;
+        let mut note = String::new();
+        let mut parts: Vec<(uefi::Handle, Vec<u8>)> = Vec::new();
+        let mut found = Vec::new();
+        for h in boot::find_handles::<BlockIO>().unwrap_or_default() {
+            let Some(io) = protocol::<BlockIO>(h) else { continue };
+            if !io.media().is_media_present() {
+                continue;
+            }
+            let path = path_bytes(h);
+            let (drive, number) = twin::drive_path(&path);
+            let name = alloc::format!("{}, partition {}", twin::port(drive, None), number.unwrap_or(0));
+            found.push(twin::identify(&name, &mut Partition(io), &mut note));
+            parts.push((h, path));
+        }
+        let containers = found.iter().flatten().count();
+        let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers", parts.len(), containers);
+        let groups = twin::copies(&found);
+        if groups.is_empty() {
+            return note;
+        }
+        let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())
+            .and_then(|i| i.device())
+            .map(path_bytes)
+            .unwrap_or_default();
+        let own = twin::drive_path(&own).0;
+        let places: Vec<Vec<twin::Place>> = groups
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|&i| {
+                        let (path, partition) = twin::drive_path(&parts[i].1);
+                        let drive = parts.iter().find(|p| p.1 == path).map_or(parts[i].0, |p| p.0);
+                        let pci = protocol::<DevicePath>(drive).and_then(|dp| pci_address(&dp));
+                        let bytes = protocol::<BlockIO>(drive)
+                            .map_or(0, |io| (io.media().last_block() + 1) * io.media().block_size() as u64);
+                        let started_from = !own.is_empty() && path == own;
+                        twin::Place { model: drive_model(drive), bytes, port: twin::port(path, pci), partition, started_from }
+                    })
+                    .collect()
+            })
+            .collect();
+        for p in places.iter().flatten() {
+            let _ = writeln!(note, "copies: {}{}", p.line(), if p.started_from { " (started from here)" } else { "" });
+        }
+        // the test boot's arguments count too; take_try has not used them up yet, so a stop here costs no test
+        let args = fs.read(cstr16!("\\anathema\\xargs-try.txt")).or_else(|_| fs.read(cstr16!("\\anathema\\xargs.txt")));
+        if args.is_ok_and(|a| twin::allowed(&String::from_utf8_lossy(&a))) {
+            let _ = writeln!(note, "copies: going on, {} is set", twin::OPTION);
+            return note;
+        }
+        let mut blog = fs.read(cstr16!("\\anathema\\boot.log")).unwrap_or_default();
+        blog.extend_from_slice(note.as_bytes());
+        blog.extend_from_slice(b"copies: stopped before macOS\n");
+        let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
+        let text = twin::screen(&places);
+        let _ = uefi::system::with_stdout(|o| o.clear());
+        print!("\n{}", text);
+        com1(&text);
+        // keys pressed before this screen do not count
+        let _ = uefi::system::with_stdin(|i| i.reset(false));
+        loop {
+            use uefi::proto::console::text::Key;
+            if let Ok(Some(Key::Printable(c))) = uefi::system::with_stdin(|i| i.read_key()) {
+                if matches!(char::from(c), 'c' | 'C') {
+                    break;
+                }
+            }
+            boot::stall(core::time::Duration::from_millis(50));
+        }
+        let _ = writeln!(note, "copies: going on, C was pressed");
+        note
+    }
+
     // config space dword through ports 0xcf8/0xcfc, for machines without an MCFG (QEMU's pc machine)
     unsafe fn cf8_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
         let addr = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xfc);
@@ -651,17 +802,7 @@ mod uefi_app {
                 unsafe { core::slice::from_raw_parts(p, len) }.to_vec()
             }).collect();
             let Some((ports, _)) = hwdump::usb_ports_from_device_path(&raw) else { continue };
-            // the pci controller: the nearest handle on the path with pci io
-            let mut path: &DevicePath = &dp;
-            let controller = boot::locate_device_path::<PciIoLocation>(&mut path).ok().and_then(|ch| {
-                let params = boot::OpenProtocolParams { handle: ch, agent: boot::image_handle(), controller: None };
-                let mut pio = unsafe { boot::open_protocol::<PciIoLocation>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()?;
-                let (mut seg, mut bus, mut dev, mut func) = (0usize, 0usize, 0usize, 0usize);
-                let me: *mut PciIoLocation = &mut *pio;
-                let st = unsafe { ((*me).get_location)(me, &mut seg, &mut bus, &mut dev, &mut func) };
-                st.is_success().then_some((bus as u8, dev as u8, func as u8))
-            });
-            let Some(controller) = controller else { continue };
+            let Some(controller) = pci_address(&dp) else { continue };
             let (Ok(dd), Ok(id)) = (io.device_descriptor(), io.interface_descriptor()) else { continue };
             let iface = UsbInterface {
                 number: id.interface_number,
@@ -1646,6 +1787,11 @@ mod uefi_app {
             com1("\n");
             checkpoint!("{}", line);
         }
+        // after the power-off above (a shutdown must not end on the question), before the one-time test files are used
+        checkpoint!("looking for copies of the drive");
+        let copies_t0 = unsafe { core::arch::x86_64::_rdtsc() };
+        let mut copies_note = check_copies(&mut fs);
+        let copies_ticks = unsafe { core::arch::x86_64::_rdtsc() } - copies_t0;
         if let Ok(d) = fs.read(cstr16!("\\anathema\\xcpu.txt")) {
             let needed = String::from_utf8_lossy(&d);
             let ecx = core::arch::x86_64::__cpuid(1).ecx;
@@ -1760,6 +1906,9 @@ mod uefi_app {
         let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
         boot::stall(core::time::Duration::from_micros(100_000));
         let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
+        let _ = writeln!(copies_note, "copies: checked in {} us", copies_ticks.saturating_mul(100_000) / (t_tsc1 - t_tsc0).max(1));
+        print!("{}", copies_note);
+        com1(&copies_note);
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
             let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
             println!("tsc: about {} MHz, ratio {}", (t_tsc1 - t_tsc0) / 100_000, r);
@@ -2563,6 +2712,7 @@ mod uefi_app {
             }
             Err(_) => {}
         }
+        hw.push_str(&copies_note);
         hw.push_str(&acpi_note);
         hw.push_str(&fwcfg_note);
         hw.push('\n');

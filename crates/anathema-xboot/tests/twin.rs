@@ -1,0 +1,211 @@
+// the check for exact copies of a drive, on image files made by our own APFS writer
+use anathema_media::apfs_tree_write::{self as apfs, Ino, Kind, Opts, Tree};
+use anathema_xboot::twin::{allowed, ata_model, copies, drive_path, identify, nvme_model, port, screen, scsi_model, Blocks, Container, Place};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+struct Image {
+    file: File,
+    start: u64,
+    size: u64,
+    block: u32,
+    fails: bool,
+    reads: usize,
+}
+
+impl Blocks for Image {
+    fn block_size(&self) -> u32 {
+        self.block
+    }
+    fn last_block(&self) -> u64 {
+        self.size / self.block.max(1) as u64 - 1
+    }
+    fn read(&mut self, len: usize) -> Result<Vec<u8>, String> {
+        assert_eq!(len % self.block as usize, 0, "firmware only reads whole blocks");
+        self.reads += 1;
+        if self.fails {
+            return Err("DEVICE_ERROR".into());
+        }
+        let mut b = vec![0; len];
+        self.file.seek(SeekFrom::Start(self.start)).and_then(|_| self.file.read_exact(&mut b)).map_err(|e| e.to_string())?;
+        Ok(b)
+    }
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("anathema-twin-{}-{name}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+    /// A drive with one APFS partition at 1 MiB, with fresh identifiers as an install makes them.
+    fn install(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        let vol_uuid = apfs::random_uuid(name.as_bytes());
+        let o = Opts { size: Some(64 << 20), vol_uuid, nx_uuid: apfs::random_uuid(&vol_uuid), volname: "M27".into(), case_sensitive: false, role: 0, preboot: None, gpt: true, time: None };
+        let mut tree = Tree::default();
+        tree.inodes.push(Ino::new(Kind::Dir));
+        apfs::write(&tree, &path, &o).unwrap();
+        path
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn part(path: &Path, start: u64, block: u32) -> Image {
+    let file = File::open(path).unwrap();
+    let size = file.metadata().unwrap().len() - start;
+    Image { file, start, size, block, fails: false, reads: 0 }
+}
+
+fn check(parts: &mut [Image]) -> (Vec<Vec<usize>>, String) {
+    let mut log = String::new();
+    let found: Vec<Option<Container>> = parts.iter_mut().enumerate().map(|(i, p)| identify(&format!("drive {i}"), p, &mut log)).collect();
+    (copies(&found), log)
+}
+
+const APFS: u64 = 1 << 20;
+
+#[test]
+fn one_drive_and_two_installs_start() {
+    let d = Dir::new("different");
+    let (a, b) = (d.install("a.img"), d.install("b.img"));
+    // the whole drive is looked at too: its first block is the partition table
+    let (groups, log) = check(&mut [part(&a, 0, 512), part(&a, APFS, 512)]);
+    assert!(groups.is_empty() && log.is_empty(), "{groups:?} {log}");
+    let (groups, _) = check(&mut [part(&a, APFS, 512), part(&b, APFS, 512)]);
+    assert!(groups.is_empty());
+}
+
+#[test]
+fn exact_copies_are_found_in_any_order_and_with_any_block_size() {
+    let d = Dir::new("copy");
+    let (a, b, c) = (d.install("a.img"), d.install("b.img"), d.0.join("c.img"));
+    fs::copy(&a, &c).unwrap();
+    for block in [512, 520, 2048, 4096, 65536] {
+        let (groups, log) = check(&mut [part(&b, APFS, 512), part(&c, APFS, block), part(&a, APFS, 512)]);
+        assert_eq!(groups, [[1, 2]], "blocks of {block}");
+        assert!(log.is_empty());
+        let (groups, _) = check(&mut [part(&a, APFS, 512), part(&b, APFS, 512), part(&c, APFS, block)]);
+        assert_eq!(groups, [[0, 2]]);
+    }
+    // the copy was used since: its checkpoint number moved on, it is still the same container
+    let mut f = fs::OpenOptions::new().write(true).open(&c).unwrap();
+    f.seek(SeekFrom::Start(APFS + 16)).unwrap();
+    f.write_all(&77u64.to_le_bytes()).unwrap();
+    assert_eq!(check(&mut [part(&a, APFS, 512), part(&c, APFS, 512)]).0, [[0, 1]]);
+}
+
+#[test]
+fn the_two_drives_of_a_fusion_drive_are_no_copies() {
+    let d = Dir::new("fusion");
+    let (ssd, hdd, clone) = (d.install("ssd.img"), d.0.join("hdd.img"), d.0.join("clone.img"));
+    // one container on two drives: the superblocks differ in the highest bit of nx_fusion_uuid (offset 1280)
+    let fusion = |path: &Path, first: u8| {
+        let mut f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.seek(SeekFrom::Start(APFS + 1280)).unwrap();
+        f.write_all(&[&[first][..], &[0x22; 15]].concat()).unwrap();
+    };
+    fs::copy(&ssd, &hdd).unwrap();
+    fusion(&ssd, 0x91);
+    fusion(&hdd, 0x11);
+    assert!(check(&mut [part(&ssd, APFS, 512), part(&hdd, APFS, 512)]).0.is_empty());
+    fs::copy(&hdd, &clone).unwrap();
+    assert_eq!(check(&mut [part(&ssd, APFS, 512), part(&hdd, APFS, 512), part(&clone, APFS, 512)]).0, [[1, 2]]);
+}
+
+#[test]
+fn a_drive_that_cannot_be_read_never_stops_the_start() {
+    let d = Dir::new("bad");
+    let a = d.install("a.img");
+    for block in [0, 1, 511, 1 << 20] {
+        let (groups, log) = check(&mut [part(&a, APFS, 512), part(&a, APFS, block)]);
+        assert!(groups.is_empty());
+        assert!(log.contains("drive 1: not checked"), "{log}");
+    }
+    let mut bad = part(&a, APFS, 512);
+    bad.fails = true;
+    let (groups, log) = check(&mut [part(&a, APFS, 512), bad]);
+    assert!(groups.is_empty());
+    assert!(log.contains("drive 1: not checked, cannot be read (DEVICE_ERROR)"), "{log}");
+    // too small for a container: not even read
+    let mut tiny = part(&a, APFS, 512);
+    tiny.size = 2048;
+    let mut parts = [tiny];
+    assert!(check(&mut parts).0.is_empty());
+    assert_eq!(parts[0].reads, 0);
+}
+
+#[test]
+fn an_install_does_not_count_as_a_copy_of_the_stick_it_came_from() {
+    let d = Dir::new("stick");
+    let (stick, installed) = (d.install("stick.img"), d.install("installed.img"));
+    let linux_stick = d.0.join("linux.img");
+    fs::write(&linux_stick, vec![0x5a; 8 << 20]).unwrap();
+    // two partitions without a container are no copies of each other either
+    let (groups, _) = check(&mut [part(&stick, APFS, 512), part(&installed, APFS, 512), part(&linux_stick, 0, 512), part(&linux_stick, 0, 512)]);
+    assert!(groups.is_empty());
+}
+
+#[test]
+fn paths_ports_and_names() {
+    // PciRoot/Pci/NVMe/HD(2), as OVMF builds it (ids shortened to what is read)
+    let nvme = [[2, 1, 12, 0, 0xd0, 0x41, 3, 10, 0, 0, 0, 0].as_slice(), &[1, 1, 6, 0, 0, 4], &[3, 23, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat();
+    let hd = [[4u8, 1, 42, 0, 2, 0, 0, 0].as_slice(), &[0; 34]].concat();
+    let whole = [nvme.clone(), hd].concat();
+    assert_eq!(drive_path(&whole), (nvme.as_slice(), Some(2)));
+    assert_eq!(drive_path(&nvme), (nvme.as_slice(), None));
+    assert_eq!(port(&nvme, Some((1, 0, 0))), "NVMe at PCI 01:00.0");
+    assert_eq!(port(&[3, 18, 10, 0, 2, 0, 0xff, 0xff, 0, 0], Some((0, 0x1f, 2))), "SATA port 2 (the first is 0) at PCI 00:1f.2");
+    assert_eq!(port(&[3, 5, 6, 0, 0, 0, 3, 5, 6, 0, 2, 0], None), "USB port 1.3");
+    // a broken path ends the walk
+    for bad in [&[][..], &[4], &[3, 18, 0, 0], &[3, 18, 200, 0, 1], &[3, 5, 3, 0]] {
+        drive_path(bad);
+        port(bad, None);
+    }
+
+    let mut ata = [0u8; 512];
+    let padded = format!("{:40}", "Samsung SSD 860 EVO");
+    for (to, from) in ata[54..94].chunks_mut(2).zip(padded.as_bytes().chunks(2)) {
+        to.copy_from_slice(&[from[1], from[0]]);
+    }
+    assert_eq!(ata_model(&ata).as_deref(), Some("Samsung SSD 860 EVO"));
+    let mut id = [0u8; 4096];
+    id[24..64].copy_from_slice(format!("{:40}", "QEMU NVMe Ctrl").as_bytes());
+    assert_eq!(nvme_model(&id).as_deref(), Some("QEMU NVMe Ctrl"));
+    let mut inq = [0u8; 96];
+    inq[8..32].copy_from_slice(format!("{:24}", "SanDisk Ultra USB 3.0").as_bytes());
+    assert_eq!(scsi_model(&inq).as_deref(), Some("SanDisk Ultra USB 3.0"));
+    assert_eq!(nvme_model(&[0; 4096]), None);
+    assert_eq!(ata_model(&[0; 10]), None);
+}
+
+#[test]
+fn the_screen_says_what_to_do_and_fits() {
+    let place = |model: Option<&str>, port: &str, started_from| Place { model: model.map(Into::into), bytes: 1_000_204_886_016, port: port.into(), partition: Some(2), started_from };
+    let s = screen(&[vec![
+        place(Some("Samsung SSD 860 EVO 1TB"), "SATA port 2 (the first is 0) at PCI 00:1f.2", true),
+        place(None, "NVMe at PCI 01:00.0", false),
+    ]]);
+    assert!(s.contains("  - Samsung SSD 860 EVO 1TB, 1000 GB, SATA port 2 (the first is 0) at PCI 00:1f.2, partition 2\n    (this PC started Anathema from this drive)\n"), "{s}");
+    assert!(s.contains("  - Drive without a name, 1000 GB, NVMe at PCI 01:00.0, partition 2\n"));
+    assert!(s.contains("disconnect all but one"));
+    assert!(s.contains("press C. macOS may then change any of these drives."));
+    assert!(s.is_ascii(), "the firmware's font");
+    assert!(s.lines().filter(|l| !l.starts_with("  - ")).all(|l| l.len() < 80), "{s}");
+}
+
+#[test]
+fn only_the_whole_word_allows_copies() {
+    assert!(allowed("-v anxtwin=1 serial=3"));
+    for args in ["", "-v", "anxtwin=0", "anxtwin=10", "xanxtwin=1", "anxtwin"] {
+        assert!(!allowed(args), "{args}");
+    }
+}
