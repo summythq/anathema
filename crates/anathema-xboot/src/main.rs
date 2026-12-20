@@ -666,13 +666,14 @@ mod uefi_app {
         let per_ms = ((tsc() - t0) / 10).max(1);
         let before = drive_count();
         let start = tsc();
+        // saved first: a line that can be seen is already on the drive (the write flushes)
         let mut say = |log: &mut String, line: &str| {
-            println!("{}", line);
-            com1(line);
-            com1("\n");
             log.push_str(line);
             log.push('\n');
             let _ = fs.write(cstr16!("\\anathema\\drives.log"), log.as_bytes());
+            println!("{}", line);
+            com1(line);
+            com1("\n");
         };
         for (_, (b, d, f), class, name, h) in list {
             let who = alloc::format!("copies: {name} controller {b:02x}:{d:02x}.{f}, class {class:06x}");
