@@ -45,7 +45,8 @@ try {
     $dummy = Join-Path $tree.FullName 'proof'
     Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi @{ 'EFI/Microsoft/Boot/bootmgfw.efi'=(Get-BootFileHash $dummy) }
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
-    Copy-AnathemaBootFiles (Get-AnathemaFiles $Fixture $receipt) $efi $receipt.boot
+    $temp = [IO.Path]::Combine($efi, 'ana-staging')
+    Copy-AnathemaBootFiles (Get-AnathemaFiles $Fixture $receipt) $temp $receipt.boot
     $part = New-Partition -DiskNumber $disk.Number -Size 640MB -AssignDriveLetter
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter
@@ -62,6 +63,7 @@ try {
             if ($_.Exception.Message -notlike '*Staged APFS image changed*') { throw }
         }
         if ([IO.File]::ReadAllText($sentinel) -ne 'intact') { throw 'Failed hash modified NTFS' }
+        Assert-FreeBootPaths $efi
         [IO.File]::Delete($sentinel)
         [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
             $part.Offset, $part.Size, $src, $id, $hash)
@@ -72,7 +74,14 @@ try {
     if ([guid]$after.GptType -ne [guid]$apfs -or $after.Guid -ne $part.Guid -or
         $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')) -or
         $prior -ne (Get-FileHash -LiteralPath $proof).Hash) { throw 'Unexpected partition change' }
-    'APFS readback and GPT type verified. Adjacent NTFS file unchanged.'
+    Publish-AnathemaBootFiles $temp $efi
+    foreach ($name in $receipt.boot.Keys) {
+        if ((Get-BootFileHash ([IO.Path]::Combine($efi, $name.Replace('/','\')))) -ne $receipt.boot[$name]) {
+            throw "FAT32 publication failed for $name"
+        }
+    }
+    if ($efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi'))) { throw 'Existing EFI file changed' }
+    'APFS readback and GPT type verified. Adjacent NTFS file unchanged. Published boot files verified on FAT32.'
 } finally {
     Dismount-DiskImage -ImagePath $path
 }

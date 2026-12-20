@@ -107,13 +107,17 @@ function Get-AnathemaFiles([string]$Stage, $Receipt) {
     return $files
 }
 
-function Assert-EspSpace($Plan, $Files) {
+function Assert-FreeBootPaths([string]$Esp) {
     foreach ($name in 'anathema','EFI\Anathema') {
-        $path = [IO.Path]::Combine($Plan.Esp, $name)
+        $path = [IO.Path]::Combine($Esp, $name)
         if ([IO.Directory]::Exists($path) -or [IO.File]::Exists($path)) {
             throw "Existing $name on the ESP. Refusing to replace it."
         }
     }
+}
+
+function Assert-EspSpace($Plan, $Files) {
+    Assert-FreeBootPaths $Plan.Esp
     [long]$needed = 16MB
     foreach ($file in $Files.Values) { $needed += [IO.FileInfo]::new($file).Length + 64KB }
     if ($Plan.Free -lt $needed) { throw "EFI needs $needed free bytes including headroom. No partitions changed." }
@@ -134,5 +138,14 @@ function Copy-AnathemaBootFiles($Files, [string]$Root, $Hashes) {
         if ((Get-BootFileHash $dest) -ne $Hashes[$entry.Key.Replace('\','/')]) {
             throw "Boot file verification failed for $($entry.Key)"
         }
+    }
+}
+
+function Publish-AnathemaBootFiles([string]$Temporary, [string]$Esp) {
+    # Another installer may have claimed either path during the long partition write.
+    # Recheck both before moving anything. Move refuses replacements. The loader goes last.
+    Assert-FreeBootPaths $Esp
+    foreach ($name in 'anathema','EFI\Anathema') {
+        [IO.Directory]::Move([IO.Path]::Combine($Temporary, $name), [IO.Path]::Combine($Esp, $name))
     }
 }

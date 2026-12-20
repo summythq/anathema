@@ -93,7 +93,15 @@ try {
     $plan = @{Esp=$efi; Free=100MB}
     Assert-EspSpace $plan $files
     Expect-Refusal { Assert-EspSpace @{Esp=$efi; Free=1MB} $files } 'EFI needs'
-    Copy-AnathemaBootFiles $files $efi $receipt.boot
+    $temp = [IO.Path]::Combine($efi, 'ana-staging')
+    Copy-AnathemaBootFiles $files $temp $receipt.boot
+    $conflict = [IO.Directory]::CreateDirectory("$efi\EFI\Anathema")
+    Expect-Refusal { Publish-AnathemaBootFiles $temp $efi } 'Existing'
+    if ([IO.Directory]::Exists("$efi\anathema") -or !(Test-Path -LiteralPath "$temp\EFI\Anathema\BOOTX64.EFI")) {
+        throw 'An EFI conflict should leave both temporary directories intact'
+    }
+    $conflict.Delete()
+    Publish-AnathemaBootFiles $temp $efi
     Expect-Refusal { Assert-EspSpace $plan $files } 'Existing'
     if ([IO.File]::ReadAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi") -ne 'windows' -or
         [IO.File]::ReadAllText("$efi\EFI\BOOT\BOOTX64.EFI") -ne 'fallback' -or
