@@ -4,7 +4,7 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
+    patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, patch_xhci_write64_split, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
@@ -461,4 +461,77 @@ fn kputc_cave_and_site_point_where_they_should() {
     // the site as the 27.3 kernel has it loads PE_kputc; the literals above are the crate's constants
     assert_eq!((KPUTC_SITE_PA, KPUTC_CAVE_PA, PE_KPUTC_PA), (0xab_fabb, 0xc4_d200, 0x105_c990));
     assert_eq!(rel(&KPUTC_SITE_BYTES, 3, KPUTC_SITE_PA), PE_KPUTC_PA);
+}
+
+/// A collection blob with the two xHCI reset routines' log-block signature and every call site of the driver's 64-bit write.
+fn xhci_write64_blob() -> (Vec<u8>, usize) {
+    const SIG: [u8; 29] = [
+        0x41, 0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00, 0x8b, 0x83, 0x34, 0x05, 0x00, 0x00, 0x0f, 0xba, 0xe0, 0x0e, 0x0f, 0x83, 0xf8, 0x00, 0x00,
+        0x00, 0x0f, 0xba, 0xe0, 0x1e, 0x73, 0x6e,
+    ];
+    let mut blob = vec![0u8; 0x39_7000];
+    blob[8..16].copy_from_slice(&0xffff_ff80_0200_0000u64.to_le_bytes());
+    for at in [0x1000usize, 0x2000] {
+        blob[at..at + SIG.len()].copy_from_slice(&SIG);
+        for b in blob[at + 29..at + 29 + 0xf2].iter_mut() {
+            *b = 0xcc;
+        }
+    }
+    let sites: [(usize, &[u8]); 14] = [
+        (0x350967, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x3512a0, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353e20, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353e41, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353ea1, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353ed6, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x3540d4, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35a82f, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35ab62, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35ace2, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35f881, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x38cecd, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x390e6d, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x39659b, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+    ];
+    for (rel, bytes) in sites {
+        blob[rel + 64..rel + 64 + bytes.len()].copy_from_slice(bytes);
+    }
+    (blob, 0x2000 + 29)
+}
+
+#[test]
+fn xhci_write64_split_replaces_every_call_with_a_call_to_the_routine() {
+    let (mut blob, second_block) = xhci_write64_blob();
+    let before = blob.clone();
+    assert_eq!(patch_xhci_write64_split(&mut blob), 14);
+    let cave = second_block + 0xf2 - 79;
+    // the routine sits at the end of the second block: write32 twice through vtable slot 0xcf0, low half first
+    assert_eq!(&blob[cave..cave + 4], &[0x55, 0x48, 0x89, 0xe5]);
+    assert_eq!(blob[cave + 78], 0xc3);
+    assert_eq!(blob[cave..cave + 79].windows(6).filter(|w| *w == [0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00]).count(), 2);
+    // everything before the routine, and the first block, are untouched
+    assert_eq!(&blob[second_block..cave], &before[second_block..cave]);
+    assert_eq!(&blob[0x1000..0x1000 + 29 + 0xf2], &before[0x1000..0x1000 + 29 + 0xf2]);
+    // every site is now `call routine`, padded with nops
+    for (rel, len) in [(0x350967usize, 7usize), (0x3512a0, 6), (0x353ed6, 7), (0x39659b, 7)] {
+        let o = rel + 64;
+        assert_eq!(blob[o], 0xe8);
+        let r = i32::from_le_bytes(blob[o + 1..o + 5].try_into().unwrap()) as i64;
+        assert_eq!((o as i64 + 5 + r) as usize, cave);
+        assert!(blob[o + 5..o + len].iter().all(|&b| b == 0x90));
+    }
+}
+
+#[test]
+fn xhci_write64_split_leaves_other_builds_alone() {
+    let (mut blob, _) = xhci_write64_blob();
+    blob[0x3512a0 + 64 + 2] = 0xf0; // a site that is not the 64-bit write call
+    let before = blob.clone();
+    assert_eq!(patch_xhci_write64_split(&mut blob), 0);
+    assert_eq!(blob, before);
+    let (mut one_block, _) = xhci_write64_blob();
+    one_block[0x2000] = 0;
+    let before = one_block.clone();
+    assert_eq!(patch_xhci_write64_split(&mut one_block), 0);
+    assert_eq!(one_block, before);
 }
