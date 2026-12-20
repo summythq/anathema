@@ -1,11 +1,12 @@
 """Linux integration test on a new, private loop image. Takes no disk device argument."""
+import argparse
 from contextlib import contextmanager
 import errno
 import json
 import os
 from pathlib import Path
 import re
-import sys
+import shutil
 import tempfile
 from unittest.mock import patch
 
@@ -50,7 +51,7 @@ def mounted_image(root):
         run("losetup", "--detach", loop)
 
 
-def run_loop_test(fixture):
+def run_loop_test(fixture, export):
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         with mounted_image(root) as (loop, esp, check_backing):
@@ -108,8 +109,16 @@ def run_loop_test(fixture):
             for path, digest in receipt["boot"].items():
                 require(staged.sha256(esp / path) == digest, "Published EFI file changed")
             print("Exclusive open, APFS readback, GPT, neighbor, FAT32 EFI and repeat refusal passed.")
+        if export:
+            # Export only after the private ESP is unmounted and the loop device detached.
+            with (root / "test.img").open("rb") as src, export.open("xb") as dst:
+                shutil.copyfileobj(src, dst, 4 * MIB)
 
 
 if __name__ == "__main__":
-    require(len(sys.argv) == 2 and os.geteuid() == 0, "Run as root with the generated fixture directory")
-    run_loop_test(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fixture", type=Path)
+    parser.add_argument("--export", type=Path, help="new regular image file for the EFI smoke test")
+    args = parser.parse_args()
+    require(os.geteuid() == 0, "Run as root with the generated fixture directory")
+    run_loop_test(args.fixture, args.export)

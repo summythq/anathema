@@ -229,7 +229,7 @@ class StageTests(unittest.TestCase):
             receipt, files = staged.verify(self.root, src, 640 << 20)
             self.assertEqual(src.tell(), 0)
             self.assertEqual(receipt["volume_uuid"], str(self.uuid))
-            self.assertEqual(files[staged.LOADER].read_bytes(), b"fixture loader")
+            self.assertEqual(files[staged.LOADER].read_bytes()[:2], b"MZ")
             self.assertIn("anathema/xcpu.txt", files)
             with self.assertRaisesRegex(RuntimeError, "boot UUID"):
                 staged.check_apfs(src, 640 << 20, uuid4())

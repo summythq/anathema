@@ -7,7 +7,7 @@ import uuid
 import staged
 
 
-def make_fixture(media, root):
+def make_fixture(media, root, xboot):
     root.mkdir()
     identity = str(uuid.uuid4())
     (root / "volume-uuid").write_text(identity + "\n")
@@ -24,13 +24,14 @@ def make_fixture(media, root):
     (support / "xcpu.txt").write_text("fma avx\n")
     loader = root / "esp/EFI/BOOT/BOOTX64.EFI"
     loader.parent.mkdir(parents=True)
-    loader.write_bytes(b"fixture loader")
+    loader.write_bytes(xboot.read_bytes())
     staged.finish(root, 640 << 20)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("media", type=Path)
+    parser.add_argument("xboot", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
-    make_fixture(args.media.resolve(), args.destination)
+    make_fixture(args.media.resolve(), args.destination, args.xboot)

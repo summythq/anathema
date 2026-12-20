@@ -87,7 +87,7 @@ try {
     Expect-Refusal { Assert-EspSpace $plan $files } 'Existing'
     if ([IO.File]::ReadAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi") -ne 'windows' -or
         [IO.File]::ReadAllText("$efi\EFI\BOOT\BOOTX64.EFI") -ne 'fallback' -or
-        [IO.File]::ReadAllText("$efi\EFI\Anathema\BOOTX64.EFI") -ne 'fixture loader' -or
+        (Get-BootFileHash "$efi\EFI\Anathema\BOOTX64.EFI") -ne $receipt.boot['EFI/Anathema/BOOTX64.EFI'] -or
         [IO.File]::ReadAllText("$efi\anathema\xcpu.txt").Trim() -ne 'fma avx') {
         throw 'EFI isolation failed'
     }
