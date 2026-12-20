@@ -623,10 +623,12 @@ mod uefi_app {
         }
     }
 
-    // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any.
-    fn check_copies(fs: &mut FileSystem) -> String {
+    // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any. Returns
+    // lines for the log and how long the reading took, in tsc ticks.
+    fn check_copies(fs: &mut FileSystem) -> (String, u64) {
         use uefi::proto::device_path::DevicePath;
         use uefi::proto::media::block::BlockIO;
+        let t0 = unsafe { core::arch::x86_64::_rdtsc() };
         let mut note = String::new();
         let mut parts: Vec<(uefi::Handle, Vec<u8>)> = Vec::new();
         let mut found = Vec::new();
@@ -641,11 +643,12 @@ mod uefi_app {
             found.push(twin::identify(&name, &mut Partition(io), &mut note));
             parts.push((h, path));
         }
+        let ticks = unsafe { core::arch::x86_64::_rdtsc() } - t0;
         let containers = found.iter().flatten().count();
         let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers", parts.len(), containers);
         let groups = twin::copies(&found);
         if groups.is_empty() {
-            return note;
+            return (note, ticks);
         }
         let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())
             .and_then(|i| i.device())
@@ -675,7 +678,7 @@ mod uefi_app {
         let args = fs.read(cstr16!("\\anathema\\xargs-try.txt")).or_else(|_| fs.read(cstr16!("\\anathema\\xargs.txt")));
         if args.is_ok_and(|a| twin::allowed(&String::from_utf8_lossy(&a))) {
             let _ = writeln!(note, "copies: going on, {} is set", twin::OPTION);
-            return note;
+            return (note, ticks);
         }
         let mut blog = fs.read(cstr16!("\\anathema\\boot.log")).unwrap_or_default();
         blog.extend_from_slice(note.as_bytes());
@@ -697,7 +700,7 @@ mod uefi_app {
             boot::stall(core::time::Duration::from_millis(50));
         }
         let _ = writeln!(note, "copies: going on, C was pressed");
-        note
+        (note, ticks)
     }
 
     // config space dword through ports 0xcf8/0xcfc, for machines without an MCFG (QEMU's pc machine)
@@ -1789,9 +1792,7 @@ mod uefi_app {
         }
         // after the power-off above (a shutdown must not end on the question), before the one-time test files are used
         checkpoint!("looking for copies of the drive");
-        let copies_t0 = unsafe { core::arch::x86_64::_rdtsc() };
-        let mut copies_note = check_copies(&mut fs);
-        let copies_ticks = unsafe { core::arch::x86_64::_rdtsc() } - copies_t0;
+        let (mut copies_note, copies_ticks) = check_copies(&mut fs);
         if let Ok(d) = fs.read(cstr16!("\\anathema\\xcpu.txt")) {
             let needed = String::from_utf8_lossy(&d);
             let ecx = core::arch::x86_64::__cpuid(1).ecx;
