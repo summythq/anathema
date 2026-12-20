@@ -42,6 +42,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-20
 
+- [Staging retries](tools/m27/online/stage.py) could issue a fresh receipt for cached output missing `xcpu.txt`. Reproduced with a synthetic image. Retries now invalidate the image, kernel and EFI completion stamps while keeping extraction and compilation. Debian ran all 41 installer tests, Windows passed 40 and skipped the Linux-only preview.
 - [Linux partition checks](tools/m27/online/test_partition.py) reproduced a stale mounted neighbor extending 1 MiB into an otherwise valid target. The planner now requires the GPT disk ID, every partition and every extent to match the kernel. All 18 tests and the Debian loopback install passed, with the GPT and neighbor unchanged.
 - [Partition installer #400](docs/partition-install.md) checked a synthetic 40 GiB image from the core’s APFS tree writer and all ten boot files in Debian. The Windows planner now checks for existing EFI paths before staging, and a PowerShell test confirmed a late loader conflict leaves both temporary directories unpublished. Cargo on Debian passed 346 tests with 16 ignored. No physical disk or macOS installation.
 - [Windows verification](tools/m27/online/windows/Partition.cs) hashes WSL files in 4 MiB reads. On a 32 MiB sample over WSL the old hash took 2,787 and 2,830 ms and the new one 248 and 241 ms. All matched Linux sha256sum. The Windows plan test passed on a 640 MiB image produced with the core’s APFS tree writer through the WSL share.

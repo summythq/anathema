@@ -52,6 +52,16 @@ def extract(image, digest, tmp):
     check_engine()
 
 
+def prepare_output(out):
+    # Core's completion stamps cover inputs, not the bytes still on disk. A retry
+    # must not issue a new receipt for a damaged image or a missing xcpu.txt.
+    stamps = out / ".done"
+    require(not out.is_symlink() and not stamps.is_symlink(), "Redirected build output")
+    (out / staged.RECEIPT).unlink(missing_ok=True)
+    for step in ("apfs", "kernel", "esp"):
+        (stamps / step).unlink(missing_ok=True)
+
+
 def main():
     require(sys.platform == "linux", "Run on Linux or use windows/Build.ps1 with WSL2")
     import fcntl
@@ -77,7 +87,7 @@ def main():
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(online.output("stat", "-f", "-c", "%T", work) in ("ext2/ext3", "xfs", "btrfs"),
             "Use a native ext4, XFS or Btrfs workspace for Unix permissions and links")
-    require(work.stat().st_uid == os.geteuid() and not work.stat().st_mode & 0o077,
+    require(not work.is_symlink() and work.stat().st_uid == os.geteuid() and not work.stat().st_mode & 0o077,
             "Use a private workspace owned by the staging user")
     with (work / ".lock").open("a") as lock, tempfile.TemporaryDirectory(dir=work) as name:
         try:
@@ -92,13 +102,12 @@ def main():
             return
         size = args.size_mib * MIB
         out = work / "out"
-        receipt = out / staged.RECEIPT
         os.environ["TMPDIR"] = str(tmp)
         print(f"Workspace free: {shutil.disk_usage(work).free // GIB} GiB.")
         if args.windows_path:
             print("Check the actual Windows host free space too.")
         password = online.review(terms)
-        receipt.unlink(missing_ok=True)
+        prepare_output(out)
         print(f"Compiler job budget: {args.jobs}. Progress counts binaries, which vary in size.")
         online.build(work / "cache", out, size, terms, password, jobs=args.jobs)
         print("Checking the system volume, Preboot and boot files...")
@@ -110,5 +119,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("Staging cancelled.")
     except (OSError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError) as error:
         sys.exit(str(error))

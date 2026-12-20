@@ -54,6 +54,20 @@ class GuardTests(unittest.TestCase):
                 self.assertEqual(i.ASSETS, root / "root/beta/assets")
                 check.assert_called_once()
 
+    def test_stage_retry_rebuilds_installable_files(self):
+        with tempfile.TemporaryDirectory() as name:
+            out = Path(name) / "out"
+            stage.prepare_output(out)
+            stamps = out / ".done"
+            stamps.mkdir(parents=True)
+            for step in ("extract", "aot", "root", "apfs", "kernel", "esp"):
+                (stamps / step).write_text("unchanged inputs")
+            receipt = out / "partition.json"
+            receipt.write_text("previous receipt")
+            stage.prepare_output(out)
+            self.assertFalse(receipt.exists())
+            self.assertEqual({p.name for p in stamps.iterdir()}, {"extract", "aot", "root"})
+
     def test_rootapply_diagnostics_between_events(self):
         with patch.object(i.sp, "Popen") as popen, patch("builtins.print") as printed:
             proc = popen.return_value.__enter__.return_value
