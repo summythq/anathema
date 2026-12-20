@@ -2891,6 +2891,21 @@ mod uefi_app {
         unsafe {
             paint_band(16, 0x0000_00ff); // blue: boot services left, cr0.wp off
         }
+        // Intel xHCIs the firmware left running: halt and reset them before the kernel's usb driver programs their event
+        // rings (on the 51ed that write froze the machine)
+        if xhci::intel_xhci_present() {
+            unsafe {
+                let cycles_per_us = (tsc_ratio.max(1) as u64) * 100;
+                let spin = |us: u64| {
+                    let t0 = core::arch::x86_64::_rdtsc();
+                    while core::arch::x86_64::_rdtsc().wrapping_sub(t0) < us * cycles_per_us {
+                        core::hint::spin_loop();
+                    }
+                };
+                xhci::reset_intel_xhcis(&spin);
+                paint_band(64, 0x00ff_ffff); // white: intel usb controllers halted and reset
+            }
+        }
 
         for r in s3_regions.iter() {
             unsafe { core::ptr::copy_nonoverlapping(r.pa as *const u8, r.firmware as *mut u8, r.len as usize) };

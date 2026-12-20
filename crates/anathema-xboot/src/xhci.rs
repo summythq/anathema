@@ -160,6 +160,48 @@ unsafe fn take_ownership(
     log(&format!("{}: after: legacy support {:#010x} control {:#010x}", name, rd32(cap), rd32(cap + 4)));
 }
 
+/// Intel xHCI controllers `usb_handoff` found (BAR0 addresses), for `reset_intel_xhcis`.
+static mut INTEL_XHCIS: [u64; 8] = [0; 8];
+static mut INTEL_XHCI_N: usize = 0;
+
+/// True when `usb_handoff` found at least one Intel xHCI.
+pub fn intel_xhci_present() -> bool {
+    unsafe { INTEL_XHCI_N != 0 }
+}
+
+/// Halts and resets every Intel xHCI controller `usb_handoff` found: USBCMD.RS = 0, wait for USBSTS.HCH, USBCMD.HCRST,
+/// wait for it and CNR to clear. Call it only after ExitBootServices, just before the kernel jump: while boot services
+/// run the firmware's usb driver may still be using the controller, and resetting it earlier crashes the firmware's own
+/// exit handler. macOS's xHCI driver starts by writing the event ring registers of a controller the firmware left
+/// running; on the Intel 51ed (Raptor Lake) that froze the whole machine. No allocation, no firmware calls: `spin_us` is
+/// a busy wait. Returns how many controllers came back from the reset.
+///
+/// # Safety
+/// Boot services must be gone and nothing may be using the controllers.
+pub unsafe fn reset_intel_xhcis(spin_us: &dyn Fn(u64)) -> usize {
+    let mut ok = 0;
+    for i in 0..INTEL_XHCI_N.min(8) {
+        let base = INTEL_XHCIS[i];
+        let op = base + (rd32(base) & 0xff) as u64; // CAPLENGTH: where the operational registers start
+        wr32(op, rd32(op) & !1);
+        for _ in 0..200 {
+            if rd32(op + 4) & 1 != 0 {
+                break;
+            }
+            spin_us(100);
+        }
+        wr32(op, rd32(op) | 2);
+        for _ in 0..1000 {
+            if rd32(op) & 2 == 0 && rd32(op + 4) & (1 << 11) == 0 {
+                ok += 1;
+                break;
+            }
+            spin_us(1000);
+        }
+    }
+    ok
+}
+
 /// Hand every usb controller (pci class 0c03) over from the firmware, like OpenCore's ReleaseUsbOwnership, and on Intel
 /// PCH xHCIs route the ports to xHCI.
 ///
@@ -207,6 +249,10 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
                     match xhci_legacy_cap(xecp, &mut read) {
                         Some(off) => take_ownership(base + off as u64, XHCI_SMI_ENABLES, stall_us, log, &name),
                         None => log(&format!("{}: xhci, no legacy cap (xecp {:#x})", name, xecp)),
+                    }
+                    if vendor == 0x8086 && INTEL_XHCI_N < 8 {
+                        INTEL_XHCIS[INTEL_XHCI_N] = base;
+                        INTEL_XHCI_N += 1;
                     }
                     if is_intel_pch_xhci(vendor, device) {
                         let (pssen, usb3prm, xusb2pr, xusb2prm) = (rd32(c + 0xd8), rd32(c + 0xdc), rd32(c + 0xd0), rd32(c + 0xd4));
