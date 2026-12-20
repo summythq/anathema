@@ -15,6 +15,17 @@ namespace Anathema {
             if (!valid) throw new InvalidDataException(message);
         }
 
+        public static string FileHash(Stream src) {
+            // A FileStream over \\wsl.localhost pays for each small read. Match the
+            // volume writer's chunk size and still hash the entire file, including holes.
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var data = new byte[Chunk];
+            int count;
+            while ((count = src.Read(data, 0, data.Length)) > 0)
+                digest.AppendData(data, 0, count);
+            return Convert.ToHexString(digest.GetHashAndReset());
+        }
+
         // Only fresh containers made by anathema-media, never an arbitrary APFS disk.
         static byte[] ReadBlock(Stream src, long number) {
             Check(number >= 0 && number < src.Length / Block, "APFS pointer outside the image");
@@ -71,7 +82,7 @@ namespace Anathema {
                   Convert.ToHexString(volume, 240, 16) == Guid.ParseExact(uuid, "D").ToString("N").ToUpperInvariant(),
                   "APFS volume does not match boot UUID");
             src.Position = 0;
-            Check(Convert.ToHexString(SHA256.HashData(src)).Equals(digest, StringComparison.OrdinalIgnoreCase),
+            Check(FileHash(src).Equals(digest, StringComparison.OrdinalIgnoreCase),
                   "Staged APFS image changed");
             src.Position = 0;
         }

@@ -122,7 +122,7 @@ function Assert-EspSpace($Plan, $Files) {
 function Get-BootFileHash([string]$Path) {
     # Extended volume GUID paths need no drive letter or temporary Windows mount.
     $stream = [IO.File]::OpenRead($Path)
-    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+    try { [Anathema.Partition]::FileHash($stream) }
     finally { $stream.Dispose() }
 }
 

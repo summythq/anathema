@@ -13,6 +13,16 @@ function Expect-Refusal([scriptblock]$Action, [string]$Reason) {
     throw "Expected refusal matching $Reason"
 }
 
+# A short final chunk must not include leftover data from the previous read.
+$bytes = [byte[]]::new(4MB + 31)
+$bytes[4MB] = 17
+$stream = [IO.MemoryStream]::new($bytes)
+try {
+    if ([Anathema.Partition]::FileHash($stream) -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))) {
+        throw 'Chunked SHA-256 mismatch'
+    }
+} finally { $stream.Dispose() }
+
 $disk = @{PartitionStyle='GPT'; BusType='NVMe'; IsOffline=$false; IsReadOnly=$false
           LogicalSectorSize=512; UniqueId='test'; Number=2}
 $p = @{DiskNumber=2; IsBoot=$false; IsSystem=$false; IsReadOnly=$false; IsOffline=$false; IsHidden=$false
