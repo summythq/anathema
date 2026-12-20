@@ -199,7 +199,7 @@ fn builds_4gb_identity_page_tables_and_gdt() {
 #[test]
 fn drops_only_the_serial_boot_arg() {
     use anathema_xboot::boot_data::{without_serial_arg, DEFAULT_ARGS};
-    assert_eq!(without_serial_arg(DEFAULT_ARGS), "-v debug=0x14e cpus=1 kt_fixed_zones=200 kt_var_heaps=6");
+    assert_eq!(without_serial_arg(DEFAULT_ARGS), "-v debug=0x14e kt_fixed_zones=200 kt_var_heaps=6");
     assert_eq!(without_serial_arg("serial=3"), "");
     assert_eq!(without_serial_arg("-v  rd=md0"), "-v rd=md0");
 }
