@@ -542,21 +542,25 @@ mod uefi_app {
         (ids, unknown)
     }
 
-    // EFI_PCI_IO_PROTOCOL, only as far as GetLocation (the 15th function): uefi 0.42 has no wrapper for it
+    // EFI_PCI_IO_PROTOCOL, only Pci.Read (the 7th function) and GetLocation (the 15th): uefi 0.42 has no wrapper for it
     #[repr(C)]
     #[uefi::proto::unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
     struct PciIoLocation {
-        before: [usize; 14],
+        before: [usize; 6],
+        pci_read: unsafe extern "efiapi" fn(*mut PciIoLocation, u32, u32, usize, *mut u32) -> Status,
+        between: [usize; 7],
         get_location: unsafe extern "efiapi" fn(*mut PciIoLocation, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
     }
 
     // the pci controller a device hangs on: the nearest handle on its path with pci io
     fn pci_address(dp: &uefi::proto::device_path::DevicePath) -> Option<(u8, u8, u8)> {
         let mut path = dp;
-        let ch = boot::locate_device_path::<PciIoLocation>(&mut path).ok()?;
-        let mut pio = protocol::<PciIoLocation>(ch)?;
+        pci_location(&mut *protocol::<PciIoLocation>(boot::locate_device_path::<PciIoLocation>(&mut path).ok()?)?)
+    }
+
+    fn pci_location(pio: &mut PciIoLocation) -> Option<(u8, u8, u8)> {
         let (mut seg, mut bus, mut dev, mut func) = (0usize, 0usize, 0usize, 0usize);
-        let me: *mut PciIoLocation = &mut *pio;
+        let me: *mut PciIoLocation = pio;
         let st = unsafe { ((*me).get_location)(me, &mut seg, &mut bus, &mut dev, &mut func) };
         st.is_success().then_some((bus as u8, dev as u8, func as u8))
     }
@@ -623,9 +627,75 @@ mod uefi_app {
         }
     }
 
+    // whole drives with a medium that the firmware shows
+    fn drive_count() -> usize {
+        use uefi::proto::media::block::BlockIO;
+        boot::find_handles::<BlockIO>()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(protocol::<BlockIO>)
+            .filter(|io| io.media().is_media_present() && !io.media().is_logical_partition())
+            .count()
+    }
+
+    // Firmware often connects only the drive it starts from (OVMF does, PCs with a fast start may too), and a copy on
+    // another drive would stay unseen while macos finds it. So every controller that can have drives is connected here,
+    // graphics and network are not. Also those the firmware uses already: it may have connected only one port of them.
+    // This runs firmware drivers that a normal start may never have run, and one can hang: the line before each
+    // controller is on the screen, the serial port and in \anathema\drives.log on the boot volume before it is
+    // touched. `anxtwin=0` skips all of this.
+    fn connect_drives(fs: &mut FileSystem) -> String {
+        let mut log = String::new();
+        let mut list = Vec::new();
+        for h in boot::find_handles::<PciIoLocation>().unwrap_or_default() {
+            let Some(mut pio) = protocol::<PciIoLocation>(h) else { continue };
+            let me: *mut PciIoLocation = &mut *pio;
+            let mut class = 0u32;
+            // one dword (width 2) at offset 8: class, subclass, interface, revision
+            if unsafe { ((*me).pci_read)(me, 2, 8, 1, &mut class) }.is_error() {
+                continue;
+            }
+            if let (Some((order, name)), Some(at)) = (twin::drive_controller(class >> 8), pci_location(&mut pio)) {
+                list.push((order, at, class >> 8, name, h));
+            }
+        }
+        list.sort_by_key(|c| (c.0, c.1));
+        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+        let t0 = tsc();
+        boot::stall(core::time::Duration::from_millis(10));
+        let per_ms = ((tsc() - t0) / 10).max(1);
+        let before = drive_count();
+        let start = tsc();
+        let mut say = |log: &mut String, line: &str| {
+            println!("{}", line);
+            com1(line);
+            com1("\n");
+            log.push_str(line);
+            log.push('\n');
+            let _ = fs.write(cstr16!("\\anathema\\drives.log"), log.as_bytes());
+        };
+        for (_, (b, d, f), class, name, h) in list {
+            let who = alloc::format!("copies: {name} controller {b:02x}:{d:02x}.{f}, class {class:06x}");
+            say(&mut log, &alloc::format!("{who}: connecting"));
+            let t = tsc();
+            let result = boot::connect_controller(h, &[], None, true);
+            let ms = (tsc() - t) / per_ms;
+            let how = match result {
+                Ok(()) => String::from("connected"),
+                // also the answer when the firmware's drivers had it already
+                Err(e) if e.status() == Status::NOT_FOUND => String::from("nothing new"),
+                Err(e) => alloc::format!("NOT connected, {}", e.status()),
+            };
+            say(&mut log, &alloc::format!("{who}: {how}, {ms} ms"));
+        }
+        let ms = (tsc() - start) / per_ms;
+        say(&mut log, &alloc::format!("copies: {before} drives before connecting, {} after, {ms} ms", drive_count()));
+        log
+    }
+
     // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any. Returns
-    // lines for the log and how long the reading took, in tsc ticks.
-    fn check_copies(fs: &mut FileSystem) -> (String, u64) {
+    // lines for the log.
+    fn check_copies(fs: &mut FileSystem, choice: twin::Choice, tsc_per_us: u64) -> String {
         use uefi::proto::device_path::DevicePath;
         use uefi::proto::media::block::BlockIO;
         let t0 = unsafe { core::arch::x86_64::_rdtsc() };
@@ -646,10 +716,10 @@ mod uefi_app {
         }
         let ticks = unsafe { core::arch::x86_64::_rdtsc() } - t0;
         let containers = found.iter().filter(|f| f.1.is_some()).count();
-        let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers", found.len(), containers);
+        let _ = writeln!(note, "copies: {} drives and partitions, {} APFS containers, read in {} us", found.len(), containers, ticks / tsc_per_us.max(1));
         let groups = twin::copies(&found);
         if groups.is_empty() {
-            return (note, ticks);
+            return note;
         }
         let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())
             .and_then(|i| i.device())
@@ -675,11 +745,9 @@ mod uefi_app {
         for p in places.iter().flatten() {
             let _ = writeln!(note, "copies: {}{}", p.line(), if p.started_from { " (started from here)" } else { "" });
         }
-        // the test boot's arguments count too; take_try has not used them up yet, so a stop here costs no test
-        let args = fs.read(cstr16!("\\anathema\\xargs-try.txt")).or_else(|_| fs.read(cstr16!("\\anathema\\xargs.txt")));
-        if args.is_ok_and(|a| twin::allowed(&String::from_utf8_lossy(&a))) {
-            let _ = writeln!(note, "copies: going on, {} is set", twin::OPTION);
-            return (note, ticks);
+        if choice == twin::Choice::GoOn {
+            let _ = writeln!(note, "copies: going on, anxtwin=1 is set");
+            return note;
         }
         let mut blog = fs.read(cstr16!("\\anathema\\boot.log")).unwrap_or_default();
         blog.extend_from_slice(note.as_bytes());
@@ -701,7 +769,7 @@ mod uefi_app {
             boot::stall(core::time::Duration::from_millis(50));
         }
         let _ = writeln!(note, "copies: going on, C was pressed");
-        (note, ticks)
+        note
     }
 
     // config space dword through ports 0xcf8/0xcfc, for machines without an MCFG (QEMU's pc machine)
@@ -1791,9 +1859,26 @@ mod uefi_app {
             com1("\n");
             checkpoint!("{}", line);
         }
-        // after the power-off above (a shutdown must not end on the question), before the one-time test files are used
-        checkpoint!("looking for copies of the drive");
-        let (mut copies_note, copies_ticks) = check_copies(&mut fs);
+        // after the power-off above, as early as possible: drives behind a usb hub take a moment to show up, and the
+        // check comes later, see check_copies below. The arguments of a test boot count too; take_try still has them.
+        let twin_args = fs.read(cstr16!("\\anathema\\xargs-try.txt")).or_else(|_| fs.read(cstr16!("\\anathema\\xargs.txt")));
+        let twin_choice = twin::choice(&String::from_utf8_lossy(&twin_args.unwrap_or_default()));
+        let mut copies_note = String::from("copies: not checked, anxtwin=0 is set\n");
+        if twin_choice != twin::Choice::Off {
+            checkpoint!("connecting the controllers that can have drives");
+            let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle()).and_then(|i| i.device());
+            let own = own.map(path_bytes).unwrap_or_default();
+            copies_note = connect_drives(&mut fs);
+            // the firmware may have replaced the boot volume's handle: open it again, by its path if need be
+            drop(fs);
+            let again = boot::get_image_file_system(boot::image_handle()).ok().or_else(|| {
+                let same = |h: &uefi::Handle| !own.is_empty() && path_bytes(*h) == own;
+                let h = boot::find_handles::<uefi::proto::media::fs::SimpleFileSystem>().ok()?.into_iter().find(same)?;
+                boot::open_protocol_exclusive(h).ok()
+            });
+            let Some(again) = again else { return fail("the boot file system is gone after connecting the drives") };
+            fs = FileSystem::new(again);
+        }
         if let Ok(d) = fs.read(cstr16!("\\anathema\\xcpu.txt")) {
             let needed = String::from_utf8_lossy(&d);
             let ecx = core::arch::x86_64::__cpuid(1).ecx;
@@ -1908,9 +1993,6 @@ mod uefi_app {
         let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
         boot::stall(core::time::Duration::from_micros(100_000));
         let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
-        let _ = writeln!(copies_note, "copies: checked in {} us", copies_ticks.saturating_mul(100_000) / (t_tsc1 - t_tsc0).max(1));
-        print!("{}", copies_note);
-        com1(&copies_note);
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
             let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
             println!("tsc: about {} MHz, ratio {}", (t_tsc1 - t_tsc0) / 100_000, r);
@@ -2673,6 +2755,15 @@ mod uefi_app {
                 Err(e) => println!("could not save \\anathema\\report.txt: {:?}", e),
             }
         }
+        // the last moment with the firmware's usb drivers: they lose the controllers in the handoff below
+        if twin_choice != twin::Choice::Off {
+            checkpoint!("looking for copies of the drive");
+            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000);
+            print!("{}", checked);
+            com1(&checked);
+            copies_note.push_str(&checked);
+        }
+        hw.push_str(&copies_note);
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
             println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
@@ -2714,7 +2805,6 @@ mod uefi_app {
             }
             Err(_) => {}
         }
-        hw.push_str(&copies_note);
         hw.push_str(&acpi_note);
         hw.push_str(&fwcfg_note);
         hw.push('\n');

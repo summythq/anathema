@@ -1,6 +1,6 @@
 // the check for exact copies of a drive, on image files made by our own APFS writer
 use anathema_media::apfs_tree_write::{self as apfs, Ino, Kind, Opts, Tree};
-use anathema_xboot::twin::{allowed, ata_names, copies, drive_path, identify, nvme_names, port, screen, scsi_names, Blocks, Names, Place};
+use anathema_xboot::twin::{ata_names, choice, copies, drive_controller, drive_path, identify, nvme_names, port, screen, scsi_names, Blocks, Choice, Names, Place};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -219,9 +219,22 @@ fn the_screen_says_what_to_do_and_fits() {
 }
 
 #[test]
-fn only_the_whole_word_allows_copies() {
-    assert!(allowed("-v anxtwin=1 serial=3"));
-    for args in ["", "-v", "anxtwin=0", "anxtwin=10", "xanxtwin=1", "anxtwin"] {
-        assert!(!allowed(args), "{args}");
+fn only_whole_words_change_what_is_done() {
+    assert_eq!(choice("-v anxtwin=1 serial=3"), Choice::GoOn);
+    assert_eq!(choice("-v anxtwin=0\r\n"), Choice::Off);
+    assert_eq!(choice("anxtwin=1 -v anxtwin=0"), Choice::Off);
+    for args in ["", "-v", "anxtwin=10", "anxtwin=2", "xanxtwin=1", "anxtwin"] {
+        assert_eq!(choice(args), Choice::Ask, "{args}");
+    }
+}
+
+#[test]
+fn only_controllers_that_can_have_drives_are_connected_usb_last() {
+    let mut list = [0x0c0330, 0x080501, 0x010400, 0x010802, 0x0c0320, 0x010601, 0x010700];
+    list.sort_by_key(|c| drive_controller(*c).unwrap().0);
+    assert_eq!(list, [0x010802, 0x010601, 0x010400, 0x010700, 0x080501, 0x0c0330, 0x0c0320]);
+    // graphics, network, bridge, sound, smbus, usb4 router, usb device mode
+    for class in [0x030000, 0x020000, 0x028000, 0x060400, 0x040300, 0x0c0500, 0x0c0340, 0x0c03fe] {
+        assert_eq!(drive_controller(class), None, "{class:06x}");
     }
 }

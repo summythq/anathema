@@ -9,8 +9,40 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-/// The word in `\anathema\xargs.txt` that starts macOS although there are copies.
-pub const OPTION: &str = "anxtwin=1";
+/// What the boot arguments say about copies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    /// Look for copies and stop if there are any.
+    Ask,
+    /// `anxtwin=1`: look for them, log them, start anyway.
+    GoOn,
+    /// `anxtwin=0`: neither connect drives nor look, for a PC whose firmware hangs on a controller.
+    Off,
+}
+
+/// Reads `anxtwin=` from the boot arguments. The last one counts, anything but 0 and 1 is ignored.
+pub fn choice(args: &str) -> Choice {
+    let word = |a: &str| match a {
+        "anxtwin=0" => Some(Choice::Off),
+        "anxtwin=1" => Some(Choice::GoOn),
+        _ => None,
+    };
+    args.split_whitespace().rev().find_map(word).unwrap_or(Choice::Ask)
+}
+
+/// Whether drives can hang on a PCI function of this class (class, subclass, interface), and what to call it. The
+/// number is the order to connect them in: built-in drives, then card readers, USB last.
+pub fn drive_controller(class: u32) -> Option<(u8, &'static str)> {
+    Some(match (class >> 8, class as u8) {
+        (0x0108, _) => (0, "NVMe"),
+        (0x0106, _) => (1, "SATA"),
+        (0x0104, _) => (2, "RAID"),
+        (0x0100..=0x01ff, _) => (3, "storage"),
+        (0x0805, _) => (4, "SD card"),
+        (0x0c03, 0x00 | 0x10 | 0x20 | 0x30) => (5, "USB"),
+        _ => return None,
+    })
+}
 
 /// What is read of each partition: one APFS block, the container's superblock.
 pub const HEAD: usize = 4096;
@@ -72,11 +104,6 @@ pub fn copies(found: &[(Vec<u8>, Option<Container>)]) -> Vec<Vec<usize>> {
     }
     groups.retain(|g| g.len() > 1);
     groups
-}
-
-/// Whether the boot arguments say to start although there are copies.
-pub fn allowed(args: &str) -> bool {
-    args.split_whitespace().any(|a| a == OPTION)
 }
 
 /// Splits a device path (no end node) into the drive's own path and the partition number.
