@@ -124,6 +124,38 @@ root_stores() {
   done
 }
 
+# apfs_on_target: sets OLDC to the APFS containers that lie on $TARGET, empty when there are none. Erasing the target
+# takes such a container with it, whole: one that also lies on another partition or drive (a Mac's Fusion drive) would
+# lose that part too. Non-zero with the reason in APFS_WHY for those, and when the list can't be read for certain.
+apfs_on_target() {
+  OLDC=; APFS_WHY="cannot read the list of APFS containers"
+  _apl=$(/usr/sbin/diskutil apfs list -plist 2>/dev/null) || return 1
+  _nc=$(aget Containers); case $_nc in ''|*[!0-9]*) return 1 ;; esac
+  _i=0
+  while [ "$_i" -lt "$_nc" ]; do
+    _c=$(aget "Containers.$_i.ContainerReference")
+    _ns=$(aget "Containers.$_i.PhysicalStores"); case $_ns in ''|*[!0-9]*) return 1 ;; esac
+    _here=0; _else=; _j=0
+    while [ "$_j" -lt "$_ns" ]; do
+      _s=$(aget "Containers.$_i.PhysicalStores.$_j.DeviceIdentifier"); [ -n "$_s" ] || return 1
+      case $MODE:$_s in
+        "partition:$TARGET"|"disk:$TARGET"|"disk:${TARGET}s"*) _here=1 ;;
+        *) _else="$_else $_s" ;;
+      esac
+      _j=$((_j + 1))
+    done
+    if [ "$_here" = 1 ]; then
+      [ -n "$_c" ] || return 1
+      [ -z "$_else" ] || { APFS_WHY="the APFS container $_c on $TARGET also lies on$_else, which would be erased with it"; return 1; }
+      [ "$MODE" = disk ] || [ -z "$OLDC" ] || { APFS_WHY="more than one APFS container claims $TARGET"; return 1; }
+      OLDC="${OLDC:+$OLDC }$_c"
+    fi
+    _i=$((_i + 1))
+  done
+}
+# aget <key path>: from the list apfs_on_target just read. For an array plutil prints the number of entries.
+aget() { printf '%s\n' "$_apl" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
+
 # drop_data_line <fstab of the copy>: older versions listed the stick's own Data stand-in volume there. On the
 # installed system macOS would mount the stick's volume, read-write, whenever the stick is plugged in.
 drop_data_line() {
@@ -222,6 +254,15 @@ else
   log "mode: WHOLE DISK. erasing all of $TARGET"
 fi
 
+apfs_on_target || fail "$APFS_WHY; nothing was erased"
+FOUNDC=$OLDC
+# right before the erase once more: a drive can have been plugged in or pulled out since
+same_apfs() {
+  [ "$DRY" = 1 ] && return 0
+  apfs_on_target || fail "$APFS_WHY; nothing was erased"
+  [ "$OLDC" = "$FOUNDC" ] || fail "the APFS containers on $TARGET changed ('$FOUNDC', now '$OLDC'); nothing was erased"
+}
+
 # ---------------------------------------------------------------- b. erase + APFS
 START=$(/bin/date +%s)
 log "erasing now"   # the app reads this: a failure before this line changed nothing
@@ -230,20 +271,14 @@ if [ "$MODE" = partition ]; then
   [ "$DRY" = 1 ] || /usr/sbin/diskutil unmount force "/dev/$TARGET" >/dev/null 2>&1
   # a partition that already holds an APFS container (an earlier install) can't be erased directly: delete that
   # container first (it is never the running root's: the root store check above refused that case)
-  OLDC=; APL=$(/usr/sbin/diskutil apfs list -plist 2>/dev/null); i=0
-  while c=$(echo "$APL" | /usr/bin/plutil -extract "Containers.$i.ContainerReference" raw -o - - 2>/dev/null); do
-    j=0
-    while s=$(echo "$APL" | /usr/bin/plutil -extract "Containers.$i.PhysicalStores.$j.DeviceIdentifier" raw -o - - 2>/dev/null); do
-      [ "$s" = "$TARGET" ] && OLDC=$c
-      j=$((j+1))
-    done
-    i=$((i+1))
-  done
   if [ -n "$OLDC" ]; then
     log "$TARGET holds APFS container $OLDC from an earlier install; deleting it"
     run /usr/sbin/diskutil unmountDisk force "/dev/$OLDC"
+    same_apfs
     # with a name the partition is reformatted (JHFS+) and kept; without one diskutil removes it from the partition map
     run /usr/sbin/diskutil apfs deleteContainer "$OLDC" M27TMP
+  else
+    same_apfs
   fi
   # an Apple_APFS-typed partition with no attached container is claimed by the APFS driver at boot, and both
   # eraseVolume and createContainer refuse it. Prepare target partitions with a plain data type (e.g. 0700).
@@ -253,6 +288,7 @@ if [ "$MODE" = partition ]; then
   run /usr/sbin/diskutil eraseVolume APFS M27 "/dev/$TARGET"
 else
   run /usr/sbin/diskutil unmountDisk force "/dev/$TARGET"
+  same_apfs
   run /usr/sbin/diskutil eraseDisk APFS M27 GPT "/dev/$TARGET"
 fi
 
