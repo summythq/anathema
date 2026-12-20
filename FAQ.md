@@ -64,6 +64,10 @@ The repository contains source and build tools. The [Linux pipeline](docs/m27-li
 
 You can [cross-compile the UEFI loader and run host tests](README.md#build-and-test) on a Mac. Assembling a root from a running Mac requires the matching 27.3 build.
 
+### Why did Anathema stop and say that two drives are copies?
+
+macOS cannot tell an exact copy of its drive from the original and may change either one. Disconnect one of them. See [copied drives](docs/copied-drive.md).
+
 ## Hardware
 
 ### Which CPUs work?
