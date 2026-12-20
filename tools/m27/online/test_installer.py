@@ -1,12 +1,15 @@
 """No root, real disks, network, or Apple installer required."""
+import hashlib
 import json
 from pathlib import Path
+import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import installer as i
-from windows import stage
+import stage
 
 
 EMPTY = {"name": "nvme0n1", "serial": "test-123456", "type": "disk", "tran": "nvme",
@@ -15,6 +18,42 @@ EMPTY = {"name": "nvme0n1", "serial": "test-123456", "type": "disk", "tran": "nv
 
 
 class GuardTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "the staging command runs in Linux")
+    def test_linux_preview_has_no_windows_or_build_dependency(self):
+        with tempfile.TemporaryDirectory() as name, patch.object(stage, "extract"), \
+                patch.object(stage.os, "umask"), patch.object(i, "output", return_value="ext2/ext3") as output, \
+                patch.object(i, "engine", return_value="terms") as engine, patch.object(i, "review") as review, \
+                patch.object(i, "build") as build, patch("builtins.print"), \
+                patch.object(sys, "argv", ["stage.py", "bundle", "a"*64, "--work-dir", name]):
+            if Path(name).stat().st_uid == 0:
+                self.skipTest("staging as root is forbidden")
+            stage.main()
+            engine.assert_called_once()
+            self.assertTrue(engine.call_args.kwargs["preview"])
+            review.assert_not_called()
+            build.assert_not_called()
+            self.assertEqual([call.args[0] for call in output.call_args_list], ["stat"])
+
+    def test_stage_checks_digest_before_opening_bundle(self):
+        with tempfile.TemporaryDirectory() as name, patch.object(stage, "check_engine") as check:
+            root = Path(name)
+            source = root / "bundle.tar.gz"
+            core = root / "core"
+            core.write_bytes(b"test")
+            with tarfile.open(source, "w:gz") as archive:
+                archive.add(core, "beta/anathema-core")
+            bad = root / "bad"
+            bad.mkdir()
+            with self.assertRaisesRegex(RuntimeError, "hash"):
+                stage.extract(source, "0" * 64, bad)
+            self.assertFalse((bad / "root").exists())
+            check.assert_not_called()
+            with patch.object(i, "CORE"), patch.object(i, "ASSETS"):
+                stage.extract(source, hashlib.sha256(source.read_bytes()).hexdigest().upper(), root)
+                self.assertEqual(i.CORE.read_bytes(), b"test")
+                self.assertEqual(i.ASSETS, root / "root/beta/assets")
+                check.assert_called_once()
+
     def test_rootapply_diagnostics_between_events(self):
         with patch.object(i.sp, "Popen") as popen, patch("builtins.print") as printed:
             proc = popen.return_value.__enter__.return_value

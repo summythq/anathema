@@ -14,9 +14,9 @@ function ConvertTo-LinuxFile([string]$File) {
     if ($LASTEXITCODE -ne 0 -or !$path) { throw "Could not map $resolved into $Distro" }
     return $path
 }
-$scriptPath = ConvertTo-LinuxFile (Join-Path $PSScriptRoot 'stage.py')
+$scriptPath = ConvertTo-LinuxFile (Join-Path $PSScriptRoot '..\stage.py')
 $source = ConvertTo-LinuxFile $Image
-$options = @('--jobs', $Jobs)
+$options = @('--windows-path', '--jobs', $Jobs)
 if ($PSBoundParameters.ContainsKey('SizeMiB')) { $options += @('--size-mib', $SizeMiB) }
 wsl.exe -d $Distro --exec python3 -B $scriptPath $source $Sha256 @options
 if ($LASTEXITCODE -ne 0) { throw "WSL staging stopped ($LASTEXITCODE)" }

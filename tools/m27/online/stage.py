@@ -1,0 +1,115 @@
+"""Stage macOS 27.3 on Linux or WSL2. No target disk or EFI access."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+import installer as online
+from installer import GIB, MIB, require
+
+
+def check_engine():
+    online.check_assets(live=False)
+    # Older bundles accept unknown options. Refuse them before fetching any payload.
+    core = online.CORE.read_bytes()
+    require(all(marker in core for marker in (b"license-sha256", b"--installed", b"--aot-glue", b"26C62")),
+            "Expected a 26C62 engine with license binding and installed-system support")
+    require("cranelift" in online.output(online.ASSETS / "m27aot", "--backends").splitlines(),
+            "The bundle needs m27aot with Cranelift")
+
+
+def extract(image, digest, tmp):
+    require(image.is_file(), "Expected the Linux core tarball or the raw text installer image")
+    # The input can live on a shared Windows drive. Extract only the private copy we hashed.
+    source = tmp / "source"
+    checksum = hashlib.sha256()
+    with image.open("rb") as src, source.open("xb") as dst:
+        while data := src.read(4 * MIB):
+            checksum.update(data)
+            dst.write(data)
+    require(checksum.hexdigest() == digest.lower(), "Wrong installer image hash")
+    if source.stat().st_size == 1536 * MIB:
+        squash = tmp / "live.squashfs"
+        # Same offset and paths as package.sh. No loop device or root privileges needed.
+        online.run("mcopy", "-i", f"{source}@@{MIB}", "::/live/filesystem.squashfs", squash)
+        online.run("unsquashfs", "-no-progress", "-d", tmp / "root", squash, "opt/anathema")
+        bundle = tmp / "root/opt/anathema"
+    else:
+        with tarfile.open(source, "r:gz") as archive:
+            archive.extractall(tmp / "root", filter="data")
+        roots = list((tmp / "root").glob("*/anathema-core"))
+        require(len(roots) == 1, "Expected one anathema-core in the Linux bundle")
+        bundle = roots[0].parent
+    online.CORE = bundle / "anathema-core"
+    online.ASSETS = bundle / "assets"
+    check_engine()
+
+
+def main():
+    require(sys.platform == "linux", "Run on Linux or use windows/Build.ps1 with WSL2")
+    import fcntl
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path, help="Linux core .tar.gz or raw online installer .img")
+    parser.add_argument("sha256", help="expected SHA-256 from the trusted publisher")
+    parser.add_argument("--work-dir", type=Path, default=Path.home() / ".local/share/anathema/partition")
+    parser.add_argument("--windows-path", action="store_true", help="print the WSL output path for Windows")
+    parser.add_argument("--size-mib", type=int, help="exact size of the intended partition, omit for preview")
+    parser.add_argument("--jobs", type=int, default=2, help="compiler job budget (1-64, default 2)")
+    args = parser.parse_args()
+    if not re.fullmatch("[0-9a-fA-F]{64}", args.sha256):
+        parser.error("Expected a 64-digit SHA-256")
+    if not 1 <= args.jobs <= 64:
+        parser.error("--jobs must be between 1 and 64")
+    if args.size_mib is not None and not online.ROOT_MIN <= args.size_mib * MIB <= online.ROOT_MAX:
+        parser.error("Select a partition of 40 to 512 GiB")
+    require(os.geteuid() != 0, "Stage as a normal user, without sudo")
+    os.umask(0o077)
+    # Separate engines must never reuse each other's cached outputs.
+    work = args.work_dir.resolve() / args.sha256.lower()
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(online.output("stat", "-f", "-c", "%T", work) in ("ext2/ext3", "xfs", "btrfs"),
+            "Use a native ext4, XFS or Btrfs workspace for Unix permissions and links")
+    require(work.stat().st_uid == os.geteuid() and not work.stat().st_mode & 0o077,
+            "Use a private workspace owned by the staging user")
+    with (work / ".lock").open("a") as lock, tempfile.TemporaryDirectory(dir=work) as name:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another build is using this workspace") from None
+        tmp = Path(name)
+        extract(args.image.resolve(), args.sha256, tmp)
+        terms = online.engine("fetch", "--cache", tmp / "preview", preview=True)
+        if args.size_mib is None:
+            print("27.3 catalog and license available. No license acceptance, full download or target write.")
+            return
+        size = args.size_mib * MIB
+        out = work / "out"
+        receipt = out / "apfs.sha256"
+        os.environ["TMPDIR"] = str(tmp)
+        print(f"Workspace free: {shutil.disk_usage(work).free // GIB} GiB.")
+        if args.windows_path:
+            print("Check the actual Windows host free space too.")
+        password = online.review(terms)
+        receipt.unlink(missing_ok=True)
+        print(f"Compiler job budget: {args.jobs}. Progress counts binaries, which vary in size.")
+        online.build(work / "cache", out, size, terms, password, jobs=args.jobs)
+        apfs = out / "apfs.img"
+        require(apfs.stat().st_size == size, "The built APFS image does not fit the selected partition")
+        with apfs.open("rb") as f:
+            receipt.write_text(hashlib.file_digest(f, "sha256").hexdigest() + "\n")
+        print("Staged. No target partition has been modified.")
+        print(online.output("wslpath", "-w", out) if args.windows_path else out)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError) as error:
+        sys.exit(str(error))

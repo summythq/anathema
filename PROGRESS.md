@@ -42,6 +42,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-20
 
+- [USB-free staging](docs/windows-partition.md) preview with the verified test13 Linux bundle (`3dd4f25e`) reached Apple product 142-81311 and retrieved the license on Debian 13 WSL2, both directly and via Windows PowerShell. Stopped before acceptance, full download or installation.
 - [Partition installer #135](docs/windows-partition.md) rebased on `d3e87ce7`. The old header pin fails on current m27aot. Staging now requests an installed 26C62 system with Cranelift glue and uses the live installer’s 40–512 GiB bounds. No disk or boot tested in this step.
 
 - m27aot: a signal handler of translated code overwrote x0-x18, the flags and v0-v31 of the code it had interrupted, in any translated program with a handler. Seen in sshd-session, which took 20, the number of SIGCHLD, for an address. The runtime now puts all of them back when a handler returns. `tests/signal_regs_test.c` in QEMU/KVM (26C62, 4 vCPUs): 10,513 and 10,297 wrong results in 20,000 signals each before, 0 after, with both code generators; leaving a handler with `siglongjmp` works too. Every translated program has to be rebuilt to get it. Not tested: Go programs, real hardware.
