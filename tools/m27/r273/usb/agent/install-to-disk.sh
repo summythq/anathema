@@ -124,6 +124,13 @@ root_stores() {
   done
 }
 
+# drop_data_line <fstab of the copy>: older versions listed the stick's own Data stand-in volume there. On the
+# installed system macOS would mount the stick's volume, read-write, whenever the stick is plugged in.
+drop_data_line() {
+  [ -f "$1" ] || return 0
+  /usr/bin/awk '$2 != "/System/Volumes/Data"' "$1" >"$1.new" && /bin/cat "$1.new" >"$1" && /bin/rm -f "$1.new"
+}
+
 # ---------------------------------------------------------------- a. validate
 case $TARGET in
   disk[0-9]|disk[0-9][0-9]|disk[0-9][0-9][0-9]) MODE=disk ;;
@@ -344,6 +351,11 @@ run /bin/chmod 755 "$DST/private/var/folders"
 run /bin/chmod 755 "$DST/Volumes"
 run /bin/chmod 555 "$DST/dev"
 run /usr/sbin/chown root:wheel "$DST/private/var/vm" "$DST/private/tmp" "$DST/private/var/folders" "$DST/Volumes" "$DST/dev"
+if [ "$DRY" = 1 ]; then
+  echo "m27inst: + leave lines for /System/Volumes/Data out of $DST/private/etc/fstab"
+else
+  drop_data_line "$DST/private/etc/fstab" || fail "cannot take the stick's Data volume out of fstab on the copy"
+fi
 # the installed system must not start the installer
 run /bin/rm -f "$DST/usr/local/m27/installer-mode"
 [ "$DRY" = 1 ] || [ ! -e "$DST/usr/local/m27/installer-mode" ] || fail "installer-mode marker still present on the copy"
