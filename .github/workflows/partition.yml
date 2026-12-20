@@ -1,4 +1,4 @@
-name: Windows partition installer
+name: Partition installer
 on:
   pull_request:
     paths:
@@ -8,25 +8,39 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.99.1"
+      - run: cargo build --locked -p anathema-media
+      - run: python3 -B tools/m27/online/partition_fixture.py target/debug/anathema-media fixture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: partition-fixture
+          path: fixture/
+          retention-days: 1
+          if-no-files-found: error
+  windows:
+    needs: fixtures
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          ref: 8b13168b541ddfb2ff9c352060b411e0fc1ab288
-          path: engine
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: "1.99.1"
-      - run: cargo build --locked --manifest-path engine/Cargo.toml -p anathema-media
+          name: partition-fixture
+          path: fixture
       - name: Check partition refusals, APFS identity and EFI paths
         shell: pwsh
-        run: ./tools/m27/online/windows/Test-Plan.ps1 -Media ./engine/target/debug/anathema-media.exe
+        run: ./tools/m27/online/windows/Test-Plan.ps1 -Fixture ./fixture
       - name: Write an APFS fixture and verify its NTFS neighbor in a new VHDX
         shell: pwsh
-        run: ./tools/m27/online/windows/Test-Vhd.ps1 -Media ./engine/target/debug/anathema-media.exe
+        run: ./tools/m27/online/windows/Test-Vhd.ps1 -Fixture ./fixture

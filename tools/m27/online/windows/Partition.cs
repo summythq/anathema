@@ -15,7 +15,7 @@ namespace Anathema {
             if (!valid) throw new InvalidDataException(message);
         }
 
-        // Only the fresh, single-volume layout emitted by the pinned apfs_write.rs.
+        // Only fresh containers made by anathema-media, never an arbitrary APFS disk.
         static byte[] ReadBlock(Stream src, long number) {
             Check(number >= 0 && number < src.Length / Block, "APFS pointer outside the image");
             src.Position = number * Block;
@@ -33,6 +33,27 @@ namespace Anathema {
             return b;
         }
 
+        static byte[] Volume(Stream src, byte[] nx, byte[] leaf, int index) {
+            // Both writers emit a single fixed-size root leaf. Keys follow the table,
+            // values grow back from the 40-byte footer. Check the map against nx_fs_oid.
+            int table = BitConverter.ToUInt16(leaf, 42);
+            int key = 56 + table + 16 * index;
+            int value = Block - 40 - 16 * (index + 1);
+            long oid = BitConverter.ToInt64(nx, 184 + index * 8);
+            Check(table >= 8 && 56 + table + 32 <= Block - 40 - 32 &&
+                  BitConverter.ToUInt16(leaf, 56 + index * 4) == 16 * index &&
+                  BitConverter.ToUInt16(leaf, 58 + index * 4) == 16 * (index + 1) &&
+                  oid > 0 && BitConverter.ToInt64(leaf, key) == oid &&
+                  BitConverter.ToInt32(leaf, value) == 0 && BitConverter.ToInt32(leaf, value + 4) == Block,
+                  "Invalid APFS volume map");
+            var volume = ReadBlock(src, BitConverter.ToInt64(leaf, value + 8));
+            Check(Encoding.ASCII.GetString(volume, 32, 4) == "APSB" &&
+                  BitConverter.ToInt64(volume, 8) == oid && BitConverter.ToInt32(volume, 36) == index &&
+                  BitConverter.ToUInt16(volume, 964) == (index == 0 ? 0 : 0x10),
+                  "Unexpected APFS volume identity or role");
+            return volume;
+        }
+
         public static void CheckImage(Stream src, long size, string uuid, string digest) {
             Check(size > 0 && size % Block == 0 && src.Length == size, "Image does not exactly fit partition");
             var nx = ReadBlock(src, 0);
@@ -41,11 +62,12 @@ namespace Anathema {
                   "Invalid APFS container geometry");
             var map = ReadBlock(src, BitConverter.ToInt64(nx, 160));
             var leaf = ReadBlock(src, BitConverter.ToInt64(map, 48));
-            Check(BitConverter.ToUInt32(leaf, 36) == 1, "Expected a single APFS volume");
-            // The one fixed-size value immediately precedes the 40-byte B-tree footer.
-            var volume = ReadBlock(src, BitConverter.ToInt64(leaf, Block - 40 - 8));
-            Check(Encoding.ASCII.GetString(volume, 32, 4) == "APSB" &&
-                  BitConverter.ToInt64(volume, 8) == BitConverter.ToInt64(nx, 184) &&
+            Check(BitConverter.ToUInt32(leaf, 32) == 7 && BitConverter.ToUInt32(leaf, 36) == 2 &&
+                  BitConverter.ToUInt16(leaf, 40) == 0 && BitConverter.ToInt64(nx, 184) != BitConverter.ToInt64(nx, 192),
+                  "Expected the system and Preboot APFS volumes");
+            var volume = Volume(src, nx, leaf, 0);
+            var preboot = Volume(src, nx, leaf, 1);
+            Check(!volume.AsSpan(240, 16).SequenceEqual(preboot.AsSpan(240, 16)) &&
                   Convert.ToHexString(volume, 240, 16) == Guid.ParseExact(uuid, "D").ToString("N").ToUpperInvariant(),
                   "APFS volume does not match boot UUID");
             src.Position = 0;

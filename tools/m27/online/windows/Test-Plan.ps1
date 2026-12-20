@@ -1,5 +1,5 @@
 #requires -Version 7.3
-param([Parameter(Mandatory)][string]$Media)
+param([Parameter(Mandatory)][string]$Fixture)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\Plan.ps1"
@@ -51,18 +51,20 @@ foreach ($index in 0,8,16,24) {
 $dir = [IO.Directory]::CreateTempSubdirectory('ana-plan-')
 try {
     $stage = $dir.FullName
-    $tree = [IO.Directory]::CreateDirectory("$stage\tree")
-    [IO.File]::WriteAllText("$tree\hello", 'test')
-    $image = "$stage\apfs.img"
-    $uuid = & $Media apfs-mkimage $tree.FullName - $image --size 128M --container-only 1
-    if ($LASTEXITCODE -ne 0) { throw 'APFS fixture generation failed' }
+    $Fixture = (Get-Item -LiteralPath $Fixture).FullName
+    $image = "$Fixture\apfs.img"
+    $uuid = (Get-Content -LiteralPath "$Fixture\volume-uuid" -Raw).Trim()
     $hash = (Get-FileHash -LiteralPath $image).Hash
     $src = [IO.File]::OpenRead($image)
     try {
-        [Anathema.Partition]::CheckImage($src,128MB,$uuid,$hash)
-        Expect-Refusal { [Anathema.Partition]::CheckImage($src,128MB,[guid]::NewGuid(),$hash) } 'boot UUID'
-        Expect-Refusal { [Anathema.Partition]::CheckImage($src,129MB,$uuid,$hash) } 'fit partition'
-        Expect-Refusal { [Anathema.Partition]::CheckImage($src,128MB,$uuid,('0'*64)) } 'changed'
+        [Anathema.Partition]::CheckImage($src,640MB,$uuid,$hash)
+        Expect-Refusal { [Anathema.Partition]::CheckImage($src,640MB,[guid]::NewGuid(),$hash) } 'boot UUID'
+        Expect-Refusal { [Anathema.Partition]::CheckImage($src,641MB,$uuid,$hash) } 'fit partition'
+        Expect-Refusal { [Anathema.Partition]::CheckImage($src,640MB,$uuid,('0'*64)) } 'changed'
+    } finally { $src.Dispose() }
+    $src = [IO.File]::OpenRead("$Fixture\single.img")
+    try {
+        Expect-Refusal { [Anathema.Partition]::CheckImage($src,128MB,$uuid,$hash) } 'Preboot'
     } finally { $src.Dispose() }
 
     $efi = "$stage\windows-esp"

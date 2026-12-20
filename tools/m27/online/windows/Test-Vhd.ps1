@@ -2,7 +2,7 @@
 #requires -Version 7.3
 #requires -RunAsAdministrator
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Media)
+param([Parameter(Mandatory)][string]$Fixture)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -14,21 +14,21 @@ $folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]
 $path = Join-Path $folder.FullName 'empty.vhdx'
 $tree = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'tree')
 Set-Content -LiteralPath (Join-Path $tree.FullName 'proof') -Value 'APFS validation'
-$img = Join-Path $folder.FullName 'test.img'
-$id = & $Media apfs-mkimage $tree.FullName - $img --size 128M --container-only 1
-if ($LASTEXITCODE -ne 0) { throw 'APFS generation failed' }
+$Fixture = (Get-Item -LiteralPath $Fixture).FullName
+$img = Join-Path $Fixture 'apfs.img'
+$id = (Get-Content -LiteralPath "$Fixture\volume-uuid" -Raw).Trim()
 $hash = (Get-FileHash -LiteralPath $img).Hash
 
 # Diskpart creates a new file only. Resolve the attached VHDX by its unique image path.
 $create = Join-Path $folder.FullName 'create.txt'
-Set-Content -LiteralPath $create -Encoding ascii -Value ('create vdisk file="' + $path + '" maximum=512 type=expandable')
+Set-Content -LiteralPath $create -Encoding ascii -Value ('create vdisk file="' + $path + '" maximum=1536 type=expandable')
 diskpart.exe /s $create
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $path)) { throw 'Could not create test VHDX' }
 Mount-DiskImage -ImagePath $path -NoDriveLetter | Out-Null
 try {
     $disk = Get-DiskImage -ImagePath $path | Get-Disk
     if ($disk.IsSystem -or $disk.IsBoot -or $disk.PartitionStyle -ne 'RAW' -or
-        $disk.Size -ne 512MB -or [string]$disk.BusType -notin @('File Backed Virtual','15')) {
+        $disk.Size -ne 1536MB -or [string]$disk.BusType -notin @('File Backed Virtual','15')) {
         throw "Unexpected VHDX identity (bus $($disk.BusType))"
     }
     $disk | Initialize-Disk -PartitionStyle GPT
@@ -45,7 +45,7 @@ try {
     Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
     Copy-AnathemaBootFiles @{'EFI\Anathema\BOOTX64.EFI'=$dummy; 'anathema\xkernel'=$dummy} $efi
-    $part = New-Partition -DiskNumber $disk.Number -Size 128MB -AssignDriveLetter
+    $part = New-Partition -DiskNumber $disk.Number -Size 640MB -AssignDriveLetter
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter
     $src = [IO.File]::OpenRead($img)
