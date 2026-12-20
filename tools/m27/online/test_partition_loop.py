@@ -98,7 +98,7 @@ def run_loop_test(fixture, export):
                 try:
                     p.plan(target, esp)
                 except RuntimeError as error:
-                    require("signature" in str(error) or "unformatted" in str(error), str(error))
+                    require(any(word in str(error) for word in ("signature", "unformatted", "contains data")), str(error))
                 else:
                     raise RuntimeError("The written volume was offered again")
             check_backing()

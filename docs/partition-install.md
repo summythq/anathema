@@ -94,4 +94,4 @@ Use **Boot from EFI file** in firmware and choose `\EFI\Anathema\BOOTX64.EFI` on
 
 Keep the build private and intact until boot is verified. By default, the Linux or WSL workspace is `~/.local/share/anathema/partition/<source-sha256>/`. The `partition.json` receipt records the image size, volume UUID and SHA-256 hashes for the APFS image and each boot file. These detect changes since staging. Trust only a build you produced yourself.
 
-The [partition workflow](../.github/workflows/partition.yml) uses generated APFS data, a Linux loop disk and a Windows VHDX. The [progress log](../PROGRESS.md) distinguishes those checks from a macOS boot. Physical dual boot and a fresh full 26C62 installation through this path remain unverified.
+The [partition workflow](../.github/workflows/partition.yml) uses generated APFS data, a Linux loop disk and a Windows VHDX. Its QEMU test boots a copy of the loop disk, using a test selector to simulate the firmware file menu. The loader powers off before loading the kernel. See the [test results](../PROGRESS.md). Physical dual boot and a fresh full 26C62 installation through this path remain unverified.

@@ -133,7 +133,7 @@ class WriteTests(unittest.TestCase):
         self.opened = self.enterContext(patch.object(p, "exclusive", return_value=nullcontext(self.dst)))
         self.enterContext(patch.object(p, "check_open_target"))
         self.flush = self.enterContext(patch("fcntl.ioctl"))
-        self.enterContext(patch("builtins.print"))
+        self.printed = self.enterContext(patch("builtins.print"))
 
     def run_install(self):
         p.install(self.selected, self.src, self.receipt, self.files)
@@ -164,6 +164,26 @@ class WriteTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Cancelled"):
             self.run_install()
         self.opened.assert_not_called()
+        self.assert_untouched()
+
+    def test_default_cli_only_plans(self):
+        argv = ["partition.py", "--target", self.selected.target, "--esp", str(self.esp)]
+        with patch.object(os, "geteuid", return_value=0), patch.object(os, "umask"), \
+                patch.object(sys, "argv", argv):
+            p.main()
+            argv.extend(["--stage", str(self.esp)])
+            (self.esp / "apfs.img").write_bytes(b"synthetic")
+            with patch.object(staged, "verify", return_value=(self.receipt, self.files)) as verify:
+                p.main()
+                verify.assert_called_once()
+            self.prompt.assert_not_called()
+            self.opened.assert_not_called()
+            self.assert_untouched()
+
+    def test_unsupported_efi_publish_fails_before_writing(self):
+        with patch.object(p, "move_directory", side_effect=OSError("no atomic rename")):
+            with self.assertRaisesRegex(OSError, "no atomic rename"):
+                self.run_install()
         self.assert_untouched()
 
     def test_changed_generation_during_efi_copy(self):
@@ -199,6 +219,8 @@ class WriteTests(unittest.TestCase):
         self.flush.side_effect = corrupt
         with self.assertRaisesRegex(RuntimeError, "readback failed"):
             self.run_install()
+        self.assertIn("Writing started", self.printed.call_args.args[0])
+        self.assertIs(self.printed.call_args.kwargs["file"], sys.stderr)
         self.assertFalse((self.esp / "anathema").exists())
         self.assertFalse((self.esp / staged.LOADER).exists())
         self.assert_preserved()
@@ -211,7 +233,7 @@ class WriteTests(unittest.TestCase):
             fd = os.open(self.esp, os.O_DIRECTORY)
             try:
                 with self.assertRaises(FileExistsError):
-                    p.publish(tmp, self.esp, fd)
+                    p.publish(tmp, fd)
             finally:
                 os.close(fd)
         self.assertFalse(list((self.esp / "anathema").iterdir()))

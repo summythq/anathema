@@ -131,6 +131,13 @@ def plan(target, esp):
     require(not online.holders(Path(target).name)
             and not online.output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", target),
             "Partition busy or contains a disk signature")
+    # Catch residual data before asking someone to build a full image. The exclusive
+    # write path still checks every byte, including the middle of the partition.
+    with open(target, "rb", buffering=0) as probe:
+        check_open_target(probe, result)
+        for offset in (0, result.size - MIB):
+            probe.seek(offset)
+            require(probe.read(MIB) == bytes(MIB), "Partition contains data or could not be read")
     require(online.sysfs(name, "diskseq") == generation, "Disk changed while checking the partition")
     return result
 
@@ -213,14 +220,19 @@ def copy_boot_files(files, hashes, tmp):
         require(staged.sha256(dst) == hashes[name], f"Boot file verification failed for {name}")
 
 
-def publish(tmp, esp, fd):
+def move_directory(src, fd, name):
     # rename() can silently replace an empty directory created while the image was being written.
     libc = ctypes.CDLL(None, use_errno=True)
+    require(hasattr(libc, "renameat2") and hasattr(libc, "syncfs"), "This host lacks safe EFI directory operations")
+    if libc.renameat2(-100, os.fsencode(src), fd, os.fsencode(name), 1):  # RENAME_NOREPLACE
+        raise OSError(ctypes.get_errno(), f"Could not move EFI directory to {name}")
+    if libc.syncfs(fd):
+        raise OSError(ctypes.get_errno(), "Could not sync the ESP")
+
+
+def publish(tmp, fd):
     for name in ("anathema", "EFI/Anathema"):
-        if libc.renameat2(-100, os.fsencode(tmp / name), fd, os.fsencode(name), 1):  # RENAME_NOREPLACE
-            raise OSError(ctypes.get_errno(), f"Could not publish {name} on {esp}")
-        if libc.syncfs(fd):
-            raise OSError(ctypes.get_errno(), "Could not sync the ESP")
+        move_directory(tmp / name, fd, name)
 
 
 def install(selected, src, receipt, files):
@@ -244,13 +256,21 @@ def install(selected, src, receipt, files):
             with tempfile.TemporaryDirectory(prefix="ana-", dir=esp) as directory:
                 tmp = Path(directory)
                 copy_boot_files(files, receipt["boot"], tmp)
+                # Test no-replace rename and sync on this filesystem before committing.
+                (tmp / "probe").mkdir()
+                move_directory(tmp / "probe", fd, tmp.name + "/renamed")
                 require(plan(selected.target, selected.esp) == selected, "Target or ESP changed before writing")
                 check_open_target(dst, selected)
                 print("Writing and verifying the selected partition. Do not interrupt.")
-                write_verified(src, dst, selected.size, receipt["sha256"])
-                check_open_target(dst, selected)
-                check_esp(esp, {})
-                publish(tmp, esp, fd)
+                try:
+                    write_verified(src, dst, selected.size, receipt["sha256"])
+                    check_open_target(dst, selected)
+                    check_esp(esp, {})
+                    publish(tmp, fd)
+                except (Exception, KeyboardInterrupt):
+                    print("Writing started. The partition or EFI files may be incomplete. "
+                          "Do not format the partition or retry automatically.", file=sys.stderr)
+                    raise
         finally:
             os.close(fd)
     print(r"Verified. Use Boot from EFI file and select \EFI\Anathema\BOOTX64.EFI.")
@@ -286,5 +306,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit("Interrupted.")
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, subprocess.CalledProcessError) as error:
         sys.exit(f"Stopped. {error}")
