@@ -90,7 +90,11 @@ class PlanTests(unittest.TestCase):
                     self.select()
 
     def test_partition_size_and_alignment(self):
-        for size in (online.ROOT_MIN - p.MIB, online.ROOT_MAX + p.MIB, online.ROOT_MIN + 4096):
+        for size in (online.ROOT_MIN + 4096, 75000000512):
+            self.disk["children"][2]["size"] = size
+            self.table["parts"][2]["size"] = size // 512
+            self.assertEqual(self.select().size, size)
+        for size in (online.ROOT_MIN - 4096, online.ROOT_MAX + 4096, online.ROOT_MIN + 512):
             self.disk["children"][2]["size"] = size
             self.table["parts"][2]["size"] = size // 512
             with self.assertRaises(RuntimeError):
@@ -180,6 +184,7 @@ class WriteTests(unittest.TestCase):
         with patch.object(os, "geteuid", return_value=0), patch.object(os, "umask"), \
                 patch.object(sys, "argv", argv):
             p.main()
+            self.assertIn(f"--size-bytes {self.selected.size}", str(self.printed.call_args))
             argv.extend(["--stage", str(self.esp)])
             (self.esp / "apfs.img").write_bytes(b"synthetic")
             with patch.object(staged, "verify", return_value=(self.receipt, self.files)) as verify:

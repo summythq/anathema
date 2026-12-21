@@ -106,8 +106,8 @@ def validate(disk, table, target, mount, generation):
             and (not part["pttype"] or inherited)
             and not (part["fstype"] or part.get("children") or any(part["mountpoints"])),
             "Expected an unused, unformatted APFS-type partition named ANATHEMA")
-    require(online.ROOT_MIN <= part["size"] <= online.ROOT_MAX and not part["size"] % MIB
-            and not (entry["start"] * SECTOR) % staged.BLOCK, "Expected an aligned, whole-MiB partition of 40 to 512 GiB")
+    require(online.ROOT_MIN <= part["size"] <= online.ROOT_MAX and not part["size"] % staged.BLOCK
+            and not (entry["start"] * SECTOR) % staged.BLOCK, "Expected a 4 KiB-aligned partition of 40 to 512 GiB")
     require(efi["fstype"] == "vfat" and efi["fsver"] == "FAT32" and mount["target"] in efi["mountpoints"],
             "Expected an existing mounted FAT32 EFI System Partition")
     return Plan(name, disk["serial"], guid(disk["ptuuid"]), generation, target, part["maj:min"],
@@ -296,11 +296,11 @@ def main():
     require(sys.platform == "linux" and os.geteuid() == 0, "Run the partition planner as root on Linux")
     os.umask(0o077)
     selected = plan(args.target, args.esp)
-    print(f"Target {selected.target}  {selected.guid}  {selected.size // MIB} MiB  disk {selected.serial}")
+    print(f"Target {selected.target}  {selected.guid}  {selected.size} bytes  disk {selected.serial}")
     print(f"Existing ESP {selected.esp}  {selected.esp_guid}")
     check_esp(selected.esp, {})
     if not args.stage:
-        print(f"Plan only. Stage as a normal user with --size-mib {selected.size // MIB}.")
+        print(f"Plan only. Stage as a normal user with --size-bytes {selected.size}.")
         return
     with staged.regular(args.stage / "apfs.img").open("rb") as src:
         receipt, files = staged.verify(args.stage, src, selected.size)

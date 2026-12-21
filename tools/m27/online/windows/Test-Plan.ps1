@@ -36,10 +36,30 @@ foreach ($flag in 'IsBoot','IsSystem','IsReadOnly','IsHidden','IsOffline') {
     $bad[$flag] = $true
     Expect-Refusal { Assert-AnathemaTarget $disk $bad $v FullyDecrypted @() } 'dedicated'
 }
-foreach ($size in (40GB - 1MB), (512GB + 1MB), (40GB + 4096)) {
+foreach ($size in 75000000512, (40GB + 4096), 512GB) {
+    $exact = $p.Clone()
+    $exact.Size = $size
+    Assert-AnathemaTarget $disk $exact $v FullyDecrypted @()
+}
+foreach ($size in (40GB - 4096), (512GB + 4096), (40GB + 512)) {
     $bad = $p.Clone()
     $bad.Size = $size
     Expect-Refusal { Assert-AnathemaTarget $disk $bad $v FullyDecrypted @() } 'dedicated'
+}
+Expect-Refusal { & "$PSScriptRoot\Build.ps1" -Image unused -Sha256 ('a' * 64) -SizeMiB 40960 -SizeBytes 75000000512 } 'only one'
+Expect-Refusal { & "$PSScriptRoot\Build.ps1" -Image unused -Sha256 ('a' * 64) -SizeBytes 75000000000 } '4096-byte'
+# Record the delegated CLI arguments without contacting the catalog or accepting terms.
+& {
+    function wsl.exe {
+        $script:LASTEXITCODE = 0
+        if ($args -contains 'wslpath') { return '/tmp/fixture' }
+        return ($args -join ' ')
+    }
+    $exact = & "$PSScriptRoot\Build.ps1" -Image $PSCommandPath -Sha256 ('a' * 64) -SizeBytes 75000000512
+    $legacy = & "$PSScriptRoot\Build.ps1" -Image $PSCommandPath -Sha256 ('a' * 64) -SizeMiB 40960
+    if ($exact -notlike '*--size-bytes 75000000512' -or $legacy -notlike '*--size-bytes 42949672960') {
+        throw 'Partition size changed in the WSL wrapper'
+    }
 }
 $bad = $disk.Clone()
 $bad.BusType = 'USB'

@@ -8,7 +8,7 @@ This experimental path stages an installed macOS 27.3 (26C62) system in Linux st
 ## Before you start
 
 - Use an x86-64 UEFI PC with Secure Boot off and a firmware option to boot an EFI file. The scripts refuse installation when they cannot confirm Secure Boot is off. They leave firmware settings alone.
-- Prepare a **dedicated, empty 40–512 GiB partition**, sized in whole MiB and aligned to 4 KiB, on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. The scripts do not create, delete, move or resize partitions. Each host has different preparation requirements below.
+- Prepare a **dedicated, empty 40–512 GiB partition** on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. Both the start and size must be multiples of 4 KiB. The scripts do not create, delete, move or resize partitions. Each host has different preparation requirements below.
 - The existing FAT32 ESP needs space for the kernel, kernel collection, loader, support files and 16 MiB of headroom. Existing `/anathema` or `/EFI/Anathema` entries block installation. If space is short, stop. Do not delete another system’s boot files.
 - Use a trusted **Linux x86-64 core bundle** (`.tar.gz`) or the uncompressed **1,536 MiB text installer image** (`.img`) with the 26C62 engine, Cranelift and a verified runtime. Obtain the SHA-256 of that exact file from its publisher. The GUI USB image, compressed USB downloads and the old #134 build are incompatible. The staging script checks the digest before extracting or executing the tools.
 - Use Debian 13 or equivalent with Python 3.12 or newer, `less`, coreutils and CA certificates. Reading the raw text image also needs `mtools` and `squashfs-tools`. Staging uses a private directory on ext4, XFS or Btrfs. Allow roughly 100–150 GiB of free space for a typical build, plus room for larger images if needed. On Windows check free space on the physical drive holding WSL too.
@@ -28,14 +28,14 @@ read -r -p 'Mounted ESP directory: ' esp
 sudo python3 -B tools/m27/online/partition.py --target "$target" --esp "$esp"
 ```
 
-Record the exact size printed in MiB. Preview and build **as your ordinary user**.
+Copy the exact byte count printed by the plan. Never round the size. Preview and build **as your ordinary user**.
 
 ```sh
 read -r -p 'Linux bundle or raw text image: ' image
 read -r -p 'Published SHA-256: ' digest
 python3 -B tools/m27/online/stage.py "$image" "$digest"
-read -r -p 'MiB from the plan: ' size
-python3 -B tools/m27/online/stage.py "$image" "$digest" --size-mib "$size"
+read -r -p 'Bytes from the plan: ' size
+python3 -B tools/m27/online/stage.py "$image" "$digest" --size-bytes "$size"
 ```
 
 Use `--work-dir /path/to/private/storage` for another native filesystem or `--jobs 6` to change the job budget. Copy the output directory printed on success. Run the verification plan first.
@@ -57,7 +57,7 @@ Type the displayed phrase containing the device and partition UUID. The writer h
 
 Use PowerShell 7.3 or newer with the Windows Storage and BitLocker modules. The target must be a healthy, fully decrypted, empty NTFS basic data partition with a drive letter and **volume label ANATHEMA**. The Windows, system and recovery partitions are ineligible. Empty the target’s Recycle Bin. Windows must have one accessible FAT32 system ESP containing Microsoft Boot Manager.
 
-In **elevated PowerShell**, inspect the plan. Replace `T` with the disposable partition’s letter. Record `SizeMiB`.
+In **elevated PowerShell**, inspect the plan. Replace `T` with the disposable partition’s letter. Record `Bytes` exactly.
 
 ```powershell
 ./tools/m27/online/windows/Install.ps1 -DriveLetter T
@@ -69,8 +69,8 @@ In **ordinary PowerShell**, preview and stage in Debian WSL2. Leave WSL availabl
 $image = Read-Host 'Linux bundle or raw text image'
 $digest = Read-Host 'Published SHA-256'
 ./tools/m27/online/windows/Build.ps1 -Image $image -Sha256 $digest
-$size = Read-Host 'SizeMiB from the plan'
-./tools/m27/online/windows/Build.ps1 -Image $image -Sha256 $digest -SizeMiB $size
+$size = Read-Host 'Bytes from the plan'
+./tools/m27/online/windows/Build.ps1 -Image $image -Sha256 $digest -SizeBytes $size
 ```
 
 Back in **elevated PowerShell** under the same Windows account, verify the output path printed by the build.

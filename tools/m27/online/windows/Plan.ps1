@@ -8,8 +8,8 @@ function Assert-AnathemaTarget($Disk, $Part, $Volume, $Encryption, $Entries) {
     if ($Part.IsBoot -or $Part.IsSystem -or $Part.IsReadOnly -or $Part.IsHidden -or $Part.IsOffline -or
         $Part.DriveLetter -eq $env:SystemDrive[0] -or !$Part.Guid -or
         [guid]$Part.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or
-        $Part.Size -lt 40GB -or $Part.Size -gt 512GB -or $Part.Size % 1MB -or $Part.Offset % 4096) {
-        throw 'Select a dedicated, MiB-sized basic data partition of 40 to 512 GiB, never Windows or EFI.'
+        $Part.Size -lt 40GB -or $Part.Size -gt 512GB -or $Part.Size % 4096 -or $Part.Offset % 4096) {
+        throw 'Select a dedicated, 4 KiB-aligned basic data partition of 40 to 512 GiB, never Windows or EFI.'
     }
     if ($Volume.DriveType -ne 'Fixed' -or $Volume.DriveLetter -ne $Part.DriveLetter -or
         $Volume.FileSystem -ne 'NTFS' -or $Volume.FileSystemLabel -cne 'ANATHEMA' -or
@@ -54,7 +54,6 @@ function Get-AnathemaPlan([char]$Letter) {
         Number = $p.PartitionNumber
         Offset = $p.Offset
         Bytes = $p.Size
-        SizeMiB = $p.Size / 1MB
         PartitionId = $p.Guid
         VolumeId = [guid]$vol.Path.Substring(10,38)
         EspId = $system[0].Guid

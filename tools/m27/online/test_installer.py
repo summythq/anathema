@@ -18,6 +18,19 @@ EMPTY = {"name": "nvme0n1", "serial": "test-123456", "type": "disk", "tran": "nv
 
 
 class GuardTests(unittest.TestCase):
+    def test_exact_stage_size_or_preview(self):
+        base = ["stage.py", "bundle", "a" * 64]
+        for flags, expected in [([], None), (["--size-bytes", "75000000512"], 75000000512),
+                                (["--size-mib", "40960"], i.ROOT_MIN), (["--size-bytes", str(i.ROOT_MAX)], i.ROOT_MAX)]:
+            with self.subTest(flags=flags), patch.object(sys, "argv", base + flags):
+                self.assertEqual(stage.arguments().size_bytes, expected)
+        for flags in [["--size-mib", "71525.5"], ["--size-bytes", "75000000000"],
+                      ["--size-bytes", str(i.ROOT_MAX + 4096)], ["--size-bytes", str(i.ROOT_MIN - 4096)],
+                      ["--size-bytes", "75000000512", "--size-mib", "71525"]]:
+            with self.subTest(flags=flags), patch.object(sys, "argv", base + flags), \
+                    patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                stage.arguments()
+
     @unittest.skipUnless(sys.platform == "linux", "the staging command runs in Linux")
     def test_linux_preview_has_no_windows_or_build_dependency(self):
         with tempfile.TemporaryDirectory() as name, patch.object(stage, "extract"), \

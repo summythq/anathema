@@ -15,11 +15,11 @@ if (!(Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\
 }
 $letter = $DriveLetter.ToUpperInvariant()
 $plan = Get-AnathemaPlan $letter
-$plan | Select-Object Model,Disk,Number,PartitionId,SizeMiB,EspId,@{n='FreeEfiMiB';e={[math]::Floor($_.Free / 1MB)}} | Format-List
+$plan | Select-Object Model,Disk,Number,PartitionId,Bytes,EspId,@{n='FreeEfiMiB';e={[math]::Floor($_.Free / 1MB)}} | Format-List
 Assert-FreeBootPaths $plan.Esp
 if (!$Stage) {
     if ($Install) { throw 'Installation requires a verified build directory.' }
-    Write-Host "Plan only. Run Build.ps1 -SizeMiB $($plan.SizeMiB) as the normal WSL user."
+    Write-Host "Plan only. Run Build.ps1 -SizeBytes $($plan.Bytes) as the normal WSL user."
     return
 }
 

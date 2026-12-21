@@ -62,24 +62,34 @@ def prepare_output(out):
         (stamps / step).unlink(missing_ok=True)
 
 
-def main():
-    require(sys.platform == "linux", "Run on Linux or use windows/Build.ps1 with WSL2")
-    import fcntl
-
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, help="Linux core .tar.gz or raw online installer .img")
     parser.add_argument("sha256", help="expected SHA-256 from the trusted publisher")
     parser.add_argument("--work-dir", type=Path, default=Path.home() / ".local/share/anathema/partition")
     parser.add_argument("--windows-path", action="store_true", help="print the WSL output path for Windows")
-    parser.add_argument("--size-mib", type=int, help="exact size of the intended partition, omit for preview")
+    sizes = parser.add_mutually_exclusive_group()
+    sizes.add_argument("--size-bytes", type=int, help="exact partition size from the plan, omit for preview")
+    sizes.add_argument("--size-mib", type=int, help="for partitions sized in whole MiB only")
     parser.add_argument("--jobs", type=int, default=2, help="compiler job budget (1-64, default 2)")
     args = parser.parse_args()
     if not re.fullmatch("[0-9a-fA-F]{64}", args.sha256):
         parser.error("Expected a 64-digit SHA-256")
     if not 1 <= args.jobs <= 64:
         parser.error("--jobs must be between 1 and 64")
-    if args.size_mib is not None and not online.ROOT_MIN <= args.size_mib * MIB <= online.ROOT_MAX:
-        parser.error("Select a partition of 40 to 512 GiB")
+    if args.size_mib is not None:
+        args.size_bytes = args.size_mib * MIB
+    if args.size_bytes is not None and (not online.ROOT_MIN <= args.size_bytes <= online.ROOT_MAX
+                                        or args.size_bytes % staged.BLOCK):
+        parser.error("Select a partition of 40 to 512 GiB in whole 4096-byte blocks")
+    return args
+
+
+def main():
+    require(sys.platform == "linux", "Run on Linux or use windows/Build.ps1 with WSL2")
+    import fcntl
+
+    args = arguments()
     require(os.geteuid() != 0, "Stage as a normal user, without sudo")
     os.umask(0o077)
     # Separate engines must never reuse each other's cached outputs.
@@ -97,10 +107,10 @@ def main():
         tmp = Path(name)
         extract(args.image.resolve(), args.sha256, tmp)
         terms = online.engine("fetch", "--cache", tmp / "preview", preview=True)
-        if args.size_mib is None:
+        if args.size_bytes is None:
             print("27.3 catalog and license available. No license acceptance, full download or target write.")
             return
-        size = args.size_mib * MIB
+        size = args.size_bytes
         out = work / "out"
         os.environ["TMPDIR"] = str(tmp)
         print(f"Workspace free: {shutil.disk_usage(work).free // GIB} GiB.")

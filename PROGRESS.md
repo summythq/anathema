@@ -40,6 +40,10 @@ Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-21
+
+- [Partition installer #400](docs/partition-install.md) refused partitions that end on a 4 KiB block between whole MiB. Both planners now accept a simulated 75,000,000,512-byte empty target and stage by exact byte count, with the existing MiB option retained. Tests still refuse partial blocks and occupied fresh-install targets.
+
 ### 2026-12-20
 
 - [Linux partition installer](docs/partition-install.md) at `dcc92b1a` on virtual SATA in Debian 13 under QEMU/KVM. The planner refused the whole disk, the mounted ext4 neighbor and an existing EFI loader directory. All 40 GiB of synthetic APFS matched after installation, with GPT, ext4 and EFI checks as on NVMe. A copy launched xboot and stopped at `xpoweroff` before kernel load.
