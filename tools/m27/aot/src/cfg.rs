@@ -1216,31 +1216,25 @@ impl Program {
             writes(ins, &mut w);
             let call = matches!(ins, Insn::Bl { .. } | Insn::Blr { .. });
             let (in6, in7) = (in6 && !call && !w.contains(&6), in7 && !call && !w.contains(&7));
-            let moved = |r: u8, old: Option<i64>| match *ins {
-                Insn::AddSubImm { sub, rd, rn, imm, .. } if rd == r => {
-                    let base = match rn {
-                        SP => sp,
-                        29 => fp,
-                        _ => None,
-                    };
-                    base.map(|b| if sub { b - imm as i64 } else { b + imm as i64 })
+            let moved = |r: u8, old: Option<i64>| sp_moved(ins, &w, r, sp, fp, old);
+            let (mut sp, mut fp) = (moved(SP, sp), moved(29, fp));
+            if let Insn::Bl { off } = *ins {
+                let t = (a as i64 + off) as u64;
+                if self.stub_import(t).is_none() {
+                    if let Some((d, f)) = self.helper_effect(t) {
+                        let before = sp;
+                        sp = before.zip(d).map(|(s, d)| s + d);
+                        if let Some(f) = f {
+                            fp = before.zip(f).map(|(s, f)| s + f);
+                        }
+                    }
                 }
-                Insn::Ld { rn, addr: Addr::Imm { off, mode }, .. }
-                | Insn::St { rn, addr: Addr::Imm { off, mode }, .. }
-                | Insn::VLd { rn, addr: Addr::Imm { off, mode }, .. }
-                | Insn::VSt { rn, addr: Addr::Imm { off, mode }, .. }
-                | Insn::Ldp { rn, off, mode, .. }
-                | Insn::Stp { rn, off, mode, .. }
-                | Insn::VLdp { rn, off, mode, .. }
-                | Insn::VStp { rn, off, mode, .. }
-                    if rn == r && mode != Mode::Offset =>
-                {
-                    old.map(|b| b + off)
-                }
-                _ if w.contains(&r) => None,
-                _ => old,
-            };
-            let (sp, fp) = (moved(SP, sp), moved(29, fp));
+            }
+            // a frame pointer at or above the stack pointer the function was entered with points into the caller's
+            // frame: what is known about sp is wrong (something not followed here moved it), so nothing is
+            if fp != at.2 && fp.is_some_and(|f| f >= 0) {
+                (sp, fp) = (None, None);
+            }
             let next = a + 4;
             let fall = |todo: &mut Vec<At>| {
                 if !self.starts.contains(&next) {
@@ -1276,6 +1270,36 @@ impl Program {
         8 * (s.max(1) | 1)
     }
 
+    /// What a short helper the code calls with `bl` does to sp and x29 (LLVM's outlined code: a Swift async prologue
+    /// whose `sub sp` and frame setup sit in an OUTLINED_FUNCTION, WallpaperAgent): (sp at its `ret` relative to sp at the
+    /// call, x29 if it writes it, relative to the same). None for anything that is not straight code up to a `ret`: an
+    /// ordinary function, which puts sp back.
+    fn helper_effect(&self, t: u64) -> Option<(Option<i64>, Option<Option<i64>>)> {
+        let (mut sp, mut fp, mut fpw) = (Some(0i64), None, false);
+        for i in 0..32 {
+            let a = t + 4 * i;
+            if i > 0 && self.starts.contains(&a) {
+                return None;
+            }
+            let (_, ins) = self.insns.get(&a)?;
+            match ins {
+                Insn::Ret { .. } => return Some((sp, fpw.then_some(fp))),
+                Insn::B { .. } | Insn::Bl { .. } | Insn::Br { .. } | Insn::Blr { .. } | Insn::Bcond { .. } | Insn::Cbz { .. } | Insn::Tbz { .. } => {
+                    return None
+                }
+                Insn::Exc { .. } | Insn::Eret | Insn::Unsup(_) => return None,
+                _ => {}
+            }
+            let mut w = vec![];
+            writes(ins, &mut w);
+            let nsp = sp_moved(ins, &w, SP, sp, fp, sp);
+            let nfp = sp_moved(ins, &w, 29, sp, fp, fp);
+            fpw |= w.contains(&29) || nfp != fp;
+            (sp, fp) = (nsp, nfp);
+        }
+        None
+    }
+
     /// The entry word aot_enter gets for the function at `start`, entry `e` of its unit: bit 32 for a function that is
     /// certainly not async (returns_plainly), else bits 40..47 with the words an async one pops at least (async_pop).
     pub fn entry_word(&self, imports: &[crate::macho::Import], start: u64, e: usize) -> u64 {
@@ -1283,6 +1307,35 @@ impl Program {
             return e as u64 | 1 << 32;
         }
         e as u64 | (self.async_pop(imports, start) / 8).min(255) << 40
+    }
+}
+
+/// Where register `r` (sp or x29) is after `ins`, relative to the same origin as `sp` and `fp` before it (`old` is its
+/// value before): None once it is something not tracked.
+fn sp_moved(ins: &Insn, w: &[u8], r: u8, sp: Option<i64>, fp: Option<i64>, old: Option<i64>) -> Option<i64> {
+    match *ins {
+        Insn::AddSubImm { sub, rd, rn, imm, .. } if rd == r => {
+            let base = match rn {
+                SP => sp,
+                29 => fp,
+                _ => None,
+            };
+            base.map(|b| if sub { b - imm as i64 } else { b + imm as i64 })
+        }
+        Insn::Ld { rn, addr: Addr::Imm { off, mode }, .. }
+        | Insn::St { rn, addr: Addr::Imm { off, mode }, .. }
+        | Insn::VLd { rn, addr: Addr::Imm { off, mode }, .. }
+        | Insn::VSt { rn, addr: Addr::Imm { off, mode }, .. }
+        | Insn::Ldp { rn, off, mode, .. }
+        | Insn::Stp { rn, off, mode, .. }
+        | Insn::VLdp { rn, off, mode, .. }
+        | Insn::VStp { rn, off, mode, .. }
+            if rn == r && mode != Mode::Offset =>
+        {
+            old.map(|b| b + off)
+        }
+        _ if w.contains(&r) => None,
+        _ => old,
     }
 }
 
@@ -2075,6 +2128,33 @@ pub(crate) mod tests {
         assert_eq!(pop(&[LDR_D0_SP_8, BR_X0]), 24);
         // it popped 32 bytes of arm arguments that nothing read: at least three words
         assert_eq!(pop(&[ADD_SP_20, BR_X0]), 24);
+    }
+
+    #[test]
+    fn async_pop_follows_sp_into_outlined_helpers() {
+        // WallpaperAgent: the `sub sp` of a Swift async prologue sits in an outlined helper called with `bl`. Taken as
+        // a plain call, sp stayed at the entry's, the frame record at [sp, #0x98] read as the 19th stack argument, and
+        // aot_enter popped 184 bytes for a resume function the job loop had given 8: the loop returned into its stack.
+        let pop = |code: &[u32]| {
+            let m = image(code);
+            let p = Program::build(&m);
+            assert!(!p.returns_plainly(&m.imports, CODE));
+            p.async_pop(&m.imports, CODE)
+        };
+        const SUB_SP_A0: u32 = 0xd102_83ff;
+        const ADD_SP_A0: u32 = 0x9102_83ff;
+        const ADD_X29_SP_90: u32 = 0x9102_43fd;
+        const LDR_X9_SP_98: u32 = 0xf940_4fe9;
+        const RET: u32 = 0xd65f_03c0;
+        const B_NEXT: u32 = 0x1400_0001;
+        let bl = |n: u32| 0x9400_0000 | n;
+        // bl prologue helper; add x29, sp, #0x90; ldr x9, [sp, #0x98]; bl epilogue helper; br x0
+        assert_eq!(pop(&[bl(5), ADD_X29_SP_90, LDR_X9_SP_98, bl(4), BR_X0, SUB_SP_A0, RET, ADD_SP_A0, RET]), 8);
+        // a helper that is not straight code is taken as a plain call, but a frame pointer above the entry's sp shows
+        // that sp was lost, so the load proves nothing
+        assert_eq!(pop(&[bl(4), ADD_X29_SP_90, LDR_X9_SP_98, BR_X0, SUB_SP_A0, B_NEXT, RET]), 8);
+        // still found: an argument read before the helper ran
+        assert_eq!(pop(&[0xf940_03e9, bl(4), ADD_X29_SP_90, BR_X0, SUB_SP_A0, RET]), 24);
     }
 
     #[test]

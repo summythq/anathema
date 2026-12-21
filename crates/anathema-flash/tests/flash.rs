@@ -5,13 +5,14 @@ use anathema_flash::download::{self, Source};
 use anathema_flash::event::{Collect, Event};
 use anathema_flash::flow::{self, Env, WriteRequest};
 use anathema_flash::safety::{self, Picked, Policy, Refusal};
-use anathema_flash::write::{self, Dest, FileDest, WriteSync};
+use anathema_flash::identity::Identity;
+use anathema_flash::write::{self, Dest, FileDest, Target};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 fn hex(b: &[u8]) -> String {
@@ -27,7 +28,7 @@ fn image(dir: &Path, len: usize) -> (PathBuf, String) {
 }
 
 fn disk(id: &str, size: u64, bus: &str, removable: bool, system: bool) -> Disk {
-    Disk { id: id.into(), path: format!("/dev/{id}"), model: format!("Model {id}"), size, bus: bus.into(), removable, system, ..Default::default() }
+    Disk { id: id.into(), path: format!("/dev/{id}"), model: format!("Model {id}"), size, bus: bus.into(), removable, system, serial: format!("SN0{id}"), attachment: "1".into(), ..Default::default() }
 }
 
 const GB: u64 = 1_000_000_000;
@@ -56,45 +57,63 @@ fn a_wrong_checksum_writes_nothing() {
     assert!(!to.exists(), "the drive was opened although the image was wrong");
 }
 
-/// a drive that stores one byte wrong
-struct Flaky(PathBuf);
+/// A drive that is a file and misbehaves: it stores one byte wrong, or ends early when it is read.
+struct Bad {
+    path: PathBuf,
+    flip: bool,
+    ends_at: u64,
+}
 
-struct FlakyWriter(fs::File, bool);
+struct OpenBad {
+    f: fs::File,
+    flip: bool,
+    ends_at: u64,
+}
 
-impl Write for FlakyWriter {
+impl Write for OpenBad {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        if !self.1 {
-            self.1 = true;
-            let mut c = b.to_vec();
+        let mut c = b.to_vec();
+        if std::mem::take(&mut self.flip) {
             c[10] ^= 0x40;
-            self.0.write_all(&c)?;
-            return Ok(b.len());
         }
-        self.0.write(b)
+        self.f.write_all(&c)?;
+        Ok(b.len())
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.f.flush()
     }
 }
 
-impl WriteSync for FlakyWriter {
+impl Read for OpenBad {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = (self.f.read(b)? as u64).min(self.ends_at);
+        self.ends_at -= n;
+        Ok(n as usize)
+    }
+}
+
+impl Target for OpenBad {
+    fn identity(&self) -> Result<Identity, String> {
+        Err("a test file".into())
+    }
     fn sync(&mut self) -> io::Result<()> {
-        self.0.sync_all()
+        self.f.sync_all()
+    }
+    fn to_start(&mut self) -> io::Result<()> {
+        self.f.rewind()
     }
 }
 
-impl Dest for Flaky {
+impl Dest for Bad {
     fn is_device(&self) -> bool {
         false
     }
     fn name(&self) -> String {
-        "flaky".into()
+        "bad".into()
     }
-    fn open_write(&self, _len: u64) -> io::Result<Box<dyn WriteSync>> {
-        Ok(Box::new(FlakyWriter(fs::File::create(&self.0)?, false)))
-    }
-    fn open_read(&self) -> io::Result<Box<dyn Read>> {
-        Ok(Box::new(fs::File::open(&self.0)?))
+    fn open(&self, _len: u64) -> io::Result<Box<dyn Target>> {
+        let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&self.path)?;
+        Ok(Box::new(OpenBad { f, flip: self.flip, ends_at: self.ends_at }))
     }
 }
 
@@ -102,31 +121,15 @@ impl Dest for Flaky {
 fn a_bad_drive_is_caught_by_the_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let (img, sha) = image(dir.path(), 5_000_000);
-    let f = write::write_verified(&img, &sha, &Flaky(dir.path().join("d.bin")), &mut Collect::default()).unwrap_err();
+    let f = write::write_verified(&img, &sha, &Bad { path: dir.path().join("d.bin"), flip: true, ends_at: u64::MAX }, &mut Collect::default()).unwrap_err();
     assert_eq!(f.code, "readback");
 }
 
 #[test]
 fn a_drive_shorter_than_the_image_fails_the_read_back() {
-    struct Short(PathBuf);
-    impl Dest for Short {
-        fn is_device(&self) -> bool {
-            false
-        }
-        fn name(&self) -> String {
-            "short".into()
-        }
-        fn open_write(&self, _len: u64) -> io::Result<Box<dyn WriteSync>> {
-            Ok(Box::new(fs::File::create(&self.0)?))
-        }
-        fn open_read(&self) -> io::Result<Box<dyn Read>> {
-            // the drive stops after 1 MB
-            Ok(Box::new(fs::File::open(&self.0)?.take(1_000_000)))
-        }
-    }
     let dir = tempfile::tempdir().unwrap();
     let (img, sha) = image(dir.path(), 5_000_000);
-    let f = write::write_verified(&img, &sha, &Short(dir.path().join("d.bin")), &mut Collect::default()).unwrap_err();
+    let f = write::write_verified(&img, &sha, &Bad { path: dir.path().join("d.bin"), flip: false, ends_at: 1_000_000 }, &mut Collect::default()).unwrap_err();
     assert_eq!(f.code, "io");
 }
 
@@ -143,6 +146,54 @@ fn which_drives_may_be_offered() {
     assert_eq!(safety::check(&disk("sda", 500 * GB, "sata", false, true), &adv), Err(Refusal::System));
 }
 
+/// A file that answers as a drive.
+struct Drive {
+    file: PathBuf,
+    identity: Identity,
+}
+
+struct OpenDrive(fs::File, Identity);
+
+impl Dest for Drive {
+    fn is_device(&self) -> bool {
+        false
+    }
+    fn name(&self) -> String {
+        "drive".into()
+    }
+    fn open(&self, _len: u64) -> io::Result<Box<dyn Target>> {
+        let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&self.file)?;
+        Ok(Box::new(OpenDrive(f, self.identity.clone())))
+    }
+}
+
+impl Read for OpenDrive {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.0.read(b)
+    }
+}
+
+impl Write for OpenDrive {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Target for OpenDrive {
+    fn identity(&self) -> Result<Identity, String> {
+        Ok(self.1.clone())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+    fn to_start(&mut self) -> io::Result<()> {
+        self.0.rewind()
+    }
+}
+
 /// A fake machine: its drives, and what was freed and opened.
 struct Fake {
     disks: RefCell<Vec<Disk>>,
@@ -157,11 +208,11 @@ fn run(fake: &Fake, image: &Path, sha: &str, picked: Picked, confirm: &str, p: P
         fake.released.set(fake.released.get() + 1);
         Ok(())
     };
-    let dest = |_: &Disk| -> Box<dyn Dest> {
+    let dest = |d: &Disk| -> Box<dyn Dest> {
         fake.opened.set(fake.opened.get() + 1);
-        Box::new(FileDest { path: fake.target.clone() })
+        Box::new(Drive { file: fake.target.clone(), identity: d.identity() })
     };
-    let env = Env { list: &list, release: &release, dest: &dest };
+    let env = Env { list: &list, release: &release, dest: &dest, hold: &flow::hold_nothing };
     flow::write_disk(&env, &WriteRequest { image, sha256: sha, picked, confirm, policy: p }, &mut Collect::default())
 }
 
@@ -178,8 +229,8 @@ fn the_wrong_drive_is_refused_before_anything_is_touched() {
     };
     let pol = Policy { allow_fixed: false, image_len: 3_000_000 };
     let pick = |d: &Disk| Picked::of(d);
-    let name = |d: &Disk| d.display_name();
     let all = fake.disks.borrow().clone();
+    let name = |d: &Disk| safety::confirm_text(&all, d);
 
     // the system disk, even with its name typed correctly
     let e = run(&fake, &img, &sha, pick(&all[1]), &name(&all[1]), pol).unwrap_err();
@@ -188,7 +239,7 @@ fn the_wrong_drive_is_refused_before_anything_is_touched() {
     assert_eq!(run(&fake, &img, &sha, pick(&all[2]), &name(&all[2]), pol).unwrap_err().code, "internal-disk");
     assert_eq!(run(&fake, &img, &sha, pick(&all[3]), &name(&all[3]), pol).unwrap_err().code, "too-small");
     // not in the listing
-    assert_eq!(run(&fake, &img, &sha, Picked { id: "sdz".into(), model: "x".into(), size: 16 * GB }, "x", pol).unwrap_err().code, "disk-gone");
+    assert_eq!(run(&fake, &img, &sha, Picked { id: "sdz".into(), ..pick(&usb) }, "x", pol).unwrap_err().code, "disk-gone");
     // the right drive, the wrong name typed
     assert_eq!(run(&fake, &img, &sha, pick(&usb), "something else", pol).unwrap_err().code, "not-confirmed");
     // the drive picked had another size when the person looked
@@ -209,11 +260,13 @@ fn the_wrong_drive_is_refused_before_anything_is_touched() {
 }
 
 #[test]
-fn typing_the_id_also_confirms() {
+fn only_the_text_asked_for_confirms() {
     let d = disk("sdb", 16 * GB, "usb", true, false);
     let p = Policy { allow_fixed: false, image_len: 1 };
-    assert!(safety::gate(std::slice::from_ref(&d), &Picked::of(&d), "sdb", &p).is_ok());
-    assert_eq!(safety::gate(std::slice::from_ref(&d), &Picked::of(&d), "", &p), Err(Refusal::NotConfirmed));
+    assert!(safety::gate(std::slice::from_ref(&d), &Picked::of(&d), "Model sdb 0sdb", &p).is_ok());
+    for other in ["", "sdb", "Model sdb", "Model sdb 0SDB"] {
+        assert_eq!(safety::gate(std::slice::from_ref(&d), &Picked::of(&d), other, &p), Err(Refusal::NotConfirmed), "{other}");
+    }
 }
 
 fn signed_release(dir: &Path, image_name: &str, data: &[u8], sk: &SigningKey, version: &str) -> Source {
@@ -294,7 +347,7 @@ fn the_cli_refuses_a_system_disk_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let (img, sha) = image(dir.path(), 1_000_000);
     let o = std::process::Command::new(env!("CARGO_BIN_EXE_anathema-flash"))
-        .args(["write", "--json", "--image", img.to_str().unwrap(), "--sha256", &sha, "--disk", &sys.id, "--model", &sys.model, "--size", &sys.size.to_string(), "--confirm", &sys.display_name()])
+        .args(["write", "--json", "--image", img.to_str().unwrap(), "--sha256", &sha, "--disk", &sys.id, "--model", &sys.model, "--size", &sys.size.to_string(), "--identity", &anathema_flash::identity::token(&sys.serial, &sys.attachment), "--confirm", &safety::confirm_text(&all, sys)])
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(1));

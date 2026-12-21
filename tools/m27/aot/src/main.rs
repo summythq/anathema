@@ -13,6 +13,7 @@
 //!   --dump-ents FILE     print FILE's XML entitlements (as embedded in its signature) to stdout
 //!   --dump-ident FILE    print FILE's code signing identifier
 //!   --arch FILE          print FILE's architecture: x86_64, arm64, arm64e, fat or other (instead of lipo -archs)
+//!   --check-rt DIR       fail unless the runtime objects in DIR define every symbol translated code can use
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 
 mod bridge;
@@ -34,6 +35,7 @@ mod lift;
 mod link;
 mod macho;
 mod objc;
+mod rtsyms;
 mod variadic_db;
 mod x86names;
 
@@ -577,6 +579,7 @@ fn real_main() -> Result<(), String> {
                 }
                 return Ok(());
             }
+            "--check-rt" => return rtsyms::check(Path::new(args.get(i + 1).ok_or("--check-rt needs a folder")?)),
             "--backend" => {
                 backend = args[i + 1].clone();
                 i += 1

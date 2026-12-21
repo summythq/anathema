@@ -35,7 +35,7 @@ Intel and an Apple silicon helper with `lipo -create` first for a universal app.
 
 A debug `anathema-flash` has hooks (release builds ignore them). `ANATHEMA_FLASH_FAKE_DISK=/path/file` makes the one
 drive a plain file and the app then skips the administrator prompt. `ANATHEMA_FLASH_AUTORUN=1` runs the whole flow with
-no window and no clicks (first drive, its name typed, written), prints the next steps and exits 0 at Done or 1 on any
+no window and no clicks (first drive, its confirmation typed, written), prints the next steps and exits 0 at Done or 1 on any
 failure:
 
     ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY=KEY ANATHEMA_FLASH_FAKE_DISK=/tmp/drive.img \

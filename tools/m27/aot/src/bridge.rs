@@ -222,6 +222,11 @@ const CSIGS: &[(&str, &str)] = &[
     ("SLSCopyBestManagedDisplayForRect", "^viR"), ("CGSCopyBestManagedDisplayForRect", "^viR"),
     ("SLSCopyBestManagedDisplayForPoint", "^viP"), ("CGSCopyBestManagedDisplayForPoint", "^viP"),
     ("SLSSetWindowTransform", "iiIA"), ("CGSSetWindowTransform", "iiIA"),
+    // Dock: SLSSetDockRectWithOrientation(cid, rect, orientation, reason). On arm64 the Dock's rect is in d0..d3;
+    // untyped, SkyLight's x86_64 body read it from the stack (x6, x7 and two stale arm stack words), so WindowServer
+    // kept (0, 0, 0, 3.8e20) as the Dock rect and NotificationCenter laid its panel out off screen (y < -2^44).
+    // The ints in that order: the matching getter hands back 5 and 2, what the Dock passes in x1 and x2.
+    ("SLSSetDockRectWithOrientation", "iiRii"),
     // DesktopServicesPriv (Finder: Cmd+N, "New Finder Window"): NodeCreateNewNodeQuery(name, attrs, int, array,
     // compare fn, NodeClientContext). The 24-byte context is by reference on arm64 (x5) but a by-value copy on the
     // x86_64 stack, which the generic bridge fills with x6, x7 and [sp] (stale pointers: a call through garbage).
@@ -378,6 +383,45 @@ pub enum Kind {
     /// a GSS-API call that takes a `gss_OID`: the struct is packed on x86_64 only (see GSS_OID). The number: a bit for
     /// each such argument (rt aot_gss_oid)
     GssOid(u8),
+}
+
+/// Swift functions with narrow stack arguments whose parameters are known from the symbol's own name (swift-demangle) and
+/// the public definitions of the types in it, one letter per scalar: w a word (a pointer, half a String, a Color or Font,
+/// which hold one object each, or a value too big for registers, passed by address), b a Bool or the nil flag of an
+/// Optional, d a floating-point number on its own (CGFloat, Font.Weight). An Optional of a number goes as "wb".
+const SWIFT_ARGS: &[(&str, &str)] = &[
+    // WeatherUI.CurrentObservationViewAttributes.init: the four models, the location style, then from description on.
+    // With the stack copied word by word, its Bools landed in pointers (swift_retain(0x101010000), every WeatherWidget).
+    (
+        "$s9WeatherUI32CurrentObservationViewAttributesV07currentD018todayDailyForecast11rainContent8location0M5Style11description11isDataDense29conditionGlyphForegroundColor05labelV00W4Font0oV00oX00sV00sX0011temperatureV00yX00yX6Weight019usesSoftTemperatureX0018highLowTemperatureV0018highLowTemperatureX00mV00mX00mxZ022showNumericOnlyHighLow15useVerticalText17showConditionText17showConditionIcon14symbolOverride019showSevereConditionT00M19DegreesSpacerHeight0M19NameTopSpacerHeight0S19IconTopSpacerHeight05valueX7Opacity16showOfflineLabelAcA0cdE5ModelV_AA0ijE5ModelVAA010RainInlinelE5ModelVSg0A4Core8LocationVAC08LocationN0OSSSb05SwiftB00V0VSgA25_A22_0X0VA25_A27_A25_A27_A25_A27_A27_0Z0VSgSbA25_A27_A25_A27_A29_S4bSSSgSb12CoreGraphics7CGFloatVA34_A34_A34_SbtcfC",
+        "wwwww ww b wwwwwwwww wb b wwww d bbbb ww b dddd b",
+    ),
+];
+
+/// The stack arguments of such a function as SWIFT_PK lists them: (x86 stack slot, arm stack offset, size). Both sides take
+/// floating-point numbers in registers (at most 8 here) and whole numbers in x0..x7 or rdi..r9; what is left is packed at
+/// its natural alignment on arm64 and gets 8 bytes each on x86_64.
+fn swift_stack(params: &str) -> Vec<(u16, u16, u16)> {
+    let (mut out, mut off, mut n, mut fp) = (Vec::new(), 0u16, 0u16, 0);
+    for p in params.chars().filter(|c| *c != ' ') {
+        let size = match p {
+            'w' => 8,
+            'b' => 1,
+            'd' => {
+                fp += 1;
+                assert!(fp <= 8, "floating-point arguments on the stack: {params}");
+                continue;
+            }
+            _ => panic!("unknown letter {p} in {params}"),
+        };
+        if n >= 8 {
+            off = off.next_multiple_of(size);
+            out.push((n - 6, off, size));
+            off += size;
+        }
+        n += 1;
+    }
+    out
 }
 
 /// GSS-API functions that take a `gss_OID`, with a bit for each argument that is one (bit n: argument n).
@@ -865,6 +909,10 @@ pub fn classify(name: &str) -> Kind {
     if let Ok(i) = crate::swiftpk_db::SWIFT_PK.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::SwiftPk(crate::swiftpk_db::SWIFT_PK[i].1);
     }
+    if let Some(&(_, p)) = SWIFT_ARGS.iter().find(|e| e.0 == b) {
+        // one entry per name and the process ends with the program: nothing piles up
+        return Kind::SwiftPk(Box::leak(swift_stack(p).into_boxed_slice()));
+    }
     if let Some(&(_, n, e)) = CSIG_VA.iter().find(|e| e.0 == b) {
         return Kind::CsigVa(expand(e), n);
     }
@@ -1303,6 +1351,25 @@ mod csig_db_tests {
             assert!(matches!(super::classify(&format!("_{n}")), super::Kind::SwiftPk(_)));
         }
     }
+    #[test]
+    fn swift_args() {
+        // the same function twice: read from the callees (SWIFT_PK) and from its parameters
+        // (String, String?, String?, String?, String?, Bool, Bool, [SubOption])
+        let (_, pk) = crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0.contains("FilterBarOption")).unwrap();
+        assert_eq!(super::swift_stack("ww ww ww ww ww bb w"), *pk);
+        // a nil flag directly behind its value, a word aligned again after it, numbers in registers left out
+        assert_eq!(super::swift_stack("wwwwwwww wb d b w"), [(2, 0, 8), (3, 8, 1), (4, 9, 1), (5, 16, 8)]);
+        for (n, p) in super::SWIFT_ARGS {
+            assert!(!crate::swiftpk_db::SWIFT_PK.iter().any(|e| e.0 == *n), "{n} is in both tables");
+            let super::Kind::SwiftPk(pk) = super::classify(&format!("_{n}")) else { panic!("{n}") };
+            assert_eq!(pk, super::swift_stack(p));
+            assert!(pk.last().unwrap().0 < 64, "more than the runtime copies");
+        }
+        // WeatherWidget: Weight? as payload word + nil flag (72, 80), usesSoftTemperatureFont packed next to it (81),
+        // showOfflineLabel last at 145 behind showSevereConditionGlyph
+        let super::Kind::SwiftPk(w) = super::classify(&format!("_{}", super::SWIFT_ARGS[0].0)) else { panic!() };
+        assert_eq!((w.len(), w[0], w[9], w[10], w[11], w[12], w[23]), (24, (2, 0, 8), (11, 72, 8), (12, 80, 1), (13, 81, 1), (14, 88, 8), (25, 145, 1)));
+    }
 }
 
 #[cfg(test)]
@@ -1594,6 +1661,7 @@ mod skylight_csig_tests {
             ("CGSCopyBestManagedDisplayForPoint", format!("^vi{PT}")),
             ("SLSSetWindowTransform", format!("iiI{a}")),
             ("CGSSetWindowTransform", format!("iiI{a}")),
+            ("SLSSetDockRectWithOrientation", format!("ii{RECT}ii")),
         ] {
             assert_eq!(csig(n).as_deref(), Some(e.as_str()), "{n}");
             assert!(matches!(classify(&format!("_{n}")), Kind::Csig(ref c) if *c == e), "{n}");

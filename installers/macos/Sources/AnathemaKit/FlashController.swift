@@ -29,6 +29,8 @@ public final class FlashController {
     public private(set) var failure: UserFailure?
     /// Only drives the helper marked `ok`.
     public private(set) var drives: [Drive] = []
+    /// Plugged in, but they look like another drive.
+    public private(set) var alike: [Drive] = []
     public private(set) var drivesLoaded = false
     public private(set) var selected: Drive?
     public var typedName = ""
@@ -142,6 +144,7 @@ public final class FlashController {
         guard s.exit?.cancelled != true, stage == .drives else { return }
         if s.exit?.code == 0 {
             drives = Safety.listed(s.drives)
+            alike = Safety.alike(s.drives)
             drivesLoaded = true
             failure = nil
         } else {
@@ -190,6 +193,7 @@ public final class FlashController {
         let current = s.exit?.code == 0 ? s.drives : []
         guard Safety.recheck(selected: picked, current: current) == .same else {
             drives = Safety.listed(current)
+            alike = Safety.alike(current)
             drivesLoaded = true
             selected = nil
             typedName = ""
@@ -253,10 +257,10 @@ public final class FlashController {
         await refreshDrives()
         guard let first = drives.first else { report(failure?.message ?? Texts.noDrives); return 1 }
         select(first)
-        typedName = Safety.confirmationName(for: first)
+        typedName = first.confirm
         await erase()
         guard stage == .done else { report(failure?.message ?? notice ?? "Writing did not finish."); return 1 }
-        report(Texts.doneState(name: Safety.confirmationName(for: first)))
+        report(Texts.doneState(name: Safety.name(for: first)))
         for (i, step) in nextSteps.enumerated() { report("\(i + 1). \(step)") }
         return 0
     }

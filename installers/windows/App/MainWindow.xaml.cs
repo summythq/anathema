@@ -352,7 +352,7 @@ public sealed partial class MainWindow : Window
         DriveLine.Visibility = Vis(writing && _c.Selected is not null);
         if (writing && _c.Selected is { } d)
         {
-            DriveLine.Text = d.DisplayName + "  /  " + Format.Bytes(d.Size);
+            DriveLine.Text = d.DisplayName + "  /  " + Format.Bytes(d.Size) + "  /  " + d.SerialText;
         }
 
         var waiting = writing && !failed && _c.StepTitle.Length == 0;
@@ -450,7 +450,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         LookingText.Visibility = Vis(!_c.DriveListLoaded);
-        NoDriveNotice.Visibility = Vis(_c.DriveListLoaded && _c.Drives.Count == 0);
+        NoDriveNotice.Visibility = Vis(_c.DriveListLoaded && _c.Drives.Count == 0 && _c.Alike.Count == 0);
         ChooseNotice.Visibility = Vis(_c.Notice.Length > 0);
         ChooseNoticeText.Text = _c.Notice;
         BuildCards();
@@ -458,14 +458,14 @@ public sealed partial class MainWindow : Window
 
     private void BuildCards()
     {
-        var sig = DriveList.Signature(_c.Drives);
+        var sig = DriveList.Signature(_c.Drives) + "\u001e" + DriveList.Signature(_c.Alike);
         if (sig == _cardsSig)
         {
             return;
         }
         _cardsSig = sig;
         DriveCards.Children.Clear();
-        foreach (var d in _c.Drives)
+        foreach (var d in _c.Drives.Concat(_c.Alike))
         {
             var drive = d;
             var left = new StackPanel { Spacing = 2 };
@@ -479,9 +479,17 @@ public sealed partial class MainWindow : Window
                 Text = DriveDetail(drive),
                 Style = (Style)Application.Current.Resources["SysLabelInk2"],
             });
+            if (!drive.Ok)
+            {
+                left.Children.Add(new TextBlock
+                {
+                    Text = drive.Why,
+                    Style = (Style)Application.Current.Resources["VoiceSmall"],
+                });
+            }
             var right = new TextBlock
             {
-                Text = "Select",
+                Text = drive.Ok ? "Select" : "Unavailable",
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(16, 0, 0, 0),
                 Style = (Style)Application.Current.Resources["SysBodyBold"],
@@ -498,8 +506,9 @@ public sealed partial class MainWindow : Window
             {
                 Style = (Style)Application.Current.Resources["CardButton"],
                 Content = content,
+                IsEnabled = drive.Ok,
             };
-            AutomationProperties_SetName(button, drive.DisplayName + ", " + DriveDetail(drive) + ", not selected");
+            AutomationProperties_SetName(button, drive.DisplayName + ", " + DriveDetail(drive) + (drive.Ok ? ", not selected" : ", unavailable, " + drive.Why));
             button.Click += (_, _) => _c.Select(drive);
             DriveCards.Children.Add(button);
         }
@@ -525,6 +534,8 @@ public sealed partial class MainWindow : Window
         {
             parts.Add(d.Bus.ToUpperInvariant());
         }
+        parts.Add("drive " + d.Id);
+        parts.Add(d.SerialText);
         var v = VolumesText(d);
         if (v.Length > 0)
         {
@@ -540,7 +551,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         ConfirmName.Text = d.DisplayName;
-        ConfirmSize.Text = Format.Bytes(d.Size) + (d.Bus.Length > 0 ? "  /  " + d.Bus.ToUpperInvariant() : "");
+        ConfirmSize.Text = Format.Bytes(d.Size) + (d.Bus.Length > 0 ? "  /  " + d.Bus.ToUpperInvariant() : "") + "  /  drive " + d.Id + "  /  " + d.SerialText;
         if (d.Volumes.Count > 0)
         {
             ConfirmVolumes.Text = "On it now: " + string.Join(", ", d.Volumes) + ".";
@@ -554,7 +565,7 @@ public sealed partial class MainWindow : Window
         {
             ConfirmVolumes.Text = "On it now: nothing we can read.";
         }
-        ConfirmPrompt.Text = "Type " + d.DisplayName + " to confirm you want to erase this " + Format.Bytes(d.Size) + " drive.";
+        ConfirmPrompt.Text = "Type " + d.Confirm + " to confirm you want to erase this " + Format.Bytes(d.Size) + " drive.";
         if (TypedBox.Text != _c.Typed)
         {
             _syncing = true;

@@ -24,7 +24,7 @@ public class ParserTests
     public void Disk_fields()
     {
         var line = "{\"event\":\"disk\",\"id\":\"2\",\"model\":\"SanDisk Ultra\",\"size\":31914983424,\"bus\":\"usb\",\"removable\":true," +
-                   "\"system\":false,\"ok\":true,\"why\":\"\",\"volumes\":[\"STICK\"],\"partitions\":[{\"id\":\"p1\",\"size\":5}],\"extra\":1}";
+                   "\"system\":false,\"ok\":true,\"serial\":\"SN0C41\",\"identity\":\"aa\",\"confirm\":\"SanDisk Ultra 0C41\",\"why\":\"\",\"volumes\":[\"STICK\"],\"partitions\":[{\"id\":\"p1\",\"size\":5}],\"extra\":1}";
         var e = FlashEvent.Parse(line);
         Assert.NotNull(e?.Disk);
         var d = e!.Disk!;
@@ -36,6 +36,7 @@ public class ParserTests
         Assert.False(d.System);
         Assert.Equal(new[] { "STICK" }, d.Volumes);
         Assert.Equal(1, d.Partitions);
+        Assert.Equal(("SN0C41", "aa", "SanDisk Ultra 0C41"), (d.Serial, d.Identity, d.Confirm));
     }
 
     [Fact]

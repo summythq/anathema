@@ -40,7 +40,8 @@ fn fail(code: &str, text: &str, hint: &str) -> ! {
 
 fn replay(rec: &str, speed: f64, fail_at: Option<&str>) {
     let start = Instant::now();
-    // FAKE_CORE_SIDE_BY_SIDE: the events of a newer core. Every step ends with a `step_end`, and the translation is
+    // FAKE_CORE_SIDE_BY_SIDE: the events of a newer core. Every step says when it began and ends with a `step_end`,
+    // the kernel is made while the extraction runs (begun before any step has ended), and the translation is
     // still running when the next step begins (it ends forty events into it), as steps that run side by side do.
     let side_by_side = std::env::var_os("FAKE_CORE_SIDE_BY_SIDE").is_some();
     let mut running: Option<String> = None;
@@ -76,14 +77,29 @@ fn replay(rec: &str, speed: f64, fail_at: Option<&str>) {
                     late = None;
                 }
             }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) {
                 if v["event"] == "step" {
+                    if v["id"] == "kernel" {
+                        continue; // made beside the extraction already
+                    }
                     match running.take() {
                         Some(prev) if prev == "aot" => late = Some((prev, 40)),
-                        Some(prev) => step_end(&prev),
+                        Some(prev) => {
+                            if prev == "extract" {
+                                step_end("kernel");
+                            }
+                            step_end(&prev);
+                        }
                         None => {}
                     }
                     running = v["id"].as_str().map(str::to_string);
+                    v["t"] = start.elapsed().as_secs_f64().into();
+                    emit(&v.to_string());
+                    if v["id"] == "extract" {
+                        emit(&serde_json::json!({"event": "step", "id": "kernel", "title": "Preparing the kernel", "t": start.elapsed().as_secs_f64()}).to_string());
+                        emit(r#"{"event":"progress","step":"kernel","done":1,"total":2,"unit":"bytes"}"#);
+                    }
+                    continue;
                 }
             }
         }

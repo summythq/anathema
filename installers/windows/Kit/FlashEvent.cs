@@ -16,8 +16,20 @@ public sealed class Drive
     public string Reason { get; init; } = "";
     public IReadOnlyList<string> Volumes { get; init; } = Array.Empty<string>();
     public int Partitions { get; init; }
+    public string Serial { get; init; } = "";
 
-    /// <summary>What the person types to confirm: the model, or the id when the model is empty.</summary>
+    /// <summary>Which drive it is, for the helper: passed back unread.</summary>
+    public string Identity { get; init; } = "";
+
+    /// <summary>What the person types to confirm: the name and the end of the serial number.</summary>
+    public string Confirm { get; init; } = "";
+
+    /// <summary>It looks like another drive that is plugged in: shown with the reason, never to be picked.</summary>
+    public bool Alike => !Ok && !System && Reason == "not-alone";
+
+    public string SerialText => Serial.Length == 0 ? "no serial number" : "serial " + Serial;
+
+    /// <summary>What the drive is called: the model, or the id when the model is empty.</summary>
     public string DisplayName
     {
         get
@@ -27,9 +39,9 @@ public sealed class Drive
         }
     }
 
-    /// <summary>The same physical drive as before: same id, model and size.</summary>
+    /// <summary>The same physical drive as before. When the text to type is another one, a drive was plugged in that looks like it.</summary>
     public bool SameAs(Drive other) =>
-        Id == other.Id && Model == other.Model && Size == other.Size;
+        Id == other.Id && Model == other.Model && Size == other.Size && Identity == other.Identity && Confirm == other.Confirm;
 }
 
 /// <summary>One line of <c>anathema-flash --json</c> output.</summary>
@@ -132,6 +144,9 @@ public sealed class FlashEvent
             Reason = Str(e, "reason"),
             Volumes = StrList(e, "volumes"),
             Partitions = parts,
+            Serial = Str(e, "serial"),
+            Identity = Str(e, "identity"),
+            Confirm = Str(e, "confirm"),
         };
     }
 

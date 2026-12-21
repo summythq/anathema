@@ -1,8 +1,7 @@
-//! `write-stick`: GPT with an ESP (FAT32) and the APFS container, written to a disk or an image file, then read
-//! back. The partition table goes on last, so a stick that was interrupted never looks bootable and no operating
-//! system mounts anything while the data is being written.
+//! `write-stick`: GPT with an ESP (FAT32) and the APFS container, written to an image file, then read back. The
+//! partition table goes on last, so an image that was interrupted never looks bootable. Drives are written by
+//! `anathema-flash`.
 
-use crate::disks::{self, Disk};
 use crate::{ev, fail, Args};
 use anathema_setup::fat32;
 use anyhow::{Context, Result};
@@ -133,38 +132,31 @@ fn esp_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-enum Target {
-    Image(PathBuf),
-    Disk(Disk),
-}
-
-fn pick(a: &Args, need: u64) -> Result<(Target, u64)> {
+/// The image file that `--disk image:PATH` names. A drive is refused: this program knows one only by its name, which the
+/// next drive plugged in can take over. `anathema-flash` checks on the open drive that it is the one that was picked.
+fn image_path(a: &Args) -> Result<PathBuf> {
     let id = a.need("disk")?;
     if a.need("confirm")? != id {
         return fail("confirm", "--confirm does not repeat the disk id", "pass the same id to --disk and --confirm");
     }
-    if let Some(p) = id.strip_prefix("image:") {
-        let p = PathBuf::from(p);
-        // a device node is never an "image"
-        if p.starts_with("/dev") || p.to_string_lossy().starts_with("\\\\") {
-            return fail("disk", "image: takes a plain file, not a device", "use the disk id from `disks`");
-        }
-        return Ok((Target::Image(p), need));
-    }
-    let Some(d) = disks::list()?.into_iter().find(|d| d.id == id) else {
-        return fail("disk", format!("there is no disk {id}"), "run `anathema-core disks`");
+    let Some(p) = id.strip_prefix("image:").map(PathBuf::from) else {
+        return fail("use-flasher", "write-stick does not write to drives. Nothing was written.", "make an image with --disk image:PATH, then put it on the USB drive with anathema-flash");
     };
-    if d.system {
-        return fail("system-disk", format!("{id} holds the running system"), "pick another disk");
+    // a device node is never an "image"
+    if p.starts_with("/dev") || p.to_string_lossy().starts_with("\\\\") {
+        return fail("disk", "image: takes a plain file, not a device", "put an image on a USB drive with anathema-flash");
     }
-    if !d.removable && !a.flag("allow-fixed") {
-        return fail("fixed-disk", format!("{id} is not removable"), "turn on the advanced option to write fixed disks");
+    Ok(p)
+}
+
+/// Opens the image file empty. What was opened is looked at before it is changed: a link can lead to a device.
+fn open_image(p: &Path) -> Result<File> {
+    let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(p).with_context(|| format!("opening {}", p.display()))?;
+    if !f.metadata()?.is_file() {
+        return fail("disk", format!("{} is not a plain file", p.display()), "put an image on a USB drive with anathema-flash");
     }
-    if d.size < need {
-        return fail("too-small", format!("{id} holds {} bytes, the stick needs {need}", d.size), "use a stick of 32 GB or more");
-    }
-    let size = d.size / SECTOR * SECTOR;
-    Ok((Target::Disk(d), size))
+    f.set_len(0)?;
+    Ok(f)
 }
 
 /// Reads until `buf` is full or the file ends.
@@ -251,10 +243,8 @@ fn hashed(io: impl FnOnce(&mut dyn FnMut() -> Vec<u8>, &mut dyn FnMut(Vec<u8>, u
 }
 
 pub fn run(a: &Args) -> Result<()> {
-    // Checked first, so a wrong confirmation is reported even before `build` has run.
-    if a.need("confirm")? != a.need("disk")? {
-        return fail("confirm", "--confirm does not repeat the disk id", "pass the same id to --disk and --confirm");
-    }
+    // Checked first, so a wrong confirmation or a drive is reported even before `build` has run.
+    let image = image_path(a)?;
     let out = PathBuf::from(a.need("out")?);
     let apfs = out.join("apfs.img");
     let mut src = File::open(&apfs).with_context(|| format!("opening {} (run `build` first)", apfs.display()))?;
@@ -279,28 +269,15 @@ pub fn run(a: &Args) -> Result<()> {
     let specs: Vec<fat32::FileSpec> = files.iter().map(|(p, d)| fat32::FileSpec { path: p, data: d }).collect();
     let esp = fat32::build(ESP_BYTES / SECTOR, (ESP_START / SECTOR) as u32, "ESP", &specs).map_err(|e| anyhow::anyhow!(e))?;
 
-    let need = APFS_START + apfs_bytes + MIB;
-    let (target, size) = pick(a, need)?;
+    let size = APFS_START + apfs_bytes + MIB;
     ev::log(format!("writing {:.1} of {:.1} GB of the container, the rest is free space", write_len as f64 / 1e9, apfs_bytes as f64 / 1e9));
     let table = gpt(size / SECTOR, apfs_bytes)?;
 
     ev::step("write", "Writing the stick");
-    let (mut dev, is_image) = match &target {
-        Target::Image(p) => {
-            let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(p)?;
-            // zero chunks are skipped below: on NTFS that only saves space in a sparse file
-            anathema_media::sparse::mark(&f).with_context(|| format!("marking {} sparse", p.display()))?;
-            f.set_len(size)?;
-            (f, true)
-        }
-        Target::Disk(d) => {
-            disks::release(d)?;
-            let f = OpenOptions::new().read(true).write(true).open(&d.path).or_else(|e| {
-                fail("admin", format!("cannot open {}: {e}", d.path), "writing a disk needs administrator rights")
-            })?;
-            (f, false)
-        }
-    };
+    let mut dev = open_image(&image)?;
+    // zero chunks are skipped below: on NTFS that only saves space in a sparse file
+    anathema_media::sparse::mark(&dev).with_context(|| format!("marking {} sparse", image.display()))?;
+    dev.set_len(size)?;
     let put = |dev: &mut File, at: u64, data: &[u8]| -> Result<()> {
         dev.seek(SeekFrom::Start(at))?;
         dev.write_all(data).with_context(|| format!("writing at byte {at}"))
@@ -321,7 +298,7 @@ pub fn run(a: &Args) -> Result<()> {
     for (i, c) in esp_img.chunks(CHUNK).enumerate() {
         put(&mut dev, ESP_START + (i * CHUNK) as u64, c)?;
     }
-    // the container. A new image file is already zero, so zero chunks are skipped there
+    // the container. A new image file is already zero, so zero chunks are skipped
     let (mut done, mut prog) = (0u64, ev::Progress::new("bytes"));
     let apfs_hash = hashed(|next, take| {
         while done < write_len {
@@ -331,7 +308,7 @@ pub fn run(a: &Args) -> Result<()> {
                 break;
             }
             let n = n.min((write_len - done) as usize);
-            if !(is_image && buf[..n].iter().all(|&b| b == 0)) {
+            if !buf[..n].iter().all(|&b| b == 0) {
                 put(&mut dev, APFS_START + done, &buf[..n])?;
             }
             take(buf, n);
@@ -374,8 +351,6 @@ pub fn run(a: &Args) -> Result<()> {
     check(APFS_START, write_len, apfs_hash, "the macOS volume", true)?;
     for (lba, data) in &table {
         check(lba * SECTOR, data.len() as u64, Sha256::digest(data).into(), "the partition table", false)?;
-    }
-    if !is_image {
     }
     ev::log(format!("stick written and verified: {size} bytes"));
     ev::emit(serde_json::json!({"event": "next", "steps": NEXT_STEPS}));
@@ -424,6 +399,32 @@ mod tests {
         .unwrap();
         assert_eq!(got, <[u8; 32]>::from(Sha256::digest(&data)));
         assert!(hashed(|_, _| fail("x", "y", "z")).is_err());
+    }
+
+    #[test]
+    fn drives_are_refused_and_only_a_plain_file_is_opened() {
+        let code = |r: Result<PathBuf>| r.unwrap_err().downcast_ref::<crate::Fail>().unwrap().code;
+        let args = |disk: &str, confirm: &str| {
+            let mut a = Args::empty();
+            a.set("disk", disk.into());
+            a.set("confirm", confirm.into());
+            a
+        };
+        for id in ["sdb", "disk4", "PhysicalDrive2", "/dev/sdb"] {
+            assert_eq!(code(image_path(&args(id, id))), "use-flasher", "{id}");
+        }
+        assert_eq!(code(image_path(&args("image:/dev/sdb", "image:/dev/sdb"))), "disk");
+        assert_eq!(code(image_path(&args("image:a", "image:b"))), "confirm");
+        assert_eq!(image_path(&args("image:a", "image:a")).unwrap(), PathBuf::from("a"));
+        // /dev/null stands in for a drive behind a link
+        #[cfg(unix)]
+        {
+            let link = std::env::temp_dir().join(format!("anathema-image-link-{}", std::process::id()));
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+            assert!(open_image(&link).unwrap_err().to_string().contains("not a plain file"));
+            std::fs::remove_file(&link).unwrap();
+        }
     }
 
     #[test]

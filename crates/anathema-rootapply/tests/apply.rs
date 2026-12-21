@@ -57,7 +57,7 @@ fn names(v: &Value, key: &str) -> Vec<String> {
 }
 
 /// user services moved aside for every account, as in guest/apply.sh
-const USER_SERVICES_OFF: [&str; 8] = [
+const USER_SERVICES_OFF: [&str; 9] = [
     "com.apple.siriactionsd",
     "com.apple.identityservicesd",
     "com.apple.imagent",
@@ -66,6 +66,7 @@ const USER_SERVICES_OFF: [&str; 8] = [
     "com.apple.SoftwareUpdateNotificationManager",
     "com.apple.AirPlayUIAgent",
     "com.apple.sirittsd",
+    "com.apple.mobilerepaird",
 ];
 
 #[test]
@@ -223,6 +224,7 @@ fn applies_like_apply_sh() {
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
     let da = Value::from_file(tree.join("Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist")).unwrap();
     assert_eq!(da.as_dictionary().unwrap().get("DADisableUnreadableNotification").unwrap().as_boolean(), Some(true));
+    assert!(fs::read_to_string(tree.join("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist")).unwrap().contains("<key>enable_skybridge</key>"));
     let moved = tree.join("System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file");
     assert!(moved.exists());
     assert!(!tree.join("System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle").exists());

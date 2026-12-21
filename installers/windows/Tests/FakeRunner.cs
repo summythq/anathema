@@ -45,5 +45,5 @@ public sealed class FakeRunner : IFlashRunner
     }
 
     public static string Disk(string id, string model, bool ok, long size = 16_000_000_000) =>
-        "{\"event\":\"disk\",\"id\":\"" + id + "\",\"model\":\"" + model + "\",\"size\":" + size + ",\"ok\":" + (ok ? "true" : "false") + ",\"why\":\"no\"}";
+        "{\"event\":\"disk\",\"id\":\"" + id + "\",\"model\":\"" + model + "\",\"serial\":\"SN0C41\",\"identity\":\"aa\",\"confirm\":\"" + model + " 0C41\",\"size\":" + size + ",\"ok\":" + (ok ? "true" : "false") + ",\"why\":\"no\"}";
 }

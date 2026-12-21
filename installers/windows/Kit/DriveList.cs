@@ -17,7 +17,11 @@ public static class DriveList
         return list;
     }
 
-    /// <summary>The picked drive is still there, still ok, with the same model and size.</summary>
+    /// <summary>Drives that look like another one that is plugged in. They cannot be chosen, and the person has to know why.</summary>
+    public static List<Drive> AlikeFrom(IEnumerable<FlashEvent> events) =>
+        events.Where(e => e.Kind == "disk" && e.Disk is { Alike: true }).Select(e => e.Disk!).ToList();
+
+    /// <summary>The picked drive is still there and still ok.</summary>
     public static bool StillThere(Drive picked, IEnumerable<Drive> fresh)
     {
         foreach (var d in fresh)
@@ -32,5 +36,5 @@ public static class DriveList
 
     /// <summary>A short text that changes when the list a person sees changes (so views rebuild only then).</summary>
     public static string Signature(IEnumerable<Drive> drives) =>
-        string.Join("|", drives.Select(d => d.Id + "\u001f" + d.Model + "\u001f" + d.Size + "\u001f" + string.Join(",", d.Volumes)));
+        string.Join("|", drives.Select(d => d.Id + "\u001f" + d.Model + "\u001f" + d.Size + "\u001f" + d.Identity + "\u001f" + d.Confirm + "\u001f" + d.Why + "\u001f" + string.Join(",", d.Volumes)));
 }

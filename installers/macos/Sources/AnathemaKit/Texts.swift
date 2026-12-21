@@ -59,8 +59,8 @@ public enum Texts {
         return "On it now: " + (partitions == 0 ? "nothing we can read." : unreadablePartitions(partitions))
     }
     public static func eraseType(name: String, size: String) -> String { "Type \(name) to confirm you want to erase this \(size) drive." }
-    public static let exactDriveName = "Exact drive name"
-    public static let driveNameLabel = "Drive name"
+    public static let exactDriveName = "Name and end of serial number"
+    public static let driveNameLabel = "Drive name and end of serial number"
     public static let typeExactly = "Type it exactly, including capitals and spaces."
     public static let adminPrompt = "macOS will ask for your password."
     public static let cantCancel = "You can\u{2019}t cancel once writing starts."

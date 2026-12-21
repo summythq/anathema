@@ -18,7 +18,10 @@ fn events_reach_the_sink_and_errors_come_back_as_fail() {
         assert_eq!(f.code, "fetch");
     }
     // `write_stick` refuses a confirm that does not match, and never emits `done` or `error` itself
-    let o = anathema_core::WriteStickOptions { disk: "image:/nonexistent/a".into(), confirm: "image:/nonexistent/b".into(), out: dir, allow_fixed: false };
+    let o = anathema_core::WriteStickOptions { disk: "image:/nonexistent/a".into(), confirm: "image:/nonexistent/b".into(), out: dir.clone() };
     assert!(anathema_core::write_stick(&o).is_err());
+    // nor a drive, whatever its name is
+    let o = anathema_core::WriteStickOptions { disk: "no-such-drive".into(), confirm: "no-such-drive".into(), out: dir };
+    assert_eq!(anathema_core::write_stick(&o).unwrap_err().downcast_ref::<anathema_core::Fail>().expect("a Fail").code, "use-flasher");
     assert!(seen.lock().unwrap().iter().all(|v| v["event"] != "done" && v["event"] != "error"));
 }

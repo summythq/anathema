@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// The arguments of `anathema-flash write`. Nothing secret goes in them.
-pub fn write_args(image: &Path, sha256: &str, disk: &str, confirm: &str, model: &str, size: u64) -> Vec<String> {
+pub fn write_args(image: &Path, sha256: &str, disk: &str, confirm: &str, model: &str, size: u64, identity: &str) -> Vec<String> {
     vec![
         "write".into(),
         "--json".into(),
@@ -31,6 +31,8 @@ pub fn write_args(image: &Path, sha256: &str, disk: &str, confirm: &str, model: 
         model.into(),
         "--size".into(),
         size.to_string(),
+        "--identity".into(),
+        identity.into(),
         "--confirm".into(),
         confirm.into(),
     ]

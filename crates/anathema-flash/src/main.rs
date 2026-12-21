@@ -14,7 +14,7 @@ mod testrelease;
 use anathema_flash::event::{Event, Failure, JsonLines, Sink};
 use anathema_flash::flow::{self, Env, WriteRequest};
 use anathema_flash::safety::{Picked, Policy};
-use anathema_flash::{platform, MIN_DRIVE_BYTES};
+use anathema_flash::{identity, platform, MIN_DRIVE_BYTES};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -22,7 +22,7 @@ const USAGE: &str = "usage:
   anathema-flash [tui] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR]
   anathema-flash disks [--json] [--allow-fixed]
   anathema-flash fetch [--json] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR]
-  anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --confirm NAME [--allow-fixed] | --to-file FILE)
+  anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --identity HEX --confirm TEXT [--allow-fixed] | --to-file FILE)
 ";
 
 struct Plain;
@@ -44,12 +44,18 @@ impl Sink for Plain {
             Event::Disk { disk } => {
                 let size = disk["size"].as_u64().unwrap_or(0) as f64 / 1e9;
                 let ok = disk["ok"].as_bool().unwrap_or(false);
+                let volumes: Vec<&str> = disk["volumes"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
                 println!(
-                    "  {:<16} {:>7.1} GB  {:<5} {}{}",
+                    "  {:<16} {:>7.1} GB  {:<5} {}{}{}{}",
                     disk["id"].as_str().unwrap_or(""),
                     size,
                     disk["bus"].as_str().unwrap_or(""),
                     disk["model"].as_str().unwrap_or(""),
+                    if volumes.is_empty() { String::new() } else { format!("   [{}]", volumes.join(", ")) },
+                    match disk["serial"].as_str().unwrap_or("") {
+                        "" => "   no serial number".to_string(),
+                        s => format!("   serial {s}"),
+                    },
                     if ok { String::new() } else { format!("   (not offered: {})", disk["why"].as_str().unwrap_or("")) }
                 );
             }
@@ -184,8 +190,13 @@ fn write_cmd(args: &Args) -> i32 {
         eprintln!("write needs --disk and --confirm, or --to-file\n{USAGE}");
         return 2;
     };
+    // what `disks --json` said of the drive when it was picked
+    let Some((serial, attachment)) = args.get("identity").and_then(identity::from_token) else {
+        eprintln!("write needs the --identity that `disks --json` shows for the drive\n{USAGE}");
+        return 2;
+    };
     let len = image.metadata().map(|m| m.len()).unwrap_or(0);
-    let picked = Picked { id: disk.to_string(), model: args.get("model").unwrap_or_default().to_string(), size: args.get("size").and_then(|s| s.parse().ok()).unwrap_or(0) };
+    let picked = Picked { id: disk.to_string(), model: args.get("model").unwrap_or_default().to_string(), size: args.get("size").and_then(|s| s.parse().ok()).unwrap_or(0), serial, attachment };
     let policy = Policy { allow_fixed: args.has("allow-fixed"), image_len: len };
     let req = WriteRequest { image: &image, sha256: sha, picked, confirm, policy };
     let r = flow::write_disk(&Env::system(), &req, out.as_mut());

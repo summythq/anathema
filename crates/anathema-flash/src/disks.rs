@@ -1,6 +1,7 @@
 //! What could take the image. The listing only reports facts; `safety` decides what may be written.
 //! The disk holding the running OS is marked `system` and is never written.
 
+use crate::identity::{self, Identity};
 use serde_json::{json, Value};
 use std::process::Command;
 
@@ -8,7 +9,8 @@ use std::process::Command;
 pub struct Disk {
     /// "sda", "disk4", "PhysicalDrive2": what a person sees and the app passes back as `--disk`
     pub id: String,
-    /// what is opened for writing: `/dev/sda`, `/dev/rdisk4`, `\\.\PhysicalDrive2`
+    /// what is opened for writing, a path that belongs to the drive and not to its name where the system has one:
+    /// `/dev/disk/by-diskseq/17`, the device interface path (Windows); macOS looks it up (`identity::path_of`)
     pub path: String,
     pub model: String,
     pub size: u64,
@@ -18,12 +20,18 @@ pub struct Disk {
     pub removable: bool,
     /// holds the running system, is mounted as / or /boot, holds swap, or could not be shown not to
     pub system: bool,
+    /// see `identity`: empty when the drive or the system does not say
+    pub serial: String,
+    pub attachment: String,
     pub partitions: Vec<Value>,
+    /// where its volumes are mounted
     pub volumes: Vec<String>,
+    /// names of volumes that are not mounted
+    pub labels: Vec<String>,
 }
 
 impl Disk {
-    /// What the person types to confirm the erase: the model, or the id when the model is empty.
+    /// What the drive is called: the model, or the id when the model is empty.
     pub fn display_name(&self) -> String {
         let m = self.model.trim();
         if m.is_empty() {
@@ -33,9 +41,15 @@ impl Disk {
         }
     }
 
+    pub fn identity(&self) -> Identity {
+        Identity { serial: self.serial.clone(), attachment: self.attachment.clone(), size: self.size, model: self.model.clone() }
+    }
+
     pub fn json(&self) -> Value {
+        let volumes: Vec<&String> = self.volumes.iter().chain(&self.labels).collect();
         json!({"id": self.id, "model": self.model, "size": self.size, "bus": self.bus, "removable": self.removable,
-               "system": self.system, "partitions": self.partitions, "volumes": self.volumes})
+               "system": self.system, "partitions": self.partitions, "volumes": volumes,
+               "serial": self.serial, "identity": identity::token(&self.serial, &self.attachment)})
     }
 }
 
@@ -85,6 +99,10 @@ pub fn list() -> Result<Vec<Disk>, String> {
             parts_of(n, &mut system);
         }
     }
+    // partition -> volume name; udev writes a space as \x20
+    let labels: Vec<(String, String)> = fs::read_dir("/dev/disk/by-label")
+        .map(|d| d.flatten().filter_map(|e| Some((fs::canonicalize(e.path()).ok()?.file_name()?.to_string_lossy().into_owned(), e.file_name().to_string_lossy().replace("\\x20", " ")))).collect())
+        .unwrap_or_default();
     let mut out = Vec::new();
     for e in fs::read_dir("/sys/block").map_err(|e| e.to_string())? {
         let name = e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
@@ -92,8 +110,8 @@ pub fn list() -> Result<Vec<Disk>, String> {
             continue;
         }
         let sys = Path::new("/sys/block").join(&name);
-        let size = read(&sys.join("size")).parse::<u64>().unwrap_or(0) * 512;
-        if size == 0 {
+        let is = identity::of_sysfs(&sys);
+        if is.size == 0 {
             continue;
         }
         let link = fs::canonicalize(&sys).map(|p| p.display().to_string()).unwrap_or_default();
@@ -112,12 +130,14 @@ pub fn list() -> Result<Vec<Disk>, String> {
         };
         let mut d = Disk {
             id: name.clone(),
-            path: format!("/dev/{name}"),
-            model: format!("{} {}", read(&sys.join("device/vendor")), read(&sys.join("device/model"))).trim().to_string(),
-            size,
+            path: identity::path_of(Path::new("/dev/disk"), &name, &is),
+            model: is.model,
+            size: is.size,
             bus: bus.into(),
             // only a USB drive or card counts: the kernel's `removable` flag is also set for some internal bays
             removable: bus == "usb" || bus == "sd",
+            serial: is.serial,
+            attachment: is.attachment,
             ..Default::default()
         };
         let mut names = vec![name.clone()];
@@ -131,12 +151,23 @@ pub fn list() -> Result<Vec<Disk>, String> {
         }
         for n in &names {
             d.system |= system.contains(n);
-            d.volumes.extend(mounted.iter().filter(|(m, _)| m == n).map(|(_, at)| at.clone()));
+            let at: Vec<String> = mounted.iter().filter(|(m, _)| m == n).map(|(_, at)| at.clone()).collect();
+            if at.is_empty() {
+                d.labels.extend(labels.iter().filter(|(p, _)| p == n).map(|(_, l)| l.clone()));
+            }
+            d.volumes.extend(at);
         }
         out.push(d);
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
+}
+
+/// What `diskutil` calls the drive ("disk4").
+#[cfg(target_os = "macos")]
+pub fn media_name(id: &str) -> Result<String, String> {
+    let v = plist::Value::from_reader(std::io::Cursor::new(output("/usr/sbin/diskutil", &["info", "-plist", id])?)).map_err(|e| format!("reading diskutil: {e}"))?;
+    Ok(v.as_dictionary().and_then(|d| d.get("MediaName")).and_then(plist::Value::as_string).unwrap_or_default().to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -155,6 +186,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
         let id = s(&store, "APFSPhysicalStore");
         system.push(id.trim_start_matches("disk").split('s').next().map(|x| format!("disk{x}")).unwrap_or_default());
     }
+    let attached = identity::attached()?;
     let mut out = Vec::new();
     for w in arr(&plist(&["list", "-plist", "physical"])?, "AllDisksAndPartitions") {
         let id = s(&w, "DeviceIdentifier");
@@ -170,11 +202,16 @@ pub fn list() -> Result<Vec<Disk>, String> {
             system: system.contains(&id) || b(&info, "SystemImage"),
             ..Default::default()
         };
+        if let Some(m) = attached.iter().find(|m| m.name == id) {
+            (d.serial, d.attachment) = (m.serial.clone(), format!("{:x}", m.entry));
+        }
         for p in arr(&w, "Partitions") {
             d.partitions.push(json!({"id": s(&p, "DeviceIdentifier"), "size": n(&p, "Size")}));
-            let m = s(&p, "MountPoint");
+            let (m, name) = (s(&p, "MountPoint"), s(&p, "VolumeName"));
             if !m.is_empty() {
                 d.volumes.push(m);
+            } else if !name.is_empty() {
+                d.labels.push(name);
             }
         }
         out.push(d);
@@ -187,8 +224,9 @@ pub fn list() -> Result<Vec<Disk>, String> {
     const SCRIPT: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
         ConvertTo-Json -Depth 4 -Compress -InputObject @(Get-Disk | ForEach-Object { $d=$_; \
         $p=@(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue); [pscustomobject]@{ \
-        n=$d.Number; model=$d.FriendlyName; size=$d.Size; bus=[string]$d.BusType; system=($d.IsSystem -or $d.IsBoot); \
-        parts=@($p | ForEach-Object { [pscustomobject]@{id=[string]$_.PartitionNumber; size=$_.Size; letter=[string]$_.DriveLetter} }) } })";
+        n=$d.Number; path=$d.Path; model=$d.FriendlyName; size=$d.Size; bus=[string]$d.BusType; system=($d.IsSystem -or $d.IsBoot); \
+        parts=@($p | ForEach-Object { [pscustomobject]@{id=[string]$_.PartitionNumber; size=$_.Size; letter=[string]$_.DriveLetter; \
+        name=$(if (@('USB','SD','MMC') -contains [string]$d.BusType) { [string](Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemLabel } else { '' })} }) } })";
     let raw = output(&crate::platform::system_exe("WindowsPowerShell\\v1.0\\powershell.exe"), &["-NoProfile", "-NonInteractive", "-Command", SCRIPT])?;
     let raw = String::from_utf8_lossy(&raw);
     let raw = raw.trim().trim_start_matches('\u{feff}');
@@ -205,7 +243,8 @@ pub fn list() -> Result<Vec<Disk>, String> {
         let bus = d["bus"].as_str().unwrap_or_default().to_lowercase();
         let mut disk = Disk {
             id: format!("PhysicalDrive{num}"),
-            path: format!("\\\\.\\PhysicalDrive{num}"),
+            // the device interface path, which has the drive's own id in it; the number is given to the next drive
+            path: d["path"].as_str().unwrap_or_default().to_string(),
             model: d["model"].as_str().unwrap_or_default().to_string(),
             size: d["size"].as_u64().unwrap_or(0),
             removable: bus == "usb" || bus == "sd" || bus == "mmc",
@@ -214,6 +253,12 @@ pub fn list() -> Result<Vec<Disk>, String> {
             system: d["system"].as_bool().unwrap_or(true),
             ..Default::default()
         };
+        // a drive that does not answer, or not as PowerShell described it, stays unidentified and is refused
+        if let Ok(is) = identity::of_path(&disk.path) {
+            if is.size == disk.size {
+                (disk.serial, disk.attachment, disk.model) = (is.serial, is.attachment, is.model);
+            }
+        }
         let parts: Vec<Value> = match &d["parts"] {
             Value::Array(a) => a.clone(),
             o @ Value::Object(_) => vec![o.clone()],
@@ -222,8 +267,11 @@ pub fn list() -> Result<Vec<Disk>, String> {
         for p in &parts {
             disk.partitions.push(json!({"id": p["id"], "size": p["size"]}));
             let l = p["letter"].as_str().unwrap_or_default().trim_matches('\0');
+            let name = p["name"].as_str().unwrap_or_default();
             if !l.is_empty() {
-                disk.volumes.push(format!("{l}:"));
+                disk.volumes.push(format!("{l}: {name}").trim_end().to_string());
+            } else if !name.is_empty() {
+                disk.labels.push(name.into());
             }
         }
         out.push(disk);
@@ -236,8 +284,9 @@ pub fn list() -> Result<Vec<Disk>, String> {
     Err("listing drives is not supported on this system".into())
 }
 
-/// Frees `d` so that its sectors can be overwritten: unmounts what is mounted (Linux, macOS) or clears the partition
-/// table so Windows lets go of the volumes (Windows).
+/// Unmounts what is mounted of `d` (Linux, macOS), so that it can be opened for writing. Goes by name, so it must do no
+/// harm to a drive that just took the name over: it erases nothing. On Windows the volumes are let go through the open
+/// handle instead (`platform::clear`).
 pub fn release(d: &Disk) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     for at in &d.volumes {
@@ -245,12 +294,6 @@ pub fn release(d: &Disk) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     output("/usr/sbin/diskutil", &["unmountDisk", &format!("/dev/{}", d.id)])?;
-    #[cfg(windows)]
-    if !d.partitions.is_empty() {
-        let n = d.id.trim_start_matches("PhysicalDrive");
-        let script = format!("$ErrorActionPreference='Stop'; Clear-Disk -Number {n} -RemoveData -RemoveOEM -Confirm:$false");
-        output(&crate::platform::system_exe("WindowsPowerShell\\v1.0\\powershell.exe"), &["-NoProfile", "-NonInteractive", "-Command", &script])?;
-    }
     let _ = d;
     Ok(())
 }

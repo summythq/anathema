@@ -3,15 +3,16 @@ import Foundation
 /// The pure rules around choosing and confirming a drive. The real checks are `anathema-flash`'s; these only decide
 /// what the window shows.
 public enum Safety {
-    /// What the person types to confirm the erase: the model, or the id when the model is empty.
-    public static func confirmationName(for d: Drive) -> String {
+    /// What the drive is called: the model, or the id when the model is empty.
+    public static func name(for d: Drive) -> String {
         let model = d.model.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.isEmpty ? d.id : model
     }
 
-    /// Exact and case sensitive. Only whitespace around the typed text is forgiven.
+    /// The text the helper asks for, exact and case sensitive. Only whitespace around the typed text is forgiven.
     public static func nameMatches(typed: String, drive: Drive) -> Bool {
-        typed.trimmingCharacters(in: .whitespacesAndNewlines) == confirmationName(for: drive)
+        let asked = drive.confirm.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !asked.isEmpty && typed.trimmingCharacters(in: .whitespacesAndNewlines) == asked
     }
 
     /// Only drives the helper says may be written, in a steady order.
@@ -19,12 +20,21 @@ public enum Safety {
         drives.filter { $0.ok && !$0.system }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
     }
 
+    /// Drives that look like another one that is plugged in: shown with the reason, never to be picked.
+    public static func alike(_ drives: [Drive]) -> [Drive] {
+        drives.filter { !$0.ok && !$0.system && $0.reason == "not-alone" }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
+    }
+
+    public static func serialText(_ d: Drive) -> String { d.serial.isEmpty ? "no serial number" : "serial \(d.serial)" }
+
     public enum Recheck: Equatable, Sendable { case same, changed }
 
-    /// Before writing: the drive picked earlier must still be listed, writable, with the same model and size.
+    /// Before writing: the drive picked earlier must still be listed and writable. When the text to type is another one, a
+    /// drive was plugged in that looks like it.
     public static func recheck(selected: Drive, current: [Drive]) -> Recheck {
         guard let now = current.first(where: { $0.id == selected.id }), now.ok, !now.system,
-              now.model == selected.model, now.size == selected.size else { return .changed }
+              now.model == selected.model, now.size == selected.size,
+              now.identity == selected.identity, now.confirm == selected.confirm else { return .changed }
         return .same
     }
 

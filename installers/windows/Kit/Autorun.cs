@@ -75,7 +75,7 @@ public static class Autorun
         {
             return 1;
         }
-        c.SetTyped(drive.DisplayName);
+        c.SetTyped(drive.Confirm);
         await c.EraseAsync().ConfigureAwait(false);
         return c.Screen == Screen.Done ? 0 : 1;
     }

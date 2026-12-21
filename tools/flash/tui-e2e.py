@@ -46,7 +46,7 @@ send("\r")
 pump("pick")
 send("\r")
 pump("confirm")
-for ch in "Test drive (file)":
+for ch in "Test drive (file) FILE":
     send(ch)
 send("\r")
 pump("done")

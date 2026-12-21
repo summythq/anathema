@@ -893,7 +893,17 @@ impl App {
 
     // ---- account (6.4) ---------------------------------------------------------------------------------------
     fn account_errors(&self) -> [Option<&'static str>; 4] {
-        let name = self.full_name.trim().is_empty().then_some("Enter your name.");
+        // anathema-core refuses the same names, but only once the drive has been prepared
+        let full = self.full_name.trim();
+        let name = if full.is_empty() {
+            Some("Enter your name.")
+        } else if full.chars().count() > 80 {
+            Some("Use up to 80 characters.")
+        } else if full.chars().any(char::is_control) {
+            Some("That has a character the login window can’t take.")
+        } else {
+            None
+        };
         let u = &self.user;
         let user_ok = u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.len() <= 31 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         let user = if !user_ok {

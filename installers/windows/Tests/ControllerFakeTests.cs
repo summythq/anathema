@@ -75,9 +75,11 @@ public class ControllerFakeTests
         {
             Assert.Equal(Screen.Confirm, c.Screen);
             Assert.False(c.CanErase);
-            c.SetTyped("stick");
+            c.SetTyped("stick 0c41");
             Assert.False(c.CanErase);
             c.SetTyped("Stick");
+            Assert.False(c.CanErase);
+            c.SetTyped("Stick 0C41");
             Assert.True(c.CanErase);
         }
     }
@@ -108,7 +110,7 @@ public class ControllerFakeTests
         });
         using (c)
         {
-            c.SetTyped("Stick");
+            c.SetTyped("Stick 0C41");
             await c.EraseAsync();
             Assert.Equal(Screen.ChooseDrive, c.Screen);
             Assert.Equal(Controller.DriveChangedText, c.Notice);
@@ -129,7 +131,7 @@ public class ControllerFakeTests
         });
         using (c)
         {
-            c.SetTyped("Stick");
+            c.SetTyped("Stick 0C41");
             await c.EraseAsync();
             Assert.Equal(Screen.ChooseDrive, c.Screen);
             Assert.Equal(Controller.DriveChangedText, c.Notice);
@@ -144,7 +146,7 @@ public class ControllerFakeTests
         var (c, r) = await AtConfirm();
         using (c)
         {
-            c.SetTyped("Stick");
+            c.SetTyped("Stick 0C41");
             await c.EraseAsync();
             Assert.Equal(Screen.Done, c.Screen);
             Assert.Equal(new[] { "Boot from it." }, c.NextSteps);
@@ -154,7 +156,8 @@ public class ControllerFakeTests
             Assert.Equal("2", w[w.ToList().IndexOf("--disk") + 1]);
             Assert.Equal("Stick", w[w.ToList().IndexOf("--model") + 1]);
             Assert.Equal("16000000000", w[w.ToList().IndexOf("--size") + 1]);
-            Assert.Equal("Stick", w[w.ToList().IndexOf("--confirm") + 1]);
+            Assert.Equal("aa", w[w.ToList().IndexOf("--identity") + 1]);
+            Assert.Equal("Stick 0C41", w[w.ToList().IndexOf("--confirm") + 1]);
         }
     }
 
@@ -165,7 +168,7 @@ public class ControllerFakeTests
         using (c)
         {
             r.Declined = true;
-            c.SetTyped("Stick");
+            c.SetTyped("Stick 0C41");
             await c.EraseAsync();
             Assert.Equal(Screen.Writing, c.Screen);
             Assert.Equal("Administrator access is needed to write the drive. Nothing was written.", c.Problem!.Message);
@@ -190,7 +193,7 @@ public class ControllerFakeTests
         using var c = Make(r);
         await c.BeginAsync();
         c.Select(c.Drives[0]);
-        c.SetTyped("Stick");
+        c.SetTyped("Stick 0C41");
         await c.EraseAsync();
         Assert.Equal(Screen.Writing, c.Screen);
         Assert.Equal("The drive went away.", c.Problem!.Message);
@@ -215,7 +218,7 @@ public class ControllerFakeTests
             var code = await Autorun.RunAsync(r, "C:\\cache", log);
             Assert.Equal(0, code);
             Assert.Contains("Boot from it.", File.ReadAllText(log));
-            Assert.Equal("Stick", r.Calls.Last(x => x[0] == "write")[r.Calls.Last(x => x[0] == "write").ToList().IndexOf("--confirm") + 1]);
+            Assert.Equal("Stick 0C41", r.Calls.Last(x => x[0] == "write")[r.Calls.Last(x => x[0] == "write").ToList().IndexOf("--confirm") + 1]);
         }
         finally
         {

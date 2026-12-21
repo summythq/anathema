@@ -81,11 +81,37 @@ pub fn open_for_write(path: &std::path::Path, is_device: bool) -> std::io::Resul
     Ok(f)
 }
 
-/// Opens it again for the read back, so nothing the writer held is read instead of the drive.
-pub fn open_for_read(path: &std::path::Path, is_device: bool) -> std::io::Result<std::fs::File> {
-    let f = std::fs::File::open(path)?;
-    drop_cache(&f, is_device);
-    Ok(f)
+/// Makes Windows let go of the volumes on a drive and removes its partition table. Everything goes through `f`, whose
+/// drive was checked to be the one picked, and not through a disk number, which can belong to another drive by now.
+/// Returns the volume handles, which keep Windows from mounting them again until the write is over.
+#[cfg(windows)]
+pub fn clear(f: &std::fs::File, volumes: &[String]) -> std::io::Result<Vec<std::fs::File>> {
+    use crate::identity::ioctl;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::System::Ioctl as io;
+    // STORAGE_DEVICE_NUMBER: DeviceType, DeviceNumber, PartitionNumber
+    let number = |f: &std::fs::File| ioctl(f, io::IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], 12).map(|b| b.get(..8).map(<[u8]>::to_vec));
+    let drive = number(f)?;
+    let mut held = Vec::new();
+    for v in volumes.iter().filter_map(|v| v.get(..2)) {
+        let Ok(vol) = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(format!("\\\\.\\{v}")) else { continue };
+        // the letter, too, may have moved to another drive
+        if drive.is_none() || number(&vol).ok() != Some(drive.clone()) {
+            continue;
+        }
+        // a window still open on it can keep the lock away for a moment; the dismount works without
+        for _ in 0..10 {
+            if ioctl(&vol, io::FSCTL_LOCK_VOLUME, &[], 0).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        ioctl(&vol, io::FSCTL_DISMOUNT_VOLUME, &[], 0)?;
+        held.push(vol);
+    }
+    ioctl(f, io::IOCTL_DISK_DELETE_DRIVE_LAYOUT, &[], 0)?;
+    ioctl(f, io::IOCTL_DISK_UPDATE_PROPERTIES, &[], 0)?;
+    Ok(held)
 }
 
 /// Best effort: asks the system not to answer reads from memory it already holds.

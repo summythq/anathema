@@ -41,7 +41,7 @@ requests and the hub.
 | C1 | Control Center crashes when one of its menus opens, Sound included |
 | C2 | sharingd, signal 11, a jump to address 0 |
 | C3 | CoreLocationAgent, signal 6, an uncaught Objective-C exception (`-[__NSDictionaryM setObject:forKeyedSubscript:]: key cannot be nil`) on every start. Its recompiled code builds `std::string`s inline in arm64 libc++'s alternate layout and hands them to x86_64 LocationSupport (`CLConnectionClient::setHandlerForMessage` and friends), which reads the standard layout: a long message name comes out as a short string of pointer bytes, its NSString is nil. **Fixed by the bridge's std::string conversion (`Kind::CxxStr`, `tests/cxx_strarg_test.cpp`), not merged**: 26C62 in QEMU, a boot and a restart each: 17 crashes without it, 0 with it (only CoreLocationAgent rebuilt). (corespotlightd: see D5) The same layout in x86_64 libc++'s own exports that take or return a `std::filesystem::path` (tev: SIGSEGV in the dylib's `filesystem_error` constructor from `__create_directories`), `system_error`/`random_device`/`locale` from a string, and `wstring`: `rt/aot_cxx.cpp`, `tests/cxx_fspath_test.cpp`; not yet run. |
-| C4 | modelmanagerd, mds (rarely), BackgroundShortcutRunner, and widgets (world clock, weather, shortcuts) |
+| C4 | modelmanagerd, mds (rarely), BackgroundShortcutRunner, and widgets (world clock, weather, shortcuts). modelmanagerd: SIGSEGV in x86_64 ModelManagerServices called from its translated code, on every start (26C62, 25 reports over three boots); switched off in m27-apply as in guest/apply.sh and root-apply |
 
 C2 to C4 may turn out not to be m27aot's fault. Finder's freeze after login was not: the loader refused an entitlement.
 
@@ -104,5 +104,6 @@ more than another entry.
 | register-argument entry points of libobjc and libswiftCore | `main` | `regarg_test.m`, `regarg_swift_test.swift` |
 | comm page reads, `mach_vm_map`'s packed arguments, lazy loading, saturating shifts | `main` | `commpage_test.c`, `mach_vm_map_test.c`, `lazy_load_test.c`, `satshift_test.c` |
 | `aot_enter` popped 8 bytes for every async Swift function; on x86_64 the callee pops its whole stack argument area, so with 8 or more argument words the caller went on 16 bytes or more too low (sharingd returned to 0) | `main` | `async_pop.rs`, `cfg.rs` |
+| the async pop bound counted a Swift async prologue's frame record as stack arguments when its `sub sp` sat in an outlined helper called with `bl` (184 bytes for a resume function given 8), and aot_enter trusted a bound larger than the caller's frame; the job loop returned into its stack (WallpaperAgent: 17 crashes per login, black wallpaper) | `main` | `async_pop.rs`, `cfg.rs` |
 | crash reports could crash themselves | #82, #119 | |
 | a signal handler of translated code overwrote x0-x18, the flags and v0-v31 of the code it interrupted (sshd-session: 25 of 400 logins failed) | `main` | `signal_regs_test.c` |

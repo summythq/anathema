@@ -268,7 +268,7 @@
                                         <Rectangle Height="1" Fill="{StaticResource LineBrush}" />
                                         <TextBlock x:Name="ConfirmPrompt" Style="{StaticResource VoiceBody}" />
                                         <TextBox x:Name="TypedBox"
-                                                 PlaceholderText="Exact drive name"
+                                                 PlaceholderText="Name and end of serial number"
                                                  FontFamily="{StaticResource SysFont}"
                                                  FontSize="16"
                                                  Foreground="{StaticResource InkBrush}"
@@ -280,7 +280,7 @@
                                                  MinHeight="38"
                                                  MaxWidth="640"
                                                  HorizontalAlignment="Stretch"
-                                                 AutomationProperties.Name="Drive name"
+                                                 AutomationProperties.Name="Drive name and end of serial number"
                                                  TextChanged="TypedBox_TextChanged">
                                             <TextBox.Resources>
                                                 <SolidColorBrush x:Key="TextControlBackground" Color="#FFFFFF" />

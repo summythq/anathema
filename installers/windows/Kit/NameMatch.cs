@@ -1,6 +1,6 @@
 namespace Anathema.Kit;
 
-/// <summary>The typed confirmation: it must equal the drive's name exactly (spaces around it are ignored).</summary>
+/// <summary>The typed confirmation: it must equal the text the helper asks for exactly (spaces around it are ignored).</summary>
 public static class NameMatch
 {
     public static bool Matches(Drive drive, string? typed)
@@ -9,11 +9,11 @@ public static class NameMatch
         {
             return false;
         }
-        var name = drive.DisplayName;
-        if (name.Length == 0)
+        var asked = drive.Confirm.Trim();
+        if (asked.Length == 0)
         {
             return false;
         }
-        return string.Equals(typed.Trim(), name, StringComparison.Ordinal);
+        return string.Equals(typed.Trim(), asked, StringComparison.Ordinal);
     }
 }

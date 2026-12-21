@@ -37,11 +37,48 @@ enum Screen {
     Failed(String),
 }
 
+#[derive(Clone)]
 struct Row {
     id: String,
     model: String,
     size: u64,
     bus: String,
+    volumes: String,
+    /// which drive it is, for the writer
+    identity: String,
+    serial: String,
+    /// what to type to agree to the erase
+    confirm: String,
+}
+
+impl Row {
+    fn of(d: &serde_json::Value) -> Row {
+        let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
+        Row {
+            id: s("id"),
+            model: s("model"),
+            size: d["size"].as_u64().unwrap_or(0),
+            bus: s("bus"),
+            volumes: d["volumes"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+            identity: s("identity"),
+            serial: s("serial"),
+            confirm: s("confirm"),
+        }
+    }
+    fn serial(&self) -> String {
+        if self.serial.is_empty() {
+            "no serial number".into()
+        } else {
+            format!("serial {}", self.serial)
+        }
+    }
+    fn name(&self) -> &str {
+        if self.model.trim().is_empty() {
+            &self.id
+        } else {
+            self.model.trim()
+        }
+    }
 }
 
 struct App {
@@ -53,7 +90,11 @@ struct App {
     log: Vec<String>,
     rows: Vec<Row>,
     hidden: usize,
+    /// drives that look like another one, and what to do about it
+    alike: Vec<String>,
     list: ListState,
+    /// the drive as it was when Enter was pressed on it: a listing that comes in later must not put another in its place
+    picked: Option<Row>,
     typed: String,
     image: Option<(PathBuf, String)>,
     next: Vec<String>,
@@ -84,12 +125,13 @@ fn autorun(version: Option<String>, base: Option<String>, cache: PathBuf) -> i32
             }
         })?;
         let d = found.lock().unwrap().iter().find(|d| d["ok"].as_bool() == Some(true)).cloned().ok_or_else(|| Failure::new("disks", "no drive offered", ""))?;
-        let name = if d["model"].as_str().unwrap_or("").trim().is_empty() { d["id"].as_str().unwrap_or("").to_string() } else { d["model"].as_str().unwrap_or("").to_string() };
+        let d = Row::of(&d);
+        let (serial, attachment) = anathema_flash::identity::from_token(&d.identity).unwrap_or_default();
         let req = flow::WriteRequest {
             image: &f.path,
             sha256: &f.sha256,
-            picked: anathema_flash::safety::Picked { id: d["id"].as_str().unwrap_or("").into(), model: d["model"].as_str().unwrap_or("").into(), size: d["size"].as_u64().unwrap_or(0) },
-            confirm: &name,
+            picked: anathema_flash::safety::Picked { id: d.id, model: d.model, size: d.size, serial, attachment },
+            confirm: &d.confirm,
             policy: Policy { allow_fixed: false, image_len: f.path.metadata().map(|m| m.len()).unwrap_or(0) },
         };
         flow::write_disk(&Env::system(), &req, &mut out)
@@ -118,7 +160,9 @@ pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>
         log: Vec::new(),
         rows: Vec::new(),
         hidden: 0,
+        alike: Vec::new(),
         list: ListState::default(),
+        picked: None,
         typed: String::new(),
         image: None,
         next: Vec::new(),
@@ -204,22 +248,26 @@ fn handle(app: &mut App, m: Msg) {
         Msg::Ev(Event::Error { text, hint, .. }) => app.log.push(format!("{text} {hint}")),
         Msg::Ev(_) => {}
         Msg::Disks(list) => {
+            let before = chosen(app).map(|r| (r.id.clone(), r.identity.clone()));
             app.rows.clear();
             app.hidden = 0;
+            app.alike.clear();
             for d in list {
                 if d["ok"].as_bool().unwrap_or(false) {
-                    app.rows.push(Row {
-                        id: d["id"].as_str().unwrap_or("").into(),
-                        model: d["model"].as_str().unwrap_or("").into(),
-                        size: d["size"].as_u64().unwrap_or(0),
-                        bus: d["bus"].as_str().unwrap_or("").into(),
-                    });
+                    app.rows.push(Row::of(&d));
+                } else if d["reason"] == "not-alone" {
+                    let r = Row::of(&d);
+                    app.alike.push(format!("{} ({}, {:.1} GB): {}", r.name(), r.id, r.size as f64 / 1e9, d["why"].as_str().unwrap_or("")));
                 } else if !d["system"].as_bool().unwrap_or(true) || d["reason"] == "internal-disk" {
                     app.hidden += 1;
                 }
             }
-            let keep = app.list.selected().unwrap_or(0).min(app.rows.len().saturating_sub(1));
-            app.list.select((!app.rows.is_empty()).then_some(keep));
+            // the mark stays on its drive; when that one is gone, none is chosen for the person
+            let keep = match before {
+                Some(b) => app.rows.iter().position(|r| (&r.id, &r.identity) == (&b.0, &b.1)),
+                None => (!app.rows.is_empty()).then_some(0),
+            };
+            app.list.select(keep);
         }
         Msg::Fetched(Ok(img)) => {
             app.image = Some(img);
@@ -272,7 +320,7 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
         (Screen::Pick, KeyCode::Down | KeyCode::Char('j')) => {
             let n = app.rows.len();
             if n > 0 {
-                app.list.select(Some((app.list.selected().unwrap_or(0) + 1) % n));
+                app.list.select(Some(app.list.selected().map_or(0, |i| (i + 1) % n)));
             }
         }
         (Screen::Pick, KeyCode::Up | KeyCode::Char('k')) => {
@@ -282,7 +330,8 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
             }
         }
         (Screen::Pick, KeyCode::Char('r')) => refresh(app),
-        (Screen::Pick, KeyCode::Enter) if app.list.selected().is_some() => {
+        (Screen::Pick, KeyCode::Enter) if chosen(app).is_some() => {
+            app.picked = chosen(app).cloned();
             app.typed.clear();
             app.screen = Screen::Confirm;
         }
@@ -292,7 +341,7 @@ fn key(app: &mut App, code: KeyCode) -> Option<i32> {
         }
         (Screen::Confirm, KeyCode::Char(c)) => app.typed.push(c),
         (Screen::Confirm, KeyCode::Enter) => {
-            if app.typed == chosen_name(app) {
+            if app.picked.as_ref().is_some_and(|r| !r.confirm.is_empty() && app.typed == r.confirm) {
                 app.screen = Screen::Write;
                 app.progress = (0, 0);
                 app.step = "Waiting for administrator access".into();
@@ -308,15 +357,10 @@ fn chosen(app: &App) -> Option<&Row> {
     app.list.selected().and_then(|i| app.rows.get(i))
 }
 
-/// What the person types: the model, or the id when the model is empty. The writer checks it again.
-fn chosen_name(app: &App) -> String {
-    chosen(app).map(|r| if r.model.trim().is_empty() { r.id.clone() } else { r.model.clone() }).unwrap_or_default()
-}
-
 /// Called from the main loop so it can hand the terminal to `sudo` for its password.
 fn write_now(app: &mut App, term: &mut ratatui::DefaultTerminal) -> Option<i32> {
-    let (Some((image, sha)), Some(row)) = (app.image.clone(), chosen(app)) else { return Some(1) };
-    let args = elevate::write_args(&image, &sha, &row.id, &app.typed, &row.model, row.size);
+    let (Some((image, sha)), Some(row)) = (app.image.clone(), app.picked.as_ref()) else { return Some(1) };
+    let args = elevate::write_args(&image, &sha, &row.id, &app.typed, &row.model, row.size, &row.identity);
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -366,7 +410,7 @@ fn draw(f: &mut Frame, app: &mut App) {
         Screen::Welcome => "Enter start   q quit",
         Screen::Fetch | Screen::Write => "please wait   Ctrl-C quits (nothing is erased until the writing step)",
         Screen::Pick => "Up/Down choose   Enter use this drive   r look again   q quit",
-        Screen::Confirm => "type the name, then Enter   Esc back",
+        Screen::Confirm => "type what is asked for, then Enter   Esc back",
         Screen::Done | Screen::Failed(_) => "press any key",
     };
     f.render_widget(Paragraph::new(help).style(Style::new().add_modifier(Modifier::DIM)), rows[2]);
@@ -381,33 +425,38 @@ fn draw(f: &mut Frame, app: &mut App) {
         ]),
         Screen::Fetch | Screen::Write => progress(f, body, app),
         Screen::Pick => {
-            let parts = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(body);
+            let parts = Layout::vertical([Constraint::Min(3), Constraint::Length(2 + 2 * app.alike.len() as u16)]).split(body);
             let items: Vec<ListItem> = app
                 .rows
                 .iter()
-                .map(|r| ListItem::new(format!("{:<28} {:>7.1} GB   {}", if r.model.trim().is_empty() { &r.id } else { &r.model }, r.size as f64 / 1e9, r.bus.to_uppercase())))
+                .map(|r| ListItem::new(format!("{:<28} {:<15} {:>7.1} GB   {:<4} {}   {}", r.name(), r.id, r.size as f64 / 1e9, r.bus.to_uppercase(), r.serial(), r.volumes)))
                 .collect();
-            if items.is_empty() {
+            if items.is_empty() && app.alike.is_empty() {
                 para(f, parts[0], vec!["No USB drive found.".into(), "Plug one in (2 GB or bigger) and press r.".into()]);
             } else {
                 let list = List::new(items).block(Block::new().borders(Borders::ALL).title(" Choose a USB drive ")).highlight_style(Style::new().fg(Color::Black).bg(EMBER)).highlight_symbol("> ");
                 f.render_stateful_widget(list, parts[0], &mut app.list);
             }
+            let mut below: Vec<Line> = app.alike.iter().map(|t| Line::styled(t.clone(), Style::new().fg(EMBER))).collect();
             if app.hidden > 0 {
-                f.render_widget(Paragraph::new(format!("{} drive(s) inside this computer are not shown on purpose.", app.hidden)).style(Style::new().add_modifier(Modifier::DIM)), parts[1]);
+                below.push(Line::styled(format!("{} drive(s) inside this computer are not shown on purpose.", app.hidden), Style::new().add_modifier(Modifier::DIM)));
             }
+            para(f, parts[1], below);
         }
         Screen::Confirm => {
-            let name = chosen_name(app);
-            let size = chosen(app).map(|r| r.size as f64 / 1e9).unwrap_or(0.0);
-            para(f, body, vec![
+            let Some(r) = &app.picked else { return };
+            let on_it = if r.volumes.is_empty() { "no volume with a name" } else { &r.volumes };
+            let lines = vec![
                 Line::styled("This erases the whole drive. Everything on it is lost.", Style::new().fg(EMBER).add_modifier(Modifier::BOLD)),
                 "".into(),
-                format!("Drive: {name}  ({size:.1} GB)").into(),
+                format!("Drive: {}  ({}, {:.1} GB, {})", r.name(), r.id, r.size as f64 / 1e9, r.serial()).into(),
+                format!("On it now: {on_it}").into(),
                 "".into(),
-                "To go on, type the drive's name exactly:".into(),
+                (if r.serial.is_empty() { "To go on, type the name exactly:" } else { "To go on, type the name and the end of the serial number, exactly like this:" }).into(),
+                Line::styled(r.confirm.clone(), Style::new().add_modifier(Modifier::BOLD)),
                 Line::from(vec![Span::raw("> "), Span::styled(app.typed.clone(), Style::new().add_modifier(Modifier::BOLD)), Span::raw("_")]),
-            ]);
+            ];
+            para(f, body, lines);
         }
         Screen::Done => {
             let mut v: Vec<Line> = vec![Line::styled("The USB drive is ready.", Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)), "".into()];

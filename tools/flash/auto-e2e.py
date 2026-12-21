@@ -39,14 +39,14 @@ disks = [e for e in events(["disks", "--json"], drive) if e["event"] == "disk" a
 assert [d["id"] for d in disks] == ["testfile"], disks
 d = disks[0]
 evs = events(["write", "--json", "--image", fetched["path"], "--sha256", fetched["sha256"], "--disk", d["id"],
-              "--model", d["model"], "--size", str(d["size"]), "--confirm", d["model"]], drive)
+              "--model", d["model"], "--size", str(d["size"]), "--identity", d["identity"], "--confirm", d["confirm"]], drive)
 assert evs[-1]["event"] == "done" and any(e["event"] == "next" for e in evs)
 check(drive, "fetch, disks, write")
 
 # a wrong name typed must not write anything
 drive2 = work + "/refused.img"
 out = subprocess.run([exe, "write", "--json", "--image", fetched["path"], "--sha256", fetched["sha256"], "--disk", d["id"],
-                      "--model", d["model"], "--size", str(d["size"]), "--confirm", "wrong"], env=env(drive2), capture_output=True, text=True)
+                      "--model", d["model"], "--size", str(d["size"]), "--identity", d["identity"], "--confirm", "wrong"], env=env(drive2), capture_output=True, text=True)
 assert out.returncode == 1 and "not-confirmed" in out.stdout and not os.path.exists(drive2), "a wrong confirmation wrote"
 print("ok: a wrong confirmation is refused and nothing is written")
 

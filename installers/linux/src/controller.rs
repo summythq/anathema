@@ -28,6 +28,13 @@ pub struct Disk {
     /// may be written. Only these are ever shown.
     pub ok: bool,
     pub why: String,
+    /// looks like another drive that is plugged in: shown with `why`, but it cannot be chosen
+    pub alike: bool,
+    pub serial: String,
+    /// which drive it is, for the helper: passed back unread
+    pub identity: String,
+    /// what the person types to confirm: the name and the end of the serial number
+    pub confirm: String,
     pub volumes: Vec<String>,
     pub partitions: usize,
 }
@@ -45,12 +52,16 @@ impl Disk {
             // a drive that does not say it is fine is not fine
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
             why: s("why"),
+            alike: s("reason") == "not-alone",
+            serial: s("serial"),
+            identity: s("identity"),
+            confirm: s("confirm"),
             volumes: v.get("volumes").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             partitions: v.get("partitions").and_then(Value::as_array).map_or(0, Vec::len),
         })
     }
 
-    /// What the person types to confirm: the model, or the id when the model is empty.
+    /// What the drive is called: the model, or the id when the model is empty.
     pub fn name(&self) -> String {
         if self.model.trim().is_empty() { self.id.clone() } else { self.model.trim().to_string() }
     }
@@ -59,9 +70,14 @@ impl Disk {
         format!("/dev/{}", self.id)
     }
 
-    /// Is `now` still the drive that was picked? Gone, another model or size, or no longer allowed: no.
+    pub fn serial_text(&self) -> String {
+        if self.serial.is_empty() { "no serial number".into() } else { format!("serial {}", self.serial) }
+    }
+
+    /// Is `now` still the drive that was picked? Gone, another drive with its name, or no longer allowed: no. When the text
+    /// to type is another one, a drive was plugged in that looks like it.
     pub fn same_as(&self, now: &Disk) -> bool {
-        now.id == self.id && now.model == self.model && now.size == self.size && now.ok && !now.system
+        now.id == self.id && now.model == self.model && now.size == self.size && now.identity == self.identity && now.confirm == self.confirm && now.ok && !now.system
     }
 
     fn volume_names(&self) -> Vec<String> {
@@ -79,9 +95,9 @@ impl Disk {
     }
 }
 
-/// "Erase and write" needs the drive's name typed exactly (spaces around it do not count).
+/// "Erase and write" needs the text the helper asks for typed exactly (spaces around it do not count).
 pub fn name_matches(typed: &str, disk: &Disk) -> bool {
-    !typed.trim().is_empty() && typed.trim() == disk.name()
+    !typed.trim().is_empty() && typed.trim() == disk.confirm.trim()
 }
 
 /// Decimal sizes with one decimal at most: `31.9 GB`.
@@ -162,7 +178,7 @@ pub struct Fetched {
     pub sha256: String,
 }
 
-/// `write --json --image F --sha256 H --disk ID --model M --size N --confirm NAME`
+/// `write --json --image F --sha256 H --disk ID --model M --size N --identity I --confirm TEXT`
 pub fn write_args(f: &Fetched, d: &Disk) -> Vec<String> {
     vec![
         "write".into(),
@@ -177,8 +193,10 @@ pub fn write_args(f: &Fetched, d: &Disk) -> Vec<String> {
         d.model.clone(),
         "--size".into(),
         d.size.to_string(),
+        "--identity".into(),
+        d.identity.clone(),
         "--confirm".into(),
-        d.name(),
+        d.confirm.clone(),
     ]
 }
 
@@ -478,6 +496,8 @@ pub struct Flow {
     pub fetched: Option<(String, String)>,
     /// the drives that may be written, from the last finished listing
     pub drives: Vec<Disk>,
+    /// plugged in, but they look like another drive: shown with the reason, never to be picked
+    pub alike: Vec<Disk>,
     pub drives_loaded: bool,
     pub drives_error: Option<Fail>,
     pending: Vec<Disk>,
@@ -511,6 +531,7 @@ impl Flow {
             write_act: Activity::default(),
             fetched: None,
             drives: Vec::new(),
+            alike: Vec::new(),
             drives_loaded: false,
             drives_error: None,
             pending: Vec::new(),
@@ -641,7 +662,7 @@ impl Flow {
     pub fn confirm_write(&mut self, typed: &str) -> Result<(), &'static str> {
         let d = self.confirming.clone().ok_or("No USB drive is chosen.")?;
         if !name_matches(typed, &d) {
-            return Err("The name typed does not match the drive.");
+            return Err("What was typed does not match the drive.");
         }
         if self.fetched.is_none() {
             return Err("The installer is not ready yet.");
@@ -743,14 +764,15 @@ impl Flow {
         }
         self.drives_error = None;
         self.drives_loaded = true;
-        // only drives that may be written are ever kept
-        let mut list: Vec<Disk> = self.pending.drain(..).filter(|d| d.ok && !d.system).collect();
+        let (mut list, rest): (Vec<Disk>, Vec<Disk>) = self.pending.drain(..).partition(|d| d.ok && !d.system);
+        self.alike = rest.into_iter().filter(|d| d.alike && !d.system).collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
+        let chosen = self.picked_disk().map(|d| d.identity.clone());
         self.drives = list;
         if recheck.is_some() {
             self.recheck_done();
-        } else if self.stage == Stage::Choosing && self.picked.as_ref().is_some_and(|id| !self.drives.iter().any(|d| &d.id == id)) {
-            // the chosen drive was taken out
+        } else if self.stage == Stage::Choosing && self.picked_disk().map(|d| d.identity.clone()) != chosen {
+            // the chosen drive was taken out, or another one has its name now
             self.picked = None;
         }
     }
@@ -842,7 +864,7 @@ pub fn run_auto(helper: Option<PathBuf>, cache: PathBuf, out: &mut dyn Write) ->
                     };
                     f.pick(&d.id);
                     f.go_confirm();
-                    if let Err(e) = f.confirm_write(&d.name()) {
+                    if let Err(e) = f.confirm_write(&d.confirm) {
                         eprintln!("{e}");
                         return 1;
                     }
@@ -878,7 +900,7 @@ mod tests {
     use serde_json::json;
 
     fn disk(id: &str, model: &str, size: u64, ok: bool) -> Disk {
-        Disk { id: id.into(), model: model.into(), size, ok, removable: true, ..Default::default() }
+        Disk { id: id.into(), model: model.into(), size, ok, removable: true, serial: "SN0C41".into(), identity: "aa".into(), confirm: format!("{} 0C41", model.trim()), ..Default::default() }
     }
 
     #[test]
@@ -897,10 +919,11 @@ mod tests {
 
     #[test]
     fn a_disk_event_carries_every_field() {
-        let v = json!({"event":"disk","id":"sdb","model":"SanDisk Ultra","size":32_000_000_000u64,"bus":"usb","removable":true,"system":false,"ok":true,"why":"","reason":"","volumes":["/media/x/STICK"],"partitions":[{"id":"sdb1","size":1}]});
+        let v = json!({"event":"disk","id":"sdb","model":"SanDisk Ultra","size":32_000_000_000u64,"bus":"usb","removable":true,"system":false,"ok":true,"why":"","reason":"","serial":"SN0C41","identity":"aa","confirm":"SanDisk Ultra 0C41","volumes":["/media/x/STICK"],"partitions":[{"id":"sdb1","size":1}]});
         let Some(Ev::Disk(d)) = parse_line(&v.to_string()) else { panic!("not a disk") };
         assert_eq!((d.id.as_str(), d.model.as_str(), d.size, d.ok, d.system, d.partitions), ("sdb", "SanDisk Ultra", 32_000_000_000, true, false, 1));
         assert_eq!(d.contents().as_deref(), Some("STICK"));
+        assert_eq!((d.serial.as_str(), d.identity.as_str(), d.confirm.as_str()), ("SN0C41", "aa", "SanDisk Ultra 0C41"));
         // a drive that does not say `ok` is not offered
         let v = json!({"id":"sdc","model":"m","size":1,"system":false});
         assert!(!Disk::from_value(&v).unwrap().ok);
@@ -909,16 +932,18 @@ mod tests {
     #[test]
     fn names_match_exactly_but_spaces_around_do_not_count() {
         let d = disk("sdb", "SanDisk Ultra", 1, true);
-        assert!(name_matches("SanDisk Ultra", &d));
-        assert!(name_matches("  SanDisk Ultra ", &d));
-        assert!(!name_matches("sandisk ultra", &d));
-        assert!(!name_matches("SanDisk", &d));
+        assert!(name_matches("SanDisk Ultra 0C41", &d));
+        assert!(name_matches("  SanDisk Ultra 0C41 ", &d));
+        assert!(!name_matches("sandisk ultra 0c41", &d));
+        assert!(!name_matches("SanDisk Ultra", &d), "the name alone");
+        assert!(!name_matches("0C41", &d));
         assert!(!name_matches("", &d));
         // no model: the id is the name
         let d = disk("sdc", "  ", 1, true);
         assert_eq!(d.name(), "sdc");
-        assert!(name_matches("sdc", &d));
-        assert!(!name_matches("", &d));
+        // a helper that does not say what to type: nothing confirms
+        let d = Disk { confirm: String::new(), ..d };
+        assert!(!name_matches("", &d) && !name_matches("sdc", &d));
     }
 
     #[test]
@@ -926,7 +951,7 @@ mod tests {
         let f = Fetched { path: "/c/img.zst".into(), sha256: "abc".into() };
         let d = disk("sdb", " SanDisk Ultra ", 32_000_000_000, true);
         let a = write_args(&f, &d);
-        assert_eq!(a, ["write", "--json", "--image", "/c/img.zst", "--sha256", "abc", "--disk", "sdb", "--model", " SanDisk Ultra ", "--size", "32000000000", "--confirm", "SanDisk Ultra"]);
+        assert_eq!(a, ["write", "--json", "--image", "/c/img.zst", "--sha256", "abc", "--disk", "sdb", "--model", " SanDisk Ultra ", "--size", "32000000000", "--identity", "aa", "--confirm", "SanDisk Ultra 0C41"]);
         // elevated through pkexec, which keeps the pipe; the helper's path is passed whole
         let l = launch(Path::new("/opt/a/anathema-flash"), a.clone(), true);
         assert_eq!(l.program, PathBuf::from("pkexec"));
@@ -939,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn same_drive_means_same_id_model_and_size_and_still_allowed() {
+    fn same_drive_means_the_same_one_and_still_allowed() {
         let a = disk("sdb", "X", 100, true);
         assert!(a.same_as(&disk("sdb", "X", 100, true)));
         assert!(!a.same_as(&disk("sdb", "Y", 100, true)));
@@ -947,6 +972,9 @@ mod tests {
         assert!(!a.same_as(&disk("sdc", "X", 100, true)));
         assert!(!a.same_as(&disk("sdb", "X", 100, false)));
         assert!(!a.same_as(&Disk { system: true, ..disk("sdb", "X", 100, true) }));
+        // another stick of the same make, and one plugged in that ends in the same characters
+        assert!(!a.same_as(&Disk { identity: "bb".into(), ..disk("sdb", "X", 100, true) }));
+        assert!(!a.same_as(&Disk { confirm: "X N0C41".into(), ..disk("sdb", "X", 100, true) }));
     }
 
     #[test]
@@ -985,7 +1013,7 @@ mod tests {
     }
 
     fn disk_line(id: &str, model: &str, size: u64, ok: bool) -> String {
-        json!({"event":"disk","id":id,"model":model,"size":size,"bus":"usb","removable":ok,"system":!ok,"ok":ok,"why":if ok {""} else {"Not a USB drive."},"volumes":[],"partitions":[]}).to_string()
+        json!({"event":"disk","id":id,"model":model,"size":size,"bus":"usb","removable":ok,"system":!ok,"ok":ok,"why":if ok {""} else {"Not a USB drive."},"serial":"SN0C41","identity":"aa","confirm":format!("{model} 0C41"),"volumes":[],"partitions":[]}).to_string()
     }
 
     /// Reads messages until `until` holds.
@@ -1015,6 +1043,16 @@ mod tests {
         assert!(f.picked.is_none());
         f.pick("sdb");
         assert_eq!(f.picked.as_deref(), Some("sdb"));
+        assert!(f.alike.is_empty());
+        // two that cannot be told apart: kept to be shown, but never to be picked
+        let twin = |id: &str| json!({"event":"disk","id":id,"model":"Twin","size":16_000_000_000u64,"system":false,"ok":false,"reason":"not-alone","why":"Leave only this one plugged in."}).to_string() + "\n";
+        std::fs::write(dir.join("disks.out"), twin("sdd") + &twin("sde")).unwrap();
+        f.start_disks();
+        pump(&mut f, &rx, |f| !f.disks_running());
+        assert!(f.drives.is_empty() && f.picked.is_none());
+        assert_eq!(f.alike.iter().map(|d| (d.id.as_str(), d.why.as_str())).collect::<Vec<_>>(), [("sdd", "Leave only this one plugged in."), ("sde", "Leave only this one plugged in.")]);
+        f.pick("sdd");
+        assert!(f.picked.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1037,7 +1075,7 @@ mod tests {
         assert_eq!(f.stage, Stage::Confirming);
         // another drive of the same name but a different size is there when the person presses the button
         std::fs::write(&out, disk_line("sdb", "Good Drive", 32_000_000_000, true) + "\n").unwrap();
-        f.confirm_write("Good Drive").unwrap();
+        f.confirm_write("Good Drive 0C41").unwrap();
         pump(&mut f, &rx, |f| f.stage != Stage::Writing);
         assert_eq!(f.stage, Stage::Choosing);
         assert_eq!(f.notice.as_deref(), Some("That drive changed. Pick it again."));
@@ -1048,7 +1086,7 @@ mod tests {
         f.pick("sdb");
         f.go_confirm();
         std::fs::write(&out, "").unwrap();
-        f.confirm_write("Good Drive").unwrap();
+        f.confirm_write("Good Drive 0C41").unwrap();
         pump(&mut f, &rx, |f| f.stage != Stage::Writing);
         assert_eq!(f.stage, Stage::Choosing);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1092,7 +1130,7 @@ mod tests {
         assert_eq!(f.drives[0].name(), "Test drive (file)");
         f.pick("testfile");
         f.go_confirm();
-        f.confirm_write("Test drive (file)").unwrap();
+        f.confirm_write("Test drive (file) FILE").unwrap();
         pump(&mut f, &rx, |f| f.stage == Stage::Done || matches!(f.write_run, Run::Failed(_) | Run::Declined));
         assert_eq!(f.stage, Stage::Done, "write ended with {:?}", f.write_run);
         assert!(!f.next_steps.is_empty());

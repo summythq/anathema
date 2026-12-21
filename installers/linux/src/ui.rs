@@ -401,7 +401,7 @@ impl Ui {
             let u = self.clone();
             self.back.connect_clicked(move |_| u.go_back());
         }
-        self.typed.set_placeholder_text(Some("Exact drive name"));
+        self.typed.set_placeholder_text(Some("Name and end of serial number"));
         self.typed.add_css_class("pfield");
         {
             let u = self.clone();
@@ -534,7 +534,7 @@ impl Ui {
     /// Everything the page on screen is built from, except the progress.
     fn key(&self) -> String {
         let f = self.flow.borrow();
-        let drives: Vec<String> = f.drives.iter().map(|d| format!("{}|{}|{}|{}", d.id, d.model, d.size, d.contents().unwrap_or_default())).collect();
+        let drives: Vec<String> = f.drives.iter().chain(&f.alike).map(|d| format!("{}|{}|{}|{}|{}|{}", d.id, d.model, d.size, d.identity, d.why, d.contents().unwrap_or_default())).collect();
         let started = f.write_act.steps.is_empty();
         format!("{:?}|{:?}|{:?}|{}|{}|{:?}|{}|{:?}|{}", f.stage, f.fetch_run, f.write_run, started, f.picked.is_some(), f.picked, f.notice.is_some(), f.drives_error, drives.join(";") + &f.drives_loaded.to_string())
     }
@@ -706,9 +706,9 @@ impl Ui {
     }
 
     fn page_choose(self: &Rc<Self>) -> gtk::Widget {
-        let (drives, loaded, err, picked, notice_text) = {
+        let (drives, alike, loaded, err, picked, notice_text) = {
             let f = self.flow.borrow();
-            (f.drives.clone(), f.drives_loaded, f.drives_error.clone(), f.picked.clone(), f.notice.clone())
+            (f.drives.clone(), f.alike.clone(), f.drives_loaded, f.drives_error.clone(), f.picked.clone(), f.notice.clone())
         };
         let mut rows: Vec<gtk::Widget> = vec![clamped(&voice("Choose the USB drive for the installer. Nothing is erased until you confirm.", V_TITLE)).upcast()];
         if let Some(n) = notice_text {
@@ -721,17 +721,21 @@ impl Ui {
         if let Some(f) = &err {
             rows.push(self.error_panel(f, ("Try again", Box::new(|u| u.flow.borrow_mut().start_disks())), None).upcast());
         }
-        if loaded && drives.is_empty() && err.is_none() {
+        if loaded && drives.is_empty() && alike.is_empty() && err.is_none() {
             rows.push(note(false, "No USB drive found. Plug one in (2 GB or bigger)."));
         }
         let cards = vbox(8);
-        for d in &drives {
-            let selected = picked.as_ref() == Some(&d.id);
-            let mut meta = format!("{}{SEP}{}", size_text(d.size), d.location());
+        let about = |d: &controller::Disk| {
+            let mut meta = format!("{}{SEP}{}{SEP}{}", size_text(d.size), d.location(), d.serial_text());
             if let Some(contents) = d.contents() {
                 meta.push_str(SEP);
                 meta.push_str(&contents);
             }
+            meta
+        };
+        for d in &drives {
+            let selected = picked.as_ref() == Some(&d.id);
+            let meta = about(d);
             let u = self.clone();
             let id = d.id.clone();
             let card = drive_card(&CardInfo { name: &d.name(), meta: &meta, reason: None, selected, available: true, status: if selected { "Selected" } else { "Select" } }, move || {
@@ -739,6 +743,9 @@ impl Ui {
                 u.refresh();
             });
             cards.append(&card);
+        }
+        for d in &alike {
+            cards.append(&drive_card(&CardInfo { name: &d.name(), meta: &about(d), reason: Some(&d.why), selected: false, available: false, status: "Unavailable" }, || {}));
         }
         rows.push(cards.upcast());
         rows.push(clamped(&voice_muted("Drives inside this computer are never offered.", V_SMALL)).upcast());
@@ -756,7 +763,7 @@ impl Ui {
         let short = is_short(self.desk.height());
         let heading = if short { hbox(16) } else { vbox(12) };
         let name = clamped(&voice(&d.name(), V_STATE));
-        let size = sys(&format!("{}{SEP}{}", size_text(d.size), d.location()), SYS_BODY, true);
+        let size = sys(&format!("{}{SEP}{}{SEP}{}", size_text(d.size), d.location(), d.serial_text()), SYS_BODY, true);
         if short {
             name.set_valign(gtk::Align::Baseline);
             size.set_valign(gtk::Align::Baseline);
@@ -769,7 +776,7 @@ impl Ui {
             clamped(&voice2(&format!("On it now: {on_it}{stop}"), V_SMALL)).upcast(),
             hairline().upcast(),
         ];
-        let prompt = format!("Type {} to confirm you want to erase this {} drive.", d.name(), size_text(d.size));
+        let prompt = format!("Type {} to confirm you want to erase this {} drive.", d.confirm, size_text(d.size));
         rows.push(clamped(&voice2(&prompt, V_BODY)).upcast());
         self.typed.unparent();
         name_it(&self.typed, &prompt);

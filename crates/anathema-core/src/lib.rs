@@ -31,11 +31,11 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--target PARTITION [--target-reserve BYTES]]
-  write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES]]
+  write-stick --disk image:PATH --confirm image:PATH --out DIR
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
-disk ids come from `disks`; image:PATH writes a stick image file instead of a disk";
+write-stick makes an image file; anathema-flash puts one on a USB drive";
 
 /// The notices that have to go with a copy of this program and its bundle: THIRD_PARTY.md, the licence text the
 /// ACPI kext's code asks for, and those of the Rust crates compiled into our programs (tools/notices/crates.py). A bundle's LICENSES/THIRD_PARTY.txt is this (`anathema-core licenses`).
@@ -125,7 +125,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
@@ -309,24 +309,19 @@ pub fn build(o: &BuildOptions) -> Result<()> {
 
 #[derive(Clone, Debug)]
 pub struct WriteStickOptions {
-    /// An id from the `disks` events, or `image:PATH` to write a stick image file.
+    /// `image:PATH`, the stick image file to write. Drives are refused (`anathema-flash` writes those).
     pub disk: String,
-    /// The same id again: the caller shows the user which disk will be erased and passes it back only after they agreed.
+    /// The same text again.
     pub confirm: String,
     pub out: PathBuf,
-    /// Allow a disk that is not removable.
-    pub allow_fixed: bool,
 }
 
-/// Writes the built system to a disk (`write-stick`). Erases the disk.
+/// Writes the built system to an image file (`write-stick`).
 pub fn write_stick(o: &WriteStickOptions) -> Result<()> {
     let mut a = Args::empty();
     a.set("disk", o.disk.clone());
     a.set("confirm", o.confirm.clone());
     a.set("out", o.out.display().to_string());
-    if o.allow_fixed {
-        a.flags.push("allow-fixed".into());
-    }
     stick::run(&a)
 }
 

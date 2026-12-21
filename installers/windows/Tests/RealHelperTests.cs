@@ -125,7 +125,7 @@ public class RealHelperTests : IDisposable
 
         c.Select(drive);
         Assert.Equal(Screen.Confirm, c.Screen);
-        c.SetTyped(drive.DisplayName);
+        c.SetTyped(drive.Confirm);
         Assert.True(c.CanErase);
         await c.EraseAsync();
         Assert.True(c.Screen == Screen.Done, "write failed: " + c.Problem?.Message + " " + c.Problem?.Details);

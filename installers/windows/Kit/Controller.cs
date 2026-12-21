@@ -63,6 +63,8 @@ public sealed class Controller : IDisposable
     public long ProgressDone { get; private set; }
     public long ProgressTotal { get; private set; }
     public IReadOnlyList<Drive> Drives { get; private set; } = Array.Empty<Drive>();
+    /// <summary>Plugged in, but they look like another drive: shown, never to be picked.</summary>
+    public IReadOnlyList<Drive> Alike { get; private set; } = Array.Empty<Drive>();
     public bool DriveListLoaded { get; private set; }
     public Drive? Selected { get; private set; }
     public string Typed { get; private set; } = "";
@@ -204,6 +206,7 @@ public sealed class Controller : IDisposable
             Notice = "";
             DriveListLoaded = false;
             Drives = Array.Empty<Drive>();
+            Alike = Array.Empty<Drive>();
             Screen = Screen.ChooseDrive;
             Raise();
             StartTimer();
@@ -281,8 +284,11 @@ public sealed class Controller : IDisposable
                     copy = new List<FlashEvent>(events);
                 }
                 var drives = DriveList.From(copy);
-                var changed = !DriveListLoaded || DriveList.Signature(drives) != DriveList.Signature(Drives);
+                var alike = DriveList.AlikeFrom(copy);
+                var changed = !DriveListLoaded || DriveList.Signature(drives) != DriveList.Signature(Drives)
+                    || DriveList.Signature(alike) != DriveList.Signature(Alike);
                 Drives = drives;
+                Alike = alike;
                 DriveListLoaded = true;
                 if (Notice == "Could not look for drives. Try Look again.")
                 {
@@ -363,7 +369,6 @@ public sealed class Controller : IDisposable
             return;
         }
         var picked = Selected;
-        var name = picked.DisplayName;
 
         Checking = true;
         Raise();
@@ -423,7 +428,8 @@ public sealed class Controller : IDisposable
             "--disk", picked.Id,
             "--model", picked.Model,
             "--size", picked.Size.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "--confirm", name,
+            "--identity", picked.Identity,
+            "--confirm", picked.Confirm,
         };
         var r = await _runner.WriteAsync(args, OnProgressEvent).ConfigureAwait(false);
 

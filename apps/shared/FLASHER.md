@@ -23,7 +23,7 @@ with none, show the exit code and the end of stderr.
 |---|---|---|
 | download and check | `anathema-flash fetch --json --cache C` | none |
 | list drives | `anathema-flash disks --json` | none (listing needs no administrator) |
-| write and check | `anathema-flash write --json --image F --sha256 H --disk ID --model M --size N --confirm NAME` | **administrator** |
+| write and check | `anathema-flash write --json --image F --sha256 H --disk ID --model M --size N --identity I --confirm TEXT` | **administrator** |
 
 `C` is `%LOCALAPPDATA%\Anathema\flash` on Windows, `~/Library/Caches/Anathema/flash` on macOS and
 `${XDG_CACHE_HOME:-~/.cache}/anathema/flash` on Linux, always passed explicitly because an elevated process has another
@@ -36,7 +36,7 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 | `step` | `id` (`sums` `download` `verify-image` `disks` `unmount` `write` `readback`), `title` | a new stage; `progress` belongs to the latest one |
 | `progress` | `done`, `total`, `unit` (`bytes`) | `total` can be 0 while unknown |
 | `log`, `warn` | `text` | extra information, shown small |
-| `disk` | `id`, `model`, `size`, `bus`, `removable`, `system`, `ok`, `why`, `reason`, `volumes`, `partitions` | one drive. **Show only `ok: true`.** `why` is a sentence in plain words |
+| `disk` | `id`, `model`, `size`, `bus`, `removable`, `system`, `ok`, `why`, `reason`, `volumes`, `partitions`, `serial`, `identity`, `confirm` | one drive. **Offer only `ok: true`**, and show those with `reason` `not-alone` with their `why`, a sentence in plain words. `identity` says which drive it is: hand it back unread. `confirm` is what the person types |
 | `fetched` | `path`, `sha256`, `version` | the image is on disk and verified; pass `path` and `sha256` to `write` |
 | `next` | `steps` | the plain next steps; show them as a numbered list, unchanged, in order |
 | `error` | `code`, `text`, `hint` | why it stopped |
@@ -47,14 +47,16 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 1. **Welcome.** What this does in two sentences, what it erases, "Begin".
 2. **Getting the installer.** Runs `fetch`; shows the step titles and a progress bar. The person plugs the drive in
    meanwhile. Cancel kills the child (and with it the download, which resumes next time). Error: text, hint, "Try again".
-3. **Choose a USB drive.** Runs `disks`, shows the `ok` ones (model, size), refreshes by itself every 2 seconds and has a
-   "Look again" button. Empty: "No USB drive found. Plug one in (2 GB or bigger)." One line: "Drives inside this computer
+3. **Choose a USB drive.** Runs `disks`, shows the `ok` ones (model, size, id, serial number, volumes), refreshes by itself every 2 seconds and has a
+   "Look again" button. Empty: "No USB drive found. Plug one in (2 GB or bigger)." A drive
+   that can't be told from another one (`not-alone`) is shown with its `why` and can't be chosen. One line: "Drives inside this computer
    are never offered." No "show fixed disks" switch, no `--allow-fixed`.
-4. **Confirm the erase.** "This erases the whole drive. Everything on it is lost." Drive name, size, volumes. The person
-   types the drive name exactly (`model`, or `id` when the model is empty). The danger button "Erase and write" is
-   enabled only when the text matches. Before writing, run `disks` again and stop with "That drive changed. Pick it
-   again." if the drive is gone, has another model or size, or is no longer `ok`. (`write` checks all of this again;
-   this is for the message.)
+4. **Confirm the erase.** "This erases the whole drive. Everything on it is lost." Drive name, size, id, serial number,
+   volumes. The person types `confirm` exactly: the drive name and the end of its serial number, as many characters as
+   make it unlike every other drive that is plugged in. Never make this text up in the app. The danger button "Erase and
+   write" is enabled only when the text matches. Before writing, run `disks` again and stop with "That drive changed. Pick
+   it again." if the drive is gone, is no longer `ok`, or has another model, size, `identity` or `confirm`. (`write` checks
+   all of this again; this is for the message.)
 5. **Writing.** Runs `write` with administrator rights (below). Steps: check the image, write, check the drive.
    It cannot be cancelled once started: the window says so and asks before closing. A declined prompt is shown as
    "Administrator access is needed to write the drive. Nothing was written." with "Try again".
@@ -62,7 +64,13 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 
 Only the drive name, never an internal disk, a system disk or one under 2 GB, reaches step 4. That is `write`'s rule too:
 it refuses anything else with an `error` (`system-disk`, `internal-disk`, `too-small`, `disk-gone`, `disk-changed`,
-`not-confirmed`) and touches nothing.
+`not-alone`, `disk-unknown`, `not-confirmed`) and touches nothing.
+
+`write` checks the image first. Then, with nothing slow in between, it lists the drives, compares, unmounts and opens the
+drive, and asks the open handle which drive it is (serial number, model, size, and a number the system gives a drive each
+time it is plugged in) before anything on it is changed. The same handle is cleared, written and read back, so a drive
+that takes over the name at any moment is not touched. A drive without a serial number has to be the only removable one
+plugged in, and two drives with the same number are both refused.
 
 ## Elevation
 

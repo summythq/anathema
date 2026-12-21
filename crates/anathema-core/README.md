@@ -8,12 +8,13 @@ anathema-core disks
 anathema-core fetch --accept-license [--cache DIR]
 anathema-core build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-from DIR]
                     [--jobs N] [--size BYTES] [--user NAME]
-anathema-core write-stick --disk ID --confirm ID --out DIR [--allow-fixed]
+anathema-core write-stick --disk image:PATH --confirm image:PATH --out DIR
 anathema-core report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
 ```
 
-`write-stick` takes `--out` (the `build` output) in addition to the spec's `--disk` and `--confirm`.
-`--disk image:PATH` writes a stick image file, for tests and virtual machines.
+`write-stick` takes `--out` (the `build` output) and makes a stick image file. It refuses drives: it would know one only
+by its name, which another drive can take over. `anathema-flash write` puts an image on a USB drive and checks on the open
+drive that it is the one that was picked.
 
 ## Output
 
@@ -36,8 +37,8 @@ license has not been accepted, 1 anything else.
 | `built` | `out`, `user` |
 | `report` | `path`, `files` |
 
-Error codes: `license`, `fetch`, `assets`, `space`, `platform`, `args`, `confirm`, `disk`, `system-disk`,
-`fixed-disk`, `too-small`, `admin`, `failed`.
+Error codes: `license`, `fetch`, `assets`, `space`, `platform`, `args`, `confirm`, `disk`, `use-flasher`,
+`failed`.
 
 ## Assets
 

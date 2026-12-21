@@ -103,12 +103,15 @@ struct DrivesView: View {
             } else if !controller.drivesLoaded {
                 Text(Texts.lookingForDrives).voice(.item)
                 HardProgressBar(fraction: nil, label: "Looking for USB drives")
-            } else if controller.drives.isEmpty {
+            } else if controller.drives.isEmpty && controller.alike.isEmpty {
                 Notice(Texts.noDrives, kind: .note)
             } else {
                 VStack(spacing: 8) {
                     ForEach(controller.drives, id: \.id) { drive in
                         DriveCard(drive: drive) { controller.select(drive) }
+                    }
+                    ForEach(controller.alike, id: \.id) { drive in
+                        DriveCard(drive: drive) {}.disabled(true)
                     }
                 }
             }
@@ -128,11 +131,12 @@ struct DriveCard: View {
         Button(action: choose) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(Safety.confirmationName(for: drive)).voice(.item)
+                    Text(Safety.name(for: drive)).voice(.item)
                     Text(detail).sys(.label, color: Theme.ink2)
+                    if !drive.ok { Text(drive.why).voice(.small, color: Theme.muted).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer(minLength: 12)
-                Text(Texts.select).sys(.body, bold: true)
+                if drive.ok { Text(Texts.select).sys(.body, bold: true) }
             }
             .padding(.leading, 14).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,15 +146,15 @@ struct DriveCard: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .accessibilityLabel("\(Safety.confirmationName(for: drive)), \(detail)")
-        .accessibilityHint(Texts.select)
+        .accessibilityLabel("\(Safety.name(for: drive)), \(detail)")
+        .accessibilityHint(drive.ok ? Texts.select : drive.why)
     }
 
     private var detail: String {
         let volumes = Safety.volumeNames(drive)
         let contents = volumes.isEmpty ? (drive.partitionCount > 0 ? Texts.unreadablePartitions(drive.partitionCount) : "No volumes")
                                        : volumes.joined(separator: ", ")
-        return [Safety.formatSize(drive.size), drive.id, contents].joined(separator: Texts.separator)
+        return [Safety.formatSize(drive.size), drive.id, Safety.serialText(drive), contents].joined(separator: Texts.separator)
     }
 }
 
@@ -159,17 +163,17 @@ struct ConfirmView: View {
 
     var body: some View {
         if let drive = controller.selected {
-            let name = Safety.confirmationName(for: drive)
+            let name = Safety.name(for: drive)
             VStack(alignment: .leading, spacing: 12) {
                 Notice(Texts.eraseNotice)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(name).voice(.state).fixedSize(horizontal: false, vertical: true)
-                    Text("\(Safety.formatSize(drive.size))\(Texts.separator)\(drive.id)").sys(.body, bold: true)
+                    Text("\(Safety.formatSize(drive.size))\(Texts.separator)\(drive.id)\(Texts.separator)\(Safety.serialText(drive))").sys(.body, bold: true)
                     Text(Texts.onItNow(Safety.volumeNames(drive), partitions: drive.partitionCount)).voice(.small, color: Theme.ink2)
                 }
                 Rule()
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(Texts.eraseType(name: name, size: Safety.formatSize(drive.size))).voice(.body)
+                    Text(Texts.eraseType(name: drive.confirm, size: Safety.formatSize(drive.size))).voice(.body)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
                     FieldBox(label: Texts.driveNameLabel, placeholder: Texts.exactDriveName, text: $controller.typedName)
                         .frame(maxWidth: 420)
@@ -190,7 +194,7 @@ struct WriteView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let drive = controller.selected {
-                Text("\(Safety.confirmationName(for: drive))\(Texts.separator)\(drive.id)").sys(.body, bold: true)
+                Text("\(Safety.name(for: drive))\(Texts.separator)\(drive.id)").sys(.body, bold: true)
             }
             if let failure = controller.failure {
                 ErrorPanel(failure: failure, extra: controller.adminRefused ? nil : Texts.writeIncomplete,
@@ -216,7 +220,7 @@ struct DoneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(Texts.doneState(name: controller.selected.map(Safety.confirmationName(for:)) ?? "The USB drive"))
+                Text(Texts.doneState(name: controller.selected.map(Safety.name(for:)) ?? "The USB drive"))
                     .voice(.state).fixedSize(horizontal: false, vertical: true)
                 Text(Texts.doneSub).voice(.title, color: Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)

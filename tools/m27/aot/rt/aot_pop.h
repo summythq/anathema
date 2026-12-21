@@ -34,7 +34,11 @@ static u64 aot_async_pop(aot_site *tab, u64 ret, u64 rbp, u64 slot, u64 lo) {
     if (lo < 8) lo = 8; /* translated by an m27aot that did not say */
     u64 frame = rbp - slot - 8;
     /* rbp is not a frame pointer of this stack: only the callee's own code is left to go by */
-    if (rbp <= slot || frame > 65536 || (frame & 7) || frame < lo) return lo;
+    if (rbp <= slot || frame > 65536 || (frame & 7)) return lo;
+    /* the caller's frame pointer is above its stack pointer, so no callee pops more than `frame`: a larger bound from
+     * the callee's code is wrong (it over-counted; WallpaperAgent's resume functions said 184 to a job loop at 112 that
+     * had given 8) and the site's own numbers decide */
+    if (frame < lo) lo = 8;
     aot_site *s = 0;
     for (u32 i = 0; i < AOT_SITES; i++) {
         aot_site *t = &tab[(ret / 4 + i) % AOT_SITES];
@@ -60,6 +64,19 @@ static u64 aot_async_pop(aot_site *tab, u64 ret, u64 rbp, u64 slot, u64 lo) {
     }
     u64 pop = frame - k;
     return (pop & 15) == 8 && pop <= AOT_POP_MAX ? pop : 0;
+}
+
+/* Whether the callee entered with this entry word, for the x86 caller whose return address is at rsp[0], may be an async
+ * function that pops: the caller re-reserves with `sub rsp, 8` (48 83 ec 08) right after the call. An entry whose arm
+ * code returns with `ret` (bit 32, set by m27aot) is no async function. A frame the runtime builds itself for a native
+ * adapter (aot_rt.c sret_cb_call) has no return address, rsp[0] = 0: its adapter returns plainly. Reading the code at 0
+ * was mds's SIGSEGV on every query, through the struct-returning path filter SpotlightIndex calls (entry words from
+ * aot_find_fn keep only the low 32 bits, so bit 32 is clear there). */
+static int aot_async_ret(u64 entry, const u64 *rsp) {
+    u32 code;
+    if (entry >> 32 & 1 || !rsp[0]) return 0;
+    __builtin_memcpy(&code, (const void *)rsp[0], 4); /* a return address has any alignment */
+    return code == 0x08ec8348;
 }
 
 #endif

@@ -350,7 +350,7 @@ Rust, C# or Swift type name. The table of messages is in section 7.1.
 
 A full width button, 2 px border (`line` when not selected, `ink` when selected), square, padding 14 left and
 right, 10 top, 12 bottom, fill `paper` (selected and hover: `pale`). Left: the drive name in `voice-item`, below it
-`sys-label` `ink2`: `{size}  /  {location}  /  {volumes}`, and a reason line in `voice-small` `muted` when it is
+`sys-label` `ink2`: `{size}  /  {location}  /  serial {number}  /  {volumes}`, and a reason line in `voice-small` `muted` when it is
 unavailable. Right: the word `Select`, `Selected` or `Unavailable` in `sys-body` bold (muted when unavailable).
 Unavailable cards are not buttons and have a `line` border. Radio semantics: one selected at a time.
 
@@ -582,7 +582,7 @@ no dialog, the card goes away).
 Body:
 
 1. Warning notice: **Warning. This erases the selected drive completely. Everything on it will be lost.**
-2. `voice-state`: the drive name. Under it `sys-body` bold: `{size}  /  {location}`.
+2. `voice-state`: the drive name. Under it `sys-body` bold: `{size}  /  {location}  /  serial {number}`.
 3. `voice-small` `ink2`: **On it now: {volume names}.** or **On it now: nothing we can read.** **(from macOS)**
    A drive with partitions and no readable volume name instead reads **On it now: {n} partitions whose names we can’t
    read. They may hold files.** The drive card (5.11) shows the same sentence in the volumes position.
@@ -591,8 +591,8 @@ Body:
 5. Rule.
 6. Tick: **Writing erases the drive I choose. All files, other systems and partitions on it will be permanently lost.
    I have a backup.**
-7. `voice-body`: **Type {name} to confirm you want to erase this {size} drive.** Field with placeholder
-   `Exact drive name`. Under it `voice-small` `muted`: **Type it exactly, including capitals and spaces.**
+7. `voice-body`: **Type {confirm} to confirm you want to erase this {size} drive.** `{confirm}` is the drive name and
+   the end of its serial number, as the helper gives it. Field with placeholder `Name and end of serial number`. Under it `voice-small` `muted`: **Type it exactly, including capitals and spaces.**
 8. `voice-small` `muted`: `{ADMIN_PROMPT}` **You can’t cancel once writing starts.**
 
 `{ADMIN_PROMPT}`:
@@ -603,7 +603,7 @@ Body:
 | macOS | macOS will ask for your password. |
 | Linux | Your system will ask you to approve this. |
 
-Footer: Back, danger **Erase and write** (disabled until the tick is on and the name matches exactly, spaces around it ignored). No Return key
+Footer: Back, danger **Erase and write** (disabled until the tick is on and the text matches exactly, spaces around it ignored). No Return key
 default. Before writing starts, the drive list is read again. If the drive is gone or changed, stop with the
 `drive-gone` error (7.1).
 

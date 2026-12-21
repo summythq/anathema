@@ -34,7 +34,7 @@ private final class ScriptedRunner: FlashRunning, @unchecked Sendable {
 
 @MainActor
 final class FlashControllerScriptedTests: XCTestCase {
-    let stick = Drive(id: "disk4", model: "Stick", size: 16_000_000_000)
+    let stick = Drive(id: "disk4", model: "Stick", size: 16_000_000_000, serial: "SN0C41", identity: "aa", confirm: "Stick 0C41")
 
     func testDriveWithOkFalseIsNeverShown() async {
         let bad = Drive(id: "disk0", model: "Internal SSD", size: 500_000_000_000, ok: false, why: "inside")
@@ -55,7 +55,7 @@ final class FlashControllerScriptedTests: XCTestCase {
         await c.begin()
         await c.refreshDrives()
         c.select(stick)
-        c.typedName = "Stick"
+        c.typedName = "Stick 0C41"
         XCTAssertTrue(c.canErase)
         await c.erase()
         XCTAssertEqual(runner.writes, 0, "nothing may be written")
@@ -68,7 +68,7 @@ final class FlashControllerScriptedTests: XCTestCase {
         let runner = ScriptedRunner(disks: [[stick], []])
         let c = FlashController(runner: runner, cacheDirectory: "/tmp/x")
         await c.begin(); await c.refreshDrives()
-        c.select(stick); c.typedName = "Stick"
+        c.select(stick); c.typedName = "Stick 0C41"
         await c.erase()
         XCTAssertEqual(runner.writes, 0)
         XCTAssertEqual(c.stage, .drives)
@@ -79,11 +79,11 @@ final class FlashControllerScriptedTests: XCTestCase {
         let c = FlashController(runner: runner, cacheDirectory: "/tmp/x")
         await c.begin(); await c.refreshDrives()
         c.select(stick)
-        c.typedName = "stick"
+        c.typedName = "stick 0c41"
         XCTAssertFalse(c.canErase)
         await c.erase()
         XCTAssertEqual(runner.writes, 0)
-        c.typedName = "Stick"
+        c.typedName = "Stick 0C41"
         await c.erase()
         XCTAssertEqual(runner.writes, 1)
         XCTAssertEqual(c.stage, .done)
@@ -152,7 +152,7 @@ final class FlashControllerRealHelperTests: XCTestCase {
         XCTAssertEqual(drive.id, "testfile")
         c.select(drive)
         XCTAssertFalse(c.canErase)
-        c.typedName = Safety.confirmationName(for: drive)
+        c.typedName = drive.confirm
         XCTAssertTrue(c.canErase)
         await c.erase()
         XCTAssertNil(c.failure?.details)

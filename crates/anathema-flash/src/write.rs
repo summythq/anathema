@@ -2,11 +2,13 @@
 //! the digest it must have), hashed again while it is written, and then read back from the drive and hashed a third
 //! time. Only if all three agree is the drive reported as written.
 
+use crate::disks::Disk;
 use crate::event::{Event, Failure, Sink};
+use crate::identity::Identity;
 use crate::platform;
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,32 +17,33 @@ pub const CHUNK: usize = 4 << 20;
 /// Block devices take whole sectors; the last chunk of an image is padded to this.
 pub const SECTOR: usize = 4096;
 
-/// A write handle that can be forced to the media.
-pub trait WriteSync: Write {
-    fn sync(&mut self) -> io::Result<()>;
-}
-
-impl WriteSync for File {
-    fn sync(&mut self) -> io::Result<()> {
-        platform::flush_to_media(self)
-    }
-}
-
-/// Where the image goes. Real drives and files implement it; tests add one that damages what it is given.
+/// Where the image goes. Real drives and files implement it; tests add ones that damage what they are given.
 pub trait Dest {
     fn is_device(&self) -> bool;
     fn name(&self) -> String;
     /// positioned at the start, big enough for `len` bytes
-    fn open_write(&self, len: u64) -> io::Result<Box<dyn WriteSync>>;
-    fn open_read(&self) -> io::Result<Box<dyn Read>>;
-    /// after a good write and read back
-    fn finish(&self) {}
+    fn open(&self, len: u64) -> io::Result<Box<dyn Target>>;
 }
 
-/// A drive: `path` is `/dev/sdb`, `/dev/rdisk4` or `\\.\PhysicalDrive2`.
+/// An open drive. The check which drive it is, the write and the read back all go through this one handle: opening by
+/// name again could reach another drive.
+pub trait Target: Read + Write {
+    fn identity(&self) -> Result<Identity, String>;
+    /// Removes what keeps the drive from being overwritten. Destroys data, so only after `identity` was compared.
+    fn clear(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    /// forces what was written to the media
+    fn sync(&mut self) -> io::Result<()>;
+    /// back to the start, so that the next read comes from the media and not from memory
+    fn to_start(&mut self) -> io::Result<()>;
+    /// after a good write and read back
+    fn finish(&mut self) {}
+}
+
+/// A drive of this computer.
 pub struct Device {
-    pub path: PathBuf,
-    pub label: String,
+    pub disk: Disk,
 }
 
 impl Dest for Device {
@@ -48,22 +51,72 @@ impl Dest for Device {
         true
     }
     fn name(&self) -> String {
-        self.label.clone()
+        self.disk.display_name()
     }
-    fn open_write(&self, _len: u64) -> io::Result<Box<dyn WriteSync>> {
-        Ok(Box::new(platform::open_for_write(&self.path, true)?))
-    }
-    fn open_read(&self) -> io::Result<Box<dyn Read>> {
-        Ok(Box::new(platform::open_for_read(&self.path, true)?))
-    }
-    fn finish(&self) {
-        if let Ok(f) = File::open(&self.path) {
-            platform::reread_table(&f);
-        }
+    fn open(&self, _len: u64) -> io::Result<Box<dyn Target>> {
+        #[cfg(target_os = "macos")]
+        let path = crate::identity::path_of(&self.disk.attachment).map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))?;
+        #[cfg(not(target_os = "macos"))]
+        let path = &self.disk.path;
+        Ok(Box::new(OpenDevice {
+            f: platform::open_for_write(Path::new(&path), true)?,
+            #[cfg(windows)]
+            volumes: self.disk.volumes.clone(),
+            #[cfg(windows)]
+            held: Vec::new(),
+        }))
     }
 }
 
-/// A plain file standing in for a drive: CI and tests, or making a copy of the image.
+struct OpenDevice {
+    f: File,
+    #[cfg(windows)]
+    volumes: Vec<String>,
+    /// locked volumes, let go when the drive is closed
+    #[cfg(windows)]
+    held: Vec<File>,
+}
+
+impl Read for OpenDevice {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.f.read(b)
+    }
+}
+
+impl Write for OpenDevice {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.f.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.f.flush()
+    }
+}
+
+impl Target for OpenDevice {
+    fn identity(&self) -> Result<Identity, String> {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        return crate::identity::of_handle(&self.f);
+        #[allow(unreachable_code)]
+        Err("this system does not say which drive it is".into())
+    }
+    #[cfg(windows)]
+    fn clear(&mut self) -> io::Result<()> {
+        self.held = platform::clear(&self.f, &self.volumes)?;
+        Ok(())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        platform::flush_to_media(&self.f)
+    }
+    fn to_start(&mut self) -> io::Result<()> {
+        platform::drop_cache(&self.f, true);
+        self.f.seek(SeekFrom::Start(0)).map(|_| ())
+    }
+    fn finish(&mut self) {
+        platform::reread_table(&self.f);
+    }
+}
+
+/// A plain file: making a copy of the image, and tests. It is not a drive, so `flow::write_disk` refuses it.
 pub struct FileDest {
     pub path: PathBuf,
 }
@@ -75,15 +128,25 @@ impl Dest for FileDest {
     fn name(&self) -> String {
         self.path.display().to_string()
     }
-    fn open_write(&self, len: u64) -> io::Result<Box<dyn WriteSync>> {
+    fn open(&self, len: u64) -> io::Result<Box<dyn Target>> {
         let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&self.path)?;
         if f.metadata()?.len() < len {
             f.set_len(len)?;
         }
         Ok(Box::new(f))
     }
-    fn open_read(&self) -> io::Result<Box<dyn Read>> {
-        Ok(Box::new(platform::open_for_read(&self.path, false)?))
+}
+
+impl Target for File {
+    fn identity(&self) -> Result<Identity, String> {
+        Err("it is a file, not a drive".into())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        platform::flush_to_media(self)
+    }
+    fn to_start(&mut self) -> io::Result<()> {
+        platform::drop_cache(self, false);
+        self.seek(SeekFrom::Start(0)).map(|_| ())
     }
 }
 
@@ -218,10 +281,9 @@ pub fn scan(image: &Path, mut on_progress: impl FnMut(u64, u64)) -> io::Result<S
     Ok(Scan { file_sha, raw_len, raw_sha })
 }
 
-/// Writes `image` (raw, or `.zst`) to `dest` and verifies it from the drive. `want_sha` is the SHA-256 of the image
-/// file, the digest the signed sums list.
-pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut dyn Sink) -> Result<(), Failure> {
-    // 1. the file is the one that was signed, and what is in it, before the drive is touched
+/// Is the image file the one that was signed, and what is in it? `want_sha` is its SHA-256, the digest the signed sums
+/// list. Takes minutes, so it comes before any drive is looked up.
+pub fn check_image(image: &Path, want_sha: &str, out: &mut dyn Sink) -> Result<Scan, Failure> {
     out.emit(Event::Step { id: "verify-image", title: "Checking the image".into() });
     let sc = {
         let out2 = &mut *out;
@@ -230,16 +292,34 @@ pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut d
     if sc.file_sha != want_sha.to_ascii_lowercase() {
         return Err(Failure::new("image-hash", "The image does not match its checksum. Nothing was written.", "Download it again."));
     }
-    let (len, have) = (sc.raw_len, sc.raw_sha);
-    if len == 0 {
+    if sc.raw_len == 0 {
         return Err(Failure::new("image", "The image is empty.", "Download it again."));
     }
+    Ok(sc)
+}
 
-    // 2. write
+/// Opens `dest` with room for the image. Nothing is written yet.
+pub fn open(sc: &Scan, dest: &dyn Dest) -> Result<Box<dyn Target>, Failure> {
+    let room = if dest.is_device() { sc.raw_len.div_ceil(SECTOR as u64) * SECTOR as u64 } else { sc.raw_len };
+    dest.open(room).map_err(|e| match e.kind() {
+        // its own path is gone with it
+        io::ErrorKind::NotFound if dest.is_device() => crate::flow::refuse(crate::safety::Refusal::Gone),
+        _ => io_failure(&format!("opening {}", dest.name()), e),
+    })
+}
+
+/// Checks `image` (raw, or `.zst`), writes it to `dest` and verifies it from there.
+pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut dyn Sink) -> Result<(), Failure> {
+    let sc = check_image(image, want_sha, out)?;
+    let w = open(&sc, dest)?;
+    write_open(image, &sc, dest, w, out)
+}
+
+/// Writes the checked image through the open handle `w` of `dest` and reads it back through the same one.
+pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Target>, out: &mut dyn Sink) -> Result<(), Failure> {
+    let (len, have) = (sc.raw_len, &sc.raw_sha);
     out.emit(Event::Step { id: "write", title: format!("Writing to {}", dest.name()) });
     let mut src = open_image(image).map_err(|e| io_failure("opening the image", e))?;
-    let padded = if dest.is_device() { len.div_ceil(SECTOR as u64) * SECTOR as u64 } else { len };
-    let mut w = dest.open_write(padded).map_err(|e| io_failure(&format!("opening {}", dest.name()), e))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; CHUNK];
     let (mut written, mut t) = (0u64, Throttle::new());
@@ -261,26 +341,25 @@ pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut d
             out.emit(Event::Progress { done: written, total: len, unit: "bytes" });
         }
     }
-    if hex(&h.finalize()) != have {
+    if hex(&h.finalize()) != *have {
         return Err(Failure::new("image-changed", "The image changed while it was being written.", "Download it again."));
     }
     w.flush().map_err(|e| io_failure("finishing the write", e))?;
     w.sync().map_err(|e| io_failure("flushing the drive", e))?;
-    drop(w);
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
-    // 3. read back from the drive
+    // read back from the drive
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
-    let mut r = dest.open_read().map_err(|e| io_failure(&format!("opening {} to check it", dest.name()), e))?;
+    w.to_start().map_err(|e| io_failure(&format!("going back to the start of {}", dest.name()), e))?;
     let (mut done, mut t) = (0u64, Throttle::new());
-    let back = hash_prefix(&mut r, len, |n| {
+    let back = hash_prefix(&mut w, len, |n| {
         done += n;
         if t.due() {
             out.emit(Event::Progress { done, total: len, unit: "bytes" });
         }
     })
     .map_err(|e| io_failure(&format!("reading back {}", dest.name()), e))?;
-    if back != have {
+    if back != *have {
         return Err(Failure::new(
             "readback",
             "What is on the drive is not the image. The drive may be failing.",
@@ -288,7 +367,7 @@ pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut d
         ));
     }
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
-    dest.finish();
+    w.finish();
     out.emit(Event::Log(format!("{len} bytes written to {} and read back identical", dest.name())));
     Ok(())
 }

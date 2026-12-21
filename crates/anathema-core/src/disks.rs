@@ -1,9 +1,8 @@
-//! `disks`: what could take a stick. The disk holding the running OS is marked and never written.
+//! `disks`: what could take a stick. The disk holding the running OS is marked. Nothing here writes to one.
 
 use crate::ev;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{json, Value};
-use std::process::Command;
 
 #[derive(Debug, Clone, Default)]
 pub struct Disk {
@@ -33,12 +32,6 @@ pub fn run() -> Result<()> {
         ev::emit(v);
     }
     Ok(())
-}
-
-fn output(cmd: &str, args: &[&str]) -> Result<Vec<u8>> {
-    let o = Command::new(cmd).args(args).output().with_context(|| format!("running {cmd}"))?;
-    anyhow::ensure!(o.status.success(), "{cmd} failed: {}", String::from_utf8_lossy(&o.stderr).trim());
-    Ok(o.stdout)
 }
 
 #[cfg(target_os = "linux")]
@@ -134,14 +127,4 @@ pub fn list() -> Result<Vec<Disk>> {
 #[cfg(not(target_os = "linux"))]
 pub fn list() -> Result<Vec<Disk>> {
     anyhow::bail!("listing disks is not supported on this system")
-}
-
-/// Unmounts everything on `d` so that its sectors can be overwritten.
-pub fn release(d: &Disk) -> Result<()> {
-    if cfg!(target_os = "linux") {
-        for at in &d.volumes {
-            output("umount", &[at]).with_context(|| format!("unmounting {at}"))?;
-        }
-    }
-    Ok(())
 }

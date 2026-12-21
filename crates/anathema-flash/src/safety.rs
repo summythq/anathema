@@ -14,13 +14,27 @@ pub enum Refusal {
     TooSmall { need: u64 },
     /// the drive is not in the listing any more
     Gone,
-    /// same name, other model or size than the person confirmed
+    /// same id, but not the drive the person picked
     Changed,
-    /// the confirmation typed does not match the drive's name
+    /// it looks like another drive that is attached, so it has to be the only one
+    NotAlone(Alike),
+    /// neither a serial number nor anything else tells this drive from another
+    Unidentified,
+    /// the confirmation typed is not the one for this drive (`confirm_text`)
     NotConfirmed,
 }
 
 impl Refusal {
+    /// What to do about it. Every refusal comes before the first byte.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::Unidentified | Refusal::NotConfirmed => {
+                "Nothing was written. Plug in only the USB drive you want to erase, then pick it again."
+            }
+            _ => "Nothing was written.",
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Refusal::System => "system-disk",
@@ -28,6 +42,8 @@ impl Refusal {
             Refusal::TooSmall { .. } => "too-small",
             Refusal::Gone => "disk-gone",
             Refusal::Changed => "disk-changed",
+            Refusal::NotAlone(_) => "not-alone",
+            Refusal::Unidentified => "disk-unknown",
             Refusal::NotConfirmed => "not-confirmed",
         }
     }
@@ -39,8 +55,11 @@ impl Refusal {
             Refusal::Internal => "That drive is inside this computer. Only USB drives and cards can be used.".into(),
             Refusal::TooSmall { need } => format!("That drive is too small: it needs at least {:.1} GB.", *need as f64 / 1e9),
             Refusal::Gone => "That drive is not plugged in any more.".into(),
-            Refusal::Changed => "That drive changed since you picked it. Pick it again.".into(),
-            Refusal::NotConfirmed => "The name typed does not match the drive, so nothing was erased.".into(),
+            Refusal::Changed => "The drive was unplugged, or the one plugged in now is not the one you picked.".into(),
+            Refusal::NotAlone(Alike::NoSerial) => "This drive has no serial number, so it can't be told apart from the other drives plugged in. Leave only this one plugged in.".into(),
+            Refusal::NotAlone(Alike::SameSerial) => "Another drive reports the same serial number as this one. Leave only this one plugged in.".into(),
+            Refusal::Unidentified => "This computer can't tell that drive apart from another one, so it was not touched.".into(),
+            Refusal::NotConfirmed => "What was typed does not match the drive, so nothing was erased.".into(),
         }
     }
 }
@@ -64,6 +83,9 @@ pub fn check(d: &Disk, p: &Policy) -> Result<(), Refusal> {
     if d.size < need {
         return Err(Refusal::TooSmall { need });
     }
+    if d.serial.is_empty() && d.attachment.is_empty() {
+        return Err(Refusal::Unidentified);
+    }
     Ok(())
 }
 
@@ -73,12 +95,68 @@ pub struct Picked {
     pub id: String,
     pub model: String,
     pub size: u64,
+    /// `Disk::serial` and `Disk::attachment` at that moment
+    pub serial: String,
+    pub attachment: String,
 }
 
 impl Picked {
     pub fn of(d: &Disk) -> Picked {
-        Picked { id: d.id.clone(), model: d.model.clone(), size: d.size }
+        Picked { id: d.id.clone(), model: d.model.clone(), size: d.size, serial: d.serial.clone(), attachment: d.attachment.clone() }
     }
+}
+
+/// Why a drive cannot be told from the others that are attached.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Alike {
+    NoSerial,
+    SameSerial,
+}
+
+/// Can `d` be told from every other drive in `all`? It can by its serial number. Without one it has to be the only drive
+/// that could be written, and a number that two drives report is as good as none.
+pub fn alike(all: &[Disk], d: &Disk) -> Option<Alike> {
+    let others = || all.iter().filter(|o| o.id != d.id);
+    let serial = typeable(&d.serial);
+    if serial.is_empty() {
+        return others().any(|o| o.removable).then_some(Alike::NoSerial);
+    }
+    others().any(|o| ends_with(&typeable(&o.serial), &serial) && ends_with(&serial, &typeable(&o.serial))).then_some(Alike::SameSerial)
+}
+
+/// The letters and digits of a serial number: what a person can be asked to type, and what every command line takes.
+fn typeable(serial: &str) -> Vec<char> {
+    serial.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+/// Capitals do not count: nobody should have to tell two drives apart by them.
+fn ends_with(all: &[char], end: &[char]) -> bool {
+    all.len() >= end.len() && all[all.len() - end.len()..].iter().zip(end).all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// May `d` be written, with the drives in `all` attached?
+pub fn check_among(all: &[Disk], d: &Disk, p: &Policy) -> Result<(), Refusal> {
+    check(d, p)?;
+    alike(all, d).map_or(Ok(()), |a| Err(Refusal::NotAlone(a)))
+}
+
+/// Shortest end of a serial number that is asked for.
+const TAIL: usize = 4;
+
+/// What the person types to agree to the erase: the drive's name and the end of its serial number, as much of it as
+/// makes it unlike every other drive attached. Only a drive without a number, which then is the only one, goes by its
+/// name alone.
+pub fn confirm_text(all: &[Disk], d: &Disk) -> String {
+    let serial = typeable(&d.serial);
+    if serial.is_empty() {
+        return d.display_name();
+    }
+    let others: Vec<Vec<char>> = all.iter().filter(|o| o.id != d.id).map(|o| typeable(&o.serial)).collect();
+    let tail = (TAIL.min(serial.len())..=serial.len())
+        .map(|n| &serial[serial.len() - n..])
+        .find(|t| !others.iter().any(|o| ends_with(o, t)))
+        .unwrap_or(&serial);
+    format!("{} {}", d.display_name(), tail.iter().collect::<String>())
 }
 
 /// The last gate. `confirm` is what the person typed to agree to the erase; `fresh` is a listing made just now.
@@ -88,12 +166,12 @@ pub fn gate<'a>(fresh: &'a [Disk], picked: &Picked, confirm: &str, p: &Policy) -
     if d.system {
         return Err(Refusal::System);
     }
-    if d.size != picked.size || d.model != picked.model {
+    if Picked::of(d) != *picked {
         return Err(Refusal::Changed);
     }
-    check(d, p)?;
-    // the name, or the id as a fallback: typed exactly
-    if confirm != d.display_name() && confirm != d.id {
+    check_among(fresh, d, p)?;
+    // typed exactly, and still unlike the drives that are attached now
+    if confirm != confirm_text(fresh, d) {
         return Err(Refusal::NotConfirmed);
     }
     Ok(d)

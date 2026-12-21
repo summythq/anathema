@@ -13,12 +13,19 @@ public struct Drive: Equatable, Hashable, Sendable {
     public var reason: String
     public var volumes: [String]
     public var partitionCount: Int
+    public var serial: String
+    /// Which drive it is, for the helper: passed back unread.
+    public var identity: String
+    /// What the person types to confirm: the name and the end of the serial number.
+    public var confirm: String
 
     public init(id: String, model: String, size: Int, bus: String = "usb", removable: Bool = true, system: Bool = false,
-                ok: Bool = true, why: String = "", reason: String = "", volumes: [String] = [], partitionCount: Int = 0) {
+                ok: Bool = true, why: String = "", reason: String = "", volumes: [String] = [], partitionCount: Int = 0,
+                serial: String = "", identity: String = "", confirm: String = "") {
         self.id = id; self.model = model; self.size = size; self.bus = bus; self.removable = removable
         self.system = system; self.ok = ok; self.why = why; self.reason = reason
         self.volumes = volumes; self.partitionCount = partitionCount
+        self.serial = serial; self.identity = identity; self.confirm = confirm
     }
 }
 
@@ -73,7 +80,8 @@ public enum EventParser {
                                // A drive that does not say it is fine is not fine.
                                ok: bool("ok") ?? false, why: str("why") ?? "", reason: str("reason") ?? "",
                                volumes: (object["volumes"] as? [Any] ?? []).compactMap { $0 as? String },
-                               partitionCount: (object["partitions"] as? [Any])?.count ?? 0))
+                               partitionCount: (object["partitions"] as? [Any])?.count ?? 0,
+                               serial: str("serial") ?? "", identity: str("identity") ?? "", confirm: str("confirm") ?? ""))
         case "fetched":
             guard let path = str("path"), let sha = str("sha256") else { return nil }
             return .fetched(path: path, sha256: sha, version: str("version") ?? "")

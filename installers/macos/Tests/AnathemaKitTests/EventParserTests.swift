@@ -11,12 +11,13 @@ final class EventParserTests: XCTestCase {
     }
 
     func testDiskKeepsOkAndWhy() {
-        let line = #"{"event":"disk","id":"disk4","model":"Cruzer","size":16000000000,"bus":"usb","removable":true,"system":false,"ok":true,"volumes":["/Volumes/A"],"partitions":[{"id":"disk4s1","size":5}]}"#
+        let line = #"{"event":"disk","id":"disk4","model":"Cruzer","size":16000000000,"bus":"usb","removable":true,"system":false,"ok":true,"serial":"SN0C41","identity":"aa","confirm":"Cruzer 0C41","volumes":["/Volumes/A"],"partitions":[{"id":"disk4s1","size":5}]}"#
         guard case .disk(let d)? = EventParser.parse(line: line) else { return XCTFail("not a disk") }
         XCTAssertEqual(d.id, "disk4")
         XCTAssertTrue(d.ok)
         XCTAssertEqual(d.volumes, ["/Volumes/A"])
         XCTAssertEqual(d.partitionCount, 1)
+        XCTAssertEqual([d.serial, d.identity, d.confirm], ["SN0C41", "aa", "Cruzer 0C41"])
         let bad = #"{"event":"disk","id":"disk0","model":"Apple SSD","size":500000000000,"ok":false,"reason":"internal-disk","why":"Inside this computer."}"#
         guard case .disk(let b)? = EventParser.parse(line: bad) else { return XCTFail("not a disk") }
         XCTAssertFalse(b.ok)

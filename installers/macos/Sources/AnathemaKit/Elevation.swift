@@ -42,6 +42,6 @@ public enum Elevation {
     /// The arguments of `anathema-flash write`.
     public static func writeArguments(image: String, sha256: String, drive: Drive) -> [String] {
         ["write", "--json", "--image", image, "--sha256", sha256, "--disk", drive.id, "--model", drive.model,
-         "--size", String(drive.size), "--confirm", Safety.confirmationName(for: drive)]
+         "--size", String(drive.size), "--identity", drive.identity, "--confirm", drive.confirm]
     }
 }

@@ -6,6 +6,7 @@
 //!   `sums`      the signed SHA256SUMS of a release (ed25519, the project key) and the digest of the image in it
 //!   `download`  the image, resumable, hashed while it arrives, checked against that digest
 //!   `disks`     what could take the image, `safety` which of those may be written (never the system disk)
+//!   `identity`  telling one drive from another, in the listing and through the open handle
 //!   `write`     image to drive, read back from the drive, compared by SHA-256
 //!   `elevate`   running `write` as administrator and following its events
 //!
@@ -16,6 +17,7 @@ pub mod download;
 pub mod elevate;
 pub mod event;
 pub mod flow;
+pub mod identity;
 pub mod platform;
 pub mod safety;
 pub mod sums;
