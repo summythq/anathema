@@ -48,7 +48,8 @@ try {
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
     $temp = [IO.Path]::Combine($efi, 'ana-staging')
     Copy-AnathemaBootFiles (Get-AnathemaFiles $Fixture $receipt) $temp $receipt.boot
-    $part = New-Partition -DiskNumber $disk.Number -Size $length -AssignDriveLetter
+    # Default alignment rounded this deliberately uneven extent up by 13 APFS blocks.
+    $part = New-Partition -DiskNumber $disk.Number -Alignment 4096 -Size $length -AssignDriveLetter
     if ($part.Size -ne $length) { throw "Unexpected test partition length $($part.Size)" }
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter

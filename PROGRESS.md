@@ -43,6 +43,7 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 ### 2026-12-21
 
 - [Partition test fixture](tools/m27/online/partition_fixture.py) now has 147 extra 4 KiB blocks after the last whole MiB. The Debian loop writer verified the last short transfer and readback, unchanged GPT, neighboring partition and existing FAT32 loaders.
+- [VHDX test](https://github.com/summythq/anathema/actions/runs/50870768545) on #400 stopped before formatting because Windows rounded the fixture partition up by 53,248 bytes. The test requests 4 KiB alignment explicitly and still checks the exact byte count.
 - [Partition installer #400](docs/partition-install.md) refused partitions that end on a 4 KiB block between whole MiB. Both planners now accept a simulated 75,000,000,512-byte empty target and stage by exact byte count, with the existing MiB option retained. Tests still refuse partial blocks and occupied fresh-install targets.
 
 ### 2026-12-20
