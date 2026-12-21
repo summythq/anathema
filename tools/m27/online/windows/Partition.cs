@@ -144,7 +144,12 @@ namespace Anathema {
             CheckExtent(Control(h, 0x560000, 32), disk, start, size);
             Control(h, 0x90020); // FSCTL_DISMOUNT_VOLUME
             Control(h, 0x90083); // allow the last sectors beyond NTFS's usable clusters
+            WriteVerified(h, size, src, hash);
+        }
 
+        static void WriteVerified(SafeFileHandle h, long size, Stream src, string hash) {
+            Win(SetFilePointerEx(h, 0, out long start, 0));
+            Check(start == 0, "Could not rewind volume before writing");
             var data = new byte[Chunk];
             var raw = Marshal.AllocHGlobal(Chunk + Block);
             var aligned = new IntPtr((raw.ToInt64() + Block - 1) & -4096L);

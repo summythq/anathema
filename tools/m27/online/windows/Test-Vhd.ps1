@@ -105,6 +105,32 @@ try {
         if ($_.Exception.Message -notlike '*confirmed GPT entry*') { throw }
     }
     'Unlettered APFS partition recognized. Changed partition GUID refused.'
+    $next = Join-Path $Fixture 'replacement'
+    $newReceipt = Get-AnathemaReceipt $next $length
+    if ($newReceipt.volume_uuid -eq $id) { throw 'Need a different replacement UUID' }
+    $src = [IO.File]::OpenRead("$next\apfs.img")
+    try {
+        try {
+            [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
+                ($found + 'changed'),$src,$newReceipt.volume_uuid,$newReceipt.sha256)
+            throw 'Unexpected success with a stale checkpoint'
+        } catch {
+            if ($_.Exception.Message -notlike '*Previous APFS installation changed*') { throw }
+        }
+        if ([Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size) -cne $found) {
+            throw 'Refused reinstall modified the previous installation'
+        }
+        [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
+            $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256)
+    } finally { $src.Dispose() }
+    $newId = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
+    if ($newId -cne [IO.File]::ReadAllText("$next\apfs.img.identity")) { throw 'Reinstall UUID mismatch' }
+    $adjacent = Get-Partition -DiskNumber $disk.Number -PartitionNumber $other.PartitionNumber
+    $adjacentVolume = Get-Volume -Partition $adjacent
+    if ($adjacent.Guid -ne $other.Guid -or (Get-BootFileHash ($adjacentVolume.Path + 'proof')) -ne $prior) {
+        throw 'Adjacent volume changed after reinstall'
+    }
+    'Stale checkpoint refused. APFS reinstall read back with new UUID and unchanged NTFS neighbor.'
 } finally {
     Dismount-DiskImage -ImagePath $path
 }
