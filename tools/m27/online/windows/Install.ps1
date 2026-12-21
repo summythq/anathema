@@ -75,7 +75,7 @@ try {
         $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
         if ($Reinstall) {
             [Anathema.Partition]::Reinstall($plan.Disk, $plan.Number, $plan.PartitionId, $plan.Offset,
-                $plan.Bytes, $plan.Previous, $src, $uuid, $hash)
+                $plan.Bytes, $plan.Previous, $src, $uuid, $hash, [Action]{ Assert-AnathemaBootProof $plan })
         } else {
             [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
             $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number

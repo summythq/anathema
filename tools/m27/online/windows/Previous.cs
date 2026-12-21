@@ -144,11 +144,14 @@ namespace Anathema {
         }
 
         public static void Reinstall(uint disk, uint number, Guid id, long start, long size, string previous,
-                                     Stream src, string uuid, string hash) {
+                                     Stream src, string uuid, string hash, Action verifyBoot) {
             using var h = OpenApfs(disk, number, id, start, size, true);
             CheckApfsHandle(h, disk, number, id, start, size);
             Control(h, 0x90018); // FSCTL_LOCK_VOLUME, never fall back to a whole-disk write
             CheckImage(src, size, uuid, hash);
+            // Reading a full image from WSL can take minutes. Recheck the old
+            // boot files after that delay while the partition is still locked.
+            verifyBoot();
             CheckApfsHandle(h, disk, number, id, start, size);
             Check(ReadInstalled(h, size) == previous, "Previous APFS installation changed before writing");
             Control(h, 0x90020); // FSCTL_DISMOUNT_VOLUME

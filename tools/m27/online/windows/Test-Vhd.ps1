@@ -133,10 +133,21 @@ try {
     $temp = [IO.Path]::Combine($efi,'ana-reinstall')
     Copy-AnathemaBootFiles $newFiles $temp $newReceipt.boot
     $src = [IO.File]::OpenRead("$next\apfs.img")
+    $verifyBoot = [Action]{ Assert-AnathemaBootProof $plan }
     try {
+        $proofBefore = $plan.BootProof
+        $plan.BootProof = 'stale'
         try {
             [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
-                ($found + 'changed'),$src,$newReceipt.volume_uuid,$newReceipt.sha256)
+                $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot)
+            throw 'Unexpected success with changed EFI files'
+        } catch {
+            if ($_.Exception.Message -notlike '*Previous boot files changed*') { throw }
+        }
+        $plan.BootProof = $proofBefore
+        try {
+            [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
+                ($found + 'changed'),$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot)
             throw 'Unexpected success with a stale checkpoint'
         } catch {
             if ($_.Exception.Message -notlike '*Previous APFS installation changed*') { throw }
@@ -145,7 +156,7 @@ try {
             throw 'Refused reinstall modified the previous installation'
         }
         [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
-            $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256)
+            $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot)
     } finally { $src.Dispose() }
     $newId = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
     if ($newId -cne [IO.File]::ReadAllText("$next\apfs.img.identity")) { throw 'Reinstall UUID mismatch' }
@@ -165,7 +176,7 @@ try {
     if ($adjacent.Guid -ne $other.Guid -or (Get-BootFileHash ($adjacentVolume.Path + 'proof')) -ne $prior) {
         throw 'Adjacent volume changed after reinstall'
     }
-    'Stale checkpoint refused. APFS reinstall read back with new UUID and unchanged NTFS neighbor.'
+    'Stale boot files and checkpoint refused. APFS reinstall read back with new UUID and unchanged NTFS neighbor.'
 } finally {
     Dismount-DiskImage -ImagePath $path
 }
