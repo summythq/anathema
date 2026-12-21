@@ -13,6 +13,7 @@ catalog after license review. The engine fetches the matching kernel kit (KDK) i
 
 For a dedicated partition from a running Linux or Windows system, see the separate
 [USB-free partition guide](../../../docs/partition-install.md). Its commands default to a plan.
+The [reinstall preview](../../../docs/partition-install.md#reinstall) checks an existing Anathema installation without erasing it.
 
 ## Try the installer without installing
 

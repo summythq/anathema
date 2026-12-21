@@ -8,8 +8,9 @@ This experimental path stages an installed macOS 27.3 (26C62) system in Linux st
 ## Before you start
 
 - Use an x86-64 UEFI PC with Secure Boot off and a firmware option to boot an EFI file. The scripts refuse installation when they cannot confirm Secure Boot is off. They leave firmware settings alone.
-- Prepare a **dedicated, empty 40–512 GiB partition** on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. Both the start and size must be multiples of 4 KiB. The scripts do not create, delete, move or resize partitions. Each host has different preparation requirements below.
-- The existing FAT32 ESP needs space for the kernel, kernel collection, loader, support files and 16 MiB of headroom. Existing `/anathema` or `/EFI/Anathema` entries block installation. If space is short, stop. Do not delete another system’s boot files.
+- Use a dedicated 40–512 GiB partition on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. Both the start and size must be multiples of 4 KiB. Copy the **exact byte count** from the plan, even when it includes a partial MiB. A 75,000,000,512-byte target needs 18,310,547 APFS blocks. The scripts do not create, delete, move or resize partitions.
+- For a **fresh install**, prepare an empty partition as described for your host below. To replace an existing Anathema system, go directly to [Reinstall](#reinstall). Keep the old partition and boot files intact for identification.
+- The existing FAT32 ESP needs space for the kernel, kernel collection, loader, support files and 16 MiB of headroom. Existing `/anathema` or `/EFI/Anathema` entries block a fresh install. If space is short, stop. Do not delete another system’s boot files.
 - Use a trusted **Linux x86-64 core bundle** (`.tar.gz`) or the uncompressed **1,536 MiB text installer image** (`.img`) with the 26C62 engine, Cranelift and a verified runtime. Obtain the SHA-256 of that exact file from its publisher. The GUI USB image, compressed USB downloads and the old #134 build are incompatible. The staging script checks the digest before extracting or executing the tools.
 - Use Debian 13 or equivalent with Python 3.12 or newer, `less`, coreutils and CA certificates. Reading the raw text image also needs `mtools` and `squashfs-tools`. Staging uses a private directory on ext4, XFS or Btrfs. Allow roughly 100–150 GiB of free space for a typical build, plus room for larger images if needed. On Windows check free space on the physical drive holding WSL too.
 
@@ -88,6 +89,64 @@ Only after verifying the disk, drive letter, partition GUID and available EFI sp
 
 The erase phrase includes the drive letter and partition GUID. The writer checks the open volume’s single disk extent, locks the volume, verifies the image again and dismounts NTFS. After a full readback it changes only the selected GPT type to APFS and publishes the loader last. Decline any Windows offer to format the result.
 
+## Reinstall
+
+**Reinstall erases the entire selected APFS partition, including every account and file.** Back up the old system and boot files independently first. The installer cannot recover them after a failed write. This is a clean replacement. It does not migrate user data.
+
+Keep the partition unmounted. The same disk, size, alignment and EFI requirements apply. The planner checks the latest supported APFS checkpoint for one unencrypted Anathema-created M27 volume, optionally followed by Preboot. It refuses extra volumes, unknown formats and inconsistent metadata. New images always require both M27 and Preboot.
+
+The previous boot arguments must contain one `rd=uuid` and one `boot-uuid` matching that M27 volume. There are two supported layouts.
+
+- **Boot files already on the destination ESP.** Both Anathema directories must be present, with a recognizable xboot, matching arguments, kernel and collection. Unknown files and partial installations stop the plan. The ESP needs room for the complete new set alongside the old one. After APFS readback, the installer moves the previous directories, including recognized logs and firmware dumps, under `/anathema-previous-<unique-id>/`. This archive contains boot files only.
+- **Boot files on a separate USB.** Leave the destination paths free. Supply the previous `anathema/xargs.txt` from that USB or a saved copy of the previous build. The installer only reads this file. Keep it accessible through verification. Save it outside the staging workspace before starting another build there.
+
+### Preview from Linux
+
+Use the same mounted FAT32 ESP and direct partition device as in the [Linux instructions](#native-linux). Reinstall identifies the old volume from APFS and its boot files, so it also accepts the GPT name left by Windows.
+
+```sh
+read -r -p 'Existing Anathema partition device: ' target
+read -r -p 'Mounted ESP directory: ' esp
+read -r -p 'Previous xargs.txt on separate USB, or Enter for this ESP: ' old_args
+options=(--target "$target" --esp "$esp" --reinstall)
+if [ -n "$old_args" ]; then options+=(--previous-args "$old_args"); fi
+sudo python3 -B tools/m27/online/partition.py "${options[@]}"
+```
+
+Use Bash for this example. Build as your ordinary user with `stage.py --size-bytes` as above, then verify the complete staging directory.
+
+```sh
+read -r -p 'Staged output directory: ' stage
+sudo python3 -B tools/m27/online/partition.py "${options[@]}" --stage "$stage"
+```
+
+### Preview from Windows
+
+In elevated PowerShell, identify the unlettered APFS partition by disk and partition number. The destination is the Windows system ESP, which can be on a different disk. Do not format the APFS partition or assign a drive letter.
+
+```powershell
+Get-Partition | Format-Table DiskNumber,PartitionNumber,DriveLetter,Size,Guid,GptType
+$selection = @{
+    Reinstall = $true
+    DiskNumber = Read-Host 'Disk number'
+    PartitionNumber = Read-Host 'Anathema partition number'
+}
+$oldArgs = Read-Host 'Previous xargs.txt on separate USB, or Enter for the Windows ESP'
+if ($oldArgs) { $selection.PreviousArgs = $oldArgs }
+./tools/m27/online/windows/Install.ps1 @selection
+```
+
+Use the [ordinary PowerShell build steps](#windows-with-wsl2) with `-SizeBytes`, then return to the elevated session and check the staged files.
+
+```powershell
+$stage = Read-Host 'WSL output directory'
+./tools/m27/online/windows/Install.ps1 @selection -Stage $stage
+```
+
+### Confirm replacement
+
+The previews above leave the disks unchanged. Only after checking the old volume UUID, GPT partition ID, disk, size, destination ESP and backups, repeat the staged preview with **`--install` on Linux or `-Install` on Windows**. The separate `REINSTALL` phrase contains the device or disk and partition numbers, GPT partition ID and old volume UUID. The writer checks the confirmed APFS identity again under lock before writing. Reinstall keeps the GPT unchanged on both hosts. Do not interrupt the write or automatically retry a failed operation.
+
 ## Boot and verification limits
 
 Use **Boot from EFI file** in firmware and choose `\EFI\Anathema\BOOTX64.EFI` on the specified ESP. Neither path requests a restart or changes BCD, NVRAM, the default boot order, the fallback loader or existing OS loaders.
@@ -96,8 +155,10 @@ Keep the build private and intact until boot is verified. By default, the Linux 
 
 A new build in the same workspace invalidates the previous receipt. It can reuse downloaded and recompiled files, but it regenerates the APFS image, kernel collection and EFI files before issuing a new receipt. Do not start another build while installing from that workspace.
 
-The [partition workflow](../.github/workflows/partition.yml) checks synthetic 640 MiB images on a Linux loop disk and a Windows VHDX. The loop test substitutes the disk transport, firmware state and minimum size. The Windows test uses a disposable FAT32 volume in place of the machine’s system ESP.
+The [partition workflow](../.github/workflows/partition.yml) checks two synthetic 671,690,752-byte images with different UUIDs on a Linux loop disk and a Windows VHDX. Both include a partial last MiB. The loop test substitutes the disk transport, firmware state and minimum size. The Windows test uses a disposable FAT32 volume in place of the machine’s system ESP.
 
 Separate [Debian 13 tests](../PROGRESS.md#2026-12-20) in QEMU/KVM exercised the unmodified Linux installer on virtual NVMe and SATA disks. Each had a 160 MiB FAT32 ESP, a mounted 32 MiB ext4 neighbor and a 40 GiB target. After shutdown, the host compared the full synthetic APFS image, GPT, neighbor and boot files. A test selector simulated choosing the installed EFI file on a copy of each disk. Both copies started xboot and powered off before kernel load.
+
+The [full-size reinstall test](../PROGRESS.md#2026-12-21) used a 75,000,000,512-byte virtual SATA partition and a separate previous arguments file. It replaced a synthetic single-volume system with M27 and Preboot. The host verified every partition byte, the GPT, the ext4 neighbor and the EFI files. A copy launched xboot and shut down before loading a kernel.
 
 Physical dual boot, a real Windows system ESP and a fresh macOS 27.3 build and login through this path remain unverified.
