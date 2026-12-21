@@ -238,7 +238,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-windows
-          path: out/
+          # only the zip: build.ps1 also leaves the unpacked app folder in out/, which the draft step cannot hash
+          path: out/*.zip
           if-no-files-found: error
           retention-days: 1
 
