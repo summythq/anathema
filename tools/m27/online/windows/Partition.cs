@@ -7,7 +7,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Anathema {
-    public static class Partition {
+    public static partial class Partition {
         const int Block = 4096;
         const int Chunk = 4 * 1024 * 1024;
 
@@ -27,11 +27,17 @@ namespace Anathema {
         }
 
         // Only fresh containers made by anathema-media, never an arbitrary APFS disk.
-        static byte[] ReadBlock(Stream src, long number) {
+        static byte[] ReadRaw(Stream src, long number) {
             Check(number >= 0 && number < src.Length / Block, "APFS pointer outside the image");
             src.Position = number * Block;
             var b = new byte[Block];
             src.ReadExactly(b);
+            return b;
+        }
+
+        static byte[] ReadBlock(Stream src, long number) => Checked(ReadRaw(src, number));
+
+        static byte[] Checked(byte[] b) {
             const ulong mod = 0xffffffff;
             ulong a = 0, sum = 0;
             for (int i = 8; i < Block; i += 4) {
@@ -116,7 +122,10 @@ namespace Anathema {
 
         static byte[] Control(SafeFileHandle h, uint code, int length = 0) {
             var buffer = new byte[length];
-            Win(DeviceIoControl(h, code, IntPtr.Zero, 0, buffer, length, out int bytes, IntPtr.Zero));
+            if (!DeviceIoControl(h, code, IntPtr.Zero, 0, buffer, length, out int bytes, IntPtr.Zero)) {
+                var error = new Win32Exception(Marshal.GetLastWin32Error());
+                throw new IOException($"Device control 0x{code:X} failed ({error.NativeErrorCode}): {error.Message}", error);
+            }
             Check(bytes == length, "Unexpected control response");
             return buffer;
         }

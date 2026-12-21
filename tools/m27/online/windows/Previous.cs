@@ -1,0 +1,97 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using static System.BitConverter;
+
+namespace Anathema {
+    public static partial class Partition {
+        // Same narrow set of layouts as previous.py. The old system may have been
+        // booted, so block zero alone cannot tell us how many volumes are present.
+        static byte[] Checkpoint(Func<long,byte[]> read, long size) {
+            var first = Checked(read(0));
+            Check(ToUInt16(first, 24) == 1 && Encoding.ASCII.GetString(first, 32, 4) == "NXSB" &&
+                  ToInt32(first, 36) == Block && ToInt64(first, 40) == size / Block &&
+                  new Guid(first.AsSpan(72,16)) != Guid.Empty, "Expected an exact-size APFS container");
+            int count = ToInt32(first, 104);
+            long start = ToInt64(first, 112);
+            Check(count > 0 && count <= 4096 && start > 0 && start <= size / Block - count,
+                  "Unsupported APFS checkpoint area");
+            var latest = first;
+            for (long i = start; i < start + count; i++) {
+                var data = read(i);
+                if (ToUInt16(data, 24) != 1 && Encoding.ASCII.GetString(data, 32, 4) != "NXSB") continue;
+                Check(Checked(data).AsSpan(32,16).SequenceEqual(first.AsSpan(32,16)) &&
+                      data.AsSpan(72,16).SequenceEqual(first.AsSpan(72,16)) && ToUInt16(data, 24) == 1,
+                      "Inconsistent APFS checkpoint");
+                ulong xid = ToUInt64(data, 16), newest = ToUInt64(latest, 16);
+                Check(xid != newest || data.AsSpan().SequenceEqual(latest), "Conflicting APFS checkpoints");
+                if (xid > newest) latest = data;
+            }
+            return latest;
+        }
+
+        static byte[] PreviousVolume(Func<long,byte[]> read, byte[] nx, byte[] leaf, int index) {
+            ulong oid = ToUInt64(nx, 184 + 8 * index), xid = ToUInt64(nx, 16), selected = 0;
+            int table = ToUInt16(leaf, 42), record = 0;
+            for (int i = 0; i < ToInt32(leaf, 36); i++) {
+                int key = 56 + table + ToUInt16(leaf, 56 + 4 * i);
+                int value = Block - 40 - ToUInt16(leaf, 58 + 4 * i);
+                Check(key + 16 <= value && value <= Block - 56, "Invalid APFS object offsets");
+                ulong version = ToUInt64(leaf, key + 8);
+                if (ToUInt64(leaf, key) != oid || version == 0 || version > xid) continue;
+                Check(version > selected, "Ambiguous APFS volume version");
+                selected = version;
+                record = value;
+            }
+            Check(record != 0 && ToInt32(leaf, record) == 0 && ToInt32(leaf, record + 4) == Block,
+                  "Missing or unsupported APFS volume record");
+            var vol = Checked(read(ToInt64(leaf, record + 8)));
+            string by = Encoding.ASCII.GetString(vol, 272, 32).Split('\0')[0];
+            string name = Encoding.ASCII.GetString(vol, 704, 256).Split('\0')[0];
+            Check(ToUInt64(vol, 8) == oid && ToUInt64(vol, 16) == selected && ToUInt16(vol, 24) == 13 &&
+                  Encoding.ASCII.GetString(vol, 32, 4) == "APSB" && ToInt32(vol, 36) == index &&
+                  ToUInt16(vol, 964) == (index == 0 ? 0 : 0x10) && (vol[264] & 1) != 0 &&
+                  name == (index == 0 ? "M27" : "Preboot") &&
+                  (by == "anathema apfs-mkimage" || by == "anathema-media apfs_write"),
+                  "Expected an unencrypted Anathema M27 installation");
+            return vol;
+        }
+
+        static string Installed(Func<long,byte[]> read, long size) {
+            var nx = Checkpoint(read, size);
+            int count = ToUInt64(nx, 192) == 0 ? 1 : 2, slots = ToInt32(nx, 180);
+            Check(ToUInt64(nx, 16) != 0 && slots >= count && slots <= 100 && ToUInt64(nx, 184) != 0 &&
+                  ToUInt64(nx, 184) != ToUInt64(nx, 192), "Unexpected APFS volume set");
+            for (int i = 2; i < 100; i++)
+                Check(ToUInt64(nx, 184 + 8 * i) == 0, "Unexpected extra APFS volume");
+            long mapAt = ToInt64(nx, 160);
+            var map = Checked(read(mapAt));
+            long leafAt = ToInt64(map, 48);
+            var leaf = Checked(read(leafAt));
+            int rows = ToInt32(leaf, 36), table = ToUInt16(leaf, 42);
+            Check(ToInt64(map, 8) == mapAt && ToUInt16(map, 24) == 11 && ToInt64(leaf, 8) == leafAt &&
+                  ToUInt32(leaf, 24) == 0x40000002 && ToInt32(leaf, 28) == 11 && ToInt32(leaf, 32) == 7 &&
+                  ToUInt16(leaf, 40) == 0 && rows >= count && rows <= 112 && table >= rows * 4 &&
+                  table <= Block - 40 - 56 - rows * 32, "Unsupported APFS volume map");
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            digest.AppendData(nx);
+            Guid system = Guid.Empty;
+            for (int i = 0; i < count; i++) {
+                var vol = PreviousVolume(read, nx, leaf, i);
+                var id = Guid.ParseExact(Convert.ToHexString(vol, 240, 16), "N");
+                Check(id != Guid.Empty && id != system, "Invalid APFS volume UUID");
+                if (i == 0) system = id;
+                digest.AppendData(vol);
+            }
+            return system.ToString("D") + ":" + Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant();
+        }
+
+        public static string InspectPrevious(Stream src, long size) {
+            Check(size > 0 && size % Block == 0 && src.Length == size, "Wrong partition length");
+            return Installed(n => ReadRaw(src, n), size);
+        }
+    }
+}

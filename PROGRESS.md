@@ -42,6 +42,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Windows VHDX and Linux](https://github.com/summythq/anathema/actions/runs/50871775504) passed on `8554585d`. Explicit 4 KiB alignment kept the exact 671,690,752-byte target on Windows. Both writers verified the short final transfer, the adjacent volume and EFI files.
+
 - [Partition reinstall #400](tools/m27/online/previous.py) identified synthetic single M27 and M27 + Preboot containers by their latest checkpoint, writer, roles and matching boot UUID. Tests refused another formatter, a damaged checkpoint, extra volume, wrong UUID and ambiguous arguments. Fresh images still require Preboot.
 
 - [Partition test fixture](tools/m27/online/partition_fixture.py) now has 147 extra 4 KiB blocks after the last whole MiB. The Debian loop writer verified the last short transfer and readback, unchanged GPT, neighboring partition and existing FAT32 loaders.

@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Fixture)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\Plan.ps1"
-Add-Type -Path "$PSScriptRoot\Partition.cs"
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
 
 function Expect-Refusal([scriptblock]$Action, [string]$Reason) {
     try { & $Action } catch {
@@ -88,6 +88,16 @@ try {
     Expect-Refusal { Get-AnathemaReceipt $Fixture 641MB } 'receipt'
     $uuid = $receipt.volume_uuid
     $hash = $receipt.sha256
+    foreach ($name in 'apfs.img','single.img') {
+        $old = [IO.File]::OpenRead("$Fixture\$name")
+        try {
+            $expected = [IO.File]::ReadAllText("$Fixture\$name.identity")
+            if ([Anathema.Partition]::InspectPrevious($old,$old.Length) -cne $expected) {
+                throw "Windows and Linux disagree about $name"
+            }
+            Expect-Refusal { [Anathema.Partition]::InspectPrevious($old,($old.Length - 4096)) } 'length'
+        } finally { $old.Dispose() }
+    }
     $src = [IO.File]::OpenRead($image)
     try {
         [Anathema.Partition]::CheckImage($src,$length,$uuid,$hash)

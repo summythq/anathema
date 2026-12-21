@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This VHD integration test is for a disposable GitHub-hosted Windows runner.'
 }
-Add-Type -Path "$PSScriptRoot\Partition.cs"
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
 . "$PSScriptRoot\Plan.ps1"
 $folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
 $path = Join-Path $folder.FullName 'empty.vhdx'

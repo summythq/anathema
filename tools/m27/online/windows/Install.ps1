@@ -23,7 +23,7 @@ if (!$Stage) {
     return
 }
 
-Add-Type -Path "$PSScriptRoot\Partition.cs"
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
 $Stage = (Get-Item -LiteralPath $Stage).FullName
 $receipt = Get-AnathemaReceipt $Stage $plan.Bytes
 $uuid = $receipt.volume_uuid

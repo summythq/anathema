@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import uuid
 
+import previous
 import staged
 
 
@@ -30,6 +31,12 @@ def make_fixture(media, root, xboot):
     loader.parent.mkdir(parents=True)
     loader.write_bytes(xboot.read_bytes())
     staged.finish(root, SIZE)
+    # Windows and Linux must select the same checkpoint and all the same volumes.
+    for name in ("apfs.img", "single.img"):
+        path = root / name
+        with path.open("rb") as src:
+            old = previous.installed(src, path.stat().st_size)
+            (root / (name + ".identity")).write_text(f"{old.volume}:{old.fingerprint}")
 
 
 if __name__ == "__main__":
