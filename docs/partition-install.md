@@ -96,4 +96,8 @@ Keep the build private and intact until boot is verified. By default, the Linux 
 
 A new build in the same workspace invalidates the previous receipt. It can reuse downloaded and recompiled files, but it regenerates the APFS image, kernel collection and EFI files before issuing a new receipt. Do not start another build while installing from that workspace.
 
-The [partition workflow](../.github/workflows/partition.yml) uses generated APFS data, a Linux loop disk and a Windows VHDX. Its QEMU test boots a copy of the loop disk, using a test selector to simulate the firmware file menu. The loader powers off before loading the kernel. See the [test results](../PROGRESS.md). Physical dual boot and a fresh full 26C62 installation through this path remain unverified.
+The [partition workflow](../.github/workflows/partition.yml) checks synthetic 640 MiB images on a Linux loop disk and a Windows VHDX. The loop test substitutes the disk transport, firmware state and minimum size. The Windows test uses a disposable FAT32 volume in place of the machine’s system ESP.
+
+Separate [Debian 13 tests](../PROGRESS.md#2026-12-20) in QEMU/KVM exercised the unmodified Linux installer on virtual NVMe and SATA disks. Each had a 160 MiB FAT32 ESP, a mounted 32 MiB ext4 neighbor and a 40 GiB target. After shutdown, the host compared the full synthetic APFS image, GPT, neighbor and boot files. A test selector simulated choosing the installed EFI file on a copy of each disk. Both copies started xboot and powered off before kernel load.
+
+Physical dual boot, a real Windows system ESP and a fresh macOS 27.3 build and login through this path remain unverified.
