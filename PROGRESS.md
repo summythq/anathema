@@ -42,6 +42,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Linux reinstall #400](docs/partition-install.md) at `7a4d8ef5` on Debian 13 UEFI virtual SATA under KVM. The CLI refused fresh mode, missing evidence and the wrong UUID, then replaced a synthetic single M27 with M27 + Preboot using a separate old xargs file. Host comparison matched all 75,000,000,512 APFS bytes, both GPTs, the ext4 neighbor, three EFI sentinels and all ten published files. No physical disk or macOS boot.
+
 - [Windows VHDX reinstall](https://github.com/summythq/anathema/actions/runs/50873563378) refused a stale checkpoint and locked the unlettered partition. Windows then rejected extended DASD I/O with error 87 before writing. Request that only on fresh NTFS targets. APFS still requires the lock, dismount, matching GPT, matching checkpoint and complete readback.
 
 - [Partition test](tools/m27/online/test_partition_loop.py) ran a fresh install, refused a repeat and explicitly replaced it with a second APFS UUID in a disposable Debian loop image. The new image read back correctly. All previous and new boot files, the GPT and the neighboring partition matched their expected hashes or layout.
