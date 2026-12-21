@@ -152,7 +152,8 @@ namespace Anathema {
             CheckApfsHandle(h, disk, number, id, start, size);
             Check(ReadInstalled(h, size) == previous, "Previous APFS installation changed before writing");
             Control(h, 0x90020); // FSCTL_DISMOUNT_VOLUME
-            Control(h, 0x90083); // FSCTL_ALLOW_EXTENDED_DASD_IO
+            // The raw APFS partition has no NTFS cluster boundary. The Windows RAW
+            // driver rejects NTFS's extended DASD request even with the lock held.
             WriteVerified(h, size, src, hash);
             CheckApfsHandle(h, disk, number, id, start, size);
         }
