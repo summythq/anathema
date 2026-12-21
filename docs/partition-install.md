@@ -159,6 +159,6 @@ The [partition workflow](../.github/workflows/partition.yml) checks two syntheti
 
 Separate [Debian 13 tests](../PROGRESS.md#2026-12-20) in QEMU/KVM exercised the unmodified Linux installer on virtual NVMe and SATA disks. Each had a 160 MiB FAT32 ESP, a mounted 32 MiB ext4 neighbor and a 40 GiB target. After shutdown, the host compared the full synthetic APFS image, GPT, neighbor and boot files. A test selector simulated choosing the installed EFI file on a copy of each disk. Both copies started xboot and powered off before kernel load.
 
-The [full-size reinstall test](../PROGRESS.md#2026-12-21) used a 75,000,000,512-byte virtual SATA partition and a separate previous arguments file. It replaced a synthetic single-volume system with M27 and Preboot. The host verified every partition byte, the GPT, the ext4 neighbor and the EFI files. A copy launched xboot and shut down before loading a kernel.
+The [full-size reinstall tests](../PROGRESS.md#2026-12-21) used a 75,000,000,512-byte virtual SATA partition. The first used an external arguments file to replace a synthetic single-volume system with M27 and Preboot. A copy launched xboot and shut down before loading a kernel. A second reinstall on that copy archived all 12 existing Anathema files, including xboot’s logs. The host verified every partition byte, the GPT, the ext4 neighbor and the EFI files after both runs.
 
 Physical dual boot, a real Windows system ESP and a fresh macOS 27.3 build and login through this path remain unverified.
