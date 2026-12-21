@@ -85,6 +85,26 @@ try {
     }
     if ($efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi'))) { throw 'Existing EFI file changed' }
     'APFS readback and GPT type verified. Adjacent NTFS file unchanged. Published boot files verified on FAT32.'
+    # Reattach so Windows discovers an unknown GPT type without the old NTFS drive letter.
+    Dismount-DiskImage -ImagePath $path | Out-Null
+    Mount-DiskImage -ImagePath $path -NoDriveLetter | Out-Null
+    $disk = Get-DiskImage -ImagePath $path | Get-Disk
+    $old = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
+    if ($disk.IsSystem -or $disk.IsBoot -or $disk.Size -ne 1536MB -or
+        [string]$disk.BusType -notin @('File Backed Virtual','15') -or [int]$old.DriveLetter -or
+        $old.Guid -ne $part.Guid -or $old.Size -ne $length -or [guid]$old.GptType -ne [guid]$apfs) {
+        throw 'Unexpected reattached VHDX or APFS partition'
+    }
+    $expected = [IO.File]::ReadAllText("$Fixture\apfs.img.identity")
+    $found = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
+    if ($found -cne $expected) { throw 'Unexpected APFS identity after reattach' }
+    try {
+        [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,[guid]::NewGuid(),$old.Offset,$old.Size)
+        throw 'Unexpected success with a mismatched partition GUID'
+    } catch {
+        if ($_.Exception.Message -notlike '*confirmed GPT entry*') { throw }
+    }
+    'Unlettered APFS partition recognized. Changed partition GUID refused.'
 } finally {
     Dismount-DiskImage -ImagePath $path
 }

@@ -93,5 +93,54 @@ namespace Anathema {
             Check(size > 0 && size % Block == 0 && src.Length == size, "Wrong partition length");
             return Installed(n => ReadRaw(src, n), size);
         }
+
+        static SafeFileHandle OpenApfs(uint disk, uint number, Guid id, long start, long size, bool write) {
+            Check(Environment.Is64BitProcess && number > 0 && id != Guid.Empty && start > 0 &&
+                  start % Block == 0 && size > 0 && size % Block == 0, "Invalid APFS partition identity");
+            // Unknown GPT types need not have a drive letter or volume GUID. Never
+            // accept an arbitrary path, a whole disk, or an offset into a disk.
+            string path = $@"\\?\GLOBALROOT\Device\Harddisk{disk}\Partition{number}";
+            var h = CreateFile(path, write ? 0xc0000000u : 0x80000000u, 3, IntPtr.Zero, 3,
+                               write ? 0x80000000u : 0, IntPtr.Zero);
+            Win(!h.IsInvalid);
+            return h;
+        }
+
+        static void CheckApfsHandle(SafeFileHandle h, uint disk, uint number, Guid id, long start, long size) {
+            var device = Control(h, 0x2d1080, 12); // IOCTL_STORAGE_GET_DEVICE_NUMBER
+            Check(ToUInt32(device, 0) == 7 && ToUInt32(device, 4) == disk && ToUInt32(device, 8) == number,
+                  $"Wrong APFS device ({ToUInt32(device, 0)}, {ToUInt32(device, 4)}, {ToUInt32(device, 8)})");
+            var part = Control(h, 0x70048, 144); // IOCTL_DISK_GET_PARTITION_INFO_EX
+            Check(ToUInt32(part, 0) == 1 && ToInt64(part, 8) == start && ToInt64(part, 16) == size &&
+                  ToUInt32(part, 24) == number && part[29] == 0 &&
+                  new Guid(part.AsSpan(32,16)) == new Guid("7c3457ef-0000-11aa-aa11-00306543ecac") &&
+                  new Guid(part.AsSpan(48,16)) == id && (ToUInt64(part, 64) & 0x7fffffffffffffffUL) == 0,
+                  "The open APFS partition no longer matches the confirmed GPT entry");
+        }
+
+        static string ReadInstalled(SafeFileHandle h, long size) {
+            var raw = Marshal.AllocHGlobal(2 * Block);
+            var aligned = new IntPtr((raw.ToInt64() + Block - 1) & -4096L);
+            try {
+                return Installed(n => {
+                    Check(n >= 0 && n < size / Block, "APFS pointer outside the partition");
+                    Win(SetFilePointerEx(h, n * Block, out long pos, 0));
+                    Check(pos == n * Block, "Cannot seek to APFS object");
+                    Win(ReadFile(h, aligned, Block, out int bytes, IntPtr.Zero));
+                    Check(bytes == Block, "Short APFS object");
+                    var data = new byte[Block];
+                    Marshal.Copy(aligned, data, 0, Block);
+                    return data;
+                }, size);
+            } finally {
+                Marshal.FreeHGlobal(raw);
+            }
+        }
+
+        public static string ProbeInstalled(uint disk, uint number, Guid id, long start, long size) {
+            using var h = OpenApfs(disk, number, id, start, size, false);
+            CheckApfsHandle(h, disk, number, id, start, size);
+            return ReadInstalled(h, size);
+        }
     }
 }
