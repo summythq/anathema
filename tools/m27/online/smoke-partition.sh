@@ -33,5 +33,5 @@ mcopy -i "$fat" ::EFI/Microsoft/Boot/bootmgfw.efi - | cmp sentinel -
 mcopy -i "$fat" ::EFI/debian/grubx64.efi - | cmp sentinel -
 mcopy -i "$fat" ::EFI/Anathema/BOOTX64.EFI - | cmp "$fixture/esp/EFI/BOOT/BOOTX64.EFI" -
 mcopy -i "$fat" ::EFI/BOOT/BOOTX64.EFI - | cmp selector.efi -
-dd if=internal.img bs=1M skip=193 count=640 status=none | cmp "$fixture/apfs.img" -
+cmp -i "$((193*1048576)):0" -n "$(stat -c %s "$fixture/apfs.img")" internal.img "$fixture/apfs.img"
 sgdisk -v internal.img

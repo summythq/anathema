@@ -7,12 +7,16 @@ import uuid
 import staged
 
 
+# Same partial final MiB as a 75 GB partition rounded up to an APFS block.
+SIZE = (640 << 20) + 147 * staged.BLOCK
+
+
 def make_fixture(media, root, xboot):
     root.mkdir()
     identity = str(uuid.uuid4())
     (root / "volume-uuid").write_text(identity + "\n")
     # Above 512 MiB the writer creates both the system and Preboot volumes.
-    subprocess.run([media, "apfs-mkfs", root / "apfs.img", "--blocks", "163840",
+    subprocess.run([media, "apfs-mkfs", root / "apfs.img", "--blocks", str(SIZE // staged.BLOCK),
                     "--uuid", identity, "--demo"], check=True)
     subprocess.run([media, "apfs-mkfs", root / "single.img", "--blocks", "32768",
                     "--uuid", identity, "--preboot", "no"], check=True)
@@ -25,7 +29,7 @@ def make_fixture(media, root, xboot):
     loader = root / "esp/EFI/BOOT/BOOTX64.EFI"
     loader.parent.mkdir(parents=True)
     loader.write_bytes(xboot.read_bytes())
-    staged.finish(root, 640 << 20)
+    staged.finish(root, SIZE)
 
 
 if __name__ == "__main__":

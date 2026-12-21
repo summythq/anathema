@@ -14,6 +14,7 @@ import installer as online
 from installer import MIB, output, require, run
 import partition as p
 import staged
+from partition_fixture import SIZE
 
 
 @contextmanager
@@ -22,7 +23,7 @@ def mounted_image(root):
     with image.open("xb") as f:
         f.truncate(1024 * MIB)
     run("sgdisk", "-n", "1:2048:+160M", "-t", "1:ef00", "-n", "2:0:+32M", "-t", "2:8300",
-        "-n", "3:0:+640M", "-t", "3:af0a", "-c", "3:ANATHEMA", image)
+        "-a", "1", "-n", f"3:{193 * 2048}:+{SIZE // 512}", "-t", "3:af0a", "-c", "3:ANATHEMA", image)
     run("mformat", "-i", f"{image}@@{MIB}", "-F", "-T", str(160 * 2048), "-H", "2048", "::")
     with image.open("r+b") as f:
         f.seek(161 * MIB)

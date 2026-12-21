@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 import installer as online
 import partition as p
 import staged
+from partition_fixture import SIZE
 
 
 class PlanTests(unittest.TestCase):
@@ -262,13 +263,13 @@ class StageTests(unittest.TestCase):
 
     def test_system_and_preboot(self):
         with (self.root / "apfs.img").open("rb") as src:
-            receipt, files = staged.verify(self.root, src, 640 << 20)
+            receipt, files = staged.verify(self.root, src, SIZE)
             self.assertEqual(src.tell(), 0)
             self.assertEqual(receipt["volume_uuid"], str(self.uuid))
             self.assertEqual(files[staged.LOADER].read_bytes()[:2], b"MZ")
             self.assertIn("anathema/xcpu.txt", files)
             with self.assertRaisesRegex(RuntimeError, "boot UUID"):
-                staged.check_apfs(src, 640 << 20, uuid4())
+                staged.check_apfs(src, SIZE, uuid4())
             with self.assertRaisesRegex(RuntimeError, "fit partition"):
                 staged.check_apfs(src, 641 << 20, self.uuid)
         with (self.root / "single.img").open("rb") as src:

@@ -83,16 +83,17 @@ try {
     $stage = $dir.FullName
     $Fixture = (Get-Item -LiteralPath $Fixture).FullName
     $image = "$Fixture\apfs.img"
-    $receipt = Get-AnathemaReceipt $Fixture 640MB
+    $length = 640MB + 147 * 4096
+    $receipt = Get-AnathemaReceipt $Fixture $length
     Expect-Refusal { Get-AnathemaReceipt $Fixture 641MB } 'receipt'
     $uuid = $receipt.volume_uuid
     $hash = $receipt.sha256
     $src = [IO.File]::OpenRead($image)
     try {
-        [Anathema.Partition]::CheckImage($src,640MB,$uuid,$hash)
-        Expect-Refusal { [Anathema.Partition]::CheckImage($src,640MB,[guid]::NewGuid(),$hash) } 'boot UUID'
+        [Anathema.Partition]::CheckImage($src,$length,$uuid,$hash)
+        Expect-Refusal { [Anathema.Partition]::CheckImage($src,$length,[guid]::NewGuid(),$hash) } 'boot UUID'
         Expect-Refusal { [Anathema.Partition]::CheckImage($src,641MB,$uuid,$hash) } 'fit partition'
-        Expect-Refusal { [Anathema.Partition]::CheckImage($src,640MB,$uuid,('0'*64)) } 'changed'
+        Expect-Refusal { [Anathema.Partition]::CheckImage($src,$length,$uuid,('0'*64)) } 'changed'
     } finally { $src.Dispose() }
     $src = [IO.File]::OpenRead("$Fixture\single.img")
     try {

@@ -16,7 +16,8 @@ $tree = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'tree')
 Set-Content -LiteralPath (Join-Path $tree.FullName 'proof') -Value 'APFS validation'
 $Fixture = (Get-Item -LiteralPath $Fixture).FullName
 $img = Join-Path $Fixture 'apfs.img'
-$receipt = Get-AnathemaReceipt $Fixture 640MB
+$length = 640MB + 147 * 4096
+$receipt = Get-AnathemaReceipt $Fixture $length
 $id = $receipt.volume_uuid
 $hash = $receipt.sha256
 
@@ -47,7 +48,8 @@ try {
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
     $temp = [IO.Path]::Combine($efi, 'ana-staging')
     Copy-AnathemaBootFiles (Get-AnathemaFiles $Fixture $receipt) $temp $receipt.boot
-    $part = New-Partition -DiskNumber $disk.Number -Size 640MB -AssignDriveLetter
+    $part = New-Partition -DiskNumber $disk.Number -Size $length -AssignDriveLetter
+    if ($part.Size -ne $length) { throw "Unexpected test partition length $($part.Size)" }
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter
     $src = [IO.File]::OpenRead($img)
