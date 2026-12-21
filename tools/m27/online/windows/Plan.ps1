@@ -41,6 +41,26 @@ function Assert-AnathemaReinstall($Disk, $Part) {
     }
 }
 
+function Get-AnathemaEsp($Part) {
+    if (!$Part.Guid -or [guid]$Part.Guid -eq [guid]::Empty -or $Part.IsOffline -or $Part.IsReadOnly -or
+        [guid]$Part.GptType -ne [guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b') {
+        throw 'Expected a writable EFI system partition.'
+    }
+    $volumes = @(Get-Volume -Partition $Part -ErrorAction SilentlyContinue)
+    if ($volumes.Count -gt 1) { throw 'Ambiguous EFI volume.' }
+    if ($volumes.Count -eq 1 -and $volumes[0].Path) {
+        $path = $volumes[0].Path
+    } else {
+        $path = [Anathema.Partition]::ResolveEsp($Part.DiskNumber, $Part.PartitionNumber)
+    }
+    if ($path -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$' -or
+        ![IO.File]::Exists($path + 'EFI\Microsoft\Boot\bootmgfw.efi')) {
+        throw 'Windows EFI volume is inaccessible. No boot files will be replaced.'
+    }
+    $free = [Anathema.Partition]::EspSpace([guid]$path.Substring(10,38),$Part.DiskNumber,$Part.Offset,$Part.Size)
+    return [pscustomobject]@{Path=$path; SizeRemaining=$free}
+}
+
 function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber, [uint32]$PartitionNumber,
                           [string]$PreviousArgs) {
     $previous = $null
@@ -74,11 +94,7 @@ function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber
     $system = @(Get-Partition | Where-Object { $_.IsSystem -and
         [guid]$_.GptType -eq [guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' })
     if ($system.Count -ne 1) { throw 'Cannot identify one Windows system ESP.' }
-    $esp = Get-Volume -Partition $system[0] -ErrorAction Stop
-    if ($esp.FileSystem -ne 'FAT32' -or $esp.Path -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$' -or
-        ![IO.File]::Exists($esp.Path + 'EFI\Microsoft\Boot\bootmgfw.efi')) {
-        throw 'Windows EFI volume is inaccessible. No boot files will be replaced.'
-    }
+    $esp = Get-AnathemaEsp $system[0]
     [pscustomobject]@{
         Disk = $disk.Number
         DiskId = $disk.UniqueId

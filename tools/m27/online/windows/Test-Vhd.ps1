@@ -85,6 +85,9 @@ try {
     }
     if ($efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi'))) { throw 'Existing EFI file changed' }
     'APFS readback and GPT type verified. Adjacent NTFS file unchanged. Published boot files verified on FAT32.'
+    # Give the private FAT32 volume the same GPT type as a hidden Windows ESP.
+    $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+    Set-Partition -InputObject $efiPart -GptType $espType
     # Reattach so Windows discovers an unknown GPT type without the old NTFS drive letter.
     Dismount-DiskImage -ImagePath $path | Out-Null
     Mount-DiskImage -ImagePath $path -NoDriveLetter | Out-Null
@@ -105,9 +108,30 @@ try {
         if ($_.Exception.Message -notlike '*confirmed GPT entry*') { throw }
     }
     'Unlettered APFS partition recognized. Changed partition GUID refused.'
+    $espPart = Get-Partition -DiskNumber $disk.Number -PartitionNumber $efiPart.PartitionNumber
+    if ($espPart.Guid -ne $efiPart.Guid -or [guid]$espPart.GptType -ne [guid]$espType -or $espPart.IsSystem) {
+        throw 'Unexpected virtual EFI partition after reattach'
+    }
+    $volume = Get-AnathemaEsp $espPart
+    $efi = $volume.Path
+    if ([Anathema.Partition]::ResolveEsp($disk.Number,$espPart.PartitionNumber) -ne $efi) {
+        throw 'Could not resolve the hidden EFI volume by its boot manager'
+    }
+    try {
+        [Anathema.Partition]::EspSpace([guid]$efi.Substring(10,38),$disk.Number,$old.Offset,$old.Size)
+        throw 'Accepted an incorrect EFI volume extent'
+    } catch {
+        if ($_.Exception.Message -notlike '*no longer matches*') { throw }
+    }
+    $plan = @{Esp=$efi; Free=$volume.SizeRemaining; Previous=$found; PreviousArgs=$null
+              BootProof=(Get-AnathemaBootProof $efi $found $null)}
     $next = Join-Path $Fixture 'replacement'
     $newReceipt = Get-AnathemaReceipt $next $length
     if ($newReceipt.volume_uuid -eq $id) { throw 'Need a different replacement UUID' }
+    $newFiles = Get-AnathemaFiles $next $newReceipt
+    Assert-EspSpace $plan $newFiles
+    $temp = [IO.Path]::Combine($efi,'ana-reinstall')
+    Copy-AnathemaBootFiles $newFiles $temp $newReceipt.boot
     $src = [IO.File]::OpenRead("$next\apfs.img")
     try {
         try {
@@ -125,6 +149,17 @@ try {
     } finally { $src.Dispose() }
     $newId = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
     if ($newId -cne [IO.File]::ReadAllText("$next\apfs.img.identity")) { throw 'Reinstall UUID mismatch' }
+    Publish-AnathemaBootFiles $temp $plan
+    $archived = [IO.Directory]::GetDirectories($efi, 'anathema-previous-*')
+    if ($archived.Length -ne 1 -or (Get-AnathemaBootProof $archived[0] $found $null) -cne $plan.BootProof -or
+        $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi'))) {
+        throw 'Existing EFI files changed during reinstall'
+    }
+    foreach ($name in $newReceipt.boot.Keys) {
+        if ((Get-BootFileHash ([IO.Path]::Combine($efi, $name.Replace('/','\')))) -ne $newReceipt.boot[$name]) {
+            throw "Reinstalled FAT32 file mismatch for $name"
+        }
+    }
     $adjacent = Get-Partition -DiskNumber $disk.Number -PartitionNumber $other.PartitionNumber
     $adjacentVolume = Get-Volume -Partition $adjacent
     if ($adjacent.Guid -ne $other.Guid -or (Get-BootFileHash ($adjacentVolume.Path + 'proof')) -ne $prior) {

@@ -115,6 +115,13 @@ namespace Anathema {
         static extern bool SetFilePointerEx(SafeFileHandle h, long offset, out long pos, uint origin);
         [DllImport("kernel32.dll", SetLastError=true)]
         static extern bool FlushFileBuffers(SafeFileHandle h);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern uint GetFinalPathNameByHandle(SafeFileHandle h, StringBuilder path, uint length, uint flags);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern bool GetVolumeInformation(string path, IntPtr label, uint labelLength, out uint serial,
+            out uint maxComponent, out uint flags, StringBuilder fs, uint fsLength);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern bool GetDiskFreeSpaceEx(string path, out ulong available, out ulong total, out ulong free);
 
         static void Win(bool success) {
             if (!success) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -128,6 +135,32 @@ namespace Anathema {
             }
             Check(bytes == length, "Unexpected control response");
             return buffer;
+        }
+
+        public static string ResolveEsp(uint disk, uint number) {
+            // A hidden ESP can be missing from Get-Volume. Resolve the existing
+            // Microsoft loader to a volume GUID without assigning a drive letter.
+            Check(number > 0, "Missing EFI partition number");
+            const string boot = @"EFI\Microsoft\Boot\bootmgfw.efi";
+            using var file = File.OpenRead($@"\\?\GLOBALROOT\Device\Harddisk{disk}\Partition{number}\{boot}");
+            var path = new StringBuilder(512);
+            uint length = GetFinalPathNameByHandle(file.SafeFileHandle, path, (uint)path.Capacity, 1);
+            Win(length != 0);
+            Check(length < path.Capacity && path.ToString().EndsWith(@"\" + boot, StringComparison.OrdinalIgnoreCase),
+                  "Unexpected EFI path");
+            return path.ToString(0, (int)length - boot.Length);
+        }
+
+        public static ulong EspSpace(Guid volume, uint disk, long start, long size) {
+            string name = @"\\?\Volume" + volume.ToString("B");
+            using var h = CreateFile(name, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            Win(!h.IsInvalid);
+            CheckExtent(Control(h, 0x560000, 32), disk, start, size);
+            var fs = new StringBuilder(64);
+            Win(GetVolumeInformation(name + @"\", IntPtr.Zero, 0, out _, out _, out uint flags, fs, (uint)fs.Capacity));
+            Check(fs.ToString() == "FAT32" && (flags & 0x80000) == 0, "Expected a writable FAT32 ESP");
+            Win(GetDiskFreeSpaceEx(name + @"\", out ulong available, out _, out _));
+            return available;
         }
 
         public static void Install(Guid volume, uint disk, long start, long size, Stream src, string uuid, string hash) {
