@@ -1,6 +1,7 @@
 #!/bin/bash
 # Boot the loader published by test_partition_loop.py on a copy of its private NVMe image.
 set -euo pipefail
+scripts=$(realpath "$(dirname "$0")")
 disk=$(realpath "${1:?exported loop disk}")
 fixture=$(realpath "${2:?fixture directory}")
 test -f "$disk"
@@ -33,5 +34,20 @@ mcopy -i "$fat" ::EFI/Microsoft/Boot/bootmgfw.efi - | cmp sentinel -
 mcopy -i "$fat" ::EFI/debian/grubx64.efi - | cmp sentinel -
 mcopy -i "$fat" ::EFI/Anathema/BOOTX64.EFI - | cmp "$fixture/esp/EFI/BOOT/BOOTX64.EFI" -
 mcopy -i "$fat" ::EFI/BOOT/BOOTX64.EFI - | cmp selector.efi -
+# Reinstall must recognize the very files left behind by this first boot.
+mkdir -p esp/EFI
+mcopy -s -i "$fat" ::anathema esp/
+mcopy -s -i "$fat" ::EFI/Anathema esp/EFI/
+PYTHONPATH="$scripts" python3 -B - "$fixture/apfs.img" <<'PY'
+from pathlib import Path
+import sys
+import previous
+
+path = Path(sys.argv[1])
+with path.open("rb") as src:
+    identity = previous.installed(src, path.stat().st_size)
+files = dict(previous.evidence(Path("esp"), identity, None).files)
+assert {"anathema/boot.log", "anathema/kernel-prev.log"} <= files.keys()
+PY
 cmp -i "$((193*1048576)):0" -n "$(stat -c %s "$fixture/apfs.img")" internal.img "$fixture/apfs.img"
 sgdisk -v internal.img

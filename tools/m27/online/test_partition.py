@@ -267,6 +267,12 @@ class WriteTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
             previous.evidence(self.esp, old, None)
         extra.unlink()
+        firmware = self.esp / "anathema/firmware-acpi"
+        firmware.mkdir()
+        (firmware / "other.txt").write_bytes(b"keep")
+        with self.assertRaisesRegex(RuntimeError, "firmware directory"):
+            previous.evidence(self.esp, old, None)
+        (firmware / "other.txt").unlink()
         (self.esp / staged.LOADER).write_bytes(b"MZ unrelated")
         with self.assertRaisesRegex(RuntimeError, "Unrecognized previous"):
             previous.evidence(self.esp, old, None)

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
+import re
 import struct
 from uuid import UUID
 
@@ -125,9 +126,21 @@ def evidence(esp, identity, external):
     require(data.startswith(b"MZ") and b"anathema-xboot" in data, "Unrecognized previous EFI loader")
     files = {LOADER: hashlib.sha256(data).hexdigest(),
              "anathema/xargs.txt": boot_arguments(support / "xargs.txt", identity)}
-    known = set(SUPPORT) | {"xcpu.txt", "xargs-tried.txt", "xkc-tried.bin"}
+    # Even a loader-only boot leaves boot.log and kernel-prev.log. On native
+    # hardware xboot also records firmware tables in a separate, inert directory.
+    known = set(SUPPORT) | {"xcpu.txt", "xargs-tried.txt", "xkc-tried.bin", "boot.log", "boot-try.log",
+                            "drives.log", "early0.log", "early1.log", "early2.log", "kernel-prev.log",
+                            "update.log", "hwdump.txt", "report.txt", "usbmap.txt"}
     for path in support.iterdir():
         name = path.name.lower()
+        if name == "firmware-acpi":
+            require(path.is_dir() and not path.is_symlink() and path.stat().st_dev == esp.stat().st_dev,
+                    "Invalid firmware directory")
+            for dump in path.iterdir():
+                require(re.fullmatch(r"(?:dsdt|ssdt-[0-9]+-[a-z0-9_-]{0,8})\.aml|variables\.txt", dump.name.lower()),
+                        "Unexpected file in previous firmware directory")
+                files["anathema/firmware-acpi/" + dump.name.lower()] = sha256(regular(dump))
+            continue
         require(name in known, f"Unexpected file in previous Anathema directory: {path.name}")
         if name != "xargs.txt":
             files["anathema/" + name] = sha256(regular(path))

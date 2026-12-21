@@ -169,11 +169,18 @@ try {
     Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $usbArgs } 'Existing'
     $replace = $plan.Clone()
     $replace.Previous = $oldIdentity
+    [void][IO.Directory]::CreateDirectory("$efi\anathema\firmware-acpi")
+    foreach ($log in 'boot.log','kernel-prev.log','firmware-acpi\DSDT.aml','firmware-acpi\SSDT-2-OEM.aml') {
+        [IO.File]::WriteAllText("$efi\anathema\$log",'previous boot')
+    }
     $replace.BootProof = Get-AnathemaBootProof $efi $oldIdentity $null
     Assert-EspSpace $replace $files
     [IO.File]::WriteAllText("$efi\anathema\foreign.txt",'keep')
     Expect-Refusal { Assert-AnathemaBootProof $replace } 'Unexpected previous'
     [IO.File]::Delete("$efi\anathema\foreign.txt")
+    [IO.File]::WriteAllText("$efi\anathema\firmware-acpi\other.txt",'keep')
+    Expect-Refusal { Assert-AnathemaBootProof $replace } 'Unexpected file'
+    [IO.File]::Delete("$efi\anathema\firmware-acpi\other.txt")
     [IO.File]::WriteAllText("$efi\anathema\xkernel",'changed')
     Expect-Refusal { Assert-AnathemaBootProof $replace } 'boot files changed'
     [IO.File]::Copy($files['anathema\xkernel'],"$efi\anathema\xkernel",$true)
@@ -187,7 +194,7 @@ try {
     Assert-AnathemaBootProof $replace
     [IO.Directory]::Move("$temp\other","$temp\EFI\Anathema")
     Publish-AnathemaBootFiles $temp $replace
-    Assert-AnathemaBootProof $replace
+    if ([IO.File]::Exists("$efi\anathema\boot.log")) { throw 'Old log published with the new system' }
     $archived = @([IO.Directory]::GetDirectories($efi,'anathema-previous-*') | Where-Object {
         [IO.File]::Exists("$_\anathema\xargs.txt")
     })

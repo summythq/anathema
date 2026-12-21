@@ -49,9 +49,24 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
     $hashes = @{loader=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data))}
     $hashes['xargs.txt'] = Get-PreviousArguments ([IO.Path]::Combine($support, 'xargs.txt')) $uuid
     $known = 'xargs.txt','xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin','xpatch-amd',
-             'xcpu.txt','xargs-tried.txt','xkc-tried.bin'
+             'xcpu.txt','xargs-tried.txt','xkc-tried.bin','boot.log','boot-try.log','drives.log',
+             'early0.log','early1.log','early2.log','kernel-prev.log','update.log','hwdump.txt','report.txt','usbmap.txt'
     foreach ($path in [IO.Directory]::GetFileSystemEntries($support)) {
         $name = [IO.Path]::GetFileName($path).ToLowerInvariant()
+        if ($name -eq 'firmware-acpi') {
+            $dir = [IO.DirectoryInfo]::new($path)
+            if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Invalid firmware directory'
+            }
+            foreach ($dump in $dir.GetFileSystemInfos()) {
+                if ($dump.Name -notmatch '^(?:(?:dsdt|ssdt-[0-9]+-[a-z0-9_-]{0,8})\.aml|variables\.txt)$') {
+                    throw 'Unexpected file in previous firmware directory'
+                }
+                Assert-PreviousFile $dump.FullName
+                $hashes["firmware-acpi/$($dump.Name.ToLowerInvariant())"] = Get-BootFileHash $dump.FullName
+            }
+            continue
+        }
         if ($name -notin $known) { throw "Unexpected previous boot file $name" }
         if ($name -eq 'xargs.txt') { continue }
         Assert-PreviousFile $path

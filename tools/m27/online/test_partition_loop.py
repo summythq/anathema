@@ -102,6 +102,12 @@ def run_loop_test(fixture, export):
                     require(any(word in str(error) for word in ("signature", "unformatted", "contains data")), str(error))
                 else:
                     raise RuntimeError("The written volume was offered again")
+                # A real xboot run leaves logs even if it stops before kernel load.
+                (esp / "anathema/firmware-acpi").mkdir()
+                for path in ("boot.log", "kernel-prev.log", "firmware-acpi/DSDT.aml", "firmware-acpi/SSDT-2-OEM.aml"):
+                    log = esp / "anathema" / path
+                    log.write_bytes(b"previous boot")
+                    receipt["boot"]["anathema/" + path] = staged.sha256(log)
                 prior = p.plan(target, esp, reinstall=True)
                 old = prior.prior.installation.volume
                 require(old == receipt["volume_uuid"], "Installed UUID mismatch")
