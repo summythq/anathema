@@ -103,6 +103,21 @@ class PlanTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.select()
 
+    def test_only_explicit_reinstall_accepts_unmounted_apfs(self):
+        part = self.disk["children"][2]
+        part.update(fstype="apfs", partlabel="Basic data partition")
+        self.table["parts"][2]["name"] = part["partlabel"]
+        with self.assertRaisesRegex(RuntimeError, "unformatted"):
+            self.select()
+        args = self.disk, self.table, self.target, self.mount, 78
+        self.assertEqual(p.validate(*args, reinstall=True).target, self.target)
+        for key, value in {"fstype": "ntfs", "ro": True, "mountpoints": ["/mnt"],
+                           "children": [{"type": "lvm"}], "partflags": "0x1"}.items():
+            with self.subTest(key=key), patch.dict(part, {key: value}), self.assertRaises(RuntimeError):
+                p.validate(*args, reinstall=True)
+        with self.assertRaisesRegex(RuntimeError, "requires --reinstall"):
+            p.plan(self.target, Path("/boot/efi"), previous_args=Path("xargs.txt"))
+
     def test_refuse_occupied_efi_paths_or_low_space(self):
         with tempfile.TemporaryDirectory() as name:
             esp = Path(name)
@@ -196,6 +211,97 @@ class WriteTests(unittest.TestCase):
             self.prompt.assert_not_called()
             self.opened.assert_not_called()
             self.assert_untouched()
+
+    def prepare_reinstall(self, external=False):
+        old = previous.Installation(str(uuid4()), "a" * 64)
+        other = self.esp.parent / "usb" if external else self.esp
+        support = other / "anathema"
+        support.mkdir(parents=True)
+        args = support / "xargs.txt"
+        args.write_text(f"rd=uuid boot-uuid={old.volume}")
+        if not external:
+            (support / "xkernel").write_bytes(b"prior kernel")
+            (support / "xkc.bin").write_bytes(b"prior collection")
+            (self.esp / staged.LOADER).parent.mkdir()
+            (self.esp / staged.LOADER).write_bytes(b"MZ...anathema-xboot")
+        proof = previous.evidence(self.esp, old, args if external else None)
+        self.selected = replace(self.selected, prior=proof)
+        self.discover.return_value = self.selected
+        self.prompt.return_value = f"REINSTALL {self.selected.target} {self.selected.guid} {old.volume}"
+        self.inspect = self.enterContext(patch.object(previous, "installed", return_value=old))
+        self.dst.write(b"old data")
+        return args
+
+    def test_reinstall_requires_distinct_confirmation_and_stays_plan_only(self):
+        self.prepare_reinstall()
+        argv = ["partition.py", "--target", self.selected.target, "--esp", str(self.esp), "--reinstall"]
+        with patch.object(os, "geteuid", return_value=0), patch.object(os, "umask"), patch.object(sys, "argv", argv):
+            p.main()
+        self.prompt.assert_not_called()
+        self.prompt.return_value = self.phrase
+        with self.assertRaisesRegex(RuntimeError, "Cancelled"):
+            self.run_install()
+        self.opened.assert_not_called()
+
+    def test_locked_target_and_boot_files_rechecked_before_reinstall(self):
+        self.prepare_reinstall()
+        old = self.selected.prior.installation
+        self.inspect.return_value = replace(old, fingerprint="b" * 64)
+        with self.assertRaisesRegex(RuntimeError, "APFS installation changed"):
+            self.run_install()
+        self.inspect.assert_called_once_with(self.dst, self.selected.size)
+        self.inspect.return_value = old
+        (self.esp / "anathema/xkernel").write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "boot files changed"):
+            self.run_install()
+        self.dst.seek(0)
+        self.assertEqual(self.dst.read(8), b"old data")
+        self.flush.assert_not_called()
+        self.assert_preserved()
+
+    def test_reinstall_refuses_partial_foreign_or_ambiguous_esp(self):
+        args = self.prepare_reinstall()
+        old = self.selected.prior.installation
+        extra = self.esp / "anathema/other"
+        extra.write_bytes(b"unrelated")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
+            previous.evidence(self.esp, old, None)
+        extra.unlink()
+        (self.esp / staged.LOADER).write_bytes(b"MZ unrelated")
+        with self.assertRaisesRegex(RuntimeError, "Unrecognized previous"):
+            previous.evidence(self.esp, old, None)
+        (self.esp / staged.LOADER).unlink()
+        with self.assertRaisesRegex(RuntimeError, "loader directory"):
+            previous.evidence(self.esp, old, None)
+        external = previous.evidence(self.esp, old, args)
+        with self.assertRaisesRegex(RuntimeError, "Existing"):
+            p.check_esp(self.esp, {}, external)
+
+    def test_reinstall_keeps_external_boot_files(self):
+        args = self.prepare_reinstall(external=True)
+        original = args.read_bytes()
+        self.run_install()
+        self.assertEqual(args.read_bytes(), original)
+        self.assertFalse(list(self.esp.glob("anathema-previous-*")))
+        self.assertEqual((self.esp / staged.LOADER).read_text(), staged.LOADER)
+        self.assert_preserved()
+
+    def test_reinstall_restores_existing_boot_files_if_publish_fails(self):
+        args = self.prepare_reinstall()
+        original = args.read_bytes()
+        move = p.move_directory
+
+        def fail_loader(src, fd, name):
+            if name == "EFI/Anathema" and src.parent.parent.name.startswith("ana-"):
+                raise OSError("failed to publish loader")
+            move(src, fd, name)
+
+        with patch.object(p, "move_directory", side_effect=fail_loader), self.assertRaisesRegex(OSError, "publish loader"):
+            self.run_install()
+        self.assertEqual(args.read_bytes(), original)
+        self.assertEqual((self.esp / "anathema/xkernel").read_bytes(), b"prior kernel")
+        self.assertEqual((self.esp / staged.LOADER).read_bytes(), b"MZ...anathema-xboot")
+        self.assert_preserved()
 
     def test_unsupported_efi_publish_fails_before_writing(self):
         with patch.object(p, "move_directory", side_effect=OSError("no atomic rename")):

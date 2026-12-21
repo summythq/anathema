@@ -1,17 +1,25 @@
 """Read an Anathema installation's APFS identity before an explicit destructive reinstall."""
 from dataclasses import dataclass
 import hashlib
+from pathlib import Path
 import struct
 from uuid import UUID
 
 from installer import require
-from staged import BLOCK, block, checked, regular
+from staged import BLOCK, LOADER, SUPPORT, block, checked, regular, sha256
 
 
 @dataclass(frozen=True)
 class Installation:
     volume: str
     fingerprint: str
+
+
+@dataclass(frozen=True)
+class Evidence:
+    installation: Installation
+    external: Path | None
+    files: tuple
 
 
 def container(src, size):
@@ -99,3 +107,29 @@ def boot_arguments(path, identity):
             and [t.lower() for t in tokens if t.lower().startswith("boot-uuid=")]
             == ["boot-uuid=" + identity.volume], "Previous boot UUID does not match this installation")
     return hashlib.sha256(data).hexdigest()
+
+
+def evidence(esp, identity, external):
+    if external is not None:
+        # The previous USB or staging directory is evidence only. Never publish to it.
+        return Evidence(identity, external, (("xargs.txt", boot_arguments(external, identity)),))
+    support = esp / "anathema"
+    loader = esp / LOADER
+    for directory in (support, esp / "EFI", loader.parent):
+        require(directory.is_dir() and not directory.is_symlink() and directory.stat().st_dev == esp.stat().st_dev,
+                "Missing previous Anathema boot directories. For a separate USB, provide --previous-args")
+    require([p.name.lower() for p in loader.parent.iterdir()] == ["bootx64.efi"],
+            "Unexpected files in the previous EFI loader directory")
+    require(regular(loader).stat().st_size <= 16 << 20, "Oversized previous EFI loader")
+    data = loader.read_bytes()
+    require(data.startswith(b"MZ") and b"anathema-xboot" in data, "Unrecognized previous EFI loader")
+    files = {LOADER: hashlib.sha256(data).hexdigest(),
+             "anathema/xargs.txt": boot_arguments(support / "xargs.txt", identity)}
+    known = set(SUPPORT) | {"xcpu.txt", "xargs-tried.txt", "xkc-tried.bin"}
+    for path in support.iterdir():
+        name = path.name.lower()
+        require(name in known, f"Unexpected file in previous Anathema directory: {path.name}")
+        if name != "xargs.txt":
+            files["anathema/" + name] = sha256(regular(path))
+    require("anathema/xkernel" in files and "anathema/xkc.bin" in files, "Missing previous kernel or collection")
+    return Evidence(identity, None, tuple(sorted(files.items())))

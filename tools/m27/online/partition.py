@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""USB-free Linux installation on one explicitly prepared, empty GPT partition. Plans by default."""
+"""Install to one empty GPT partition or explicitly replace a verified Anathema system. Plans by default."""
 import argparse
 from contextlib import contextmanager
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -18,6 +18,7 @@ from uuid import UUID
 
 import installer as online
 from installer import MIB, SECTOR, require
+import previous
 import staged
 
 
@@ -42,6 +43,7 @@ class Plan:
     esp_device: str
     esp_guid: str
     mount_id: int
+    prior: previous.Evidence | None = None
 
 
 def disk_name(target):
@@ -56,7 +58,7 @@ def guid(value):
     return value.upper()
 
 
-def validate(disk, table, target, mount, generation):
+def validate(disk, table, target, mount, generation, reinstall=False):
     """Cross-check the kernel's partition extents against the on-disk GPT, including the ESP."""
     name = disk_name(target)
     require(disk["name"] == name and disk["type"] == "disk" and disk["pttype"] == "gpt"
@@ -101,11 +103,17 @@ def validate(disk, table, target, mount, generation):
     # lsblk can repeat the parent's PTTYPE and PTUUID on a blank partition.
     # wipefs checks the device itself for any nested table or filesystem.
     inherited = part["pttype"] == "gpt" and part.get("ptuuid") == disk["ptuuid"]
-    require(entry["name"] == "ANATHEMA" and part["partlabel"] == "ANATHEMA" and not entry.get("attrs")
+    require(not entry.get("attrs")
             and part["partflags"] in (None, "", "0x0") and part["maj:min"] != efi["maj:min"]
             and (not part["pttype"] or inherited)
-            and not (part["fstype"] or part.get("children") or any(part["mountpoints"])),
-            "Expected an unused, unformatted APFS-type partition named ANATHEMA")
+            and not (part.get("children") or any(part["mountpoints"])),
+            "Expected an unmounted APFS-type partition without flags, child devices or nested partitions")
+    if reinstall:
+        # Windows may leave the GPT name as 'Basic data partition'. Check APFS itself below.
+        require(part["fstype"] in (None, "", "apfs"), "Expected an existing APFS partition")
+    else:
+        require(entry["name"] == "ANATHEMA" and part["partlabel"] == "ANATHEMA" and not part["fstype"],
+                "Expected an unused, unformatted APFS-type partition named ANATHEMA")
     require(online.ROOT_MIN <= part["size"] <= online.ROOT_MAX and not part["size"] % staged.BLOCK
             and not (entry["start"] * SECTOR) % staged.BLOCK, "Expected a 4 KiB-aligned partition of 40 to 512 GiB")
     require(efi["fstype"] == "vfat" and efi["fsver"] == "FAT32" and mount["target"] in efi["mountpoints"],
@@ -119,7 +127,8 @@ def device_id(number):
     return f"{os.major(number)}:{os.minor(number)}"
 
 
-def plan(target, esp):
+def plan(target, esp, reinstall=False, previous_args=None):
+    require(reinstall or previous_args is None, "--previous-args requires --reinstall")
     name = disk_name(target)
     require(SECURE_BOOT.is_file() and SECURE_BOOT.read_bytes()[4:] == b"\0",
             "Cannot confirm UEFI with Secure Boot off")
@@ -132,29 +141,36 @@ def plan(target, esp):
     mounts = json.loads(online.output("findmnt", "--json", "--mountpoint", esp, "--output",
                                       "ID,TARGET,MAJ:MIN,FSTYPE,FSROOT,OPTIONS"))["filesystems"]
     require(len(disks) == len(mounts) == 1 and mounts[0]["target"] == str(esp), "Ambiguous disk or EFI mount")
-    result = validate(disks[0], online.gpt("/dev/" + name), target, mounts[0], generation)
+    result = validate(disks[0], online.gpt("/dev/" + name), target, mounts[0], generation, reinstall)
     info = os.lstat(target)
     require(stat.S_ISBLK(info.st_mode) and device_id(info.st_rdev) == result.device
             and device_id(esp.stat().st_dev) == result.esp_device, "Device node or EFI mount changed")
-    require(not online.holders(Path(target).name)
-            and not online.output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", target),
-            "Partition busy or contains a disk signature")
-    # Catch residual data before asking someone to build a full image. The exclusive
-    # write path still checks every byte, including the middle of the partition.
+    require(not online.holders(Path(target).name), "Partition busy")
+    signatures = online.output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", target).split()
+    require(not signatures or (reinstall and signatures == ["apfs"]), "Unexpected disk signature")
     with open(target, "rb", buffering=0) as probe:
         check_open_target(probe, result)
-        for offset in (0, result.size - MIB):
-            probe.seek(offset)
-            require(probe.read(MIB) == bytes(MIB), "Partition contains data or could not be read")
+        if reinstall:
+            identity = previous.installed(probe, result.size)
+            result = replace(result, prior=previous.evidence(esp, identity, previous_args))
+        else:
+            # Check both ends early. The exclusive writer still checks every byte.
+            for offset in (0, result.size - MIB):
+                probe.seek(offset)
+                require(probe.read(MIB) == bytes(MIB), "Partition contains data or could not be read")
+    check_esp(esp, {}, result.prior)
     require(online.sysfs(name, "diskseq") == generation, "Disk changed while checking the partition")
     return result
 
 
-def check_esp(esp, files):
+def check_esp(esp, files, prior=None):
     require((esp / "EFI").is_dir() and not (esp / "EFI").is_symlink(), "No EFI directory on the selected ESP")
-    for directory in (esp, esp / "EFI"):
-        require(not any(p.name.casefold() == "anathema" for p in directory.iterdir()),
-                "Existing Anathema files on the ESP. Refusing to replace them.")
+    if prior:
+        require(previous.evidence(esp, prior.installation, prior.external) == prior, "Previous boot files changed")
+    if not prior or prior.external is not None:
+        for directory in (esp, esp / "EFI"):
+            require(not any(p.name.casefold() == "anathema" for p in directory.iterdir()),
+                    "Existing Anathema files on the ESP. Refusing to replace them.")
     if files:
         needed = 16 * MIB + sum(path.stat().st_size + 65536 for path in files.values())
         require(shutil.disk_usage(esp).free >= needed, f"EFI needs {needed} free bytes including headroom")
@@ -238,20 +254,48 @@ def move_directory(src, fd, name):
         raise OSError(ctypes.get_errno(), "Could not sync the ESP")
 
 
-def publish(tmp, fd):
-    for name in ("anathema", "EFI/Anathema"):
-        move_directory(tmp / name, fd, name)
+def publish(tmp, fd, archive=False):
+    esp = Path(f"/proc/self/fd/{fd}")
+    undo = []
+    try:
+        if archive:
+            backup = Path(tempfile.mkdtemp(prefix="anathema-previous-", dir=esp))
+            (backup / "EFI").mkdir()
+            print(f"Saving previous boot files under /{backup.name} on the ESP.")
+            for name in ("EFI/Anathema", "anathema"):
+                move_directory(esp / name, fd, backup.name + "/" + name)
+                undo.append((backup / name, name))
+        for name in ("anathema", "EFI/Anathema"):
+            move_directory(tmp / name, fd, name)
+            undo.append((esp / name, tmp.name + "/" + name))
+    except (Exception, KeyboardInterrupt):
+        # Undo only successful moves and never overwrite an unexpected new entry.
+        for src, name in reversed(undo):
+            move_directory(src, fd, name)
+        raise
+
+
+def recheck(selected, when):
+    prior = selected.prior
+    require(plan(selected.target, selected.esp, prior is not None, prior.external if prior else None) == selected,
+            f"Target or ESP changed {when}")
 
 
 def install(selected, src, receipt, files):
     print("This erases the selected partition and adds Anathema files to the existing ESP.")
     print("Use a disposable test PC with backups. Anathema relaxes macOS security checks.")
-    phrase = f"ERASE {selected.target} {selected.guid}"
+    prior = selected.prior
+    if prior:
+        print("Reinstall erases the old system, accounts and data. Saving boot files cannot restore them.")
+        phrase = f"REINSTALL {selected.target} {selected.guid} {prior.installation.volume}"
+    else:
+        phrase = f"ERASE {selected.target} {selected.guid}"
     require(input(f"Type {phrase} to install > ") == phrase, "Cancelled")
-    require(plan(selected.target, selected.esp) == selected, "Target or ESP changed after confirmation")
+    recheck(selected, "after confirmation")
     with exclusive(selected) as dst:
-        print("Checking every target byte and rechecking the staged image...")
-        require_blank(dst, selected.size)
+        print("Rechecking the target and staged image...")
+        if not prior:
+            require_blank(dst, selected.size)
         src.seek(0)
         require(hashlib.file_digest(src, "sha256").hexdigest() == receipt["sha256"],
                 "Staged APFS image changed")
@@ -260,21 +304,24 @@ def install(selected, src, receipt, files):
             # Keep all EFI operations on the same mount, even if the path is detached.
             require(device_id(os.fstat(fd).st_dev) == selected.esp_device, "ESP changed")
             esp = Path(f"/proc/self/fd/{fd}")
-            check_esp(esp, files)
+            check_esp(esp, files, prior)
             with tempfile.TemporaryDirectory(prefix="ana-", dir=esp) as directory:
                 tmp = Path(directory)
                 copy_boot_files(files, receipt["boot"], tmp)
                 # Test no-replace rename and sync on this filesystem before committing.
                 (tmp / "probe").mkdir()
                 move_directory(tmp / "probe", fd, tmp.name + "/renamed")
-                require(plan(selected.target, selected.esp) == selected, "Target or ESP changed before writing")
+                recheck(selected, "before writing")
                 check_open_target(dst, selected)
+                if prior:
+                    require(previous.installed(dst, selected.size) == prior.installation,
+                            "Previous APFS installation changed before writing")
                 print("Writing and verifying the selected partition. Do not interrupt.")
                 try:
                     write_verified(src, dst, selected.size, receipt["sha256"])
                     check_open_target(dst, selected)
-                    check_esp(esp, {})
-                    publish(tmp, fd)
+                    check_esp(esp, {}, prior)
+                    publish(tmp, fd, archive=prior is not None and prior.external is None)
                 except (Exception, KeyboardInterrupt):
                     print("Writing started. The partition or EFI files may be incomplete. "
                           "Do not format the partition or retry automatically.", file=sys.stderr)
@@ -285,26 +332,31 @@ def install(selected, src, receipt, files):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--target", required=True, help="explicit partition device")
     parser.add_argument("--esp", type=Path, required=True, help="existing EFI mount on that disk")
     parser.add_argument("--stage", type=Path, help="output directory printed by stage.py")
+    parser.add_argument("--reinstall", action="store_true", help="select an existing Anathema installation for erasure")
+    parser.add_argument("--previous-args", type=Path, help="old xargs.txt if the previous boot files are on a separate USB")
     parser.add_argument("--install", action="store_true", help="enable writing after typed confirmation")
     args = parser.parse_args()
     if args.install and not args.stage:
         parser.error("--install requires --stage")
     require(sys.platform == "linux" and os.geteuid() == 0, "Run the partition planner as root on Linux")
     os.umask(0o077)
-    selected = plan(args.target, args.esp)
+    selected = plan(args.target, args.esp, args.reinstall, args.previous_args)
     print(f"Target {selected.target}  {selected.guid}  {selected.size} bytes  disk {selected.serial}")
     print(f"Existing ESP {selected.esp}  {selected.esp_guid}")
-    check_esp(selected.esp, {})
+    if selected.prior:
+        print(f"Reinstall would erase existing Anathema volume {selected.prior.installation.volume} and all its data.")
+        if selected.prior.external is None:
+            print("The two existing Anathema boot directories will be archived on this ESP.")
     if not args.stage:
         print(f"Plan only. Stage as a normal user with --size-bytes {selected.size}.")
         return
     with staged.regular(args.stage / "apfs.img").open("rb") as src:
         receipt, files = staged.verify(args.stage, src, selected.size)
-        check_esp(selected.esp, files)
+        check_esp(selected.esp, files, selected.prior)
         if args.install:
             install(selected, src, receipt, files)
         else:
