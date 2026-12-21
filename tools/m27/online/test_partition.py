@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from uuid import UUID, uuid4
 
 import installer as online
 import partition as p
+import previous
 import staged
 from partition_fixture import SIZE
 
@@ -275,6 +277,69 @@ class StageTests(unittest.TestCase):
         with (self.root / "single.img").open("rb") as src:
             with self.assertRaisesRegex(RuntimeError, "Preboot"):
                 staged.check_apfs(src, 128 << 20, self.uuid)
+
+    def test_previous_layouts_and_boot_evidence(self):
+        for name in ("apfs.img", "single.img"):
+            path = self.root / name
+            with path.open("rb") as src:
+                old = previous.installed(src, path.stat().st_size)
+                self.assertEqual(old.volume, str(self.uuid))
+                self.assertEqual(src.tell(), 0)
+                previous.boot_arguments(self.root / "esp/anathema/xargs.txt", old)
+                with self.assertRaisesRegex(RuntimeError, "length"):
+                    previous.installed(src, path.stat().st_size - staged.BLOCK)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = Path(tmp) / "xargs.txt"
+            for bad in (f"rd=uuid boot-uuid={uuid4()}", f"boot-uuid={self.uuid}",
+                        f"rd=uuid boot-uuid={self.uuid} boot-uuid={self.uuid}",
+                        f"rd=uuid rd=disk0s1 boot-uuid={self.uuid}"):
+                args.write_text(bad)
+                with self.assertRaisesRegex(RuntimeError, "Previous boot UUID"):
+                    previous.boot_arguments(args, old)
+
+    def test_refuse_foreign_or_changed_checkpoint(self):
+        # Keep the original fixture untouched, including when the tests run concurrently.
+        with (self.root / "apfs.img").open("rb") as src, tempfile.TemporaryFile() as copy:
+            def put(number, data):
+                data[:8] = staged.checksum(data)
+                copy.seek(number * staged.BLOCK)
+                copy.write(data)
+
+            def get(number):
+                return bytearray(staged.block(src, number, SIZE))
+
+            nx = get(0)
+            omap_at, = struct.unpack_from("<Q", nx, 160)
+            omap = get(omap_at)
+            tree_at, = struct.unpack_from("<Q", omap, 48)
+            tree = get(tree_at)
+            volume, = struct.unpack_from("<Q", tree, staged.BLOCK - 48)
+            preboot, = struct.unpack_from("<Q", tree, staged.BLOCK - 64)
+            copy.truncate(SIZE)
+            for number in (0, 2, omap_at, tree_at, volume, preboot):
+                put(number, get(number))
+            old = previous.installed(copy, SIZE)
+            for number, offset, value in [(volume, 272, b"other"), (volume, 704, b"OSX"),
+                                          (volume, 264, b"\0"), (preboot, 964, b"\0"),
+                                          (tree_at, 58, b"\xff\xff"), (omap_at, 48, bytes([255]) * 8)]:
+                data = get(number)
+                data[offset:offset + len(value)] = value
+                put(number, data)
+                with self.subTest(offset=offset), self.assertRaises(RuntimeError):
+                    previous.installed(copy, SIZE)
+                put(number, get(number))
+            # Block zero still looks valid, but a newer checkpoint has a third volume.
+            struct.pack_into("<Q", nx, 16, 2)
+            put(3, nx)
+            self.assertNotEqual(previous.installed(copy, SIZE), old)
+            struct.pack_into("<Q", nx, 200, 12345)
+            put(3, nx)
+            with self.assertRaisesRegex(RuntimeError, "volume set"):
+                previous.installed(copy, SIZE)
+            copy.seek(3 * staged.BLOCK)
+            copy.write(bytes(8))
+            with self.assertRaisesRegex(RuntimeError, "checksum"):
+                previous.installed(copy, SIZE)
 
     def test_checksums_and_bounds(self):
         with (self.root / "apfs.img").open("rb") as src:

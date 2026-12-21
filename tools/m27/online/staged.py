@@ -27,6 +27,15 @@ def block(src, number, size):
     src.seek(number * BLOCK)
     data = src.read(BLOCK)
     require(len(data) == BLOCK, "Short APFS block")
+    return checked(data)
+
+
+def checked(data):
+    require(data[:8] == checksum(data), "APFS checksum mismatch")
+    return data
+
+
+def checksum(data):
     mod = 0xffffffff
     a = total = 0
     for word, in struct.iter_unpack("<I", data[8:]):
@@ -34,8 +43,7 @@ def block(src, number, size):
         total = (total + a) % mod
     first = mod - (a + total) % mod
     second = mod - (a + first) % mod
-    require(data[:8] == struct.pack("<II", first, second), "APFS checksum mismatch")
-    return data
+    return struct.pack("<II", first, second)
 
 
 def check_apfs(src, size, identity):
