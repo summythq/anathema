@@ -30,6 +30,26 @@ $p = @{DiskNumber=2; IsBoot=$false; IsSystem=$false; IsReadOnly=$false; IsOfflin
 $v = @{DriveType='Fixed'; DriveLetter='T'; FileSystem='NTFS'; FileSystemLabel='ANATHEMA';
        HealthStatus='Healthy'; Path='\\?\Volume{e45412f5-8616-46bc-923f-26cedde0927b}\'}
 Assert-AnathemaTarget $disk $p $v FullyDecrypted @()
+$apfs = $p.Clone()
+$apfs.GptType = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
+$apfs.DriveLetter = [char]0
+$apfs.AccessPaths = @()
+$apfs.PartitionNumber = 3
+$apfs.Size = 75000000512
+Assert-AnathemaReinstall $disk $apfs
+Expect-Refusal { Assert-AnathemaTarget $disk $apfs $v FullyDecrypted @() } 'basic data'
+foreach ($flag in 'IsBoot','IsSystem','IsReadOnly','IsHidden','IsOffline') {
+    $bad = $apfs.Clone()
+    $bad[$flag] = $true
+    Expect-Refusal { Assert-AnathemaReinstall $disk $bad } 'dedicated'
+}
+foreach ($badField in @{DriveLetter='T'},@{AccessPaths=@('C:\data')},@{PartitionNumber=0},@{GptType=$p.GptType}) {
+    $bad = $apfs.Clone()
+    foreach ($key in $badField.Keys) { $bad[$key] = $badField[$key] }
+    Expect-Refusal { Assert-AnathemaReinstall $disk $bad } 'unmounted APFS'
+}
+Expect-Refusal { Get-AnathemaPlan -Reinstall -PartitionNumber 3 } 'by disk'
+Expect-Refusal { Get-AnathemaPlan -Reinstall -DiskNumber 0 -PartitionNumber 0 } 'by disk'
 if ([guid]$v.Path.Substring(10,38) -ne [guid]'e45412f5-8616-46bc-923f-26cedde0927b') { throw 'Volume GUID parsing' }
 foreach ($flag in 'IsBoot','IsSystem','IsReadOnly','IsHidden','IsOffline') {
     $bad = $p.Clone()
@@ -121,19 +141,59 @@ try {
     Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'UUID mismatch'
     $receipt.volume_uuid = $uuid
     $files = Get-AnathemaFiles $stage $receipt
-    $plan = @{Esp=$efi; Free=100MB}
+    $plan = @{Esp=$efi; Free=100MB; Previous=$null; PreviousArgs=$null; BootProof=$null}
+    $oldIdentity = [IO.File]::ReadAllText("$Fixture\apfs.img.identity")
+    $usbArgs = "$stage\esp\anathema\xargs.txt"
+    $proof = Get-AnathemaBootProof $efi $oldIdentity $usbArgs
+    if ($proof -ne $receipt.boot['anathema/xargs.txt']) { throw 'Previous USB arguments changed' }
+    Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'previous Anathema'
+    foreach ($argsText in "rd=uuid boot-uuid=$([guid]::NewGuid())","rd=disk0 rd=uuid boot-uuid=$uuid",
+                           "rd=uuid boot-uuid=$uuid boot-uuid=$uuid","boot-uuid=$uuid") {
+        [IO.File]::WriteAllText("$stage\bad.txt",$argsText)
+        Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity "$stage\bad.txt" } 'Previous boot UUID'
+    }
     Assert-EspSpace $plan $files
-    Expect-Refusal { Assert-EspSpace @{Esp=$efi; Free=1MB} $files } 'EFI needs'
+    $small = $plan.Clone()
+    $small.Free = 1MB
+    Expect-Refusal { Assert-EspSpace $small $files } 'EFI needs'
     $temp = [IO.Path]::Combine($efi, 'ana-staging')
     Copy-AnathemaBootFiles $files $temp $receipt.boot
     $conflict = [IO.Directory]::CreateDirectory("$efi\EFI\Anathema")
-    Expect-Refusal { Publish-AnathemaBootFiles $temp $efi } 'Existing'
+    Expect-Refusal { Publish-AnathemaBootFiles $temp $plan } 'Existing'
     if ([IO.Directory]::Exists("$efi\anathema") -or !(Test-Path -LiteralPath "$temp\EFI\Anathema\BOOTX64.EFI")) {
         throw 'An EFI conflict should leave both temporary directories intact'
     }
     $conflict.Delete()
-    Publish-AnathemaBootFiles $temp $efi
+    Publish-AnathemaBootFiles $temp $plan
     Expect-Refusal { Assert-EspSpace $plan $files } 'Existing'
+    Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $usbArgs } 'Existing'
+    $replace = $plan.Clone()
+    $replace.Previous = $oldIdentity
+    $replace.BootProof = Get-AnathemaBootProof $efi $oldIdentity $null
+    Assert-EspSpace $replace $files
+    [IO.File]::WriteAllText("$efi\anathema\foreign.txt",'keep')
+    Expect-Refusal { Assert-AnathemaBootProof $replace } 'Unexpected previous'
+    [IO.File]::Delete("$efi\anathema\foreign.txt")
+    [IO.File]::WriteAllText("$efi\anathema\xkernel",'changed')
+    Expect-Refusal { Assert-AnathemaBootProof $replace } 'boot files changed'
+    [IO.File]::Copy($files['anathema\xkernel'],"$efi\anathema\xkernel",$true)
+    [IO.File]::WriteAllText("$efi\EFI\Anathema\BOOTX64.EFI",'MZ foreign')
+    Expect-Refusal { Assert-AnathemaBootProof $replace } 'Unrecognized previous'
+    [IO.File]::Copy($files['EFI\Anathema\BOOTX64.EFI'],"$efi\EFI\Anathema\BOOTX64.EFI",$true)
+    # Force publication of the new loader to fail and verify the two old paths are restored.
+    Copy-AnathemaBootFiles $files $temp $receipt.boot
+    [IO.Directory]::Move("$temp\EFI\Anathema","$temp\other")
+    Expect-Refusal { Publish-AnathemaBootFiles $temp $replace } 'Move'
+    Assert-AnathemaBootProof $replace
+    [IO.Directory]::Move("$temp\other","$temp\EFI\Anathema")
+    Publish-AnathemaBootFiles $temp $replace
+    Assert-AnathemaBootProof $replace
+    $archived = @([IO.Directory]::GetDirectories($efi,'anathema-previous-*') | Where-Object {
+        [IO.File]::Exists("$_\anathema\xargs.txt")
+    })
+    if ($archived.Count -ne 1 -or (Get-AnathemaBootProof $archived[0] $oldIdentity $null) -cne $replace.BootProof) {
+        throw 'Previous boot files lost during reinstall'
+    }
     if ([IO.File]::ReadAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi") -ne 'windows' -or
         [IO.File]::ReadAllText("$efi\EFI\BOOT\BOOTX64.EFI") -ne 'fallback' -or
         (Get-BootFileHash "$efi\EFI\Anathema\BOOTX64.EFI") -ne $receipt.boot['EFI/Anathema/BOOTX64.EFI'] -or

@@ -77,7 +77,7 @@ try {
     if ([guid]$after.GptType -ne [guid]$apfs -or $after.Guid -ne $part.Guid -or
         $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')) -or
         $prior -ne (Get-FileHash -LiteralPath $proof).Hash) { throw 'Unexpected partition change' }
-    Publish-AnathemaBootFiles $temp $efi
+    Publish-AnathemaBootFiles $temp @{Esp=$efi; Previous=$null; PreviousArgs=$null; BootProof=$null}
     foreach ($name in $receipt.boot.Keys) {
         if ((Get-BootFileHash ([IO.Path]::Combine($efi, $name.Replace('/','\')))) -ne $receipt.boot[$name]) {
             throw "FAT32 publication failed for $name"

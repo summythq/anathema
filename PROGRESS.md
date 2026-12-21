@@ -42,6 +42,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Windows reinstall #400](https://github.com/summythq/anathema/actions/runs/50874311038) at `7a4d8ef5` passed the VHDX lock, stale checkpoint refusal, full readback with a new UUID and adjacent NTFS file check. Local PowerShell tests verified previous USB arguments, matching EFI files and restoration of both old directories when publishing the new loader failed.
+
 - [Linux reinstall #400](docs/partition-install.md) at `7a4d8ef5` on Debian 13 UEFI virtual SATA under KVM. The CLI refused fresh mode, missing evidence and the wrong UUID, then replaced a synthetic single M27 with M27 + Preboot using a separate old xargs file. Host comparison matched all 75,000,000,512 APFS bytes, both GPTs, the ext4 neighbor, three EFI sentinels and all ten published files. No physical disk or macOS boot.
 
 - [Windows VHDX reinstall](https://github.com/summythq/anathema/actions/runs/50873563378) refused a stale checkpoint and locked the unlettered partition. Windows then rejected extended DASD I/O with error 87 before writing. Request that only on fresh NTFS targets. APFS still requires the lock, dismount, matching GPT, matching checkpoint and complete readback.

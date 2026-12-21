@@ -1,15 +1,22 @@
 # Shared by the console installer and the disposable-media tests.
-function Assert-AnathemaTarget($Disk, $Part, $Volume, $Encryption, $Entries) {
+function Assert-AnathemaPartition($Disk, $Part) {
     if ($Disk.PartitionStyle -ne 'GPT' -or $Disk.BusType -notin @('SATA','NVMe','ATA') -or
         $Disk.IsOffline -or $Disk.IsReadOnly -or $Disk.LogicalSectorSize -ne 512 -or
         !$Disk.UniqueId -or $Disk.Number -ne $Part.DiskNumber) {
         throw 'Expected one online internal GPT disk with 512-byte logical sectors.'
     }
     if ($Part.IsBoot -or $Part.IsSystem -or $Part.IsReadOnly -or $Part.IsHidden -or $Part.IsOffline -or
-        $Part.DriveLetter -eq $env:SystemDrive[0] -or !$Part.Guid -or
-        [guid]$Part.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or
+        $Part.DriveLetter -eq $env:SystemDrive[0] -or !$Part.Guid -or [guid]$Part.Guid -eq [guid]::Empty -or
+        $Part.Offset -le 0 -or
         $Part.Size -lt 40GB -or $Part.Size -gt 512GB -or $Part.Size % 4096 -or $Part.Offset % 4096) {
-        throw 'Select a dedicated, 4 KiB-aligned basic data partition of 40 to 512 GiB, never Windows or EFI.'
+        throw 'Select a dedicated, 4 KiB-aligned partition of 40 to 512 GiB, never Windows or EFI.'
+    }
+}
+
+function Assert-AnathemaTarget($Disk, $Part, $Volume, $Encryption, $Entries) {
+    Assert-AnathemaPartition $Disk $Part
+    if ([guid]$Part.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7') {
+        throw 'Fresh installation requires an empty basic data partition.'
     }
     if ($Volume.DriveType -ne 'Fixed' -or $Volume.DriveLetter -ne $Part.DriveLetter -or
         $Volume.FileSystem -ne 'NTFS' -or $Volume.FileSystemLabel -cne 'ANATHEMA' -or
@@ -25,19 +32,44 @@ function Assert-AnathemaTarget($Disk, $Part, $Volume, $Encryption, $Entries) {
     }
 }
 
-function Get-AnathemaPlan([char]$Letter) {
-    $p = Get-Partition -DriveLetter $Letter -ErrorAction Stop
-    $disk = Get-Disk -Number $p.DiskNumber -ErrorAction Stop
-    $vol = Get-Volume -DriveLetter $Letter -ErrorAction Stop
-    $root = "$Letter" + ':\'
-    $enc = Get-BitLockerVolume -MountPoint $root.Substring(0,2) -ErrorAction Stop
-    $entries = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop)
-    Assert-AnathemaTarget $disk $p $vol $enc.VolumeStatus $entries
-    foreach ($entry in $entries) {
-        if ($entry.Name -eq '$RECYCLE.BIN' -and
-            (Get-ChildItem -LiteralPath $entry.FullName -Force -ErrorAction Stop)) {
-            throw 'Recycle bin is not empty.'
+function Assert-AnathemaReinstall($Disk, $Part) {
+    Assert-AnathemaPartition $Disk $Part
+    if ($Part.PartitionNumber -le 0 -or [guid]$Part.GptType -ne [guid]'7c3457ef-0000-11aa-aa11-00306543ecac' -or
+        ($Part.DriveLetter -and $Part.DriveLetter -ne [char]0) -or
+        ($Part.AccessPaths | Where-Object { $_ -and $_ -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$' })) {
+        throw 'Reinstall requires an unmounted APFS partition without a drive letter.'
+    }
+}
+
+function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber, [uint32]$PartitionNumber,
+                          [string]$PreviousArgs) {
+    $previous = $null
+    $volumeId = $null
+    if ($Reinstall) {
+        if (!$PartitionNumber -or !$PSBoundParameters.ContainsKey('DiskNumber') -or $Letter) {
+            throw 'Identify the APFS partition by disk and partition number.'
         }
+        $p = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $PartitionNumber -ErrorAction Stop
+        $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
+        Assert-AnathemaReinstall $disk $p
+        if ($p.PartitionNumber -ne $PartitionNumber -or $disk.Number -ne $DiskNumber) { throw 'Partition changed' }
+        $previous = [Anathema.Partition]::ProbeInstalled($disk.Number,$p.PartitionNumber,$p.Guid,$p.Offset,$p.Size)
+    } else {
+        if (!$Letter -or $PreviousArgs) { throw 'Fresh installation requires a drive letter.' }
+        $p = Get-Partition -DriveLetter $Letter -ErrorAction Stop
+        $disk = Get-Disk -Number $p.DiskNumber -ErrorAction Stop
+        $vol = Get-Volume -DriveLetter $Letter -ErrorAction Stop
+        $root = "$Letter" + ':\'
+        $enc = Get-BitLockerVolume -MountPoint $root.Substring(0,2) -ErrorAction Stop
+        $entries = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop)
+        Assert-AnathemaTarget $disk $p $vol $enc.VolumeStatus $entries
+        foreach ($entry in $entries) {
+            if ($entry.Name -eq '$RECYCLE.BIN' -and
+                (Get-ChildItem -LiteralPath $entry.FullName -Force -ErrorAction Stop)) {
+                throw 'Recycle bin is not empty.'
+            }
+        }
+        $volumeId = [guid]$vol.Path.Substring(10,38)
     }
     $system = @(Get-Partition | Where-Object { $_.IsSystem -and
         [guid]$_.GptType -eq [guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' })
@@ -55,7 +87,10 @@ function Get-AnathemaPlan([char]$Letter) {
         Offset = $p.Offset
         Bytes = $p.Size
         PartitionId = $p.Guid
-        VolumeId = [guid]$vol.Path.Substring(10,38)
+        VolumeId = $volumeId
+        Previous = $previous
+        PreviousArgs = $PreviousArgs
+        BootProof = Get-AnathemaBootProof $esp.Path $previous $PreviousArgs
         EspId = $system[0].Guid
         Esp = $esp.Path
         Free = $esp.SizeRemaining
@@ -63,7 +98,8 @@ function Get-AnathemaPlan([char]$Letter) {
 }
 
 function Assert-SamePlan($Before, $After) {
-    foreach ($key in 'Disk','DiskId','Number','PartitionId','Offset','Bytes','VolumeId','EspId','Esp') {
+    foreach ($key in 'Disk','DiskId','Number','PartitionId','Offset','Bytes','VolumeId','EspId','Esp',
+                     'Previous','PreviousArgs','BootProof') {
         if ($Before.$key -ne $After.$key) { throw "Target changed ($key). Stop and inspect the disks." }
     }
 }
@@ -116,7 +152,7 @@ function Assert-FreeBootPaths([string]$Esp) {
 }
 
 function Assert-EspSpace($Plan, $Files) {
-    Assert-FreeBootPaths $Plan.Esp
+    Assert-AnathemaBootProof $Plan
     [long]$needed = 16MB
     foreach ($file in $Files.Values) { $needed += [IO.FileInfo]::new($file).Length + 64KB }
     if ($Plan.Free -lt $needed) { throw "EFI needs $needed free bytes including headroom. No partitions changed." }
@@ -140,11 +176,4 @@ function Copy-AnathemaBootFiles($Files, [string]$Root, $Hashes) {
     }
 }
 
-function Publish-AnathemaBootFiles([string]$Temporary, [string]$Esp) {
-    # Another installer may have claimed either path during the long partition write.
-    # Recheck both before moving anything. Move refuses replacements. The loader goes last.
-    Assert-FreeBootPaths $Esp
-    foreach ($name in 'anathema','EFI\Anathema') {
-        [IO.Directory]::Move([IO.Path]::Combine($Temporary, $name), [IO.Path]::Combine($Esp, $name))
-    }
-}
+. "$PSScriptRoot\Previous.ps1"

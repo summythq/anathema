@@ -1,8 +1,12 @@
 #requires -Version 7.3
 #requires -RunAsAdministrator
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Fresh')]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[D-Zd-z]$')][string]$DriveLetter,
+    [Parameter(Mandatory,ParameterSetName='Fresh')][ValidatePattern('^[D-Zd-z]$')][string]$DriveLetter,
+    [Parameter(Mandatory,ParameterSetName='Reinstall')][switch]$Reinstall,
+    [Parameter(Mandatory,ParameterSetName='Reinstall')][uint32]$DiskNumber,
+    [Parameter(Mandatory,ParameterSetName='Reinstall')][ValidateRange(1,128)][uint32]$PartitionNumber,
+    [Parameter(ParameterSetName='Reinstall')][string]$PreviousArgs,
     [string]$Stage,
     [switch]$Install
 )
@@ -13,17 +17,28 @@ if (!(Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\
     (Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' 'UEFISecureBootEnabled') -ne 0) {
     throw 'The unsigned loader requires a compatible UEFI configuration. No changes made.'
 }
-$letter = $DriveLetter.ToUpperInvariant()
-$plan = Get-AnathemaPlan $letter
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
+if ($PSCmdlet.ParameterSetName -eq 'Reinstall') {
+    if (!$Reinstall) { throw 'Specify -Reinstall explicitly to select an existing installation.' }
+    if ($PreviousArgs) { $PreviousArgs = (Get-Item -LiteralPath $PreviousArgs).FullName }
+    $selection = @{ Reinstall=$true; DiskNumber=$DiskNumber; PartitionNumber=$PartitionNumber; PreviousArgs=$PreviousArgs }
+} else {
+    $letter = $DriveLetter.ToUpperInvariant()
+    $selection = @{ Letter=$letter }
+}
+$plan = Get-AnathemaPlan @selection
 $plan | Select-Object Model,Disk,Number,PartitionId,Bytes,EspId,@{n='FreeEfiMiB';e={[math]::Floor($_.Free / 1MB)}} | Format-List
-Assert-FreeBootPaths $plan.Esp
+if ($Reinstall) {
+    $oldUuid = $plan.Previous.Split(':')[0]
+    Write-Warning "Reinstall would erase existing Anathema volume $oldUuid and all its data."
+    if (!$PreviousArgs) { Write-Host 'Both existing Anathema boot directories will be archived on the Windows ESP.' }
+}
 if (!$Stage) {
     if ($Install) { throw 'Installation requires a verified build directory.' }
     Write-Host "Plan only. Run Build.ps1 -SizeBytes $($plan.Bytes) as the normal WSL user."
     return
 }
 
-Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
 $Stage = (Get-Item -LiteralPath $Stage).FullName
 $receipt = Get-AnathemaReceipt $Stage $plan.Bytes
 $uuid = $receipt.volume_uuid
@@ -36,11 +51,17 @@ try {
     [Anathema.Partition]::CheckImage($src, $plan.Bytes, $uuid, $hash)
     if (!$Install) { Write-Host 'Verified. Plan only. No changes made.'; return }
 
-    Write-Warning "All contents of drive $letter will be lost. Anathema files will be added to the Windows ESP."
+    if ($Reinstall) {
+        Write-Warning 'This erases the old system, accounts and data. Saving boot files cannot restore them.'
+        $phrase = "REINSTALL $DiskNumber/$PartitionNumber $($plan.PartitionId) $oldUuid"
+    } else {
+        Write-Warning "All contents of drive $letter will be lost."
+        $phrase = "ERASE $letter $($plan.PartitionId)"
+    }
+    Write-Warning 'Anathema boot files will be published on the Windows ESP.'
     Write-Warning 'Have a backup and any Windows recovery keys available. Anathema relaxes macOS security checks.'
-    $phrase = "ERASE $letter $($plan.PartitionId)"
     if ((Read-Host "Type $phrase to install") -cne $phrase) { throw 'Cancelled' }
-    $current = Get-AnathemaPlan $letter
+    $current = Get-AnathemaPlan @selection
     Assert-SamePlan $plan $current
     Assert-EspSpace $current $files
 
@@ -49,22 +70,30 @@ try {
     try {
         # Verify the EFI copy and available space before any destructive I/O.
         Copy-AnathemaBootFiles $files $temp $receipt.boot
-        Assert-SamePlan $plan (Get-AnathemaPlan $letter)
+        Assert-SamePlan $plan (Get-AnathemaPlan @selection)
         Write-Host 'Writing and verifying the selected partition. Do not interrupt.'
-        [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
-
-        $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
-        if ($p.Guid -ne $plan.PartitionId -or $p.Size -ne $plan.Bytes -or $p.Offset -ne $plan.Offset -or
-            $p.IsBoot -or $p.IsSystem -or [guid]$p.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7') {
-            throw 'Partition identity changed after readback. EFI files were not published.'
-        }
         $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
-        Set-Partition -InputObject $p -GptType $apfs -ErrorAction Stop
-        $after = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
-        if ($after.Guid -ne $plan.PartitionId -or [guid]$after.GptType -ne [guid]$apfs) {
-            throw 'APFS partition type verification failed.'
+        if ($Reinstall) {
+            [Anathema.Partition]::Reinstall($plan.Disk, $plan.Number, $plan.PartitionId, $plan.Offset,
+                $plan.Bytes, $plan.Previous, $src, $uuid, $hash)
+        } else {
+            [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
+            $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
+            if ($p.Guid -ne $plan.PartitionId -or $p.Size -ne $plan.Bytes -or $p.Offset -ne $plan.Offset -or
+                $p.IsBoot -or $p.IsSystem -or [guid]$p.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7') {
+                throw 'Partition identity changed after readback. EFI files were not published.'
+            }
+            Set-Partition -InputObject $p -GptType $apfs -ErrorAction Stop
         }
-        Publish-AnathemaBootFiles $temp $plan.Esp
+        $after = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
+        if ($after.Guid -ne $plan.PartitionId -or [guid]$after.GptType -ne [guid]$apfs -or
+            $after.Size -ne $plan.Bytes -or $after.Offset -ne $plan.Offset -or $after.IsBoot -or $after.IsSystem) {
+            throw 'APFS partition identity verification failed.'
+        }
+        Publish-AnathemaBootFiles $temp $plan
+    } catch {
+        Write-Warning 'The partition or EFI files may be incomplete. Do not format the partition or retry automatically.'
+        throw
     } finally {
         [IO.Directory]::Delete($temp, $true)
     }
