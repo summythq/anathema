@@ -102,6 +102,21 @@ def run_loop_test(fixture, export):
                     require(any(word in str(error) for word in ("signature", "unformatted", "contains data")), str(error))
                 else:
                     raise RuntimeError("The written volume was offered again")
+                prior = p.plan(target, esp, reinstall=True)
+                old = prior.prior.installation.volume
+                require(old == receipt["volume_uuid"], "Installed UUID mismatch")
+                old_files = receipt["boot"]
+                replacement = fixture / "replacement"
+                with (replacement / "apfs.img").open("rb") as src:
+                    receipt, files = staged.verify(replacement, src, prior.size)
+                    require(old != receipt["volume_uuid"], "Need two distinct APFS fixtures")
+                    with patch("builtins.input", return_value=f"REINSTALL {target} {prior.guid} {old}"):
+                        p.install(prior, src, receipt, files)
+                after = p.plan(target, esp, reinstall=True)
+                require(after.prior.installation.volume == receipt["volume_uuid"], "Wrong APFS after reinstall")
+                backup, = esp.glob("anathema-previous-*")
+                for path, digest in old_files.items():
+                    require(staged.sha256(backup / path) == digest, "Archived EFI file changed")
             check_backing()
             require(online.gpt(loop) == before, "GPT changed")
             require(staged.sha256(Path(loop + "p2")) == neighbor, "Neighbor changed")
@@ -109,7 +124,7 @@ def run_loop_test(fixture, export):
                 require((esp / path).read_bytes() == b"preserved", "Existing EFI file changed")
             for path, digest in receipt["boot"].items():
                 require(staged.sha256(esp / path) == digest, "Published EFI file changed")
-            print("Exclusive open, APFS readback, GPT, neighbor, FAT32 EFI and repeat refusal passed.")
+            print("Fresh install, repeat refusal, reinstall, APFS readback, GPT, neighbor and both EFI sets passed.")
         if export:
             # Export only after the private ESP is unmounted and the loop device detached.
             with (root / "test.img").open("rb") as src, export.open("xb") as dst:

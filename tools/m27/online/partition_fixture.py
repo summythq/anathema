@@ -46,3 +46,4 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     make_fixture(args.media.resolve(), args.destination, args.xboot)
+    make_fixture(args.media.resolve(), args.destination / "replacement", args.xboot)

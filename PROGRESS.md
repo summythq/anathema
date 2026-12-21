@@ -42,6 +42,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Partition test](tools/m27/online/test_partition_loop.py) ran a fresh install, refused a repeat and explicitly replaced it with a second APFS UUID in a disposable Debian loop image. The new image read back correctly. All previous and new boot files, the GPT and the neighboring partition matched their expected hashes or layout.
+
 - [Linux reinstall](tools/m27/online/partition.py) checks the previous APFS identity again on the exclusive handle and archives only matching boot files. Debian passed 26 partition tests including a changed checkpoint, conflicting EFI files, publishing failure and a separate USB argument file. [Windows VHDX](https://github.com/summythq/anathema/actions/runs/50872762614) recognized an unlettered APFS partition after reattachment and refused a different GPT partition ID.
 
 - [Windows VHDX and Linux](https://github.com/summythq/anathema/actions/runs/50871775504) passed on `8554585d`. Explicit 4 KiB alignment kept the exact 671,690,752-byte target on Windows. Both writers verified the short final transfer, the adjacent volume and EFI files.
