@@ -60,7 +60,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>net.summyt.anathema.installer</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Anathema looks at your USB drives so that you can choose the one to erase.</string>
+    <key>CFBundleIdentifier</key><string>net.summyt.anathema.installer</string>
   <key>CFBundleName</key><string>Anathema</string>
   <key>CFBundleDisplayName</key><string>Anathema</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
