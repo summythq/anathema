@@ -155,8 +155,9 @@ pub mod ioreg {
         let num = |k: &str| d.get(k).and_then(Value::as_unsigned_integer);
         let own = match text("USB Serial Number").or_else(|| text("kUSBSerialNumberString")) {
             Some(s) => super::clean_serial(s),
-            // a USB device without a number: the one of the hub above is not its own
-            None if d.contains_key("idVendor") => String::new(),
+            // a USB device without a number: the one of the hub above is not its own. Only the device itself counts: the
+            // mass storage driver objects below it carry `idVendor` and no number
+            None if d.contains_key("idVendor") && text("IOObjectClass").is_none_or(|c| matches!(c, "IOUSBHostDevice" | "IOUSBDevice")) => String::new(),
             None => serial.to_string(),
         };
         if let (Some(name), Some(true), Some(major), Some(minor), Some(entry)) =
@@ -367,6 +368,19 @@ mod tests {
     }
 
     /// Made by hand after the documented keys; not a capture from a Mac.
+    /// What a Mac says about a USB drive: the storage driver between the device and its media has `idVendor` too.
+    #[test]
+    fn the_storage_driver_does_not_hide_the_serial() {
+        let xml = r#"<?xml version="1.0"?><plist version="1.0"><array><dict><key>IOObjectClass</key><string>IOUSBHostDevice</string>
+            <key>idVendor</key><integer>1</integer><key>USB Serial Number</key><string>DD56</string><key>IORegistryEntryChildren</key><array>
+            <dict><key>IOObjectClass</key><string>IOUSBMassStorageDriverNub</string><key>idVendor</key><integer>1</integer>
+            <key>IORegistryEntryChildren</key><array><dict><key>IOObjectClass</key><string>IOMedia</string><key>BSD Name</key><string>disk4</string>
+            <key>Whole</key><true/><key>BSD Major</key><integer>1</integer><key>BSD Minor</key><integer>9</integer>
+            <key>IORegistryEntryID</key><integer>77</integer></dict></array></dict></array></dict></array></plist>"#;
+        let got = ioreg::media(&plist::Value::from_reader(std::io::Cursor::new(xml)).unwrap());
+        assert_eq!((got.len(), got[0].name.as_str(), got[0].serial.as_str()), (1, "disk4", "DD56"));
+    }
+
     #[test]
     fn the_mac_registry_gives_each_drive_its_own_serial() {
         let disk = |name: &str, minor: u32, entry: u32, whole: bool| {

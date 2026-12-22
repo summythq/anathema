@@ -140,6 +140,22 @@ pub fn flush_to_media(f: &std::fs::File) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
+        use std::os::unix::fs::FileTypeExt;
+        let kind = f.metadata()?.file_type();
+        // a drive knows no F_FULLFSYNC (ENOTTY), which `sync_all` is here too: fsync, then DKIOCSYNCHRONIZECACHE
+        if kind.is_char_device() || kind.is_block_device() {
+            if unsafe { libc::fsync(f.as_raw_fd()) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if unsafe { libc::ioctl(f.as_raw_fd(), 0x2000_6416) } != 0 {
+                let e = std::io::Error::last_os_error();
+                // some sticks have no such command; what was written is read back and compared in any case
+                if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY)) {
+                    return Err(e);
+                }
+            }
+            return Ok(());
+        }
         if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
             return Ok(());
         }
