@@ -252,7 +252,7 @@ fn a_disk_swapped_during_the_image_check_is_refused_and_left_alone() {
         assert_eq!(result.unwrap_err().code, "disk-changed");
         assert!(changed_nothing(&events));
         if logged(&events, "not the one plugged in now") {
-            say("  caught by the handle held during the check");
+            say("  caught by the hold taken before the check");
         }
     }
     let m = b.number().unwrap();
@@ -279,7 +279,7 @@ fn a_disk_swapped_during_the_image_check_is_refused_and_left_alone() {
         <sha2::Sha256 as sha2::Digest>::digest(&all)
     };
     let was = data(&other);
-    let n = a.attach();
+    a.attach();
     {
         let both = [&a, &other];
         let list = listing(&both);

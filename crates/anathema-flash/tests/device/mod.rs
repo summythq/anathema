@@ -141,6 +141,26 @@ impl Files {
         (result, events)
     }
 
+    fn check_moved_table(&self, f: &mut std::fs::File, size: u64, now: &[u8]) {
+        let last = size / 512 - 1;
+        let sealed = |h: &[u8]| {
+            let mut c = h[..92].to_vec();
+            c[16..20].fill(0);
+            gpt::crc32(&c) == u32::from_le_bytes(h[16..20].try_into().unwrap())
+        };
+        let u64_at = |h: &[u8], at: usize| u64::from_le_bytes(h[at..at + 8].try_into().unwrap());
+        let (is, was) = (&now[512..1024], &self.img[512..1024]);
+        assert!(sealed(is), "the first header does not add up");
+        assert_eq!((u64_at(is, 32), u64_at(is, 48)), (last, last - 33));
+        let others = |h: &[u8]| [&h[..16], &h[20..32], &h[40..48], &h[56..]].concat();
+        assert!(others(is) == others(was), "the first header changed in more than the place of the second table");
+        let back = read_at(f, size, size - gpt::BACK as u64, gpt::BACK);
+        let h = &back[gpt::BACK - 512..];
+        assert!(sealed(h), "the header at the end does not add up");
+        assert_eq!((u64_at(h, 24), u64_at(h, 32)), (last, 1));
+        assert!(back[..gpt::BACK - 512] == self.img[1024..gpt::FRONT], "the entries at the end differ");
+    }
+
     /// The drive at `path` (raw, `size` bytes) holds the image, and with `copy` the pack and both tables.
     pub fn check(&self, path: &str, size: u64, copy: bool) {
         let mut f = std::fs::File::open(path).unwrap();
@@ -148,18 +168,14 @@ impl Files {
         if !copy {
             let now = read_at(&mut f, size, 0, len);
             let changed: Vec<usize> = (0..len.div_ceil(512)).filter(|i| now[i * 512..len.min(i * 512 + 512)] != self.img[i * 512..len.min(i * 512 + 512)]).collect();
-            if !changed.is_empty() {
-                say(format!("  sectors that differ from the image: {} {:?}", changed.len(), &changed[..changed.len().min(40)]));
-                let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-                for (name, b) in [("image", &self.img[..]), ("drive", &now[..])] {
-                    let h = &b[512..1024];
-                    say(format!("  {name}: header backup={} last usable={} disk guid {:02x?} entries crc {:02x?} mbr size {:02x?}", u64_at(h, 32), u64_at(h, 48), &h[56..72], &h[88..92], &b[458..462]));
-                    for e in b[1024..gpt::FRONT].chunks(128).filter(|e| e[..16] != [0; 16]) {
-                        say(format!("  {name}: entry {}..{} attributes {:x}", u64_at(e, 32), u64_at(e, 40), u64_at(e, 48)));
-                    }
-                }
+            // Once told to look again, Windows moves the second table of an image smaller than its drive to the drive's end
+            // and says so in the first header. Only that header may differ, only in those fields, and both must add up.
+            if cfg!(windows) && changed == [1] {
+                self.check_moved_table(&mut f, size, &now);
+                say("  Windows moved the second partition table to the end of the drive; every other byte is the image's");
+                return;
             }
-            assert!(changed.is_empty(), "the drive does not begin with the image");
+            assert!(changed.is_empty(), "the drive does not begin with the image: sectors {:?}", &changed[..changed.len().min(40)]);
             return;
         }
         let start = gpt::pack_start(len as u64);
