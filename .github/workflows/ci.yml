@@ -277,6 +277,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # signed sums, resumable download, the drive gate (system, internal and wrong drives refused), write and read back
       - run: cargo test --locked -p anathema-flash
+        # windows_device.rs writes virtual disks: a skip there is a failure
+        env:
+          ANATHEMA_DEVICE_TESTS: ${{ runner.os == 'Windows' && 'required' || '' }}
+      # linux_device.rs writes loop devices, which takes root
+      - name: The writer on loop devices
+        if: runner.os == 'Linux'
+        run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo -E' ANATHEMA_DEVICE_TESTS=required cargo test --locked -p anathema-flash --test linux_device
       - run: cargo build --locked -p anathema-flash
       # the commands the three apps run, then the terminal app's auto mode, flashing a file with a throwaway test key
       - name: Flash a test image to a file (fetch, disks, write, TUI auto mode)
