@@ -54,6 +54,11 @@ pub struct Output {
     pub xkc: Vec<u8>,
     pub map: String,
     pub report: Report,
+    /// Symbols nothing defines, with the bundles that use them: the linker points them at a stub (all of them, where
+    /// the report prints the first 40).
+    pub unresolved: BTreeMap<String, BTreeSet<String>>,
+    /// (bundle, library) for libraries a selected bundle names and no extensions folder has.
+    pub missing_libs: Vec<(String, String)>,
 }
 
 /// What kcbuild.py prints, line by line, in its order.
@@ -624,5 +629,6 @@ pub fn link(cfg: &Config) -> Result<Output> {
             report.lines.push(format!("   {name} {}", py_str_list(&who)));
         }
     }
-    Ok(Output { xkc, map, report })
+    let missing_libs = order.iter().flat_map(|b| libs_of(b).into_iter().filter(|l| !index.contains_key(l)).map(|l| (b.clone(), l))).collect();
+    Ok(Output { xkc, map, report, unresolved: missing, missing_libs })
 }

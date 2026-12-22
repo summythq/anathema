@@ -457,3 +457,120 @@ case $cmd in
     create|upload) mkdir -p "$FAKE_RELEASE"; cp "${files[@]}" "$FAKE_RELEASE/" ;;
 esac
 "#;
+
+/// The keys the installer reads, and two drivers whose match the script checks with its own helpers.
+#[cfg(unix)]
+#[test]
+fn drivers_release_script_carries_the_description() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, _) = throwaway_key(t.path());
+    for (name, id) in [("A.kext", "net.summyt.anathema.a"), ("B.kext", "net.summyt.anathema.b")] {
+        std::fs::create_dir_all(p(name).join("Contents")).unwrap();
+        std::fs::write(p(name).join("Contents/Info.plist"), format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>")).unwrap();
+    }
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/drivers-update.sh");
+    let run = |out: &str, spec: serde_json::Value| {
+        std::fs::write(p("spec.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        Command::new("bash").arg(&script).arg("1.0.0").arg(p(out)).arg(&key).arg(p("spec.json")).output().unwrap()
+    };
+    let acpi = serde_json::json!({"acpi":["PNP0C50"]});
+    // the second acpi rule used to hit a variable that shadowed the script's own name check
+    let out = run("out", serde_json::json!([
+        {"kext":"A.kext","match":acpi,"title":"A","description":"an a","tested":"pc","pci_class":["0200","010601"],
+         "needs":["net.summyt.anathema.b"],"conflicts":["com.apple.driver.X"],"boot_args":["anacpi_events=1"]},
+        {"kext":"B.kext","match":acpi}]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
+    let a = &m.files[0].driver;
+    assert_eq!(a.id.as_deref(), Some("net.summyt.anathema.a"));
+    assert_eq!((a.title.as_deref(), a.tested.as_deref()), (Some("A"), Some("pc")));
+    assert_eq!(a.pci_class, ["0200", "010601"]);
+    assert_eq!(a.needs, ["net.summyt.anathema.b"]);
+    assert_eq!(a.boot_args, ["anacpi_events=1"]);
+    assert_eq!(m.files[1].driver.id.as_deref(), Some("net.summyt.anathema.b"));
+    assert_eq!(m.files[1].driver.title, None);
+    for (i, (key, value)) in [
+        ("tested", serde_json::json!("real")),
+        ("boot_args", serde_json::json!(["amfi_get_out_of_my_way=1"])),
+        ("id", serde_json::json!("net.summyt.anathema.b")),
+        ("pci_class", serde_json::json!(["2"])),
+        ("title", serde_json::json!("two\nlines")),
+        ("needs", serde_json::json!(["a b"])),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut e = serde_json::json!({"kext":"A.kext","match":acpi});
+        e[*key] = value.clone();
+        let out = run(&format!("bad{i}"), serde_json::json!([e]));
+        assert!(!out.status.success(), "{key} {value}");
+        assert!(!p(&format!("bad{i}/manifest.json")).exists());
+    }
+}
+
+/// The list in the repository: every kext is one of ours, needs no downloaded firmware, and what it names exists.
+#[test]
+fn the_release_list_names_our_kexts() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("tools/release/drivers.json")).unwrap()).unwrap();
+    let id = |kext: &str| {
+        let v = plist::Value::from_file(root.join("tools/m27/kext").join(kext).join("Info.plist")).unwrap();
+        v.as_dictionary().unwrap()["CFBundleIdentifier"].as_string().unwrap().to_string()
+    };
+    let names: Vec<&str> = list.as_array().unwrap().iter().map(|e| e["kext"].as_str().unwrap()).collect();
+    assert_eq!(names, ["AnathemaRGE", "AnathemaALC", "AnathemaBGE", "AnathemaIX", "AnathemaAQ", "AnathemaMSK", "AnathemaAXEN",
+        "AnathemaPS2", "AnathemaI2CHID", "AnathemaPlatform", "AnathemaAMDGPIO"]);
+    let ids: Vec<String> = names.iter().map(|n| id(n)).collect();
+    for e in list.as_array().unwrap() {
+        assert!(e["title"].is_string() && e["description"].as_str().unwrap().len() <= 200);
+        // only what a real machine is recorded for (docs/anathema-drivers.md)
+        assert_eq!(e["tested"], if e["kext"] == "AnathemaPS2" { "pc" } else { "vm" }, "{}", e["kext"]);
+        for n in e["needs"].as_array().into_iter().flatten() {
+            assert!(ids.iter().any(|i| n == i.as_str()), "{n}");
+        }
+    }
+}
+
+#[test]
+fn a_release_nobody_link_checked_says_so() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, _) = throwaway_key(t.path());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("tools/release/drivers.json")).unwrap()).unwrap();
+    // stand-ins with an id to match on: nothing is built
+    for e in list.as_array().unwrap() {
+        let name = e["kext"].as_str().unwrap();
+        let dir = p("kexts").join(format!("{name}.kext")).join("Contents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Info.plist"), format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>net.summyt.anathema.{name}</string><key>IOKitPersonalities</key><dict><key>a</key><dict><key>IOPCIMatch</key><string>0x812510ec</string></dict></dict></dict></plist>")).unwrap();
+    }
+    let run = |kdk: Option<&str>, out: &str| {
+        let mut c = Command::new("bash");
+        c.arg(root.join("tools/release/drivers-release.sh"));
+        if let Some(k) = kdk {
+            c.arg("--kdk").arg(p(k));
+        }
+        c.arg("--kexts").arg(p("kexts")).arg("1.0.0").arg(p(out)).arg(&key).output().unwrap()
+    };
+    let out = run(None, "out");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("NOT LINK CHECKED"), "{said}");
+    let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
+    assert!(m.files.iter().all(|f| f.driver.kdk.is_none()));
+    // a KDK that is not there stops it, and nothing is downloaded or written
+    let out = run(Some("empty"), "refused");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no KDK"));
+    assert!(!p("refused").exists());
+}

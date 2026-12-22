@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod boot_data;
+pub mod drivers;
 pub mod dt;
 pub mod early;
 pub mod fwcfg;

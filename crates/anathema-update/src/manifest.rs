@@ -27,6 +27,58 @@ pub struct FileEntry {
     /// Drivers only: the hardware this driver is for (see `check_match`).
     #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
     pub matching: Option<Value>,
+    #[serde(flatten)]
+    pub driver: DriverInfo,
+}
+
+/// Drivers only, all optional: what the installer shows and needs to add one (docs/anathema-drivers.md). Readers that
+/// do not know these keys ignore them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DriverInfo {
+    /// the kext's bundle id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// a plain name
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// "pc" or "vm"; anything else counts as "vm"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<String>,
+    /// PCI class codes ("0200", or with the programming interface "010601"): one more way to match, beside `match`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pci_class: Vec<String>,
+    /// bundle ids that are added along with this one
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// bundle ids that must not be in the collection with it
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    /// only those the installer's engine allows
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot_args: Vec<String>,
+    /// the KDK build the release script linked it against ("26C60"), absent when it was not checked
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdk: Option<String>,
+}
+
+fn check_info(d: &DriverInfo) -> bool {
+    let text = |t: &Option<String>, max: usize| t.as_ref().is_none_or(|t| !t.is_empty() && t.len() <= max && !t.chars().any(char::is_control));
+    let ids = |l: &[String]| l.len() <= 16 && l.iter().all(|i| name_ok(i, 128));
+    let class = |c: &String| matches!(c.len(), 4 | 6) && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    text(&d.id, 128)
+        && d.id.as_ref().is_none_or(|i| name_ok(i, 128))
+        && text(&d.title, 80)
+        && text(&d.description, 200)
+        && text(&d.tested, 16)
+        && text(&d.kdk, 16)
+        && d.pci_class.len() <= 16
+        && d.pci_class.iter().all(class)
+        && ids(&d.needs)
+        && ids(&d.conflicts)
+        && d.boot_args.len() <= 4
+        && d.boot_args.iter().all(|a| text(&Some(a.clone()), 64))
 }
 
 /// The macOS build a system update is made for.
@@ -168,7 +220,8 @@ pub fn esp_path(target: &str) -> Result<&str, String> {
     // FAT ignores case
     let lower = name.to_ascii_lowercase();
     if !name_ok(name, 40)
-        || ["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt"].contains(&lower.as_str())
+        // the last three keep an install's way back from added drivers (anathema-xboot drivers.rs)
+        || ["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt", "xkc-plain.bin", "drivers-state", "no-extra-drivers"].contains(&lower.as_str())
         || [".prev", ".new", ".prev-absent"].iter().any(|end| lower.ends_with(end))
     {
         return Err(bad());
@@ -227,8 +280,11 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
         if !name_ok(&f.name, 64) || reserved.iter().any(|r| f.name.eq_ignore_ascii_case(r)) {
             return Err(format!("bad file name {:?}", f.name));
         }
-        if !drivers && f.matching.is_some() {
+        if !drivers && (f.matching.is_some() || f.driver != DriverInfo::default()) {
             return Err(format!("{}: only drivers say which hardware they are for", f.name));
+        }
+        if !check_info(&f.driver) {
+            return Err(format!("bad driver description for {}", f.name));
         }
         let driver_path;
         let path = if drivers {

@@ -696,7 +696,7 @@ mod uefi_app {
 
     // drives the kernel could take for each other, see anathema_xboot::twin. Asks and waits if there are any. Returns
     // lines for the log.
-    fn check_copies(fs: &mut FileSystem, choice: twin::Choice, tsc_per_us: u64, update: anathema_xboot::update::Outcome) -> String {
+    fn check_copies(fs: &mut FileSystem, choice: twin::Choice, tsc_per_us: u64, update: anathema_xboot::update::Outcome, drivers: Option<u32>) -> String {
         use uefi::proto::device_path::DevicePath;
         use uefi::proto::media::block::BlockIO;
         let t0 = unsafe { core::arch::x86_64::_rdtsc() };
@@ -756,6 +756,13 @@ mod uefi_app {
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
         // an update waiting to be confirmed counts this start only if it goes on
         let recount = |fs: &mut FileSystem, less: u32| {
+            if let Some(n) = drivers {
+                let path = cstr16!("\\anathema\\drivers-state");
+                let new = fs.read(path).ok().and_then(|raw| anathema_xboot::drivers::recount(&raw, n.saturating_sub(less)));
+                if let Some(new) = new {
+                    let _ = fs.write(path, new.as_bytes());
+                }
+            }
             let anathema_xboot::update::Outcome::Counted(n) = update else { return };
             let path = cstr16!("\\anathema\\update-pending");
             let new = fs.read(path).ok().and_then(|raw| anathema_xboot::update::recount(&raw, n.saturating_sub(less)));
@@ -1673,6 +1680,72 @@ mod uefi_app {
         None
     }
 
+    // the loader's own view of the boot volume for anathema_xboot::drivers, which only reads and writes small files
+    struct BootFs<'a>(&'a mut FileSystem);
+
+    impl anathema_xboot::update::Esp for BootFs<'_> {
+        fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+            self.0.read(esp_name(path)?.as_ref()).ok()
+        }
+        fn exists(&mut self, path: &str) -> Option<bool> {
+            self.0.try_exists(esp_name(path)?.as_ref()).ok()
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> bool {
+            esp_name(path).is_some_and(|n| self.0.write(n.as_ref(), data).is_ok())
+        }
+        fn remove(&mut self, path: &str) -> bool {
+            esp_name(path).is_some_and(|n| self.0.remove_file(n.as_ref()).is_ok())
+        }
+        fn rename(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    fn esp_name(path: &str) -> Option<uefi::CString16> {
+        uefi::CString16::try_from(alloc::format!("\\{}", path.replace('/', "\\")).as_str()).ok()
+    }
+
+    // N held or pressed while the loader starts. Only asked for an install with added drivers.
+    fn n_pressed() -> bool {
+        use uefi::proto::console::text::Key;
+        println!("press N now to start without the added drivers");
+        for _ in 0..20 {
+            while let Ok(Some(key)) = uefi::system::with_stdin(|i| i.read_key()) {
+                if matches!(key, Key::Printable(c) if matches!(char::from(c), 'n' | 'N')) {
+                    return true;
+                }
+            }
+            boot::stall(core::time::Duration::from_millis(50));
+        }
+        false
+    }
+
+    // \anathema\xkc.bin, or the plain collection beside it when the added drivers must not start (see
+    // anathema_xboot::drivers). Returns the collection, the boot arguments that go with it, the line saying which one
+    // it is, and the number of the try if one was counted.
+    fn choose_collection(fs: &mut FileSystem, mut blob: Vec<u8>) -> (Vec<u8>, Vec<String>, String, Option<u32>) {
+        use anathema_xboot::drivers;
+        let Some((len, trailer)) = drivers::split(&blob) else { return (blob, Vec::new(), String::new(), None) };
+        blob.truncate(len);
+        let key = n_pressed();
+        let mut choice = drivers::choose(&mut BootFs(fs), key);
+        if !choice.extra {
+            match esp_name(drivers::PLAIN).and_then(|n| fs.read(n.as_ref()).ok()) {
+                Some(plain) => blob = plain,
+                None => {
+                    choice.extra = true;
+                    choice.why.push_str(", but xkc-plain.bin cannot be read");
+                }
+            }
+        }
+        let mut args = Vec::new();
+        if choice.extra {
+            args = trailer.args.clone();
+            args.push(String::from(drivers::BOOT_ARG));
+        }
+        (blob, args, choice.line(&trailer), choice.counted)
+    }
+
     // the boot volume for anathema_xboot::update. raw protocol calls, because FileSystem has no real rename.
     struct Volume(Directory);
 
@@ -2026,7 +2099,29 @@ mod uefi_app {
         let kc_name = uefi::CString16::try_from(option_env!("XBOOT_KC_FILE").unwrap_or("\\anathema\\xkc.bin"))
             .unwrap_or_else(|_| uefi::CString16::try_from("\\anathema\\xkc.bin").unwrap());
         let kc_path: &uefi::CStr16 = &kc_name;
-        let mut kext_blob: Vec<u8> = kc_try.or_else(|| fs.read(kc_path).ok()).unwrap_or_default();
+        // a trial collection replaces the whole choice; its trailer, if it has one, is only cut off
+        let (mut kext_blob, driver_args, drivers_line, drivers_counted) = match kc_try {
+            Some(mut blob) => {
+                if let Some((len, _)) = anathema_xboot::drivers::split(&blob) {
+                    blob.truncate(len);
+                }
+                (blob, Vec::new(), String::new(), None)
+            }
+            None => {
+                let blob = fs.read(kc_path).ok().unwrap_or_default();
+                choose_collection(&mut fs, blob)
+            }
+        };
+        if !drivers_line.is_empty() {
+            println!("{}", drivers_line);
+            com1(&drivers_line);
+            com1("\n");
+            let mut blog = fs.read(cstr16!("\\anathema\\boot.log")).unwrap_or_default();
+            blog.extend_from_slice(drivers_line.as_bytes());
+            blog.push(b'\n');
+            let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
+        }
+        let args = driver_args.iter().fold(args, |a, arg| a + " " + arg);
         if want_amd_patch {
             // iopcifamily probeBusGated: never turn on pcie 10-bit tags, amd_vanilla needs this on b550/x570
             let hits = patch_pci_10bit_tags(&mut kext_blob);
@@ -2758,6 +2853,10 @@ mod uefi_app {
             }
         }
         hw.push_str(poweroff_note);
+        if !drivers_line.is_empty() {
+            hw.push_str(&drivers_line);
+            hw.push('\n');
+        }
         let context = boot_context(&ba, trial_args, trial_kc);
         checkpoint!("{}; before USB handoff", fb_note);
         if let Some(p) = prev.as_ref() {
@@ -2770,7 +2869,7 @@ mod uefi_app {
         // the last moment with the firmware's usb drivers: they lose the controllers in the handoff below
         if twin_choice != twin::Choice::Off {
             checkpoint!("looking for copies of the drive");
-            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000, update);
+            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000, update, drivers_counted);
             print!("{}", checked);
             com1(&checked);
             copies_note.push_str(&checked);

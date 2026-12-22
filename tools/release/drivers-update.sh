@@ -6,6 +6,9 @@
 #
 # spec.json is a list, one entry per driver. A relative kext path is relative to spec.json.
 #   [{"kext": "build/Net.kext", "match": {"pci": [{"vendor": "10ec", "device": "8125", "subsystem": "1043:87d7"}]}}]
+# A driver may also carry what the installer shows and needs (manifest.rs DriverInfo, docs/anathema-drivers.md): "id",
+# "title", "description", "tested" ("pc" or "vm"), "pci_class", "needs", "conflicts" and "boot_args". "id" defaults to
+# the kext's bundle id.
 # match also takes "acpi": ["PNP0C50"], "usb": [{"vendor": "0bda", "product": "8153"}] and
 # "cpu": {"vendor": "AuthenticAMD", "features": ["avx2"]}. Any rule within a kind matches, every kind must match.
 # The key is the Ed25519 private key in PEM that system-update.sh uses.
@@ -97,17 +100,31 @@ if not isinstance(entries, list) or not 1 <= len(entries) <= 32:
     die("the spec is a list of 1 to 32 drivers")
 seen = set()
 for e in entries:
-    if not isinstance(e, dict) or set(e) != {"kext", "match"}:
-        die('each driver has "kext" and "match"')
+    extra = {"id", "title", "description", "tested", "pci_class", "needs", "conflicts", "boot_args", "kdk"}
+    if not isinstance(e, dict) or not {"kext", "match"} <= set(e) <= {"kext", "match"} | extra:
+        die('each driver has "kext" and "match", and may have ' + ", ".join(sorted(extra)))
+    def text(v, most):
+        return isinstance(v, str) and 0 < len(v.encode()) <= most and not any(ord(c) < 32 or ord(c) == 127 for c in v)
+    def ids(v):
+        return isinstance(v, list) and len(v) <= 16 and all(isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", i) for i in v)
+    checks = {"id": lambda v: ids([v]), "title": lambda v: text(v, 80), "description": lambda v: text(v, 200),
+              "tested": lambda v: v in ("pc", "vm"), "kdk": lambda v: text(v, 16), "needs": ids, "conflicts": ids,
+              "pci_class": lambda v: isinstance(v, list) and len(v) <= 16 and all(isinstance(c, str) and re.fullmatch(r"[0-9a-f]{4}([0-9a-f]{2})?", c) for c in v),
+              # the engine's allowlist (crates/anathema-core/src/drivers.rs BOOT_ARGS_ALLOWED)
+              "boot_args": lambda v: isinstance(v, list) and all(a in ("anacpi_events=1",) for a in v)}
+    for k in extra & set(e):
+        if not checks[k](e[k]):
+            die("bad " + k + " for " + str(e["kext"]))
     if not match_ok(e["match"]):
         die("bad match for " + str(e["kext"]))
     path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(spec)), e["kext"]))
-    name = os.path.basename(path)
-    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,54}\.kext", name) or "\t" in path or "\n" in path:
-        die("bad kext name " + name)
-    if name.lower() in seen:
-        die(name + " is listed twice")
-    seen.add(name.lower())
+    # not "name": that is the rule function match_ok needs for the next driver
+    bundle = os.path.basename(path)
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,54}\.kext", bundle) or "\t" in path or "\n" in path:
+        die("bad kext name " + bundle)
+    if bundle.lower() in seen:
+        die(bundle + " is listed twice")
+    seen.add(bundle.lower())
     # only real folders and files, checked before anything is opened: a link could reach outside the bundle
     def plain(p, kind):
         if not kind(os.lstat(p).st_mode):
@@ -128,7 +145,7 @@ for e in entries:
                 ident = str(plistlib.load(f).get("CFBundleIdentifier", ""))
             if ident.lower().startswith("com.apple."):
                 die(ident + " is an Apple bundle identifier, which is not allowed")
-    print(path + "\t" + name)
+    print(path + "\t" + bundle)
 PY
 
 names=()
@@ -141,7 +158,7 @@ while IFS=$'\t' read -r path name; do
 done < "$tmp/kexts.tsv"
 
 python3 -I - "$version" "$min_from" "$notes_file" "$spec" "$out" <<'PY'
-import hashlib, json, os, sys, datetime
+import hashlib, json, os, plistlib, sys, datetime
 version, min_from, notes_file, spec, out = sys.argv[1:]
 notes = open(notes_file, encoding="utf-8").read().strip() if notes_file else ""
 files = []
@@ -150,8 +167,15 @@ for e in json.load(open(spec, encoding="utf-8")):
     data = open(os.path.join(out, name), "rb").read()
     if len(data) > 256 * 1024 * 1024:
         sys.exit("drivers-update.sh: " + name + " is larger than 256 MiB")
-    files.append({"name": name, "target": "esp:anathema/drivers/" + name, "sha256": hashlib.sha256(data).hexdigest(),
-                  "size": len(data), "component": "kexts", "match": e["match"]})
+    entry = {"name": name, "target": "esp:anathema/drivers/" + name, "sha256": hashlib.sha256(data).hexdigest(),
+             "size": len(data), "component": "kexts", "match": e["match"]}
+    kext = os.path.join(os.path.dirname(os.path.abspath(spec)), e["kext"])
+    with open(os.path.join(os.path.normpath(kext), "Contents/Info.plist"), "rb") as f:
+        entry["id"] = plistlib.load(f)["CFBundleIdentifier"]
+    if "id" in e and e["id"] != entry["id"]:
+        sys.exit("drivers-update.sh: " + name + ": id is not the kext's bundle id")
+    entry.update({k: v for k, v in e.items() if k not in ("kext", "match", "id")})
+    files.append(entry)
 m = {"format": 1, "kind": "drivers", "version": version,
      "released": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
      "notes": notes}
