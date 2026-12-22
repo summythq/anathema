@@ -203,7 +203,20 @@ def blank(d):
     require(not output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", path),
             "Disk signatures present")
     require(not any((Path("/sys/class/block") / d["name"] / "holders").iterdir()), "Disk busy")
+    require(reads_as_zeros(path, d["size"]), "The drive has no known signature but is not empty: it may be encrypted")
     return path
+
+
+def reads_as_zeros(path, size):
+    """The first and the last MiB and sixteen places between are zeros, as in the graphical installer. An encrypted drive
+    (VeraCrypt, plain dm-crypt) has no signature that wipefs or lsblk could show."""
+    with open(path, "rb") as f:
+        for off in [0, size - MIB] + [size // 17 * i // MIB * MIB for i in range(1, 17)]:
+            f.seek(off)
+            data = f.read(MIB)
+            if len(data) != MIB or any(data):
+                return False
+    return True
 
 
 def generation(d):
