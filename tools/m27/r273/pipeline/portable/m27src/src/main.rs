@@ -527,10 +527,20 @@ fn cmd_extract_ridiff(
     let zf: Arc<dyn ReadAt + Send + Sync> = Arc::new(hfs.open_file(&zip_path)?);
     let z = Zip::open(&*zf)?;
     let e = z.find(member).ok_or_else(|| anyhow!("member not found: {member}"))?.clone();
-    if e.method != 0 {
-        bail!("extract-ridiff requires method=0 zip member (got {})", e.method);
-    }
-    let base = z.data_offset(&e)?;
+    // RIDIFF10 is read at random offsets: a stored member is read in place, a deflated one (cryptex-app) is inflated
+    // into a temp file first (unlinked once open)
+    let (zf, base): (Arc<dyn ReadAt + Send + Sync>, u64) = if e.method == 0 {
+        (zf.clone(), z.data_offset(&e)?)
+    } else {
+        let tmp = std::env::temp_dir().join(format!("m27_patch_{}.ridiff", std::process::id()));
+        let mut f = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let copied = z.copy_to(&e, &mut f, &mut |_| {});
+        let opened = FileAt::open(&tmp);
+        let _ = fs::remove_file(&tmp);
+        let n = copied.with_context(|| format!("inflating {member}"))?;
+        if n != e.size { bail!("{member}: inflated {n} bytes, the zip says {}", e.size); }
+        (Arc::new(opened?), 0)
+    };
     let mut fixed = [0u8; 30];
     zf.read_exact_at(base, &mut fixed)?;
     if &fixed[..8] != b"RIDIFF10" { bail!("not RIDIFF10"); }

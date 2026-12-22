@@ -767,6 +767,9 @@ pub fn featureflags_wrapper(t: &mut Tree) -> Result<()> {
 
 /// Everything of apply.sh after the dyld caches, in its order. `now` = creation time for the new user.
 pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
+    // the volume root directory is root:wheel 0755 on macOS. Nothing in the tars carries it (no "./" entry), so without
+    // this it takes the host directory's 0700, and every non-root process fails to look anything up from "/".
+    t.set("", Some(0), Some(0), Some(0o755));
     let c = Creds::load(&cfg.payload.join("creds"))?;
     ensure!(c.user.chars().all(|x| x.is_ascii_alphanumeric() || x == '_'), "bad user name");
     ensure!(!cfg.autologin || !c.kcpassword.is_empty(), "autologin needs creds/kcpassword in the payload (make the payload with M27_AUTOLOGIN=1)");
