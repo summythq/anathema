@@ -212,7 +212,7 @@ fn a_disk_swapped_during_the_image_check_is_refused_and_left_alone() {
     a.detach();
     let b = Vhd { path: dir.join("twin.vhd"), dir: dir.clone() };
     std::fs::copy(&a.path, &b.path).unwrap();
-    let n = a.attach();
+    a.attach();
     say(" a handle held on the disk does not answer for what is plugged in next, at the same path");
     {
         let both = [&a, &b];
