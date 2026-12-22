@@ -68,7 +68,7 @@ class AnathemaFB : public IOFramebuffer {
 	// WindowServer's accelerated/unaccelerated state ('wsrv') is accepted where AnathemaGA offers the Metal layer on this
 	// device: it decides (AnathemaAccel/metal_policy.h: by default with a 3D side, anametal=0 off) and marks the PCI
 	// device "AnathemaMetal"; it starts after this driver, so the mark is read when needed, not at start
-	bool metalOn() const { return hw.kind == kFBVirtio && hw.pci && hw.pci->getProperty("AnathemaMetal") == kOSBooleanTrue; }
+	bool metalOn() const { return (hw.kind == kFBVirtio || hw.kind == kFBGop) && hw.pci && hw.pci->getProperty("AnathemaMetal") == kOSBooleanTrue; }
 	uint32_t wsaa;                 // the last state accepted (kIOWSAA_*, with kIOWSAA_Transactional)
 	volatile uint32_t curLogN, curLogDone;
 	// virtio-gpu outputs 1..n-1: framebuffers this one (output 0) makes and attaches to the same PCI device, so
@@ -183,6 +183,9 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	} else if (fbIsVirtioGPU(vendor, hw.deviceID)) {
 		hw.kind = kFBVirtio;
 		ok = virtioProbe(&hw);
+	} else if (vendor == 0x1002 && hw.deviceID == 0x150e) {
+		hw.kind = kFBGop;
+		ok = gopProbe(&hw);
 	}
 	if (!ok) {
 		if (hw.kind == kFBVirtio) { virtioStop(&hw); virtioFree(&hw); }
@@ -219,7 +222,7 @@ void AnathemaFB::startHeads(IOService *provider)
 
 bool AnathemaFB::start(IOService *provider)
 {
-	bool ok = hw.kind == kFBBochs ? bochsStart(&hw) : hw.kind == kFBVirtio ? virtioStart(&hw) : intelStart(&hw);
+	bool ok = hw.kind == kFBBochs ? bochsStart(&hw) : hw.kind == kFBVirtio ? virtioStart(&hw) : hw.kind == kFBGop ? true : intelStart(&hw);
 	if (ok && hw.kind == kFBVirtio && hw.hwCursor) {
 		cursorTmp = IONew(uint32_t, kIOFBMaxCursorWidth * kIOFBMaxCursorWidth);
 		cursorPlane = IONew(uint32_t, FB_CURSOR_DIM * FB_CURSOR_DIM);
@@ -283,7 +286,7 @@ void AnathemaFB::stop(IOService *provider)
 	}
 	if (hw.kind == kFBVirtio && hw.head == 0 && hw.virt) vg3dUnpublish((VGPU *)hw.virt);
 	if (hw.kind == kFBVirtio) virtioStop(&hw);
-	else if (hw.kind != kFBBochs) intelStop(&hw);
+	else if (hw.kind != kFBBochs && hw.kind != kFBGop) intelStop(&hw);
 	IOFramebuffer::stop(provider);
 }
 
@@ -785,6 +788,14 @@ IOReturn AnathemaFB::opHostVisible(IOService *s, uint64_t *base, uint64_t *len)
 IOReturn AnathemaFB::opScanoutMemory(IOService *s, IOMemoryDescriptor **out)
 {
 	AnathemaFB *fb = OSDynamicCast(AnathemaFB, s);
+	// the firmware screen (anfbgop=1): its memory. Without it the pipe's framebuffer resource is empty, the pipe never
+	// becomes active and no frame reaches it. (vramRange makes a new object, already retained for the caller.)
+	if (fb && fb->hw.kind == kFBGop) {
+		IOMemoryDescriptor *m = out ? fb->vramRange(fb->hw.surfMax) : nullptr;
+		if (!m) return kIOReturnNoMemory;
+		*out = m;
+		return kIOReturnSuccess;
+	}
 	IOMemoryDescriptor *md = fb && fb->hw.kind == kFBVirtio ? virtioScanoutMemory(&fb->hw) : nullptr;
 	if (!md || !out) return kIOReturnUnsupported;
 	md->retain();

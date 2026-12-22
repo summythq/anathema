@@ -11,7 +11,7 @@
 
 #define FB_LOG(fmt, ...) IOLog("AnathemaFB: " fmt "\n", ##__VA_ARGS__)
 
-enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio };
+enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBGop };
 
 // a display mode: the timing the link runs at, plus the source size scanned out of memory. For a scaled mode
 // (src smaller than active) the pipe's panel fitter / scaler stretches the source to the native timing.
@@ -94,6 +94,7 @@ static inline void wr16(FBHW *h, uint32_t off, uint16_t v) { *(volatile uint16_t
 
 // edid.cpp
 bool edidValid(const uint8_t *e);
+bool edidMake(const FBMode &m, uint32_t mmW, uint32_t mmH, uint8_t *e);   // 128 bytes for a screen nothing else describes
 uint32_t edidModes(const uint8_t *e, uint32_t len, FBMode *out, uint32_t max, FBMode *preferred);
 void addStdModes(FBHW *h, const FBMode &native, bool scaledOnly, uint32_t maxW, uint32_t maxH, uint64_t maxBytes);
 
@@ -102,6 +103,9 @@ bool bochsProbe(FBHW *h);
 bool bochsStart(FBHW *h);
 bool bochsSetMode(FBHW *h, uint32_t idx);
 bool bochsWake(FBHW *h);
+
+// hw_gop.cpp
+bool gopProbe(FBHW *h);           // the firmware's screen as it is: one mode, no registers
 
 // hw_virtio.cpp
 bool virtioProbe(FBHW *h);

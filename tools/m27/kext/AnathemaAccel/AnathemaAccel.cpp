@@ -57,6 +57,11 @@ bool AnathemaAGDC::start(IOService *provider)
 		IOLog("anathema-agdc: NVIDIA card on %s is not AnathemaNouveau's: no AGDC from us\n", provider->getName());
 		return false;
 	}
+	// the Zenbook's Radeon (1002:150e): only with the display path opted in, as AnathemaGA.cpp does
+	uint32_t anametal = 0;
+	if (pci && pci->configRead32(kIOPCIConfigVendorID) == 0x150e1002 &&
+	    (!PE_parse_boot_argn("anametal", &anametal, sizeof anametal) || anametal != 1))
+		return false;
 	bool ok = AppleGraphicsDeviceControl::start(provider);
 	IOLog("anathema-agdc: start on %s -> %d\n", provider->getName(), ok);
 	return ok;

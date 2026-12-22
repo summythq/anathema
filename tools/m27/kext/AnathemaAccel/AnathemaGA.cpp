@@ -11,6 +11,8 @@
 #include <IOKit/graphics/IOFramebuffer.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/IORangeAllocator.h>
 #include <pexpert/pexpert.h>
 #include <sys/vnode.h>
@@ -89,6 +91,7 @@ struct GAState {
 	// IOPresentment is off (fix39/fix40 on release disks). pipesOn() alone decides what is new (endpoint, gamma, flips).
 	bool legacyPipes;
 	bool nouveau;                   // an NVIDIA card AnathemaNouveau drives
+	bool realScreen;                // the Strix Point Radeon: the scan-out is a real panel's memory, not guest pages
 	bool metalOff;                  // "AnathemaMetalOff" seen on the PCI device: metal and pipes off from then on
 	bool layerLooked;               // the Metal layer was looked for (metal_policy.h anaPipeOpenLooksForLayer)
 	IOBufferMemoryDescriptor *stamps;
@@ -328,7 +331,18 @@ static uintptr_t ga_start(void *self, uintptr_t provider, uintptr_t, uintptr_t, 
 		IOLog("anathema-ga: NVIDIA %08x is not an AnathemaNouveau card: no accelerator from us\n", pciID);
 		return false;
 	}
-	const bool path = virtio || nouveau;
+	// The Strix Point Radeon, whose Vulkan driver (RADV over AnathemaRadeon.kext) the Metal layer runs on: anametal=1
+	// only, so just WindowServer (with anaiop, below) and the programs that ask get the device. The display pipe copies
+	// each frame into the firmware's framebuffer (AnathemaFB with anfbgop=1), whoever drives it.
+	const bool radeon = pciID == 0x150e1002;
+	if (radeon) {
+		uint32_t a = 0;
+		if (!PE_parse_boot_argn("anametal", &a, sizeof a) || a != 1) {
+			IOLog("anathema-ga: Radeon 1002:150e without anametal=1: no accelerator here\n");
+			return false;
+		}
+	}
+	const bool path = virtio || nouveau || radeon;
 	uint32_t anametal = 0, anaiop = 0, anvgpu3d = 0;
 	const bool hasMetal = PE_parse_boot_argn("anametal", &anametal, sizeof anametal);
 	const bool hasIop = PE_parse_boot_argn("anaiop", &anaiop, sizeof anaiop);
@@ -346,9 +360,11 @@ static uintptr_t ga_start(void *self, uintptr_t provider, uintptr_t, uintptr_t, 
 	st.pci = pci;
 	st.pciID = pciID;
 	st.nouveau = nouveau;
+	st.realScreen = radeon;
 	st.metal = metal;
-	// virtio-gpu: per metal_policy.h (anaiop=0 off); an AnathemaNouveau card's pipes stay opt-in (anaiop non-zero)
-	st.pipes = anaPipesOn(metal, virtio, hasIop, anaiop) || (metal && nouveau && hasIop && anaiop);
+	// virtio-gpu: per metal_policy.h (anaiop=0 off); an AnathemaNouveau card's and the Radeon's pipes stay opt-in
+	// (anaiop non-zero)
+	st.pipes = anaPipesOn(metal, virtio, hasIop, anaiop) || (metal && (nouveau || radeon) && hasIop && anaiop);
 	st.legacyPipes = !metal && !path;
 	st.vblPeriodNS = 16666667;
 	gaRegister(ga);     // before the family's start: its display machine looks the accelerator up per framebuffer
@@ -838,6 +854,81 @@ bool anathemaScanoutTiming(IOService *fb, AnaScanoutTiming *t)
 }
 
 // The CPU mapping of the framebuffer's scan-out memory, for frames the framebuffer does not take itself.
+// ---- the real panel's frame by the GPU's copy engine ---------------------------------------------------------
+// AnathemaRadeon (radeonpresent=1) copies a whole surface to the panel. Its first frames are checked here against the
+// surface, through the processor, until four that are not black matched; one wrong pixel or one failure and the processor
+// copies every frame again.
+static IOService *gPresenter;
+static bool gPresentOff;
+static volatile bool gQuiescing;    // shutdown: no more frames, no timers (kIOMessageSystemPagingOff)
+static uint32_t gPresented;         // checked frames that had a picture in them (at least one pixel that is not black)
+static uint32_t gChecked;           // checked frames, black ones too
+enum { kPictures = 4, kMaxChecked = 600 };
+static bool dp_present(AnaScanout *sc, IOMemoryDescriptor *md, uint32_t off, uint32_t w, uint32_t h, uint32_t bpr)
+{
+	static const OSSymbol *sym;
+	static uint32_t asked;
+	if (gPresentOff || w != sc->width || h != sc->height || bpr != sc->rowBytes) return false;
+	if (!gPresenter) {
+		uint32_t on = 0;
+		if (!PE_parse_boot_argn("radeonpresent", &on, sizeof on) || !on) {
+			gPresentOff = true;
+			return false;
+		}
+		if (asked++ % 30) return false;         // not attached yet: now and then
+		OSDictionary *match = IOService::serviceMatching("AnathemaRadeon");
+		if (match) {
+			gPresenter = IOService::copyMatchingService(match);
+			match->release();
+		}
+		if (!gPresenter) return false;
+	}
+	if (!sym) sym = OSSymbol::withCStringNoCopy("AnathemaRadeonPresent");
+	if (!sym) return false;
+	uint64_t t0 = mach_absolute_time();
+	IOReturn r = gPresenter->callPlatformFunction(sym, true, md, (void *)(uintptr_t)off, (void *)(uintptr_t)bpr,
+	                                              (void *)(((uintptr_t)h << 32) | w));
+	uint64_t t1 = mach_absolute_time(), ns;
+	if (r == kIOReturnNotReady) return false;   // the GPU is still coming up
+	if (r != kIOReturnSuccess) {
+		gPresentOff = true;
+		IOLog("anathema-dp: gpu copy refused (0x%x): the processor copies\n", r);
+		return false;
+	}
+	absolutetime_to_nanoseconds(t1 - t0, &ns);
+	if (gPresented < kPictures && gChecked < kMaxChecked) {
+		IOMemoryMap *map = md->map(kIOMapReadOnly);
+		uint32_t bad = 0, seen = 0, nonzero = 0;
+		if (map && off + (uint64_t)bpr * h <= map->getLength()) {
+			const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + off;
+			for (uint32_t y = 0; y < 32; y++)
+				for (uint32_t x = 0; x < 32; x++) {
+					size_t at = (size_t)((uint64_t)(h - 1) * y / 31) * bpr + (size_t)((uint64_t)(w - 1) * x / 31) * 4;
+					uint32_t a = *(const volatile uint32_t *)(src + at), b = *(const volatile uint32_t *)(sc->base + at);
+					seen++;
+					nonzero += (a & 0xffffff) != 0;
+					bad += ((a ^ b) & 0xffffff) != 0;       // (the panel ignores the top byte)
+				}
+		}
+		if (map) map->release();
+		// a black frame that matches proves nothing: it is checked, but only frames with a picture count, so the check
+		// goes on until kPictures of those matched the surface as the processor reads it
+		if (gChecked++ < 4 || nonzero || bad)
+			IOLog("anathema-dp: gpu copy %u: %llu us, %u of %u pixels checked differ (%u not black)\n", gChecked,
+			      ns / 1000, bad, seen, nonzero);
+		if (!seen || bad) {
+			gPresentOff = true;
+			IOLog("anathema-dp: gpu copy not trusted: the processor copies\n");
+			return false;
+		}
+		if (nonzero && ++gPresented == kPictures)
+			IOLog("anathema-dp: gpu copy verified: %u frames that are not black match the surface\n", gPresented);
+		else if (gChecked == kMaxChecked)
+			IOLog("anathema-dp: gpu copy: only %u of %u frames checked were not black, not verified\n", gPresented, gChecked);
+	}
+	return true;
+}
+
 static bool dp_mapVRAM(DPState &p)
 {
 	IOFramebuffer *fb = p.fb;
@@ -865,7 +956,9 @@ static bool dp_mapVRAM(DPState &p)
 		uint32_t wc = 0;
 		PE_parse_boot_argn("anapipewc", &wc, sizeof wc);
 		IOMemoryDescriptor *pages = nullptr;
-		bool cached = false, device = p.ops->flags & kAnaScanoutDeviceMemory;
+		// (the firmware screen AnathemaFB gives on the Radeon is device memory too, but its table is shared with
+		// virtio-gpu and has no such flag: its default mapping is uncached, 337 ms a 2880x1800 frame on a Zenbook)
+		bool cached = false, device = (p.ops->flags & kAnaScanoutDeviceMemory) || (p.ga && p.ga->st.realScreen);
 		if (!wc && p.ops->scanoutMemory && p.ops->scanoutMemory(fb, &pages) == kIOReturnSuccess && pages) {
 			sc->vram = device ? pages->map(kIOMapWriteCombineCache) : pages->map();
 			cached = sc->vram != nullptr && !device;
@@ -881,6 +974,12 @@ static bool dp_mapVRAM(DPState &p)
 		}
 		if (!sc->vram)
 			return false;
+		if (!sc->vram->getVirtualAddress() || (uint64_t)info.bytesPerRow * info.activeHeight > sc->vram->getLength() ||
+		    (uint64_t)info.activeWidth * (info.bitsPerPixel / 8) > info.bytesPerRow) {
+			sc->vram->release();
+			sc->vram = nullptr;
+			return false;
+		}
 		sc->base = (uint8_t *)sc->vram->getVirtualAddress();
 		sc->width = info.activeWidth;
 		sc->height = info.activeHeight;
@@ -1166,6 +1265,19 @@ static void dp_summary(uint64_t t3)
 	gWinStart = t3;
 	if (gPipeLog) dp_logSummary();
 }
+// transactions per second as a property of the pipe (the display path's screen rate)
+static void dp_noteRate(void *self, DPState &p)
+{
+	if (!metalOn(p.ga)) return;
+	uint64_t now = mach_absolute_time(), ns = 0;
+	p.tpsCount++;
+	absolutetime_to_nanoseconds(now - p.tpsStart, &ns);
+	if (ns >= 1000000000ull) {
+		((IOService *)self)->setProperty("AnathemaPipeTransactionsPerSecond", p.tpsCount * 1000000000ull / ns, 32);
+		p.tpsStart = now;
+		p.tpsCount = 0;
+	}
+}
 static void dp_show(void *self, uintptr_t tx)
 {
 	static int calls;
@@ -1211,19 +1323,6 @@ static void dp_show(void *self, uintptr_t tx)
 		if (skipped++ < 4) IOLog("anathema-dp: surface %u is a blob the output could not show: not copied\n", sfc_getSurfaceID(sfc));
 		return;
 	}
-	uint64_t t0 = mach_absolute_time();
-	IOMemoryMap *map = md->map();
-	if (!map)
-		return;
-	if (off >= map->getLength()) {
-		map->release();
-		return;
-	}
-	uint64_t t1 = mach_absolute_time();
-	const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + off;
-	uint64_t srcLen = map->getLength();
-	uint32_t rows = h < sc->height ? h : sc->height;
-	uint32_t px = w < sc->width ? w : sc->width;
 	// the surface's pixels as the framebuffer's 32-bit xRGB: 8-bit BGRA copies as it is; 10-bit ARGB2101010
 	// ('l10r', 'w30r': CoreDisplay's BGR10A2 surfaces) keeps the top 8 bits of each channel; anything else (half
 	// float 'RGhA', 8- or 16-bit formats) is not shown rather than shown wrong
@@ -1237,9 +1336,35 @@ static void dp_show(void *self, uintptr_t tx)
 			IOLog("anathema-dp: surface format %08x (%u bytes/pixel) is not shown on this %u-byte framebuffer\n",
 			      fmt, spp, sc->depthBytes);
 		}
+		return;
+	}
+	uint32_t rows = h < sc->height ? h : sc->height;
+	uint32_t px = w < sc->width ? w : sc->width;
+	const bool real = p.ga && p.ga->st.realScreen;
+	uint64_t t0 = mach_absolute_time();
+	// a real panel: the GPU's copy engine reads the surface's pages itself (no mapping of the surface, so no
+	// cross-processor TLB shootdown at its release, no flush)
+	if (real && !ten && dp_present(sc, md, off, w, h, bpr)) {
+		uint64_t t2 = mach_absolute_time();
+		if (!gTxCount && !gWinStart) {
+			uint64_t ns = 0;
+			absolutetime_to_nanoseconds(t2 - t0, &ns);
+			IOLog("anathema-dp: first panel copy %llu us, %ux%u, fmt %08x, by the gpu\n", ns / 1000, px, rows, fmt);
+		}
+		dp_noteRate(self, p);
+		dp_noteTiming(t0, t0, t2, mach_absolute_time());
+		return;
+	}
+	IOMemoryMap *map = md->map();
+	if (!map)
+		return;
+	if (off >= map->getLength()) {
 		map->release();
 		return;
 	}
+	uint64_t t1 = mach_absolute_time();
+	const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + off;
+	uint64_t srcLen = map->getLength();
 	// (AnathemaFB's own writes check must not take this copy for somebody else's)
 	if (p.ops->copyBegin) p.ops->copyBegin(fb);
 	for (uint32_t y = 0; y < rows; y++) {
@@ -1258,21 +1383,18 @@ static void dp_show(void *self, uintptr_t tx)
 			d32[x] = 0xff000000u | (((v >> 22) & 0xff) << 16) | (((v >> 12) & 0xff) << 8) | ((v >> 2) & 0xff);
 		}
 	}
+	// write-combined panel stores drained before the copy is reported complete
+	if (real) __asm__ volatile("sfence" ::: "memory");
 	uint64_t t2 = mach_absolute_time();
+	if (real && !gTxCount && !gWinStart) {
+		uint64_t ns;
+		absolutetime_to_nanoseconds(t2 - t1, &ns);
+		IOLog("anathema-dp: first panel copy %llu us, %ux%u, fmt %08x, by the processor\n", ns / 1000, px, rows, fmt);
+	}
 	dp_noteSurface(sfc_getSurfaceID(sfc), w, h, fmt, src, bpr, srcLen - off);
 	if (track) dp_logAfter(sc, sfc, false);
 	map->release();
-	// transactions per second as a property of the pipe (the display path's screen rate)
-	if (metalOn(p.ga)) {
-		uint64_t now = mach_absolute_time(), ns = 0;
-		p.tpsCount++;
-		absolutetime_to_nanoseconds(now - p.tpsStart, &ns);
-		if (ns >= 1000000000ull) {
-			((IOService *)self)->setProperty("AnathemaPipeTransactionsPerSecond", p.tpsCount * 1000000000ull / ns, 32);
-			p.tpsStart = now;
-			p.tpsCount = 0;
-		}
-	}
+	dp_noteRate(self, p);
 	// a framebuffer whose scanout lives in guest memory (AnathemaFB on virtio-gpu) pushes it to the host now;
 	// the others answer success or unsupported and nothing happens
 	if (p.ops->flush) p.ops->flush(fb);
@@ -1300,6 +1422,7 @@ static bool dp_surfaceBusy(IOFramebuffer *fb, void *sfc, uint64_t *mark)
 }
 static uintptr_t dp_performTransaction(void *self, uintptr_t tx, uintptr_t, uintptr_t, uintptr_t, uintptr_t)
 {
+	if (gQuiescing) return kIOReturnSuccess;
 	DPState &p = dps(self);
 	p.perfAt = mach_absolute_time();
 	p.heldTx = 0;
@@ -1392,6 +1515,7 @@ static uintptr_t dp_isTransactionComplete(void *self, uintptr_t, uintptr_t, uint
 }
 static void dp_txPoll(OSObject *pipe, IOTimerEventSource *t)
 {
+	if (gQuiescing) return;
 	// asks until the framebuffer says the frame is shown or given up. No limit of its own: the family asks again every
 	// few ms (its watchdog, once 300 ms have passed), and a count started over on each of those never ran out
 	if (dps(pipe).heldTx && !dp_showHeld(pipe)) t->setTimeoutUS(500);   // still held (or the family is handing it over)
@@ -1466,6 +1590,7 @@ static uint64_t vblPeriodNS(IOFramebuffer *fb, uint64_t current)
 }
 static void dp_vblTick(OSObject *owner, IOTimerEventSource *t)
 {
+	if (gQuiescing) return;
 	GAState &st = ((AnathemaGA *)owner)->st;
 	void *pipe = st.vblPipe;
 	if (pipe) {
@@ -1566,10 +1691,12 @@ static void dp_announce(thread_call_param_t pipe, thread_call_param_t)
 	DPState &p = dps(pipe);
 	IOReturn r = p.fb && p.ops && p.ops->announceMode ? p.ops->announceMode(p.fb) : kIOReturnUnsupported;
 	p.announceTries++;
-	// the framebuffer has no work loop until it is first opened: try again every 2 s for a minute
-	if (r == kIOReturnNotReady && p.announceTries < 30 && p.announce) {
+	// the framebuffer has no work loop until it is first opened: try again every 2 s for a minute. A real panel can
+	// open between polls while WindowServer chooses its compositor: every 100 ms for its first 20 s, then every 2 s
+	const bool real = p.ga && p.ga->st.realScreen, fast = real && p.announceTries <= 200;
+	if (r == kIOReturnNotReady && p.announceTries < (real ? 220 : 30) && p.announce) {
 		uint64_t deadline;
-		clock_interval_to_deadline(2, kSecondScale, &deadline);
+		clock_interval_to_deadline(fast ? 100 : 2000, kMillisecondScale, &deadline);
 		thread_call_enter_delayed(p.announce, deadline);
 		if (p.announceTries == 1) IOLog("anathema-dp: mode announce: framebuffer not open yet, trying again\n");
 		return;
@@ -1626,6 +1753,20 @@ static uintptr_t dp_init(void *self, uintptr_t accel, uintptr_t dm, uintptr_t fb
 				nanoseconds_to_absolutetime(st.vblPeriodNS, &period);
 				st.vblNext = mach_absolute_time() + period;
 				st.vblTimer->wakeAtTime(st.vblNext);
+				static bool shutHooked;
+				if (!shutHooked) {
+					shutHooked = true;
+					registerPrioritySleepWakeInterest([](void *, void *, UInt32 type, IOService *, void *, vm_size_t) -> IOReturn {
+						if (type == kIOMessageSystemPagingOff) {
+							gQuiescing = true;
+							gPresentOff = true;
+							for (AnathemaGA *a : gAccels)
+								if (a && a->st.vblTimer) a->st.vblTimer->cancelTimeout();
+							kprintf("anathema-dp: quiesced for shutdown (kIOMessageSystemPagingOff)\n");
+						}
+						return kIOReturnSuccess;
+					}, nullptr, nullptr);
+				}
 			} else
 				IOLog("anathema-dp: no vbl timer\n");
 		}

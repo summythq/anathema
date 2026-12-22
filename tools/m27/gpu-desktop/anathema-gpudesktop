@@ -1,0 +1,50 @@
+#!/bin/sh
+# Turns CoreDisplay's IOPresentment on for a boot with anaiop=1 and off for every other boot.
+# An anaiop=1 boot leaves the preferences on, since WindowServer reads them only when it first starts:
+#   - an anaiop=1 boot that finds them on keeps the first WindowServer; one that finds them off turns them on
+#     and restarts WindowServer;
+#   - any other boot sets them to NO, and restarts WindowServer if it found them on, so it gets the software desktop.
+P=/Library/Preferences/com.apple.CoreDisplay
+set_iop() {
+    /usr/bin/defaults write "$P" useIOP -bool "$1"
+    /usr/bin/defaults write "$P" useIOP_onIG -bool "$1"
+    echo "$(/bin/date '+%F %T') requested=$1 actual=$(read_pair)"
+}
+read_pair() {
+    echo "$(/usr/bin/defaults read "$P" useIOP 2>/dev/null),$(/usr/bin/defaults read "$P" useIOP_onIG 2>/dev/null)"
+}
+left=$(read_pair)
+echo "$(/bin/date '+%F %T') initial=$left WindowServer=$(/usr/bin/pgrep -x WindowServer)"
+case " $(/usr/sbin/sysctl -n kern.bootargs) " in
+    *" anaiop=1 "*)
+        # stable beta: an anaiop=1 boot leaves the preference on, so the next one starts WindowServer with it
+        if [ "$left" = "1,1" ]; then
+            echo "using preconfigured presentation, keeping first WindowServer"
+        else
+            set_iop YES
+            if [ "$(read_pair)" != "1,1" ]; then
+                set_iop NO
+                exit 1
+            fi
+            /usr/bin/killall WindowServer
+        fi
+        /bin/sleep "${GPUDESKTOP_LOG_AFTER:-45}" &
+        wait $!
+        echo "sampling WindowServer=$(/usr/bin/pgrep -x WindowServer)"
+        /usr/bin/sample WindowServer 1 -file /Library/Logs/anathema-presentation24.txt 2>&1
+        # what WindowServer and the Metal plugin logged (the system log is binary), why it picks the software or the
+        # Metal compositor, the registry and the display report. Early, so a short boot still leaves them.
+        /usr/bin/log show --last 5m --style compact \
+            --predicate 'subsystem == "net.summyt.anathema" OR (process == "WindowServer" AND (eventMessage CONTAINS[c] "metal" OR eventMessage CONTAINS[c] "IOP"))' \
+            2>&1 | /usr/bin/head -c 2000000 > /Library/Logs/anathema-metal.log
+        /usr/sbin/ioreg -lw0 2>&1 | /usr/bin/head -c 8000000 > /Library/Logs/anathema-ioreg.txt
+        /usr/bin/log show --last 5m --info --debug --style compact --predicate 'process == "WindowServer"' \
+            2>&1 | /usr/bin/head -c 8000000 > /Library/Logs/anathema-windowserver-full.log
+        /usr/sbin/system_profiler SPDisplaysDataType > /Library/Logs/anathema-displays.txt 2>&1
+        /bin/sync
+        ;;
+    *)
+        set_iop NO
+        case "$left" in 1,*|*,1) /usr/bin/killall WindowServer ;; esac ;;
+esac
+exit 0
