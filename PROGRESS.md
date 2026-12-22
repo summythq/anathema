@@ -42,6 +42,9 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Partition review #400](docs/partition-install.md#reinstall) reproduced three missed refusals. The Linux reader now requires a current APFS checkpoint and matching map in the ring, exactly two declared volumes in a new image and one unambiguous root argument. Tests include a newer checkpoint, damaged or missing metadata and ring wraparound.
+- [Full-size test](docs/partition-install.md#reinstall) at `1b86d123` replaced a 75,000,000,512-byte virtual SATA container made by the original #135 Rust writer. Host comparison matched every replacement byte, all 12 archived and ten new files, GPT, ext4 and three other EFI files. Debian Cargo passed 368 tests with 16 ignored and the separate core suite passed 55 with one ignored.
+
 - [Partition installer #400](docs/partition-install.md#reinstall) now checks the temporary EFI file set and hashes after APFS readback. Debian and PowerShell tests refused a late boot override and changed kernel before publication. [Windows CI](https://github.com/summythq/anathema/actions/runs/50930231817) also verified stale boot evidence is refused while the APFS partition is locked.
 - [Original #135](https://github.com/summythq/anathema/pull/135) compatibility check used its Rust APFS writer at `8c5c9ad8` with a synthetic directory tree. Windows and Linux recognized the same old single M27 checkpoint and boot arguments and both refused that image as a new installation because it lacks Preboot.
 

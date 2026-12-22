@@ -46,13 +46,51 @@ def checksum(data):
     return struct.pack("<II", first, second)
 
 
+def checkpoint(src, size, fresh=False):
+    # A booted volume may have advanced the ring. Block zero alone is never
+    # enough to prove the current volume set before erasing a partition.
+    first = block(src, 0, size)
+    require(first[24:26] == b"\x01\0" and struct.unpack_from("<4sIQ", first, 32) == (b"NXSB", BLOCK, size // BLOCK)
+            and any(first[72:88]), "Expected an exact-size APFS container")
+    count, _, start = struct.unpack_from("<IIQ", first, 104)
+    require(0 < count <= 4096 and 0 < start <= size // BLOCK - count, "Unsupported APFS checkpoint area")
+    src.seek(start * BLOCK)
+    latest, position = first, None
+    newest, = struct.unpack_from("<Q", first, 16)
+    maps = {}
+    for index in range(count):
+        data = src.read(BLOCK)
+        require(len(data) == BLOCK, "Short APFS checkpoint")
+        if not any(data):
+            continue
+        checked(data)
+        if data[24:26] == b"\x0c\0":  # checkpoint map
+            if data[32] & 1:  # CHECKPOINT_MAP_LAST
+                maps[index] = struct.unpack_from("<Q", data, 16)[0]
+            continue
+        require(data[24:26] == b"\x01\0" and data[32:48] == first[32:48] and data[72:88] == first[72:88]
+                and data[104:120] == first[104:120], "Inconsistent APFS checkpoint")
+        current, = struct.unpack_from("<Q", data, 16)
+        require(current != newest or data == latest, "Conflicting APFS checkpoints")
+        if current >= newest:
+            newest, latest, position = current, data, index
+    begin, length = struct.unpack_from("<II", latest, 136)
+    require(newest and begin < count and 2 <= length <= count and position == (begin + length - 1) % count,
+            "Missing or misplaced APFS checkpoint")
+    if fresh:
+        require(first == latest, "Staged APFS checkpoint has advanced")
+    # The final checkpoint map immediately precedes its superblock, even across wraparound.
+    require(maps.get((position - 1) % count) == newest, "Missing APFS checkpoint map")
+    return latest
+
+
 def check_apfs(src, size, identity):
     """Fresh images have a single fixed-key object map leaf and two volume slots in use."""
     require(size > 0 and size % BLOCK == 0 and src.seek(0, 2) == size,
             "Image does not exactly fit partition")
-    nx = block(src, 0, size)
-    require(struct.unpack_from("<4sIQ", nx, 32) == (b"NXSB", BLOCK, size // BLOCK),
-            "Invalid APFS container geometry")
+    nx = checkpoint(src, size, fresh=True)
+    slots, = struct.unpack_from("<I", nx, 180)
+    require(2 <= slots <= 100 and not any(nx[200:984]), "Expected only system and Preboot APFS volumes")
     omap = block(src, struct.unpack_from("<Q", nx, 160)[0], size)
     leaf = block(src, struct.unpack_from("<Q", omap, 48)[0], size)
     flags, level, count, offset, table = struct.unpack_from("<HHIHH", leaf, 32)
@@ -72,9 +110,14 @@ def check_apfs(src, size, identity):
                 and struct.unpack_from("<4sI", volume, 32) == (b"APSB", index)
                 and struct.unpack_from("<H", volume, 964)[0] == (0, 0x10)[index],
                 "Unexpected APFS volume identity or role")
-        require((volume[240:256] == identity.bytes) == (index == 0),
+        require(any(volume[240:256]) and (volume[240:256] == identity.bytes) == (index == 0),
                 "APFS volume does not match boot UUID")
     src.seek(0)
+
+
+def valid_arguments(tokens, identity):
+    return ([t for t in tokens if t.lower().startswith("rd=")] == ["rd=uuid"]
+            and [t.lower() for t in tokens if t.lower().startswith("boot-uuid=")] == [f"boot-uuid={identity}"])
 
 
 def boot_files(out, identity):
@@ -88,8 +131,7 @@ def boot_files(out, identity):
         files["anathema/xcpu.txt"] = regular(cpu)
     files[LOADER] = regular(tree / "EFI/BOOT/BOOTX64.EFI")
     tokens = files["anathema/xargs.txt"].read_text().split()
-    require([t.lower() for t in tokens if t.lower().startswith("boot-uuid=")] == [f"boot-uuid={identity}"]
-            and "rd=uuid" in tokens, "EFI boot UUID mismatch")
+    require(valid_arguments(tokens, identity), "EFI boot UUID mismatch")
     return files
 
 

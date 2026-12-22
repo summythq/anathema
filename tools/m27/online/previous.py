@@ -7,7 +7,7 @@ import struct
 from uuid import UUID
 
 from installer import require
-from staged import BLOCK, LOADER, SUPPORT, block, checked, regular, sha256
+from staged import BLOCK, LOADER, SUPPORT, block, checkpoint, regular, sha256, valid_arguments
 
 
 @dataclass(frozen=True)
@@ -23,35 +23,10 @@ class Evidence:
     files: tuple
 
 
-def container(src, size):
-    # macOS advances the checkpoint ring after the first boot. Block zero can be older.
-    first = block(src, 0, size)
-    require(first[24:26] == b"\x01\0" and struct.unpack_from("<4sIQ", first, 32) == (b"NXSB", BLOCK, size // BLOCK)
-            and any(first[72:88]), "Expected an exact-size APFS container")
-    count, _, start = struct.unpack_from("<IIQ", first, 104)
-    require(0 < count <= 4096 and 0 < start <= size // BLOCK - count, "Unsupported APFS checkpoint area")
-    src.seek(start * BLOCK)
-    latest = first
-    for _ in range(count):
-        data = src.read(BLOCK)
-        require(len(data) == BLOCK, "Short APFS checkpoint")
-        if data[32:36] != b"NXSB" and data[24:26] != b"\x01\0":
-            continue
-        # Fail closed on a damaged checkpoint rather than identify a disk by stale metadata.
-        require(checked(data)[32:48] == first[32:48] and data[72:88] == first[72:88]
-                and data[24:26] == b"\x01\0", "Inconsistent APFS checkpoint")
-        current, = struct.unpack_from("<Q", data, 16)
-        newest, = struct.unpack_from("<Q", latest, 16)
-        require(current != newest or data == latest, "Conflicting APFS checkpoints")
-        if current > newest:
-            latest = data
-    return latest
-
-
 def installed(src, size):
     """Only the original single M27 and the M27 + Preboot layouts are replaceable."""
     require(size > 0 and size % BLOCK == 0 and src.seek(0, 2) == size, "Wrong partition length")
-    nx = container(src, size)
+    nx = checkpoint(src, size)
     xid, = struct.unpack_from("<Q", nx, 16)
     slots, = struct.unpack_from("<I", nx, 180)
     oids = struct.unpack_from("<100Q", nx, 184)
@@ -104,9 +79,7 @@ def boot_arguments(path, identity):
     require(regular(path).stat().st_size <= 65536, "Oversized previous boot arguments")
     data = path.read_bytes()
     tokens = data.decode().split()
-    require([t for t in tokens if t.lower().startswith("rd=")] == ["rd=uuid"]
-            and [t.lower() for t in tokens if t.lower().startswith("boot-uuid=")]
-            == ["boot-uuid=" + identity.volume], "Previous boot UUID does not match this installation")
+    require(valid_arguments(tokens, identity.volume), "Previous boot UUID does not match this installation")
     return hashlib.sha256(data).hexdigest()
 
 

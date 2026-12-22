@@ -454,9 +454,23 @@ class StageTests(unittest.TestCase):
             volume, = struct.unpack_from("<Q", tree, staged.BLOCK - 48)
             preboot, = struct.unpack_from("<Q", tree, staged.BLOCK - 64)
             copy.truncate(SIZE)
-            for number in (0, 2, omap_at, tree_at, volume, preboot):
+            for number in (0, omap_at, tree_at, volume, preboot):
                 put(number, get(number))
+            with self.assertRaisesRegex(RuntimeError, "Missing or misplaced APFS checkpoint"):
+                previous.installed(copy, SIZE)
+            put(2, get(2))
+            with self.assertRaisesRegex(RuntimeError, "checkpoint map"):
+                previous.installed(copy, SIZE)
+            put(1, get(1))
             old = previous.installed(copy, SIZE)
+            extra = get(0)
+            struct.pack_into("<Q", extra, 200, 12345)
+            for number in (0, 2):
+                put(number, extra)
+            with self.assertRaisesRegex(RuntimeError, "only system and Preboot"):
+                staged.check_apfs(copy, SIZE, self.uuid)
+            for number in (0, 2):
+                put(number, get(number))
             for number, offset, value in [(volume, 272, b"other"), (volume, 704, b"OSX"),
                                           (volume, 264, b"\0"), (preboot, 964, b"\0"),
                                           (tree_at, 58, b"\xff\xff"), (omap_at, 48, bytes([255]) * 8)]:
@@ -466,18 +480,40 @@ class StageTests(unittest.TestCase):
                 with self.subTest(offset=offset), self.assertRaises(RuntimeError):
                     previous.installed(copy, SIZE)
                 put(number, get(number))
-            # Block zero still looks valid, but a newer checkpoint has a third volume.
+            # A newer checkpoint has its own map. A stale map cannot prove the new layout.
             struct.pack_into("<Q", nx, 16, 2)
-            put(3, nx)
+            struct.pack_into("<II", nx, 136, 2, 2)
+            put(3, get(1))
+            put(4, nx)
+            with self.assertRaisesRegex(RuntimeError, "checkpoint map"):
+                previous.installed(copy, SIZE)
+            mapping = get(1)
+            struct.pack_into("<Q", mapping, 16, 2)
+            put(3, mapping)
             self.assertNotEqual(previous.installed(copy, SIZE), old)
+            with self.assertRaisesRegex(RuntimeError, "checkpoint has advanced"):
+                staged.check_apfs(copy, SIZE, self.uuid)
+            # Block zero still looks valid, but a newer checkpoint has a third volume.
             struct.pack_into("<Q", nx, 200, 12345)
-            put(3, nx)
+            put(4, nx)
             with self.assertRaisesRegex(RuntimeError, "volume set"):
                 previous.installed(copy, SIZE)
-            copy.seek(3 * staged.BLOCK)
+            copy.seek(4 * staged.BLOCK)
             copy.write(bytes(8))
             with self.assertRaisesRegex(RuntimeError, "checksum"):
                 previous.installed(copy, SIZE)
+            # The descriptor ring can end with the map and wrap to the first slot for NXSB.
+            count, = struct.unpack_from("<I", nx, 104)
+            wrapped = get(0)
+            struct.pack_into("<Q", wrapped, 16, 3)
+            struct.pack_into("<II", wrapped, 136, count - 1, 2)
+            struct.pack_into("<Q", mapping, 16, 3)
+            put(count, mapping)
+            put(1, wrapped)
+            for number in (3, 4):
+                copy.seek(number * staged.BLOCK)
+                copy.write(bytes(staged.BLOCK))
+            self.assertEqual(previous.installed(copy, SIZE).volume, str(self.uuid))
 
     def test_checksums_and_bounds(self):
         with (self.root / "apfs.img").open("rb") as src:
@@ -497,6 +533,7 @@ class StageTests(unittest.TestCase):
             self.assertNotIn("anathema/xcpu.txt", files)
             args = files["anathema/xargs.txt"]
             for text in (f"boot-uuid={self.uuid}", f"rd=uuid boot-uuid={uuid4()}",
+                         f"rd=uuid boot-uuid={self.uuid} rd=disk0s1",
                          f"rd=uuid boot-uuid={self.uuid} boot-uuid={self.uuid}"):
                 args.write_text(text)
                 with self.assertRaisesRegex(RuntimeError, "EFI boot UUID"):
