@@ -14,9 +14,10 @@ use egui::{pos2, vec2, Align, Layout, Rect, Sense, Stroke, StrokeKind, Ui};
 const SEP: &str = "  /  ";
 
 impl App {
-    pub(crate) fn headline(&self) -> &'static str {
+    pub fn headline(&self) -> &'static str {
         match self.screen {
             Screen::Welcome => "macOS 27, on a PC.",
+            Screen::Network if self.snap.media.is_some() && !self.snap.net.ready() => "Internet is optional.",
             Screen::Network => "Get online.",
             Screen::ThisPc => "Will it run here?",
             Screen::Licence => "Apple’s terms.",
@@ -1009,7 +1010,12 @@ impl App {
         let failed = i.phase == Phase::Failed;
         match i.phase {
             Phase::Failed => {
-                let f = failure_words(i.failure.as_ref());
+                let mut f = failure_words(i.failure.as_ref());
+                if self.snap.media.is_some() && !self.snap.net.ready() {
+                    if let Some(t) = offline_retry(i.failure.as_ref()) {
+                        f.1 = t.into();
+                    }
+                }
                 w::notice(ui, Tone::Warn, f.0, &f.1, |_| {});
             }
             Phase::Stopped => {
@@ -1251,6 +1257,12 @@ pub fn failure_words(f: Option<&Failure>) -> (&'static str, String, &'static str
         "" | "failed" | "aot" | "core" => ("It stopped before it finished.", "Try again. It picks up where it stopped.".into(), "Try again", Act::Retry),
         _ => ("Something went wrong.", "Try again. If it keeps happening, open Details below and ask on the Anathema Discord.".into(), "Try again", Act::Retry),
     }
+}
+
+/// With macOS from the USB drive and no connection, a step that failed for no reason we know may have wanted something
+/// the drive does not have. Trying the same again would then fail the same way.
+pub fn offline_retry(f: Option<&Failure>) -> Option<&'static str> {
+    matches!(f.map_or("", |f| f.code.as_str()), "" | "failed" | "core").then_some("Connect this PC to the internet with an Ethernet cable or a phone’s USB tethering, then try again. It picks up where it stopped.")
 }
 
 fn suggest_user(full: &str) -> String {

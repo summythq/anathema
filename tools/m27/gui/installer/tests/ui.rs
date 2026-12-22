@@ -914,6 +914,7 @@ fn a_copy_on_the_usb_drive_installs_without_a_network() {
     assert!(st.click("Begin"));
     assert_eq!(st.app.screen, Screen::Network);
     assert!(st.widget(anathema_installer::screens::OFFLINE_OK).is_some());
+    assert_eq!(st.app.headline(), "Internet is optional.");
     assert!(st.widget("Next").unwrap().enabled);
     assert!(st.click("Next"));
     st.wait("the hardware check", |s| s.hw.done).unwrap();
@@ -942,6 +943,7 @@ fn without_a_copy_the_network_is_still_needed() {
     assert!(st.click("Begin"));
     assert_eq!(st.app.screen, Screen::Network);
     assert!(st.widget(anathema_installer::screens::OFFLINE_OK).is_none());
+    assert_eq!(st.app.headline(), "Get online.");
     assert!(!st.widget("Next").unwrap().enabled);
 }
 
@@ -954,4 +956,14 @@ fn a_connected_pc_still_copies_from_the_drive() {
     st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
     assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
     assert!(log_text(&st).contains("--media /dev/sim-usb"));
+}
+
+/// The core's plain failure says nothing about the network: without one, "try again" alone would go round in circles.
+#[test]
+fn an_unexplained_failure_without_a_network_asks_for_one() {
+    use anathema_installer::screens::offline_retry;
+    let f = |code: &str| Failure { code: code.into(), ..Default::default() };
+    assert!(offline_retry(Some(&f("failed"))).unwrap().contains("Ethernet"));
+    assert!(offline_retry(Some(&f("space"))).is_none());
+    assert!(offline_retry(Some(&f("media"))).is_none(), "that one says it already");
 }

@@ -140,7 +140,7 @@ impl Index {
 
     /// The chunk table as ridiff takes it.
     pub fn known(&self) -> Vec<KnownChunk> {
-        self.chunks.iter().map(|c| KnownChunk { head: c.head, stored: c.stored, len: c.len, sha256: c.sha256 }).collect()
+        self.chunks.iter().map(|c| KnownChunk { head: c.head, stored: c.stored, len: c.len, sha256: c.sha256, need: c.need }).collect()
     }
 
     /// Byte ranges (of the patch or the Payload) of the needed chunks, headers included, neighbours joined.
