@@ -33,7 +33,7 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--target PARTITION [--target-reserve BYTES]]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES]]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
@@ -127,7 +127,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store"])?;
+    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract"])?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,

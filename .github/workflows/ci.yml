@@ -136,6 +136,16 @@ jobs:
       - name: cargo test
         working-directory: tools/m27/aot
         run: cargo test --release ${{ matrix.features == 'cranelift' && '--features cranelift' || '' }}
+      # package.sh relies on it: a runtime from the same sources passes, one without aot_abi.c's functions is refused
+      - name: m27aot checks its runtime objects
+        working-directory: tools/m27/aot
+        run: |
+          cargo build --release ${{ matrix.features == 'cranelift' && '--features cranelift' || '' }}
+          ./target/release/m27aot --build-rt "$RUNNER_TEMP/rt"
+          ./target/release/m27aot --check-rt "$RUNNER_TEMP/rt"
+          cp "$RUNNER_TEMP/rt/aot_eh.c.o" "$RUNNER_TEMP/rt/aot_abi.c.o"
+          if ./target/release/m27aot --check-rt "$RUNNER_TEMP/rt" 2>err.txt; then echo "an incomplete runtime passed"; exit 1; fi
+          grep _aot_call_vafmt err.txt
 
   test:
     name: Host tests (${{ matrix.os }})
@@ -289,7 +299,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "8.0.x"
       - run: cargo build --locked -p anathema-flash

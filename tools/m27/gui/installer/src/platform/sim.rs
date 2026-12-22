@@ -66,11 +66,13 @@ pub struct Scenario {
     pub no_stick: bool,
     /// the USB drive holds a copy of macOS
     pub media: bool,
+    /// joining a Wi-Fi network takes several seconds, as a real one does with a wrong password
+    pub slow_join: bool,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, media: false }
+        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false }
     }
 }
 
@@ -101,6 +103,7 @@ impl Scenario {
                 "prepare" => sc.prepare = v.to_string(),
                 "battery" => sc.battery = true,
                 "slowscan" => sc.slow_scan = true,
+                "slowjoin" => sc.slow_join = true,
                 "weak" => sc.weak_pc = true,
                 "newcpu" => sc.new_cpu = true,
                 "leak" => sc.leak = true,
@@ -323,7 +326,7 @@ impl Platform for Sim {
         Ok(demo_wifi())
     }
     fn wifi_join(&self, _iface: &str, net: &WifiNet, password: &str) -> Result<(), JoinError> {
-        self.pause(2.5);
+        self.pause(if self.sc.slow_join { 40.0 } else { 2.5 });
         match net.security {
             WifiSecurity::Enterprise => Err(JoinError::Other("this network asks for a user name and a certificate".into())),
             WifiSecurity::Open => Ok(()),

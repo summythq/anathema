@@ -77,7 +77,6 @@ dependencies = [
  "sha1",
  "sha2 0.11.3",
  "unicode-normalization",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

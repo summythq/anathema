@@ -66,4 +66,17 @@ static u64 aot_async_pop(aot_site *tab, u64 ret, u64 rbp, u64 slot, u64 lo) {
     return (pop & 15) == 8 && pop <= AOT_POP_MAX ? pop : 0;
 }
 
+/* Whether the callee entered with this entry word, for the x86 caller whose return address is at rsp[0], may be an async
+ * function that pops: the caller re-reserves with `sub rsp, 8` (48 83 ec 08) right after the call. An entry whose arm
+ * code returns with `ret` (bit 32, set by m27aot) is no async function. A frame the runtime builds itself for a native
+ * adapter (aot_rt.c sret_cb_call) has no return address, rsp[0] = 0: its adapter returns plainly. Reading the code at 0
+ * was mds's SIGSEGV on every query, through the struct-returning path filter SpotlightIndex calls (entry words from
+ * aot_find_fn keep only the low 32 bits, so bit 32 is clear there). */
+static int aot_async_ret(u64 entry, const u64 *rsp) {
+    u32 code;
+    if (entry >> 32 & 1 || !rsp[0]) return 0;
+    __builtin_memcpy(&code, (const void *)rsp[0], 4); /* a return address has any alignment */
+    return code == 0x08ec8348;
+}
+
 #endif

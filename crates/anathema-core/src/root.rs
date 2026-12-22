@@ -358,14 +358,40 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         let missing: Vec<&str> = crate::rt::FILES.into_iter().filter(|f| !rt.join(f).is_file()).collect();
         ensure!(missing.is_empty(), "the assets in {} lack the runtime objects {} (build them with `m27aot --build-rt {}`)", ctx.assets.display(), missing.join(", "), rt.display());
     }
-    let workers = (ctx.jobs / 2).max(1).min(queue.len().max(1));
+    // one single-threaded m27aot per job: its Cranelift pass keeps ~1.5 of 2 threads busy and its CFG pass one, so
+    // 8 x 1 finished the 1,072 programs of 26C62 about 10 % sooner than 4 x 2 (ANATHEMA_AOT_THREADS overrides). The
+    // biggest programs need ~1.2 GiB each, so no more run at once than the free memory holds.
+    let per = std::env::var("ANATHEMA_AOT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(1);
+    let by_memory = mem_available().map(|b| (b / AOT_MEM_EACH).max(1) as usize).unwrap_or(usize::MAX);
+    let workers = (ctx.jobs / per).max(1).min(by_memory).min(queue.len().max(1));
+    // biggest programs first: the run ends with many small ones in parallel instead of one huge one alone
+    // (ANATHEMA_AOT_ORDER=name: the old order). The outputs do not depend on the order.
+    let mut order: Vec<usize> = (0..queue.len()).collect();
+    if std::env::var("ANATHEMA_AOT_ORDER").as_deref() != Ok("name") {
+        let size = |i: &usize| queue[*i].1.len().unwrap_or(0);
+        order.sort_by_key(|i| std::cmp::Reverse(size(i)));
+    }
     let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
+    // biggest first: the count of programs runs far from linear in time, the bytes of code done much closer
+    let code_total: u64 = queue.iter().map(|(_, src)| src.len().unwrap_or(0)).sum();
+    let code = Mutex::new((0u64, ev::Progress::for_step("aot/code", "bytes")));
+    let times = Mutex::new(String::from("program\tinput_bytes\tseconds\n"));
+    let t_all = std::time::Instant::now();
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| loop {
-                let Some((rel, src)) = queue.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                let (rel, src) = &queue[i];
+                let t = std::time::Instant::now();
                 let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
                 let r = one(&tool, &rt, how, rel, src, out, ctx.jobs.div_ceil(workers));
+                times.lock().unwrap().push_str(&format!("{rel}\t{}\t{:.2}\n", src.len().unwrap_or(0), t.elapsed().as_secs_f64()));
+                {
+                    let mut c = code.lock().unwrap();
+                    c.0 += src.len().unwrap_or(0);
+                    let n = c.0;
+                    c.1.at(n, code_total);
+                }
                 let mut d = done.lock().unwrap();
                 d.0 += 1;
                 let n = d.0;
@@ -377,6 +403,9 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
             });
         }
     });
+    // per-program wall times, for finding what the stage waits on
+    let _ = fs::write(out.join("times.tsv"), times.into_inner().unwrap());
+    ev::log(format!("recompiling took {:.0} s on {workers} workers of {per} threads", t_all.elapsed().as_secs_f64()));
     let failed: HashSet<String> = done.into_inner().unwrap().2.into_iter().collect();
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
@@ -470,6 +499,113 @@ fn aot_key(tool: &Path, rt: &Path, backend: &str, glue: &str) -> String {
     format!("{:x}", h.finalize())
 }
 
+/// Translation while the system part is still being extracted. The cryptex parts are extracted first, so by the time
+/// a system file is complete it is known whether a cryptex replaces it. Each listed arm64-only program goes to an
+/// m27aot as soon as it is on disk; [`aot`] afterwards builds the rest (it keeps what is already built) and runs
+/// importcheck, so the outputs are the ones [`aot`] alone makes.
+pub(crate) struct Early {
+    tx: Option<std::sync::mpsc::Sender<String>>,
+    /// set when the extraction failed: what is still queued is not translated
+    abort: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    pub(crate) built: std::sync::Arc<AtomicUsize>,
+}
+
+impl Early {
+    /// Starts `workers` translators for the extraction into `inputs`; the hook goes into the extraction's options.
+    pub(crate) fn start(ctx: &Ctx, mode: &str, out: &Path, inputs: &Path, workers: usize) -> Result<(Early, anathema_media::m27::FileHook)> {
+        fs::create_dir_all(out)?;
+        let tool = ctx.assets.join(format!("m27aot{}", std::env::consts::EXE_SUFFIX));
+        let rt = ctx.assets.join("rt");
+        // the same purge rule as aot(): outputs of another m27aot go first, then this key is the folder's
+        let key = aot_key(&tool, &rt, &ctx.aot_backend, &ctx.aot_glue);
+        let key_file = out.join(".m27aot-key");
+        if fs::read_to_string(&key_file).ok().as_deref() != Some(key.as_str()) {
+            for e in fs::read_dir(out)?.flatten() {
+                if e.file_name().to_string_lossy().ends_with(".x86") {
+                    fs::remove_file(e.path())?;
+                }
+            }
+            fs::write(&key_file, &key)?;
+        }
+        let wanted: std::sync::Arc<HashSet<String>> = std::sync::Arc::new(aot_list(mode));
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let rx = std::sync::Arc::new(Mutex::new(rx));
+        let built = std::sync::Arc::new(AtomicUsize::new(0));
+        let abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // what the cryptexes put in the root, read once they are done (before the first system file arrives)
+        let taken: std::sync::Arc<std::sync::OnceLock<HashSet<String>>> = Default::default();
+        let jobs = ctx.jobs.div_ceil(workers.max(1));
+        // progress beside the extraction: the total is the list's length, an upper bound (some are not arm64-only)
+        let prog = std::sync::Arc::new(Mutex::new(ev::Progress::for_step("aot/early", "binaries").upper_bound()));
+        let listed = wanted.len() as u64;
+        let mut handles = Vec::new();
+        for _ in 0..workers.max(1) {
+            let (rx, wanted, taken, built, prog, abort) = (rx.clone(), wanted.clone(), taken.clone(), built.clone(), prog.clone(), abort.clone());
+            let (tool, rt, clang, out, inputs) = (tool.clone(), rt.clone(), ctx.clang.clone(), out.to_path_buf(), inputs.to_path_buf());
+            let (backend, glue) = (ctx.aot_backend.clone(), ctx.aot_glue.clone());
+            handles.push(std::thread::spawn(move || loop {
+                let Ok(rel) = rx.lock().unwrap().recv() else { return };
+                if abort.load(Ordering::Relaxed) {
+                    return;
+                }
+                let taken = taken.get_or_init(|| {
+                    let mut t = HashSet::new();
+                    if let Ok(p) = Part::load(&inputs, "cryptex-rosetta") {
+                        t.extend(p.order.iter().cloned());
+                    }
+                    if let Ok(p) = Part::load(&inputs, "cryptex-app") {
+                        t.extend(p.order.iter().map(|k| format!("{APP_CRYPTEX}{k}")));
+                    }
+                    t
+                });
+                // the system file is the root's only when layers() would take it from the system part
+                let top = rel.split('/').next().unwrap_or(&rel);
+                let skipped = SKIP.iter().any(|s| rel.starts_with(s));
+                if !wanted.contains(&rel) || taken.contains(&rel) || skipped || !matches!(top, "System" | "usr" | "bin" | "sbin") {
+                    continue;
+                }
+                let src = Loc::whole(inputs.join("system").join(&rel));
+                if !matches!(src.head(4096).map(|h| slice_of(&h)), Ok(Slice::ArmOnly)) {
+                    continue;
+                }
+                // a failure is left to aot(), which tries again and reports it
+                let how = How { backend: &backend, glue: &glue, clang: clang.as_deref() };
+                if one(&tool, &rt, how, &rel, &src, &out, jobs).is_ok() {
+                    let n = built.fetch_add(1, Ordering::Relaxed) + 1;
+                    prog.lock().unwrap().at(n as u64, listed);
+                }
+            }));
+        }
+        let hook_tx = Mutex::new(tx.clone());
+        let hook = anathema_media::m27::FileHook(std::sync::Arc::new(move |rel: &str| {
+            let _ = hook_tx.lock().unwrap().send(rel.to_string());
+        }));
+        Ok((Early { tx: Some(tx), abort, workers: handles, built }, hook))
+    }
+
+    /// Waits for the translations already running (call once the extraction is over); with `stop`, those not started
+    /// are left to [`aot`] (all the jobs), without it they are done here first.
+    pub(crate) fn finish(mut self, stop: bool) -> usize {
+        self.abort.store(stop, Ordering::Relaxed);
+        self.tx = None;
+        for h in self.workers.drain(..) {
+            let _ = h.join();
+        }
+        self.built.load(Ordering::Relaxed)
+    }
+}
+
+/// Memory one m27aot may need: the biggest 26C62 programs (Freeform, Music) peak at 1.2 GiB.
+const AOT_MEM_EACH: u64 = 1536 << 20;
+
+/// Free memory as the kernel counts it (MemAvailable), when it says.
+fn mem_available() -> Option<u64> {
+    let m = fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: u64 = m.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kb * 1024)
+}
+
 fn one(tool: &Path, rt: &Path, how: How, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
     let name = flat(rel);
     let bin = out.join(format!("{name}.x86"));
@@ -491,7 +627,11 @@ fn one(tool: &Path, rt: &Path, how: How, rel: &str, src: &Loc, out: &Path, jobs:
 #[allow(clippy::too_many_arguments)]
 fn one_from(tool: &Path, rt: &Path, how: How, rel: &str, src: &Path, out: &Path, jobs: usize, name: &str, bin: &Path) -> Result<()> {
     let tmp = out.join(format!("{name}.x86.tmp"));
-    let work = out.join(format!("{name}.work"));
+    // ANATHEMA_AOT_WORK: where the per-program work folders go (a tmpfs, when there is RAM for it)
+    let work = match std::env::var_os("ANATHEMA_AOT_WORK") {
+        Some(d) => Path::new(&d).join(format!("{name}.work")),
+        None => out.join(format!("{name}.work")),
+    };
     let _ = fs::remove_dir_all(&work);
     let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
     let mut cmd = Command::new(tool);

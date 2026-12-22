@@ -253,6 +253,8 @@ pub fn shadow_hash_data(pw: &[u8], salt: &[u8; 32], iters: u32) -> Result<Vec<u8
 
 pub struct Creds {
     pub user: String,
+    /// the person's name as the login window shows it; empty: the account name
+    pub full_name: String,
     /// ShadowHashData of the account password: this is what the login window checks what is typed against
     pub shd: Vec<u8>,
     /// /etc/kcpassword for autologin, empty when the payload has none (only an autologin build needs it)
@@ -265,7 +267,8 @@ impl Creds {
         use base64::Engine;
         let rd = |n: &str| fs::read(dir.join(n)).with_context(|| format!("reading {}/{n}", dir.display()));
         let shd = base64::engine::general_purpose::STANDARD.decode(String::from_utf8(rd("shd.b64")?)?.trim())?;
-        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), shd, kcpassword: fs::read(dir.join("kcpassword")).unwrap_or_default() })
+        let full_name = fs::read_to_string(dir.join("fullname")).unwrap_or_default().trim().to_string();
+        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), full_name, shd, kcpassword: fs::read(dir.join("kcpassword")).unwrap_or_default() })
     }
 }
 
@@ -306,7 +309,7 @@ pub fn user_record(c: &Creds, uid: u32, gid: u32, uuid: &str, creation_time: f64
         ("home".into(), arr(&format!("/Users/{}", c.user))),
         ("name".into(), arr(&c.user)),
         ("passwd".into(), arr("********")),
-        ("realname".into(), arr(&c.user)),
+        ("realname".into(), arr(if c.full_name.is_empty() { &c.user } else { &c.full_name })),
         ("shell".into(), arr("/bin/zsh")),
         ("uid".into(), arr(&uid.to_string())),
     ])
@@ -578,6 +581,7 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
 const MENUBAR_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MenuBarQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>LiveActivitiesQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
+const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 
 // ------------------------------------------------------------------------------------------------ headless
@@ -701,7 +705,8 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
-/// fix273mb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center) from drawing.
+/// fix273mb, fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
+/// from drawing or lets a slow runningboardd stall WindowServer.
 pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // With MenuBarQFA on, MenuBarAgent registers with _XRegisterMenuBarAgent and WindowServer drops every app's own
     // menu bars, but the agent's own bar window never comes on screen here, so the bar stays blank. With both flags
@@ -714,6 +719,10 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
         }
     }
     t.put("Library/Preferences/FeatureFlags/Domain/MenuBar.plist", MENUBAR_FF.as_bytes(), 0o644)?;
+    // 27.3 turns enable_skybridge on, so WindowServer calls FUSBBeginTrackingProcess on its main thread for every new
+    // client, blocking on a synchronous runningboardd lookup (up to 6.8 s stalls on real hardware).
+    t.say("== fix273sb: SkyBridge off (FuseBoard/enable_skybridge)");
+    t.put("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist", FUSEBOARD_FF.as_bytes(), 0o644)?;
     // It opens for any keyboard macOS can't identify (QEMU's, most PC keyboards), takes the front without taking the
     // activation and leaves the session with no active app: no menu bar. Moved aside, keyboards stay ANSI.
     t.say("== fix273ksa: Keyboard Setup Assistant can't start");
@@ -725,13 +734,16 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
     // while building its main menu, so the clock and Control Center item never appear. Without the job the lookup fails.
     // Off for every account: an entry in disabled.501.plist only helped the first one.
-    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, modelmanagerd, ...) are not here:
-    // this image has m27aot builds of the 27.3 binaries in their place.
+    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, ...) are not here: this image has
+    // m27aot builds of the 27.3 binaries in their place. modelmanagerd's m27aot build crashes too: off in apply.
     t.say("== fix273sa: siriactionsd off for every account");
     t.off(&format!("{LA}/com.apple.siriactionsd.plist"))?;
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
+    t.say("== mobilerepaird off for every account");
+    t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
     t.say("== fix273du: no 'disk not readable' alert");
@@ -897,7 +909,9 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
     t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
-    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+    // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
+    // launchd respawns it on demand, 20+ crash reports per boot
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
         t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
     }
     t.say("== networking");
@@ -1159,7 +1173,7 @@ mod tests {
     #[test]
     fn user_record_and_admin_group() {
         let (_tmp, mut t) = user_tree("user");
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![] };
         login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         let (u, bin) = t.read_plist(&format!("{DSLOCAL}/users/anathema.plist")).unwrap();
         assert!(bin);
@@ -1174,7 +1188,7 @@ mod tests {
     #[test]
     fn no_autologin_by_default() {
         let (_tmp, mut t) = user_tree("noauto");
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![9; 12] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![9; 12] };
         login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         // nothing wrote the loginwindow preferences at all, and there is no kcpassword
         assert!(!t.exists(LOGINWINDOW), "loginwindow plist was made without autologin");
@@ -1188,7 +1202,7 @@ mod tests {
         t.defaults_write(LOGINWINDOW, "autoLoginUserScreenLocked", Value::Bool(false), 0o644).unwrap();
         t.defaults_write(LOGINWINDOW, "GuestEnabled", Value::Bool(false), 0o644).unwrap();
         t.put("private/etc/kcpassword", b"old", 0o600).unwrap();
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![] };
         login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
         assert!(l.get("autoLoginUser").is_none() && l.get("autoLoginUserScreenLocked").is_none());
@@ -1202,17 +1216,35 @@ mod tests {
     #[test]
     fn autologin_flag_writes_the_user() {
         let (_tmp, mut t) = user_tree("auto");
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![] };
         login_user(&mut t, &c, &cfg(true), 0.0).unwrap();
         let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
         assert_eq!(l.get("autoLoginUser").unwrap().as_str(), Some("anathema"));
     }
 
     #[test]
+    fn the_login_window_name_is_the_full_name_when_there_is_one() {
+        let name = |rec: &Value| match rec.get("realname") {
+            Some(Value::Array(a)) => match &a[0] {
+                Value::Str(s) => s.clone(),
+                _ => panic!("realname is not text"),
+            },
+            _ => panic!("no realname"),
+        };
+        let mut c = Creds { user: "ada".into(), full_name: String::new(), shd: vec![1], kcpassword: vec![] };
+        assert_eq!(name(&user_record(&c, 501, 20, "U-U", 1.5)), "ada");
+        c.full_name = "Ada Lovelace".into();
+        let rec = user_record(&c, 501, 20, "U-U", 1.5);
+        assert_eq!(name(&rec), "Ada Lovelace");
+        // the account itself keeps its short name
+        assert!(matches!(rec.get("name"), Some(Value::Array(a)) if matches!(&a[0], Value::Str(s) if s == "ada")));
+    }
+
+    #[test]
     fn user_record_carries_the_password_hash() {
         let salt = [7u8; 32];
         let shd = shadow_hash_data(b"correct horse", &salt, 1000).unwrap();
-        let c = Creds { user: "anathema".into(), shd: shd.clone(), kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: shd.clone(), kcpassword: vec![] };
         let rec = user_record(&c, 501, 20, "U-U", 1.5);
         // what loginwindow and opendirectoryd read: ShadowHashData[0] is the SALTED-SHA512-PBKDF2 plist of the password
         let Some(Value::Array(a)) = rec.get("ShadowHashData") else { panic!("no ShadowHashData") };
@@ -1276,14 +1308,21 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let repair = format!("{LA}/com.apple.mobilerepaird.plist");
+        t.put(&repair, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
+        assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
         let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
         assert!(!bin);
         for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
             assert!(matches!(ff.get(k).and_then(|d| d.get("Enabled")), Some(Value::Bool(false))), "{k}");
         }
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap(), 0o644);
+        let (sb, sb_bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap();
+        assert!(!sb_bin);
+        assert!(matches!(sb.get("enable_skybridge").and_then(|d| d.get("Enabled")), Some(Value::Bool(false))));
+        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap(), 0o644);
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
         assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
         assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);

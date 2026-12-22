@@ -461,6 +461,34 @@ fn settings_by_hand_work_while_wifi_is_still_being_scanned() {
     assert_eq!(st.app.backend.state(|s| s.net.ip.address.clone()), "10.20.0.57");
 }
 
+/// Settings by hand sent while the installer is still joining a Wi-Fi network are used when that attempt ends.
+/// (They were dropped without a word: the join held the network guard and nothing waited for it. The list and the
+/// Join button are switched off during a join, "Settings by hand" is not.)
+#[test]
+fn settings_by_hand_sent_during_a_wifi_join_are_used_next() {
+    let mut st = stage("net=nodhcp,speed=900,slowjoin");
+    st.wait("the attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+    assert!(st.click("Begin"));
+    assert!(st.click("FRITZ!Box 7590 KL"));
+    assert!(st.click("Password"));
+    // a wrong password: the join takes its time before it is refused
+    st.type_text("not the password");
+    assert!(st.click("Join"));
+    st.wait("the join to begin", |s| s.net.wifi.joining.is_some()).unwrap();
+    assert!(!st.widget("Join").unwrap().enabled, "a second Join cannot be sent during a join");
+    // the person gives up on Wi-Fi and enters the cable's settings
+    assert!(st.click("Back"));
+    assert!(st.click("Settings by hand"));
+    assert!(st.click("IP address"));
+    st.type_text("10.20.0.57");
+    assert!(st.click("Router"));
+    st.type_text("10.20.0.1");
+    assert!(st.app.backend.state(|s| s.net.wifi.joining.is_some()), "the join is still under way when the settings are sent");
+    assert!(st.click("Use these settings"));
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.net.ip.address.clone()), "10.20.0.57");
+}
+
 /// The menu bar names the debug port only when the boot parameter opened it, and names the kind of connection.
 #[test]
 fn the_debug_note_is_there_only_when_the_parameter_opened_the_port() {
@@ -493,7 +521,8 @@ fn the_debug_note_is_there_only_when_the_parameter_opened_the_port() {
 }
 
 /// A newer core ends its steps itself and runs some side by side: two stages are active at once for a while, each
-/// ends when the core says so, and the installation finishes with every stage done.
+/// ends when the core says so, and the installation finishes with every stage done. The kernel it makes beside the
+/// extraction neither ends the unpacking nor opens the startup files, which come last.
 #[test]
 fn steps_that_run_side_by_side_are_followed() {
     let mut st = stage("speed=200,sidebyside");
@@ -507,6 +536,7 @@ fn steps_that_run_side_by_side_are_followed() {
         both |= active.contains(&"translate") && active.contains(&"assemble");
         // a stage behind the running ones is never left open
         assert!(!(active.contains(&"download") && active.contains(&"translate")), "{active:?}");
+        assert!(!(active.contains(&"boot") && active.len() > 1), "{active:?}");
         frames += 1;
         std::thread::sleep(std::time::Duration::from_millis(1));
         assert!(frames < 200_000, "the installation never ended");
@@ -519,6 +549,8 @@ fn steps_that_run_side_by_side_are_followed() {
     let log = log_text(&st);
     let (begun, done) = (log.find("stage: Putting the system together"), log.find("stage done: Preparing macOS for this PC"));
     assert!(both || matches!((begun, done), (Some(b), Some(d)) if b < d), "translating and putting together never ran at the same time");
+    let (startup, saved) = (log.find("stage: Preparing the startup files"), log.find("stage done: Saving macOS to the drive"));
+    assert!(matches!((saved, startup), (Some(v), Some(b)) if v < b), "the startup files were begun before the volume was written: {log}");
 }
 
 /// A PC that runs hot is slowed down by the installer itself, told so in plain words, and given back at full speed.
@@ -611,6 +643,38 @@ fn a_known_processor_sees_no_warning() {
     assert!(st.click("Next"));
     assert_eq!(st.app.screen, Screen::Licence);
     assert!(st.app.backend.state(|s| s.hw.continued_despite.is_empty()));
+}
+
+#[test]
+fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("Full name"));
+    // a control character, as a paste could bring one in
+    st.type_text("Ada\u{7}");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    // counted as the core counts, in characters and not bytes: 81 are one too many, 80 are taken
+    assert!(st.click("Full name"));
+    st.key(Key::End, 0.05);
+    st.key(Key::Backspace, 0.05);
+    st.type_text(&"é".repeat(78));
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("Full name"));
+    st.key(Key::End, 0.05);
+    st.key(Key::Backspace, 0.05);
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Install);
 }
 
 // ---- installing beside other systems, starting over, the log on the stick, a blank USB drive -------------------------
