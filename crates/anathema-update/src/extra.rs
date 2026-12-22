@@ -36,23 +36,56 @@ impl Updater<'_> {
         Ok(State::parse(&bytes))
     }
 
-    /// A torn write leaves no whole record, and the loader then starts without the drivers.
-    fn set_confirmed(&self) -> Result<Option<State>, String> {
-        let Some(s) = self.drivers_state()?.filter(|s| s.phase == Phase::Trying) else { return Ok(None) };
-        let s = State { phase: Phase::Confirmed, ..s };
+    fn write_state(&self, text: &str) -> Result<(), String> {
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
         let tmp = format!("{STATE}.new");
         remove_if(&root, &tmp)?;
         let mut out = root.create_file(&tmp).map_err(fe)?;
-        out.write_all(s.text().as_bytes()).map_err(fe)?;
+        out.write_all(text.as_bytes()).map_err(fe)?;
         out.flush().map_err(fe)?;
         drop(out);
         remove_if(&root, STATE)?;
         root.rename(&tmp, &root, STATE).map_err(fe)?;
         drop(root);
-        fs.unmount().map_err(fe)?;
+        fs.unmount().map_err(fe)
+    }
+
+    /// A torn write leaves no whole record, and the loader then starts without the drivers.
+    fn set_confirmed(&self) -> Result<Option<State>, String> {
+        let Some(s) = self.drivers_state()?.filter(|s| s.phase == Phase::Trying) else { return Ok(None) };
+        let s = State { phase: Phase::Confirmed, ..s };
+        self.write_state(&s.text())?;
         Ok(Some(s))
+    }
+
+    /// After a system update or its undoing: whether the collection now on the boot partition still holds the added
+    /// drivers. An update's does not. The record says which update dropped them (`dropped=`), which a report shows;
+    /// the loader ignores the line.
+    pub(crate) fn note_drivers(&self, version: &str) {
+        let r = (|| -> Result<(), String> {
+            let Some(state) = self.drivers_state()? else { return Ok(()) };
+            let (mut record, mut xkc) = (String::new(), Vec::new());
+            {
+                let fs = open_fs(self.esp)?;
+                let root = fs.root_dir();
+                root.open_file(STATE).map_err(fe)?.take(64 * 1024).read_to_string(&mut record).map_err(fe)?;
+                root.open_file("anathema/xkc.bin").map_err(fe)?.read_to_end(&mut xkc).map_err(fe)?;
+            }
+            let mut new: String = record.lines().filter(|l| *l != "end" && !l.starts_with("dropped=")).map(|l| format!("{l}\n")).collect();
+            if anathema_xboot::drivers::split(&xkc).is_none() {
+                self.log(&format!("update {version} does not include the added drivers: {}", state.ids.join(", ")));
+                new.push_str(&format!("dropped={version}\n"));
+            }
+            new.push_str("end\n");
+            if new == record {
+                return Ok(());
+            }
+            self.write_state(&new)
+        })();
+        if let Err(e) = r {
+            self.log(&format!("could not check the added drivers after the update: {e}"));
+        }
     }
 
     fn requests_waiting(&self) -> bool {

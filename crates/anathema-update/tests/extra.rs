@@ -158,6 +158,14 @@ fn a_system_update_keeps_the_plain_collection_and_brings_no_driver_back() {
         assert_eq!(after["anathema/xkc.bin"] == before["anathema/xkc.bin"], undone);
         // the record still says backed out, whatever is in xkc.bin now
         assert!(!choose(&mut Image(mem.clone()), false).extra);
+        // the next start after it says that the drivers went, and keeps that where a report finds it
+        u.session = "after-restart".into();
+        assert_eq!(u.confirm(), Outcome::Done);
+        let record = String::from_utf8(Image(mem.clone()).read(STATE).unwrap()).unwrap();
+        let log = std::fs::read_to_string(env.root().join("Library/Logs/Anathema/updater.log")).unwrap();
+        assert_eq!(record.contains("dropped=0.2.0\n"), !undone, "{record}");
+        assert_eq!(log.contains("does not include the added drivers: net.summyt.anathema.rge"), !undone, "{log}");
+        assert_eq!(state(&mem).phase, Phase::BackedOut);
     }
 }
 

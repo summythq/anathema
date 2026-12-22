@@ -499,6 +499,7 @@ impl<'a> Updater<'a> {
         match self.rollback_inner(&mut version) {
             Ok(msg) => {
                 self.log(&format!("rollback done: {msg}"));
+                self.note_drivers(&version);
                 self.set("rolled-back", "rollback", &version, "check", 1.0, &msg);
                 Outcome::Done
             }
@@ -603,6 +604,7 @@ impl<'a> Updater<'a> {
             }
             Ok(Some((v, false))) => {
                 self.log(&format!("confirmed update {v}"));
+                self.note_drivers(&v);
                 self.set("confirmed", "confirm", &v, "check", 1.0, &format!("Update {v} started fine."));
                 Outcome::Done
             }
