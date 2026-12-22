@@ -166,6 +166,10 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaPS2
         run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/ps2-test" && "$RUNNER_TEMP/ps2-test"
+      - name: Test the framebuffer driver's probe policy
+        if: runner.os == 'Linux'
+        working-directory: tools/m27/kext/AnathemaFB
+        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/fb-test" && "$RUNNER_TEMP/fb-test"
       - name: Updater (signed ESP updates)
         if: runner.os != 'Windows'
         run: cargo test --locked -p anathema-update
@@ -215,6 +219,12 @@ jobs:
       - name: Build the PS/2 driver
         if: runner.os == 'macOS'
         run: bash tools/m27/kext/AnathemaPS2/build.sh
+      - name: Build the framebuffer driver (Intel, stdvga, virtio-gpu)
+        if: runner.os == 'macOS'
+        run: bash tools/m27/kext/AnathemaFB/build.sh
+      - name: Build the accelerator (AnathemaGA, AGDC)
+        if: runner.os == 'macOS'
+        run: bash tools/m27/kext/AnathemaAccel/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: runner.os == 'macOS'
         with:
