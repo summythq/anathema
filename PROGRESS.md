@@ -6,33 +6,34 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-21.
+Updated 2026-12-22.
 
-Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell column was re-run on 26C62 on 2026-12-20, installed by the graphical installer (test13). The HP and Ryzen columns were last booted on the 27.3 release candidate (26C5056a). ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
+Target: macOS 27.3, the final release (26C62). The QEMU column was re-booted on 26C62 on 2026-12-15 (loader, kernel and desktop). The Dell column was re-run on 26C62 on 2026-12-20, installed by the graphical installer (test13). The HP ProDesk and Ryzen columns were last booted on the 27.3 release candidate (26C5056a). The HP 14" laptop column was booted on 26C62 from a USB SSD on 2026-12-20 to 2026-12-22, with local builds that are not all on `main`. ✅ works · 🟡 partly or slow · ❌ not working yet · untested · ➖ does not apply
 
-| | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) | Ryzen 5 5500 (A520MHP) |
-|---|---|---|---|---|
-| Loader and macOS 27 kernel | ✅ | ✅ | ✅ | ✅ |
-| Login window and password unlock | ✅ | ✅ | untested | untested |
-| Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | untested | ✅ |
-| USB keyboard and mouse | ✅ | ✅ | ✅ | ✅ |
-| Ethernet and internet | ✅ | ✅ | ✅ | untested |
-| Audio | 🟡 | untested | untested | untested |
-| Sleep and wake (S3) | ✅ headless, or with AnathemaFB | untested | untested | untested |
-| Graphics acceleration (Metal) | ❌ | ❌ software rendering | 🟡 | untested |
-| Multi-core | 🟡 | ✅ 4 cores, one install | ✅ | 🟡 12 threads, one boot |
-| Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 emulated cards | ➖ | untested | untested |
-| Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested | untested |
-| Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested | untested |
-| Same hardware UUID on every boot | ❌ | ❌ | ❌ | untested |
-| Zero Tahoe (macOS 26) kexts | ✅ | ✅ | ❌ | untested |
-| Zero Tahoe userspace | ✅ | ✅ | ❌ | untested |
+| | QEMU | Dell OptiPlex 9020 (Haswell) | HP ProDesk 400 G5 (Coffee Lake) | Ryzen 5 5500 (A520MHP) | HP 14" laptop (Core 3 100U, Raptor Lake) |
+|---|---|---|---|---|---|
+| Loader and macOS 27 kernel | ✅ | ✅ | ✅ | ✅ | 🟡 local build ([#401](https://github.com/summythq/anathema/pull/401)) |
+| Login window and password unlock | ✅ | ✅ | untested | untested | ✅ |
+| Full desktop (menu bar, Finder, Dock) | ✅ | ✅ | untested | ✅ | 🟡 software drawing, slow |
+| USB keyboard and mouse | ✅ | ✅ | ✅ | ✅ | untested (built-in keyboard and touchpad ✅) |
+| Ethernet and internet | ✅ | ✅ | ✅ | untested | ➖ no port |
+| Audio | 🟡 | untested | untested | untested | untested |
+| Sleep and wake (S3) | ✅ headless, or with AnathemaFB | untested | untested | untested | untested |
+| Graphics acceleration (Metal) | ❌ | ❌ software rendering | 🟡 | untested | 🟡 test apps only |
+| Multi-core | 🟡 | ✅ 4 cores, one install | ✅ | 🟡 12 threads, one boot | 🟡 `cpus=2` |
+| Wi-Fi (Intel AX200, AX201, AX101, AX203, AX210, AX211, 9260, 9560, 9462) | 🟡 emulated cards | ➖ | untested | untested | untested |
+| Wi-Fi (Qualcomm WCN6855, QCA6390) | 🟡 emulated cards | ➖ | untested | untested | untested |
+| Wi-Fi (MediaTek MT7921, MT7922) | 🟡 emulated cards | ➖ | untested | untested | untested |
+| Same hardware UUID on every boot | ❌ | ❌ | ❌ | untested | untested |
+| Zero Tahoe (macOS 26) kexts | ✅ | ✅ | ❌ | untested | untested |
+| Zero Tahoe userspace | ✅ | ✅ | ❌ | untested | untested |
 
 ### Reading the results
 
 - **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). The last two rows describe image contents. Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
 - **Dell** results come from a native 26C62 install by the graphical installer (test13, 2026-12-20), beside an existing Linux on internal SATA. Its first boot reached the login window and the desktop on all cores, with Finder, the Dock, System Settings and Safari online. The kernel paused for about two minutes early in that boot. A Dell XPS 8700 (i7-4790K) also reached the desktop login from a test10 install, without `cpus=1`.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
+- **HP 14" laptop** (Core 3 100U, Raptor Lake, iGPU `8086:a7ad`, 12 GB) boots from a USB SSD beside Ubuntu on the internal NVMe, which is left alone. The keyboard, touchpad, GPU driver and Metal results come from local builds that are not on `main` yet. Metal works in test programs; the desktop is still drawn in software. See [2026-12-22](#2026-12-22).
 - **Ryzen A520MHP** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and first booted with `cpus=1`. Later boots reached the desktop with 2, 4 and all 12 threads, one boot each. See the [native test](#2026-12-17) for details.
 - **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md#tested-machines).
 
@@ -42,16 +43,22 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-22
 
+- HP 14" laptop (Raptor Lake, iGPU `8086:a7ad`): Metal drawing tests pass through our Intel kernel driver and Mesa's Intel Vulkan driver (shadows, alpha, textures, IOSurface formats: 0 wrong pixels), about 620 GFLOPS with the GPU at 1.1 GHz and all 64 EUs. Local builds, not pushed.
+- HP 14" laptop: the desktop still draws in software. `build --gpu`'s two changes switch the Metal compositor on, then WindowServer loses the Vulkan device while submitting work and crashes. An earlier crash (a Mesa format assert) is fixed; the cause of the submit failure is not confirmed yet.
 - m27aot: Music crashed at every launch (SIGBUS in `CCCryptorCreateWithMode`). Its 10th and 11th arguments (`int numRounds`, `CCModeOptions options`) share one 8-byte stack slot on arm64 and get one slot each on x86_64, so through the generic bridge CommonCrypto took `options` as `cryptorRef` and stored to it. A typed bridge entry repacks them. Crash census on the std image, Music retranslated with and without: Music SIGBUS 1 -> 0, nothing new.
 - [#424](https://github.com/summythq/anathema/pull/424) + [#329](https://github.com/summythq/anathema/pull/329) merged after a combined check: the Metal layer now ships in core builds and the installer, and the Metal compositor stays opt-in through `build --gpu` (relaxes a security check: one shared-cache byte, the CoreDisplay vendor check, and the cache is ad-hoc re-signed). A fresh GUI install from the stack, then boot and reboot. Venus on an Intel UHD 630: icon glyphs drawn (Calculator, Dictionary, Font Book, Home, Image Capture), 0 linked-function failures (main's bundle: 682), 0 "No Metal renderer", Safari right. Lavapipe: software desktop, never black. No panics, crash reports no worse than main's bundle. #424 was rebased onto #421's per-pipe display pipe, so the held frame is kept per pipe.
 - [#329](https://github.com/summythq/anathema/pull/329) Every core build and the GUI installer now ship the Metal layer: `AnathemaMetal.bundle` in `/System/Library/Extensions` and the Vulkan package at `/` (`/Library/Anathema/Vulkan`, 69 MB, and the loader's manifests in `/usr/local/share/vulkan/icd.d`, where it looks), licence texts inside both. Before, nothing installed them, so a real GPU gave no app Metal (blank icons, Safari without text). `tools/m27/metal/assets.sh` builds both on Linux; the installer image grows by 26 MiB (171 MiB). Fresh GUI install, 26C62 QEMU: Venus on a UHD 630 gives every app a Metal device, icon store filled in 10 s (iconservicesagent 6 s CPU), Safari draws all 20 boxes of the test page; icon glyph layers still need #424. Host lavapipe: the gate turns Metal and the display pipes off for the boot, software desktop. std VGA: no Metal, as before. `build --gpu` (opt-in) also keeps IOPresentment on for the display pipes: **relaxes a security check**, the CoreDisplay vendor byte changes Apple's shared cache, which is signed again ad hoc.
 
 ### 2026-12-21
 
+- HP 14" laptop: the first GPU jobs ran (copy engine, then render engine, private address space, a compute shader, a triangle and a textured draw replayed from Mesa). New kext AnathemaXe speaks destinal's AnathemaGPU 1.0 user client; Mesa's Intel Vulkan driver (ANV) runs on macOS over it, and Metal compute runs through AnathemaMetal. Local builds, not pushed.
+- HP 14" laptop: AnathemaFB drives the Gen12 display (EDID over AUX, 14 modes) and the brightness slider works. The brightness keys do not yet. Local build, not pushed.
 - AnathemaFB takes QEMU's virtio-gpu without boot args (`anfb=0` turns it off) and turns its 3D side on when the device offers VIRGL (`anvgpu3d=0` turns it off); Intel, stdvga and other displays stay opt-in with `anfb`, NVIDIA stays with NVClean. 26C62 QEMU: Venus device with no args gave AnathemaFB, 3D published (capsets 1,2,4), `anvgpu-remap-test` PASS, desktop; `anfb=0` and stdvga stay on IONDRVFramebuffer; `anvgpu3d=0` and plain virtio-vga give display only; all reached the desktop. No macOS security check is relaxed; the 3D user client is now reachable by default on a virtio-gpu with 3D, behind the same root / WindowServer / console-user check.
 
 ### 2026-12-20
 
+- HP 14" laptop (Raptor Lake): macOS 26C62 reached the login window from a USB SSD. Its xHCI controller (`8086:51ed`) answers 64-bit register accesses wrongly; the loader splits them ([#401](https://github.com/summythq/anathema/pull/401), draft).
+- HP 14" laptop: the built-in PS/2 keyboard and I2C touchpad work. The touchpad needed `_ADR` evaluated as a method and the I2C controller powered up from D3. Local build, not pushed. With `cpus=4` or more the boot sometimes stalls at `cpu 1`.
 - m27aot: a signal handler of translated code overwrote x0-x18, the flags and v0-v31 of the code it had interrupted, in any translated program with a handler. Seen in sshd-session, which took 20, the number of SIGCHLD, for an address. The runtime now puts all of them back when a handler returns. `tests/signal_regs_test.c` in QEMU/KVM (26C62, 4 vCPUs): 10,513 and 10,297 wrong results in 20,000 signals each before, 0 after, with both code generators; leaving a handler with `siglongjmp` works too. Every translated program has to be rebuilt to get it. Not tested: Go programs, real hardware.
 - Remote Login: sshd-auth crashed on every connection. `gss_OID_desc` is 12 bytes on x86_64 and 16 on arm64 (KNOWN-ISSUES E7), so `gss_test_oid_set_member` read a broken pointer; m27aot now hands the 15 GSS calls that take one a converted copy. QEMU/KVM, 26C62, 4 vCPUs, the rebuilt sshd-auth and sshd-session put into a finished install by hand: 0 of 2 key logins before, 375 of 400 with this fix alone, 400 of 400 together with the signal register fix of the same day. Password login, a refused wrong password and unknown key, a terminal, scp both ways and a restart work too. The service was switched on with `launchctl`: the password window of System Settings refuses the right password. No security check is relaxed. Not tested: a fresh install with these builds, real hardware, Kerberos logins.
 - m27aot: an async Swift function called from native code with 8 or more argument words left its caller's stack 16 bytes or more too low, so the caller later returned through a wrong value. Seen in sharingd, which crashed after login and whenever Control Center restarted; a static count finds possibly affected functions in 115 of 1,008 programs, look-alikes included. The runtime now removes the caller's whole argument area (`rt/aot_pop.h`). New deliberate stop: if it can't tell the size, it writes `async return to … cannot tell how many bytes to pop` (visible with the boot argument `m27aot_crash_detail=1`) and ends the program. QEMU/KVM, 26C62, 4 vCPUs, about 5 minutes: 2 crashes of sharingd before, 0 after, and no such stop. Every translated program has to be rebuilt to get it. Not tested: any other program, an install with everything rebuilt, real hardware.
