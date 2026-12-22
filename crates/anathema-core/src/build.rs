@@ -2,7 +2,7 @@
 //! the root, write the APFS image, link the kernel collection and lay out the EFI partition. Each step leaves a
 //! stamp in OUT/.done and is skipped on the next run while its inputs are the same.
 
-use crate::{direct, ev, fail, fetch, kc, payload, root, Args};
+use crate::{direct, drivers, ev, fail, fetch, kc, payload, root, Args};
 use anathema_media::{apfs_tree, apfs_tree_write, m27};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -28,6 +28,8 @@ pub struct Ctx {
     /// `--test-vm` (test machines only): the headless kexts, the boot marker and nocry-adbd, an unauthenticated
     /// root shell (assets/nocry-adbd)
     pub test_vm: bool,
+    /// `--drivers`: what the person ticked, out of the verified cache. Empty for every other build.
+    pub drivers: Vec<drivers::Selected>,
 }
 
 /// Every build records this instead of the clock (a file that still has Apple's own mtime keeps it).
@@ -197,6 +199,7 @@ pub fn run(a: &Args) -> Result<()> {
         aot_backend: a.opt("aot-backend").unwrap_or(root::BACKENDS[0]).to_string(),
         aot_glue: String::new(),
         test_vm: a.flag("test-vm"),
+        drivers: Vec::new(),
     };
     let mut ctx = ctx;
     ctx.clang = a.path("clang").or_else(|| Some(ctx.assets.join("clang").join("bin").join(executable("clang"))).filter(|p| p.is_file()));
@@ -282,6 +285,15 @@ pub fn run(a: &Args) -> Result<()> {
     for name in COMPANION_PROGRAMS {
         need(companion.join("Contents/MacOS").join(name), companion_hint)?;
     }
+    if let Some(ids) = a.opt("drivers").map(drivers::split_ids).filter(|i| !i.is_empty()) {
+        // the loader's record of tries lives on the installed boot partition, and the disk installer on a stick would
+        // not carry it over
+        if !installed {
+            return fail("drivers", "drivers can only be added to an installed system (--installed)", "leave --drivers out");
+        }
+        drivers::need_support(&ctx.assets)?;
+        ctx.drivers = drivers::select(&ctx.cache, &ids, &drivers::built_in(&ctx.assets), &anathema_update::embedded_key())?;
+    }
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
         need(ctx.assets.join("rt/aot_rt.c.o"), "m27aot's runtime objects, built on macOS (tools/m27/rt-manifest.sh)")?;
@@ -312,10 +324,18 @@ pub fn run(a: &Args) -> Result<()> {
     // its own stamp (it does not wait for, or redo after, the steps before it)
     let (kernel_job, kc_params) = {
         let (ctx, kernel) = (ctx.clone(), ctx.out.join("kernel"));
-        let kc_params = kernel_params(&ctx.assets, ctx.test_vm);
+        let kc_params = kernel_params(&ctx.assets, ctx.test_vm) + &drivers::stamp(&ctx.drivers);
         let for_esp = kc_params.clone();
         let mut ksteps = Steps { done: ctx.out.join(".done"), key: format!("{} kernel", env!("CARGO_PKG_VERSION")) };
         (std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))), for_esp)
+    };
+
+    // with added drivers, all that can refuse them happens before anything else is written, the target included
+    let kernel_job = if ctx.drivers.is_empty() {
+        Some(kernel_job)
+    } else {
+        kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
+        None
     };
 
     let inputs = ctx.out.join("inputs");
@@ -559,7 +579,9 @@ pub fn run(a: &Args) -> Result<()> {
     // the kernel step (the KDK's kernel and kexts, the kernel collection) needs none of the steps before it: it ran
     // beside them from the start
     let kernel = ctx.out.join("kernel");
-    kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
+    if let Some(job) = kernel_job {
+        job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
+    }
 
     let esp = ctx.out.join("esp");
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();

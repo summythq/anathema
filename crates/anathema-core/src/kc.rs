@@ -2,8 +2,9 @@
 //! kpatch_csvalid.py, gen_kext_overrides.py and gen_ahci_override.py).
 
 use crate::build::Ctx;
-use crate::ev;
-use anathema_kc::link::{link, Config};
+use crate::drivers::{self, Selected};
+use crate::{ev, fail};
+use anathema_kc::link::{link, Config, Output};
 use anathema_kc::macho::{x86_64_slice, Macho};
 use anathema_media::kdk::extract::{extract, MARKER};
 use anathema_media::kdk::pin::{Kdk, KDK_27, KERNEL_PATH, KERNEL_SHA256};
@@ -354,7 +355,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     let kernel_path = out.join("xkernel");
     let cfg = Config {
         kernel: kernel_path,
-        ext: vec![accel, ext27],
+        ext: vec![accel, ext27.clone()],
         overrides: ov,
         base: 0xffff_ff80_0200_0000,
         roots,
@@ -378,12 +379,83 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     for l in &linked.report.lines {
         eprintln!("{l}");
     }
-    // IONDRV waits on a timestamp that never comes
-    let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
-    ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
-    fs::write(out.join("xkc.bin"), linked.xkc)?;
+    patch_iondrv(&mut linked.xkc)?;
+    if ctx.drivers.is_empty() {
+        fs::write(out.join("xkc.bin"), linked.xkc)?;
+    } else {
+        ev::log("linking the kernel collection with the added drivers");
+        let ext = work.join("drivers");
+        drivers::unpack_all(&ctx.drivers, &ext)?;
+        let mut with = cfg.clone();
+        let mut roots = Vec::new();
+        // a networking driver into a collection that has none of ours: the same Apple stack a build with ours takes
+        if !net && ctx.drivers.iter().any(|d| needs_library(&ext.join(&d.kext), "com.apple.iokit.IONetworkingFamily")) {
+            shim.push("com.apple.iokit.IONetworkingFamily");
+            with.overrides = overrides(&ext27, &work.join("overrides-added"), &shim)?;
+            roots.extend(NET_ROOTS);
+            with.undefer.extend(NET_UNDEFER.map(str::to_string));
+        }
+        let mut added = link_added(with, &linked, &ctx.drivers, ext, &roots)?;
+        patch_iondrv(&mut added.xkc)?;
+        let mut args: Vec<String> = ctx.drivers.iter().flat_map(|d| d.boot_args.clone()).collect();
+        args.sort();
+        args.dedup();
+        let trailer = anathema_xboot::drivers::Trailer { ids: ctx.drivers.iter().map(|d| d.id.clone()).collect(), args };
+        added.xkc.extend(trailer.bytes());
+        fs::write(out.join("xkc-plain.bin"), linked.xkc)?;
+        fs::write(out.join("xkc.bin"), added.xkc)?;
+    }
     fs::remove_dir_all(work)?;
     Ok(())
+}
+
+/// IONDRV waits on a timestamp that never comes
+fn patch_iondrv(xkc: &mut [u8]) -> Result<()> {
+    let n = replace_all(xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
+    ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
+    Ok(())
+}
+
+fn needs_library(kext: &Path, lib: &str) -> bool {
+    info(kext).is_some_and(|(_, v)| v.as_dictionary().and_then(|d| d.get("OSBundleLibraries")).and_then(Value::as_dictionary).is_some_and(|l| l.contains_key(lib)))
+}
+
+/// The collection with the chosen drivers: the plain one's configuration and the drivers on top. Anything the linker
+/// could not resolve here and could in the plain one (a driver's symbol, a missing library, Apple's kext that comes in
+/// only for a driver) is an error: the stubs that cover Apple's known gaps would be a call into nothing.
+///
+/// Apple's kext a driver conflicts with stays, without its code and personalities, so it matches nothing and what it
+/// pulls into the collection does not change.
+pub(crate) fn link_added(mut cfg: Config, plain: &Output, drivers: &[Selected], ext: PathBuf, extra_roots: &[&str]) -> Result<Output> {
+    cfg.ext.push(ext);
+    cfg.codeless.extend(drivers.iter().flat_map(|d| d.without.clone()));
+    cfg.roots.extend(extra_roots.iter().map(|s| s.to_string()));
+    cfg.roots.extend(drivers.iter().map(|d| d.id.clone()));
+    let refuse = |what: String| fail("drivers", what, "go on without that driver");
+    let linked = match link(&cfg) {
+        Ok(l) => l,
+        Err(e) => return refuse(format!("The added drivers do not link: {e:#}")),
+    };
+    for l in &linked.report.lines {
+        eprintln!("{l}");
+    }
+    for d in drivers {
+        if !linked.map.lines().any(|l| l.split(' ').next() == Some(&d.id)) || linked.report.lines.iter().any(|l| l.starts_with(&format!("NO _kmod_info symbol: {} ", d.id))) {
+            return refuse(format!("{} did not go into the kernel collection.", d.id));
+        }
+    }
+    if let Some((bundle, lib)) = linked.missing_libs.iter().find(|m| !plain.missing_libs.contains(m)) {
+        return refuse(format!("{bundle} needs the library {lib}, which this macOS does not have."));
+    }
+    let unresolved: Vec<String> = linked
+        .unresolved
+        .iter()
+        .filter_map(|(name, who)| who.iter().find(|w| !plain.unresolved.get(name).is_some_and(|p| p.contains(*w))).map(|w| format!("{name} ({w})")))
+        .collect();
+    if !unresolved.is_empty() {
+        return refuse(format!("{} symbols are missing: {}", unresolved.len(), unresolved.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    Ok(linked)
 }
 
 /// Lays out the EFI partition's files under `esp`.
@@ -394,6 +466,11 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     fs::copy(ctx.assets.join("BOOTX64.EFI"), esp.join("EFI/BOOT/BOOTX64.EFI"))?;
     for f in ["xkernel", "xkc.bin"] {
         fs::copy(kernel.join(f), a.join(f))?;
+    }
+    if !ctx.drivers.is_empty() {
+        fs::copy(kernel.join("xkc-plain.bin"), a.join("xkc-plain.bin"))?;
+        let ids: Vec<String> = ctx.drivers.iter().map(|d| d.id.clone()).collect();
+        fs::write(a.join("drivers-state"), anathema_xboot::drivers::State::new(&ids).text())?;
     }
     for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
         fs::write(a.join(name), data)?;

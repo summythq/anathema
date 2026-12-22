@@ -10,6 +10,7 @@ mod build;
 mod check;
 mod compare;
 mod disks;
+mod drivers;
 mod ev;
 mod fetch;
 mod importcheck;
@@ -23,6 +24,9 @@ mod report;
 mod root;
 mod rt;
 mod stick;
+#[cfg(test)]
+#[path = "../../anathema-kc/tests/support/mod.rs"]
+mod testmacho;
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
@@ -33,7 +37,9 @@ const USAGE: &str = "usage: anathema-core <command>
   check
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES]]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES]] [--drivers ID,ID]
+  drivers list [--catalog URL|FOLDER] [--cache DIR] [--hardware ROOT]
+  drivers fetch --select ID,ID --cache DIR [--catalog URL|FOLDER]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
@@ -127,6 +133,12 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
+    // the one command with a second word
+    if cmd == "drivers" {
+        let rest = argv.get(2..).unwrap_or_default();
+        drivers::run(argv.get(1).map(String::as_str), &Args::parse(rest, &[])?)?;
+        return Ok(0);
+    }
     let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract"])?;
     match cmd.as_str() {
         "check" => check::run()?,
@@ -240,6 +252,10 @@ pub struct BuildOptions {
     pub clang: Option<PathBuf>,
     /// Opt-in: the installer's BSD flags and extended attributes on the volume (needs the entry-list path).
     pub carry_meta: bool,
+    /// Bundle ids of drivers `drivers fetch` put in the cache (`--drivers`, with `--installed` only).
+    pub drivers: Vec<String>,
+    /// The volume goes onto the target disk, without the on-stick disk installer (`--installed`).
+    pub installed: bool,
 }
 
 impl BuildOptions {
@@ -262,6 +278,8 @@ impl BuildOptions {
             deterministic: false,
             clang: None,
             carry_meta: false,
+            drivers: Vec::new(),
+            installed: false,
         }
     }
 }
@@ -303,7 +321,10 @@ pub fn build(o: &BuildOptions) -> Result<()> {
     if let Some(v) = &o.clang {
         a.set("clang", v.display().to_string());
     }
-    for (on, name) in [(o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic"), (o.carry_meta, "carry-meta")] {
+    if !o.drivers.is_empty() {
+        a.set("drivers", o.drivers.join(","));
+    }
+    for (on, name) in [(o.installed, "installed"), (o.test_autologin, "test-autologin"), (o.allow_dev_rt, "allow-dev-rt"), (o.deterministic, "deterministic"), (o.carry_meta, "carry-meta")] {
         if on {
             a.flags.push(name.into());
         }

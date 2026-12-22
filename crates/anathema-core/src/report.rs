@@ -106,6 +106,12 @@ pub fn run(a: &Args) -> Result<()> {
     }
     let check = std::process::Command::new(std::env::current_exe()?).arg("check").output().context("running check")?;
     files.push(("check.jsonl".into(), check.stdout));
+    // which added drivers were on, and whether the loader backed them out
+    if let Some(p) = mounted.iter().map(|m| m.join("anathema").join("drivers-state")).find(|p| p.exists()) {
+        if let Ok(b) = std::fs::read(p) {
+            files.push(("drivers-state.txt".into(), b));
+        }
+    }
     let target = a.path("zip").unwrap_or_else(|| Path::new("anathema-report.zip").to_path_buf());
     std::fs::write(&target, zip(&files)).with_context(|| format!("writing {}", target.display()))?;
     ev::emit(json!({"event": "report", "path": target.display().to_string(), "files": files.iter().map(|f| &f.0).collect::<Vec<_>>()}));
