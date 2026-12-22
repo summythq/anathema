@@ -47,9 +47,10 @@ includes the record, so a report shows which drivers were on and whether they we
 ### System updates
 
 A system update writes its own `xkc.bin`, which has no trailer: the loader starts it as it is, and the added drivers are
-not part of the new system. `xkc-plain.bin`, `drivers-state` and `no-extra-drivers` cannot be targets of an update
+not part of the new system. The update helper logs that to `updater.log` when the update is confirmed and adds
+`dropped=<version>` to `drivers-state`, which a report includes. `xkc-plain.bin`, `drivers-state` and `no-extra-drivers` cannot be targets of an update
 (`manifest.rs`, `esp_path`). If the update is undone, the old `xkc.bin` returns and the record still decides, so drivers
-that were backed out stay out. Keeping added drivers across updates is not built.
+that were backed out stay out. Bringing added drivers back after an update is not built yet: that is for later.
 
 ## Commands
 
@@ -72,14 +73,16 @@ anathema-core build ... --installed --drivers ID,ID --cache DIR
 `state` is `add`, `included` (every install has it; `id` and `tested` are null) or `none` (we have no driver). `--hardware`
 reads a saved tree with `sys/`, `proc/cpuinfo` and optionally `usr/share/hwdata/pci.ids` instead of `/`.
 
-`fetch` downloads the chosen drivers and everything they need, checks sizes and hashes and ends with
+`fetch` downloads the chosen drivers and everything they need. It checks the signature, sizes and hashes, what the tars
+hold, the needs, conflicts and boot arguments, and that the kexts are x86_64 and were not checked against another macOS
+build. All of that fails here, before the installer touches a drive. It ends with
 `{"event":"drivers-fetched","ids":[…]}`. Without `--catalog` it uses the one `list` used.
 
-`build --drivers` takes kexts only from that cache and checks the signature and hashes again. It refuses, before writing
-anything to the target, a driver with a missing symbol or library, a conflict, a boot argument outside the allowlist, a
-tar with anything but plain files under its own kext folder, or an installer whose loader or helper cannot undo drivers.
-Without `--drivers` the output is what it was before. Note that the installer screens erase the disk before they call
-`build`, so a refusal there still leaves an erased disk.
+`build --drivers` takes kexts only from that cache and checks them all again. By then the drive has been erased, so a
+driver never stops the install. A driver with a missing symbol or library is left out with whatever needs it, or all of
+them when the fault cannot be pinned on one. Anything else that rules the drivers out (the cache changed, a loader or
+helper that cannot undo them) leaves all of them out. The install is then what it would be without `--drivers`, with a
+log line and `{"event":"drivers-skipped","ids":[…],"reason":"…"}`. Without `--drivers` the output is what it was before.
 
 Error codes: `drivers-network`, `drivers-signature`, `drivers`.
 
@@ -103,25 +106,34 @@ then exist, and a version it withdraws is refused.
 | `boot_args` | only those in `BOOT_ARGS_ALLOWED` (`crates/anathema-core/src/drivers.rs`) and `drivers-update.sh` |
 | `id` | defaults to the kext's bundle id |
 
-All the new manifest keys are optional. Older readers ignore them.
+All the new manifest keys are optional. Older readers ignore them. `drivers-release.sh --kdk` also writes `kdk`, the build
+it linked against, and `fetch` refuses a driver that names another one.
 
 ## Making a release
 
 ```
-tools/release/drivers-release.sh [--kexts DIR] [--notes FILE] <version> <out-dir> <key.pem>
+tools/release/drivers-release.sh --kdk CACHE [--kexts DIR] [--notes FILE] <version> <out-dir> <key.pem>
 ```
+
+`--kdk` is a `build --cache` folder with the unpacked KDK. Every driver is then linked against it, alone and together, and
+one that does not link stops the release with nothing written. Without `--kdk` the script says loudly that the release is
+NOT LINK CHECKED.
 
 It builds (or takes from `--kexts`) every kext in `drivers.json`, packs them and signs the manifest. It uploads nothing.
 AnathemaRGE's build downloads Realtek's microcode, which ends up inside the kext with its licence. Upload everything in
 `<out-dir>` to a release tagged `drivers-v<version>`. To withdraw one, see `tools/release/revoke.sh`.
 
-To check every driver against Apple's KDK, with a release signed by a throwaway key:
+The check is this test, which can also be run by hand, with a release signed by a throwaway key:
 
 ```
 ANATHEMA_KC_CACHE=<cache with the KDK> ANATHEMA_KC_ASSETS=<built kexts> ANATHEMA_KC_DRIVERS=<release folder> \
 ANATHEMA_KC_KEY=<raw public key, base64> ANATHEMA_KC_OUT=<folder> \
 cargo test --release -p anathema-core --lib the_real_collections -- --ignored --nocapture
 ```
+
+Replacing Apple's driver: AnathemaRGE leaves `AppleEthernetRL` without code. The RTL8125CP has the same PCI ids as the
+others (only a register tells it apart), AnathemaRGE does not drive it, and so a PC with that chip has no wired network
+while the driver is added. Its description says to leave it off when the port already works.
 
 ## Not proven yet
 
