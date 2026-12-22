@@ -353,6 +353,8 @@ public final class FlashController {
         guard stage == .drives else { report(failure?.message ?? "Could not get the installer."); return 1 }
         await refreshDrives()
         guard let first = drives.first else { report(failure?.message ?? Texts.noDrives); return 1 }
+        // Only the plain file a debug helper lists in place of a drive. Nobody confirms anything here, so never a real one.
+        guard first.id == "testfile" else { report("Auto mode only writes the test drive. Nothing was written."); return 1 }
         select(first)
         typedName = first.confirm
         await erase()

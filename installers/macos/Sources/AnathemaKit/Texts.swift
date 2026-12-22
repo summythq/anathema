@@ -117,6 +117,7 @@ public enum Texts {
     public static let installationGuide = "Installation guide"
     /// Used only when the helper sends no `next` event.
     public static let fallbackNextSteps = [
+        "If the PC has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
         "Restart the PC and open the firmware setup (Del or F2). Set UEFI boot and Secure Boot off.",
         "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.",
     ]

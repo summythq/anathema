@@ -25,7 +25,10 @@ pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
     let ours = |p: &Part, name: &str, kind: &str, fs: &[&str]| p.name == name && p.kind == kind && fs.contains(&p.fs.as_str());
     let esps: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| p.pending && ours(p, crate::gpt::NAME_ESP, "EFI system", &["FAT32"])).map(|(i, _)| i).collect();
     let macs: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| ours(p, crate::gpt::NAME_MACOS, "APFS", &["", "APFS"])).map(|(i, _)| i).collect();
-    if esps.len() == 1 && macs.len() == 1 && parts.iter().filter(|p| p.pending).count() == 1 {
+    // on a drive with other things the two have to stand next to each other, as they are made: a waiting boot partition
+    // left on its own must not be paired with the macOS of a finished installation
+    let pair = |e: usize, m: usize| parts.len() == 2 || parts[e].start + parts[e].size == parts[m].start;
+    if esps.len() == 1 && macs.len() == 1 && parts.iter().filter(|p| p.pending).count() == 1 && pair(esps[0], macs[0]) {
         return Some(vec![esps[0], macs[0]]);
     }
     None

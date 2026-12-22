@@ -114,6 +114,16 @@ fn bus_of(name: &str) -> Bus {
     }
 }
 
+/// Can be taken out although the kernel's own `removable` flag says 0: that flag is never set for a card in the PC's own
+/// reader (mmcblk), nor for a drive in a Thunderbolt or USB4 box, which is an NVMe drive like the ones inside.
+fn comes_out(base: &Path) -> bool {
+    if rd(base.join("device/type")).starts_with("SD") {
+        return true;
+    }
+    // the kernel marks what hangs on a port that leads outside
+    fs::canonicalize(base).is_ok_and(|p| p.ancestors().skip(1).any(|a| rd(a.join("removable")) == "removable"))
+}
+
 fn guid(b: &[u8]) -> String {
     format!("{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{}", u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u16::from_le_bytes([b[4], b[5]]), u16::from_le_bytes([b[6], b[7]]), b[8], b[9], b[10..16].iter().map(|x| format!("{x:02X}")).collect::<String>())
 }
@@ -519,7 +529,7 @@ pub fn list() -> Vec<Disk> {
         let systems = if boot_names.iter().any(|b| b == "ANATHEMA") && parts.len() == 1 && bus == Bus::Usb { vec!["Anathema installer".to_string()] } else { systems(&parts, &boot_names) };
         let refusal = if let Some(r) = refusal_first(name == boot, bus, !parts.is_empty() || !(table.is_empty() || table == "none") || !blank_everywhere(&name, size)) {
             Some(r)
-        } else if bus != Bus::Usb && rd(format!("{base}/removable")) == "1" {
+        } else if bus != Bus::Usb && (rd(format!("{base}/removable")) == "1" || comes_out(Path::new(&base))) {
             Some(Refusal::External)
         } else if rd(format!("{base}/ro")) == "1" {
             Some(Refusal::ReadOnly)

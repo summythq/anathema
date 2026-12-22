@@ -35,7 +35,8 @@ pub const MIN_DRIVE_BYTES: u64 = 2_000_000_000;
 
 /// What the person is told after a successful write. Plain words, no jargon, shown in this order.
 pub const NEXT_STEPS: &[&str] = &[
-    "Leave the USB drive plugged in and restart the PC you want to put Anathema on.",
+    "If the PC you want to put Anathema on has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
+    "Turn Secure Boot off in that PC's setup screen (BIOS), then restart the PC with the USB drive plugged in.",
     "Open the boot menu while it starts (usually F12, F11, F10, Esc or Del) and choose the USB drive.",
-    "Follow the steps on screen. The installer downloads macOS from Apple and sets it up on that PC.",
+    "Follow the steps on screen. The installer sets up macOS on that PC.",
 ];

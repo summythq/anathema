@@ -1525,7 +1525,7 @@ pub fn describe(i: &CheckItem) -> Row {
         ("firmware", Supported, _) => "",
         ("firmware", _, _) => "This PC was started the old way (BIOS or “legacy” mode). macOS needs UEFI: choose it in the PC’s setup screen and start the installer again.",
         ("secure-boot", Supported, _) => "",
-        ("secure-boot", Unsupported | Partial, _) => "Turn Secure Boot off in the PC’s setup screen (BIOS) before starting macOS.",
+        ("secure-boot", Unsupported | Partial, _) => "Turn Secure Boot off in the PC’s setup screen (BIOS) before starting macOS. If this PC has Windows, save its BitLocker recovery key first: Windows can ask for it afterwards.",
         ("secure-boot", Unknown, _) => "We couldn’t tell whether Secure Boot is on. If macOS doesn’t start, turn it off in the PC’s setup screen (BIOS).",
         ("storage", Supported, _) => "Your drives can be used.",
         ("storage", Partial, _) => "Your drives should work. This kind hasn’t been tried on many PCs yet.",

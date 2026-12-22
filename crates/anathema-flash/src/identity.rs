@@ -185,14 +185,11 @@ mod mac {
     /// The drives attached now.
     pub fn attached() -> Result<Vec<Media>, String> {
         let ask = |class: &str| -> Result<Vec<plist::Value>, String> {
-            let o = std::process::Command::new("/usr/sbin/ioreg").args(["-a", "-l", "-r", "-c", class]).output().map_err(|e| format!("running ioreg: {e}"))?;
-            if !o.status.success() {
-                return Err(format!("ioreg failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
-            }
-            if o.stdout.iter().all(u8::is_ascii_whitespace) {
+            let out = crate::disks::output("/usr/sbin/ioreg", &["-a", "-l", "-r", "-c", class])?;
+            if out.iter().all(u8::is_ascii_whitespace) {
                 return Ok(Vec::new()); // nothing of that class
             }
-            let v = plist::Value::from_reader(std::io::Cursor::new(o.stdout)).map_err(|e| format!("reading ioreg: {e}"))?;
+            let v = plist::Value::from_reader(std::io::Cursor::new(out)).map_err(|e| format!("reading ioreg: {e}"))?;
             Ok(v.into_array().unwrap_or_default())
         };
         let mut all = ask("IOUSBHostDevice")?;

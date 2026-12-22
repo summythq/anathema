@@ -3,7 +3,9 @@
 
 use crate::identity::{self, Identity};
 use serde_json::{json, Value};
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Disk {
@@ -30,6 +32,8 @@ pub struct Disk {
     pub volumes: Vec<String>,
     /// names of volumes that are not mounted
     pub labels: Vec<String>,
+    /// partitions with no name we can read: said beside the names of the others, so that "EFI" is never all a person sees
+    pub unnamed: usize,
 }
 
 impl Disk {
@@ -48,7 +52,11 @@ impl Disk {
     }
 
     pub fn json(&self) -> Value {
-        let volumes: Vec<&String> = self.volumes.iter().chain(&self.labels).collect();
+        let mut volumes: Vec<String> = self.volumes.iter().chain(&self.labels).cloned().collect();
+        // without any name the apps say so themselves, from the number of partitions
+        if !volumes.is_empty() && self.unnamed > 0 {
+            volumes.push(format!("and {} more that may hold files", self.unnamed));
+        }
         json!({"id": self.id, "model": self.model, "size": self.size, "bus": self.bus, "removable": self.removable,
                "system": self.system, "partitions": self.partitions, "volumes": volumes,
                "serial": self.serial, "identity": identity::token(&self.serial, &self.attachment)})
@@ -56,12 +64,44 @@ impl Disk {
 }
 
 #[allow(dead_code)]
-fn output(cmd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let o = Command::new(cmd).args(args).output().map_err(|e| format!("running {cmd}: {e}"))?;
-    if !o.status.success() {
-        return Err(format!("{cmd} failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+pub(crate) fn output(cmd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    output_within(cmd, args, ANSWER_WITHIN)
+}
+
+/// How long a system tool gets. They answer in a second or two, but wait for good when the system's own disk service is
+/// stuck (seen on a Mac on which another app's unmount hung), and the apps would then look for drives for ever.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+
+fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    let run = |e: std::io::Error| format!("running {cmd}: {e}");
+    let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(run)?;
+    // read on the side, so that a long answer does not fill the pipe and stop the tool
+    let read = |mut from: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            from.read_to_end(&mut all).map(|_| all)
+        })
+    };
+    let out = read(Box::new(child.stdout.take().expect("piped")));
+    let err = read(Box::new(child.stderr.take().expect("piped")));
+    let end = Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(run)? {
+            break s;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            return Err("this computer's disk service does not answer. Restart the computer, then try again".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let gone = |_| format!("reading what {cmd} says failed");
+    let out = out.join().map_err(gone)?.map_err(run)?;
+    if !status.success() {
+        let err = err.join().map_err(gone)?.map_err(run)?;
+        return Err(format!("{cmd} failed: {}", String::from_utf8_lossy(&err).trim()));
     }
-    Ok(o.stdout)
+    Ok(out)
 }
 
 #[cfg(target_os = "linux")]
@@ -138,7 +178,8 @@ pub fn list() -> Result<Vec<Disk>, String> {
             sector: read(&sys.join("queue/logical_block_size")).parse().unwrap_or(0),
             bus: bus.into(),
             // only a USB drive or card counts: the kernel's `removable` flag is also set for some internal bays
-            removable: bus == "usb" || bus == "sd",
+            // and only a card: an eMMC chip on the mainboard has the same name (mmcblk)
+            removable: bus == "usb" || (bus == "sd" && read(&sys.join("device/type")).starts_with("SD")),
             serial: is.serial,
             attachment: is.attachment,
             ..Default::default()
@@ -156,7 +197,9 @@ pub fn list() -> Result<Vec<Disk>, String> {
             d.system |= system.contains(n);
             let at: Vec<String> = mounted.iter().filter(|(m, _)| m == n).map(|(_, at)| at.clone()).collect();
             if at.is_empty() {
+                let named = d.labels.len();
                 d.labels.extend(labels.iter().filter(|(p, _)| p == n).map(|(_, l)| l.clone()));
+                d.unnamed += usize::from(*n != name && d.labels.len() == named);
             }
             d.volumes.extend(at);
         }
@@ -190,6 +233,14 @@ pub fn list() -> Result<Vec<Disk>, String> {
         system.push(id.trim_start_matches("disk").split('s').next().map(|x| format!("disk{x}")).unwrap_or_default());
     }
     let attached = identity::attached()?;
+    // An APFS partition has no name of its own: its volumes are listed under another disk, which names the partition.
+    // Only for the text on the screen, so a failure here is no reason to list nothing.
+    let mut apfs: Vec<(String, String)> = Vec::new();
+    for c in plist(&["list", "-plist"]).map(|l| arr(&l, "AllDisksAndPartitions")).unwrap_or_default() {
+        for store in arr(&c, "APFSPhysicalStores") {
+            apfs.extend(arr(&c, "APFSVolumes").iter().map(|v| (s(&store, "DeviceIdentifier"), s(v, "VolumeName"))).filter(|(_, n)| !n.is_empty()));
+        }
+    }
     let mut out = Vec::new();
     for w in arr(&plist(&["list", "-plist", "physical"])?, "AllDisksAndPartitions") {
         let id = s(&w, "DeviceIdentifier");
@@ -216,6 +267,11 @@ pub fn list() -> Result<Vec<Disk>, String> {
                 d.volumes.push(m);
             } else if !name.is_empty() {
                 d.labels.push(name);
+            } else {
+                let id = s(&p, "DeviceIdentifier");
+                let inside: Vec<String> = apfs.iter().filter(|(store, _)| *store == id).map(|(_, n)| n.clone()).collect();
+                d.unnamed += usize::from(inside.is_empty());
+                d.labels.extend(inside);
             }
         }
         out.push(d);
@@ -277,6 +333,8 @@ pub fn list() -> Result<Vec<Disk>, String> {
                 disk.volumes.push(format!("{l}: {name}").trim_end().to_string());
             } else if !name.is_empty() {
                 disk.labels.push(name.into());
+            } else {
+                disk.unnamed += 1;
             }
         }
         out.push(disk);
@@ -301,4 +359,20 @@ pub fn release(d: &Disk) -> Result<(), String> {
     output("/usr/sbin/diskutil", &["unmountDisk", &format!("/dev/{}", d.id)])?;
     let _ = d;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_that_never_answers_is_given_up() {
+        let t = Instant::now();
+        let e = output_within("sleep", &["30"], Duration::from_millis(200)).unwrap_err();
+        assert!(e.contains("does not answer") && t.elapsed() < Duration::from_secs(5), "{e}");
+        // an answer larger than a pipe holds still comes through whole, and a failure keeps the tool's own words
+        assert_eq!(output("head", &["-c", "3000000", "/dev/zero"]).unwrap().len(), 3_000_000);
+        assert!(output("ls", &["/no such folder"]).unwrap_err().contains("ls failed: "));
+        assert!(output("/no/such/tool", &[]).unwrap_err().contains("running /no/such/tool"));
+    }
 }
