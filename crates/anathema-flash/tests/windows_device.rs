@@ -213,6 +213,25 @@ fn a_disk_swapped_during_the_image_check_is_refused_and_left_alone() {
     let b = Vhd { path: dir.join("twin.vhd"), dir: dir.clone() };
     std::fs::copy(&a.path, &b.path).unwrap();
     let n = a.attach();
+    say(" a handle held on the disk does not answer for what is plugged in next, at the same path");
+    {
+        let both = [&a, &b];
+        let list = listing(&both);
+        let env = env(&list);
+        for (what, next) in [("the same disk attached again", &a), ("its twin", &b)] {
+            let d = ours(&env, a.number().unwrap());
+            let held = (env.hold)(&d).unwrap();
+            held.still_there(&d).unwrap();
+            a.detach();
+            next.attach();
+            // `d` is passed as it was, so the path compares equal and only the handle can tell
+            let why = held.still_there(&d).expect_err("the held handle answers for a disk that replaced its own");
+            say(format!("  {what}: {why}"));
+            next.detach();
+            a.attach();
+        }
+    }
+    let n = a.number().unwrap();
     let before = front(n);
     {
         let both = [&a, &b];

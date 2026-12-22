@@ -146,7 +146,20 @@ impl Files {
         let mut f = std::fs::File::open(path).unwrap();
         let len = self.img.len();
         if !copy {
-            assert!(read_at(&mut f, size, 0, len) == self.img, "the drive does not begin with the image");
+            let now = read_at(&mut f, size, 0, len);
+            let changed: Vec<usize> = (0..len.div_ceil(512)).filter(|i| now[i * 512..len.min(i * 512 + 512)] != self.img[i * 512..len.min(i * 512 + 512)]).collect();
+            if !changed.is_empty() {
+                say(format!("  sectors that differ from the image: {} {:?}", changed.len(), &changed[..changed.len().min(40)]));
+                let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+                for (name, b) in [("image", &self.img[..]), ("drive", &now[..])] {
+                    let h = &b[512..1024];
+                    say(format!("  {name}: header backup={} last usable={} disk guid {:02x?} entries crc {:02x?} mbr size {:02x?}", u64_at(h, 32), u64_at(h, 48), &h[56..72], &h[88..92], &b[458..462]));
+                    for e in b[1024..gpt::FRONT].chunks(128).filter(|e| e[..16] != [0; 16]) {
+                        say(format!("  {name}: entry {}..{} attributes {:x}", u64_at(e, 32), u64_at(e, 40), u64_at(e, 48)));
+                    }
+                }
+            }
+            assert!(changed.is_empty(), "the drive does not begin with the image");
             return;
         }
         let start = gpt::pack_start(len as u64);

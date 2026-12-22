@@ -184,7 +184,9 @@ fn a_device_swapped_during_the_image_check_is_refused_and_left_alone() {
         if !swapped && matches!(e, Event::Step { id: "verify-image", .. }) {
             swapped = true;
             run("losetup", &["-d", &a.dev]);
-            run("losetup", &["--partscan", &a.dev, second.to_str().unwrap()]);
+            // udev can hold the device for a moment, and the detach is only done when it lets go
+            let attach = || Command::new("losetup").args(["--partscan", &a.dev, second.to_str().unwrap()]).output().unwrap().status.success();
+            assert!((0..50).any(|_| attach() || { std::thread::sleep(std::time::Duration::from_millis(200)); false }), "could not attach the second file");
             say(format!("  swapped: diskseq {} -> {}", picked.attachment, a.disk().attachment));
         }
     });
