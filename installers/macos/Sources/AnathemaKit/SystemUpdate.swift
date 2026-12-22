@@ -110,7 +110,7 @@ public enum ManifestRules {
         let n = String(t.dropFirst("esp:anathema/".count))
         // FAT ignores case
         let lower = n.lowercased()
-        return matches(n, max: 40) && !["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt"].contains(lower)
+        return matches(n, max: 40) && !["update-pending", "update-rolled-back", "drivers", "wanted", "wanted-build.txt", "xkc-plain.bin", "drivers-state", "no-extra-drivers"].contains(lower)
             && ![".prev", ".new", ".prev-absent"].contains(where: lower.hasSuffix)
     }
 
