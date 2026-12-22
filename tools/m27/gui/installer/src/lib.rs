@@ -8,6 +8,7 @@ pub mod console;
 pub mod cooling;
 pub mod core;
 pub mod debug;
+pub mod drivers;
 pub mod efi;
 pub mod eta;
 pub mod gpt;

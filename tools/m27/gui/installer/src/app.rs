@@ -14,6 +14,7 @@ pub enum Screen {
     Welcome,
     Network,
     ThisPc,
+    Drivers,
     Licence,
     Disk,
     Account,
@@ -23,10 +24,11 @@ pub enum Screen {
 
 impl Screen {
     /// The names in the sidebar and the title bar.
-    pub const STEPS: [(Screen, &'static str); 8] = [
+    pub const STEPS: [(Screen, &'static str); 9] = [
         (Screen::Welcome, "Welcome"),
         (Screen::Network, "Network"),
         (Screen::ThisPc, "Check this PC"),
+        (Screen::Drivers, "Drivers"),
         (Screen::Licence, "License"),
         (Screen::Disk, "Choose a drive"),
         (Screen::Account, "Account"),
@@ -83,6 +85,13 @@ pub enum Act {
     ChooseAgain,
     Size,
     About,
+    /// "Check my PC": the permission for the drivers step
+    DriversCheck,
+    DriversNext,
+    /// go on with no extra drivers
+    DriversSkip,
+    /// look for the connection again
+    DriversOnline,
 }
 
 pub struct FootBtn {
@@ -128,6 +137,7 @@ pub enum NetView {
 pub struct Snap {
     pub net: NetState,
     pub hw: HwCheck,
+    pub drivers: Drivers,
     pub licence: Licence,
     pub disks: Vec<Disk>,
     pub disks_loaded: bool,
@@ -186,6 +196,15 @@ pub struct App {
     pub(crate) hidden_ssid: String,
     // check
     pub(crate) open_details: std::collections::HashSet<String>,
+    // drivers
+    /// the ids that are ticked
+    pub driver_ticks: std::collections::BTreeSet<String>,
+    /// which list the ticks were set for
+    pub(crate) ticks_seq: u32,
+    /// "Skip" or "Go on without them"
+    pub(crate) drivers_off: bool,
+    /// "Next" is waiting for the ticked drivers to arrive
+    pub(crate) drivers_waiting: bool,
     // license
     pub agreed_sha256: Option<String>,
     /// the warning on "Check this PC" was read and the person chose "Try anyway"
@@ -250,6 +269,10 @@ impl App {
             wifi_was_joining: false,
             hidden_ssid: String::new(),
             open_details: Default::default(),
+            driver_ticks: Default::default(),
+            ticks_seq: 0,
+            drivers_off: false,
+            drivers_waiting: false,
             agreed_sha256: None,
             tried_anyway: false,
             disk_choice: None,
@@ -277,6 +300,7 @@ impl App {
         self.screen = s;
         self.entered = -1.0;
         self.dialog = Dialog::None;
+        self.drivers_waiting = false;
         match s {
             Screen::Network => {
                 self.net_view = NetView::Main;
@@ -302,7 +326,8 @@ impl App {
                 }
             }
             Screen::Network => self.go(Screen::ThisPc),
-            Screen::ThisPc => self.go(Screen::Licence),
+            Screen::ThisPc if self.has_drivers_step() => self.go(Screen::Drivers),
+            Screen::ThisPc | Screen::Drivers => self.go(Screen::Licence),
             Screen::Licence => self.go(Screen::Disk),
             Screen::Disk => self.go(Screen::Account),
             Screen::Account => self.go(Screen::Install),
@@ -319,6 +344,13 @@ impl App {
             }
             Screen::Network => Screen::Welcome,
             Screen::ThisPc => Screen::Network,
+            Screen::Drivers if matches!(self.snap.drivers.fetch, DriverFetch::Failed(..)) => {
+                // back to the list, to tick something else
+                self.backend.sh.set(|s| s.drivers.fetch = DriverFetch::Idle);
+                return;
+            }
+            Screen::Drivers => Screen::ThisPc,
+            Screen::Licence if self.has_drivers_step() => Screen::Drivers,
             Screen::Licence => Screen::ThisPc,
             Screen::Disk => Screen::Licence,
             _ => return,
@@ -371,6 +403,10 @@ impl App {
             }
             Act::Limits => self.open(Dialog::Limits, now),
             Act::Size => self.open(Dialog::Size, now),
+            Act::DriversCheck => self.backend.send(Cmd::DriversList),
+            Act::DriversNext => self.drivers_next(),
+            Act::DriversSkip => self.drivers_skip(),
+            Act::DriversOnline => self.backend.send(Cmd::NetAuto),
             Act::About => self.open(Dialog::About, now),
             Act::ChooseAgain => {
                 self.backend.send(Cmd::InstallStop);
@@ -687,6 +723,7 @@ impl App {
 
     /// Steps the user is spared: moving on when a wait ends by itself.
     fn automatic(&mut self, now: f64) {
+        self.drivers_automatic();
         match self.screen {
             Screen::Network if self.net_waiting => {
                 if self.snap.net.ready() {
@@ -758,8 +795,10 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let current = Screen::STEPS.iter().position(|(s, _)| *s == self.screen).unwrap_or(0);
-        for (i, (_, name)) in Screen::STEPS.iter().enumerate() {
+        let has_drivers = self.has_drivers_step();
+        let steps: Vec<(Screen, &str)> = Screen::STEPS.into_iter().filter(|(s, _)| has_drivers || *s != Screen::Drivers).collect();
+        let current = steps.iter().position(|(s, _)| *s == self.screen).unwrap_or(0);
+        for (i, (_, name)) in steps.iter().enumerate() {
             let row = Rect::from_min_size(pos2(rect.min.x, rect.min.y + i as f32 * 37.0), vec2(rect.width(), 37.0));
             let c = pos2(row.min.x + 6.0, row.center().y);
             let slot = w::snap_rect(ui, Rect::from_center_size(c, vec2(12.0, 12.0)));
@@ -900,6 +939,7 @@ impl App {
             Dialog::Erase(disk) => {
                 let mut close = escape;
                 let mut go = false;
+                let added = self.chosen_drivers();
                 // a second Return or a double click must not be able to answer for the user
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -922,6 +962,7 @@ impl App {
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The drive is erased all the same.", warn.short));
                     }
+                    drivers_line(ui, &added);
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
                     buttons(ui, &mut |ui| {
                         // the safe choice is the default and sits on the right (5.13)
@@ -941,7 +982,7 @@ impl App {
                     let sha = self.agreed_sha256.clone().unwrap_or_default();
                     self.backend.log("info", format!("erasing {} ({}) was confirmed on the screen", disk.model, human_size(disk.size)));
                     let macos = self.chosen_layout().map(|l| l.macos);
-                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Whole });
+                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Whole, drivers: added });
                     self.dialog = Dialog::None;
                     self.go(Screen::Account);
                 } else if close {
@@ -951,6 +992,7 @@ impl App {
             Dialog::Beside(disk, region) => {
                 let mut close = escape;
                 let mut go = false;
+                let added = self.chosen_drivers();
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
@@ -977,6 +1019,7 @@ impl App {
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
                     };
+                    drivers_line(ui, &added);
                     w::para(ui, Type::Body, INK2, "macOS starts now, once, when this is done. Later, pick it in your PC’s boot menu (F12 on most PCs). The PC keeps starting what it always did.");
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The installation goes ahead all the same.", warn.short));
@@ -998,7 +1041,7 @@ impl App {
                     let sha = self.agreed_sha256.clone().unwrap_or_default();
                     self.backend.log("info", format!("installing beside what is on {} ({}), into {} at byte {}, was confirmed on the screen", disk.model, human_size(disk.size), human_size(region.size), region.start));
                     let macos = layout.map(|l| l.macos);
-                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Beside(region) });
+                    self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Beside(region), drivers: added });
                     self.dialog = Dialog::None;
                     self.go(Screen::Account);
                 } else if close {
@@ -1066,6 +1109,7 @@ impl App {
                 });
                 if go {
                     self.start_over_asked = true;
+                    self.reset_drivers();
                     self.backend.sh.set(|s| s.start_over = StartOver::Running(disk.id.clone()));
                     self.backend.send(Cmd::EraseUnfinished(*disk));
                 } else if close {
@@ -1166,6 +1210,14 @@ impl App {
     }
 }
 
+/// The extra drivers, named in the question that starts the installation.
+fn drivers_line(ui: &mut Ui, added: &[Added]) {
+    if !added.is_empty() {
+        let line = format!("Extra drivers to add: {}.", crate::drivers::names(added));
+        crate::drivers::said(ui, Type::Body, INK, &line);
+    }
+}
+
 /// A list item: a 7 px ink square in a 22 px column, then the sentence.
 pub fn bullet(ui: &mut Ui, s: &str) {
     ui.horizontal_top(|ui| {
@@ -1177,7 +1229,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), written: s.written.clone(), media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), drivers: s.drivers.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), written: s.written.clone(), media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.

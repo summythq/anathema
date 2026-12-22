@@ -21,10 +21,13 @@ pub enum Cmd {
     FetchB43(bool),
     CheckApple,
     HwCheck,
+    /// The person agreed to a look at this PC's parts for drivers.
+    DriversList,
+    DriversFetch(Vec<String>),
     LicenceFetch,
     Disks,
     /// The user confirmed erasing this disk, having agreed to the licence with this digest.
-    InstallStart { disk: Disk, licence_sha256: String, macos: Option<u64>, place: Place },
+    InstallStart { disk: Disk, licence_sha256: String, macos: Option<u64>, place: Place, drivers: Vec<Added> },
     /// The user confirmed erasing a drive that holds only an unfinished installation of ours.
     EraseUnfinished(Disk),
     InstallAccount(Account),
@@ -48,6 +51,8 @@ pub struct Shared {
     target: Mutex<Option<Target>>,
     licence_sha: Mutex<String>,
     macos_size: Mutex<Option<u64>>,
+    drivers: Mutex<Vec<Added>>,
+    busy_drivers: AtomicBool,
     busy_net: AtomicBool,
     /// the newest network command that arrived while another one was under way; it runs when that one ends
     net_next: Mutex<Option<NetWork>>,
@@ -137,6 +142,8 @@ impl Backend {
             target: Mutex::new(None),
             licence_sha: Mutex::new(String::new()),
             macos_size: Mutex::new(None),
+            drivers: Mutex::new(vec![]),
+            busy_drivers: AtomicBool::new(false),
             busy_net: AtomicBool::new(false),
             net_next: Mutex::new(None),
             busy_licence: AtomicBool::new(false),
@@ -190,6 +197,12 @@ impl Backend {
     }
 
     pub fn send(&self, cmd: Cmd) {
+        // shown as under way from this very frame on: no screen may read the outcome of an earlier one as this one's
+        match &cmd {
+            Cmd::DriversList => self.sh.set(|s| s.drivers.list = DriverList::Loading),
+            Cmd::DriversFetch(_) => self.sh.set(|s| s.drivers.fetch = DriverFetch::Running { done: 0, total: 0 }),
+            _ => {}
+        }
         let _ = self.tx.send(cmd);
     }
     pub fn state<R>(&self, f: impl FnOnce(&State) -> R) -> R {
@@ -232,6 +245,8 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
         Cmd::HwCheck => guarded(&sh.busy_hw, || hw_check(sh)),
+        Cmd::DriversList => guarded(&sh.busy_drivers, || drivers_list(sh)),
+        Cmd::DriversFetch(ids) => guarded(&sh.busy_drivers, || drivers_fetch(sh, ids)),
         Cmd::LicenceFetch => guarded(&sh.busy_licence, || licence_fetch(sh)),
         Cmd::Disks => {
             let d = sh.platform.disks();
@@ -240,7 +255,8 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
                 s.disks_loaded = true;
             });
         }
-        Cmd::InstallStart { disk, licence_sha256, macos, place } => guarded(&sh.busy_install, || {
+        Cmd::InstallStart { disk, licence_sha256, macos, place, drivers } => guarded(&sh.busy_install, || {
+            *sh.drivers.lock().unwrap() = drivers;
             *sh.licence_sha.lock().unwrap() = licence_sha256;
             *sh.macos_size.lock().unwrap() = macos;
             sh.set(|s| s.install.place = place);
@@ -680,6 +696,105 @@ fn hw_check(sh: &Arc<Shared>) {
     });
 }
 
+/// Where the drivers are fetched to: in RAM, because they are fetched before any drive is touched.
+fn drivers_cache(sh: &Shared) -> std::path::PathBuf {
+    sh.platform.temp_dir().join("drivers")
+}
+
+fn drivers_list(sh: &Arc<Shared>) {
+    sh.log("info", "drivers: the person agreed to a check of this PC's parts");
+    let cmd = sh.platform.core();
+    let args = ["drivers".to_string(), "list".into(), "--cache".into(), drivers_cache(sh).display().to_string()];
+    let mut parts = vec![];
+    let mut complete = false;
+    let mut error = None;
+    let r = core::run(&cmd, &args, None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
+        CoreEvent::Driver(d) => parts.push(d),
+        CoreEvent::DriversEnd => complete = true,
+        CoreEvent::Error { code, text, .. } => {
+            sh.core_log("error", text.clone());
+            error = Some((code, text));
+        }
+        CoreEvent::Log { text, .. } | CoreEvent::Text(text) => sh.core_log("info", text),
+        _ => {}
+    });
+    let list = match (r, error) {
+        (Ok(0), _) if complete => DriverList::Ready(parts),
+        (_, Some((code, text))) if code.starts_with("drivers") => DriverList::Failed(code, text),
+        // a core from before these commands: it fails without ever having heard of drivers
+        (Ok(c), _) if c != 0 && !complete && parts.is_empty() => DriverList::Unsupported,
+        (Ok(c), _) => DriverList::Failed("drivers".into(), format!("the list of drivers stopped early (exit {c})")),
+        (Err(e), _) => DriverList::Failed("drivers".into(), e),
+    };
+    match &list {
+        DriverList::Ready(v) => {
+            let of = |state| v.iter().filter(|d| d.state == state).count();
+            let add: Vec<String> = v.iter().filter(|d| d.state == DriverState::Add).filter_map(|d| d.id.as_ref().map(|id| format!("{id} (tested: {})", match d.tested { Some(Tested::Pc) => "pc", Some(Tested::Vm) => "vm", None => "no" }))).collect();
+            sh.log("info", format!("drivers: listed {} parts, {} included, {} without a driver; can be added: {}", v.len(), of(DriverState::Included), of(DriverState::None), if add.is_empty() { "none".to_string() } else { add.join(", ") }));
+        }
+        DriverList::Failed(code, text) => sh.log("warn", format!("drivers: no list ({code}): {text}")),
+        DriverList::Unsupported => sh.log("info", "drivers: this core has no drivers commands, so there is no drivers step"),
+        _ => {}
+    }
+    sh.set(|s| {
+        s.drivers.seq += 1;
+        s.drivers.list = list;
+    });
+}
+
+fn drivers_fetch(sh: &Arc<Shared>, ids: Vec<String>) {
+    sh.log("info", format!("drivers: fetching {}", ids.join(", ")));
+    let cmd = sh.platform.core();
+    let args = ["drivers".to_string(), "fetch".into(), "--select".into(), ids.join(","), "--cache".into(), drivers_cache(sh).display().to_string()];
+    let mut fetched = vec![];
+    let mut error = None;
+    let r = core::run(&cmd, &args, None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
+        CoreEvent::Progress { done, total, .. } => sh.set(|s| s.drivers.fetch = DriverFetch::Running { done, total }),
+        CoreEvent::DriversFetched { ids } => fetched = ids,
+        CoreEvent::Error { code, text, .. } => {
+            sh.core_log("error", text.clone());
+            error = Some((code, text));
+        }
+        CoreEvent::Log { text, .. } | CoreEvent::Text(text) => sh.core_log("info", text),
+        _ => {}
+    });
+    let all = ids.iter().all(|i| fetched.contains(i));
+    let outcome = match (r, error) {
+        (Ok(0), _) if all => DriverFetch::Idle,
+        (_, Some((code, text))) => DriverFetch::Failed(code, text),
+        (Ok(c), _) => DriverFetch::Failed("drivers".into(), format!("not every driver arrived (exit {c})")),
+        (Err(e), _) => DriverFetch::Failed("drivers".into(), e),
+    };
+    match &outcome {
+        DriverFetch::Failed(code, text) => sh.log("warn", format!("drivers: not fetched ({code}): {text}")),
+        _ => sh.log("info", format!("drivers: fetched {}", fetched.join(", "))),
+    }
+    sh.set(|s| {
+        if outcome == DriverFetch::Idle {
+            for id in fetched {
+                if !s.drivers.fetched.contains(&id) {
+                    s.drivers.fetched.push(id);
+                }
+            }
+        }
+        s.drivers.fetch = outcome;
+    });
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let dst = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &dst)?;
+        } else {
+            std::fs::copy(e.path(), dst)?;
+        }
+    }
+    Ok(())
+}
+
 fn licence_fetch(sh: &Arc<Shared>) {
     sh.set(|s| s.licence = Licence::Loading);
     let cmd = sh.platform.core();
@@ -932,6 +1047,7 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
         i.phase = Phase::Running;
         i.failure = None;
         i.disk = Some(disk.clone());
+        i.drivers = sh.drivers.lock().unwrap().clone();
         i.waiting_for_account = false;
     });
     let run = Run { sh, est: Mutex::new(Estimator::new(cpus)), last_error: Mutex::new(None), started: Mutex::new(vec![None; eta::STAGES.len()]), parts: Mutex::new(Default::default()) };
@@ -1080,7 +1196,14 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         _ => cpus.max(2),
     };
     let cmd = sh.platform.core();
-    let mut build = vec!["build".to_string(), "--cache".into(), cache, "--out".into(), out.display().to_string()];
+    let mut build = vec!["build".to_string(), "--cache".into(), cache.clone(), "--out".into(), out.display().to_string()];
+    // what was fetched into RAM before the drive was touched goes where the build looks for it
+    let drivers: Vec<String> = sh.drivers.lock().unwrap().iter().map(|d| d.id.clone()).collect();
+    if !drivers.is_empty() {
+        copy_tree(&drivers_cache(sh), std::path::Path::new(&cache)).map_err(|e| fail("build", format!("The drivers could not be copied to the drive: {e}."), ""))?;
+        sh.log("info", format!("drivers: macOS is built with {}", drivers.join(", ")));
+        build.extend(["--drivers".to_string(), drivers.join(",")]);
+    }
     if let Some(a) = &cmd.assets {
         build.extend(["--assets".to_string(), a.display().to_string()]);
     }

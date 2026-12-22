@@ -143,7 +143,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.wait("the disks", |s| s.disks_loaded)?;
         let disk = st.app.backend.state(|s| s.disks[0].clone());
         let sha = st.app.agreed_sha256.clone().unwrap();
-        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256: sha, macos: None, place: Place::Whole });
+        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256: sha, macos: None, place: Place::Whole, drivers: vec![] });
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
         if account {
@@ -443,7 +443,7 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         let d = pick(st, "nvme0n1")?;
         let sha = st.app.agreed_sha256.clone().unwrap();
         let r = d.regions().remove(0);
-        st.app.backend.send(Cmd::InstallStart { disk: d, licence_sha256: sha, macos: None, place: Place::Beside(r) });
+        st.app.backend.send(Cmd::InstallStart { disk: d, licence_sha256: sha, macos: None, place: Place::Beside(r), drivers: vec![] });
         st.app.full_name = "Ada Lovelace".into();
         st.app.user = "ada".into();
         st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into() }));
