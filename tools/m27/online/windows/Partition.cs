@@ -73,10 +73,11 @@ namespace Anathema {
 
         public static void CheckImage(Stream src, long size, string uuid, string digest) {
             Check(size > 0 && size % Block == 0 && src.Length == size, "Image does not exactly fit partition");
-            var nx = ReadBlock(src, 0);
-            Check(Encoding.ASCII.GetString(nx, 32, 4) == "NXSB" &&
-                  BitConverter.ToInt32(nx, 36) == Block && BitConverter.ToInt64(nx, 40) == size / Block,
-                  "Invalid APFS container geometry");
+            var nx = Checkpoint(n => ReadRaw(src, n), size, true);
+            int slots = BitConverter.ToInt32(nx, 180);
+            Check(slots >= 2 && slots <= 100, "Expected the system and Preboot APFS volumes");
+            for (int i = 2; i < 100; i++)
+                Check(BitConverter.ToUInt64(nx, 184 + 8 * i) == 0, "Unexpected extra APFS volume");
             var map = ReadBlock(src, BitConverter.ToInt64(nx, 160));
             var leaf = ReadBlock(src, BitConverter.ToInt64(map, 48));
             Check(BitConverter.ToUInt32(leaf, 32) == 7 && BitConverter.ToUInt32(leaf, 36) == 2 &&
@@ -84,7 +85,8 @@ namespace Anathema {
                   "Expected the system and Preboot APFS volumes");
             var volume = Volume(src, nx, leaf, 0);
             var preboot = Volume(src, nx, leaf, 1);
-            Check(!volume.AsSpan(240, 16).SequenceEqual(preboot.AsSpan(240, 16)) &&
+            Check(new Guid(volume.AsSpan(240, 16)) != Guid.Empty && new Guid(preboot.AsSpan(240, 16)) != Guid.Empty &&
+                  !volume.AsSpan(240, 16).SequenceEqual(preboot.AsSpan(240, 16)) &&
                   Convert.ToHexString(volume, 240, 16) == Guid.ParseExact(uuid, "D").ToString("N").ToUpperInvariant(),
                   "APFS volume does not match boot UUID");
             src.Position = 0;

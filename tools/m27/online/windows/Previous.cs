@@ -10,7 +10,7 @@ namespace Anathema {
     public static partial class Partition {
         // Same narrow set of layouts as previous.py. The old system may have been
         // booted, so block zero alone cannot tell us how many volumes are present.
-        static byte[] Checkpoint(Func<long,byte[]> read, long size) {
+        static byte[] Checkpoint(Func<long,byte[]> read, long size, bool fresh = false) {
             var first = Checked(read(0));
             Check(ToUInt16(first, 24) == 1 && Encoding.ASCII.GetString(first, 32, 4) == "NXSB" &&
                   ToInt32(first, 36) == Block && ToInt64(first, 40) == size / Block &&
@@ -20,16 +20,32 @@ namespace Anathema {
             Check(count > 0 && count <= 4096 && start > 0 && start <= size / Block - count,
                   "Unsupported APFS checkpoint area");
             var latest = first;
+            long position = -1;
+            var maps = new ulong[count];
             for (long i = start; i < start + count; i++) {
                 var data = read(i);
-                if (ToUInt16(data, 24) != 1 && Encoding.ASCII.GetString(data, 32, 4) != "NXSB") continue;
-                Check(Checked(data).AsSpan(32,16).SequenceEqual(first.AsSpan(32,16)) &&
+                if (Array.TrueForAll(data, b => b == 0)) continue;
+                Checked(data);
+                if (ToUInt16(data, 24) == 12) {
+                    if ((data[32] & 1) != 0) maps[i - start] = ToUInt64(data, 16); // CHECKPOINT_MAP_LAST
+                    continue;
+                }
+                Check(data.AsSpan(32,16).SequenceEqual(first.AsSpan(32,16)) &&
+                      data.AsSpan(104,16).SequenceEqual(first.AsSpan(104,16)) &&
                       data.AsSpan(72,16).SequenceEqual(first.AsSpan(72,16)) && ToUInt16(data, 24) == 1,
                       "Inconsistent APFS checkpoint");
                 ulong xid = ToUInt64(data, 16), newest = ToUInt64(latest, 16);
                 Check(xid != newest || data.AsSpan().SequenceEqual(latest), "Conflicting APFS checkpoints");
-                if (xid > newest) latest = data;
+                if (xid >= newest) {
+                    latest = data;
+                    position = i - start;
+                }
             }
+            int begin = ToInt32(latest, 136), length = ToInt32(latest, 140);
+            Check(ToUInt64(latest, 16) > 0 && begin >= 0 && begin < count && length >= 2 && length <= count &&
+                  position == (begin + length - 1) % count, "Missing or misplaced APFS checkpoint");
+            Check(!fresh || first.AsSpan().SequenceEqual(latest), "Staged APFS checkpoint has advanced");
+            Check(maps[(position + count - 1) % count] == ToUInt64(latest, 16), "Missing APFS checkpoint map");
             return latest;
         }
 

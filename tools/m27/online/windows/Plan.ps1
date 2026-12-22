@@ -131,6 +131,13 @@ function Get-AnathemaReceipt([string]$Stage, [long]$Bytes) {
     return $receipt
 }
 
+function Test-AnathemaBootArguments([string]$Text, [string]$Uuid) {
+    $tokens = $Text.Trim() -split '\s+'
+    $roots = @($tokens | Where-Object { $_ -like 'rd=*' })
+    $ids = @($tokens | Where-Object { $_ -like 'boot-uuid=*' })
+    return $roots.Count -eq 1 -and $roots[0] -ceq 'rd=uuid' -and $ids.Count -eq 1 -and $ids[0] -eq "boot-uuid=$Uuid"
+}
+
 function Get-AnathemaFiles([string]$Stage, $Receipt) {
     $files = [ordered]@{}
     foreach ($name in 'xargs.txt','xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin','xpatch-amd') {
@@ -150,9 +157,8 @@ function Get-AnathemaFiles([string]$Stage, $Receipt) {
             throw "Boot file changed since staging: $($entry.Key)"
         }
     }
-    $tokens = [IO.File]::ReadAllText($files['anathema\xargs.txt']).Trim() -split '\s+'
-    $ids = @($tokens | Where-Object { $_ -like 'boot-uuid=*' })
-    if ($ids.Count -ne 1 -or $ids[0] -ne "boot-uuid=$($Receipt.volume_uuid)" -or $tokens -cnotcontains 'rd=uuid') {
+    $text = [IO.File]::ReadAllText($files['anathema\xargs.txt'])
+    if (!(Test-AnathemaBootArguments $text $Receipt.volume_uuid)) {
         throw 'EFI boot UUID mismatch.'
     }
     return $files

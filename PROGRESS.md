@@ -42,6 +42,8 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Windows partition review](tools/m27/online/windows/Test-Plan.ps1) matched the Linux checkpoint, volume and root-argument refusals. PowerShell tested each case with a private file and confirmed the original #135 writer’s single-volume image remains eligible only as the old system.
+
 - [Partition review #400](docs/partition-install.md#reinstall) reproduced three missed refusals. The Linux reader now requires a current APFS checkpoint and matching map in the ring, exactly two declared volumes in a new image and one unambiguous root argument. Tests include a newer checkpoint, damaged or missing metadata and ring wraparound.
 - [Full-size test](docs/partition-install.md#reinstall) at `1b86d123` replaced a 75,000,000,512-byte virtual SATA container made by the original #135 Rust writer. Host comparison matched every replacement byte, all 12 archived and ten new files, GPT, ext4 and three other EFI files. Debian Cargo passed 368 tests with 16 ignored and the separate core suite passed 55 with one ignored.
 

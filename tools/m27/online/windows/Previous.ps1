@@ -11,11 +11,7 @@ function Assert-AnathemaBootFile([string]$Path, [long]$MaxSize = [long]::MaxValu
 function Get-PreviousArguments([string]$Path, [string]$Uuid) {
     Assert-AnathemaBootFile $Path 64KB
     $data = [IO.File]::ReadAllBytes($Path)
-    $tokens = [Text.Encoding]::UTF8.GetString($data).Trim() -split '\s+'
-    $roots = @($tokens | Where-Object { $_ -like 'rd=*' })
-    $ids = @($tokens | Where-Object { $_ -like 'boot-uuid=*' })
-    if ($roots.Count -ne 1 -or $roots[0] -cne 'rd=uuid' -or
-        $ids.Count -ne 1 -or $ids[0] -ne "boot-uuid=$Uuid") {
+    if (!(Test-AnathemaBootArguments ([Text.Encoding]::UTF8.GetString($data)) $Uuid)) {
         throw 'Previous boot UUID does not match this installation.'
     }
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data))

@@ -108,6 +108,22 @@ try {
     Expect-Refusal { Get-AnathemaReceipt $Fixture 641MB } 'receipt'
     $uuid = $receipt.volume_uuid
     $hash = $receipt.sha256
+    $prefix = [IO.File]::ReadAllBytes("$Fixture\extra-volume.prefix")
+    $good = [byte[]]::new(4096)
+    $reader = [IO.File]::OpenRead($image)
+    try { $reader.ReadExactly($good, 0, $good.Length) } finally { $reader.Dispose() }
+    $badImage = [IO.File]::Open("$stage\inconsistent.img", [IO.FileMode]::CreateNew)
+    try {
+        $badImage.SetLength($length)
+        $badImage.Write($good,0,4096)
+        Expect-Refusal { [Anathema.Partition]::InspectPrevious($badImage,$length) } 'Missing or misplaced APFS checkpoint'
+        $badImage.Position = 8192
+        $badImage.Write($good,0,4096)
+        Expect-Refusal { [Anathema.Partition]::InspectPrevious($badImage,$length) } 'checkpoint map'
+        $badImage.Position = 0
+        $badImage.Write($prefix,0,$prefix.Length)
+        Expect-Refusal { [Anathema.Partition]::CheckImage($badImage,$length,$uuid,$hash) } 'extra APFS volume'
+    } finally { $badImage.Dispose() }
     foreach ($name in 'apfs.img','single.img') {
         $old = [IO.File]::OpenRead("$Fixture\$name")
         try {
@@ -140,6 +156,9 @@ try {
     $receipt.volume_uuid = [guid]::NewGuid().ToString()
     Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'UUID mismatch'
     $receipt.volume_uuid = $uuid
+    if (Test-AnathemaBootArguments "rd=uuid boot-uuid=$uuid rd=disk0s1" $uuid) {
+        throw 'Conflicting root arguments accepted'
+    }
     $files = Get-AnathemaFiles $stage $receipt
     $plan = @{Esp=$efi; Free=100MB; Previous=$null; PreviousArgs=$null; BootProof=$null}
     $oldIdentity = [IO.File]::ReadAllText("$Fixture\apfs.img.identity")

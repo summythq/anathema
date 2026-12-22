@@ -31,6 +31,13 @@ def make_fixture(media, root, xboot):
     loader.parent.mkdir(parents=True)
     loader.write_bytes(xboot.read_bytes())
     staged.finish(root, SIZE)
+    # Keep both superblocks and the map consistent, but declare a third volume.
+    # Windows tests extend this prefix in a temporary file, never the real fixture.
+    with (root / "apfs.img").open("rb") as src:
+        nx = bytearray(staged.block(src, 0, SIZE))
+        nx[200:208] = (12345).to_bytes(8, "little")
+        nx[:8] = staged.checksum(nx)
+        (root / "extra-volume.prefix").write_bytes(nx + staged.block(src, 1, SIZE) + nx)
     # Windows and Linux must select the same checkpoint and all the same volumes.
     for name in ("apfs.img", "single.img"):
         path = root / name
