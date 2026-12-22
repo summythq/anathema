@@ -72,6 +72,12 @@ pub(crate) fn output(cmd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 /// stuck (seen on a Mac on which another app's unmount hung), and the apps would then look for drives for ever.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
+// The first time, a Mac asks the person whether the app may look at a removable volume, and the tools wait for that.
+#[cfg(target_os = "macos")]
+const NO_ANSWER: &str = "the system does not answer. If your Mac asks whether Anathema may access files on a removable volume, choose Allow and look again. If it doesn't ask, restart the Mac";
+#[cfg(not(target_os = "macos"))]
+const NO_ANSWER: &str = "the system does not answer. Restart the computer, then try again";
+
 fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
     let run = |e: std::io::Error| format!("running {cmd}: {e}");
     let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(run)?;
@@ -91,7 +97,7 @@ fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, S
         }
         if Instant::now() >= end {
             let _ = child.kill();
-            return Err("this computer's disk service does not answer. Restart the computer, then try again".into());
+            return Err(NO_ANSWER.into());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
