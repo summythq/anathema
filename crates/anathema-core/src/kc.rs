@@ -421,7 +421,6 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 mod tests {
     use super::*;
 
-    /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
     #[test]
     fn a_complete_kdk_store_needs_no_server() {
         use anathema_media::blockstore::Store;
@@ -436,6 +435,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard
     #[test]
     fn iohidfamily_is_not_overridden() {
         assert!(!OVERRIDES.contains(&"com.apple.iokit.IOHIDFamily"));
