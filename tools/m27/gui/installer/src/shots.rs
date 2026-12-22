@@ -271,6 +271,106 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.go(Screen::ThisPc);
         Ok(())
     })?;
+    // the drivers step
+    let drivers = |st: &mut Stage, check: bool| -> Result<(), String> {
+        online(st)?;
+        st.wait("the hardware check", |s| s.hw.done)?;
+        st.app.go(Screen::Drivers);
+        if check {
+            st.app.backend.send(Cmd::DriversList);
+            st.wait("the drivers", |s| !matches!(s.drivers.list, DriverList::Loading | DriverList::NotAsked))?;
+        }
+        Ok(())
+    };
+    shot("40-drivers-question", "", &|st| drivers(st, false))?;
+    shot("41-drivers-list", "", &|st| drivers(st, true))?;
+    shot("41b-drivers-list-details", "", &|st| {
+        drivers(st, true)?;
+        st.app.driver_ticks.clear();
+        st.app.open_details.insert("driver-1".into());
+        Ok(())
+    })?;
+    shot("41c-drivers-needed", "drivers=needs", &|st| {
+        drivers(st, true)?;
+        st.app.driver_ticks.insert("net.summyt.anathema.i2chid".into());
+        st.app.backend.send(Cmd::DriversFetch(st.app.driver_ticks.iter().cloned().collect()));
+        st.wait("the drivers to arrive", |s| !s.drivers.fetched.is_empty())
+    })?;
+    shot("42-drivers-nothing-to-add", "drivers=none", &|st| drivers(st, true))?;
+    shot("43-drivers-offline", "drivers=offline", &|st| drivers(st, true))?;
+    shot("44-drivers-signature", "drivers=signature", &|st| drivers(st, true))?;
+    shot("45-drivers-fetching", "", &|st| {
+        drivers(st, true)?;
+        st.app.backend.sh.set(|s| s.drivers.fetch = DriverFetch::Running { done: 300_000, total: 800_000 });
+        Ok(())
+    })?;
+    shot("46-drivers-fetch-failed", "drivers=fetchfail", &|st| {
+        drivers(st, true)?;
+        st.app.backend.send(Cmd::DriversFetch(st.app.driver_ticks.iter().cloned().collect()));
+        st.wait("the failure", |s| matches!(s.drivers.fetch, DriverFetch::Failed(..)))
+    })?;
+    shot("47-drivers-offline-usb-copy", "net=none,media", &|st| {
+        offline(st)?;
+        st.app.go(Screen::Drivers);
+        Ok(())
+    })?;
+    // the drivers fetched, then the questions and the last screen that name them
+    let fetched = |st: &mut Stage| -> Result<Vec<Added>, String> {
+        drivers(st, true)?;
+        let ids = ["net.summyt.anathema.rge", "net.summyt.anathema.igc"].map(String::from);
+        st.app.driver_ticks = ids.iter().cloned().collect();
+        st.app.backend.send(Cmd::DriversFetch(ids.to_vec()));
+        st.wait("the drivers to arrive", |s| s.drivers.fetched.len() == 2)?;
+        Ok(st.app.chosen_drivers())
+    };
+    shot("48-drivers-erase-confirm", "", &|st| {
+        fetched(st)?;
+        agree(st)?;
+        st.app.go(Screen::Disk);
+        st.wait("the disks", |s| s.disks_loaded)?;
+        st.app.disk_choice = Some("nvme0n1".into());
+        let d = st.app.backend.state(|s| s.disks[0].clone());
+        st.app.dialog = Dialog::Erase(Box::new(d));
+        Ok(())
+    })?;
+    shot("48b-drivers-beside-confirm", "room", &|st| {
+        fetched(st)?;
+        agree(st)?;
+        st.app.go(Screen::Disk);
+        st.wait("the disks", |s| s.disks_loaded)?;
+        let d = st.app.backend.state(|s| s.disks[0].clone());
+        st.app.choose_disk(&d);
+        let r = d.regions().remove(0);
+        st.app.dialog = Dialog::Beside(Box::new(d), r);
+        Ok(())
+    })?;
+    shot("49-drivers-done", "speed=400", &|st| {
+        let added = fetched(st)?;
+        agree(st)?;
+        st.app.backend.send(Cmd::Disks);
+        st.wait("the disks", |s| s.disks_loaded)?;
+        let disk = st.app.backend.state(|s| s.disks[0].clone());
+        let sha = st.app.agreed_sha256.clone().unwrap();
+        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256: sha, macos: None, place: Place::Whole, drivers: added });
+        st.app.user = "ada".into();
+        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into() }));
+        st.app.screen = Screen::Install;
+        st.wait("the end", |s| s.install.phase == Phase::Done)
+    })?;
+    shot("49b-drivers-skipped-done", "speed=400,drivers=skipped", &|st| {
+        let added = fetched(st)?;
+        agree(st)?;
+        st.app.backend.send(Cmd::Disks);
+        st.wait("the disks", |s| s.disks_loaded)?;
+        let disk = st.app.backend.state(|s| s.disks[0].clone());
+        let sha = st.app.agreed_sha256.clone().unwrap();
+        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256: sha, macos: None, place: Place::Whole, drivers: added });
+        st.app.user = "ada".into();
+        st.app.backend.send(Cmd::InstallAccount(Account { full_name: "Ada Lovelace".into(), user: "ada".into(), password: "analytical".into(), keyboard: "gb".into() }));
+        st.app.screen = Screen::Install;
+        st.wait("the end", |s| s.install.phase == Phase::Done)
+    })?;
+
     shot("16-licence", "", &|st| {
         online(st)?;
         st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. }))?;

@@ -15,13 +15,15 @@ pub const NEEDS_INTERNET: &str = "Extra drivers need the internet, and this PC i
 pub const ONLY_VM: &str = "Only tested in a virtual machine so far.";
 pub const ON_PC: &str = "Tested on a real PC.";
 pub const NOT_TESTED: &str = "Not tested yet.";
-/// The file that makes the installed system start without the extra drivers.
-const OFF_FILE: &str = "To start without them, put a file called no-extra-drivers in the anathema folder of the boot partition.";
+pub const NEEDED: &str = "Added as well: a ticked driver needs it.";
+/// The ways to start without the extra drivers, for the Done screen: the key first, the file behind Details.
+pub const HOLD_N: &str = "To start without them, hold N while the PC starts.";
+pub const OFF_FILE: &str = "Or put a file called no-extra-drivers in the anathema folder of the boot partition.";
 
 /// Why there is no list, in one sentence.
 pub fn list_failure(code: &str) -> &'static str {
     match code {
-        "drivers-network" => "The list of drivers couldn’t be downloaded, so check the internet connection.",
+        "drivers-network" => "The list of drivers couldn’t be downloaded: check the internet connection.",
         "drivers-signature" => "The list of drivers that arrived couldn’t be verified, so nothing from it is used.",
         _ => "We couldn’t check this PC for drivers this time.",
     }
@@ -30,21 +32,48 @@ pub fn list_failure(code: &str) -> &'static str {
 /// Why the ticked drivers are not here, in one sentence.
 pub fn fetch_failure(code: &str) -> &'static str {
     match code {
-        "drivers-network" => "The drivers couldn’t be downloaded, so check the internet connection.",
+        "drivers-network" => "The drivers couldn’t be downloaded: check the internet connection.",
         "drivers-signature" => "A downloaded driver couldn’t be verified, so it isn’t used.",
         _ => "The drivers couldn’t be downloaded.",
     }
 }
 
-/// "A, B (experimental)"
+/// "A, B (experimental), C (needed by A)"
 pub fn names(added: &[Added]) -> String {
-    added.iter().map(|a| if a.experimental { format!("{} (experimental)", a.name) } else { a.name.clone() }).collect::<Vec<_>>().join(", ")
+    added
+        .iter()
+        .map(|a| {
+            let mut notes: Vec<String> = vec![];
+            if a.experimental {
+                notes.push("experimental".into());
+            }
+            if let Some(by) = &a.needed_by {
+                notes.push(format!("needed by {by}"));
+            }
+            if notes.is_empty() {
+                a.name.clone()
+            } else {
+                format!("{} ({})", a.name, notes.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What the Done screen says about the drivers the installation was built with.
 pub fn done_note(added: &[Added]) -> String {
     let (what, them) = if added.len() == 1 { ("Extra driver added", "it") } else { ("Extra drivers added", "them") };
-    format!("{what}: {}. {}", names(added), OFF_FILE.replace("them", them))
+    format!("{what}: {}. {}", names(added), HOLD_N.replace("them", them))
+}
+
+/// And about the ones the build had to leave out.
+pub fn skipped_note(skipped: &[Added]) -> String {
+    let (what, them) = if skipped.len() == 1 { ("This driver wasn’t added", "it") } else { ("These drivers weren’t added", "them") };
+    format!("{what}: {}. macOS is installed without {them}.", names(skipped))
+}
+
+fn same_ids(a: &[String], b: &[String]) -> bool {
+    a.iter().collect::<std::collections::BTreeSet<_>>() == b.iter().collect::<std::collections::BTreeSet<_>>()
 }
 
 impl App {
@@ -66,20 +95,39 @@ impl App {
         for d in self.addable() {
             let id = d.id.clone().unwrap_or_default();
             if self.driver_ticks.contains(&id) && out.iter().all(|a| a.id != id) {
-                out.push(Added { id, name: d.name.clone(), experimental: d.tested != Some(Tested::Pc) });
+                out.push(Added { id, name: d.name.clone(), experimental: d.tested != Some(Tested::Pc), needed_by: None });
             }
         }
         out
     }
 
-    /// What the installation will be built with: ticked, fetched, and not given up on.
+    /// Whether what is here was fetched for exactly what is ticked now.
+    fn drivers_are_here(&self) -> bool {
+        let ids: Vec<String> = self.ticked_drivers().into_iter().map(|a| a.id).collect();
+        ids.is_empty() || same_ids(&ids, &self.snap.drivers.fetched_for)
+    }
+
+    /// What the installation will be built with: exactly what the fetch for these ticks brought, unless it was given
+    /// up on. That can be more than was ticked, when a driver needs another.
     pub fn chosen_drivers(&self) -> Vec<Added> {
-        if self.drivers_off {
+        let ticked = self.ticked_drivers();
+        if self.drivers_off || ticked.is_empty() || !self.drivers_are_here() {
             return vec![];
         }
-        let mut v = self.ticked_drivers();
-        v.retain(|a| self.snap.drivers.fetched.contains(&a.id));
-        v
+        let by = if ticked.len() == 1 { ticked[0].name.clone() } else { "the others".to_string() };
+        self.snap
+            .drivers
+            .fetched
+            .iter()
+            .map(|id| {
+                ticked.iter().find(|a| &a.id == id).cloned().unwrap_or_else(|| {
+                    // the list names only what matches a part of this PC: a needed driver may not be on it
+                    let listed = self.addable().into_iter().find(|d| d.id.as_ref() == Some(id));
+                    let name = listed.map_or_else(|| "one more part they need".to_string(), |d| d.name.clone());
+                    Added { id: id.clone(), name, experimental: listed.is_some_and(|d| d.tested != Some(Tested::Pc)), needed_by: Some(by.clone()) }
+                })
+            })
+            .collect()
     }
 
     /// Start of each frame: the ticks a new list starts with, and moving on when a wait ends by itself.
@@ -100,7 +148,7 @@ impl App {
                 DriverFetch::Failed(..) => self.drivers_waiting = false,
                 DriverFetch::Idle => {
                     self.drivers_waiting = false;
-                    if self.chosen_drivers().len() == self.ticked_drivers().len() {
+                    if self.drivers_are_here() {
                         self.go(Screen::Licence);
                     }
                 }
@@ -113,7 +161,7 @@ impl App {
         self.drivers_off = false;
         let ids: Vec<String> = ticked.iter().map(|a| a.id.clone()).collect();
         self.backend.log("info", format!("drivers: chosen: {}", if ids.is_empty() { "none".to_string() } else { ids.join(", ") }));
-        if self.chosen_drivers().len() == ticked.len() {
+        if self.drivers_are_here() {
             self.go(Screen::Licence);
         } else {
             self.drivers_waiting = true;
@@ -190,7 +238,7 @@ impl App {
             }
             (DriverList::Loading, _) => w::waiting(ui, "Checking this PC’s parts…", "This takes a few seconds."),
             (DriverList::Failed(code, text), _) => {
-                w::notice(ui, Tone::Warn, "", list_failure(&code), |_| {});
+                w::notice(ui, Tone::Note, "", list_failure(&code), |_| {});
                 w::status(ui, list_failure(&code), ui.min_rect());
                 self.drivers_details(ui, "drivers-list", &format!("Code: {code}\n{text}"));
             }
@@ -201,7 +249,7 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
             (DriverList::Ready(_), DriverFetch::Failed(code, text)) => {
-                w::notice(ui, Tone::Warn, "", fetch_failure(&code), |_| {});
+                w::notice(ui, Tone::Note, "", fetch_failure(&code), |_| {});
                 w::status(ui, fetch_failure(&code), ui.min_rect());
                 w::para(ui, Type::Body, INK2, format!("You ticked: {}. Nothing on this PC has been changed by this.", names(&self.ticked_drivers())));
                 self.drivers_details(ui, "drivers-fetch", &format!("Code: {code}\n{text}"));
@@ -211,7 +259,7 @@ impl App {
         }
     }
 
-    fn drivers_details(&mut self, ui: &mut Ui, key: &str, what: &str) {
+    pub(crate) fn drivers_details(&mut self, ui: &mut Ui, key: &str, what: &str) {
         let mut open = self.open_details.contains(key);
         w::details(ui, "Details", &mut open);
         if open {
@@ -223,7 +271,15 @@ impl App {
     }
 
     fn drivers_list(&mut self, ui: &mut Ui, parts: &[Driver]) {
-        let of = |state: DriverState| -> Vec<(usize, &Driver)> { parts.iter().enumerate().filter(|(_, d)| if d.state == DriverState::Add && d.id.is_none() { state == DriverState::None } else { d.state == state }).collect() };
+        // one row for a driver, however many of this PC's parts it is for
+        let mut rows: Vec<Driver> = vec![];
+        for d in parts {
+            match rows.iter_mut().find(|r| d.state == DriverState::Add && d.id.is_some() && r.id == d.id) {
+                Some(r) => r.device = format!("{}\n{}", r.device, d.device),
+                None => rows.push(d.clone()),
+            }
+        }
+        let of = |state: DriverState| -> Vec<(usize, &Driver)> { rows.iter().enumerate().filter(|(_, d)| if d.state == DriverState::Add && d.id.is_none() { state == DriverState::None } else { d.state == state }).collect() };
         let add = of(DriverState::Add);
         let lead = match add.len() {
             0 => "There are no extra drivers to add for this PC.",
@@ -234,7 +290,7 @@ impl App {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
             if !add.is_empty() {
-                w::text_nowrap(ui, Type::SysHeading, INK, "Drivers you can add");
+                heading(ui, "Drivers you can add");
                 for (k, d) in &add {
                     self.driver_row(ui, *k, d);
                 }
@@ -249,7 +305,7 @@ impl App {
                     continue;
                 }
                 ui.add_space(S8);
-                w::text_nowrap(ui, Type::SysHeading, INK, heading);
+                self::heading(ui, heading);
                 for (k, d) in group {
                     self.driver_row(ui, k, d);
                 }
@@ -294,6 +350,9 @@ impl App {
                                 None => NOT_TESTED,
                             };
                             said(ui, Type::Small, INK, tried);
+                            if self.chosen_drivers().iter().any(|a| a.needed_by.is_some() && Some(&a.id) == d.id.as_ref()) {
+                                said(ui, Type::Small, INK, NEEDED);
+                            }
                         }
                         let size = if add { format!("\nDownload: {}", human_size(d.bytes)) } else { String::new() };
                         self.drivers_details(ui, &format!("driver-{k}"), &format!("{}{size}", d.device));
@@ -306,7 +365,7 @@ impl App {
                 }
                 DriverState::Add if add => {}
                 DriverState::Included => {
-                    w::chip(ui, Support::Supported);
+                    w::chip_as(ui, Support::Partial, "Included");
                 }
                 _ => {
                     w::chip(ui, Support::Unsupported);
@@ -314,6 +373,12 @@ impl App {
             });
         });
     }
+}
+
+/// A group's heading, named for tests and the debug port like the sentences.
+fn heading(ui: &mut Ui, s: &str) {
+    let r = w::text_nowrap(ui, Type::SysHeading, INK, s);
+    w::status(ui, s, r.rect);
 }
 
 /// A sentence that is also readable by tests and the debug port.

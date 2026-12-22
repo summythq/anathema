@@ -1140,8 +1140,12 @@ impl App {
             let us = self.layout_id == "us";
             w::numbered(ui, 3, &format!("Log in as {user}."), if us { "Use the password you chose here." } else { "Use the password you chose here. macOS starts with the US keyboard layout until you change it in System Settings, so some keys may type other characters than they did here." });
         });
+        if !i.drivers_skipped.is_empty() {
+            crate::drivers::said(ui, Type::Small, INK, &crate::drivers::skipped_note(&i.drivers_skipped));
+        }
         if !i.drivers.is_empty() {
             crate::drivers::said(ui, Type::Small, INK, &crate::drivers::done_note(&i.drivers));
+            self.drivers_details(ui, "drivers-done", crate::drivers::OFF_FILE);
         }
         if matches!(i.place, Place::Beside(_)) {
             w::para(ui, Type::Small, INK2, &after_beside_text(i.boot_entry.as_ref()));

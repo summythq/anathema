@@ -11,7 +11,8 @@
 //!   FAKE_CORE_PC=newcpu  the sample PC with an Intel processor the macOS kernel does not know
 //!   FAKE_CORE_LEAK=1     print the account password in the log, as a misbehaving core might
 //!   FAKE_CORE_DRIVERS=…  what `drivers` does: several parts (default), none, offline, signature, old (a core
-//!                        without the command), fetchfail, fetchonce (the first fetch fails)
+//!                        without the command), fetchfail, fetchonce (the first fetch fails), needs (a driver that
+//!                        needs another), skipped (the build leaves the drivers out)
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -187,8 +188,11 @@ fn drivers(args: &[String]) {
     let _ = std::fs::create_dir_all(cache.join("drivers"));
     match args.get(1).map(String::as_str) {
         Some("list") => {
-            let parts: &[Part] = if mode == "none" { &DRIVERS[2..] } else { &DRIVERS };
-            for (id, name, device, state, tested, bytes, description) in parts {
+            let mut parts: Vec<Part> = if mode == "none" { DRIVERS[2..].to_vec() } else { DRIVERS.to_vec() };
+            if mode == "needs" {
+                parts.insert(2, (Some("net.summyt.anathema.i2chid"), "I2C touchpad", "Built-in device [PNP0C50]", "add", Some("vm"), 90_000, "Touchpads connected over I2C (HID over I2C)."));
+            }
+            for (id, name, device, state, tested, bytes, description) in &parts {
                 emit(&serde_json::json!({"event": "driver", "id": id, "name": name, "device": device, "state": state, "tested": tested, "bytes": bytes, "description": description}).to_string());
             }
             emit(&serde_json::json!({"event": "drivers", "count": parts.len()}).to_string());
@@ -202,6 +206,10 @@ fn drivers(args: &[String]) {
             if fails {
                 let _ = std::fs::write(once, b"");
                 fail("drivers-network", "a driver could not be downloaded: connection reset", "");
+            }
+            let mut ids = ids;
+            if ids.contains(&"net.summyt.anathema.i2chid") {
+                ids.push("net.summyt.anathema.amdgpio");
             }
             for id in &ids {
                 let _ = std::fs::write(cache.join("drivers").join(id), b"fake driver");
@@ -266,6 +274,9 @@ fn main() {
                     }
                 }
                 emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("fake core: building with the drivers {ids}")}).to_string());
+                if std::env::var("FAKE_CORE_DRIVERS").as_deref() == Ok("skipped") {
+                    emit(&serde_json::json!({"event": "drivers-skipped", "ids": ids.split(',').collect::<Vec<_>>(), "reason": "a symbol is missing"}).to_string());
+                }
             }
             if std::env::var_os("FAKE_CORE_LEAK").is_some() {
                 // a core that misbehaves: the installer must still keep the password out of everything it shows

@@ -293,6 +293,11 @@ impl App {
         }
     }
 
+    /// Whether this "Details" is open (tests).
+    pub fn open_details_has(&self, key: &str) -> bool {
+        self.open_details.contains(key)
+    }
+
     pub fn go(&mut self, s: Screen) {
         if s == self.screen {
             return;

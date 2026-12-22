@@ -278,7 +278,9 @@ pub struct Drivers {
     /// counts the lists that arrived, so the ticks are set once for each
     pub seq: u32,
     pub fetch: DriverFetch,
-    /// ids whose files are here (`drivers-fetched`): the only ones a build may be given
+    /// the ids that were asked for in the last fetch that succeeded
+    pub fetched_for: Vec<String>,
+    /// what that fetch brought (`drivers-fetched`): those ids and any they need. A build is given exactly these
     pub fetched: Vec<String>,
 }
 
@@ -289,6 +291,8 @@ pub struct Added {
     pub name: String,
     /// not tried on a real PC
     pub experimental: bool,
+    /// not ticked: it came along because a ticked one needs it
+    pub needed_by: Option<String>,
 }
 
 // ---- licence ---------------------------------------------------------------------------------------------
@@ -793,11 +797,13 @@ pub struct Install {
     pub boot_entry: Option<BootEntry>,
     /// the extra drivers it is built with
     pub drivers: Vec<Added>,
+    /// the ones the build left out after all (`drivers-skipped`)
+    pub drivers_skipped: Vec<Added>,
 }
 
 impl Default for Install {
     fn default() -> Self {
-        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None, drivers: vec![] }
+        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None, drivers: vec![], drivers_skipped: vec![] }
     }
 }
 

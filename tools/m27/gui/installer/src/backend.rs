@@ -771,11 +771,8 @@ fn drivers_fetch(sh: &Arc<Shared>, ids: Vec<String>) {
     }
     sh.set(|s| {
         if outcome == DriverFetch::Idle {
-            for id in fetched {
-                if !s.drivers.fetched.contains(&id) {
-                    s.drivers.fetched.push(id);
-                }
-            }
+            s.drivers.fetched_for = ids;
+            s.drivers.fetched = fetched;
         }
         s.drivers.fetch = outcome;
     });
@@ -983,6 +980,14 @@ impl Run<'_> {
                 self.sh.core_log("error", format!("{text} ({hint})"));
                 *self.last_error.lock().unwrap() = Some((code, text, hint));
             }
+            CoreEvent::DriversSkipped { ids, reason } => {
+                self.sh.log("warn", format!("drivers: not added: {}: {reason}", ids.join(", ")));
+                self.sh.set(|s| {
+                    let (skipped, kept): (Vec<Added>, Vec<Added>) = std::mem::take(&mut s.install.drivers).into_iter().partition(|d| ids.contains(&d.id));
+                    s.install.drivers = kept;
+                    s.install.drivers_skipped.extend(skipped);
+                });
+            }
             CoreEvent::Translator { backend, glue } => {
                 self.sh.core_log("info", format!("translator: {backend} backend, glue by {glue}"));
                 self.sh.set(|s| {
@@ -1048,6 +1053,7 @@ fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
         i.failure = None;
         i.disk = Some(disk.clone());
         i.drivers = sh.drivers.lock().unwrap().clone();
+        i.drivers_skipped.clear();
         i.waiting_for_account = false;
     });
     let run = Run { sh, est: Mutex::new(Estimator::new(cpus)), last_error: Mutex::new(None), started: Mutex::new(vec![None; eta::STAGES.len()]), parts: Mutex::new(Default::default()) };
