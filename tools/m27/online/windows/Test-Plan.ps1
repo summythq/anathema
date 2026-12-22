@@ -158,6 +158,14 @@ try {
     Expect-Refusal { Assert-EspSpace $small $files } 'EFI needs'
     $temp = [IO.Path]::Combine($efi, 'ana-staging')
     Copy-AnathemaBootFiles $files $temp $receipt.boot
+    Assert-AnathemaBootCopy $temp $receipt.boot
+    [IO.File]::WriteAllText("$temp\anathema\xargs-try.txt",'override')
+    Expect-Refusal { Assert-AnathemaBootCopy $temp $receipt.boot } 'Unexpected temporary'
+    [IO.File]::Delete("$temp\anathema\xargs-try.txt")
+    [IO.File]::WriteAllText("$temp\anathema\xkernel",'changed')
+    Expect-Refusal { Assert-AnathemaBootCopy $temp $receipt.boot } 'Temporary boot file changed'
+    [IO.File]::Copy($files['anathema\xkernel'],"$temp\anathema\xkernel",$true)
+    Assert-AnathemaBootCopy $temp $receipt.boot
     $conflict = [IO.Directory]::CreateDirectory("$efi\EFI\Anathema")
     Expect-Refusal { Publish-AnathemaBootFiles $temp $plan } 'Existing'
     if ([IO.Directory]::Exists("$efi\anathema") -or !(Test-Path -LiteralPath "$temp\EFI\Anathema\BOOTX64.EFI")) {

@@ -1,15 +1,15 @@
 # A matching APFS partition and matching boot arguments are both required. A
 # separate USB can supply evidence but is never a destination for these moves.
-function Assert-PreviousFile([string]$Path, [long]$MaxSize = [long]::MaxValue) {
+function Assert-AnathemaBootFile([string]$Path, [long]$MaxSize = [long]::MaxValue) {
     $file = [IO.FileInfo]::new($Path)
     if (!$file.Exists -or $file.Length -le 0 -or $file.Length -gt $MaxSize -or
         ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "Missing, unexpected or redirected previous boot file $($file.Name)"
+        throw "Missing, unexpected or redirected boot file $($file.Name)"
     }
 }
 
 function Get-PreviousArguments([string]$Path, [string]$Uuid) {
-    Assert-PreviousFile $Path 64KB
+    Assert-AnathemaBootFile $Path 64KB
     $data = [IO.File]::ReadAllBytes($Path)
     $tokens = [Text.Encoding]::UTF8.GetString($data).Trim() -split '\s+'
     $roots = @($tokens | Where-Object { $_ -like 'rd=*' })
@@ -41,7 +41,7 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
     }
     if ([IO.Directory]::GetFileSystemEntries($efi).Length -ne 1) { throw 'Unexpected previous EFI loader directory' }
     $loader = [IO.Path]::Combine($efi, 'BOOTX64.EFI')
-    Assert-PreviousFile $loader 16MB
+    Assert-AnathemaBootFile $loader 16MB
     $data = [IO.File]::ReadAllBytes($loader)
     if ($data[0] -ne 77 -or $data[1] -ne 90 -or ![Text.Encoding]::ASCII.GetString($data).Contains('anathema-xboot')) {
         throw 'Unrecognized previous EFI loader.'
@@ -62,14 +62,14 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
                 if ($dump.Name -notmatch '^(?:(?:dsdt|ssdt-[0-9]+-[a-z0-9_-]{0,8})\.aml|variables\.txt)$') {
                     throw 'Unexpected file in previous firmware directory'
                 }
-                Assert-PreviousFile $dump.FullName
+                Assert-AnathemaBootFile $dump.FullName
                 $hashes["firmware-acpi/$($dump.Name.ToLowerInvariant())"] = Get-BootFileHash $dump.FullName
             }
             continue
         }
         if ($name -notin $known) { throw "Unexpected previous boot file $name" }
         if ($name -eq 'xargs.txt') { continue }
-        Assert-PreviousFile $path
+        Assert-AnathemaBootFile $path
         $hashes[$name] = Get-BootFileHash $path
     }
     if (!$hashes.ContainsKey('xkernel') -or !$hashes.ContainsKey('xkc.bin')) {

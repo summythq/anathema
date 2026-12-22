@@ -42,6 +42,9 @@ Newest first. One line per milestone, finding or fix, with the date. Link commit
 
 ### 2026-12-21
 
+- [Partition installer #400](docs/partition-install.md#reinstall) now checks the temporary EFI file set and hashes after APFS readback. Debian and PowerShell tests refused a late boot override and changed kernel before publication. [Windows CI](https://github.com/summythq/anathema/actions/runs/50930231817) also verified stale boot evidence is refused while the APFS partition is locked.
+- [Original #135](https://github.com/summythq/anathema/pull/135) compatibility check used its Rust APFS writer at `8c5c9ad8` with a synthetic directory tree. Windows and Linux recognized the same old single M27 checkpoint and boot arguments and both refused that image as a new installation because it lacks Preboot.
+
 - [Second virtual SATA reinstall #400](docs/partition-install.md#reinstall) used the booted copy with its existing ESP. The planner refused unrelated files and conflicting external arguments. A second replacement changed the APFS UUID, archived all 12 boot files including xboot logs, and published ten new files. Host comparisons matched all 75,000,000,512 bytes, GPT, ext4 and three pre-existing EFI files.
 
 - [Windows partition CI](https://github.com/summythq/anathema/actions/runs/50875699188) at `fde5ff52` reattached a private VHDX with APFS and a hidden FAT32 ESP. Windows resolved the synthetic Microsoft boot file to its volume GUID without a drive letter, refused a wrong extent, and verified the archived files, new EFI files and NTFS neighbor after reinstall. No real Windows ESP used.

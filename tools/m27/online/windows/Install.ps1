@@ -75,7 +75,10 @@ try {
         $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
         if ($Reinstall) {
             [Anathema.Partition]::Reinstall($plan.Disk, $plan.Number, $plan.PartitionId, $plan.Offset,
-                $plan.Bytes, $plan.Previous, $src, $uuid, $hash, [Action]{ Assert-AnathemaBootProof $plan })
+                $plan.Bytes, $plan.Previous, $src, $uuid, $hash, [Action]{
+                    Assert-AnathemaBootCopy $temp $receipt.boot
+                    Assert-AnathemaBootProof $plan
+                })
         } else {
             [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
             $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
@@ -90,6 +93,7 @@ try {
             $after.Size -ne $plan.Bytes -or $after.Offset -ne $plan.Offset -or $after.IsBoot -or $after.IsSystem) {
             throw 'APFS partition identity verification failed.'
         }
+        Assert-AnathemaBootCopy $temp $receipt.boot
         Publish-AnathemaBootFiles $temp $plan
     } catch {
         Write-Warning 'The partition or EFI files may be incomplete. Do not format the partition or retry automatically.'

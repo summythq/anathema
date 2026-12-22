@@ -244,6 +244,18 @@ def copy_boot_files(files, hashes, tmp):
         require(staged.sha256(dst) == hashes[name], f"Boot file verification failed for {name}")
 
 
+def verify_boot_copy(tmp, hashes):
+    # Publication moves entire directories. A new xargs-try.txt, for example,
+    # would take precedence over the verified xargs.txt on the next boot.
+    actual = {}
+    for name in ("anathema", "EFI/Anathema"):
+        for path in (tmp / name).iterdir():
+            key = f"{name}/{path.name}"
+            require(key in hashes, "Unexpected file in the temporary boot directories")
+            actual[key] = staged.sha256(staged.regular(path))
+    require(actual == hashes, "Temporary boot files changed during the partition write")
+
+
 def move_directory(src, fd, name):
     # rename() can silently replace an empty directory created while the image was being written.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -320,6 +332,7 @@ def install(selected, src, receipt, files):
                 try:
                     write_verified(src, dst, selected.size, receipt["sha256"])
                     check_open_target(dst, selected)
+                    verify_boot_copy(tmp, receipt["boot"])
                     check_esp(esp, {}, prior)
                     publish(tmp, fd, archive=prior is not None and prior.external is None)
                 except (Exception, KeyboardInterrupt):

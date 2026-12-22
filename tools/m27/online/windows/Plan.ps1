@@ -192,4 +192,20 @@ function Copy-AnathemaBootFiles($Files, [string]$Root, $Hashes) {
     }
 }
 
+function Assert-AnathemaBootCopy([string]$Root, $Hashes) {
+    # xboot can prefer an added xargs-try.txt over the verified arguments.
+    # Recheck the entire set that will be moved, including unexpected files.
+    $count = 0
+    foreach ($dir in 'anathema','EFI\Anathema') {
+        foreach ($path in [IO.Directory]::GetFileSystemEntries([IO.Path]::Combine($Root,$dir))) {
+            $name = [IO.Path]::Combine($dir, [IO.Path]::GetFileName($path)).Replace('\','/')
+            if (!$Hashes.Contains($name)) { throw "Unexpected temporary boot file $name" }
+            Assert-AnathemaBootFile $path
+            if ((Get-BootFileHash $path) -ne $Hashes[$name]) { throw "Temporary boot file changed $name" }
+            $count++
+        }
+    }
+    if ($count -ne $Hashes.Count) { throw 'Missing temporary boot files.' }
+}
+
 . "$PSScriptRoot\Previous.ps1"

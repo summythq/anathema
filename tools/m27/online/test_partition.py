@@ -309,6 +309,32 @@ class WriteTests(unittest.TestCase):
         self.assertEqual((self.esp / staged.LOADER).read_bytes(), b"MZ...anathema-xboot")
         self.assert_preserved()
 
+    def test_reinstall_keeps_previous_efi_if_temporary_copy_changes(self):
+        args = self.prepare_reinstall()
+        original = args.read_bytes()
+
+        def alter_copy(*_):
+            tmp, = self.esp.glob("ana-*")
+            (tmp / "anathema/xkernel").write_bytes(b"changed")
+
+        self.flush.side_effect = alter_copy
+        with self.assertRaisesRegex(RuntimeError, "Temporary boot files changed"):
+            self.run_install()
+        self.assertEqual(args.read_bytes(), original)
+        self.assertFalse(list(self.esp.glob("anathema-previous-*")))
+        self.assert_preserved()
+
+    def test_unexpected_boot_override_is_never_published(self):
+        def add_override(*_):
+            tmp, = self.esp.glob("ana-*")
+            (tmp / "anathema/xargs-try.txt").write_text("override")
+
+        self.flush.side_effect = add_override
+        with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
+            self.run_install()
+        self.assertFalse((self.esp / staged.LOADER).exists())
+        self.assert_preserved()
+
     def test_unsupported_efi_publish_fails_before_writing(self):
         with patch.object(p, "move_directory", side_effect=OSError("no atomic rename")):
             with self.assertRaisesRegex(OSError, "no atomic rename"):

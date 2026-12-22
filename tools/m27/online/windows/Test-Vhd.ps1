@@ -133,7 +133,10 @@ try {
     $temp = [IO.Path]::Combine($efi,'ana-reinstall')
     Copy-AnathemaBootFiles $newFiles $temp $newReceipt.boot
     $src = [IO.File]::OpenRead("$next\apfs.img")
-    $verifyBoot = [Action]{ Assert-AnathemaBootProof $plan }
+    $verifyBoot = [Action]{
+        Assert-AnathemaBootCopy $temp $newReceipt.boot
+        Assert-AnathemaBootProof $plan
+    }
     try {
         $proofBefore = $plan.BootProof
         $plan.BootProof = 'stale'
@@ -160,6 +163,7 @@ try {
     } finally { $src.Dispose() }
     $newId = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
     if ($newId -cne [IO.File]::ReadAllText("$next\apfs.img.identity")) { throw 'Reinstall UUID mismatch' }
+    Assert-AnathemaBootCopy $temp $newReceipt.boot
     Publish-AnathemaBootFiles $temp $plan
     $archived = [IO.Directory]::GetDirectories($efi, 'anathema-previous-*')
     if ($archived.Length -ne 1 -or (Get-AnathemaBootProof $archived[0] $found $null) -cne $plan.BootProof -or
