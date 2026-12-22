@@ -1,0 +1,18 @@
+[
+  {"kext": "AnathemaRGE", "title": "Realtek 2.5 Gigabit Ethernet", "description": "Wired network on Realtek RTL8125 and RTL8126 chips.", "tested": "vm",
+   "conflicts": ["com.apple.driver.AppleEthernetRL"]},
+  {"kext": "AnathemaALC", "title": "Killer and Atheros Ethernet", "description": "Wired network on Atheros AR816x, AR817x and Killer E2x00 chips.", "tested": "vm"},
+  {"kext": "AnathemaBGE", "title": "Broadcom Gigabit Ethernet", "description": "Wired network on Broadcom NetXtreme (BCM57xx) chips.", "tested": "vm"},
+  {"kext": "AnathemaIX", "title": "Intel 10 Gigabit Ethernet", "description": "Wired network on Intel 82599, X540 and X550 cards.", "tested": "vm"},
+  {"kext": "AnathemaAQ", "title": "Aquantia 2.5 to 10 Gigabit Ethernet", "description": "Wired network on Aquantia and Marvell AQtion cards.", "tested": "vm"},
+  {"kext": "AnathemaMSK", "title": "Marvell Yukon Ethernet", "description": "Wired network on Marvell Yukon 2 and matching SysKonnect and D-Link chips.", "tested": "vm"},
+  {"kext": "AnathemaAXEN", "title": "ASIX USB Ethernet adapter", "description": "USB network adapters with an AX88178A or AX88179 chip.", "tested": "vm"},
+  {"kext": "AnathemaPS2", "title": "Laptop keyboard and PS/2 touchpad", "description": "Built-in PS/2 keyboards and touchpads. On a real laptop only the keyboard has been tried.", "tested": "pc",
+   "match": {"acpi": ["PNP0300", "PNP0301", "PNP0302", "PNP0303", "PNP0304", "PNP0309", "PNP030B", "PNP0F03", "PNP0F0B", "PNP0F0E", "PNP0F12", "PNP0F13"]}, "boot_args": ["anacpi_events=1"]},
+  {"kext": "AnathemaI2CHID", "title": "I2C touchpad", "description": "Touchpads connected over I2C (HID over I2C).", "tested": "vm",
+   "match": {"acpi": ["PNP0C50"]}, "needs": ["net.summyt.anathema.amdgpio"], "boot_args": ["anacpi_events=1"]},
+  {"kext": "AnathemaPlatform", "title": "Laptop battery, lid and brightness", "description": "Battery level, charger, lid and screen brightness on laptops.", "tested": "vm",
+   "match": {"acpi": ["PNP0C0A", "PNP0C0D"]}, "boot_args": ["anacpi_events=1"]},
+  {"kext": "AnathemaAMDGPIO", "title": "AMD laptop touchpad interrupts", "description": "Lets an I2C touchpad on an AMD laptop signal instead of being polled.", "tested": "vm",
+   "match": {"acpi": ["AMDI0030", "AMD0030"]}}
+]

@@ -364,3 +364,32 @@ fn macos_build_is_shape_checked_and_only_for_system_updates() {
         rejects(v);
     }
 }
+
+#[test]
+fn the_installer_keys_are_optional_and_belong_to_drivers() {
+    // an older drivers manifest has none of them
+    let old = accepts(&drivers());
+    assert_eq!(old.files[0].driver, DriverInfo::default());
+    let mut v = drivers();
+    let f = &mut v["files"][0];
+    f["title"] = json!("Realtek 2.5 Gigabit Ethernet");
+    f["tested"] = json!("vm");
+    f["boot_args"] = json!(["anything=1"]); // the installer's engine holds the allowlist, not this reader
+    f["a_later_key"] = json!(true);
+    assert_eq!(accepts(&v).files[0].driver.title.as_deref(), Some("Realtek 2.5 Gigabit Ethernet"));
+    for (key, bad) in [
+        ("id", json!("has space")),
+        ("title", json!("x".repeat(81))),
+        ("description", json!("")),
+        ("pci_class", json!(["0200", "02"])),
+        ("needs", json!(["../x"])),
+        ("conflicts", json!("com.apple.x")),
+    ] {
+        let mut v = drivers();
+        v["files"][0][key] = bad.clone();
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err(), "{key} {bad}");
+    }
+    let mut v = good();
+    v["files"][0]["title"] = json!("no");
+    assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+}
