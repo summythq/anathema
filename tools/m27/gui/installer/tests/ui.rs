@@ -987,7 +987,7 @@ fn an_unexplained_failure_without_a_network_asks_for_one() {
 
 // ---- the drivers step ----------------------------------------------------------------------------------------------
 
-use anathema_installer::drivers::{done_note, skipped_note, FALLBACK_NOTE, HOLD_N, NEEDED, NEEDS_INTERNET, OFF_FILE, ONLY_VM, ON_PC, QUESTION};
+use anathema_installer::drivers::{done_note, list_failure, skipped_note, FALLBACK_NOTE, HOLD_N, NEEDED, NEEDS_INTERNET, OFF_FILE, ONLY_VM, ON_PC, QUESTION};
 
 const RGE: &str = "net.summyt.anathema.rge";
 const IGC: &str = "net.summyt.anathema.igc";
@@ -1216,6 +1216,19 @@ fn an_old_core_means_there_is_no_drivers_step() {
     assert!(!log_text(&st).contains("--drivers"));
 }
 
+/// A core that has the commands and dies in one is not an old core: the step stays and says so.
+#[test]
+fn a_core_that_crashes_listing_drivers_does_not_look_like_an_old_one() {
+    let mut st = to_drivers("speed=900,drivers=crash");
+    check_my_pc(&mut st);
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(st.app.has_drivers_step());
+    assert!(shown(&st, list_failure("drivers")) && shown(&st, "Try again") && shown(&st, "Skip"));
+    assert!(st.click("Skip"));
+    st.settle();
+    assert_eq!(st.app.screen, Screen::Licence);
+}
+
 #[test]
 fn a_failed_fetch_can_be_tried_again() {
     let mut st = to_drivers("speed=900,drivers=fetchonce");
@@ -1294,7 +1307,9 @@ fn a_driver_that_needs_another_brings_it_along() {
     on_to_disks(&mut st);
     install_to_the_end(&mut st);
     assert!(log_text(&st).contains("--drivers net.summyt.anathema.i2chid,net.summyt.anathema.amdgpio"), "{}", log_text(&st));
-    assert!(st.app.backend.state(|s| done_note(&s.install.drivers)).contains("needed by I2C touchpad"));
+    // it is on no row of the list: its name came with the fetch
+    let note = st.app.backend.state(|s| done_note(&s.install.drivers));
+    assert!(note.contains("AMD laptop touchpad interrupts (experimental, needed by I2C touchpad)"), "{note}");
 }
 
 /// The build can leave drivers out and go on: the Done screen says so, and the log has why.

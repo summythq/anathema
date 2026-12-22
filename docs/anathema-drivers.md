@@ -76,7 +76,8 @@ reads a saved tree with `sys/`, `proc/cpuinfo` and optionally `usr/share/hwdata/
 `fetch` downloads the chosen drivers and everything they need. It checks the signature, sizes and hashes, what the tars
 hold, the needs, conflicts and boot arguments, and that the kexts are x86_64 and were not checked against another macOS
 build. All of that fails here, before the installer touches a drive. It ends with
-`{"event":"drivers-fetched","ids":[…]}`. Without `--catalog` it uses the one `list` used.
+`{"event":"drivers-fetched","ids":[…],"drivers":[{"id":…,"name":…,"tested":"pc"|"vm"}]}`, both lists with the added
+needs in them, so a screen can name a driver that no part of the PC led to. Without `--catalog` it uses the one `list` used.
 
 `build --drivers` takes kexts only from that cache and checks them all again. By then the drive has been erased, so a
 driver never stops the install. A driver with a missing symbol or library is left out with whatever needs it, or all of

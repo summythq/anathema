@@ -11,7 +11,7 @@
 //!   FAKE_CORE_PC=newcpu  the sample PC with an Intel processor the macOS kernel does not know
 //!   FAKE_CORE_LEAK=1     print the account password in the log, as a misbehaving core might
 //!   FAKE_CORE_DRIVERS=…  what `drivers` does: several parts (default), none, offline, signature, old (a core
-//!                        without the command), fetchfail, fetchonce (the first fetch fails), needs (a driver that
+//!                        without the command), fetchfail, fetchonce (the first fetch fails), crash (`drivers` dies), needs (a driver that
 //!                        needs another), skipped (the build leaves the drivers out)
 
 use std::io::{Read, Write};
@@ -174,7 +174,12 @@ const DRIVERS: [Part; 5] = [
 fn drivers(args: &[String]) {
     let mode = std::env::var("FAKE_CORE_DRIVERS").unwrap_or_default();
     if mode == "old" {
-        fail("usage", "the core has no command drivers", "check, fetch and build are replayed");
+        // word for word the start of what a core from before `drivers` answers
+        fail("failed", "unexpected argument list\nusage: anathema-core <command>\n  check\n  build --cache DIR --out DIR", "");
+    }
+    if mode == "crash" {
+        eprintln!("thread 'main' panicked: fake core");
+        std::process::exit(101);
     }
     let Some(cache) = opt(args, "--cache").map(std::path::PathBuf::from) else { fail("drivers", "drivers needs --cache DIR", "") };
     let offline = mode == "offline" || std::env::var_os("FAKE_CORE_OFFLINE").is_some();
@@ -214,7 +219,18 @@ fn drivers(args: &[String]) {
             for id in &ids {
                 let _ = std::fs::write(cache.join("drivers").join(id), b"fake driver");
             }
-            emit(&serde_json::json!({"event": "drivers-fetched", "ids": ids}).to_string());
+            let drivers: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    let (name, tested) = match DRIVERS.iter().find(|d| d.0 == Some(*id)) {
+                        Some(d) => (d.1, d.4.unwrap_or("vm")),
+                        None if *id == "net.summyt.anathema.i2chid" => ("I2C touchpad", "vm"),
+                        None => ("AMD laptop touchpad interrupts", "vm"),
+                    };
+                    serde_json::json!({"id": id, "name": name, "tested": tested})
+                })
+                .collect();
+            emit(&serde_json::json!({"event": "drivers-fetched", "ids": ids, "drivers": drivers}).to_string());
         }
         _ => fail("drivers", "usage: drivers list|fetch", ""),
     }

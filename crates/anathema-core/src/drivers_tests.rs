@@ -202,6 +202,18 @@ fn a_tar_that_does_not_match_the_list_is_not_fetched() {
 }
 
 #[test]
+fn the_fetched_event_names_what_came_along() {
+    let t = Tmp::new("fetched-event");
+    let from = release(&t, "1.0.0", &[("Pad", json!({"needs": ["net.summyt.anathema.gpio"], "title": "Touchpad", "tested": "pc"})), ("Gpio", json!({}))]);
+    let c = load(&Source::Folder(from), None, &key().verifying_key()).unwrap();
+    let wanted = closure(&drivers_of(&c.manifest), &["net.summyt.anathema.pad".into()]).unwrap();
+    let e = fetched_event(&wanted);
+    assert_eq!(e["ids"], json!(["net.summyt.anathema.pad", "net.summyt.anathema.gpio"]));
+    assert_eq!(e["drivers"], json!([{"id": "net.summyt.anathema.pad", "name": "Touchpad", "tested": "pc"},
+        {"id": "net.summyt.anathema.gpio", "name": "Gpio", "tested": "vm"}]));
+}
+
+#[test]
 fn needs_come_along_and_unknown_ids_are_refused() {
     let t = Tmp::new("needs");
     let drivers = [("Net", json!({})), ("Pad", json!({"needs": ["net.summyt.anathema.gpio"]})), ("Gpio", json!({}))];

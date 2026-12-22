@@ -285,6 +285,16 @@ pub struct Drivers {
     pub fetched_for: Vec<String>,
     /// what that fetch brought (`drivers-fetched`): those ids and any they need. A build is given exactly these
     pub fetched: Vec<String>,
+    /// their names and how they were tried, from the same event: a needed one may be on no row of the list
+    pub brought: Vec<Fetched>,
+}
+
+/// One driver a fetch brought.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Fetched {
+    pub id: String,
+    pub name: String,
+    pub tested: Option<Tested>,
 }
 
 /// A driver the installation is built with.

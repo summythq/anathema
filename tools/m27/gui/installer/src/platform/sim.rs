@@ -120,7 +120,7 @@ impl Scenario {
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
-                "drivers" if ["", "none", "offline", "signature", "old", "fetchfail", "fetchonce", "needs", "skipped"].contains(&v) => sc.drivers = v.to_string(),
+                "drivers" if ["", "none", "offline", "signature", "old", "fetchfail", "fetchonce", "needs", "skipped", "crash"].contains(&v) => sc.drivers = v.to_string(),
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }

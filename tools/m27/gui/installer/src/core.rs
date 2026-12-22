@@ -1,7 +1,7 @@
 //! Runs `anathema-core` and reads its event stream (docs/installer-spec.md): JSON lines on stdout, one object per
 //! event. Anything else it prints (its helpers write plain text) is passed on as log text.
 
-use crate::model::{Driver, DriverState, Tested};
+use crate::model::{Driver, DriverState, Fetched, Tested};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ pub enum CoreEvent {
     Driver(Driver),
     /// the list is complete
     DriversEnd,
-    DriversFetched { ids: Vec<String> },
+    DriversFetched { ids: Vec<String>, drivers: Vec<Fetched> },
     /// `build` goes on without these
     DriversSkipped { ids: Vec<String>, reason: String },
     /// which backend the build translates with
@@ -44,6 +44,19 @@ pub enum CoreEvent {
     Other(Value),
     /// a line that was not JSON
     Text(String),
+}
+
+fn tested(word: &str) -> Option<Tested> {
+    match word {
+        "pc" => Some(Tested::Pc),
+        "vm" => Some(Tested::Vm),
+        _ => None,
+    }
+}
+
+fn fetched(v: &Value) -> Fetched {
+    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+    Fetched { id: s("id").into(), name: s("name").into(), tested: tested(s("tested")) }
 }
 
 pub fn parse(line: &str) -> CoreEvent {
@@ -70,16 +83,12 @@ pub fn parse(line: &str) -> CoreEvent {
                 "included" => DriverState::Included,
                 _ => DriverState::None,
             },
-            tested: match s("tested").as_str() {
-                "pc" => Some(Tested::Pc),
-                "vm" => Some(Tested::Vm),
-                _ => None,
-            },
+            tested: tested(&s("tested")),
             bytes: n("bytes"),
             description: s("description"),
         }),
         Some("drivers") => CoreEvent::DriversEnd,
-        Some("drivers-fetched") => CoreEvent::DriversFetched { ids: strings("ids") },
+        Some("drivers-fetched") => CoreEvent::DriversFetched { ids: strings("ids"), drivers: v.get("drivers").and_then(Value::as_array).map(|a| a.iter().map(fetched).collect()).unwrap_or_default() },
         Some("drivers-skipped") => CoreEvent::DriversSkipped { ids: strings("ids"), reason: s("reason") },
         Some("translator") => CoreEvent::Translator { backend: s("backend"), glue: s("glue") },
         Some(_) => CoreEvent::Other(v),
@@ -171,7 +180,8 @@ mod tests {
         assert!(matches!(parse(r#"{"event":"driver","id":null,"name":"n","device":"d","state":"none","tested":null,"bytes":0,"description":""}"#), CoreEvent::Driver(Driver { id: None, state: DriverState::None, tested: None, .. })));
         assert!(matches!(parse(r#"{"event":"driver","id":"a.b","name":"n","device":"d","state":"add","tested":"vm","bytes":7,"description":"x"}"#), CoreEvent::Driver(Driver { state: DriverState::Add, tested: Some(Tested::Vm), bytes: 7, .. })));
         assert!(matches!(parse(r#"{"event":"drivers","count":2}"#), CoreEvent::DriversEnd));
-        assert!(matches!(parse(r#"{"event":"drivers-fetched","ids":["a","b"]}"#), CoreEvent::DriversFetched { ids } if ids == ["a", "b"]));
+        let fetched = r#"{"event":"drivers-fetched","ids":["a","b"],"drivers":[{"id":"a","name":"A","tested":"pc"},{"id":"b","name":"B","tested":"vm"}]}"#;
+        assert!(matches!(parse(fetched), CoreEvent::DriversFetched { ids, drivers } if ids == ["a", "b"] && drivers[1].name == "B" && drivers[1].tested == Some(Tested::Vm)));
         assert!(matches!(parse(r#"{"event":"drivers-skipped","ids":["a"],"reason":"r"}"#), CoreEvent::DriversSkipped { ids, reason } if ids == ["a"] && reason == "r"));
         assert!(matches!(parse("== inst.sh: stock dyld caches"), CoreEvent::Text(_)));
         assert!(matches!(parse(r#"{"event":"built","out":"/x"}"#), CoreEvent::Other(_)));

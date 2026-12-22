@@ -66,7 +66,7 @@ cargo test
 ```
 
 `--sim` takes a scenario: `net=wired|wifi|nodhcp|blocked|nodns|b43|wl|none`, `disks=none`, `speed=N` (how many
-times faster than real the fake core replays), `fail=catalog|download|aot|…`, `weak`, `newcpu` (an Intel processor the macOS kernel does not know), `battery`, `leak`, `drivers=none|offline|signature|old|fetchfail|fetchonce|needs|skipped` (what the drivers step meets), and drive layouts `room` (a Windows PC with 220 GiB free), `unfinished` (a second drive holding our half-made layout), `damaged` (a second drive holding a finished installation whose boot partition cannot be read), `unrecognised` (a second drive full of data that nothing recognises), `blankusb` (adds an empty 128 GB USB drive), `nostick` (the installer cannot find its own stick to save the log on).
+times faster than real the fake core replays), `fail=catalog|download|aot|…`, `weak`, `newcpu` (an Intel processor the macOS kernel does not know), `battery`, `leak`, `drivers=none|offline|signature|old|fetchfail|fetchonce|needs|skipped|crash` (what the drivers step meets), and drive layouts `room` (a Windows PC with 220 GiB free), `unfinished` (a second drive holding our half-made layout), `damaged` (a second drive holding a finished installation whose boot partition cannot be read), `unrecognised` (a second drive full of data that nothing recognises), `blankusb` (adds an empty 128 GB USB drive), `nostick` (the installer cannot find its own stick to save the log on).
 
 The fake core (`installer/src/bin/anathema-fake-core.rs`) takes the real core's commands and replays event
 streams recorded from real runs (`fakecore/*.rec`, made by `fakecore/make-recordings.py`). Its licence text,

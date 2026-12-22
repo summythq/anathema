@@ -721,9 +721,10 @@ fn drivers_list(sh: &Arc<Shared>) {
     let list = match (r, error) {
         (Ok(0), _) if complete => DriverList::Ready(parts),
         (_, Some((code, text))) if code.starts_with("drivers") => DriverList::Failed(code, text),
-        // a core from before these commands: it fails without ever having heard of drivers
-        (Ok(c), _) if c != 0 && !complete && parts.is_empty() => DriverList::Unsupported,
-        (Ok(c), _) => DriverList::Failed("drivers".into(), format!("the list of drivers stopped early (exit {c})")),
+        // a core from before these commands answers with its usage text, which has no drivers in it
+        (Ok(c), Some((_, text))) if c != 0 && text.contains("usage: anathema-core") && !text.contains("drivers list") => DriverList::Unsupported,
+        // anything else is this core failing: said as such, and it can be tried again
+        (Ok(c), error) => DriverList::Failed("drivers".into(), error.map_or_else(|| format!("the list of drivers stopped early (exit {c})"), |(_, text)| text)),
         (Err(e), _) => DriverList::Failed("drivers".into(), e),
     };
     match &list {
@@ -747,10 +748,11 @@ fn drivers_fetch(sh: &Arc<Shared>, ids: Vec<String>) {
     let cmd = sh.platform.core();
     let args = ["drivers".to_string(), "fetch".into(), "--select".into(), ids.join(","), "--cache".into(), drivers_cache(sh).display().to_string()];
     let mut fetched = vec![];
+    let mut brought = vec![];
     let mut error = None;
     let r = core::run(&cmd, &args, None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
         CoreEvent::Progress { done, total, .. } => sh.set(|s| s.drivers.fetch = DriverFetch::Running { done, total }),
-        CoreEvent::DriversFetched { ids } => fetched = ids,
+        CoreEvent::DriversFetched { ids, drivers } => (fetched, brought) = (ids, drivers),
         CoreEvent::Error { code, text, .. } => {
             sh.core_log("error", text.clone());
             error = Some((code, text));
@@ -773,6 +775,7 @@ fn drivers_fetch(sh: &Arc<Shared>, ids: Vec<String>) {
         if outcome == DriverFetch::Idle {
             s.drivers.fetched_for = ids;
             s.drivers.fetched = fetched;
+            s.drivers.brought = brought;
         }
         s.drivers.fetch = outcome;
     });

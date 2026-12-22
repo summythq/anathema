@@ -1143,10 +1143,6 @@ impl App {
         if !i.drivers_skipped.is_empty() {
             crate::drivers::said(ui, Type::Small, INK, &crate::drivers::skipped_note(&i.drivers_skipped));
         }
-        if !i.drivers.is_empty() {
-            crate::drivers::said(ui, Type::Small, INK, &crate::drivers::done_note(&i.drivers));
-            self.drivers_details(ui, "drivers-done", crate::drivers::OFF_FILE);
-        }
         if matches!(i.place, Place::Beside(_)) {
             w::para(ui, Type::Small, INK2, &after_beside_text(i.boot_entry.as_ref()));
         }
@@ -1163,6 +1159,11 @@ impl App {
         }
         let reminder = "If macOS doesn’t start: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive. Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.".to_string();
         w::notice(ui, Tone::Note, "", &reminder, |_| {});
+        // last, so that the way out above stays on the first screenful
+        if !i.drivers.is_empty() {
+            crate::drivers::said(ui, Type::Small, INK, &crate::drivers::done_note(&i.drivers));
+            self.drivers_details(ui, "drivers-done", crate::drivers::OFF_FILE);
+        }
     }
 }
 

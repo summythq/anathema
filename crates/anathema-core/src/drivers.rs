@@ -618,8 +618,15 @@ pub fn fetch(source: &Source, cache: &Path, ids: &[String], key: &VerifyingKey) 
     let _ = fs::remove_dir_all(&check);
     checked?;
     ev::step_end("drivers", t.elapsed().as_secs_f64(), false);
-    ev::emit(json!({"event": "drivers-fetched", "ids": wanted.iter().map(|d| d.id.clone()).collect::<Vec<_>>()}));
+    ev::emit(fetched_event(&wanted));
     Ok(())
+}
+
+/// `ids` alone would leave the screens without a name for a driver that was added because another needs it: such
+/// a one can match no part of this PC, so no `driver` event named it.
+fn fetched_event(wanted: &[Driver]) -> Value {
+    json!({"event": "drivers-fetched", "ids": wanted.iter().map(|d| &d.id).collect::<Vec<_>>(),
+        "drivers": wanted.iter().map(|d| json!({"id": d.id, "name": d.title(), "tested": d.tested()})).collect::<Vec<_>>()})
 }
 
 // ---------------------------------------------------------------- build

@@ -121,11 +121,10 @@ impl App {
             .iter()
             .map(|id| {
                 ticked.iter().find(|a| &a.id == id).cloned().unwrap_or_else(|| {
-                    // the list names only what matches a part of this PC: a needed driver may not be on it
-                    let listed = self.addable().into_iter().find(|d| d.id.as_ref() == Some(id));
-                    let name = listed.map_or_else(|| "one more driver".to_string(), |d| d.name.clone());
-                    // one the list did not name is not known to have been tried on a real PC
-                    Added { id: id.clone(), name, experimental: listed.is_none_or(|d| d.tested != Some(Tested::Pc)), needed_by: Some(by.clone()) }
+                    let driver = self.snap.drivers.brought.iter().find(|d| &d.id == id);
+                    let name = driver.map_or_else(|| "one more driver".to_string(), |d| d.name.clone());
+                    // one the fetch did not describe is not known to have been tried on a real PC
+                    Added { id: id.clone(), name, experimental: driver.is_none_or(|d| d.tested != Some(Tested::Pc)), needed_by: Some(by.clone()) }
                 })
             })
             .collect()
