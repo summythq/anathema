@@ -38,6 +38,12 @@ pub struct Updater<'a> {
     pub owner_ok: &'a dyn Fn(u32) -> bool,
     /// whether the file that turns features on counts when this user id owns it
     pub features_owner_ok: &'a dyn Fn(u32) -> bool,
+    /// kern.bootargs: says whether the loader started the added drivers
+    pub boot_args: String,
+    /// who is logged in at the screen (see `extra`)
+    pub console_user: &'a dyn Fn() -> Option<u32>,
+    pub settle: Duration,
+    pub poll: Duration,
 }
 
 #[cfg(target_os = "macos")]
@@ -60,6 +66,24 @@ fn boot_session() -> String {
 #[cfg(target_os = "macos")]
 fn os_build() -> String {
     sysctl_text(c"kern.osversion")
+}
+
+/// Longer than sysctl_text's buffer.
+#[cfg(target_os = "macos")]
+fn boot_args() -> String {
+    let mut buf = [0u8; 2048];
+    let mut len = buf.len();
+    // SAFETY: a NUL terminated name, and a buffer with its length
+    let r = unsafe { libc::sysctlbyname(c"kern.bootargs".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    if r != 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..len.min(buf.len())]).trim_end_matches('\0').to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn boot_args() -> String {
+    String::new()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -194,7 +218,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, boot_args: boot_args(), console_user: &crate::extra::console_user, settle: crate::extra::SETTLE, poll: crate::extra::POLL }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -617,9 +641,14 @@ impl<'a> Updater<'a> {
                 }
             }
         }
+        // only says something when it did or failed to do something
+        let drivers = |mut out: Vec<Outcome>| {
+            out.extend(Some(self.confirm_drivers()).filter(|o| *o != Outcome::Nothing));
+            out
+        };
         if reqs.is_empty() {
             self.recover_app();
-            return vec![self.confirm()];
+            return drivers(vec![self.confirm()]);
         }
         reqs.sort();
         let mut out = Vec::new();
@@ -650,7 +679,7 @@ impl<'a> Updater<'a> {
             };
             out.push(o);
         }
-        out
+        drivers(out)
     }
 
     fn reject(&self) -> Outcome {
