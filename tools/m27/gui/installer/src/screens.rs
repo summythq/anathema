@@ -20,6 +20,7 @@ impl App {
             Screen::Network if self.snap.media.is_some() && !self.snap.net.ready() => "Internet is optional.",
             Screen::Network => "Get online.",
             Screen::ThisPc => "Will it run here?",
+            Screen::Drivers => self.drivers_headline(),
             Screen::Licence => "Apple’s terms.",
             Screen::Disk => "Choose a drive.",
             Screen::Account => "Choose a login.",
@@ -54,6 +55,7 @@ impl App {
             }
             // a check that could not be made is no reason to stop either: the screen says "you can still go on"
             Screen::ThisPc => Foot::default().back(true).button(Btn::Primary, "Next", s.hw.done || s.hw.error.is_some(), Act::Next),
+            Screen::Drivers => self.drivers_foot(),
             // Agree has no ring and is not the default: Return never accepts (6.3)
             Screen::Licence => {
                 let ready = matches!(s.licence, Licence::Ready { .. });
@@ -81,6 +83,7 @@ impl App {
             Screen::Welcome => self.welcome(ui),
             Screen::Network => self.network(ui),
             Screen::ThisPc => self.this_pc(ui),
+            Screen::Drivers => self.drivers(ui),
             Screen::Licence => self.licence(ui),
             Screen::Disk => self.disk(ui),
             Screen::Account => self.account(ui),
@@ -1137,6 +1140,13 @@ impl App {
             let us = self.layout_id == "us";
             w::numbered(ui, 3, &format!("Log in as {user}."), if us { "Use the password you chose here." } else { "Use the password you chose here. macOS starts with the US keyboard layout until you change it in System Settings, so some keys may type other characters than they did here." });
         });
+        if !i.drivers_skipped.is_empty() {
+            crate::drivers::said(ui, Type::Small, INK, &crate::drivers::skipped_note(&i.drivers_skipped));
+        }
+        if !i.drivers.is_empty() {
+            crate::drivers::said(ui, Type::Small, INK, &crate::drivers::done_note(&i.drivers));
+            self.drivers_details(ui, "drivers-done", crate::drivers::OFF_FILE);
+        }
         if matches!(i.place, Place::Beside(_)) {
             w::para(ui, Type::Small, INK2, &after_beside_text(i.boot_entry.as_ref()));
         }
@@ -1162,7 +1172,7 @@ pub const OFFLINE_OK: &str = "This USB drive has a copy of macOS, so you can go 
 // ---- helpers ---------------------------------------------------------------------------------------------
 
 /// Machine text in a box: 1 px `line` border, 8 padding, Martian Mono (5.9).
-fn mono_box(ui: &mut Ui, s: &str, min_h: f32) {
+pub(crate) fn mono_box(ui: &mut Ui, s: &str, min_h: f32) {
     let width = ui.available_width();
     egui::Frame::NONE.stroke(Stroke::new(w::px(ui, 1.0), LINE)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
         ui.set_width(width - 16.0);

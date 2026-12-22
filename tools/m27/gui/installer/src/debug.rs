@@ -193,6 +193,8 @@ impl DebugShared {
             },
             "focused": focused,
             "keyboard": app.layout_id,
+            "drivers_ticked": app.driver_ticks,
+            "drivers_chosen": app.chosen_drivers().iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
             "width": canvas.width,
             "height": canvas.height,
             "pixels_per_point": ppp,
@@ -356,6 +358,7 @@ impl DebugShared {
                         "ui": ui,
                         "network": s.net,
                         "hardware": s.hw,
+                        "drivers": s.drivers,
                         "licence": match &s.licence {
                             Licence::Idle => json!({"status": "idle"}),
                             Licence::Loading => json!({"status": "loading"}),

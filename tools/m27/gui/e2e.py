@@ -282,6 +282,9 @@ def install(a, out):
         d.wait(test=lambda s: s["ui"]["screen"] == "ThisPc" and s["hardware"]["done"])
         shot("check")
         d.click("Next")
+        # the drivers question, when this core has drivers commands: skipped, so nothing is looked up or downloaded
+        if d.wait(test=lambda s: s["ui"]["screen"] in ("Drivers", "Licence"))["ui"]["screen"] == "Drivers":
+            d.click("Skip")
         st = d.wait(test=lambda s: s["ui"]["screen"] == "Licence" and s["licence"]["status"] == "ready", timeout=120)
         shot("license")
         if st["licence"]["sha256"] != a.license_sha256.lower():

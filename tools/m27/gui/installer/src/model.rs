@@ -225,6 +225,79 @@ pub struct HwCheck {
     pub continued_despite: Vec<String>,
 }
 
+// ---- extra drivers ---------------------------------------------------------------------------------------
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+pub enum DriverState {
+    /// we have a driver that can be added
+    Add,
+    /// works with every install
+    Included,
+    /// no driver yet
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+pub enum Tested {
+    Pc,
+    Vm,
+}
+
+/// One part of this PC, as `drivers list` reports it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Driver {
+    pub id: Option<String>,
+    pub name: String,
+    pub device: String,
+    pub state: DriverState,
+    pub tested: Option<Tested>,
+    pub bytes: u64,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub enum DriverList {
+    /// the person has not agreed to a check: nothing was read or downloaded for it
+    #[default]
+    NotAsked,
+    Loading,
+    Ready(Vec<Driver>),
+    /// the core's error code and its own words
+    Failed(String, String),
+    /// this core has no `drivers` commands: there is no such step
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub enum DriverFetch {
+    #[default]
+    Idle,
+    Running { done: u64, total: u64 },
+    Failed(String, String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Drivers {
+    pub list: DriverList,
+    /// counts the lists that arrived, so the ticks are set once for each
+    pub seq: u32,
+    pub fetch: DriverFetch,
+    /// the ids that were asked for in the last fetch that succeeded
+    pub fetched_for: Vec<String>,
+    /// what that fetch brought (`drivers-fetched`): those ids and any they need. A build is given exactly these
+    pub fetched: Vec<String>,
+}
+
+/// A driver the installation is built with.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Added {
+    pub id: String,
+    pub name: String,
+    /// not tried on a real PC
+    pub experimental: bool,
+    /// not ticked: it came along because a ticked one needs it
+    pub needed_by: Option<String>,
+}
+
 // ---- licence ---------------------------------------------------------------------------------------------
 #[derive(Clone, Debug, Serialize)]
 pub enum Licence {
@@ -725,11 +798,15 @@ pub struct Install {
     pub log_copy: Option<Result<String, String>>,
     /// what the firmware was told about the new system (None: nothing was tried, as for a USB drive)
     pub boot_entry: Option<BootEntry>,
+    /// the extra drivers it is built with
+    pub drivers: Vec<Added>,
+    /// the ones the build left out after all (`drivers-skipped`)
+    pub drivers_skipped: Vec<Added>,
 }
 
 impl Default for Install {
     fn default() -> Self {
-        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None }
+        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None, drivers: vec![], drivers_skipped: vec![] }
     }
 }
 
@@ -796,6 +873,7 @@ pub struct State {
     pub written: Vec<DriveKey>,
     pub net: NetState,
     pub hw: HwCheck,
+    pub drivers: Drivers,
     pub licence: Licence,
     pub disks: Vec<Disk>,
     pub disks_loaded: bool,
@@ -812,7 +890,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, written: vec![], net: NetState::default(), hw: HwCheck::default(), drivers: Drivers::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

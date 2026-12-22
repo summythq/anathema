@@ -29,6 +29,8 @@ fn to_disk_screen(st: &mut Stage) {
     assert_eq!(st.app.screen, Screen::ThisPc);
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(st.click("Skip"));
     assert_eq!(st.app.screen, Screen::Licence);
     st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
     assert!(st.click("Agree"));
@@ -45,14 +47,7 @@ fn confirm_and_fill_account(st: &mut Stage) {
     st.step_dt(vec![], 2.5);
     assert!(st.click("Erase and install"));
     assert_eq!(st.app.screen, Screen::Account);
-    assert!(st.click("Full name"));
-    st.type_text("Ada Lovelace");
-    assert!(st.click("Password"));
-    st.type_text(PASSWORD);
-    assert!(st.click("Repeat password"));
-    st.type_text(PASSWORD);
-    assert!(st.click("Install"));
-    assert_eq!(st.app.screen, Screen::Install);
+    fill_account(st);
 }
 
 #[test]
@@ -361,6 +356,7 @@ fn to_disk_screen_from_welcome(st: &mut Stage) {
     }
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     assert!(st.click("Next"));
+    assert!(st.click("Skip"));
     st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
     assert!(st.click("Agree"));
     st.wait("the disks", |s| s.disks_loaded).unwrap();
@@ -615,13 +611,14 @@ fn try_anyway_goes_on_is_recorded_and_the_erase_question_says_it_again() {
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     st.settle();
     assert!(st.click("Try anyway"));
-    assert_eq!(st.app.screen, Screen::Licence);
+    assert_eq!(st.app.screen, Screen::Drivers);
     assert!(st.app.tried_anyway);
     let log = log_text(&st);
     assert!(log.contains("continued despite the warning on Check this PC") && log.contains("i5-13400") && log.contains("family 6 model 0xbf"), "{log}");
     let kept = st.app.backend.state(|s| s.hw.continued_despite.clone());
     assert_eq!(kept.len(), 1);
     assert!(kept[0].contains("family 6 model 0xbf"), "{kept:?}");
+    assert!(st.click("Skip"));
     st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
     assert!(st.click("Agree"));
     assert_eq!(st.app.screen, Screen::Disk);
@@ -641,7 +638,7 @@ fn a_known_processor_sees_no_warning() {
     assert!(st.app.wont_start().is_none());
     assert!(st.widget("Try anyway").is_none());
     assert!(st.click("Next"));
-    assert_eq!(st.app.screen, Screen::Licence);
+    assert_eq!(st.app.screen, Screen::Drivers);
     assert!(st.app.backend.state(|s| s.hw.continued_despite.is_empty()));
 }
 
@@ -654,26 +651,33 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     st.step_dt(vec![], 2.5);
     assert!(st.click("Erase and install"));
     assert_eq!(st.app.screen, Screen::Account);
-    assert!(st.click("Full name"));
     // a control character, as a paste could bring one in
-    st.type_text("Ada\u{7}");
-    assert!(st.click("Password"));
-    st.type_text(PASSWORD);
-    assert!(st.click("Repeat password"));
-    st.type_text(PASSWORD);
+    fill(&mut st, "Full name", "Ada\u{7}");
+    fill(&mut st, "Password", PASSWORD);
+    fill(&mut st, "Repeat password", PASSWORD);
     assert!(st.click("Install"));
     assert_eq!(st.app.screen, Screen::Account);
     // counted as the core counts, in characters and not bytes: 81 are one too many, 80 are taken
-    assert!(st.click("Full name"));
+    focus(&mut st, "Full name");
     st.key(Key::End, 0.05);
     st.key(Key::Backspace, 0.05);
     st.type_text(&"é".repeat(78));
     assert!(st.click("Install"));
     assert_eq!(st.app.screen, Screen::Account);
-    assert!(st.click("Full name"));
+    focus(&mut st, "Full name");
     st.key(Key::End, 0.05);
     st.key(Key::Backspace, 0.05);
-    assert!(st.click("Install"));
+    press_install(&mut st);
+}
+
+/// The note above the fields follows the download and can move everything between a look and a click.
+fn press_install(st: &mut Stage) {
+    for _ in 0..10 {
+        st.click("Install");
+        if st.app.screen != Screen::Account {
+            break;
+        }
+    }
     assert_eq!(st.app.screen, Screen::Install);
 }
 
@@ -689,14 +693,26 @@ fn tall_stage(scenario: &str) -> Stage {
 
 fn fill_account(st: &mut Stage) {
     assert_eq!(st.app.screen, Screen::Account);
-    assert!(st.click("Full name"));
-    st.type_text("Ada Lovelace");
-    assert!(st.click("Password"));
-    st.type_text(PASSWORD);
-    assert!(st.click("Repeat password"));
-    st.type_text(PASSWORD);
-    assert!(st.click("Install"));
-    assert_eq!(st.app.screen, Screen::Install);
+    fill(st, "Full name", "Ada Lovelace");
+    fill(st, "Password", PASSWORD);
+    fill(st, "Repeat password", PASSWORD);
+    press_install(st);
+}
+
+/// Clicks a field until it really has the keyboard.
+fn focus(st: &mut Stage, label: &str) {
+    for _ in 0..10 {
+        assert!(st.click(label), "{label}");
+        if st.widget(label).is_some_and(|w| w.focused) {
+            return;
+        }
+    }
+    panic!("{label} never took the keyboard");
+}
+
+fn fill(st: &mut Stage, label: &str, text: &str) {
+    focus(st, label);
+    st.type_text(text);
 }
 
 #[test]
@@ -919,6 +935,7 @@ fn a_copy_on_the_usb_drive_installs_without_a_network() {
     assert!(st.click("Next"));
     st.wait("the hardware check", |s| s.hw.done).unwrap();
     assert!(st.click("Next"));
+    assert!(st.click("Skip"));
     st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
     assert!(st.click("Agree"));
     st.wait("the disks", |s| s.disks_loaded).unwrap();
@@ -966,4 +983,331 @@ fn an_unexplained_failure_without_a_network_asks_for_one() {
     assert!(offline_retry(Some(&f("failed"))).unwrap().contains("Ethernet"));
     assert!(offline_retry(Some(&f("space"))).is_none());
     assert!(offline_retry(Some(&f("media"))).is_none(), "that one says it already");
+}
+
+// ---- the drivers step ----------------------------------------------------------------------------------------------
+
+use anathema_installer::drivers::{done_note, skipped_note, FALLBACK_NOTE, HOLD_N, NEEDED, NEEDS_INTERNET, OFF_FILE, ONLY_VM, ON_PC, QUESTION};
+
+const RGE: &str = "net.summyt.anathema.rge";
+const IGC: &str = "net.summyt.anathema.igc";
+const RGE_NAME: &str = "Realtek 2.5 Gigabit Ethernet";
+const IGC_NAME: &str = "Intel 2.5 Gigabit Ethernet";
+
+/// Walks to the drivers step, in a window tall enough for its whole list.
+fn to_drivers(scenario: &str) -> Stage {
+    let mut st = tall_stage(scenario);
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Begin"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    assert!(st.click("Next"));
+    st.settle();
+    st
+}
+
+fn check_my_pc(st: &mut Stage) {
+    assert!(st.click("Check my PC"));
+    st.wait("the list", |s| !matches!(s.drivers.list, DriverList::Loading | DriverList::NotAsked)).unwrap();
+}
+
+/// From the drivers list on to the drive screen.
+fn on_to_disks(st: &mut Stage) {
+    assert_eq!(st.app.screen, Screen::Licence);
+    st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
+    assert!(st.click("Agree"));
+    st.wait("the disks", |s| s.disks_loaded).unwrap();
+}
+
+fn next_and_fetch(st: &mut Stage) {
+    assert!(st.click("Next"));
+    st.wait("the drivers", |s| !matches!(s.drivers.fetch, DriverFetch::Running { .. })).unwrap();
+}
+
+fn install_to_the_end(st: &mut Stage) {
+    confirm_and_fill_account(st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done, "{}", log_text(st));
+    st.settle();
+}
+
+fn shown(st: &Stage, text: &str) -> bool {
+    st.widget(text).is_some()
+}
+
+#[test]
+fn nothing_is_read_or_downloaded_before_the_person_agrees() {
+    let mut st = to_drivers("speed=900");
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert_eq!(st.app.headline(), "Find drivers for this PC?");
+    assert!(shown(&st, QUESTION) && shown(&st, "Skip") && shown(&st, "Check my PC"));
+    // neither Return nor time says yes
+    st.key(Key::Enter, 2.5);
+    st.settle();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    st.settle();
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert_eq!(st.app.backend.state(|s| s.drivers.list.clone()), DriverList::NotAsked);
+    assert!(!log_text(&st).contains("drivers"), "{}", log_text(&st));
+    assert!(st.app.backend.state(|s| s.events.iter().all(|e| !e.1.contains("\"driver"))));
+    assert!(!st.app.backend.sh.platform.temp_dir().join("drivers").exists());
+    // the keyboard alone can say yes: Tab to the button, then Return
+    for _ in 0..20 {
+        if st.widget("Check my PC").is_some_and(|w| w.focused) {
+            break;
+        }
+        st.key(Key::Tab, 0.05);
+    }
+    st.key(Key::Enter, 0.05);
+    st.wait("the list", |s| matches!(s.drivers.list, DriverList::Ready(_))).unwrap();
+    assert!(log_text(&st).contains("drivers: the person agreed"));
+}
+
+#[test]
+fn skipping_leads_on_and_the_person_can_come_back() {
+    let mut st = to_drivers("speed=900");
+    assert!(st.click("Skip"));
+    assert_eq!(st.app.screen, Screen::Licence);
+    assert!(log_text(&st).contains("drivers: skipped, nothing was read or downloaded"));
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(shown(&st, "Check my PC"));
+    assert_eq!(st.app.backend.state(|s| s.drivers.list.clone()), DriverList::NotAsked);
+}
+
+#[test]
+fn the_list_has_its_groups_and_a_driver_tested_on_a_pc_starts_ticked() {
+    let mut st = to_drivers("speed=900");
+    check_my_pc(&mut st);
+    let y = |label: &str| st.widget(label).unwrap_or_else(|| panic!("{label}")).y;
+    let order = ["Drivers you can add", RGE_NAME, IGC_NAME, "Already work with every install", "No driver yet"].map(y);
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+    assert!(shown(&st, ON_PC) && shown(&st, ONLY_VM) && shown(&st, FALLBACK_NOTE));
+    assert_eq!(st.app.driver_ticks.iter().map(String::as_str).collect::<Vec<_>>(), [RGE]);
+    // only the parts that can be added have a checkbox
+    let ticks: Vec<String> = st.app.last_widgets.iter().filter(|w| w.kind == "tick").map(|w| w.label.clone()).collect();
+    assert_eq!(ticks, [RGE_NAME, IGC_NAME]);
+    // the device ids are behind Details
+    assert!(st.click("Details"));
+    st.settle();
+    // nothing ticked, no sentence about macOS not starting
+    assert!(st.click(RGE_NAME));
+    st.settle();
+    assert!(!shown(&st, FALLBACK_NOTE));
+    assert!(st.click(IGC_NAME));
+    st.settle();
+    assert!(shown(&st, FALLBACK_NOTE));
+    let log = log_text(&st);
+    assert!(log.contains(&format!("{RGE} (tested: pc)")) && log.contains(&format!("{IGC} (tested: vm)")), "{log}");
+}
+
+#[test]
+fn the_ticked_drivers_are_fetched_built_in_and_named() {
+    let mut st = to_drivers("speed=900");
+    check_my_pc(&mut st);
+    assert!(st.click(IGC_NAME));
+    next_and_fetch(&mut st);
+    // fetched before any drive is touched
+    assert_eq!(st.sim.erased.load(Ordering::SeqCst), 0);
+    assert_eq!(st.app.backend.state(|s| s.drivers.fetched.clone()), [RGE, IGC]);
+    on_to_disks(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.settle();
+    let line = format!("Extra drivers to add: {RGE_NAME}, {IGC_NAME} (experimental).");
+    assert!(shown(&st, &line), "the erase question lists them");
+    assert!(st.click("Cancel"));
+    install_to_the_end(&mut st);
+    let log = log_text(&st);
+    assert!(log.contains(&format!("drivers: chosen: {RGE}, {IGC}")), "{log}");
+    assert!(log.contains(&format!("drivers: fetched {RGE}, {IGC}")), "{log}");
+    assert!(log.contains(&format!("--drivers {RGE},{IGC}")), "{log}");
+    assert!(log.contains("fake core: building with the drivers"), "{log}");
+    assert!(log.find("drivers: fetched") < log.find("stage: Preparing the drive"), "fetched before the drive is prepared");
+    let serials = st.app.backend.state(|s| s.disks.iter().map(|d| d.serial.clone()).filter(|s| s.len() > 3).collect::<Vec<_>>());
+    assert!(log.lines().filter(|l| l.starts_with("drivers:")).all(|l| serials.iter().all(|s| !l.contains(s.as_str()))));
+    let added = st.app.backend.state(|s| s.install.drivers.clone());
+    let note = done_note(&added);
+    assert!(note.contains(RGE_NAME) && note.contains("hold N while the PC starts") && !note.contains("no-extra-drivers"), "{note}");
+    assert!(HOLD_N.contains("hold N") && OFF_FILE.contains("no-extra-drivers") && OFF_FILE.contains("anathema folder of the boot partition"));
+    assert!(shown(&st, &note), "the Done screen names them");
+    // the file is behind Details
+    assert!(!st.app.open_details_has("drivers-done"));
+    assert!(st.click("Details"));
+    assert!(st.app.open_details_has("drivers-done"));
+}
+
+#[test]
+fn going_back_and_unticking_changes_what_is_built() {
+    let mut st = to_drivers("speed=900");
+    check_my_pc(&mut st);
+    next_and_fetch(&mut st);
+    assert_eq!(st.app.screen, Screen::Licence);
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(st.click(RGE_NAME), "back on the list, with the tick as it was left");
+    assert!(st.click("Next"));
+    on_to_disks(&mut st);
+    install_to_the_end(&mut st);
+    assert!(!log_text(&st).contains("--drivers"));
+    assert!(st.app.backend.state(|s| s.install.drivers.is_empty()));
+}
+
+#[test]
+fn a_pc_with_nothing_to_add_shows_the_rest_and_goes_on() {
+    let mut st = to_drivers("speed=900,drivers=none");
+    check_my_pc(&mut st);
+    assert!(shown(&st, "There are no extra drivers to add for this PC."));
+    assert!(!shown(&st, FALLBACK_NOTE) && !shown(&st, "Drivers you can add"), "an empty group has no heading");
+    assert!(shown(&st, "Already work with every install") && shown(&st, "No driver yet"));
+    assert!(st.app.last_widgets.iter().all(|w| w.kind != "tick"));
+    assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Licence);
+    assert!(log_text(&st).contains("can be added: none"));
+}
+
+#[test]
+fn a_list_that_cannot_be_fetched_or_verified_never_blocks() {
+    for (mode, word) in [("offline", "internet"), ("signature", "verified")] {
+        let mut st = to_drivers(&format!("speed=900,drivers={mode}"));
+        check_my_pc(&mut st);
+        assert!(st.app.last_widgets.iter().any(|w| w.kind == "status" && w.label.contains(word)), "{mode}");
+        assert!(shown(&st, "Try again"), "{mode}");
+        assert!(st.click("Try again"));
+        st.wait("the second try", |s| matches!(s.drivers.list, DriverList::Failed(..))).unwrap();
+        assert_eq!(log_text(&st).matches("drivers: no list").count(), 2);
+        assert!(st.click("Skip"));
+        on_to_disks(&mut st);
+        install_to_the_end(&mut st);
+        assert!(!log_text(&st).contains("--drivers"), "{mode}");
+    }
+}
+
+#[test]
+fn with_macos_on_the_usb_drive_and_no_network_the_step_says_drivers_need_the_internet() {
+    let mut st = tall_stage("net=none,media,speed=900");
+    st.wait("the network attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.scanning).unwrap();
+    assert!(st.click("Begin"));
+    assert!(st.click("Next"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    assert!(st.click("Next"));
+    st.settle();
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(shown(&st, NEEDS_INTERNET) && shown(&st, "Try again") && shown(&st, "Skip"));
+    assert!(!shown(&st, "Check my PC"));
+    assert!(st.click("Try again"));
+    st.settle();
+    assert_eq!(st.app.backend.state(|s| s.drivers.list.clone()), DriverList::NotAsked, "trying the network is not agreeing");
+    st.wait("the network attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.scanning).unwrap();
+    assert!(st.click("Skip"));
+    assert_eq!(st.app.screen, Screen::Licence);
+}
+
+#[test]
+fn an_old_core_means_there_is_no_drivers_step() {
+    let mut st = to_drivers("speed=900,drivers=old");
+    check_my_pc(&mut st);
+    assert_eq!(st.app.screen, Screen::Licence, "the step goes away by itself");
+    assert!(!st.app.has_drivers_step());
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::ThisPc, "and it is not come back to");
+    assert!(st.click("Next"));
+    on_to_disks(&mut st);
+    install_to_the_end(&mut st);
+    assert!(!log_text(&st).contains("--drivers"));
+}
+
+#[test]
+fn a_failed_fetch_can_be_tried_again() {
+    let mut st = to_drivers("speed=900,drivers=fetchonce");
+    let _ = std::fs::remove_dir_all(st.app.backend.sh.platform.temp_dir().join("drivers"));
+    check_my_pc(&mut st);
+    next_and_fetch(&mut st);
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(shown(&st, "Try again") && shown(&st, "Go on without them"));
+    assert_eq!(st.sim.erased.load(Ordering::SeqCst), 0);
+    assert!(st.click("Try again"));
+    st.wait("the second fetch", |s| s.drivers.fetch == DriverFetch::Idle && !s.drivers.fetched.is_empty()).unwrap();
+    assert_eq!(st.app.screen, Screen::Licence);
+    assert_eq!(st.app.chosen_drivers().len(), 1);
+}
+
+#[test]
+fn a_failed_fetch_can_be_gone_without() {
+    let mut st = to_drivers("speed=900,drivers=fetchfail");
+    check_my_pc(&mut st);
+    next_and_fetch(&mut st);
+    // Back returns to the list, to tick something else
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::Drivers);
+    assert!(shown(&st, RGE_NAME));
+    next_and_fetch(&mut st);
+    assert!(st.click("Go on without them"));
+    on_to_disks(&mut st);
+    install_to_the_end(&mut st);
+    let log = log_text(&st);
+    assert!(log.contains("drivers: not fetched (drivers-network)") && !log.contains("--drivers"), "{log}");
+}
+
+#[test]
+fn starting_over_clears_the_choice() {
+    let mut st = to_drivers("speed=900,unfinished");
+    check_my_pc(&mut st);
+    next_and_fetch(&mut st);
+    on_to_disks(&mut st);
+    assert_eq!(st.app.chosen_drivers().len(), 1);
+    assert!(st.click("Start over…"), "{:?}", st.app.last_widgets.iter().map(|w| w.label.clone()).collect::<Vec<_>>());
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase it"));
+    st.wait("the erase", |s| matches!(s.start_over, StartOver::Done(_))).unwrap();
+    assert!(st.app.chosen_drivers().is_empty() && st.app.driver_ticks.is_empty());
+    assert_eq!(st.app.backend.state(|s| s.drivers.list.clone()), DriverList::NotAsked);
+}
+
+/// The debug port names the step, the list and the choice.
+#[test]
+fn the_debug_port_knows_the_drivers_step() {
+    use anathema_installer::debug::DebugShared;
+    use anathema_installer::runner::Wake;
+    let mut st = to_drivers("speed=900");
+    check_my_pc(&mut st);
+    let debug = DebugShared::detached(st.app.backend.clone(), Wake::new());
+    let state = debug.request(serde_json::json!({"cmd": "state"}));
+    assert_eq!(state["drivers"]["list"]["Ready"][0]["id"], RGE, "{state}");
+}
+
+/// A driver can need another: the build is given exactly what the fetch named, and the extra one is said to be why.
+#[test]
+fn a_driver_that_needs_another_brings_it_along() {
+    let mut st = to_drivers("speed=900,drivers=needs");
+    check_my_pc(&mut st);
+    assert!(st.click(RGE_NAME));
+    assert!(st.click("I2C touchpad"));
+    next_and_fetch(&mut st);
+    let chosen = st.app.chosen_drivers();
+    assert_eq!(chosen.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["net.summyt.anathema.i2chid", "net.summyt.anathema.amdgpio"]);
+    assert_eq!(chosen[1].needed_by.as_deref(), Some("I2C touchpad"));
+    assert!(st.click("Back"));
+    st.settle();
+    // it has no row of its own on this PC, so nothing claims one is ticked
+    assert!(!shown(&st, NEEDED));
+    assert!(st.click("Next"));
+    on_to_disks(&mut st);
+    install_to_the_end(&mut st);
+    assert!(log_text(&st).contains("--drivers net.summyt.anathema.i2chid,net.summyt.anathema.amdgpio"), "{}", log_text(&st));
+    assert!(st.app.backend.state(|s| done_note(&s.install.drivers)).contains("needed by I2C touchpad"));
+}
+
+/// The build can leave drivers out and go on: the Done screen says so, and the log has why.
+#[test]
+fn drivers_the_build_leaves_out_are_not_claimed() {
+    let mut st = to_drivers("speed=900,drivers=skipped");
+    check_my_pc(&mut st);
+    next_and_fetch(&mut st);
+    on_to_disks(&mut st);
+    install_to_the_end(&mut st);
+    let i = st.app.backend.state(|s| s.install.clone());
+    assert!(i.drivers.is_empty() && i.drivers_skipped.len() == 1, "{:?} {:?}", i.drivers, i.drivers_skipped);
+    assert!(shown(&st, &skipped_note(&i.drivers_skipped)));
+    assert!(st.app.last_widgets.iter().all(|w| !w.label.starts_with("Extra driver")), "nothing is said to be added");
+    assert!(log_text(&st).contains(&format!("drivers: not added: {RGE}: a symbol is missing")), "{}", log_text(&st));
 }

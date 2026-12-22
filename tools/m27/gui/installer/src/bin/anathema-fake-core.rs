@@ -10,6 +10,9 @@
 //!   FAKE_CORE_PC=weak    the hardware check of a PC that cannot run macOS 27
 //!   FAKE_CORE_PC=newcpu  the sample PC with an Intel processor the macOS kernel does not know
 //!   FAKE_CORE_LEAK=1     print the account password in the log, as a misbehaving core might
+//!   FAKE_CORE_DRIVERS=…  what `drivers` does: several parts (default), none, offline, signature, old (a core
+//!                        without the command), fetchfail, fetchonce (the first fetch fails), needs (a driver that
+//!                        needs another), skipped (the build leaves the drivers out)
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -158,6 +161,65 @@ fn check(weak: bool, new_cpu: bool) {
     emit(r#"{"event":"done"}"#);
 }
 
+/// id, name, device, state, tested, bytes, description
+type Part = (Option<&'static str>, &'static str, &'static str, &'static str, Option<&'static str>, u64, &'static str);
+const DRIVERS: [Part; 5] = [
+    (Some("net.summyt.anathema.rge"), "Realtek 2.5 Gigabit Ethernet", "RTL8125 [10ec:8125]", "add", Some("pc"), 412_000, "Wired network on many newer boards."),
+    (Some("net.summyt.anathema.igc"), "Intel 2.5 Gigabit Ethernet", "I225-V [8086:15f3]", "add", Some("vm"), 388_000, "Wired network on many Intel boards."),
+    (None, "Intel Gigabit Ethernet", "I217-LM [8086:153a]", "included", None, 0, "Wired network."),
+    (None, "Intel xHCI USB 3 ports", "[8086:8c31]", "included", None, 0, "USB ports."),
+    (None, "Intel Wireless 7260", "[8086:08b1]", "none", None, 0, "Wi-Fi."),
+];
+
+fn drivers(args: &[String]) {
+    let mode = std::env::var("FAKE_CORE_DRIVERS").unwrap_or_default();
+    if mode == "old" {
+        fail("usage", "the core has no command drivers", "check, fetch and build are replayed");
+    }
+    let Some(cache) = opt(args, "--cache").map(std::path::PathBuf::from) else { fail("drivers", "drivers needs --cache DIR", "") };
+    let offline = mode == "offline" || std::env::var_os("FAKE_CORE_OFFLINE").is_some();
+    std::thread::sleep(Duration::from_millis(100));
+    if offline {
+        fail("drivers-network", "the list of drivers could not be downloaded: no network", "");
+    }
+    if mode == "signature" {
+        fail("drivers-signature", "the list of drivers has a wrong signature", "");
+    }
+    let _ = std::fs::create_dir_all(cache.join("drivers"));
+    match args.get(1).map(String::as_str) {
+        Some("list") => {
+            let mut parts: Vec<Part> = if mode == "none" { DRIVERS[2..].to_vec() } else { DRIVERS.to_vec() };
+            if mode == "needs" {
+                parts.insert(2, (Some("net.summyt.anathema.i2chid"), "I2C touchpad", "Built-in device [PNP0C50]", "add", Some("vm"), 90_000, "Touchpads connected over I2C (HID over I2C)."));
+            }
+            for (id, name, device, state, tested, bytes, description) in &parts {
+                emit(&serde_json::json!({"event": "driver", "id": id, "name": name, "device": device, "state": state, "tested": tested, "bytes": bytes, "description": description}).to_string());
+            }
+            emit(&serde_json::json!({"event": "drivers", "count": parts.len()}).to_string());
+        }
+        Some("fetch") => {
+            let ids: Vec<&str> = opt(args, "--select").unwrap_or_default().split(',').filter(|i| !i.is_empty()).collect();
+            let once = cache.join("failed-once");
+            let fails = mode == "fetchfail" || (mode == "fetchonce" && !once.exists());
+            emit(r#"{"event":"progress","step":"drivers","done":1,"total":2,"unit":"bytes"}"#);
+            std::thread::sleep(Duration::from_millis(200));
+            if fails {
+                let _ = std::fs::write(once, b"");
+                fail("drivers-network", "a driver could not be downloaded: connection reset", "");
+            }
+            let mut ids = ids;
+            if ids.contains(&"net.summyt.anathema.i2chid") {
+                ids.push("net.summyt.anathema.amdgpio");
+            }
+            for id in &ids {
+                let _ = std::fs::write(cache.join("drivers").join(id), b"fake driver");
+            }
+            emit(&serde_json::json!({"event": "drivers-fetched", "ids": ids}).to_string());
+        }
+        _ => fail("drivers", "usage: drivers list|fetch", ""),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let speed: f64 = std::env::var("FAKE_CORE_SPEED").ok().and_then(|s| s.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0);
@@ -165,6 +227,7 @@ fn main() {
     let fail_at = fail_at.as_deref();
     match args.first().map(String::as_str) {
         Some("check") => check(std::env::var("FAKE_CORE_PC").as_deref() == Ok("weak"), std::env::var("FAKE_CORE_PC").as_deref() == Ok("newcpu")),
+        Some("drivers") => drivers(&args),
         Some("fetch") => {
             let accepted = args.iter().any(|a| a == "--accept-license");
             match opt(&args, "--media") {
@@ -202,6 +265,19 @@ fn main() {
                 }
             }
             let Some(out) = opt(&args, "--out") else { fail("usage", "build needs --out DIR", "") };
+            // as the real core: a driver that was not fetched into this cache cannot be built in
+            if let Some(ids) = opt(&args, "--drivers") {
+                let cache = std::path::Path::new(opt(&args, "--cache").unwrap_or_default());
+                for id in ids.split(',') {
+                    if !cache.join("drivers").join(id).is_file() {
+                        fail("drivers", &format!("the driver {id} was not fetched"), "run drivers fetch first");
+                    }
+                }
+                emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("fake core: building with the drivers {ids}")}).to_string());
+                if std::env::var("FAKE_CORE_DRIVERS").as_deref() == Ok("skipped") {
+                    emit(&serde_json::json!({"event": "drivers-skipped", "ids": ids.split(',').collect::<Vec<_>>(), "reason": "a symbol is missing"}).to_string());
+                }
+            }
             if std::env::var_os("FAKE_CORE_LEAK").is_some() {
                 // a core that misbehaves: the installer must still keep the password out of everything it shows
                 emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("account password is {}", password.trim())}).to_string());

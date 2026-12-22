@@ -66,13 +66,15 @@ pub struct Scenario {
     pub no_stick: bool,
     /// the USB drive holds a copy of macOS
     pub media: bool,
+    /// what the fake core's `drivers` commands do (FAKE_CORE_DRIVERS)
+    pub drivers: String,
     /// joining a Wi-Fi network takes several seconds, as a real one does with a wrong password
     pub slow_join: bool,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false }
+        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, drivers: String::new() }
     }
 }
 
@@ -118,6 +120,7 @@ impl Scenario {
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
+                "drivers" if ["", "none", "offline", "signature", "old", "fetchfail", "fetchonce", "needs", "skipped"].contains(&v) => sc.drivers = v.to_string(),
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -422,6 +425,9 @@ impl Platform for Sim {
         }
         if self.sc.leak {
             env.push(("FAKE_CORE_LEAK".into(), "1".into()));
+        }
+        if !self.sc.drivers.is_empty() {
+            env.push(("FAKE_CORE_DRIVERS".into(), self.sc.drivers.clone()));
         }
         // with no network at all, a download without the drive's copy fails as the real one does
         if self.sc.net == SimNet::Nothing {
