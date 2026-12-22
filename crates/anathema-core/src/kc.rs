@@ -3,7 +3,7 @@
 
 use crate::build::Ctx;
 use crate::drivers::{self, Selected};
-use crate::{ev, fail};
+use crate::ev;
 use anathema_kc::link::{link, Config, Output};
 use anathema_kc::macho::{x86_64_slice, Macho};
 use anathema_media::kdk::extract::{extract, MARKER};
@@ -380,32 +380,45 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         eprintln!("{l}");
     }
     patch_iondrv(&mut linked.xkc)?;
-    if ctx.drivers.is_empty() {
-        fs::write(out.join("xkc.bin"), linked.xkc)?;
-    } else {
-        ev::log("linking the kernel collection with the added drivers");
+    // what a driver's link adds to the plain configuration
+    let attempt = |set: &[Selected]| -> Result<Output, Refused> {
         let ext = work.join("drivers");
-        drivers::unpack_all(&ctx.drivers, &ext)?;
+        let _ = fs::remove_dir_all(&ext);
+        for d in set {
+            drivers::unpack_one(d, &ext).map_err(|e| Refused { culprits: vec![d.id.clone()], reason: format!("{e:#}") })?;
+        }
         let mut with = cfg.clone();
         let mut roots = Vec::new();
         // a networking driver into a collection that has none of ours: the same Apple stack a build with ours takes
-        if !net && ctx.drivers.iter().any(|d| needs_library(&ext.join(&d.kext), "com.apple.iokit.IONetworkingFamily")) {
-            shim.push("com.apple.iokit.IONetworkingFamily");
+        if !net && set.iter().any(|d| needs_library(&ext.join(&d.kext), "com.apple.iokit.IONetworkingFamily")) {
+            let shim: Vec<&str> = shim.iter().copied().chain(["com.apple.iokit.IONetworkingFamily"]).collect();
             with.overrides = overrides(&ext27, &work.join("overrides-added"), &shim)?;
             roots.extend(NET_ROOTS);
             with.undefer.extend(NET_UNDEFER.map(str::to_string));
         }
-        let mut added = link_added(with, &linked, &ctx.drivers, ext, &roots)?;
+        let mut added = link_added(with, &linked, set, ext, &roots)?;
         patch_iondrv(&mut added.xkc)?;
-        let mut args: Vec<String> = ctx.drivers.iter().flat_map(|d| d.boot_args.clone()).collect();
-        args.sort();
-        args.dedup();
-        let trailer = anathema_xboot::drivers::Trailer { ids: ctx.drivers.iter().map(|d| d.id.clone()).collect(), args };
-        added.xkc.extend(trailer.bytes());
-        fs::write(out.join("xkc-plain.bin"), linked.xkc)?;
-        fs::write(out.join("xkc.bin"), added.xkc)?;
+        Ok(added)
+    };
+    let (added, left_out, why) = link_what_works(&ctx.drivers, attempt);
+    if !left_out.is_empty() {
+        drivers::skipped(&left_out, &why);
     }
-    fs::remove_dir_all(work)?;
+    // from an earlier build of this folder
+    let _ = fs::remove_file(out.join("xkc-plain.bin"));
+    match added {
+        None => fs::write(out.join("xkc.bin"), linked.xkc)?,
+        Some((mut added, set)) => {
+            let mut args: Vec<String> = set.iter().flat_map(|d| d.boot_args.clone()).collect();
+            args.sort();
+            args.dedup();
+            let trailer = anathema_xboot::drivers::Trailer { ids: set.iter().map(|d| d.id.clone()).collect(), args };
+            added.xkc.extend(trailer.bytes());
+            fs::write(out.join("xkc-plain.bin"), linked.xkc)?;
+            fs::write(out.join("xkc.bin"), added.xkc)?;
+        }
+    }
+
     Ok(())
 }
 
@@ -420,42 +433,81 @@ fn needs_library(kext: &Path, lib: &str) -> bool {
     info(kext).is_some_and(|(_, v)| v.as_dictionary().and_then(|d| d.get("OSBundleLibraries")).and_then(Value::as_dictionary).is_some_and(|l| l.contains_key(lib)))
 }
 
+/// Why added drivers did not link, and which of them are at fault (empty when that cannot be told).
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub culprits: Vec<String>,
+    pub reason: String,
+}
+
+impl From<anyhow::Error> for Refused {
+    fn from(e: anyhow::Error) -> Refused {
+        Refused { culprits: Vec::new(), reason: format!("{e:#}") }
+    }
+}
+
+/// Links as many of `drivers` as link cleanly: a driver at fault is left out with whatever needs it, and all of them
+/// when the fault is nobody's in particular. Returns the collection with its drivers, the ids left out and why.
+pub(crate) fn link_what_works(drivers: &[Selected], mut attempt: impl FnMut(&[Selected]) -> Result<Output, Refused>) -> (Option<(Output, Vec<Selected>)>, Vec<String>, String) {
+    let mut set = drivers.to_vec();
+    let (mut left_out, mut why) = (Vec::new(), Vec::new());
+    while !set.is_empty() {
+        let r = match attempt(&set) {
+            Ok(out) => return (Some((out, set)), left_out, why.join(" ")),
+            Err(r) => r,
+        };
+        why.push(r.reason);
+        let known = !r.culprits.is_empty() && r.culprits.iter().all(|c| set.iter().any(|d| &d.id == c));
+        let mut out: Vec<String> = if known { r.culprits } else { set.iter().map(|d| d.id.clone()).collect() };
+        while let Some(d) = set.iter().find(|d| !out.contains(&d.id) && d.needs.iter().any(|n| out.contains(n))) {
+            out.push(d.id.clone());
+        }
+        set.retain(|d| !out.contains(&d.id));
+        left_out.extend(out);
+    }
+    (None, left_out, why.join(" "))
+}
+
 /// The collection with the chosen drivers: the plain one's configuration and the drivers on top. Anything the linker
 /// could not resolve here and could in the plain one (a driver's symbol, a missing library, Apple's kext that comes in
-/// only for a driver) is an error: the stubs that cover Apple's known gaps would be a call into nothing.
+/// only for a driver) is a refusal: the stubs that cover Apple's known gaps would be a call into nothing.
 ///
 /// Apple's kext a driver conflicts with stays, without its code and personalities, so it matches nothing and what it
 /// pulls into the collection does not change.
-pub(crate) fn link_added(mut cfg: Config, plain: &Output, drivers: &[Selected], ext: PathBuf, extra_roots: &[&str]) -> Result<Output> {
+pub(crate) fn link_added(mut cfg: Config, plain: &Output, drivers: &[Selected], ext: PathBuf, extra_roots: &[&str]) -> Result<Output, Refused> {
     cfg.ext.push(ext);
     cfg.codeless.extend(drivers.iter().flat_map(|d| d.without.clone()));
     cfg.roots.extend(extra_roots.iter().map(|s| s.to_string()));
     cfg.roots.extend(drivers.iter().map(|d| d.id.clone()));
-    let refuse = |what: String| fail("drivers", what, "go on without that driver");
-    let linked = match link(&cfg) {
-        Ok(l) => l,
-        Err(e) => return refuse(format!("The added drivers do not link: {e:#}")),
-    };
+    let linked = link(&cfg).map_err(|e| Refused { culprits: Vec::new(), reason: format!("The added drivers do not link: {e:#}") })?;
     for l in &linked.report.lines {
         eprintln!("{l}");
     }
-    for d in drivers {
-        if !linked.map.lines().any(|l| l.split(' ').next() == Some(&d.id)) || linked.report.lines.iter().any(|l| l.starts_with(&format!("NO _kmod_info symbol: {} ", d.id))) {
-            return refuse(format!("{} did not go into the kernel collection.", d.id));
-        }
+    let absent: Vec<String> = drivers
+        .iter()
+        .filter(|d| !linked.map.lines().any(|l| l.split(' ').next() == Some(&d.id)) || linked.report.lines.iter().any(|l| l.starts_with(&format!("NO _kmod_info symbol: {} ", d.id))))
+        .map(|d| d.id.clone())
+        .collect();
+    if !absent.is_empty() {
+        return Err(Refused { reason: format!("{} did not go into the kernel collection.", absent.join(", ")), culprits: absent });
     }
-    if let Some((bundle, lib)) = linked.missing_libs.iter().find(|m| !plain.missing_libs.contains(m)) {
-        return refuse(format!("{bundle} needs the library {lib}, which this macOS does not have."));
-    }
-    let unresolved: Vec<String> = linked
+    let libs: Vec<&(String, String)> = linked.missing_libs.iter().filter(|m| !plain.missing_libs.contains(m)).collect();
+    // (bundle, symbol) the plain collection does not miss
+    let symbols: Vec<(&String, &String)> = linked
         .unresolved
         .iter()
-        .filter_map(|(name, who)| who.iter().find(|w| !plain.unresolved.get(name).is_some_and(|p| p.contains(*w))).map(|w| format!("{name} ({w})")))
+        .flat_map(|(name, who)| who.iter().filter(|w| !plain.unresolved.get(name).is_some_and(|p| p.contains(*w))).map(move |w| (w, name)))
         .collect();
-    if !unresolved.is_empty() {
-        return refuse(format!("{} symbols are missing: {}", unresolved.len(), unresolved.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+    let culprits: std::collections::BTreeSet<&String> = libs.iter().map(|m| &m.0).chain(symbols.iter().map(|s| s.0)).collect();
+    if culprits.is_empty() {
+        return Ok(linked);
     }
-    Ok(linked)
+    let mut what: Vec<String> = libs.iter().map(|(b, lib)| format!("{b} needs the library {lib}, which this macOS does not have.")).collect();
+    if !symbols.is_empty() {
+        let some: Vec<String> = symbols.iter().take(5).map(|(w, name)| format!("{name} ({w})")).collect();
+        what.push(format!("{} symbols are missing: {}.", symbols.len(), some.join(", ")));
+    }
+    Err(Refused { reason: what.join(" "), culprits: culprits.into_iter().cloned().collect() })
 }
 
 /// Lays out the EFI partition's files under `esp`.
@@ -467,10 +519,12 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     for f in ["xkernel", "xkc.bin"] {
         fs::copy(kernel.join(f), a.join(f))?;
     }
+    // the collection's own trailer says which drivers made it in, if any
     if !ctx.drivers.is_empty() {
-        fs::copy(kernel.join("xkc-plain.bin"), a.join("xkc-plain.bin"))?;
-        let ids: Vec<String> = ctx.drivers.iter().map(|d| d.id.clone()).collect();
-        fs::write(a.join("drivers-state"), anathema_xboot::drivers::State::new(&ids).text())?;
+        if let Some((_, t)) = anathema_xboot::drivers::split(&fs::read(kernel.join("xkc.bin"))?) {
+            fs::copy(kernel.join("xkc-plain.bin"), a.join("xkc-plain.bin"))?;
+            fs::write(a.join("drivers-state"), anathema_xboot::drivers::State::new(&t.ids).text())?;
+        }
     }
     for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
         fs::write(a.join(name), data)?;

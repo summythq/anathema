@@ -59,17 +59,24 @@ fn tar_of(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
     b.into_inner().unwrap()
 }
 
+fn exe_of(id: &str) -> String {
+    let last = id.rsplit('.').next().unwrap();
+    last[..1].to_ascii_uppercase() + &last[1..]
+}
+
 fn plist_of(id: &str) -> String {
-    format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>")
+    let exe = exe_of(id);
+    format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>{exe}</string></dict></plist>")
 }
 
 fn kext_tar(name: &str, id: &str) -> Vec<u8> {
     use tar::EntryType::{Directory, Regular};
     let info = plist_of(id);
+    let exe = exe_of(id);
     tar_of(&[
         (&format!("{name}.kext/"), Directory, b""),
         (&format!("{name}.kext/Contents/Info.plist"), Regular, info.as_bytes()),
-        (&format!("{name}.kext/Contents/MacOS/{name}"), Regular, b"code"),
+        (&format!("{name}.kext/Contents/MacOS/{exe}"), Regular, &build_kext(&KextSpec::default())),
     ])
 }
 
@@ -86,7 +93,8 @@ fn release(t: &Tmp, version: &str, drivers: &[(&str, Value)]) -> PathBuf {
     let files: Vec<Value> = drivers
         .iter()
         .map(|(name, more)| {
-            let data = kext_tar(name, &format!("net.summyt.anathema.{}", name.to_ascii_lowercase()));
+            let stem = name.strip_prefix("Anathema").unwrap_or(name);
+            let data = kext_tar(name, &format!("net.summyt.anathema.{}", stem.to_ascii_lowercase()));
             t.put(&format!("release/{name}.kext.tar"), &data);
             entry(name, &data, more.clone())
         })
@@ -112,6 +120,18 @@ fn fetched(t: &Tmp, drivers: &[(&str, Value)], ids: &[&str]) -> PathBuf {
     let cache = t.p("cache");
     let ids: Vec<String> = ids.iter().map(|i| format!("net.summyt.anathema.{i}")).collect();
     fetch(&Source::Folder(from), &cache, &ids, &key().verifying_key()).unwrap();
+    cache
+}
+
+/// A cache with every tar in it, whether or not `fetch` would take them together.
+fn fill(t: &Tmp, drivers: &[(&str, Value)]) -> PathBuf {
+    let from = release(t, "1.0.0", drivers);
+    let cache = t.p("cache");
+    fs::create_dir_all(cache_dir(&cache)).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        fs::copy(e.path(), cache_dir(&cache).join(e.file_name())).unwrap();
+    }
     cache
 }
 
@@ -207,7 +227,7 @@ fn conflicts_and_boot_arguments() {
         ("Rge", json!({"conflicts": ["com.apple.driver.AppleEthernetRL"], "boot_args": ["anacpi_events=1"]})),
         ("Loud", json!({"boot_args": ["amfi_get_out_of_my_way=1"]})),
     ];
-    let cache = fetched(&t, &drivers, &["em", "gbe", "rge", "loud"]);
+    let cache = fill(&t, &drivers);
     // either way round, and with one that every install has
     for ids in [["em", "gbe"], ["gbe", "em"]] {
         assert!(code(choose_in(&cache, &ids, &[])).1.contains("cannot both be added"));
@@ -284,7 +304,7 @@ fn path_tricks_in_a_tar_are_refused() {
 #[test]
 fn an_unpacked_kext_is_the_one_listed_and_carries_nothing_of_apples() {
     let t = Tmp::new("unpack");
-    let sel = |data: Vec<u8>| Selected { id: "net.summyt.anathema.net".into(), kext: "Net.kext".into(), sha256: String::new(), data, without: Vec::new(), boot_args: Vec::new() };
+    let sel = |data: Vec<u8>| Selected { id: "net.summyt.anathema.net".into(), kext: "Net.kext".into(), sha256: String::new(), data, needs: Vec::new(), without: Vec::new(), boot_args: Vec::new() };
     unpack_all(&[sel(kext_tar("Net", "net.summyt.anathema.net"))], &t.p("ok")).unwrap();
     assert!(t.p("ok/Net.kext/Contents/MacOS/Net").is_file());
     assert!(code(unpack_all(&[sel(kext_tar("Net", "net.summyt.anathema.other"))], &t.p("other"))).1.contains("is not"));
@@ -422,7 +442,7 @@ fn plain_setup(t: &Tmp) -> (Config, anathema_kc::link::Output) {
 }
 
 fn selected(id: &str, without: &[&str]) -> Selected {
-    Selected { id: id.into(), kext: String::new(), sha256: String::new(), data: Vec::new(), without: without.iter().map(|s| s.to_string()).collect(), boot_args: Vec::new() }
+    Selected { id: id.into(), kext: String::new(), sha256: String::new(), data: Vec::new(), needs: Vec::new(), without: without.iter().map(|s| s.to_string()).collect(), boot_args: Vec::new() }
 }
 
 #[test]
@@ -449,20 +469,20 @@ fn anything_unclean_in_an_added_driver_is_an_error() {
     let try_one = |name: &str, libs: &[&str], imports: &[&'static str], without: &[&str]| {
         let added = t.p(name);
         kext(&added, "net.summyt.anathema.bad", libs, imports);
-        code(kc::link_added(cfg.clone(), &plain, &[selected("net.summyt.anathema.bad", without)], added, &[]).map(|o| o.map))
+        refusal(kc::link_added(cfg.clone(), &plain, &[selected("net.summyt.anathema.bad", without)], added, &[]))
     };
-    let (c, text) = try_one("symbol", &["com.apple.base"], &["_nowhere"], &[]);
-    assert_eq!(c, "drivers");
+    let (culprits, text) = try_one("symbol", &["com.apple.base"], &["_nowhere"], &[]);
+    assert_eq!(culprits, ["net.summyt.anathema.bad"]);
     assert!(text.contains("_nowhere (net.summyt.anathema.bad)"), "{text}");
     assert!(!text.contains("_apple_gap"), "{text}");
     assert!(try_one("library", &["com.apple.gone"], &[], &[]).1.contains("com.apple.gone"));
     // a driver that is not there at all
     let r = kc::link_added(cfg.clone(), &plain, &[selected("net.summyt.anathema.absent", &[])], t.p("none"), &[]);
-    assert!(code(r.map(|o| o.map)).1.contains("did not go into"));
+    assert!(refusal(r).1.contains("did not go into"));
     // a library that only comes in because of the driver is held to the same standard
     kext(&t.p("dep"), "com.apple.dep", &[], &["_dep_gap"]);
-    let (c, text) = try_one("dep", &["com.apple.dep"], &[], &[]);
-    assert_eq!(c, "drivers");
+    let (culprits, text) = try_one("dep", &["com.apple.dep"], &[], &[]);
+    assert_eq!(culprits, ["com.apple.dep"], "not one of the drivers, so it cannot be told which");
     assert!(text.contains("_dep_gap"), "{text}");
 
     // something of Apple's uses what the conflict takes out
@@ -476,9 +496,73 @@ fn anything_unclean_in_an_added_driver_is_an_error() {
     let added = t.p("conflicting");
     kext(&added, "net.summyt.anathema.net", &["com.apple.base"], &[]);
     let r = kc::link_added(cfg.clone(), &plain, &[selected("net.summyt.anathema.net", &["com.apple.lib"])], added, &[]);
-    let (c, text) = code(r.map(|o| o.map));
-    assert_eq!(c, "drivers");
+    let text = refusal(r).1;
     assert!(text.contains("_lib_fn (com.apple.user)"), "{text}");
+}
+
+fn refusal(r: Result<anathema_kc::link::Output, kc::Refused>) -> (Vec<String>, String) {
+    let e = r.map(|o| o.map).unwrap_err();
+    (e.culprits, e.reason)
+}
+
+#[test]
+fn a_driver_that_does_not_link_is_left_out_with_what_needs_it() {
+    let t = Tmp::new("skip");
+    let (cfg, plain) = plain_setup(&t);
+    let added = t.p("added");
+    kext(&added, "net.summyt.anathema.good", &["com.apple.base"], &["_kernel_fn"]);
+    kext(&added, "net.summyt.anathema.bad", &["com.apple.base"], &["_nowhere"]);
+    kext(&added, "net.summyt.anathema.user", &["com.apple.base"], &[]);
+    let pick = |name: &str, needs: &[&str]| {
+        let mut s = selected(&format!("net.summyt.anathema.{name}"), &[]);
+        s.needs = needs.iter().map(|n| format!("net.summyt.anathema.{n}")).collect();
+        s
+    };
+    let link_set = |set: &[Selected]| kc::link_added(cfg.clone(), &plain, set, added.clone(), &[]);
+    let all = [pick("good", &[]), pick("user", &["bad"]), pick("bad", &[])];
+    let (out, left_out, why) = kc::link_what_works(&all, link_set);
+    let (out, set) = out.unwrap();
+    assert_eq!(left_out, ["net.summyt.anathema.bad", "net.summyt.anathema.user"]);
+    assert_eq!(set.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["net.summyt.anathema.good"]);
+    assert!(out.map.contains(".good ") && !out.map.contains(".bad ") && !out.map.contains(".user "), "{}", out.map);
+    assert!(why.contains("_nowhere"), "{why}");
+    // the only one: nothing to add, the plain collection stands
+    let (out, left_out, _) = kc::link_what_works(&[pick("bad", &[])], link_set);
+    assert!(out.is_none());
+    assert_eq!(left_out, ["net.summyt.anathema.bad"]);
+    // nobody in particular at fault: all of them
+    for culprits in [vec![], vec!["com.apple.dep".to_string()]] {
+        let (out, left_out, _) = kc::link_what_works(&all, |_| Err(kc::Refused { culprits: culprits.clone(), reason: "no".into() }));
+        assert!(out.is_none());
+        assert_eq!(left_out.len(), 3);
+    }
+}
+
+#[test]
+fn fetch_refuses_what_a_build_could_not_add() {
+    let cases: [(&str, Value, &str); 4] = [
+        ("conflict", json!({"conflicts": ["net.summyt.anathema.em"]}), "cannot both"),
+        ("args", json!({"boot_args": ["amfi_get_out_of_my_way=1"]}), "does not allow"),
+        ("build", json!({"kdk": "25A1"}), "another macOS build"),
+        ("contents", json!({"id": "net.summyt.anathema.other"}), "is not"),
+    ];
+    for (name, more, says) in cases {
+        let t = Tmp::new(&format!("fetch-{name}"));
+        let id = more["id"].as_str().unwrap_or("net.summyt.anathema.net").to_string();
+        let from = release(&t, "1.0.0", &[("Net", more)]);
+        let r = fetch(&Source::Folder(from), &t.p("cache"), &[id], &key().verifying_key());
+        assert!(code(r).1.contains(says), "{name}");
+        assert!(!cache_dir(&t.p("cache")).join("check").exists());
+    }
+    // the right build, and code that is not a kext for this machine
+    let t = Tmp::new("fetch-arch");
+    fetched(&t, &[("Net", json!({"kdk": "26C60"}))], &["net"]);
+    use tar::EntryType::Regular;
+    let info = plist_of("net.summyt.anathema.net");
+    let data = tar_of(&[("Net.kext/Contents/Info.plist", Regular, info.as_bytes()), ("Net.kext/Contents/MacOS/Net", Regular, b"code")]);
+    let sel = Selected { data, ..selected("net.summyt.anathema.net", &[]) };
+    let sel = Selected { kext: "Net.kext".into(), ..sel };
+    assert!(code(unpack_all(&[sel], &t.p("arch"))).1.contains("no x86_64"));
 }
 
 // ---------------------------------------------------------------- build
@@ -523,12 +607,18 @@ fn the_boot_partition_is_as_before_without_drivers() {
     for f in ["anathema/xkc-plain.bin", "anathema/drivers-state"] {
         assert!(!plain.contains(&f.to_string()), "{plain:?}");
     }
-    kc::esp(&ctx(&t, vec![selected("net.summyt.anathema.net", &[])]), &t.p("kernel"), &t.p("esp1"), "UUID").unwrap();
+    // chosen but none linked: the same as without
+    let chose = ctx(&t, vec![selected("net.summyt.anathema.net", &[])]);
+    kc::esp(&chose, &t.p("kernel"), &t.p("esp2"), "UUID").unwrap();
+    assert_eq!(files_under(&t.p("esp2")), plain);
+    let trailer = anathema_xboot::drivers::Trailer { ids: vec!["net.summyt.anathema.net".into()], args: Vec::new() };
+    t.put("kernel/xkc.bin", [b"kernel/xkc.bin".to_vec(), trailer.bytes()].concat());
+    kc::esp(&chose, &t.p("kernel"), &t.p("esp1"), "UUID").unwrap();
     let with = files_under(&t.p("esp1"));
     let extra: Vec<&String> = with.iter().filter(|f| !plain.contains(f)).collect();
     assert_eq!(extra, ["anathema/drivers-state", "anathema/xkc-plain.bin"]);
     for f in &plain {
-        assert_eq!(fs::read(t.p("esp0").join(f)).unwrap(), fs::read(t.p("esp1").join(f)).unwrap(), "{f}");
+        assert_eq!(f == "anathema/xkc.bin", fs::read(t.p("esp0").join(f)).unwrap() != fs::read(t.p("esp1").join(f)).unwrap(), "{f}");
     }
     let state = anathema_xboot::drivers::State::parse(&fs::read(t.p("esp1/anathema/drivers-state")).unwrap()).unwrap();
     assert_eq!(state, anathema_xboot::drivers::State::new(&["net.summyt.anathema.net".to_string()]));
@@ -536,15 +626,35 @@ fn the_boot_partition_is_as_before_without_drivers() {
 }
 
 #[test]
-fn build_refuses_drivers_before_it_does_anything() {
+fn drivers_that_cannot_be_added_do_not_stop_the_build() {
     let t = Tmp::new("build");
     let marker = anathema_xboot::drivers::STATE;
-    for f in ["BOOTX64.EFI", "AnathemaAccel.kext/Contents/Info.plist", "AnathemaACPIPlatform.kext/Contents/Info.plist",
+    let helper = "assets/Anathema.app/Contents/MacOS/anathema-update-helper";
+    t.put("assets/BOOTX64.EFI", marker);
+    t.put(helper, marker);
+    let cache = fetched(&t, &[("Net", json!({}))], &["net"]);
+    let ids = vec!["net.summyt.anathema.net".to_string()];
+    let k = key().verifying_key();
+    let take = || chosen(&t.p("assets"), &cache, &ids, &k).len();
+    assert_eq!(take(), 1);
+    // a helper, then a loader, from before the record existed
+    t.put(helper, "old");
+    assert_eq!(take(), 0);
+    t.put(helper, marker);
+    t.put("assets/BOOTX64.EFI", "old");
+    assert_eq!(take(), 0);
+    t.put("assets/BOOTX64.EFI", marker);
+    // a tar that changed since the fetch
+    t.put("cache/drivers/Net.kext.tar", "changed");
+    assert_eq!(take(), 0);
+
+    // and `build` itself goes past them: it fails on the pretend installer, not on the drivers
+    for f in ["AnathemaAccel.kext/Contents/Info.plist", "AnathemaACPIPlatform.kext/Contents/Info.plist",
         "AnathemaAMFI.kext/Contents/Info.plist", "M27Installer.app/Contents/MacOS/M27Installer",
-        "Anathema.app/Contents/Info.plist", "Anathema.app/Contents/MacOS/Anathema", "Anathema.app/Contents/MacOS/anathema-update-helper"] {
+        "Anathema.app/Contents/Info.plist", "Anathema.app/Contents/MacOS/Anathema"] {
         t.put(&format!("assets/{f}"), "old");
     }
-    let source = t.put("source.pkg", "pkg");
+    t.put("source.pkg", "pkg");
     let run = |installed: bool| {
         let mut argv: Vec<String> = ["--cache", "cache", "--out", "out", "--assets", "assets", "--source", "source.pkg"]
             .chunks(2)
@@ -556,18 +666,12 @@ fn build_refuses_drivers_before_it_does_anything() {
         }
         let mut a = crate::Args::parse(&argv, &["password-stdin", "installed"]).unwrap();
         a.secret = Some("password123".into());
-        code(crate::build::run(&a))
+        let e = crate::build::run(&a).unwrap_err();
+        (format!("{e:#}"), e.downcast_ref::<crate::Fail>().map_or("", |f| f.code))
     };
-    assert!(source.exists());
-    assert!(run(false).1.contains("--installed"));
-    // a loader, then a helper, from before the record existed
-    assert!(run(true).1.contains("BOOTX64.EFI"));
-    t.put("assets/BOOTX64.EFI", format!("..{marker}.."));
-    assert!(run(true).1.contains("anathema-update-helper"));
-    t.put("assets/Anathema.app/Contents/MacOS/anathema-update-helper", marker);
-    // nothing fetched
-    assert!(run(true).1.contains("drivers fetch"));
-    assert!(!t.p("out/.done").exists() && !t.p("out/kernel").exists());
+    assert!(run(false).0.contains("--installed"));
+    let (text, code) = run(true);
+    assert_ne!(code, "drivers", "{text}");
 }
 
 /// With Apple's KDK and the real kexts (not on CI). ANATHEMA_KC_CACHE: a `--cache` holding the unpacked KDK;
@@ -601,9 +705,15 @@ fn the_real_collections() {
         let name = if ids.len() == 1 { ids[0].rsplit('.').next().unwrap().to_string() } else { "all".to_string() };
         match kc::build(&c, &out.join(&name)) {
             Ok(()) => {
-                assert_eq!(fs::read(out.join(&name).join("xkc-plain.bin")).unwrap(), plain, "{name}");
                 let with = fs::read(out.join(&name).join("xkc.bin")).unwrap();
-                let (len, trailer) = anathema_xboot::drivers::split(&with).unwrap();
+                let split = anathema_xboot::drivers::split(&with);
+                let went_in = split.as_ref().map_or(0, |s| s.1.ids.len());
+                if went_in != c.drivers.len() {
+                    failed.push(format!("{name}: {went_in} of {} drivers linked", c.drivers.len()));
+                    continue;
+                }
+                assert_eq!(fs::read(out.join(&name).join("xkc-plain.bin")).unwrap(), plain, "{name}");
+                let (len, trailer) = split.unwrap();
                 println!("LINKED {name}: {} bytes (plain {}), {:?}", len, plain.len(), trailer);
             }
             Err(e) => failed.push(format!("{name}: {e:#}")),

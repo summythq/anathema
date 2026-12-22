@@ -291,8 +291,7 @@ pub fn run(a: &Args) -> Result<()> {
         if !installed {
             return fail("drivers", "drivers can only be added to an installed system (--installed)", "leave --drivers out");
         }
-        drivers::need_support(&ctx.assets)?;
-        ctx.drivers = drivers::select(&ctx.cache, &ids, &drivers::built_in(&ctx.assets), &anathema_update::embedded_key())?;
+        ctx.drivers = drivers::chosen(&ctx.assets, &ctx.cache, &ids, &anathema_update::embedded_key());
     }
     if aot_mode != "none" {
         need(ctx.assets.join(executable("m27aot")), "the m27aot recompiler")?;
@@ -328,14 +327,6 @@ pub fn run(a: &Args) -> Result<()> {
         let for_esp = kc_params.clone();
         let mut ksteps = Steps { done: ctx.out.join(".done"), key: format!("{} kernel", env!("CARGO_PKG_VERSION")) };
         (std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))), for_esp)
-    };
-
-    // with added drivers, all that can refuse them happens before anything else is written, the target included
-    let kernel_job = if ctx.drivers.is_empty() {
-        Some(kernel_job)
-    } else {
-        kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
-        None
     };
 
     let inputs = ctx.out.join("inputs");
@@ -579,9 +570,7 @@ pub fn run(a: &Args) -> Result<()> {
     // the kernel step (the KDK's kernel and kexts, the kernel collection) needs none of the steps before it: it ran
     // beside them from the start
     let kernel = ctx.out.join("kernel");
-    if let Some(job) = kernel_job {
-        job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
-    }
+    kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
 
     let esp = ctx.out.join("esp");
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();

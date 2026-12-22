@@ -3,6 +3,8 @@
 //! Nothing from the catalog is used before its signature checks out, and nothing about this PC leaves it.
 
 use crate::{ev, fail, kc, Args};
+use anathema_kc::macho::x86_64_slice;
+use anathema_media::kdk::pin::KDK_27;
 use anathema_update::manifest::{self, FileEntry, Manifest};
 use anathema_update::revoked::{self, Channel};
 use anyhow::{Context, Result};
@@ -610,6 +612,11 @@ pub fn fetch(source: &Source, cache: &Path, ids: &[String], key: &VerifyingKey) 
     }
     progress.at(done, total);
     keep(&c, cache)?;
+    // everything that can be refused without the KDK is refused here, before the installer touches a drive
+    let check = dir.join("check");
+    let checked = select(cache, ids, &all_built_in(), key).and_then(|s| unpack_all(&s, &check));
+    let _ = fs::remove_dir_all(&check);
+    checked?;
     ev::step_end("drivers", t.elapsed().as_secs_f64(), false);
     ev::emit(json!({"event": "drivers-fetched", "ids": wanted.iter().map(|d| d.id.clone()).collect::<Vec<_>>()}));
     Ok(())
@@ -626,6 +633,8 @@ pub struct Selected {
     pub sha256: String,
     /// the tar's bytes, checked against the signed list: what is unpacked is what was verified
     data: Vec<u8>,
+    /// bundle ids of the chosen drivers this one cannot go without
+    pub needs: Vec<String>,
     /// Apple's kexts that must not load with this one: their code and personalities are left out
     pub without: Vec<String>,
     pub boot_args: Vec<String>,
@@ -652,6 +661,9 @@ pub fn select(cache: &Path, ids: &[String], built_in: &[&str], key: &VerifyingKe
         if built_in.contains(&d.id.as_str()) {
             return refuse(format!("{} is already part of every install.", d.title()));
         }
+        if let Some(k) = d.file.driver.kdk.as_deref().filter(|k| *k != KDK_27.build) {
+            return refuse(format!("{} is made for another macOS build ({k}).", d.title()));
+        }
         let mut without = Vec::new();
         for c in &d.file.driver.conflicts {
             if c.starts_with("com.apple.") {
@@ -669,7 +681,7 @@ pub fn select(cache: &Path, ids: &[String], built_in: &[&str], key: &VerifyingKe
             _ => return refuse(format!("{} is missing or was changed: run drivers fetch again.", d.file.name)),
         };
         let kext = d.file.name.strip_suffix(".tar").unwrap_or(&d.file.name).to_string();
-        out.push(Selected { id: d.id.clone(), kext, sha256: d.file.sha256.clone(), data, without, boot_args: d.file.driver.boot_args.clone() });
+        out.push(Selected { id: d.id.clone(), kext, sha256: d.file.sha256.clone(), data, needs: d.file.driver.needs.clone(), without, boot_args: d.file.driver.boot_args.clone() });
     }
     Ok(out)
 }
@@ -723,24 +735,50 @@ fn bundle_ids(dir: &Path, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// The chosen kexts as folders under `dir`, each with the bundle id the list promised and none of Apple's.
-pub fn unpack_all(drivers: &[Selected], dir: &Path) -> Result<()> {
-    let _ = fs::remove_dir_all(dir);
+/// The driver's kext as `dir/<kext>`: the bundle id the list promised, none of Apple's, and code for this machine.
+pub fn unpack_one(d: &Selected, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
-    for d in drivers {
-        unpack(&d.data, &d.kext, dir)?;
-        let info = dir.join(&d.kext).join("Contents/Info.plist");
-        let v = plist::Value::from_file(&info).with_context(|| format!("{} has no Info.plist", d.kext))?;
-        if v.as_dictionary().and_then(|v| v.get("CFBundleIdentifier")).and_then(plist::Value::as_string) != Some(&d.id) {
-            return refuse(format!("{} is not {}.", d.kext, d.id));
-        }
-        let mut ids = Vec::new();
-        bundle_ids(&dir.join(&d.kext), &mut ids)?;
-        if let Some(apple) = ids.iter().find(|i| i.to_ascii_lowercase().starts_with("com.apple.")) {
-            return refuse(format!("{} carries {apple}: no Apple driver is added this way.", d.kext));
+    unpack(&d.data, &d.kext, dir)?;
+    let contents = dir.join(&d.kext).join("Contents");
+    let v = plist::Value::from_file(contents.join("Info.plist")).with_context(|| format!("{} has no Info.plist", d.kext))?;
+    let key = |k: &str| v.as_dictionary().and_then(|v| v.get(k)).and_then(plist::Value::as_string);
+    if key("CFBundleIdentifier") != Some(&d.id) {
+        return refuse(format!("{} is not {}.", d.kext, d.id));
+    }
+    let mut ids = Vec::new();
+    bundle_ids(&dir.join(&d.kext), &mut ids)?;
+    if let Some(apple) = ids.iter().find(|i| i.to_ascii_lowercase().starts_with("com.apple.")) {
+        return refuse(format!("{} carries {apple}: no Apple driver is added this way.", d.kext));
+    }
+    if let Some(exe) = key("CFBundleExecutable") {
+        let plain_name = !exe.contains(['/', '\\']) && exe != "..";
+        let code = plain_name.then(|| fs::read(contents.join("MacOS").join(exe)).ok()).flatten();
+        // MH_KEXT_BUNDLE
+        if !code.and_then(|c| x86_64_slice(&c)).is_some_and(|c| c.get(12..16) == Some(&[0xb, 0, 0, 0])) {
+            return refuse(format!("{} holds no x86_64 kernel extension.", d.kext));
         }
     }
     Ok(())
+}
+
+pub fn unpack_all(drivers: &[Selected], dir: &Path) -> Result<()> {
+    let _ = fs::remove_dir_all(dir);
+    drivers.iter().try_for_each(|d| unpack_one(d, dir))
+}
+
+/// The install goes on with the plain collection: the drive is already the installer's by now, and an added driver is
+/// no reason to leave it empty.
+pub fn skipped(ids: &[String], reason: &str) {
+    ev::warn(format!("Installing without the added drivers {}: {reason}", ids.join(", ")));
+    ev::emit(json!({"event": "drivers-skipped", "ids": ids, "reason": reason}));
+}
+
+/// What `build` adds for `--drivers`: nothing, said aloud, when they cannot be added.
+pub fn chosen(assets: &Path, cache: &Path, ids: &[String], key: &VerifyingKey) -> Vec<Selected> {
+    need_support(assets).and_then(|_| select(cache, ids, &built_in(assets), key)).unwrap_or_else(|e| {
+        skipped(ids, &format!("{e:#}"));
+        Vec::new()
+    })
 }
 
 /// The loader and the helper both have to know the record, or added drivers have no way back.
@@ -758,7 +796,14 @@ pub fn need_support(assets: &Path) -> Result<()> {
 /// Every kext of ours that `build` may put in the collection without being asked.
 pub fn built_in(assets: &Path) -> Vec<&'static str> {
     let optional = kc::OPTIONAL_KEXTS.iter().filter(|(k, _)| assets.join(k).join("Contents/Info.plist").is_file()).map(|(_, id)| *id);
-    ["net.summyt.anathema.accel", "net.summyt.anathema.acpi", "net.summyt.anathema.amfi"].into_iter().chain(optional).collect()
+    REQUIRED.into_iter().chain(optional).collect()
+}
+
+const REQUIRED: [&str; 3] = ["net.summyt.anathema.accel", "net.summyt.anathema.acpi", "net.summyt.anathema.amfi"];
+
+/// The same for a release installer, which has them all: `fetch` sees no assets.
+fn all_built_in() -> Vec<&'static str> {
+    REQUIRED.into_iter().chain(kc::OPTIONAL_KEXTS.iter().map(|(_, id)| *id)).collect()
 }
 
 #[cfg(test)]
