@@ -15,6 +15,7 @@ window, which says one thing and asks for at most one decision.
 | Welcome | macOS 27, on a PC. | what happens, how long, what is erased, that it is early research | keyboard layout (applies at once) | |
 | Network | Get online. | connected or not, in plain words | only when the cable fails: Wi-Fi, manual IPv4 | yes: a working cable never shows it |
 | Check this PC | Will it run here? | each part with a Works / Partly / Not yet chip | nothing | |
+| Drivers | Find drivers for this PC?, then Extra drivers. | first a question; then the drivers to add (ticked only when tested on a real PC), the parts every install covers and the parts without a driver | Check my PC or Skip (Return does neither); which drivers | yes: an engine without the `drivers` commands, once asked |
 | License | Apple's terms. | Apple's license text for the build, scrollable | Agree or Disagree (Return does neither) | |
 | Choose a drive | Choose a drive. | every drive, what is on it, why some are unavailable | which drive; then a hazard-striped question that names the drive and what is lost | |
 | Account | Choose a login. | that the download already runs | full name, user name, password twice | |
@@ -311,7 +312,7 @@ Protocol: one JSON object per line. Requests `{"id": 1, "cmd": …}`, answers `{
   medium and small disks unselectable; a disk swapped between choice and confirmation is not erased; a hasty
   answer does not erase; five fuzzed installations; a held key cannot stop, a person can; passwords absent from
   logs, events and every debug answer; a shown password hidden in debug screenshots; the wizard's three paths;
-  keymaps; estimates; debug-port address rules.
+  keymaps; estimates; debug-port address rules; the drivers step (nothing before consent, each way it can fail).
 - The image: `check-image.py` (firmware of every built network driver present), a QEMU boot from USB and from
   PXE driven through the debug port, mac80211_hwsim for the Wi-Fi wizard.
 
@@ -325,6 +326,14 @@ Protocol: one JSON object per line. Requests `{"id": 1, "cmd": …}`, answers `{
    login window. `build --full-name` is a commit on this branch.
 6. A version or receipt file in the installed system (release, engine commit, date), so a bug report can say
    what installed it.
+
+For the extra drivers: `drivers list|fetch --cache DIR`, `build --drivers ID,ID` and the events `driver`,
+`drivers`, `drivers-fetched` and `drivers-skipped` (`docs/anathema-drivers.md`). Still wanted: `drivers-fetched`
+naming the drivers it added, so one that matches no part of the PC can be shown by name.
+
+Nothing about the parts is read and nothing is downloaded before the person agrees. The drivers are fetched into
+RAM when they leave the list, long before a drive is touched, and copied to the drive's cache for `build`. A list
+or a download that fails never blocks the installation.
 
 Done since: the volume is written in place (`build --target`, the installer's own copy stage is gone: what is
 left of "write" is the boot partition and the partition table); `step_end`, per-step progress with rate and

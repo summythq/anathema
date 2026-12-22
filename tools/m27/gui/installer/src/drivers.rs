@@ -34,7 +34,7 @@ pub fn fetch_failure(code: &str) -> &'static str {
     match code {
         "drivers-network" => "The drivers couldn’t be downloaded: check the internet connection.",
         "drivers-signature" => "A downloaded driver couldn’t be verified, so it isn’t used.",
-        _ => "The drivers couldn’t be downloaded.",
+        _ => "The drivers couldn’t be downloaded and checked.",
     }
 }
 
@@ -114,7 +114,7 @@ impl App {
         if self.drivers_off || ticked.is_empty() || !self.drivers_are_here() {
             return vec![];
         }
-        let by = if ticked.len() == 1 { ticked[0].name.clone() } else { "the others".to_string() };
+        let by = if ticked.len() == 1 { ticked[0].name.clone() } else { "the ones you ticked".to_string() };
         self.snap
             .drivers
             .fetched
@@ -123,8 +123,9 @@ impl App {
                 ticked.iter().find(|a| &a.id == id).cloned().unwrap_or_else(|| {
                     // the list names only what matches a part of this PC: a needed driver may not be on it
                     let listed = self.addable().into_iter().find(|d| d.id.as_ref() == Some(id));
-                    let name = listed.map_or_else(|| "one more part they need".to_string(), |d| d.name.clone());
-                    Added { id: id.clone(), name, experimental: listed.is_some_and(|d| d.tested != Some(Tested::Pc)), needed_by: Some(by.clone()) }
+                    let name = listed.map_or_else(|| "one more driver".to_string(), |d| d.name.clone());
+                    // one the list did not name is not known to have been tried on a real PC
+                    Added { id: id.clone(), name, experimental: listed.is_none_or(|d| d.tested != Some(Tested::Pc)), needed_by: Some(by.clone()) }
                 })
             })
             .collect()

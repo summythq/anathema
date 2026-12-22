@@ -254,6 +254,9 @@ class Run:
         d.click("Begin")
         d.wait(test=lambda s: s["ui"]["screen"] == "ThisPc" and s["hardware"]["done"])
         d.click("Next")
+        # the drivers question, when this core has drivers commands: skipped, so nothing is looked up or downloaded
+        if d.wait(test=lambda s: s["ui"]["screen"] in ("Drivers", "Licence"))["ui"]["screen"] == "Drivers":
+            d.click("Skip")
         st = d.wait(test=lambda s: s["ui"]["screen"] == "Licence" and s["licence"]["status"] == "ready", timeout=120)
         if st["licence"]["sha256"] != a.license_sha256.lower():
             raise SystemExit(f"the licence on the screen has sha256 {st['licence']['sha256']}, not the one given")
