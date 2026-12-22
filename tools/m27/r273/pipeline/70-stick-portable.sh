@@ -436,9 +436,28 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # full m27aot crash reports (symbol names, exception text, registers) on the local console: on for these test sticks,
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
-CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
+# M27_CPUS=N starts N logical CPUs (default 1; 0 leaves cpus= out, which starts every CPU the MADT lists)
+case "${M27_CPUS:-1}" in 0) CPU_ARGS="";; *[!0-9]*) die "M27_CPUS must be a number";; *) CPU_ARGS=" cpus=${M27_CPUS:-1}";; esac
 printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
+# Diagnostic marker files under \anathema, all off by default (docs/boot-report.md):
+#   M27_REPORT=1    \anathema\xreport: kernel checkpoints and panic text survive a warm reset, and the next loader start writes
+#                   report.txt about the previous run; M27_WATCHDOG=SECONDS adds \anathema\xwatchdog (10..7200)
+#   M27_BOOTNEXT=1  \anathema\xbootnext (needs this tree's loader, not an older BOOTX64.EFI): the loader sets the firmware's BootNext
+#                   to its own entry once, so a reset caused by the kernel starts this stick again instead of Windows, and
+#                   report.txt and the previous kernel log are not lost. The loader deletes the marker, so it works for one boot;
+#                   the next reset goes where the firmware's boot order says.
+#   M27_BOOTNEXT=keep  \anathema\xbootkeep instead (needs M27_REPORT=1, whose log tells the loader how the last run ended): stays
+#                   on the stick and arms BootNext on a start whose previous run ended in a shutdown or a restart, so that session
+#                   returns to the loader. It does not arm after a power-on, a panic, an unexplained reset, or a reset on which the
+#                   firmware cleared the RAM (no log left): a kernel that resets every time is returned to at most once.
+EXTRA_MARKERS=""
+if [ "${M27_REPORT:-0}" = 1 ]; then
+  : >"$S/xreport"; EXTRA_MARKERS="$EXTRA_MARKERS xreport"
+  case "${M27_WATCHDOG:-}" in "") ;; *[!0-9]*) die "M27_WATCHDOG must be a number of seconds";; *) printf '%s' "$M27_WATCHDOG" >"$S/xwatchdog"; EXTRA_MARKERS="$EXTRA_MARKERS xwatchdog";; esac
+elif [ -n "${M27_WATCHDOG:-}" ]; then die "M27_WATCHDOG needs M27_REPORT=1"; fi
+if [ "${M27_BOOTNEXT:-0}" = 1 ]; then printf '1' >"$S/xbootnext"; EXTRA_MARKERS="$EXTRA_MARKERS xbootnext"; fi
+if [ "${M27_BOOTNEXT:-0}" = keep ]; then [ "${M27_REPORT:-0}" = 1 ] || die "M27_BOOTNEXT=keep needs M27_REPORT=1"; printf '1' >"$S/xbootkeep"; EXTRA_MARKERS="$EXTRA_MARKERS xbootkeep"; fi
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy, written with mkfs.vfat + mtools (no mount, no root)
 log "stick.img"
@@ -448,12 +467,13 @@ dd if=/dev/null of="$IMG" bs=1 count=0 seek=$IMG_BYTES 2>/dev/null
 mkfs.vfat -F 32 -S 512 -n ESP -i 414E4154 "$IMG" >/dev/null || die "mkfs.vfat failed"
 for d in ::/EFI ::/EFI/BOOT ::/anathema; do mmd -i "$IMG" "$d"; done
 mcopy -o -i "$IMG" "$S/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-for f in xkernel xkc.bin xcp.bin xcp2.bin xcp3.bin xmark.bin xargs.txt xpatch-amd; do mcopy -o -i "$IMG" "$S/$f" "::/anathema/$f"; done
+for f in xkernel xkc.bin xcp.bin xcp2.bin xcp3.bin xmark.bin xargs.txt xpatch-amd $EXTRA_MARKERS; do mcopy -o -i "$IMG" "$S/$f" "::/anathema/$f"; done
 # verify what the filesystem holds
 bad=0
 chk() { [ "$(mcopy -n -i "$IMG" "$2" - | md5f /dev/stdin)" = "$(md5f "$1")" ] || { bad=1; log "image copy of $2 differs"; }; }
 chk "$S/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
 for f in "${NAMES[@]}"; do [ "$f" = BOOTX64.EFI ] || chk "$S/$f" "::/anathema/$f"; done
+for f in $EXTRA_MARKERS; do chk "$S/$f" "::/anathema/$f"; done
 [ "$bad" = 0 ] || { rm -f "$IMG"; die "stick.img contents differ from the inputs"; }
 [ "$(sizef "$IMG")" = "$IMG_BYTES" ] || die "stick.img is $(sizef "$IMG") bytes, expected $IMG_BYTES"
 head -c 128 "$IMG" | grep -aq FAT32 || log "warning: stick.img does not look FAT32"

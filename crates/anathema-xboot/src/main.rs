@@ -192,6 +192,43 @@ mod uefi_app {
     // \anathema\xnosmt: cpus=N starts the first N enabled MADT entries, and the firmware lists a core's threads next to
     // each other (cpus=4 = two cores with both threads). A MADT copy, behind a new xsdt, without the second threads
     // leaves one thread per core. Which APIC ID bits number the threads comes from cpuid, not from "odd ids".
+    // \anathema\xbootnext (one shot): the next boot goes to this loader again, once. A kernel that resets the machine (an AP that
+    // never starts, a fault) would otherwise fall through to the next boot entry, and the RAM that holds its log is gone
+    // before this loader can save it. BootNext is set to BootCurrent, the entry this loader was started from, and the marker
+    // is deleted, so a second reset goes to the firmware's own order and a reset loop is not possible.
+    // \anathema\xbootkeep (persistent): the same, but only on a start whose previous run left its log and ended by its own
+    // choice. After a power-on, a panic, an unexplained reset or a reset the firmware cleared the RAM on, it does not arm, so a
+    // kernel that resets every time is returned to at most once.
+    fn arm_bootnext(fs: &mut FileSystem, prev_arms: bool) -> String {
+        use uefi::runtime::{self, VariableAttributes, VariableVendor};
+        let marker = cstr16!("\\anathema\\xbootnext");
+        let present = fs.try_exists(marker).ok() == Some(true);
+        // as \anathema\xpoweroff: a marker the loader cannot delete (read-only or broken FAT) must not arm on every start
+        let one_shot = present && anathema_xboot::consume_once(fs, |fs| fs.try_exists(marker).ok(), |fs| {
+            let _ = fs.remove_file(marker);
+        });
+        if present && !one_shot {
+            return String::from("bootnext: xbootnext could not be deleted, not armed\n");
+        }
+        let keep = fs.try_exists(cstr16!("\\anathema\\xbootkeep")).unwrap_or(false);
+        if !one_shot && !keep {
+            return String::new();
+        }
+        if !one_shot && !prev_arms {
+            return String::from("bootnext: xbootkeep not armed, no log of the previous run or it ended in a panic or an unexplained reset\n");
+        }
+        let mut buf = [0u8; 2];
+        let cur = match runtime::get_variable(cstr16!("BootCurrent"), &VariableVendor::GLOBAL_VARIABLE, &mut buf) {
+            Ok((v, _)) if v.len() == 2 => u16::from_le_bytes([v[0], v[1]]),
+            _ => return String::from("bootnext: BootCurrent not readable, left alone\n"),
+        };
+        let attrs = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS;
+        let how = if one_shot { "for one reset, marker deleted" } else { "for one reset (xbootkeep)" };
+        match runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, attrs, &cur.to_le_bytes()) {
+            Ok(()) => alloc::format!("bootnext: set to Boot{:04X} {}\n", cur, how),
+            Err(e) => alloc::format!("bootnext: could not set BootNext ({}), left alone\n", e.status()),
+        }
+    }
     fn madt_without_smt_threads() -> String {
         use anathema_xboot::acpi::{madt_without_smt, smt_id_bits, update_rsdp_xsdt, xsdt_repoint};
         use core::arch::x86_64::{__cpuid, __cpuid_count};
@@ -2271,6 +2308,10 @@ mod uefi_app {
 
         let base = align_up(kern.end_pa, 4096);
         let nosmt_note = if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() { madt_without_smt_threads() } else { String::new() };
+        let bootnext_note = arm_bootnext(&mut fs, anathema_xboot::report::keep_arms(prev.as_ref().map(|p| (p.hdr.as_slice(), p.panic.as_slice()))));
+        if !bootnext_note.is_empty() {
+            println!("{}", bootnext_note.trim_end());
+        }
         if !nosmt_note.is_empty() {
             println!("{}", nosmt_note.trim_end());
         }
@@ -2863,6 +2904,7 @@ mod uefi_app {
         hw.push_str(&fwcfg_note);
         hw.push('\n');
         hw.push_str(&nosmt_note);
+        hw.push_str(&bootnext_note);
         hw.push_str(&gop_note);
         if want_pat_wc {
             let _ = writeln!(hw, "pat: \\anathema\\xpat-wc: {}", if want_amd_patch {
