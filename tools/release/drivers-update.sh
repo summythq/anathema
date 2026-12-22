@@ -100,7 +100,7 @@ if not isinstance(entries, list) or not 1 <= len(entries) <= 32:
     die("the spec is a list of 1 to 32 drivers")
 seen = set()
 for e in entries:
-    extra = {"id", "title", "description", "tested", "pci_class", "needs", "conflicts", "boot_args"}
+    extra = {"id", "title", "description", "tested", "pci_class", "needs", "conflicts", "boot_args", "kdk"}
     if not isinstance(e, dict) or not {"kext", "match"} <= set(e) <= {"kext", "match"} | extra:
         die('each driver has "kext" and "match", and may have ' + ", ".join(sorted(extra)))
     def text(v, most):
@@ -108,7 +108,7 @@ for e in entries:
     def ids(v):
         return isinstance(v, list) and len(v) <= 16 and all(isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", i) for i in v)
     checks = {"id": lambda v: ids([v]), "title": lambda v: text(v, 80), "description": lambda v: text(v, 200),
-              "tested": lambda v: v in ("pc", "vm"), "needs": ids, "conflicts": ids,
+              "tested": lambda v: v in ("pc", "vm"), "kdk": lambda v: text(v, 16), "needs": ids, "conflicts": ids,
               "pci_class": lambda v: isinstance(v, list) and len(v) <= 16 and all(isinstance(c, str) and re.fullmatch(r"[0-9a-f]{4}([0-9a-f]{2})?", c) for c in v),
               # the engine's allowlist (crates/anathema-core/src/drivers.rs BOOT_ARGS_ALLOWED)
               "boot_args": lambda v: isinstance(v, list) and all(a in ("anacpi_events=1",) for a in v)}

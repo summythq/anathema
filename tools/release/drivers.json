@@ -1,5 +1,5 @@
 [
-  {"kext": "AnathemaRGE", "title": "Realtek 2.5 Gigabit Ethernet", "description": "Wired network on Realtek RTL8125 and RTL8126 chips.", "tested": "vm",
+  {"kext": "AnathemaRGE", "title": "Realtek 2.5 Gigabit Ethernet", "description": "Wired network on Realtek RTL8125 and RTL8126 chips. Replaces Apple's driver for them, so leave it off if the port already works.", "tested": "vm",
    "conflicts": ["com.apple.driver.AppleEthernetRL"]},
   {"kext": "AnathemaALC", "title": "Killer and Atheros Ethernet", "description": "Wired network on Atheros AR816x, AR817x and Killer E2x00 chips.", "tested": "vm"},
   {"kext": "AnathemaBGE", "title": "Broadcom Gigabit Ethernet", "description": "Wired network on Broadcom NetXtreme (BCM57xx) chips.", "tested": "vm"},

@@ -58,6 +58,9 @@ pub struct DriverInfo {
     /// only those the installer's engine allows
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boot_args: Vec<String>,
+    /// the KDK build the release script linked it against ("26C60"), absent when it was not checked
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdk: Option<String>,
 }
 
 fn check_info(d: &DriverInfo) -> bool {
@@ -69,6 +72,7 @@ fn check_info(d: &DriverInfo) -> bool {
         && text(&d.title, 80)
         && text(&d.description, 200)
         && text(&d.tested, 16)
+        && text(&d.kdk, 16)
         && d.pci_class.len() <= 16
         && d.pci_class.iter().all(class)
         && ids(&d.needs)

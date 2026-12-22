@@ -535,3 +535,42 @@ fn the_release_list_names_our_kexts() {
         }
     }
 }
+
+#[test]
+fn a_release_nobody_link_checked_says_so() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, _) = throwaway_key(t.path());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("tools/release/drivers.json")).unwrap()).unwrap();
+    // stand-ins with an id to match on: nothing is built
+    for e in list.as_array().unwrap() {
+        let name = e["kext"].as_str().unwrap();
+        let dir = p("kexts").join(format!("{name}.kext")).join("Contents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Info.plist"), format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>net.summyt.anathema.{name}</string><key>IOKitPersonalities</key><dict><key>a</key><dict><key>IOPCIMatch</key><string>0x812510ec</string></dict></dict></dict></plist>")).unwrap();
+    }
+    let run = |kdk: Option<&str>, out: &str| {
+        let mut c = Command::new("bash");
+        c.arg(root.join("tools/release/drivers-release.sh"));
+        if let Some(k) = kdk {
+            c.arg("--kdk").arg(p(k));
+        }
+        c.arg("--kexts").arg(p("kexts")).arg("1.0.0").arg(p(out)).arg(&key).output().unwrap()
+    };
+    let out = run(None, "out");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("NOT LINK CHECKED"), "{said}");
+    let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
+    assert!(m.files.iter().all(|f| f.driver.kdk.is_none()));
+    // a KDK that is not there stops it, and nothing is downloaded or written
+    let out = run(Some("empty"), "refused");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no KDK"));
+    assert!(!p("refused").exists());
+}
