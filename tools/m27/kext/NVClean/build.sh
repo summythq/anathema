@@ -43,6 +43,9 @@ c++ -std=gnu++17 -O1 -Wall -Wno-unused-parameter -I"$HERE/tools/synccheck" -o "$
 "$W/synccheck"
 c++ -std=gnu++17 -O1 -Wall -Wno-multichar -o "$W/scancheck" "$HERE/tools/scancheck.cpp"
 "$W/scancheck"
+c++ -std=gnu++17 -O1 -g -Wall -I"$HERE/tools/cursorcheck" -o "$W/cursorcheck" "$HERE/tools/cursorcheck/cursorcheck.cpp" \
+	"$HERE/src/kext/cursor.cpp" -lpthread
+"$W/cursorcheck"
 make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/accelcheck"
 "$W/out/nvos/accelcheck"
 make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/gputestcheck"
@@ -72,8 +75,8 @@ cmp -s "$HERE/../AnathemaAccel/AnaScanout.h" "$HERE/../AnathemaFB/AnaScanout.h" 
 BID=$(cd "$HERE" && find src build build.sh ../AnathemaAccel/AnaScanout.h -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)
 F+=("-DNVC_BUILD_ID=\"$BID\"")
 # the kernel stack is 16 KiB and RM's calls nest deeply under the GPU user client's
-for f in mk persist panic gpu fb gpusync gpulimit surffence scanpipe cardcopy gpuclient; do
-	case $f in gpusync | gpulimit | surffence | gpuclient) FL=384 ;; *) FL=1024 ;; esac
+for f in mk persist panic gpu fb gpusync gpulimit surffence scanpipe cardcopy cursor gpuclient; do
+	case $f in gpusync | gpulimit | surffence | cursor | gpuclient) FL=384 ;; *) FL=1024 ;; esac
 	clang++ "${F[@]}" -Wframe-larger-than=$FL -Werror=frame-larger-than= -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -mllvm -disable-atexit-based-global-dtor-lowering \
 		-c "$HERE/src/kext/$f.cpp" -o "$K/$f.o"
 done

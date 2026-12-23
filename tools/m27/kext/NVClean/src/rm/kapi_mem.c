@@ -1,11 +1,31 @@
 /* kapi_mem.c: the RM handles behind a KAPI memory object (NVIDIA's own structures), so that kms.c can have the lit surface
- * duplicated for the kernel's copies. Built with the modesetting core's headers (build/nvkms.mk).
+ * duplicated for the kernel's copies; and the mapping of a head's cursor channel, for moving the pointer. Built with the modesetting core's headers (build/nvkms.mk).
  * SPDX-License-Identifier: MIT */
 #include "nvkms-kapi-internal.h"
+#include "nvkms-types.h"
+#include "nvkms-evo.h"
+#include "nvkms-cursor.h"
 void nvc_kapi_memory(const struct NvKmsKapiDevice *dev, const struct NvKmsKapiMemory *mem, NvU32 *hClient, NvU32 *hMem, NvU64 *size);
 void nvc_kapi_memory(const struct NvKmsKapiDevice *dev, const struct NvKmsKapiMemory *mem, NvU32 *hClient, NvU32 *hMem, NvU64 *size)
 {
     *hClient = dev->hRmClient;
     *hMem = mem->hRmHandle;
     *size = mem->size;
+}
+
+/* The cursor channel (PIO) of the one hardware head behind a KAPI head that is lit, and its class. NULL: none, or more than one
+ * hardware head shows the picture. */
+volatile void *nvc_kapi_cursor(const struct NvKmsKapiDevice *dev, NvU32 apiHead, NvU32 *klass);
+volatile void *nvc_kapi_cursor(const struct NvKmsKapiDevice *dev, NvU32 apiHead, NvU32 *klass)
+{
+    const struct NvKmsDeviceId id = { .rmDeviceId = dev->deviceInstance, .migDevice = dev->migDevice };
+    const NVDevEvoRec *pDevEvo = nvFindDevEvoByDeviceId(id);
+    NvU32 heads;
+    *klass = 0;
+    if (!pDevEvo || !pDevEvo->cursorHal || !pDevEvo->pDispEvo[0] || pDevEvo->nDispEvo != 1 ||
+        apiHead >= ARRAY_LEN(pDevEvo->pDispEvo[0]->apiHeadState)) return NULL;
+    *klass = pDevEvo->cursorHal->klass;
+    heads = pDevEvo->pDispEvo[0]->apiHeadState[apiHead].hwHeadsMask;
+    if (!heads || (heads & (heads - 1))) return NULL;
+    return pDevEvo->cursorPio[BIT_IDX_32(heads)];
 }

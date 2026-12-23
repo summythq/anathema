@@ -280,6 +280,16 @@ void nvc_display_stop(void);
 uint64_t nvc_display_second(void);          /* kms.c, as the next two: a second surface to make pictures in (nvc_pipeflip) */
 int nvc_display_flip(int second);
 int nvc_display_flip_pending(void);
+/* The head's cursor plane (kms.c, driven by src/kext/cursor.cpp). plane: 1 if the card took a picture at the start: slot 0,
+ * empty and outside the screen, is on it. pio is the head's cursor channel, slot[] video memory for pictures of dim x dim
+ * pixels. show: the picture in that slot, -1 none; 0 if the card took it. It may sleep. */
+typedef struct {
+    volatile uint32_t *pio;
+    volatile uint32_t *slot[4];
+    uint32_t dim;
+} nvc_cursor_hw;
+int nvc_cursor_plane(nvc_cursor_hw *out);
+int nvc_cursor_show(int slot);
 int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size);   /* RM handles of the lit surface; 0: none */
 
 /* The GPU tests (gputest.c): start their own threads if nvc_gputest is 1 to 4, once the display is up. */

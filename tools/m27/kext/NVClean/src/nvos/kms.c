@@ -430,6 +430,9 @@ done:
     return rc;
 }
 
+static void cursor_start(const struct NvKmsKapiDeviceResourcesInfo *res, const struct NvKmsKapiRequestedModeSetConfig *lit);
+static void cursor_stop(void);
+
 int nvc_display_start(nvc_display *out)
 {
     struct NvKmsKapiAllocateDeviceParams ap;
@@ -664,6 +667,8 @@ int nvc_display_start(nvc_display *out)
         flips_asked = flips_done = 0;
     }
 
+    cursor_start(res, req);
+
     out->mode.width = best.timings.hVisible;
     out->mode.height = best.timings.vVisible;
     out->mode.refresh_mhz = best.timings.refreshRate;
@@ -700,6 +705,132 @@ done:
         nvc_display_failed();
     }
     return rc;
+}
+
+/* ---- the cursor plane ---------------------------------------------------------------------------------------- */
+/* Pictures of the largest size only (256 x 256, a small pointer in its top left corner), so that one surface object per slot
+ * is made once, at the start, and showing a picture is one request with nothing changed but the cursor's surface. */
+enum { CUR_DIM = 256, CUR_BYTES = CUR_DIM * CUR_DIM * 4, CUR_SLOTS = 4 };
+static struct NvKmsKapiMemory *cur_mem;
+static void *cur_va;
+static struct NvKmsKapiSurface *cur_surf[CUR_SLOTS];
+static struct NvKmsKapiRequestedModeSetConfig *cur_req;
+static volatile NvU32 *cur_pio;
+static NvU32 cur_head;
+
+volatile void *nvc_kapi_cursor(const struct NvKmsKapiDevice *dev, NvU32 apiHead, NvU32 *klass);    /* src/rm/kapi_mem.c */
+
+static void cursor_stop(void)
+{
+    int i;
+    cur_pio = NULL;
+    if (cur_req) { mk_free(cur_req, sizeof(*cur_req)); cur_req = NULL; }
+    for (i = 0; i < CUR_SLOTS; i++) if (cur_surf[i]) { kapi.destroySurface(kdev, cur_surf[i]); cur_surf[i] = NULL; }
+    if (cur_mem) {
+        if (cur_va) kapi.unmapMemory(kdev, cur_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, cur_va);
+        cur_va = NULL;
+        kapi.freeMemory(kdev, cur_mem);
+        cur_mem = NULL;
+    }
+}
+
+static int cursor_request(int slot, NvBool commit)
+{
+    struct NvKmsKapiModeSetReplyConfig *reply = mk_alloc(sizeof(*reply));
+    struct NvKmsKapiCursorRequestedConfig *c = &cur_req->headRequestedConfig[cur_head].cursorRequestedConfig;
+    int ok;
+    if (!reply) return -1;
+    c->surface = slot < 0 ? NULL : cur_surf[slot];
+    ok = kapi.applyModeSetConfig(kdev, cur_req, reply, commit) && reply->flipResult == NV_KMS_FLIP_RESULT_SUCCESS;
+    mk_free(reply, sizeof(*reply));
+    return ok ? 0 : -1;
+}
+
+int nvc_cursor_show(int slot)
+{
+    if (!kdev || !cur_req || !cur_pio || slot >= CUR_SLOTS) return -1;
+    return cursor_request(slot, NV_TRUE);
+}
+
+int nvc_cursor_plane(nvc_cursor_hw *out)
+{
+    int i;
+    if (!cur_pio) return 0;
+    out->pio = cur_pio;
+    out->dim = CUR_DIM;
+    for (i = 0; i < CUR_SLOTS; i++) out->slot[i] = (volatile uint32_t *)((NvU8 *)cur_va + i * CUR_BYTES);
+    return 1;
+}
+
+/* After the mode set; lit is its request. Shows an empty picture outside the screen, so that everything a pointer needs has
+ * been taken by the card once. Any refusal: no cursor plane, and macOS draws the pointer itself. The picture stays lit either
+ * way. nvc_cursor=0: not tried; nvc_cursor=2: also with a cursor class newer than Turing's, never seen on a card. */
+static void cursor_start(const struct NvKmsKapiDeviceResourcesInfo *res, const struct NvKmsKapiRequestedModeSetConfig *lit)
+{
+    const NvU64 want = mk_boot_arg("nvc_cursor", 1);
+    struct NvKmsKapiAllocateMemoryParams mp;
+    struct NvKmsKapiCreateSurfaceParams sp;
+    struct NvKmsKapiHeadRequestedConfig *h;
+    volatile NvU32 *pio, *p;
+    const char *why = NULL;
+    NvU8 compressible = 0;
+    NvU32 klass = 0, i, bad = 0;
+    NvU64 t0 = mk_now_ns();
+
+    if (!want) { DLOG("hardware cursor: off (nvc_cursor=0)"); return; }
+    if (mk_start_died()) { DLOG("hardware cursor: not tried, the last start did not finish"); return; }
+    STEP("hardware cursor");
+    pio = nvc_kapi_cursor(kdev, khead, &klass);
+    if (!pio) { why = "no cursor channel"; goto done; }
+    if (klass != 0xC57A && want != 2) { why = "a class this was not written for"; goto done; }
+    if (res->caps.maxCursorSizeInPixels < CUR_DIM || !(res->caps.validCursorCompositionModes & NVBIT(NVKMS_COMPOSITION_BLENDING_MODE_PREMULT_ALPHA)) ||
+        !(res->caps.supportedCursorSurfaceMemoryFormats & NVBIT64(NvKmsSurfaceMemoryFormatA8R8G8B8))) { why = "size, blending or format"; goto done; }
+    mk_memset(&mp, 0, sizeof(mp));
+    mp.layout = NvKmsSurfaceMemoryLayoutPitch;
+    mp.type = NVKMS_KAPI_ALLOCATION_TYPE_SCANOUT;
+    mp.size = CUR_SLOTS * CUR_BYTES;
+    mp.useVideoMemory = NV_TRUE;
+    mp.noDisplayCaching = NV_TRUE;
+    mp.compressible = &compressible;
+    if (!(cur_mem = kapi.allocateMemory(kdev, &mp))) { why = "no memory"; goto done; }
+    if (!kapi.mapMemory(kdev, cur_mem, NVKMS_KAPI_MAPPING_TYPE_KERNEL, &cur_va) || !cur_va) { cur_va = NULL; why = "mapping"; goto done; }
+    p = cur_va;
+    for (i = 0; i < CUR_SLOTS; i++) p[(i + 1) * (CUR_BYTES / 4) - 1] = 0x5a000000u | i;
+    __asm__ volatile("sfence" ::: "memory");
+    for (i = 0; i < CUR_SLOTS; i++) if (p[(i + 1) * (CUR_BYTES / 4) - 1] != (0x5a000000u | i)) bad++;
+    if (bad) { why = "test writes did not land"; goto done; }
+    mk_memset(cur_va, 0, CUR_SLOTS * CUR_BYTES);
+    __asm__ volatile("sfence" ::: "memory");
+    mk_memset(&sp, 0, sizeof(sp));
+    sp.planes[0].memory = cur_mem;
+    sp.planes[0].pitch = CUR_DIM * 4;
+    sp.width = sp.height = CUR_DIM;
+    sp.format = NvKmsSurfaceMemoryFormatA8R8G8B8;
+    for (i = 0; i < CUR_SLOTS; i++) {
+        sp.planes[0].offset = i * CUR_BYTES;
+        if (!(cur_surf[i] = kapi.createSurface(kdev, &sp))) { why = "surface object"; goto done; }
+    }
+    if (!(cur_req = mk_alloc(sizeof(*cur_req)))) { why = "no memory"; goto done; }
+    *cur_req = *lit;
+    cur_head = khead;
+    h = &cur_req->headRequestedConfig[khead];
+    mk_memset(&h->flags, 0, sizeof(h->flags));
+    for (i = 0; i < NVKMS_KAPI_LAYER_MAX; i++) mk_memset(&h->layerRequestedConfig[i].flags, 0, sizeof(h->layerRequestedConfig[i].flags));
+    mk_memset(&h->cursorRequestedConfig, 0, sizeof(h->cursorRequestedConfig));
+    h->cursorRequestedConfig.compParams.compMode = NVKMS_COMPOSITION_BLENDING_MODE_PREMULT_ALPHA;
+    h->cursorRequestedConfig.dstX = (NvS16)-(int)h->modeSetConfig.mode.timings.hVisible;
+    h->cursorRequestedConfig.dstY = (NvS16)-(int)h->modeSetConfig.mode.timings.vVisible;
+    h->cursorRequestedConfig.flags.surfaceChanged = h->cursorRequestedConfig.flags.dstXYChanged = NV_TRUE;
+    if (cursor_request(0, NV_FALSE)) { why = "the test request"; goto done; }
+    if (cursor_request(0, NV_TRUE)) { why = "the first picture"; goto done; }
+    h->cursorRequestedConfig.flags.dstXYChanged = NV_FALSE;     /* from here on cursor.cpp moves it */
+    for (i = 0; i < 100 && !(pio[2] & 0x3f); i++) mk_delay_us(1000);
+    if (!(pio[2] & 0x3f)) { why = "the channel stays full"; cursor_request(-1, NV_TRUE); goto done; }
+    cur_pio = pio;
+done:
+    if (!cur_pio) { DLOG("hardware cursor: none (%s, class 0x%04x): macOS draws the pointer", why ? why : "stopped", klass); cursor_stop(); }
+    else mk_trace_pin("display: hardware cursor: class 0x%04x, free 0x%x, %u pictures of %u x %u (%llu us)", klass, pio[2], CUR_SLOTS, CUR_DIM,
+                      CUR_DIM, (unsigned long long)((mk_now_ns() - t0) / 1000));
 }
 
 /* src/rm/kapi_mem.c */
@@ -744,6 +875,7 @@ void nvc_display_stop(void)
     panic_surf.va = NULL;
     if (mock_va) { mk_unmap(mock_va); mock_va = NULL; }
     if (!kdev) return;
+    cursor_stop();
     if (flip_req) { mk_free(flip_req, sizeof(*flip_req)); flip_req = NULL; }
     if (ksurf2) { kapi.destroySurface(kdev, ksurf2); ksurf2 = NULL; }
     if (ksurf) { kapi.destroySurface(kdev, ksurf); ksurf = NULL; }
