@@ -2044,6 +2044,27 @@ int main(int argc, char **argv)
 			if (s) CFRelease(s);
 		}
 
+		if (want(only, @"newtex")) { // a texture made while the GPU is busy: nobody waits for the GPU, and it still reads as zero
+			setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1); // (only our layer knows it: the queue stands for half a second)
+			id<MTLCommandBuffer> busy = [queue commandBuffer];
+			busy.label = @"newtex-stall";
+			[[busy blitCommandEncoder] endEncoding];
+			[busy commit];
+			[busy waitUntilScheduled];
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
+			CFTimeInterval t0 = CACurrentMediaTime();
+			id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+			CFTimeInterval made = CACurrentMediaTime() - t0;
+			[busy waitUntilCompleted];
+			CFTimeInterval all = CACurrentMediaTime() - t0;
+			static uint8_t px[64 * 64 * 4];
+			memset(px, 0xa5, sizeof px);
+			[t getBytes:px bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0];
+			int lit = 0;
+			for (size_t i = 0; i < sizeof px; i++) lit += px[i] != 0;
+			result("newtex", t && !lit && made < 0.1, @"made in %.1f ms while the GPU was busy for %.0f ms; %d bytes not zero", made * 1e3, all * 1e3, lit);
+		}
+
 		if (want(only, @"stagein")) { // vertex descriptor fetch + a constant buffer
 			MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
 			vd.attributes[0].format = MTLVertexFormatFloat2;
