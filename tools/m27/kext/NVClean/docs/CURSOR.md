@@ -1,6 +1,6 @@
 # The pointer on the card's cursor plane
 
-Written 23 December 2026. **It has not run on a card yet**: host check and QEMU only, see "Tested".
+Written 23 December 2026. **It passed on a GTX 1650 the same day** (one boot), see "Tested".
 
 ## Why the pointer was choppy
 
@@ -45,7 +45,8 @@ Seen from macOS: `ioreg -r -c NVCleanFB -d 1 | grep NVCleanCursor` counts moves,
 
 ## Tested, 23 December 2026
 
-**Real card: nothing of this yet.**
+**Real card, one boot** (GTX 1650 TU116, 1920x1080 at 144 Hz, build `60f97b309ce9`, the normal boot line; seen and reported by m1guelkx): the pointer is smooth, also while a window is dragged.
+`NVCleanCursor`: moves 5704, late 0, pictures 433, same 2, refused 0, hidden 6, longest call 18 us. Not tried there: the fallback, `nvc_cursor=0`, long sessions.
 
 **Host** (`tools/cursorcheck`, part of every build): the code of `cursor.cpp` against a model of the plane that reads its picture line by line at 144 Hz: 264 checks. Pictures that the head still reads are never written,
 moves never wait, one pointer at any time, edges, hiding, hot spots, sizes, refusals, a full channel, and 30 rounds with real threads. Of ten faults put in on purpose nine are found; the tenth is caught by a second path.

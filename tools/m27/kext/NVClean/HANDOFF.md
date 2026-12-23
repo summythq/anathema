@@ -10,7 +10,7 @@ m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 | Branch | What | State |
 |---|---|---|
 | merged into `main` as `a02c4feb` (PR #464) | Metal for single programs, with the results | passed on the GTX 1650 |
-| `agent/nvclean-turing-desktop`, with `main` merged in, draft PR #474 | hardware cursor; desktop drawn by the card | host and QEMU only. **Next: m1guelkx's boots**, the cursor first, then the desktop |
+| `agent/nvclean-turing-desktop`, with `main` merged in, draft PR #474 | hardware cursor; desktop drawn by the card | **the cursor passed on the GTX 1650** (23 December); the desktop is host and QEMU only, and is being rebuilt before its first boot |
 | `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
 
 Next steps, in this order:
@@ -37,6 +37,7 @@ Next steps, in this order:
 | `0115a4f4c01d`, the same file | the same | **a program's own GPU work, through the user client: `agpu-smoke` basics 46/46, limits 44/44, speed 38/38**, 22 December. The boot before it panicked after 42.7 s (below) |
 | `e8c5e9b21160`, linked without the IOHIDFamily override | `e239e358`, `agent/nvclean-turing-gpu` with `main` | desktop, lit at 7.713 s, and **every part of `agpu-smoke` but `fault`, 168 of 168, `race` for the first time; NVK 33 of 33**, 22 December (below) |
 | `e8c5e9b21160` with `AnathemaMetalNub`, `anametal=1` | the same, `agent/nvclean-turing-metal` | desktop, lit at 7.440 s, and **Metal for single programs, 150 of 150**, 23 December (03:01 UTC), first try (below) |
+| `60f97b309ce9`, the cursor collection | `agent/nvclean-turing-desktop` | desktop on the normal line with **the hardware cursor**: smooth, also while a window is dragged, 23 December ([docs/CURSOR.md](docs/CURSOR.md)) |
 | `0d8fa2cccc49` | `8f003cdb`, PR #334 | all four boots of [docs/TU116-SMOKE.md](docs/TU116-SMOKE.md): GSP only with 0 of 4 words wrong in the BAR1 test, and the display at 15.2 and 15.4 s, the last one after 45 s without power |
 
 **On the GTX 1650, by the driver's own tests, each with its data checked, one boot each:** a channel, a semaphore, copies, a compute program; then a 3D clear, copies in blocks,
@@ -94,7 +95,7 @@ in pieces, RM gets no mapping for it, and the start ends with the boot screen's 
 ## The hardware cursor (23 December 2026, branch `agent/nvclean-turing-desktop`)
 
 The pointer has its own plane on the card: [docs/CURSOR.md](docs/CURSOR.md), `src/kext/cursor.cpp`, `cursor_start` in `src/nvos/kms.c`, `nvc_kapi_cursor` in `src/rm/kapi_mem.c`; host check `tools/cursorcheck`.
-On by default on Turing, `nvc_cursor=0` turns it off. **Tested on the host and in QEMU with a faked card, not on a card yet.** It touches the stop order in one place: `cursor_stop()` at the start of
+On by default on Turing, `nvc_cursor=0` turns it off. **Passed on the GTX 1650, one boot, 23 December: smooth, 5704 moves, none late, longest call 18 us.** It touches the stop order in one place: `cursor_stop()` at the start of
 `nvc_display_stop`. The user client is untouched.
 
 ## The desktop drawn by the card on TU116 (23 December 2026, same branch)
