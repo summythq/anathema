@@ -120,6 +120,7 @@ pub fn refusal(r: &Refusal, size: u64) -> String {
         Refusal::Sector(n) => format!("This drive stores data in blocks of {n} bytes, and the installer can only use drives with blocks of 512. Use another drive."),
         Refusal::InUse => "Something on this drive is in use. Restart the PC from the installer’s USB drive and try again.".into(),
         Refusal::NoSerial => "This drive doesn’t report a serial number, so the installer can’t be sure it always has the right one. Use another drive.".into(),
+        Refusal::Group => "This drive works together with another drive as one (RAID or similar). Erasing it could destroy what’s on the other one too. Use another drive.".into(),
         Refusal::SameSerial => "Another drive here has the same serial number. Unplug one of the two, then choose Look again.".into(),
     }
 }
@@ -133,6 +134,7 @@ pub fn no_room(d: &Disk) -> Option<String> {
         Some(DriveWhy::NoTable) => "This drive isn’t divided into partitions, so nothing can go next to what’s on it.".into(),
         Some(DriveWhy::NotInternal) => "That only works on a normal hard disk or SSD inside the PC.".into(),
         Some(DriveWhy::Twin) => "Another drive in this PC has the same serial number, so the installer can’t be sure which of the two it would change. Shut the PC down, disconnect the other one and start again.".into(),
+        Some(DriveWhy::Unfinished) => "An installation of macOS was started on this drive and never finished. First choose Start over… below the drive: it gives back the room, and leaves everything else on the drive as it is.".into(),
         Some(DriveWhy::OldTable) => "The drive uses an old way of dividing itself up (MBR). That only works with the newer one (GPT).".into(),
         Some(DriveWhy::OddTable) => "The drive’s list of partitions is damaged or unusual, so the installer doesn’t touch it. Your files are most likely still there.".into(),
         None if d.parts.is_empty() || !offer::regions(d).is_empty() => return None,
@@ -211,6 +213,7 @@ pub fn steps(d: &Disk) -> Vec<(String, String)> {
 pub fn otherwise(d: &Disk) -> &'static str {
     match offer::drive(d) {
         Some(DriveWhy::Refused(_)) => "Use another drive.",
+        Some(DriveWhy::Unfinished) => "Close this, and choose Start over… below the drive.",
         Some(DriveWhy::OldTable) if d.refusal.is_none() => "You can use another drive, or save your files somewhere else and erase this one.",
         _ if d.refusal.is_none() => "The partitions on this drive can’t be made small enough to give macOS its room. You can use another drive, or save your files somewhere else and erase this one.",
         _ => "The partitions on this drive can’t be made small enough to give macOS its room. Use another drive.",
@@ -268,7 +271,7 @@ mod tests {
     /// Every reason there is, on a drive with every kind of piece: each has words, and none of them a word from the workshop.
     #[test]
     fn every_reason_has_plain_words() {
-        let mut all: Vec<String> = [Refusal::BootMedium, Refusal::External, Refusal::TooSmall { need: offer::need_whole() }, Refusal::ReadOnly, Refusal::Sector(4096), Refusal::InUse, Refusal::NoSerial, Refusal::SameSerial, Refusal::UsbNotEmpty].iter().map(|r| refusal(r, 60 * GIB)).collect();
+        let mut all: Vec<String> = [Refusal::BootMedium, Refusal::External, Refusal::TooSmall { need: offer::need_whole() }, Refusal::ReadOnly, Refusal::Sector(4096), Refusal::InUse, Refusal::NoSerial, Refusal::SameSerial, Refusal::Group, Refusal::UsbNotEmpty].iter().map(|r| refusal(r, 60 * GIB)).collect();
         for w in [Why::Needed, Why::HasData, Why::Locked, Why::Unknown, Why::TooSmall { missing: 5 * GIB }] {
             all.push(why(&Stretch { start: 0, size: GIB, number: None, why: Some(w) }).unwrap());
         }

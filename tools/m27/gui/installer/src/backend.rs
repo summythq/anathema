@@ -976,6 +976,13 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         });
         if !same {
             // "Try again" after an attempt that got as far as writing ends here too: the drive is not what it was then
+            let written = sh.state.lock().unwrap().written.contains(&disk.key());
+            if written && place != Place::Whole {
+                // the first attempt made its partitions and failed later: the place is taken by them, and nothing else changed
+                let ours = now.iter().any(|d| d.same_as(disk) && (d.is_unfinished() || d.unfinished_parts().is_some()));
+                let text = format!("An earlier attempt already made room on the {} ({}).", disk.friendly(), disk.model);
+                return Err(fail(if ours { "prepare-again" } else { "prepare-check-beside" }, text, "Use Start over on the drive screen."));
+            }
             let erased = if sh.state.lock().unwrap().written.contains(&disk.key()) { "An earlier attempt may already have erased it." } else { "Nothing was erased." };
             return Err(fail("prepare-check", format!("The {} ({}) is not the one that was chosen any more: it was removed, replaced or changed. {erased}", disk.friendly(), disk.model), "Choose the drive again."));
         }

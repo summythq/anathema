@@ -10,6 +10,12 @@ All of it is built in the graphical installer. Points taken over from the rules 
 Nothing is offered next to what is on a drive unless all of this holds:
 
 - It is inside the PC: NVMe or SATA. Not USB, not a card reader, not a hot-plug bay marked removable.
+- It isn't a member of a group: a RAID of the PC's firmware (Intel, AMD, the DDF format and others), Linux RAID, Storage
+  Spaces, a Windows dynamic disk, bcache, an LVM group, ZFS pool or Btrfs over several drives, a Fusion Drive (`group.rs`).
+  Such a drive isn't offered as a whole either. When its table is for a larger drive, it is one half of a striped RAID, and
+  every other drive in the PC that holds something unrecognised is refused with it.
+- No unfinished installation of Anathema is on it: "Start over" comes first. One of its three partitions left alone is never
+  taken for empty.
 - It isn't the drive the running installer, or the system it runs in, was started from.
 - It can be written to, has 512-byte logical sectors, and has a serial number no other attached drive has
   (`Disk::twin`; such a drive inside the PC can still be erased as a whole).
@@ -107,6 +113,9 @@ applies to the place that results.
   the drive's id, the usable range and every entry not in the plan are identical, ours are what was written, and the first
   and last MiB of every section that stays hold what they held before the first write. Otherwise it stops there. The rest
   of those sections isn't read: that no write can reach them is checked before the first one.
+
+- Afterwards the PC starts what the person chose to start, and every other system still starts. How that is done isn't part
+  of these rules; that it is so has to be seen in a VM, with other systems that really start, before a release.
 
 ## 7. Everything else gets a reason
 

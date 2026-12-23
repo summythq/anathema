@@ -1563,7 +1563,7 @@ mod tests {
             ("back entries do not add up", raw((last - 32) * SECTOR + 60, 1)),
             ("front header gone", Box::new(|f, _, _| f.write_all_at(&[0; 512], 512).unwrap())),
             ("back header gone", Box::new(move |f, _, _| f.write_all_at(&[0; 512], last * SECTOR).unwrap())),
-            ("back copy gone", Box::new(move |f, _, _| f.write_all_at(&[0; 33 * 512], (last - 32) * SECTOR).unwrap())),
+            ("back copy gone, as on a drive cloned to a larger one", Box::new(move |f, _, _| f.write_all_at(&[0; 33 * 512], (last - 32) * SECTOR).unwrap())),
             ("no protective MBR", raw(510, 0)),
             ("no protective entry", raw(446 + 4, 0)),
             ("a protective entry that begins elsewhere", raw(446 + 8, 2)),

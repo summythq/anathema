@@ -901,7 +901,7 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
         });
         let shut = offer::drive(d);
         if let Some(t) = say::no_room(d).filter(|_| shut.is_some()) {
-            w::para(ui, Type::Body, INK, format!("Only the whole drive can be used. {t}"));
+            w::para(ui, Type::Body, INK, if shut == Some(offer::DriveWhy::Unfinished) { t } else { format!("Only the whole drive can be used. {t}") });
         }
         if let Some(t) = say::cut_off(d) {
             w::para(ui, Type::Body, INK, t);
@@ -1574,6 +1574,9 @@ pub fn failure_words(f: Option<&Failure>) -> (&'static str, String, &'static str
         "fetch" => ("macOS couldn’t be downloaded from Apple.", format!("Check your internet connection, then try again.{kept}"), "Try again", Act::Retry),
         "space" => ("There isn’t enough free space.", format!("macOS needs a drive of {} or more, or {} of free space next to another system. Choose another drive.", human_size_needed(offer::need_whole()), human_size_needed(offer::need_beside())), "Choose another drive", Act::ChooseAgain),
         "assets" | "translator" => ("This installer is missing some files it needs.", "Make the installer’s USB drive again from a fresh download.".into(), "Try again", Act::Retry),
+        // the drive is there and holds what this installation made: the way on is on the drive screen
+        "prepare-again" => ("This installation has to start over.", "Everything else on the drive is as it was. On the next screen, choose Start over… below the drive, then install again.".into(), "Choose the drive again", Act::ChooseAgain),
+        "prepare-check-beside" => ("The drive was removed or changed.", "Only the place for macOS may have been changed. Your other systems weren’t touched. Choose the drive again.".into(), "Choose the drive again", Act::ChooseAgain),
         "prepare-check" if f.is_some_and(|f| f.disk_erased) => ("The drive was removed or changed.", "It may already have been erased. Choose the drive again.".into(), "Choose another drive", Act::ChooseAgain),
         "prepare-check" => ("The drive was removed or changed.", "Nothing was erased. Choose the drive again.".into(), "Choose another drive", Act::ChooseAgain),
         "prepare" | "disk" | "write" => ("That drive couldn’t be used.", "Try again, or choose another drive. The drive may be faulty.".into(), "Try again", Act::Retry),

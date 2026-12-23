@@ -141,6 +141,8 @@ pub struct Sim {
     pub beside: std::sync::atomic::AtomicUsize,
     /// the numbers of the sections that were deleted to make room
     pub deleted: Mutex<Vec<u32>>,
+    /// partitions that an installation made on the first drive (tests put them there)
+    pub made: Mutex<Vec<Part>>,
     pub unfinished_erased: std::sync::atomic::AtomicUsize,
     pub saved_logs: Mutex<Vec<(String, String)>>,
     /// the share of its speed the processor was last allowed (percent)
@@ -153,7 +155,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { sc, wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), deleted: Mutex::new(vec![]), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { sc, wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), deleted: Mutex::new(vec![]), made: Mutex::new(vec![]), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -402,6 +404,7 @@ impl Platform for Sim {
         if self.sc.blank_usb {
             d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false });
         }
+        d[0].parts.extend(self.made.lock().unwrap().iter().cloned());
         if self.sc.no_disks {
             d.retain(|d| d.refusal.is_some());
         }

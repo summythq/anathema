@@ -593,13 +593,21 @@ fn refusal_first(boot: bool, bus: Bus, holds_something: bool) -> Option<Refusal>
     }
 }
 
+/// The table on a member of a group is for something larger than the drive: the first half of a striped RAID, whose own mark
+/// may not be known. Then every other drive inside the PC that holds something nobody recognises may be the other half.
+fn refuse_other_halves(drives: &mut [Disk]) {
+    for d in drives.iter_mut().filter(|d| d.bus != Bus::Usb && d.unrecognised && matches!(d.refusal, None | Some(Refusal::TooSmall { .. }))) {
+        d.refusal = Some(Refusal::Group);
+    }
+}
+
 /// Every drive, usable or not, each with the reason when it is not.
 pub fn list() -> Vec<Disk> {
     let boot = rd("/run/anathema/boot-disk");
     let mut names: Vec<String> = fs::read_dir("/sys/block").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     names.retain(|n| !["loop", "ram", "zram", "dm-", "sr", "fd", "md", "nbd"].iter().any(|p| n.starts_with(p)) && !n.contains("boot") && !n.contains("rpmb"));
     names.sort();
-    let mut out = vec![];
+    let (mut out, mut halves) = (vec![], false);
     for name in names {
         let base = format!("/sys/block/{name}");
         let size = rd_u64(format!("{base}/size")) * 512;
@@ -622,10 +630,15 @@ pub fn list() -> Vec<Disk> {
         let guid = File::open(format!("/dev/{name}")).map(|f| table_guid(&f, &table)).unwrap_or_default();
         let usable = File::open(format!("/dev/{name}")).ok().and_then(|f| usable_range(&f, size));
         let systems = if boot_names.iter().any(|b| b == "ANATHEMA") && parts.len() == 1 && bus == Bus::Usb { vec!["Anathema installer".to_string()] } else { systems(&parts, &boot_names) };
+        let places: Vec<(u64, u64)> = parts.iter().map(|p| (p.start, p.size)).collect();
+        let (group, larger) = File::open(format!("/dev/{name}")).map_or((false, false), |f| (crate::group::member(&f, size, &places), crate::group::table_of_something_larger(&f, size, &places)));
+        halves |= larger && bus != Bus::Usb;
         let refusal = if let Some(r) = refusal_first(name == boot, bus, !parts.is_empty() || !(table.is_empty() || table == "none") || !blank_everywhere(&name, size)) {
             Some(r)
         } else if bus != Bus::Usb && (rd(format!("{base}/removable")) == "1" || comes_out(Path::new(&base))) {
             Some(Refusal::External)
+        } else if group {
+            Some(Refusal::Group)
         } else if rd(format!("{base}/ro")) == "1" {
             Some(Refusal::ReadOnly)
         } else if sector != 512 {
@@ -641,6 +654,9 @@ pub fn list() -> Vec<Disk> {
         };
         let unrecognised = unrecognised(File::open(format!("/dev/{name}")), size, &table, &parts);
         out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised, table_id, guid, usable, twin: false });
+    }
+    if halves {
+        refuse_other_halves(&mut out);
     }
     refuse_same_serials(&mut out);
     // what can be used first, then the rest; biggest first within each
@@ -920,6 +936,14 @@ mod tests {
         assert_eq!(part_name("nvme0n1", 2), "nvme0n1p2");
         assert_eq!(part_name("mmcblk0", 1), "mmcblk0p1");
         assert_eq!(part_name("vdb", 3), "vdb3");
+    }
+
+    #[test]
+    fn the_other_half_of_a_raid_is_refused_even_when_nothing_says_what_it_is() {
+        let disk = |id: &str, bus: Bus, unrecognised: bool, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: id.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised, table_id: 0, guid: String::new(), usable: None, twin: false };
+        let mut d = vec![disk("nvme0n1", Bus::Nvme, false, Some(Refusal::Group)), disk("nvme1n1", Bus::Nvme, true, None), disk("sda", Bus::Sata, false, None), disk("sdb", Bus::Usb, true, None)];
+        refuse_other_halves(&mut d);
+        assert_eq!(d.iter().map(|d| d.refusal == Some(Refusal::Group)).collect::<Vec<_>>(), [true, true, false, false]);
     }
 
     #[test]

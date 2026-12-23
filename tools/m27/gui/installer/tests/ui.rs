@@ -1425,3 +1425,41 @@ fn the_answers_of_a_question_stand_still() {
         }
     }
 }
+
+/// B7: the partitions were made, then the installation failed. "Try again" finds the place taken by them: nothing about
+/// an erased drive, and the way on.
+#[test]
+fn trying_again_beside_another_system_says_what_is_so() {
+    use anathema_installer::gpt::{NAME_BUILD, NAME_ESP, NAME_MACOS};
+    use anathema_installer::screens::failure_words;
+    let mut st = tall_stage("speed=900,room,prepare=late");
+    to_disk_screen(&mut st);
+    let d = st.app.snap.disks.iter().find(|d| d.id == "nvme0n1").cloned().unwrap();
+    assert!(st.click(&d.friendly()) && st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Install next to it"));
+    st.wait("the failure", |s| s.install.phase == Phase::Failed).unwrap();
+    let r = d.regions().remove(0);
+    let ours = |number, start, size, kind: &str, name: &str, fs: &str| Part { number, start, size, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, windows: false, ..d.parts[2].clone() };
+    *st.sim.made.lock().unwrap() = vec![ours(5, r.start, GIB, "Linux filesystem", NAME_ESP, "FAT32"), ours(6, r.start + GIB, 90 * GIB, "Linux filesystem", NAME_MACOS, ""), ours(7, r.start + 91 * GIB, r.size - 91 * GIB, "Encrypted Linux", NAME_BUILD, "")];
+    st.app.backend.send(Cmd::InstallRetry);
+    st.wait("the second failure", |s| s.install.phase == Phase::Failed && s.install.failure.as_ref().is_some_and(|f| f.code.starts_with("prepare-"))).unwrap();
+    let f = st.app.backend.state(|s| s.install.failure.clone());
+    let (title, text, button, _) = failure_words(f.as_ref());
+    assert!(!format!("{title} {text}").contains("erased") && text.contains("Start over") && button == "Choose the drive again", "{title} {text}");
+    st.app.screen = Screen::Install;
+    st.settle();
+    assert!(st.click("Choose the drive again"));
+    st.wait("the disks", |s| s.disks.iter().any(|d| d.stopped_beside())).unwrap();
+    st.settle();
+    assert!(st.widget("Start over…").is_some());
+}
+
+/// B6: what the writer refuses isn't offered. (That the list and the writer judge a table alike is tested in target.rs.)
+#[test]
+fn a_table_the_writer_refuses_is_not_offered() {
+    let mut st = with_change("speed=900,room", |d| d[0].table = GPT_ODD.into());
+    let d = st.app.snap.disks[0].clone();
+    assert!(d.regions().is_empty() && st.click(&d.friendly()));
+    assert_eq!(st.app.chosen_place(), None);
+}

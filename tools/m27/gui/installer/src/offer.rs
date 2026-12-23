@@ -25,6 +25,9 @@ pub enum DriveWhy {
     NotInternal,
     /// another attached drive has the same serial number
     Twin,
+    /// an installation of ours was started here and never finished: "Start over" comes first. Its build area may read as
+    /// empty, and a second one beside it would leave two that nobody can tell apart
+    Unfinished,
     /// the old kind of partition table (MBR)
     OldTable,
     /// a GPT whose two copies do not add up, or of a shape the installer does not change
@@ -80,6 +83,7 @@ pub fn drive(d: &Disk) -> Option<DriveWhy> {
         return Some(DriveWhy::Twin);
     }
     match d.table.as_str() {
+        "GPT" if d.is_unfinished() || d.unfinished_parts().is_some() => Some(DriveWhy::Unfinished),
         "GPT" => None,
         "MBR" => Some(DriveWhy::OldTable),
         "" => Some(DriveWhy::NoTable),
@@ -100,11 +104,17 @@ pub fn section(p: &Part) -> Option<Why> {
     } else if whole_mib(p).1 < need_beside() {
         // whether a small one is empty is not looked at: it could not be used anyway
         Some(Why::TooSmall { missing: need_beside() - whole_mib(p).1 })
-    } else if !p.blank {
+    } else if !p.blank || left_over(p) {
         Some(Why::Unknown)
     } else {
         None
     }
+}
+
+/// One of ours that was never finished, on its own: not empty space, whatever it reads as.
+fn left_over(p: &Part) -> bool {
+    use crate::gpt::{NAME_BUILD, NAME_ESP, NAME_MACOS, OLD_NAMES};
+    matches!(p.kind.as_str(), "Linux filesystem" | "Encrypted Linux") && ([NAME_ESP, NAME_MACOS, NAME_BUILD].contains(&p.name.as_str()) || OLD_NAMES.contains(&p.name.as_str()))
 }
 
 /// Start and size of what is left of a section when it is cut to whole MiB on both sides.
@@ -459,6 +469,28 @@ mod tests {
             }
         }
         assert!(found > 1000, "{found}");
+    }
+
+    /// B5: after Stop the build area is given back to an SSD and reads as zeros. The next installation must not go inside it.
+    #[test]
+    fn nothing_goes_into_or_next_to_an_unfinished_installation() {
+        use crate::gpt::{NAME_BUILD, NAME_ESP, NAME_MACOS};
+        let ours = |number, start, size, kind: &str, name: &str, fs: &str, blank| Part { kind: kind.into(), name: name.into(), blank, ..part(number, start, size, fs) };
+        let triple = |from: u32, at: u64| vec![ours(from, at, GIB, "Linux filesystem", NAME_ESP, "FAT32", false), ours(from + 1, at + GIB, 100 * GIB, "Linux filesystem", NAME_MACOS, "", false), ours(from + 2, at + 101 * GIB, 300 * GIB, "Encrypted Linux", NAME_BUILD, "", true)];
+        let alone = disk(triple(1, MIB), 900);
+        let mut beside = disk(vec![part(1, MIB, 100 * GIB, "NTFS")], 900);
+        beside.parts.extend(triple(2, 110 * GIB));
+        for d in [&alone, &beside] {
+            assert_eq!(drive(d), Some(DriveWhy::Unfinished));
+            assert!(regions(d).is_empty() && plan(d, &[d.parts.len() as u32]) == Err(NoPlan::Refused));
+            assert!(offered(d, &Place::Whole));
+        }
+        // with one of the three gone nobody can say "Start over", but the build area is still not an empty partition
+        let mut rest = beside.clone();
+        rest.parts.remove(1);
+        assert_eq!(drive(&rest), None);
+        assert!(regions(&rest).iter().all(|r| r.gone.is_empty()), "{:?}", regions(&rest));
+        assert!(plan(&rest, &[4]).is_ok(), "it can be deleted by name");
     }
 
     #[test]

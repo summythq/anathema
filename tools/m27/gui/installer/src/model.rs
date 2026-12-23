@@ -296,6 +296,8 @@ pub enum Refusal {
     NoSerial,
     /// a USB drive whose serial number another attached drive has too
     SameSerial,
+    /// one member of a RAID, a cache or a volume that goes on on other drives (`group.rs`): erasing it destroys those too
+    Group,
     /// a USB drive that already holds something: only an empty one is offered as a target
     UsbNotEmpty,
 }
@@ -1097,7 +1099,7 @@ mod place_tests {
         let mut d = gpt_disk(base.clone(), 600 * GIB);
         d.bus = Bus::Virtual;
         assert!(d.regions().is_empty(), "the text installer takes nvme and sata only");
-        for r in [Refusal::BootMedium, Refusal::External, Refusal::ReadOnly, Refusal::Sector(4096), Refusal::InUse, Refusal::NoSerial, Refusal::SameSerial] {
+        for r in [Refusal::BootMedium, Refusal::External, Refusal::ReadOnly, Refusal::Sector(4096), Refusal::InUse, Refusal::NoSerial, Refusal::SameSerial, Refusal::Group] {
             let mut d = gpt_disk(base.clone(), 600 * GIB);
             d.refusal = Some(r.clone());
             assert!(d.regions().is_empty(), "{r:?}");
