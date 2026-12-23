@@ -17,7 +17,7 @@ memory and not the QuartzCore switches: with the old file the window vanishes wi
 | old (`11b4757d9944`) | normal, also with `nvc=0`, with and without write-combining, with one or five switches | **gone** after the first pictures | there or gone | not counted; twice the window was gone for good after the second slow drag | yes |
 | old | card line | **gone** in 36 of 38 pictures | there | | |
 | of 17 December (`12e2d6e7cf61`) | normal | there | there | 5, none lost | never |
-| new (`c659e35a847c`) | normal | there, in every picture of 4 drags | there | none counted yet | never |
+| new (`c659e35a847c`) | normal | there, in every picture of 4 drags | there | 5, none lost | never |
 | new | card line | there, in every picture of 3 drags | there | 5, none lost | never |
 
 **Real card:** nothing of this yet. Which file is on that PC's disk is not known either; `card/m` says so without changing anything. With `12e2d6e7cf61` or a newer one the cause would be another.

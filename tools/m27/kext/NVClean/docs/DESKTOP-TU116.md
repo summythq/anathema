@@ -158,7 +158,18 @@ was not found and it never came again. It now tries each file three times.
 
 ### Build `cc6a23a24767`: vertical blank, new interrupt guard, newer Metal layer and NVK
 
-The results of the last run with the final files follow here.
+QEMU, 26C5056a, faked card, with the files that are staged. "Taken back" as above.
+
+| Case | Seen |
+|---|---|
+| install over an older Metal layer | all of it right, in about a minute |
+| card line, the test command | PASS: a window moved by a program 13.1 frames a second (all five switches set), 168 vertical blanks from the card and 0 from the timer, 7862 short jobs a second, none wrong |
+| undo, then the normal line | taken back, the normal desktop, shared cache and preference file as before |
+| plug pulled in the first start on the card | taken back in the next start after 61 s, normal desktop |
+| a display that stays black | taken back 224 s after the start, normal desktop |
+| nobody says that the desktop is there | taken back 730 s after the start, normal desktop |
+| the two staged collections on a VM without an NVIDIA card, with and without `nvc_vbl=0` | the normal desktop, four starts |
+| `card/b` on the normal line, with and without the blank | result file complete; macOS did not listen to the blank |
 
 ### The window at 15.6 frames a second
 

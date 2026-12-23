@@ -56,7 +56,7 @@ call; a stuck line with and without a vertical blank, for a moment and for good.
 | the driver refuses it | the timer from the start |
 | `nvc_vbl=2` | the timer only, 16.6 ms apart |
 | `nvc_vbl=0` | nothing from NVCleanFB; the accelerator's own timer, as before; 12.0 frames a second |
-| normal line | the card's signal is accepted, but macOS never listens; `nvc_vbl=0` makes no difference |
+| normal line | the card's signal is accepted, but macOS never listens. The turning window ran at 12.8 frames a second with it and 8.9 with `nvc_vbl=0`, one run each: that says little, the PC was doing other things |
 | 15000 calls with work and 15000 without, a second, for 5 s | no storm: the interrupt stays on |
 | 60000 calls without work and 100 with, a second, for 5 s | three storms, each found after about 2000 calls; tried again after 1 and 2 s and on at the end |
 
