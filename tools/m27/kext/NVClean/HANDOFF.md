@@ -10,7 +10,7 @@ m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 | Branch | What | State |
 |---|---|---|
 | `agent/nvclean-turing-metal`, PR #464 | Metal for single programs, with the results | passed on the GTX 1650; waits for review |
-| `agent/nvclean-turing-desktop`, on top of it | hardware cursor; desktop drawn by the card | host and QEMU only. **Next: m1guelkx's boots**, the cursor first, then the desktop |
+| `agent/nvclean-turing-desktop`, on top of it, draft PR #474 | hardware cursor; desktop drawn by the card | host and QEMU only. **Next: m1guelkx's boots**, the cursor first, then the desktop |
 | `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
 
 Next steps, in this order:
