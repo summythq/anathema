@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes THIRD_PARTY_CRATES.txt: the licence texts of the Rust crates compiled into what a bundle ships
-(anathema-core for Linux, m27aot, the UEFI loader). Reads them from the crates' own sources through
-`cargo metadata`; no other tool. `anathema-core licenses` embeds the file, and CI fails when it is out of date.
+(anathema-core for Linux, m27aot, the UEFI loader) and into the USB apps' helper (anathema-flash). Reads them from the
+crates' own sources through `cargo metadata`; no other tool. `anathema-core licenses` embeds the file, and CI fails when it is out of date.
 Usage: tools/notices/crates.py [--check]"""
 import html, json, os, re, subprocess, sys
 
@@ -12,6 +12,9 @@ BINARIES = [
     ("Cargo.toml", "anathema-core", "x86_64-unknown-linux-musl"),
     ("Cargo.toml", "anathema-xboot", "x86_64-unknown-uefi"),
     ("tools/m27/aot/Cargo.toml", "m27aot", "x86_64-unknown-linux-musl"),
+    ("Cargo.toml", "anathema-flash", "x86_64-unknown-linux-gnu"),
+    ("Cargo.toml", "anathema-flash", "x86_64-pc-windows-msvc"),
+    ("Cargo.toml", "anathema-flash", "aarch64-apple-darwin"),
 ]
 LICENCE_FILE = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)", re.I)
 
