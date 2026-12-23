@@ -11,15 +11,17 @@ and compare every byte of every section that stays, sector 0, the table's other 
   bitlocker   the same, locked
   two-linux   the second of two Linux systems; the first stays
   full        two sections side by side on a drive without free space, two others stay
-With --standin STANDIN.efi (tools/m27/fwsim on agent/firmware-sim builds it) the other systems of these drives are programs that
-say their name and end. Each is started before the installation, and afterwards twice: by its own path with fresh firmware
-settings, and with the settings the installation left, once macOS had its one start. Which system comes up then is noted;
-that every other system still can is a check.
+  cuts        two-linux, but the PC loses power three times on the way
+With --other-loader the other system has a boot entry of its own, first in the list: the list must stay as it was, with ours
+behind it, and after the one start of macOS the PC must start the other system again.
 Never point this at real disks: it makes its own sparse files and refuses names that exist.
 """
 import argparse
+import hashlib
 import json
 import os
+import secrets
+import shutil
 import struct
 import subprocess
 import sys
@@ -31,46 +33,13 @@ HERE = Path(__file__).resolve().parent
 eb = SourceFileLoader("e2e_beside", str(HERE / "e2e-beside.py")).load_module()
 ENV = eb.ENV
 MIB, GIB = 1 << 20, 1 << 30
+nv = SourceFileLoader("nvram", str(HERE / "nvram.py")).load_module()
+# testos built: the program that stands in for the other system's boot loader
+OTHER_LOADER = None
 ESP_T, LINUX_T = eb.ESP_T, eb.LINUX_T
 MSR_T = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE"
 DATA_T = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 WINRE_T = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC"
-
-
-STANDIN = None  # the program that stands in for a system, from --standin
-
-
-def stand_in(name):
-    """The program under this name (7 letters at most, as in fwsim's run.py)."""
-    marker = b"FWSIM-NAME:unnamed"
-    data = STANDIN.read_bytes()
-    assert data.count(marker) == 1 and len(name) <= 7
-    return data.replace(marker, b"FWSIM-NAME:" + name.lower().encode().ljust(7, b"."))
-
-
-# where each system has its loader, inside its folder in EFI
-LOADERS = {"Microsoft": "Boot/bootmgfw.efi", "ubuntu": "shimx64.efi", "fedora": "shimx64.efi"}
-
-
-def who_starts(a, disk, name, vars_from=None):
-    """Starts the drive in a small VM and returns the names that come up on its serial port, in order. The drive isn't changed:
-    what the VM writes is thrown away."""
-    firmware = argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=str(vars_from or a.ovmf_vars))
-    disks = ["-drive", f"if=none,id=t,format=raw,file={disk},snapshot=on", "-device", "nvme,serial=OTHEROS000001,drive=t", "-nic", "none"]
-    proc = eb.e2e.qemu(firmware, name, a.out, disks, False, 256, 1, "host")
-    log, seen = a.out / name / "serial.log", []
-    try:
-        for _ in range(60):
-            time.sleep(1)
-            text = log.read_bytes().decode("latin-1") if log.exists() else ""
-            seen = [line.split("RUN ", 1)[1].strip() for line in text.splitlines() if line.startswith("@@ RUN ")]
-            if seen or proc.poll() is not None:
-                break
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            proc.wait()
-    return seen
 
 
 def make_drive(path, size, parts):
@@ -85,21 +54,16 @@ def fill(path, sections):
         if what.startswith("esp:"):
             fat = f"{path}@@{start}"
             subprocess.run(["mformat", "-i", fat, "-F", "-T", str(size // 512), "-v", "ESP", "::"], check=True, env=ENV)
-            subprocess.run(["mmd", "-i", fat, "::EFI", "::EFI/" + what[4:]], check=True, env=ENV)
+            # what a real one holds: the system's own folder, and a copy of its loader where firmware looks without an entry
+            subprocess.run(["mmd", "-i", fat, "::EFI", "::EFI/" + what[4:], "::EFI/other", "::EFI/BOOT"], check=True, env=ENV)
             note = Path(str(path) + ".note")
             note.write_bytes(os.urandom(100000))
-            subprocess.run(["mcopy", "-i", fat, str(note), f"::EFI/{what[4:]}/loader.efi"], check=True, env=ENV)
+            loader = OTHER_LOADER or note
+            for put, to in ((note, what[4:] + "/data.bin"), (loader, "other/loader.efi"), (loader, "BOOT/BOOTX64.EFI")):
+                subprocess.run(["mcopy", "-i", fat, str(put), "::EFI/" + to], check=True, env=ENV)
+            note.write_text(f"{what[4:]} on {Path(path).stem}\n")
+            subprocess.run(["mcopy", "-i", fat, str(note), "::EFI/other/name.txt"], check=True, env=ENV)
             note.unlink()
-            if STANDIN:
-                folder = what[4:]
-                note.write_bytes(stand_in({"Microsoft": "windows"}.get(folder, folder)))
-                sub, _, file = LOADERS[folder].rpartition("/")
-                if sub:
-                    subprocess.run(["mmd", "-i", fat, f"::EFI/{folder}/{sub}"], check=True, env=ENV)
-                subprocess.run(["mmd", "-i", fat, "::EFI/BOOT"], check=True, env=ENV)
-                for to in (f"EFI/{folder}/{LOADERS[folder]}", "EFI/BOOT/BOOTX64.EFI"):
-                    subprocess.run(["mcopy", "-i", fat, str(note), f"::{to}"], check=True, env=ENV)
-                note.unlink()
             continue
         with open(path, "r+b") as f:
             if what == "ext4":
@@ -186,88 +150,264 @@ def raw_entries(path):
     return [e[i * 128:(i + 1) * 128] for i in range(128)]
 
 
+def other_first(a, disk):
+    """Firmware settings in which the other system has its own entry and is first, as on the PC it was installed on."""
+    vars_ = a.out / "firmware-vars-before.fd"
+    shutil.copyfile(a.ovmf_vars, vars_)
+    number = next(i for i, r in enumerate(raw_entries(disk)) if r[:16] == eb.guid_bytes(ESP_T)) + 1
+    r = raw_entries(disk)[number - 1]
+    nv.add(vars_, "Boot0000", nv.load_option("The other system", number, *struct.unpack_from("<QQ", r, 32), r[16:32], "\\EFI\\other\\loader.efi"))
+    nv.add(vars_, "BootOrder", struct.pack("<H", 0))
+    a.ovmf_vars = str(vars_)
+
+
+def sha_section(path, first, last):
+    """sha256 of the contents of a range of sectors: every MiB that isn't all zeros, with its place. Holes in the file are
+    zeros and are skipped, so a 100 GB section takes seconds; where the holes are makes no difference."""
+    h, pos, end = hashlib.sha256(), first * 512, (last + 1) * 512
+    with open(path, "rb", buffering=0) as f:
+        while pos < end:
+            try:
+                data = os.lseek(f.fileno(), pos, os.SEEK_DATA)
+            except OSError:
+                break
+            # whole MiB counted from the start of the section, so the same bytes always make the same pieces
+            pos = max(pos, data - (data - first * 512) % MIB)
+            if pos >= end:
+                break
+            b = os.pread(f.fileno(), min(MIB, end - pos), pos)
+            if b.strip(b"\0"):
+                h.update(f"{pos}:".encode() + b)
+            pos += len(b)
+    return h.hexdigest()
+
+
+def look_at(disk, by, numbers):
+    """Everything on the two drives that has to stay, apart from the sections in `numbers`."""
+    stays = {i + 1: struct.unpack_from("<QQ", e, 32) for i, e in enumerate(raw_entries(disk)) if e[:16] != bytes(16) and i + 1 not in numbers}
+    return lambda: {"sector 0": eb.sha_range(disk, 0, 0), "bystander": eb.digest_whole(by), **{f"section {n}": sha_section(disk, *r) for n, r in stays.items()}, **{f"entry {n}": raw_entries(disk)[n - 1].hex() for n in stays}}
+
+
+def file_systems(disk):
+    """e2fsck, reading only, of every ext4 section: {number: exit code}. 0 is a file system without a fault."""
+    out = {}
+    for i, e in enumerate(raw_entries(disk)):
+        first, last = struct.unpack_from("<QQ", e, 32)
+        with open(disk, "rb") as f:
+            f.seek(first * 512 + 1080)
+            if e[:16] == bytes(16) or f.read(2) != b"\x53\xef":
+                continue
+        out[i + 1] = subprocess.run(["e2fsck", "-f", "-n", f"{disk}?offset={first * 512}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    return out
+
+
+def ask_and_confirm(run, marks, numbers, unwritten=None):
+    """From the drive screen to the running installation: mark, read the plan, type the word."""
+    d = run.d
+    run.pick_drive("DELETE0000001")
+    d.click("Choose partitions…")
+    time.sleep(1)
+    for text, _ in marks:
+        w = next(x for x in d.widgets() if x["kind"] == "tick" and text in x["label"])
+        d.click(x=w["x"] + 12, y=w["y"] + w["h"] / 2)
+        time.sleep(0.5)
+    run.shot("plan")
+    d.click("Use this plan")
+    time.sleep(1)
+    run.shot("chosen")
+    if unwritten:
+        unwritten()
+    d.click("Install…")
+    time.sleep(2.8)
+    asked = d.state()["ui"].get("dialog_drive") or {}
+    if asked.get("serial") != "DELETE0000001" or sorted(asked.get("deletes") or []) != sorted(numbers) or not asked.get("asks_for_a_word"):
+        raise SystemExit(f"not the question that was expected: {asked}")
+    d.click("Type “delete” to go on")
+    d.type("delete")
+    # the red button waits for two seconds without a key
+    time.sleep(3)
+    run.shot("question")
+    d.click("Delete and install")
+
+
+def to_the_end(run, result, checks):
+    d = run.d
+    while True:
+        st = d.state()
+        i = st["install"]
+        if i["phase"] in ("Done", "Failed", "Stopped") or run.proc.poll() is not None:
+            break
+        time.sleep(10)
+    run.shot("end")
+    result.update(phase=i["phase"], failure=i["failure"], seconds=round(i["elapsed"], 1))
+    checks["installed"] = i["phase"] == "Done"
+    save_log(run)
+    try:
+        d.click("Shut down", kind="button")
+        run.proc.wait(timeout=90)
+    except (run.dbg.DebugError, OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def save_log(run):
+    (run.out / f"{run.name}.log").write_text("".join(f"{l['t']:9.1f} {l['source']:9} {l['text']}\n" for l in run.d.call("logs", since=0)["lines"]))
+
+
+def order_checks(before, after):
+    """The firmware's list of what to start: as it was, and our entry behind everything else."""
+    ours = [n for n in after["order"] if after["entries"].get(n, {}).get("label") == "Anathema"]
+    rest = [n for n in after["order"] if n not in ours]
+    return {"start order: as it was, apart from our entry": rest == before["order"] and all(after["entries"].get(n) == before["entries"].get(n) for n in rest),
+            "start order: our entry is there once, at the end": len(ours) == 1 and after["order"][-1:] == ours}
+
+
+def other_starts(a, disk, by, vars_, name):
+    """Starts the PC with both drives, as the firmware's entries say: which system comes up?"""
+    stock = argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=str(vars_))
+    disks = []
+    for i, (f, serial) in enumerate(((disk, "DELETE0000001"), (by, "BYSTANDER0001"))):
+        # snapshot: this start must not be able to change the drives
+        disks += ["-drive", f"if=none,id=d{i},format=raw,file={f},snapshot=on", "-device", f"nvme,serial={serial},drive=d{i}"]
+    proc = eb.e2e.qemu(stock, name, a.out, disks, False, 2048, 2, "host")
+    try:
+        proc.wait(timeout=120)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        proc.wait()
+    text = (a.out / name / "serial.log").read_bytes().decode("latin-1")
+    return next((l.split("STARTED:")[1].strip() for l in text.splitlines() if "OTHER SYSTEM STARTED:" in l), None)
+
+
+def check_starts(a, disk, by, password, run, before_order, compare, checks, result):
+    after = nv.entries(run.nvram)
+    result["start entries"] = {"before": before_order, "after": after}
+    checks.update(order_checks(before_order, after))
+    vars_ = a.out / "firmware-vars-after-install.fd"
+    shutil.copyfile(run.nvram, vars_)
+    if a.skip_boot:
+        return
+    try:
+        eb.boot_other(a, disk, by, password, vars_, by_entries=True)
+        checks["the first start is macOS, to the login window"] = True
+    except SystemExit as e:
+        checks["the first start is macOS, to the login window"], result["start"] = False, str(e)
+    # the other system's boot files too: macOS must not write a loader into an EFI partition that isn't its own
+    compare("macOS started")
+    if OTHER_LOADER:
+        result["the second start"] = other_starts(a, disk, by, a.out / "boot-vars.fd", "second-start")
+        checks["the second start is the other system"] = result["the second start"] == result["the start before"]
+
+
 def delete(a, name, disk, marks):
     """marks: a piece of the label of every section to tick, and its number."""
-    import secrets
-    out, by = a.out, a.out / "bystander.raw"
+    out, by, numbers = a.out, a.out / "bystander.raw", [n for _, n in marks]
     eb.e2e.make_bystander(by, 150)
-    numbers = [n for _, n in marks]
-    old = raw_entries(disk)
-    stays = {i + 1: struct.unpack_from("<QQ", e, 32) for i, e in enumerate(old) if e[:16] != bytes(16) and i + 1 not in numbers}
-    look = lambda: {"sector 0": eb.sha_range(disk, 0, 0), "bystander": eb.digest_whole(by), **{f"section {n}": eb.sha_range(disk, *r) for n, r in stays.items()}, **{f"entry {n}": raw_entries(disk)[n - 1].hex() for n in stays}}
-    before = look()
-    other = who_starts(a, disk, "other-before") if STANDIN else []
-    if STANDIN and not other:
-        raise SystemExit("the other system doesn't start before the installation: this run would prove nothing")
+    other_first(a, disk)
+    look = look_at(disk, by, numbers)
+    before, sound = look(), {n: c for n, c in file_systems(disk).items() if n not in numbers}
     password = "e2e-" + secrets.token_hex(5)
+    checks, result = {"what stays is sound before": set(sound.values()) <= {0}}, {}
+    if OTHER_LOADER:
+        result["the start before"] = other_starts(a, disk, by, a.ovmf_vars, "start-before")
+        checks["the other system starts before"] = bool(result["the start before"])
+    compare = lambda when: checks.update({f"{when}: {k} as before": v == before[k] for k, v in look().items()})
     run = eb.Run(a, "install", [(disk, "DELETE0000001"), (by, "BYSTANDER0001")])
-    d, checks, result = run.d, {}, {}
     try:
         run.to_disk_screen()
-        run.pick_drive("DELETE0000001")
-        d.click("Choose partitions…")
-        time.sleep(1)
-        for text, _ in marks:
-            w = next(x for x in d.widgets() if x["kind"] == "tick" and text in x["label"])
-            d.click(x=w["x"] + 12, y=w["y"] + w["h"] / 2)
-            time.sleep(0.5)
-        run.shot("plan")
-        d.click("Use this plan")
-        time.sleep(1)
-        run.shot("chosen")
-        checks["nothing written before the question"] = look() == before
-        d.click("Install…")
-        time.sleep(2.8)
-        asked = d.state()["ui"].get("dialog_drive") or {}
-        if asked.get("serial") != "DELETE0000001" or sorted(asked.get("deletes") or []) != sorted(numbers) or not asked.get("asks_for_a_word"):
-            raise SystemExit(f"not the question that was expected: {asked}")
-        d.click("Type “delete” to go on")
-        d.type("delete")
-        time.sleep(1)
-        run.shot("question")
-        d.click("Delete and install")
+        before_order = nv.entries(run.nvram)
+        ask_and_confirm(run, marks, numbers, lambda: compare("before the question"))
         run.account(password)
-        while True:
-            st = d.state()
-            i = st["install"]
-            if i["phase"] in ("Done", "Failed", "Stopped") or run.proc.poll() is not None:
-                break
-            time.sleep(10)
-        run.shot("end")
-        result.update(phase=i["phase"], failure=i["failure"], seconds=round(i["elapsed"], 1))
-        checks["installed"] = i["phase"] == "Done"
-        (out / "install.log").write_text("".join(f"{l['t']:9.1f} {l['source']:9} {l['text']}\n" for l in d.call("logs", since=0)["lines"]))
-        try:
-            d.click("Shut down", kind="button")
-            run.proc.wait(timeout=90)
-        except (run.dbg.DebugError, OSError, subprocess.TimeoutExpired):
-            pass
+        to_the_end(run, result, checks)
     finally:
         run.finish()
-    compare = lambda when: checks.update({f"{when}: {k} as before": v == before[k] for k, v in look().items()})
     compare("installed")
     names = [e[4] for e in eb.read_table(disk)[3]]
     checks["our two partitions are there, once"] = names.count("Anathema EFI") == 1 and names.count("Anathema macOS") == 1 and "Anathema build" not in names
-    vars_ = out / "firmware-vars-after-install.fd"
-    vars_.write_bytes(run.nvram.read_bytes())
-    if checks["installed"] and not a.skip_boot:
-        try:
-            eb.boot_other(a, disk, None, password, vars_)
-            checks["starts to the login window"] = True
-        except SystemExit as e:
-            checks["starts to the login window"], result["start"] = False, str(e)
-        # the other system's boot files too: macOS must not write a loader into an EFI partition that isn't its own
-        compare("started")
-        after_macos = a.out / "boot-vars.fd"
-    else:
-        after_macos = None
-    if STANDIN:
-        # its own path, as a firmware that knows no entries finds it: the first EFI partition's loader
-        fresh = who_starts(a, disk, "other-after")
-        checks[f"{other[0]} still starts"] = fresh[:1] == other[:1]
-        if after_macos and after_macos.exists():
-            result["the start after macos"] = who_starts(a, disk, "second-start", after_macos) or "macOS, or nothing that says its name"
+    checks["what stays is sound"] = all(file_systems(disk).get(n) == 0 for n in sound)
+    if checks["installed"]:
+        check_starts(a, disk, by, password, run, before_order, compare, checks, result)
     finish(a, name, {**result, "names": names, "checks": checks})
+
+
+def cuts(a):
+    """The PC loses power in the middle of it, three times, each time further on: QEMU is killed. After each the installer is
+    started again and has to offer a way on; what stays is compared every time. The fourth attempt is let through."""
+    disk, by, marks = a.out / "disk.raw", a.out / "bystander.raw", [("157 GB", 3)]
+    two_linux_drive(disk)
+    eb.e2e.make_bystander(by, 150)
+    other_first(a, disk)
+    look = look_at(disk, by, [3])
+    before, checks, result = look(), {}, {"cuts": []}
+    compare = lambda when: checks.update({f"{when}: {k} as before": v == before[k] for k, v in look().items()})
+    stage = lambda s, i: next((x for x in s["install"]["stages"] if x["id"] == i), {"done": 0, "state": ""})
+    points = [("while the drive is prepared", lambda s: s["install"]["phase"] == "Running" and raw_entries(disk)[2] != old),
+              ("while macOS is downloaded", lambda s: stage(s, "download")["done"] > 500_000_000),
+              ("while programs are translated", lambda s: stage(s, "translate")["done"] > 0), (None, None)]
+    old, password = raw_entries(disk)[2], "e2e-" + secrets.token_hex(5)
+    first = True
+    for n, (when, there) in enumerate(points):
+        run = eb.Run(a, f"attempt-{n + 1}", [(disk, "DELETE0000001"), (by, "BYSTANDER0001")])
+        d = run.d
+        try:
+            run.to_disk_screen()
+            before_order = nv.entries(run.nvram)
+            run.shot("drives")
+            run.pick_drive("DELETE0000001")
+            if any(w["label"] == "Start over…" for w in d.widgets()):
+                result["cuts"][-1]["offered"] = "start over"
+                d.click("Start over…")
+                time.sleep(2.8)
+                run.shot("start-over")
+                d.click("Erase it")
+                d.wait(test=lambda s: s["ui"]["dialog"] == "StartOver" and any(w["label"] == "Close" for w in d.widgets()), timeout=180)
+                d.click("Close")
+                time.sleep(2)
+                compare(f"started over after cut {n}")
+                checks[f"started over after cut {n}: ours are gone"] = not any("Anathema" in e[4] for e in eb.read_table(disk)[3])
+                run.pick_drive("DELETE0000001")
+                run.shot("after-start-over")
+                first = False
+            elif not first:
+                raise SystemExit("neither a new plan nor Start over was offered")
+            if raw_entries(disk)[2] == old:
+                if n:
+                    result["cuts"][-1].setdefault("offered", "the same plan")
+                ask_and_confirm(run, marks, [3])
+            else:
+                # the deleted section is free space now, and installing there deletes nothing
+                tick = next(w for w in d.widgets() if w["kind"] == "tick" and "empty space" in w["label"].lower())
+                d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
+                time.sleep(1)
+                d.click("Install…")
+                time.sleep(2.8)
+                run.shot("question")
+                d.click("Install next to it")
+            if when is None:
+                run.account(password)
+                to_the_end(run, result, checks)
+            else:
+                if n == 2:
+                    run.account(password)
+                end = time.monotonic() + 3600
+                while not there(d.state()):
+                    if time.monotonic() > end or d.state()["install"]["phase"] == "Failed":
+                        save_log(run)
+                        raise SystemExit(f"never got to the point {when!r}")
+                    time.sleep(0.02 if n == 0 else 1)
+                run.proc.kill()
+                run.proc.wait()
+                result["cuts"].append({"when": when})
+        finally:
+            run.finish()
+        # the settings of the firmware survive a power cut
+        shutil.copyfile(run.nvram, a.out / f"vars-{n + 1}.fd")
+        a.ovmf_vars = str(a.out / f"vars-{n + 1}.fd")
+        compare(f"cut {n + 1}" if when else "installed")
+    checks["what stays is sound"] = file_systems(disk).get(2) == 0
+    if checks["installed"]:
+        result["the start before"] = "ubuntu on disk"
+        check_starts(a, disk, by, password, run, before_order, compare, checks, result)
+    finish(a, "cuts", {**result, "checks": checks})
 
 
 def windows(a):
@@ -280,8 +420,12 @@ def bitlocker(a):
     delete(a, "bitlocker", a.out / "disk.raw", [("locked with BitLocker", 3)])
 
 
+def two_linux_drive(path):
+    make_drive(path, 300 * GIB, [(ESP_T, 1, 512, "EFI", "esp:ubuntu"), (LINUX_T, 513, 100_000, "first", "ext4"), (LINUX_T, 100_513, 150_000, "second", "ext4")])
+
+
 def two_linux(a):
-    make_drive(a.out / "disk.raw", 300 * GIB, [(ESP_T, 1, 512, "EFI", "esp:ubuntu"), (LINUX_T, 513, 100_000, "first", "ext4"), (LINUX_T, 100_513, 150_000, "second", "ext4")])
+    two_linux_drive(a.out / "disk.raw")
     delete(a, "two-linux", a.out / "disk.raw", [("157 GB", 3)])
 
 
@@ -303,7 +447,8 @@ def finish(a, name, result):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("image", type=Path, help="the installer's USB stick image")
-    ap.add_argument("scenario", choices=["reasons", "windows", "bitlocker", "two-linux", "full"])
+    ap.add_argument("scenario", choices=["reasons", "windows", "bitlocker", "two-linux", "full", "cuts"])
+    ap.add_argument("--other-loader", type=Path, help="testos/ built for x86_64-unknown-uefi: then the other system has to start before and after")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--license-sha256", required=True)
     ap.add_argument("--port", type=int, default=17940)
@@ -313,7 +458,6 @@ def main():
     ap.add_argument("--boot-smp", type=int, default=4)
     ap.add_argument("--seconds", type=int, default=900)
     ap.add_argument("--skip-boot", action="store_true")
-    ap.add_argument("--standin", type=Path, help="fwsim's standin.efi: the other systems can then be started")
     ap.add_argument("--ovmf-code")
     ap.add_argument("--ovmf-vars")
     a = ap.parse_args()
@@ -322,8 +466,9 @@ def main():
         if not found:
             raise SystemExit("OVMF not found")
         a.ovmf_code, a.ovmf_vars = found
+    global OTHER_LOADER
+    OTHER_LOADER = a.other_loader and a.other_loader.resolve(strict=True)
     a.out = a.out.resolve()
-    globals()["STANDIN"] = a.standin
     a.out.mkdir(parents=True, exist_ok=True)
     globals()[a.scenario.replace("-", "_")](a)
 

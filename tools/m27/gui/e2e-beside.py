@@ -225,7 +225,7 @@ class Run:
                 disks += ["-device", f"nvme,serial={serial},drive=d{i}"]
         for file, ident in spare:
             disks += ["-drive", f"if=none,id={ident},format=raw,file={file},discard=unmap,detect-zeroes=unmap,cache=none,aio=native"]
-        disks += ["-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{a.port}-:7000", "-device", "e1000e,netdev=n0", "-device", "virtio-rng-pci"]
+        disks += ["-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{a.port}-:7000", "-device", "e1000e,netdev=n0"]
         (self.out / name).mkdir(parents=True, exist_ok=True)
         self.proc = e2e.qemu(argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=a.ovmf_vars), name, self.out, disks, False, a.mem, a.smp, "host")
         self.nvram = self.out / f"{name}-vars.fd"
@@ -395,15 +395,18 @@ def beside(a):
         raise SystemExit("THE OTHER SYSTEM'S PARTITIONS CHANGED DURING macOS'S FIRST START")
 
 
-def boot_other(a, disk, bystander, password, vars_from):
-    """Start the drive alone with the firmware settings the installer left (its BootNext is in them)."""
+def boot_other(a, disk, bystander, password, vars_from, by_entries=False):
+    """Start the drive alone with the firmware settings the installer left (its BootNext is in them). `by_entries`: with the
+    second drive too, and in the order the firmware's own entries say, not the one QEMU gives."""
     name = "boot"
     # e2e.qemu copies the stock OVMF_VARS over the file it names: pass our saved copy in its place
     stock = argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=str(vars_from))
     bdir = a.out / name
     bdir.mkdir(exist_ok=True)
-    disks = ["-drive", f"if=none,id=target,format=raw,file={disk},cache=none,aio=native", "-device", "nvme,serial=OTHEROS000001,drive=target,bootindex=0",
+    disks = ["-drive", f"if=none,id=target,format=raw,file={disk},cache=none,aio=native", "-device", "nvme,serial=OTHEROS000001,drive=target" + ("" if by_entries else ",bootindex=0"),
              "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
+    if by_entries:
+        disks += ["-drive", f"if=none,id=second,format=raw,file={bystander},cache=none,aio=native", "-device", "nvme,serial=BYSTANDER0001,drive=second"]
     proc = e2e.qemu(stock, name, a.out, disks, False, a.boot_mem, a.boot_smp, os.getenv("CPU", "Haswell-noTSX,stepping=3"))
     result = {"login_window_s": None, "desktop_s": None}
     t0 = time.monotonic()

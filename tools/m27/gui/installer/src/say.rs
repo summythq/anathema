@@ -179,10 +179,9 @@ pub fn steps(d: &Disk) -> Vec<(String, String)> {
         ];
     }
     if offer::drive(d) == Some(DriveWhy::OddTable) {
-        // the drive keeps the list twice, and UEFI firmware writes the damaged first copy anew from the second when it starts.
-        // The installer doesn't: it can't tell whose change was cut off, and this may be the only copy of somebody's files
+        // the installer doesn't mend the list from its second copy: it can't tell whose change was cut off, and this may be the
+        // only copy of somebody's files
         return vec![
-            step("Turn the PC off and on again", "Start it from this USB drive once more. The drive keeps a second copy of the list, and many PCs mend the first one from it while they start.".into()),
             step("If the system on this drive still starts, save your files", "Copy them to another drive before anything else. Then this drive can be erased and used.".into()),
             step("If it doesn’t start, don’t erase or format the drive", "Ask on the Anathema Discord or somebody who knows about drives. Programs such as gdisk can bring the list back from the second copy.".into()),
         ];
