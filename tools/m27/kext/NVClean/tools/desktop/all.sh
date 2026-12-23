@@ -16,5 +16,5 @@ sh "$D/desktop/i" ready || exit 1           # everything desktop/i can find wron
 if [ -d "$M/old" ] && ! { [ -f "$M/i" ] && [ -f "$M/sums" ]; }; then rm -rf /private/var/db/anathema-metal; fi
 if [ -d "$M/old" ] && ! { cmp -s "$M/sums" "$D/metal/sums" && sh "$M/i" check > /dev/null; }; then
 	echo "An older Metal layer is installed: taking it back first."; sh "$M/i" undo || exit 1; fi
-[ -d "$M/old" ] || sh "$D/metal/i" || exit 1
+[ -d "$M/old" ] || sh "$D/metal/i" || { echo "The Metal layer could not be installed, so the desktop was not changed. This command can be started again."; exit 1; }
 exec sh "$D/desktop/i"
