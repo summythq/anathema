@@ -103,3 +103,30 @@ A frame has 6.9 ms. Expect uneven ones in this first version:
 macOS asks for write-combining when it maps the screen. On AMD processors the boot loader's patch set for them changes that memory type to uncached, so every pixel goes over PCIe on its own. **On the GTX 1650's PC that
 is so today:** three boots show about 0.2 s for clearing 8.3 MB, 42 MB/s. An empty file `anathema\xpat-wc` on the boot stick makes the loader keep the type. Anathema's loader has had this for longer; it is not new here.
 In QEMU the copy of one frame takes 830 ms without it and 15 ms with it. It concerns every such mapping, also NVIDIA's code, which is what that code expects (Linux does the same). It works for the normal desktop, too.
+
+## Tested, 23 December 2026
+
+**Real card: nothing of this yet.**
+
+**Host:** `tools/clientcheck` (as above), `tools/cursorcheck` 264 checks, `tools/desktop/cachecheck.py` 25 of 25: the change and its way back give the exact files, and a wrong UUID, a wrong byte at or around each place, a damaged
+page, a cut file and an unknown signature are refused with nothing written.
+
+**QEMU, macOS 26C5056a, on copies of a disk.** The GTX 1650 is faked: it lights a surface in the VM's memory, takes RM's calls and has the cursor plane. It cannot draw, so a Vulkan driver on the processor (lavapipe) stands in for it.
+"Taken back" means: the shared cache has its old SHA-256, the preference file its old size, and nothing of ours is left.
+
+| Case | Seen |
+|---|---|
+| install over an older Metal layer | 98 s, `check` right |
+| card line | Dock after 34 s; WindowServer has `libanametal` loaded; the test command passes, except that macOS gives no screenshot; the guard is content after 150 s |
+| WindowServer killed | a new one on the Metal layer, picture again |
+| normal line, changed cache | the normal desktop |
+| undo, then the card line on the old cache | taken back; the normal desktop, drawn by the processor |
+| **black screen** (NVK on the faked card, which draws nothing) | no Dock in the picture; taken back and started again 217 s after the start, by itself |
+| **plug pulled** during the first start with the card | the next start takes it back and starts again, after 58 s |
+| **WindowServer killed three times** | taken back, started again after 104 s |
+| **nobody confirms** | taken back, started again after 665 s |
+
+After each of the last four the next start, still on the card line, reached the normal desktop.
+
+### The window at 15.6 frames a second
+
