@@ -174,7 +174,7 @@ fn make(n: u32, limits: Limits, req: &Request, on: &mut dyn FnMut(&Event)) -> (R
     let look = || pretend(n);
     let env = Env { facts: &look, check: &room_windows::check, resize: &room_windows::resize, table: &room_windows::table, limits };
     let mut events = Vec::new();
-    let r = room::make(&env, req, &mut |e| {
+    let r = room::make(&env, req, &mut |e: Event| {
         say(format!("  {}", e.to_json()));
         on(&e);
         events.push(e);
