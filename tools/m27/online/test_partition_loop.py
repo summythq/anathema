@@ -91,7 +91,13 @@ def cut_and_retry(fixture, target, esp, installed):
             p.install(again, src, receipt, files)
     require(not list(esp.glob("ana-*")), "Temporary folder left on the ESP")
     done = p.plan(target, esp, reinstall=True)
-    require(done.prior.installation.volume == receipt["volume_uuid"], "Wrong APFS after the retry")
+    old = done.prior.installation.volume
+    require(old == receipt["volume_uuid"], "Wrong APFS after the retry")
+    # A reinstall goes on as usual after that. It also leaves the replacement for the smoke boot.
+    with (fixture / "replacement/apfs.img").open("rb") as src:
+        receipt, files = staged.verify(fixture / "replacement", src, done.size)
+        with patch("builtins.input", return_value=f"REINSTALL {target} {done.guid} {old}"):
+            p.install(done, src, receipt, files)
     return receipt
 
 
