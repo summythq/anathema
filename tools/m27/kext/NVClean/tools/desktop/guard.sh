@@ -4,6 +4,8 @@
 #   - the last start it watched ended in the middle: a panic, a freeze, the power (a normal shutdown does not count);
 #   - 150 s after its start there is no login window and no Dock, or, with nvc_pipe=1 on the boot line, no picture in the memory the display shows;
 #   - WindowServer ended three times in that time;
+#   - on any boot line, the accelerator serves a display that NVClean did not light. With the changed cache macOS then runs without showing anything: seen in
+#     QEMU on its own graphics card, where the screen stayed at the boot text. (Without an accelerator, as with nvc=0, the desktop is there.);
 #   - with nvc_pipe=1, nobody said within 10 minutes that the desktop can be seen (install.sh ok, or the test command). Once is enough, for all later starts.
 # An installation or an undo that was cut off is taken back at the next start as well. It needs no screen and no keyboard. MIT licence.
 K=/private/var/db/anathema-desktop; L=$K/log; O=/private/var/db/anathema-desktop.log; W=/private/var/db/anathema-desktop.why; WAIT=150 SAY=600
@@ -14,6 +16,7 @@ ST=$(cat "$K/state" 2>/dev/null); KIND=normal; case " $(sysctl -n kern.bootargs)
 lim() { n=$1; o=$2; shift 2; "$@" > "$o" 2>/dev/null & lp=$!
 	while kill -0 $lp 2>/dev/null && [ $n -gt 0 ]; do sleep 0.2; n=$((n - 1)); done; kill -9 $lp 2>/dev/null; }
 num() { drop "$K/num"; lim 25 "$K/num" ioreg -r -c NVCleanFB -d 1; sed -n "s/.*\"NVCleanPipe$1\" = \([0-9]*\).*/\1/p" "$K/num" | head -1; }
+has() { drop "$K/num"; lim 25 "$K/num" ioreg -r -c "$1" -d 1; grep -q "$2" "$K/num"; }
 to_sticks() { for v in /Volumes/*/desktop /Volumes/*/card/desktop; do [ -f "$v/i" ] && cp -X "$O" "$v/guard-log.txt" && cp -X "$W" "$v/guard-why.txt"; done; }
 nap() { sleep 3 & wait $!; t=$((t + 3)); }     # a signal is heard at once
 way_back() { # why, and "stay" to go on without another start
@@ -48,6 +51,7 @@ while :; do
 	[ $KIND = card ] && [ -z "$pic" ] && [ "$(num Picture)" -gt 0 ] 2>/dev/null && { pic=1; say "the card's display shows a picture after $t s"; }
 	if [ $t -ge $WAIT ]; then
 		[ -n "$seen" ] || way_back "no login window after $t s"
+		has AnathemaGA "class AnathemaGA" && ! has NVCleanFB '"NVCleanNativeMode"' && way_back "the accelerator is on a display that NVClean did not light: nothing would be shown"
 		[ $KIND = normal ] || [ -n "$pic" ] || way_back "no picture on the card's display after $t s"
 		[ $KIND = normal ] || [ "$ST" = good ] || [ -f "$K/seen" ] || { [ $t -ge $SAY ] && way_back "nobody said in $t s that the desktop can be seen"; nap; continue; }
 		break

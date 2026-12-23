@@ -52,11 +52,14 @@ guard, then the preference file, and last the new file over the old one in one r
 - the start before ended in the middle (panic, freeze, power),
 - after 150 s there is no login window, or no picture in the memory the display shows (the driver looks at 64 of its pixels once a second),
 - WindowServer ended three times in that time,
-- with `nvc_pipe=1`, nobody said within ten minutes that the desktop can be seen. Once is enough.
+- with `nvc_pipe=1`, nobody said within ten minutes that the desktop can be seen. Once is enough,
+- on any boot line, the accelerator is on a display that NVClean did not light, 150 s after the start.
 
 It also finishes an installation or an undo that was cut off. Its log is `/private/var/db/anathema-desktop.log`, and a copy goes to the stick if that is there.
 
-**With the changed cache, the normal collection and boot line still reach the normal desktop:** without the display pipes of AnathemaAccel, which need `nvc_pipe=1`, CoreDisplay has nothing to use.
+**With the changed cache, the normal collection and boot line still reach the normal desktop**, also with `nvc=0`: without a display pipe CoreDisplay draws as before. **The exception, found in the review:** if AnathemaGA attaches to
+a display that NVClean did not light, macOS runs but shows nothing; only the boot text stays. That happens on QEMU's own graphics card, which AnathemaGA matches, so this disk would be dark in a plain VM. On a PC with the
+GTX 1650 AnathemaGA comes only with `nvc_pipe=1`. The guard takes the change back in that case, 150 s after the start, and restarts.
 
 **What the guard cannot help with:** if the kernel did not take the changed cache, no program would start, whatever the boot line, and the guard is a program. Against that stand the exact checksum (the file is the one that
 ran in QEMU, byte for byte), the kernel's test before it is put in place, and the single rename. The old file is then still on the disk, in `/private/var/db/anathema-desktop/old/cache`, and can be put back from another
