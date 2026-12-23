@@ -1,10 +1,11 @@
 #!/bin/sh
-# install.sh: lets WindowServer draw the desktop on the card (macOS 26C5056a), keeps what was there, and can take it all back. In the stick's folder it is "i":
+# install.sh: lets WindowServer draw the desktop on the card (macOS 26C5056a), keeps what was there, and can take it all back. 
+# In the stick's folder "card" it is desktop/i; card/i (all.sh) starts it after the Metal layer.
 #
-#     sudo sh /Volumes/NAME/desktop/i          install
-#     sudo sh /Volumes/NAME/desktop/i undo     take it back (also from the disk: sudo sh /private/var/db/anathema-desktop/i undo)
-#     sudo sh /Volumes/NAME/desktop/i check    what is installed, and is it right?
-#     sudo sh /Volumes/NAME/desktop/i ok       "I can see the desktop": the guard stops waiting (the test command says it, too)
+#     sudo sh /Volumes/NAME/card/desktop/i          install
+#     sudo sh /Volumes/NAME/card/desktop/i undo     take it back (also from the disk: sudo sh /private/var/db/anathema-desktop/i undo)
+#     sudo sh /Volumes/NAME/card/desktop/i check    what is installed, and is it right?
+#     sudo sh /Volumes/NAME/card/desktop/i ok       "I can see the desktop": the guard stops waiting (the test command says it, too)
 #
 # It changes two things, both only read when macOS starts: two places in the main file of Apple's shared cache (cachefix.c says which), and Apple's
 # preference file that keeps CoreDisplay off the display pipe, which goes away. The Metal layer and NVK have to be installed already (metal/i).
@@ -43,16 +44,17 @@ gone() { # our own files, each by its name; a folder with anything else in it st
 stop() { echo "$1 Nothing changed."; [ -z "$MADE" ] || gone; exit 1; }
 MADE=
 case "${1:-install}" in
-install)
+install|ready)      # ready: only the checks (all.sh)
 	[ -d "$K" ] && { sh "$0" check; echo "To install it again: sudo sh $0 undo, then this."; exit 1; }
 	v=$(sw_vers -buildVersion); [ "$v" = 26C5056a ] || stop "This is macOS $v; this was made for 26C5056a."
 	(cd "$D" && shasum -a 256 -c -s SUMS) || stop "A file on the stick is missing or damaged."
-	[ -f "$M/i" ] && sh "$M/i" check > /dev/null || stop "The Metal layer is not installed, or not complete: sudo sh $(dirname "$D")/metal/i first."
+	[ "$1" = ready ] || { [ -f "$M/i" ] && sh "$M/i" check > /dev/null; } || stop "The Metal layer is not installed, or not complete: sudo sh $(dirname "$D")/metal/i first."
 	f=$(df -m / | awk 'NR == 2 { print $4 }'); [ "${f:-0}" -ge 6000 ] || stop "Only $f MB are free on the disk; 6000 are needed."
 	writable || stop "The system volume cannot be written."
 	echo "Checking the shared cache ..."; s=$("$D/bin/cachefix" state "$C") || stop "The shared cache is not the one this was made for."
 	h=${s#* }; [ "${s%% *}" = software ] || stop "The shared cache is changed already, but not by this program."
 	[ "$h" = $SOFT ] || stop "The shared cache has the right bytes in the right places, but is not the file that was tested ($h)."
+	[ "$1" != ready ] || exit 0
 	mkdir "$K" && MADE=1 && chmod 700 "$K" && mkdir "$K/part" && cp -X "$D/bin/cachefix" "$D/i" "$D/g" "$K/" && chmod 755 "$K/cachefix" &&
 		cmp -s "$D/bin/cachefix" "$K/cachefix" && cmp -s "$D/i" "$K/i" && cmp -s "$D/g" "$K/g" || stop "The program could not be copied to the disk."
 	echo "Backup, 921 MB ..."; cp -p "$C" "$K/part/cache" && sync && [ "$(sum "$K/part/cache")" = "$h" ] && echo "$h" > "$K/part/cache.sum" || stop "No backup of the shared cache."
@@ -88,5 +90,5 @@ check) [ -d "$K" ] || { echo "Not installed."; exit 1; }
 	[ ! -e "$P" ] || { echo "$P is there: the display pipe stays unused"; bad=1; }
 	[ -f "$J" ] || { echo "the guard is not installed"; bad=1; }
 	[ -z "$bad" ] && echo "INSTALLED, all of it is right." || { echo "NOT RIGHT: sudo sh $K/i undo takes it back."; exit 1; };;
-*) sed -n '2,7p' "$0"; exit 1;;
+*) sed -n '3,8p' "$0"; exit 1;;
 esac

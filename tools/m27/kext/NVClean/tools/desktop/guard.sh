@@ -17,7 +17,7 @@ way_back() { # why, and "stay" to go on without another start
 	{ echo "== why: $1"; echo "== WindowServer: $(pgrep -x WindowServer | paste -sd' ' -), frames $(num Frames), looks with a picture $(num Picture), black $(num Black)"
 	  dmesg | grep -a "nvclean\|NVRM\|Xid\|anathema-\(ga\|dp\)" | tail -n 120; } > "$W" 2>&1
 	if sh "$K/i" back >> "$L" 2>&1; then say "taken back"; else say "NOT ALL OF IT IS BACK; tried again at the next start"; fi
-	for v in /Volumes/*/desktop; do [ -f "$v/i" ] && cp -X "$O" "$v/guard-log.txt" && cp -X "$W" "$v/guard-why.txt"; done 2>/dev/null
+	for v in /Volumes/*/desktop /Volumes/*/card/desktop; do [ -f "$v/i" ] && cp -X "$O" "$v/guard-log.txt" && cp -X "$W" "$v/guard-why.txt"; done 2>/dev/null
 	drop "$K/run"; sync; [ -n "$2" ] && return
 	say "macOS starts again"; shutdown -r now > /dev/null 2>&1 & sleep 45; reboot -q & sleep 20; reboot -nq; exit 0; }
 trap 'drop "$K/run"; say "macOS shuts down"; exit 0' TERM

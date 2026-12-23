@@ -72,7 +72,19 @@ in pieces, RM gets no mapping for it, and the start ends with the boot screen's 
 - **The test window ran at 15.6 frames a second**, with 63.7 ms of each frame spent waiting for a free picture (`nextDrawable`), while the card draws the same size offscreen in 0.73 ms. The card waits; the desktop's
   processor-drawn compositor is the likely reason, to be measured.
 
-**Next:** a desktop drawn by the card.
+**Next:** a desktop drawn by the card (below).
+
+## The hardware cursor (23 December 2026, branch `agent/nvclean-turing-desktop`)
+
+The pointer has its own plane on the card: [docs/CURSOR.md](docs/CURSOR.md), `src/kext/cursor.cpp`, `cursor_start` in `src/nvos/kms.c`, `nvc_kapi_cursor` in `src/rm/kapi_mem.c`; host check `tools/cursorcheck`.
+On by default on Turing, `nvc_cursor=0` turns it off. **Tested on the host and in QEMU with a faked card, not on a card yet.** It touches the stop order in one place: `cursor_stop()` at the start of
+`nvc_display_stop`. The user client is untouched.
+
+## The desktop drawn by the card on TU116 (23 December 2026, same branch)
+
+[docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md) has all of it: what changes on the disk and why, the installer with its guard, the check of every class and method in the display path for Turing, and what was tested where.
+`tools/desktop/build.sh` makes the folder `card` for the stick. **Not on a card yet.** Boot order: the cursor alone (normal line); then `nvc_pipe=1 anametal=1 anaiop=1 kernel_stack_pages=8`; then also
+`nvc_pipecopy=1`; then also `nvc_pipeflip=1`.
 
 **For whoever rebases on this (destinal's GA10x work):** `regs.h`, `nv.c`, `gpuclient.cpp` and `gpulimit.cpp` are exactly `main`'s, and so is the race test in `agpu-smoke.c`. What differs from
 `main` in the other files of that work, and why it has to:

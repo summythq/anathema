@@ -1,7 +1,7 @@
 #!/bin/sh
 # test.sh ("t" on the stick): is the desktop drawn by the card, and how fast? About two minutes; run it on the desktop, in Terminal:
 #
-#     sudo sh /Volumes/NAME/desktop/t
+#     sudo sh /Volumes/NAME/card/desktop/t
 #
 # Running it also tells the guard that somebody sees the desktop (install.sh, "ok"). Every step is written to the stick before it starts and has a time limit;
 # a new error of the card, or a WindowServer that ended, stops the rest. Results: desktop-DATE.txt and .png beside this file. DESKTOP_GPU=llvmpipe: in a VM

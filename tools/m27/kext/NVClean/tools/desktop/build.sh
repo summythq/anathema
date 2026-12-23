@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# build.sh DIR METAL: the folder "desktop" for the stick, beside "metal" (tools/metal/build.sh, whose work folder is METAL). Result: DIR/desktop.
+# build.sh DIR METAL: the folder "card" for the stick: the Metal package (tools/metal/build.sh, whose work folder is METAL), "desktop", and one "i" for both.
 # SDK: the full macOS SDK, as there. Needs clang-19 and lld-19.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); [ $# = 2 ] || { sed -n '2,3p' "$0"; exit 2; }; : "${SDK:?}"
 mkdir -p "$1"; W=$(cd "$1" && pwd); M=$(cd "$2" && pwd); export PATH=$PATH:${LLVM:-/usr/lib/llvm-19/bin}
-O=$W/desktop; mkdir -p "$O/bin"
+O=$W/card/desktop; mkdir -p "$O/bin" "$W/card/metal"; cp -r "$M/stick/metal/." "$W/card/metal/"; cp "$here/all.sh" "$W/card/i"
 c() { clang -target x86_64-apple-macos15 -isysroot "$SDK" -fuse-ld=lld -Wl,-adhoc_codesign -O2 -Wall -Wextra -Werror -Wno-unused-parameter "$@"; }
 c -o "$O/bin/cachefix" "$here/cachefix.c"
 c -fobjc-arc -o "$O/bin/deskmove" "$here/deskmove.m" -framework AppKit -framework Foundation -framework IOKit -framework CoreFoundation -framework QuartzCore

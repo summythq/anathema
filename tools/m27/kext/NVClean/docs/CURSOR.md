@@ -41,3 +41,22 @@ macOS draws the pointer as before. That happens when
 Newer cards than Turing have other class numbers and the same code in NVIDIA's driver. They are not used unless `nvc_cursor=2`, because nobody has tried them.
 
 Seen from macOS: `ioreg -r -c NVCleanFB -d 1 | grep NVCleanCursor` counts moves, pictures, refusals and the longest call. The line "display: hardware cursor: class 0xc57a ..." is in the record.
+
+## Tested, 23 December 2026
+
+**Real card: nothing of this yet.**
+
+**Host** (`tools/cursorcheck`, part of every build): the code of `cursor.cpp` against a model of the plane that reads its picture line by line at 144 Hz: 264 checks. Pictures that the head still reads are never written,
+moves never wait, one pointer at any time, edges, hiding, hot spots, sizes, refusals, a full channel, and 30 rounds with real threads. Of ten faults put in on purpose nine are found; the tenth is caught by a second path.
+
+**QEMU, macOS 26C5056a, a faked GTX 1650 whose cursor plane is memory** (pictures were put together from the screen and that memory; the plane was read before and after each, and only steady ones count):
+
+| Case | Seen |
+|---|---|
+| normal | on; about 200 pictures during a login, none refused; arrow, I-beam, 16, 64, 200 and 256 pixels on the plane, 300 and 640 drawn by WindowServer with the plane away; edges; hide; longest call 39 to 100 µs |
+| WindowServer killed | login window with one pointer on the plane |
+| each picture takes 30 ms | the same, none refused |
+| `nvc_cursor=0`; refused at the start; no cursor channel | macOS draws the pointer, one |
+| pictures refused later; channel full later | plane emptied, macOS draws the pointer, one |
+
+The large pointer of "shake" never came up in the VM, so its sizes were tried with a program's own pointers. The VM shows neither colours nor alpha as the card blends them, nor how smooth it is.

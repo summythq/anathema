@@ -39,10 +39,10 @@ keeps it that way and turns no check off: no boot argument, no SIP setting, and 
 
 ## Installing, and the way back
 
-    sudo sh /Volumes/SMOKE/desktop/i          install (needs 6 GB free, keeps 0.9 GB)
-    sudo sh /Volumes/SMOKE/desktop/i undo     take it back; also: sudo sh /private/var/db/anathema-desktop/i undo
-    sudo sh /Volumes/SMOKE/desktop/i check    is it installed, and right?
-    sudo sh /Volumes/SMOKE/desktop/t          the test, two minutes; it also tells the guard that the desktop is there
+    sudo sh /Volumes/SMOKE/card/i          install: the Metal layer (in place of an older one), then this (needs 6 GB free, keeps 0.9 GB)
+    sudo sh /Volumes/SMOKE/card/i undo     take it back; also: sudo sh /private/var/db/anathema-desktop/i undo
+    sudo sh /Volumes/SMOKE/card/i check    is it installed, and right?
+    sudo sh /Volumes/SMOKE/card/desktop/t  the test, two minutes; it also tells the guard that the desktop is there
 
 In order: the checks above, free space, a full copy of the old file compared by SHA-256, the new file under another name, the kernel's own test of it (`cachefix try`: signature taken, every page read as code), the
 guard, then the preference file, and last the new file over the old one in one rename. A cut before that leaves the old one in use, a cut after it the new one, never half of one.
