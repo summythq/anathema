@@ -105,7 +105,7 @@ pub fn no_plan(why: &offer::NoPlan) -> String {
         offer::NoPlan::Nothing => "Tick what may be deleted.".into(),
         offer::NoPlan::Refused => "This can’t be done on this drive.".into(),
         offer::NoPlan::Apart => "Something that stays lies between them, and macOS needs one piece. Untick one side.".into(),
-        offer::NoPlan::TooSmall { size, missing } => format!("That makes {} in one piece, {} too little.", human_size(*size), human_size(*missing)),
+        offer::NoPlan::TooSmall { size, missing } => format!("That makes {} in one piece, {} too little.", human_size(*size), human_size_needed(*missing)),
     }
 }
 
@@ -134,7 +134,7 @@ pub fn no_room(d: &Disk) -> Option<String> {
         Some(DriveWhy::NotInternal) => "That only works on a normal hard disk or SSD inside the PC.".into(),
         Some(DriveWhy::Twin) => "Another drive in this PC has the same serial number, so the installer can’t be sure which of the two it would change. Shut the PC down, disconnect the other one and start again.".into(),
         Some(DriveWhy::OldTable) => "The drive uses an old way of dividing itself up (MBR). That only works with the newer one (GPT).".into(),
-        Some(DriveWhy::OddTable) => "The drive’s list of partitions is damaged or unusual, so the installer won’t change it.".into(),
+        Some(DriveWhy::OddTable) => "The drive’s list of partitions is damaged or unusual, so the installer doesn’t touch it. Your files are most likely still there.".into(),
         None if d.parts.is_empty() || !offer::regions(d).is_empty() => return None,
         None => {
             let free: Vec<u64> = offer::stretches(d).iter().filter(|s| s.number.is_none() && s.size >= NOTHING).map(|s| s.size).collect();
@@ -174,6 +174,15 @@ pub fn steps(d: &Disk) -> Vec<(String, String)> {
             step("Come back here", "Start the PC from this USB drive again. This screen then says how much free space is needed.".into()),
         ];
     }
+    if offer::drive(d) == Some(DriveWhy::OddTable) {
+        // the drive keeps the list twice, and UEFI firmware writes the damaged first copy anew from the second when it starts.
+        // The installer doesn't: it can't tell whose change was cut off, and this may be the only copy of somebody's files
+        return vec![
+            step("Turn the PC off and on again", "Start it from this USB drive once more. The drive keeps a second copy of the list, and many PCs mend the first one from it while they start.".into()),
+            step("If the system on this drive still starts, save your files", "Copy them to another drive before anything else. Then this drive can be erased and used.".into()),
+            step("If it doesn’t start, don’t erase or format the drive", "Ask on the Anathema Discord or somebody who knows about drives. Programs such as gdisk can bring the list back from the second copy.".into()),
+        ];
+    }
     let Some(Shrink { number, mib, with }) = offer::shrink(d) else { return vec![] };
     let p = d.parts.iter().find(|p| p.number == number);
     let size = p.map(|p| human_size(p.size)).unwrap_or_default();
@@ -202,6 +211,7 @@ pub fn steps(d: &Disk) -> Vec<(String, String)> {
 pub fn otherwise(d: &Disk) -> &'static str {
     match offer::drive(d) {
         Some(DriveWhy::Refused(_)) => "Use another drive.",
+        Some(DriveWhy::OldTable) if d.refusal.is_none() => "You can use another drive, or save your files somewhere else and erase this one.",
         _ if d.refusal.is_none() => "The partitions on this drive can’t be made small enough to give macOS its room. You can use another drive, or save your files somewhere else and erase this one.",
         _ => "The partitions on this drive can’t be made small enough to give macOS its room. Use another drive.",
     }
@@ -245,6 +255,14 @@ mod tests {
         assert_eq!(no_room(&roomy), None);
         assert!(steps(&roomy).is_empty());
         assert_eq!(no_room(&disk("", vec![], 500)), None, "an empty drive has nothing to go next to");
+    }
+
+    #[test]
+    fn a_damaged_table_is_never_answered_with_making_sections_smaller_or_erasing_first() {
+        let d = disk(GPT_ODD, vec![part(1, MIB, 499 * GIB, "NTFS")], 500);
+        let t: String = steps(&d).into_iter().map(|(t, b)| format!("{t}. {b} ")).collect();
+        assert!(t.contains("don’t erase or format") && t.contains("save your files") && !t.contains("Shrink"), "{t}");
+        assert!(!otherwise(&disk("MBR", vec![part(1, MIB, 499 * GIB, "ext4")], 500)).contains("small enough"), "room is not what is missing there");
     }
 
     /// Every reason there is, on a drive with every kind of piece: each has words, and none of them a word from the workshop.

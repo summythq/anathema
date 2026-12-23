@@ -1016,7 +1016,7 @@ impl App {
                     }
                     // the moment that counts: what "Check this PC" warned about, once more, in one line
                     if let Some(warn) = self.wont_start() {
-                        w::para(ui, Type::Body, INK, format!("Remember: {} The drive is erased all the same.", warn.short));
+                        w::para(ui, Type::Body, INK, format!("Remember: {} The drive will be erased all the same.", warn.short));
                     }
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
                     w::para(ui, Type::Body, INK2, crate::model::AFTER_WHOLE);
@@ -1064,7 +1064,7 @@ impl App {
                     crate::screens::bars(ui, &disk, &Place::Beside(region.clone()), layout.as_ref());
                     if let Some(n) = region.gone.first() {
                         let what = disk.parts.iter().find(|p| p.number == *n).map(crate::screens::part_label).unwrap_or_else(|| "an empty partition".to_string());
-                        w::para(ui, Type::Body, INK, format!("One partition is replaced: {what}. It looks empty. Every byte of it is read first, which can take a while on a large drive, and if anything is found nothing is changed. Everything else stays exactly as it is:"));
+                        w::para(ui, Type::Body, INK, format!("One partition will be replaced: {what}. It looks empty. Every byte of it is read first, which can take a while on a large drive, and if anything is found nothing is changed. Everything else stays exactly as it is:"));
                     } else {
                         w::para(ui, Type::Body, INK, "Nothing on this drive is erased or changed. These stay exactly as they are:");
                     }

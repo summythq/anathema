@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 const PASSWORD: &str = "Tr0ub4dor&3-zebra";
 /// The choice that costs everything on the drive: never made beforehand on a drive that holds anything.
-const ERASE: &str = "Erase the whole drive and use all of it. Everything on it is deleted.";
+const ERASE: &str = "Erase the whole drive and use all of it. Everything on it will be deleted.";
 
 fn stage(scenario: &str) -> Stage {
     let mut st = Stage::new(scenario, 1280, 800).expect("scenario");

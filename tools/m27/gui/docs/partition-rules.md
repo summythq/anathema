@@ -98,6 +98,11 @@ applies to the place that results.
   - after it: the three partitions of an unfinished installation, which "Start over" removes. The deleted sections stay gone.
   - One state is refused: a drive that wrote the sectors of one request out of order, so that none of our entries is in the
     half that arrived. The table's other copy is whole and nothing touches the drive.
+    The installer doesn't offer to mend it: nothing in such a table says whose change was cut off, and a wrong guess is written
+    to what may be the only copy of somebody's files. The screen says that the files are most likely still there, and what to
+    do: start the PC again (UEFI firmware built on EDK2 writes the first copy anew from the second), save the files, and not
+    to erase or format the drive. It is rare: the entries of the first 24 sections share a 4 KiB block with the table's header,
+    and most drives write such a block whole or not at all.
 - Afterwards the installer reads both copies of the table back, from the drive and not from memory, and compares: sector 0,
   the drive's id, the usable range and every entry not in the plan are identical, ours are what was written, and the first
   and last MiB of every section that stays hold what they held before the first write. Otherwise it stops there. The rest
