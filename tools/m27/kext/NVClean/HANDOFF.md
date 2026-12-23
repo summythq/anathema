@@ -10,14 +10,14 @@ m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 | Branch | What | State |
 |---|---|---|
 | merged into `main` as `a02c4feb` (PR #464) | Metal for single programs, with the results | passed on the GTX 1650 |
-| `agent/nvclean-turing-desktop`, with `main` merged in, draft PR #474 | hardware cursor; desktop drawn by the card | **the cursor passed on the GTX 1650** (23 December); the vertical blank, the new interrupt guard and the desktop are host and QEMU only, build `cc6a23a24767`, staged for the next boots |
+| `agent/nvclean-turing-desktop`, with `main` of 23 December (`006599a3`) merged in, draft PR #474 | hardware cursor, vertical blank, interrupt guard; desktop drawn by the card | **cursor, vertical blank and guard passed on the GTX 1650 on the normal line** (23 December). The desktop drawn by the card is host and QEMU only: build `bdb574dc781c`, staged for the next boots |
 | `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
 
 Next steps, in this order:
 
-1. Read what the next boots say, in the order of the test plan (`TEST-PLAN-cc6a23a24767.md`, with the staged files on the test PC): `blank-….txt` ([docs/VBLANK.md](docs/VBLANK.md): does the card's
-   signal come, and steadily? On the normal line macOS does not listen to it, so no faster window is expected there), then `desktop-….txt` of the desktop's test command, and `guard-why.txt` if the guard took it back ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)).
-2. If the card's blank does not come on TU116 (`from the timer (the card is silent)`): `nvc_kapi_vblank` in `src/rm/kapi_mem.c` and the log line "vertical blank callback of head". The timer does the work until then.
+1. Read what the next boots say, in the order of the test plan (`TEST-PLAN-bdb574dc781c.md`, with the staged files on the test PC): the normal line with `xpat-wc` and `card/i`, the restart after it, then the desktop: `desktop-….txt` of its test command, and
+   `guard-why.txt` if the guard took it back ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)).
+2. **Do not boot a desktop collection older than `bdb574dc781c`.** `6b929466` is missing in them: IOKit's own lock around a connection's calls made a thread that maps a buffer wait for one asleep in `SYNC_WAIT`, and the program hung for good.
 3. `nvc_pipecopy=1`, then `nvc_pipeflip=1`, one boot each.
 4. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
    AnathemaAMFI. The new loader refuses such a collection. The loader on the test PC's stick is older, too, so they fit together. Whoever renews the one has to link and renew the other in the same step.
@@ -38,6 +38,7 @@ Next steps, in this order:
 | `e8c5e9b21160`, linked without the IOHIDFamily override | `e239e358`, `agent/nvclean-turing-gpu` with `main` | desktop, lit at 7.713 s, and **every part of `agpu-smoke` but `fault`, 168 of 168, `race` for the first time; NVK 33 of 33**, 22 December (below) |
 | `e8c5e9b21160` with `AnathemaMetalNub`, `anametal=1` | the same, `agent/nvclean-turing-metal` | desktop, lit at 7.440 s, and **Metal for single programs, 150 of 150**, 23 December (03:01 UTC), first try (below) |
 | `60f97b309ce9`, the cursor collection | `agent/nvclean-turing-desktop` | desktop on the normal line with **the hardware cursor**: smooth, also while a window is dragged, 23 December ([docs/CURSOR.md](docs/CURSOR.md)) |
+| `cc6a23a24767`, the normal-line collection | `206f588`, `agent/nvclean-turing-desktop` | desktop, three boots, 23 December: the vertical blank comes from the card, 11672 short jobs a second without a wrong one, 86464 interrupt calls and no storm ([docs/VBLANK.md](docs/VBLANK.md)); with `card/m` windows stay visible while they are dragged; with `card/w` the pointer is smooth without the hardware cursor, too |
 | `0d8fa2cccc49` | `8f003cdb`, PR #334 | all four boots of [docs/TU116-SMOKE.md](docs/TU116-SMOKE.md): GSP only with 0 of 4 words wrong in the BAR1 test, and the display at 15.2 and 15.4 s, the last one after 45 s without power |
 
 **On the GTX 1650, by the driver's own tests, each with its data checked, one boot each:** a channel, a semaphore, copies, a compute program; then a 3D clear, copies in blocks,
@@ -99,6 +100,8 @@ On by default on Turing, `nvc_cursor=0` turns it off. **Passed on the GTX 1650, 
 `nvc_display_stop`. The user client is untouched.
 
 ## The vertical blank, the interrupt guard, the vanishing window (23 December 2026, same branch)
+
+**All three passed on the GTX 1650, normal line, 23 December.** macOS does not listen to the vertical blank there, so the test window stayed at 12.2 frames a second; the card line, where it matters, has not run.
 
 - [docs/VBLANK.md](docs/VBLANK.md): `src/kext/vblank.cpp`, `vblpace.h`, `irqguard.h`; `nvc_vblank_start/stop` in `src/nvos/kms.c`, `nvc_kapi_vblank` in `src/rm/kapi_mem.c`; host check `tools/blankcheck.cpp`. `nvc_vbl=0` turns it off, `nvc_vbl=2` leaves only the timer.
   **For destinal: the stop order is touched in one more place**, `nvc_vblank_stop()` at the start of `nvc_display_stop`, before `cursor_stop()`; and `NVCleanGPU::interrupt`, `setUpInterrupt`, `end` and `free` in `src/kext/gpu.cpp` have the new guard. The user client is untouched.
