@@ -87,6 +87,17 @@ system that can write to the volume.
 `tools/clientcheck` now runs all of it, as Turing and as GB20x, against the model of RM and the card: frames by the processor and by the card; a copy that fails, a card that hangs, a method the card refuses; flips, a
 refused one, one that is never reported; twins and a stale one; sizes and formats that do not fit; and each of the 41 RM calls refused once. Five faults put into the code on purpose were all found.
 
+## 144 Hz
+
+A frame has 6.9 ms. Expect uneven ones in this first version:
+
+- The accelerator's vertical blank is a timer at the mode's rate, not the card's own (`NVCleanFB::opSetEvents`): the two drift against each other.
+- After a flip `scanpipe.cpp` waits in steps of a millisecond, for up to 100 ms (`nvc_pipeflip=1`).
+- Without `nvc_pipecopy=1` the processor copies each frame, 8.3 MB, over PCIe. With `xpat-wc` that should take a few milliseconds (15 in QEMU), without it about 200: five frames a second. So the first boot needs that file.
+- One copy by the card that takes longer than 200 ms turns `nvc_pipecopy` off until the next start: it shares the card with WindowServer's own drawing. The processor copies from then on, and the log says so.
+
+`nvc_60hz=1` in the boot line lights the same picture at 60 Hz: the comparison to make if 144 Hz looks uneven. It works for every line here.
+
 ## Writing to video memory: `\anathema\xpat-wc`
 
 macOS asks for write-combining when it maps the screen. On AMD processors the boot loader's patch set for them changes that memory type to uncached, so every pixel goes over PCIe on its own. **On the GTX 1650's PC that

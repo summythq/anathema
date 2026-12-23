@@ -54,7 +54,7 @@ install|ready)      # ready: only the checks (all.sh)
 	echo "Checking the shared cache ..."; s=$("$D/bin/cachefix" state "$C") || stop "The shared cache is not the one this was made for."
 	h=${s#* }; [ "${s%% *}" = software ] || stop "The shared cache is changed already, but not by this program."
 	[ "$h" = $SOFT ] || stop "The shared cache has the right bytes in the right places, but is not the file that was tested ($h)."
-	[ "$1" != ready ] || exit 0
+	[ "$1" != ready ] || { echo "This disk is right for it. Nothing changed so far."; exit 0; }
 	mkdir "$K" && MADE=1 && chmod 700 "$K" && mkdir "$K/part" && cp -X "$D/bin/cachefix" "$D/i" "$D/g" "$K/" && chmod 755 "$K/cachefix" &&
 		cmp -s "$D/bin/cachefix" "$K/cachefix" && cmp -s "$D/i" "$K/i" && cmp -s "$D/g" "$K/g" || stop "The program could not be copied to the disk."
 	echo "Backup, 921 MB ..."; cp -p "$C" "$K/part/cache" && sync && [ "$(sum "$K/part/cache")" = "$h" ] && echo "$h" > "$K/part/cache.sum" || stop "No backup of the shared cache."

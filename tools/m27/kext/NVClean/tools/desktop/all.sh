@@ -4,6 +4,7 @@
 #     sudo sh /Volumes/NAME/card/i           install
 #     sudo sh /Volumes/NAME/card/i undo      take the desktop back; the Metal layer stays, it does nothing by itself (metal/i undo removes it)
 #     sudo sh /Volumes/NAME/card/i check     what is installed, and is it right?
+#     sudo sh /Volumes/NAME/card/i ready     only looks: could it be installed on this disk?
 #
 # Cut off anywhere, it can be started again. MIT licence.
 D=$(cd "$(dirname "$0")" && pwd); M=/private/var/db/anathema-metal
