@@ -439,6 +439,31 @@ class StartOverTests(unittest.TestCase):
             with patch.object(i, "gpt", return_value=t):
                 self.assertFalse(i.unfinished(dict(d, children=kids)))
 
+    def test_a_drive_left_by_the_010_text_installer(self):
+        # 256 GB, as its sgdisk command made it
+        old = {"first": 34, "last": 500118158, "parts": [
+            {"num": 1, "start": 2048, "size": 409600, "type": i.LINUX, "uuid": "1", "name": ""},
+            {"num": 2, "start": 411648, "size": 134217728, "type": i.LINUX, "uuid": "2", "name": ""},
+            {"num": 3, "start": 134629376, "size": 365488783, "type": i.LUKS, "uuid": "3", "name": ""}]}
+
+        def ours(change=None, fs=(None, None, None)):
+            t = json.loads(json.dumps(old))
+            for n, field, value in change or []:
+                t["parts"][n][field] = value
+            with patch.object(i, "gpt", return_value=t):
+                return i.unfinished(left_behind(fs=fs)[0])
+        self.assertTrue(ours())
+        self.assertTrue(ours(fs=("vfat", "apfs", None)))
+        # somebody's Linux with encryption, in the same places
+        self.assertFalse(ours(fs=("ext4", None, "crypto_LUKS")))
+        self.assertFalse(ours(fs=(None, None, "crypto_LUKS")))
+        self.assertFalse(ours(fs=("ext4", None, None)))
+        for change in [[(0, "name", "boot")], [(2, "name", "Anathema build")], [(0, "size", 409608)], [(0, "start", 4096)],
+                       [(1, "size", 134217736), (2, "start", 134629384)], [(1, "size", 20 * 2097152), (2, "start", 411648 + 20 * 2097152)],
+                       [(2, "size", 300000000)], [(2, "start", 134631424)], [(2, "type", i.LINUX)]]:
+            with self.subTest(change):
+                self.assertFalse(ours(change))
+
     def start(self, answers, before=None, after=None, gens=("13", "13")):
         d, t = left_behind()
         before = d if before is None else before

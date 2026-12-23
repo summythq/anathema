@@ -288,6 +288,16 @@ OUR_NAMES = ("Anathema EFI", "Anathema macOS", "Anathema build")
 LINUX, LUKS = "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "CA7D7CCB-63ED-4C53-861C-1742536059CC"
 
 
+def made_by_010(t):
+    """The table the 0.1.0 text installer left: no names, so it has to be right to the sector. Together with the empty
+    file systems `unfinished` asks for, no drive somebody uses looks like that (a LUKS partition shows its header)."""
+    parts = t["parts"]
+    esp, mac, build = [(p["start"], p["size"]) for p in parts]
+    return (not any(p["name"] for p in parts) and esp == (2048, ESP // SECTOR) and mac[0] == 2048 + ESP // SECTOR
+            and mac[1] % (GIB // SECTOR) == 0 and ROOT_MIN <= mac[1] * SECTOR <= ROOT_MAX
+            and build[0] == mac[0] + mac[1] and t["last"] - ALIGN < sum(build) - 1 <= t["last"])
+
+
 def unfinished(d, usb=False, live=None):
     """A drive that holds exactly our three partitions as `prepare` makes them and nothing else. A finished
     installation has no build partition and other types, so it is never one."""
@@ -298,9 +308,9 @@ def unfinished(d, usb=False, live=None):
         return False
     path = "/dev/" + d["name"]
     fs = {"/dev/" + c["name"]: c["fstype"] for c in kids}
-    parts = gpt(path)["parts"]
-    return ([(p["num"], p["name"], p["type"]) for p in parts] == [(n + 1, name, kind) for n, (name, kind) in
-                                                                  enumerate(zip(OUR_NAMES, (LINUX, LINUX, LUKS)))]
+    t = gpt(path)
+    return ([(p["num"], p["type"]) for p in t["parts"]] == [(1, LINUX), (2, LINUX), (3, LUKS)]
+            and (tuple(p["name"] for p in t["parts"]) == OUR_NAMES or made_by_010(t))
             and fs.get(partition(path, 1), "?") in (None, "vfat") and fs.get(partition(path, 2), "?") in (None, "apfs")
             and fs.get(partition(path, 3), "?") is None)
 
