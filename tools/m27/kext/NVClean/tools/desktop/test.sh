@@ -43,6 +43,9 @@ if [ -z "$STOP" ]; then
 	step 30 move as "$T/deskmove" move 10; r=$?; res $r "a moving window: $(said deskmove | sed 's/^deskmove move: //')"
 	step 30 scroll as "$T/deskmove" scroll 10; r=$?; res $r "a scrolling text: $(said deskmove | sed 's/^deskmove scroll: //')"
 	step 60 window as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 10 --size 1280x800; r=$?; res $r "the Metal window: $(said "fps\|frames")"
+	# only to compare (docs/DESKTOP-TU116.md, "The window at 15.6 frames a second"): is it the size, or the pace at which macOS takes frames?
+	step 20 "small window" as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 5 --size 160x100; tell "--    the same, 160x100: $(said "^window")"
+	step 20 "window without sync" as env MTLWIN_NOSYNC=1 ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 5 --size 1280x800; tell "--    the same, not waiting for the display: $(said "^window")"
 	if [ -z "$STOP" ]; then # macOS refuses it in some places, whoever draws the desktop: that says nothing about the card
 		step 20 screenshot launchctl asuser "$I" screencapture -x "$T/s.png"
 		if [ -s "$T/s.png" ] && cp -X "$T/s.png" "$O/desktop-$S.png"; then res 0 "a screenshot: desktop-$S.png"; else tell "--    macOS gives no screenshot here: please take a photo of the screen"; fi; fi

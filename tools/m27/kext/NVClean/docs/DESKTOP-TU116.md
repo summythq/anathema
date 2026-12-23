@@ -128,5 +128,25 @@ page, a cut file and an unknown signature are refused with nothing written.
 
 After each of the last four the next start, still on the card line, reached the normal desktop.
 
+A dead display (the card line on a VM without any NVIDIA card) and programs that never answer the guard (`ioreg`, `dmesg` replaced by ones that hang) were taken back, too: 210 s and 494 s after the start.
+
+**Power cut during the install**, after 3, 10, 20, 35, 50, 75 and 85 seconds: every time the next starts reached the normal desktop, with either the old files (up to 75 s) or the complete new ones (85 s), never a mixture. After a cut in
+the copying a folder of ours is left; `card/i check` says so and `undo` removes it.
+
 ### The window at 15.6 frames a second
+
+On the card the triangle's window ran at 15.6 frames a second and waited 63.7 ms for each. Measured in the VM, frames a second:
+
+| Window | normal line, write-combining | normal line, without | card line |
+|---|---|---|---|
+| 1280x800 | 8.9 | 13.9 | 16.9 |
+| 640x400 | 17.0 | 14.7 | 14.6 |
+| 160x100 | 13.9 | 12.4 | 16.0 |
+| 1280x800, not waiting for the display | 21.5 | 25.1 | 29.4 |
+| 160x100, not waiting for the display | 20.3 | 20.5 | 35.6 |
+
+So it is **not** the number of pixels, nor how fast they are copied, nor who draws the desktop. The window waits for the pace at which WindowServer takes its frames, and with display sync it seems to get every second turn.
+**A desktop drawn by the card is therefore not sure to cure it.** One known cause for a slow pace is ours: NVCleanFB has no vertical blank interrupt, so on the normal line macOS gets no beat from the display, and on the card line only the
+accelerator's timer. Not proven: the VM shares its processor with everything else, and WindowServer used all of one core there. The test command now measures a small window and one without sync on the card; if those two are also slow
+there, the vertical blank is the next thing to build.
 

@@ -69,8 +69,8 @@ in pieces, RM gets no mapping for it, and the start ends with the boot screen's 
 
 - `tools/nvk/build.sh`, then `tools/metal/build.sh`: the folder `metal` for the stick (`i` installs, `m` tests) and the kext for the collection.
 - The boot is the tested driver `e8c5e9b21160` plus that kext, with ` anametal=1` added to the boot line. Way back: the collection and line without them. The installed files do nothing there.
-- **The test window ran at 15.6 frames a second**, with 63.7 ms of each frame spent waiting for a free picture (`nextDrawable`), while the card draws the same size offscreen in 0.73 ms. The card waits; the desktop's
-  processor-drawn compositor is the likely reason, to be measured.
+- **The test window ran at 15.6 frames a second**, with 63.7 ms of each frame spent waiting for a free picture (`nextDrawable`), while the card draws the same size offscreen in 0.73 ms. In QEMU that wait has nothing to do with the window's size,
+  the copying or who draws the desktop, only with the pace at which macOS takes frames ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)); the missing vertical blank interrupt is the first suspect, not proven.
 
 **Next:** a desktop drawn by the card (below).
 
