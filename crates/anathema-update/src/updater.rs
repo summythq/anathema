@@ -41,6 +41,8 @@ pub struct Updater<'a> {
     pub owner_ok: &'a dyn Fn(u32) -> bool,
     /// whether the file that turns features on counts when this user id owns it
     pub features_owner_ok: &'a dyn Fn(u32) -> bool,
+    /// Blocks until the system has been in use long enough to call an update good. False: a request came in first.
+    pub settled: &'a dyn Fn() -> bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -243,9 +245,33 @@ impl Target {
     }
 }
 
+/// The files a pending update moves, from what it wrote down before the first move.
+fn pending_targets(pending: &str) -> Vec<Target> {
+    let field = |k: &'static str| pending.lines().filter_map(move |l| l.strip_prefix(k));
+    // `target=` names the loader as the manifest does, `loader=` says where it really went
+    let mut loaders: Vec<&str> = field("loader=").collect();
+    if loaders.is_empty() {
+        loaders = field("target=").filter(|p| *p == LOADER).collect();
+    }
+    field("target=").filter(|p| *p != LOADER).chain(loaders).map(Target::new).collect()
+}
+
+/// Whether the power went before every file was moved. `end` closes the pending file, and the first move comes after it.
+fn half_swapped(root: &Root, pending: &str, targets: &[Target]) -> Result<bool, String> {
+    if !pending.lines().any(|l| l == "end") {
+        return Ok(true);
+    }
+    for t in targets {
+        if exists(root, &t.new_())? || !(exists(root, &t.prev())? || exists(root, &t.absent())?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, settled: &|| true }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -489,7 +515,11 @@ impl<'a> Updater<'a> {
         pending.write_all(text.as_bytes()).map_err(fe)?;
         pending.flush().map_err(fe)?;
         drop(pending);
-        let applied = json!({"version": m.version, "previous": installed, "targets": targets.iter().map(|t| &t.path).collect::<Vec<_>>()});
+        let applied = json!({
+            "version": m.version, "previous": installed, "targets": targets.iter().map(|t| &t.path).collect::<Vec<_>>(),
+            // for the record, should the power go between the last move and writing it
+            "components": m.files.iter().map(|f| &f.component).collect::<Vec<_>>(),
+        });
         write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).unwrap(), 0o644).map_err(fe)?;
         *swap_started = true;
         for (i, t) in targets.iter().enumerate() {
@@ -621,10 +651,58 @@ impl<'a> Updater<'a> {
 
     // -------------------------------------------------------------- confirm
 
-    /// At boot: the system reached userspace, so the pending update works. Or the loader gave up on it and put the
+    /// Whether an update that is wholly in place waits for `confirm` after a restart.
+    fn unconfirmed(&self) -> bool {
+        let read = || -> Result<bool, String> {
+            let fs = open_fs(self.esp)?;
+            let root = fs.root_dir();
+            if !exists(&root, PENDING)? {
+                return Ok(false);
+            }
+            let mut text = String::new();
+            root.open_file(PENDING).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
+            let session = text.lines().find_map(|l| l.strip_prefix("session=")).unwrap_or("");
+            Ok((self.session.is_empty() || session != self.session) && !half_swapped(&root, &text, &pending_targets(&text))?)
+        };
+        read().unwrap_or(false)
+    }
+
+    /// A swap the power cut short: the old files go back, from what is on the ESP. True when it did that, false when
+    /// every file had been swapped. The new files go last: while one is left, a second cut is recognised too.
+    fn undo_half_swap(&self, root: &Root, pending: &str) -> Result<bool, String> {
+        let targets = pending_targets(pending);
+        if !half_swapped(root, pending, &targets)? {
+            return Ok(false);
+        }
+        for t in &targets {
+            // another system may have put its loader there since
+            if t.path == LOADER && exists(root, LOADER)? && !holds_ours(root, LOADER)? {
+                self.log(&format!("{LOADER} is not Anathema's loader, left alone"));
+                continue;
+            }
+            if exists(root, &t.prev())? {
+                remove_if(root, &t.path)?;
+                root.rename(&t.prev(), root, &t.path).map_err(|e| format!("restore {}: {e}", t.path))?;
+            } else if exists(root, &t.absent())? {
+                remove_if(root, &t.path)?;
+                remove_if(root, &t.absent())?;
+            }
+        }
+        for t in &targets {
+            remove_if(root, &t.new_())?;
+        }
+        Ok(true)
+    }
+
+    /// Once the login window has been up for a while: the pending update works. Or the loader gave up on it and put the
     /// old files back, which is recorded here.
     pub fn confirm(&self) -> Outcome {
-        let r = (|| -> Result<Option<(String, bool)>, String> {
+        enum End {
+            Started,
+            RolledBack,
+            Interrupted,
+        }
+        let r = (|| -> Result<Option<(String, End)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
             let (name, rolled_back) = if exists(&root, PENDING)? {
@@ -638,7 +716,9 @@ impl<'a> Updater<'a> {
             root.open_file(name).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
+            let mut end = End::Started;
             if rolled_back {
+                end = End::RolledBack;
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
                 if install["system"].as_str() == Some(v.as_str()) {
@@ -649,21 +729,37 @@ impl<'a> Updater<'a> {
                 let _ = fs::remove_file(self.paths.applied());
             } else if !self.session.is_empty() && field("session=") == self.session {
                 return Ok(None); // no restart yet
+            } else if self.undo_half_swap(&root, &text)? {
+                end = End::Interrupted;
+                let _ = fs::remove_file(self.paths.applied());
+            } else {
+                // cut between the last move and the record: the new files are in place and started
+                let install = read_install(&self.paths)?;
+                if install["system"].as_str() != Some(v.as_str()) {
+                    let applied: Value = fs::read(self.paths.applied()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                    let comps: Vec<(String, String)> = applied["components"].as_array().into_iter().flatten().filter_map(|c| Some((c.as_str()?.to_string(), v.clone()))).collect();
+                    write_install(&self.paths, &install_after_apply(&install, &v, &comps))?;
+                }
             }
             remove_if(&root, ROLLED_BACK)?;
             remove_if(&root, name)?;
             drop(root);
             fs.unmount().map_err(fe)?;
-            Ok(Some((v, rolled_back)))
+            Ok(Some((v, end)))
         })();
         match r {
-            Ok(Some((v, true))) => {
+            Ok(Some((v, End::RolledBack))) => {
                 self.log(&format!("update {v} did not start, the loader undid it"));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
                 self.set("rolled-back", "rollback", &v, "check", 1.0, &format!("Update {v} did not start, so Anathema went back to {old}."));
                 Outcome::Done
             }
-            Ok(Some((v, false))) => {
+            Ok(Some((v, End::Interrupted))) => {
+                self.log(&format!("update {v} was cut short while it was installed, the old files are back"));
+                self.set("rolled-back", "apply", &v, "check", 1.0, "The last update was interrupted while it was being installed, so Anathema went back to the earlier version. Restart, then install the update again.");
+                Outcome::Done
+            }
+            Ok(Some((v, End::Started))) => {
                 self.log(&format!("confirmed update {v}"));
                 self.set("confirmed", "confirm", &v, "check", 1.0, &format!("Update {v} started fine."));
                 Outcome::Done
@@ -705,6 +801,11 @@ impl<'a> Updater<'a> {
         }
         if reqs.is_empty() {
             self.recover_app();
+            // launchd starts this long before the login window is up, and an update that breaks only that must not count
+            // as good: until it is confirmed, the loader goes back by itself
+            if self.unconfirmed() && !(self.settled)() {
+                return self.process_queue();
+            }
             return vec![self.confirm()];
         }
         reqs.sort();

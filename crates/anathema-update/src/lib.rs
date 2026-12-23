@@ -10,6 +10,7 @@ pub mod drivers;
 pub mod esp;
 pub mod manifest;
 pub mod revoked;
+pub mod settled;
 pub mod state;
 pub mod updater;
 

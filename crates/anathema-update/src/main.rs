@@ -53,7 +53,10 @@ fn main() {
         Some(p) => Box::new(FileEsp(p)),
         None => discovered(),
     };
-    let u = Updater::new(root, anathema_update::embedded_key(), &*opener);
+    let requests = root.join("Library/Anathema/Updates/requests");
+    let settled = || anathema_update::settled::wait(&requests);
+    let mut u = Updater::new(root, anathema_update::embedded_key(), &*opener);
+    u.settled = &settled;
     let outcomes = u.process_queue();
     if outcomes.contains(&Outcome::Failed) {
         std::process::exit(1);
