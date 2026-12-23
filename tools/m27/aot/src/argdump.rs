@@ -1,8 +1,8 @@
-//! `--dump-stack-args` and `--dump-packed-calls`: where arguments past the registers cross between arm64 and x86_64
+//! `--dump-stack-args`, `--dump-packed-calls` and `--dump-fp-calls`: where arguments past the registers cross between arm64 and x86_64
 //! code. Apple's arm64 packs stack arguments to their natural size; x86_64 gives each one an 8-byte word, and the
 //! generic bridges copy words. A packed area at such a crossing needs a signature.
 use crate::cfg::{ArgScan, Program};
-use crate::decode::{Addr, Insn, Mode, SP};
+use crate::decode::{Addr, Insn, Mode, SP, ZR};
 use crate::macho::{Fixup, Macho};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -144,6 +144,143 @@ fn outgoing(st: &[(i64, i64)]) -> Vec<(i64, i64)> {
     run
 }
 
+/// The vector registers an instruction reads and the one or two it sets, with the width set (s, d or q). None: a rare form
+/// this does not take apart.
+fn vregs(ins: &Insn) -> Option<(Vec<u8>, Vec<(u8, char)>)> {
+    let w = |sz: u8| if sz <= 2 { 's' } else if sz == 3 { 'd' } else { 'q' };
+    let ft = |t: u8| if t == 1 { 'd' } else { 's' };
+    let q = |q: bool| if q { 'q' } else { 'd' };
+    Some(match *ins {
+        Insn::VLd { size, rt, .. } => (vec![], vec![(rt, w(size))]),
+        Insn::VLdp { sz, rt, rt2, .. } => (vec![], vec![(rt, w(sz)), (rt2, w(sz))]),
+        Insn::VSt { rt, .. } => (vec![rt], vec![]),
+        Insn::VStp { rt, rt2, .. } => (vec![rt, rt2], vec![]),
+        Insn::Movi { q: true, imm: 0, rd } => (vec![], vec![(rd, '0')]), // movi v0.2d, #0: a zero of any width
+        Insn::Movi { q: false, imm: 0, rd } => (vec![], vec![(rd, '0')]),
+        Insn::Movi { q: wide, rd, .. } => (vec![], vec![(rd, q(wide))]),
+        Insn::FmovI { ftype, rd, .. } => (vec![], vec![(rd, ft(ftype))]),
+        Insn::FmovR { ftype, rd, rn } | Insn::Fp1 { ftype, rd, rn, .. } => (vec![rn], vec![(rd, ft(ftype))]),
+        Insn::Fp2 { ftype, rd, rn, rm, .. } | Insn::Fcsel { ftype, rd, rn, rm, .. } => (vec![rn, rm], vec![(rd, ft(ftype))]),
+        Insn::Fp3 { ftype, rd, rn, rm, ra, .. } => (vec![rn, rm, ra], vec![(rd, ft(ftype))]),
+        Insn::Fcvt { to, rd, rn, .. } => (vec![rn], vec![(rd, ft(to))]),
+        Insn::FmovFromG { sf, top: false, rd, .. } => (vec![], vec![(rd, if sf { 'd' } else { 's' })]),
+        Insn::CvtIF { ftype, rd, .. } => (vec![], vec![(rd, ft(ftype))]),
+        Insn::FmovToG { rn, .. } | Insn::Umov { rn, .. } | Insn::CvtFI { rn, .. } => (vec![rn], vec![]),
+        Insn::Fcmp { rn, rm, zero, .. } => (if zero { vec![rn] } else { vec![rn, rm] }, vec![]),
+        Insn::Fccmp { rn, rm, .. } => (vec![rn, rm], vec![]),
+        Insn::DupS { size, rd, rn, .. } => (vec![rn], vec![(rd, w(size))]),
+        Insn::VDupE { q: wide, rd, rn, .. } => (vec![rn], vec![(rd, q(wide))]),
+        Insn::VDupG { q: wide, rd, .. } => (vec![], vec![(rd, q(wide))]),
+        Insn::VLog { q: wide, rd, rn, rm, .. } => (if rn == rm { vec![rn] } else { vec![rn, rm] }, vec![(rd, if rn == rm { 'm' } else { q(wide) })]),
+        Insn::VArith { q: wide, rd, rn, rm, .. } => (vec![rn, rm], vec![(rd, q(wide))]),
+        Insn::InsE { rd, rn, .. } => (vec![rd, rn], vec![(rd, 'q')]),
+        Insn::InsG { rd, .. } => (vec![rd], vec![(rd, 'q')]),
+        Insn::VFp { sz, n, rd, rn, rm, .. } => (vec![rd, rn, rm], vec![(rd, if n == 1 { ft(sz) } else { 'q' })]),
+        Insn::VExt { q: wide, rd, rn, rm, .. } | Insn::VPerm { q: wide, rd, rn, rm, .. } => (vec![rn, rm], vec![(rd, q(wide))]),
+        _ => {
+            // the others: none if the instruction has no vector register at all
+            return if ins.name() == "simd-fp" { None } else { Some((vec![], vec![])) };
+        }
+    })
+}
+
+/// What a call shows of the vector registers it hands over and takes back: `args`, the width each of v0..v7 was set with
+/// since the call before (`-` for one that was not; `0` a zero, `m` a register copy), and `ret`, which of v0..v3 the
+/// caller reads before it sets them. `gp`, what each of x0..x7 was last set to: `v` a value, `#0` zero, `o` an address in
+/// the caller's frame with nothing stored there since the call before (a buffer to fill in), `[32@sp+16]` one with 32 bytes
+/// stored from there on (a struct by reference, or on arm64 one over 16 bytes by value). Two or more results in s registers, or a result in v2 or v3, are a struct arm64
+/// returns register by register, and x86_64 packed or in memory; four arguments in a row may be a CGRect.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FpCall {
+    pub args: String,
+    pub gp: String,
+    pub ret: String,
+}
+
+pub fn fp_call(p: &Program, call: u64) -> FpCall {
+    let mut args = ['-'; 8];
+    // the frame address each x register holds, once its last write is found; the stores into the frame
+    let mut gp: [Option<Result<(u8, i64), bool>>; 8] = [None; 8];
+    let mut st: Vec<(u8, i64, i64)> = vec![];
+    let mut a = call;
+    for _ in 0..300 {
+        a -= 4;
+        let Some((_, ins)) = p.insns.get(&a) else { break };
+        if matches!(ins, Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret) {
+            break;
+        }
+        for (r, w) in vregs(ins).map(|v| v.1).unwrap_or_default() {
+            if r < 8 && args[r as usize] == '-' {
+                args[r as usize] = w;
+            }
+        }
+        let fb = |r: u8| r == SP || r == 29;
+        match *ins {
+            Insn::St { size, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } | Insn::VSt { size, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. }
+                if fb(rn) => st.push((rn, off, 1 << size)),
+            Insn::Stp { sz, rn, off, mode: Mode::Offset, .. } | Insn::VStp { sz, rn, off, mode: Mode::Offset, .. } if fb(rn) => st.push((rn, off, 2 << sz)),
+            _ => {}
+        }
+        let mut w = vec![];
+        crate::cfg::writes(ins, &mut w);
+        for &r in w.iter().filter(|&&r| r < 8) {
+            gp[r as usize].get_or_insert(match *ins {
+                Insn::AddSubImm { sf: true, sub, set: false, rn, imm, .. } if fb(rn) => Ok((rn, if sub { -(imm as i64) } else { imm as i64 })),
+                Insn::MovW { kind: 2, imm16: 0, .. } | Insn::LogSh { rn: ZR, rm: ZR, inv: false, .. } => Err(true),
+                _ => Err(false),
+            });
+        }
+    }
+    st.sort();
+    let gp = gp.map(|g| match g {
+        None => "-".to_string(),
+        Some(Err(zero)) => if zero { "#0" } else { "v" }.to_string(),
+        Some(Ok((base, at))) => {
+            let end = st.iter().filter(|s| s.0 == base && s.1 >= at).fold(at, |e, s| if s.1 <= e { e.max(s.1 + s.2) } else { e });
+            if end == at { "o".to_string() } else { format!("[{}@{}{at:+}]", end - at, if base == SP { "sp" } else { "fp" }) }
+        }
+    });
+    let (mut ret, mut done) = (['-'; 4], [false; 4]);
+    // a tail call's results are read by the caller's caller; what follows it is another function
+    let returns = p.insns.get(&call).is_some_and(|i| matches!(i.1, Insn::Bl { .. } | Insn::Blr { .. }));
+    let mut a = call;
+    for _ in 0..if returns { 80 } else { 0 } {
+        a += 4;
+        let Some((_, ins)) = p.insns.get(&a) else { break };
+        if matches!(ins, Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret) {
+            break;
+        }
+        let Some((r, w)) = vregs(ins) else { continue };
+        let width = match *ins {
+            Insn::VSt { size, .. } => if size <= 2 { 's' } else if size == 3 { 'd' } else { 'q' },
+            Insn::VStp { sz, .. } => if sz <= 2 { 's' } else if sz == 3 { 'd' } else { 'q' },
+            _ => w.first().map_or('r', |x| x.1),
+        };
+        for r in r.into_iter().filter(|&r| r < 4) {
+            if !std::mem::replace(&mut done[r as usize], true) {
+                ret[r as usize] = width;
+            }
+        }
+        w.iter().filter(|x| x.0 < 4).for_each(|x| done[x.0 as usize] = true);
+    }
+    let text = |c: &[char]| c.iter().collect::<String>().trim_end_matches('-').to_string();
+    FpCall { args: text(&args), gp: gp.concat().trim_end_matches('-').to_string(), ret: text(&ret) }
+}
+
+/// Every import `untyped` says yes to whose calls hand over two or more vector registers in a row from v0, or take back
+/// more than v0 (`all`: every call): name -> each shape seen, how often and where first.
+pub fn fp_calls(m: &Macho, p: &Program, untyped: &dyn Fn(usize) -> bool, all: bool) -> BTreeMap<String, BTreeMap<FpCall, (usize, u64)>> {
+    let mut per: BTreeMap<String, BTreeMap<FpCall, (usize, u64)>> = BTreeMap::new();
+    for &a in p.insns.keys() {
+        let Some(i) = crate::callsites::callee(p, a).filter(|&i| untyped(i)) else { continue };
+        let c = fp_call(p, a);
+        if all || c.args.chars().take_while(|&x| x != '-').count() >= 2 || c.ret.len() >= 2 {
+            per.entry(m.imports[i].name.clone()).or_default().entry(c).or_insert((0, a)).0 += 1;
+        }
+    }
+    per
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +339,32 @@ mod tests {
         // locals above the outgoing area, or with no stack argument at all
         assert!(calls(&[STP_X8_X9_SP, STR_W9_SP_20, STR_W8_SP_24]).is_empty());
         assert!(calls(&[STR_W9_SP_20, STR_W8_SP_24]).is_empty());
+    }
+
+    #[test]
+    fn fp_calls_show_structs_of_doubles() {
+        // the shape of a call of `_f` after `before`, followed by `after`
+        let shape = |before: &[u32], after: &[u32]| {
+            let mut code = before.to_vec();
+            code.push(0x9400_0000 | (after.len() as u32 + 2)); // bl stub
+            code.extend(after);
+            code.extend([RET, 0x9000_0028, 0xf940_0908, 0xd61f_0100]); // ret; stub: adrp, ldr, br x8
+            let mut m = crate::cfg::tests::image(&code);
+            m.func_starts.push(CODE + 4 * (before.len() + after.len() + 2) as u64);
+            m.imports = vec![Import { name: "_f".into(), lib_ordinal: 1, weak: false }];
+            let p = Program::build(&m);
+            let c = fp_call(&p, CODE + 4 * before.len() as u64);
+            format!("{}|{}|{}", c.gp, c.args, c.ret)
+        };
+        const LDP_D0_D1: u32 = 0x6d40_0660; // ldp d0, d1, [x19]
+        const LDP_D2_D3: u32 = 0x6d41_0e62; // ldp d2, d3, [x19, #16]
+        const STP_D0_D1: u32 = 0x6d00_0660;
+        const STP_D2_D3: u32 = 0x6d01_0e62;
+        // a rect in, a rect out; x0 = 0
+        assert_eq!(shape(&[LDP_D0_D1, LDP_D2_D3, 0xd280_0000], &[STP_D0_D1, STP_D2_D3]), "#0|dddd|dddd");
+        // v0 set again before it is read is no result
+        assert_eq!(shape(&[], &[LDP_D0_D1, STP_D0_D1]), "||");
+        // 32 bytes copied to the frame and their address in x0, a buffer in x1: ldp q0, q1, [x19]; stp q0, q1, [sp, #16]
+        assert_eq!(shape(&[0xad40_0660, 0xad00_87e0, 0x9100_43e0, 0x9101_03e1], &[]), "[32@sp+16]o|qq|");
     }
 }

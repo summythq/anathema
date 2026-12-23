@@ -26,6 +26,7 @@ int pthread_mutex_lock(pthread_mutex_t *);
 int pthread_mutex_unlock(pthread_mutex_t *);
 int pthread_threadid_np(pthread_t, uint64_t *);
 unsigned int pthread_mach_thread_np(pthread_t);
+pthread_t pthread_from_mach_thread_np(unsigned int);
 void *pthread_get_stackaddr_np(pthread_t);
 size_t pthread_get_stacksize_np(pthread_t);
 int pthread_main_np(void);

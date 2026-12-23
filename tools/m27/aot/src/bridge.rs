@@ -71,6 +71,18 @@ const SZ: &str = "{CGSize=dd}";
 /// carry no runtime type info, so their signatures are listed; from anxrun). R/P/S stand for
 /// CGRect/CGPoint/CGSize and K for audit_token_t.
 const CSIGS: &[(&str, &str)] = &[
+    // float _Complex: two s registers on arm64, both halves in one xmm on x86_64
+    ("cacosf", "{c=ff}{c=ff}"), ("cacoshf", "{c=ff}{c=ff}"), ("casinf", "{c=ff}{c=ff}"), ("casinhf", "{c=ff}{c=ff}"),
+    ("catanf", "{c=ff}{c=ff}"), ("catanhf", "{c=ff}{c=ff}"), ("ccosf", "{c=ff}{c=ff}"), ("ccoshf", "{c=ff}{c=ff}"),
+    ("cexpf", "{c=ff}{c=ff}"), ("clogf", "{c=ff}{c=ff}"), ("conjf", "{c=ff}{c=ff}"), ("cprojf", "{c=ff}{c=ff}"),
+    ("csinf", "{c=ff}{c=ff}"), ("csinhf", "{c=ff}{c=ff}"), ("csqrtf", "{c=ff}{c=ff}"), ("ctanf", "{c=ff}{c=ff}"),
+    ("ctanhf", "{c=ff}{c=ff}"), ("cpowf", "{c=ff}{c=ff}{c=ff}"), ("cabsf", "f{c=ff}"), ("cargf", "f{c=ff}"),
+    ("cimagf", "f{c=ff}"), ("crealf", "f{c=ff}"),
+    // simd_inverse: matrices of up to four 16-byte (w) or 8-byte (h) vectors in v registers on arm64, in memory on
+    // x86_64; the double3 and double4 columns by reference
+    ("__invert_f3", "{m=www}{m=www}"), ("__invert_f4", "{m=wwww}{m=wwww}"), ("__invert_d2", "{m=ww}{m=ww}"),
+    ("__invert_d3", "{m=dddddddddddd}{m=dddddddddddd}"), ("__invert_d4", "{m=dddddddddddddddd}{m=dddddddddddddddd}"),
+    ("__invert_h3", "{m=hhh}{m=hhh}"), ("__invert_h4", "{m=hhhh}{m=hhhh}"),
     // CoreMedia: X = CMTime (24 bytes), Y = CMTimeRange (48): by reference on arm64 (returned
     // through x8), on the stack on x86_64 (returned through a hidden first argument)
     ("CMTimeMake", "Xqi"), ("CMTimeMakeWithSeconds", "Xdi"), ("CMTimeMakeWithEpoch", "Xqiq"),
@@ -180,6 +192,22 @@ const CSIGS: &[(&str, &str)] = &[
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
+    // libsandbox SPI with the token last, as WebKit declares them (Source/WTF/wtf/spi/darwin/SandboxSPI.h): arm64 hands
+    // the callee x3 (x1) pointing at the token, x86_64 reads a copy from its stack. Untyped, the container extension
+    // secinitd issues to an app named pid 32764, logd's pid 0, 289 or 501, processes that did not exist, so
+    // AnathemaSandbox could not bind extensions to their process.
+    ("sandbox_extension_issue_file_to_process", "^v^c^cIK"), ("sandbox_extension_issue_mach_to_process", "^v^c^cIK"),
+    ("sandbox_extension_issue_iokit_registry_entry_class_to_process", "^v^c^cIK"), ("sandbox_enable_state_flag", "B^cK"),
+    // sandbox_proc_getprofilename(token, buffer, &size) (call 51, the profile name an exec's spawn attribute named): secinitd
+    // asks it for every sandboxed app, x0 pointing at a 32-byte copy and x1 at its 64-byte buffer (--dump-boundary-calls);
+    // untyped, the kernel was asked about pid 1 version 0 and answered ESRCH
+    ("sandbox_proc_getprofilename", "iK^v^Q"),
+    // bsm/libbsm.h: pid_t and au_asid_t are the 9th and 10th arguments, packed into one arm64 stack word; x86_64 gives
+    // each a slot, so untyped the session id came from the tid pointer (biometrickitd). The _success ones, with one
+    // argument less, line up word by word.
+    ("audit_write_failure", "is^ciIIIIIii^v"), ("audit_write_failure_ex", "is^ciIIIIIii^v"),
+    // UIKit's (UIGeometry.h), for Catalyst apps (Freeform, Books' TemplateUI): the 48-byte transform by value
+    ("NSStringFromCGAffineTransform", "@A"),
     // no "audit" in the name: launchd calls it when a network interface appears, and died (pid 1, so a
     // kernel panic) with its flags word taken for the sockaddr; x86 reads the token at 0x10(%rbp)
     ("sandbox_check_network", "iK^v^vi^v"),
@@ -240,7 +268,166 @@ const CSIGS: &[(&str, &str)] = &[
     ("NodeCreateNewNodeQuery", "^v^v^vi^v^v{NodeClientContext=^v^v^v}"),
     // same context by value, after five pointers (Finder's semantic search)
     ("NodeCreateSemanticNodeQuery", "^v^v^v^v^v^v{NodeClientContext=^v^v^v}"),
+    // Private functions the 27.3 programs import from native frameworks that pass or return a struct in another way than the
+    // generic bridge: four doubles (CGRect, and UIEdgeInsets, which R stands for too) are d0..d3 on arm64, a copy on the
+    // stack or a hidden result pointer on x86_64. Books and Clock crashed at start in UIEdgeInsetsAdd and
+    // UIEdgeInsetsReplace: the x86_64 bodies took the caller's edge mask for the address of the result. Found with
+    // `--dump-fp-calls`. Each prototype here was tried on a Mac against the arm64 and the x86_64 build of the function in
+    // macOS 26: the results agree for six sets of numbers, or (a struct by reference on arm64) a bad address in its register
+    // crashes only the arm64 one. 27.3's own functions were not compared. In structs only {?=...}: expand() reads letters.
+    // UIKit
+    ("UIEdgeInsetsAdd", "RRRQ"), ("UIEdgeInsetsSubtract", "RRRQ"), ("UIEdgeInsetsReplace", "RRRQ"),
+    ("UIEdgeInsetsMakeWithEdges", "RQd"), ("UIRectCenteredAboutPointScale", "RRPd"),
+    ("UIRectCenteredIntegralRect", "RRR"), ("UIRectCenteredYInRect", "RRR"), ("UIRectGetCenter", "PR"),
+    ("UIRectInset", "RRdddd"), ("UIRectIntegralWithScale", "RRd"), ("UIRectCenteredXInRectScale", "RRRd"),
+    ("UIRectCenteredYInRectScale", "RRRd"),
+    // others
+    ("CGPointClipToRect", "PPR"), ("CGRectCenterRectInRect", "RRR"), ("CGRectFitRectInRect", "RRR"),
+    ("CGRectFitRectInRectAbsoluteNoRounding", "RRR"), ("CGRectFitRectInRectClip", "RRR"), ("CGRectGetCenter", "PR"),
+    ("CGRectGetCenterNoRounding", "PR"), ("CGRectMakeWithCenterAndSize", "RPS"), ("CGRectMakeWithOriginSize", "RPS"),
+    ("CGRectMakeWithSize", "RS"), ("CGRectMultiply", "RRd"), ("CGRectRoundedForScale", "RRd"), ("CGRectScale", "RRdd"),
+    ("BSRectWithSize", "RS"), ("CALPixelAlignedRect", "RR"), ("TISMakeRectWithAspectRatioInsideRect", "RSR"),
+    ("IMRectCenteredXInRectScale", "RRRd"), ("IMRectCenteredYInRectScale", "RRRd"), ("RCTimeRangeFromCMTimeRange", "PY"),
+    // Photos
+    ("MORectWithAspectRatioCenteredInsideRect", "RdR"), ("IPAOrientationTransformImageRect", "RqSR"),
+    ("NUOrientationTransformRect", "RqqqR"), ("NUPixelRectFromCGRect", "{?=qqqq}Rq"),
+    ("NUPixelRectToCGRect", "R{?=qqqq}"), ("PAAbsolutePointInRect", "PPR"), ("PARelativePointInRect", "PPR"),
+    ("PARectResizeByMovingRelativePoint", "RRPPdd"), ("PARectResizeToFitInRect", "RRPR"), ("PFPointMapToRect", "PPRR"),
+    ("PFRectAlignWithRect", "RqqRR"), ("PFRectCenteredScaleToFill", "RRR"),
+    ("PFRectCenteredScaleToFillByCropping", "RRR"), ("PFRectCenteredScaleToFit", "RRR"), ("PFRectContainPoint", "PPR"),
+    ("PFRectFromPoints", "RPP"), ("PFRectMapRect", "RRRR"), ("PFRectPoint", "PRq"), ("PFRectScale", "RRdd"),
+    ("PFRectUniformScale", "RRd"), ("PXEdgeInsetsAdd", "RRRq"), ("PXEdgeInsetsByFlippingVertically", "RR"),
+    ("PXEdgeInsetsInsetRect", "RRR"), ("PXEdgeInsetsMake", "Rdddd"), ("PXRectDenormalize", "RRR"),
+    ("PXRectFlippedVertically", "RRR"), ("PXRectGetCenter", "PR"), ("PXRectNormalize", "RRR"),
+    ("PXRectSafeInset", "RRdd"), ("PXRectWithAspectRatioFillingRect", "RdR"), ("PXRectWithAspectRatioFittingRect", "RdR"),
+    ("PXRectWithCenterAndSize", "RPS"), ("PXRectWithOriginAndSize", "RPS"),
+    ("DGIntersectionRect", "{?=qqqq}{?=qqqq}{?=qqqq}"), ("DGUnionRect", "{?=qqqq}{?=qqqq}{?=qqqq}"),
+    ("PARectRescaleRelativeXY", "RRPP"), ("PXRectClampPoint", "PRP"), ("PFCMTimeRangeDescription", "@Y"),
+    ("PXIndexPathFromSimpleIndexPath", "@{?=QQQQ}"), ("PXCMTimeDescription", "@X"),
+    ("PANSAffineTransformWithCGAffineTransform", "@A"), ("PXSimpleIndexPathCompare", "q{?=QQQQ}{?=QQQQ}"),
+    // accessibility
+    ("AXFGeometryCenterOfRect", "PR"), ("AXFGeometryDenormalizePointRelativeToRect", "PPR"),
+    ("AXFGeometryDistanceBetweenRects", "dRR"), ("AXFGeometryIsRectVerticallyAlignedWithRectWithThreshold", "BRRd"),
+    ("AXFGeometryNormalizePointRelativeToRect", "PPR"), ("AXFGeometryRectWithCenterAndSize", "RPS"),
+    ("AXFGeometryShiftPointFullyWithinContainerRect", "PPR"), ("AXFGeometryShiftRectFullyWithinContainerRect", "RRR"),
+    ("AXFGeometryShiftRectToContainPoint", "RRPd"), ("AXFGeometrySnapRectToGridWithSpacing", "RRd"),
+    // Maps
+    ("GEOCoordinateRegionMakeWithDistance", "RPdd"), ("GEOMapRectContainsPoint", "BRP"),
+    ("GEOMapRectForCoordinateRegion", "RR"), ("MKCoordinateRegionMakeWithZoomLevel", "RPdS"),
+    ("MKDefaultCoordinateRegion", "R"), ("MKMapRectForCoordinateRegion", "RR"),
+    ("MKMapRectMakeWithRadialDistance", "RPd"), ("MKMapRectMakeWithZoomLevel", "RPdS"), ("_MKMapRectThatFits", "RRSR"),
+    ("VKLocationCoordinate3DMake", "{?=ddd}ddd"), ("GEOLocationCoordinate2DFromOrientedPosition", "P{?=[5q]}"),
+    ("GEOMapPoint3DForCoordinate", "{?=ddd}{?=ddd}"),
+    // iWork in Books (TSReading) and Freeform (TSUtility)
+    ("TSDCenterOfRect", "PR"), ("TSDCenterRectOverRect", "RRR"), ("TSDFitOrFillSizeInRect", "RBSR"),
+    ("TSDMultiplyRectBySize", "RRS"), ("TSDMultiplyRectScalar", "RRd"), ("TSDNormalizedPointInRect", "PPR"),
+    ("TSDPointFromNormalizedRect", "PPR"), ("TSDRectWithCenterAndSize", "RPS"), ("TSDRectWithOriginAndSize", "RPS"),
+    ("TSDRectWithPoints", "RPP"), ("TSDRectWithSize", "RS"), ("TSDRoundedRect", "RR"),
+    ("TSDRoundedRectForMainScreen", "RR"), ("TSDRoundedRectForScale", "RRd"), ("TSUCenterOfRect", "PR"),
+    ("TSUImageOrientationTransform", "AqqR"), ("TSUMixRects", "RRRd"), ("TSUPointFromNormalizedRect", "PPR"),
+    ("TSURectWithCenterAndSize", "RPS"), ("TSURectWithOriginAndSize", "RPS"), ("TSURectWithSize", "RS"),
+    ("TSURoundedRect", "RR"), ("TSURoundedRectForScale", "RRd"), ("TSDDistanceToRectFromRect", "dRR"),
+    ("TSDRectGetMaxPoint", "PR"), ("TSDRectWithSizeAlignedToRect", "RSRqq"), ("TSDScaleRectAroundPoint", "RRPd"),
+    ("TSUMultiplyRectScalar", "RRd"), ("TSDGPUUpdateDataMetalPoint2DAtIndex", "{?=ff}{?=[11Q]}Q"),
+    // windows and graphics
+    ("_NSCenteredRectForImage", "R@PR"), ("CGSSpaceSetTransform", "^viQAq"), ("SLSSpaceSetTransform", "^viQAq"),
+    ("CGSSetWindowTransformAtPlacement", "iiIqqA"), ("SLSSetWindowTransformAtPlacement", "iiIqqA"),
+    // CoreMedia times and transforms (Music, TV, QuickTime Player)
+    ("AVCFAssetImageGeneratorCopyCGImageAtTime", "^v^vX^v^v"),
+    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceAfter", "^v^vX"), ("AVCFAssetReaderSetTimeRange", "^v^vY"),
+    ("AVCFAudioMixInputParametersCreateMutableForCrossFadeWithTrack", "^v^v^vXXX^v^v"),
+    ("AVCFPlayerItemSeekToTime", "^v^vX"), ("AVCFPlayerItemSeekToTimeWithTolerance", "^v^vXXX"),
+    ("AVCFPlayerItemSetAdvanceTimeForOverlappedPlayback", "^v^vX"), ("AVCFPlayerItemSetForwardPlaybackEndTime", "^v^vX"),
+    ("AVAssetSlowMotionTimeRangeFromNormalizedSlowMotionTimeRange", "YYX"),
+    ("AVNormalizedSlowMotionTimeRangeFromAssetSlowMotionTimeRange", "YYX"),
+    ("FigGetRotationAngleAndFlipsFromCGAffineTransform", "^vA^v^v^v"), ("AVCFAssetExportSessionSetTimeRange", "^v^vY"),
+    ("AVCFPlayerItemIntegratedTimeline_SeekToTime", "^v^vXXX^v^v"),
+    // mds
+    ("MDPlistContainerCopyObject", "^v^v{mdpo=QQQ}"), ("SFSupportsNetworkConnection", "BK"),
+    // The same, proven on macOS 27.3: the functions of a genuine arm64 27.3 and of its x86_64 libraries give the same results
+    // when called with these prototypes (8 sets of inputs, chosen so that the answers differ).
+    ("JUMeasurementsEqual", "BRR"), ("AXFGeometryIsValidRect", "BR"), ("GEOMapRectIsNull", "BR"),
+    ("NUPixelRectIsNull", "B{?=qqqq}"), ("PXVKImageOrientationFromPreferredTransform", "qA"),
+    ("TSDPointInRectInclusive", "BPR"), ("TSDNearlyEqualRects", "BRR"), ("TSDTransformAngle", "dA"),
+    ("TSUAffineTransformForFlips", "ABBR"), ("TSUCenterRectOverRect", "RRR"), ("TSUClampPointInRect", "PPR"),
+    ("TSUDeltaApplyAffineTransform", "PPA"), ("TSUDistanceToRect", "dPR"), ("TSUFitOrFillSizeInRect", "RBSR"),
+    ("TSUGetLowerLeft", "PR"), ("TSUGetLowerRight", "PR"), ("TSUGetUpperLeft", "PR"), ("TSUGetUpperRight", "PR"),
+    ("TSUGrowRectToPoint", "RRP"), ("TSUIntegralRectForScale", "RRd"), ("TSUIntersectsRect", "BRR"),
+    ("TSUNearlyContainsRect", "BRR"), ("TSUNearlyEqualRects", "BRR"), ("TSUNearlyEqualTransforms", "BAA"),
+    ("TSUNormalizedPointInRect", "PPR"), ("TSUNormalizedSubrectInRect", "RRR"), ("TSUPercentRectInsideRect", "dRR"),
+    ("TSUPointInRectInclusive", "BPR"), ("TSURectFromNormalizedSubrect", "RRR"), ("TSURectGetMaxPoint", "PR"),
+    ("TSURectGetMinPoint", "PR"), ("TSURectHasNaNComponents", "BR"), ("TSURectIsFinite", "BR"),
+    ("TSURectWithPoints", "RPP"), ("TSUScaleRectAroundPoint", "RRPd"), ("TSUTransformAngleInRadians", "dA"),
+    ("TSUTransformConvertingRectToRect", "ARR"), ("TSUTransformHasNaNComponents", "BA"),
+    ("TSUTranslatedRectMaximizingOverlapWithRect", "RRR"), ("TSUUnionRect", "RRR"),
+    ("TSUAffineTransformIsRectilinear", "BA"), ("TSUEqualRectsWithThreshold", "BRRd"),
+    ("TSUIsTransformAxisAligned", "BA"), ("TSUIsTransformAxisAlignedUnflipped", "BA"),
+    ("TSUIsTransformAxisAlignedWithObjectSize", "BAS"), ("TSUIsTransformAxisAlignedWithThreshold", "BAd"),
+    ("TSUIsTransformFlipped", "BA"), ("TSUTransform3DNearlyEqualToTransformWithTolerance", "BTTd"),
+    ("TSUTransformAngleInDegrees", "dA"), ("TSUTransformConvertForNewOrigin", "AAP"),
+    ("TSUTransformMixAffineTransforms", "AAAd"), ("TSUTransformScale", "dA"), ("TSUTransformXYScale", "PA"),
+    ("TSUTransformsDifferOnlyByTranslation", "BAA"), ("TSUCreateAADefeatedRect", "RRP^v"),
+    ("PARectAspectConstrain", "RRddddqq"), ("PARectEnforceMinimumSizeAndAspectRatio", "RRddddqq"),
 ];
+
+/// More of the same, not proven: named and shaped like it at every call in the 27.3 programs (`--dump-fp-calls`: the v
+/// registers set, the results read, the struct's size), but not tried against the function, which macOS 26 lacks or which
+/// needs objects. A wrong entry can be worse than none, so M27AOT_NO_UNPROVEN=1 at translation leaves all of these out.
+const CSIGS_UNPROVEN: &[(&str, &str)] = &[
+    // UIKit
+    ("UIRectRoundToViewScale", "RR@"), ("UIRectFillUsingOperation", "^vRQ"),
+    ("UIEdgeInsetsFromApplicationSupportDisplayEdgeInsetsWrapper", "R@"),
+    // others
+    ("BSStringFromCGRect", "@R"), ("BSValueWithRect", "@R"), ("RPTGetBoundsForView", "R@"),
+    ("MUICGRectFromNSDictionary", "R@"), ("WKRectCreate", "^vR"), ("WKRectGetValue", "R^v"),
+    // accessibility
+    ("AXFGeometryClosestRectToPointInRects", "RP@"), ("AXFGeometryClosestRectToRectInRects", "RR@"),
+    ("ACSHBoundingRectForAllRectsFromSetContainingXCoordinate", "R@d"),
+    ("ACSHSendZoomFocusChangedNotificationForRect", "^vR"),
+    // Maps
+    ("GEOMapRectForGEOTileKey", "R^v^v"), ("GEOMapRectForMapRegion", "R@"), ("MKMapRectBoundingMapPoints", "R^vQ"),
+    ("PDBoundingBoxForRegion", "R@"), ("MKArrowAppendExitRoadLeftToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendExitRoadRightToPathInRect", "^v^v^v^v^vR"), ("MKArrowAppendLeftTurnToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendMergeLeftToPathInRect", "^v^v^v^v^vR"), ("MKArrowAppendMergeRightToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendRightTurnToPathInRect", "^v^v^v^v^vR"), ("MKArrowAppendStraightArrowToPathInRect", "^v^v^v^v^vR"),
+    ("MKArrowAppendUTurnToPathInRect", "^v^v^v^v^vR"),
+    // Photos
+    ("PXGAXElementResolvedFrameInContentCoordinateSpace", "R@@"),
+    // iWork in Books (TSReading) and Freeform (TSUtility)
+    ("TSDCreateRoundRectPathForRectWithRadius", "^vRd"), ("TSDRoundedRectForView", "RR@"),
+    ("TSTLayoutGetCanvasFrameForRange", "R@qqq"), ("TSUCreateTransformedPath", "^v^vA"),
+    ("TSUPathBoundsIncludingStrokeWithParameters", "R^vqqdd"),
+    ("TSDGPUUpdateDataMetalPoint3DAtIndex", "{?=fff}{?=[11Q]}Q"),
+    ("TSDGPUUpdateDataSetMetalFloatAtIndex", "^v{?=[11Q]}Qf"),
+    ("TSDGPUUpdateDataSetMetalPoint2DAtIndex", "^v{?=[11Q]}Q{?=ff}"),
+    ("TSDGPUUpdateDataSetMetalPoint3DAtIndex", "^v{?=[11Q]}Q{?=fff}"),
+    // (Dock, UniversalControl: the menu bar's rect and a fifth number; the zoomed focus; a drag image's rect)
+    ("CGSSetMenuBarBounds", "iiqRd"), ("_UAZoomFocusChange", "^v^vR"), ("CoreDragItemSetImageComponents", "i^vqq^vR"),
+    // (mds)
+    ("SIDeserialize", "i^vQ{?=QQQ}"), ("CGRegionCreateWithRect", "^vR"), ("CGContextDrawPDFPageInRect2", "^v^v^vqRqq"),
+    ("CGDisplayListCreateWithRect", "^vR^v"), ("CGDisplayListSetBoundingBox", "^v^vR"),
+    ("CGPDFLayoutGetCharacterBounds", "R^vq"), ("CGPathCreateWithContinuousRoundedRect", "^vRdd^v"),
+    ("CGSCaptureWindowsContentsToRectWithOptions", "ii^vBRI^v"), ("CGSSpaceGetRect", "RiQ"),
+    ("SLSTransactionSetWindowLockedBounds", "^v^viRR"), ("SLSWindowIteratorGetFrameBounds", "R^v"),
+    ("SLSWindowIteratorGetLastNonEmptyFrameBounds", "R^v"), ("SLSWindowIteratorGetScreenRect", "R^v"),
+    ("CUIDraw", "^v^vR^v^v^v"), ("CoreDragItemGetScreenFrame", "R^v^v^v"), ("_NSDrawCarbonThemeListBox", "^vRqqq"),
+    ("QLDrawGrayLinearGradient", "^v^vRdddd"), ("QLPreviewBubbleShow", "^v^v^v^v^vR"), ("QLPushRoundedRect", "^v^v^vRd"),
+    ("CGRegionCreateUnionWithRect", "^v^vR"), ("CGPDFNodeGetBounds", "R^v"), ("CGPDFSelectionCreateInRect", "^v^vR"),
+    ("SLSHWCaptureWindowListInRect", "^vqqqqqR"),
+    // CoreMedia times and transforms (Music, TV, QuickTime Player)
+    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceBefore", "^v^vX"),
+    ("AVCFPlayerItemSeekToTimeWithCompletionCallback", "^v^vX^v^v"),
+    ("AVCFPlayerItemSeekToTimeWithToleranceAndCompletionCallback", "^v^vXXX^v^v"), ("AVCFPlayerLayerSetFrame", "^v^vR"),
+];
+
+fn unproven() -> &'static [(&'static str, &'static str)] {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("M27AOT_NO_UNPROVEN").is_some()) {
+        &[]
+    } else {
+        CSIGS_UNPROVEN
+    }
+}
 
 /// Private variadic Objective-C methods, missing from the SDK-generated variadic_db::OBJC_VARIADIC, in its
 /// layout (selector, fixed args after self/_cmd, 1-based format arg or 0, format kind: 1 C string, 2 NSString).
@@ -273,6 +460,7 @@ fn expand(s: &str) -> String {
             'A' => "{CGAffineTransform=dddddd}".to_string(),
             'M' => "{CAColorMatrix=ffffffffffffffffffff}".to_string(),
             'X' => "{CMTime=qiIq}".to_string(),
+            // (a struct's name must not contain any of these letters: write {?=...})
             'Y' => "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}".to_string(),
             c => c.to_string(),
         })
@@ -280,7 +468,7 @@ fn expand(s: &str) -> String {
 }
 
 fn csig(name: &str) -> Option<String> {
-    let Some(&(_, s)) = CSIGS.iter().find(|(n, _)| *n == name) else {
+    let Some(&(_, s)) = CSIGS.iter().chain(unproven()).find(|(n, _)| *n == name) else {
         let db = crate::csig_db::CSIG_DB;
         return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string());
     };
@@ -390,9 +578,15 @@ pub enum Kind {
     /// a SecureTransport call with an `SSLCipherSuite` array or pointer: 16 bits wide on arm64, 32 on x86_64; the
     /// runtime (aot_ssl_cipher) converts through a buffer of the x86_64 width. The number: which arguments (see there)
     SslCipher(u8),
-    /// a GSS-API call that takes a `gss_OID`: the struct is packed on x86_64 only (see GSS_OID). The number: a bit for
-    /// each such argument (rt aot_gss_oid)
-    GssOid(u8),
+    /// a GSS-API call with structs that are packed on x86_64 only: 4 bits for each argument (see GSS, rt aot_gss)
+    Gss(u64),
+    /// a GSS-API function that makes, extends, searches or frees an OID set: done by the runtime (rt aot_gss_set)
+    GssSet(u8),
+    /// a libsystem_m fe* function: arm64's FE_* values and fenv_t differ from x86_64's, so the runtime implements it
+    /// (aot_fenv, on MXCSR). The number: which one, in FENV order
+    Fenv(u8),
+    /// handled by a runtime function of its own that takes the cpu state and the x86_64 function (see RT_FN)
+    Rt(&'static str),
 }
 
 /// Swift functions with narrow stack arguments whose parameters are known from the symbol's own name (swift-demangle) and
@@ -444,28 +638,48 @@ fn swift_stack(params: &str) -> Vec<(u16, u16, u16)> {
     out
 }
 
-/// GSS-API functions that take a `gss_OID`, with a bit for each argument that is one (bit n: argument n).
-/// `gss_OID_desc` ({u32 length; void *elements}) is under `#pragma pack(2)` on x86_64 only (gssapi.h): the pointer is at
-/// offset 4 there and at 8 on arm64. sshd-auth crashed on every connection in gss_test_oid_set_member. Signatures from
-/// Apple's published Heimdal. Not covered: OID sets a program builds or walks itself, channel bindings, OIDs the
-/// library returns (KNOWN-ISSUES E7).
-const GSS_OID: &[(&str, u8)] = &[
-    ("gss_add_cred", 1 << 3),
-    ("gss_add_oid_set_member", 1 << 1),
-    ("gss_canonicalize_name", 1 << 2),
-    ("gss_display_status", 1 << 3),
-    ("gss_import_name", 1 << 2),
-    ("gss_init_sec_context", 1 << 4),
-    ("gss_inquire_cred_by_mech", 1 << 2),
-    ("gss_inquire_cred_by_oid", 1 << 2),
-    ("gss_inquire_names_for_mech", 1 << 1),
-    ("gss_inquire_sec_context_by_oid", 1 << 2),
-    ("gss_oid_equal", 1 << 0 | 1 << 1),
-    ("gss_oid_to_name", 1 << 0),
-    ("gss_oid_to_str", 1 << 1),
-    ("gss_set_sec_context_option", 1 << 2),
-    ("gss_test_oid_set_member", 1 << 1),
+/// GSS-API functions with structs in memory (gssapi.h packs them on x86_64 only), a letter for each argument:
+/// o an OID, s an OID set, c channel bindings, i iov buffers (their count is the next argument); O and S: an OID and a
+/// set the function returns through a pointer. Seen in sshd-auth: signal 11 in gss_test_oid_set_member.
+const GSS: &[(&str, &str)] = &[
+    ("gss_accept_sec_context", "....c.O"),
+    ("gss_acquire_cred", "...s..S"),
+    ("gss_acquire_cred_with_password", "....s..S"),
+    ("gss_add_cred", "...o....S"),
+    ("gss_canonicalize_name", "..o"),
+    ("gss_display_mech_attr", ".o"),
+    ("gss_display_name", "...O"),
+    ("gss_display_status", "...o"),
+    ("gss_get_mic_iov", "...i"),
+    ("gss_get_mic_iov_length", "...i"),
+    ("gss_import_name", "..o"),
+    ("gss_indicate_mechs", ".S"),
+    ("gss_indicate_mechs_by_attrs", ".sssS"),
+    ("gss_init_sec_context", "....o..c.O"),
+    ("gss_inquire_attrs_for_mech", ".oSS"),
+    ("gss_inquire_context", ".....O"),
+    ("gss_inquire_cred", ".....S"),
+    ("gss_inquire_cred_by_mech", "..o"),
+    ("gss_inquire_cred_by_oid", "..o"),
+    ("gss_inquire_mechs_for_name", "..S"),
+    ("gss_inquire_names_for_mech", ".oS"),
+    ("gss_inquire_sec_context_by_oid", "..o"),
+    ("gss_oid_equal", "oo"),
+    ("gss_oid_to_name", "o"),
+    ("gss_oid_to_str", ".o"),
+    ("gss_release_iov_buffer", ".i"),
+    ("gss_set_sec_context_option", "..o"),
+    ("gss_unwrap_iov", "....i"),
+    ("gss_verify_mic_iov", "...i"),
+    ("gss_wrap_iov", ".....i"),
+    ("gss_wrap_iov_length", ".....i"),
 ];
+const GSS_SET: &[&str] = &["gss_create_empty_oid_set", "gss_add_oid_set_member", "gss_test_oid_set_member", "gss_release_oid_set"];
+
+/// Such a string as aot_gss takes it: the letter's place in "osOSci", from 1, 4 bits each
+fn gss_args(l: &str) -> u64 {
+    l.chars().enumerate().filter(|a| a.1 != '.').map(|(i, a)| ("osOSci".find(a).unwrap() as u64 + 1) << (4 * i)).sum()
+}
 
 /// SecureTransport functions that pass `SSLCipherSuite` values by address (Security/CipherSuite.h: uint16_t on arm64
 /// macOS, uint32_t on x86_64), with how aot_ssl_cipher converts them. By value (sec_protocol_options_add_tls_ciphersuite,
@@ -475,6 +689,30 @@ const SSL_CIPHER: &[(&str, u8)] = &[
     ("SSLGetNegotiatedCipher", 2),
     ("SSLGetSupportedCiphers", 0),
     ("SSLSetEnabledCiphers", 1),
+];
+
+/// Imports whose arguments or results differ between the two in a way of their own, and the runtime function for each
+const RT_FN: &[(&str, &str)] = &[
+    ("ffi_call", "aot_ffi_call"),
+    ("ffi_closure_alloc", "aot_ffi_closure_alloc"),
+    ("ffi_prep_cif", "aot_ffi_prep_cif"),
+    ("ffi_prep_cif_var", "aot_ffi_prep_cif_var"),
+    ("thread_get_state", "aot_thread_get_state"),
+];
+
+/// The fenv.h functions in the order rt/aot_rt.c's aot_fenv numbers them
+const FENV: &[&str] = &[
+    "feclearexcept",
+    "fegetexceptflag",
+    "feraiseexcept",
+    "fesetexceptflag",
+    "fetestexcept",
+    "fegetround",
+    "fesetround",
+    "fegetenv",
+    "feholdexcept",
+    "fesetenv",
+    "feupdateenv",
 ];
 
 /// The reference counting calls the arm64 libobjc and libswiftCore export once per argument register
@@ -907,8 +1145,17 @@ pub fn classify(name: &str) -> Kind {
     if let Some(&(_, how)) = SSL_CIPHER.iter().find(|e| e.0 == b) {
         return Kind::SslCipher(how);
     }
-    if let Some(&(_, args)) = GSS_OID.iter().find(|e| e.0 == b) {
-        return Kind::GssOid(args);
+    if let Some(&(_, args)) = GSS.iter().find(|e| e.0 == b) {
+        return Kind::Gss(gss_args(args));
+    }
+    if let Some(how) = GSS_SET.iter().position(|&f| f == b) {
+        return Kind::GssSet(how as u8);
+    }
+    if let Some(&(_, f)) = RT_FN.iter().find(|e| e.0 == b) {
+        return Kind::Rt(f);
+    }
+    if let Some(k) = FENV.iter().position(|&f| f == b) {
+        return Kind::Fenv(k as u8);
     }
     if returns_string(name) {
         return Kind::SretX8;
@@ -1066,12 +1313,11 @@ fn c_str(s: &str) -> String {
 }
 
 /// The C text of the runtime signature table for indirect calls (aot_icall looks the callee up by
-/// its dladdr symbol name): every name `csig()` knows, sorted in strcmp byte order.
-fn icsig_table() -> String {
-    let m = icsig_entries();
+/// its dladdr symbol name), sorted in strcmp byte order.
+pub fn icsig_table(m: &[(String, String)]) -> String {
     let mut names = String::from("const char *const aot_icsig_names[] = {\n");
     let mut ccs = String::from("csig_cache aot_icsig_cc[] = {\n");
-    for (n, e) in &m {
+    for (n, e) in m {
         let _ = writeln!(names, "  {},", c_str(n));
         let _ = writeln!(ccs, "  {{ {}, 0 }},", c_str(e));
     }
@@ -1080,22 +1326,86 @@ fn icsig_table() -> String {
     format!("{names}{ccs}const unsigned aot_nicsig = {};\n", m.len())
 }
 
-/// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source).
-pub(crate) fn icsig_entries() -> Vec<(&'static str, String)> {
-    let mut m: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    for &(n, _) in CSIGS.iter().chain(crate::csig_db::CSIG_DB.iter()) {
-        if let Some(e) = csig(n) {
-            m.entry(n).or_insert(e); // csig() already prefers CSIGS; the first insert is that one
+/// C functions programs hand to each other's images as pointers (a logger's printf, longjmp for a libpng of its own): the
+/// image that calls one neither imports it nor names it, so these are in every table.
+const PASSED_AROUND: &[&str] = &[
+    "NSLog", "NSLogv", "CFEqual", "__snprintf_chk", "__sprintf_chk", "__vsnprintf_chk", "__vsprintf_chk", "_longjmp", "asprintf", "dprintf", "err", "errx",
+    "execl", "execle", "execlp", "fcntl", "fprintf", "fscanf", "fwprintf", "ioctl", "longjmp", "mmap", "mprotect", "open", "openat", "printf", "scanf", "sem_open",
+    "semctl", "shm_open", "siglongjmp", "snprintf", "sprintf", "sscanf", "swprintf", "syslog", "vasprintf", "vdprintf", "verr", "verrx", "vfprintf", "vfscanf",
+    "vfwprintf", "vprintf", "vscanf", "vsnprintf", "vsprintf", "vsscanf", "vswprintf", "vsyslog", "vwarn", "vwarnx", "vwprintf", "warn", "warnx", "wprintf",
+];
+
+/// (name, encoding) for that table, in strcmp byte order (also the Cranelift glue's source): every name `csig()` knows,
+/// and of the C functions whose calls need something else than registers copied (a variadic one, a `va_list`, a narrow
+/// result ...) PASSED_AROUND and those the program can have a pointer to. It imports them (`log = printf`) or asks dlsym for them, and
+/// then their name is one of its strings.
+pub(crate) fn icsig_entries(m: &crate::macho::Macho) -> Vec<(String, String)> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for n in PASSED_AROUND {
+        if let Some(e) = pointer_enc(&format!("_{n}")) {
+            out.insert((*n).into(), e);
         }
     }
-    m.into_iter().collect()
+    for i in &m.imports {
+        if let Some(e) = pointer_enc(&i.name) {
+            out.insert(crate::x86names::x86_name(&i.name).get(1..).unwrap_or_default().into(), e); // as dladdr says it
+        }
+    }
+    if m.imports.iter().any(|i| matches!(i.name.as_str(), "_dlsym" | "_CFBundleGetFunctionPointerForName" | "_CFBundleGetFunctionPointersForNames")) {
+        for sc in m.segs.iter().flat_map(|g| g.sects.iter()).filter(|s| s.ty() == 2 /* S_CSTRING_LITERALS */) {
+            let Some(text) = m.off_of(sc.addr).and_then(|o| m.data.get(o..o + sc.size as usize)) else { continue };
+            for w in text.split(|&b| b == 0).filter(|w| (3..64).contains(&w.len())) {
+                if !w.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                    continue;
+                }
+                let n = String::from_utf8_lossy(w);
+                let sym = format!("_{n}");
+                // dlsym("stat") is the function with the old struct on x86_64
+                let x = crate::x86names::x86_name(&sym);
+                if let Some(e) = pointer_enc(&sym).or_else(|| (x != sym).then(|| format!("!@0:{}", &x[1..]))) {
+                    out.entry(n.into()).or_insert(e);
+                }
+            }
+        }
+    }
+    for &(n, _) in CSIGS.iter().chain(unproven()).chain(crate::csig_db::CSIG_DB.iter()) {
+        if let Some(e) = csig(n) {
+            out.insert(n.into(), e);
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// How the runtime (rt/aot_abi.c aot_call_special) calls import `name` through a pointer: '!', a letter, numbers and
+/// the name of another function to call instead. None: as any other function, or by a signature (csig()).
+fn pointer_enc(name: &str) -> Option<String> {
+    Some(match classify(name) {
+        Kind::VaInt(n) => format!("!i{n}"),
+        Kind::VaFmt(n, f, flavor) => format!("!f{n},{f},{flavor}"),
+        Kind::VaPairs(n, dbl) => format!("!p{n},{}", dbl as u8),
+        Kind::VaFmtVia(n, v, flavor) => format!("!v{n},{flavor}:{v}"),
+        Kind::VaList(n, v) => format!("!V{n}:{v}"),
+        Kind::TakesVaList(k) => format!("!a{k}"),
+        Kind::VaListFmt(k, flavor) => format!("!l{k},{flavor}"),
+        Kind::RetExt(e) => format!("!r{}", e as u32),
+        Kind::LongJmp(how) => format!("!j{how}"),
+        Kind::PthreadStack(how) => format!("!t{how}"),
+        Kind::GetImp(how) => format!("!I{how}"),
+        Kind::Jit(how) => format!("!J{how}"),
+        Kind::Midi(how) => format!("!m{how}"),
+        Kind::SslCipher(how) => format!("!s{how}"),
+        Kind::Gss(args) => format!("!g{args}"),
+        Kind::GssSet(how) => format!("!G{how}"),
+        Kind::Fenv(k) => format!("!e{k}"),
+        _ => return None,
+    })
 }
 
 /// Emit (asm, c) for the given (index, symbol) imports.
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_gss_oid(cpu_t *c, u64 target, u32 args);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -1130,8 +1440,17 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             Kind::SslCipher(how) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_ssl_cipher(c, (u64)t_{i}, {how}); }}", quote(name));
             }
-            Kind::GssOid(args) => {
-                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_gss_oid(c, (u64)t_{i}, {args}); }}", quote(name));
+            Kind::Gss(args) => {
+                let _ = writeln!(c, "void aot_gss(cpu_t *c, u64 target, u64 args); void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_gss(c, (u64)t_{i}, {args}ull); }}", quote(name));
+            }
+            Kind::GssSet(how) => {
+                let _ = writeln!(c, "void aot_gss_set(cpu_t *c, u64 target, u32 how); void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_gss_set(c, (u64)t_{i}, {how}); }}", quote(name));
+            }
+            Kind::Rt(f) => {
+                let _ = writeln!(c, "void {f}(cpu_t *c, u64 target); void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); {f}(c, (u64)t_{i}); }}", quote(name));
+            }
+            Kind::Fenv(k) => {
+                let _ = writeln!(c, "void aot_fenv(cpu_t *c, u32 which); void B_{i}(cpu_t *c) {{ aot_fenv(c, {k}); }}");
             }
             Kind::RegArg(r) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ {} }}", regarg_call(&format!("f_{i}"), &r));
@@ -1270,7 +1589,6 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
         }
     }
-    c.push_str(&icsig_table());
     (s, c)
 }
 
@@ -1368,6 +1686,15 @@ mod csig_db_tests {
         assert_eq!(super::csig("vm_map").as_deref(), Some(want));
         assert!(matches!(super::classify("_mach_vm_map"), super::Kind::Csig(e) if e == want));
         assert!(super::emit(&[(0, "_mach_vm_map".into())]).1.contains("aot_call_csig(c, (u64)t_0, &cs_0)"));
+    }
+    #[test]
+    fn fenv() {
+        // the numbers are rt/aot_rt.c's AOT_FE_* order
+        assert!(matches!(super::classify("_feclearexcept"), super::Kind::Fenv(0)));
+        assert!(matches!(super::classify("_fesetround"), super::Kind::Fenv(6)));
+        assert!(matches!(super::classify("_feupdateenv"), super::Kind::Fenv(10)));
+        assert!(matches!(super::classify("_fegetfltrounds"), super::Kind::Generic));
+        assert!(super::emit(&[(3, "_fegetenv".into())]).1.contains("void aot_fenv(cpu_t *c, u32 which); void B_3(cpu_t *c) { aot_fenv(c, 7); }"));
     }
     #[test]
     fn sorted() {
@@ -1604,10 +1931,11 @@ mod va_tests {
         assert!(FMT_FAMILY.windows(2).all(|w| w[0].0 < w[1].0));
         // CoreMIDI packet lists: arm64 spaces the packets out to 4 bytes
         assert!(matches!(classify("_MIDISend"), Kind::Midi(0)));
-        assert!(matches!(classify("_gss_test_oid_set_member"), Kind::GssOid(0b10)));
-        assert!(matches!(classify("_gss_oid_equal"), Kind::GssOid(0b11)));
-        assert!(matches!(classify("_gss_init_sec_context"), Kind::GssOid(0b10000)));
-        assert!(!matches!(classify("_gss_indicate_mechs"), Kind::GssOid(_)));
+        // GSS-API: OIDs, sets and channel bindings are packed on x86_64 only
+        assert!(matches!(classify("_gss_test_oid_set_member"), Kind::GssSet(2)));
+        assert!(matches!(classify("_gss_oid_equal"), Kind::Gss(0x11)));
+        assert!(matches!(classify("_gss_init_sec_context"), Kind::Gss(0x30_5001_0000)));
+        assert!(matches!(classify("_gss_wrap"), Kind::Generic));
         assert!(matches!(classify("_MIDIPacketListAdd"), Kind::Midi(2)));
         assert!(matches!(classify("_MIDIInputPortCreateWithBlock"), Kind::Midi(5)));
         assert!(matches!(classify("_MIDISendEventList"), Kind::Generic));
@@ -1686,6 +2014,125 @@ mod bundle_csig_tests {
         // main's entries win where both branches had one: the token first for the sandbox checks
         assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
     }
+
+    /// secinitd's two token calls and the other extension issuers: typed, the token behind the scalars
+    #[test]
+    fn sandbox_token_last() {
+        let k = "{audit_token_t=[8I]}";
+        assert!(matches!(classify("_sandbox_proc_getprofilename"), Kind::Csig(e) if e == format!("i{k}^v^Q")));
+        for n in ["file", "mach", "iokit_registry_entry_class"] {
+            let n = format!("_sandbox_extension_issue_{n}_to_process");
+            assert!(matches!(classify(&n), Kind::Csig(e) if e == format!("^v^c^cI{k}")), "{n}");
+        }
+        assert!(matches!(classify("_sandbox_enable_state_flag"), Kind::Csig(e) if e == format!("B^c{k}")));
+        // 11 arguments: pid and session id share the first arm64 stack word
+        assert!(matches!(classify("_audit_write_failure"), Kind::Csig(e) if e == "is^ciIIIIIii^v"));
+        assert!(matches!(classify("_NSStringFromCGAffineTransform"), Kind::Csig(e) if e == "@{CGAffineTransform=dddddd}"));
+    }
+}
+
+/// The entries for tokens and packed libbsm arguments, through the real rt/aot_abi.c and rt/aot_x86.s into native
+/// x86_64 functions of those shapes (tests/byvalue_token/main.c). Needs clang on an x86_64 Linux host.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod token_marshal_tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    #[test]
+    fn tokens_by_value_reach_the_x86_callee() {
+        let encs: Vec<String> = ["sandbox_proc_getprofilename", "sandbox_extension_issue_file_to_process", "audit_write_failure"]
+            .iter()
+            .map(|n| super::csig(n).unwrap_or_else(|| panic!("{n}: no typed entry, the generic bridge passes a pointer")))
+            .collect();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cc = std::env::var("M27AOT_CC").unwrap_or_else(|_| "clang".into());
+        if Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("no {cc}: skipped");
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("m27aot-byvalue-token-{}", std::process::id()));
+        let o = Command::new(&cc)
+            .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-Wno-error=incompatible-pointer-types", "-rdynamic", "-no-pie", "-Wl,--unresolved-symbols=ignore-all", "-I"])
+            .arg(root.join("tests/linux_rt"))
+            .arg("-I")
+            .arg(root.join("rt"))
+            .args([root.join("tests/byvalue_token/main.c"), root.join("rt/aot_x86.s")])
+            .args(["-lm", "-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new(&bin).args(&encs).output().unwrap();
+        let _ = std::fs::remove_file(&bin);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && !out.contains("FAIL"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+#[cfg(test)]
+mod aggregate_tests {
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
+
+    const NAMES: [&str; 9] = [
+        "UIEdgeInsetsAdd", "NSStringFromUIEdgeInsets", "PFRectMapRect", "NUPixelRectToCGRect", "VKLocationCoordinate3DMake",
+        "TSDGPUUpdateDataMetalPoint2DAtIndex", "TSDGPUUpdateDataMetalPoint3DAtIndex", "__invert_f4", "__invert_f3",
+    ];
+
+    /// The entries themselves: calls by name, and through a pointer or dlsym (the runtime's table).
+    #[test]
+    fn typed_by_name_and_through_pointers() {
+        let ic = icsig_entries(&crate::cfg::tests::image(&[0xd65f_03c0]));
+        for n in NAMES.iter().chain(&["UIEdgeInsetsReplace", "CGRegionCreateWithRect", "CGWindowListCreateImage", "AVCFPlayerItemSeekToTime"]) {
+            let Kind::Csig(e) = classify(&format!("_{n}")) else { panic!("{n}: the generic bridge passes it wrong") };
+            assert!(ic.iter().any(|(m, c)| m == n && *c == e), "{n} not in the indirect-call table");
+        }
+        // a letter of expand() in a struct's own name would have been expanded too
+        for (n, e) in &ic {
+            let depth = e.chars().fold(0i32, |d, c| d + (c == '{') as i32 - (c == '}') as i32);
+            assert!(depth == 0 && !e.contains("{{"), "{n}: {e}");
+        }
+    }
+
+    /// A name listed twice (two branches added it) has the same signature both times: the first would win silently.
+    #[test]
+    fn one_signature_each() {
+        let mut seen = std::collections::BTreeMap::new();
+        for (n, s) in CSIGS.iter().chain(CSIGS_UNPROVEN) {
+            assert_eq!(*seen.entry(n).or_insert(s), s, "{n}");
+        }
+    }
+
+    /// The real rt/aot_abi.c between a made-up arm caller and native x86_64 functions (tests/aggregates/main.c), with the
+    /// signatures the tables have. Needs clang and an x86_64 Linux host.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn aggregates_reach_the_x86_callee_and_come_back() {
+        let encs: Vec<String> = NAMES.iter().map(|n| csig(n).unwrap_or_else(|| panic!("{n}: no signature"))).collect();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cc = std::env::var("M27AOT_CC").unwrap_or_else(|_| "clang".into());
+        if Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("no {cc}: skipped");
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("m27aot-aggregates-{}", std::process::id()));
+        let o = Command::new(&cc)
+            .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-Wno-error=incompatible-pointer-types", "-rdynamic", "-no-pie", "-Wl,--unresolved-symbols=ignore-all", "-I"])
+            .arg(root.join("tests/linux_rt"))
+            .arg("-I")
+            .arg(root.join("rt"))
+            .args([root.join("tests/aggregates/main.c"), root.join("rt/aot_x86.s")])
+            .args(["-lm", "-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new(&bin).args(&encs).output().unwrap();
+        let _ = std::fs::remove_file(&bin);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && !out.contains("FAIL"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    }
 }
 
 #[cfg(test)]
@@ -1707,12 +2154,39 @@ mod skylight_csig_tests {
         ] {
             assert_eq!(csig(n).as_deref(), Some(e.as_str()), "{n}");
             assert!(matches!(classify(&format!("_{n}")), Kind::Csig(ref c) if *c == e), "{n}");
-            let ic = icsig_entries();
+            let ic = icsig_entries(&crate::cfg::tests::image(&[0xd65f_03c0]));
             assert!(ic.iter().any(|(m, c)| *m == n && *c == e), "{n} not in the indirect-call table");
         }
         // the table is searched in strcmp order at run time
-        let ic = icsig_entries();
+        let ic = icsig_entries(&crate::cfg::tests::image(&[0xd65f_03c0]));
         assert!(ic.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    /// Calls through a pointer find how to pass the arguments by the function's name: for what the program imports, and
+    /// with dlsym for what one of its strings names
+    #[test]
+    fn c_functions_called_through_a_pointer() {
+        let mut m = crate::cfg::tests::image(&[0xd65f_03c0]);
+        let get = |m: &crate::macho::Macho, n: &str| icsig_entries(m).into_iter().find(|e| e.0 == n).map(|e| e.1);
+        assert!(get(&m, "printf").is_some_and(|e| e.starts_with("!v1,") && e.ends_with(":vprintf")));
+        assert!(PASSED_AROUND.iter().all(|n| get(&m, n).is_some_and(|e| e.starts_with('!'))));
+        assert_eq!(get(&m, "vfprintf_l"), None);
+        m.imports.push(crate::macho::Import { name: "_vfprintf_l".into(), lib_ordinal: 1, weak: false });
+        assert!(get(&m, "vfprintf_l").is_some());
+        let text = b"printf\0stat\0write\0";
+        m.data[0x4200..0x4200 + text.len()].copy_from_slice(text);
+        let mut sc = m.segs[1].sects.first().cloned().unwrap_or_else(|| m.segs[0].sects[0].clone());
+        (sc.name, sc.addr, sc.size, sc.flags) = ("__cstring".into(), 0x1_0000_4200, text.len() as u64, 2);
+        m.segs[1].sects.push(sc);
+        assert_eq!(get(&m, "stat"), None);
+        m.imports[0].name = "_dlsym".into();
+        assert_eq!(get(&m, "stat").as_deref(), Some("!@0:stat$INODE64"));
+        assert_eq!(get(&m, "longjmp").as_deref(), Some("!j0"));
+        assert_eq!(get(&m, "write"), None);
     }
 }
 

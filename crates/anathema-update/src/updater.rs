@@ -25,6 +25,9 @@ pub(crate) const PENDING: &str = "anathema/update-pending";
 const KEXT_COLLECTION: &str = "anathema/xkc.bin";
 /// written by the loader after it put the old files back (anathema-xboot update.rs)
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
+/// The pending file of the last good update, kept beside its `.prev` files: the loader goes back to them when it finds
+/// the kext collection damaged later on (anathema-xboot update.rs).
+const UNDO: &str = "anathema/update-undo";
 pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
 
 pub struct Updater<'a> {
@@ -496,6 +499,7 @@ impl<'a> Updater<'a> {
         }
         // swap. Old undo files go first, for every target, so a restore only ever sees this update's.
         self.set("working", "apply", &m.version, "swap", 0.7, "Switching to the new version.");
+        remove_if(&root, UNDO)?;
         for t in targets {
             remove_if(&root, &t.prev())?;
             remove_if(&root, &t.absent())?;
@@ -639,6 +643,7 @@ impl<'a> Updater<'a> {
                 remove_if(&root, &t.absent())?;
             }
         }
+        remove_if(&root, UNDO)?;
         remove_if(&root, PENDING)?;
         drop(root);
         fs.unmount().map_err(fe)?;
@@ -652,7 +657,7 @@ impl<'a> Updater<'a> {
     /// At boot: the system reached userspace, so the pending update works. Or the loader gave up on it and put the
     /// old files back, which is recorded here.
     pub fn confirm(&self) -> Outcome {
-        let r = (|| -> Result<Option<(String, bool)>, String> {
+        let r = (|| -> Result<Option<(String, bool, bool)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
             let (name, rolled_back) = if exists(&root, PENDING)? {
@@ -666,6 +671,7 @@ impl<'a> Updater<'a> {
             root.open_file(name).map_err(fe)?.read_to_string(&mut text).map_err(fe)?;
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
+            let damaged = field("reason=") == "damaged";
             if rolled_back {
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
@@ -679,19 +685,31 @@ impl<'a> Updater<'a> {
                 return Ok(None); // no restart yet
             }
             remove_if(&root, ROLLED_BACK)?;
-            remove_if(&root, name)?;
+            if !rolled_back {
+                remove_if(&root, UNDO)?;
+                // the update works, so its counter must go whatever happens to the record
+                if root.rename(PENDING, &root, UNDO).is_err() {
+                    remove_if(&root, PENDING)?;
+                }
+            }
             drop(root);
             fs.unmount().map_err(fe)?;
-            Ok(Some((v, rolled_back)))
+            Ok(Some((v, rolled_back, damaged)))
         })();
         match r {
-            Ok(Some((v, true))) => {
-                self.log(&format!("update {v} did not start, the loader undid it"));
+            Ok(Some((v, true, damaged))) => {
+                self.log(&format!("update {v} {}, the loader undid it", if damaged { "has a damaged kext collection" } else { "did not start" }));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
-                self.set("rolled-back", "rollback", &v, "check", 1.0, &format!("Update {v} did not start, so Anathema went back to {old}."));
+                let msg = match damaged {
+                    // the installer's spare copy (anathema-core kc.rs), not an earlier version
+                    true if v == old => "A startup file was damaged, so Anathema put its spare copy back.".to_string(),
+                    true => format!("The startup files of {v} were damaged, so Anathema went back to {old}."),
+                    false => format!("Update {v} did not start, so Anathema went back to {old}."),
+                };
+                self.set("rolled-back", "rollback", &v, "check", 1.0, &msg);
                 Outcome::Done
             }
-            Ok(Some((v, false))) => {
+            Ok(Some((v, false, _))) => {
                 self.log(&format!("confirmed update {v}"));
                 self.set("confirmed", "confirm", &v, "check", 1.0, &format!("Update {v} started fine."));
                 Outcome::Done

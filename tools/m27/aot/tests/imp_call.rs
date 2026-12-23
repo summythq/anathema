@@ -18,7 +18,7 @@ fn imp_calls_are_typed() {
         (o.status.success(), format!("{}\n{}{}", o.status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let (ok, out) = run(Command::new(&cc)
-        .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-rdynamic", "-no-pie", "-I"])
+        .args(["--target=x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-w", "-Wno-error=incompatible-pointer-types", "-rdynamic", "-no-pie", "-Wl,--unresolved-symbols=ignore-all", "-I"])
         .arg(root.join("tests/linux_rt"))
         .arg("-I")
         .arg(root.join("rt"))

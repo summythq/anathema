@@ -385,3 +385,43 @@ fn stick_scripts_check_the_amfi_takeover() {
     let portable = include_str!("../../../tools/m27/r273/pipeline/70-stick-portable.sh");
     assert!(!portable.contains("no AnathemaAMFI ($KEXT_HOW)"), "70-stick-portable.sh goes on without a kext compiler");
 }
+
+/// The loader refuses a collection without the volume's list, so the stick scripts make none by accident: they ask
+/// config.sh before they build anything, and a stick without a list on purpose carries the loader's argument for it.
+#[test]
+#[cfg(target_os = "linux")]
+fn stick_scripts_need_the_trust_list() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/m27/r273/pipeline");
+    for name in ["70-stick.sh", "70-stick-portable.sh"] {
+        let s = std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let (ask, args) = (s.find("LIST_ARGS=$(stick_list_args").unwrap(), s.rfind("${LIST_ARGS}\" >\"$S/xargs.txt\"").unwrap());
+        assert!(ask < s.find("# ---- 1").unwrap() && ask < args, "{name}");
+    }
+    let work = std::env::temp_dir().join(format!("anx-list-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let ask = |list: bool, env: &str, later: &str| {
+        let _ = std::fs::remove_file(work.join("trustcache.bin"));
+        if list {
+            std::fs::write(work.join("trustcache.bin"), "x").unwrap();
+        }
+        let sh = format!(
+            "set -euo pipefail; log() {{ echo \"$*\" >&2; }}; die() {{ log \"ERROR: $*\"; exit 1; }}\n\
+             eval \"$(sed -n '/^stick_list_args()/,/^}}/p' '{dir}/config.sh')\"\nWORK='{}' {env}\nA=$(stick_list_args {later}); echo \"[$A]\"",
+            work.display()
+        );
+        let o = std::process::Command::new("bash").args(["-c", &sh]).output().unwrap();
+        (o.status.success(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let arg = format!("[ {}]\n", anathema_xboot::trustlist::NO_LIST_ARG);
+    for later in ["", "later"] {
+        assert_eq!(ask(false, "M27_TRUST_CACHE=0 INSTALL=host DEB=local", later).1, arg);
+        assert_eq!(ask(true, "M27_TRUST_CACHE=1 INSTALL=host DEB=local", later).1, "[]\n");
+        for env in ["M27_TRUST_CACHE=1 INSTALL=host DEB=local", "M27_TRUST_CACHE=1 INSTALL=guest DEB=box"] {
+            let (ok, _, err) = ask(false, env, later);
+            assert!(!ok && err.contains("the loader would refuse to start it"), "{env}: {err}");
+        }
+    }
+    assert!(ask(false, "M27_TRUST_CACHE=1 INSTALL=guest DEB=local", "later").0);
+    assert!(!ask(false, "M27_TRUST_CACHE=1 INSTALL=guest DEB=local", "").0);
+    std::fs::remove_dir_all(&work).unwrap();
+}

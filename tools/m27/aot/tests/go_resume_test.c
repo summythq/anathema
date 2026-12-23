@@ -30,6 +30,10 @@ gobuf gb;
 long t_f(long x);
 void t_gogo(gobuf *g);
 void t_swap(gobuf *save, gobuf *to);
+// Go has no callee-saved registers, and t_swap saves none: nothing may live in one across it (apple's clang 21 kept a
+// pointer into trace in x19, which the other context had changed)
+#define KEEPS_NONE __asm__ volatile("" ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28")
+#define t_swap(save, to) do { KEEPS_NONE; t_swap(save, to); KEEPS_NONE; } while (0)
 long t_leaf(long x) { return x + 1; }
 
 void t_newstack(void) {

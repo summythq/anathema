@@ -214,7 +214,10 @@ fn applies_like_apply_sh() {
     assert!(ff.contains("/usr/local/sbin/anathema-datavol early\n") && ff.ends_with("exit 0\n"));
     assert_eq!(fs::read(tree.join("usr/local/aot/foo")).unwrap(), b"aot");
     assert!(tree.join("System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist").exists());
-    assert!(tree.join("Users/alice/Library/Application Support/com.apple.wallpaper/Store/Index.plist").exists());
+    // the first account and the folder new accounts are copied from get the same still picture
+    for h in ["Users/alice", "Library/User Template/Non_localized"] {
+        assert_eq!(fs::read(tree.join(h).join("Library/Application Support/com.apple.wallpaper/Store/Index.plist")).unwrap(), b"idx", "{h}");
+    }
     let (v, b) = load(&tree.join("Library/Preferences/com.apple.loginwindow.plist"));
     assert!(b);
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUser").unwrap().as_string(), Some("alice"));

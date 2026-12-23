@@ -786,6 +786,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 full_images: a.opt("full-images").is_some_and(|v| v != "0"),
                 cryptexes_first: a.opt("cryptexes-first").is_some_and(|v| v != "0"),
                 on_file: None,
+                place: None,
             };
             anathema_media::m27::extract(src, &outp, &opts)?;
         }

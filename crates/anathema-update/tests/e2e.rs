@@ -68,6 +68,8 @@ fn apply_confirm_rollback() {
     let confirmed = snapshot(&mem);
     assert!(!confirmed.contains_key("anathema/update-pending"));
     assert!(confirmed.contains_key("anathema/xkc.bin.prev"));
+    // which files the loader may go back to, should the kext collection be damaged later on
+    assert_eq!(confirmed["anathema/update-undo"], after["anathema/update-pending"]);
     // nothing pending: confirm leaves status alone
     assert_eq!(u.confirm(), Outcome::Nothing);
     assert_eq!(env.status()["state"], "confirmed");
@@ -101,6 +103,8 @@ fn second_update_replaces_undo_files() {
     let dir = env.staged("0.3.0");
     write_update(&dir, &manifest_json("0.3.0", None, &files), &files);
     assert_eq!(u.apply(dir.to_str().unwrap()), Outcome::Done);
+    // it described undo files that this update replaced
+    assert!(mid.contains_key("anathema/update-undo") && !snapshot(&mem).contains_key("anathema/update-undo"));
     assert_eq!(u.rollback(), Outcome::Done);
     let back = snapshot(&mem);
     assert_eq!(back["anathema/xkc.bin"], mid["anathema/xkc.bin"]);

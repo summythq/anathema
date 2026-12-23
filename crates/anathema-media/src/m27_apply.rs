@@ -886,7 +886,11 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     featureflags_wrapper(t)?;
     t.say("== fix273wn: wallpaper");
     let idx = format!("{home}/Library/Application Support/com.apple.wallpaper/Store/Index.plist");
-    t.put(&idx, &fs::read(pay("Index.plist"))?, 0o644)?;
+    let still = fs::read(pay("Index.plist"))?;
+    t.put(&idx, &still, 0o644)?;
+    // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which needs a
+    // GPU and stays white here
+    t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
     t.say("== fix273t: home ownership, container roots");
     for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
         t.mkdir(&format!("{home}/Library/{d}"))?;

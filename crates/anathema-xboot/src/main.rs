@@ -36,6 +36,7 @@ mod uefi_app {
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
+    use anathema_xboot::trustlist;
     use anathema_xboot::twin;
     use anathema_xboot::rebar::{self, Config as _};
     use anathema_xboot::xhci;
@@ -64,7 +65,66 @@ mod uefi_app {
     use uefi::proto::media::file::{Directory, File, FileAttribute, FileHandle, FileInfo, FileMode};
     use uefi::mem::memory_map::MemoryMap;
     use uefi::prelude::*;
-    use uefi::{cstr16, print, println};
+    use uefi::cstr16;
+
+    /// A line on the firmware's text console, which may be missing or report an error: a program that started us can hold
+    /// the screen (seen on a real PC with our start menu). uefi's own `println!` panics then, before the first log write.
+    fn say(args: core::fmt::Arguments) {
+        if firmware_there() && console_there() {
+            let _ = uefi::system::with_stdout(|o| o.write_fmt(args));
+        }
+    }
+    fn firmware_there() -> bool {
+        uefi::table::system_table_raw().is_some_and(|st| !unsafe { st.as_ref() }.boot_services.is_null())
+    }
+    fn console_there() -> bool {
+        uefi::table::system_table_raw().is_some_and(|st| !unsafe { st.as_ref() }.stdout.is_null())
+    }
+    macro_rules! print {
+        ($($arg:tt)*) => { say(format_args!($($arg)*)) };
+    }
+    macro_rules! println {
+        ($($arg:tt)*) => { say(format_args!("{}\n", format_args!($($arg)*))) };
+    }
+
+    /// What is wrong is kept in \anathema\boot.log, and whoever started us goes on: the start menu, or the firmware with
+    /// its next entry. (uefi's own handler switches the PC off, with nothing written anywhere.)
+    #[panic_handler]
+    fn panic(info: &core::panic::PanicInfo) -> ! {
+        static AGAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        let first = !AGAIN.swap(true, core::sync::atomic::Ordering::Relaxed);
+        com1("anathema-xboot: panic\n");
+        if first && firmware_there() {
+            let text = alloc::format!("anathema-xboot: {}\n", info);
+            com1(&text);
+            print!("{}", text);
+            log_panic(&text);
+            boot::stall(core::time::Duration::from_secs(10));
+            let _ = unsafe { boot::exit(boot::image_handle(), Status::ABORTED, 0, core::ptr::null_mut()) };
+        }
+        // the firmware is gone, or the panic is one of the lines above
+        uefi::runtime::reset(uefi::runtime::ResetType::SHUTDOWN, Status::ABORTED, None);
+        loop {
+            unsafe { asm!("hlt", options(nomem, nostack)) };
+        }
+    }
+
+    /// Adds a line to boot.log. The volume is not asked for exclusively: `run` may hold it.
+    fn log_panic(text: &str) {
+        use uefi::proto::media::fs::SimpleFileSystem;
+        use boot::OpenProtocolAttributes::GetProtocol;
+        let ask = |handle| boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        let Ok(image) = (unsafe { boot::open_protocol::<uefi::proto::loaded_image::LoadedImage>(ask(boot::image_handle()), GetProtocol) }) else { return };
+        let Some(volume) = image.device() else { return };
+        let Ok(mut fs) = (unsafe { boot::open_protocol::<SimpleFileSystem>(ask(volume), GetProtocol) }) else { return };
+        let Ok(mut root) = fs.open_volume() else { return };
+        let file = root.open(cstr16!("\\anathema\\boot.log"), FileMode::CreateReadWrite, FileAttribute::empty());
+        if let Some(mut f) = file.ok().and_then(FileHandle::into_regular_file) {
+            let _ = f.set_position(uefi::proto::media::file::RegularFile::END_OF_FILE);
+            let _ = f.write(text.as_bytes());
+            let _ = f.flush();
+        }
+    }
 
     #[target_feature(enable = "rdrand")]
     unsafe fn rdrand64() -> u64 {
@@ -770,7 +830,9 @@ mod uefi_app {
         };
         recount(fs, 1);
         let text = twin::screen(&places);
-        let _ = uefi::system::with_stdout(|o| o.clear());
+        if console_there() {
+            let _ = uefi::system::with_stdout(|o| o.clear());
+        }
         print!("\n{}", text);
         com1(&text);
         // keys pressed before this screen do not count
@@ -1691,11 +1753,15 @@ mod uefi_app {
     }
 
     fn fail(msg: &str) -> Status {
+        fail_for(msg, 10)
+    }
+
+    fn fail_for(msg: &str, seconds: u64) -> Status {
         println!("anathema-xboot: {}", msg);
         com1("anathema-xboot: ");
         com1(msg);
         com1("\n");
-        boot::stall(core::time::Duration::from_micros(10_000_000));
+        boot::stall(core::time::Duration::from_secs(seconds));
         Status::LOAD_ERROR
     }
 
@@ -1802,11 +1868,43 @@ mod uefi_app {
         anathema_xboot::update::place_of(&path)
     }
 
-    // a system update that never reached macos is undone here, before anything is read from the boot volume.
-    fn check_update(note: &mut String) -> anathema_xboot::update::Outcome {
+    fn on_boot_volume(f: impl FnOnce(&mut Volume) -> anathema_xboot::update::Outcome) -> anathema_xboot::update::Outcome {
         let volume = boot::get_image_file_system(boot::image_handle()).and_then(|mut fs| fs.open_volume().map(|v| (fs, v)));
         let Ok((_protocol, root)) = volume else { return anathema_xboot::update::Outcome::Nothing };
-        anathema_xboot::update::check(&mut Volume(root), note)
+        f(&mut Volume(root))
+    }
+
+    // a system update that never reached macos is undone here, before anything is read from the boot volume.
+    fn check_update(note: &mut String) -> anathema_xboot::update::Outcome {
+        on_boot_volume(|v| anathema_xboot::update::check(v, note))
+    }
+
+    const UPDATE_LOG: &str = "anathema/update.log";
+
+    // the kext collection has no whole list of system programs: back to the collection from before the last update when
+    // it is still here and has one, else stop and say how to get a good one. The kernel is not started either way.
+    fn unusable_list(fault: trustlist::Fault, trial: bool) -> Status {
+        use anathema_xboot::update::{undo_damaged, Esp, Outcome};
+        if trial {
+            return fail(&alloc::format!("the test kext collection is not started: its list of system programs {fault}. The next start uses the installed one."));
+        }
+        let mut note = String::new();
+        let done = on_boot_volume(|v| {
+            let done = undo_damaged(v, trustlist::can_replace, &mut note);
+            if !note.is_empty() {
+                let mut log = v.read(UPDATE_LOG).filter(|l| l.len() <= 16 * 1024).unwrap_or_default();
+                log.extend_from_slice(note.as_bytes());
+                v.write(UPDATE_LOG, &log);
+            }
+            done
+        });
+        print!("{}", note);
+        com1(&note);
+        if done == Outcome::RolledBack {
+            boot::stall(core::time::Duration::from_secs(5));
+            uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+        }
+        fail_for(&trustlist::stop_message(fault), 60)
     }
 
     pub(super) fn run() -> Status {
@@ -2090,6 +2188,32 @@ mod uefi_app {
             .unwrap_or_else(|_| uefi::CString16::try_from("\\anathema\\xkc.bin").unwrap());
         let kc_path: &uefi::CStr16 = &kc_name;
         let mut kext_blob: Vec<u8> = kc_try.or_else(|| fs.read(kc_path).ok()).unwrap_or_default();
+        // an install's own list of system programs, whole: without it macOS would hang at the login window
+        let without_list = args.split_whitespace().any(|a| a == trustlist::NO_LIST_ARG);
+        let mut trust_list = trustlist::check(&kext_blob, without_list);
+        if trust_list.is_err() && !trial_kc {
+            // one more read, should only the first have gone wrong
+            if let Ok(again) = fs.read(kc_path) {
+                let second = trustlist::check(&again, without_list);
+                if second.is_ok() {
+                    println!("trust list: damaged in the first read of the kext collection, whole in the second");
+                    trust_list = second;
+                    kext_blob = again;
+                }
+            }
+        }
+        match trust_list {
+            Ok(trustlist::List::Good(n)) => println!("trust list: {} programs, checksum ok", n),
+            Ok(trustlist::List::LeftOut) => {
+                println!("trust list: empty, started anyway ({}): no program counts as part of the system", trustlist::NO_LIST_ARG);
+                com1("anathema-xboot: trust list: empty, started anyway (anx_no_trust_list=1): no program counts as part of the system\n");
+            }
+            Ok(trustlist::List::NotRead) => {}
+            Err(fault) => {
+                drop(fs);
+                return unusable_list(fault, trial_kc);
+            }
+        }
         if want_amd_patch {
             // iopcifamily probeBusGated: never turn on pcie 10-bit tags, amd_vanilla needs this on b550/x570
             let hits = patch_pci_10bit_tags(&mut kext_blob);

@@ -116,7 +116,7 @@ jobs:
           workspaces: tools/m27/gui
       - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
       - name: Scripts parse
-        run: python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+        run: python3 tools/m27/gui/test_e2e.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it

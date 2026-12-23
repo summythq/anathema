@@ -53,7 +53,7 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// AnathemaAMFI takes over the AMFI interface (the trust cache, #269). Loaders from then on refuse a collection without
 /// that, so their updates must not be offered to 0.1.0 installs (beta1, which never relink xkc.bin): their manifests
 /// carry --min-from 0.2.0, and this number is how the updater tells the two apart.
-const SYSTEM_VERSION: &str = "0.2.0";
+pub const SYSTEM_VERSION: &str = "0.2.0";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.
@@ -352,6 +352,15 @@ impl Applier {
         }
         for r in cache {
             let src = cdir.join(&r);
+            // a described cache (the stock one with its patches and new signature laid over it) is never copied
+            if let Some(name) = r.strip_suffix(tree::Patched::SUFFIX) {
+                let p = tree::Patched::decode(&fs::read(&src)?).with_context(|| format!("reading {}", src.display()))?;
+                let dst = format!("/{name}");
+                self.t.place(&dst, 0o755, 0, Some(0), Content::Patched(std::sync::Arc::new(p)))?;
+                let size = self.t.size(&dst);
+                say(&format!("installed {name} ({size} B, patched in place)"));
+                continue;
+            }
             let dst = format!("/{r}");
             let content = if self.move_cache { Content::Move(src) } else { Content::Copy(src) };
             self.t.place(&dst, 0o755, 0, Some(0), content)?;
@@ -722,6 +731,11 @@ impl Applier {
         self.t.mkdir_p(&s)?;
         let idx = fs::read(pay.join("Index.plist")).context("reading Index.plist")?;
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, None)?;
+        // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which
+        // needs a GPU and stays white here
+        let s = "/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store";
+        self.t.mkdir_p(s)?;
+        self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
         self.t.chown_r(&uh, 501, 20);

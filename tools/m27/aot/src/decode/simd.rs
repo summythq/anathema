@@ -362,6 +362,8 @@ fn direct(w: u32) -> Insn {
                 return Insn::Unsup("fp-conv");
             }
             return match (rmode, opc) {
+                // FJCVTZS
+                (3, 6) if ftype == 1 && !sf => Insn::CvtFI { sf, ftype: 1, rd, rn, signed: true, mode: 5, fbits: 0 },
                 (0, 2) => Insn::CvtIF { sf, ftype: ftype as u8, rd, rn, signed: true, fbits: 0 },
                 (0, 3) => Insn::CvtIF { sf, ftype: ftype as u8, rd, rn, signed: false, fbits: 0 },
                 // FCVT{N,P,M,Z}{S,U} (opc 0/1) and FCVTA{S,U} (rmode 0, opc 4/5).

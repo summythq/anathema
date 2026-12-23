@@ -440,6 +440,17 @@ fn put_trust_cache(list: &[u8], kext: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A second copy of the kext collection, where an update would leave the one it replaced, with the record the loader
+/// needs to use it (anathema-xboot update.rs, `undo_damaged`). The collection carries this volume's own list of system
+/// programs, so no other installation and no download has a replacement: without a copy, a fresh installation whose
+/// file goes bad could only be installed again. The first update that brings a collection replaces the spare.
+fn spare_collection(a: &Path) -> Result<()> {
+    fs::copy(a.join("xkc.bin"), a.join("xkc.bin.prev"))?;
+    let v = anathema_rootapply::SYSTEM_VERSION;
+    fs::write(a.join("update-undo"), format!("version={v}\nprevious={v}\ntries=0\ntarget=anathema/xkc.bin\nend\n"))?;
+    Ok(())
+}
+
 /// Lays out the EFI partition's files under `esp`.
 pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()> {
     let a = esp.join("anathema");
@@ -449,6 +460,7 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     for f in ["xkernel", "xkc.bin"] {
         fs::copy(kernel.join(f), a.join(f))?;
     }
+    spare_collection(&a)?;
     for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
         fs::write(a.join(name), data)?;
     }
@@ -474,6 +486,42 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Dir(std::path::PathBuf);
+    impl anathema_xboot::update::Esp for Dir {
+        fn read(&mut self, p: &str) -> Option<Vec<u8>> {
+            fs::read(self.0.join(p)).ok()
+        }
+        fn exists(&mut self, p: &str) -> Option<bool> {
+            Some(self.0.join(p).exists())
+        }
+        fn write(&mut self, p: &str, data: &[u8]) -> bool {
+            fs::write(self.0.join(p), data).is_ok()
+        }
+        fn remove(&mut self, p: &str) -> bool {
+            fs::remove_file(self.0.join(p)).is_ok()
+        }
+        fn rename(&mut self, from: &str, to: &str) -> bool {
+            fs::rename(self.0.join(from), self.0.join(to)).is_ok()
+        }
+    }
+
+    /// A fresh installation has a spare kext collection, and the loader takes it when the first one is damaged
+    #[test]
+    fn the_loader_uses_the_spare_collection_of_a_fresh_install() {
+        use anathema_xboot::update::{undo_damaged, Outcome};
+        let d = std::env::temp_dir().join(format!("anx-spare-{}", std::process::id()));
+        let a = d.join("anathema");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("xkc.bin"), b"good").unwrap();
+        spare_collection(&a).unwrap();
+        fs::write(a.join("xkc.bin"), b"damaged").unwrap();
+        let mut log = String::new();
+        assert_eq!(undo_damaged(&mut Dir(d.clone()), |kc| kc == b"good", &mut log), Outcome::RolledBack, "{log}");
+        assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"good");
+        assert!(!a.join("xkc.bin.prev").exists() && !a.join("update-undo").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     /// AppleKeyStore is linked, and a link that would send its entitlement question to the stub stops the build
     #[test]

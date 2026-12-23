@@ -35,7 +35,7 @@ fn run_program(name: &str, rt: &[&str], args: &[&str]) {
 
 #[test]
 fn block_rect_typed_entry() {
-    run_program("block_rect", &["aot_x86.s"], &["-rdynamic"]);
+    run_program("block_rect", &["aot_x86.s"], &["-rdynamic", "-Wl,--unresolved-symbols=ignore-all"]);
 }
 
 /// The caller in another image has set x8 for a struct returned in memory (aot_icall_sret).

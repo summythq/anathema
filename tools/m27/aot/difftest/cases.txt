@@ -1,0 +1,55 @@
+# The programs of tests/ that a Mac can build and run both ways. FILE FIELDS, see run.py.
+../tests/callsite_test.c flags=-O2 lib=callsite_lib.c:libcs.dylib
+../tests/commpage_test.c flags=-O2
+../tests/crypto_test.c flags="-O1 -march=armv8.2-a+crypto+sha2+aes"
+../tests/fenv_test.c backends=cranelift   # ld64 wants x86_64 to have FE_DFL_DISABLE_DENORMS_ENV
+../tests/fixedpoint_test.c
+../tests/flags_test.c
+../tests/go_resume_test.c
+../tests/fnptr_call_test.c flags="-O1 -w -framework CoreFoundation"
+../tests/fnptr_pass_test.c xlib=fnptr_pass_lib.c:libfp.dylib
+../tests/fnptr_var_test.c
+../tests/gss_oid_test.c flags="-O1 -framework GSS"
+../tests/mach_vm_map_test.c flags=-O2
+../tests/midi_packets_test.c flags="-O1 -framework CoreMIDI -framework CoreFoundation"
+../tests/narrow_ret_test.c flags=-O2 lib=narrow_ret_lib.c:libnr.dylib
+../tests/neon_elem_test.c flags=-O2
+../tests/neon_ldst_test.c
+../tests/neon_test.c
+../tests/noroom_test.c
+../tests/outlined_kept_test.c
+../tests/packed_stack_test.c flags="-O2 -framework CoreFoundation -framework Accelerate"
+../tests/satshift_test.c flags=-O2
+../tests/setjmp_test.c
+../tests/short_last_test.c xlib=short_last_lib.c:libsl.dylib
+../tests/signal_regs_test.c
+../tests/simple_valist_test.c flags=-O2
+../tests/sret_callback_test.c flags=-O2 lib=sret_callback_lib.c:libsrcb.dylib
+../tests/sret_xlib_test.c xlib=sret_xlib_lib.c:libsretx.dylib
+../tests/ssl_cipher_test.c flags="-O1 -framework Security -framework CoreFoundation"
+../tests/stack_bounds_test.c
+../tests/tailcall_test.c flags=-O2
+../tests/tlv_outlined_test.c
+../tests/valist_test.c flags="-O1 -framework CoreFoundation"
+../tests/variadic_xlib_test.c xlib=variadic_xlib_lib.c:libvxlib.dylib
+../tests/vinterp_test.c
+../tests/csig_db_test.m flags="-O2 -framework Foundation -framework AVFoundation -framework MapKit -framework CoreText -framework CoreMedia -framework CoreLocation"
+../tests/objc_class_variadic_test.m flags="-O1 -framework Foundation" lib=objc_class_variadic_lib.m:libocv.dylib
+../tests/objc_format_test.m flags="-O1 -framework Foundation" lib=objc_format_lib.m:libfl.dylib
+../tests/objc_msgsend_pointer_test.m flags="-O1 -framework Foundation -framework AppKit"
+../tests/objc_packed_test.m flags="-O2 -framework Foundation -framework AppKit" lib=objc_packed_lib.m:libpk.dylib
+../tests/objc_super_test.m flags="-O1 -framework AppKit"
+../tests/regarg_test.m flags="-O2 -fno-objc-arc -framework Foundation"
+../tests/variadic_gen_test.m flags="-O2 -fobjc-arc -framework AppKit -framework SystemConfiguration"
+../tests/variadic_long_test.m flags="-O2 -fobjc-arc -framework Foundation"
+../tests/classic_info_test.mm sdkmin=11 flags="-O1 -std=c++17 -Wl,-no_fixup_chains -Wl,-U,_no_such_function_anywhere -framework Foundation"
+../tests/eh_test.mm flags="-O1 -std=c++17 -fno-objc-arc -framework Foundation"
+../tests/cxx_fspath_test.cpp flags="-O1 -std=c++17"
+../tests/cxx_sret_test.cpp flags="-O2 -std=c++17 -fno-exceptions"
+../tests/cxx_strarg_test.cpp flags="-O1 -std=c++17" lib=cxx_strarg_lib.cpp:libsa.dylib
+../tests/cxx_string_test.cpp flags="-O1 -std=c++17"
+../tests/cxx_this_test.cpp flags="-O1 -std=c++20"
+../tests/cxx_wstring_test.cpp flags="-O1 -std=c++17"
+../tests/long_double_test.cpp flags="-O1 -std=c++17"
+../tests/regarg_swift_test.swift obj=regarg_swift_regs.c
+../tests/swift_pk_test.swift lib=swift_pk_lib.swift:libPK.dylib known="A8:a swift library no table knows"

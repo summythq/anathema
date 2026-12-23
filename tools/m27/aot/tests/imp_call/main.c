@@ -20,6 +20,41 @@ static u64 is_on(u64 self, u64 sel) { return 0xabcdef00; } /* a BOOL: only al co
 static u64 plain(u64 self, u64 sel, u64 a) { return a + 1; }
 static void former(u64 self, u64 sel, T t) { got = t; got.m[0] += 100; }
 
+/* variadic ones, which no table names; what arrived goes to text */
+static char text[256];
+static u64 inject(u64 self, u64 sel, const char *f, ...) { va_list a; va_start(a, f); vsnprintf(text, sizeof text, f, a); va_end(a); return 5; }
+static u64 total(u64 self, u64 sel, u64 first, ...) {
+    va_list a;
+    va_start(a, first);
+    u64 n = 0;
+    for (u64 w = first; w; w = va_arg(a, u64)) n += w;
+    va_end(a);
+    return n;
+}
+static signed char wait_for(u64 self, u64 sel, double t, float u, int n, ...) {
+    va_list a;
+    va_start(a, n);
+    u64 p = va_arg(a, u64), q = va_arg(a, u64);
+    va_end(a);
+    snprintf(text, sizeof text, "%g %g %d %llu %llu", t, u, n, (unsigned long long)p, (unsigned long long)q);
+    return -1;
+}
+static u64 spill(u64 self, u64 sel, double t, const char *f, ...) {
+    volatile double keep = t; /* saved among the prologue's moves */
+    va_list a; va_start(a, f); vsnprintf(text, sizeof text, f, a); va_end(a);
+    return keep * 100;
+}
+typedef struct { u64 w[5]; } P;
+static void at(u64 self, u64 sel, P p, u64 level, const char *f, ...) {
+    int n = snprintf(text, sizeof text, "%llu %llu %llu: ", (unsigned long long)p.w[0], (unsigned long long)p.w[4], (unsigned long long)level);
+    va_list a; va_start(a, f); vsnprintf(text + n, sizeof text - n, f, a); va_end(a);
+}
+static u64 nine(u64 self, u64 sel, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, int g, ...) {
+    va_list v; va_start(v, g); u64 h = va_arg(v, u64), i = va_arg(v, u64); va_end(v);
+    return g * 100 + h * 10 + i;
+}
+static u64 same_name(u64 self, u64 sel, u64 a) { return a; }
+
 /* ---- the Objective-C runtime: a method is one of these, a class any number, a selector its name */
 typedef struct { const char *sel, *enc; void *imp; } method;
 static method methods[] = {
@@ -29,6 +64,14 @@ static method methods[] = {
     { "plain:", "Q24@0:8Q16", plain },
     { "methodForSelector:", "^?24@0:8:16", 0 },
     { "former:", "v144@0:8" TENC "16", former },
+    { "inject:", "@24@0:8@16", inject },
+    { "write:", "v24@0:8r*16", inject },
+    { "total:", "Q24@0:8@16", total },
+    { "wait:or:count:", "c32@0:8d16f24i28", wait_for },
+    { "after:write:", "Q32@0:8d16r*24", spill },
+    { "at:level:text:", "v72@0:8{?=QQQQQ}16Q56@64", at },
+    { "a:b:c:d:e:f:g:", "Q68@0:8Q16Q24Q32Q40Q48Q56i64", nine },
+    { "same:", "@24@0:8@16", same_name },
 };
 static int in_msgforward;
 void m_forward(void) __asm__("_objc_msgForward"); void m_forward(void) { in_msgforward = 1; }
@@ -40,15 +83,20 @@ method *class_getInstanceMethod(u64 c, const char *sel) {
     return NULL;
 }
 const char *method_getTypeEncoding(method *m) { return m->enc; }
+void *method_getImplementation(method *m) { return m->imp; }
 const char *method_getName(method *m) { return m->sel; }
 const char *sel_getName(const char *sel) { return sel; }
 static void *get_imp(u64 cls, const char *sel) { method *m = class_getInstanceMethod(cls, sel); return m && m->imp ? m->imp : m_forward; }
-static void *of_method(method *m) { return m->imp; }
 static void *set_imp(method *m, void *n) { void *o = m->imp; m->imp = n; return o; }
 static void *replace(u64 cls, const char *sel, void *n, const char *t) { return set_imp(class_getInstanceMethod(cls, sel), n); }
 static void *method_for(u64 self, u64 cmd, const char *sel) { return get_imp(self, sel); }
 static u64 block[4], tramp;
 u64 imp_getBlock(u64 imp) { return imp == tramp ? (u64)block : 0; }
+
+/* a string object is a char * with an odd address */
+u64 objc_getClass(const char *n) { return !strcmp(n, "NSString") ? 0x5712 : 0; }
+u8 objc_opt_isKindOfClass(u64 o, u64 cls) { return cls == 0x5712 && o & 1; }
+const char *CFStringGetCStringPtr(const void *s, u32 enc) { return s; }
 
 /* ---- the rest of the runtime */
 char __aot_img[1];
@@ -79,6 +127,8 @@ void aot_call_generic(cpu_t *c, u64 target) {
     aot_xcall(&f);
     c->x[0] = f.orax;
 }
+/* the real one is in aot_rt.c; aot_ffi_call (aot_abi.c) calls it, and nothing here goes that way */
+void aot_icall(cpu_t *c, u64 target) { if (!aot_call_imp(c, target)) aot_call_generic(c, target); }
 
 static cpu_t *arm(u64 x0, const void *x1, const void *x2, const void *x3) {
     cpu_t *c = aot_cpu();
@@ -90,6 +140,20 @@ static cpu_t *arm(u64 x0, const void *x1, const void *x2, const void *x3) {
 /* what aot_icall does with a target it knows nothing else about */
 static int through_pointer(cpu_t *c, u64 imp) { int n = aot_call_imp(c, imp); if (!n) aot_call_generic(c, imp); return n; }
 static const T id = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -.25, .25, 0, 1}};
+/* a message with three register arguments and the variadic words on the arm stack */
+static cpu_t *message(const char *sel, const void *x2, const void *x3, const void *x4, int n, ...) {
+    cpu_t *c = arm(0x5e1f, sel, x2, x3);
+    c->x[4] = (u64)x4;
+    c->stack_lo = (u64)armstack, c->stack_hi = (u64)&armstack[4096];
+    va_list a;
+    va_start(a, n);
+    for (int i = 0; i < n; i++) ((u64 *)c->sp)[i] = va_arg(a, u64);
+    va_end(a);
+    memset(text, 0, sizeof text);
+    return c;
+}
+static u64 bits(double d) { u64 u; memcpy(&u, &d, 8); return u; }
+static void send(cpu_t *c) { aot_msgsend(c, (u64)class_getInstanceMethod(0, (const char *)c->x[1])->imp, 0, 0); }
 static int moved(const void *sel) { return !memcmp(&got, &id, sizeof got) && got_self == 0x5e1f && got_sel == (u64)sel; }
 
 int main(void) {
@@ -111,7 +175,7 @@ int main(void) {
     check("a CGRect comes back in d0..d3", c->v[0].df[0] == 3 && c->v[1].df[0] == 6 && c->v[2].df[0] == 9 && c->v[3].df[0] == 12);
 
     c = arm((u64)&methods[2], 0, 0, 0);
-    aot_get_imp(c, (u64)of_method, 1);
+    aot_get_imp(c, (u64)method_getImplementation, 1);
     imp = c->x[0];
     c = arm(0x5e1f, "isOn", 0, 0);
     through_pointer(c, imp);
@@ -163,5 +227,44 @@ int main(void) {
     c = arm(0x5e1f, st, &id, 0);
     through_pointer(c, tramp);
     check("a block of this image is called straight", lifted_ok);
+
+    /* variadic methods are known by their code */
+    static const char objf[] __attribute__((aligned(16))) = "?%s has %d of %.2f, %s", objl[] __attribute__((aligned(16))) = "?100%d", cf[] __attribute__((aligned(16))) = "%.1f %d";
+    c = message("inject:", objf + 1, 0, 0, 4, "text", 7ull, bits(2.5), "end");
+    send(c);
+    check("a variadic method with a string format", !strcmp(text, "text has 7 of 2.50, end") && c->x[0] == 5);
+    c = message("write:", cf, 0, 0, 2, bits(1.5), 3ull);
+    send(c);
+    check("a variadic method with a C format", !strcmp(text, "1.5 3"));
+    c = message("total:", (void *)16, 0, 0, 10, 1ull, 2ull, 3ull, 4ull, 5ull, 6ull, 7ull, 8ull, 9ull, 0ull);
+    send(c);
+    check("a list that ends with nil", c->x[0] == 61);
+    c = message("total:", objl + 1, 0, 0, 5, 1ull, 2ull, 3ull, 4ull, 0ull);
+    send(c);
+    check("a list whose first object is a string with a % in it", c->x[0] == (u64)(objl + 1) + 10);
+    c = message("total:", (void *)1000, 0, 0, 0);
+    for (int i = 0; i < 40; i++) ((u64 *)c->sp)[i] = 1;
+    ((u64 *)c->sp)[40] = 0;
+    send(c);
+    check("a list longer than the registers and 16 words", c->x[0] == 1040);
+    c = message("wait:or:count:", (void *)2, 0, 0, 2, 11ull, 12ull);
+    c->v[0].df[0] = .5;
+    ((float *)&c->v[1])[0] = .25f;
+    send(c);
+    check("double, float and int before the variadic part, a BOOL result", !strcmp(text, "0.5 0.25 2 11 12") && (u32)c->x[0] == 0xffffffff);
+    c = message("after:write:", cf, 0, 0, 2, bits(8.5), 6ull);
+    c->v[0].df[0] = .25;
+    send(c);
+    check("a double before a C format", !strcmp(text, "8.5 6") && c->x[0] == 25);
+    static const P place = {{ 1, 2, 3, 4, 5 }};
+    c = message("at:level:text:", &place, (void *)9, objf + 1, 4, "x", 1ull, bits(4), "y");
+    send(c);
+    check("a struct by value before the format", !strcmp(text, "1 5 9: x has 1 of 4.00, y"));
+    c = message("a:b:c:d:e:f:g:", 0, 0, 0, 3, 3ull, 4ull, 5ull);
+    send(c);
+    check("the variadic part begins after the fixed arguments on the arm stack", c->x[0] == 345);
+    c = message("same:", objf + 1, 0, 0, 0);
+    send(c);
+    check("a plain method with a string argument is no variadic one", c->x[0] == (u64)(objf + 1) && get_plan(0, 0x5e1f, (u64)"same:")->kind == P_GENERIC);
     return failed;
 }

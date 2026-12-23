@@ -391,11 +391,95 @@ struct Sink {
     pack: Option<(std::fs::File, u64)>,
     /// where the last content in the pack began: an empty one leaves the position where it was
     last_start: Option<u64>,
+    /// contents that go into the volume's partition instead of the store
+    place: Option<std::sync::Arc<crate::apfs_place::Place>>,
+}
+
+/// One file's content on its way to wherever the sink puts it. With a place, that depends on the content's first
+/// bytes, so it is settled once they are here (or the content has ended).
+struct Content<'a> {
+    sink: &'a mut Sink,
+    rel: &'a str,
+    size: u64,
+    head: Vec<u8>,
+    to: Option<To>,
+}
+
+enum To {
+    File(std::io::BufWriter<std::fs::File>, Option<PathBuf>, String),
+    Placed(std::sync::Arc<crate::apfs_place::Place>, String),
+}
+
+const HEAD: usize = 4096;
+
+impl Content<'_> {
+    fn settle(&mut self) -> Result<()> {
+        if self.to.is_some() {
+            return Ok(());
+        }
+        let placed = self.sink.place.as_ref().and_then(|p| Some((p.clone(), p.begin(self.rel, self.size, &self.head)?)));
+        self.to = Some(match placed {
+            Some((p, blob)) => To::Placed(p, blob),
+            None => {
+                let (w, path, blob) = self.sink.open(self.rel)?;
+                To::File(w, path, blob)
+            }
+        });
+        let head = std::mem::take(&mut self.head);
+        self.put(&head)?;
+        Ok(())
+    }
+    fn put(&mut self, b: &[u8]) -> std::io::Result<()> {
+        match self.to.as_mut().expect("settled") {
+            To::File(w, ..) => w.write_all(b),
+            To::Placed(p, _) => p.write(b),
+        }
+    }
+    /// The host file (None in a pack or on the partition), its path, and the blob column.
+    fn done(mut self) -> Result<(Option<std::fs::File>, Option<PathBuf>, String)> {
+        self.settle()?;
+        match self.to.take().expect("settled") {
+            To::File(w, path, blob) => Ok((path.is_some().then(|| w.into_inner()).transpose()?, path, blob)),
+            To::Placed(p, blob) => {
+                p.end();
+                Ok((None, None, blob))
+            }
+        }
+    }
+}
+
+impl Write for Content<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.to.is_none() {
+            self.head.extend_from_slice(b);
+            if self.head.len() >= HEAD {
+                self.settle().map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+            }
+            return Ok(b.len());
+        }
+        self.put(b)?;
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.to {
+            Some(To::File(w, ..)) => w.flush(),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Sink {
-    fn new(store: Store, root: &Path) -> Self {
-        Sink { store, root: root.to_path_buf(), next: 0, pack: None, last_start: None }
+    fn new(store: Store, root: &Path, place: Option<std::sync::Arc<crate::apfs_place::Place>>) -> Self {
+        Sink { store, root: root.to_path_buf(), next: 0, pack: None, last_start: None, place }
+    }
+
+    /// The content of a new file for `rel`, `size` bytes long.
+    fn content<'a>(&'a mut self, rel: &'a str, size: u64) -> Result<Content<'a>> {
+        let mut c = Content { sink: self, rel, size, head: Vec::new(), to: None };
+        if c.sink.place.is_none() {
+            c.settle()?;
+        }
+        Ok(c)
     }
 
     /// A writer for the content of a new file for `rel`, the host file it is (None in a pack: no times or modes
@@ -552,7 +636,7 @@ pub fn write_tree(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going
 /// are neither written nor listed, and a skipped file's contents are never read (for a cryptex, its chunks of the
 /// patch are never decoded).
 pub fn write_tree_skipping(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String]) -> Result<TreeReport> {
-    write_tree_progress(v, out, meta, keep_going, store, skip, None)
+    write_tree_progress(v, out, meta, keep_going, store, skip, None, None)
 }
 
 /// Bytes of the files a volume walk under `skip` will write (for progress).
@@ -576,10 +660,11 @@ fn tree_bytes(v: &apfs::Volume, skip: &[String]) -> Result<u64> {
 }
 
 /// [`write_tree_skipping`], reporting (bytes written, of `progress.1`) as stage `progress.0`.
-fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String], progress: Option<(&str, u64)>) -> Result<TreeReport> {
+#[allow(clippy::too_many_arguments)]
+fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_going: bool, store: Store, skip: &[String], progress: Option<(&str, u64)>, place: Option<std::sync::Arc<crate::apfs_place::Place>>) -> Result<TreeReport> {
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     meta.write_all(META_HEADER.as_bytes())?;
-    let mut sink = Sink::new(store, out);
+    let mut sink = Sink::new(store, out, place);
     let mut rep = TreeReport::default();
     let mut dirs: Vec<(PathBuf, u16, usize)> = Vec::new();
     // inode -> (first name, its blob)
@@ -625,10 +710,7 @@ fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_
                         continue;
                     }
                 }
-                let (w, path, blob) = sink.open(rel.trim_start_matches('/'))?;
-                if i.nlink > 1 {
-                    links.insert(d.id, (rel.clone(), blob.clone()));
-                }
+                let w = sink.content(rel.trim_start_matches('/'), i.logical_size())?;
                 let mut tee = Tee { w, h: sha2::Sha256::new() };
                 let res = v.write_file(&i, &mut tee, &mut |_| {}).and_then(|n| {
                     tee.flush()?;
@@ -646,9 +728,12 @@ fn write_tree_progress(v: &apfs::Volume, out: &Path, meta: &mut dyn Write, keep_
                     }
                     Err(e) => return Err(e.context(format!("extracting {rel}"))),
                 };
-                if let (Ok(f), Some(_)) = (tee.w.into_inner(), &path) {
+                let (f, path, blob) = tee.w.done().with_context(|| format!("extracting {rel}"))?;
+                if i.nlink > 1 {
+                    links.insert(d.id, (rel.clone(), blob.clone()));
+                }
+                if let Some(f) = f {
                     let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(i.mtime));
-                    drop(f);
                 }
                 #[cfg(unix)]
                 if let (true, Some(p)) = (sink.tree(), &path) {
@@ -787,16 +872,16 @@ impl ArchiveHash {
 /// still read). `links` makes the extra names of hard-linked files. When an entry carries a content
 /// digest it is checked; a mismatch is an error, or counted in `failed` with `keep_going`.
 pub fn write_aa_tree<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, filter: &Filter, links: &HardLinks, keep_going: bool, store: Store) -> Result<TreeReport> {
-    write_aa_tree_hooked(r, out, meta, filter, links, keep_going, store, None)
+    write_aa_tree_hooked(r, out, meta, filter, links, keep_going, store, None, None)
 }
 
 /// [`write_aa_tree`], telling `hook` about every regular file once it is complete (tree store).
 #[allow(clippy::too_many_arguments)]
-pub fn write_aa_tree_hooked<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, filter: &Filter, links: &HardLinks, keep_going: bool, store: Store, hook: Option<&FileHook>) -> Result<TreeReport> {
+pub fn write_aa_tree_hooked<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn Write, filter: &Filter, links: &HardLinks, keep_going: bool, store: Store, hook: Option<&FileHook>, place: Option<std::sync::Arc<crate::apfs_place::Place>>) -> Result<TreeReport> {
     use crate::aa::Kind;
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     meta.write_all(META_HEADER.as_bytes())?;
-    let mut sink = Sink::new(store, out);
+    let mut sink = Sink::new(store, out, place);
     let mut rep = TreeReport::default();
     // (path, mode, mtime, depth)
     let mut dirs: Vec<(PathBuf, u16, Option<std::time::SystemTime>, usize)> = Vec::new();
@@ -866,7 +951,7 @@ pub fn write_aa_tree_hooked<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn W
                 if names.is_empty() {
                     continue;
                 }
-                let (mut w, first, blob) = sink.open(names[0])?;
+                let mut w = sink.content(names[0], e.data_len)?;
                 let mut h = sha2::Sha256::new();
                 let digest = aa_digest(&e);
                 let mut ah = digest.and_then(|(n, _)| ArchiveHash::new(n));
@@ -911,10 +996,9 @@ pub fn write_aa_tree_hooked<R: std::io::Read>(r: R, out: &Path, meta: &mut dyn W
                     }
                     Err(err) => return Err(err.context(format!("extracting {path}"))),
                 };
-                if let (Ok(f), Some(_)) = (w.into_inner(), &first) {
-                    if let Some(t) = aa_time(e.mtime) {
-                        let _ = f.set_modified(t);
-                    }
+                let (f, first, blob) = w.done().with_context(|| format!("extracting {path}"))?;
+                if let (Some(f), Some(t)) = (f, aa_time(e.mtime)) {
+                    let _ = f.set_modified(t);
                 }
                 #[cfg(unix)]
                 if let (true, Some(p)) = (sink.tree(), &first) {
@@ -999,6 +1083,9 @@ pub struct ExtractOpts {
     pub skip: Vec<(String, String)>,
     /// Named tree or content blobs (see [`Store`]).
     pub store: Store,
+    /// Contents that go straight into the volume's partition (see [`crate::apfs_place`]): their blob column names it
+    /// and the offset. Everything else goes to `store`. The caller finishes the place.
+    pub place: Option<std::sync::Arc<crate::apfs_place::Place>>,
     /// Installer sources: rebuild each cryptex as a complete APFS image (`<work>/<part>.img`,
     /// every fork LZBITMAP-encoded) and walk that. Only for someone who needs the image itself;
     /// by default the files come straight from the patch (see `ridiff::apply_skeleton`).
@@ -1135,8 +1222,8 @@ struct PartResult {
     rep: TreeReport,
 }
 
-fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool, store: Store, skip: &[(String, String)]) -> Result<(String, Option<String>, TreeReport)> {
-    let skip: Vec<String> = skip.iter().filter(|(p, _)| p == part).map(|(_, x)| x.trim_start_matches('/').to_string()).collect();
+fn tree_part(c: &apfs::Container, part: &str, out: &Path, opts: &ExtractOpts) -> Result<(String, Option<String>, TreeReport)> {
+    let skip: Vec<String> = opts.skip.iter().filter(|(p, _)| p == part).map(|(_, x)| x.trim_start_matches('/').to_string()).collect();
     if !skip.is_empty() {
         eprintln!("{part}: leaving out {skip:?}");
     }
@@ -1154,7 +1241,7 @@ fn tree_part(c: &apfs::Container, part: &str, out: &Path, keep_going: bool, stor
     let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{part}.tsv")))?);
     let stage = format!("extract/{}", part.trim_start_matches("cryptex-"));
     let total = tree_bytes(&vol, &skip)?;
-    let rep = write_tree_progress(&vol, &out.join(part), &mut meta, keep_going, store, &skip, Some((&stage, total)))?;
+    let rep = write_tree_progress(&vol, &out.join(part), &mut meta, opts.keep_going, opts.store, &skip, Some((&stage, total)), opts.place.clone())?;
     crate::progress::report(&stage, total, total, "bytes");
     meta.flush()?;
     eprintln!("{part}: done in {:.0}s", t.elapsed().as_secs_f64());
@@ -1245,7 +1332,7 @@ fn installer_system(src: &str, out: &Path, opts: &ExtractOpts) -> Result<(PartRe
     let filter = Filter::new(&opts.filter);
     let t = std::time::Instant::now();
     let mut meta = std::io::BufWriter::new(std::fs::File::create(out.join("system.tsv"))?);
-    let rep = write_aa_tree_hooked(std::io::BufReader::with_capacity(1 << 20, chain), &out.join("system"), &mut meta, &filter, &links, opts.keep_going, opts.store, opts.on_file.as_ref())?;
+    let rep = write_aa_tree_hooked(std::io::BufReader::with_capacity(1 << 20, chain), &out.join("system"), &mut meta, &filter, &links, opts.keep_going, opts.store, opts.on_file.as_ref(), opts.place.clone())?;
     meta.flush()?;
     let secs = t.elapsed().as_secs_f64();
     eprintln!("system: done in {secs:.0}s, {:.1} MB/s of installer payload", total as f64 / 1e6 / secs.max(0.001));
@@ -1407,7 +1494,7 @@ fn installer(src: &str, out: &Path, work: &Path, opts: &ExtractOpts, parts: &[St
             c
         };
         eprintln!("{part}: image ready in {:.0}s", t.elapsed().as_secs_f64());
-        let (volume, snapshot, rep) = tree_part(&c, part, out, opts.keep_going, opts.store, &opts.skip)?;
+        let (volume, snapshot, rep) = tree_part(&c, part, out, opts)?;
         if let Some(fd) = &forks {
             eprintln!(
                 "{part}: {:.2} GB of file contents from the patch ({} literal chunks, {:.2} GB decoded)",
@@ -1507,7 +1594,7 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
         };
         std::fs::create_dir_all(out)?;
         let c = open_container(img)?;
-        let (volume, snapshot, rep) = tree_part(&c, &part, out, opts.keep_going, opts.store, &opts.skip)?;
+        let (volume, snapshot, rep) = tree_part(&c, &part, out, opts)?;
         results.push(PartResult { part, comp: None, member: None, volume, snapshot, rep });
     } else {
         let z = zip::Zip::open(&*s).context("not an IPSW, an AEA archive or an APFS image")?;
@@ -1544,7 +1631,7 @@ pub fn extract(src: &str, out: &Path, opts: &ExtractOpts) -> Result<()> {
                 file_source(&file)?
             };
             let c = open_container(img)?;
-            let (volume, snapshot, rep) = tree_part(&c, &p.part, out, opts.keep_going, opts.store, &opts.skip)?;
+            let (volume, snapshot, rep) = tree_part(&c, &p.part, out, opts)?;
             results.push(PartResult { part: p.part.clone(), comp: Some(p.comp), member: Some(p.member.clone()), volume, snapshot, rep });
         }
     }
@@ -1939,7 +2026,7 @@ mod tests {
             s2.lock().unwrap().push((rel.to_string(), o2.join(rel).exists()));
         }));
         let mut meta = Vec::new();
-        let rep = write_aa_tree_hooked(&sample_archive(false)[..], &out, &mut meta, &Filter::default(), &links, false, Store::Tree, Some(&hook)).unwrap();
+        let rep = write_aa_tree_hooked(&sample_archive(false)[..], &out, &mut meta, &Filter::default(), &links, false, Store::Tree, Some(&hook), None).unwrap();
         assert_eq!((rep.files, rep.hardlinks), (3, 2));
         let mut got = seen.lock().unwrap().clone();
         got.sort();

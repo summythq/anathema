@@ -221,6 +221,15 @@ pub fn slice_of(head: &[u8]) -> Slice {
     Slice::No
 }
 
+/// Whether the volume holds a file's content as Apple ships it (or a slice of it), as far as its path and first bytes
+/// tell: not an arm64-only program, which is translated or left out, and not one the volume writer compresses. A wrong
+/// guess costs space or a copy, nothing else.
+pub(crate) fn stays_as_is(path: &str, size: u64, head: &[u8]) -> bool {
+    use anathema_media::compress::{compressible, excluded, MAX_SIZE};
+    let compressed = (4097..=MAX_SIZE).contains(&size) && !excluded(path) && compressible(path, head);
+    !compressed && slice_of(head) != Slice::ArmOnly
+}
+
 /// Opens a file for reading. Apple ships some programs execute-only (visudo is 0111), and the
 /// extractor keeps the real modes, so the owner gets read access back for the duration of the open.
 pub(crate) fn open_readable(p: &Path) -> Result<fs::File> {

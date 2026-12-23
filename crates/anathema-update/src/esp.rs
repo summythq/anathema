@@ -43,15 +43,17 @@ pub fn gpt_esps(dev: &mut dyn Dev) -> Result<Vec<EspPart>, String> {
         return Err("the partition table looks damaged".into());
     }
     let mut table = vec![0u8; count * size];
-    dev.seek(SeekFrom::Start(lba * SECTOR as u64)).map_err(io)?;
+    let start = lba.checked_mul(SECTOR as u64).ok_or("the partition table looks damaged")?;
+    dev.seek(SeekFrom::Start(start)).map_err(io)?;
     dev.read_exact(&mut table).map_err(io)?;
     let mut out = Vec::new();
     for i in 0..count {
         let e = &table[i * size..(i + 1) * size];
         if e[..16] == ESP_GUID {
             let (first, last) = (u64at(e, 32), u64at(e, 40));
-            if last >= first {
-                out.push(EspPart { number: i + 1, len: (last - first + 1) * SECTOR as u64 });
+            // an entry past what a disk can hold is a damaged one, not a partition with a wrapped length
+            if let Some(len) = last.checked_sub(first).and_then(|n| n.checked_add(1)).and_then(|n| n.checked_mul(SECTOR as u64)) {
+                out.push(EspPart { number: i + 1, len });
             }
         }
     }
@@ -133,5 +135,32 @@ impl<S: DiskSource> EspOpener for Discovering<S> {
         }
         let (path, len) = slot.clone().unwrap();
         self.source.open(&path, true, (len > 0).then_some(len)).map_err(|e| format!("Could not open the boot partition: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disk(table_lba: u64, first: u64, last: u64) -> std::io::Cursor<Vec<u8>> {
+        let mut d = vec![0u8; 4 * SECTOR];
+        d[SECTOR..SECTOR + 8].copy_from_slice(b"EFI PART");
+        d[SECTOR + 72..SECTOR + 80].copy_from_slice(&table_lba.to_le_bytes());
+        d[SECTOR + 80..SECTOR + 84].copy_from_slice(&4u32.to_le_bytes());
+        d[SECTOR + 84..SECTOR + 88].copy_from_slice(&128u32.to_le_bytes());
+        let e = &mut d[2 * SECTOR..];
+        e[..16].copy_from_slice(&ESP_GUID);
+        e[32..40].copy_from_slice(&first.to_le_bytes());
+        e[40..48].copy_from_slice(&last.to_le_bytes());
+        std::io::Cursor::new(d)
+    }
+
+    #[test]
+    fn damaged_partition_tables_give_no_wrapped_numbers() {
+        assert_eq!(gpt_esps(&mut disk(2, 40, 2087)).unwrap(), [EspPart { number: 1, len: 2048 * SECTOR as u64 }]);
+        assert_eq!(gpt_esps(&mut disk(2, 0, u64::MAX)).unwrap(), []);
+        assert_eq!(gpt_esps(&mut disk(2, 0, 1 << 60)).unwrap(), []);
+        assert!(gpt_esps(&mut disk(1 << 60, 0, 0)).is_err());
+        assert!(gpt_esps(&mut disk(u64::MAX, 0, 0)).is_err());
     }
 }

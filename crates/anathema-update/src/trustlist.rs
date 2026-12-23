@@ -40,17 +40,21 @@ fn valid(list: &[u8]) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Carried {
-    /// the installed collection has no list to carry (built before the trust cache, or without one)
+    /// there is no list to carry, and the new collection reads none
     Nothing,
     /// the list, this many bytes, is now in the new collection
     List(usize),
 }
 
 /// Puts the list from the installed `old` xkc.bin into the update's `new` one. Fails, so nothing is installed, when
-/// there is a list and the new collection has no room for it: installing would quietly turn the platform mark off.
+/// there is a list and the new collection has no room for it: installing would quietly turn the platform mark off. And
+/// when the new collection needs a list and there is no whole one to give it: the loader would not start it.
 pub fn carry(old: &[u8], new: &mut [u8]) -> Result<Carried, String> {
     let list = match slot(old) {
         Ok(Some((at, _, len))) if len > 0 && valid(&old[at..at + len]) => old[at..at + len].to_vec(),
+        _ if slot(new)?.is_some() => {
+            return Err("the update's kext collection needs the list of system programs, and this Mac's has no whole one".into());
+        }
         _ => return Ok(Carried::Nothing),
     };
     let Some((at, room, _)) = slot(new)? else {
@@ -121,15 +125,16 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_carry_leaves_the_update_as_it_is() {
+    fn without_a_whole_list_only_a_collection_that_reads_none_goes_in() {
         for old in [b"old collection".to_vec(), image(200, &[]), {
             let mut bad = image(200, &list(3));
             bad[10 + 16 + 8 + 40] ^= 1; // inside the list
             bad
         }] {
-            let mut new = image(300, &[]);
+            assert!(carry(&old, &mut image(300, &[])).is_err());
+            let mut new = b"no slot here".to_vec();
             assert_eq!(carry(&old, &mut new), Ok(Carried::Nothing));
-            assert_eq!(new, image(300, &[]));
+            assert_eq!(new, b"no slot here");
         }
     }
 }

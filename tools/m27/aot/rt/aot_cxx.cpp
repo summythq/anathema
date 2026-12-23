@@ -8,14 +8,20 @@
 // references here instead of to the dylib. Layout-independent pieces (ios_base, locale,
 // basic_istream/ostream, operator new) still come from the dylib.
 //
-// Built only for binaries that import one of these names (see main.rs), with -fno-exceptions:
-// a throw from here (stoi on a non-number, string::at past the end) is an abort. Exceptions do pass
-// through lifted frames (aot_eh.c), but this file's own frames have no unwind tables, because
-// m27aot's linker carries none. The filesystem part is the exception (AOT_EH below): its errors
-// are thrown as they would be natively.
+// Built only for binaries that import one of these names (see main.rs), with -fno-exceptions, and m27aot's linker
+// carries no unwind tables. Its errors are thrown all the same (stoi on a non-number, string::at past the end): where
+// libc++ would abort for want of exceptions it calls aot_cxx_throw, which leaves this file's frames first. They run no
+// destructors: a temporary string leaks. Exceptions of others pass only the filesystem part (AOT_EH below).
 #define _LIBCPP_ABI_ALTERNATE_STRING_LAYOUT 1
-#include <cstdio>
 #include <cstdlib>
+[[noreturn]] void aot_cxx_throw(const char *what, ...);
+[[noreturn]] void aot_cxx_abort(const char *func);
+namespace std { using ::aot_cxx_abort; }
+#define _LIBCPP_VERBOSE_ABORT(...) ::aot_cxx_throw(__VA_ARGS__)
+#define abort() aot_cxx_abort(__func__) // Apple's length_error and out_of_range call plain abort()
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <dlfcn.h>
@@ -33,6 +39,7 @@
 #include <string_view>
 #include <typeinfo>
 #include <unordered_map>
+#undef abort
 
 static_assert(sizeof(std::string) == 24, "string size");
 typedef unsigned long long aot_u64;
@@ -68,36 +75,43 @@ AOT_TO_STRING(unsigned long long, "%llu")
 AOT_TO_STRING(float, "%f")
 AOT_TO_STRING(double, "%f")
 
-template <class R, class S, class F> static R aot_sto(const S &s, size_t *idx, F f) {
+#define AOT_THROW(kind, fmt, ...) ::aot_cxx_throw(kind " was thrown in -fno-exceptions mode with message \"" fmt "\"", __VA_ARGS__)
+template <class R, class S, class F> static R aot_sto(const char *fn, const S &s, size_t *idx, F f) {
   auto p = s.c_str();
   typename S::value_type *e;
-  R r = f(p, &e);
+  int was = errno;
+  errno = 0;
+  auto r = f(p, &e);
+  int err = errno;
+  errno = was;
+  if (err == ERANGE || (R)r != r && r == r)
+    AOT_THROW("out_of_range", "%s: out of range", fn);
   if (e == p)
-    abort();
+    AOT_THROW("invalid_argument", "%s: no conversion", fn);
   if (idx)
     *idx = (size_t)(e - p);
   return r;
 }
 int stoi(const string &s, size_t *i, int b) {
-  return (int)aot_sto<long>(s, i, [b](const char *p, char **e) { return strtol(p, e, b); });
+  return aot_sto<int>("stoi", s, i, [b](const char *p, char **e) { return strtol(p, e, b); });
 }
 long stol(const string &s, size_t *i, int b) {
-  return aot_sto<long>(s, i, [b](const char *p, char **e) { return strtol(p, e, b); });
+  return aot_sto<long>("stol", s, i, [b](const char *p, char **e) { return strtol(p, e, b); });
 }
 unsigned long stoul(const string &s, size_t *i, int b) {
-  return aot_sto<unsigned long>(s, i, [b](const char *p, char **e) { return strtoul(p, e, b); });
+  return aot_sto<unsigned long>("stoul", s, i, [b](const char *p, char **e) { return strtoul(p, e, b); });
 }
 long long stoll(const string &s, size_t *i, int b) {
-  return aot_sto<long long>(s, i, [b](const char *p, char **e) { return strtoll(p, e, b); });
+  return aot_sto<long long>("stoll", s, i, [b](const char *p, char **e) { return strtoll(p, e, b); });
 }
 unsigned long long stoull(const string &s, size_t *i, int b) {
-  return aot_sto<unsigned long long>(s, i, [b](const char *p, char **e) { return strtoull(p, e, b); });
+  return aot_sto<unsigned long long>("stoull", s, i, [b](const char *p, char **e) { return strtoull(p, e, b); });
 }
 float stof(const string &s, size_t *i) {
-  return aot_sto<float>(s, i, [](const char *p, char **e) { return strtof(p, e); });
+  return aot_sto<float>("stof", s, i, [](const char *p, char **e) { return strtof(p, e); });
 }
 double stod(const string &s, size_t *i) {
-  return aot_sto<double>(s, i, [](const char *p, char **e) { return strtod(p, e); });
+  return aot_sto<double>("stod", s, i, [](const char *p, char **e) { return strtod(p, e); });
 }
 
 // the same for wstring, also laid out differently (tev uses it). Not the long double ones: on arm64 that is a double
@@ -117,25 +131,25 @@ AOT_TO_WSTRING(unsigned long long, L"%llu")
 AOT_TO_WSTRING(float, L"%f")
 AOT_TO_WSTRING(double, L"%f")
 int stoi(const wstring &s, size_t *i, int b) {
-  return (int)aot_sto<long>(s, i, [b](const wchar_t *p, wchar_t **e) { return wcstol(p, e, b); });
+  return aot_sto<int>("stoi", s, i, [b](const wchar_t *p, wchar_t **e) { return wcstol(p, e, b); });
 }
 long stol(const wstring &s, size_t *i, int b) {
-  return aot_sto<long>(s, i, [b](const wchar_t *p, wchar_t **e) { return wcstol(p, e, b); });
+  return aot_sto<long>("stol", s, i, [b](const wchar_t *p, wchar_t **e) { return wcstol(p, e, b); });
 }
 unsigned long stoul(const wstring &s, size_t *i, int b) {
-  return aot_sto<unsigned long>(s, i, [b](const wchar_t *p, wchar_t **e) { return wcstoul(p, e, b); });
+  return aot_sto<unsigned long>("stoul", s, i, [b](const wchar_t *p, wchar_t **e) { return wcstoul(p, e, b); });
 }
 long long stoll(const wstring &s, size_t *i, int b) {
-  return aot_sto<long long>(s, i, [b](const wchar_t *p, wchar_t **e) { return wcstoll(p, e, b); });
+  return aot_sto<long long>("stoll", s, i, [b](const wchar_t *p, wchar_t **e) { return wcstoll(p, e, b); });
 }
 unsigned long long stoull(const wstring &s, size_t *i, int b) {
-  return aot_sto<unsigned long long>(s, i, [b](const wchar_t *p, wchar_t **e) { return wcstoull(p, e, b); });
+  return aot_sto<unsigned long long>("stoull", s, i, [b](const wchar_t *p, wchar_t **e) { return wcstoull(p, e, b); });
 }
 float stof(const wstring &s, size_t *i) {
-  return aot_sto<float>(s, i, [](const wchar_t *p, wchar_t **e) { return wcstof(p, e); });
+  return aot_sto<float>("stof", s, i, [](const wchar_t *p, wchar_t **e) { return wcstof(p, e); });
 }
 double stod(const wstring &s, size_t *i) {
-  return aot_sto<double>(s, i, [](const wchar_t *p, wchar_t **e) { return wcstod(p, e); });
+  return aot_sto<double>("stod", s, i, [](const wchar_t *p, wchar_t **e) { return wcstod(p, e); });
 }
 
 // --- strings the dylib builds: convert its (x86) layout to ours ---
@@ -357,6 +371,76 @@ __attribute__((constructor)) static void aot_cxx_eh_init() {
   aot_eh_rbp_frames(saved, sizeof saved, (void *)aot_cxx_try_pers, aot_cxx_try_start, aot_cxx_try_end);
   if (+aot_cxx_eh_hi > +aot_cxx_eh_lo)
     aot_eh_rbp_frames(nullptr, 0, nullptr, aot_cxx_eh_lo, aot_cxx_eh_hi);
+}
+
+// __cxa_throw as if called by the caller of the frame at rbp: what that function called is left behind
+extern "C" [[noreturn]] void aot_cxa_throw_from(void *e, void *ti, void (*dtor)(void *), aot_u64 *rbp);
+__asm__(R"(
+	.section __TEXT,__text,regular,pure_instructions
+	.private_extern _aot_cxa_throw_from
+_aot_cxa_throw_from:
+	leaq 8(%rcx), %rsp
+	movq (%rcx), %rbp
+	jmp ___cxa_throw
+)");
+extern "C" char aot_xcall_start[] __asm__("_aot_xcall"), aot_xcall_end[];
+
+// The errors of the templates above, by the text libc++ has for each: "KIND was thrown in -fno-exceptions mode" and maybe
+// ' with message "..."'. The objects are the dylib's: a logic_error or runtime_error made by its constructor, then given
+// the vtable of the class.
+[[noreturn]] void aot_cxx_throw(const char *what, ...) {
+  char b[512];
+  va_list ap;
+  va_start(ap, what);
+  vsnprintf(b, sizeof b, what, ap);
+  va_end(ap);
+  static const char *const kinds[][2] = {
+      {"logic_error", "11logic_error"}, {"domain_error", "11logic_error"}, {"invalid_argument", "11logic_error"},
+      {"length_error", "11logic_error"}, {"out_of_range", "11logic_error"}, {"runtime_error", "13runtime_error"},
+      {"range_error", "13runtime_error"}, {"overflow_error", "13runtime_error"}, {"underflow_error", "13runtime_error"},
+      {"bad_alloc", nullptr}, {"bad_cast", nullptr}, {"bad_array_new_length", nullptr}};
+  size_t n = strcspn(b, " ");
+  for (auto &k : kinds) {
+    if (strlen(k[0]) != n || memcmp(k[0], b, n))
+      continue;
+    char sym[96], cls[48];
+    snprintf(cls, sizeof cls, "%zu%s", n, k[0]);
+    auto find = [&](const char *pre, const char *c, const char *post) {
+      snprintf(sym, sizeof sym, "%s%s%s", pre, c, post);
+      return dlsym(RTLD_DEFAULT, sym);
+    };
+    void **vt = (void **)find("_ZTVSt", cls, ""), *ti = find("_ZTISt", cls, ""), *dtor = find("_ZNSt", cls, "D1Ev");
+    void *ctor = k[1] ? find("_ZNSt", k[1], "C2EPKc") : nullptr;
+    if (!vt || !ti || !dtor || (k[1] && !ctor))
+      break;
+    void **e = (void **)aot_cxa_allocate_exception(16);
+    if (ctor) {
+      char *m = strchr(b, '"');
+      if (m) {
+        m++;
+        if (char *end = strrchr(m, '"'))
+          *end = 0;
+      }
+      ((void (*)(void *, const char *))ctor)(e, m ? m : b);
+    }
+    e[0] = vt + 2;
+    // Every function here has an rbp frame. Up to the call that came from outside: aot_xcall's, for a call from arm
+    // code, whose landing pad restores its caller's registers itself, or another image's.
+    aot_u64 *f = (aot_u64 *)__builtin_frame_address(0);
+    Dl_info me, up;
+    dladdr((void *)&aot_cxx_abort, &me);
+    while (!(f[1] >= (aot_u64)aot_xcall_start && f[1] < (aot_u64)aot_xcall_end) && dladdr((void *)f[1], &up) && up.dli_fbase == me.dli_fbase)
+      f = (aot_u64 *)f[0];
+    aot_cxa_throw_from(e, ti, (void (*)(void *))dtor, f);
+  }
+  fprintf(stderr, "m27aot: %s\n", b);
+  abort();
+}
+
+void aot_cxx_abort(const char *func) {
+  if (!strncmp(func, "__throw_", 8))
+    aot_cxx_throw("%s was thrown in -fno-exceptions mode with message \"basic_string\"", func + 8);
+  abort();
 }
 
 namespace std {

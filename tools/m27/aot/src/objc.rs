@@ -167,9 +167,237 @@ pub fn unnamed_method_lists(m: &Macho) -> Vec<(u64, String, String)> {
     out
 }
 
-/// Does entering a function of this encoding from SysV need signature-driven marshalling?
-/// Structs/unions anywhere, long double, or more arguments than both ABIs keep in registers.
+/// Where a type of an `@encode` string goes when passed by value.
+#[derive(Debug, PartialEq)]
+enum Pass {
+    Void,
+    /// so many words in integer registers, on both sides
+    Int(usize),
+    /// so many floating point registers with the same contents on both sides
+    Fp(usize),
+    /// memory on one side, or other registers, or packed otherwise
+    Differs,
+}
+
+/// Size, alignment and scalar members (offset, size, floating point) of an encoded type.
+#[derive(Default)]
+struct Layout {
+    size: usize,
+    align: usize,
+    leaves: Vec<(usize, usize, bool)>,
+}
+
+/// Reads types of an `@encode` string. None: not understood (a union, a bit field, __int128, a vector, a C++ class, a struct
+/// whose members are not given), and the caller stays with the signature-driven entry.
+struct Types<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl Types<'_> {
+    fn peek(&self) -> u8 {
+        self.b.get(self.i).copied().unwrap_or(0)
+    }
+
+    fn quoted(&mut self) -> Option<()> {
+        if self.peek() == b'"' {
+            self.i += 2 + self.b.get(self.i + 1..)?.iter().position(|&c| c == b'"')?;
+        }
+        Some(())
+    }
+
+    fn quals(&mut self) {
+        while matches!(self.peek(), b'r' | b'n' | b'N' | b'o' | b'O' | b'R' | b'V' | b'A') {
+            self.i += 1;
+        }
+    }
+
+    fn number(&mut self) -> usize {
+        let mut n = 0usize;
+        while self.peek().is_ascii_digit() {
+            n = n.saturating_mul(10).saturating_add((self.peek() - b'0') as usize);
+            self.i += 1;
+        }
+        n
+    }
+
+    /// Past a bracketed part, `{..}`, `(..)`, `[..]` or `<..>`, whatever it holds.
+    fn brackets(&mut self) -> Option<()> {
+        let mut d = 0;
+        loop {
+            match self.peek() {
+                0 => return None,
+                b'"' => {
+                    self.quoted()?;
+                    continue;
+                }
+                b'{' | b'(' | b'[' | b'<' => d += 1,
+                b'}' | b')' | b']' | b'>' => d -= 1,
+                _ => {}
+            }
+            self.i += 1;
+            if d == 0 {
+                return Some(());
+            }
+        }
+    }
+
+    /// Past what a pointer points to: its layout does not matter, and it may be one we do not know.
+    fn pointee(&mut self) -> Option<()> {
+        self.quals();
+        match self.peek() {
+            b'{' | b'(' | b'[' => self.brackets(),
+            b'^' => {
+                self.i += 1;
+                self.pointee()
+            }
+            b'@' => self.layout().map(|_| ()),
+            b'b' => {
+                self.i += 1;
+                self.number();
+                Some(())
+            }
+            0 => None,
+            c if c.is_ascii_digit() => Some(()), // clang writes nothing for a vector
+            _ => {
+                self.i += 1;
+                Some(())
+            }
+        }
+    }
+
+    fn layout(&mut self) -> Option<Layout> {
+        self.quals();
+        let c = self.peek();
+        self.i += 1;
+        let scalar = |size, fp| Some(Layout { size, align: size, leaves: vec![(0, size, fp)] });
+        match c {
+            b'c' | b'C' | b'B' => scalar(1, false),
+            b's' | b'S' => scalar(2, false),
+            b'i' | b'I' | b'l' | b'L' => scalar(4, false),
+            b'q' | b'Q' | b'*' | b'#' | b':' | b'?' => scalar(8, false),
+            b'f' => scalar(4, true),
+            b'd' => scalar(8, true),
+            b'v' => Some(Layout::default()),
+            b'@' => {
+                self.quoted()?;
+                if self.peek() == b'?' {
+                    self.i += 1;
+                    if self.peek() == b'<' {
+                        self.brackets()?;
+                    }
+                }
+                scalar(8, false)
+            }
+            b'^' => {
+                self.pointee()?;
+                scalar(8, false)
+            }
+            b'[' => {
+                let n = self.number();
+                let e = self.layout()?;
+                if self.peek() != b']' || n == 0 || e.size == 0 {
+                    return None;
+                }
+                self.i += 1;
+                // nothing past 16 bytes is looked at, apart from the size
+                let leaves = (0..n.min(17)).flat_map(|k| e.leaves.iter().map(move |l| (k * e.size + l.0, l.1, l.2))).collect();
+                Some(Layout { size: n.saturating_mul(e.size), align: e.align, leaves })
+            }
+            b'{' => {
+                // a C++ class: it may have a copy constructor, which passes it by address, and the encoding does not say so
+                while self.peek() != b'=' {
+                    if matches!(self.peek(), 0 | b'}' | b'<') {
+                        return None;
+                    }
+                    self.i += 1;
+                }
+                self.i += 1;
+                let mut l = Layout { align: 1, ..Layout::default() };
+                while self.peek() != b'}' {
+                    self.quoted()?;
+                    let m = self.layout()?;
+                    if m.size == 0 {
+                        return None;
+                    }
+                    let at = l.size.next_multiple_of(m.align);
+                    l.leaves.extend(m.leaves.iter().map(|x| (at + x.0, x.1, x.2)));
+                    l.size = at.saturating_add(m.size);
+                    l.align = l.align.max(m.align);
+                    if l.size > 1 << 20 {
+                        return None;
+                    }
+                }
+                self.i += 1;
+                l.size = l.size.next_multiple_of(l.align);
+                (l.size > 0).then_some(l)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn pass(l: &Layout) -> Pass {
+    if l.size == 0 {
+        return Pass::Void;
+    }
+    if l.size > 16 {
+        return Pass::Differs;
+    }
+    let (n, fp) = (l.leaves.len(), l.leaves.iter().filter(|x| x.2).count());
+    if fp == n && l.leaves.iter().all(|x| x.1 == l.leaves[0].1) {
+        // arm64: one register a member. x86_64: one for each 8 bytes, so two floats share one
+        return if l.leaves[0].1 == 8 || n == 1 { Pass::Fp(n) } else { Pass::Differs };
+    }
+    // arm64 has the rest in integer registers; x86_64 only 8 bytes with an integer in them
+    let words = l.size.div_ceil(8);
+    if (0..words).all(|w| l.leaves.iter().any(|x| x.0 / 8 == w && !x.2)) { Pass::Int(words) } else { Pass::Differs }
+}
+
+/// Does each argument and the result of this encoding sit in the register that `aot_enter` pairs with the arm64 one (rdi, rsi,
+/// rdx, rcx, r8, r9 with x0-x5, xmm0-7 with v0-v7, rax:rdx with x0:x1, xmm0-1 with v0-v1)? Then the function needs no
+/// conversion. An NSRange and a CGPoint do, an NSRect does not (x86_64 passes it in memory). None: a type was not understood.
+fn same_registers(enc: &str) -> Option<bool> {
+    let mut t = Types { b: enc.as_bytes(), i: 0 };
+    let (mut ints, mut fps, mut first, mut same) = (0, 0, true, true);
+    while t.i < t.b.len() {
+        if t.peek() == b'D' {
+            return Some(false); // 80 bits on x86_64, a double on arm64
+        }
+        t.quals();
+        // an array as an argument is its address (`float m[4]` is written `[4f]`), only inside a struct is it a value
+        let p = if t.peek() == b'[' {
+            t.brackets()?;
+            Pass::Int(1)
+        } else {
+            pass(&t.layout()?)
+        };
+        if matches!(t.peek(), b'+' | b'-') {
+            t.i += 1;
+        }
+        t.number();
+        match p {
+            Pass::Differs => same = false,
+            _ if first => {}
+            Pass::Int(n) => ints += n,
+            Pass::Fp(n) => fps += n,
+            Pass::Void => return None,
+        }
+        first = false;
+    }
+    // what does not fit goes on the stack: at another place, and x86_64 still gives the free registers to later arguments
+    (!first).then_some(same && ints <= 6 && fps <= 8)
+}
+
+/// Does entering a function of this encoding from SysV need signature-driven marshalling? Only where the two conventions
+/// disagree: the generic walk over the signature costs about as much as the whole plain entry.
 pub fn needs_typed(enc: &str) -> bool {
+    same_registers(enc).map_or_else(|| may_need_typed(enc), |same| !same)
+}
+
+/// The answer without knowing the layouts: structs/unions anywhere, long double, or more arguments than both ABIs keep in
+/// registers.
+fn may_need_typed(enc: &str) -> bool {
     if enc.contains('{') || enc.contains('(') || enc.contains('D') {
         return true;
     }
@@ -303,9 +531,12 @@ pub fn block_types(m: &Macho, starts: &dyn Fn(u64) -> bool, insns: &mut dyn Iter
     out
 }
 
-/// needs_typed for a block's signature: a pointer to a struct is a plain word, so `^{...}` does not count, nor does
-/// a class name (`@"NSData"`, whose D is no long double).
+/// needs_typed for a block's signature. Where that is not sure: a pointer to a struct is a plain word, so `^{...}` does not
+/// count, nor does a class name (`@"NSData"`, whose D is no long double).
 pub fn block_needs_typed(enc: &str) -> bool {
+    if let Some(same) = same_registers(enc) {
+        return !same;
+    }
     let b = enc.as_bytes();
     let (mut s, mut i) = (String::new(), 0);
     while i < b.len() {
@@ -337,7 +568,67 @@ pub fn block_needs_typed(enc: &str) -> bool {
         s.push(b[i] as char);
         i += 1;
     }
-    needs_typed(&s)
+    may_need_typed(&s)
+}
+
+#[cfg(test)]
+mod registers {
+    use super::*;
+
+    #[test]
+    fn only_what_differs_is_converted() {
+        // in the same registers on both sides
+        for e in [
+            "v40@?0{_NSRange=QQ}8^B24",                       // enumerateRangesUsingBlock:
+            "{_NSRange=QQ}40@0:8{_NSRange=QQ}16Q32",
+            "v32@0:8{CGPoint=dd}16",                          // xmm0, xmm1 and d0, d1
+            "{CGSize=dd}32@0:8{CGSize=\"width\"d\"height\"d}16",
+            "v24@0:8{h=f}16",
+            "v24@0:8{?={?=i}{?=f}}16",                        // one word with an integer in it
+            "v32@0:8{?=qi}16",
+            "v32@0:8{?=[4i]}16",
+            "v32@0:8{?=c*}16",
+            "v24@0:8^{CGContext=}16",
+            "v40@0:8[4f]16[16d]24q32",                        // arrays: addresses
+            "v24@0:8^{?=(?=dD)}16",
+            "v24@0:8@\"NSDictionary\"16",
+            "v24@0:8@?<v@?{CGRect={CGPoint=dd}{CGSize=dd}}>16",
+            "v72@0:8d16d24d32d40d48d56d64",                   // seven doubles, no stack
+            "v80@0:8{CGPoint=dd}16{CGPoint=dd}32{CGPoint=dd}48{CGPoint=dd}64",
+            "v48@0:8Q16Q24{_NSRange=QQ}32",                   // exactly six words
+        ] {
+            assert_eq!(same_registers(e), Some(true), "{e}");
+            assert!(!needs_typed(e) && !block_needs_typed(e), "{e}");
+        }
+        // in other places
+        for e in [
+            "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16",
+            "{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",
+            "v24@0:8{?=ff}16",                                // two floats share xmm0
+            "{?=ff}16@0:8",
+            "v28@0:8{?=fff}16",
+            "v32@0:8{?=dq}16",                                // xmm0 and rdx, x2 and x3
+            "v32@0:8{?=qd}16",
+            "v32@0:8{?=df}16",
+            "v32@0:8{?=ffq}16",
+            "{?=qqq}16@0:8",
+            "v40@0:8{?=QQQ}16",
+            "v32@0:8D16",
+            "v56@0:8Q16Q24Q32{_NSRange=QQ}40",                // five words taken: r9 stays free, the range goes on the stack
+            "v64@0:8Q16Q24Q32{_NSRange=QQ}40Q56",             // and the next argument takes r9
+            "v64@0:8Q16Q24Q32Q40Q48Q56",
+            "v88@0:8d16{CGPoint=dd}24{CGPoint=dd}40{CGPoint=dd}56{CGPoint=dd}72",
+        ] {
+            assert_eq!(same_registers(e), Some(false), "{e}");
+            assert!(needs_typed(e) && block_needs_typed(e), "{e}");
+        }
+        // not understood: as before
+        for e in ["v24@0:8(?=qd)16", "v24@0:8{opaque}16", "v32@0:8{shared_ptr<int>=^i^v}16", "v24@0:8{?=b3b5}16", "v32@0:8{?=T}16", "v48@0:8{m=[4]}16"] {
+            assert_eq!(same_registers(e), None, "{e}");
+            assert!(needs_typed(e), "{e}");
+        }
+        assert!(!needs_typed("v32@0:8T16"));
+    }
 }
 
 #[cfg(test)]
@@ -413,7 +704,7 @@ mod block_tests {
     fn only_blocks_with_struct_values_are_typed() {
         // an NSRect by value: memory on x86_64, d0..d3 on arm64
         assert!(block_needs_typed("B40@?0{CGRect={CGPoint=dd}{CGSize=dd}}8"));
-        assert!(block_needs_typed("v40@?0@\"NSDictionary\"8{_NSRange=QQ}16^B32"));
+        assert!(!block_needs_typed("v40@?0@\"NSDictionary\"8{_NSRange=QQ}16^B32")); // rcx:rdx and x2:x3, no conversion
         // pointers to structs and class names (with a D in them) are plain words
         assert!(!block_needs_typed("v24@?0@\"NSData\"8^{__CFError=}16"));
         assert!(!block_needs_typed("v16@?0@\"STMediaStatusDomainData\"8"));

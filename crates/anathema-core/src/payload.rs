@@ -47,6 +47,14 @@ const PATCHES: [Patch; 14] = [
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
+/// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out and CoreDisplay's vendor byte goes in.
+fn patches(rel: &str, gpu: bool) -> Vec<&'static Patch> {
+    let of = |p: &&Patch| format!("{MAIN}{}", p.file) == rel;
+    let mut v: Vec<&'static Patch> = PATCHES.iter().filter(|p| !(gpu && p.at == FIX40_AT && p.file.is_empty())).filter(of).collect();
+    v.extend(gpu.then_some(&VENDOR).filter(of));
+    v
+}
+
 fn caches() -> Vec<String> {
     let mut v = vec![MAIN.to_string()];
     v.extend((1..=6).map(|i| format!("{MAIN}.0{i}")));
@@ -56,7 +64,7 @@ fn caches() -> Vec<String> {
 }
 
 /// Copies the cache, applies the patches that belong to it and re-signs it.
-fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
+fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str, patches: &[&Patch]) -> Result<()> {
     fs::create_dir_all(dst.parent().context("no parent")?)?;
     src.copy_to(dst)?;
     let mut perms = fs::metadata(dst)?.permissions();
@@ -64,7 +72,7 @@ fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
     perms.set_readonly(false);
     fs::set_permissions(dst, perms)?;
     let mut f = OpenOptions::new().read(true).write(true).open(dst)?;
-    for p in PATCHES.iter().filter(|p| format!("{MAIN}{}", p.file) == rel) {
+    for p in patches {
         let mut have = vec![0u8; p.old.len()];
         f.seek(SeekFrom::Start(p.at))?;
         f.read_exact(&mut have)?;
@@ -75,25 +83,72 @@ fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str) -> Result<()> {
         f.seek(SeekFrom::Start(p.at))?;
         f.write_all(p.new)?;
     }
-    resign(&mut f).with_context(|| format!("signing {rel}"))
+    let len = f.metadata()?.len();
+    let mut read = |at: u64, buf: &mut [u8]| -> Result<()> {
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(buf)?;
+        Ok(())
+    };
+    let (sig_off, sig, header) = resign(len, &mut read).with_context(|| format!("signing {rel}"))?;
+    f.seek(SeekFrom::Start(sig_off))?;
+    f.write_all(&sig)?;
+    f.seek(SeekFrom::Start(0x30))?;
+    f.write_all(&header)?;
+    Ok(())
+}
+
+/// The same cache as [`cache`] makes, described instead of copied: the stock file in the inputs with the patches,
+/// the new signature size and the new signature laid over it. root-apply places it from the description, and the
+/// volume writer reads the stock bytes and the edits as it goes, so the 9.8 GB of patched copies never exist.
+fn cache_described(src: &crate::inputs::Loc, dst: &Path, rel: &str, patches: &[&Patch]) -> Result<()> {
+    use anathema_rootapply::tree::Patched;
+    let base_len = src.len()?;
+    let f = crate::root::open_readable(&src.path)?;
+    let mut p = Patched { base: src.path.clone(), base_off: src.off, base_len, len: base_len, edits: Vec::new() };
+    for x in patches {
+        let mut have = vec![0u8; x.old.len()];
+        p.read_at(&f, x.at, &mut have)?;
+        if have == x.new {
+            continue;
+        }
+        ensure!(have == x.old, "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", x.at, x.what, crate::fetch::BUILD);
+        p.edits.push((x.at, x.new.to_vec()));
+    }
+    p.edits.sort();
+    let (sig_off, sig, header) = {
+        let mut read = |at: u64, buf: &mut [u8]| p.read_at(&f, at, buf);
+        resign(base_len, &mut read).with_context(|| format!("signing {rel}"))?
+    };
+    for (at, b) in [(0x30, header.to_vec()), (sig_off, sig)] {
+        let end = at + b.len() as u64;
+        ensure!(p.edits.iter().all(|(o, e)| o + e.len() as u64 <= at || *o >= end), "{rel}: a patch overlaps the signature");
+        p.len = p.len.max(end);
+        p.edits.push((at, b));
+    }
+    p.edits.sort();
+    fs::create_dir_all(dst.parent().context("no parent")?)?;
+    let name = format!("{}{}", dst.file_name().context("no name")?.to_string_lossy(), Patched::SUFFIX);
+    fs::write(dst.with_file_name(name), p.encode())?;
+    Ok(())
 }
 
 fn be32(b: &[u8], at: usize) -> Result<u32> {
     Ok(u32::from_be_bytes(b.get(at..at + 4).context("signature blob is cut short")?.try_into()?))
 }
 
-/// Replaces the 16 KiB-page ad hoc code directory with a 4 KiB-page one (the x86_64 kernel rejects the former).
-fn resign(f: &mut fs::File) -> Result<()> {
+/// The 4 KiB-page ad hoc code directory that replaces the 16 KiB-page one (the x86_64 kernel rejects the latter):
+/// returns where the signature goes, the signature (padded) and the new signature size for the header at 0x30.
+/// `read` gives the cache's bytes (already patched).
+fn resign(len: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>) -> Result<(u64, Vec<u8>, [u8; 8])> {
     const PAGE: u64 = 4096;
     let mut header = vec![0u8; 0x1000];
-    f.seek(SeekFrom::Start(0))?;
-    f.read_exact(&mut header)?;
+    read(0, &mut header)?;
     let q = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
     let (sig_off, sig_size) = (q(0x28), q(0x30));
     ensure!(sig_size > 12 && sig_size < 64 << 20, "implausible code signature size {sig_size}");
+    ensure!(sig_off + sig_size <= len, "the code signature runs past the end of the file");
     let mut sb = vec![0u8; sig_size as usize];
-    f.seek(SeekFrom::Start(sig_off))?;
-    f.read_exact(&mut sb)?;
+    read(sig_off, &mut sb)?;
     ensure!(be32(&sb, 0)? == 0xFADE_0CC0, "no embedded signature");
     let mut cd = None;
     let mut other: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -122,11 +177,10 @@ fn resign(f: &mut fs::File) -> Result<()> {
     header[0x30..0x38].copy_from_slice(&padded.to_le_bytes());
     let mut hashes = Vec::with_capacity((pages * 32) as usize);
     let mut buf = vec![0u8; 1 << 20];
-    f.seek(SeekFrom::Start(0))?;
     let mut done = 0;
     while done < limit {
         let n = (limit - done).min(buf.len() as u64) as usize;
-        f.read_exact(&mut buf[..n])?;
+        read(done, &mut buf[..n])?;
         if done == 0 {
             let h = n.min(header.len());
             buf[..h].copy_from_slice(&header[..h]);
@@ -156,11 +210,7 @@ fn resign(f: &mut fs::File) -> Result<()> {
     out.extend(body);
     ensure!(out.len() as u64 == sb_len, "signature length mismatch");
     out.resize(padded as usize, 0);
-    f.seek(SeekFrom::Start(sig_off))?;
-    f.write_all(&out)?;
-    f.seek(SeekFrom::Start(0x30))?;
-    f.write_all(&padded.to_le_bytes())?;
-    Ok(())
+    Ok((sig_off, out, padded.to_le_bytes()))
 }
 
 const KC_KEY: [u8; 11] = [0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F];
@@ -278,45 +328,43 @@ fn base64(d: &[u8]) -> String {
 }
 
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
+/// And Apple's "Hello" as the screen saver: an image is none, so without a choice of its own the idle screen falls back
+/// to Apple's video, which decodes on the processor for as long as nobody is there. This is what a new account starts
+/// with, in the shape System Settings writes; the person's next choice there replaces it.
 fn wallpaper_index() -> Result<Vec<u8>> {
     const PICTURE: &str = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg";
+    const SAVER: &str = "file:///System/Library/ExtensionKit/Extensions/Hello.appex";
     let s = |v: &str| Value::String(v.into());
     let color = Value::Array([0.2549019607843137, 0.4117647058823529, 0.6666666666666666, 1.0].map(Value::Real).to_vec());
-    let config = bplist(&dict([
+    let image = bplist(&dict([
         ("placement", Value::Integer(4u64.into())),
         ("backgroundColor", dict([("components", color), ("colorSpace", Value::Data(bplist(&s("kCGColorSpaceGenericRGB"))?))])),
     ]))?;
+    let saver = bplist(&dict([("module", dict([("relative", s(SAVER))]))]))?;
     let options = bplist(&dict([("values", dict([("placement", dict([("picker", dict([("_0", dict([("id", s("FillScreen"))]))]))]))]))]))?;
     // 2026-12-06 22:00 UTC
     let when = Value::Date((std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_594_400)).into());
-    let content = || {
+    let choice = |provider: &str, config: Vec<u8>, files: Vec<Value>| {
+        let choice = dict([("Configuration", Value::Data(config)), ("Files", Value::Array(files)), ("Provider", s(provider))]);
         dict([
             (
-                "Linked",
+                "Content",
                 dict([
-                    (
-                        "Content",
-                        dict([
-                            (
-                                "Choices",
-                                Value::Array(vec![dict([
-                                    ("Configuration", Value::Data(config.clone())),
-                                    ("Files", Value::Array(vec![dict([("relative", s(PICTURE))])])),
-                                    ("Provider", s("com.apple.wallpaper.extension.image")),
-                                ])]),
-                            ),
-                            ("EncodedOptionValues", Value::Data(options.clone())),
-                            ("Shuffle", s("$null")),
-                        ]),
-                    ),
-                    ("LastSet", when.clone()),
-                    ("LastUse", when.clone()),
+                    ("Choices", Value::Array(vec![choice])),
+                    ("EncodedOptionValues", Value::Data(options.clone())),
+                    ("Shuffle", s("$null")),
                 ]),
             ),
-            ("Type", s("linked")),
+            ("LastSet", when.clone()),
+            ("LastUse", when.clone()),
         ])
     };
-    bplist(&dict([("AllSpacesAndDisplays", content()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content())]))
+    let content = dict([
+        ("Desktop", choice("com.apple.wallpaper.extension.image", image, vec![dict([("relative", s(PICTURE))])])),
+        ("Idle", choice("com.apple.wallpaper.choice.screen-saver", saver, vec![])),
+        ("Type", s("individual")),
+    ]);
+    bplist(&dict([("AllSpacesAndDisplays", content.clone()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content)]))
 }
 
 /// The engine's boot marker (tools m27_apply BOOTMARK): one console line once launchd runs jobs, saying whether the
@@ -342,41 +390,20 @@ pub fn test_vm(out: &Path, adbd: &Path) -> Result<()> {
 /// gate gives processes Metal; on a CPU device or none it turns Metal and the display pipes off for the boot.
 pub const GPU_VULKAN: &str = "anathema-vulkan-macos-x86_64.tar.gz";
 pub const GPU_METAL: &str = "AnathemaMetal.bundle";
-/// fix40's site (CoreDisplay::UseIOPresentment, 26C62): `--gpu` gives it its own code back
+/// fix40's site (CoreDisplay::UseIOPresentment, 26C62): `--gpu` leaves its own code there
 const FIX40_AT: u64 = 127225696;
-/// The CoreDisplay vendor byte (26C62): CoreDisplay classifies each framebuffer by its class name and keeps
-/// IOPresentment off when none is Intel, AMD, NVIDIA or Apple's paravirtual one. The byte is the constant its
+/// The CoreDisplay vendor byte (26C62, at 128084084): CoreDisplay classifies each framebuffer by its class name and
+/// keeps IOPresentment off when none is Intel, AMD, NVIDIA or Apple's paravirtual one. The byte is the constant its
 /// classifier answers for "none of them" (1, unknown); 2 makes that the integrated-GPU answer, so IOPresentment and
 /// display-pipe info follow CoreDisplay's preferences for an integrated GPU, without naming our classes after a GPU
-/// maker. Checked against the bytes around it, which are unique in the file.
-const VENDOR_AT: u64 = 128084084;
-const VENDOR_BEFORE: [u8; 8] = [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9];
-const VENDOR_AFTER: [u8; 13] = [0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9];
-
-/// `--gpu` on the main cache `make` wrote: fix40 out, the vendor byte in, signed again. Changes Apple's signed code.
-fn gpu_cache(f: &mut fs::File) -> Result<()> {
-    gpu_bytes(f)?;
-    resign(f)
-}
-
-fn gpu_bytes(f: &mut fs::File) -> Result<()> {
-    let fix40 = PATCHES.iter().find(|p| p.file.is_empty() && p.at == FIX40_AT).context("fix40 is not in the patch list")?;
-    let mut have = vec![0u8; fix40.old.len()];
-    f.seek(SeekFrom::Start(FIX40_AT))?;
-    f.read_exact(&mut have)?;
-    ensure!(have == fix40.new || have == fix40.old, "main cache+{FIX40_AT}: unexpected bytes for fix40");
-    let mut ctx = [0u8; 22];
-    f.seek(SeekFrom::Start(VENDOR_AT - 8))?;
-    f.read_exact(&mut ctx)?;
-    ensure!(ctx[..8] == VENDOR_BEFORE && ctx[9..] == VENDOR_AFTER, "main cache+{VENDOR_AT}: not CoreDisplay's vendor classifier");
-    ensure!(ctx[8] == 1 || ctx[8] == 2, "main cache+{VENDOR_AT}: unexpected vendor byte {:#x}", ctx[8]);
-    // both sites checked before either is written
-    f.seek(SeekFrom::Start(FIX40_AT))?;
-    f.write_all(fix40.old)?;
-    f.seek(SeekFrom::Start(VENDOR_AT))?;
-    f.write_all(&[2])?;
-    Ok(())
-}
+/// maker. Patched with the bytes around it, which are unique in the file.
+const VENDOR: Patch = patch!(
+    "",
+    128084076,
+    [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x01, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
+    [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
+    "gpu CoreDisplay vendor of an unknown framebuffer: integrated"
+);
 
 /// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
 pub fn has_metal_layer(assets: &Path) -> bool {
@@ -396,12 +423,8 @@ pub fn metal_layer(out: &Path, assets: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `--gpu`: the main cache for the GPU display path (`gpu_cache`), and the mark (gpu/iop) that has root-apply leave
-/// fix39 out.
+/// `--gpu`: the mark (gpu/iop) that has root-apply leave fix39 out. The main cache's part is in `make`.
 pub fn gpu(out: &Path) -> Result<()> {
-    ev::log("--gpu: IOPresentment left on, CoreDisplay vendor byte patch (the shared cache is signed again ad hoc)");
-    let mut f = OpenOptions::new().read(true).write(true).open(out.join("cache").join(MAIN)).context("the payload's main cache")?;
-    gpu_cache(&mut f)?;
     fs::create_dir_all(out.join("gpu"))?;
     fs::write(out.join("gpu/iop"), "")?;
     Ok(())
@@ -424,7 +447,11 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 /// `app` is the on-stick disk installer (assets/M27Installer.app) and `companion` the companion app
 /// (assets/Anathema.app), built from commit `build`. `app` is None for a volume written straight to its disk
 /// (`build --installed`), which gets no disk installer.
-pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str) -> Result<()> {
+/// `describe_caches`: the dyld caches go in as descriptions over the stock files in `inputs` (see [`cache_described`]);
+/// only for a root put together in memory, while `inputs` stays where it is until the volume is written.
+/// `gpu`: the main cache for the GPU display path (see `patches`). Changes Apple's signed code, as the other patches do.
+#[allow(clippy::too_many_arguments)]
+pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Option<&Path>, companion: &Path, build: &str, describe_caches: bool, gpu: bool) -> Result<()> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
@@ -446,10 +473,17 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     fs::write(out.join("companion/build"), build)?;
     // by the entry list, so a blob store works too; symlinks are followed inside the cryptex
     let rosetta = crate::inputs::Part::load(inputs, "cryptex-rosetta")?;
+    if gpu {
+        ev::log("--gpu: IOPresentment left on, CoreDisplay vendor byte patch (the shared cache is signed again ad hoc)");
+    }
     for rel in caches() {
         ev::log(format!("dyld cache: {rel}"));
         let src = rosetta.file(&rel).with_context(|| format!("{rel} is not in the Rosetta cryptex"))?;
-        cache(&src, &out.join("cache").join(&rel), &rel)?;
+        if describe_caches {
+            cache_described(&src, &out.join("cache").join(&rel), &rel, &patches(&rel, gpu))?;
+        } else {
+            cache(&src, &out.join("cache").join(&rel), &rel, &patches(&rel, gpu))?;
+        }
     }
     // root-apply reads aot/list.tsv and the files it names; MenuBarAgent.app is already in the root
     let aot = out.join("aot");
@@ -493,39 +527,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// `--gpu`'s two bytes, on a sparse file with only those sites: fix40 back to CoreDisplay's code, the vendor byte
-    /// 1 -> 2; a second run changes nothing; a file without CoreDisplay's classifier there is refused untouched.
+    /// `--gpu` leaves CoreDisplay's own code at fix40's site and sets the vendor byte 1 -> 2; every other patch stays,
+    /// and the other cache files get the same patches either way.
     #[test]
-    fn gpu_bytes_restore_fix40_and_set_the_vendor_byte() {
-        use std::io::{Read, Seek, SeekFrom, Write};
-        let p = std::env::temp_dir().join(format!("anathema-gpu-bytes-{}", std::process::id()));
-        let mut f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&p).unwrap();
-        f.set_len(super::VENDOR_AT + 64).unwrap();
-        f.seek(SeekFrom::Start(super::FIX40_AT)).unwrap();
-        f.write_all(&[0x31, 0xc0, 0xc3]).unwrap();
-        f.seek(SeekFrom::Start(super::VENDOR_AT - 8)).unwrap();
-        f.write_all(&super::VENDOR_BEFORE).unwrap();
-        f.write_all(&[1]).unwrap();
-        f.write_all(&super::VENDOR_AFTER).unwrap();
-        let read = |f: &mut fs::File, at: u64, n: usize| {
-            let mut b = vec![0u8; n];
-            f.seek(SeekFrom::Start(at)).unwrap();
-            f.read_exact(&mut b).unwrap();
-            b
-        };
-        for _ in 0..2 {
-            super::gpu_bytes(&mut f).unwrap();
-            assert_eq!(read(&mut f, super::FIX40_AT, 3), [0x80, 0x3d, 0x16]);
-            assert_eq!(read(&mut f, super::VENDOR_AT, 1), [2]);
+    fn gpu_patches_leave_fix40_out_and_set_the_vendor_byte() {
+        let at = |rel: &str, gpu| super::patches(rel, gpu).iter().map(|p| p.at).collect::<Vec<_>>();
+        let (plain, gpu) = (at(super::MAIN, false), at(super::MAIN, true));
+        assert!(plain.contains(&super::FIX40_AT) && !plain.contains(&super::VENDOR.at));
+        let mut want: Vec<u64> = plain.iter().copied().filter(|a| *a != super::FIX40_AT).collect();
+        want.push(super::VENDOR.at);
+        assert_eq!(gpu, want);
+        for rel in super::caches().iter().filter(|r| *r != super::MAIN) {
+            assert_eq!(at(rel, false), at(rel, true), "{rel}");
         }
-        f.seek(SeekFrom::Start(super::VENDOR_AT - 8)).unwrap();
-        f.write_all(&[0x90; 8]).unwrap();
-        f.seek(SeekFrom::Start(super::FIX40_AT)).unwrap();
-        f.write_all(&[0x31, 0xc0, 0xc3]).unwrap();
-        assert!(super::gpu_bytes(&mut f).is_err());
-        assert_eq!(read(&mut f, super::FIX40_AT, 3), [0x31, 0xc0, 0xc3], "nothing written when a site is wrong");
-        drop(f);
-        let _ = fs::remove_file(&p);
+        let changed: Vec<_> = super::VENDOR.old.iter().zip(super::VENDOR.new).enumerate().filter(|(_, (o, n))| o != n).collect();
+        assert_eq!(super::VENDOR.old.len(), super::VENDOR.new.len());
+        assert_eq!(changed, [(8, (&1, &2))]);
     }
 
     #[test]
@@ -590,7 +607,7 @@ mod tests {
                 fs::create_dir_all(companion.join(f).parent().unwrap()).unwrap();
                 fs::write(companion.join(f), text).unwrap();
             }
-            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd").is_err());
+            assert!(make(&work.join("no-inputs"), &work, &pay, &account, Some(&app), &companion, "0123abcd", false, false).is_err());
             assert!(!pay.join("companion/Anathema.app/Contents/MacOS").exists());
             fs::create_dir_all(pay.join("aot/MenuBarAgent.app/Contents")).unwrap();
             fs::write(pay.join("aot/MenuBarAgent.app/Contents/Info.plist"), b"info").unwrap();
@@ -657,6 +674,92 @@ mod tests {
         assert_eq!(&pbkdf2_sha512(b"password", b"salt", 2, 64)[..8], &[0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
-        assert!(wallpaper_index().unwrap().starts_with(b"bplist00"));
+    }
+
+    /// The idle screen needs a choice of its own: an image is no screen saver, and macOS then plays its video
+    #[test]
+    fn a_new_account_starts_with_a_still_desktop_and_a_light_screen_saver() {
+        let v = Value::from_reader(std::io::Cursor::new(wallpaper_index().unwrap())).unwrap();
+        for k in ["AllSpacesAndDisplays", "SystemDefault"] {
+            let part = |w: &str| {
+                let c = v.as_dictionary()?.get(k)?.as_dictionary()?.get(w)?.as_dictionary()?.get("Content")?.as_dictionary()?;
+                let c = c.get("Choices")?.as_array()?[0].as_dictionary()?;
+                Some((c.get("Provider")?.as_string()?.to_string(), c.get("Configuration")?.as_data()?.to_vec()))
+            };
+            assert_eq!(part("Desktop").expect(k).0, "com.apple.wallpaper.extension.image");
+            let (provider, config) = part("Idle").expect(k);
+            assert_eq!(provider, "com.apple.wallpaper.choice.screen-saver");
+            let c = Value::from_reader(std::io::Cursor::new(config)).unwrap();
+            let url = c.as_dictionary().unwrap()["module"].as_dictionary().unwrap()["relative"].as_string().unwrap();
+            assert_eq!(url, "file:///System/Library/ExtensionKit/Extensions/Hello.appex");
+        }
+    }
+
+    /// A small cache with a 16 KiB-page signature, laid out as the real ones are (signature at the end).
+    fn fake_cache(path: &std::path::Path) {
+        let (body, cd_hash_off) = (3 * 4096 + 123u64, 88u32);
+        let mut f = vec![0u8; body as usize];
+        for (i, b) in f.iter_mut().enumerate() {
+            *b = (i * 7 % 251) as u8;
+        }
+        let mut cd = vec![0u8; cd_hash_off as usize];
+        cd[0..4].copy_from_slice(&0xFADE_0C02u32.to_be_bytes());
+        cd[16..20].copy_from_slice(&cd_hash_off.to_be_bytes());
+        cd[32..36].copy_from_slice(&(body as u32).to_be_bytes());
+        cd[36] = 32;
+        cd[37] = 2;
+        cd[39] = 14;
+        cd.extend(vec![0xAB; 32]);
+        let cd_len = cd.len() as u32;
+        cd[4..8].copy_from_slice(&cd_len.to_be_bytes());
+        let mut other = vec![0u8; 20];
+        other[0..4].copy_from_slice(&0xFADE_0C01u32.to_be_bytes());
+        other[4..8].copy_from_slice(&20u32.to_be_bytes());
+        let mut sb = Vec::new();
+        let total = 12 + 16 + cd.len() + other.len();
+        for w in [0xFADE_0CC0u32, total as u32, 2, 0, 28, 0x10000, 28 + cd.len() as u32] {
+            sb.extend(w.to_be_bytes());
+        }
+        sb.extend(&cd);
+        sb.extend(&other);
+        f[0x28..0x30].copy_from_slice(&body.to_le_bytes());
+        f[0x30..0x38].copy_from_slice(&(sb.len() as u64).to_le_bytes());
+        f.extend(sb);
+        std::fs::write(path, f).unwrap();
+    }
+
+    #[test]
+    fn described_cache_reads_as_the_copied_one() {
+        let d = std::env::temp_dir().join(format!("anathema-dcache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let stock = d.join("stock");
+        fake_cache(&stock);
+        let rel = super::DRIVERKIT;
+        // fake_cache's byte i is i * 7 % 251
+        let patch = super::Patch { file: "", at: 5000, old: &[111, 118], new: &[1, 2], what: "test" };
+        let src = crate::inputs::Loc::whole(stock.clone());
+        super::cache(&src, &d.join("copied"), rel, &[&patch]).unwrap();
+        super::cache_described(&src, &d.join("described"), rel, &[&patch]).unwrap();
+        let desc = std::fs::read(d.join(format!("described{}", anathema_rootapply::tree::Patched::SUFFIX))).unwrap();
+        let p = std::sync::Arc::new(anathema_rootapply::tree::Patched::decode(&desc).unwrap());
+        assert_eq!(p.encode(), desc);
+        let made = anathema_rootapply::Data::Patched(p.clone()).read().unwrap();
+        let copied = std::fs::read(d.join("copied")).unwrap();
+        assert_ne!(copied, std::fs::read(&stock).unwrap(), "the signature was replaced");
+        assert_eq!(made, copied);
+        assert_eq!(copied[4999..5003], [104, 1, 2, 125]);
+        // bytes that are not the expected ones are refused either way
+        let wrong = super::Patch { file: "", at: 5000, old: &[0, 0], new: &[1, 2], what: "test" };
+        assert!(super::cache(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
+        assert!(super::cache_described(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
+        // reads that start and end inside edits and inside the stock bytes
+        let f = std::fs::File::open(&stock).unwrap();
+        for (at, n) in [(0x2c, 9), (0, 4096), (12000, 1000), (copied.len() as u64 - 77, 77)] {
+            let mut b = vec![0u8; n];
+            p.read_at(&f, at, &mut b).unwrap();
+            assert_eq!(b, copied[at as usize..at as usize + n], "at {at}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

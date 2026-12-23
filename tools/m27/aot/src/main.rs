@@ -124,6 +124,8 @@ fn cc_command(cc: &str, file: &Path, obj: &Path, opt: &str, rtdir: &Path, work: 
     }
     cmd.args(["-target", "x86_64-apple-macos14.0", "-c", "-fno-stack-protector", "-fno-common"])
         .args(["-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-mcx16", "-ffp-contract=off"])
+        // the program may have set another rounding mode: no constant folding, no `0 - x` as a shortcut for a conversion
+        .arg("-frounding-math")
         .args(["-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-but-set-variable"])
         .arg(opt);
     if let Some(inc) = portable_inc {
@@ -201,6 +203,22 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     std::fs::write(out.join("rt.stamp"), rt_stamp(&rtdir)).map_err(|e| e.to_string())?;
     eprintln!("m27aot: runtime objects in {outdir}");
     Ok(())
+}
+
+#[cfg(test)]
+mod rt_tests {
+    /// Installers are made on Linux, where the runtime is built with the declarations in rt/sdkfree alone: a function
+    /// used in rt/ and not declared there, or a pointer type an SDK build only warns about, stops the image build.
+    #[test]
+    fn the_runtime_builds_without_an_sdk() {
+        if super::find_cc().is_err() {
+            return; // no clang here
+        }
+        let d = std::env::temp_dir().join(format!("m27aot-rt-{}", std::process::id()));
+        let r = super::build_rt(d.to_str().unwrap(), "-O1", 4, true);
+        let _ = std::fs::remove_dir_all(&d);
+        r.unwrap();
+    }
 }
 
 /// The output is a program for macOS: on a Unix build host it gets 0755 here; elsewhere (Windows) the host has no
@@ -382,9 +400,29 @@ fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
     format!("m27aot {} backend={backend} rt={rt} input-sha256={h}\n\0", env!("CARGO_PKG_VERSION")).into_bytes()
 }
 
+/// callsites::boundary_calls for the imports that get the generic bridge: import name -> (calls, first call, what it shows).
+/// A block in a register is no candidate for Swift and Objective-C, which pass what does not fit in registers by address
+/// on both sides.
+fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> {
+    // M27AOT_BOUNDARY_ALL=1: the typed ones too (to see that an entry covers what the call shows)
+    let all = std::env::var_os("M27AOT_BOUNDARY_ALL").is_some();
+    let gen: Vec<bool> = m.imports.iter().map(|im| all || matches!(bridge::classify(&im.name), bridge::Kind::Generic)).collect();
+    let mut out: std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> = Default::default();
+    for (a, i, b) in callsites::boundary_calls(p, &|i| gen[i]) {
+        let n = m.imports[i].name.trim_start_matches('_');
+        if matches!(b, callsites::Boundary::Block { .. }) && (n.starts_with("$s") || n.starts_with("objc_")) {
+            continue;
+        }
+        let e = out.entry(n.to_string()).or_insert((0, a, b));
+        e.0 += 1;
+    }
+    out
+}
+
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
-/// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary (argdump.rs).
+/// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary, `--dump-fp-calls`
+/// calls that may pass or return a struct of floating-point members (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
 /// The translator and CFG inspection still only accept ARM input.
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
@@ -449,12 +487,39 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
         println!("blocks {}", b.len());
         return Ok(());
     }
+    if what == "--dump-fp-calls" {
+        // untyped C imports whose calls pass or take back what may be a struct of floating-point members;
+        // M27AOT_FP_CALLS=NAME,NAME: every call of these, typed or not
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let names = std::env::var("M27AOT_FP_CALLS").unwrap_or_default();
+        let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
+        let wanted = |i: usize| if names.is_empty() { bridge::is_generic(&m.imports[i].name) } else { names.contains(&m.imports[i].name.trim_start_matches('_')) };
+        for (name, shapes) in argdump::fp_calls(&m, &p, &wanted, !names.is_empty()) {
+            for (c, (n, a)) in shapes {
+                println!("{name}\t{}\t{}\t{}\t{n}\t{a:#x}", c.gp, c.args, c.ret);
+            }
+        }
+        return Ok(());
+    }
     if what == "--dump-packed-calls" {
         let m = macho::Macho::parse(data)?;
         let p = cfg::Program::build(&m);
         let l = argdump::packed_calls(&m, &p);
         l.iter().for_each(|(name, (n, first))| println!("{name}\t{n}\t{first}"));
         println!("imports called with packed stack arguments: {}", l.len());
+        return Ok(());
+    }
+    if what == "--dump-boundary-calls" {
+        // calls of imports without a typed bridge whose arguments look like more than the register mapping carries
+        // (callsites::Boundary): one line per import, the calls, the first one's address and what it shows
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let r = boundary_report(&m, &p);
+        for (n, (k, a, _)) in &r {
+            println!("{k}\t{n}\t{a:#x} {:?}", callsites::boundary_at(&p, *a));
+        }
+        println!("untyped imports called with by-value-looking blocks or packed stack arguments: {}", r.len());
         return Ok(());
     }
     if what == "--dump-resolved" {
@@ -650,7 +715,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-fp-calls" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -949,7 +1014,9 @@ fn real_main() -> Result<(), String> {
         eprintln!("m27aot: note: these get the address of their caller's stack arguments, like a va_list would be; passed on as it is (import, argument): {odd:?}");
     }
     std::fs::write(work.join("decls.h"), &decls).map_err(|e| e.to_string())?;
+    let icsig = bridge::icsig_entries(&m);
     let (mut bs, mut bc) = bridge::emit(&imps);
+    bc.push_str(&bridge::icsig_table(&icsig));
     let all_names: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).collect();
     let (rs, rc) = bridge::emit_regarg(&all_names);
     bs.push_str(&rs);
@@ -1134,7 +1201,7 @@ fn real_main() -> Result<(), String> {
             swiftpk: vec![],
             valist: vec![],
             regarg: vec![],
-            icsig: bridge::icsig_entries(),
+            icsig,
         };
         let bo = if parts & 4 != 0 { Some(clif::bridges(&imps, &hinted, &all_names, &mut g)?) } else { None };
         let go = glue::emit(&g)?;

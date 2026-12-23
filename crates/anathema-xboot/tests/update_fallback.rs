@@ -1,6 +1,6 @@
 use anathema_xboot::update::{
-    check, is_ours, knows_two_places, place_of, recount, started_from, with_started_arg, Esp, Outcome, LOADER, OWN_LOADER, PENDING,
-    ROLLED_BACK, TWO_PLACES,
+    check, is_ours, knows_two_places, place_of, recount, started_from, undo_damaged, with_started_arg, Esp, Outcome, LOADER, OWN_LOADER,
+    PENDING, ROLLED_BACK, TWO_PLACES, UNDO,
 };
 use std::collections::BTreeMap;
 
@@ -171,7 +171,7 @@ fn a_torn_or_older_pending_file_is_left_alone() {
 
 #[test]
 fn a_target_outside_the_allowed_places_is_refused() {
-    for bad in ["EFI/Microsoft/Boot/bootmgfw.efi", "anathema/../x", "anathema/a/b", "anathema/update-pending", "anathema/x.prev", "x"] {
+    for bad in ["EFI/Microsoft/Boot/bootmgfw.efi", "anathema/../x", "anathema/a/b", "anathema/update-pending", "anathema/update-undo", "anathema/x.prev", "x"] {
         let mut m = updated(3);
         m.files.insert(PENDING.into(), pending(3, &[T[1], bad]));
         let before = m.files.clone();
@@ -349,4 +349,99 @@ fn the_start_place_goes_through_the_boot_arguments() {
     let long = "a".repeat(1020);
     assert_eq!(with_started_arg(&long, Some(LOADER)), long);
     assert_eq!(started_from("-v anxloader=elsewhere"), None);
+}
+
+/// The ESP long after a good update: the helper made the pending file the undo record, the .prev copies are still there.
+fn confirmed() -> Mem {
+    let mut m = updated(1);
+    let record = m.files.remove(PENDING).unwrap();
+    m.files.insert(UNDO.into(), record);
+    m
+}
+
+fn undo(m: &mut Mem) -> Outcome {
+    undo_damaged(m, |kc| kc == b"kc-old", &mut String::new())
+}
+
+fn assert_undone(m: &Mem) {
+    let mut m = Mem { files: m.files.clone(), ..Mem::default() };
+    assert_eq!(m.files.insert(ROLLED_BACK.into(), b"version=0.2.0\nprevious=0.1.0\n".to_vec()).as_deref(), Some(&b"version=0.2.0\nprevious=0.1.0\nreason=damaged\n"[..]));
+    assert_old(&m);
+    assert_eq!(m.get(UNDO), None);
+}
+
+#[test]
+fn a_damaged_collection_goes_back_to_the_set_before_the_last_update() {
+    let mut m = confirmed();
+    assert_eq!(undo(&mut m), Outcome::RolledBack);
+    assert_undone(&m);
+    assert_eq!(run(&mut m), Outcome::Nothing);
+    // once: the old copies are used up
+    let after = m.files.clone();
+    assert_eq!(undo(&mut m), Outcome::Nothing);
+    assert_eq!(m.files, after);
+    // an update that has not been confirmed yet goes back at once, not after three starts
+    let mut m = updated(1);
+    assert_eq!(undo(&mut m), Outcome::RolledBack);
+    assert_undone(&m);
+}
+
+#[test]
+fn nothing_usable_to_go_back_to_changes_nothing() {
+    let without = |f: &str| {
+        let mut m = confirmed();
+        m.files.remove(f);
+        m
+    };
+    let mut damaged_too = confirmed();
+    damaged_too.files.insert("anathema/xkc.bin.prev".into(), b"kc-bad".to_vec());
+    let mut not_a_target = confirmed();
+    not_a_target.files.insert(UNDO.into(), pending(1, &[T[0], T[2]]));
+    let mut torn = confirmed();
+    torn.files.get_mut(UNDO).unwrap().truncate(40);
+    for mut m in [Mem::default(), without(UNDO), without("anathema/xkc.bin.prev"), damaged_too, not_a_target, torn] {
+        let before = m.files.clone();
+        assert_eq!(undo(&mut m), Outcome::Nothing);
+        assert_eq!(m.files, before);
+    }
+    let mut m = confirmed();
+    m.read_only = true;
+    let before = m.files.clone();
+    assert_eq!(undo(&mut m), Outcome::Failed);
+    assert_eq!(m.files, before);
+}
+
+#[test]
+fn power_loss_while_going_back_from_a_damaged_collection_is_finished_on_the_next_start() {
+    for fuel in 0..14 {
+        let mut m = confirmed();
+        m.fuel = Some(fuel);
+        let first = undo(&mut m);
+        m.fuel = None;
+        if first != Outcome::RolledBack && run(&mut m) != Outcome::RolledBack {
+            // cut before the record of the going back was written: the damaged collection is found again
+            assert_eq!(undo(&mut m), Outcome::RolledBack, "fuel {fuel}");
+        }
+        assert_undone(&m);
+    }
+}
+
+/// The undo record keeps where the loader went, so a damaged collection goes back in every layout and another system's
+/// loader stays.
+#[test]
+fn a_damaged_collection_goes_back_in_every_layout() {
+    for places in [&[LOADER][..], &[OWN_LOADER], &[OWN_LOADER, LOADER]] {
+        let mut m = updated_at(places);
+        let record = m.files.remove(PENDING).unwrap();
+        m.files.insert(UNDO.into(), record);
+        assert_eq!(undo(&mut m), Outcome::RolledBack, "{places:?}");
+        assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]), "{places:?}");
+        assert_eq!(m.get(LOADER), Some(if places.contains(&LOADER) { ours("boot-old") } else { b"grub".to_vec() }).as_deref(), "{places:?}");
+        if places.contains(&OWN_LOADER) {
+            assert_eq!(m.get(OWN_LOADER), Some(&ours("own-old")[..]), "{places:?}");
+        } else {
+            assert_eq!(m.get(OWN_LOADER), None);
+        }
+        assert_eq!((m.get(PENDING), m.get(UNDO)), (None, None), "{places:?}");
+    }
 }

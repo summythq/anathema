@@ -676,7 +676,8 @@ impl CacheSet {
     pub fn open(sets: &[Vec<(String, crate::inputs::Loc)>]) -> Result<CacheSet> {
         let mut caches = Vec::new();
         for set in sets {
-            if set.iter().any(|(n, p)| n == "dyld_shared_cache_x86_64" && p.path.is_file()) {
+            // part of a larger file is there by its record: with `--store target` that file is a partition, not a regular file
+            if set.iter().any(|(n, p)| n == "dyld_shared_cache_x86_64" && (p.is_part() || p.path.is_file())) {
                 caches.push(DyldCache::open(set)?);
             }
         }
@@ -1226,6 +1227,18 @@ mod tests {
         assert_eq!(trie_lookup(&t, b"_b").unwrap(), Some((8, 1, String::new())));
         assert_eq!(trie_lookup(&t, b"_c").unwrap(), None);
         assert_eq!(trie_lookup(&t, b"_").unwrap(), None);
+    }
+
+    /// `--store target` leaves the cache on the target's partition, and a device is not a regular file. /dev/null stands
+    /// in for one: it holds no cache, but it must be opened and judged, not passed over.
+    #[test]
+    #[cfg(unix)]
+    fn a_cache_on_a_device_is_looked_at() {
+        let at = |path: &str, len| vec![("dyld_shared_cache_x86_64".to_string(), crate::inputs::Loc { path: path.into(), off: 0, len })];
+        let said = |set| CacheSet::open(&[set]).err().unwrap().to_string();
+        let none = "no x86_64 dyld shared cache to check imports against";
+        assert_ne!(said(at("/dev/null", Some(64))), none);
+        assert_eq!(said(at("/nonexistent/cache", None)), none);
     }
 
     /// Against the Rosetta cryptex of this Mac, when it is there: `cargo test -- --ignored real_cache`

@@ -205,6 +205,9 @@ X
 say "== fix273wn: wallpaper = Golden Gate still (DefaultAerial.jpg) through the image extension (no GPU for aerials)"
 S="$UH/Library/Application Support/com.apple.wallpaper/Store"
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist"
+# macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which stays white
+S="$MP/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store"
+/bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist" && /usr/sbin/chown -R root:wheel "${S%/Store}"
 
 say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
 /usr/sbin/chown -R 501:20 $UH

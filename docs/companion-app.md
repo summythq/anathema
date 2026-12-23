@@ -42,6 +42,7 @@ The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EF
 - Before the swap nothing has changed, so a failure there leaves the system exactly as it was.
 - The helper keeps each replaced file as `<name>.prev` (or a `<name>.prev-absent` marker for a new file) and lists the replaced files in `anathema/update-pending`.
 - If macOS never comes up, the loader counts the boots (`crates/anathema-xboot/src/update.rs`): after three unconfirmed ones it renames the `.prev` files back, restarts, and the helper reports "did not start, so Anathema went back". Every step survives power loss, and when anything is in doubt the boot goes on unchanged. It logs to `anathema/update.log`.
+- After a good update the `.prev` files stay, and the helper keeps the list of them as `anathema/update-undo`. The loader checks the list of system programs in the kext collection (`crates/anathema-xboot/src/trustlist.rs`) before every start. If it is damaged, missing or empty, the loader goes back to that earlier set at once, when that one has a whole list, or, on a fresh installation, to the spare `xkc.bin.prev` the installer wrote. With neither it says what is wrong and does not start the kernel: macOS would take the password and then hang at the login window.
 - Limit: a new loader that cannot run at all cannot count. Recovery then is the install stick.
 
 ### Reboot flow

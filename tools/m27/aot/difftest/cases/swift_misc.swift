@@ -1,0 +1,31 @@
+// difftest:
+// Swift: enums of several layouts, generics, existentials, errors, collections, key paths, Codable, closures, Mirror.
+import Foundation
+enum E { case a, b(Int), c(String, Double), d([Int]), e(x: UInt8, y: Bool); indirect case f(E, E) }
+enum Small: UInt8, CaseIterable, Codable { case one = 1, two = 2, three = 3 }
+enum Opt { case some(UInt32?), none(Bool), third }
+struct Big { var a = 1, b = 2.5, c = "three", d: [Int] = [4], e: Int? = nil, f: UInt8 = 6, g: Float = 7.5, h = 8 }
+protocol Shape { var area: Double { get }; func scaled(_ k: Double) -> Self; static var name: String { get } }
+struct Sq: Shape { var s: Double; var area: Double { s * s }; func scaled(_ k: Double) -> Sq { Sq(s: s * k) }; static let name = "sq" }
+struct Rc: Shape { var w, h, t, l, z: Double; var area: Double { w * h + t + l + z }; func scaled(_ k: Double) -> Rc { Rc(w: w * k, h: h, t: t, l: l, z: z) }; static let name = "rc" }
+class Animal: CustomStringConvertible { var n: Int; init(_ n: Int) { self.n = n }; func big(_ b: Big, _ i: Int) -> Big { var x = b; x.a += i; return x }; var description: String { "animal \(n)" }; deinit { print("deinit", n) } }
+final class Dog: Animal { override func big(_ b: Big, _ i: Int) -> Big { var x = super.big(b, i * 2); x.c += "!"; return x }; override var description: String { "dog " + super.description } }
+struct Err: Error { let code: Int; let why: String }
+struct Rec: Codable, Hashable { var id: Int; var tags: [String]; var o: Double?; var s: [Int: Bool]; var k: UInt16 }
+@inline(never) func show(_ e: E) -> String { switch e { case .a: return "a"; case .b(let i): return "b\(i)"; case let .c(s, d): return "c\(s)\(d)"; case .d(let v): return "d\(v)"; case let .e(x, y): return "e\(x)\(y)"; case let .f(l, r): return "(" + show(l) + show(r) + ")" } }
+@inline(never) func thr(_ i: Int) throws -> (Int, Double, String) { if i > 2 { throw Err(code: i, why: "big") }; return (i, 2.5, "ok") }
+@inline(never) func typed(_ i: Int) throws(Err) -> Int { if i == 0 { throw Err(code: 9, why: "t") }; return i }
+@inline(never) func gen<T: Shape>(_ t: T) -> (T, Double) { (t.scaled(2), t.scaled(3).area) }
+@inline(never) func many(_ a: Int, _ b: Int8, _ c: Bool, _ d: Float, _ e: Double, _ f: String, _ g: UInt16, _ h: Int32, _ i: Int8, _ j: Bool, _ k: String, _ l: Double) -> String { "\(a) \(b) \(c) \(d) \(e) \(f) \(g) \(h) \(i) \(j) \(k) \(l)" }
+@inline(never) func pack<each T>(_ v: repeat each T) -> [String] { var o: [String] = []; func a<X>(_ x: X) { o.append("\(x)") }; repeat a(each v); return o }
+extension Array where Element: Comparable { func top(_ n: Int) -> ArraySlice<Element> { sorted(by: >).prefix(n) } }
+setvbuf(stdout, nil, _IOLBF, 0)
+for e in [E.a, .b(-7), .c("x", 1.5), .d([1, 2]), .e(x: 9, y: true), .f(.b(1), .f(.a, .c("y", 0)))] { print(show(e), e) }
+print(Small.allCases, Small(rawValue: 2)!, Small(rawValue: 9) as Any, MemoryLayout<E>.size, MemoryLayout<Opt>.size, Opt.some(nil), Opt.some(5), Opt.none(false), Opt.third)
+for i in [1, 5] { do { print(try thr(i)) } catch let e as Err { print("caught", e.code, e.why) } }; do { print(try typed(0)) } catch { print(error.code) }; print((try? thr(9)) as Any)
+let shapes: [any Shape] = [Sq(s: 3), Rc(w: 1, h: 2, t: 3, l: 4, z: 5)]; for s in shapes { print(s.area, s.scaled(2).area, type(of: s).name, s) }; print(gen(Sq(s: 2)), gen(Rc(w: 1, h: 2, t: 3, l: 4, z: 5)))
+do { let a: Animal = Dog(3); print(a, a.big(Big(), 5)); weak var w = a; print(w != nil) }
+print(many(1, -2, true, 3.5, 4.5, "five", 60000, -7, -8, false, "a string longer than fifteen bytes", 1e10)); print(pack(1, "two", 3.5, [4]))
+var d = [String: [Int]](); for (i, w) in "the quick brown fox jumps over the lazy dog the end".split(separator: " ").enumerated() { d[String(w), default: []].append(i) }; print(d.sorted { $0.key < $1.key }.map { "\($0.key)\($0.value)" }.joined(separator: ",")); print([3, 9, 1, 7].top(2), Set([1, 2, 3]).intersection([2, 3, 4]).sorted(), zip(1..., "abc").map { "\($0)\($1)" }, (1...10).lazy.filter { $0 % 3 == 0 }.map { $0 * $0 }.reduce(0, +))
+let kp = \Big.c, kw = \Big.d[0]; var b = Big(); b[keyPath: kw] = 44; b[keyPath: \.g] *= 2; print(b[keyPath: kp], b.d, b.g, b); let en = JSONEncoder(); en.outputFormatting = .sortedKeys; let r = Rec(id: 1, tags: ["a", "é"], o: nil, s: [5: true], k: 65535); let js = try en.encode([r]); print(String(data: js, encoding: .utf8)!); print(try JSONDecoder().decode([Rec].self, from: js) == [r]); do { _ = try JSONDecoder().decode(Rec.self, from: Data("{}".utf8)) } catch let DecodingError.keyNotFound(k, _) { print("missing", k.stringValue) } catch { print("other") }
+print(Mirror(reflecting: Rc(w: 1, h: 2, t: 3, l: 4, z: 5)).children.map { "\($0.label!)=\($0.value)" }, String(describing: E.self)); var cnt = 0; let inc = { (k: Int) -> Int in cnt += k; return cnt }; print(inc(2), inc(5), [1, 2, 3].map(inc)); print(String(format: "%05d %.3f %@ %x", 42, 3.14159, "s" as NSString, 255), Int("123")!, Double("1e-3")!, Int("zz", radix: 36)!, String(255, radix: 2), 7.quotientAndRemainder(dividingBy: -2), Int8(truncatingIfNeeded: 200), UInt8(clamping: -5), Int.max.addingReportingOverflow(1), 5.0.squareRoot().rounded(.up), (2.5).rounded(.toNearestOrEven), Double.nan < 1); print("héllo👨‍👩‍👧".count, "abc" < "abd", "a,b,,c".split(separator: ",", omittingEmptySubsequences: false), "Hello".unicodeScalars.map(\.value), "x".padding(toLength: 5, withPad: "-", startingAt: 0)); let any: [Any] = [1, "s", 2.5, Small.one, [1: 2], Optional<Int>.none as Any]; for a in any { switch a { case let i as Int: print("int", i); case let s as String: print("str", s); case is Double: print("double"); case let c as any CustomStringConvertible: print("csc", c); default: print("?", a) } }; print(ObjectIdentifier(Dog.self) == ObjectIdentifier(Animal.self), (any Shape).self, [String: (Int, E)].self); var u = Array(repeating: SIMD4<Float>(1, 2, 3, 4), count: 2); u[1] *= 2; print(u.reduce(.zero, +), u[1].sum(), SIMD8<Int16>(repeating: 7) &+ 1); let decm = Decimal(string: "1.1")! * 3; print(decm, Date(timeIntervalSince1970: 0), URL(string: "https://a.b/c?d=e")!.query!, "a1b22".replacingOccurrences(of: "[0-9]+", with: "#", options: .regularExpression), "k=v".firstMatch(of: #/(\w)=(\w)/#)!.2)

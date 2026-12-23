@@ -187,15 +187,19 @@ pub fn run(a: &Args) -> Result<()> {
             Some("tree") => m27::Store::Tree,
             Some("blobs") => m27::Store::Blobs,
             Some("packs") => m27::Store::Packs,
+            // what the volume keeps as it is goes onto the target while it is extracted, the rest into packs
+            Some("target") => m27::Store::Packs,
             // a few large files: a virus scanner looks at every new file, and 300,000 blobs cost 12-20x there
             None if cfg!(windows) => m27::Store::Packs,
             None => m27::Store::Tree,
-            Some(o) => return fail("args", format!("--store is tree, blobs or packs, not {o}"), ""),
+            Some(o) => return fail("args", format!("--store is tree, blobs, packs or target, not {o}"), ""),
         },
         image_from_entries: match a.opt("image-from") {
             Some("entries") => true,
             Some("tree") => false,
-            None => cfg!(windows),
+            // a volume written onto its partition needs no host tree either: the same volume (26C62, checked byte for
+            // byte), 11 GB less scratch space and a root step of 27 s instead of 38-102 s
+            None => cfg!(windows) || a.opt("target").is_some(),
             Some(o) => return fail("args", format!("--image-from is entries or tree, not {o}"), ""),
         },
         clang: None,
@@ -222,6 +226,32 @@ pub fn run(a: &Args) -> Result<()> {
             return fail("args", "--aot-glue clang needs a compiler", "pass --clang PATH, or leave --aot-glue out");
         }
     }
+    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
+    let target = a.path("target");
+    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
+    // space, never written)
+    let reserve: u64 = match a.opt("target-reserve") {
+        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
+        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
+        None => 0,
+    };
+    let size_arg = a.opt("size").map(str::to_string);
+    // --store target: file contents go to their place in the volume while they are extracted (media's apfs_place)
+    let placing = if a.opt("store") == Some("target") {
+        let Some(t) = &target else { return fail("args", "--store target goes with --target", "") };
+        if !ctx.image_from_entries || a.flag("no-compress") {
+            return fail("args", "--store target writes the volume from the entry lists, compressed", "leave out --image-from tree and --no-compress");
+        }
+        let t = t.canonicalize().with_context(|| format!("opening {}", t.display()))?;
+        let size = match &size_arg {
+            Some(s) => s.parse::<u64>().context("--size is a number of bytes")?,
+            None => target_size(&t)?,
+        };
+        Some((t, size))
+    } else {
+        None
+    };
+    let target = placing.as_ref().map(|p| p.0.clone()).or(target);
     let aot_mode = a.opt("aot").unwrap_or("all").to_string();
     if let Some(f) = aot_mode.strip_prefix("list:") {
         if !Path::new(f).is_file() {
@@ -308,7 +338,14 @@ pub fn run(a: &Args) -> Result<()> {
     std::fs::create_dir_all(ctx.out.join(".done"))?;
     ev::log_to(&ctx.out.join("build.log"));
     ev::media_progress();
-    if let Some(free) = fetch::free_space(&ctx.out) {
+    if let Some((t, size)) = &placing {
+        // said now, before anything is unpacked, not after half an hour. A build that was started before has used some of
+        // the room already and is not judged.
+        let begun = ctx.out.join("inputs").exists();
+        if let Some(text) = placed_room(size.saturating_sub(reserve), fetch::free_space(&ctx.out).filter(|_| !begun)) {
+            return fail("space", format!("{text} ({}, {})", t.display(), ctx.out.display()), "nothing was written; choose a larger partition or build folder");
+        }
+    } else if let Some(free) = fetch::free_space(&ctx.out) {
         if free < 40 << 30 && !ctx.out.join(".done/apfs").exists() {
             ev::warn(format!("only {} GB free in {}: a full build needs about 90 GB", free >> 30, ctx.out.display()));
         }
@@ -339,6 +376,19 @@ pub fn run(a: &Args) -> Result<()> {
         m27::Store::Blobs => format!("{source_id} {parts} blobs"),
         m27::Store::Packs => format!("{source_id} {parts} packs"),
     };
+    let extract_params = match &placing {
+        Some((t, size)) => format!("{extract_params} onto {} {size} reserving {reserve}", t.display()),
+        None => extract_params,
+    };
+    let placed_file = inputs.join("placed.json");
+    if placing.is_some() && ctx.out.join(".done/extract").exists() {
+        // the stamp is in OUT, the contents are on the target: something else may have been written there since
+        let intact = anathema_media::apfs_place::Placed::load(&placed_file).and_then(|p| p.intact(32)).unwrap_or(false);
+        if !intact {
+            ev::log("the target no longer holds the files extracted onto it: extracting them again");
+            std::fs::remove_file(ctx.out.join(".done/extract"))?;
+        }
+    }
     // the store is only read by this step: once it has gone through (every needed block read and checked) the
     // 10 GB of blocks go, unless --keep-store; a failed extraction keeps them for the next try
     let store_dir = (a.opt("source").is_none() && source == ctx.cache.join(fetch::STORE_NAME).display().to_string()).then(|| ctx.cache.join(fetch::STORE_NAME));
@@ -375,7 +425,16 @@ pub fn run(a: &Args) -> Result<()> {
             full_images: false,
             cryptexes_first: early_ok,
             on_file: None,
+            place: match &placing {
+                Some((t, size)) => {
+                    let start = apfs_tree_write::place_start(*size)?;
+                    let place = anathema_media::apfs_place::Place::new(t, start, size.saturating_sub(reserve + PLACE_ROOM), Box::new(root::stays_as_is))?;
+                    Some(std::sync::Arc::new(place))
+                }
+                None => None,
+            },
         };
+        let place = opts.place.clone();
         let mut opts = opts;
         let early = if early_ok {
             let (e, hook) = root::Early::start(&ctx, &aot_mode, &aot_dir, &inputs, (ctx.jobs / 2).max(1))?;
@@ -384,7 +443,10 @@ pub fn run(a: &Args) -> Result<()> {
         } else {
             None
         };
-        let r = m27::extract(&source, &inputs, &opts);
+        let r = m27::extract(&source, &inputs, &opts).and_then(|()| match &place {
+            Some(p) => p.finish(&placed_file),
+            None => Ok(()),
+        });
         // the hook holds the translators' queue open: it goes first
         drop(opts);
         if let Some(e) = early {
@@ -421,8 +483,9 @@ pub fn run(a: &Args) -> Result<()> {
     if carry && !from_entries {
         return fail("args", "--carry-meta needs --image-from entries", "");
     }
-    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub
-    const ROOT_REV: u32 = 6;
+    // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub; 7: a
+    // light screen saver, the still picture for every account
+    const ROOT_REV: u32 = 7;
     let installer_stamp = if installed {
         "installed".to_string()
     } else {
@@ -430,7 +493,7 @@ pub fn run(a: &Args) -> Result<()> {
     };
     let companion_build = crate::rt::commit(&ctx.assets.join("rt"));
     let companion_stamp = format!("{} {companion_build}", fingerprint(&companion));
-    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
+    let root_params = format!("r{ROOT_REV} {account_stamp} {} {deterministic} {installer_stamp} {companion_stamp}{}{}", if from_entries { "entries dcache" } else { "tree" }, if carry { " carry" } else { "" }, if ctx.test_vm { " test-vm" } else { "" });
     // the Metal layer goes into every system whose assets have it (the installers' do); without it apps get no Metal
     let metal = payload::has_metal_layer(&ctx.assets);
     if !metal {
@@ -453,7 +516,7 @@ pub fn run(a: &Args) -> Result<()> {
         let _ = std::fs::remove_file(&manifest);
         if from_entries {
             // the root is put together in memory when the volume is written; only the payload goes to disk
-            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build)?;
+            payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, true, ctx.gpu)?;
             if ctx.test_vm {
                 payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
             }
@@ -467,7 +530,7 @@ pub fn run(a: &Args) -> Result<()> {
         }
         let base = ctx.out.join("base.jsonl");
         root::assemble(&inputs, &aot_dir, &tree, &base)?;
-        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build)?;
+        payload::make(&inputs, &aot_dir, &pay, &account, app, &companion, &companion_build, false, ctx.gpu)?;
         if ctx.test_vm {
             payload::test_vm(&pay, &ctx.assets.join("nocry-adbd"))?;
         }
@@ -490,21 +553,11 @@ pub fn run(a: &Args) -> Result<()> {
 
     let apfs = ctx.out.join("apfs.img");
     let uuid_file = ctx.out.join("volume-uuid");
-    let size_arg = a.opt("size").map(str::to_string);
     // files decmpfs-compressed (LZVN) as macOS 27.3 compresses them (anathema_media::compress), only the kinds
     // compress::compressible allows (text the system never maps); --no-compress writes them all plain
     let compress = !a.flag("no-compress");
     // "auto5": sized from the writer's block estimate + HEADROOM (3.25 GiB since auto5); no clock or random values
-    // --target: the volume is written onto that partition (or a file standing in for one) instead of apfs.img
-    let target = a.path("target");
-    // --target-reserve BYTES: the end of the target the build's scratch space occupies (inside the container's free
-    // space, never written)
-    let reserve: u64 = match a.opt("target-reserve") {
-        Some(r) if target.is_some() => r.parse().context("--target-reserve is a number of bytes")?,
-        Some(_) => return fail("args", "--target-reserve goes with --target", ""),
-        None => 0,
-    };
-    let apfs_params = format!("trust-cache1 {}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
+    let apfs_params = format!("trust-cache1 {}{}{}", size_arg.as_deref().unwrap_or("auto5"), match (compress, target.is_some()) { (true, true) => " compress-lzvn8 allowlist2 fused", (true, false) => " compress-lzvn8 allowlist2", _ => "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -522,7 +575,10 @@ pub fn run(a: &Args) -> Result<()> {
         trust_cache(&ctx, &inputs, &aot_dir, &t, &volume_opts(&account_stamp, deterministic, 0).vol_uuid)
             .context("the trust cache (the list of the system's programs) could not be made")?;
         let spill = ctx.out.join("compress.spill");
-        if compress {
+        // onto a partition the container's size is known up front, so the files are compressed while the volume is
+        // written (no spill file); an image is sized from the compressed files, so it is compressed first
+        let fused = compress && target.is_some();
+        if compress && !fused {
             let t0 = std::time::Instant::now();
             let st = anathema_media::compress::compress(&mut t, &spill, ctx.jobs)?;
             ev::log(format!(
@@ -547,7 +603,27 @@ pub fn run(a: &Args) -> Result<()> {
             // straight onto the partition: no image in the scratch space, no copy and read-back of it afterwards
             Some(dev) => {
                 let _ = std::fs::remove_file(&apfs);
-                let (r, ip) = apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?;
+                let t0 = std::time::Instant::now();
+                let (r, ip) = if fused {
+                    let (r, ip, st) = match &placing {
+                        Some(_) => apfs_tree_write::write_in_place_placed(&t, dev, &opts, reserve, ctx.jobs, &anathema_media::apfs_place::Placed::load(&placed_file)?)?,
+                        None => apfs_tree_write::write_in_place_compressing(&t, dev, &opts, reserve, ctx.jobs)?,
+                    };
+                    if placing.is_some() {
+                        ev::log(format!("{:.2} GB of the volume's files stayed where they were extracted; {:.2} GB extracted there is not part of it (free space)", ip.placed_bytes as f64 / 1e9, ip.placed_free as f64 / 1e9));
+                    }
+                    ev::log(format!(
+                        "compressed {} files while writing (LZVN, type 8; {} left as they were): {:.2} GB of blocks -> {:.2} GB, {:.0} s with the write",
+                        st.files,
+                        st.kept,
+                        (st.blocks_before * 4096) as f64 / 1e9,
+                        (st.blocks_after * 4096) as f64 / 1e9,
+                        t0.elapsed().as_secs_f64()
+                    ));
+                    (r, ip)
+                } else {
+                    apfs_tree_write::write_in_place(&t, dev, &opts, reserve)?
+                };
                 ev::log(format!(
                     "wrote the volume onto {}: {:.2} GB used ({:.3} GB of it zeros where an image has holes); read back and checked {} pieces, {:.2} GB",
                     dev.display(),
@@ -604,6 +680,26 @@ pub fn run(a: &Args) -> Result<()> {
     })?;
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
     Ok(())
+}
+
+/// What extraction leaves free on the target for what comes after it: the translated programs (3.3 GB), the
+/// compressed files (0.6 GB), other new files and the volume's metadata. Files that do not fit go to the scratch space.
+const PLACE_ROOM: u64 = 4608 << 20;
+
+/// The room of the target `--store target` needs: the finished 26C62 volume is 24.7 GiB, and 3.7 GiB of what
+/// is unpacked there (files that end up compressed or replaced) become free space in front of its end.
+const PLACED_VOLUME: u64 = 29 << 30;
+/// The room the build folder needs when the build starts. Measured with 26C62: 7.0 GiB at its fullest, in the root step;
+/// while unpacking it is 5.0 GiB beside the download (9.1 GiB), which is gone after that.
+const PLACED_SCRATCH: u64 = 15 << 29;
+
+/// What is too small for a `--store target` build, if anything is: the target without its reserved end, or the build folder.
+fn placed_room(target: u64, scratch: Option<u64>) -> Option<String> {
+    let gib = |n: u64| n as f64 / (1u64 << 30) as f64;
+    if target < PLACED_VOLUME {
+        return Some(format!("the target has {:.1} GiB for the macOS volume, and {:.1} are needed", gib(target), gib(PLACED_VOLUME)));
+    }
+    scratch.filter(|&s| s < PLACED_SCRATCH).map(|s| format!("the build folder has {:.1} GiB free, and {:.1} are needed", gib(s), gib(PLACED_SCRATCH)))
 }
 
 /// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
@@ -697,6 +793,14 @@ pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_little_room_is_said_before_the_work() {
+        assert_eq!(placed_room(PLACED_VOLUME, Some(PLACED_SCRATCH)), None);
+        assert_eq!(placed_room(PLACED_VOLUME, None), None, "a build that was begun is not judged");
+        assert!(placed_room(PLACED_VOLUME - 1, None).unwrap().contains("the target has"));
+        assert!(placed_room(PLACED_VOLUME, Some(PLACED_SCRATCH - 1)).unwrap().contains("the build folder has"));
+    }
 
     /// No usable trust list, no kernel collection and no build: the kernel step fails before the KDK is touched, and
     /// its stamp is not written (a rerun tries again)

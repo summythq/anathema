@@ -73,6 +73,23 @@ static void *waitThread(void *arg)
 	return NULL;
 }
 
+// one thread sleeps in a wait (it ends by itself after 2 s); another closes the connection: neither may wait for the other
+static void closeWhileWaiting(void)
+{
+	struct waiter w = {.value = 1};
+	pthread_t t;
+	kern_return_t kr = anvgpu_open(&w.c);
+	if (!kr) kr = anvgpu_sync_create(w.c, 0, &w.h);
+	if (kr) { CHECK(0, "close while one waits: open 0x%x", kr); return; }
+	pthread_create(&t, NULL, waitThread, &w);
+	usleep(50000);
+	uint64_t t0 = mach_absolute_time();
+	kr = IOServiceClose(w.c);
+	double took = ms(mach_absolute_time() - t0);
+	pthread_join(t, NULL);
+	CHECK(!kr && took < 1000 && w.kr && w.kr != kIOReturnTimeout, "close while one waits: took %.1f ms (0x%x), the wait ended after %.1f ms (0x%x)", took, kr, w.ms, w.kr);
+}
+
 // ANVGPU_BLOB_FROM_MEMORY: guest blobs over the caller's own memory (a buffer, an IOSurface's pages)
 static void memoryTests(void)
 {
@@ -454,6 +471,7 @@ int main(int argc, char **argv)
 	       anvgpu_getparam(c, ANVGPU_PARAM_FENCES_DONE), anvgpu_getparam(c, ANVGPU_PARAM_INTERRUPTS));
 	IOServiceClose(c);
 	shareTests();
+	closeWhileWaiting();
 	memoryTests();
 	printf("anvgpu-test: %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
 	return fails != 0;

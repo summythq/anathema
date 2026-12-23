@@ -488,6 +488,15 @@ void Translator::emitBuiltins()
 	Id rem = b.op(spv::OpISub, tV3, {grid, b.op(spv::OpIMul, tV3, {tgpos, tgsize})});
 	Id partial = b.op(spv::OpExtInst, tV3, {b.glsl450(), 38 /* UMin */, tgsize, rem});
 	Id tgThis = b.op(spv::OpSelect, tV3, {b.op(spv::OpCompositeConstruct, b.tVec(tBool, 3), {nonuni, nonuni, nonuni}), partial, tgsize});
+	if (info.usesBarrier || info.usesSimdgroup) {
+		// Invocations past the grid take part in barriers, so they must reach the same ones as the threads that exist: with
+		// their own positions they could leave early ("if (gid >= n) return;"), and a hardware thread that ends without its
+		// barrier leaves the others waiting (Haswell: GPU hang). They run as the last thread of the grid; what they write is
+		// dropped anyway
+		Id one = b.cU32(1), ones = b.cComposite(tV3, {one, one, one});
+		local = b.op(spv::OpExtInst, tV3, {b.glsl450(), 38 /* UMin */, local, b.op(spv::OpISub, tV3, {tgThis, ones})});
+		gpos = b.op(spv::OpExtInst, tV3, {b.glsl450(), 38 /* UMin */, gpos, b.op(spv::OpISub, tV3, {grid, ones})});
+	}
 	tgThreadsThis = b.op(spv::OpIMul, tU32, {b.op(spv::OpIMul, tU32, {b.op(spv::OpCompositeExtract, tU32, {tgThis, 0}),
 		b.op(spv::OpCompositeExtract, tU32, {tgThis, 1})}), b.op(spv::OpCompositeExtract, tU32, {tgThis, 2})});
 	Id tgThreads = b.op(spv::OpIMul, tU32, {b.op(spv::OpIMul, tU32, {b.op(spv::OpCompositeExtract, tU32, {tgsize, 0}),

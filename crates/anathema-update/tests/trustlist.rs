@@ -63,11 +63,17 @@ fn the_installed_list_is_carried_into_the_new_collection() {
 }
 
 #[test]
-fn an_install_without_a_list_takes_the_update_as_it_is() {
-    let new = collection(9, Some(&[]));
+fn an_install_without_a_list_takes_only_a_collection_that_reads_none() {
+    let new = collection(9, None);
     let (r, after, _) = run(&collection(2, None), &new);
     assert_eq!(r, Outcome::Done);
     assert_eq!(after["anathema/xkc.bin"], new);
+    // the loader would not start this one: its place for the list would stay empty
+    let old = collection(2, None);
+    let (r, after, env) = run(&old, &collection(9, Some(&[])));
+    assert_eq!(r, Outcome::Failed);
+    assert!(env.status()["message"].as_str().unwrap().contains("list of system programs"));
+    assert_eq!(after["anathema/xkc.bin"], old, "nothing changed");
 }
 
 #[test]

@@ -28,6 +28,7 @@ esac; }
 
 # ---- preflight
 require_target_kdk
+LIST_ARGS=$(stick_list_args)
 [ -f "$WORK/target_uuid" ] || die "missing $WORK/target_uuid (the target volume's boot UUID, written by an earlier pipeline step)"
 BOOT_UUID=$(head -n1 "$WORK/target_uuid" | tr -d '[:space:]')
 [ -n "$BOOT_UUID" ] || die "$WORK/target_uuid is empty"
@@ -201,15 +202,15 @@ NET_ROOTS="$NET_ROOTS com.apple.iokit.IOACPIFamily net.summyt.anathema.acpi"
 # AnathemaAMFI (kext/AnathemaAMFI): takes over the kernel's AMFI interface (the entitlement answers), dyld's launch
 # policy and the trust cache query (call 0x5f), as in 70-stick-portable.sh. The loader refuses a kext collection without
 # it (boot_data.rs amfi_pairing). The trust cache from step 81 ($WORK/trustcache.bin) is compiled in when it is for this
-# volume; without one nothing is marked platform.
+# volume; without one nothing is marked platform (M27_TRUST_CACHE=0 only: see stick_list_args in config.sh).
 [ "${M27_AMFI_POLICY:-1}" = 1 ] || die "M27_AMFI_POLICY=0: without AnathemaAMFI nothing answers the kernel's entitlement queries, and the loader refuses such a kext collection"
 TC=
-if [ "${M27_TRUST_CACHE:-1}" = 1 ] && [ -f "$WORK/trustcache.bin" ]; then
+if [ "$M27_TRUST_CACHE" = 1 ]; then
   TC=$WORK/trustcache.bin
   "$(media_bin)" trust-cache-info "$TC" --uuid "$BOOT_UUID" >&2 || die "$TC does not belong to volume $BOOT_UUID (run step 81 again, or M27_TRUST_CACHE=0)"
   log "AnathemaAMFI with the trust cache of volume $BOOT_UUID"
 else
-  log "AnathemaAMFI without a trust cache (no $WORK/trustcache.bin or M27_TRUST_CACHE=0): call 0x5f answers 0 for every cdhash"
+  log "AnathemaAMFI without a trust cache (M27_TRUST_CACHE=0): call 0x5f answers 0 for every cdhash"
 fi
 rm -rf "$S/amfi_src"
 cp -R "$M27T/kext/AnathemaAMFI" "$S/amfi_src"
@@ -261,7 +262,7 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
 CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}${LAPTOP_ARGS}" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1${FB_ARGS}${CRASH_ARGS}${LAPTOP_ARGS}${LIST_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy

@@ -449,19 +449,23 @@ pub trait System: Sync {
 /// The content of `len` bytes (None: the rest) of a host file from `off`, when it starts like a Mach-O.
 fn read_macho(p: &Path, off: u64, len: Option<u64>) -> Result<Option<Vec<u8>>> {
     use std::io::{Read, Seek, SeekFrom};
-    let read = || -> std::io::Result<Option<Vec<u8>>> {
+    let read = || {
         let mut f = std::fs::File::open(p)?;
         f.seek(SeekFrom::Start(off))?;
-        let mut f = f.take(len.unwrap_or(u64::MAX));
-        let mut d = vec![];
-        (&mut f).take(4).read_to_end(&mut d)?;
-        if !is_macho_magic(&d) {
-            return Ok(None);
-        }
-        f.read_to_end(&mut d)?;
-        Ok(Some(d))
+        macho_in(f.take(len.unwrap_or(u64::MAX)))
     };
     read().with_context(|| format!("{}", p.display()))
+}
+
+fn macho_in(mut f: impl std::io::Read) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut d = vec![];
+    (&mut f).take(4).read_to_end(&mut d)?;
+    if !is_macho_magic(&d) {
+        return Ok(None);
+    }
+    f.read_to_end(&mut d)?;
+    Ok(Some(d))
 }
 
 impl System for Path {
@@ -517,6 +521,7 @@ impl System for ImageTree<'_> {
                 Data::Path(p) => read_macho(p, 0, Some(ino.size))?,
                 Data::Slice(p, off) => read_macho(p, *off, Some(ino.size))?,
                 Data::Bytes(b) => b.get(..4).is_some_and(is_macho_magic).then(|| b.clone()),
+                Data::Patched(p) => macho_in(p.reader()?).with_context(|| p.base.display().to_string())?,
             };
             if let Some(d) = d {
                 each(rel, d)?;

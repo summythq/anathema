@@ -3,7 +3,7 @@
 # install guest wrote, by the rules of step 81 (read through qemu-nbd, read only), put into the AnathemaAMFI that is
 # already linked into the stick's kernel collection. It RELAXES A SECURITY CHECK: the listed programs pass `anchor apple`
 # and are platform programs to the kernel (tools/m27/kext/README.md). If it cannot be made the stick keeps an empty
-# list: nothing is marked.
+# list, and the loader refuses to start it.
 #   inputs : $DEBDIR/$NAME.target.qcow2 (on this machine: DEB=local), $WORK/target_uuid, $WORK/payload/aot, SRC_ROOT
 #   outputs: $WORK/trustcache.bin, $WORK/trustcache.tsv, $WORK/stick/{xkc.bin,stick.img} changed in place
 set -euo pipefail
@@ -12,7 +12,7 @@ S=$WORK/stick; TC=$WORK/trustcache.bin; SRC_ROOT=${SRC_ROOT:-$WORK/root27}; IMG=
 rm -f "$TC" "$WORK/trustcache.tsv"
 if [ "$M27_TRUST_CACHE" != 1 ]; then log "no trust cache (M27_TRUST_CACHE=0): no program is marked as part of the system"; exit 0; fi
 if [ "${M27_AMFI_POLICY:-1}" != 1 ]; then log "no trust cache: the stick has no AnathemaAMFI (M27_AMFI_POLICY=0)"; exit 0; fi
-if [ "$DEB" != local ]; then log "no trust cache: the installed disk is on $DEB, not on this machine: no program is marked as part of the system"; exit 0; fi
+if [ "$DEB" != local ]; then die "the installed disk is on $DEB, not on this machine: no list of its system programs, and the loader refuses the stick without one (M27_TRUST_CACHE=0 builds without a list on purpose)"; fi
 for t in qemu-nbd mcopy cmp; do command -v $t >/dev/null || die "missing tool: $t"; done
 [ -f "$IMG" ] || die "no $IMG (run 80-install.sh)"
 [ -s "$WORK/target_uuid" ] || die "no $WORK/target_uuid (run 70-stick-portable.sh --set-uuid)"
