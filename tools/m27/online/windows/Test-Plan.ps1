@@ -46,9 +46,11 @@ try {
 } finally { $stream.Dispose() }
 
 $disk = @{PartitionStyle='GPT'; BusType='NVMe'; IsOffline=$false; IsReadOnly=$false
-          LogicalSectorSize=512; UniqueId='test'; Number=2; Guid=[guid]::NewGuid(); SerialNumber='Serial1'}
+          LogicalSectorSize=512; UniqueId='test'; Number=2; Guid=[guid]::NewGuid(); SerialNumber='Serial1'; Size=128GB}
 $other = @{Number=3; Guid=[guid]::NewGuid(); SerialNumber='Serial2'}
 Assert-UniqueDisk $disk @($disk,$other)
+$offline = @{Number=4; Guid=$null; SerialNumber='Serial3'; OfflineReason=4; Size=$disk.Size}
+Expect-Refusal { Assert-UniqueDisk $disk @($disk,$offline) } 'ID collision'
 $other.Guid = $disk.Guid
 Expect-Refusal { Assert-UniqueDisk $disk @($disk,$other) } 'Disconnect the clone'
 $other.Guid = [guid]::NewGuid()

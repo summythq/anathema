@@ -86,6 +86,19 @@ try {
         Write-Host 'Late NTFS file refused under lock.'
         if ([IO.File]::ReadAllText($sentinel) -ne 'intact') { throw 'Late file lost' }
         [IO.File]::Delete($sentinel)
+        $bin = [IO.Directory]::CreateDirectory([IO.Path]::Combine($vol.Path,'$RECYCLE.BIN'))
+        $recycled = [IO.Path]::Combine($bin.FullName,'keep.txt')
+        [IO.File]::WriteAllText($recycled,'intact')
+        try {
+            [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
+                $part.Offset, $part.Size, $src, $id, $hash, $verify, $publish)
+            throw 'Unexpected success with a nonempty Recycle Bin'
+        } catch {
+            if ($_.Exception.Message -notlike '*Recycle bin is not empty*') { throw }
+        }
+        if ([IO.File]::ReadAllText($recycled) -ne 'intact') { throw 'Recycled file lost' }
+        [IO.File]::Delete($recycled)
+        Write-Host 'Nonempty Recycle Bin refused under lock.'
         try {
             [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
                 $part.Offset, $part.Size, $src, $id, ('0' * 64), $verify, $publish)
@@ -157,7 +170,10 @@ try {
     $temp = [IO.Path]::Combine($efi,'ana-reinstall')
     Copy-AnathemaBootFiles $newFiles $temp $newReceipt.boot
     $src = [IO.File]::OpenRead("$next\apfs.img")
-    $publishBoot = [Action]{ Publish-AnathemaBootFiles $temp $plan }
+    $publishBoot = [Action]{
+        Assert-AnathemaBootCopy $temp $newReceipt.boot
+        Publish-AnathemaBootFiles $temp $plan
+    }
     $verifyBoot = [Action]{
         Assert-AnathemaBootCopy $temp $newReceipt.boot
         Assert-AnathemaBootProof $plan
@@ -188,7 +204,7 @@ try {
     } finally { $src.Dispose() }
     $newId = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
     if ($newId -cne [IO.File]::ReadAllText("$next\apfs.img.identity")) { throw 'Reinstall UUID mismatch' }
-    Assert-AnathemaBootCopy $temp $newReceipt.boot
+    Assert-AnathemaBootCopy $efi $newReceipt.boot
     $archived = [IO.Directory]::GetDirectories($efi, 'anathema-previous-*')
     if ($archived.Length -ne 1 -or (Get-AnathemaBootProof $archived[0] $found $null) -cne $plan.BootProof -or
         $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi'))) {
