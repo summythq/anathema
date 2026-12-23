@@ -8,6 +8,7 @@ use crate::disks::{self, Disk};
 use crate::download::{self, Source};
 use crate::event::{Event, Failure, Sink};
 use crate::macos;
+use crate::texts;
 use crate::safety::{self, Picked, Policy, Refusal};
 use crate::write::{self, Dest, Device};
 use crate::NEXT_STEPS;
@@ -203,7 +204,7 @@ mod fake {
 /// Emits one `disk` event per drive with `ok` (may be written) and, when not, `reason` (a refusal code) and `why`.
 /// `confirm` is what the person has to type to agree to the erase.
 pub fn list_disks(env: &Env, policy: &Policy, out: &mut dyn Sink) -> Result<(), Failure> {
-    let all = (env.list)().map_err(|e| Failure::new("disks", format!("Could not list the drives: {e}"), "Run it again, or as administrator."))?;
+    let all = (env.list)().map_err(|e| texts::no_listing().details(e))?;
     for d in &all {
         let mut v = d.json();
         v["confirm"] = safety::confirm_text(&all, d).into();
@@ -229,13 +230,24 @@ pub fn refuse(r: Refusal) -> Failure {
 pub fn fetch(version: Option<&str>, base: Option<&str>, cache: &Path, out: &mut dyn Sink) -> Result<download::Fetched, Failure> {
     let version = match version {
         Some(v) => v.to_string(),
-        None => download::latest_version().map_err(|e| Failure::new("release", e, "Check your internet connection."))?,
+        None => {
+            let c = download::latest_version().map_err(|e| texts::download("release").details(e))?;
+            if let Some(own) = &c.instead_of {
+                out.emit(Event::Warn(format!("Installer {own}, which belongs to this app, isn't published. Using {} instead.", c.version)));
+            }
+            c.version
+        }
     };
     let mut src = Source::release(&version);
     if let Some(b) = base {
         src.base = if b.ends_with('/') || !b.starts_with("http") { b.to_string() } else { format!("{b}/") };
     }
-    let f = download::fetch(&src, cache, out).map_err(|e| Failure::new("fetch", e, "Check your internet connection and try again."))?;
+    let needs = download::needs(&src).map_err(|e| texts::download("fetch").details(e))?;
+    if !needs.allows(download::OWN_VERSION) {
+        return Err(texts::app_too_old());
+    }
+    let mut f = download::fetch(&src, cache, out).map_err(|e| texts::download("fetch").details(e))?;
+    f.needs = needs;
     out.emit(Event::Fetched { path: f.path.display().to_string(), sha256: f.sha256.clone(), version: f.version.clone() });
     Ok(f)
 }
@@ -278,7 +290,7 @@ fn hold_picked(env: &Env, req: &WriteRequest) -> Result<Box<dyn Held>, String> {
 
 fn gate_and_write(env: &Env, req: &WriteRequest, held: Result<Box<dyn Held>, String>, image: write::Scan, mut copy: Option<macos::PackCopy>, out: &mut dyn Sink) -> Result<(), Failure> {
     out.emit(Event::Step { id: "disks", title: "Checking the drive".into() });
-    let fresh = (env.list)().map_err(|e| Failure::new("disks", format!("Could not list the drives: {e}"), "Run it again as administrator."))?;
+    let fresh = (env.list)().map_err(|e| texts::no_listing().details(e))?;
     // now the length of what goes on the drive is known, not only that of the file
     let len = copy.as_ref().map_or(image.raw_len, |c| c.drive_len(image.raw_len));
     let policy = Policy { image_len: req.policy.image_len.max(len), ..req.policy };
@@ -301,8 +313,8 @@ fn gate_and_write(env: &Env, req: &WriteRequest, held: Result<Box<dyn Held>, Str
         }
     };
     still(out)?;
-    out.emit(Event::Step { id: "unmount", title: "Freeing the drive".into() });
-    let busy = |e: String| Failure::new("unmount", format!("Could not free the drive: {e}"), "Close any window showing it, then try again.");
+    out.emit(Event::Step { id: "unmount", title: "Getting the drive ready".into() });
+    let busy = |e: String| texts::in_use().details(e);
     (env.release)(d).map_err(busy)?;
     let dest = (env.dest)(d);
     let mut open = match &copy {
@@ -325,10 +337,23 @@ fn gate_and_write(env: &Env, req: &WriteRequest, held: Result<Box<dyn Held>, Str
     };
     // asked again now that the writer's handle is open: the held drive was there all along, so that is what was opened
     still(out)?;
-    open.clear().map_err(|e| busy(e.to_string()))?;
+    let geometry = open.geometry().ok();
+    open.clear().map_err(|e| if write::not_ready(&e) { write::drive_failure(out, "freeing the drive", "clearing the drive", 0, false, e) } else { busy(e.to_string()) })?;
+    // Removing the table can make removable media drop out for a moment, and "not ready" can also mean that another
+    // medium is in the drive now. So: wait for it, then ask the handle again which drive it is.
+    let mut check = |w: &mut dyn write::Target, out: &mut dyn Sink| {
+        write::wait_only(w, out)?;
+        let is = w.identity();
+        if is.as_ref() != Ok(&d.identity()) || w.geometry().ok() != geometry {
+            out.emit(Event::Log(format!("after clearing it, the drive opened is not as it was: picked {:?}, now {is:?}", d.identity())));
+            return Err(refuse(Refusal::Changed));
+        }
+        still(out)
+    };
+    check(open.as_mut(), out)?;
     match copy.as_mut().zip(size) {
-        None => write::write_open(req.image, &image, dest.as_ref(), open, out)?,
-        Some((c, size)) => write::write_open_with_copy(req.image, &image, c, dest.as_ref(), open, size, out)?,
+        None => write::write_open(req.image, &image, dest.as_ref(), open, &mut check, out)?,
+        Some((c, size)) => write::write_open_with_copy(req.image, &image, c, dest.as_ref(), open, size, &mut check, out)?,
     }
     out.emit(Event::Next(NEXT_STEPS.iter().map(|s| s.to_string()).collect()));
     out.emit(Event::Done);
@@ -354,7 +379,7 @@ pub fn write_file_macos(image: &Path, sha256: &str, to: &Path, manifest: Manifes
     let dest = write::FileDest { path: to.to_path_buf() };
     let w = write::open_for_copy(&scan, &copy, &dest)?;
     let size = write::room_for_copy(w.as_ref(), &scan, &copy, &dest, None)?;
-    write::write_open_with_copy(image, &scan, &mut copy, &dest, w, size, out)?;
+    write::write_open_with_copy(image, &scan, &mut copy, &dest, w, size, &mut write::wait_only, out)?;
     out.emit(Event::Done);
     Ok(())
 }

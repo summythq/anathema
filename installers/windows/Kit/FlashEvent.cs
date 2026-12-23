@@ -64,6 +64,9 @@ public sealed class FlashEvent
     // error
     public string Code { get; init; } = "";
     public string Hint { get; init; } = "";
+    /// <summary>An error's raw text, and whether anything was written to the drive before it.</summary>
+    public string Details { get; init; } = "";
+    public bool Wrote { get; init; }
 
     // fetched
     public string Path { get; init; } = "";
@@ -121,7 +124,7 @@ public sealed class FlashEvent
                 case "next":
                     return new FlashEvent { Kind = kind, Steps = StrList(root, "steps") };
                 case "error":
-                    return new FlashEvent { Kind = kind, Code = Str(root, "code"), Text = Str(root, "text"), Hint = Str(root, "hint") };
+                    return new FlashEvent { Kind = kind, Code = Str(root, "code"), Text = Str(root, "text"), Hint = Str(root, "hint"), Details = Str(root, "details"), Wrote = Bool(root, "wrote") };
                 case "done":
                     return new FlashEvent { Kind = kind };
                 default:

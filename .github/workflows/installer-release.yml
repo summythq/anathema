@@ -33,7 +33,11 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
+      macos_copy: ${{ steps.plan.outputs.macos_copy }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: plan
         env:
           INPUT: ${{ inputs.version }}
@@ -42,6 +46,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then tag=$GITHUB_REF_NAME; else tag=installer-v$INPUT; fi
           # a suffix (installer-v0.0.0-test) is for trials: the installers ignore such tags
           [[ $tag =~ ^installer-v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::bad tag $tag"; exit 1; }
+          # the apps fetch the installer of their own version, so it has to be the one of the tag
+          own=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/anathema-flash/Cargo.toml | head -1)
+          [[ ${BASH_REMATCH[1]} == "$own" || -n ${BASH_REMATCH[2]} ]] || { echo "::error::$tag, but crates/anathema-flash is $own"; exit 1; }
+          echo "macos_copy=$(sha256sum crates/anathema-mediapack/data/macos.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
 
@@ -261,16 +269,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
+          MACOS_COPY: ${{ needs.plan.outputs.macos_copy }}
+          # the oldest app that may write this installer: raise it when an older one would make a drive that doesn't work
+          MIN_APP: "0.1.0"
         run: |
           set -euo pipefail
           cd release
           ls Anathema-* > /dev/null || { echo "::error::nothing was built"; exit 1; }
           sha256sum -- Anathema-* > ../SHA256SUMS
           python3 -I - "$VERSION" ../SHA256SUMS > installer-manifest.json <<'PY'
-          import json, sys
+          import json, os, sys
           version, sums = sys.argv[1:]
           files = {name: hexsum for hexsum, name in (line.split() for line in open(sums))}
-          print(json.dumps({"installer": version, "notes": "", "sha256": files}))
+          print(json.dumps({"installer": version, "min_app": os.environ["MIN_APP"], "macos_copy": os.environ["MACOS_COPY"], "notes": "", "sha256": files}))
           PY
           sha256sum -- installer-manifest.json >> ../SHA256SUMS
           mv ../SHA256SUMS .

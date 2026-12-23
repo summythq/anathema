@@ -3,7 +3,7 @@
   Builds the Anathema USB installer for Windows (x64) and zips it.
 
 .EXAMPLE
-  .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.1
+  .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.2
 
   The output folder gets Anathema-windows-x64-VERSION.zip, and the unpacked app in Anathema-windows-x64-VERSION\.
   This script never runs cargo: build anathema-flash.exe yourself and pass its path.
@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Flash,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Version = "0.1.1"
+    [string]$Version = "0.1.2"
 )
 
 $ErrorActionPreference = "Stop"

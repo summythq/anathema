@@ -11,6 +11,8 @@ or git.
 
 ## Every installer release
 
+- [ ] The version is the same everywhere (a test in `crates/anathema-flash` names the places), and `MIN_APP` in
+      `installer-release.yml` is raised if older apps would write this installer wrong
 - [ ] The draft `installer-vX.Y.Z` holds the three apps, `SHA256SUMS` and `installer-manifest.json`
 - [ ] `tools/release/add-image.sh installer-vX.Y.Z FILE...` with both images, their `.zip` files and licence packs
 - [ ] `tools/release/sign-sums.sh installer-vX.Y.Z` (refuses a draft with files that are not in `SHA256SUMS`)

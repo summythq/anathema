@@ -218,10 +218,11 @@ fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
 /// Writes the login account into `dir`: the name, the PBKDF2 blob loginwindow checks the password against and, only
 /// for test machines, the autologin `kcpassword`. The salt is kept, so the same password gives the same blob and the
 /// returned stamp only changes when the account does. The password itself is not written anywhere.
-pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> Result<String> {
+pub fn credentials(dir: &Path, user: &str, full_name: &str, password: &str, autologin: bool) -> Result<String> {
     let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ensure!(ok, "the user name must be ascii letters, digits or _, starting with a letter");
     ensure!(password.chars().count() >= 4 && !password.chars().any(char::is_control), "the password must be at least 4 characters");
+    ensure!(full_name.chars().count() <= 80 && !full_name.chars().any(char::is_control), "the full name must be one line of at most 80 characters");
     fs::create_dir_all(dir)?;
     let salt = match fs::read(dir.join("salt")) {
         Ok(s) if s.len() == 32 => s,
@@ -241,6 +242,13 @@ pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> R
     )]);
     let blob = base64(&bplist(&shadow)?);
     fs::write(dir.join("user"), format!("{user}\n"))?;
+    // the name the login window shows; without one it is the account name, as before
+    let full = dir.join("fullname");
+    if full_name.trim().is_empty() {
+        let _ = fs::remove_file(&full);
+    } else {
+        fs::write(&full, format!("{}\n", full_name.trim()))?;
+    }
     fs::write(dir.join("shd.b64"), &blob)?;
     let kc = dir.join("kcpassword");
     let _ = fs::remove_file(&kc);
@@ -251,7 +259,9 @@ pub fn credentials(dir: &Path, user: &str, password: &str, autologin: bool) -> R
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         o.open(&kc)?.write_all(&kcpassword(password.as_bytes()))?;
     }
-    let digest = Sha256::digest(format!("{user} {autologin} {blob}"));
+    // the stamp of an account without a full name is what it was before there were full names
+    let named = if full_name.trim().is_empty() { String::new() } else { format!(" {}", full_name.trim()) };
+    let digest = Sha256::digest(format!("{user} {autologin} {blob}{named}"));
     Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
@@ -265,6 +275,25 @@ fn base64(d: &[u8]) -> String {
         }
     }
     s
+}
+
+/// Keeps the keyboard layout chosen in the installer (its id, "de") beside the account for root-apply, and returns what
+/// it adds to the stamp of the root step. A layout nobody mapped is no reason to stop: macOS then starts with U.S.
+pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
+    let file = dir.join("keyboard");
+    match id.filter(|i| anathema_rootapply::mac_layout(i).is_some()) {
+        Some(id) => {
+            fs::write(&file, format!("{id}\n"))?;
+            Ok(format!(" keyboard {id}"))
+        }
+        None => {
+            if let Some(id) = id {
+                ev::log(format!("no macOS keyboard layout is known for {id:?}: macOS starts with U.S."));
+            }
+            let _ = fs::remove_file(&file);
+            Ok(String::new())
+        }
+    }
 }
 
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
@@ -347,7 +376,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -391,19 +420,93 @@ mod tests {
     #[test]
     fn no_autologin_unless_asked() {
         let d = std::env::temp_dir().join(format!("anathema-creds-{}", std::process::id()));
-        let a = super::credentials(&d, "alice", "correct horse", false).unwrap();
+        let a = super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
-        assert_eq!(super::credentials(&d, "alice", "correct horse", false).unwrap(), a);
-        assert_ne!(super::credentials(&d, "alice", "other pass", false).unwrap(), a);
-        super::credentials(&d, "alice", "correct horse", true).unwrap();
+        assert_eq!(super::credentials(&d, "alice", "", "correct horse", false).unwrap(), a);
+        assert_ne!(super::credentials(&d, "alice", "", "other pass", false).unwrap(), a);
+        super::credentials(&d, "alice", "", "correct horse", true).unwrap();
         assert!(d.join("kcpassword").exists());
-        super::credentials(&d, "alice", "correct horse", false).unwrap();
+        super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
-        assert!(super::credentials(&d, "alice", "abc", false).is_err());
+        assert!(super::credentials(&d, "alice", "", "abc", false).is_err());
+        // a full name is kept beside the account name and changes the stamp; taking it away removes it again
+        let named = super::credentials(&d, "alice", "Alice Liddell", "correct horse", false).unwrap();
+        assert_ne!(named, a);
+        assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), "Alice Liddell\n");
+        assert_eq!(super::credentials(&d, "alice", "", "correct horse", false).unwrap(), a);
+        assert!(!d.join("fullname").exists());
+        assert!(super::credentials(&d, "alice", "two\nlines", "correct horse", false).is_err());
+        // names are counted in characters, not bytes: 80 two-byte letters pass, 81 do not; nothing is cut or changed
+        for name in ["Zoë O’Brien-Núñez", "D'Arcy O'Neil", "李小龍", &"é".repeat(80)] {
+            super::credentials(&d, "alice", name, "correct horse", false).unwrap();
+            assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), format!("{name}\n"));
+        }
+        assert!(super::credentials(&d, "alice", &"é".repeat(81), "correct horse", false).is_err());
+        // spaces around the name are not part of it
+        super::credentials(&d, "alice", "  Ada Lovelace ", "correct horse", false).unwrap();
+        assert_eq!(fs::read_to_string(d.join("fullname")).unwrap(), "Ada Lovelace\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 
     use super::*;
+
+    #[test]
+    fn every_layout_the_installer_offers_has_one_in_macos() {
+        let offered: Vec<&str> = include_str!("../../../tools/m27/gui/installer/assets/keymaps/keymaps.txt").lines().filter_map(|l| l.strip_prefix('@')?.split('\t').next()).collect();
+        assert!(offered.len() > 60);
+        for id in offered {
+            assert!(anathema_rootapply::mac_layout(id).is_some(), "{id}");
+        }
+        assert_eq!(anathema_rootapply::mac_layout("us"), Some(("US", "U.S.", 0)));
+        for id in ["", "#", "xx"] {
+            assert_eq!(anathema_rootapply::mac_layout(id), None);
+        }
+    }
+
+    /// Only the chosen layout is enabled in macOS, so it has to type the Latin letters a password may hold. The
+    /// installer offers no Cyrillic, Greek, Arabic or other such layout (make-keymaps.py leaves them out); one that is
+    /// added needs U.S. enabled beside it and the input menu at the login window.
+    #[test]
+    fn every_layout_the_installer_offers_types_latin_letters() {
+        let (mut id, mut letters) = ("", std::collections::BTreeMap::<&str, String>::new());
+        for l in include_str!("../../../tools/m27/gui/installer/assets/keymaps/keymaps.txt").lines() {
+            if let Some(head) = l.strip_prefix('@') {
+                id = head.split('\t').next().unwrap();
+                letters.insert(id, String::new());
+            } else if let Some(c) = l.split(' ').nth(1).filter(|_| l.starts_with(|c: char| c.is_ascii_digit())).and_then(|v| char::from_u32(u32::from_str_radix(v, 16).ok()?)) {
+                letters.get_mut(id).unwrap().push(c);
+            }
+        }
+        for (id, has) in &letters {
+            let missing: String = ('a'..='z').filter(|c| !has.contains(*c)).collect();
+            // these two have no such keys, in the installer and in macOS alike
+            let known = match *id {
+                "az" => "w",
+                "tm" => "cqvx",
+                _ => "",
+            };
+            assert_eq!(missing, known, "{id}");
+        }
+        for id in ["us", "de", "fr", "tr", "lt"] {
+            assert!(letters.contains_key(id), "{id}");
+        }
+        for id in ["ru", "ua", "gr", "ara", "il", "bg", "rs", "th"] {
+            assert!(!letters.contains_key(id), "{id} is offered now: enable U.S. beside it");
+        }
+    }
+
+    #[test]
+    fn an_unknown_layout_does_not_stop_the_build_or_leave_an_old_one() {
+        let d = std::env::temp_dir().join(format!("anathema-keyboard-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(keyboard(&d, Some("fr")).unwrap(), " keyboard fr");
+        assert_eq!(fs::read_to_string(d.join("keyboard")).unwrap(), "fr\n");
+        for id in [Some("xx"), None] {
+            assert_eq!(keyboard(&d, id).unwrap(), "");
+            assert!(!d.join("keyboard").exists());
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
 
     /// `build --password-stdin --user NAME` as far as it can run without Apple's packages: the account the build
     /// writes (creds/user, creds/shd.b64) is copied into the payload like `make` does, and root-apply puts the hash
@@ -415,10 +518,16 @@ mod tests {
         let ll = "Library/Preferences/com.apple.loginwindow.plist";
         for autologin in [false, true] {
             let (account, pay, tree) = (work.join(format!("account-{autologin}")), work.join(format!("pay-{autologin}")), work.join(format!("tree-{autologin}")));
-            credentials(&account, "mallory", "correct horse", autologin).unwrap();
+            // one of the two accounts has a full name: it must reach the record the login window reads
+            // with an accent, an apostrophe and a letter outside Latin-1, which the record must keep as they are
+            let full = if autologin { "" } else { "Zoë O’Brien-Núñez Šimić" };
+            credentials(&account, "mallory", full, "correct horse", autologin).unwrap();
             assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
             assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
             assert_eq!(account.join("kcpassword").exists(), autologin);
+            // and one has a keyboard layout: it must reach the file the login window reads
+            let layout = (!autologin).then_some("de");
+            assert_eq!(keyboard(&account, layout).unwrap(), if autologin { "" } else { " keyboard de" });
 
             // `make` copies the account and the two apps, then stops for want of Apple's files; the rest of the
             // payload root-apply reads is made up here
@@ -465,12 +574,31 @@ mod tests {
 
             // the record carries the PBKDF2 blob of exactly this password and salt
             let rec = Value::from_file(tree.join("private/var/db/dslocal/nodes/Default/users/mallory.plist")).unwrap();
+            let text = |k: &str| rec.as_dictionary().unwrap().get(k).unwrap().as_array().unwrap()[0].as_string().unwrap().to_string();
+            assert_eq!(text("name"), "mallory");
+            assert_eq!(text("realname"), if full.is_empty() { "mallory" } else { full }, "the login window's name");
             let shd = rec.as_dictionary().unwrap().get("ShadowHashData").unwrap().as_array().unwrap()[0].as_data().unwrap().to_vec();
             let shd = Value::from_reader(std::io::Cursor::new(shd)).unwrap();
             let p = shd.as_dictionary().unwrap().get("SALTED-SHA512-PBKDF2").unwrap().as_dictionary().unwrap();
             assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
+
+            let hi = tree.join("Library/Preferences/com.apple.HIToolbox.plist");
+            assert_eq!(hi.exists(), layout.is_some());
+            if layout.is_some() {
+                let hi = Value::from_file(hi).unwrap();
+                let hi = hi.as_dictionary().unwrap();
+                assert_eq!(hi.get("AppleCurrentKeyboardLayoutInputSourceID").unwrap().as_string(), Some("com.apple.keylayout.German-DIN-2137"));
+                for k in ["AppleEnabledInputSources", "AppleSelectedInputSources"] {
+                    let l = hi.get(k).unwrap().as_array().unwrap();
+                    assert_eq!(l.len(), 1);
+                    let l = l[0].as_dictionary().unwrap();
+                    assert_eq!(l.get("InputSourceKind").unwrap().as_string(), Some("Keyboard Layout"));
+                    assert_eq!(l.get("KeyboardLayout Name").unwrap().as_string(), Some("German-DIN-2137"));
+                    assert_eq!(l.get("KeyboardLayout ID").unwrap().as_signed_integer(), Some(-18133));
+                }
+            }
 
             let lw = Value::from_file(tree.join(ll)).unwrap();
             let lw = lw.as_dictionary().unwrap();

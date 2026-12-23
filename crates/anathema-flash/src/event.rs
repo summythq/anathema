@@ -20,7 +20,9 @@ pub enum Event {
     Macos { available: bool, build: String, download: u64, drive: u64 },
     /// The copy of macOS is in the cache and every block of it was checked.
     MacosFetched { path: String, bytes: u64 },
-    Error { code: String, text: String, hint: String },
+    /// `text` and `hint` are for the person; `details` is the raw error, for whoever is asked for help. `wrote` says
+    /// whether anything had been written to the drive.
+    Error { code: String, text: String, hint: String, wrote: bool, details: String },
     Done,
 }
 
@@ -40,7 +42,7 @@ impl Event {
             Event::Next(steps) => json!({"event": "next", "steps": steps}),
             Event::Macos { available, build, download, drive } => json!({"event": "macos", "available": available, "build": build, "download": download, "drive": drive}),
             Event::MacosFetched { path, bytes } => json!({"event": "macos-fetched", "path": path, "bytes": bytes}),
-            Event::Error { code, text, hint } => json!({"event": "error", "code": code, "text": text, "hint": hint}),
+            Event::Error { code, text, hint, wrote, details } => json!({"event": "error", "code": code, "text": text, "hint": hint, "wrote": wrote, "details": details}),
             Event::Done => json!({"event": "done"}),
         }
     }
@@ -64,7 +66,7 @@ impl Event {
                 Event::Macos { available: v.get("available").and_then(Value::as_bool).unwrap_or(false), build: s("build"), download: n("download"), drive: n("drive") }
             }
             "macos-fetched" => Event::MacosFetched { path: s("path"), bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0) },
-            "error" => Event::Error { code: s("code"), text: s("text"), hint: s("hint") },
+            "error" => Event::Error { code: s("code"), text: s("text"), hint: s("hint"), wrote: v.get("wrote").and_then(Value::as_bool).unwrap_or(false), details: s("details") },
             "done" => Event::Done,
             _ => return None,
         })
@@ -83,14 +85,26 @@ pub struct Failure {
     pub code: String,
     pub text: String,
     pub hint: String,
+    pub wrote: bool,
+    pub details: String,
 }
 
 impl Failure {
     pub fn new(code: &str, text: impl Into<String>, hint: impl Into<String>) -> Failure {
-        Failure { code: code.into(), text: text.into(), hint: hint.into() }
+        Failure { code: code.into(), text: text.into(), hint: hint.into(), wrote: false, details: String::new() }
+    }
+    /// The raw error, for Details.
+    pub fn details(mut self, d: impl std::fmt::Display) -> Failure {
+        self.details = d.to_string();
+        self
+    }
+    /// Something had been written to the drive when this happened.
+    pub fn wrote(mut self, yes: bool) -> Failure {
+        self.wrote = yes;
+        self
     }
     pub fn event(&self) -> Event {
-        Event::Error { code: self.code.clone(), text: self.text.clone(), hint: self.hint.clone() }
+        Event::Error { code: self.code.clone(), text: self.text.clone(), hint: self.hint.clone(), wrote: self.wrote, details: self.details.clone() }
     }
 }
 

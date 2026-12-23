@@ -338,6 +338,37 @@ fn a_release_that_says_another_version_is_refused() {
     assert!(download::signed_sums_with(&asked, &sk.verifying_key()).unwrap_err().contains("0.0.9"));
 }
 
+/// The release says which program may write its installer, and which copy of macOS the installer knows.
+#[test]
+fn a_release_can_ask_for_a_newer_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let sk = SigningKey::from_bytes(&[5u8; 32]);
+    let src = signed_release(dir.path(), "a.img", b"data", &sk, "0.3.0");
+    let needs = || download::needs_with(&src, &sk.verifying_key());
+    // a release up to 0.1.1: nothing said, everything fits
+    let n = needs().unwrap();
+    assert!(n.allows("0.1.0") && n.takes_copy(&[1; 32]));
+
+    let rel = Path::new(&src.base);
+    let sign = |manifest: &str| {
+        fs::write(rel.join("installer-manifest.json"), manifest).unwrap();
+        let sums = format!("version: 0.3.0\n{}  a.img\n{}  installer-manifest.json\n", hex(&Sha256::digest(b"data")), hex(&Sha256::digest(manifest)));
+        fs::write(rel.join("SHA256SUMS"), &sums).unwrap();
+        fs::write(rel.join("SHA256SUMS.sig"), base64::engine::general_purpose::STANDARD.encode(sk.sign(sums.as_bytes()).to_bytes())).unwrap();
+    };
+    sign(r#"{"installer": "0.3.0", "notes": "", "sha256": {}}"#);
+    assert!(needs().unwrap().allows("0.1.0"));
+    sign(&format!(r#"{{"installer": "0.3.0", "min_app": "0.2.0", "macos_copy": "{}"}}"#, "01".repeat(32)));
+    let n = needs().unwrap();
+    assert!(n.allows("0.2.0") && n.allows("0.10.0") && !n.allows("0.1.9"));
+    assert!(n.takes_copy(&[1; 32]) && !n.takes_copy(&[2; 32]));
+    sign(r#"{"min_app": "soon"}"#);
+    assert!(!needs().unwrap().allows("9.0.0"));
+    // changed after signing
+    fs::write(rel.join("installer-manifest.json"), "{}").unwrap();
+    assert!(needs().unwrap_err().contains("signed checksum"));
+}
+
 #[test]
 fn the_cli_writes_a_file_and_prints_events() {
     let dir = tempfile::tempdir().unwrap();

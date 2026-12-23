@@ -316,7 +316,6 @@ jobs:
 
   installer-windows:
     name: Windows app (WinUI 3)
-    needs: flash
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -334,6 +333,18 @@ jobs:
       - name: Build the app
         shell: pwsh
         run: installers/windows/build.ps1 -Flash "$PWD\target\debug\anathema-flash.exe" -Out "$PWD\out" -Version 0.0.0
+      - name: Pictures of the error screens
+        shell: pwsh
+        run: |
+          cargo build --locked -p anathema-flash --example fake_errors
+          $app = (Get-ChildItem -Directory out/Anathema-windows-* | Select-Object -First 1).FullName
+          installers/windows/screenshots.ps1 -App "$app/Anathema.exe" -Fake "$PWD/target/debug/examples/fake_errors.exe" -Out "$PWD/shots"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-error-screens
+          if-no-files-found: ignore
+          path: shots
       - name: The app flashes a test image to a file (auto mode)
         shell: bash
         run: |

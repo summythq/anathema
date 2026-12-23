@@ -264,7 +264,7 @@ struct WriteView: View {
                 Text("\(Safety.name(for: drive))\(Texts.separator)\(drive.id)").sys(.body, bold: true)
             }
             if let failure = controller.failure {
-                ErrorPanel(failure: failure, extra: controller.adminRefused || controller.copyWriteFailed ? nil : Texts.writeIncomplete,
+                ErrorPanel(failure: failure, 
                            secondary: failure.action == .chooseAnotherDrive ? nil : (Texts.driveChoice, { controller.backToDrives() })) {
                     Task { await controller.performFailureAction() }
                 }

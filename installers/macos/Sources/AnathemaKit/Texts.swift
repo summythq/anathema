@@ -23,7 +23,7 @@ public enum Texts {
         "An administrator account. macOS asks for your password once, when the drive is written.",
         "An internet connection. The installer is about 150 MB.",
     ]
-    public static let earlyResearch = "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won\u{2019}t boot."
+    public static let earlyResearch = "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet."
     public static let helperMissing = "A part of this app is missing. Download the installer again."
     public static let openDownloadPage = "Open the download page"
     public static let begin = "Begin"
@@ -39,9 +39,9 @@ public enum Texts {
 
     // MARK: choose a drive
 
-    public static let chooseLead = "Choose the USB drive for the installer. Nothing is erased until you confirm."
+    public static let chooseLead = "Choose the USB drive for the installer. You don't need to format or partition it first. Nothing is erased until you confirm."
     public static let lookingForDrives = "Looking for USB drives\u{2026}"
-    public static let noDrives = "No USB drive found. Plug one in (2 GB or bigger)."
+    public static let noDrives = "No USB drive found. Plug one in (2 GB or bigger). If it is plugged in, try another port. It does not need to be formatted."
     public static let drivesHidden = "Drives inside this computer are never offered."
     public static let lookAgain = "Look again"
     public static let select = "Select"
@@ -85,7 +85,7 @@ public enum Texts {
     public static let waitingAdmin = "Waiting for administrator access\u{2026}"
     public static let waitingAdminBody = "macOS asks for your approval so the USB drive can be written. Only the write is given that access."
     public static let writeNotice = "Keep the USB drive connected and the Mac awake until checking finishes. You can\u{2019}t cancel a write once it has started."
-    public static let writeIncomplete = "If writing had started, the drive may be incomplete. Unplug it, plug it back in and confirm again before trying again."
+    public static let stoppedWhileWriting = "The drive is incomplete and will not start a PC. Your other drives were not touched. Unplug it, plug it back in and write it again. If it keeps happening, copy the details and ask in the Anathema Discord."
     public static let keepWritingTitle = "The USB drive is still being written"
     public static let keepWritingBody = "Closing now would leave it half written, and it won\u{2019}t start up. Keep this window open until it finishes."
     public static let keepWriting = "Keep writing"
@@ -115,9 +115,10 @@ public enum Texts {
     public static let installationGuide = "Installation guide"
     /// Used only when the helper sends no `next` event.
     public static let fallbackNextSteps = [
-        "If the PC has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
-        "Restart the PC and open the firmware setup (Del or F2). Set UEFI boot and Secure Boot off.",
-        "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.",
+        "If the PC you want to put Anathema on has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
+        "Turn Secure Boot off in that PC's setup screen (BIOS), then restart the PC with the USB drive plugged in.",
+        "Open the boot menu while it starts (usually F12, F11, F10, Esc or Del) and choose the USB drive.",
+        "Follow the steps on screen. The installer sets up macOS on that PC.",
     ]
 
     // MARK: menus and dialogs

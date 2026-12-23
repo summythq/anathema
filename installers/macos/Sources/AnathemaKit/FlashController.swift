@@ -83,7 +83,9 @@ public final class FlashController {
 
     private struct Summary {
         var exit: ExitInfo?
-        var error: (code: String, text: String, hint: String)?
+        var error: (code: String, text: String, hint: String, details: String)?
+        /// the last step it announced
+        var step = ""
         var done = false
         var fetched: Image?
         var next: [String] = []
@@ -102,7 +104,8 @@ public final class FlashController {
                 case .event(let e):
                     onEvent(e)
                     switch e {
-                    case .error(let code, let text, let hint): s.error = (code, text, hint)
+                    case .error(let code, let text, let hint, let details, _): s.error = (code, text, hint, details)
+                    case .step(let id, _): s.step = id
                     case .done: s.done = true
                     case .fetched(let path, let sha, let version): s.fetched = Image(path: path, sha256: sha, version: version)
                     case .next(let steps): s.next = steps
@@ -122,8 +125,16 @@ public final class FlashController {
     private func failure(from s: Summary) -> UserFailure {
         guard let exit = s.exit else { return FailureMessages.failure(code: nil) }
         if exit.adminRefused { return FailureMessages.failure(code: "admin", exitCode: exit.code, stderrTail: exit.stderrTail) }
-        if let e = s.error { return FailureMessages.failure(code: e.code, text: e.text, hint: e.hint, exitCode: exit.code, stderrTail: exit.stderrTail) }
-        return FailureMessages.failure(code: nil, exitCode: exit.code, stderrTail: exit.stderrTail)
+        var f = s.error.map { FailureMessages.failure(code: $0.code, text: $0.text, hint: $0.hint, details: $0.details, exitCode: exit.code, stderrTail: exit.stderrTail) }
+            ?? FailureMessages.failure(code: nil, exitCode: exit.code, stderrTail: exit.stderrTail)
+        // it ended without saying why: the drive was cleared when the write step was announced
+        if s.error == nil, ["write", "readback", "write-macos", "readback-macos", "table"].contains(s.step) { f.todo = Texts.stoppedWhileWriting }
+        // what a person sends starts with what it ran on
+        var head = ["Anathema \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")", "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
+        if let d = selected { head.append("\(Safety.name(for: d)) \(Safety.formatSize(d.size))") }
+        if !s.step.isEmpty { head.append("step: \(s.step)") }
+        f.details = head.joined(separator: ", ") + "\n" + f.details
+        return f
     }
 
     private func keepAwake(_ reason: String) -> NSObjectProtocol {

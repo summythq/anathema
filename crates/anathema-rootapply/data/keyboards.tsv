@@ -1,0 +1,103 @@
+# The macOS keyboard layout for each layout the installer offers (tools/m27/gui/installer/assets/keymaps):
+# the installer's id, then macOS's input source, layout name and layout number, as 27.3 writes them itself.
+# Picked by comparing what every key types. A layout macOS doesn't have gets the nearest one.
+us	US	U.S.	0
+us:intl	USInternational-PC	USInternational-PC	15000
+us:altgr-intl	US	U.S.	0
+us:mac	US	U.S.	0
+us:colemak	Colemak	Colemak	12825
+us:colemak_dh	Colemak	Colemak	12825
+us:dvorak	Dvorak	Dvorak	16300
+us:workman	US	U.S.	0
+gb	British-PC	British-PC	250
+gb:extd	British-PC	British-PC	250
+gb:mac	British	British	2
+al	Albanian	Albanian	-31882
+az	Azeri	Azeri	-49
+ml	French-PC	French-PC	60
+be	Belgian	Belgian	6
+be:nodeadkeys	Belgian	Belgian	6
+dz	French-PC	French-PC	60
+ba	Croatian-PC	Croatian-PC	-69
+ca:multix	Canadian-CSA	Canadian - CSA	80
+es:cat	Spanish-ISO	Spanish - ISO	87
+cn	US	U.S.	0
+ie:CloGaelach	British-PC	British-PC	250
+hr	Croatian-PC	Croatian-PC	-69
+cz	Czech	Czech	-14193
+cz:qwerty	Czech-QWERTY	Czech-QWERTY	30778
+dk	Danish	Danish	9
+dk:mac	Danish	Danish	9
+dk:nodeadkeys	Danish	Danish	9
+nl	Dutch	Dutch	26
+nl:mac	Dutch	Dutch	26
+au	Australian	Australian	15
+cm	US	U.S.	0
+ca:eng	Canadian	Canadian	29
+gh	US	U.S.	0
+nz	NewZealand	NewZealand	-53
+ng	US	U.S.	0
+za	US	U.S.	0
+ee	Estonian	Estonian	30764
+fo	Faroese	Faroese	-47
+ph	US	U.S.	0
+fi	Finnish	Finnish	17
+fi:mac	Finnish	Finnish	17
+fr	French-PC	French-PC	60
+fr:azerty	French-PC	French-PC	60
+fr:bepo	French-PC	French-PC	60
+ca	CanadianFrench-PC	CanadianFrench-PC	-19336
+cd	French-PC	French-PC	60
+fr:mac	French	French	1
+ch:fr	SwissFrench	Swiss French	18
+ch:fr_mac	SwissFrench	Swiss French	18
+tg	French-PC	French-PC	60
+fr:oss	French-PC	French-PC	60
+de	German-DIN-2137	German-DIN-2137	-18133
+at	German-DIN-2137	German-DIN-2137	-18133
+de:mac	German	German	3
+de:neo	German-DIN-2137	German-DIN-2137	-18133
+ch	SwissGerman	Swiss German	19
+ch:de_mac	SwissGerman	Swiss German	19
+de:nodeadkeys	German-DIN-2137	German-DIN-2137	-18133
+hu	Hungarian	Hungarian	30763
+hu:nodeadkeys	Hungarian	Hungarian	30763
+is	Icelandic	Icelandic	-21
+id	US	U.S.	0
+ie	British-PC	British-PC	250
+it	Italian-Pro	Italian - Pro	223
+it:mac	Italian	Italian	4
+jp	US	U.S.	0
+kr	US	U.S.	0
+lv	US	U.S.	0
+lt	Lithuanian	Lithuanian	30761
+mt	Maltese	Maltese	-501
+md	US	U.S.	0
+me	Croatian-PC	Croatian-PC	-69
+no	Norwegian	Norwegian	12
+no:mac	Norwegian	Norwegian	12
+no:nodeadkeys	Norwegian	Norwegian	12
+pl	PolishPro	Polish Pro	30788
+pl:qwertz	Polish	Polish	30762
+pt	Portuguese	Portuguese	10
+br	Brazilian-ABNT2	Brazilian-ABNT2	128
+br:nodeadkeys	Brazilian-ABNT2	Brazilian-ABNT2	128
+pt:mac	Portuguese	Portuguese	10
+ro	US	U.S.	0
+sk	Slovak	Slovak	-11013
+sk:qwerty	Slovak-QWERTY	Slovak-QWERTY	30779
+si	Slovenian-QWERTZ	Slovenian-QWERTZ	-27013
+es	Spanish-ISO	Spanish - ISO	87
+latam	LatinAmerican	Latin American	89
+latam:nodeadkeys	LatinAmerican	Latin American	89
+ke	US	U.S.	0
+se	Swedish-Pro	Swedish - Pro	7
+se:mac	Swedish-Pro	Swedish - Pro	7
+se:nodeadkeys	Swedish-Pro	Swedish - Pro	7
+tw	US	U.S.	0
+bw	US	U.S.	0
+tr	Turkish-QWERTY-PC	Turkish-QWERTY-PC	-36
+tr:f	Turkish-Standard	Turkish-Standard	-5482
+tm	Turkmen	Turkmen	15228
+vn	US	U.S.	0
+sn	French-PC	French-PC	60

@@ -130,7 +130,7 @@ pub enum Ev {
     /// `macos-info`: whether a copy of macOS can be put on the drive, its download and the smallest drive for it.
     MacOs { available: bool, download: u64, drive: u64 },
     MacOsFetched(String),
-    Error { code: String, text: String, hint: String },
+    Error { code: String, text: String, hint: String, details: String },
     Done,
 }
 
@@ -148,7 +148,7 @@ pub fn parse_line(line: &str) -> Option<Ev> {
         "macos" => Ev::MacOs { available: v.get("available")?.as_bool()?, download: v.get("download").and_then(Value::as_u64).unwrap_or(0), drive: v.get("drive").and_then(Value::as_u64).unwrap_or(0) },
         "macos-fetched" => Ev::MacOsFetched(v.get("path")?.as_str()?.to_string()),
         "next" => Ev::Next(v.get("steps").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()),
-        "error" => Ev::Error { code: s("code"), text: s("text"), hint: s("hint") },
+        "error" => Ev::Error { code: s("code"), text: s("text"), hint: s("hint"), details: s("details") },
         "done" => Ev::Done,
         _ => return None,
     })
@@ -481,11 +481,13 @@ pub struct Fail {
     pub details: String,
 }
 
+const STOPPED_WHILE_WRITING: &str = "The drive is incomplete and will not start a PC. Your other drives were not touched. Unplug it, plug it back in and write it again. If it keeps happening, copy the details and ask in the Anathema Discord.";
+
 fn build_fail(error: Option<Fail>, x: &Exit) -> Fail {
     let tail = x.stderr.trim();
     if let Some(mut f) = error {
         if !tail.is_empty() {
-            f.details = tail.to_string();
+            f.details = format!("{}\n{tail}", f.details).trim().to_string();
         }
         return f;
     }
@@ -496,7 +498,7 @@ fn build_fail(error: Option<Fail>, x: &Exit) -> Fail {
     if !tail.is_empty() {
         details = format!("{details}\n{tail}").trim().to_string();
     }
-    Fail { code: "stopped".into(), text: "Something went wrong.".into(), hint: "Try again. If it keeps happening, open Details and share what it says.".into(), details }
+    Fail { code: "stopped".into(), text: "Anathema stopped before it finished.".into(), hint: "Nothing was written to any drive. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.".into(), details }
 }
 
 // ---------------------------------------------------------------- the flow
@@ -867,7 +869,7 @@ impl Flow {
         match &e {
             Ev::Fetched { path, sha256, .. } => self.fetched = Some((path.clone(), sha256.clone())),
             Ev::MacOsFetched(path) => self.macos_path = Some(path.clone()),
-            Ev::Error { code, text, hint } => self.copy_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.copy_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: details.clone() }),
             _ => self.copy_act.apply(&e),
         }
     }
@@ -888,7 +890,7 @@ impl Flow {
     fn fetch_event(&mut self, e: Ev) {
         match &e {
             Ev::Fetched { path, sha256, .. } => self.fetched = Some((path.clone(), sha256.clone())),
-            Ev::Error { code, text, hint } => self.fetch_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.fetch_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: details.clone() }),
             _ => self.fetch_act.apply(&e),
         }
     }
@@ -910,7 +912,7 @@ impl Flow {
     fn disks_event(&mut self, e: Ev) {
         match e {
             Ev::Disk(d) => self.pending.push(d),
-            Ev::Error { code, text, hint } => self.drives_error = Some(Fail { code, text, hint, details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.drives_error = Some(Fail { code, text, hint, details }),
             _ => {}
         }
     }
@@ -969,7 +971,7 @@ impl Flow {
         match &e {
             Ev::Next(steps) => self.next_steps = steps.clone(),
             Ev::Done => self.write_done = true,
-            Ev::Error { code, text, hint } => self.write_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.write_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: details.clone() }),
             _ => self.write_act.apply(&e),
         }
     }
@@ -990,7 +992,13 @@ impl Flow {
             if code == Some("macos-pack") {
                 self.macos_path = None;
             }
+            let said = self.write_err.is_some();
             let mut fail = build_fail(self.write_err.take(), &x);
+            // it ended without saying why: the drive was cleared when the write step was announced
+            let wrote = self.write_act.steps.len() > 3;
+            if !said && wrote {
+                fail.hint = STOPPED_WHILE_WRITING.into();
+            }
             // what the helper logged, such as where the read back differed, goes with the details a person sends
             if !self.write_act.logs.is_empty() {
                 fail.details = format!("{}\n{}", self.write_act.logs.join("\n"), fail.details).trim().to_string();
@@ -1038,7 +1046,7 @@ pub fn run_auto(helper: Option<PathBuf>, cache: PathBuf, out: &mut dyn Write) ->
                 }
                 if f.drives_loaded && !f.disks_running() {
                     let Some(d) = f.drives.first().cloned() else {
-                        eprintln!("No USB drive found. Plug one in (2 GB or bigger).");
+                        eprintln!("No USB drive found. Plug one in (2 GB or bigger). If it is plugged in, try another port. It does not need to be formatted.");
                         return 1;
                     };
                     f.pick(&d.id);
@@ -1088,7 +1096,7 @@ mod tests {
         assert_eq!(parse_line(r#"{"event":"progress","done":5,"total":10,"unit":"bytes","extra":1}"#), Some(Ev::Progress { done: 5, total: 10 }));
         assert_eq!(parse_line(r#"{"event":"fetched","path":"/a/b.img","sha256":"ab","version":"0.0.1"}"#), Some(Ev::Fetched { path: "/a/b.img".into(), sha256: "ab".into(), version: "0.0.1".into() }));
         assert_eq!(parse_line(r#"{"event":"next","steps":["one","two"]}"#), Some(Ev::Next(vec!["one".into(), "two".into()])));
-        assert_eq!(parse_line(r#"{"event":"error","code":"x","text":"t","hint":"h"}"#), Some(Ev::Error { code: "x".into(), text: "t".into(), hint: "h".into() }));
+        assert_eq!(parse_line(r#"{"event":"error","code":"x","text":"t","hint":"h"}"#), Some(Ev::Error { code: "x".into(), text: "t".into(), hint: "h".into(), details: String::new() }));
         assert_eq!(parse_line(r#"{"event":"done"}"#), Some(Ev::Done));
         assert_eq!(parse_line(r#"{"event":"somethingnew"}"#), None);
         assert_eq!(parse_line("not json at all"), None);

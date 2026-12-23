@@ -4,13 +4,13 @@
 #   ARCHS="x86_64 arm64"  architectures to build (default: those of the helper)
 #   SCRATCH=DIR           SwiftPM build folder (default: .build)
 #   OUT=DIR               where Anathema.app goes (default: build)
-#   VERSION=1.2.3         the installer version, shown in the window (default: 0.1.1)
+#   VERSION=1.2.3         the installer version, shown in the window (default: 0.1.2)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 SCRATCH="${SCRATCH:-.build}"
 OUT="${OUT:-build}"
-VERSION="${VERSION:-0.1.1}"
+VERSION="${VERSION:-0.1.2}"
 FLASH=""
 while [ $# -gt 0 ]; do
   case "$1" in

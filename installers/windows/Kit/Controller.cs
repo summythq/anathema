@@ -20,6 +20,7 @@ public sealed class Problem
     public string Hint { get; init; } = "";
     public string Details { get; init; } = "";
     public bool Declined { get; init; }
+    public bool Wrote { get; init; }
 }
 
 /// <summary>What <c>macos-info</c> said the copy of macOS needs, in bytes: its download and the smallest drive.</summary>
@@ -244,7 +245,7 @@ public sealed class Controller : IDisposable
             await RefreshDrivesAsync().ConfigureAwait(false);
             return;
         }
-        Problem = r.Success ? FromResult(r, "The installer did not arrive.") : FromResult(r, null);
+        Problem = r.Success ? FromResult(r, "The installer didn’t download completely. Nothing was written.") : FromResult(r, null);
         Raise();
     }
 
@@ -364,7 +365,7 @@ public sealed class Controller : IDisposable
             Select(drive);
             return;
         }
-        Problem = FromResult(r, r.Success ? "The copy of macOS did not arrive." : null);
+        Problem = FromResult(r, r.Success ? "macOS didn’t download completely. Nothing was written." : null);
         Raise();
     }
 
@@ -456,7 +457,7 @@ public sealed class Controller : IDisposable
                 Drives = drives;
                 Alike = alike;
                 DriveListLoaded = true;
-                if (Notice == "Could not look for drives. Try Look again.")
+                if (Notice == "Couldn’t look for drives. Nothing was written. Choose Look again.")
                 {
                     Notice = "";
                     changed = true;
@@ -469,7 +470,7 @@ public sealed class Controller : IDisposable
             else
             {
                 DriveListLoaded = true;
-                Notice = "Could not look for drives. Try Look again.";
+                Notice = "Couldn’t look for drives. Nothing was written. Choose Look again.";
                 Raise();
             }
         }
@@ -555,7 +556,7 @@ public sealed class Controller : IDisposable
 
         if (!look.Success)
         {
-            Notice = "Could not check the drive. Try again.";
+            Notice = "Couldn’t check the drive. Nothing was written. Pick it again.";
             Selected = null;
             Typed = "";
             Screen = Screen.ChooseDrive;
@@ -625,7 +626,10 @@ public sealed class Controller : IDisposable
         }
         Problem = r.Declined
             ? new Problem { Message = ElevatedWriter.DeclinedText, Declined = true }
-            : FromResult(r, r.Success ? "The drive was not confirmed as written." : null, Notes);
+            : FromResult(r, r.Success ? "The drive was not confirmed as written." : null, Notes,
+                // it ended without saying why: the drive was cleared when the write step was announced
+                StepId is "write" or "readback" or "write-macos" or "readback-macos" or "table" ? "The drive is incomplete and will not start a PC. Your other drives were not touched. Unplug it, plug it back in and write it again. If it keeps happening, copy the details and ask in the Anathema Discord." : "Nothing was written to any drive. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.",
+                (Selected is { } d ? ", " + d.Model + " " + d.Size + " bytes" : "") + (StepId.Length > 0 ? ", step: " + StepId : ""));
         Raise();
     }
 
@@ -658,7 +662,7 @@ public sealed class Controller : IDisposable
             }
             Selected = null;
             Typed = "";
-            Notice = CopyWriteFailed ? "" : "If writing had started, the drive may be incomplete. Unplug it, plug it back in and pick it again.";
+            Notice = CopyWriteFailed || !p.Wrote ? "" : "The drive is incomplete and will not start a PC. Unplug it, plug it back in and pick it again.";
             Screen = Screen.ChooseDrive;
             Raise();
             StartTimer();
@@ -668,31 +672,44 @@ public sealed class Controller : IDisposable
 
     public static readonly IReadOnlyList<string> FallbackSteps = new[]
     {
-        "If the PC has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
-        "Restart the PC and open the firmware setup (Del or F2). Set UEFI boot, Secure Boot off and CSM off.",
-        "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.",
+        "If the PC you want to put Anathema on has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
+        "Turn Secure Boot off in that PC's setup screen (BIOS), then restart the PC with the USB drive plugged in.",
+        "Open the boot menu while it starts (usually F12, F11, F10, Esc or Del) and choose the USB drive.",
+        "Follow the steps on screen. The installer sets up macOS on that PC.",
     };
 
     /// <param name="notes">What the helper logged, such as where the read back differed: part of what a person sends.</param>
-    private static Problem FromResult(FlashResult r, string? fallbackMessage, IReadOnlyList<string>? notes = null)
+    private static Problem FromResult(FlashResult r, string? fallbackMessage, IReadOnlyList<string>? notes = null, string? stopped = null, string what = "")
     {
         var details = new StringBuilder();
+        // what a person sends starts with what it ran on
+        var version = typeof(Controller).Assembly.GetName().Version?.ToString(3) ?? "";
+        details.AppendLine("Anathema " + version + ", " + Environment.OSVersion.VersionString + what);
         foreach (var note in notes ?? Array.Empty<string>())
         {
             details.AppendLine(note);
         }
         string message;
         string hint;
+        var wrote = false;
         if (r.StartError is not null)
         {
+            // these are the app's own words about why the helper did not start
             message = r.StartError;
-            hint = "Download the installer again.";
+            hint = r.StartError.Contains("missing", StringComparison.Ordinal) ? "Download the installer again."
+                : r.StartError.Contains("name has characters", StringComparison.Ordinal) ? "Rename the drive in File Explorer, then pick it again."
+                : "Restart Windows and try again.";
         }
         else if (r.LastError is { } e)
         {
-            message = e.Text.Length > 0 ? e.Text : "Something went wrong.";
+            message = e.Text.Length > 0 ? e.Text : "Anathema stopped before it finished.";
             hint = e.Hint;
+            wrote = e.Wrote;
             details.AppendLine("Code: " + e.Code);
+            if (e.Details.Length > 0)
+            {
+                details.AppendLine(e.Details);
+            }
             details.AppendLine(e.Text);
             if (e.Hint.Length > 0)
             {
@@ -701,15 +718,15 @@ public sealed class Controller : IDisposable
         }
         else
         {
-            message = fallbackMessage ?? "It stopped before it finished.";
-            hint = "Try again. It picks up where it stopped.";
+            message = fallbackMessage ?? "Anathema stopped before it finished.";
+            hint = stopped ?? "Try again. It picks up where it stopped.";
         }
         details.AppendLine("Exit code: " + r.ExitCode);
         if (r.StderrTail.Length > 0)
         {
             details.AppendLine(r.StderrTail);
         }
-        return new Problem { Message = message, Hint = hint, Details = details.ToString().TrimEnd() };
+        return new Problem { Message = message, Hint = hint, Wrote = wrote, Details = details.ToString().TrimEnd() };
     }
 
     public void Dispose()

@@ -44,7 +44,7 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 | `macos` | `available`, `build`, `download`, `drive` (bytes) | from `macos-info`. `drive` is the smallest drive that will do |
 | `macos-fetched` | `path`, `bytes` | the copy is downloaded; pass `path` to `write --macos` |
 | `next` | `steps` | the plain next steps; show them as a numbered list, unchanged, in order |
-| `error` | `code`, `text`, `hint` | why it stopped; decide by `code`, never by the latest step |
+| `error` | `code`, `text`, `hint`, `wrote`, `details` | why it stopped; decide by `code`, never by the latest step. `text` and `hint` are shown as they are (the same in every app); `details` is the raw error, under Details only; `wrote` says whether anything had been written to the drive |
 | `done` | | finished |
 
 ## The flow
@@ -98,6 +98,8 @@ table that names it.
 
 | `code` | when | the drive |
 |---|---|---|
+| `app-old` | the release asks for a newer app (`min_app`) | untouched |
+| `macos-other` | the installer looks for another copy of macOS than this app makes | untouched |
 | `macos-unavailable` | this build offers no copy | untouched |
 | `macos-fetch`, `macos-space` | `fetch --macos` could not download it, or there is no room for it (`macos-space` can come before any `macos` step) | untouched |
 | `macos-pack` | `write` found the downloaded copy unusable | untouched. The app forgets the path, so choosing the drive again fetches the copy again |

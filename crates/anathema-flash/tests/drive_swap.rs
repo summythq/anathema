@@ -198,7 +198,7 @@ fn the_drive_is_identified_before_it_is_cleared_and_written() {
     let r = run(t.path(), std::slice::from_ref(&stick), "Stick AAA1", When::Never, &[]);
     r.result.unwrap();
     assert!(written(&stick));
-    assert_eq!(r.done[..4], ["open", "identity", "clear", "write"]);
+    assert_eq!(r.done[..5], ["open", "identity", "clear", "identity", "write"]);
     assert_eq!(r.done.iter().filter(|d| *d == "open").count(), 1, "the drive was opened by name a second time");
 }
 

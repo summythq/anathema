@@ -35,16 +35,31 @@ pub fn next_file() -> String {
     format!("BootNext-{GLOBAL_VARIABLE}")
 }
 
-/// The lowest entry number no existing `Boot####` variable uses, from the names in the efivarfs folder.
+/// The lowest entry number no variable is named for, however the name is written: any case, any number of digits, any
+/// vendor.
 pub fn free_number<S: AsRef<str>>(names: &[S]) -> Option<u16> {
-    let used: Vec<u16> = names
+    let used = named_numbers(names);
+    (0..=u16::MAX).find(|n| !used.contains(n))
+}
+
+fn named_numbers<S: AsRef<str>>(names: &[S]) -> Vec<u16> {
+    names
         .iter()
         .filter_map(|n| {
             let n = n.as_ref();
-            let (num, guid) = n.strip_prefix("Boot")?.split_once('-')?;
-            (num.len() == 4 && guid.eq_ignore_ascii_case(GLOBAL_VARIABLE)).then(|| u16::from_str_radix(num, 16).ok()).flatten()
+            // "-" and the vendor's GUID after the name
+            let name = n.len().checked_sub(37).and_then(|at| n.get(..at)).unwrap_or(n);
+            let digits = name.get(4..).filter(|_| name.get(..4).is_some_and(|b| b.eq_ignore_ascii_case("Boot")))?;
+            u32::from_str_radix(digits, 16).ok().and_then(|v| u16::try_from(v).ok())
         })
-        .collect();
+        .collect()
+}
+
+/// The number for a new entry: free as a name, and not spoken of by the boot order or BootNext either. An order can
+/// still list an entry that was deleted, and an entry given that number would take over its place, possibly the first.
+fn new_number<S: AsRef<str>>(vars: &Path, names: &[S]) -> Option<u16> {
+    let mut used = named_numbers(names);
+    used.extend([order_file(), next_file()].iter().filter_map(|f| fs::read(vars.join(f)).ok()).flat_map(|f| parse_order(&f)));
     (0..=u16::MAX).find(|n| !used.contains(n))
 }
 
@@ -216,7 +231,7 @@ pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
         Some(n) => n,
         None => {
             let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-            let Some(number) = free_number(&names) else { return BootEntry::None { why: "no free entry number".into() } };
+            let Some(number) = new_number(vars, &names) else { return BootEntry::None { why: "no free entry number".into() } };
             if let Err(e) = write_var(vars, &entry_file(number), &variable(option)) {
                 return BootEntry::None { why: format!("writing the boot entry: {e}") };
             }
@@ -236,13 +251,14 @@ pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
     if order.is_empty() {
         return once("this PC's boot order is empty".into());
     }
-    if order.contains(&number) {
+    // where ours belongs is at the end, wherever an earlier installation or something else has put it since
+    if order.last() == Some(&number) {
         return BootEntry::Listed { number };
     }
     if !order.iter().any(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| names_a_loader(&v) && !is_ours(&v, &[partition]))) {
         return once("nothing in this PC's boot order names another system's loader, so an entry of ours there could become the default".into());
     }
-    let mut longer = order.clone();
+    let mut longer: Vec<u16> = order.iter().copied().filter(|n| *n != number).collect();
     longer.push(number);
     if let Err(e) = write_var(vars, &order_file(), &order_bytes(&file[..4], &longer)) {
         return once(format!("the firmware refused the new boot order: {e}"));
@@ -280,7 +296,7 @@ mod tests {
     #[test]
     fn the_lowest_free_number_is_taken_and_only_boot_entries_count() {
         let names = vec!["Boot0000-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot0001-8be4df61-93ca-11d2-aa0d-00e098032b8c", "BootOrder-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot0002-12345678-0000-0000-0000-000000000000", "BootCurrent-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot0003"];
-        assert_eq!(free_number(&names), Some(2));
+        assert_eq!(free_number(&names), Some(4), "a number another variable is named for, in any form, is taken");
         assert_eq!(free_number::<&str>(&[]), Some(0));
     }
 
@@ -464,12 +480,12 @@ mod tests {
         assert_eq!(add_entry(&d, &ours(), OURS), BootEntry::Listed { number: 1 });
         assert_eq!(order_of(&d), vec![0, 1]);
         assert_eq!(entry_numbers(&d), vec![0, 1]);
-        // reused where it is: something that came after ours in the order stays after it, and ours is not moved to the end
+        // reused with its number, and put at the end again: nothing else moves
         put(&d, &entry_file(5), &drive());
         set_order(&d, &[0, 1, 5]);
         fs::remove_file(d.join(next_file())).unwrap();
         assert_eq!(add_entry(&d, &ours(), OURS), BootEntry::Listed { number: 1 });
-        assert_eq!(order_of(&d), vec![0, 1, 5], "same number, same place");
+        assert_eq!(order_of(&d), vec![0, 5, 1], "same number, at the end");
         assert_eq!(fs::read(d.join(next_file())).unwrap(), variable(&1u16.to_le_bytes()));
         set_order(&d, &[0, 1]);
         fs::remove_file(d.join(entry_file(5))).unwrap();
@@ -514,6 +530,21 @@ mod tests {
         remove_ours(&d, &[OURS]);
         assert_eq!(fs::read(d.join(order_file())).unwrap(), variable(&[0, 0]));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_number_the_order_still_lists_is_not_given_to_a_new_entry() {
+        // the first in the order is an entry that was deleted: ours must not inherit its place
+        let d = folder("dead-number");
+        put(&d, &entry_file(1), &linux());
+        set_order(&d, &[0, 1]);
+        put(&d, &next_file(), &2u16.to_le_bytes());
+        assert_eq!(add_entry(&d, &ours(), OURS), BootEntry::Listed { number: 3 });
+        assert_eq!(order_of(&d), vec![0, 1, 3], "the dead number is left as it is, ours goes last");
+        let _ = fs::remove_dir_all(&d);
+        // names in other case and length, and another vendor's variable, are taken too
+        let names = ["boot0000-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot1-8be4df61-93ca-11d2-aa0d-00e098032b8c", "BOOT00002-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot0003-12345678-0000-0000-0000-000000000000"];
+        assert_eq!(free_number(&names), Some(4));
     }
 
     #[test]

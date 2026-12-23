@@ -45,7 +45,9 @@ The extra space stays unallocated. The installed macOS volume itself is unencryp
 
 Leave power and networking connected. An interruption after confirmation may leave a partially
 prepared disk. The temporary encryption key is disposable. There is no resume after shutdown.
-The installer will refuse the partially partitioned disk on retry. Successful readback does
+Menus **4** and **6** refuse the partially partitioned disk on retry. Menu **9** clears it: it takes only a drive
+that holds exactly our three unfinished partitions, and asks for `START OVER <name> <serial tail>`. A drive left by the
+0.1.0 text installer has no partition names, so it isn't recognised there. Successful readback does
 not establish that macOS can boot on a given PC. During QEMU shutdown Debian reported that the
 read-only live medium was still busy after the temporary build volume was detached, then powered off.
 

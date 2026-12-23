@@ -253,6 +253,8 @@ pub fn shadow_hash_data(pw: &[u8], salt: &[u8; 32], iters: u32) -> Result<Vec<u8
 
 pub struct Creds {
     pub user: String,
+    /// the person's name as the login window shows it; empty: the account name
+    pub full_name: String,
     /// ShadowHashData of the account password: this is what the login window checks what is typed against
     pub shd: Vec<u8>,
     /// /etc/kcpassword for autologin, empty when the payload has none (only an autologin build needs it)
@@ -265,7 +267,8 @@ impl Creds {
         use base64::Engine;
         let rd = |n: &str| fs::read(dir.join(n)).with_context(|| format!("reading {}/{n}", dir.display()));
         let shd = base64::engine::general_purpose::STANDARD.decode(String::from_utf8(rd("shd.b64")?)?.trim())?;
-        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), shd, kcpassword: fs::read(dir.join("kcpassword")).unwrap_or_default() })
+        let full_name = fs::read_to_string(dir.join("fullname")).unwrap_or_default().trim().to_string();
+        Ok(Creds { user: String::from_utf8(rd("user")?)?.trim().to_string(), full_name, shd, kcpassword: fs::read(dir.join("kcpassword")).unwrap_or_default() })
     }
 }
 
@@ -306,7 +309,7 @@ pub fn user_record(c: &Creds, uid: u32, gid: u32, uuid: &str, creation_time: f64
         ("home".into(), arr(&format!("/Users/{}", c.user))),
         ("name".into(), arr(&c.user)),
         ("passwd".into(), arr("********")),
-        ("realname".into(), arr(&c.user)),
+        ("realname".into(), arr(if c.full_name.is_empty() { &c.user } else { &c.full_name })),
         ("shell".into(), arr("/bin/zsh")),
         ("uid".into(), arr(&uid.to_string())),
     ])
@@ -1159,7 +1162,7 @@ mod tests {
     #[test]
     fn user_record_and_admin_group() {
         let (_tmp, mut t) = user_tree("user");
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![] };
         login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         let (u, bin) = t.read_plist(&format!("{DSLOCAL}/users/anathema.plist")).unwrap();
         assert!(bin);
@@ -1174,7 +1177,7 @@ mod tests {
     #[test]
     fn no_autologin_by_default() {
         let (_tmp, mut t) = user_tree("noauto");
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![9; 12] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![9; 12] };
         login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         // nothing wrote the loginwindow preferences at all, and there is no kcpassword
         assert!(!t.exists(LOGINWINDOW), "loginwindow plist was made without autologin");
@@ -1188,7 +1191,7 @@ mod tests {
         t.defaults_write(LOGINWINDOW, "autoLoginUserScreenLocked", Value::Bool(false), 0o644).unwrap();
         t.defaults_write(LOGINWINDOW, "GuestEnabled", Value::Bool(false), 0o644).unwrap();
         t.put("private/etc/kcpassword", b"old", 0o600).unwrap();
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![] };
         login_user(&mut t, &c, &cfg(false), 0.0).unwrap();
         let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
         assert!(l.get("autoLoginUser").is_none() && l.get("autoLoginUserScreenLocked").is_none());
@@ -1202,17 +1205,35 @@ mod tests {
     #[test]
     fn autologin_flag_writes_the_user() {
         let (_tmp, mut t) = user_tree("auto");
-        let c = Creds { user: "anathema".into(), shd: vec![1, 2, 3], kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: vec![1, 2, 3], kcpassword: vec![] };
         login_user(&mut t, &c, &cfg(true), 0.0).unwrap();
         let (l, _) = t.read_plist(LOGINWINDOW).unwrap();
         assert_eq!(l.get("autoLoginUser").unwrap().as_str(), Some("anathema"));
     }
 
     #[test]
+    fn the_login_window_name_is_the_full_name_when_there_is_one() {
+        let name = |rec: &Value| match rec.get("realname") {
+            Some(Value::Array(a)) => match &a[0] {
+                Value::Str(s) => s.clone(),
+                _ => panic!("realname is not text"),
+            },
+            _ => panic!("no realname"),
+        };
+        let mut c = Creds { user: "ada".into(), full_name: String::new(), shd: vec![1], kcpassword: vec![] };
+        assert_eq!(name(&user_record(&c, 501, 20, "U-U", 1.5)), "ada");
+        c.full_name = "Ada Lovelace".into();
+        let rec = user_record(&c, 501, 20, "U-U", 1.5);
+        assert_eq!(name(&rec), "Ada Lovelace");
+        // the account itself keeps its short name
+        assert!(matches!(rec.get("name"), Some(Value::Array(a)) if matches!(&a[0], Value::Str(s) if s == "ada")));
+    }
+
+    #[test]
     fn user_record_carries_the_password_hash() {
         let salt = [7u8; 32];
         let shd = shadow_hash_data(b"correct horse", &salt, 1000).unwrap();
-        let c = Creds { user: "anathema".into(), shd: shd.clone(), kcpassword: vec![] };
+        let c = Creds { user: "anathema".into(), full_name: String::new(), shd: shd.clone(), kcpassword: vec![] };
         let rec = user_record(&c, 501, 20, "U-U", 1.5);
         // what loginwindow and opendirectoryd read: ShadowHashData[0] is the SALTED-SHA512-PBKDF2 plist of the password
         let Some(Value::Array(a)) = rec.get("ShadowHashData") else { panic!("no ShadowHashData") };

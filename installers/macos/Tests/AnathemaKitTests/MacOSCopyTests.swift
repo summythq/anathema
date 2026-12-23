@@ -207,7 +207,9 @@ final class MacOSCopyTests: XCTestCase {
             await c.choose(big)
             await erase(c)
             XCTAssertFalse(c.copyWriteFailed, code)
-            XCTAssertEqual(c.failure?.message, FailureMessages.table[code]?.message, code)
+            // the helper's own words, as in the other apps
+            XCTAssertEqual(c.failure?.message, "No.", code)
+            XCTAssertEqual(c.failure?.todo, "Again.", code)
         }
     }
 

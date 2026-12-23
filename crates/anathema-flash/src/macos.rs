@@ -8,6 +8,7 @@
 
 use crate::event::{Event, Failure, Sink};
 use crate::platform;
+use crate::texts;
 use crate::write::{write_first, Target, Throttle, CHUNK};
 use anathema_mediapack::{gpt, At, Block, Manifest, Pack, HEAD};
 use std::fs::{self, File, OpenOptions};
@@ -52,7 +53,15 @@ pub fn info(m: Option<&Manifest>) -> Event {
 }
 
 pub fn unavailable() -> Failure {
-    Failure::new("macos-unavailable", "This version cannot add a copy of macOS to the drive.", "Leave the copy out.")
+    Failure::new("macos-unavailable", "This version cannot add a copy of macOS to the drive.", "Nothing was written. Leave the copy out.")
+}
+
+/// Another copy than the installer on the drive looks for would be downloaded and written for nothing.
+pub fn check_fit(needs: &crate::download::Needs, m: &Manifest) -> Result<(), Failure> {
+    if needs.takes_copy(&m.id) {
+        return Ok(());
+    }
+    Err(texts::macos_other_copy())
 }
 
 pub fn pack_path(cache: &Path, m: &Manifest) -> PathBuf {
@@ -197,8 +206,8 @@ fn download(m: &Manifest, missing: &[&Block], f: &File, mut on_bytes: impl FnMut
 /// Gathers the pack of `m` into `<cache>/macos-<build>.pack`, keeping what is already there and right.
 pub fn fetch(m: &Manifest, cache: &Path, out: &mut dyn Sink) -> Result<PathBuf, Failure> {
     let path = pack_path(cache, m);
-    let failed = |e: String| Failure::new("macos-fetch", e, "Check your internet connection and try again. What was downloaded is kept.");
-    let disk = |e: io::Error| Failure::new("macos-fetch", format!("saving the copy of macOS to {}: {e}", path.display()), "Check that the folder can be written and has room.");
+    let failed = |e: String| texts::macos_download().details(e);
+    let disk = |e: io::Error| texts::macos_download().details(format!("saving the copy of macOS to {}: {e}", path.display()));
     fs::create_dir_all(cache).map_err(disk)?;
     let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(disk)?;
     let had = f.metadata().map_err(disk)?.len();
@@ -234,9 +243,10 @@ pub fn fetch(m: &Manifest, cache: &Path, out: &mut dyn Sink) -> Result<PathBuf, 
     if need > free {
         return Err(Failure::new(
             "macos-space",
-            format!("The copy of macOS needs {:.1} GB more in {}, and only {:.1} GB is free.", need as f64 / 1e9, cache.display(), free as f64 / 1e9),
-            "Free some space and try again.",
-        ));
+            "There isn't enough free space to download macOS.",
+            format!("Nothing was written to the USB drive. Free {:.1} GB on this computer and try again. What was downloaded is kept.", (need - free) as f64 / 1e9),
+        )
+        .details(format!("needs {:.1} GB more in {}, {:.1} GB is free", need as f64 / 1e9, cache.display(), free as f64 / 1e9)));
     }
     // from here until every block is there it is unfinished, and says so
     write_file_at(&f, &[0u8; HEAD], 0).map_err(disk)?;
@@ -329,7 +339,7 @@ pub struct PackCopy {
 impl PackCopy {
     /// Opens the pack at `path` and checks every block of it. Comes before the drive is touched.
     pub fn check(m: Manifest, path: &Path, out: &mut dyn Sink) -> Result<PackCopy, Failure> {
-        let bad = |e: io::Error| Failure::new("macos-pack", format!("The copy of macOS at {} cannot be used: {e}. Nothing was written.", path.display()), "Download it again, or write the drive without it.");
+        let bad = |e: io::Error| texts::macos_copy_unusable().details(format!("{}: {e}", path.display()));
         out.emit(Event::Step { id: "verify-image", title: "Checking the copy of macOS".into() });
         let pack = Pack::open(File::open(path).map_err(bad)?, m).map_err(bad)?;
         let total = pack.manifest().download_len();
@@ -341,7 +351,7 @@ impl PackCopy {
                 out.emit(Event::Progress { done, total, unit: "bytes" });
             }
         }
-        let unique = platform::random_guid().map_err(|e| Failure::new("macos-pack", format!("The system gave no random numbers: {e}. Nothing was written."), "Write the drive without the copy of macOS."))?;
+        let unique = platform::random_guid().map_err(|e| texts::macos_copy_unusable().details(format!("the system gave no random numbers: {e}")))?;
         Ok(PackCopy { pack, unique })
     }
 
@@ -360,16 +370,8 @@ impl PackCopy {
             return Ok(());
         };
         Err(match write_first(d, device, installer, out) {
-            Ok(()) => Failure::new(
-                "macos",
-                format!("The copy of macOS could not be added ({why}). The drive is still a good installer, only without the copy."),
-                "Use it as it is, and the PC being installed downloads macOS itself. Or write the drive again.",
-            ),
-            Err(again) => Failure::new(
-                "macos-table",
-                format!("The copy of macOS could not be added ({why}), and the installer's partition table could not be written after it ({}). The drive does not start like this.", again.text),
-                "Write the drive again, without the copy of macOS. If it keeps failing, use another port or another stick.",
-            ),
+            Ok(()) => texts::macos_not_added().details(why),
+            Err(again) => texts::macos_no_table().details(format!("{why}\nand the installer's partition table could not be written after it:\n{}", again.details)),
         })
     }
 
@@ -383,7 +385,7 @@ impl PackCopy {
         front.extend_from_slice(&installer[table..]);
         // the second copy first: the start is what makes the drive one with a table
         write_checked(d, size, size - gpt::BACK as u64, &back, "the partition table at the end of the drive")?;
-        write_first(d, device, &front, out).map_err(|f| f.text)
+        write_first(d, device, &front, out).map_err(|f| if f.details.is_empty() { f.text } else { f.details })
     }
 
     fn blocks_to(&mut self, d: &mut dyn Target, size: u64, start: u64, out: &mut dyn Sink) -> Result<(), String> {

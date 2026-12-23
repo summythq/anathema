@@ -227,7 +227,7 @@
                                     <!-- 3 Choose a USB drive -->
                                     <StackPanel x:Name="ChoosePanel" Spacing="12">
                                         <TextBlock Style="{StaticResource VoiceTitle}"
-                                                   Text="Choose the USB drive for the installer. Nothing is erased until you confirm." />
+                                                   Text="Choose the USB drive for the installer. You don&#39;t need to format or partition it first. Nothing is erased until you confirm." />
                                         <StackPanel x:Name="MacOption" Spacing="2" Visibility="Collapsed">
                                             <CheckBox x:Name="MacCheck"
                                                       AutomationProperties.Name="Also put macOS on this drive"
@@ -267,7 +267,7 @@
                                             </Grid.ColumnDefinitions>
                                             <Rectangle Fill="{StaticResource InkBrush}" />
                                             <TextBlock Grid.Column="1" Style="{StaticResource VoiceBody}"
-                                                       Text="No USB drive found. Plug one in (2 GB or bigger)." />
+                                                       Text="No USB drive found. Plug one in (2 GB or bigger). If it is plugged in, try another port. It does not need to be formatted." />
                                         </Grid>
                                         <StackPanel x:Name="DriveCards" Spacing="8" AutomationProperties.Name="USB drives" />
                                         <Grid x:Name="ChooseNotice" ColumnSpacing="12">
@@ -353,6 +353,10 @@
                                         <Button x:Name="DetailsToggle" Style="{StaticResource LinkButton}" Click="DetailsToggle_Click"
                                                 HorizontalAlignment="Left">
                                             <TextBlock x:Name="DetailsToggleText" Style="{StaticResource LinkText}" Text="▸ Details" />
+                                        </Button>
+                                        <Button x:Name="CopyDetails" Style="{StaticResource LinkButton}" Click="CopyDetails_Click"
+                                                HorizontalAlignment="Left">
+                                            <TextBlock x:Name="CopyDetailsText" Style="{StaticResource LinkText}" Text="Copy details" />
                                         </Button>
                                         <TextBox x:Name="DetailsBox" Style="{StaticResource MonoText}" Visibility="Collapsed"
                                                  AutomationProperties.Name="Details" />

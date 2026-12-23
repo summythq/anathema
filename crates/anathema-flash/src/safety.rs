@@ -28,13 +28,15 @@ pub enum Refusal {
 
 impl Refusal {
     /// What to do about it. Every refusal comes before the first byte.
-    pub fn hint(&self) -> &'static str {
+    pub fn hint(&self) -> String {
         match self {
-            Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::Unidentified | Refusal::NotConfirmed => {
-                "Nothing was written. Plug in only the USB drive you want to erase, then pick it again."
+            Refusal::System | Refusal::Internal => "Nothing was written. Pick a USB drive or card.".into(),
+            Refusal::TooSmall { need } => format!("Nothing was written. Use a drive of {} GB or more.", need.div_ceil(100_000_000) as f64 / 10.0),
+            Refusal::Unidentified => "Nothing was written. Unplug the other drives and pick it again.".into(),
+            Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::NotConfirmed => {
+                "Nothing was written. Plug in only the USB drive you want to erase, then pick it again.".into()
             }
-            Refusal::Sector(_) => "Nothing was written. Write the drive without the copy of macOS.",
-            _ => "Nothing was written.",
+            Refusal::Sector(_) => "Nothing was written. Write the drive without the copy of macOS.".into(),
         }
     }
 

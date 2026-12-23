@@ -12,8 +12,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Where the releases of the installer are listed, newest first.
-pub const RELEASES_API: &str = "https://api.github.com/repos/summythq/anathema/releases?per_page=30";
+/// Where the releases of the installer are listed, with those of everything else and in no order to rely on.
+pub const RELEASES_API: &str = "https://api.github.com/repos/summythq/anathema/releases";
+const PER_PAGE: usize = 100;
+/// The version of the installer this program is a part of. The release workflow checks it against the tag.
+pub const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TAG_PREFIX: &str = "installer-v";
 
 /// The raw GPT/ESP image, zstd compressed; `write` unpacks it on the fly.
@@ -56,28 +59,104 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("starting the download: {e}"))
 }
 
-/// The newest published installer release, without the `installer-v` prefix.
-pub fn latest_version() -> Result<String, String> {
-    let v: serde_json::Value = client()?
-        .get(RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("asking GitHub for the newest installer: {e}"))?
-        .json()
-        .map_err(|e| format!("reading the list of releases: {e}"))?;
-    pick_version(&v).ok_or_else(|| "no published installer release was found".to_string())
+/// The installer version to fetch, without the `installer-v` prefix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub version: String,
+    /// this program's own version, when that would have been the one to take and is not published
+    pub instead_of: Option<String>,
 }
 
-pub fn pick_version(releases: &serde_json::Value) -> Option<String> {
-    releases.as_array()?.iter().find_map(|r| {
-        if r["draft"].as_bool().unwrap_or(false) {
-            return None;
+/// Asks GitHub which installer to fetch (see [`pick_version`]).
+pub fn latest_version() -> Result<Choice, String> {
+    let c = client()?;
+    let all = all_pages(|page| {
+        c.get(RELEASES_API)
+            .query(&[("per_page", PER_PAGE), ("page", page)])
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("asking GitHub for the newest installer: {e}"))?
+            .json()
+            .map_err(|e| format!("reading the list of releases: {e}"))
+    })?;
+    pick_version(&all, OWN_VERSION).ok_or_else(|| "no published installer release was found".to_string())
+}
+
+/// Every release: page after page until one is not full. (GitHub lists the first 10000 and no more.)
+fn all_pages(mut get: impl FnMut(usize) -> Result<Vec<serde_json::Value>, String>) -> Result<Vec<serde_json::Value>, String> {
+    let mut all = vec![];
+    for page in 1..=100 {
+        let mut some = get(page)?;
+        let full = some.len() >= PER_PAGE;
+        all.append(&mut some);
+        if !full {
+            break;
         }
-        let v = r["tag_name"].as_str()?.strip_prefix(TAG_PREFIX)?;
-        let ok = v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
-        ok.then(|| v.to_string())
-    })
+    }
+    Ok(all)
+}
+
+/// X.Y.Z as numbers, so that 0.10.0 is newer than 0.9.0.
+fn numbers(v: &str) -> Option<[u32; 3]> {
+    let mut n = [0; 3];
+    let mut parts = v.split('.');
+    for x in &mut n {
+        *x = parts.next().filter(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(n)
+}
+
+/// The highest published version that is not a pre-release, or `own` when that is higher: a program from a pre-release
+/// fetches its own installer, an old one the newest real release. When `own` is not published, the highest real one is
+/// taken and `instead_of` says so.
+pub fn pick_version(releases: &[serde_json::Value], own: &str) -> Option<Choice> {
+    let published = || releases.iter().filter(|r| !r["draft"].as_bool().unwrap_or(false)).filter_map(|r| Some((r["tag_name"].as_str()?.strip_prefix(TAG_PREFIX)?, r["prerelease"].as_bool().unwrap_or(false))));
+    let newest = published().filter(|(_, pre)| !pre).filter_map(|(v, _)| Some((numbers(v)?, v))).max();
+    if numbers(own) > newest.map(|(n, _)| n) {
+        if published().any(|(v, _)| v == own) {
+            return Some(Choice { version: own.into(), instead_of: None });
+        }
+        return newest.map(|(_, v)| Choice { version: v.into(), instead_of: Some(own.into()) });
+    }
+    newest.map(|(_, v)| Choice { version: v.into(), instead_of: None })
+}
+
+/// What the release says about itself, beside the files it lists.
+pub const MANIFEST: &str = "installer-manifest.json";
+
+/// What an installer needs from the program that writes it. Releases up to 0.1.1 say nothing about it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Needs {
+    /// the oldest version of this program that may write it
+    pub min_app: Option<String>,
+    /// the id of the list of the copy of macOS that it looks for: another copy would not be used
+    pub macos_copy: Option<String>,
+}
+
+impl Needs {
+    pub fn allows(&self, own: &str) -> bool {
+        self.min_app.as_deref().is_none_or(|min| numbers(min).is_some() && numbers(own) >= numbers(min))
+    }
+    pub fn takes_copy(&self, id: &[u8; 32]) -> bool {
+        self.macos_copy.as_deref().is_none_or(|theirs| theirs == hex(id))
+    }
+}
+
+pub fn needs(src: &Source) -> Result<Needs, String> {
+    needs_with(src, &sums::embedded_key())
+}
+
+pub fn needs_with(src: &Source, key: &ed25519_dalek::VerifyingKey) -> Result<Needs, String> {
+    let sums = signed_sums_with(src, key)?;
+    let Some(want) = sums.digest_of(MANIFEST) else { return Ok(Needs::default()) };
+    let text = small_file(src, MANIFEST, 64 * 1024)?;
+    if hex(&Sha256::digest(&text)) != want {
+        return Err(format!("{MANIFEST} does not match the signed checksum"));
+    }
+    let m: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("reading {MANIFEST}: {e}"))?;
+    let field = |k: &str| m[k].as_str().map(str::to_string);
+    Ok(Needs { min_app: field("min_app"), macos_copy: field("macos_copy") })
 }
 
 fn small_file(src: &Source, name: &str, max: usize) -> Result<Vec<u8>, String> {
@@ -142,6 +221,7 @@ pub struct Fetched {
     pub path: PathBuf,
     pub sha256: String,
     pub version: String,
+    pub needs: Needs,
 }
 
 /// Signed sums, then the image into `cache` (reused when its hash already matches), then the check against the sums.
@@ -166,7 +246,7 @@ pub fn fetch_with_key(src: &Source, cache: &Path, out: &mut dyn Sink, key: &ed25
             out.emit(Event::Progress { done, total, unit: "bytes" });
         })?;
         if have == want {
-            return Ok(Fetched { path: target, sha256: want, version: src.version.clone() });
+            return Ok(Fetched { path: target, sha256: want, version: src.version.clone(), needs: Needs::default() });
         }
         out.emit(Event::Warn("the image on disk is not the signed one, downloading it again".into()));
         let _ = fs::remove_file(&target);
@@ -188,7 +268,7 @@ pub fn fetch_with_key(src: &Source, cache: &Path, out: &mut dyn Sink, key: &ed25
         return Err("the download does not match the signed checksum, so it was thrown away. Try again".into());
     }
     fs::rename(&part, &target).map_err(|e| format!("saving the image: {e}"))?;
-    Ok(Fetched { path: target, sha256: want, version: src.version.clone() })
+    Ok(Fetched { path: target, sha256: want, version: src.version.clone(), needs: Needs::default() })
 }
 
 fn download_part(src: &Source, part: &Path, out: &mut dyn Sink) -> Result<(), String> {
@@ -258,16 +338,79 @@ mod tests {
     use super::*;
     use crate::event::Collect;
 
+    fn release(tag: &str, draft: bool, prerelease: bool) -> serde_json::Value {
+        serde_json::json!({"tag_name": tag, "draft": draft, "prerelease": prerelease})
+    }
+    fn picked(list: &[serde_json::Value], own: &str) -> Option<(String, Option<String>)> {
+        pick_version(list, own).map(|c| (c.version, c.instead_of))
+    }
+
+    /// The list as GitHub gave it on 2026-12-22: 0.1.0 first, and 0.1.1 a pre-release.
     #[test]
-    fn newest_published_installer_release_wins() {
-        let v = serde_json::json!([
-            {"tag_name": "core-beta1", "draft": false},
-            {"tag_name": "installer-v0.3.0", "draft": true},
-            {"tag_name": "installer-v0.2.1", "draft": false},
-            {"tag_name": "installer-v0.2.0", "draft": false},
-        ]);
-        assert_eq!(pick_version(&v).as_deref(), Some("0.2.1"));
-        assert_eq!(pick_version(&serde_json::json!([{"tag_name": "installer-vx.y", "draft": false}])), None);
+    fn a_program_from_a_prerelease_fetches_its_own_installer() {
+        let list = [release("installer-v0.1.0", false, false), release("installer-v0.1.1", false, true)];
+        assert_eq!(picked(&list, "0.1.0"), Some(("0.1.0".into(), None)));
+        assert_eq!(picked(&list, "0.1.1"), Some(("0.1.1".into(), None)));
+        // not published (yet): the newest real one, and it is said
+        assert_eq!(picked(&list, "0.1.2"), Some(("0.1.0".into(), Some("0.1.2".into()))));
+        // a draft does not count as published
+        let list = [release("installer-v0.1.2", true, false), release("installer-v0.1.0", false, false)];
+        assert_eq!(picked(&list, "0.1.2"), Some(("0.1.0".into(), Some("0.1.2".into()))));
+    }
+
+    #[test]
+    fn the_highest_real_release_wins_in_any_order() {
+        let list = [
+            release("core-beta1", false, false),
+            release("installer-v0.9.0", false, false),
+            release("installer-v0.12.0", true, false),
+            release("installer-v0.10.0", false, false),
+            release("installer-v0.11.0", false, true),
+            release("installer-v0.13.0-test", false, false),
+            release("system-v9.0.0", false, false),
+        ];
+        assert_eq!(picked(&list, "0.1.0"), Some(("0.10.0".into(), None)));
+        assert_eq!(picked(&list, "0.10.0"), Some(("0.10.0".into(), None)));
+        assert_eq!(picked(&[release("installer-vx.y", false, false)], "0.1.0"), None);
+        assert_eq!(picked(&[release("installer-v0.1.1", false, true)], "0.1.0"), None);
+        assert_eq!(picked(&[], "0.1.0"), None);
+    }
+
+    #[test]
+    fn an_installer_far_down_the_list_is_found() {
+        // 40 releases of other things come first: the old request for 30 did not reach the installer
+        let mut list: Vec<_> = (0..39).map(|i| release(&format!("system-v0.1.{i}"), false, false)).collect();
+        list.push(release("installer-v0.2.0", false, false));
+        let mut asked = vec![];
+        let got = all_pages(|p| {
+            asked.push(p);
+            Ok(list.clone())
+        })
+        .unwrap();
+        assert_eq!((got.len(), asked), (40, vec![1]));
+        assert_eq!(picked(&got, "0.1.0"), Some(("0.2.0".into(), None)));
+        // and on the third page
+        let full: Vec<_> = (0..PER_PAGE).map(|i| release(&format!("system-v0.1.{i}"), false, false)).collect();
+        let got = all_pages(|p| Ok(if p < 3 { full.clone() } else { list.clone() })).unwrap();
+        assert_eq!(got.len(), 2 * PER_PAGE + 40);
+        assert_eq!(picked(&got, "0.1.0"), Some(("0.2.0".into(), None)));
+        assert!(all_pages(|_| Err("no answer".into())).is_err());
+    }
+
+    /// The release of an installer carries one version everywhere.
+    #[test]
+    fn every_part_of_the_installer_has_this_version() {
+        let v = OWN_VERSION;
+        for (file, text, line) in [
+            ("linux", include_str!("../../../installers/linux/Cargo.toml"), format!("version = \"{v}\"")),
+            ("macos", include_str!("../../../installers/macos/make-app.sh"), format!("VERSION=\"${{VERSION:-{v}}}\"")),
+            ("windows", include_str!("../../../installers/windows/App/Anathema.App.csproj"), format!("<Version>{v}</Version>")),
+            ("windows build", include_str!("../../../installers/windows/build.ps1"), format!("[string]$Version = \"{v}\"")),
+            ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),
+            ("image loader", include_str!("../../../tools/m27/gui/stub/Cargo.toml"), format!("version = \"{v}\"")),
+        ] {
+            assert!(text.contains(&line), "{file} is not {v}");
+        }
     }
 
     #[test]

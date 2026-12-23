@@ -252,17 +252,17 @@ public class MacOsCopyTests
 
     /// <summary>Only the code "macos" says the drive is still a good installer, whichever step it came after.</summary>
     [Theory]
-    [InlineData("macos-table")]
-    [InlineData("io")]
-    [InlineData("disk-gone")]
-    public async Task Other_codes_during_the_copy_do_not_call_the_drive_good(string code)
+    [InlineData("macos-table", true)]
+    [InlineData("io", true)]
+    [InlineData("disk-gone", false)]
+    public async Task Other_codes_during_the_copy_do_not_call_the_drive_good(string code, bool wrote)
     {
         var r = new CopyRunner
         {
             Write = new[]
             {
                 "{\"event\":\"step\",\"id\":\"table\",\"title\":\"x\"}",
-                "{\"event\":\"error\",\"code\":\"" + code + "\",\"text\":\"No.\",\"hint\":\"Again.\"}",
+                "{\"event\":\"error\",\"code\":\"" + code + "\",\"text\":\"No.\",\"hint\":\"Again.\",\"wrote\":" + (wrote ? "true" : "false") + "}",
             },
         };
         var (c, _) = await AtDrives(r);
@@ -273,7 +273,8 @@ public class MacOsCopyTests
             await Erase(c);
             Assert.False(c.CopyWriteFailed);
             await c.TryAgainAsync();
-            Assert.Contains("may be incomplete", c.Notice);
+            // said only when the helper says something was written
+            Assert.Equal(wrote, c.Notice.Contains("is incomplete"));
         }
     }
 

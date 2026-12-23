@@ -139,7 +139,7 @@ fn a_device_with_a_mounted_volume_is_written_and_stays_written_after_reattaching
     say(" a mounted volume the listing does not name keeps the device from being opened");
     let unnamed = || Ok(vec![Disk { volumes: vec![], ..a.disk() }]);
     let (result, events) = files.write(&env(&unnamed), &Disk { volumes: vec![], ..a.disk() }, false, &mut |_| {});
-    assert_eq!(result.unwrap_err().code, "io");
+    assert_eq!(result.unwrap_err().code, "unmount");
     assert!(changed_nothing(&events));
     assert_eq!(std::fs::read(&kept).unwrap(), b"somebody's file");
 

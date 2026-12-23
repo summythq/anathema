@@ -13,6 +13,7 @@ use crate::identity::Identity;
 use crate::macos;
 use crate::platform;
 use crate::safety::Refusal;
+use crate::texts;
 use anathema_mediapack::gpt;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -26,6 +27,33 @@ pub const CHUNK: usize = 4 << 20;
 pub const SECTOR: usize = 4096;
 /// The read back compares, and reports, in blocks of this many bytes.
 const BLOCK: u64 = 1 << 20;
+/// How long a drive that says it is not ready is waited for.
+const READY_WITHIN: Duration = Duration::from_secs(15);
+/// How often the very first write is made again after "not ready".
+const FIRST_WRITES: u32 = 3;
+
+/// Windows' ERROR_NOT_READY, and ERROR_MEDIA_CHANGED, which a drive says once when it is back. No drive on another
+/// system answers with these numbers.
+pub(crate) fn not_ready(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(21 | 1110))
+}
+
+/// Is the open drive still the one to write? Asked again before a write is repeated.
+pub type Check<'a> = dyn FnMut(&mut dyn Target, &mut dyn Sink) -> Result<(), Failure> + 'a;
+
+/// A check that only waits for the drive: for a file, which is nobody else.
+pub fn wait_only(w: &mut dyn Target, out: &mut dyn Sink) -> Result<(), Failure> {
+    w.ready().map_err(|e| drive_failure(out, "waiting for the drive", "waiting before the write", 0, false, e))
+}
+
+/// An error of the drive at byte `at`, while `step`. Where it happened goes into the log and into Details.
+pub(crate) fn drive_failure(out: &mut dyn Sink, what: &str, step: &str, at: u64, wrote: bool, e: io::Error) -> Failure {
+    let busy = e.raw_os_error() == Some(16);
+    let f = texts::drive(wrote, e.kind() == io::ErrorKind::PermissionDenied, busy, not_ready(&e));
+    let details = format!("step: {step}\nbyte: {at} (0x{at:x})\n{what}: {e}");
+    out.emit(Event::Log(format!("failed while {step}, at byte {at} (0x{at:x}): {e}")));
+    f.details(details)
+}
 
 /// Where the image goes. Real drives and files implement it; tests add ones that damage what they are given.
 pub trait Dest {
@@ -49,6 +77,19 @@ pub trait Target: Read + Write + Seek {
     /// Removes what keeps the drive from being overwritten. Destroys data, so only after `identity` was compared.
     fn clear(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    /// Waits until the open drive answers. Windows can call removable media "not ready" while it takes in that the
+    /// partition table is gone.
+    fn ready(&mut self) -> io::Result<()> {
+        // from the heap: a drive refuses memory that is not aligned
+        let mut sector = vec![0u8; SECTOR];
+        let until = Instant::now() + READY_WITHIN;
+        loop {
+            match self.seek(SeekFrom::Start(0)).and_then(|_| self.read(&mut sector)) {
+                Err(e) if not_ready(&e) && Instant::now() < until => std::thread::sleep(Duration::from_millis(500)),
+                got => return got.and_then(|_| self.seek(SeekFrom::Start(0))).map(|_| ()),
+            }
+        }
     }
     /// forces what was written to the media
     fn sync(&mut self) -> io::Result<()>;
@@ -218,13 +259,9 @@ impl Throttle {
     }
 }
 
-fn io_failure(what: &str, e: io::Error) -> Failure {
-    let hint = match e.kind() {
-        io::ErrorKind::PermissionDenied => "Run it as administrator (or with sudo). Close anything that is using the drive.".to_string(),
-        _ if e.raw_os_error() == Some(16) => "Something still has the drive open. Close it, or unplug the drive and plug it in again.".to_string(),
-        _ => "Unplug the drive, plug it in again and try once more. If it keeps failing, try another drive or port.".to_string(),
-    };
-    Failure::new("io", format!("{what}: {e}"), hint)
+/// An error reading the downloaded installer.
+fn image_failure(what: &str, wrote: bool, e: io::Error) -> Failure {
+    texts::installer_unreadable(wrote).details(format!("{what}: {e}"))
 }
 
 /// The SHA-256 of each [`BLOCK`] of the bytes from `at` on, cut at whole multiples of it.
@@ -382,16 +419,16 @@ pub fn scan(image: &Path, mut on_progress: impl FnMut(u64, u64)) -> io::Result<S
 /// Is the image file the one that was signed, and what is in it? `want_sha` is its SHA-256, the digest the signed sums
 /// list. Takes minutes, so it comes before any drive is looked up.
 pub fn check_image(image: &Path, want_sha: &str, out: &mut dyn Sink) -> Result<Scan, Failure> {
-    out.emit(Event::Step { id: "verify-image", title: "Checking the image".into() });
+    out.emit(Event::Step { id: "verify-image", title: "Checking the installer".into() });
     let sc = {
         let out2 = &mut *out;
-        scan(image, |done, total| out2.emit(Event::Progress { done, total, unit: "bytes" })).map_err(|e| io_failure("reading the image", e))?
+        scan(image, |done, total| out2.emit(Event::Progress { done, total, unit: "bytes" })).map_err(|e| image_failure("reading the image", false, e))?
     };
     if sc.file_sha != want_sha.to_ascii_lowercase() {
-        return Err(Failure::new("image-hash", "The image does not match its checksum. Nothing was written.", "Download it again."));
+        return Err(texts::bad_installer("image-hash").details(format!("sha256 {}, expected {want_sha}", sc.file_sha)));
     }
     if sc.raw_len == 0 {
-        return Err(Failure::new("image", "The image is empty.", "Download it again."));
+        return Err(texts::bad_installer("image").details("the image is empty"));
     }
     Ok(sc)
 }
@@ -411,21 +448,22 @@ fn open_failure(dest: &dyn Dest, e: io::Error) -> Failure {
     #[cfg(target_os = "macos")]
     if dest.is_device() {
         if let Some(why) = e.get_ref().and_then(|x| x.downcast_ref::<platform::NotAuthorized>()) {
-            return Failure::new("admin", format!("The drive was not opened: {why} Nothing was written."), "Try again and give your password when macOS asks.");
+            return Failure::new("admin", "The drive was not opened.", "Nothing was written. Try again and give your password when macOS asks.").details(why);
         }
         // EPERM, not EACCES: not missing rights but macOS's privacy control, which root does not get past either
         if e.raw_os_error() == Some(libc::EPERM) {
             return Failure::new(
                 "privacy",
-                format!("macOS did not allow opening {} (Operation not permitted). This is its privacy control, not the drive. Nothing was written.", dest.name()),
-                "Open System Settings > Privacy & Security > Files and Folders and turn on Removable Volumes for Anathema, or turn on Anathema under Full Disk Access. Then quit Anathema and open it again. Or write the drive with the terminal app.",
-            );
+                "macOS did not let Anathema open the USB drive.",
+                "Nothing was written. Open System Settings > Privacy & Security > Files and Folders and turn on Removable Volumes for Anathema, or turn on Anathema under Full Disk Access. Then quit Anathema and open it again. Or write the drive with the terminal app.",
+            )
+            .details(format!("opening {}: {e}", dest.name()));
         }
     }
     match e.kind() {
         // its own path is gone with it
         io::ErrorKind::NotFound if dest.is_device() => crate::flow::refuse(Refusal::Gone),
-        _ => io_failure(&format!("opening {}", dest.name()), e),
+        _ => drive_failure(&mut |_| {}, &format!("opening {}", dest.name()), "opening the drive", 0, false, e),
     }
 }
 
@@ -433,7 +471,7 @@ fn open_failure(dest: &dyn Dest, e: io::Error) -> Failure {
 /// table at the end of the drive needs its real size. `listed` is the size the drive was picked with. Returns the size.
 pub fn room_for_copy(w: &dyn Target, sc: &Scan, copy: &macos::PackCopy, dest: &dyn Dest, listed: Option<u64>) -> Result<u64, Failure> {
     let need = copy.drive_len(sc.raw_len);
-    let (size, sector) = w.geometry().map_err(|e| Failure::new("io", format!("Could not tell how large {} is: {e}", dest.name()), "Nothing was written. Write it without the copy of macOS."))?;
+    let (size, sector) = w.geometry().map_err(|e| Failure::new("io", "Anathema couldn't tell how large the drive is.", "Nothing was written. Write it without the copy of macOS.").details(format!("asking {} for its size: {e}", dest.name())))?;
     if sector != 512 {
         return Err(crate::flow::refuse(Refusal::Sector(sector)));
     }
@@ -450,13 +488,13 @@ pub fn room_for_copy(w: &dyn Target, sc: &Scan, copy: &macos::PackCopy, dest: &d
 pub fn write_verified(image: &Path, want_sha: &str, dest: &dyn Dest, out: &mut dyn Sink) -> Result<(), Failure> {
     let sc = check_image(image, want_sha, out)?;
     let w = open(&sc, dest)?;
-    write_open(image, &sc, dest, w, out)
+    write_open(image, &sc, dest, w, &mut wait_only, out)
 }
 
 /// Writes the checked image through the open handle `w` of `dest` and reads it back through the same one.
-pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Target>, out: &mut dyn Sink) -> Result<(), Failure> {
+pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Target>, check: &mut Check, out: &mut dyn Sink) -> Result<(), Failure> {
     let len = sc.raw_len;
-    let written = write_image(image, sc, dest, w.as_mut(), out)?;
+    let written = write_image(image, sc, dest, w.as_mut(), check, out)?;
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
@@ -470,9 +508,10 @@ pub fn write_open(image: &Path, sc: &Scan, dest: &dyn Dest, mut w: Box<dyn Targe
 
 /// `write_open` followed by the copy of macOS. One handle does everything: the image, its read back, the pack and last
 /// the partition table. `size` is what `room_for_copy` said of that handle.
-pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy, dest: &dyn Dest, mut w: Box<dyn Target>, size: u64, out: &mut dyn Sink) -> Result<(), Failure> {
+#[allow(clippy::too_many_arguments)]
+pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy, dest: &dyn Dest, mut w: Box<dyn Target>, size: u64, check: &mut Check, out: &mut dyn Sink) -> Result<(), Failure> {
     let len = sc.raw_len;
-    let written = write_image(image, sc, dest, w.as_mut(), out)?;
+    let written = write_image(image, sc, dest, w.as_mut(), check, out)?;
     out.emit(Event::Progress { done: len, total: len, unit: "bytes" });
 
     out.emit(Event::Step { id: "readback", title: "Checking what was written".into() });
@@ -489,19 +528,19 @@ pub fn write_open_with_copy(image: &Path, sc: &Scan, copy: &mut macos::PackCopy,
 }
 
 /// The image through `w`, up to the sync, with zeros where its first part goes.
-fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, out: &mut dyn Sink) -> Result<Written, Failure> {
+fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, check: &mut Check, out: &mut dyn Sink) -> Result<Written, Failure> {
     let len = sc.raw_len;
     out.emit(Event::Step { id: "write", title: format!("Writing to {}", dest.name()) });
-    let mut src = open_image(image).map_err(|e| io_failure("opening the image", e))?;
+    let mut src = open_image(image).map_err(|e| image_failure("opening the image", false, e))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; CHUNK];
     let (mut written, mut t) = (0u64, Throttle::new());
     out.emit(Event::Progress { done: 0, total: len, unit: "bytes" });
     let (mut head, mut blocks) = (Vec::new(), Blocks::from(0));
     while written < len {
-        let n = read_full(&mut src, &mut buf[..(len - written).min(CHUNK as u64) as usize]).map_err(|e| io_failure("reading the image", e))?;
+        let n = read_full(&mut src, &mut buf[..(len - written).min(CHUNK as u64) as usize]).map_err(|e| image_failure("reading the image", written > 0, e))?;
         if n == 0 {
-            return Err(Failure::new("image", "The image got shorter while it was being written.", "Download it again."));
+            return Err(texts::installer_changed("image").details("the image got shorter"));
         }
         h.update(&buf[..n]);
         // the first chunk is whole unless the image ends in it
@@ -519,17 +558,30 @@ fn write_image(image: &Path, sc: &Scan, dest: &dyn Dest, w: &mut dyn Target, out
             upto = n.div_ceil(SECTOR) * SECTOR;
             buf[n..upto].fill(0);
         }
-        w.write_all(&buf[..upto]).map_err(|e| io_failure(&format!("writing to {}", dest.name()), e))?;
+        let mut tries = 1;
+        while let Err(e) = w.write_all(&buf[..upto]) {
+            // Only the first write is made again, from the start: nothing is on the drive yet that counts. Later a drive
+            // that dropped out may have lost what it had taken, so the person starts over.
+            if written != 0 || !not_ready(&e) || tries == FIRST_WRITES {
+                // a drive that is not ready, or write protected, took nothing of the first write
+                let wrote = written > 0 || !(not_ready(&e) || e.raw_os_error() == Some(19));
+                return Err(drive_failure(out, &format!("writing to {}", dest.name()), "writing the image", written, wrote, e));
+            }
+            tries += 1;
+            out.emit(Event::Log(format!("the drive was not ready for the first write ({e}); waiting, then writing it again")));
+            check(w, out)?;
+            w.seek(SeekFrom::Start(0)).map_err(|e| drive_failure(out, "going back to the start", "writing the image", 0, false, e))?;
+        }
         written += n as u64;
         if t.due() {
             out.emit(Event::Progress { done: written, total: len, unit: "bytes" });
         }
     }
     if hex(&h.finalize()) != sc.raw_sha {
-        return Err(Failure::new("image-changed", "The image changed while it was being written.", "Download it again."));
+        return Err(texts::installer_changed("image-changed"));
     }
-    w.flush().map_err(|e| io_failure("finishing the write", e))?;
-    w.sync().map_err(|e| io_failure("flushing the drive", e))?;
+    w.flush().map_err(|e| drive_failure(out, "finishing the write", "finishing the write", len, true, e))?;
+    w.sync().map_err(|e| drive_failure(out, "flushing the drive", "flushing the image", len, true, e))?;
     Ok(Written { head, sums: blocks.finish() })
 }
 
@@ -547,8 +599,7 @@ fn read_at(w: &mut dyn Target, device: bool, at: u64, len: usize, buf: &mut [u8]
 fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written: &Written, out: &mut dyn Sink) -> Result<(), Failure> {
     let (len, device) = (sc.raw_len, dest.is_device());
     let head = written.head.as_slice();
-    let reading = |e| io_failure(&format!("reading back {}", dest.name()), e);
-    w.to_start().map_err(|e| io_failure(&format!("going back to the start of {}", dest.name()), e))?;
+    w.to_start().map_err(|e| drive_failure(out, &format!("going back to the start of {}", dest.name()), "reading back the image", 0, true, e))?;
 
     let mut buf = vec![0u8; CHUNK];
     let start = head.len() as u64;
@@ -556,7 +607,7 @@ fn verify(image: &Path, w: &mut dyn Target, sc: &Scan, dest: &dyn Dest, written:
     while done < len {
         // ends on a chunk of the drive, so every read starts on a whole sector
         let n = (CHUNK as u64 - done % CHUNK as u64).min(len - done) as usize;
-        read_at(w, device, done, n, &mut buf).map_err(reading)?;
+        read_at(w, device, done, n, &mut buf).map_err(|e| drive_failure(out, &format!("reading back {}", dest.name()), "reading back the image", done, true, e))?;
         blocks.add(&buf[..n]);
         done += n as u64;
         if t.due() {
@@ -588,14 +639,12 @@ pub(crate) fn write_first(w: &mut dyn Target, device: bool, head: &[u8], out: &m
     let padded = if device { head.len().next_multiple_of(SECTOR) } else { head.len() };
     let mut first = head.to_vec();
     first.resize(padded, 0);
-    let writing = |e| io_failure("writing the partition table", e);
-    w.seek(SeekFrom::Start(0)).map_err(writing)?;
-    w.write_all(&first).map_err(writing)?;
-    w.flush().map_err(|e| io_failure("finishing the write", e))?;
-    w.sync().map_err(|e| io_failure("flushing the drive", e))?;
-    w.to_start().map_err(|e| io_failure("going back to the start of the drive", e))?;
+    w.seek(SeekFrom::Start(0)).and_then(|_| w.write_all(&first)).map_err(|e| drive_failure(out, "writing the partition table", "writing the partition table", 0, true, e))?;
+    w.flush().map_err(|e| drive_failure(out, "finishing the write", "writing the partition table", 0, true, e))?;
+    w.sync().map_err(|e| drive_failure(out, "flushing the drive", "flushing the partition table", 0, true, e))?;
+    w.to_start().map_err(|e| drive_failure(out, "going back to the start of the drive", "reading back the partition table", 0, true, e))?;
     let mut buf = vec![0u8; padded];
-    read_at(w, device, 0, head.len(), &mut buf).map_err(|e| io_failure("reading back the partition table", e))?;
+    read_at(w, device, 0, head.len(), &mut buf).map_err(|e| drive_failure(out, "reading back the partition table", "reading back the partition table", 0, true, e))?;
     let now = &buf[..head.len()];
     if now != head {
         if !w.geometry().is_ok_and(|(size, _)| only_table_moved(head, now, size)) {
@@ -649,11 +698,7 @@ fn report(out: &mut dyn Sink, base: u64, wrote: &[u8], read: &[u8], blocks: usiz
 }
 
 fn differs() -> Failure {
-    Failure::new(
-        "readback",
-        "What was read back from the drive is not what was written.",
-        "It can be the stick, the USB port, or another program or Windows changing the drive. Try again. If it happens again, use another port or another stick. The details say where it differs.",
-    )
+    texts::check_failed()
 }
 
 fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {

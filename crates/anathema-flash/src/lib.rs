@@ -24,6 +24,7 @@ pub mod macos;
 pub mod platform;
 pub mod safety;
 pub mod sums;
+pub mod texts;
 pub mod write;
 
 pub use disks::Disk;

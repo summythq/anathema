@@ -71,7 +71,12 @@ impl Sink for Plain {
                     println!("  {}. {s}", i + 1);
                 }
             }
-            Event::Error { text, hint, .. } => eprintln!("\nerror: {text}\n{hint}"),
+            Event::Error { code, text, hint, details, .. } => {
+                eprintln!("\nerror: {text}\n{hint}");
+                if !details.is_empty() {
+                    eprintln!("\ndetails (code {code}):\n{details}");
+                }
+            }
             Event::Done => {}
         }
     }
@@ -164,9 +169,9 @@ fn main() {
             let copy = args.has("macos").then(macos::manifest);
             let r = match copy {
                 Some(None) => Err(macos::unavailable()),
-                copy => flow::fetch(version.as_deref(), base.as_deref(), &cache, out.as_mut()).and_then(|_| match copy.flatten() {
+                copy => flow::fetch(version.as_deref(), base.as_deref(), &cache, out.as_mut()).and_then(|f| match copy.flatten() {
                     None => Ok(()),
-                    Some(m) => macos::fetch(&m, &cache, out.as_mut()).map(|p| out.emit(Event::MacosFetched { path: p.display().to_string(), bytes: m.pack_len })),
+                    Some(m) => macos::check_fit(&f.needs, &m).and_then(|()| macos::fetch(&m, &cache, out.as_mut())).map(|p| out.emit(Event::MacosFetched { path: p.display().to_string(), bytes: m.pack_len })),
                 }),
             };
             report(out.as_mut(), r)

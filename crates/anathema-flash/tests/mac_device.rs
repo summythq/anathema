@@ -168,13 +168,13 @@ fn what_authopen_refuses_is_said_and_nothing_is_written() {
         (refuses("cancel", "015", "AuthorizationCopyRights failed: The authorization was canceled by the user."), "admin", "canceled by the user"),
         (refuses("password", "015", "AuthorizationCopyRights failed: The authorization was denied."), "admin", "was denied"),
         (refuses("privacy", "001", "authopen: couldn't open /dev/rdisk9: Operation not permitted"), "privacy", "Privacy & Security"),
-        (refuses("busy", "020", "authopen: couldn't open /dev/rdisk9: Resource busy"), "io", "Resource busy"),
+        (refuses("busy", "020", "authopen: couldn't open /dev/rdisk9: Resource busy"), "unmount", "Resource busy"),
         (stand_in(t.path(), "dies", "#!/bin/sh\nexit 3\n"), "io", "gave no drive"),
     ] {
         let (result, events) = write_through(&files, &dev.id(), &program, false, &|_| {}, &mut |_| {});
         let f = result.unwrap_err();
         assert_eq!(f.code, code, "{}", f.text);
-        assert!(f.text.contains(words) || f.hint.contains(words), "{} {}", f.text, f.hint);
+        assert!(f.hint.contains(words) || f.details.contains(words), "{} {}", f.hint, f.details);
         assert!(changed_nothing(&events));
         assert!(untouched(&dev.raw()));
     }

@@ -682,7 +682,7 @@ impl Ui {
             rows.push(note(false, &n));
         }
         if found {
-            rows.push(note(true, "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won\u{2019}t boot."));
+            rows.push(note(true, "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet."));
         } else {
             rows.push(note(true, "A part of this app is missing. Download the installer again."));
             let l = link("Open the download page");
@@ -790,7 +790,7 @@ impl Ui {
             let f = self.flow.borrow();
             (f.drives.clone(), f.alike.clone(), f.drives_loaded, f.drives_error.clone(), f.picked.clone(), f.notice.clone())
         };
-        let mut rows: Vec<gtk::Widget> = vec![clamped(&voice("Choose the USB drive for the installer. Nothing is erased until you confirm.", V_TITLE)).upcast()];
+        let mut rows: Vec<gtk::Widget> = vec![clamped(&voice("Choose the USB drive for the installer. You don't need to format or partition it first. Nothing is erased until you confirm.", V_TITLE)).upcast()];
         if let Some(n) = notice_text {
             rows.push(note(true, &n));
         }
@@ -805,7 +805,7 @@ impl Ui {
             rows.push(self.error_panel(f, ("Try again", Box::new(|u| u.flow.borrow_mut().start_disks())), None).upcast());
         }
         if loaded && drives.is_empty() && alike.is_empty() && err.is_none() {
-            rows.push(note(false, "No USB drive found. Plug one in (2 GB or bigger)."));
+            rows.push(note(false, "No USB drive found. Plug one in (2 GB or bigger). If it is plugged in, try another port. It does not need to be formatted."));
         }
         let cards = vbox(8);
         let about = |d: &controller::Disk| {
@@ -900,10 +900,6 @@ impl Ui {
             }
             Run::Failed(f) => {
                 rows.push(self.error_panel(f, ("Confirm again", Box::new(|u| u.flow.borrow_mut().confirm_again())), Some(("Choose another USB drive", Box::new(|u| u.flow.borrow_mut().choose_another())))).upcast());
-                // not when only the copy failed: the helper has just said the installer is good
-                if !self.flow.borrow().copy_write_failed {
-                    rows.push(body_text("If writing had started, the drive may be incomplete. Unplug it, plug it back in and confirm again before trying again."));
-                }
             }
         }
         self.page(rows)

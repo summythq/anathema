@@ -404,7 +404,7 @@ fn wrong_bytes_from_the_server_never_reach_the_file() {
     let dir = tempfile::tempdir().unwrap();
     f.server.mode(Serve::Wrong);
     let e = fetch(&f, dir.path()).unwrap_err();
-    assert!(e.text.contains("not what Apple published"), "{}", e.text);
+    assert!(e.details.contains("not what Apple published"), "{}", e.details);
     let p = macos::pack_path(dir.path(), &f.manifest);
     let data = fs::read(&p).unwrap();
     for b in &f.manifest.blocks {
@@ -428,7 +428,7 @@ fn too_little_room_is_said_before_anything_is_fetched() {
     let dir = tempfile::tempdir().unwrap();
     let e = macos::fetch(&m, dir.path(), &mut Collect::default()).unwrap_err();
     assert_eq!(e.code, "macos-space");
-    assert!(e.text.contains("needs 13421.8 GB more"), "{}", e.text);
+    assert!(e.details.contains("needs 13421.8 GB more"), "{}", e.details);
 }
 
 // ---- writing to a file ----

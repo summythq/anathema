@@ -621,6 +621,38 @@ fn a_known_processor_sees_no_warning() {
     assert!(st.app.backend.state(|s| s.hw.continued_despite.is_empty()));
 }
 
+#[test]
+fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("Full name"));
+    // a control character, as a paste could bring one in
+    st.type_text("Ada\u{7}");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    // counted as the core counts, in characters and not bytes: 81 are one too many, 80 are taken
+    assert!(st.click("Full name"));
+    st.key(Key::End, 0.05);
+    st.key(Key::Backspace, 0.05);
+    st.type_text(&"é".repeat(78));
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Account);
+    assert!(st.click("Full name"));
+    st.key(Key::End, 0.05);
+    st.key(Key::Backspace, 0.05);
+    assert!(st.click("Install"));
+    assert_eq!(st.app.screen, Screen::Install);
+}
+
 // ---- installing beside other systems, starting over, the log on the stick, a blank USB drive -------------------------
 
 /// A taller window, for the scenarios that list more drives than fit in 800 pixels.
@@ -1300,7 +1332,6 @@ fn a_button_held_down_for_a_while_is_still_pressed() {
     let mut st = stage("speed=900");
     to_disk_screen(&mut st);
     assert!(st.click("500 GB Samsung drive"));
-    assert!(st.click(ERASE));
     assert!(st.click("Install…"));
     st.step_dt(vec![], 2.5);
     let w = st.widget("Erase and install").unwrap();
@@ -1319,7 +1350,6 @@ fn the_login_fields_stay_where_they_are_while_the_download_goes_on() {
         st.settle();
         to_disk_screen(&mut st);
         assert!(st.click("500 GB Samsung drive"));
-        assert!(st.click(ERASE));
         assert!(st.click("Install…"));
         st.step_dt(vec![], 2.5);
         assert!(st.click("Erase and install"));

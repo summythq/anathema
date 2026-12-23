@@ -76,6 +76,14 @@ pub fn run_elevated(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome 
     Outcome::Failed("this system cannot ask for administrator access".into())
 }
 
+/// An error as the terminal app shows it: the words first, what to send to whoever is asked for help under them.
+pub fn failed(code: &str, text: &str, hint: &str, details: &str) -> String {
+    let details = if details.is_empty() { String::new() } else { format!("\n\nDetails (code {code}):\n{details}") };
+    format!("{text}\n{hint}{details}")
+}
+
+const STOPPED: &str = "Anathema stopped before it finished.\nIf it was writing, the drive is incomplete and will not start a PC. Your other drives were not touched. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.";
+
 fn run_piped(c: &mut Command, out: &mut dyn Sink) -> Outcome {
     let mut child = match c.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null()).spawn() {
         Ok(c) => c,
@@ -86,7 +94,7 @@ fn run_piped(c: &mut Command, out: &mut dyn Sink) -> Outcome {
     let mut done = false;
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         match feed(&line, out) {
-            Some(Event::Error { text, .. }) => last_error = Some(text),
+            Some(Event::Error { code, text, hint, details, .. }) => last_error = Some(failed(&code, &text, &hint, &details)),
             Some(Event::Done) => done = true,
             _ => {}
         }
@@ -99,7 +107,7 @@ fn run_piped(c: &mut Command, out: &mut dyn Sink) -> Outcome {
         Ok(s) if s.success() && done => Outcome::Done,
         // pkexec: 126 = not authorized, 127 = the prompt was dismissed
         Ok(s) if matches!(s.code(), Some(126) | Some(127)) && last_error.is_none() => Outcome::Declined,
-        Ok(s) => Outcome::Failed(last_error.unwrap_or_else(|| format!("the writer stopped with {s}: {}", err.trim()))),
+        Ok(s) => Outcome::Failed(last_error.unwrap_or_else(|| format!("{STOPPED}\n\nDetails: the writer stopped with {s}: {}", err.trim()))),
         Err(e) => Outcome::Failed(e.to_string()),
     }
 }
@@ -123,7 +131,7 @@ fn follow(path: &Path, finished: &mut dyn FnMut() -> bool, out: &mut dyn Sink) -
         while let Some(i) = partial.find('\n') {
             let line: String = partial.drain(..=i).collect();
             match feed(&line, out) {
-                Some(Event::Error { text, .. }) => last_error = Some(text),
+                Some(Event::Error { code, text, hint, details, .. }) => last_error = Some(failed(&code, &text, &hint, &details)),
                 Some(Event::Done) => done = true,
                 _ => {}
             }
@@ -177,7 +185,7 @@ fn run_file_macos(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome {
     match status {
         Some(s) if s.success() && done => Outcome::Done,
         _ if stderr.contains("User canceled") || stderr.contains("-128") => Outcome::Declined,
-        _ => Outcome::Failed(err.unwrap_or_else(|| format!("the writer stopped: {}", stderr.trim()))),
+        _ => Outcome::Failed(err.unwrap_or_else(|| format!("{STOPPED}\n\nDetails: {}", stderr.trim()))),
     }
 }
 
@@ -211,7 +219,7 @@ fn run_file_windows(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome 
     if done {
         Outcome::Done
     } else {
-        Outcome::Failed(err.unwrap_or_else(|| "the writer stopped".into()))
+        Outcome::Failed(err.unwrap_or_else(|| STOPPED.into()))
     }
 }
 

@@ -42,7 +42,7 @@ controller and compare the SHA-256 of the file.
 
 Build `anathema-flash.exe` yourself (the script never runs cargo), then in PowerShell 5.1 or newer:
 
-    .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.1
+    .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.2
 
 This runs `dotnet publish App -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None
 -p:PublishSingleFile=false`, copies the helper next to `Anathema.exe`, adds `LICENSE` and `THIRD_PARTY.txt`, and writes

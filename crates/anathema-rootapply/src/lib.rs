@@ -14,6 +14,7 @@ pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const MENUBAR: &[u8] = include_bytes!("../data/MenuBar.plist");
+const KEYBOARDS: &str = include_str!("../data/keyboards.tsv");
 // apply.sh takes these two from next to itself (see anathema-bootfix.sh for what the job does at boot)
 const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-datavol.sh");
@@ -83,16 +84,26 @@ fn src_mode(p: &Path) -> u32 {
 
 /// The record `dscl -create /Local/Target/Users/U ...` leaves in the user's dslocal plist, in key order.
 /// Edit here once the exact key set is known from a real VM run.
-fn dscl_user_record(u: &str, uuid: &str) -> Vec<(&'static str, Vec<String>)> {
+/// `real` is the person's name as the login window shows it; when empty it is the account name.
+fn dscl_user_record(u: &str, real: &str, uuid: &str) -> Vec<(&'static str, Vec<String>)> {
     vec![
         ("generateduid", vec![uuid.to_string()]),
         ("name", vec![u.to_string()]),
         ("uid", vec!["501".to_string()]),
         ("gid", vec!["20".to_string()]),
         ("shell", vec!["/bin/zsh".to_string()]),
-        ("realname", vec![u.to_string()]),
+        ("realname", vec![if real.is_empty() { u } else { real }.to_string()]),
         ("home", vec![format!("/Users/{u}")]),
     ]
+}
+
+/// macOS's own layout for one of the installer's (data/keyboards.tsv): input source, layout name, layout number.
+pub fn mac_layout(id: &str) -> Option<(&'static str, &'static str, i64)> {
+    KEYBOARDS.lines().find_map(|l| {
+        let mut f = l.trim_end().split('\t');
+        (f.next()? == id).then_some(())?;
+        Some((f.next()?, f.next()?, f.next()?.parse().ok()?))
+    })
 }
 
 /// Values a run would otherwise draw at random or from the clock (the user's generated uid, the account creation
@@ -196,11 +207,17 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
     if u.is_empty() {
         bail!("creds/user is empty");
     }
+    // optional: the person's own name ("Ada Lovelace") beside the account name ("ada")
+    let real = fs::read_to_string(payload.join("creds/fullname")).unwrap_or_default().trim().to_string();
+    // optional: the keyboard layout chosen in the installer ("de")
+    let keyboard = fs::read_to_string(payload.join("creds/keyboard")).unwrap_or_default().trim().to_string();
     let mut a = Applier {
         t,
         pay: payload.to_path_buf(),
         uh: format!("/Users/{u}"),
         u,
+        real,
+        keyboard,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
@@ -217,6 +234,8 @@ struct Applier {
     t: Tree,
     pay: PathBuf,
     u: String,
+    real: String,
+    keyboard: String,
     uh: String,
     n: String,
     ld: String,
@@ -317,6 +336,7 @@ impl Applier {
     }
 
     fn go(&mut self) -> Result<()> {
+        let real = self.real.clone();
         let (u, uh, n, ld, la, cs) = (self.u.clone(), self.uh.clone(), self.n.clone(), self.ld.clone(), self.la.clone(), self.cs.clone());
         let pay = self.pay.clone();
         let ll = "/Library/Preferences/com.apple.loginwindow";
@@ -439,7 +459,7 @@ impl Applier {
         };
         if self.t.is_file(&p) {
             self.edit(&p, |d| {
-                for (k, vals) in dscl_user_record(&u, &fresh) {
+                for (k, vals) in dscl_user_record(&u, &real, &fresh) {
                     if k == "generateduid" && d.get(k).is_some() {
                         continue;
                     }
@@ -449,7 +469,7 @@ impl Applier {
             })?;
         } else {
             let mut d = Dictionary::new();
-            for (k, vals) in dscl_user_record(&u, &fresh) {
+            for (k, vals) in dscl_user_record(&u, &real, &fresh) {
                 d.insert(k.to_string(), Value::Array(vals.into_iter().map(Value::String).collect()));
             }
             let bytes = pl::dump(&Value::Dictionary(d), true)?;
@@ -636,6 +656,23 @@ impl Applier {
             if self.t.rm_file("/private/etc/kcpassword") {
                 say("removed a stale private/etc/kcpassword");
             }
+        }
+
+        // The login window and every new session read this file until the user picks a layout. Without it macOS starts
+        // with U.S., and a password typed on another layout can't be typed again.
+        if let Some((source, name, number)) = mac_layout(&self.keyboard) {
+            say(&format!("== keyboard layout: {name}"));
+            let hi = "/Library/Preferences/com.apple.HIToolbox";
+            let mut layout = Dictionary::new();
+            layout.insert("InputSourceKind".to_string(), Value::String("Keyboard Layout".to_string()));
+            layout.insert("KeyboardLayout ID".to_string(), Value::Integer(number.into()));
+            layout.insert("KeyboardLayout Name".to_string(), Value::String(name.to_string()));
+            let list = Value::Array(vec![Value::Dictionary(layout)]);
+            self.defaults(hi, "AppleCurrentKeyboardLayoutInputSourceID", Value::String(format!("com.apple.keylayout.{source}")))?;
+            self.defaults(hi, "AppleEnabledInputSources", list.clone())?;
+            self.defaults(hi, "AppleSelectedInputSources", list)?;
+            self.t.chmod(&format!("{hi}.plist"), 0o644);
+            self.t.chown(&format!("{hi}.plist"), 0, 0);
         }
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");
