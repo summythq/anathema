@@ -46,6 +46,14 @@ def checksum(data):
     return struct.pack("<II", first, second)
 
 
+def same_superblock(a, b):
+    # macOS writes block zero on its own when it unmounts, after the ring's copy
+    # with the same transaction. In between only nx_counters (984 to 1240: how many
+    # checksums it computed, "for debugging" in Apple's APFS reference) move on,
+    # and the checksum with them. Everything that says what is on the volume is equal.
+    return a[8:984] == b[8:984] and a[1240:] == b[1240:]
+
+
 def checkpoint(src, size, fresh=False):
     # A booted volume may have advanced the ring. Block zero alone is never
     # enough to prove the current volume set before erasing a partition.
@@ -71,7 +79,7 @@ def checkpoint(src, size, fresh=False):
         require(data[24:26] == b"\x01\0" and data[32:48] == first[32:48] and data[72:88] == first[72:88]
                 and data[104:120] == first[104:120], "Inconsistent APFS checkpoint")
         current, = struct.unpack_from("<Q", data, 16)
-        require(current != newest or data == latest, "Conflicting APFS checkpoints")
+        require(current != newest or same_superblock(data, latest), "Conflicting APFS checkpoints")
         if current >= newest:
             newest, latest, position = current, data, index
     begin, length = struct.unpack_from("<II", latest, 136)

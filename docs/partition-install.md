@@ -9,6 +9,7 @@ This experimental path stages an installed macOS 27.3 (26C62) system in Linux st
 
 - Use an x86-64 UEFI PC with Secure Boot off and a firmware option to boot an EFI file. The scripts refuse installation when they cannot confirm Secure Boot is off. They leave firmware settings alone.
 - Use a dedicated 40–512 GiB partition on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. Both the start and size must be multiples of 4 KiB. Copy the **exact byte count** from the plan, even when it includes a partial MiB. A 75,000,000,512-byte target needs 18,310,547 APFS blocks. The scripts do not create, delete, move or resize partitions.
+- On Linux, both copies of the GPT must be intact and equal, with a plain protective MBR beside them. A damaged or contradictory table is refused, even where `sfdisk` and the kernel would go on with the better copy, and so is a hybrid MBR. Repair the table with your disk tool first.
 - For a **fresh install**, prepare an empty partition as described for your host below. To replace an existing Anathema system, go directly to [Reinstall](#reinstall). Keep the old partition and boot files intact for identification.
 - The existing FAT32 ESP needs space for the kernel, kernel collection, loader, support files and 16 MiB of headroom. Existing `/anathema` or `/EFI/Anathema` entries block a fresh install. If space is short, stop. Do not delete another system’s boot files.
 - Use a trusted **Linux x86-64 core bundle** (`.tar.gz`) or the uncompressed **1,536 MiB text installer image** (`.img`) with the 26C62 engine, Cranelift and a verified runtime. Obtain the SHA-256 of that exact file from its publisher. The GUI USB image, compressed USB downloads and the old #134 build are incompatible. The staging script checks the digest before extracting or executing the tools.
@@ -93,7 +94,7 @@ The erase phrase includes the drive letter and partition GUID. The writer checks
 
 **Reinstall erases the entire selected APFS partition, including every account and file.** Back up the old system and boot files independently first. The installer cannot recover them after a failed write. This is a clean replacement. It does not migrate user data.
 
-Keep the partition unmounted. The same disk, size, alignment and EFI requirements apply. The planner checks the latest supported APFS checkpoint for one unencrypted Anathema-created M27 volume, optionally followed by Preboot. It refuses extra volumes, unknown formats and inconsistent metadata. New images always require both M27 and Preboot.
+Keep the partition unmounted. The same disk, size, alignment and EFI requirements apply. The planner checks the latest supported APFS checkpoint for one unencrypted Anathema-created M27 volume, optionally followed by Preboot. A system that has been started also has the two volumes macOS adds by itself: VM (swap) and the updater's Update. It refuses any other volume, unknown formats and inconsistent metadata. Shut macOS down normally first. New images always require both M27 and Preboot.
 
 The previous boot arguments must contain one `rd=uuid` and one `boot-uuid` matching that M27 volume. There are two supported layouts.
 
@@ -146,6 +147,42 @@ $stage = Read-Host 'WSL output directory'
 ### Confirm replacement
 
 The previews above leave the disks unchanged. Only after checking the old volume UUID, GPT partition ID, disk, size, destination ESP and backups, repeat the staged preview with **`--install` on Linux or `-Install` on Windows**. The separate `REINSTALL` phrase contains the device or disk and partition numbers, GPT partition ID and old volume UUID. The writer checks the confirmed APFS identity again under lock before writing. Reinstall keeps the GPT unchanged on both hosts. Do not interrupt the write or automatically retry a failed operation.
+
+## After a cut
+
+If the power went or the installer stopped **after "Writing and verifying"**, the partition holds part of the new system. Find the reason first: a failing disk or cable will fail again. Neither the fresh nor the reinstall path accepts such a partition.
+
+**On Linux**, repeat the staged command with `--retry` in place of `--reinstall` (or added to a fresh install), and with the **same staging directory**.
+
+```sh
+sudo python3 -B tools/m27/online/partition.py --target "$target" --esp "$esp" --stage "$stage" --retry
+sudo python3 -B tools/m27/online/partition.py --target "$target" --esp "$esp" --stage "$stage" --retry --install
+```
+
+It starts again from the beginning. It accepts the partition only if three things agree: the record `started.json` that the installer left in an `ana-…` folder on the ESP before its first write, the partition’s GPT identity, start and size, and the partition’s first block, which must be that image’s. The boot directories on the ESP must be the old system’s or the new one’s, unchanged except for xboot’s logs. The old ones are archived as in a normal reinstall. The `ana-…` folder goes away when the installation is complete.
+
+**On Windows**, or if the staging directory is gone, `--retry` does not help. Make the partition empty again and install fresh. Check the disk number, partition number, size and GUID against what the installer printed before you remove anything.
+
+```powershell
+Get-Partition | Format-Table DiskNumber,PartitionNumber,DriveLetter,Size,Offset,Guid,GptType
+$p = Get-Partition -DiskNumber (Read-Host 'Disk number') -PartitionNumber (Read-Host 'Half-written partition number')
+$p | Format-List DiskNumber,PartitionNumber,Size,Offset,Guid,GptType     # is it really the one?
+Remove-Partition -InputObject $p        # asks first
+New-Partition -DiskNumber $p.DiskNumber -Offset $p.Offset -Size $p.Size -DriveLetter T |
+    Format-Volume -FileSystem NTFS -NewFileSystemLabel ANATHEMA
+```
+
+After an interrupted *reinstall* the old boot files are still on the ESP, or already in `anathema-previous-…`. A fresh install refuses to replace them, so move the old ones aside. They only start a system that is gone.
+
+```powershell
+mountvol S: /S
+New-Item -ItemType Directory S:\anathema-old
+if (Test-Path S:\anathema) { Move-Item S:\anathema S:\anathema-old\ }
+if (Test-Path S:\EFI\Anathema) { Move-Item S:\EFI\Anathema S:\anathema-old\EFI-Anathema }
+mountvol S: /D
+```
+
+An `ana-…` folder on the ESP without `started.json` comes from an installation that stopped before it wrote anything. The next installation removes it, on both hosts, if only the installer’s own files are in it.
 
 ## Boot and verification limits
 

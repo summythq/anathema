@@ -52,6 +52,49 @@ def mounted_image(root):
         run("losetup", "--detach", loop)
 
 
+def cut_and_retry(fixture, target, esp, installed):
+    """Reinstall once more, lose the power in the middle of the write, then start again."""
+    write = p.write_verified
+
+    def half(src, dst, size, digest):
+        src.seek(0)
+        dst.seek(0)
+        dst.write(src.read(size // 2 // staged.BLOCK * staged.BLOCK))
+        os.fsync(dst.fileno())
+        raise OSError("power")
+
+    def refused(words, **options):
+        try:
+            p.plan(target, esp, **options)
+        except RuntimeError as error:
+            require(words in str(error), str(error))
+        else:
+            raise RuntimeError("The half-written partition was offered")
+
+    refused("No unfinished installation", retry=True)
+    with (fixture / "apfs.img").open("rb") as src:
+        receipt, files = staged.verify(fixture, src, installed.size)
+        with patch.object(p, "write_verified", half), \
+                patch("builtins.input", return_value=f"REINSTALL {target} {installed.guid} {installed.prior.installation.volume}"):
+            try:
+                p.install(installed, src, receipt, files)
+            except OSError as error:
+                require(str(error) == "power", str(error))
+        require(len(list(esp.glob("ana-*"))) == 1, "Expected the record of the unfinished installation")
+        refused("cut off", reinstall=True)
+        refused("--retry")
+        again = p.plan(target, esp, retry=True)
+        # Both fixtures have the same loader, so that one counts as the new one already.
+        require(dict(again.boot_state) == {"anathema": "old", "EFI/Anathema": "new"}, "Wrong boot files after the cut")
+        require(p.write_verified is write, "Test left its patch behind")
+        with patch("builtins.input", return_value=f"RETRY {target} {again.guid}"):
+            p.install(again, src, receipt, files)
+    require(not list(esp.glob("ana-*")), "Temporary folder left on the ESP")
+    done = p.plan(target, esp, reinstall=True)
+    require(done.prior.installation.volume == receipt["volume_uuid"], "Wrong APFS after the retry")
+    return receipt
+
+
 def run_loop_test(fixture, export):
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
@@ -123,6 +166,7 @@ def run_loop_test(fixture, export):
                 backup, = esp.glob("anathema-previous-*")
                 for path, digest in old_files.items():
                     require(staged.sha256(backup / path) == digest, "Archived EFI file changed")
+                receipt = cut_and_retry(fixture, target, esp, after)
             check_backing()
             require(online.gpt(loop) == before, "GPT changed")
             require(staged.sha256(Path(loop + "p2")) == neighbor, "Neighbor changed")
@@ -130,7 +174,7 @@ def run_loop_test(fixture, export):
                 require((esp / path).read_bytes() == b"preserved", "Existing EFI file changed")
             for path, digest in receipt["boot"].items():
                 require(staged.sha256(esp / path) == digest, "Published EFI file changed")
-            print("Fresh install, repeat refusal, reinstall, APFS readback, GPT, neighbor and both EFI sets passed.")
+            print("Fresh install, repeat refusal, reinstall, retry after a cut, APFS readback, GPT, neighbor and EFI sets passed.")
         if export:
             # Export only after the private ESP is unmounted and the loop device detached.
             with (root / "test.img").open("rb") as src, export.open("xb") as dst:

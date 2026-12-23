@@ -10,13 +10,16 @@ import struct
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import gptcheck
 import installer as online
 import partition as p
 import previous
 import staged
+import unfinished
 from partition_fixture import SIZE
 
 
@@ -153,7 +156,7 @@ class WriteTests(unittest.TestCase):
         self.files = {"anathema/xkernel": root / "kernel", staged.LOADER: root / "loader"}
         for name, file in self.files.items():
             file.write_text(name)
-        self.receipt = {"sha256": hashlib.sha256(self.data).hexdigest(),
+        self.receipt = {"sha256": hashlib.sha256(self.data).hexdigest(), "volume_uuid": str(uuid4()),
                         "boot": {name: staged.sha256(file) for name, file in self.files.items()}}
         self.selected = p.Plan("sda", "test", str(uuid4()), 2, "/dev/sda4", "8:4", str(uuid4()),
                                2048, len(self.data), self.esp, p.device_id(self.esp.stat().st_dev), str(uuid4()), 1)
@@ -168,6 +171,19 @@ class WriteTests(unittest.TestCase):
 
     def run_install(self):
         p.install(self.selected, self.src, self.receipt, self.files)
+
+    def assert_unfinished(self):
+        """A write was started and did not end: one folder with the record is left, for the retry."""
+        folder, = self.esp.glob("ana-*")
+        record = unfinished.read(folder)
+        self.assertEqual(record.target(), self.selected.ident())
+        self.assertEqual(record.sha256, self.receipt["sha256"])
+        self.assert_neighbors()
+        return record
+
+    def assert_neighbors(self):
+        for path in ("EFI/BOOT/BOOTX64.EFI", "EFI/Microsoft/Boot/bootmgfw.efi", "EFI/debian/grubx64.efi"):
+            self.assertEqual((self.esp / path).read_bytes(), b"keep")
 
     def assert_preserved(self):
         for path in ("EFI/BOOT/BOOTX64.EFI", "EFI/Microsoft/Boot/bootmgfw.efi", "EFI/debian/grubx64.efi"):
@@ -281,7 +297,7 @@ class WriteTests(unittest.TestCase):
             previous.evidence(self.esp, old, None)
         external = previous.evidence(self.esp, old, args)
         with self.assertRaisesRegex(RuntimeError, "Existing"):
-            p.check_esp(self.esp, {}, external)
+            p.check_esp(self.esp, {}, replace(self.selected, prior=external))
 
     def test_reinstall_keeps_external_boot_files(self):
         args = self.prepare_reinstall(external=True)
@@ -307,7 +323,7 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(args.read_bytes(), original)
         self.assertEqual((self.esp / "anathema/xkernel").read_bytes(), b"prior kernel")
         self.assertEqual((self.esp / staged.LOADER).read_bytes(), b"MZ...anathema-xboot")
-        self.assert_preserved()
+        self.assertEqual(self.assert_unfinished().prior, self.selected.prior.installation.volume)
 
     def test_reinstall_keeps_previous_efi_if_temporary_copy_changes(self):
         args = self.prepare_reinstall()
@@ -322,7 +338,7 @@ class WriteTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(args.read_bytes(), original)
         self.assertFalse(list(self.esp.glob("anathema-previous-*")))
-        self.assert_preserved()
+        self.assert_unfinished()
 
     def test_unexpected_boot_override_is_never_published(self):
         def add_override(*_):
@@ -333,7 +349,7 @@ class WriteTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
             self.run_install()
         self.assertFalse((self.esp / staged.LOADER).exists())
-        self.assert_preserved()
+        self.assert_unfinished()
 
     def test_unsupported_efi_publish_fails_before_writing(self):
         with patch.object(p, "move_directory", side_effect=OSError("no atomic rename")):
@@ -378,7 +394,116 @@ class WriteTests(unittest.TestCase):
         self.assertIs(self.printed.call_args.kwargs["file"], sys.stderr)
         self.assertFalse((self.esp / "anathema").exists())
         self.assertFalse((self.esp / staged.LOADER).exists())
+        self.assert_unfinished()
+
+    def cut(self, where):
+        """An installation that ends as if the power went at `where`: nothing after it runs, and nothing is undone."""
+        class PowerCut(BaseException):
+            pass
+
+        with patch.object(p, where[0], side_effect=self.counted(getattr(p, where[0]), where[1], PowerCut)), \
+                patch.object(shutil, "rmtree"), self.assertRaises(PowerCut):
+            self.run_install()
+
+    @staticmethod
+    def counted(real, number, error):
+        calls = []
+
+        def call(*args):
+            calls.append(args)
+            if len(calls) > number:
+                raise error
+            return real(*args)
+        return call
+
+    def retry(self):
+        record = unfinished.find(self.esp, self.selected.ident())
+        p.check_started(self.dst, record)
+        self.selected = replace(self.selected, prior=None, retry=record,
+                                boot_state=unfinished.boot_state(self.esp, record))
+        self.discover.return_value = self.selected
+        self.prompt.return_value = f"RETRY /dev/sda4 {self.selected.guid}"
+        self.run_install()
+        self.dst.seek(0)
+        self.assertEqual(self.dst.read(), self.data)
+        for name in self.files:
+            self.assertEqual((self.esp / name).read_text(), name)
         self.assert_preserved()
+
+    def test_retry_after_a_cut_anywhere_in_the_write_and_the_publication(self):
+        # move_directory: the probe, then fresh: two published; reinstall: two archived, two published.
+        for reinstall, places in ((False, 2), (True, 4)):
+            for place in range(places + 1):
+                with self.subTest(reinstall=reinstall, place=place):
+                    self.doCleanups()
+                    self.setUp()
+                    old = {}
+                    if reinstall:
+                        self.prepare_reinstall()
+                        old = {n: (self.esp / n).read_bytes() for n in ("anathema/xkernel", staged.LOADER)}
+                    self.cut(("move_directory", place + 1) if place < places else ("verify_boot_copy", 0))
+                    if reinstall:
+                        self.selected = replace(self.selected, prior=None)
+                    self.assertEqual(len(list(self.esp.glob("ana-*"))), 1)
+                    self.retry()
+                    saved = [b for b in self.esp.glob("anathema-previous-*") if any(f.is_file() for f in b.rglob("*"))]
+                    for name, data in old.items():  # the old boot files are kept exactly once
+                        self.assertEqual([(b / name).read_bytes() for b in saved if (b / name).exists()], [data])
+
+    def test_retry_after_half_a_write_and_a_try_to_start_the_old_system(self):
+        self.prepare_reinstall()
+
+        def half(src, dst, size, digest):
+            dst.seek(0)
+            dst.write(self.data[:staged.BLOCK * 3])
+            raise OSError("power")
+
+        with patch.object(p, "write_verified", side_effect=half), self.assertRaisesRegex(OSError, "power"):
+            self.run_install()
+        self.assertIn("--retry", self.printed.call_args.args[0])
+        (self.esp / "anathema/boot.log").write_text("tried")
+        self.retry()
+
+    def test_retry_only_with_every_proof(self):
+        with patch.object(p, "write_verified", side_effect=OSError("power")), self.assertRaises(OSError):
+            self.run_install()
+        record = self.assert_unfinished()
+        # The write did not get to the first block: the partition is not ours to erase.
+        with self.assertRaisesRegex(RuntimeError, "does not start with"):
+            self.retry()
+        self.dst.seek(0)
+        self.dst.write(self.data[:staged.BLOCK])
+        for change in ({"start": 1}, {"size": 1}, {"guid": str(uuid4())}, {"disk_uuid": str(uuid4())}):
+            with self.subTest(change=change):
+                self.assertIsNone(unfinished.find(self.esp, replace(self.selected, **change).ident()))
+        self.selected = replace(self.selected, retry=record, boot_state=unfinished.boot_state(self.esp, record))
+        good = dict(self.receipt)
+        for key, value in {"sha256": "0" * 64, "volume_uuid": str(uuid4()), "boot": {}}.items():
+            self.receipt = {**good, key: value}
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "not the staged build"):
+                self.run_install()
+        self.receipt = good
+        (self.esp / "anathema").mkdir()
+        (self.esp / "anathema/xkernel").write_text("someone else's")
+        with self.assertRaisesRegex(RuntimeError, "neither the old"):
+            unfinished.boot_state(self.esp, record)
+        shutil.rmtree(self.esp / "anathema")
+        self.selected = replace(self.selected, retry=None, boot_state=())
+        self.retry()
+
+    def test_folders_of_unfinished_installations(self):
+        other = replace(unfinished.make(self.selected, self.src, self.receipt), start=1)
+        for name, content in (("ana-aaaaaaaa", None), ("ana-" + str(uuid4()), None), ("ana-bbbbbbbb", other),
+                              ("ana-cccccccc", None), ("anaconda", None)):
+            folder = self.esp / name
+            (folder / "anathema").mkdir(parents=True)
+            (folder / "anathema/xkernel").write_bytes(b"half")
+            if content:
+                unfinished.write(folder, content)
+        (self.esp / "ana-cccccccc/notes.txt").write_text("not ours")
+        self.run_install()
+        self.assertEqual(sorted(f.name for f in self.esp.glob("ana*")),
+                         ["ana-bbbbbbbb", "ana-cccccccc", "anaconda", "anathema"])
 
     def test_publish_refuses_even_an_empty_existing_directory(self):
         (self.esp / "anathema").mkdir()
@@ -393,6 +518,135 @@ class WriteTests(unittest.TestCase):
                 os.close(fd)
         self.assertFalse(list((self.esp / "anathema").iterdir()))
         self.assertFalse((self.esp / staged.LOADER).exists())
+
+
+class TableTests(unittest.TestCase):
+    """The GPT on the disk itself, sector by sector."""
+    SECTORS = 100000
+
+    def setUp(self):
+        self.disk = uuid4()
+        self.parts = [(p.ESP, uuid4(), 2048, 40000), (p.APFS, uuid4(), 40960, 90111)]
+        self.build()
+
+    def build(self):
+        entries = b"".join(UUID(kind).bytes_le + ident.bytes_le + struct.pack("<QQQ", first, last, 0) + bytes(72)
+                           for kind, ident, first, last in self.parts).ljust(128 * 128, b"\0")
+        self.image = bytearray(self.SECTORS * 512)
+        self.image[446:462] = struct.pack("<4s4sII", bytes(4), b"\xee\xff\xff\xff", 1, self.SECTORS - 1)
+        self.image[510:512] = b"\x55\xaa"
+        for here, other, table in ((1, self.SECTORS - 1, 2), (self.SECTORS - 1, 1, self.SECTORS - 33)):
+            self.image[table * 512:table * 512 + len(entries)] = entries
+            self.image[here * 512:here * 512 + 92] = struct.pack(
+                "<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, here, other, 34, self.SECTORS - 34,
+                self.disk.bytes_le, table, 128, 128, zlib.crc32(entries))
+            self.sign(here)
+
+    def sign(self, sector):
+        at = sector * 512
+        self.image[at + 16:at + 20] = bytes(4)
+        self.image[at + 16:at + 20] = struct.pack("<I", zlib.crc32(self.image[at:at + 92]))
+
+    def seen(self):
+        return {"id": str(self.disk).upper(), "first": 34, "last": self.SECTORS - 34,
+                "parts": [{"num": n + 1, "start": first, "size": last - first + 1, "type": kind, "uuid": str(ident).upper()}
+                          for n, (kind, ident, first, last) in enumerate(self.parts)]}
+
+    def check(self):
+        gptcheck.check(io.BytesIO(self.image), self.SECTORS, self.seen())
+
+    def test_good_tables(self):
+        self.check()
+        struct.pack_into("<I", self.image, 458, 0xffffffff)     # as some tools write it
+        self.image[446] = 0x80
+        self.check()
+
+    def test_damage_in_either_copy(self):
+        last = self.SECTORS - 1
+        for at in (510, 450, 454, 458, 512, 512 + 60, 512 + 100, 1024 + 32, 1024 + 5000,
+                   last * 512, last * 512 + 60, last * 512 + 88, (last - 32) * 512 + 32, (last - 32) * 512 + 5000):
+            self.build()
+            self.image[at] ^= 0x41
+            with self.subTest(at=at), self.assertRaises(RuntimeError):
+                self.check()
+
+    def test_hybrid_mbr(self):
+        self.image[462:478] = struct.pack("<4s4sII", bytes(4), b"\x07\xff\xff\xff", 40960, 49152)
+        with self.assertRaisesRegex(RuntimeError, "hybrid"):
+            self.check()
+        self.build()
+        self.image[450] = 0x07
+        with self.assertRaisesRegex(RuntimeError, "hybrid"):
+            self.check()
+
+    def test_copies_that_are_each_right_but_disagree(self):
+        first = bytearray(self.image)
+        for change in ("move", "disk"):
+            self.image[:] = first
+            if change == "move":
+                parts = self.parts
+                self.parts = [parts[0], (*parts[1][:2], 49152, 90111)]
+            else:
+                self.disk = uuid4()
+            self.build()
+            new = bytearray(self.image)
+            self.image = new[:self.SECTORS * 256] + first[self.SECTORS * 256:]      # new first copy, old second
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "disagree"):
+                self.check()
+            self.setUp()
+            first = bytearray(self.image)
+
+    def test_header_that_points_elsewhere(self):
+        for at, value in ((32, 77), (72, 40), (24, 9)):
+            self.build()
+            struct.pack_into("<Q", self.image, 512 + at, value)
+            self.sign(1)
+            with self.subTest(at=at), self.assertRaises(RuntimeError):
+                self.check()
+
+    @unittest.skipUnless(shutil.which("sgdisk") and shutil.which("sfdisk"), "needs sgdisk and sfdisk")
+    def test_tables_made_by_real_tools(self):
+        with tempfile.TemporaryDirectory() as name:
+            image = Path(name) / "disk.img"
+            sectors = 64 << 11
+
+            def make(*extra):
+                with image.open("wb") as f:
+                    f.truncate(sectors * 512)
+                online.output("sgdisk", "-n", "1:2048:+20M", "-t", "1:ef00", "-n", "2:0:0", "-t", "2:af0a", *extra, image)
+
+            def check():
+                # sfdisk answers for every one of these tables, with a warning at most.
+                seen = online.gpt(str(image))
+                with image.open("rb") as raw:
+                    gptcheck.check(raw, sectors, seen)
+
+            make()
+            check()
+            make("--hybrid", "2")
+            with self.assertRaisesRegex(RuntimeError, "hybrid"):
+                check()
+            for at in (512 + 40, 1024 + 40, (sectors - 1) * 512 + 40, (sectors - 33) * 512 + 40):
+                make()
+                with image.open("r+b") as f:
+                    f.seek(at)
+                    f.write(b"\x99")
+                with self.subTest(at=at), self.assertRaisesRegex(RuntimeError, "damaged"):
+                    check()
+
+    def test_disk_that_grew_and_table_the_system_sees_otherwise(self):
+        self.image += bytes(512 * 100)
+        with self.assertRaises(RuntimeError):
+            gptcheck.check(io.BytesIO(self.image), self.SECTORS + 100, self.seen())
+        self.build()
+        seen = self.seen()
+        seen["parts"][1]["start"] += 8
+        with self.assertRaisesRegex(RuntimeError, "not the one the system"):
+            gptcheck.check(io.BytesIO(self.image), self.SECTORS, seen)
+        self.parts[1] = (*self.parts[1][:2], 30000, 90111)
+        self.build()
+        with self.assertRaisesRegex(RuntimeError, "Overlapping"):
+            self.check()
 
 
 @unittest.skipUnless(os.environ.get("ANATHEMA_TEST_FIXTURE"), "needs a generated APFS fixture")
@@ -417,7 +671,7 @@ class StageTests(unittest.TestCase):
                 staged.check_apfs(src, 128 << 20, self.uuid)
 
     def test_previous_layouts_and_boot_evidence(self):
-        for name in ("apfs.img", "single.img"):
+        for name in ("apfs.img", "single.img", "used.img"):
             path = self.root / name
             with path.open("rb") as src:
                 old = previous.installed(src, path.stat().st_size)
@@ -514,6 +768,61 @@ class StageTests(unittest.TestCase):
                 copy.seek(number * staged.BLOCK)
                 copy.write(bytes(staged.BLOCK))
             self.assertEqual(previous.installed(copy, SIZE).volume, str(self.uuid))
+
+    def test_volume_that_macos_has_unmounted(self):
+        # Block zero is written last, with the newest transaction and other counters than the ring's copy.
+        with tempfile.TemporaryFile() as copy, (self.root / "apfs.img").open("rb") as src:
+            shutil.copyfileobj(src, copy, p.CHUNK)
+            before = previous.installed(copy, SIZE)
+            clean = staged.block(copy, 0, SIZE)
+
+            def zero(offset, value):
+                data = bytearray(clean)
+                data[offset:offset + len(value)] = value
+                data[:8] = staged.checksum(data)
+                copy.seek(0)
+                copy.write(data)
+
+            for offset in (984, 1232):
+                zero(offset, b"\x07\x01")
+                self.assertEqual(previous.installed(copy, SIZE), before)
+                with self.assertRaisesRegex(RuntimeError, "has advanced"):  # a staged image is never of this kind
+                    staged.check_apfs(copy, SIZE, self.uuid)
+            for offset in (48, 88, 152, 160, 176, 976, 1240, 1300, 4088):
+                zero(offset, bytes([clean[offset] ^ 1]))
+                with self.subTest(offset=offset), self.assertRaisesRegex(RuntimeError, "Conflicting"):
+                    previous.installed(copy, SIZE)
+
+    def test_only_the_volumes_macos_adds_by_itself(self):
+        with (self.root / "used.img").open("rb") as src, tempfile.TemporaryFile() as copy:
+            shutil.copyfileobj(src, copy)
+            previous.installed(copy, SIZE)
+            with self.assertRaisesRegex(RuntimeError, "advanced|only system and Preboot"):
+                staged.check_apfs(copy, SIZE, self.uuid)
+            for index, other in ((2, 3), (3, 2)):
+                at = SIZE // staged.BLOCK - 8 + index
+                good = staged.block(copy, at, SIZE)
+                twin = staged.block(copy, SIZE // staged.BLOCK - 8 + other, SIZE)
+                for offset, value in ((704, b"Data\0"), (964, b"\x40\0"), (272, b"newfs_apfs (1)\0"), (264, b"\0"), (36, b"\0"),
+                                      (240, twin[240:256])):
+                    data = bytearray(good)
+                    data[offset:offset + len(value)] = value
+                    data[:8] = staged.checksum(data)
+                    copy.seek(at * staged.BLOCK)
+                    copy.write(data)
+                    with self.subTest(index=index, offset=offset), self.assertRaises(RuntimeError):
+                        previous.installed(copy, SIZE)
+                # twice the same kind
+                data = bytearray(good)
+                data[272:304], data[704:960], data[964:966] = twin[272:304], twin[704:960], twin[964:966]
+                data[:8] = staged.checksum(data)
+                copy.seek(at * staged.BLOCK)
+                copy.write(data)
+                with self.assertRaisesRegex(RuntimeError, "Expected an unencrypted"):
+                    previous.installed(copy, SIZE)
+                copy.seek(at * staged.BLOCK)
+                copy.write(good)
+            previous.installed(copy, SIZE)
 
     def test_checksums_and_bounds(self):
         with (self.root / "apfs.img").open("rb") as src:

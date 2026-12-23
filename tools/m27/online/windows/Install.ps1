@@ -65,6 +65,7 @@ try {
     Assert-SamePlan $plan $current
     Assert-EspSpace $current $files
 
+    Remove-AnathemaLeftovers $plan.Esp
     $temp = [IO.Path]::Combine($plan.Esp, "ana-$([guid]::NewGuid())")
     [void][IO.Directory]::CreateDirectory($temp)
     try {
@@ -96,7 +97,7 @@ try {
         Assert-AnathemaBootCopy $temp $receipt.boot
         Publish-AnathemaBootFiles $temp $plan
     } catch {
-        Write-Warning 'The partition or EFI files may be incomplete. Do not format the partition or retry automatically.'
+        Write-Warning 'The partition or EFI files may be incomplete. Look for the reason first, then see "After a cut" in docs/partition-install.md.'
         throw
     } finally {
         [IO.Directory]::Delete($temp, $true)

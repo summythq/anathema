@@ -124,7 +124,7 @@ try {
         $badImage.Write($prefix,0,$prefix.Length)
         Expect-Refusal { [Anathema.Partition]::CheckImage($badImage,$length,$uuid,$hash) } 'extra APFS volume'
     } finally { $badImage.Dispose() }
-    foreach ($name in 'apfs.img','single.img') {
+    foreach ($name in 'apfs.img','single.img','used.img') {
         $old = [IO.File]::OpenRead("$Fixture\$name")
         try {
             $expected = [IO.File]::ReadAllText("$Fixture\$name.identity")
@@ -185,6 +185,20 @@ try {
     Expect-Refusal { Assert-AnathemaBootCopy $temp $receipt.boot } 'Temporary boot file changed'
     [IO.File]::Copy($files['anathema\xkernel'],"$temp\anathema\xkernel",$true)
     Assert-AnathemaBootCopy $temp $receipt.boot
+    # What a cut leaves behind goes away. Anything with other files, or with the record of a started write, stays.
+    $left = "ana-$([guid]::NewGuid())"
+    foreach ($name in $left,'ana-aaaaaaaa','ana-bbbbbbbb','ana-cccccccc','anaconda') {
+        [void][IO.Directory]::CreateDirectory("$efi\$name\anathema")
+        [IO.File]::WriteAllText("$efi\$name\anathema\xkernel",'half')
+    }
+    [IO.File]::WriteAllText("$efi\ana-bbbbbbbb\started.json",'{}')
+    [IO.File]::WriteAllText("$efi\ana-cccccccc\anathema\notes.txt",'keep')
+    [IO.Directory]::Move($temp,"$stage\aside")
+    Remove-AnathemaLeftovers $efi 3>$null
+    [IO.Directory]::Move("$stage\aside",$temp)
+    $names = ([IO.DirectoryInfo]::new($efi).GetDirectories('ana*').Name | Sort-Object) -join ' '
+    if ($names -cne 'ana-bbbbbbbb ana-cccccccc ana-staging anaconda') { throw "Wrong folders left on the ESP: $names" }
+    foreach ($name in 'ana-bbbbbbbb','ana-cccccccc','anaconda') { [IO.Directory]::Delete("$efi\$name",$true) }
     $conflict = [IO.Directory]::CreateDirectory("$efi\EFI\Anathema")
     Expect-Refusal { Publish-AnathemaBootFiles $temp $plan } 'Existing'
     if ([IO.Directory]::Exists("$efi\anathema") -or !(Test-Path -LiteralPath "$temp\EFI\Anathema\BOOTX64.EFI")) {

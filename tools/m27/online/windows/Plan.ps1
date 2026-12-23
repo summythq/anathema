@@ -187,6 +187,23 @@ function Get-BootFileHash([string]$Path) {
     finally { $stream.Dispose() }
 }
 
+function Remove-AnathemaLeftovers([string]$Esp) {
+    # Folders of installations that were cut off. Only what an installer of ours puts there, and never one with the
+    # record of a started write (unfinished.py): that one belongs to a retry from Linux.
+    $known = 'anathema','EFI','EFI\Anathema','EFI\Anathema\BOOTX64.EFI','probe','renamed'
+    $known += 'xargs.txt','xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin','xpatch-amd','xcpu.txt' |
+        ForEach-Object { "anathema\$_" }
+    foreach ($dir in [IO.DirectoryInfo]::new($Esp).GetDirectories('ana-*')) {
+        if ($dir.Name -notmatch '^ana-[0-9a-z_-]{8,36}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $foreign = @($dir.GetFileSystemInfos('*', [IO.SearchOption]::AllDirectories) | Where-Object {
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            [IO.Path]::GetRelativePath($dir.FullName, $_.FullName) -notin $known })
+        if ($foreign) { Write-Warning "Left alone on the ESP: $($dir.Name)"; continue }
+        Write-Host "Removing $($dir.Name) of an unfinished installation from the ESP."
+        $dir.Delete($true)
+    }
+}
+
 function Copy-AnathemaBootFiles($Files, [string]$Root, $Hashes) {
     foreach ($entry in $Files.GetEnumerator()) {
         $dest = [IO.Path]::Combine($Root, $entry.Key)

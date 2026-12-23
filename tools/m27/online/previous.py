@@ -10,6 +10,13 @@ from installer import require
 from staged import BLOCK, LOADER, SUPPORT, block, checkpoint, regular, sha256, valid_arguments
 
 
+# Even a loader-only boot leaves boot.log and kernel-prev.log. On native
+# hardware xboot also records firmware tables in a separate, inert directory.
+LOGS = {"xargs-tried.txt", "xkc-tried.bin", "boot.log", "boot-try.log", "drives.log", "early0.log", "early1.log",
+        "early2.log", "kernel-prev.log", "update.log", "hwdump.txt", "report.txt", "usbmap.txt"}
+FIRMWARE = "firmware-acpi"
+
+
 @dataclass(frozen=True)
 class Installation:
     volume: str
@@ -23,15 +30,31 @@ class Evidence:
     files: tuple
 
 
+# The volumes behind M27: name, role, and who formatted it. The first start of macOS adds VM (swap) and the updater's
+# Update to the container by itself. Any other volume was made by a person or another system, and stays.
+OURS = (b"anathema apfs-mkimage", b"anathema-media apfs_write")
+OTHERS = {(b"Preboot", 0x10): OURS, (b"VM", 0x8): (b"apfs_boot_util",), (b"Update", 0xc0): (b"com.apple.Mobi",)}
+
+
+def known_volume(vol, index):
+    name = vol[704:960].split(b"\0", 1)[0], struct.unpack_from("<H", vol, 964)[0]
+    # Apple's tools add their version: "apfs_boot_util (3288.60.11)"
+    by = vol[272:304].split(b"\0", 1)[0].split(b" (", 1)[0]
+    if index == 0:
+        return name == (b"M27", 0) and by in OURS
+    return by in OTHERS.get(name, ())
+
+
 def installed(src, size):
-    """Only the original single M27 and the M27 + Preboot layouts are replaceable."""
+    """Only the original single M27 and the M27 + Preboot layouts are replaceable, with what macOS itself adds to them."""
     require(size > 0 and size % BLOCK == 0 and src.seek(0, 2) == size, "Wrong partition length")
     nx = checkpoint(src, size)
     xid, = struct.unpack_from("<Q", nx, 16)
     slots, = struct.unpack_from("<I", nx, 180)
     oids = struct.unpack_from("<100Q", nx, 184)
-    count = 2 if oids[1] else 1
-    require(xid and count <= slots <= 100 and oids[0] and oids[0] != oids[1] and not any(oids[2:]),
+    count = oids.index(0) if 0 in oids else len(oids)
+    require(xid and 1 <= count <= 1 + len(OTHERS) and count <= slots <= 100 and not any(oids[count:])
+            and len(set(oids[:count])) == count,
             "Unexpected APFS volume set")
     map_at, = struct.unpack_from("<Q", nx, 160)
     omap = block(src, map_at, size)
@@ -55,7 +78,7 @@ def installed(src, size):
             require(oid not in found or found[oid][0] < version, "Ambiguous APFS volume version")
             found[oid] = (version, *struct.unpack_from("<IIQ", leaf, v))
     digest = hashlib.sha256(nx)
-    identities = []
+    identities, names = [], set()
     for index, oid in enumerate(oids[:count]):
         require(oid in found, "Missing APFS volume")
         version, flags, length, address = found[oid]
@@ -63,10 +86,9 @@ def installed(src, size):
         vol = block(src, address, size)
         require(struct.unpack_from("<QQ", vol, 8) == (oid, version)
                 and struct.unpack_from("<H", vol, 24)[0] == 13 and struct.unpack_from("<4sI", vol, 32) == (b"APSB", index)
-                and struct.unpack_from("<H", vol, 964)[0] == (0, 0x10)[index]
-                and vol[264] & 1 and vol[704:960].split(b"\0", 1)[0] == (b"M27", b"Preboot")[index]
-                and vol[272:304].split(b"\0", 1)[0] in (b"anathema apfs-mkimage", b"anathema-media apfs_write"),
+                and vol[264] & 1 and known_volume(vol, index) and vol[964:966] not in names,
                 "Expected an unencrypted Anathema M27 installation")
+        names.add(vol[964:966])
         identity = UUID(bytes=vol[240:256])
         require(identity.int and identity not in identities, "Invalid APFS volume UUID")
         identities.append(identity)
@@ -99,14 +121,10 @@ def evidence(esp, identity, external):
     require(data.startswith(b"MZ") and b"anathema-xboot" in data, "Unrecognized previous EFI loader")
     files = {LOADER: hashlib.sha256(data).hexdigest(),
              "anathema/xargs.txt": boot_arguments(support / "xargs.txt", identity)}
-    # Even a loader-only boot leaves boot.log and kernel-prev.log. On native
-    # hardware xboot also records firmware tables in a separate, inert directory.
-    known = set(SUPPORT) | {"xcpu.txt", "xargs-tried.txt", "xkc-tried.bin", "boot.log", "boot-try.log",
-                            "drives.log", "early0.log", "early1.log", "early2.log", "kernel-prev.log",
-                            "update.log", "hwdump.txt", "report.txt", "usbmap.txt"}
+    known = set(SUPPORT) | {"xcpu.txt"} | LOGS
     for path in support.iterdir():
         name = path.name.lower()
-        if name == "firmware-acpi":
+        if name == FIRMWARE:
             require(path.is_dir() and not path.is_symlink() and path.stat().st_dev == esp.stat().st_dev,
                     "Invalid firmware directory")
             for dump in path.iterdir():
