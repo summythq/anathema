@@ -522,14 +522,17 @@ fn efi_volume(n: u32) -> String {
     volume
 }
 
-/// Every write of the first partition's place, in chunks, through a handle on the raw drive.
-fn write_raw(f: &mut std::fs::File, img: &[u8]) -> std::io::Result<()> {
-    img.chunks(4 << 20).try_for_each(|c| {
-        f.write_all(c)?;
-        platform::reread_table(f);
-        std::thread::sleep(Duration::from_secs(1));
-        Ok(())
-    })
+/// The image in chunks through a handle on the raw drive `n`, its table first. Behind the first chunk Windows is told to
+/// look, and something reads the new volume, as Explorer or a virus scanner does: only then is it mounted.
+fn write_table_first(n: u32, img: &[u8]) -> std::io::Result<()> {
+    let mut f = platform::open_for_write(Path::new(&raw(n)), true)?;
+    let mut chunks = img.chunks(4 << 20);
+    f.write_all(chunks.next().unwrap())?;
+    platform::reread_table(&f);
+    std::thread::sleep(Duration::from_secs(3));
+    let volume = powershell(&format!("(Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue).AccessPaths | Where-Object {{ $_ -like '\\\\?\\Volume*' }}"));
+    say(format!("  Windows made {volume:?} of the first chunk; its folder: {:?}", std::fs::read_dir(&volume).map(|d| d.count())));
+    chunks.try_for_each(|c| f.write_all(c))
 }
 
 /// A stick that already has the installer on it is written again. Its EFI partition has a file system Windows mounts and
@@ -551,12 +554,14 @@ fn an_efi_partition_without_a_letter_does_not_deny_the_write() {
     let blank = Vhd::create(&dir, "control.vhd");
     vhd.detach();
     let m = blank.attach();
-    let denied = write_raw(&mut platform::open_for_write(Path::new(&raw(m)), true).unwrap(), &files.img);
-    say(format!("  {denied:?}"));
-    assert_eq!(denied.expect_err("Windows did not mount the image's partition").raw_os_error(), Some(5));
+    let control = write_table_first(m, &files.img);
+    say(format!("  {control:?}"));
     blank.detach();
 
     let mut failed = Vec::new();
+    if control.as_ref().err().and_then(|e| e.raw_os_error()) != Some(5) {
+        failed.push(format!("the control was not denied, so this test shows nothing: {control:?}"));
+    }
     for held in [false, true] {
         say(format!(" written over an EFI partition, a file on it held open: {held}"));
         let n = vhd.attach();
