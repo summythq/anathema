@@ -90,6 +90,12 @@ const NET_ROOTS: [&str; 5] = [
     "com.apple.driver.AppleVirtIO",
 ];
 const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ecm"];
+/// The PCI devices Apple's VirtIO driver may take: 0x1000-0x100f and 0x1040-0x107f of vendor 0x1af4 (the VirtIO
+/// specification's transitional and modern ids) without the random number device, 0x1005 and 0x1044. Its own match is
+/// the whole vendor, and on QEMU's virtio-rng its start never returns: one processor busy for good, about 80 MB of
+/// kernel memory more every minute, and a device tree that stays busy. The kernel does not need that device, it has RDRAND.
+const VIRTIO_PCI_MATCH: &str = "0x10001af4&0xfffcffff 0x10041af4 0x10061af4&0xfffeffff 0x10081af4&0xfff8ffff \
+     0x10401af4&0xfffcffff 0x10451af4 0x10461af4&0xfffeffff 0x10481af4&0xfff8ffff 0x10501af4&0xfff0ffff 0x10601af4&0xffe0ffff";
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
@@ -385,6 +391,12 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ]
         .map(|(b, p)| (b.to_string(), p.to_string()))
         .to_vec(),
+        personality_string: vec![(
+            "com.apple.driver.AppleVirtIO".into(),
+            "AppleVirtIOPCITransport".into(),
+            "IOPCIPrimaryMatch".into(),
+            VIRTIO_PCI_MATCH.into(),
+        )],
         codeless: vec!["com.apple.driver.AppleMobileFileIntegrity".into()],
         undefer,
         ..Default::default()
@@ -510,6 +522,25 @@ mod tests {
         assert!(put(Some(&[entry(1, tc::FLAG_M27AOT), entry(2, tc::FLAG_NO_PLATFORM)])).is_ok());
         assert_ne!(fs::read(&kext).unwrap(), image, "the list went in");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// IOPCIFamily's rule: each word is VALUE or VALUE&MASK, compared with device id << 16 | vendor id
+    fn pci_match(rule: &str, device: u32, vendor: u32) -> bool {
+        let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+        rule.split_whitespace().any(|w| {
+            let (v, m) = w.split_once('&').map_or_else(|| (hex(w), u32::MAX), |(v, m)| (hex(v), hex(m)));
+            (device << 16 | vendor) & m == v & m
+        })
+    }
+
+    #[test]
+    fn virtio_driver_leaves_the_random_number_device_alone() {
+        assert!(pci_match("0x00001af4&0x0000FFFF", 0x1005, 0x1af4), "the driver's own rule takes it");
+        for d in 0..=0xffff {
+            let virtio = (0x1000..=0x100f).contains(&d) || (0x1040..=0x107f).contains(&d);
+            assert_eq!(pci_match(VIRTIO_PCI_MATCH, d, 0x1af4), virtio && d != 0x1005 && d != 0x1044, "{d:#x}");
+        }
+        assert!(!pci_match(VIRTIO_PCI_MATCH, 0x1000, 0x8086));
     }
 
     /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard

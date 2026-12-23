@@ -5,6 +5,9 @@
 extern crate alloc;
 
 #[cfg(target_os = "uefi")]
+mod apple_set_os;
+
+#[cfg(target_os = "uefi")]
 #[uefi::prelude::entry]
 fn main() -> uefi::Status {
     uefi_app::run()
@@ -2975,6 +2978,9 @@ mod uefi_app {
             LOG_SERIAL_LEN,
             PE_KPUTC_PA,
         );
+        // Apple T2 firmware can fail the boot-services handoff unless the target OS is
+        // advertised first. This is a no-op where the protocol does not exist.
+        crate::apple_set_os::set_os();
         let mmap = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
         probe(1);
         let raw = mmap.buffer();

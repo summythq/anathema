@@ -174,7 +174,9 @@ const CSIGS: &[(&str, &str)] = &[
     ("SLSTransactionSetWindowTransform3D", "v^viT"), ("SLSTransactionSetWindowLockedBoundsAtPlace", "v^viiR"),
     // found by find_byvalue.py: x0/x1 point at the two tokens on arm64; launchd calls the proc_* pair
     ("proc_signal_delegate", "iKKi"), ("proc_terminate_delegate", "iKK^v"), ("CAColorMatrixConcat", "MMM"),
-    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "C^v^vK"), ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
+    // the token comes first: on the x86_64 stack its place among the arguments can't be seen, but gamed has its address in
+    // x0. Read from x2 (the team out-pointer, NULL) it crashed gamed at every new connection.
+    ("CPCopyBundleIdentifierAndTeamFromAuditToken", "CK^v^v"), ("TCCCreateIndirectObjectIdentityFromAuditToken", "^vK"),
     ("tcc_authorization_check_audit_token_with_indirect_object", "^v^vK^v^v"),
     ("sandbox_container_path_for_audit_token", "iK^v^v"),
     ("sandbox_query_user_intent_for_process_with_audit_token", "iK^vI^v^v"),
@@ -1679,7 +1681,7 @@ mod bundle_csig_tests {
         assert_eq!(csig("proc_signal_delegate").unwrap(), format!("i{k}{k}i"));
         assert_eq!(csig("proc_terminate_delegate").unwrap(), format!("i{k}{k}^v"));
         assert!(csig("CAColorMatrixConcat").unwrap().starts_with("{CAColorMatrix="));
-        assert_eq!(csig("CPCopyBundleIdentifierAndTeamFromAuditToken").unwrap(), format!("C^v^v{k}"));
+        assert_eq!(csig("CPCopyBundleIdentifierAndTeamFromAuditToken").unwrap(), format!("C{k}^v^v"));
         assert_eq!(csig("TCCCreateIndirectObjectIdentityFromAuditToken").unwrap(), format!("^v{k}"));
         // main's entries win where both branches had one: the token first for the sandbox checks
         assert!(csig("sandbox_check_network").unwrap().starts_with(&format!("i{k}")));
