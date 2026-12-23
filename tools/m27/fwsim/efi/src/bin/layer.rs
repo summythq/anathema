@@ -17,8 +17,8 @@ use uefi::prelude::*;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, ResetType};
 
-/// More restarts than this until a system runs is a loop.
-const LOOP: usize = 5;
+/// More restarts than this until a system runs is a loop. The start menu may take 10 when neither clock nor counter help.
+const LOOP: usize = 15;
 
 /// The PC's clock as programs see it, set through the runtime services table. The starts of a run are seconds apart,
 /// those of a real PC hours: each start of the plan is a day later here, and a restart within it 20 seconds. With
