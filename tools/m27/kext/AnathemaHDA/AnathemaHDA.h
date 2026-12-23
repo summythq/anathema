@@ -114,6 +114,8 @@ private:
 	nid_t mainPins[8], hpPins[4];
 	int nMain = 0, nHP = 0;
 	bool useHP = false;
+	void publishSpeakerState();
+	bool mainSpeakers = false;		// the non-headphone outputs are the built-in speakers (shown as "Speakers", not "Line Out")
 	bool muted = false;
 	SInt32 volumes[2] = {};	// line out, headphones: each keeps its own
 	uint32_t volCaps = 0;	// amplifier that the volume control moves, 0: none

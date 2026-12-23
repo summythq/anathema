@@ -401,8 +401,59 @@ esac
 LAPTOP_ROOTS=; LAPTOP_ARGS=
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
+  # M27_AMP_FW_DIR=dir holding the four cirrus/cs35l56-b0-dsp1-misc-10431df3-amp{1..4}.bin files (linux-firmware; SHA-256 pinned in
+  # kext/AnathemaI2CHID/amp_fw.py) builds the Zenbook speaker tuning into AnathemaI2CHID. Even then nothing touches the amps unless the
+  # boot-arg is added by hand: anamp=1 (tuning only, on an amp the BIOS patched; a bare-ROM amp is only reported), anamp=2 (also load the
+  # firmware patch CS35L56_Rev3.11.16.wmfw, which must be in M27_AMP_FW_DIR too, then tuning; muted, not playing), anamp=3 (also play,
+  # volume capped at -30 dB).
+  # M27_ZENBOOK_FW=1 downloads those files, and the Bluetooth file for M27_BT=1, instead of taking your own (pinned linux-firmware
+  # commits, SHA-256 checked, zenbook-s16/fetch_firmware.py). A directory or file you name yourself still wins.
+  if [ "${M27_ZENBOOK_FW:-0}" = 1 ]; then
+    python3 -I "$M27T/zenbook-s16/fetch_firmware.py" "$WORK/fw/zenbook-s16" cirrus bluetooth >&2 || die "Zenbook firmware download failed"
+    M27_AMP_FW_DIR=${M27_AMP_FW_DIR:-$WORK/fw/zenbook-s16/cirrus}; export M27_AMP_FW_DIR
+    M27_MT7925_BT_FW=${M27_MT7925_BT_FW:-$WORK/fw/zenbook-s16/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin}
+    cp "$WORK/fw/zenbook-s16/licenses/LICENSE.cirrus" "$WORK/fw/zenbook-s16/licenses/LICENCE.mediatek" "$S/"
+  fi
+  [ -z "${M27_AMP_FW_DIR:-}" ] || [ -d "$M27_AMP_FW_DIR" ] || die "M27_AMP_FW_DIR=$M27_AMP_FW_DIR is not a directory"
   for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"; LAPTOP_ARGS=" anacpi_events=1"
+fi
+# M27_BT=1 (needs M27_LAPTOP=1; experimental, never run on the chip): kext/AnathemaBT, MT7925 Bluetooth (USB 13d3:3608) set-up. Inert unless
+# the boot-arg anbt=1 (read chip id, device id, firmware version: nothing written) or anbt=2 (download the RAM code, reset option, Bluetooth on)
+# is added by hand. anbt=2 needs the firmware built in: M27_MT7925_BT_FW=/path/BT_RAM_CODE_MT7925_1_1_hdr.bin (linux-firmware; its SHA-256 is
+# pinned in kext/AnathemaBT/fw_blob.py, anything else is refused). Without it the kext carries an empty blob and only anbt=1 does anything.
+# It matches the same USB id as AnathemaMT7925Probe, so leave anmtprobe off when anbt is set. The stick also keeps bluetoothd off (inst.sh).
+if [ "${M27_BT:-0}" = 1 ]; then
+  [ "${M27_LAPTOP:-0}" = 1 ] || die "M27_BT=1 needs M27_LAPTOP=1"
+  [ -z "${M27_MT7925_BT_FW:-}" ] || [ -f "$M27_MT7925_BT_FW" ] || die "M27_MT7925_BT_FW=$M27_MT7925_BT_FW is not a file"
+  [ -n "${M27_MT7925_BT_FW:-}" ] || log "M27_BT=1 without M27_MT7925_BT_FW: no firmware inside, only anbt=1 will work"
+  log "AnathemaBT ($KEXT_BUILD build)"; M27_MT7925_BT_FW="${M27_MT7925_BT_FW:-}" kext_build AnathemaBT
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.bt"
+  # M27_BT_FAMILY=1 (needs M27_BT=1; experimental, never run on the laptop): Apple's IOBluetoothFamily from the 27.3 KDK goes into the
+  # boot collection. It publishes IOBluetoothHCIController (matches IOResources), the service bluetoothd waits for ("Couldn't find
+  # IOBluetoothHCIController service"). It has no USB transport of its own: bluetoothd's user-space USB path (needs anbtboard=1) drives
+  # the chip through IOUSBHost. Off by default so a boot without it stays as before.
+  if [ "${M27_BT_FAMILY:-0}" = 1 ]; then
+    LAPTOP_ROOTS="$LAPTOP_ROOTS com.apple.iokit.IOBluetoothFamily"
+    LAPTOP_ARGS="$LAPTOP_ARGS anbtboard=1"
+  fi
+fi
+# M27_UCSI=1 (needs M27_LAPTOP=1; experimental, never run on the laptop): kext/AnathemaUCSI, Type-C port status through the ACPI UCSI
+# mailbox (\_SB.UBTC). Inert unless the boot-arg anucsi=1 is added by hand. Read-only: it never asks for a role swap or a mode entry.
+if [ "${M27_UCSI:-0}" = 1 ]; then
+  [ "${M27_LAPTOP:-0}" = 1 ] || die "M27_UCSI=1 needs M27_LAPTOP=1"
+  log "AnathemaUCSI ($KEXT_BUILD build)"; kext_build AnathemaUCSI
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.ucsi"
+fi
+# M27_ACP=1 (needs M27_LAPTOP=1; experimental, never run on the laptop): kext/AnathemaACP, the AMD Audio CoProcessor (PCI 1022:15e2) as a
+# PDM microphone. Inert unless a boot-arg is added by hand: anacp=1 only reads (PCI revision, ACP_PIN_CONFIG and the other state registers
+# go to the log, nothing is written), anacp=2 powers the block on and publishes "Internal Microphone (AMD ACP)" next to AnathemaHDA's
+# devices. anacpgain=0..3 sets the PDM gain bits. Read the anacp=1 log first: the BIOS tables on this laptop say no PDM microphone (see
+# docs/zenbook-io-drivers.md), in which case the microphone is the codec's and AnathemaHDA already lists it.
+if [ "${M27_ACP:-0}" = 1 ]; then
+  [ "${M27_LAPTOP:-0}" = 1 ] || die "M27_ACP=1 needs M27_LAPTOP=1"
+  log "AnathemaACP ($KEXT_BUILD build)"; kext_build AnathemaACP
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.acp"
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)

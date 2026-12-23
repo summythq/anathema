@@ -6,7 +6,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 /// Options that take no value (an optional 0 or 1 right after them is read as one).
-const SWITCHES: [&str; 1] = ["autologin"];
+const SWITCHES: [&str; 2] = ["autologin", "bluetoothd"];
 
 struct Args {
     pos: Vec<String>,
@@ -474,6 +474,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 donor_dslocal: a.opt("donor-dslocal").map(Into::into),
                 // TEST BUILDS ONLY, off unless asked: --autologin, or M27_AUTOLOGIN=1 in the environment
                 autologin: a.switch("autologin") || std::env::var("M27_AUTOLOGIN").is_ok_and(|v| v == "1"),
+                bluetoothd: a.switch("bluetoothd") || std::env::var("M27_BLUETOOTHD").is_ok_and(|v| v == "1"),
             };
             m::apply(&mut t, &cfg, now)?;
             if let Some(mp) = a.opt("meta") {

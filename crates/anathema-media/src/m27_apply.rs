@@ -336,6 +336,10 @@ pub struct Cfg {
     /// TEST BUILDS ONLY: log the user in without a password (autoLoginUser + /etc/kcpassword + no lock screen after
     /// an auto-login). Off for every shipped build: boots stop at the login window and the user types the password.
     pub autologin: bool,
+    /// keep com.apple.bluetoothd loaded. The stick turns it off because a machine with no Bluetooth controller hangs the
+    /// session on it; leave this off unless a controller driver (kext/AnathemaBT, anbt=2) is in the stick, then Settings
+    /// can list the controller. Set with --bluetoothd or M27_BLUETOOTHD=1.
+    pub bluetoothd: bool,
 }
 
 /// inst.sh: the stock x86_64 dyld caches go before the payload's patched ones come in.
@@ -775,7 +779,11 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
 
     t.say("== dyld caches");
     install_caches(t, &cfg.payload)?;
-    bluetooth_off(t)?;
+    if cfg.bluetoothd {
+        t.say("== bluetoothd stays ON (M27_BLUETOOTHD=1): the stick must carry a Bluetooth controller driver, or the session can hang");
+    } else {
+        bluetooth_off(t)?;
+    }
     if let Some(d) = &cfg.donor_dslocal {
         t.say("== fix273b: system users and groups from the donor dslocal");
         let n = copy_missing_dslocal(t, d)?;
@@ -1165,7 +1173,7 @@ mod tests {
     }
 
     fn cfg(autologin: bool) -> Cfg {
-        Cfg { payload: PathBuf::new(), uid: 501, gid: 20, uuid: Some("U-U".into()), creation_time: Some(1.5), donor_dslocal: None, autologin }
+        Cfg { payload: PathBuf::new(), uid: 501, gid: 20, uuid: Some("U-U".into()), creation_time: Some(1.5), donor_dslocal: None, autologin, bluetoothd: false }
     }
 
     #[test]

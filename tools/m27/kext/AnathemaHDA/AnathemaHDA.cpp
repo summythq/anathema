@@ -364,6 +364,11 @@ void AnathemaHDADevice::setUpRouting()
 				mainPins[nMain++] = pin;
 		}
 	}
+	// The laptop this was made for (ASUS Zenbook S16 UM5606WA: ALC294, subsystem 1043:1df3): its built-in speaker pins and no
+	// line-out jack. Any other codec keeps the name "Line Out" and publishes no AnathemaSpeakerMute.
+	mainSpeakers = codec.vid == 0x10ec0294 && codec.subid == 0x1df31043 && codec.speaker != -1;
+	for (int i = 0; i < nMain; i++)
+		mainSpeakers = mainSpeakers && codec.w[mainPins[i]].d.pin.device == CORB_CD_SPEAKER;
 	if (codec.speaker != -1 && nMain < 8)
 		mainPins[nMain++] = codec.speaker;
 	if (codec.speaker2 != -1 && nMain < 8)
@@ -449,11 +454,23 @@ void AnathemaHDADevice::setUpRouting()
 
 // --- what plays -----------------------------------------------------------------
 
+// AnathemaI2CHID (anamp=3) mutes the speaker amps while this says so: headphones in, output muted, or volume at 0.
+// Published on the resource service, which every kext can read.
+void AnathemaHDADevice::publishSpeakerState()
+{
+	if (!mainSpeakers)
+		return;
+	IOService *rs = getResourceService();
+	if (rs)
+		rs->setProperty("AnathemaSpeakerMute", (useHP || muted || volumes[0] == 0) ? kOSBooleanTrue : kOSBooleanFalse);
+}
+
 void AnathemaHDADevice::setVolume(SInt32 v)
 {
 	SInt32 steps = COP_AMPCAP_NUMSTEPS(volCaps);
 
 	volumes[useHP] = v;
+	publishSpeakerState();
 	if (!steps)
 		return;
 	// azalia counts in 255ths, of which a whole number make one of the amplifier's steps
@@ -467,6 +484,20 @@ void AnathemaHDADevice::setVolume(SInt32 v)
 	for (int i = 1; i < g->nconv; i++)
 		if (COP_AMPCAP_NUMSTEPS(codec.w[g->conv[i]].outamp_cap) == (uint32_t)steps)
 			azalia_mixer_set(&codec, g->conv[i], MI_TARGET_OUTAMP, &mc);
+    if (!useHP) for(int k=0;k<codec.playvols.nslaves;k++){
+        if(!(codec.playvols.cur & (1u<<k))) continue;
+        nid_t n=codec.playvols.slaves[k];
+        uint32_t caps=codec.w[n].outamp_cap;
+        if(!COP_AMPCAP_NUMSTEPS(caps)) continue;
+        for(int ch=0;ch<WIDGET_CHANNELS(&codec.w[n]);ch++){
+            uint32_t value=0;
+            if(azalia_comresp(&codec,n,CORB_GET_AMPLIFIER_GAIN_MUTE,
+                CORB_GAGM_OUTPUT | (ch?CORB_GAGM_RIGHT:CORB_GAGM_LEFT),&value)) continue;
+            int q=((int)CORB_GAGM_GAIN(value)-(int)COP_AMPCAP_OFFSET(caps))*((int)COP_AMPCAP_STEPSIZE(caps)+1);
+            IOLog("AnathemaHDA: speaker gain nid=%x ch=%d requested=%d steps=%d actual quarter-dB=%d mute=%d\n",
+                  n,ch,(int)v,(int)steps,q,!!(value & CORB_AGM_MUTE));
+        }
+    }
 }
 
 void AnathemaHDADevice::setOutputPin(nid_t pin, bool on)
@@ -503,6 +534,7 @@ void AnathemaHDADevice::applyOutput()
 	}
 	if (changed && !muted)
 		setVolume(volumes[useHP]);	// azalia does not move an amplifier that is muted
+	publishSpeakerState();
 }
 
 void AnathemaHDADevice::setMute(bool m)
@@ -772,12 +804,12 @@ const char *AnathemaHDAEngine::name() const
 UInt32 AnathemaHDAEngine::sourceCode() const
 {
 	return input() ? hda->inputs[jack].code : hda->useHP ? kIOAudioSelectorControlSelectionValueHeadphones :
-	       kIOAudioSelectorControlSelectionValueLine;
+	       hda->mainSpeakers ? kIOAudioSelectorControlSelectionValueInternalSpeaker : kIOAudioSelectorControlSelectionValueLine;
 }
 
 const char *AnathemaHDAEngine::sourceName() const
 {
-	return kind != kAnaHDAOutput ? name() : hda->useHP ? "Headphones" : "Line Out";
+	return kind != kAnaHDAOutput ? name() : hda->useHP ? "Headphones" : hda->mainSpeakers ? "Speakers" : "Line Out";
 }
 
 // every rate and size all converters of the group have: stereo, and 5.1 where there are the jacks for it

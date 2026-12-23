@@ -1984,6 +1984,17 @@ azalia_widget_init_connection(widget_t *this, const codec_t *codec)
 	}
 	this->nconnections = nconn;
 
+	/*
+	 * ASUS Zenbook S16 UM5606 (ALC294, subsystem 1043:1df3): the bass speaker, pin 0x15, may only take the DACs 0x02 and
+	 * 0x03. Linux does the same (alc294_fixup_bass_speaker_15, snd_hda_override_conn_list(codec, 0x15, {0x02, 0x03})):
+	 * with the full list the pin can end up on the DAC 0x06 that nothing else uses, or share the tweeter's.
+	 */
+	if (codec->vid == 0x10ec0294 && codec->subid == 0x1df31043 && this->nid == 0x15 && nconn >= 2) {
+		this->connections[0] = 0x02;
+		this->connections[1] = 0x03;
+		this->nconnections = 2;
+	}
+
 	if (nconn > 0) {
 		err = azalia_comresp(codec, this->nid,
 		    CORB_GET_CONNECTION_SELECT_CONTROL, 0, &result);

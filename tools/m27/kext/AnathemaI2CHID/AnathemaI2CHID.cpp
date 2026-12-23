@@ -17,6 +17,7 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
 #include "i2chid.h"
+#include "cs35l56/cs35l56_amp.h"
 
 enum { kPollMs = 8, kMaxDevices = 4, kMaxInput = 1024 };
 
@@ -119,6 +120,122 @@ public:
 };
 OSDefineMetaClassAndStructors(AnathemaI2CDevice, IOHIDDevice)
 
+
+// ---------------------------------------------------------------- the speaker amplifiers (CS35L56, ACPI CSC3556)
+
+/* Opt in: anamp=1 identifies each amp, checks its tuning file, loads the tuning and leaves the amp muted and not playing.
+ * anamp=2 also sets up the serial port, sends AUDIO_PLAY and unmutes at a low volume (cs35l56_amp.h: the checks, in order).
+ * The tuning is built in (amp_fw.py, M27_AMP_FW_DIR): without it nothing happens. NOT RUN ON THE AMPS.
+ * The reset line (GPIO 9) is not driven: the firmware leaves the amps running, and a silent amp is reported, not reset. */
+extern "C" const unsigned char anamp_fw1[], anamp_fw2[], anamp_fw3[], anamp_fw4[];
+extern "C" const unsigned int anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size;
+extern "C" const unsigned char anamp_patch[];
+extern "C" const unsigned int anamp_patch_size;
+
+struct AmpBus {
+    Controller *c;
+    uint8_t address;
+    bool read(uint32_t reg, uint32_t &v) {
+        uint8_t w[4] = {uint8_t(reg >> 24), uint8_t(reg >> 16), uint8_t(reg >> 8), uint8_t(reg)}, r[4];
+        if (!transfer(c, address, w, 4, r, 4)) return false;
+        v = cs35l56::be32(r);
+        return true;
+    }
+    bool write(uint32_t reg, uint32_t v) {
+        uint8_t w[8] = {uint8_t(reg >> 24), uint8_t(reg >> 16), uint8_t(reg >> 8), uint8_t(reg),
+                        uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
+        return transfer(c, address, w, 8, nullptr, 0);
+    }
+    bool readBlock(uint32_t reg, uint8_t *b, uint32_t n) {
+        for (uint32_t done = 0; done < n;) {
+            uint32_t k = n - done < 64 ? n - done : 64, a = reg + done;
+            uint8_t w[4] = {uint8_t(a >> 24), uint8_t(a >> 16), uint8_t(a >> 8), uint8_t(a)};
+            if (!transfer(c, address, w, 4, b + done, k)) return false;
+            done += k;
+        }
+        return true;
+    }
+    bool writeBlock(uint32_t reg, const uint8_t *b, uint32_t n) {
+        for (uint32_t done = 0; done < n;) {
+            uint32_t k = n - done < 96 ? n - done : 96, a = reg + done;
+            uint8_t w[4 + 96] = {uint8_t(a >> 24), uint8_t(a >> 16), uint8_t(a >> 8), uint8_t(a)};
+            for (uint32_t i = 0; i < k; ++i) w[4 + i] = b[done + i];
+            if (!transfer(c, address, w, 4 + k, nullptr, 0)) return false;
+            done += k;
+        }
+        return true;
+    }
+    bool haveResetPin() { return false; }
+    void resetPin(bool) {}
+    void sleepUs(unsigned us) { IODelay(us); }
+};
+
+static const char *ampStep(cs35l56::Step s) {
+    using cs35l56::Step;
+    switch (s) {
+    case Step::Ok: return "ok"; case Step::NoDevice: return "no answer"; case Step::WrongDevice: return "not a CS35L56";
+    case Step::WrongRevision: return "not revision B0"; case Step::Restricted: return "restricted mode";
+    case Step::NotBooted: return "firmware not booted"; case Step::MboxFailed: return "mailbox command failed";
+    case Step::AlgListFailed: return "algorithm list unreadable"; case Step::FirmwareMissing: return "bare ROM firmware (no patch loaded): the .wmfw patch is needed first, nothing written"; case Step::WrongTuning: return "tuning file is not for this amp";
+    case Step::TuningFailed: return "tuning file does not fit the chip"; case Step::VolumeFailed: return "volume or mute write failed";
+    case Step::AspFailed: return "serial port set-up failed"; case Step::PlayFailed: return "AUDIO_PLAY failed";
+    case Step::ProtectionTripped: return "protection status set after play, paused";
+    case Step::PatchFailed: return "firmware patch refused or a write failed (amp left shut down, silent)";
+    case Step::ShutdownFailed: return "firmware did not shut down, nothing written";
+    case Step::BootFailed: return "did not boot again after the patch";
+    }
+    return "?";
+}
+
+// amps that are playing (anamp=3): the instance stays loaded and mutes them when AnathemaHDA says the speakers are not in use
+static struct { uint8_t addr[4]; unsigned n; } gAmpsLive;
+
+static void setupAmps(Controller *c, const uint8_t *addr, size_t n, unsigned level) {
+    static const unsigned char *const fw[4] = {anamp_fw1, anamp_fw2, anamp_fw3, anamp_fw4};
+    const unsigned fwSize[4] = {anamp_fw1_size, anamp_fw2_size, anamp_fw3_size, anamp_fw4_size};
+    cs35l56::Options opt;
+    // level 1: tuning only on an amp the BIOS already patched (the bare ROM is reported, nothing written);
+    // level 2: also load the firmware patch into a bare-ROM amp (shutdown, patch, tuning, reset), muted, not playing;
+    // level 3: also play, at low volume.
+    opt.play = level >= 3;
+    // anampvol=<n>: start the amps at -n dB, n from 40 (the default) down to 30, the ceiling (kCeilingQ2): anything below 30 is
+    // taken as 30. The cap is -30 dB with or without it.
+    unsigned vol = 0;
+    if (level >= 3 && PE_parse_boot_argn("anampvol", &vol, sizeof vol) && vol) {
+        if (vol < 30) vol = 30;
+        if (vol > 40) vol = 40;
+        opt.volumeQ2 = -4 * (int)vol;
+        cs35l56::setMaxVolumeQ2(opt.volumeQ2);
+        IOLog("AnathemaAmp: anampvol=%u: volume -%u dB, cap -%d dB\n", vol, vol, -cs35l56::gMaxVolumeQ2 / 4);
+    }
+    if (level >= 2 && anamp_patch_size) { opt.patch = anamp_patch; opt.patchLen = anamp_patch_size; }
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned amp = addr[i] >= 0x30 && addr[i] <= 0x33 ? addr[i] - 0x2f : 0;
+        if (!amp) { IOLog("AnathemaAmp: address 0x%x is not one of the four amps, left alone\n", addr[i]); continue; }
+        if (!fwSize[amp - 1]) { IOLog("AnathemaAmp: amp%u at 0x%x: no tuning built in, nothing done\n", amp, addr[i]); continue; }
+        AmpBus bus{c, addr[i]};
+        cs35l56::Amp<AmpBus> a(bus, amp);
+        if (opt.patch) IOLog("AnathemaAmp: amp%u: if the chip runs the bare ROM its firmware patch (%u bytes) goes in now, this takes a while\n", amp, (unsigned)opt.patchLen);
+        cs35l56::Step st = a.bringUp(fw[amp - 1], fwSize[amp - 1], opt);
+        if (a.info.patched) IOLog("AnathemaAmp: amp%u: patch loaded, %u memory writes, %u bytes; firmware now %08x, protection %08x\n", amp,
+                                  a.info.patchWrites, a.info.patchBytes, a.info.fwVer, a.info.protection);
+        IOLog("AnathemaAmp: amp%u at 0x%x (%s): %s; dev %05x rev %02x fw %08x algs %u tuning writes %u%s\n", amp, addr[i],
+              cs35l56::placeOf(amp).role, ampStep(st), a.info.devId, a.info.revId, a.info.fwVer, a.info.algs,
+              a.info.tuningWrites, st == cs35l56::Step::Ok ? (opt.play ? ", playing at low volume" : ", muted, not playing") : "");
+        if (a.info.skipped) IOLog("AnathemaAmp: amp%u: %u tuning blocks skipped, algorithm not in the chip's ROM (first: %x %x %x %x)\n", amp,
+                                  a.info.skipped, a.info.skippedAlg[0], a.info.skippedAlg[1], a.info.skippedAlg[2], a.info.skippedAlg[3]);
+        if (st == cs35l56::Step::TuningFailed || (amp == 1 && a.info.algs)) {
+            IOLog("AnathemaAmp: amp%u plan result %d, list result %d\n", amp, (int)a.planResult, (int)a.listResult);
+            if (amp == 1) for (unsigned j = 0; j < a.algs.n; j += 6) IOLog("AnathemaAmp: rom algs %x %x %x %x %x %x\n", a.algs.alg[j].id,
+                j + 1 < a.algs.n ? a.algs.alg[j + 1].id : 0, j + 2 < a.algs.n ? a.algs.alg[j + 2].id : 0, j + 3 < a.algs.n ? a.algs.alg[j + 3].id : 0,
+                j + 4 < a.algs.n ? a.algs.alg[j + 4].id : 0, j + 5 < a.algs.n ? a.algs.alg[j + 5].id : 0);
+        }
+        if (st == cs35l56::Step::Ok && opt.play && gAmpsLive.n < 4) gAmpsLive.addr[gAmpsLive.n++] = addr[i];
+        if (st == cs35l56::Step::Ok) continue;
+        if (a.info.protection) IOLog("AnathemaAmp: amp%u protection status %08x, interrupt %08x\n", amp, a.info.protection, a.info.irq);
+    }
+}
+
 // ---------------------------------------------------------------- the controller
 
 class AnathemaI2CHID : public IOService {
@@ -127,6 +244,9 @@ class AnathemaI2CHID : public IOService {
     IOMemoryMap *map;
     IOWorkLoop *loop;
     IOTimerEventSource *timer;
+    IOTimerEventSource *ampTimer;   // mute follows AnathemaHDA's "AnathemaSpeakerMute" (anamp=3)
+    bool ampsHere;                  // this controller is the one the amps are on
+    int ampMuted;                   // -1 unknown, 0 playing, 1 muted
     AnathemaI2CDevice *devices[kMaxDevices];
     int count;
     bool polled, asleep;
@@ -225,6 +345,21 @@ class AnathemaI2CHID : public IOService {
             address = crs_i2c_address((const uint8_t *)crs->getBytesNoCopy(), crs->getLength());
         OSSafeReleaseNULL(o);
         if (!address || count >= kMaxDevices) return;
+        unsigned ampLevel = 0;
+        if (child->getName() && !strcmp(child->getName(), "SPKR") && PE_parse_boot_argn("anamp", &ampLevel, sizeof(ampLevel)) &&
+            (ampLevel >= 1 && ampLevel <= 3)) {
+            OSObject *hid = evaluate(child, "_HID");
+            OSString *hs = OSDynamicCast(OSString, hid);
+            bool csc = hs && hs->isEqualTo("CSC3556");
+            OSSafeReleaseNULL(hid);
+            OSObject *crsObj = evaluate(child, "_CRS");
+            OSData *crsData = OSDynamicCast(OSData, crsObj);
+            uint8_t amps[8];
+            size_t na = csc && crsData ? crs_i2c_addresses((const uint8_t *)crsData->getBytesNoCopy(), crsData->getLength(), amps, sizeof amps) : 0;
+            OSSafeReleaseNULL(crsObj);
+            if (na) { IOLog("AnathemaAmp: %zu I2C addresses on %s, level %u\n", na, child->getName(), ampLevel); setupAmps(&c, amps, na, ampLevel); ampsHere = gAmpsLive.n != 0; }
+            return;
+        }
         if (!descriptorRegister(child, &reg)) {
             IOLog("AnathemaI2CHID: %s at 0x%x: no HID descriptor register (_DSM)\n", child->getName(), address);
             return;
@@ -419,6 +554,32 @@ class AnathemaI2CHID : public IOService {
     }
     static void fired(OSObject *owner, IOTimerEventSource *) { ((AnathemaI2CHID *)owner)->poll(); }
 
+    // Every 250 ms: AnathemaHDA publishes whether the speakers are in use (not muted, volume above 0, no headphones plugged in).
+    // The amps are muted when they are not, and only that: the volume stays where anamp left it (-40 dB, capped at -30 dB).
+    void ampTick() {
+        if (!asleep) {
+            IOService *rs = getResourceService();
+            OSBoolean *b = rs ? OSDynamicCast(OSBoolean, rs->getProperty("AnathemaSpeakerMute")) : nullptr;
+            if (b && ampMuted != (b->isTrue() ? 1 : 0)) {
+                const bool mute = b->isTrue();
+                for (unsigned i = 0; i < gAmpsLive.n; i++) {
+                    AmpBus bus{&c, gAmpsLive.addr[i]};
+                    cs35l56::Amp<AmpBus> a(bus, gAmpsLive.addr[i] - 0x2f);
+                    if (!a.setMute(mute)) IOLog("AnathemaAmp: amp at 0x%x: mute write failed\n", gAmpsLive.addr[i]);
+                    uint32_t vol=0, m=0;
+                    if (bus.read(cs35l56::kVolumeReg,vol) && bus.read(cs35l56::kMuteReg,m))
+                        IOLog("AnathemaAmp: readback %x volume quarter-dB %d mute %u\n",
+                              gAmpsLive.addr[i],cs35l56::volumeFrom(vol),m&1);
+                    else IOLog("AnathemaAmp: gain readback failed %x\n",gAmpsLive.addr[i]);
+                }
+                ampMuted = mute ? 1 : 0;
+                IOLog("AnathemaAmp: speakers %s\n", mute ? "muted" : "unmuted");
+            }
+        }
+        if (ampTimer) ampTimer->setTimeoutMS(250);
+    }
+    static void ampFired(OSObject *owner, IOTimerEventSource *) { ((AnathemaI2CHID *)owner)->ampTick(); }
+
 public:
     bool start(IOService *provider) override {
         waitForNamespace();
@@ -439,8 +600,14 @@ public:
             addDevice(child);
         }
         OSSafeReleaseNULL(it);
-        if (!count) return false;
-        if (polled) {
+        if (!count && !ampsHere) return false;
+        if (ampsHere) {
+            ampMuted = -1;
+            ampTimer = IOTimerEventSource::timerEventSource(this, ampFired);
+            if (ampTimer && loop->addEventSource(ampTimer) == kIOReturnSuccess) ampTimer->setTimeoutMS(250);
+            else OSSafeReleaseNULL(ampTimer);
+        }
+        if (polled && count) {
             timer = IOTimerEventSource::timerEventSource(this, fired);
             if (!timer || loop->addEventSource(timer) != kIOReturnSuccess) return false;
             timer->setTimeoutMS(kPollMs);

@@ -143,6 +143,29 @@ static inline uint8_t crs_i2c_address(const uint8_t *crs, size_t len) {
     return 0;
 }
 
+/* every 7-bit I2cSerialBus address of a _CRS buffer, in order (the speaker node has five); returns how many were stored */
+static inline size_t crs_i2c_addresses(const uint8_t *crs, size_t len, uint8_t *out, size_t max) {
+    size_t n = 0;
+    for (size_t i = 0; i < len;) {
+        uint8_t tag = crs[i];
+        size_t size;
+        if (tag & 0x80) {
+            if (i + 3 > len) break;
+            size = 3 + (size_t)le16(crs + i + 1);
+        } else {
+            size = 1 + (size_t)(tag & 7);
+        }
+        if (i + size > len || (tag >> 3) == 0x0f) break;
+        if (tag == 0x8e && size >= 18 && crs[i + 5] == 1 && !(crs[i + 7] & 1)) {
+            size_t data = le16(crs + i + 10);
+            uint16_t address = le16(crs + i + 16);
+            if (data >= 6 && data <= size - 12 && address <= 0x7f && n < max) out[n++] = (uint8_t)address;
+        }
+        i += size;
+    }
+    return n;
+}
+
 /* the base address of a Memory32Fixed descriptor (AMD's controllers), 0 if there is none */
 static inline uint32_t crs_memory32(const uint8_t *crs, size_t len) {
     for (size_t i = 0; i < len;) {
