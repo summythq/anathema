@@ -4,6 +4,7 @@
 // (spec 04 §4.2) and makes buffers, queues, pipelines and synchronization objects.
 #import "runtime.h"
 #import "texture.h"
+#include "calltimes.h"
 #import <IOKit/IOKitLib.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -435,8 +436,10 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 - (NSUInteger)maxTextureBufferWidth { return 1u << 28; }
 // the rest of the limits Apple's devices state (_MTLDevice answers 0 to all of them when a subclass gives none). Core Image divides
 // by the surface alignment (SIGFPE); the others are Metal's own numbers for Mac2, which this layer's bindings hold
-- (NSUInteger)iosurfaceTextureAlignmentBytes { return 64; } // copied row by row, any pitch works
-- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 64; }
+// copied row by row, any pitch works. Core Image makes no texture on a surface whose pitch is not a multiple of these,
+// and without an accelerator IOSurface pads rows to 32 only: with 64 here every narrow result (a 1x1 average) was nil
+- (NSUInteger)iosurfaceTextureAlignmentBytes { return 16; }
+- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 16; }
 - (NSUInteger)deviceLinearTextureAlignmentBytes { return 256; }
 - (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes { return 256; }
 - (NSUInteger)linearTextureAlignmentBytes { return 256; }
@@ -613,6 +616,7 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 // ---- not in T1: fail cleanly (nil, logged once by the caller-visible log) ----
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d
 {
+	if (gLogCalls) anaLog("new texture: %s", d.description.UTF8String);
 	if (d.storageMode == MTLStorageModeMemoryless)
 		anaLog("memoryless texture: allocated as Private");
 	if (d.textureType == MTLTextureTypeTextureBuffer) { // its own buffer
@@ -628,6 +632,7 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)s plane:(NSUInteger)p
 {
+	if (gLogCalls) anaLog("new texture on surface %u plane %lu: %s", s ? IOSurfaceGetID(s) : 0, (unsigned long)p, d.description.UTF8String);
 	if (!s)
 		return nil;
 	// the surface's size and element size must match (R4.11.5)
@@ -639,6 +644,7 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 		       IOSurfaceGetHeightOfPlane(s, p), IOSurfaceGetBytesPerElementOfPlane(s, p));
 		return nil;
 	}
+	if (gLogCalls) anaLog("surface pitch %zu, %zux%zu", IOSurfaceGetBytesPerRowOfPlane(s, p), IOSurfaceGetWidthOfPlane(s, p), IOSurfaceGetHeightOfPlane(s, p));
 	static std::atomic<int> made{0};
 	int n = ++made;
 	if (n <= 8 || (n & (n - 1)) == 0) // the first few and then every power of two: a pool that keeps making them is visible

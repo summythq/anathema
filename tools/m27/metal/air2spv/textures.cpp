@@ -288,7 +288,7 @@ Id Translator::loadSampler(Id handle, uint32_t variant, bool nonUniform)
 		b.name(samplerVar, "ana_samplers");
 		interface.push_back(samplerVar);
 	}
-	Id idx = b.op(spv::OpIAdd, tU32, {b.op(spv::OpUConvert, tU32, {handle}), b.cU32(variant)});
+	Id idx = b.op(spv::OpIAdd, tU32, {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {handle}), b.cU32(~ANA_SAMPLER_PIXEL)}), b.cU32(variant)});
 	Id ptr = b.op(spv::OpAccessChain, b.tPtr(spv::StorageClassUniformConstant, ts), {samplerVar, idx});
 	Id s = b.op(spv::OpLoad, ts, {ptr});
 	if (nonUniform) {
@@ -722,14 +722,7 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 		variant += ANA_SAMPLER_UNCLAMPED;
 	Id it = imageType(k, compare ? 1 : 0, false, tn.dim, tn.arrayed);
 	Id img = loadImage(tex, false, it, keyOf(it), nu);
-	Id si = b.op(spv::OpSampledImage, b.tSampledImage(it), {img, loadSampler(smp, variant, snu)});
-	if (nu || snu) {
-		b.capability(spv::CapabilityShaderNonUniform);
-		b.decorate(si, spv::DecorationNonUniform);
-	}
 	coord = normalizedCoord(img, coord);
-	if (layer)
-		coord = append(coord, tn.coords, b.op(spv::OpConvertUToF, f32, {layer}), f32);
 
 	// image operands, in the order of their mask bits
 	uint32_t mask = 0;
@@ -739,9 +732,9 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 	if (offPresentV && constInt(offPresentV) && offV && !isZero(offV)) {
 		offset = value(offV);
 		constOffset = isa<Constant>(offV);
-		if (!constOffset && !gather)
-			throw Unsupported("non-constant texel offset on a sample (03 §10.6)");
-		if (!constOffset) {
+		if (!constOffset && !gather && tn.grad)
+			throw Unsupported("non-constant texel offset on a sample with gradients (03 §10.6)");
+		if (!constOffset && gather) {
 			if (!opt.gatherExtended)
 				throw Unsupported("non-constant gather offset without shaderImageGatherExtended");
 			b.capability(spv::CapabilityImageGatherExtended);
@@ -771,34 +764,95 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 		opnds.push_back(f32of(dxV));
 		opnds.push_back(f32of(dyV));
 	}
-	if (offset) {
-		mask |= constOffset ? spv::ImageOperandsConstOffsetMask : spv::ImageOperandsOffsetMask;
-		opnds.push_back(offset);
-	}
-	if (minLod) { mask |= spv::ImageOperandsMinLodMask; opnds.push_back(minLod); }
+	if (layer)
+		layer = b.op(spv::OpConvertUToF, f32, {layer});
 
-	std::vector<uint32_t> ops{si, coord};
-	Id rType = b.tVec(compType(k), 4);
-	spv::Op o;
-	if (gather) {
-		if (compare) {
-			o = spv::OpImageDrefGather;
-			ops.push_back(dref);
-		} else {
-			o = spv::OpImageGather;
-			ops.push_back(compV ? b.cU32((uint32_t)constInt(compV)) : b.cU32(0));
+	Id rType = compare && !gather ? f32 : b.tVec(compType(k), 4);
+	if (offset && !constOffset && !gather) {
+		// Vulkan takes only constant offsets on samples: moved by hand instead, in texels of the level that is read
+		// (rounded; MPS's Lanczos reads level 0)
+		const Id tc = tn.coords == 1 ? f32 : b.tVec(f32, tn.coords), tu = tn.coords == 1 ? tU32 : b.tVec(tU32, tn.coords);
+		Id by = b.op(spv::OpConvertSToF, tc, {offset});
+		b.capability(spv::CapabilityImageQuery);
+		Id level = b.cU32(0);
+		if (!(explicitLod && lodV && isZero(lodV) && !minLodV)) {
+			Id l = lod;
+			if (!l) {
+				Id q = b.op(spv::OpSampledImage, b.tSampledImage(it), {img, loadSampler(smp, variant, snu)});
+				if (nu || snu) b.decorate(q, spv::DecorationNonUniform);
+				l = b.op(spv::OpCompositeExtract, f32, {b.op(spv::OpImageQueryLod, b.tVec(f32, 2), {q, coord}), 0u});
+			}
+			l = b.op(spv::OpExtInst, f32, {b.glsl450(), 40 /* FMax */, l, b.cFloatBits(f32, 0)});
+			level = b.op(spv::OpConvertFToU, tU32, {b.op(spv::OpExtInst, f32, {b.glsl450(), 1 /* Round */, l})});
+			level = b.op(spv::OpExtInst, tU32, {b.glsl450(), 38 /* UMin */, level, b.op(spv::OpISub, tU32, {b.op(spv::OpImageQueryLevels, tU32, {img}), b.cU32(1)})});
 		}
-	} else if (compare) {
-		o = explicitLod || tn.grad ? spv::OpImageSampleDrefExplicitLod : spv::OpImageSampleDrefImplicitLod;
-		ops.push_back(dref);
-		rType = f32;
-	} else
-		o = explicitLod || tn.grad ? spv::OpImageSampleExplicitLod : spv::OpImageSampleImplicitLod;
-	if (mask) {
-		ops.push_back(mask);
-		ops.insert(ops.end(), opnds.begin(), opnds.end());
+		Id size = b.op(spv::OpImageQuerySizeLod, tn.coords + tn.arrayed == 1 ? tU32 : b.tVec(tU32, tn.coords + tn.arrayed), {img, level});
+		if (tn.arrayed)
+			size = tn.coords == 1 ? b.op(spv::OpCompositeExtract, tU32, {size, 0u}) : b.op(spv::OpVectorShuffle, tu, {size, size, 0u, 1u});
+		Id scaled = fop(spv::OpFDiv, tc, {by, b.op(spv::OpConvertUToF, tc, {size})});
+		if (!cs) { // pixel coordinates (abi.h): the offset as it is
+			Id px = b.op(spv::OpINotEqual, b.tBool(), {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {smp}), b.cU32(ANA_SAMPLER_PIXEL)}), b.cU32(0)});
+			if (tn.coords > 1) px = b.op(spv::OpCompositeConstruct, b.tVec(b.tBool(), tn.coords), std::vector<uint32_t>(tn.coords, px));
+			scaled = b.op(spv::OpSelect, tc, {px, by, scaled});
+		}
+		coord = fop(spv::OpFAdd, tc, {coord, scaled});
+		offset = 0;
 	}
-	Id r = b.op(o, rType, ops);
+	// the instruction itself; addOffset: the offset goes into the (pixel) coordinates
+	auto sample = [&](bool addOffset) {
+		Id c = coord;
+		uint32_t m = mask;
+		std::vector<uint32_t> tail = opnds;
+		if (offset && addOffset) {
+			Id tc = tn.coords == 1 ? f32 : b.tVec(f32, tn.coords);
+			c = fop(spv::OpFAdd, tc, {c, b.op(spv::OpConvertSToF, tc, {offset})});
+		} else if (offset) {
+			m |= constOffset ? spv::ImageOperandsConstOffsetMask : spv::ImageOperandsOffsetMask;
+			tail.push_back(offset);
+		}
+		if (minLod) { m |= spv::ImageOperandsMinLodMask; tail.push_back(minLod); }
+		if (layer)
+			c = append(c, tn.coords, layer, f32);
+		// made here: a sampled image is only valid in the block that made it
+		Id si = b.op(spv::OpSampledImage, b.tSampledImage(it), {img, loadSampler(smp, variant, snu)});
+		if (nu || snu) {
+			b.capability(spv::CapabilityShaderNonUniform);
+			b.decorate(si, spv::DecorationNonUniform);
+		}
+		std::vector<uint32_t> ops{si, c};
+		spv::Op o;
+		if (gather) {
+			o = compare ? spv::OpImageDrefGather : spv::OpImageGather;
+			ops.push_back(compare ? dref : b.cU32(compV ? (uint32_t)constInt(compV) : 0));
+		} else if (compare) {
+			o = explicitLod || tn.grad ? spv::OpImageSampleDrefExplicitLod : spv::OpImageSampleDrefImplicitLod;
+			ops.push_back(dref);
+		} else
+			o = explicitLod || tn.grad ? spv::OpImageSampleExplicitLod : spv::OpImageSampleImplicitLod;
+		if (m) {
+			ops.push_back(m);
+			ops.insert(ops.end(), tail.begin(), tail.end());
+		}
+		return b.op(o, rType, ops);
+	};
+	if (!offset || cs || compare)
+		return finish(sample(false), k, rType);
+	// a sampler with pixel coordinates cannot take the offset, and only the sampler's handle tells (abi.h)
+	Id pixel = b.op(spv::OpINotEqual, b.tBool(), {b.op(spv::OpBitwiseAnd, tU32, {b.op(spv::OpUConvert, tU32, {smp}), b.cU32(ANA_SAMPLER_PIXEL)}), b.cU32(0)});
+	Id yes = b.newId(), no = b.newId(), after = b.newId();
+	b.opNoResult(spv::OpSelectionMerge, {after, spv::SelectionControlMaskNone});
+	b.opNoResult(spv::OpBranchConditional, {pixel, yes, no});
+	b.label(yes);
+	curLabel = yes;
+	Id r1 = sample(true);
+	b.opNoResult(spv::OpBranch, {after});
+	b.label(no);
+	curLabel = no;
+	Id r2 = sample(false);
+	b.opNoResult(spv::OpBranch, {after});
+	b.label(after);
+	curLabel = after;
+	Id r = b.op(spv::OpPhi, rType, {r1, yes, r2, no});
 	return finish(r, k, rType);
 }
 

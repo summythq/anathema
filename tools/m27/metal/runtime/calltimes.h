@@ -5,7 +5,7 @@
 #include <cstdint>
 
 struct AnaCallThread;
-extern bool gCallTimes;
+extern bool gCallTimes, gLogCalls; // plist CallTimes; environment ANATHEMA_METAL_CALLS
 
 // a thread's state when a command buffer is made on it
 struct AnaCallMark {

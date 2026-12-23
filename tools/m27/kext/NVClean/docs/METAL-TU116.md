@@ -122,3 +122,24 @@ destinal ran the same suites on an RTX 3050 Ti in a VM with 26C62: 39, 45 and 51
 - **lavapipe on this macOS:** Mesa asks for `MAP_JIT` memory to see whether it may compile, and gets "invalid argument". Writing first and making the memory executable afterwards works, so for a test in a VM the answer of
   `os_probe_jit_allowed` can be overridden. It must never go to a real disk.
 - **A VM's screen locks and its picture freezes when the display sleeps.** The test command keeps the display awake.
+
+## 23 December: Core Image, texel offsets, depth and stencil
+
+Three fixes of destinal's, reviewed and taken over. **Not run on a card yet.**
+
+- **`949ef573`:** rows of an IOSurface have to be a multiple of 16 bytes, not 64, and the translated shader adds texel offsets itself. Without it the filters of MPS that Core Image uses (blur, box, median, sharpen, bloom) abort the program.
+- **`ab0cde13`, the part for texel offsets that are known only at run time.** The rest of that commit was not needed here.
+- **`00d728f8`, in NVK:** a depth and stencil texture (`D32_SFLOAT_S8_UINT`) aborted on Turing and Ampere, because the plane for stencil copies did not begin at a multiple of 64 KiB.
+
+**QEMU, 26C5056a, lavapipe,** destinal's `mtlref` against its reference from Apple's Metal, old layer and new one on the same disk:
+
+| | before | now |
+|---|---|---|
+| all tests: the same / different or missing | 1285 / 410 | 1312 / 367 |
+| Core Image, 132 tests: wrong or missing | 26 | 3 (`CIColorCube`, `CIBicubicScaleTransform`, `CIRandomGenerator`) |
+| programs that ended with a crash | 20 | 4 (`fmt.RGB9E5Float`, `args.encoder.fragment`, `args.encoder.kernel`, `simd.vote`) |
+| texel offsets at run time | 0 of 3 | 3 of 3 |
+
+No test got worse. What is still different was so before; the reference comes from an Apple GPU, ours from Vulkan on the processor.
+
+**Host, NVK with a model of a Turing card:** `nvktest` aborts at "image 1001x777 d32s8" without `00d728f8` and passes 50 of 50 with it.

@@ -103,6 +103,7 @@ static const std::map<std::string, int> kArgKeys = {
 	// vertex and fragment interfaces (spec 02 §7.2)
 	{"air.center", 0}, {"air.centroid", 0}, {"air.perspective", 0}, {"air.no_perspective", 0}, {"air.flat", 0},
 	{"air.depth_qualifier", 1}, {"air.invariant", 0},
+	{"air.shared", 0}, // [[shared]]: one value for all copies of an amplified vertex; without amplification it says nothing
 };
 
 ArgRole parseArgNode(const MDNode *n, unsigned first)
