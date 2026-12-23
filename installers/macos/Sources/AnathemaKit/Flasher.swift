@@ -31,7 +31,7 @@ public struct FlashRun: Sendable {
 /// What the controller needs from the helper, so tests can swap it.
 public protocol FlashRunning: Sendable {
     func run(_ arguments: [String]) -> FlashRun
-    /// `write`: with administrator rights, except when the test hook `ANATHEMA_FLASH_FAKE_DISK` is set.
+    /// `write`: it asks for the password itself (`--authopen`), and cannot be cancelled.
     func runElevated(_ arguments: [String]) -> FlashRun
 }
 
@@ -89,8 +89,6 @@ public struct Flasher: FlashRunning {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Anathema/flash").path
     }
 
-    public var skipsElevation: Bool { !(environment["ANATHEMA_FLASH_FAKE_DISK"] ?? "").isEmpty }
-
     // MARK: plain child
 
     public func run(_ arguments: [String]) -> FlashRun {
@@ -142,77 +140,13 @@ public struct Flasher: FlashRunning {
         }
     }
 
-    // MARK: elevated child
+    // MARK: the write
 
     public func runElevated(_ arguments: [String]) -> FlashRun {
-        if skipsElevation { return run(arguments) }
-        let (stream, continuation) = AsyncStream.makeStream(of: FlashOutput.self)
-        let executable = self.executable
-        Thread { Self.elevated(executable: executable, arguments: arguments, continuation: continuation) }.start()
-        // The elevated process is not ours to kill, and half a written drive is useless.
-        return FlashRun(outputs: stream, canCancel: false, cancel: {})
-    }
-
-    private static func elevated(executable: String, arguments: [String], continuation: AsyncStream<FlashOutput>.Continuation) {
-        let fm = FileManager.default
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("anathema-flash-\(UUID().uuidString)")
-        let events = dir + "/events.jsonl", stderrFile = dir + "/stderr.txt", exitFile = dir + "/exit"
-        do {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            for f in [events, stderrFile, exitFile] {
-                guard fm.createFile(atPath: f, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-            }
-        } catch {
-            continuation.yield(.exited(ExitInfo(code: 1, stderrTail: "could not make a private folder: \(error.localizedDescription)")))
-            continuation.finish()
-            return
-        }
-        defer { try? fm.removeItem(atPath: dir) }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = Elevation.osascriptArguments(shellCommand: Elevation.shellCommand(
-            executable: executable, arguments: arguments, eventsFile: events, stderrFile: stderrFile, exitFile: exitFile))
-        let errPipe = Pipe()
-        proc.standardError = errPipe
-        proc.standardOutput = FileHandle.nullDevice
-        do { try proc.run() } catch {
-            continuation.yield(.exited(ExitInfo(code: 1, stderrTail: "could not start osascript", adminRefused: true)))
-            continuation.finish()
-            return
-        }
-
-        var offset: UInt64 = 0
-        var splitter = LineSplitter()
-        func drain() {
-            guard let h = FileHandle(forReadingAtPath: events) else { return }
-            defer { try? h.close() }
-            try? h.seek(toOffset: offset)
-            let data = h.readDataToEndOfFile()
-            offset += UInt64(data.count)
-            for line in splitter.feed(data) {
-                if let e = EventParser.parse(line: line) { continuation.yield(.event(e)) }
-            }
-        }
-        while proc.isRunning {
-            drain()
-            Thread.sleep(forTimeInterval: 0.15)
-        }
-        drain()
-        if let rest = splitter.rest(), let e = EventParser.parse(line: rest) { continuation.yield(.event(e)) }
-
-        let osaErr = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let helperErr = (try? String(contentsOfFile: stderrFile, encoding: .utf8)) ?? ""
-        let exitText = ((try? String(contentsOfFile: exitFile, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let code = Int32(exitText) {
-            continuation.yield(.exited(ExitInfo(code: code, stderrTail: String(helperErr.suffix(4000)))))
-        } else {
-            // The helper never ran to its end: the prompt was declined or dismissed (osascript error -128).
-            continuation.yield(.exited(ExitInfo(code: proc.terminationStatus == 0 ? 1 : proc.terminationStatus,
-                                               stderrTail: String(osaErr.suffix(2000)), adminRefused: true)))
-        }
-        continuation.finish()
+        var writing = run(arguments)
+        // half a written drive is useless
+        writing.canCancel = false
+        writing.cancel = {}
+        return writing
     }
 }

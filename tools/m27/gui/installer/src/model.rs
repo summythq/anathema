@@ -854,6 +854,12 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// A size that is needed or missing, never rounded down: whoever makes exactly the room that was asked for has enough.
+pub fn human_size_needed(bytes: u64) -> String {
+    let step = if bytes >= 950_000_000_000 { 100_000_000_000 } else if bytes >= 950_000_000 { 1_000_000_000 } else { 1_000_000 };
+    human_size(bytes.div_ceil(step) * step)
+}
+
 /// "about 40 minutes", "about 1 hour 10 minutes", "less than a minute": never falsely exact.
 pub fn human_duration(secs: f64) -> String {
     let s = secs.max(0.0);
@@ -890,6 +896,13 @@ mod size_tests {
     /// the build area holds main's measured peak with room to spare.
     #[test]
     fn a_120_gb_drive_is_enough_and_the_build_area_has_a_margin() {
+        // the number on the screen is enough when somebody makes a drive or free space of exactly that size
+        for need in [DISK_MIN, REGION_MIN, 1, 1_000_001, 999_000_001, 113_400_000_000, 1_010_000_000_000] {
+            let t = human_size_needed(need);
+            let (n, unit) = t.split_once(' ').unwrap();
+            let unit = match unit { "TB" => 1e12, "GB" => 1e9, "MB" => 1e6, u => panic!("{u}") };
+            assert!(n.parse::<f64>().unwrap() * unit + 0.5 >= need as f64, "{need}: {t}");
+        }
         assert_eq!(smallest_drive_gb(), 120);
         assert!(macos_room(120_034_123_776).is_some_and(|m| m >= MACOS_MIN));
         assert!(macos_room(100 * 1_000_000_000).is_none());

@@ -47,7 +47,7 @@ pub fn refusal(r: &Refusal, size: u64) -> String {
         Refusal::BootMedium => "This is the installer’s own USB drive.".into(),
         Refusal::External => "This is a removable drive. macOS goes on a drive inside the PC, or on an empty USB drive.".into(),
         Refusal::UsbNotEmpty => "This USB drive isn’t empty. The easiest way is to use a new, empty one. To use this one, first save what you need from it, then overwrite the whole drive with zeros on another computer. Deleting the files or formatting it isn’t enough.".into(),
-        Refusal::TooSmall { need } => format!("This drive is {} too small. macOS needs a drive of {} or larger.", human_size(need.saturating_sub(size)), human_size(*need)),
+        Refusal::TooSmall { need } => format!("This drive is {} too small. macOS needs a drive of {} or larger.", human_size_needed(need.saturating_sub(size)), human_size_needed(*need)),
         Refusal::ReadOnly => "This drive can’t be written to right now. It may have a write-protect switch, or it may be failing. Use another drive.".into(),
         Refusal::Sector(n) => format!("This drive stores data in blocks of {n} bytes, and the installer can only use drives with blocks of 512. Use another drive."),
         Refusal::InUse => "Something on this drive is in use. Restart the PC from the installer’s USB drive and try again.".into(),
@@ -69,7 +69,7 @@ pub fn no_room(d: &Disk) -> Option<String> {
         None if d.parts.is_empty() || !offer::regions(d).is_empty() => return None,
         None => {
             let free: Vec<u64> = offer::stretches(d).iter().filter(|s| s.number.is_none() && s.size >= NOTHING).map(|s| s.size).collect();
-            let need = human_size(offer::need_beside());
+            let need = human_size_needed(offer::need_beside());
             match (free.iter().max(), free.len()) {
                 (None, _) => format!("There’s no free space, and macOS needs {need}."),
                 (Some(m), 1) => format!("There’s {} of free space, and macOS needs {need}.", human_size(*m)),
@@ -87,7 +87,7 @@ pub fn why(s: &Stretch) -> Option<String> {
         Why::HasData => "Has files on it.".into(),
         Why::Locked => "Locked. Only the system it belongs to can open it.".into(),
         Why::Unknown => "Has something on it we don’t recognise.".into(),
-        Why::TooSmall { missing } => format!("{} too small.", human_size(missing)),
+        Why::TooSmall { missing } => format!("{} too small.", human_size_needed(missing)),
     })
 }
 
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn a_full_windows_drive_says_how_much_is_missing_and_the_number_to_type() {
         let d = disk("GPT", vec![part(1, MIB, 499 * GIB, "NTFS")], 500);
-        assert!(no_room(&d).unwrap().contains(&human_size(offer::need_beside())));
+        assert!(no_room(&d).unwrap().contains(&human_size_needed(offer::need_beside())));
         let s = steps(&d);
         let mib = offer::shrink(&d).unwrap().mib;
         assert!(s.iter().any(|(t, b)| t == "Choose Shrink Volume" && b.contains(&format!("type {mib} as"))), "{s:?}");

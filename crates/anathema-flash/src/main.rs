@@ -24,7 +24,7 @@ const USAGE: &str = "usage:
   anathema-flash disks [--json] [--allow-fixed]
   anathema-flash macos-info [--json]
   anathema-flash fetch [--json] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR] [--macos]
-  anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --identity HEX --confirm TEXT [--allow-fixed] | --to-file FILE) [--macos PACK]
+  anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --identity HEX --confirm TEXT [--allow-fixed] [--authopen] | --to-file FILE) [--macos PACK]
 ";
 
 struct Plain;
@@ -84,7 +84,7 @@ struct Args {
 
 impl Args {
     fn parse(cmd: &str, list: &[String]) -> Result<Args, String> {
-        const SWITCHES: &[&str] = &["json", "allow-fixed"];
+        const SWITCHES: &[&str] = &["json", "allow-fixed", "authopen"];
         let (mut flags, mut switches) = (HashMap::new(), Vec::new());
         let mut it = list.iter();
         while let Some(a) = it.next() {
@@ -224,9 +224,10 @@ fn write_cmd(args: &Args) -> i32 {
     let picked = Picked { id: disk.to_string(), model: args.get("model").unwrap_or_default().to_string(), size: args.get("size").and_then(|s| s.parse().ok()).unwrap_or(0), serial, attachment };
     let policy = Policy { allow_fixed: args.has("allow-fixed"), image_len: len };
     let req = WriteRequest { image: &image, sha256: sha, picked, confirm, policy };
+    let env = if args.has("authopen") { Env::system_authorized() } else { Env::system() };
     let r = match copy {
-        None => flow::write_disk(&Env::system(), &req, out.as_mut()),
-        Some((m, pack)) => flow::write_disk_macos(&Env::system(), &req, m, &pack, out.as_mut()),
+        None => flow::write_disk(&env, &req, out.as_mut()),
+        Some((m, pack)) => flow::write_disk_macos(&env, &req, m, &pack, out.as_mut()),
     };
     report(out.as_mut(), r)
 }

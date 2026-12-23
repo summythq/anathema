@@ -6,8 +6,9 @@ on Intel and Apple silicon, no dependencies.
 
 The app does no downloading, checking or writing itself. It runs `anathema-flash` (`crates/anathema-flash`) as a
 child process and shows its events: `fetch` (download and verify the signed image), `disks`, and `write`, which is the
-only step run with administrator rights (`osascript` with an administrator prompt, events followed through a file in a
-private temporary folder).
+only step that needs the administrator password. The helper stays the person's own process and runs with `--authopen`:
+macOS's `/usr/libexec/authopen` asks for the password and hands it the open drive. A root shell of `osascript` does not
+work, because macOS's privacy control then refuses the drive ("Operation not permitted").
 
 The Choose drive screen has "Also put macOS on this drive", off by default and shown only when
 `anathema-flash macos-info` says the copy is available. The copy is downloaded (`fetch --macos`) when a drive is chosen

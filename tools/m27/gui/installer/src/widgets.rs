@@ -250,6 +250,16 @@ pub fn notice<R>(ui: &mut Ui, tone: Tone, title: &str, body: &str, extra: impl F
     inner.inner
 }
 
+/// A one-paragraph note whose words change while it is on the screen. It keeps the height of the longest of `others`, so
+/// what is under it stays where it is.
+pub fn notice_reserved(ui: &mut Ui, line: &str, others: &[&str]) {
+    let width = (ui.available_width() - S4 - S12).min(TEXT_W);
+    let rows = |ui: &Ui, s: &str| ui.painter().layout(s.to_string(), font(Type::Body), INK2, width).rows.len();
+    let (now, most) = (rows(ui, line), others.iter().map(|s| rows(ui, s)).max().unwrap_or(0));
+    notice(ui, Tone::Note, "", line, |_| {});
+    ui.add_space(most.saturating_sub(now) as f32 * leading(Type::Body));
+}
+
 // ---- fields (5.5) and ticks (5.4) --------------------------------------------------------------------------------
 pub struct Field<'a> {
     pub label: &'a str,

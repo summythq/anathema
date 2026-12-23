@@ -137,7 +137,6 @@ final class FlashControllerRealHelperTests: XCTestCase {
         env["ANATHEMA_FLASH_BASE"] = release.dir
         env["ANATHEMA_FLASH_VERSION"] = "0.0.1"
         let flasher = Flasher(executable: helper, environment: env)
-        XCTAssertTrue(flasher.skipsElevation)
         let c = FlashController(runner: flasher, cacheDirectory: tmp + "/cache")
 
         await c.begin()

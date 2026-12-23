@@ -164,6 +164,10 @@ pub fn install(ctx: &egui::Context) {
     f.families.insert(FontFamily::Monospace, with("martian"));
     ctx.set_fonts(f);
 
+    // egui takes a press of more than 0.8 s for a drag and then nothing happens. A button held for longer is still pressed
+    // here: by a careful person, and on a slow PC, where 0.8 s can pass between two pictures.
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
+
     let mut st = (*ctx.global_style()).clone();
     st.visuals = egui::Visuals::light();
     st.visuals.panel_fill = DESK;

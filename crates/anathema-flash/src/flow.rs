@@ -68,7 +68,12 @@ fn system_hold(d: &Disk) -> Result<Box<dyn Held>, String> {
 use hold_nothing as system_hold;
 
 fn system_dest(d: &Disk) -> Box<dyn Dest> {
-    Box::new(Device { disk: d.clone() })
+    Box::new(Device { disk: d.clone(), authopen: None })
+}
+
+#[cfg(target_os = "macos")]
+fn authorized_dest(d: &Disk) -> Box<dyn Dest> {
+    Box::new(Device { disk: d.clone(), authopen: Some(crate::platform::AUTHOPEN.into()) })
 }
 
 impl Env<'static> {
@@ -78,6 +83,22 @@ impl Env<'static> {
             return fake_env(PathBuf::from(p));
         }
         Env { list: &disks::list, release: &disks::release, dest: &system_dest, hold: &system_hold }
+    }
+
+    /// `system` for a writer without rights of its own, as the Mac app runs it: the drive is opened through `authopen`.
+    /// The same on other systems.
+    pub fn system_authorized() -> Env<'static> {
+        let env = Env::system();
+        #[cfg(target_os = "macos")]
+        {
+            #[cfg(debug_assertions)]
+            if std::env::var_os("ANATHEMA_FLASH_FAKE_DISK").is_some_and(|v| !v.is_empty()) {
+                return env;
+            }
+            return Env { dest: &authorized_dest, ..env };
+        }
+        #[allow(unreachable_code)]
+        env
     }
 }
 

@@ -128,7 +128,7 @@ impl App {
         w::text_nowrap(ui, Type::SysHeading, INK, "Before you begin");
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
-            bullet(ui, &format!("One internal drive of {} GB or more, which is erased. You choose which one. Nothing is changed until you confirm.", smallest_drive_gb()));
+            bullet(ui, &format!("A drive of {} GB or more that can be erased, or {} of empty space on a drive with another system. You don’t need to make a partition first. Nothing changes until you confirm.", smallest_drive_gb(), human_size_needed(offer::need_beside())));
             if self.snap.media.is_some() {
                 bullet(ui, "No internet connection is needed: this USB drive has a copy of macOS. Keep it plugged in until that has been copied.");
             } else {
@@ -737,7 +737,7 @@ impl App {
             return;
         }
 w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or Linux and leave everything as it is, or take a whole drive and erase it. Nothing changes until you confirm.");
-        w::para(ui, Type::Small, INK2, format!("Next to another system it needs {} of free space in one piece. A whole drive needs {} or more.", human_size(offer::need_beside()), human_size(offer::need_whole())));
+        w::para(ui, Type::Small, INK2, format!("Next to another system it needs {} of free space in one piece. A whole drive needs {} or more. You don’t need to make or format a partition. The installer does that.", human_size_needed(offer::need_beside()), human_size_needed(offer::need_whole())));
         if usable == 1 && self.disk_choice.is_none() && !self.choice_dropped {
             // with one candidate there is no drive to choose; installing still takes the confirmation
             if let Some(d) = disks.iter().find(|d| offered(d)) {
@@ -781,6 +781,9 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
                     } else {
                         if d.looks_damaged() {
                             w::text(ui, Type::Small, INK2, LOOKS_DAMAGED);
+                        }
+                        if can_start_over(d) {
+                            w::text(ui, Type::Small, INK2, STOPPED_HERE);
                         }
                         disk_map(ui, d, selected);
                         if let (true, Some(l)) = (selected, layout_now) {
@@ -843,7 +846,7 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
                 if selected && offer_details(d) && w::link(ui, room_link(d)).clicked() {
                     room = Some(d.clone());
                 }
-                if (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse)) && w::link(ui, "Start over…").clicked() {
+                if can_start_over(d) && w::link(ui, "Start over…").clicked() {
                     start_over = Some(d.clone());
                 }
             }
@@ -1180,20 +1183,32 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
     }
 
     fn account(&mut self, ui: &mut Ui) {
-        // the download is already running: say so, quietly
+        // the download is already running: say so, quietly. The line is there from the first picture on and as tall as its
+        // longest wording needs, so the fields under it never move away from under a click
         let i = &self.snap.install;
-        if let Some(st) = i.stages.iter().find(|s| s.id == "download") {
-            let media = self.snap.media.is_some();
-            let line = match (st.state, i.phase) {
-                (_, Phase::Failed) => format!("The {} has stopped. Finish here: the next screen says what happened.", if media { "copy" } else { "download" }),
-                (StageState::Done, _) => format!("macOS has been {}. Installing carries on as soon as you are done here.", if media { "copied from the USB drive" } else { "downloaded" }),
-                (StageState::Active, _) if st.total > 0 && media => format!("macOS is being copied from the USB drive in the meantime: {}. Keep the drive plugged in.", stage_detail(st)),
-                (StageState::Active, _) if st.total > 0 => format!("macOS is downloading in the meantime: {}.", stage_detail(st)),
-                _ if media => "The drive is being prepared, and macOS is copied from the USB drive in the meantime. Keep the USB drive plugged in.".to_string(),
-                _ => "The drive is being prepared, and the download starts in the meantime.".to_string(),
-            };
-            w::notice(ui, Tone::Note, "", &line, |_| {});
-        }
+        let media = self.snap.media.is_some();
+        let running = |detail: &str| {
+            if media {
+                format!("macOS is being copied from the USB drive in the meantime: {detail}. Keep the drive plugged in.")
+            } else {
+                format!("macOS is downloading in the meantime: {detail}.")
+            }
+        };
+        let failed = format!("The {} has stopped. Finish here: the next screen says what happened.", if media { "copy" } else { "download" });
+        let done = format!("macOS has been {}. Installing carries on as soon as you are done here.", if media { "copied from the USB drive" } else { "downloaded" });
+        let before = if media {
+            "The drive is being prepared, and macOS is copied from the USB drive in the meantime. Keep the USB drive plugged in.".to_string()
+        } else {
+            "The drive is being prepared, and the download starts in the meantime.".to_string()
+        };
+        let st = i.stages.iter().find(|s| s.id == "download");
+        let line = match (st.map(|s| s.state), i.phase) {
+            (_, Phase::Failed) => failed.clone(),
+            (Some(StageState::Done), _) => done.clone(),
+            (Some(StageState::Active), _) if st.is_some_and(|s| s.total > 0) => running(&stage_detail(st.unwrap())),
+            _ => before.clone(),
+        };
+        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running("000.0 GB of 000.0 GB")]);
         w::para(ui, Type::Title, INK, "Choose a login for the installed Mac.");
         w::para(ui, Type::Body, INK2, "Keep it separate from your Apple Account and use a password you don’t use anywhere else.");
         let e = if self.account_tried { self.account_errors() } else { [None, None, None, (!self.password2.is_empty() && self.password != self.password2 && self.password2.len() >= self.password.len()).then_some("The two passwords don’t match.")] };
@@ -1481,7 +1496,7 @@ pub fn failure_words(f: Option<&Failure>) -> (&'static str, String, &'static str
         "network" => ("You appear to be offline.", format!("Connect to the internet, then try again.{kept}"), "Try again", Act::Retry),
         "timeout" => ("This step is taking too long.", "Check your connection, then try again.".into(), "Try again", Act::Retry),
         "fetch" => ("macOS couldn’t be downloaded from Apple.", format!("Check your internet connection, then try again.{kept}"), "Try again", Act::Retry),
-        "space" => ("There isn’t enough free space.", "The drive is smaller than this installation needs. Choose another drive.".into(), "Choose another drive", Act::ChooseAgain),
+        "space" => ("There isn’t enough free space.", format!("macOS needs a drive of {} or more, or {} of free space next to another system. Choose another drive.", human_size_needed(offer::need_whole()), human_size_needed(offer::need_beside())), "Choose another drive", Act::ChooseAgain),
         "assets" | "translator" => ("This installer is missing some files it needs.", "Make the installer’s USB drive again from a fresh download.".into(), "Try again", Act::Retry),
         "prepare-check" if f.is_some_and(|f| f.disk_erased) => ("The drive was removed or changed.", "It may already have been erased. Choose the drive again.".into(), "Choose another drive", Act::ChooseAgain),
         "prepare-check" => ("The drive was removed or changed.", "Nothing was erased. Choose the drive again.".into(), "Choose another drive", Act::ChooseAgain),
@@ -1600,6 +1615,13 @@ pub fn what_is_kept(d: &Disk, region: &Region) -> Vec<String> {
         v.push(format!("{} more sections of the drive.", parts.len() - 5));
     }
     v
+}
+
+/// A power cut, or the PC switched off: nothing is kept that a new start of the installer could carry on from.
+const STOPPED_HERE: &str = "macOS was being installed here when it stopped, perhaps because the power went. It can’t carry on from there. Choose Start over… below, then install again.";
+
+fn can_start_over(d: &Disk) -> bool {
+    (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse))
 }
 
 /// What erasing this drive destroys, in the user's terms.

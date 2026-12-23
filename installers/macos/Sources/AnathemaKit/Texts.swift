@@ -89,8 +89,6 @@ public enum Texts {
     public static let keepWritingTitle = "The USB drive is still being written"
     public static let keepWritingBody = "Closing now would leave it half written, and it won\u{2019}t start up. Keep this window open until it finishes."
     public static let keepWriting = "Keep writing"
-    /// The sentence macOS shows in its own password prompt.
-    public static let authorizationPrompt = "Anathema needs to write the installer to your USB drive."
 
     public static let stepTitles: [String: String] = [
         "sums": "Checking the release\u{2026}",

@@ -61,6 +61,9 @@ pub trait Target: Read + Write + Seek {
 /// A drive of this computer.
 pub struct Device {
     pub disk: Disk,
+    /// on a Mac: the program that opens the drive with the person's password (`platform::AUTHOPEN`), for a writer that
+    /// is not root. None: this process opens it itself.
+    pub authopen: Option<PathBuf>,
 }
 
 impl Dest for Device {
@@ -75,8 +78,15 @@ impl Dest for Device {
         let path = crate::identity::path_of(&self.disk.attachment).map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))?;
         #[cfg(not(target_os = "macos"))]
         let path = &self.disk.path;
+        #[cfg(target_os = "macos")]
+        let f = match &self.authopen {
+            Some(program) => platform::open_authorized(program, Path::new(&path))?,
+            None => platform::open_for_write(Path::new(&path), true)?,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let f = platform::open_for_write(Path::new(&path), true)?;
         Ok(Box::new(OpenDevice {
-            f: platform::open_for_write(Path::new(&path), true)?,
+            f,
             #[cfg(windows)]
             volumes: self.disk.volumes.clone(),
             #[cfg(windows)]
@@ -398,6 +408,20 @@ pub fn open_for_copy(sc: &Scan, copy: &macos::PackCopy, dest: &dyn Dest) -> Resu
 }
 
 fn open_failure(dest: &dyn Dest, e: io::Error) -> Failure {
+    #[cfg(target_os = "macos")]
+    if dest.is_device() {
+        if let Some(why) = e.get_ref().and_then(|x| x.downcast_ref::<platform::NotAuthorized>()) {
+            return Failure::new("admin", format!("The drive was not opened: {why} Nothing was written."), "Try again and give your password when macOS asks.");
+        }
+        // EPERM, not EACCES: not missing rights but macOS's privacy control, which root does not get past either
+        if e.raw_os_error() == Some(libc::EPERM) {
+            return Failure::new(
+                "privacy",
+                format!("macOS did not allow opening {} (Operation not permitted). This is its privacy control, not the drive. Nothing was written.", dest.name()),
+                "Open System Settings > Privacy & Security > Files and Folders and turn on Removable Volumes for Anathema, or turn on Anathema under Full Disk Access. Then quit Anathema and open it again. Or write the drive with the terminal app.",
+            );
+        }
+    }
     match e.kind() {
         // its own path is gone with it
         io::ErrorKind::NotFound if dest.is_device() => crate::flow::refuse(Refusal::Gone),

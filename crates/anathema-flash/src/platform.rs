@@ -81,6 +81,77 @@ pub fn open_for_write(path: &std::path::Path, is_device: bool) -> std::io::Resul
     Ok(f)
 }
 
+/// Apple's own way for a program without rights to get an open drive: it asks for the password itself and hands back the
+/// descriptor. macOS judges who may touch a removable drive by the program responsible for the process: started from the
+/// app, that is the app and the permission the person gave it. A root shell of `osascript` is nobody's, and is refused.
+#[cfg(target_os = "macos")]
+pub const AUTHOPEN: &str = "/usr/libexec/authopen";
+
+/// The password dialog was cancelled, or what was typed did not give the right.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub struct NotAuthorized(pub String);
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for NotAuthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl std::error::Error for NotAuthorized {}
+
+/// `path` open for reading and writing, by `program` (`AUTHOPEN`; tests have stand-ins). It gets a unix socket as its
+/// standard output and sends over it two bytes, the errno, and on success the descriptor. A refusal of the open comes
+/// back as that errno.
+#[cfg(target_os = "macos")]
+pub fn open_authorized(program: &std::path::Path, path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    let (ours, theirs) = UnixStream::pair()?;
+    // O_RDWR; the command, and with it our copy of their end, is gone after this line, so a helper that dies ends the read
+    let child = Command::new(program).args(["-stdoutpipe", "-o", "2"]).arg(path).stdin(Stdio::null()).stdout(Stdio::from(OwnedFd::from(theirs))).stderr(Stdio::piped()).spawn()?;
+    let mut data = [0u8; 2];
+    let mut control = [0u64; 8];
+    let mut io_vec = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut io_vec;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    let got = loop {
+        let n = unsafe { libc::recvmsg(ours.as_raw_fd(), &mut message, 0) };
+        if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break n;
+        }
+    };
+    let mut file = None;
+    if got >= 0 {
+        let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+        if !header.is_null() && unsafe { (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS } {
+            let fd = unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<i32>()) };
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            file = Some(unsafe { std::fs::File::from_raw_fd(fd) });
+        }
+    }
+    drop(ours);
+    let end = child.wait_with_output()?;
+    if let Some(f) = file {
+        // as `open_for_write` does
+        unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) };
+        return Ok(f);
+    }
+    let said = String::from_utf8_lossy(&end.stderr).trim().to_string();
+    if said.contains("AuthorizationCreate failed") || said.contains("AuthorizationCopyRights failed") {
+        return Err(io::Error::other(NotAuthorized(said)));
+    }
+    let errno = i32::from(u16::from_be_bytes(data));
+    Err(if got == 2 && errno != 0 { io::Error::from_raw_os_error(errno) } else { io::Error::other(format!("{} gave no drive ({}): {said}", program.display(), end.status)) })
+}
+
 /// Makes Windows let go of the volumes on a drive and removes its partition table. Everything goes through `f`, whose
 /// drive was checked to be the one picked, and not through a disk number, which can belong to another drive by now.
 /// Returns the volume handles, which keep Windows from mounting them again until the write is over.

@@ -984,7 +984,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
             Place::Whole => layout_with(disk.size, macos),
             Place::Beside(r) | Place::Instead(r) => layout_beside(r.size, macos),
         }
-        .ok_or_else(|| fail("prepare-check", "The drive is too small for the size that was chosen.".into(), ""))?;
+        .ok_or_else(|| fail("space", "The drive is too small for the size that was chosen.".into(), ""))?;
         sh.log("info", format!("layout: macOS {}, build area {}", human_size(layout.macos), human_size(layout.scratch)));
         let t = writing(sh, disk, || sh.platform.prepare_target(disk, layout, &place, &|done, total| { run.progress("prepare", done, total, "bytes"); !stopped() }, &note)).map_err(|e| {
             let written = sh.state.lock().unwrap().written.contains(&disk.key());

@@ -318,7 +318,7 @@ public final class FlashController {
             var f = failure(from: s)
             // what the helper logged, such as where the read back differed, goes with the details a person sends
             if !writeActivity.logs.isEmpty { f.details = (writeActivity.logs + [f.details]).joined(separator: "\n") }
-            adminRefused = s.exit?.adminRefused == true
+            adminRefused = s.exit?.adminRefused == true || s.error?.code == "admin"
             // The downloaded copy was refused: choosing the drive again fetches it again.
             if s.error?.code == "macos-pack" { macOSPath = nil }
             // `macos` only: after `macos-table` the drive is not a good installer.
