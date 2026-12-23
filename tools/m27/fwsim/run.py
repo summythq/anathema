@@ -499,7 +499,7 @@ def report(results, designs, profiles, pcs):
         for c in sorted(results):
             did, runs, lists = results[c]
             v = verdict(c, *results[c])
-            entries = ", ".join(f"{p}:{label}({what}{', next' if n else ''})" for p, label, by, what, n in lists[-1])
+            entries = ", ".join(f"{p}:{label}({what}{', next' if n else ''})" for p, label, by, what, n in (lists or [[]])[-1])
             print(*c, v.text, *("yes" if x else "no" for x in v[1:4]), v.extra, did, entries, sep="\t", file=f)
     print("On how many PCs: ours starts unasked / can't be reached from the boot menu. +n: restarts our menu adds,")
     print("d: on some, our menu has to start the other system itself")
@@ -518,7 +518,7 @@ def report(results, designs, profiles, pcs):
         v = verdict(c, *results[c])
         if c.design != "beta1" or not v.taken:
             continue
-        listed = [(label, n) for p, label, _, _, n in results[c][2][-1]]
+        listed = [(label, n) for p, label, _, _, n in (results[c][2] or [[]])[-1]]
         if c.system == "windows" and [x[0] for x in listed] == ["Windows Boot Manager", "Anathema"]:
             print(f"  npcplayz: {c.profile}, {c.layout}: {v.text}" + (" (but BootNext is still set, bcdedit would show a bootsequence)" if any(n for _, n in listed) else ""))
         if c.system == "opencore":
