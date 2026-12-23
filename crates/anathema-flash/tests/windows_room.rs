@@ -170,7 +170,7 @@ fn small() -> Limits {
     Limits { need: 1500 * MIB, leave: 256 * MIB, keep_free: 100 * MIB, suggest: 2 * GB }
 }
 
-fn make(n: u32, limits: Limits, req: &Request, on: &mut dyn FnMut(&Event)) -> (Result<(), anathema_flash::event::Failure>, Vec<Event>) {
+fn make(n: u32, limits: Limits, req: &Request, on: &mut (dyn FnMut(&Event) + Send)) -> (Result<(), anathema_flash::event::Failure>, Vec<Event>) {
     let look = || pretend(n);
     let env = Env { facts: &look, check: &room_windows::check, resize: &room_windows::resize, table: &room_windows::table, limits };
     let mut events = Vec::new();
