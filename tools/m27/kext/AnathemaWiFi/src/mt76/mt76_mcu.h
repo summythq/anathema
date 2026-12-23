@@ -308,7 +308,7 @@ struct mt76_tlv {
 enum { EE_MODE_EFUSE };
 enum { EE_FORMAT_WHOLE = 1 };
 enum { CH_SWITCH_NORMAL };
-enum { CMD_CBW_20MHZ };
+enum { CMD_CBW_20MHZ, CMD_CBW_40MHZ, CMD_CBW_80MHZ, CMD_CBW_160MHZ };
 enum { MT_BAND_2G_HW = 1, MT_BAND_5G_HW = 2 };	/* scan and ROC requests */
 enum { MT_CHAN_BAND_2G = 0, MT_CHAN_BAND_5G = 1 };	/* channel and BSS commands */
 
@@ -460,13 +460,20 @@ struct mt76_bss_ps_req {
 #define PHY_MODE_A			MT_BIT(0)
 #define PHY_MODE_B			MT_BIT(1)
 #define PHY_MODE_G			MT_BIT(2)
+#define PHY_MODE_GN			MT_BIT(3)
+#define PHY_MODE_AN			MT_BIT(4)
+#define PHY_MODE_AC			MT_BIT(5)
 #define PHY_TYPE_BIT_HR_DSSS		MT_BIT(0)
 #define PHY_TYPE_BIT_ERP		MT_BIT(1)
+#define PHY_TYPE_BIT_HT			MT_BIT(2)
 #define PHY_TYPE_BIT_OFDM		MT_BIT(3)
+#define PHY_TYPE_BIT_VHT		MT_BIT(4)
 
 /* unified STA_REC_UPDATE */
 #define STA_REC_BASIC			0x00
 #define STA_REC_RA			0x01
+#define STA_REC_HT			0x02
+#define STA_REC_VHT			0x03
 #define STA_REC_STATE			0x07
 #define STA_REC_WTBL			0x0d
 #define STA_REC_KEY_V2			0x11

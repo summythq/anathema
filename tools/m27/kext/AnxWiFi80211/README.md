@@ -175,7 +175,7 @@ Known limits:
 - The Wi-Fi menu in the menu bar and Control Center highlight but draw no window (a platform drawing issue, the
   data reaches ControlCenter); use System Settings.
 
-## MediaTek MT7921 and MT7922
+## MediaTek MT7921, MT7922 and MT7925
 
 Both drivers can also carry a second chip backend, `../AnathemaWiFi/src/mt76`, for the cards in many AMD laptops:
 
@@ -183,8 +183,10 @@ Both drivers can also carry a second chip backend, `../AnathemaWiFi/src/mt76`, f
 |------|-----------------|----------|
 | MT7921 (also sold as AMD RZ608) | 7961 0608 | `WIFI_MT7961_patch_mcu_1_2_hdr.bin`, `WIFI_RAM_CODE_MT7961_1.bin` |
 | MT7922 (also sold as AMD RZ616) | 7922 0616 | `WIFI_MT7922_patch_mcu_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7922_1.bin` |
+| MT7925 | 7925 0717 | `WIFI_MT7925_PATCH_MCU_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7925_1_1.bin` |
 
-The MT7920 and the MT7925 are not supported. Add `M27_WIFI_MT76=1` to the stick
+The MT7920 is not supported. The MT7925 (the next generation, "connac3") runs the same station code in the same 20 MHz
+legacy-rate mode, without the radio switch; it has not run on any card, real or emulated (host tests only). Add `M27_WIFI_MT76=1` to the stick
 build. It downloads MediaTek's files from linux-firmware (pinned, hashes checked, `fetch_firmware_mt76.py`), embeds them, and puts
 MediaTek's licence and the notice of two BSD-3-Clause-Clear functions next to the stick. `build.sh` alone takes
 `MT76_FW_DIR=dir` with those files. Without either, the kext has no MediaTek code.

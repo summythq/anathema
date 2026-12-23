@@ -1,0 +1,37 @@
+#!/bin/sh
+# Joins the saved network at boot (the Ethernet driver AnathemaWiFi), so the password never goes into boot arguments.
+#   sudo anathema-wifi save      asks for the network and password, keeps them root-only, joins now
+#   sudo anathema-wifi forget
+# The file holds two lines: the network name, then the password (empty for an open network). ANWIFI_* are for tests.
+CONF=${ANWIFI_CONF:-/Library/Anathema/wifi.conf}
+SYSCTL=${ANWIFI_SYSCTL:-sysctl}
+join() {
+    [ -f "$CONF" ] || exit 0
+    { IFS= read -r ssid; IFS= read -r psk; } < "$CONF"
+    [ -n "$ssid" ] || exit 0
+    n=0
+    until $SYSCTL net.anxwifi.power >/dev/null 2>&1; do      # the driver may not be up yet
+        n=$((n + 1))
+        [ $n -lt "${ANWIFI_TRIES:-60}" ] || { echo "anathema-wifi: no Wi-Fi driver"; exit 1; }
+        sleep 1
+    done
+    # one call, the password first: the driver joins when the name arrives
+    if [ -n "$psk" ]; then
+        $SYSCTL -w "net.anxwifi.psk=$psk" "net.anxwifi.ssid=$ssid" >/dev/null
+    else
+        $SYSCTL -w "net.anxwifi.ssid=$ssid" >/dev/null
+    fi && echo "anathema-wifi: asked to join $ssid"
+}
+case "${1:-join}" in
+join) join ;;
+save)
+    printf 'Network name: '; IFS= read -r ssid
+    printf 'Password (empty if open): '
+    stty -echo 2>/dev/null; IFS= read -r psk; stty echo 2>/dev/null; echo
+    [ -n "$ssid" ] || { echo "no name, nothing saved"; exit 1; }
+    mkdir -p "$(dirname "$CONF")" && rm -f "$CONF" &&
+        (umask 077; printf '%s\n%s\n' "$ssid" "$psk" > "$CONF") || { echo "cannot write $CONF (use sudo)"; exit 1; }
+    join ;;
+forget) rm -f "$CONF" ;;
+*) echo "usage: anathema-wifi [save|forget|join]"; exit 2 ;;
+esac

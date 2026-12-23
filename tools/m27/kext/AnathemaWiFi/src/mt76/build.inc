@@ -6,6 +6,7 @@ MF=$F
 F="$F -I$SRC/mt76"
 cc1 $SRC/mt76/mt76_fw.c mt76_fw
 cc1 $SRC/mt76/mt76_air.c mt76_air
+cc1 $SRC/mt76/mt7925_cmd.c mt7925_cmd
 cc1 "$B/mt76_fw_blob.c" mt76_fw_blob
 cxx1 $SRC/mt76/Mt76Backend.cpp mt76_backend
 F=$MF

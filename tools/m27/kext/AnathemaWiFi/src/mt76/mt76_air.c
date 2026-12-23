@@ -254,3 +254,112 @@ size_t mt76_air_ies_fit(const uint8_t *ies, size_t len, size_t max)
 		i += 2 + ies[i + 1];
 	return i;
 }
+
+void mt76_air_ht_parse(const uint8_t *ies, size_t len, uint8_t ch, struct mt76_air_ht *out)
+{
+	uint8_t vht_width = 0, vht_seg0 = 0;
+
+	memset(out, 0, sizeof *out);
+	out->center_ch = ch;
+	out->bw = CMD_CBW_20MHZ;
+	for (size_t i = 0; i + 2 <= len && i + 2 + ies[i + 1] <= len; i += 2 + ies[i + 1]) {
+		const uint8_t *e = ies + i + 2;
+		uint8_t n = ies[i + 1];
+
+		if (ies[i] == 45 && n >= 26) {                  /* HT Capabilities */
+			out->present = 1;
+			out->cap_info = (uint16_t)(e[0] | e[1] << 8);
+			out->ampdu_params = e[2];
+			memcpy(out->rx_mcs, e + 3, 10);
+		} else if (ies[i] == 61 && n >= 22) {           /* HT Operation */
+			out->has_op = 1;
+			out->sec_offset = e[1] & 3;
+		} else if (ch > 14 && ies[i] == 191 && n >= 12) { /* VHT Capabilities (5 GHz) */
+			out->vht_present = 1;
+			out->vht_cap = rd32(e);
+			out->vht_rx_mcs_map = (uint16_t)(e[4] | e[5] << 8);
+			out->vht_tx_mcs_map = (uint16_t)(e[8] | e[9] << 8);
+		} else if (ch > 14 && ies[i] == 192 && n >= 5) {  /* VHT Operation (5 GHz) */
+			out->vht_has_op = 1;
+			vht_width = e[0];
+			vht_seg0 = e[1];
+		}
+	}
+	if (!out->present) {
+		out->vht_present = 0;
+		return;
+	}
+	/* 40 MHz on 5 GHz only when AP and our channel table allow the secondary 20 MHz channel */
+	if (ch > 14 && (out->cap_info & 0x0002) && (out->sec_offset == 1 || out->sec_offset == 3)) {
+		uint8_t sec = out->sec_offset == 1 ? (uint8_t)(ch + 4) : (uint8_t)(ch - 4);
+		if (mt76_air_chan(ch) && mt76_air_chan(sec)) {
+			out->bw40 = 1;
+			out->bw = CMD_CBW_40MHZ;
+			out->center_ch = out->sec_offset == 1 ? (uint8_t)(ch + 2) : (uint8_t)(ch - 2);
+		}
+	}
+	/* 80 MHz VHT on 5 GHz when all four 20 MHz channels in the block are allowed and include CH */
+	if (ch > 14 && out->vht_present && out->vht_has_op && vht_width >= 1 && vht_seg0 > 6) {
+		int in_block = (ch + 6 >= vht_seg0 && ch <= vht_seg0 + 6);
+		if (in_block && mt76_air_chan((uint8_t)(vht_seg0 - 6)) && mt76_air_chan((uint8_t)(vht_seg0 - 2)) &&
+		    mt76_air_chan((uint8_t)(vht_seg0 + 2)) && mt76_air_chan((uint8_t)(vht_seg0 + 6))) {
+			out->bw = CMD_CBW_80MHZ;
+			out->center_ch = vht_seg0;
+		}
+	}
+}
+
+size_t mt76_air_build_ht_cap(uint8_t out[28], uint8_t nss, int allow40)
+{
+	uint16_t cap = 0x0001 | 0x000c | 0x0020 | 0x0100;  /* LDPC, SMPS disabled, SGI-20, Rx STBC 1ss */
+	if (allow40)
+		cap |= 0x0002 | 0x0040;                         /* SupWidth 20/40, SGI-40 */
+	if (nss >= 2)
+		cap |= 0x0080;                                  /* Tx STBC */
+	memset(out, 0, 28);
+	out[0] = 45;                                        /* HT Capabilities EID */
+	out[1] = 26;                                        /* length */
+	out[2] = (uint8_t)cap;
+	out[3] = (uint8_t)(cap >> 8);
+	out[4] = 0x1b;                                      /* max A-MPDU 64 KB (exp 3), min spacing 8 us (6) */
+	out[5] = 0xff;                                      /* MCS 0-7 (stream 1) */
+	if (nss >= 2)
+		out[6] = 0xff;                                  /* MCS 8-15 (stream 2) */
+	return 28;
+}
+
+uint16_t mt76_air_vht_mcs_intersect(uint16_t a, uint16_t b, uint8_t nss)
+{
+	uint16_t r = 0xffff;
+
+	for (unsigned i = 0; i < 8; i++) {
+		unsigned sh = i * 2;
+		uint16_t ma = (uint16_t)((a >> sh) & 3);
+		uint16_t mb = (uint16_t)((b >> sh) & 3);
+		uint16_t m = (i < nss && ma != 3 && mb != 3) ? (ma < mb ? ma : mb) : 3;
+		r = (uint16_t)((r & ~(3u << sh)) | (m << sh));
+	}
+	return r;
+}
+
+size_t mt76_air_build_vht_cap(uint8_t out[14], uint8_t nss)
+{
+	/* Max MPDU 7991 (1), Rx LDPC (bit 4), SGI-80 (bit 5), Rx STBC 1ss (bit 8), max A-MPDU exp 3 (64 KB) */
+	uint32_t cap = 0x00000001u | (1u << 4) | (1u << 5) | (1u << 8) | (3u << 23);
+	uint16_t mcs = nss >= 2 ? 0xfffa : 0xfffe;          /* MCS 0-9 for 2ss or 1ss */
+
+	if (nss >= 2)
+		cap |= (1u << 7);                               /* Tx STBC */
+	memset(out, 0, 14);
+	out[0] = 191;                                       /* VHT Capabilities EID */
+	out[1] = 12;                                        /* length */
+	out[2] = (uint8_t)cap;
+	out[3] = (uint8_t)(cap >> 8);
+	out[4] = (uint8_t)(cap >> 16);
+	out[5] = (uint8_t)(cap >> 24);
+	out[6] = (uint8_t)mcs;                              /* Rx MCS map */
+	out[7] = (uint8_t)(mcs >> 8);
+	out[10] = (uint8_t)mcs;                             /* Tx MCS map */
+	out[11] = (uint8_t)(mcs >> 8);
+	return 14;
+}

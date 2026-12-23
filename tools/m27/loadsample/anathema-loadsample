@@ -1,0 +1,17 @@
+#!/bin/sh
+# Writes what is using the machine to /Library/Logs/anathema-load.log every 30 s for the first 20 minutes of a boot
+# (a launch daemon; for the slow pointer and keyboard, where the kernel log shows no cause).
+LOG=${ANLOAD_LOG:-/Library/Logs/anathema-load.log}
+n=0
+: > "$LOG"
+while [ $n -lt "${ANLOAD_SAMPLES:-40}" ]; do
+    {
+        echo "== $(date '+%H:%M:%S') sample $n: load $(sysctl -n vm.loadavg)"
+        top -l 2 -s 2 -n 0 | grep '^CPU usage' | tail -1
+        vm_stat | grep -E 'free|compressor|Swapouts'
+        ps -Aro pid,pcpu,time,rss,comm | head -13
+    } >> "$LOG" 2>&1
+    sync
+    n=$((n + 1))
+    sleep "${ANLOAD_PERIOD:-30}"
+done

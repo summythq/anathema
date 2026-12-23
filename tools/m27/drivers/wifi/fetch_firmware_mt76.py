@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download MediaTek's MT7921 and MT7922 Wi-Fi firmware from linux-firmware (pinned release, checked hashes).
+"""Download MediaTek's MT7921, MT7922 and MT7925 Wi-Fi firmware from linux-firmware (pinned release, checked hashes).
 
 The blobs are MediaTek's, redistributable with their licence (LICENCE.mediatek), so they are fetched at build time
 and never committed. The licence text has to go with anything that contains them.
@@ -18,6 +18,8 @@ FILES = {
     "mediatek/WIFI_RAM_CODE_MT7961_1.bin": "MT7921 firmware",
     "mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin": "MT7922 ROM patch",
     "mediatek/WIFI_RAM_CODE_MT7922_1.bin": "MT7922 firmware",
+    "mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin": "MT7925 ROM patch",
+    "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin": "MT7925 firmware",
 }
 HASHES = {
     "LICENCE.mediatek": "a90d3f66704d85889945fec5525ea77622549da83aced1aac99828383f8f1805",
@@ -25,6 +27,8 @@ HASHES = {
     "WIFI_RAM_CODE_MT7961_1.bin": "b94217a951518a9c14095765f367bc5dd7698f2dc033941d6f18fc2ebd6a2ab9",
     "WIFI_MT7922_patch_mcu_1_1_hdr.bin": "5356256c3a361ce6a06165f67cb01b55aecaac0e2f8d2d9cbde6312c4cf1a91c",
     "WIFI_RAM_CODE_MT7922_1.bin": "ae4dab06cc1849682e254fe97183ed093c51382baca9b3f8a00fd6809ab71884",
+    "WIFI_MT7925_PATCH_MCU_1_1_hdr.bin": "67ff85f1a39d1a100a51abd8e2a26edd2f198d7052514b6b8981948b231e5016",
+    "WIFI_RAM_CODE_MT7925_1_1.bin": "329c0e27f780550789e4eba47452731b1723f69f9e67f525d0e50bf3cd2978ac",
 }
 
 

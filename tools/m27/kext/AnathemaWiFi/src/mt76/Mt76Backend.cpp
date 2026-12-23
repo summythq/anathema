@@ -1,6 +1,7 @@
 /*
- * The MediaTek backend of the Anathema Wi-Fi driver: MT7921 (14c3:7961, also sold as AMD RZ608) and MT7922
- * (14c3:0616, AMD RZ616) behind the narrow interface in include/wifi_backend.h.
+ * The MediaTek backend of the Anathema Wi-Fi driver: MT7921 (14c3:7961, also sold as AMD RZ608), MT7922
+ * (14c3:0616, AMD RZ616) and MT7925 (14c3:7925 and 0717, the next generation, "connac3": c3 below) behind the narrow
+ * interface in include/wifi_backend.h.
  *
  * Layers:
  *  - PCIe transport: BAR0 with the chip's address windows, who owns the chip (host or firmware), the Wi-Fi subsystem
@@ -14,7 +15,9 @@
  * drivers/net/wireless/mediatek/mt76 (mt792x_dma.c, mt792x_core.c, mt792x_mac.c, mt7921/pci.c, mt7921/pci_mcu.c,
  * mt7921/pci_mac.c, mt7921/mcu.c, mt7921/mac.c, mt7921/main.c, mt7921/init.c, mt76_connac_mcu.c, mt76_connac_mac.c,
  * dma.c), Copyright (C) 2016 Felix Fietkau <nbd@nbd.name>, Copyright (C) 2020-2023 MediaTek Inc., SPDX ISC there;
- * the code is written for IOKit. Nothing from mac80211 or cfg80211 was used.
+ * the code is written for IOKit. Nothing from mac80211 or cfg80211 was used. The MT7925 path follows the same
+ * version's mt7925/pci.c, mt7925/pci_mcu.c, mt7925/init.c, mt7925/main.c, mt7925/mcu.c and mt7925/mac.c (Copyright
+ * (C) 2023 MediaTek Inc., SPDX ISC there); its commands are built in mt7925_cmd.c.
  *
  * Two later fixes, the antennas of fixed-rate frames and a register read after each power table, are from Linux v7.3.8,
  * where mt76 is BSD-3-Clause-Clear: mt76_clear.h has them, their notice and terms.
@@ -44,6 +47,7 @@
 #include "mt76_fw_images.h"
 #include "mt76_air.h"
 #include "mt76_clear.h"
+#include "mt7925.h"
 #include "../wpa/wpa.h"
 #include "../wpa/ccmp_replay.h"
 
@@ -64,7 +68,7 @@ enum {
 	kRxDataRing = 512,
 	kRxEventRing = 64,
 	kRxBuf = 2048,
-	kMaxScan = 48,
+	kMaxScan = 128,
 	kBmcWcid = 19,              /* our own station record (MT792x_WTBL_RESERVED): broadcast, group keys */
 	kApWcid = 1,                /* the access point's */
 	kBssIdx = 0, kOmacIdx = 0, kWmmIdx = 0, kBandIdx = 0,
@@ -91,6 +95,8 @@ struct MtDesc {                     /* struct mt76_desc */
 	volatile uint32_t buf0, ctrl, buf1, info;
 };
 
+#include "mt76_diag.h"
+
 struct RxRing {
 	DmaBlock desc, bufs;
 	uint32_t n, tail;
@@ -105,6 +111,7 @@ struct Bss {
 	uint64_t seenAt;
 	uint8_t dtim;               /* 0: not known (no beacon seen, only a probe response) */
 	bool moving;                /* it announced a channel switch: not to be joined here */
+	struct mt76_air_ht ht;      /* parsed 802.11n HT + 802.11ac VHT capabilities and width */
 };
 
 enum : uint32_t {
@@ -119,6 +126,7 @@ enum : uint32_t {
 	EV_FW_ERROR = 1u << 8,
 	EV_COUNTRY = 1u << 9,      /* setCountry(): program the new limits */
 	EV_SLOT = 1u << 10,        /* the access point changed the slot time */
+	EV_ADDBA = 1u << 11,       /* incoming ADDBA Request -> STA_REC_BA + ADDBA Response */
 	EV_QUIT = 1u << 31,
 };
 
@@ -178,6 +186,10 @@ public:
 	IOPCIDevice *pci;
 	WiFiBackendClient *client;
 	uint16_t devId;
+	bool c3 = false;                        /* an MT7925: its registers, rings, descriptors and commands */
+	uint32_t mcuRing = MT7921_TXQ_MCU_WM;   /* the command ring: 17 here, 15 on the MT7925 */
+	unsigned nrx = 3;                       /* the MT7925 has no second event ring */
+	uint32_t rxdLen = sizeof(struct mt76_connac2_mcu_rxd);  /* an event's header */
 	IOMemoryMap *map = nullptr;
 	volatile uint8_t *regs = nullptr;
 	IOSimpleLock *remapLock = nullptr;
@@ -260,10 +272,17 @@ public:
 	volatile bool leaving = false;          /* the access point announced a move: this link is over */
 	uint16_t lastSeq[kNoTid + 1];
 	bool staAdded = false, bssSet = false, rocHeld = false;
+	bool c3Cipher = false;                  /* the MT7925's BSS was told the cipher (at the first key, as Linux) */
 	bool keysSet = false, externalSupplicant = false;
 	struct anx_wpa wpa;
 	uint8_t mgmtFrame[512];
 	uint32_t mgmtLen = 0;
+	struct AddbaReq { uint8_t token, tid, amsdu, tx, status; uint16_t timeout, ssn, winsize; };
+	AddbaReq addbaQ[8] = {};
+	uint32_t dropAmsdu = 0, dropFrag = 0, dropDupSeq = 0, dropNoPn = 0, dropReplay = 0, dropUnenc = 0;
+	uint32_t rxAmsduOk = 0, rxAmsduDump = 0;
+	uint64_t lastAmsduPn = 0;
+	uint32_t addbaHead = 0, addbaTail = 0;
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
 	bool assocDone = false;
@@ -306,11 +325,14 @@ public:
 	void pollTick(IOTimerEventSource *t);
 	uint32_t rxPass();
 	uint32_t rxRing(RxRing &r);
+	void logNoAnswer();
+	mt76_diag seen = {};                    /* the last packets received, for logNoAnswer() */
 	void checkTx();
 	bool pollRadioSwitch();
 	void park();
 	void stopDevice();
 	void apMoves(const struct mt76_air_bss_info &i);
+	void handleAddba();
 
 	void post(uint32_t ev);
 	uint32_t waitEvents(uint32_t mask, uint32_t ms);
@@ -334,10 +356,27 @@ public:
 	void handleEvent(const uint8_t *p, uint32_t len);
 	void handleTxFree(const uint8_t *p, uint32_t len);
 	void handleFrame(const uint8_t *p, uint32_t len);
+	void rxFrame(const uint8_t *f, uint32_t n, uint32_t chan, int8_t rssi, const uint8_t *pn, uint16_t fc4, bool decrypted,
+	    int keyId, bool hdrTrans, uint16_t wcid);
+	void tokenDone(uint32_t t, bool failed);
+	int startMacC3();
+	int c3TxRate() const;
 	void handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_t channel);
+	/* The first join on an MT7925: the firmware reported lost beacons 30 s after every link up (6 times), while the
+	 * driver's own check (kBeaconLossMs) saw them arrive. Believe it only when we hear none either. */
+	bool firmwareBeaconLossIsReal()
+	{
+		const uint64_t heard = nowMs() - lastBeaconMs;
+		const bool real = !lastBeaconMs || heard > kBeaconLossMs / 2;
+		if (real || beaconLossIgnored++ < 8)
+			LOG("the firmware lost the access point's beacons (ours heard %llu ms ago, %u counted): %s", heard,
+			    (unsigned)stats.beacons, real ? "leaving" : "ignored");
+		return real;
+	}
+	unsigned beaconLossIgnored = 0;
 	void handleData(const uint8_t *f, uint32_t len, bool decrypted, int keyId, uint64_t pn, bool havePn);
 	void deliver(const uint8_t *eth, uint32_t len, bool multicast, uint8_t tid, bool qos, bool decrypted, int keyId,
-	    uint64_t pn, bool havePn);
+	    uint64_t pn, bool havePn, bool amsduSib = false);
 
 	enum TxKind { TX_MGMT, TX_EAPOL, TX_DATA };
 	int sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, TxKind kind, bool protect, uint16_t wcid);
@@ -394,8 +433,14 @@ uint32_t Mt76Backend::fixedOffset(uint32_t a) const
 	return ~0u;
 }
 
+/* the MT7925's windows (__mt7925_reg_addr): fixed, L1 (64 KiB of the bus) or L2 (any address, through L1's base
+ * 0x1850 and the L2 register). Set, used and put back under one lock, so no window is left pointing elsewhere */
+static uint32_t c3Access(Mt76Backend *b, uint32_t a, bool write, uint32_t v);
+
 uint32_t Mt76Backend::rd(uint32_t a)
 {
+	if (c3)
+		return c3Access(this, a, false, 0);
 	uint32_t o = fixedOffset(a);
 	if (o != ~0u)
 		return rdBar(o);
@@ -410,6 +455,10 @@ uint32_t Mt76Backend::rd(uint32_t a)
 
 void Mt76Backend::wr(uint32_t a, uint32_t v)
 {
+	if (c3) {
+		c3Access(this, a, true, v);
+		return;
+	}
 	uint32_t o = fixedOffset(a);
 	if (o != ~0u) {
 		wrBar(o, v);
@@ -420,6 +469,31 @@ void Mt76Backend::wr(uint32_t a, uint32_t v)
 	(void)rdBar(MT_HIF_REMAP_L1);
 	wrBar(MT_HIF_REMAP_BASE_L1 + (a & 0xffff), v);
 	IOSimpleLockUnlockEnableInterrupt(remapLock, s);
+}
+
+static uint32_t c3Access(Mt76Backend *b, uint32_t a, bool write, uint32_t v)
+{
+	int kind;
+	uint32_t o = mt7925_reg_map(a, &kind);
+	if (kind == MT7925_MAP_FIXED) {
+		if (write)
+			b->wrBar(o, v);
+		return write ? 0 : b->rdBar(o);
+	}
+	IOInterruptState s = IOSimpleLockLockDisableInterrupt(b->remapLock);
+	uint32_t l1 = b->rdBar(MT7925_HIF_REMAP_L1);
+	uint32_t base = kind == MT7925_MAP_L1 ? a : MT7925_HIF_REMAP_BASE_L2;
+	b->wrBar(MT7925_HIF_REMAP_L1, (l1 & ~MT7925_HIF_REMAP_L1_MASK) | (base & MT7925_HIF_REMAP_L1_MASK));
+	if (kind == MT7925_MAP_L2)
+		b->wrBar(MT7925_HIF_REMAP_L2, a);
+	(void)b->rdBar(MT7925_HIF_REMAP_L1);                   /* push the writes */
+	if (write)
+		b->wrBar(o, v);
+	else
+		v = b->rdBar(o);
+	b->wrBar(MT7925_HIF_REMAP_L1, l1);
+	IOSimpleLockUnlockEnableInterrupt(b->remapLock, s);
+	return v;
 }
 
 bool Mt76Backend::poll(uint32_t a, uint32_t mask, uint32_t want, uint32_t ms)
@@ -490,6 +564,7 @@ bool Mt76Backend::allocRings()
 	static const struct { uint32_t n; uint32_t ring; } rxs[3] = {
 		{ kRxEventRing, MT7921_RXQ_MCU_WM }, { kRxDataRing, MT7921_RXQ_DATA }, { kRxEventRing, MT7921_RXQ_MCU_WM2 },
 	};
+	static_assert(MT7925_RXQ_MCU_WM == MT7921_RXQ_MCU_WM && MT7925_RXQ_BAND0 == MT7921_RXQ_DATA, "MT7925: the first two");
 	size_t at = 0;
 	if (!allocDma(descPool, 64 * 1024) || !carve(descPool, at, txDesc, kTxRingSize * sizeof(MtDesc)) ||
 	    !carve(descPool, at, fwdlDesc, kFwdlRingSize * sizeof(MtDesc)) ||
@@ -497,7 +572,7 @@ bool Mt76Backend::allocRings()
 	    !allocDma(tokenBufs, (size_t)kTokens * kTokenBuf) || !allocDma(fwdlBufs, (size_t)kFwdlRingSize * kFwdlChunk) ||
 	    !allocDma(mcuBufs, (size_t)kMcuRingSize * kMcuBuf))
 		return false;
-	for (int i = 0; i < 3; i++) {
+	for (unsigned i = 0; i < nrx; i++) {
 		rx[i].n = rxs[i].n;
 		rx[i].reg = MT_RX_RING(rxs[i].ring);
 		if (!carve(descPool, at, rx[i].desc, rx[i].n * sizeof(MtDesc)) ||
@@ -521,7 +596,7 @@ bool Mt76Backend::attach()
 	pci->setBusMasterEnable(true);
 	pci->setMemoryEnable(true);
 	map = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
-	if (!map || map->getLength() < 0x100000) {
+	if (!map || map->getLength() < (c3 ? MT7925_BAR_DIRECT : 0x100000)) {
 		LOG("no usable BAR0 (%llu KiB)", map ? (unsigned long long)map->getLength() / 1024 : 0);
 		return false;
 	}
@@ -601,10 +676,11 @@ bool Mt76Backend::ownChip(bool host)
 /* reset the Wi-Fi subsystem: firmware gone, MAC and PHY to their power-on state (mt792x_wfsys_reset) */
 bool Mt76Backend::wfsysReset()
 {
-	rmw(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B, 0);
+	uint32_t a = c3 ? MT7925_WFSYS_SW_RST_B : MT_WFSYS_SW_RST_B;
+	rmw(a, WFSYS_SW_RST_B, 0);
 	IOSleep(50);
-	rmw(MT_WFSYS_SW_RST_B, 0, WFSYS_SW_RST_B);
-	return poll(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 500);
+	rmw(a, 0, WFSYS_SW_RST_B);
+	return poll(a, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 500);
 }
 
 /* stop the DMA engine and reset its logic (mt792x_dma_disable, force) */
@@ -660,8 +736,10 @@ void Mt76Backend::resetRings()
 	IOSimpleLockUnlock(txLock);
 	ringRegs(this, MT_TX_RING(MT7921_TXQ_BAND0), txDesc, kTxRingSize, 0);
 	ringRegs(this, MT_TX_RING(MT7921_TXQ_FWDL), fwdlDesc, kFwdlRingSize, 0);
-	ringRegs(this, MT_TX_RING(MT7921_TXQ_MCU_WM), mcuDesc, kMcuRingSize, 0);
+	ringRegs(this, MT_TX_RING(mcuRing), mcuDesc, kMcuRingSize, 0);
 	for (auto &r : rx) {
+		if (!r.n)
+			continue;
 		MtDesc *d = (MtDesc *)r.desc.va;
 		for (uint32_t i = 0; i < r.n; i++) {
 			d[i].buf0 = (uint32_t)(r.bufs.pa + (uint64_t)i * kRxBuf);
@@ -687,9 +765,22 @@ void Mt76Backend::dmaEnable()
 		{ MT_WFDMA0_TX_RING_EXT_CTRL(5), MT_PREFETCH(0x280, 0x4) }, { MT_WFDMA0_TX_RING_EXT_CTRL(6), MT_PREFETCH(0x2c0, 0x4) },
 		{ MT_WFDMA0_TX_RING_EXT_CTRL(16), MT_PREFETCH(0x340, 0x4) }, { MT_WFDMA0_TX_RING_EXT_CTRL(17), MT_PREFETCH(0x380, 0x4) },
 	};
-	for (const auto &p : pf)
-		wr(p.reg, p.v);
+	static const struct { uint32_t reg; uint32_t v; } pf3[] = {
+		{ MT_WFDMA0_RX_RING_EXT_CTRL(0), MT_PREFETCH(0x0, 0x4) }, { MT_WFDMA0_RX_RING_EXT_CTRL(1), MT_PREFETCH(0x40, 0x4) },
+		{ MT_WFDMA0_RX_RING_EXT_CTRL(2), MT_PREFETCH(0x80, 0x4) }, { MT_WFDMA0_RX_RING_EXT_CTRL(3), MT_PREFETCH(0xc0, 0x4) },
+		{ MT_WFDMA0_TX_RING_EXT_CTRL(0), MT_PREFETCH(0x100, 0x10) }, { MT_WFDMA0_TX_RING_EXT_CTRL(1), MT_PREFETCH(0x200, 0x10) },
+		{ MT_WFDMA0_TX_RING_EXT_CTRL(2), MT_PREFETCH(0x300, 0x10) }, { MT_WFDMA0_TX_RING_EXT_CTRL(3), MT_PREFETCH(0x400, 0x10) },
+		{ MT_WFDMA0_TX_RING_EXT_CTRL(15), MT_PREFETCH(0x500, 0x4) }, { MT_WFDMA0_TX_RING_EXT_CTRL(16), MT_PREFETCH(0x540, 0x4) },
+	};
+	if (c3)
+		for (const auto &p : pf3)
+			wr(p.reg, p.v);
+	else
+		for (const auto &p : pf)
+			wr(p.reg, p.v);
 	wr(MT_WFDMA0_RST_DTX_PTR, ~0u);
+	if (c3)
+		wr(MT_WFDMA0_RST_DRX_PTR, ~0u);
 	wr(MT_WFDMA0_PRI_DLY_INT_CFG0, 0);
 	rmw(MT_WFDMA0_GLO_CFG, 0, MT_WFDMA0_GLO_CFG_TX_WB_DDONE | MT_WFDMA0_GLO_CFG_FIFO_LITTLE_ENDIAN |
 	    MT_WFDMA0_GLO_CFG_CLK_GAT_DIS | MT_WFDMA0_GLO_CFG_OMIT_TX_INFO | MT_PREP(MT_WFDMA0_GLO_CFG_DMA_SIZE, 3) |
@@ -697,8 +788,14 @@ void Mt76Backend::dmaEnable()
 	    MT_WFDMA0_GLO_CFG_CSR_DISP_BASE_PTR_CHAIN_EN | MT_WFDMA0_GLO_CFG_OMIT_RX_INFO_PFET2);
 	dmaOn = true;
 	rmw(MT_WFDMA0_GLO_CFG, 0, MT_WFDMA0_GLO_CFG_TX_DMA_EN | MT_WFDMA0_GLO_CFG_RX_DMA_EN);
+	if (c3) {
+		rmw(MT7925_UWFDMA0_GLO_CFG_EXT1, MT_BIT(28), MT_BIT(28));
+		rmw(MT7925_WFDMA0_INT_RX_PRI, 0, 0x0f00);
+		rmw(MT7925_WFDMA0_INT_TX_PRI, 0, 0x7f00);
+	}
 	rmw(MT_WFDMA_DUMMY_CR, 0, MT_WFDMA_NEED_REINIT);
-	irqMask = MT_INT_RX_DONE(MT7921_RXQ_MCU_WM) | MT_INT_RX_DONE(MT7921_RXQ_DATA) | MT_INT_RX_DONE(MT7921_RXQ_MCU_WM2) |
+	irqMask = c3 ? MT7925_INT_RX_DONE_WM | MT7925_INT_RX_DONE_DATA | MT7925_INT_TX_DONE_ALL | MT_INT_MCU_CMD :
+	    MT_INT_RX_DONE(MT7921_RXQ_MCU_WM) | MT_INT_RX_DONE(MT7921_RXQ_DATA) | MT_INT_RX_DONE(MT7921_RXQ_MCU_WM2) |
 	    MT_INT_TX_DONE_BAND0 | MT_INT_TX_DONE_FWDL | MT_INT_TX_DONE_MCU_WM | MT_INT_MCU_CMD;
 	if (!irq)
 		irqMask = 0;                    /* polling only: or the card holds its interrupt line, and nobody answers */
@@ -773,6 +870,8 @@ uint32_t Mt76Backend::rxRing(RxRing &r)
 		/* one buffer per packet: the MAC was told to keep frames below 1536 bytes. A longer one is dropped whole: what
 		 * its later buffers hold is frame, not a packet's head */
 		bool last = ctrl & MT_DMA_CTL_LAST_SEC0;
+		mt76_diag_note(&seen, (unsigned)(&r - rx), (uint32_t)nowMs(), r.bufs.va + (size_t)i * kRxBuf,
+		    len <= kRxBuf ? len : kRxBuf, c3 ? 32 : 24);
 		if (last && !r.skip && len >= 4 && len <= kRxBuf)
 			handlePacket(r.bufs.va + (size_t)i * kRxBuf, len);
 		else if (last)
@@ -811,6 +910,29 @@ uint32_t Mt76Backend::waitEvents(uint32_t mask, uint32_t ms)
 	return got;
 }
 
+/* why was there no answer: did the card take the command, did anything come back, is it waiting on a ring unread.
+ * Reads only; nothing is acknowledged or cleared */
+void Mt76Backend::logNoAnswer()
+{
+	LOG("no answer: command ring cpu %u dma %u; HOST_INT_STA 0x%08x ENA 0x%08x, MAC ENA 0x%08x, MCU_CMD 0x%08x",
+	    rd(MT_TX_RING(mcuRing) + 8), rd(MT_TX_RING(mcuRing) + 12), rd(MT_WFDMA0_HOST_INT_STA),
+	    rd(MT_WFDMA0_HOST_INT_ENA), rd(MT_PCIE_MAC_INT_ENABLE), rd(MT_MCU_CMD));
+	LOG("no answer: CONN_ON_MISC 0x%08x, LPCTL 0x%08x, GLO_CFG 0x%08x; %u interrupts, %u packets received",
+	    rd(MT_CONN_ON_MISC), rd(MT_CONN_ON_LPCTL), rd(MT_WFDMA0_GLO_CFG), (unsigned)irqCount, seen.total);
+	for (unsigned i = 0; i < sizeof rx / sizeof rx[0]; i++) {
+		RxRing &r = rx[i];
+		if (!r.n)
+			continue;
+		LOG("no answer: rx %u: cpu %u dma %u, read up to %u, its descriptor 0x%08x", i, rd(r.reg + 8), rd(r.reg + 12),
+		    r.tail, ((MtDesc *)r.desc.va)[r.tail].ctrl);
+	}
+	for (unsigned i = 0; i < mt76_diag_count(&seen); i++) {
+		const mt76_seen *s = mt76_diag_get(&seen, i);
+		LOG("no answer: got at %u ms on rx %u: len %u rxd0 0x%08x eid 0x%02x seq %u option 0x%02x ext 0x%02x%s", s->ms,
+		    s->ring, s->len, s->rxd0, s->eid, s->seq, s->option, s->ext_eid, s->parsed ? "" : " (too short)");
+	}
+}
+
 /* ---- commands to the firmware ------------------------------------------------------------------------------- */
 
 /* one command; with WAIT its answer is taken in (its status for unified commands and the boot ROM's download
@@ -829,9 +951,9 @@ int Mt76Backend::mcu(uint32_t cmd, const void *data, uint32_t len, bool wait, vo
 	IOLockLock(mcuLock);
 	/* the next descriptor must be the device's no more; a command the caller does not wait for is not left queued
 	 * behind the next either, so a burst (the power tables) reaches the firmware one at a time */
-	for (uint64_t end = nowMs() + 1000; rd(MT_TX_RING(MT7921_TXQ_MCU_WM) + 12) != mcuCpu;) {
+	for (uint64_t end = nowMs() + 1000; rd(MT_TX_RING(mcuRing) + 12) != mcuCpu;) {
 		if (nowMs() > end) {
-			LOG("firmware command ring stuck (cpu %u dma %u)", mcuCpu, rd(MT_TX_RING(MT7921_TXQ_MCU_WM) + 12));
+			LOG("firmware command ring stuck (cpu %u dma %u)", mcuCpu, rd(MT_TX_RING(mcuRing) + 12));
 			IOLockUnlock(mcuLock);
 			if (up)
 				post(EV_FW_ERROR);
@@ -852,7 +974,7 @@ int Mt76Backend::mcu(uint32_t cmd, const void *data, uint32_t len, bool wait, vo
 	uint32_t *txd = (uint32_t *)b;
 	txd[0] = MT_PREP(MT_TXD0_TX_BYTES, hdr + len) | MT_PREP(MT_TXD0_PKT_FMT, MT_TX_TYPE_CMD) |
 	    MT_PREP(MT_TXD0_Q_IDX, MT_TX_MCU_PORT_RX_Q0);
-	txd[1] = MT_TXD1_LONG_FORMAT | MT_PREP(MT_TXD1_HDR_FORMAT, MT_HDR_FORMAT_CMD);
+	txd[1] = c3 ? mt7925_mcu_txd1() : MT_TXD1_LONG_FORMAT | MT_PREP(MT_TXD1_HDR_FORMAT, MT_HDR_FORMAT_CMD);
 	if (uni) {
 		struct mt76_connac2_mcu_uni_txd *u = (struct mt76_connac2_mcu_uni_txd *)b;
 		u->len = (uint16_t)(hdr - MT_TXD_SIZE + len);
@@ -861,6 +983,10 @@ int Mt76Backend::mcu(uint32_t cmd, const void *data, uint32_t len, bool wait, vo
 		u->seq = mcuSeq;
 		u->s2d_index = MCU_S2D_H2N;
 		u->option = MCU_CMD_UNI_EXT_ACK;
+		if (c3 && (cmd & MCU_KIND_QUERY))
+			u->option = MCU_CMD_UNI_QUERY_ACK;
+		if (c3 && cmd == MCU_UNI_CMD(MCU_UNI_CMD_CHIP_CONFIG))
+			u->option &= ~MCU_CMD_ACK;          /* mt7925_mcu_fill_message: the firmware answers none */
 	} else {
 		struct mt76_connac2_mcu_txd *m = (struct mt76_connac2_mcu_txd *)b;
 		m->len = (uint16_t)(hdr - MT_TXD_SIZE + len);
@@ -892,23 +1018,27 @@ int Mt76Backend::mcu(uint32_t cmd, const void *data, uint32_t len, bool wait, vo
 	d->ctrl = MT_PREP(MT_DMA_CTL_SD_LEN0, hdr + len) | MT_DMA_CTL_LAST_SEC0;
 	mcuCpu = (i + 1) % kMcuRingSize;
 	__sync_synchronize();
-	wr(MT_TX_RING(MT7921_TXQ_MCU_WM) + 8, mcuCpu);
+	wr(MT_TX_RING(mcuRing) + 8, mcuCpu);
 
 	if (wait) {
 		if (!(waitEvents(EV_MCU_DONE, ms) & EV_MCU_DONE)) {
 			if (!quiet)
 				LOG("firmware command 0x%05x (seq %u) timed out", cmd, mcuSeq);
+			if (!quiet)
+				logNoAnswer();
 			ret = kWiFiErrTimeout;
 			if (up)
 				post(EV_FW_ERROR);          /* as Linux resets the chip: it is not answering */
-		} else if (mcuRespLen >= sizeof(struct mt76_connac2_mcu_rxd)) {
-			const uint8_t *p = mcuResp;
-			uint32_t pl = mcuRespLen - sizeof(struct mt76_connac2_mcu_rxd);
-			p += sizeof(struct mt76_connac2_mcu_rxd);
+		} else if (mcuRespLen >= rxdLen) {
+			const uint8_t *p = mcuResp + rxdLen;
+			uint32_t pl = mcuRespLen - rxdLen;
+			uint32_t id = cmd & 0xff;
 			if (cmd == MCU_CMD(MCU_CMD_PATCH_SEM_CONTROL) || cmd == MCU_CMD(MCU_CMD_PATCH_FINISH_REQ)) {
 				/* the boot ROM puts its status where a running firmware puts the extended event id */
-				ret = mcuResp[sizeof(struct mt76_connac2_mcu_rxd) - 4];
-			} else if (uni && pl >= 8) {
+				ret = mcuResp[rxdLen - 4];
+			} else if (uni && pl >= 8 && (!c3 || id == MCU_UNI_CMD_DEV_INFO_UPDATE ||
+			    id == MCU_UNI_CMD_BSS_INFO_UPDATE || id == MCU_UNI_CMD_STA_REC_UPDATE)) {
+				/* the MT7925 answers with a status only these (mt7925_mcu_parse_response) */
 				uint32_t st = le32(p + 4);          /* struct mt76_connac_mcu_uni_event: cid, pad, status */
 				if (st) {
 					if (!quiet)
@@ -960,8 +1090,10 @@ int Mt76Backend::download(const struct mt76_fw_image &img)
 	for (unsigned i = 0; i < img.n; i++) {
 		const struct mt76_fw_chunk &c = img.c[i];
 		uint32_t req[3] = { c.addr, c.len, c.mode };
-		int r = mcu(MCU_CMD(c.patch_start ? MCU_CMD_PATCH_START_REQ : MCU_CMD_TARGET_ADDRESS_LEN_REQ), req, sizeof req,
-		    true);
+		/* the MT7925's patch has a second section, which starts the same way (mt76_connac_mcu_init_download) */
+		bool start = c.patch_start || (c3 && (c.addr == 0x200000 || c.addr == MT7921_PATCH_ADDRESS ||
+		    c.addr == MT7925_PATCH_ADDRESS2));
+		int r = mcu(MCU_CMD(start ? MCU_CMD_PATCH_START_REQ : MCU_CMD_TARGET_ADDRESS_LEN_REQ), req, sizeof req, true);
 		if (r) {
 			LOG("firmware download request for 0x%08x failed (%d)", c.addr, r);
 			return kWiFiErrIO;
@@ -982,9 +1114,10 @@ int Mt76Backend::loadFirmware()
 	struct mt76_fw_image img;
 	int r;
 
-	/* (mt7921e_driver_own) the host takes the Wi-Fi core from the firmware it may still run */
-	wr(MT_TOP_LPCR_HOST_BAND0, MT_TOP_LPCR_HOST_DRV_OWN);
-	if (!poll(MT_TOP_LPCR_HOST_BAND0, MT_TOP_LPCR_HOST_FW_OWN, 0, 500)) {
+	/* (mt7921e_driver_own) the host takes the Wi-Fi core from the firmware it may still run; the MT7925 hands the
+	 * chip to its firmware and takes it back (mt7925e_mcu_init) */
+	if (c3 ? !ownChip(false) || !ownChip(true) :
+	    (wr(MT_TOP_LPCR_HOST_BAND0, MT_TOP_LPCR_HOST_DRV_OWN), !poll(MT_TOP_LPCR_HOST_BAND0, MT_TOP_LPCR_HOST_FW_OWN, 0, 500))) {
 		LOG("the Wi-Fi core does not give way to the host");
 		return kWiFiErrIO;
 	}
@@ -1046,6 +1179,39 @@ int Mt76Backend::nicCapability()
 {
 	uint8_t d[1024];
 	uint32_t n = sizeof d;
+	if (c3) {
+		/* mt7925_mcu_get_nic_capability, then the board type from the efuse (mt7925_mcu_read_eeprom) */
+		uint8_t q[8] = { 0, 0, 0, 0, UNI_CHIP_CONFIG_NIC_CAPA, 0, 4, 0 };
+		struct mt7925_cap cap;
+		int r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_CHIP_CONFIG), q, sizeof q, true, d, &n);
+		if (r)
+			return r;
+		if (mt7925_nic_cap(d, n, &cap)) {
+			LOG("the firmware reports no MAC address");
+			return kWiFiErrIO;
+		}
+		bzero(&phyCap, sizeof phyCap);
+		phyCap.nss = cap.nss;
+		phyCap.hw_path = cap.hw_path;
+		phyCap.max_bw = cap.max_bw;
+		has6g = cap.has6g;
+		chipCap = cap.chip_cap;
+		memcpy(permMac, cap.mac, 6);
+		uint8_t ee[32] = { 0, 0, 0, 0, UNI_EFUSE_ACCESS, 0, 28, 0 };
+		uint32_t at = MT7925_EE_HW_TYPE & ~15u, en = sizeof d;
+		memcpy(ee + 8, &at, 4);
+		/* the answer: rsv, tag, len, ver, addr, valid, size, magic, type, 16 reserved, then the 16 bytes */
+		if (mcu(MCU_UNI_CMD(MCU_UNI_CMD_EFUSE_CTRL) | MCU_KIND_QUERY, ee, sizeof ee, true, d, &en) || en < 48 + 16) {
+			LOG("efuse unreadable");
+			return kWiFiErrIO;
+		}
+		hwEncap = d[48 + MT7925_EE_HW_TYPE % 16] & MT7925_EE_HW_TYPE_ENCAP;
+		memcpy(mac, userMacSet ? userMac : permMac, 6);
+		LOG("MAC %02x:%02x:%02x:%02x:%02x:%02x%s, %u streams, paths 0x%x, widest channel %u, board type %u", mac[0],
+		    mac[1], mac[2], mac[3], mac[4], mac[5], userMacSet ? " (set by the client)" : "", phyCap.nss,
+		    phyCap.hw_path, phyCap.max_bw, hwEncap);
+		return kWiFiOK;
+	}
 	int r = mcu(MCU_CE_CMD(MCU_CE_CMD_GET_NIC_CAPAB), nullptr, 0, true, d, &n);
 	if (r)
 		return r;
@@ -1116,6 +1282,11 @@ void Mt76Backend::macInit()
  * (mt76_air.c), whatever the country: a country only changes the firmware's own records (CLC) */
 int Mt76Backend::setChannelDomain()
 {
+	if (c3) {
+		uint8_t b[512];
+		size_t n = mt7925_chan_domain_cmd(b, sizeof b, regCountry, (phyCap.hw_path & 2) != 0);
+		return n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_SET_DOMAIN_INFO), b, (uint32_t)n, true) : kWiFiErrInval;
+	}
 	struct {
 		struct mt76_connac_mcu_channel_domain hdr;
 		struct mt76_connac_mcu_chan ch[40];
@@ -1173,10 +1344,14 @@ int Mt76Backend::setRegulatory()
 		}
 		size_t pos = 0;
 		int n;
-		while ((n = mt76_air_clc_cmd(buf, sizeof buf, clc, clcLen, cc, hwEncap, event, &pos)) > 0) {
+		/* shortcut: the MT7925 falls back to "00" for the whole table, Linux per record; the file's records name the
+		 * same countries */
+		while ((n = c3 ? mt7925_clc_cmd(buf, sizeof buf, clc, clcLen, cc, hwEncap, &pos) :
+		    mt76_air_clc_cmd(buf, sizeof buf, clc, clcLen, cc, hwEncap, event, &pos)) > 0) {
 			uint8_t resp[64];
 			uint32_t rl = sizeof resp;
-			if ((r = mcu(MCU_CE_CMD(MCU_CE_CMD_SET_CLC), buf, (uint32_t)n, event, resp, &rl)))
+			if ((r = c3 ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_SET_POWER_LIMIT), buf, (uint32_t)n, true) :
+			    mcu(MCU_CE_CMD(MCU_CE_CMD_SET_CLC), buf, (uint32_t)n, event, resp, &rl)))
 				return r;
 			sent++;
 		}
@@ -1192,11 +1367,15 @@ int Mt76Backend::setRegulatory()
 	if ((r = setChannelDomain()))
 		return r;
 	unsigned chains = phyCap.nss ? phyCap.nss : 2, cmds = 0;
-	int bands[3] = { MT76_AIR_2G, MT76_AIR_5G, MT76_AIR_6G }, nb = has6g ? 3 : (phyCap.hw_path & 2) ? 2 : 1;
+	/* 6 GHz is never joined here: the MT7925 gets no table for it (its channels are not in the domain either) */
+	int bands[3] = { MT76_AIR_2G, MT76_AIR_5G, MT76_AIR_6G }, nb = has6g && !c3 ? 3 : (phyCap.hw_path & 2) ? 2 : 1;
 	for (int b = 0; b < nb; b++) {
 		size_t len;
-		for (unsigned k = 0; (len = mt76_air_power_cmd(buf, bands[b], k, chains, regCountry, b == nb - 1)); k++, cmds++)
-			if ((r = mcu(MCU_CE_CMD(MCU_CE_CMD_SET_RATE_TX_POWER), buf, (uint32_t)len, false)) || (r = syncPowerTable()))
+		for (unsigned k = 0; (len = c3 ? mt7925_power_cmd(buf, bands[b], k, chains, regCountry) :
+		    mt76_air_power_cmd(buf, bands[b], k, chains, regCountry, b == nb - 1)); k++, cmds++)
+			/* the MT7925's tables are acknowledged, as Linux waits for them (mt7925_mcu_rate_txpower_band) */
+			if ((r = c3 ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_SET_POWER_LIMIT), buf, (uint32_t)len, true) :
+			    mcu(MCU_CE_CMD(MCU_CE_CMD_SET_RATE_TX_POWER), buf, (uint32_t)len, false)) || (!c3 && (r = syncPowerTable())))
 				return r;
 	}
 	if (cmds < (unsigned)(2 * nb)) {
@@ -1216,6 +1395,32 @@ int Mt76Backend::checkTxPower()
 	struct mt7921_txpwr_event e;
 	uint32_t n = sizeof e;
 	bool g5 = cur.r.channel > 14;
+	if (c3) {
+		/* mt7925_get_txpwr_info: TX_POWER_SHOW_INFO, all rates, band 0. It names no channel: ours is asked about */
+		uint8_t rq[12] = { 0, 0, 0, 0, 7, 0, 8, 0, 0, 2, kBandIdx, 0 }, d[1024];
+		uint32_t dn = sizeof d;
+		int r = 0, worst = -128;
+		for (int attempt = 0; attempt < 3; attempt++) {
+			dn = sizeof d;
+			r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_TXPOWER), rq, sizeof rq, true, d, &dn);
+			worst = r ? -128 : mt7925_txpwr_max(d, dn, g5);
+			if (worst != -128)
+				break;
+			IOSleep(20);
+		}
+		int8_t cap = mt76_air_limit(g5 ? MT76_AIR_5G : MT76_AIR_2G, cur.r.channel, phyCap.nss ? phyCap.nss : 2);
+		if (worst == -128) {
+			LOG("transmit power: no answer from the firmware (%d, %u bytes)", r, dn);
+			return kWiFiErrIO;
+		}
+		LOG("transmit power on channel %u: limit %d.%d dBm per chain (ours %d.%d)", cur.r.channel, worst / 2,
+		    (worst & 1) * 5, cap / 2, (cap & 1) * 5);
+		if (worst > cap) {
+			LOG("transmit power: the firmware's limit is above ours: not transmitting");
+			return kWiFiErrIO;
+		}
+		return kWiFiOK;
+	}
 	bzero(&q, sizeof q);
 	bzero(&e, sizeof e);
 	int r = mcu(MCU_CE_CMD(MCU_CE_CMD_GET_TXPWR), &q, sizeof q, true, &e, &n);
@@ -1259,6 +1464,70 @@ void Mt76Backend::setTiming(bool g5, bool shortSlot)
 	rmw(MT_AGG_ACR0(0), MT_AGG_ACR_CFEND_RATE,
 	    MT_PREP(MT_AGG_ACR_CFEND_RATE, (slot < 20 || g5) ? MT792x_CFEND_RATE_DEFAULT : MT792x_CFEND_RATE_11B));
 	rmw(MT_ARB_SCR(0), MT_ARB_SCR_TX_DISABLE | MT_ARB_SCR_RX_DISABLE, 0);
+	if (c3 && bssSet) {
+		/* the MT7925's firmware keeps the slot in the BSS too (mt7925_mcu_set_timing) */
+		uint8_t b[32];
+		size_t n = mt7925_timing_cmd(b, sizeof b, kBssIdx, (uint8_t)slot);
+		if (n)
+			mcu(MCU_UNI_CMD(MCU_UNI_CMD_BSS_INFO_UPDATE), b, (uint32_t)n, true);
+	}
+}
+
+/* __mt7925_init_hardware after the firmware, __mt7925_start, and the interface (mt7925_add_interface,
+ * mt7925_configure_filter); the host keeps the chip awake (mt7925_mcu_set_deep_sleep) */
+int Mt76Backend::startMacC3()
+{
+	uint8_t ee[12] = { 0, 0, 0, 0, UNI_EFUSE_BUFFER_MODE, 0, 8, 0, EE_MODE_EFUSE, EE_FORMAT_WHOLE, 0, 0 };
+	uint8_t log[12] = { 0, 0, 0, 0, UNI_WSYS_CONFIG_FW_LOG_CTRL, 0, 8, 0, 0 /* keep its log to itself */ };
+	uint8_t rts[16] = { kBandIdx, 0, 0, 0, UNI_BAND_CONFIG_RTS_THRESHOLD, 0, 12, 0 };
+	uint8_t f[72] = { kBandIdx, 0, 0, 0, UNI_BAND_CONFIG_SET_MAC80211_RX_FILTER, 0, 68, 0 };
+	struct { uint8_t rsv[4]; uint16_t tag, len; struct mt76_connac_config c; } MT_PACKED ks;
+	int r;
+
+	mcu(MCU_UNI_CMD(MCU_UNI_CMD_WSYS_CONFIG), log, sizeof log, true);
+	if ((r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_EFUSE_CTRL), ee, sizeof ee, true)))
+		return r;
+	/* mt7925_mac_init: frame length, A-MSDU split, no header translation (as macInit), the WTBL, both bands, and the
+	 * fixed rate table that management and group frames name */
+	rmw(MT7925_MDP_DCR1, MT_MDP_DCR1_MAX_RX_LEN, MT_PREP(MT_MDP_DCR1_MAX_RX_LEN, 1536));
+	rmw(MT7925_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN, MT_MDP_DCR0_DAMSDU_EN);
+	for (uint32_t i = 0; i <= kBmcWcid; i++) {
+		rmw(MT7925_WTBL_UPDATE, MT7925_WTBL_UPDATE_WLAN_IDX, MT_PREP(MT7925_WTBL_UPDATE_WLAN_IDX, i) |
+		    MT7925_WTBL_UPDATE_ADM_COUNT_CLEAR);
+		poll(MT7925_WTBL_UPDATE, MT_WTBL_UPDATE_BUSY, 0, 5);
+	}
+	for (int b = 0; b < 2; b++) {
+		rmw(MT_TMAC_CTCR0(b), MT_TMAC_CTCR0_INS_DDLMT_REFTIME, MT_PREP(MT_TMAC_CTCR0_INS_DDLMT_REFTIME, 0x3f) |
+		    MT_TMAC_CTCR0_INS_DDLMT_VHT_SMPDU_EN | MT_TMAC_CTCR0_INS_DDLMT_EN);
+		rmw(MT_WF_RMAC_MIB_TIME0(b), 0, MT_WF_RMAC_MIB_RXTIME_EN);
+		rmw(MT_WF_RMAC_MIB_AIRTIME0(b), 0, MT_WF_RMAC_MIB_RXTIME_EN);
+		rmw(MT_MIB_SCR1(b), 0, MT_MIB_TXDUR_EN | MT_MIB_RXDUR_EN);
+		rmw(MT_DMA_DCR0(b), MT_DMA_DCR0_MAX_RX_LEN | MT_DMA_DCR0_RXD_G5_EN, MT_PREP(MT_DMA_DCR0_MAX_RX_LEN, 1536));
+		rmw(MT_WTBLOFF_TOP_RSCR(b), MT_WTBLOFF_TOP_RSCR_RCPI_MODE | MT_WTBLOFF_TOP_RSCR_RCPI_PARAM,
+		    MT_PREP(MT_WTBLOFF_TOP_RSCR_RCPI_MODE, 0) | MT_PREP(MT_WTBLOFF_TOP_RSCR_RCPI_PARAM, 3));
+	}
+	for (unsigned i = 0; i < 12; i++) {
+		wr(MT7925_WTBL_ITDR0, mt7925_rate_hw(i));
+		wr(MT7925_WTBL_ITDR1, MT7925_WTBL_SPE_IDX_SEL);
+		wr(MT7925_WTBL_ITCR, MT7925_WTBL_ITCR_WR | MT7925_WTBL_ITCR_EXEC | (MT7925_BASIC_RATES_TBL + i));
+	}
+	bzero(&ks, sizeof ks);
+	ks.tag = UNI_CHIP_CONFIG_CHIP_CFG;
+	ks.len = sizeof ks - 4;
+	strlcpy((char *)ks.c.data, "KeepFullPwr 1", sizeof ks.c.data);
+	ks.c.data_size = (uint16_t)(strlen("KeepFullPwr 1") + 1);
+	mcu(MCU_UNI_CMD(MCU_UNI_CMD_CHIP_CONFIG), &ks, sizeof ks, false);
+	if ((r = setRegulatory()))
+		return r;
+	uint32_t thresh[2] = { 0x92b, 2 };
+	memcpy(rts + 8, thresh, sizeof thresh);
+	if ((r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_BAND_CONFIG), rts, sizeof rts, true)))
+		return r;
+	setTiming(false, false);
+	uint32_t fif = MT7925_FILTER_ENABLE;                    /* mode 0: by these bits */
+	memcpy(f + 12, &fif, 4);
+	mcu(MCU_UNI_CMD(MCU_UNI_CMD_BAND_CONFIG), f, sizeof f, true);
+	return addDev(true);
 }
 
 int Mt76Backend::startMac()
@@ -1273,6 +1542,8 @@ int Mt76Backend::startMac()
 	struct mt7921_rxfilter_req f;
 	int r;
 
+	if (c3)
+		return startMacC3();
 	mcu(MCU_CE_CMD(MCU_CE_CMD_FWLOG_2_HOST), &fwlog, sizeof fwlog, false);      /* keep its log to itself */
 	if ((r = mcu(MCU_EXT_CMD(MCU_EXT_CMD_EFUSE_BUFFER_MODE), &ee, sizeof ee, true)))
 		return r;
@@ -1378,6 +1649,8 @@ int Mt76Backend::powerOn()
 	}
 	chipId = rd(MT_HW_CHIPID) & 0xffff;
 	chipRev = rd(MT_HW_REV) & 0xff;
+	if (c3)
+		rmw(MT7925_HW_EMI_CTL, MT7925_HW_EMI_CTL_SLPPROT_EN, MT7925_HW_EMI_CTL_SLPPROT_EN);     /* mt7925_pci_probe */
 	if (chipId == 0x7961 && (rd(MT_HW_BOUND) & MT_BIT(7))) {
 		LOG("this is an MT7920 (chip 0x%04x rev 0x%02x): no firmware for it here", chipId, chipRev);
 		return kWiFiErrUnsupported;
@@ -1396,12 +1669,13 @@ int Mt76Backend::powerOn()
 		irq->enable();
 	dmaEnable();
 	poller->setTimeoutMS(5);
-	wr(MT_SWDEF_MODE, MT_SWDEF_NORMAL_MODE);
+	if (!c3)
+		wr(MT_SWDEF_MODE, MT_SWDEF_NORMAL_MODE);
 	if ((r = loadFirmware()) || (r = nicCapability()) || (r = startMac())) {
 		LOG("power on failed (%d)", r);
 		goto out;
 	}
-	if (chipCap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN) {
+	if (!c3 && (chipCap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN)) {
 		struct { uint8_t action, value; } MT_PACKED pin = { WF_RF_PIN_INIT, 0 };
 		mcu(MCU_EXT_CMD(MCU_EXT_CMD_WF_RF_PIN_CTRL), &pin, sizeof pin, false);
 		if (pollRadioSwitch() && radioOff) {
@@ -1410,7 +1684,7 @@ int Mt76Backend::powerOn()
 		}
 	}
 	up = true;
-	LOG("%s ready (chip 0x%04x rev 0x%02x)", chipId == 0x7922 ? "MT7922" : "MT7921", chipId, chipRev);
+	LOG("%s ready (chip 0x%04x rev 0x%02x)", c3 ? "MT7925" : chipId == 0x7922 ? "MT7922" : "MT7921", chipId, chipRev);
 	return kWiFiOK;
 out:
 	stopDevice();
@@ -1435,7 +1709,7 @@ void Mt76Backend::powerOff()
 		doDisconnect(3 /* leaving */, true);
 	if (devAdded)
 		addDev(false);
-	{
+	if (!c3) {
 		struct { uint8_t ctrlid, rsv[3]; } MT_PACKED led = { EXT_CMD_RADIO_OFF_LED, {} };
 		struct { uint8_t enable, band, rsv[2]; } MT_PACKED me = { 0, kBandIdx, {} };
 		mcu(MCU_EXT_CMD(MCU_EXT_CMD_ID_RADIO_ON_OFF_CTRL), &led, sizeof led, false);
@@ -1460,7 +1734,8 @@ void Mt76Backend::getCapabilities(WiFiCapabilities *c) const
 	c->securities = kWiFiSecOpen | kWiFiSecWPA2PSK;
 	c->flags = kCapHardwareCrypto | kCapInternalSupplicant | kCapExternalSupplicant;
 	c->maxScanSSIDs = 1;
-	strlcpy(c->chip, chipId == 0x7922 ? "MediaTek Wi-Fi 6E MT7922" : "MediaTek Wi-Fi 6 MT7921", sizeof c->chip);
+	strlcpy(c->chip, c3 ? "MediaTek Wi-Fi 7 MT7925" : chipId == 0x7922 ? "MediaTek Wi-Fi 6E MT7922" :
+	    "MediaTek Wi-Fi 6 MT7921", sizeof c->chip);
 	strlcpy(c->firmware, fwVersion, sizeof c->firmware);
 }
 
@@ -1474,6 +1749,10 @@ void Mt76Backend::handlePacket(const uint8_t *p, uint32_t len)
 
 	if (plen && plen < len)
 		len = plen;
+	/* a frame the MT7925 marks by its software type (mt7925_queue_rx_skb) */
+	if (c3 && type != PKT_TYPE_NORMAL && (MT_GET(C3_RXD0_SW_PKT_TYPE_MASK, rxd0) & C3_RXD0_SW_PKT_TYPE_MAP) ==
+	    C3_RXD0_SW_PKT_TYPE_FRAME)
+		type = PKT_TYPE_NORMAL;
 	if (type == PKT_TYPE_RX_EVENT && flag == 1)
 		type = PKT_TYPE_NORMAL_MCU;             /* a frame the firmware passes on */
 	switch (type) {
@@ -1485,7 +1764,7 @@ void Mt76Backend::handlePacket(const uint8_t *p, uint32_t len)
 		break;
 	case PKT_TYPE_NORMAL:
 	case PKT_TYPE_NORMAL_MCU:
-		if (len >= 24)
+		if (len >= (c3 ? 32u : 24u))
 			handleFrame(p, len);
 		break;
 	default:                                /* TXS and others: not asked for */
@@ -1494,29 +1773,41 @@ void Mt76Backend::handlePacket(const uint8_t *p, uint32_t len)
 }
 
 /* frames the chip is done with: their buffers are ours again */
+/* a frame the chip is done with (txLock held) */
+void Mt76Backend::tokenDone(uint32_t t, bool failed)
+{
+	if (t >= kTokens || !tokenBusy[t])
+		return;
+	uint32_t &done = txDoneNth[tokenSent[t].mgmt];
+	if ((int32_t)(tokenSent[t].nth - done) > 0)
+		done = tokenSent[t].nth;
+	txDoneAt = nowMs();
+	tokenBusy[t] = 0;
+	tokenFree[tokenFreeN++] = (uint16_t)t;
+	if (failed)
+		stats.txErrors++;
+}
+
 void Mt76Backend::handleTxFree(const uint8_t *p, uint32_t len)
 {
-	if (len < sizeof(struct mt76_connac_tx_free))
-		return;
-	uint32_t count = MT_GET(MT_TX_FREE_MSDU_CNT, le16(p + 2)), o = sizeof(struct mt76_connac_tx_free);
 	bool wake = false;
 
-	IOSimpleLockLock(txLock);
-	for (uint32_t i = 0; i < count && o + 4 <= len; o += 4) {
-		uint32_t info = le32(p + o);
-		if (info & MT_TX_FREE_PAIR)
-			continue;                           /* says whose frames follow: there is one peer */
-		i++;
-		uint32_t t = MT_GET(MT_TX_FREE_MSDU_ID, info);
-		if (t < kTokens && tokenBusy[t]) {
-			uint32_t &done = txDoneNth[tokenSent[t].mgmt];
-			if ((int32_t)(tokenSent[t].nth - done) > 0)
-				done = tokenSent[t].nth;
-			txDoneAt = nowMs();
-			tokenBusy[t] = 0;
-			tokenFree[tokenFreeN++] = (uint16_t)t;
-			if (MT_GET(MT_TX_FREE_STATUS, info))
-				stats.txErrors++;
+	if (c3) {
+		IOSimpleLockLock(txLock);
+		if (mt7925_tx_free(p, len, [](void *a, uint16_t t, int failed) { ((Mt76Backend *)a)->tokenDone(t, failed); },
+		    this) < 0)
+			stats.rxErrors++;
+	} else {
+		if (len < sizeof(struct mt76_connac_tx_free))
+			return;
+		uint32_t count = MT_GET(MT_TX_FREE_MSDU_CNT, le16(p + 2)), o = sizeof(struct mt76_connac_tx_free);
+		IOSimpleLockLock(txLock);
+		for (uint32_t i = 0; i < count && o + 4 <= len; o += 4) {
+			uint32_t info = le32(p + o);
+			if (info & MT_TX_FREE_PAIR)
+				continue;                       /* says whose frames follow: there is one peer */
+			i++;
+			tokenDone(MT_GET(MT_TX_FREE_MSDU_ID, info), MT_GET(MT_TX_FREE_STATUS, info) != 0);
 		}
 	}
 	if (txFull && tokenFreeN >= kTokens / 8) {
@@ -1580,7 +1871,8 @@ bool Mt76Backend::pollRadioSwitch()
 	uint8_t e[2] = { 1, 0 };
 	uint32_t n = sizeof e;
 
-	if (!(chipCap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN))
+	/* shortcut: the MT7925's pin (mt7925_rfkill_poll) is not read here; add it once seen on hardware */
+	if (c3 || !(chipCap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN))
 		return true;
 	radioPollAt = nowMs();
 	if (mcu(MCU_EXT_CMD(MCU_EXT_CMD_WF_RF_PIN_CTRL), &q, sizeof q, true, e, &n) || !n)
@@ -1612,6 +1904,53 @@ void Mt76Backend::park()
 
 void Mt76Backend::handleEvent(const uint8_t *p, uint32_t len)
 {
+	/* the answer to the command we wait for, by its sequence number */
+	auto answer = [&](uint8_t seq) {
+		IOLockLock(evLock);
+		if (seq && mcuWaiting && seq == mcuWaitSeq) {
+			mcuRespLen = len < sizeof mcuResp ? len : sizeof mcuResp;
+			memcpy(mcuResp, p, mcuRespLen);
+			events |= EV_MCU_DONE;
+			IOLockWakeup(evLock, &events, false);
+		}
+		IOLockUnlock(evLock);
+	};
+	if (c3) {
+		/* mt7925_mcu_rx_event: all but answers come unsolicited, each with TLVs after 4 bytes */
+		const struct mt7925_mcu_rxd *h = (const struct mt7925_mcu_rxd *)p;
+		if (len < sizeof *h)
+			return;
+		const uint8_t *d = p + sizeof *h + 4, *t;
+		uint32_t n = len - sizeof *h >= 4 ? len - (uint32_t)sizeof *h - 4 : 0;
+		if (!(h->option & MCU_UNI_CMD_UNSOLICITED_EVENT)) {
+			answer(h->seq);
+			return;
+		}
+		switch (h->eid) {
+		case MCU_UNI_EVENT_ROC:
+			/* struct mt7925_roc_grant_tlv: tag, len, bss_idx, tokenid, status */
+			if ((t = mt7925_tlv(d, n, UNI_EVENT_ROC_GRANT)) && le16(t + 2) >= 7 && t[6] == 0 && t[5] == rocToken)
+				post(EV_ROC);
+			break;
+		case MCU_UNI_EVENT_SCAN_DONE:
+			if (mt7925_tlv(d, n, UNI_EVENT_SCAN_DONE_BASIC))
+				post(EV_SCAN_DONE);
+			break;
+		case MCU_UNI_EVENT_BSS_BEACON_LOSS:
+			if (linkState == kLinkUp && firmwareBeaconLossIsReal()) {
+				deauthReason = 4;
+				post(EV_DEAUTH);
+			}
+			break;
+		case MCU_UNI_EVENT_COREDUMP:
+			if (up) {
+				LOG("firmware assert (MT7925)");
+				post(EV_FW_ERROR);
+			}
+			break;
+		}
+		return;
+	}
 	const struct mt76_connac2_mcu_rxd *h = (const struct mt76_connac2_mcu_rxd *)p;
 	if (len < sizeof *h)
 		return;
@@ -1632,8 +1971,7 @@ void Mt76Backend::handleEvent(const uint8_t *p, uint32_t len)
 			post(EV_SCAN_DONE);
 		return;
 	case MCU_EVENT_BSS_BEACON_LOSS:
-		if (linkState == kLinkUp) {
-			LOG("the firmware lost the access point's beacons");
+		if (linkState == kLinkUp && firmwareBeaconLossIsReal()) {
 			deauthReason = 4;                       /* inactivity */
 			post(EV_DEAUTH);
 		}
@@ -1648,21 +1986,142 @@ void Mt76Backend::handleEvent(const uint8_t *p, uint32_t len)
 	case MCU_EVENT_LP_INFO:
 		return;
 	}
-	if (h->ext_eid == MCU_EXT_EVENT_RATE_REPORT || !h->seq)
+	if (h->ext_eid == MCU_EXT_EVENT_RATE_REPORT)
 		return;
-	IOLockLock(evLock);
-	if (mcuWaiting && h->seq == mcuWaitSeq) {
-		mcuRespLen = len < sizeof mcuResp ? len : sizeof mcuResp;
-		memcpy(mcuResp, p, mcuRespLen);
-		events |= EV_MCU_DONE;
-		IOLockWakeup(evLock, &events, false);
-	}
-	IOLockUnlock(evLock);
+	answer(h->seq);
 }
 
 /* a frame: RXD (6 dwords) and its groups, then the frame (mt7921_mac_fill_rx) */
 void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 {
+	if (c3) {
+		/* the connac3 RXD (8 dwords) and its groups (mt7925_mac_fill_rx) */
+		struct mt7925_rx r;
+		if (mt7925_rx_parse(p, len, phyCap.nss, &r)) {
+			stats.rxErrors++;
+			return;
+		}
+		/* r.amsdu subframes are decoded below (MT7925 splits them with DAMSDU_EN and RX_HDR_TRANS_EN=0) */
+		static const uint16_t cck[4] = { 10, 20, 55, 110 };
+		static const uint16_t ofdm[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 480, 240, 120, 60, 540, 360, 180, 90 };
+		static const uint32_t ht20_kbps[16] = {
+			6500, 13000, 19500, 26000, 39000, 52000, 58500, 65000,
+			13000, 26000, 39000, 52000, 78000, 104000, 117000, 130000
+		};
+		static const uint32_t vht80_1ss_kbps[10] = {
+			29300, 58500, 87800, 117000, 175500, 234000, 263300, 292500, 351000, 390000
+		};
+		if (r.have_rssi && r.mode == MT_PHY_TYPE_CCK)
+			lastRxKbps = cck[r.rate & 3] * 100;
+		else if (r.have_rssi && r.mode == MT_PHY_TYPE_OFDM)
+			lastRxKbps = ofdm[r.rate & 15] * 100;
+		else if (r.have_rssi && (r.mode == 2 || r.mode == 3) && (r.rate & 0x7f) < 16)
+			lastRxKbps = ht20_kbps[r.rate & 0x7f] * (cur.ht.bw >= CMD_CBW_40MHZ ? 2 : 1);
+		else if (r.have_rssi && r.mode == 4) {
+			uint32_t mcs = r.rate & 0x0f;
+			uint32_t nsts = ((r.rate >> 4) & 3) + 1;
+			if (mcs < 10) {
+				uint32_t div = cur.ht.bw == CMD_CBW_80MHZ ? 1 : (cur.ht.bw == CMD_CBW_40MHZ ? 2 : 4);
+				lastRxKbps = (vht80_1ss_kbps[mcs] * nsts) / div;
+			}
+		}
+		if (r.amsdu) {
+			const uint8_t *ef = p + r.off;
+			uint32_t en = len - r.off;
+			if (rxAmsduDump < 3) {
+				rxAmsduDump++;
+				const uint8_t *b = ef;
+				uint32_t bl = en < 40 ? en : 40;
+				LOG("amsdu sample #%u: ht=%u dec=%u wcid=%u ch=%u pn=%u fc=%04x off=%u len=%u d4=%08x",
+				    rxAmsduDump, (unsigned)r.hdr_trans, (unsigned)r.decrypted, (unsigned)r.wcid,
+				    (unsigned)r.channel, r.pn ? 1u : 0u, (unsigned)r.fc, r.off, en, le32(p + 16));
+				if (bl >= 16)
+					LOG("amsdu head[0..15]: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+					    b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+				if (bl >= 40)
+					LOG("amsdu head[16..39]: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+					    b[16],b[17],b[18],b[19],b[20],b[21],b[22],b[23],b[24],b[25],b[26],b[27],
+					    b[28],b[29],b[30],b[31],b[32],b[33],b[34],b[35],b[36],b[37],b[38],b[39]);
+			}
+			if (r.channel > 180 || en < 14 || r.wcid != kApWcid || linkState == kLinkDown)
+				return;
+			if (r.have_rssi && r.rssi)
+				cur.r.rssi = stats.rssi = r.rssi;
+			uint64_t pnv = r.pn ? anx_ccmp_pn_le(r.pn) : 0;
+			bool qos = (r.fc & 0x00f0) == 0x0080 && (r.fc & 0x000c) == 0x0008;
+			uint8_t tid = 0;
+			const uint8_t *ethOut = nullptr;
+			uint32_t ethLen = 0;
+			bool valid = false;
+
+			if (r.hdr_trans) {
+				ethOut = ef;
+				ethLen = en;
+				valid = true;
+			} else {
+				/* Try Case B: raw split A-MSDU subframe [DA(6)][SA(6)][len(2)][AA AA 03 00 00 00][etype(2)][payload] */
+				/* Try Case A: 802.11 hdr + split A-MSDU subframe */
+				uint32_t subOff = 0;
+				bool foundSub = false;
+				if (en >= 22 && ef[14] == 0xaa && ef[15] == 0xaa && ef[16] == 0x03) {
+					subOff = 0;
+					foundSub = true;
+				} else if (en >= 24 && (ef[0] & 0x0c) == 0x08) {
+					uint16_t fc = le16(ef);
+					bool q = (ef[0] & 0x80) != 0;
+					uint32_t hl = q ? ((fc & 0x8000) ? 30 : 26) : 24;
+					if (q && en > 24) { qos = true; tid = ef[24] & 0x0f; }
+					if ((fc & 0x0300) == 0x0200 && !memcmp(ef + 10, cur.r.bssid, 6)) {
+						/* MT7925 (connac3) inserts 2-byte alignment pad after 26-byte QoS header (hl=26 -> subOff=28). */
+						for (uint32_t pad = 0; pad <= 2; pad += 2) {
+							uint32_t off = hl + pad;
+							if (en >= off + 22 && ef[off + 14] == 0xaa && ef[off + 15] == 0xaa && ef[off + 16] == 0x03) {
+								subOff = off;
+								foundSub = true;
+								break;
+							}
+						}
+					}
+				}
+				if (foundSub) {
+					const uint8_t *sf = ef + subOff;
+					uint32_t rem = en - subOff;
+					uint32_t msduLen = ((uint32_t)sf[12] << 8) | sf[13];
+					if (msduLen >= 8 && msduLen <= rem - 14) {
+						uint32_t payload = msduLen - 8;
+						if (14 + payload <= sizeof rxEth) {
+							memcpy(rxEth, sf, 12);
+							memcpy(rxEth + 12, sf + 20, 2);
+							memcpy(rxEth + 14, sf + 22, payload);
+							ethOut = rxEth;
+							ethLen = 14 + payload;
+							valid = true;
+						}
+					}
+				}
+			}
+			if (!valid) {
+				stats.rxDropped++; dropAmsdu++;
+				if ((dropAmsdu & 0xff) == 1)
+					LOG("rxdrop: amsdu=%u(ok=%u) frag=%u dupseq=%u nopn=%u replay=%u unenc=%u",
+					    dropAmsdu, rxAmsduOk, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
+				return;
+			}
+			bool sib = (r.pn && pnv == lastAmsduPn) || (!r.pn && r.decrypted && lastAmsduPn != 0);
+			uint32_t beforeDrop = dropReplay + dropNoPn + dropUnenc;
+			deliver(ethOut, ethLen, ethOut[0] & 1, tid, qos, r.decrypted, r.key_id, pnv, r.pn != nullptr, sib);
+			if (dropReplay + dropNoPn + dropUnenc == beforeDrop) {
+				if (!sib && r.pn) lastAmsduPn = pnv;
+				rxAmsduOk++;
+				if ((rxAmsduOk & 0x3ff) == 1)
+					LOG("amsdu ok=%u drop=%u (replay=%u nopn=%u dupseq=%u)", rxAmsduOk, dropAmsdu, dropReplay, dropNoPn, dropDupSeq);
+			}
+			return;
+		}
+		rxFrame(p + r.off, len - r.off, r.channel, r.have_rssi ? r.rssi : 0, r.pn, r.fc, r.decrypted, r.key_id,
+		    r.hdr_trans, r.wcid);
+		return;
+	}
 	uint32_t d1 = le32(p + 4), d2 = le32(p + 8), d3 = le32(p + 12);
 	uint32_t o = 24;
 	int8_t rssi = 0;
@@ -1713,19 +2172,23 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 	o += 2 * MT_GET(MT_RXD2_NORMAL_HDR_OFFSET, d2);
 	if (o >= len)
 		return;
-	const uint8_t *f = p + o;
-	uint32_t n = len - o;
-	uint32_t chan = MT_GET(MT_RXD3_NORMAL_CH_FREQ, d3);
+	uint32_t sec = MT_GET(MT_RXD1_NORMAL_SEC_MODE, d1);
+	rxFrame(p + o, len - o, MT_GET(MT_RXD3_NORMAL_CH_FREQ, d3), rssi, pn, fc4,
+	    sec != 0 && !(d1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM)), (int)MT_GET(MT_RXD1_NORMAL_KEY_ID, d1),
+	    (d2 & MT_RXD2_NORMAL_HDR_TRANS) != 0, (uint16_t)MT_GET(MT_RXD1_NORMAL_WLAN_IDX, d1));
+}
+
+/* the frame after its RXD, as either generation's reader saw it */
+void Mt76Backend::rxFrame(const uint8_t *f, uint32_t n, uint32_t chan, int8_t rssi, const uint8_t *pn, uint16_t fc4,
+    bool decrypted, int keyId, bool hdrTrans, uint16_t wcid)
+{
 	if (chan > 180)
 		return;                                 /* 6 GHz: not joined yet */
-	uint32_t sec = MT_GET(MT_RXD1_NORMAL_SEC_MODE, d1);
-	bool decrypted = sec != 0 && !(d1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM));
 	uint64_t pnv = pn ? anx_ccmp_pn_le(pn) : 0;
-	int keyId = (int)MT_GET(MT_RXD1_NORMAL_KEY_ID, d1);
 
-	if (d2 & MT_RXD2_NORMAL_HDR_TRANS) {
+	if (hdrTrans) {
 		/* an Ethernet frame the chip made of it; its access point is the one station record we keep */
-		if (n < 14 || MT_GET(MT_RXD1_NORMAL_WLAN_IDX, d1) != kApWcid || linkState == kLinkDown)
+		if (n < 14 || wcid != kApWcid || linkState == kLinkDown)
 			return;
 		if (rssi)
 			cur.r.rssi = stats.rssi = rssi;
@@ -1861,8 +2324,41 @@ void Mt76Backend::handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_
 		return;
 	if (sub == 0xd0) {
 		struct mt76_air_bss_info i;
-		if (len > 24 && mt76_air_csa_action(f + 24, len - 24, &i))
+		if (len >= 26)
+			LOG("action frame: cat %u act %u len %u", f[24], f[25], len);
+		if (len >= 33 && f[24] == 3 && f[25] == 0 && c3 && staAdded) {  /* ADDBA Request (RX BA) */
+			uint16_t capab = le16(f + 27);
+			uint16_t buf = (capab >> 6) & 0x3ff;
+			AddbaReq rq = { f[26], (uint8_t)((capab >> 2) & 0x0f), (uint8_t)(capab & 1), 0, 0,
+			                le16(f + 29), (uint16_t)((le16(f + 31) >> 4) & 0x0fff),
+			                (uint16_t)(buf && buf < 64 ? buf : 64) };
+			IOLockLock(evLock);
+			uint32_t nxt = (addbaHead + 1) & 7;
+			if (nxt != addbaTail) {
+				addbaQ[addbaHead] = rq;
+				addbaHead = nxt;
+				events |= EV_ADDBA;
+				IOLockWakeup(evLock, &events, false);
+			}
+			IOLockUnlock(evLock);
+		} else if (len >= 33 && f[24] == 3 && f[25] == 1 && c3 && staAdded) {  /* ADDBA Response (TX BA) */
+			uint16_t status = le16(f + 27);
+			uint16_t capab = le16(f + 29);
+			uint16_t buf = (capab >> 6) & 0x3ff;
+			AddbaReq rq = { f[26], (uint8_t)((capab >> 2) & 0x0f), (uint8_t)(capab & 1), 1, (uint8_t)status,
+			                le16(f + 31), 0, (uint16_t)(buf && buf < 64 ? buf : 64) };
+			IOLockLock(evLock);
+			uint32_t nxt = (addbaHead + 1) & 7;
+			if (nxt != addbaTail) {
+				addbaQ[addbaHead] = rq;
+				addbaHead = nxt;
+				events |= EV_ADDBA;
+				IOLockWakeup(evLock, &events, false);
+			}
+			IOLockUnlock(evLock);
+		} else if (len > 24 && mt76_air_csa_action(f + 24, len - 24, &i)) {
 			apMoves(i);
+		}
 		return;
 	}
 	if (sub == 0xb0 || sub == 0x10 || sub == 0x30) {            /* authentication, (re)association response */
@@ -1884,6 +2380,46 @@ void Mt76Backend::handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_
 
 /* our access point goes to another channel. Following it would be one more thing to get right with this firmware; as
  * OpenBSD does, we leave it and join it anew where it went. Nothing more goes out here if it said so (a radar) */
+void Mt76Backend::handleAddba()
+{
+	while (c3 && staAdded) {
+		IOLockLock(evLock);
+		if (addbaTail == addbaHead) {
+			IOLockUnlock(evLock);
+			break;
+		}
+		AddbaReq rq = addbaQ[addbaTail];
+		addbaTail = (addbaTail + 1) & 7;
+		IOLockUnlock(evLock);
+
+		if (rq.tx) {
+			if (rq.status == 0) {
+				uint8_t cmd[64];
+				size_t n = mt7925_ba_cmd(cmd, sizeof cmd, kApWcid, kBssIdx, kOmacIdx,
+				                         rq.tid, 1, 1, 0, rq.winsize);
+				int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), cmd, (uint32_t)n, true) : kWiFiErrInval;
+				LOG("TX Block Ack %s: tid %u, window %u (rc %d)",
+				    r == 0 ? "enabled" : "failed", rq.tid, rq.winsize, r);
+			} else {
+				LOG("TX Block Ack rejected by AP: tid %u, status %u", rq.tid, rq.status);
+			}
+			continue;
+		}
+		uint8_t cmd[64];
+		size_t n = mt7925_ba_cmd(cmd, sizeof cmd, kApWcid, kBssIdx, kOmacIdx,
+		                         rq.tid, 0, 1, rq.ssn, rq.winsize);
+		int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), cmd, (uint32_t)n, true) : kWiFiErrInval;
+		uint16_t status = r == 0 ? 0 : 37;                  /* 0=SUCCESS, 37=DECLINED */
+		uint16_t capab = (uint16_t)((rq.amsdu & 1) | (1u << 1) | ((rq.tid & 0x0f) << 2) | ((rq.winsize & 0x3ff) << 6));
+		uint8_t resp[9] = { 3, 1, rq.token, (uint8_t)status, (uint8_t)(status >> 8),
+		                    (uint8_t)capab, (uint8_t)(capab >> 8),
+		                    (uint8_t)rq.timeout, (uint8_t)(rq.timeout >> 8) };
+		sendMgmt(0xd0, resp, sizeof resp);
+		LOG("RX Block Ack %s: tid %u, ssn %u, window %u (rc %d)",
+		    r == 0 ? "enabled" : "declined", rq.tid, rq.ssn, rq.winsize, r);
+	}
+}
+
 void Mt76Backend::apMoves(const struct mt76_air_bss_info &i)
 {
 	if (leaving)
@@ -1912,7 +2448,8 @@ void Mt76Backend::handleData(const uint8_t *f, uint32_t len, bool decrypted, int
 	/* fragments and A-MSDUs are not reassembled here (no HT is negotiated, so a conforming AP sends neither):
 	 * dropped, not read as single frames (the 2021 fragmentation and aggregation attacks) */
 	if ((fc & 0x0400) || (le16(f + 22) & 0x000f) || (qos && (f[24] & 0x80))) {
-		stats.rxDropped++;
+		stats.rxDropped++; dropFrag++;
+		if ((dropFrag & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
 		return;
 	}
 	if ((fc & 0x0300) != 0x0200 || linkState == kLinkDown || (linkState < kLinkKeying && !assocDone) ||
@@ -1927,7 +2464,8 @@ void Mt76Backend::handleData(const uint8_t *f, uint32_t len, bool decrypted, int
 		uint32_t tid = qos ? f[24] & 0x0f : kNoTid;
 		uint16_t seq = le16(f + 22) >> 4;
 		if ((fc & 0x0800) && lastSeq[tid] == seq) {
-			stats.rxDropped++;
+			stats.rxDropped++; dropDupSeq++;
+			if ((dropDupSeq & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
 			return;
 		}
 		lastSeq[tid] = seq;
@@ -1946,7 +2484,7 @@ void Mt76Backend::handleData(const uint8_t *f, uint32_t len, bool decrypted, int
 
 /* an Ethernet frame from the access point: replay check, then EAPOL to the key agreement and the rest to the host */
 void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint8_t tid, bool qos, bool decrypted,
-    int keyId, uint64_t pn, bool havePn)
+    int keyId, uint64_t pn, bool havePn, bool amsduSib)
 {
 	bool eapol = eth[12] == 0x88 && eth[13] == 0x8e;
 	bool early = linkState < kLinkKeying;
@@ -1954,20 +2492,25 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 	if (linkState == kLinkDown || (early && !assocDone))
 		return;
 	if (decrypted) {
-		if (!havePn) {
-			stats.rxDropped++;                      /* without its number a replay could not be told */
-			return;
-		}
-		struct anx_ccmp_replay *rc = multicast ? &rxGtk[keyId & 3] : &rxPtk;
-		IOSimpleLockLock(pnLock);
-		int fresh = anx_ccmp_replay_check(rc, qos ? tid : ANX_CCMP_CTR_NONQOS, pn);
-		IOSimpleLockUnlock(pnLock);
-		if (!fresh) {
-			stats.rxDropped++;
-			return;
+		if (!amsduSib) {
+			if (!havePn) {
+				stats.rxDropped++; dropNoPn++;
+				if ((dropNoPn & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
+				return;
+			}
+			struct anx_ccmp_replay *rc = multicast ? &rxGtk[keyId & 3] : &rxPtk;
+			IOSimpleLockLock(pnLock);
+			int fresh = anx_ccmp_replay_check(rc, qos ? tid : ANX_CCMP_CTR_NONQOS, pn);
+			IOSimpleLockUnlock(pnLock);
+			if (!fresh) {
+				stats.rxDropped++; dropReplay++;
+				if ((dropReplay & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
+				return;
+			}
 		}
 	} else if (keysSet && !eapol) {
-		stats.rxDropped++;                          /* the port is protected */
+		stats.rxDropped++; dropUnenc++;
+		if ((dropUnenc & 0xff) == 1) LOG("rxdrop: amsdu=%u frag=%u dupseq=%u nopn=%u replay=%u unenc=%u", dropAmsdu, dropFrag, dropDupSeq, dropNoPn, dropReplay, dropUnenc);
 		return;
 	}
 	/* our own broadcast, which the access point sends to everyone: macOS would take our address for someone else's */
@@ -2031,6 +2574,11 @@ int Mt76Backend::sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, 
 	uint32_t *txd = (uint32_t *)b;
 	uint8_t type = (frame[0] >> 2) & 3, sub = frame[0] >> 4;
 	bool mcast = frame[4] & 1;
+	if (c3) {
+		/* Linux fixes the rate of management, EAPOL and group frames: an entry of the table startMacC3 wrote */
+		mt7925_txd(txd, fr, len, hdrLen, wcid, kind == TX_MGMT, protect, kind != TX_DATA || mcast ? c3TxRate() : -1);
+		goto txp;
+	}
 	txd[0] = MT_PREP(MT_TXD0_TX_BYTES, MT_TXD_SIZE + len) | MT_PREP(MT_TXD0_PKT_FMT, MT_TX_TYPE_CT) |
 	    MT_PREP(MT_TXD0_Q_IDX, kind == TX_MGMT ? MT_LMAC_ALTX0 : MT_LMAC_AC01);
 	txd[1] = MT_TXD1_LONG_FORMAT | MT_PREP(MT_TXD1_WLAN_IDX, wcid) | MT_PREP(MT_TXD1_OWN_MAC, kOmacIdx) |
@@ -2049,6 +2597,7 @@ int Mt76Backend::sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, 
 		    mt76_air_lowest_rate(apRates(true), cur.r.channel > 14));
 		txd[7] |= MT_PREP(MT_TXD7_SPE_IDX, mt76_fixed_rate_spe((uint8_t)((1u << (phyCap.nss ? phyCap.nss : 1)) - 1)));
 	}
+txp:
 	struct mt76_connac_hw_txp *txp = (struct mt76_connac_hw_txp *)(b + MT_TXD_SIZE);
 	bzero(txp, sizeof *txp);
 	txp->msdu_id[0] = (uint16_t)(t | MT_MSDU_ID_VALID);
@@ -2068,17 +2617,22 @@ int Mt76Backend::sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, 
 	return kWiFiOK;
 }
 
-static uint32_t dataHeader(uint8_t *h, const uint8_t *bssid, const uint8_t *sa, const uint8_t *da)
+static uint32_t dataHeader(uint8_t *h, const uint8_t *bssid, const uint8_t *sa, const uint8_t *da, bool qos)
 {
 	static const uint8_t snap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
-	wle16(h, 0x0108);                           /* data, to the distribution system */
+	wle16(h, qos ? 0x0188 : 0x0108);            /* (QoS) data, to the distribution system */
 	wle16(h + 2, 0);
 	memcpy(h + 4, bssid, 6);
 	memcpy(h + 10, sa, 6);
 	memcpy(h + 16, da, 6);
 	wle16(h + 22, 0);
-	memcpy(h + 24, snap, 6);
-	return 30;
+	uint32_t o = 24;
+	if (qos) {
+		wle16(h + 24, 0);                       /* TID 0 (BE), normal ACK */
+		o = 26;
+	}
+	memcpy(h + o, snap, 6);
+	return o + 6;
 }
 
 int Mt76Backend::tx(const void *frame, size_t len)
@@ -2090,14 +2644,16 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	if (txOff || (linkState != kLinkUp && !(eapol && linkState == kLinkKeying)))
 		return kWiFiErrNotUp;
 	uint8_t buf[2048];
-	if (30 + len - 12 > sizeof buf)
+	bool qos = cur.ht.present && !eapol;
+	uint32_t hl = qos ? 26 : 24;
+	if (hl + 6 + len - 12 > sizeof buf)
 		return kWiFiErrInval;
-	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth);
+	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth, qos);
 	memcpy(buf + o, eth + 12, len - 12);
 	o += (uint32_t)(len - 12);
 	if (keysSet)
 		buf[1] |= 0x40;                         /* protected: the chip adds the CCMP header and encrypts */
-	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, keysSet, kApWcid);
+	int r = sendFrame(buf, o, hl, eapol ? TX_EAPOL : TX_DATA, keysSet, kApWcid);
 	if (r == kWiFiErrBusy) {
 		IOSimpleLockLock(txLock);
 		bool full = !tokenFreeN;
@@ -2120,7 +2676,7 @@ int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len)
 	uint8_t buf[30 + 2 + 512];
 	if (len > 512)
 		return kWiFiErrInval;
-	uint32_t o = dataHeader(buf, cur.r.bssid, mac, cur.r.bssid);
+	uint32_t o = dataHeader(buf, cur.r.bssid, mac, cur.r.bssid, false);
 	buf[o++] = 0x88;
 	buf[o++] = 0x8e;
 	memcpy(buf + o, eapol, len);
@@ -2142,6 +2698,17 @@ int Mt76Backend::sendMgmt(uint8_t fc0, const uint8_t *body, uint32_t len)
 	memcpy(f + 16, cur.r.bssid, 6);
 	memcpy(f + 24, body, len);
 	return sendFrame(f, 24 + len, 24, TX_MGMT, false, kApWcid);
+}
+
+/* the fixed rate table entry of the access point's lowest basic rate (mt7925_get_rates_table): the table holds
+ * mt76_rates, CCK first, so a 5 GHz rate is 4 further on */
+int Mt76Backend::c3TxRate() const
+{
+	bool g5 = cur.r.channel > 14;
+	uint16_t basic = apRates(true);
+	int i = basic ? __builtin_ctz(basic) : 0;
+	i += g5 ? 4 : 0;
+	return MT7925_BASIC_RATES_TBL + (i < 12 ? i : 0);
 }
 
 /* ---- records in the firmware ------------------------------------------------------------------------------- */
@@ -2210,6 +2777,50 @@ struct StaCmd {
 /* the access point's station record (mt7921_mcu_sta_update with a station) */
 int Mt76Backend::staRec(bool on, uint8_t state)
 {
+	if (c3) {
+		struct mt7925_sta s = {};
+		uint8_t b[512];
+		s.wcid = kApWcid;
+		s.bss_idx = kBssIdx;
+		s.omac_idx = kOmacIdx;
+		s.peer = cur.r.bssid;
+		s.bssid = cur.r.bssid;
+		s.on = on;
+		s.state = state;
+		s.aid = aid;
+		s.g5 = cur.r.channel > 14;
+		s.supp = apRates(false);
+		s.basic = apRates(true);
+		s.rssi = cur.r.rssi;
+		if (on && cur.ht.present) {
+			uint8_t nss = phyCap.nss >= 2 ? 2 : 1;
+			uint8_t ours[28];
+			mt76_air_build_ht_cap(ours, nss, cur.ht.bw >= CMD_CBW_40MHZ);
+			s.ht_en = 1;
+			s.ht_cap = (uint16_t)(cur.ht.cap_info & (uint16_t)(ours[2] | ours[3] << 8));
+			s.ht_ampdu = cur.ht.ampdu_params & 3;
+			for (unsigned k = 0; k < nss; k++)
+				s.ht_mcs[k] = cur.ht.rx_mcs[k];
+			if (cur.ht.vht_present && s.g5) {
+				uint8_t vours[14];
+				mt76_air_build_vht_cap(vours, nss);
+				uint32_t vcap_ours = vours[2] | vours[3] << 8 | vours[4] << 16 | (uint32_t)vours[5] << 24;
+				uint16_t vmcs_ours = (uint16_t)(vours[6] | vours[7] << 8);
+				s.vht_en = 1;
+				s.vht_cap = cur.ht.vht_cap & vcap_ours;
+				s.vht_rx_mcs_map = mt76_air_vht_mcs_intersect(cur.ht.vht_rx_mcs_map, vmcs_ours, nss);
+				s.vht_tx_mcs_map = mt76_air_vht_mcs_intersect(cur.ht.vht_tx_mcs_map, vmcs_ours, nss);
+			}
+		}
+		if (on && state == MT76_STA_INFO_STATE_NONE)
+			rmw(MT7925_WTBL_UPDATE, MT7925_WTBL_UPDATE_WLAN_IDX, MT_PREP(MT7925_WTBL_UPDATE_WLAN_IDX, kApWcid) |
+			    MT7925_WTBL_UPDATE_ADM_COUNT_CLEAR);                /* mt7925_mac_link_sta_add */
+		size_t n = mt7925_sta_cmd(b, sizeof b, &s);
+		int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), b, (uint32_t)n, true) : kWiFiErrInval;
+		if (!r)
+			staAdded = on;
+		return r;
+	}
 	StaCmd c(kApWcid, kOmacIdx);
 	struct mt76_sta_rec_basic *b = (struct mt76_sta_rec_basic *)c.tlv(STA_REC_BASIC, sizeof *b);
 	b->conn_type = CONNECTION_INFRA_AP;
@@ -2242,6 +2853,18 @@ int Mt76Backend::staRec(bool on, uint8_t state)
 int Mt76Backend::bmcRec(bool on)
 {
 	static const uint8_t none[6] = {};
+	if (c3) {
+		/* mt7925_mcu_sta_update without a station: our own record, for the group frames of BSSID */
+		struct mt7925_sta s = {};
+		uint8_t b[128];
+		s.wcid = kBmcWcid;
+		s.bss_idx = kBssIdx;
+		s.bssid = on ? cur.r.bssid : none;
+		s.on = 1;
+		s.state = MT76_STA_INFO_STATE_ASSOC;
+		size_t n = mt7925_sta_cmd(b, sizeof b, &s);
+		return n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), b, (uint32_t)n, true) : kWiFiErrInval;
+	}
 	StaCmd c(kBmcWcid, 0xe);
 	c.wtbl(kBmcWcid, on ? cur.r.bssid : none, 0xe, true, false);
 	return mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), c.d, c.n, true);
@@ -2253,6 +2876,39 @@ int Mt76Backend::bssInfo(bool on)
 	struct mt76_bss_basic_req b;
 	struct mt76_bss_rlm_req rl;
 	bool g5 = cur.r.channel > 14;
+
+	if (c3) {
+		/* mt7925_mcu_add_bss_info: basic, security, rates, QoS, MLD, slot; RLM while joined */
+		struct mt7925_bss s = {};
+		uint8_t buf[256];
+		s.bss_idx = kBssIdx;
+		s.omac_idx = kOmacIdx;
+		s.band_idx = kBandIdx;
+		s.wmm_idx = kWmmIdx;
+		s.on = on;
+		s.bssid = on ? cur.r.bssid : nullptr;
+		s.bmc_wcid = kBmcWcid;
+		s.sta_wcid = on ? kApWcid : kBmcWcid;       /* the access point's, from before its record (sta_add) */
+		s.beacon_int = cur.r.beaconInterval;
+		s.dtim = cur.dtim;
+		s.channel = cur.r.channel;
+		s.nss = phyCap.nss;
+		s.protected_ = on && c3Cipher;
+		s.slot = (g5 || shortSlot) ? 9 : 20;
+		s.rate_idx = (uint8_t)c3TxRate();
+		s.own = mac;
+		if (on && cur.ht.present) {
+			s.ht_en = 1;
+			s.vht_en = cur.ht.vht_present && g5;
+			s.bw = cur.ht.bw;
+			s.center_ch = cur.ht.center_ch;
+			s.sco = cur.ht.bw == CMD_CBW_40MHZ ? cur.ht.sec_offset : 0;
+		}
+		size_t n = mt7925_bss_cmd(buf, sizeof buf, &s);
+		int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_BSS_INFO_UPDATE), buf, (uint32_t)n, true) : kWiFiErrInval;
+		bssSet = on && !r;
+		return r;
+	}
 
 	bzero(&b, sizeof b);
 	b.hdr.bss_idx = kBssIdx;
@@ -2301,6 +2957,13 @@ int Mt76Backend::edca()
 	static const struct { uint16_t cwmin, cwmax, txop, aifs; } ac[4] = {
 		{ 15, 1023, 0, 3 }, { 15, 1023, 0, 7 }, { 7, 15, 94, 2 }, { 3, 7, 47, 2 },
 	};
+	int r;
+	if (c3) {
+		uint8_t b[64];
+		size_t n = mt7925_edca_cmd(b, sizeof b, kBssIdx);
+		r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_EDCA_UPDATE), b, (uint32_t)n, true) : kWiFiErrInval;
+		goto ps;
+	}
 	bzero(&q, sizeof q);
 	for (int i = 0; i < 4; i++) {
 		q.edca[i].cw_min = ac[i].cwmin;
@@ -2311,7 +2974,9 @@ int Mt76Backend::edca()
 	q.qos = 1;
 	q.bss_idx = kBssIdx;
 	q.wmm_idx = kWmmIdx;
-	int r = mcu(MCU_CE_CMD(MCU_CE_CMD_SET_EDCA_PARMS), &q, sizeof q, false);
+	r = mcu(MCU_CE_CMD(MCU_CE_CMD_SET_EDCA_PARMS), &q, sizeof q, false);
+ps:
+	/* the same on the MT7925 (mt7925_mcu_uni_bss_ps) */
 	bzero(&ps, sizeof ps);
 	ps.hdr.bss_idx = kBssIdx;
 	ps.ps.tag = UNI_BSS_INFO_PS;
@@ -2325,6 +2990,30 @@ int Mt76Backend::edca()
  * firmware's grant */
 int Mt76Backend::roc(bool on)
 {
+	if (c3) {
+		uint8_t b[32];
+		size_t n;
+		if (on) {
+			IOLockLock(evLock);
+			events &= ~EV_ROC;
+			IOLockUnlock(evLock);
+			n = mt7925_roc_cmd(b, sizeof b, 1, kBssIdx, ++rocToken, cur.r.channel, kJoinRocMs);
+			int r = mcu(MCU_UNI_CMD(MCU_UNI_CMD_ROC), b, (uint32_t)n, false);
+			if (r)
+				return r;
+			rocHeld = true;
+			if (!(waitEvents(EV_ROC, 2000) & EV_ROC)) {
+				LOG("join: the firmware did not grant the channel");
+				return kWiFiErrTimeout;
+			}
+			return kWiFiOK;
+		}
+		if (!rocHeld)
+			return kWiFiOK;
+		rocHeld = false;
+		n = mt7925_roc_cmd(b, sizeof b, 0, kBssIdx, rocToken, 0, 0);
+		return mcu(MCU_UNI_CMD(MCU_UNI_CMD_ROC), b, (uint32_t)n, false);
+	}
 	if (on) {
 		struct mt7921_roc_acquire q;
 		bzero(&q, sizeof q);
@@ -2369,6 +3058,28 @@ int Mt76Backend::roc(bool on)
 int Mt76Backend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc)
 {
 	uint16_t wcid = pairwise ? kApWcid : kBmcWcid;
+	if (c3) {
+		uint8_t b[128];
+		/* the BSS learns the cipher with the first key (mt7925_set_link_key) */
+		if (!c3Cipher) {
+			c3Cipher = true;
+			bssInfo(true);
+		}
+		IOSimpleLockLock(pnLock);
+		if (pairwise)
+			anx_ccmp_replay_reset(&rxPtk, 0);
+		else
+			anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
+		IOSimpleLockUnlock(pnLock);
+		uint8_t k[16] = {};
+		memcpy(k, key, len > 16 ? 16 : len);
+		size_t n = mt7925_key_cmd(b, sizeof b, wcid, kBssIdx, pairwise ? kOmacIdx : 0xe, cur.r.bssid, pairwise, idx, k);
+		int r = n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), b, (uint32_t)n, true) : kWiFiErrInval;
+		bzero(b, sizeof b);
+		bzero(k, sizeof k);
+		LOG("%s key %u installed in the chip (%s)", pairwise ? "pairwise" : "group", idx, r ? "failed" : "ok");
+		return r;
+	}
 	StaCmd c(wcid, pairwise ? kOmacIdx : 0xe);
 	struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2,
 	    sizeof(struct mt76_sta_rec_sec) - sizeof(struct mt76_sec_key));
@@ -2393,6 +3104,11 @@ int Mt76Backend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint
 
 int Mt76Backend::removeGroupKey()
 {
+	if (c3) {
+		uint8_t b[128];
+		size_t n = mt7925_key_cmd(b, sizeof b, kBmcWcid, kBssIdx, 0xe, cur.r.bssid, 0, 0, nullptr);
+		return n ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), b, (uint32_t)n, true) : kWiFiErrInval;
+	}
 	StaCmd c(kBmcWcid, 0xe);
 	struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2, 8);
 	s->add = 1;
@@ -2406,8 +3122,29 @@ bool Mt76Backend::hwScan(const uint8_t *chans, unsigned n, bool passive, const W
 {
 	struct mt76_connac_hw_scan_req &s = scanCmd;
 
-	bzero(&s, sizeof s);
 	scanSeq = (uint8_t)((scanSeq + 1) & 0x7f);
+	if (c3) {
+		/* mt7925_mcu_hw_scan; the probes carry our rates for each band they go out on */
+		static uint8_t b[kMcuBuf];              /* only the control thread scans */
+		bool b2 = false, b5 = false;
+		for (unsigned i = 0; i < n; i++)
+			(chans[i] > 14 ? b5 : b2) = true;
+		size_t len = mt7925_scan_cmd(b, sizeof b - sizeof(struct mt76_connac2_mcu_uni_txd), scanSeq, kBssIdx, passive,
+		    q.ssid, q.ssidLen, chans, n, b2 ? kRates24 : nullptr, b2 ? sizeof kRates24 : 0, b5 ? kRates5 : nullptr,
+		    b5 ? sizeof kRates5 : 0);
+		IOLockLock(evLock);
+		events &= ~EV_SCAN_DONE;
+		IOLockUnlock(evLock);
+		if (!len || mcu(MCU_UNI_CMD(MCU_UNI_CMD_SCAN_REQ), b, (uint32_t)len, true))
+			return false;
+		if (waitEvents(EV_SCAN_DONE | EV_QUIT, 15000) & EV_SCAN_DONE)
+			return true;
+		len = mt7925_scan_cancel_cmd(b, sizeof b, scanSeq, kBssIdx);
+		mcu(MCU_UNI_CMD(MCU_UNI_CMD_SCAN_REQ), b, (uint32_t)len, false);
+		LOG("scan %u: no completion from the firmware", scanSeq);
+		return false;
+	}
+	bzero(&s, sizeof s);
 	s.seq_num = scanSeq;
 	s.bss_idx = kBssIdx;
 	s.scan_type = !passive;
@@ -2524,8 +3261,36 @@ const Bss *Mt76Backend::findBss(const WiFiJoinParams &p)
 			continue;
 		if (memcmp(p.bssid, zero, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
-		if (!best || b.r.rssi > best->r.rssi)
+		int score = (int)b.r.rssi + (b.r.channel > 14 && b.r.rssi >= -78 ? 20 : 0);
+		int bscore = best ? (int)best->r.rssi + (best->r.channel > 14 && best->r.rssi >= -78 ? 20 : 0) : -999;
+		if (!best || score > bscore)
 			best = &b;
+	}
+	if (best && memcmp(p.bssid, zero, 6) && (best->r.channel <= 14 || best->r.rssi < -70)) {
+		const Bss *best5 = nullptr, *bestAny = nullptr;
+		for (const auto &b : bss) {
+			if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
+				continue;
+			if (nowMs() - b.seenAt > kBssMaxAgeMs || b.moving || b.r.security != best->r.security)
+				continue;
+			if (b.r.channel > 14 && b.r.rssi >= -65 && (!best5 || b.r.rssi > best5->r.rssi))
+				best5 = &b;
+			if (!bestAny || b.r.rssi > bestAny->r.rssi)
+				bestAny = &b;
+		}
+		const Bss *alt = nullptr;
+		if (best5 && (best->r.channel <= 14 || best5->r.rssi >= best->r.rssi + 10))
+			alt = best5;
+		else if (best->r.rssi < -72 && bestAny && bestAny->r.rssi >= best->r.rssi + 15)
+			alt = bestAny;
+		if (alt && alt != best) {
+			LOG("band/RSSI steer: %02x:%02x:%02x:%02x:%02x:%02x ch %u (%d dBm) -> %02x:%02x:%02x:%02x:%02x:%02x ch %u (%d dBm)",
+			    best->r.bssid[0], best->r.bssid[1], best->r.bssid[2], best->r.bssid[3], best->r.bssid[4], best->r.bssid[5],
+			    best->r.channel, best->r.rssi,
+			    alt->r.bssid[0], alt->r.bssid[1], alt->r.bssid[2], alt->r.bssid[3], alt->r.bssid[4], alt->r.bssid[5],
+			    alt->r.channel, alt->r.rssi);
+			best = alt;
+		}
 	}
 	return best;
 }
@@ -2539,11 +3304,18 @@ void Mt76Backend::forgetBss(const uint8_t *bssid)
 
 int Mt76Backend::doJoin(const WiFiJoinParams &p)
 {
-	if (linkState != kLinkDown)
-		doDisconnect(3 /* leaving */, true);
 	if (p.security != kWiFiSecOpen && p.security != kWiFiSecWPA2PSK)
 		return kWiFiErrUnsupported;
 	const Bss *b = findBss(p);
+	if (b && linkState == kLinkUp && !memcmp(cur.r.bssid, b->r.bssid, 6) &&
+	    cur.r.ssidLen == b->r.ssidLen && !memcmp(cur.r.ssid, b->r.ssid, b->r.ssidLen) &&
+	    cur.r.security == p.security) {
+		LOG("already linked to %02x:%02x:%02x:%02x:%02x:%02x ch %u, keeping link up",
+		    b->r.bssid[0], b->r.bssid[1], b->r.bssid[2], b->r.bssid[3], b->r.bssid[4], b->r.bssid[5], b->r.channel);
+		return 0;
+	}
+	if (linkState != kLinkDown)
+		doDisconnect(3 /* leaving */, true);
 	if (!b) {
 		WiFiScanRequest q;
 		bzero(&q, sizeof q);
@@ -2600,7 +3372,10 @@ int Mt76Backend::doJoin(const WiFiJoinParams &p)
 	/* as Linux: the AP's record first, then the channel, then the frames */
 	int r;
 	setTiming(cur.r.channel > 14, shortSlot);
-	if ((r = staRec(true, MT76_STA_INFO_STATE_NONE)) || (r = roc(true)) || (r = checkTxPower())) {
+	c3Cipher = false;
+	/* the MT7925 wants the BSS before the station (mt7925_mac_link_sta_add) */
+	if ((c3 && (r = bssInfo(true))) || (r = staRec(true, MT76_STA_INFO_STATE_NONE)) || (r = roc(true)) ||
+	    (r = checkTxPower())) {
 		LOG("join: firmware set-up failed (%d)", r);
 		doDisconnect(1, false);
 		return r;
@@ -2644,6 +3419,22 @@ int Mt76Backend::doJoin(const WiFiJoinParams &p)
 	o += cur.r.ssidLen;
 	if (cur.r.channel <= 14) { memcpy(body + o, kRates24, sizeof kRates24); o += sizeof kRates24; }
 	else { memcpy(body + o, kRates5, sizeof kRates5); o += sizeof kRates5; }
+	if (c3) {
+		mt76_air_ht_parse(cur.ies, cur.r.iesLen, cur.r.channel, &cur.ht);
+		if (cur.ht.present) {
+			static const uint8_t wmm_info[9] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
+			uint8_t nss = phyCap.nss >= 2 ? 2 : 1;
+			o += (uint32_t)mt76_air_build_ht_cap(body + o, nss, cur.ht.bw >= CMD_CBW_40MHZ);
+			if (cur.ht.vht_present && cur.r.channel > 14)
+				o += (uint32_t)mt76_air_build_vht_cap(body + o, nss);
+			memcpy(body + o, wmm_info, sizeof wmm_info);
+			o += sizeof wmm_info;
+			unsigned mhz = cur.ht.bw == CMD_CBW_80MHZ ? 80 : (cur.ht.bw == CMD_CBW_40MHZ ? 40 : 20);
+			LOG("%s enabled (%ux%u, %u MHz, center ch %u, ht mcs %02x %02x, vht map %04x)",
+			    cur.ht.vht_present ? "VHT" : "HT", nss, nss, mhz, cur.ht.center_ch,
+			    cur.ht.rx_mcs[0], nss >= 2 ? cur.ht.rx_mcs[1] : 0, cur.ht.vht_rx_mcs_map);
+		}
+	}
 	if (p.security == kWiFiSecWPA2PSK && !externalSupplicant) {
 		memcpy(body + o, wpa.ie, wpa.ie_len);
 		o += wpa.ie_len;
@@ -2758,6 +3549,12 @@ int Mt76Backend::doJoin(const WiFiJoinParams &p)
 	keysSet = true;
 	setLink(kLinkUp, 0);
 	LOG("link up (WPA2-PSK, CCMP keys in the chip)");
+	if (c3 && cur.ht.present) {
+		uint16_t capab = (uint16_t)((1u << 1) | (0u << 2) | (64u << 6));  /* immediate BA, TID 0, buf 64 */
+		uint8_t req[9] = { 3, 0, 1, (uint8_t)capab, (uint8_t)(capab >> 8), 0, 0, 0, 0 };
+		int rc = sendMgmt(0xd0, req, sizeof req);
+		LOG("sent TX ADDBA Request (tid 0, window 64, rc %d)", rc);
+	}
 	return kWiFiOK;
 }
 
@@ -2812,7 +3609,7 @@ void Mt76Backend::leave()
 		bssInfo(false);
 		bmcRec(false);
 	}
-	bssSet = staAdded = false;
+	bssSet = staAdded = c3Cipher = false;
 }
 
 /* ---- the control thread ------------------------------------------------------------------------------------------ */
@@ -2870,7 +3667,7 @@ void Mt76Backend::ctlMain(void *arg, wait_result_t)
 void Mt76Backend::ctlLoop()
 {
 	while (!quitting) {
-		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_COUNTRY | EV_SLOT, 1000);
+		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_COUNTRY | EV_SLOT | EV_ADDBA, 1000);
 		if (quitting || (got & EV_QUIT))
 			break;
 		if (got & EV_FW_ERROR) {
@@ -2906,6 +3703,8 @@ void Mt76Backend::ctlLoop()
 			ctlBusy = false;
 			continue;
 		}
+		if (got & EV_ADDBA)
+			handleAddba();
 		checkTx();
 		if (nowMs() - radioPollAt > kRadioSwitchMs)
 			pollRadioSwitch();
@@ -2988,7 +3787,10 @@ int Mt76Backend::abortScan()
 {
 	if (!up || !scanning) return kWiFiOK;
 	struct { uint8_t seq, ext, rsv[2]; } MT_PACKED ca = { scanSeq, 0, {} };
-	int r = mcu(MCU_CE_CMD(MCU_CE_CMD_CANCEL_HW_SCAN), &ca, sizeof ca, false);
+	uint8_t b[16];
+	size_t n = c3 ? mt7925_scan_cancel_cmd(b, sizeof b, scanSeq, kBssIdx) : 0;
+	int r = c3 ? mcu(MCU_UNI_CMD(MCU_UNI_CMD_SCAN_REQ), b, (uint32_t)n, false) :
+	    mcu(MCU_CE_CMD(MCU_CE_CMD_CANCEL_HW_SCAN), &ca, sizeof ca, false);
 	scanAborted = true;
 	post(EV_SCAN_DONE);                             /* the firmware sends no completion for a cancelled scan */
 	return r;
@@ -3111,23 +3913,31 @@ static const struct anx_mt76_fw_image *fwImage(const char *name)
 } /* namespace */
 
 /* PCI ids: 7961 and 0608 (RZ608) are the MT7921, 7922 and 0616 (RZ616) the MT7922 (mt7921/pci.c's table, without the
- * MT7920, which needs its own firmware) */
+ * MT7920, which needs its own firmware); 7925 and 0717 the MT7925 (mt7925/pci.c) */
 anxwifi::WiFiBackend *anxwifi_mt76_create(IOService *owner, void *pciv, anxwifi::WiFiBackendClient *client)
 {
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, (OSObject *)pciv);
 	if (!pci || pci->configRead16(kIOPCIConfigVendorID) != 0x14c3)
 		return nullptr;
 	uint16_t dev = pci->configRead16(kIOPCIConfigDeviceID);
-	bool m22 = dev == 0x7922 || dev == 0x0616;
-	if (!m22 && dev != 0x7961 && dev != 0x0608) {
-		IOLog("AnathemaWiFi: 14c3:%04x is not supported by the MediaTek backend (MT7921 and MT7922 only)\n", dev);
+	bool m22 = dev == 0x7922 || dev == 0x0616, m25 = dev == 0x7925 || dev == 0x0717;
+	if (!m22 && !m25 && dev != 0x7961 && dev != 0x0608) {
+		IOLog("AnathemaWiFi: 14c3:%04x is not supported by the MediaTek backend (MT7921, MT7922, MT7925 only)\n", dev);
 		return nullptr;
 	}
 	Mt76Backend *b = new Mt76Backend(owner, pci, client, dev);
 	if (!b)
 		return nullptr;
-	b->patchFile = fwImage(m22 ? "WIFI_MT7922_patch_mcu_1_1_hdr.bin" : "WIFI_MT7961_patch_mcu_1_2_hdr.bin");
-	b->ramFile = fwImage(m22 ? "WIFI_RAM_CODE_MT7922_1.bin" : "WIFI_RAM_CODE_MT7961_1.bin");
+	if (m25) {
+		b->c3 = true;
+		b->mcuRing = MT7925_TXQ_MCU_WM;
+		b->nrx = 2;
+		b->rxdLen = sizeof(struct mt7925_mcu_rxd);
+	}
+	b->patchFile = fwImage(m25 ? "WIFI_MT7925_PATCH_MCU_1_1_hdr.bin" : m22 ? "WIFI_MT7922_patch_mcu_1_1_hdr.bin" :
+	    "WIFI_MT7961_patch_mcu_1_2_hdr.bin");
+	b->ramFile = fwImage(m25 ? "WIFI_RAM_CODE_MT7925_1_1.bin" : m22 ? "WIFI_RAM_CODE_MT7922_1.bin" :
+	    "WIFI_RAM_CODE_MT7961_1.bin");
 	if (!b->patchFile || !b->ramFile) {
 		IOLog("AnathemaWiFi: this build has no MediaTek firmware for 14c3:%04x (build with MT76_FW_DIR)\n", dev);
 		delete b;

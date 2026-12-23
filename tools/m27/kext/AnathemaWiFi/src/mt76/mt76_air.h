@@ -60,6 +60,31 @@ int mt76_air_csa_action(const uint8_t *body, size_t len, struct mt76_air_bss_inf
 /* as many of the bytes as whole elements fill, at most MAX: never a cut one, which would read as another */
 size_t mt76_air_ies_fit(const uint8_t *ies, size_t len, size_t max);
 
+/* parsed IEEE 802.11n (HT) + 802.11ac (VHT) capabilities and channel width from an AP's beacon/probe response */
+struct mt76_air_ht {
+	uint8_t present;           /* AP advertises HT Capabilities (IE 45) */
+	uint8_t has_op;            /* AP advertises HT Operation (IE 61) */
+	uint16_t cap_info;         /* AP HT Capabilities Info */
+	uint8_t ampdu_params;      /* AP A-MPDU Parameters */
+	uint8_t rx_mcs[10];        /* AP supported HT Rx MCS bitmask (MCS 0..76) */
+	uint8_t sec_offset;        /* 0 none, 1 SCA (+4), 3 SCB (-4) */
+	uint8_t bw40;              /* 1 when 40 MHz is allowed on CH */
+	uint8_t vht_present;       /* AP advertises VHT Capabilities (IE 191) on 5 GHz */
+	uint8_t vht_has_op;        /* AP advertises VHT Operation (IE 192) */
+	uint32_t vht_cap;          /* AP VHT Capabilities Info */
+	uint16_t vht_rx_mcs_map;   /* AP VHT Rx MCS map (2 bits/stream) */
+	uint16_t vht_tx_mcs_map;   /* AP VHT Tx MCS map (2 bits/stream) */
+	uint8_t bw;                /* CMD_CBW_20MHZ / 40MHZ / 80MHZ */
+	uint8_t center_ch;         /* center channel for bw (primary for 20, +/-2 for 40, seg0 for 80) */
+};
+void mt76_air_ht_parse(const uint8_t *ies, size_t len, uint8_t ch, struct mt76_air_ht *out);
+/* builds a 28-byte HT Capabilities IE (eid 45, len 26) for NSS spatial streams (1 or 2) */
+size_t mt76_air_build_ht_cap(uint8_t out[28], uint8_t nss, int allow40);
+/* builds a 14-byte VHT Capabilities IE (eid 191, len 12) for NSS spatial streams (1 or 2) */
+size_t mt76_air_build_vht_cap(uint8_t out[14], uint8_t nss);
+/* intersects two 16-bit VHT MCS maps (2 bits/stream, 3 = unsupported) capped to NSS streams */
+uint16_t mt76_air_vht_mcs_intersect(uint16_t a, uint16_t b, uint8_t nss);
+
 #ifdef __cplusplus
 }
 #endif
