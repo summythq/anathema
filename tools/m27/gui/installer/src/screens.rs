@@ -831,7 +831,9 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
                                 let names: Vec<String> = d.gone(reg).iter().map(|p| part_label(p)).collect();
                                 w::tick(ui, &mut true, &format!("Delete {} and put macOS there. Everything else on the drive stays as it is.", join_and(&names.iter().map(|s| s.as_str()).collect::<Vec<_>>())));
                             }
-                            if d.refusal.is_none() {
+                            if d.refusal.is_none() && offer::whole_held(d) {
+                                w::tick_off(ui, &format!("Erase the whole drive. Not possible yet: Windows isn’t fully shut down, only sleeping, and may still use this drive. {}", say::WAKE));
+                            } else if d.refusal.is_none() {
                                 let mut on = place_now == Some(Place::Whole);
                                 if w::tick(ui, &mut on, "Erase the whole drive and use all of it. Everything on it will be deleted.").clicked() {
                                     new_place = Some((d.clone(), Place::Whole));
@@ -938,6 +940,8 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
                 };
                 match offer::may_delete(p) {
                     _ if shut.is_some() => w::tick_off(ui, &format!("{}.", part_label(p))),
+                    // no other choice on this drive could make it possible: that Windows is on another one
+                    Ok(_) if d.asleep_elsewhere && offer::held(d, &[p.number]) => w::tick_off(ui, &format!("{}. Not possible while Windows is only sleeping: it may still use this. {}", part_label(p), say::WAKE)),
                     Ok(risk) => {
                         let mut on = self.marked.contains(&p.number);
                         let label = match risk {
@@ -959,7 +963,9 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
                     Err(why) => w::tick_off(ui, &format!("{}. {}", part_label(p), say::why(&offer::Stretch { why: Some(why), ..s }).unwrap_or_default())),
                 }
             }
-            if d.refusal.is_none() {
+            if d.refusal.is_none() && offer::whole_held(d) {
+                w::tick_off(ui, "The whole drive. Not possible while Windows is only sleeping.");
+            } else if d.refusal.is_none() {
                 let mut on = self.page_choice == Some(Place::Whole);
                 if w::tick(ui, &mut on, "The whole drive. Everything on it is deleted.").clicked() {
                     self.marked.clear();

@@ -75,9 +75,11 @@ applies to the place that results.
   erase the whole drive here, which costs more, or delete the section with another program that asks nothing. A damaged
   file system, or one from a system we don't know, is the usual case, and its owner knows what it was. Its type still has
   to be on the list in 2.
-- When a Windows that stays is only sleeping (Fast Startup, seen by `hiberfil.sys` in an NTFS volume, `ntfs.rs`), or could
-  be (BitLocker), the plan and the question say to restart it first: it may still have open what is deleted. It is a
-  warning, not a refusal.
+- When a Windows of the PC is only sleeping (Fast Startup, seen by `hiberfil.sys` in an NTFS volume, `ntfs.rs`) and stays,
+  nothing it may have open is deleted, on any drive: NTFS, ReFS, exFAT, FAT and BitLocker, also not by erasing a whole drive.
+  When it wakes it writes to what it remembers, which may be macOS by then. The screen says how to shut it down for real.
+  Space that was empty before may be used, with a word about it. Whether a Windows behind BitLocker sleeps can't be seen: then
+  the question says to make sure.
 - Every marked section has to be part of the place. One that something else lies between isn't deleted along the way: the
   screen says so and the plan can't be used.
 - Marks and the plan are dropped when the drive, a byte of its table or what was found in a section is no longer the same.
@@ -94,6 +96,8 @@ applies to the place that results.
   entries stay byte for byte the same, in the same slots.
 - Old signatures are wiped before the table is written, only inside the place and the bounds of the deleted sections, and
   every range is checked against what stays before the first is written.
+- Erasing a whole drive begins with a marker in the last sector of its first MiB, which goes when the new table is there: after
+  a cut the next start says that the drive was being erased, and offers only to do it again.
 - Before the first of these wipes, the first sector of every section that goes gets a marker that names its entry in the
   table (id, first and last sector). It is taken away after the new table is written and read back.
 - A power cut at any point leaves a drive that can be dealt with, because people who are stuck reach for `dd`:

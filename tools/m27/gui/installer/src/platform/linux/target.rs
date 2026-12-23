@@ -344,6 +344,33 @@ pub fn given_up(f: &File, unique: &[u8; 16], first: u64, last: u64) -> bool {
     f.read_exact_at(&mut b, first * SECTOR).is_ok() && b == marker(unique, first, last)
 }
 
+/// The same for a whole drive that is being erased: in the last sector of the first MiB, which nothing of ours uses. It names
+/// the drive's size, so that a copy on another drive means nothing.
+const ERASING_AT: u64 = MIB - SECTOR;
+
+fn erasing_marker(size: u64) -> [u8; 512] {
+    let mut b = [0u8; 512];
+    b[..24].copy_from_slice(b"ANATHEMA WAS ERASING ALL");
+    b[32..40].copy_from_slice(&size.to_le_bytes());
+    b
+}
+
+/// Whether an installation was cut off while it was erasing this drive.
+pub fn was_erasing(f: &File, size: u64) -> bool {
+    let mut b = [0u8; 512];
+    f.read_exact_at(&mut b, ERASING_AT).is_ok() && b == erasing_marker(size)
+}
+
+/// Zeros, but for the marker of the drive.
+fn zero_around_marker(dev: &File, off: u64, len: u64) -> Result<(), String> {
+    let (end, after) = (off + len, ERASING_AT + SECTOR);
+    if end <= ERASING_AT || off >= after {
+        return zero(dev, off, len);
+    }
+    zero(dev, off, ERASING_AT.saturating_sub(off))?;
+    zero(dev, after.max(off), end.saturating_sub(after.max(off)))
+}
+
 fn read_table(dev: &File, sectors: u64) -> Result<Table, String> {
     let mut front = vec![0u8; 34 * 512];
     let mut back = vec![0u8; 33 * 512];
@@ -506,22 +533,27 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, p
             note(&format!("erasing the partition table and signatures of {} partitions", cur.parts.len()));
             // an installation of ours that goes with the drive's old contents takes its firmware entry with it
             let old = partitions_in(&dev, size / SECTOR);
+            // until the new table is there, the drive says itself why nothing on it can be used
+            put(&dev, &erasing_marker(size), ERASING_AT).map_err(err("marking the drive"))?;
+            flush(&dev)?;
             for p in &cur.parts {
-                zero(&dev, p.start, p.size.min(4 * MIB))?;
+                zero_around_marker(&dev, p.start, p.size.min(4 * MIB))?;
                 if p.size > 68 * MIB {
-                    zero(&dev, p.start + 64 * MIB, MIB)?; // Btrfs keeps a second superblock here
+                    zero_around_marker(&dev, p.start + 64 * MIB, MIB)?; // Btrfs keeps a second superblock here
                 }
                 if p.size > 8 * MIB {
-                    zero(&dev, p.start + p.size - MIB, MIB)?;
+                    zero_around_marker(&dev, p.start + p.size - MIB, MIB)?;
                 }
             }
-            zero(&dev, 0, 4 * MIB)?;
+            zero_around_marker(&dev, 0, 4 * MIB)?;
             zero(&dev, size - 4 * MIB, 4 * MIB)?;
             flush(&dev)?;
             forget_entries(&old, note);
             note("creating the partitions");
             let parts = layout_parts(size / SECTOR, &layout, unique, false);
             write_gpt(&dev, size / SECTOR, &parts, r[48..64].try_into().unwrap())?;
+            zero(&dev, ERASING_AT, SECTOR)?;
+            flush(&dev)?;
             [1, 2, 3]
         }
         Place::Beside(region) | Place::Instead(region) => {
@@ -1305,7 +1337,7 @@ mod tests {
             let f = self.file();
             let (table, parts, _) = disks::sections(&f, LAB_SIZE);
             let table_id = disks::table_id(&f, LAB_SIZE).unwrap();
-            Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: LAB_SIZE, bus: Bus::Sata, rotational: false, table, parts, systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id, guid: String::new(), usable: disks::usable_range(&f, LAB_SIZE), twin: false }
+            Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: LAB_SIZE, bus: Bus::Sata, rotational: false, table, parts, systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id, guid: String::new(), usable: disks::usable_range(&f, LAB_SIZE), twin: false, asleep_elsewhere: false, erasing: was_erasing(&f, LAB_SIZE) }
         }
         /// Everything on the image that isn't zero, outside the given stretches: a checksum per 64 KiB.
         fn all_but(&self, except: &[(u64, u64)]) -> Vec<(u64, u32)> {
@@ -1333,7 +1365,7 @@ mod tests {
         }
         /// The whole of prepare as far as it goes without a real drive: up to the partitions' device files.
         fn prepare(&self, disk: &Disk, place: &Place) -> DriveError {
-            let layout = layout_beside(place.region().unwrap().size, None).unwrap();
+            let layout = place.region().map_or_else(|| layout_for(LAB_SIZE), |r| layout_beside(r.size, None)).unwrap();
             journal(|j| j.clear());
             prepare_on(self, disk, layout, place, &|_, _| true, &|_| {}).err().expect("there are no device files for an image")
         }
@@ -1695,6 +1727,47 @@ mod tests {
         assert!(seen["again"] > 400 && seen["start over"] >= 24 && seen.get("refused").is_none_or(|n| *n <= 16), "{seen:?}");
     }
 
+    /// The whole drive is being erased and the power goes: in every state the drive says so, or is what it was, or holds an
+    /// unfinished installation. The same choice can be made again.
+    #[test]
+    fn a_power_cut_while_erasing_a_drive_is_said_by_the_drive() {
+        let mut seen = [0; 3];
+        for (name, sections) in [("lab", &LAB[..]), ("win11", &WIN11[..])] {
+            let lab = Lab::with(&format!("erase-{name}"), sections);
+            let disk = lab.disk();
+            let before = lab.all_but(&[]);
+            assert!(lab.prepare(&disk, &Place::Whole).text.contains("did not appear"));
+            assert!(!lab.disk().erasing && lab.disk().is_unfinished(), "{:?}", lab.disk());
+            let ops = journal(std::mem::take);
+            for k in 0..=ops.len() {
+                for half in [false, true] {
+                    lab.fill(sections);
+                    for (i, o) in ops[..k].iter().enumerate() {
+                        if let Op::Write(at, b) = o {
+                            let n = if half && i + 1 == k { b.len() / 1024 * 512 } else { b.len() };
+                            lab.file().write_all_at(&b[..n], *at).unwrap();
+                        }
+                    }
+                    let mut d = lab.disk();
+                    // as `list` has it
+                    d.erasing &= !d.parts.iter().any(|p| p.name == NAME_ESP);
+                    if lab.all_but(&[]) == before {
+                        seen[0] += 1;
+                    } else if d.is_unfinished() {
+                        seen[1] += 1;
+                        erase_unfinished_on(&lab, &d, &|_| {}).unwrap();
+                        assert!(!lab.disk().erasing && lab.disk().parts.is_empty());
+                    } else {
+                        seen[2] += 1;
+                        assert!(d.erasing && d.regions().is_empty() && offer::offered(&d, &Place::Whole), "{name}, write {k}, {half}: {d:?}");
+                        assert!(lab.prepare(&d, &Place::Whole).text.contains("did not appear") && lab.disk().is_unfinished());
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 1), "{seen:?}");
+    }
+
     #[test]
     fn a_table_that_leaves_less_usable_gives_a_smaller_place() {
         let lab = Lab::with("range", &TAHOE);
@@ -1840,7 +1913,7 @@ mod tests {
         Layout { esp: 200 * MIB, macos: 400 * MIB, scratch: 0 }
     }
     fn chosen() -> Disk {
-        Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: SIZE, bus: Bus::Sata, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
+        Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: SIZE, bus: Bus::Sata, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false }
     }
     /// The same drive plugged in again, one that only has the same serial number, and one that only has another size.
     const OTHERS: [(&str, (&str, u64, &str)); 3] = [("again", ("6", SIZE, "S1")), ("serial", ("5", SIZE, "S2")), ("size", ("5", SIZE + GIB, "S1"))];

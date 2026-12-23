@@ -873,6 +873,7 @@ fn fresh_stages(from_drive: bool) -> Vec<Stage> {
 /// `disk` is Some for a new installation and None to carry on after a failure.
 fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     sh.stop.store(false, Ordering::SeqCst);
+    sh.core.begin();
     let resume = disk.is_none() && sh.target.lock().unwrap().is_some();
     let Some(disk) = disk.or_else(|| sh.state.lock().unwrap().install.disk.clone()) else { return };
     let (_, cpus, _) = sh.platform.machine();

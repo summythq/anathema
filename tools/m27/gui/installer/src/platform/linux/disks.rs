@@ -628,6 +628,8 @@ pub fn list() -> Vec<Disk> {
         let sector = rd_u64(format!("{base}/queue/logical_block_size")) as u32;
         let (table, parts, boot_names, table_id) = partitions(&name, size);
         let guid = File::open(format!("/dev/{name}")).map(|f| table_guid(&f, &table)).unwrap_or_default();
+        // the table of a new installation comes before the mark goes: then it is an unfinished one like any other
+        let erasing = File::open(format!("/dev/{name}")).is_ok_and(|f| super::target::was_erasing(&f, size)) && !parts.iter().any(|p| p.name == crate::gpt::NAME_ESP);
         let usable = File::open(format!("/dev/{name}")).ok().and_then(|f| usable_range(&f, size));
         let systems = if boot_names.iter().any(|b| b == "ANATHEMA") && parts.len() == 1 && bus == Bus::Usb { vec!["Anathema installer".to_string()] } else { systems(&parts, &boot_names) };
         let places: Vec<(u64, u64)> = parts.iter().map(|p| (p.start, p.size)).collect();
@@ -653,12 +655,16 @@ pub fn list() -> Vec<Disk> {
             None
         };
         let unrecognised = unrecognised(File::open(format!("/dev/{name}")), size, &table, &parts);
-        out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised, table_id, guid, usable, twin: false });
+        out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised, table_id, guid, usable, twin: false, asleep_elsewhere: false, erasing });
     }
     if halves {
         refuse_other_halves(&mut out);
     }
     refuse_same_serials(&mut out);
+    let sleeping: Vec<String> = out.iter().filter(|d| d.parts.iter().any(|p| p.asleep)).map(|d| d.id.clone()).collect();
+    for d in out.iter_mut() {
+        d.asleep_elsewhere = sleeping.iter().any(|s| *s != d.id);
+    }
     // what can be used first, then the rest; biggest first within each
     out.sort_by(|a, b| (a.refusal.is_some(), std::cmp::Reverse(a.size)).cmp(&(b.refusal.is_some(), std::cmp::Reverse(b.size))));
     out
@@ -734,7 +740,7 @@ mod tests {
 
     #[test]
     fn usb_drives_with_the_same_number_are_all_refused() {
-        let disk = |id: &str, bus: Bus, serial: &str, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: serial.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false };
+        let disk = |id: &str, bus: Bus, serial: &str, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: serial.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false };
         let mut d = vec![
             disk("sda", Bus::Usb, "0123456789AB", None),
             disk("sdb", Bus::Usb, "0123456789AB", None),
@@ -940,7 +946,7 @@ mod tests {
 
     #[test]
     fn the_other_half_of_a_raid_is_refused_even_when_nothing_says_what_it_is() {
-        let disk = |id: &str, bus: Bus, unrecognised: bool, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: id.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised, table_id: 0, guid: String::new(), usable: None, twin: false };
+        let disk = |id: &str, bus: Bus, unrecognised: bool, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: id.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false };
         let mut d = vec![disk("nvme0n1", Bus::Nvme, false, Some(Refusal::Group)), disk("nvme1n1", Bus::Nvme, true, None), disk("sda", Bus::Sata, false, None), disk("sdb", Bus::Usb, true, None)];
         refuse_other_halves(&mut d);
         assert_eq!(d.iter().map(|d| d.refusal == Some(Refusal::Group)).collect::<Vec<_>>(), [true, true, false, false]);
@@ -1029,7 +1035,7 @@ mod tests {
             let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending, windows: false, asleep: false, given_up: false };
             let parts = vec![part(1, crate::gpt::NAME_ESP, "EFI system", &fs, loader_waits(&names)), part(2, crate::gpt::NAME_MACOS, "APFS", "APFS", false)];
             let loader = names.iter().any(|n| n == "EFI/BOOT/BOOTX64.EFI");
-            Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
+            Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false }
         }
         fn assert_kept(&self, damaged: bool) {
             let d = self.drive();

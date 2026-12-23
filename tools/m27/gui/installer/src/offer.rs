@@ -28,6 +28,8 @@ pub enum DriveWhy {
     /// an installation of ours was started here and never finished: "Start over" comes first. Its build area may read as
     /// empty, and a second one beside it would leave two that nobody can tell apart
     Unfinished,
+    /// an installation was cut off while it was erasing the whole drive
+    Erasing,
     /// the old kind of partition table (MBR)
     OldTable,
     /// a GPT whose two copies do not add up, or of a shape the installer does not change
@@ -81,6 +83,9 @@ pub fn drive(d: &Disk) -> Option<DriveWhy> {
     }
     if d.twin {
         return Some(DriveWhy::Twin);
+    }
+    if d.erasing {
+        return Some(DriveWhy::Erasing);
     }
     match d.table.as_str() {
         "GPT" if d.is_unfinished() || d.unfinished_parts().is_some() => Some(DriveWhy::Unfinished),
@@ -201,12 +206,33 @@ pub fn may_delete(p: &Part) -> Result<Risk, Why> {
     }
 }
 
+/// What a Windows may have open: every kind of file system it can use, and what it locks itself. One that was being deleted
+/// when an installation stopped had one of these, and that Windows doesn't know that it is gone.
+fn windows_uses(p: &Part) -> bool {
+    matches!(p.fs.as_str(), "NTFS" | "ReFS" | "exFAT" | "FAT32" | "FAT" | "BitLocker") || p.kind == "Microsoft basic data" && p.given_up
+}
+
+/// A Windows that stays when these sections go is only sleeping, and may have had one of them open. When it wakes it writes to
+/// what it remembers, which can be macOS by then. A Windows that goes itself never wakes.
+pub fn held(d: &Disk, gone: &[u32]) -> bool {
+    let goes = |p: &&Part| gone.contains(&p.number);
+    let sleeps = d.asleep_elsewhere || d.parts.iter().any(|p| p.asleep && !goes(&p));
+    sleeps && d.parts.iter().filter(goes).any(windows_uses)
+}
+
+/// The same for erasing the whole drive.
+pub fn whole_held(d: &Disk) -> bool {
+    held(d, &d.parts.iter().map(|p| p.number).collect::<Vec<_>>())
+}
+
 /// Why the marked sections give no place for an installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum NoPlan {
     Nothing,
     /// the drive isn't one that anything can go next to, or a marked section isn't there or may not be deleted
     Refused,
+    /// a Windows that stays is only sleeping, and may still have one of them open
+    Asleep,
     /// something that stays lies between them
     Apart,
     /// one piece, but too small: its size and what is missing
@@ -221,6 +247,9 @@ pub fn plan(d: &Disk, marked: &[u32]) -> Result<Region, NoPlan> {
     }
     if drive(d).is_some() || !marked.iter().all(|n| d.parts.iter().any(|p| p.number == *n && may_delete(p).is_ok())) {
         return Err(NoPlan::Refused);
+    }
+    if held(d, marked) {
+        return Err(NoPlan::Asleep);
     }
     if !entries_fit(d, marked.len()) {
         return Err(NoPlan::Refused);
@@ -250,7 +279,7 @@ pub fn plan(d: &Disk, marked: &[u32]) -> Result<Region, NoPlan> {
 /// starts and once more before the first write.
 pub fn offered(d: &Disk, place: &Place) -> bool {
     match place {
-        Place::Whole => d.refusal.is_none(),
+        Place::Whole => d.refusal.is_none() && !whole_held(d),
         Place::Beside(r) => regions(d).contains(r),
         Place::Instead(r) => plan(d, &r.gone).as_ref() == Ok(r),
     }
@@ -322,7 +351,7 @@ mod tests {
     use super::*;
 
     fn disk(parts: Vec<Part>, gib: u64) -> Disk {
-        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size: gib * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
+        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size: gib * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false }
     }
     fn part(number: u32, start: u64, size: u64, fs: &str) -> Part {
         Part { number, start, size, kind: "Microsoft basic data".into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }
@@ -491,6 +520,28 @@ mod tests {
         assert_eq!(drive(&rest), None);
         assert!(regions(&rest).iter().all(|r| r.gone.is_empty()), "{:?}", regions(&rest));
         assert!(plan(&rest, &[4]).is_ok(), "it can be deleted by name");
+    }
+
+    #[test]
+    fn what_a_sleeping_windows_may_have_open_is_not_deleted() {
+        let mut windows = part(1, MIB, 150 * GIB, "NTFS");
+        windows.asleep = true;
+        let mut d = disk(vec![windows, part(2, 151 * GIB, 150 * GIB, "ReFS"), part(3, 302 * GIB, 150 * GIB, "ext4"), part(4, 453 * GIB, 146 * GIB, "exFAT")], 800);
+        for n in [2, 4] {
+            assert_eq!(plan(&d, &[n]), Err(NoPlan::Asleep), "{n}");
+        }
+        // what Windows can't read it hasn't open; what goes together with it is never written to again; empty space is empty
+        assert!(plan(&d, &[3]).is_ok() && plan(&d, &[1]).is_ok() && plan(&d, &[1, 2]).is_ok());
+        assert!(regions(&d).iter().any(|r| r.gone.is_empty()));
+        assert!(offered(&d, &Place::Whole), "it goes with the drive");
+        // on another drive it stays, whatever goes here
+        d.parts[0].asleep = false;
+        assert!(plan(&d, &[2]).is_ok());
+        d.asleep_elsewhere = true;
+        assert!(plan(&d, &[1, 2]) == Err(NoPlan::Asleep) && plan(&d, &[3]).is_ok());
+        assert!(!offered(&d, &Place::Whole));
+        d.parts.retain(|p| p.fs == "ext4");
+        assert!(offered(&d, &Place::Whole));
     }
 
     #[test]

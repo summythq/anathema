@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn the_two_bars_show_what_goes_what_stays_and_where_macos_is() {
-        let d = Disk { id: "sda".into(), model: "T".into(), serial: "S".into(), size: 600 * GIB, bus: Bus::Sata, rotational: false, table: "GPT".into(), parts: vec![part(1, MIB, GIB, true), part(3, 300 * GIB, 299 * GIB, false), part(2, 2 * GIB, 200 * GIB, false)], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false };
+        let d = Disk { id: "sda".into(), model: "T".into(), serial: "S".into(), size: 600 * GIB, bus: Bus::Sata, rotational: false, table: "GPT".into(), parts: vec![part(1, MIB, GIB, true), part(3, 300 * GIB, 299 * GIB, false), part(2, 2 * GIB, 200 * GIB, false)], systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false };
         let place = Place::Instead(offer::plan(&d, &[2]).unwrap());
         let what = |v: &[Piece]| v.iter().map(|p| p.what).collect::<Vec<_>>();
         use What::*;

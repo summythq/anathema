@@ -45,6 +45,9 @@ fn le(b: &[u8], at: usize, n: usize) -> Option<u64> {
 fn firmware_raid(r: &Range) -> bool {
     // Intel RST and VROC, Optane caching included. A drive with 4096-byte sectors has it at its own second to last one
     r.has_near_end(2, 0, b"Intel Raid ISM Cfg Sig.") || r.has_near_end(16, 0, b"Intel Raid ISM Cfg Sig.")
+        // AMD RAIDXpert2 (RAIDCore), on every drive it has set up: not near the end but at sector 0x5000, with version 3.0
+        // (documented by the libblkid prober of github.com/exeroom536/mdadm-amd; not tried on such a PC)
+        || r.has(0x5000 * 512 + 8, b"RAIDCore") && r.has(0x5000 * 512 + 0x2C, &0x3_0000u32.to_le_bytes())
         // the industry's common format (DDF), and where Adaptec puts it
         || r.has_near_end(1, 0, &[0xDE, 0x11, 0xDE, 0x11]) || r.has_near_end(257, 0, &[0xDE, 0x11, 0xDE, 0x11])
         // Promise, which AMD's older chipsets use
@@ -210,6 +213,10 @@ mod tests {
         for (name, at, mark) in marks {
             assert!(Image::new(name, &[(at, mark)]).member(&[]), "{name}");
         }
+        let mut amd = [0u8; 512];
+        amd[8..16].copy_from_slice(b"RAIDCore");
+        amd[0x2C..0x30].copy_from_slice(&0x3_0000u32.to_le_bytes());
+        assert!(Image::new("amd", &[(0x5000 * 512, &amd)]).member(&[]));
         assert!(!Image::new("nothing", &[]).member(&[(1 << 20, 8 << 20)]));
         // in a partition too
         assert!(Image::new("in-partition", &[((1 << 20) + 4096, &md)]).member(&[(1 << 20, 8 << 20)]));

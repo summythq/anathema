@@ -331,6 +331,10 @@ pub struct Disk {
     pub usable: Option<(u64, u64)>,
     /// another attached drive has the same serial number: nothing goes next to what is on either
     pub twin: bool,
+    /// a Windows on another drive of this PC is only sleeping (`Part::asleep`)
+    pub asleep_elsewhere: bool,
+    /// an installation was cut off while it was erasing the whole drive: nothing on it can be used any more
+    pub erasing: bool,
 }
 
 /// The other drives here that are a copy of this one, or that it is a copy of.
@@ -1050,7 +1054,7 @@ mod place_tests {
     use super::*;
 
     fn gpt_disk(parts: Vec<Part>, size: u64) -> Disk {
-        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
+        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false }
     }
     fn part(number: u32, start_gib: u64, gib: u64, kind: &str, name: &str, fs: &str) -> Part {
         Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }

@@ -626,6 +626,7 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     let mut st = stage("speed=900");
     to_disk_screen(&mut st);
     assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click(ERASE));
     assert!(st.click("Install…"));
     st.step_dt(vec![], 2.5);
     assert!(st.click("Erase and install"));
@@ -1112,13 +1113,32 @@ fn an_installation_that_was_cut_off_while_deleting_says_so() {
 }
 
 #[test]
-fn a_sleeping_windows_that_stays_is_a_reason_to_restart_it_first() {
-    let st = with_change("speed=900", |d| d[0].parts[2].asleep = true);
-    let all = &st.app.snap.disks;
-    let say = |d: &Disk, gone: &[u32]| anathema_installer::say::sleeping(all, d, gone);
-    assert!(say(&all[1], &[2]).unwrap().contains("Restart"), "on another drive");
-    assert_eq!(say(&all[0], &[3]), None, "it goes itself");
-    assert_eq!(say(&all[0], &[]), None, "nothing is deleted");
+fn a_sleeping_windows_keeps_what_it_may_use_from_being_deleted() {
+    let how = "Start Windows, hold Shift, and choose Shut down. Then start this installer again.";
+    // on the first drive a Windows sleeps; the second has a data partition of it
+    let sleep = |d: &mut Vec<Disk>| {
+        d[0].parts[2].asleep = true;
+        d[1].asleep_elsewhere = true;
+        (d[1].parts[1].fs, d[1].parts[1].label) = ("NTFS".into(), "Games".into());
+    };
+    let mut st = with_change("speed=900,room", sleep);
+    let other = st.app.snap.disks.iter().find(|d| d.id == "sda").cloned().unwrap();
+    assert!(st.click(&other.friendly()));
+    let whole = tick_with(&st, "Erase the whole drive. Not possible yet");
+    assert!(whole.contains(how) && !st.widget(&whole).unwrap().enabled);
+    assert!(st.click("Choose partitions…"));
+    let games = tick_with(&st, "Games");
+    assert!(games.contains(how) && !st.widget(&games).unwrap().enabled, "{games}");
+    st.app.marked = vec![2];
+    st.settle();
+    assert!(!st.widget("Use this plan").unwrap().enabled);
+    // its own drive: the empty space can be used, with a word about it; the Windows itself can go
+    assert!(st.click("Back"));
+    let own = st.app.snap.disks.iter().find(|d| d.id == "nvme0n1").cloned().unwrap();
+    assert!(st.click(&own.friendly()) && matches!(st.app.chosen_place(), Some(Place::Beside(_))));
+    assert!(anathema_installer::say::sleeping(&st.app.snap.disks, &own, &[]).unwrap().contains(how));
+    assert!(st.click("Install…") && matches!(st.app.dialog, Dialog::Beside(..)));
+    assert_eq!(anathema_installer::say::sleeping(&st.app.snap.disks, &own, &[3]), None);
 }
 
 #[test]
@@ -1332,6 +1352,7 @@ fn a_button_held_down_for_a_while_is_still_pressed() {
     let mut st = stage("speed=900");
     to_disk_screen(&mut st);
     assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click(ERASE));
     assert!(st.click("Install…"));
     st.step_dt(vec![], 2.5);
     let w = st.widget("Erase and install").unwrap();
@@ -1350,6 +1371,7 @@ fn the_login_fields_stay_where_they_are_while_the_download_goes_on() {
         st.settle();
         to_disk_screen(&mut st);
         assert!(st.click("500 GB Samsung drive"));
+        assert!(st.click(ERASE));
         assert!(st.click("Install…"));
         st.step_dt(vec![], 2.5);
         assert!(st.click("Erase and install"));

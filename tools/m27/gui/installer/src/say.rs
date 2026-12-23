@@ -58,18 +58,18 @@ pub fn name(p: &Part) -> String {
     }
 }
 
-/// Something is deleted while a Windows of this PC only sleeps: it may still have it open, and goes on writing to it. None
-/// when no Windows stays, or it was shut down for real.
-pub fn sleeping(all: &[Disk], d: &Disk, gone: &[u32]) -> Option<&'static str> {
-    if gone.is_empty() {
-        return None;
-    }
+/// How a Windows is shut down for real.
+pub const WAKE: &str = "Start Windows, hold Shift, and choose Shut down. Then start this installer again.";
+
+/// A Windows of this PC only sleeps: what is to be said about that when nothing it may have open is deleted (which isn't
+/// possible, `offer::held`). None when every Windows goes, or was shut down for real.
+pub fn sleeping(all: &[Disk], d: &Disk, gone: &[u32]) -> Option<String> {
     let stays = |on: &Disk, p: &Part| on.id != d.id || !gone.contains(&p.number);
     let left = |f: &dyn Fn(&Part) -> bool| all.iter().any(|on| on.parts.iter().any(|p| f(p) && stays(on, p)));
     if left(&|p| p.asleep) {
-        Some("Windows on this PC isn’t fully shut down, only sleeping. It may still use what you delete, and damage macOS later. First start Windows, choose Restart (not Shut down), and start from this USB drive when the PC restarts.")
-    } else if left(&|p| p.fs == "BitLocker") {
-        Some("If Windows is on this PC, restart it once before you go on: choose Restart, not Shut down. Otherwise it may still use what you delete, and damage macOS later.")
+        Some(format!("Windows on this PC isn’t fully shut down, only sleeping. It’s safer to shut it down first. {WAKE}"))
+    } else if !gone.is_empty() && left(&|p| p.fs == "BitLocker") {
+        Some(format!("If Windows is on this PC, make sure it’s fully shut down. Otherwise it may still use what you delete, and damage macOS later. {WAKE}"))
     } else {
         None
     }
@@ -86,7 +86,7 @@ pub fn copies(all: &[Disk], d: &Disk) -> Option<String> {
     let c = crate::model::copies(all, d);
     let end = |d: &Disk| d.serial.trim().chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<String>();
     let names: Vec<String> = c.iter().map(|o| format!("the {} with the serial number ending in {}", o.friendly(), end(o))).collect();
-    (!names.is_empty()).then(|| format!("This drive has an exact copy in this PC: {}. This one’s serial number ends in {}. Make sure it’s the right one, or unplug the other.", names.join(" and "), end(d)))
+    (!names.is_empty()).then(|| format!("This drive has an exact copy in this PC: {}. This one’s serial number ends in {}. They may also belong together as a mirror (RAID): then changing one damages both. Go on only if you know that they don’t, and that this is the right one.", names.join(" and "), end(d)))
 }
 
 /// What has to be said about a section besides its name before it is deleted.
@@ -104,6 +104,7 @@ pub fn no_plan(why: &offer::NoPlan) -> String {
     match why {
         offer::NoPlan::Nothing => "Tick what may be deleted.".into(),
         offer::NoPlan::Refused => "This can’t be done on this drive.".into(),
+        offer::NoPlan::Asleep => format!("Windows isn’t fully shut down, only sleeping, and may still use this partition. It can’t be deleted now, because Windows could damage macOS later. {WAKE}"),
         offer::NoPlan::Apart => "Something that stays lies between them, and macOS needs one piece. Untick one side.".into(),
         offer::NoPlan::TooSmall { size, missing } => format!("That makes {} in one piece, {} too little.", human_size(*size), human_size_needed(*missing)),
     }
@@ -134,6 +135,7 @@ pub fn no_room(d: &Disk) -> Option<String> {
         Some(DriveWhy::NoTable) => "This drive isn’t divided into partitions, so nothing can go next to what’s on it.".into(),
         Some(DriveWhy::NotInternal) => "That only works on a normal hard disk or SSD inside the PC.".into(),
         Some(DriveWhy::Twin) => "Another drive in this PC has the same serial number, so the installer can’t be sure which of the two it would change. Shut the PC down, disconnect the other one and start again.".into(),
+        Some(DriveWhy::Erasing) => "An installation stopped while it was erasing this drive, perhaps because the power went. What was on it can’t be used any more.".into(),
         Some(DriveWhy::Unfinished) => "An installation of macOS was started on this drive and never finished. First choose Start over… below the drive: it gives back the room, and leaves everything else on the drive as it is.".into(),
         Some(DriveWhy::OldTable) => "The drive uses an old way of dividing itself up (MBR). That only works with the newer one (GPT).".into(),
         Some(DriveWhy::OddTable) => "The drive’s list of partitions is damaged or unusual, so the installer doesn’t touch it. Your files are most likely still there.".into(),
@@ -213,6 +215,7 @@ pub fn steps(d: &Disk) -> Vec<(String, String)> {
 pub fn otherwise(d: &Disk) -> &'static str {
     match offer::drive(d) {
         Some(DriveWhy::Refused(_)) => "Use another drive.",
+        Some(DriveWhy::Erasing) if d.refusal.is_none() => "Erase the whole drive to go on.",
         Some(DriveWhy::Unfinished) => "Close this, and choose Start over… below the drive.",
         Some(DriveWhy::OldTable) if d.refusal.is_none() => "You can use another drive, or save your files somewhere else and erase this one.",
         _ if d.refusal.is_none() => "The partitions on this drive can’t be made small enough to give macOS its room. You can use another drive, or save your files somewhere else and erase this one.",
@@ -225,7 +228,7 @@ mod tests {
     use super::*;
 
     fn disk(table: &str, parts: Vec<Part>, gib: u64) -> Disk {
-        Disk { id: "sda".into(), model: "Test".into(), serial: "S1".into(), size: gib * GIB, bus: Bus::Sata, rotational: false, table: table.into(), parts, systems: vec!["Windows".into()], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
+        Disk { id: "sda".into(), model: "Test".into(), serial: "S1".into(), size: gib * GIB, bus: Bus::Sata, rotational: false, table: table.into(), parts, systems: vec!["Windows".into()], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false }
     }
     fn part(number: u32, start: u64, size: u64, fs: &str) -> Part {
         Part { number, start, size, kind: "Microsoft basic data".into(), name: String::new(), fs: fs.into(), label: "Data".into(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }

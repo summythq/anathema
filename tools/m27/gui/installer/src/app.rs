@@ -1077,6 +1077,9 @@ impl App {
                         bullet(ui, k);
                     }
                     ui.spacing_mut().item_spacing.y = S12;
+                    if let Some(t) = crate::say::sleeping(&self.snap.disks, &disk, &region.gone) {
+                        w::para(ui, Type::Body, INK, t);
+                    }
                     let what = if !region.gone.is_empty() { "the empty partition" } else { "empty space" };
                     match layout {
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
