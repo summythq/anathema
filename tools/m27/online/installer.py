@@ -17,6 +17,9 @@ import warnings
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 CORE = HERE / "anathema-core"
+# The graphical installer's own code (tools/m27/gui/installer): drives, other systems, boot files and boot entries.
+BOOT = HERE / "anathema-boot"
+MENU = Path("/usr/share/anathema/start-menu.efi")
 GIB = 1 << 30
 MIB = 1 << 20
 ESP = 200 * MIB
@@ -34,8 +37,10 @@ ROOT_MAX = 512 * GIB
 # "peak scratch" so this can be checked against real runs.
 SCRATCH = 60 * GIB
 MIN_DISK = ESP + ROOT_MIN + SCRATCH + 2 * GIB
-WORK = Path("/run/anathema")
-MAPPER = "/dev/mapper/ana-build"
+# the names anathema-boot closes and reads again when it finishes a drive
+WORK = Path("/run/anathema/work")
+MAPPER = "/dev/mapper/anathema-build"
+BOOT_DISK = Path("/run/anathema/boot-disk")
 CLANG = "/usr/bin/clang-19"
 LOG = Path("/run/anathema-install.log")
 
@@ -57,16 +62,25 @@ def check_assets():
     for tool in ("clang-19", "nmcli", "nmtui", "sgdisk", "mkfs.fat", "mcopy", "mkfs.ext4",
                  "cryptsetup", "wipefs", "lsblk", "udevadm", "less", "curl", "nm-online"):
         require(shutil.which(tool), f"Missing {tool}")
-    for tool in (CORE, ASSETS / "m27aot"):
+    for tool in (CORE, BOOT, ASSETS / "m27aot"):
         require(os.access(tool, os.X_OK), f"Missing executable {tool.name}")
     for name in ("BOOTX64.EFI", "AnathemaACPIPlatform.kext/Contents/MacOS/AnathemaACPIPlatform",
                  "AnathemaAccel.kext/Contents/MacOS/AnathemaAccel"):
         require((ASSETS / name).stat().st_size, f"Missing {name}")
     require((ASSETS / "rt" / "rt.manifest").is_file(), "Missing the runtime manifest")
+    require(MENU.is_file() and MENU.stat().st_size, "Missing the start menu")
 
 
 T0 = time.monotonic()
 PEAK = {"used_mib": 0, "scratch_gib": 0.0}
+
+
+def log(text):
+    try:
+        with LOG.open("a") as f:
+            f.write(text if text.endswith("\n") or not text else text + "\n")
+    except OSError:
+        pass
 
 
 def note(text):
@@ -168,6 +182,53 @@ def engine(*args, password=None, preview=False):
     return license_text
 
 
+def plain(text):
+    """The graphical installer's sentences, in characters the console's font has."""
+    return text.translate(str.maketrans({"\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"'}))
+
+
+def boot(*args, asked=None):
+    """One command of anathema-boot: its JSON answer. What it logs goes into the install log, not on the screen."""
+    p = sp.run([BOOT, *args], text=True, stdout=sp.PIPE, stderr=sp.PIPE,
+               input=None if asked is None else json.dumps(asked))
+    log(p.stderr or "")
+    try:
+        answer = json.loads(p.stdout)
+    except ValueError:
+        log(f"anathema-boot {args[0]} exit {p.returncode}")
+        raise RuntimeError("The installer couldn't look at this PC. Restart from the USB drive and try again.")
+    require(p.returncode == 0 and answer.get("ok"), plain(answer.get("error", "The installer couldn't do this.")))
+    return answer
+
+
+def verdicts():
+    """What the graphical installer says about every drive, by name."""
+    return {d["id"]: d for d in boot("drives")["drives"]}
+
+
+def refused(v, beside=False):
+    """Why a drive is not offered, by the graphical installer's rules, or None. Its size rule is left out: the sizes
+    here are checked by their own numbers."""
+    if v is None:
+        return "This drive can't be read. Use another drive."
+    if beside:
+        return plain(v["beside_why"]) if v["beside_refusal"] else None
+    if v["refusal"] and v["refusal"] != "TooSmall":
+        return plain(v["why"])
+    # no partitions, and not zeros or not readable: an encrypted drive, a RAID member, a damaged one
+    return "This drive holds something that can't be recognised, or can't be read. Use another drive." if v["unrecognised"] else None
+
+
+def show_refused(listing, said, beside=False, live=None):
+    for d in listing:
+        v = said.get(d["name"])
+        if d["type"] != "disk" or d["name"] == live or (v and v["refusal"] == "BootMedium"):
+            continue
+        why = refused(v, beside)
+        if why and re.fullmatch(r"(sd[a-z]+|nvme\d+n\d+)", d["name"]):
+            print(f"  {d['name']}   {d['model']}   not offered: {why}")
+
+
 def live_disk():
     # The disk the installer itself booted from. The USB menus fail closed if it can't tell.
     source = output("findmnt", "--noheadings", "--output", "SOURCE", "/run/live/medium")
@@ -219,7 +280,9 @@ def confirm_drive(d, seq):
 
 def select_disk(usb=False):
     live = live_disk() if usb else None
-    candidates = [d for d in disks() if eligible(d, usb, live)]
+    listing, said = disks(), verdicts()
+    show_refused(listing, said, live=live)
+    candidates = [d for d in listing if eligible(d, usb, live) and not refused(said.get(d["name"]))]
     for d in candidates:
         print(f"  {d['name']}   {d['model']}   {d['size'] // GIB} GiB   serial ending {d['serial'][-6:]}")
     need = f"of at least {MIN_DISK // GIB + 1} GiB with 512-byte sectors"
@@ -231,31 +294,6 @@ def select_disk(usb=False):
     require(len(matches) == 1, "No destination selected")
     blank(matches[0])
     return matches[0]
-
-
-def boot_entry(device, part=1):
-    """Add a UEFI boot entry for the new boot partition and make it the next boot only (BootNext). BootOrder and other
-    systems' entries are left alone; the removable path on the ESP is the fallback. Best effort."""
-    def entries(text):
-        return set(re.findall(r"^Boot([0-9A-Fa-f]{4})\*? Anathema", text, re.M))
-    try:
-        # an entry of an earlier installation has the same name: the new one is the one that wasn't there
-        old = sp.run(["efibootmgr"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
-        # efibootmgr takes the lowest number without an entry, but the order (or a next start) can still list one that
-        # was deleted, and ours would get its place there, perhaps the first
-        taken = set(re.findall(r"^Boot([0-9A-Fa-f]{4})\b", old.stdout, re.M))
-        for line in re.findall(r"^Boot(?:Order|Next): *([0-9A-Fa-f, ]+)$", old.stdout, re.M):
-            taken.update(re.findall(r"[0-9A-Fa-f]{4}", line))
-        number = next(n for n in range(0x10000) if n not in {int(t, 16) for t in taken})
-        made = sp.run(["efibootmgr", "--create-only", "--bootnum", f"{number:04X}", "--disk", device, "--part", str(part), "--label", "Anathema",
-                       "--loader", "\\EFI\\BOOT\\BOOTX64.EFI"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
-        new = entries(made.stdout) - entries(old.stdout)
-        if old.returncode or made.returncode or len(new) != 1:
-            raise OSError("no entry")
-        if sp.run(["efibootmgr", "--bootnext", new.pop()], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
-            raise OSError("no bootnext")
-    except OSError:
-        print("No UEFI boot entry was added. Pick the new disk in the boot menu.")
 
 
 def partition(path, n):
@@ -321,6 +359,8 @@ def start_over():
     choice = input("Drive to clear (Enter cancels) > ").strip()
     d = next((d for d in found if d["name"] == choice), None)
     require(d is not None, "No drive selected")
+    v = verdicts().get(d["name"])
+    require(v is not None and v["refusal"] != "Group", refused(v) or "This drive is not offered.")
     seq = generation(d)
     phrase = f"START OVER {d['name']} {d['serial'][-6:]}"
     print(f"The unfinished installation on {d['model']} is removed. After that the drive is empty.")
@@ -390,9 +430,10 @@ def prepare_tail(d, t, seq, root):
     num, start = sysfs(t["name"], "partition"), sysfs(t["name"], "start")
     require(ROOT_MIN <= root <= root_room({"size": sysfs(t["name"], "size") * 512}), "Unexpected macOS size")
     # Replace only the last partition, in the same place. Never zap the partition table.
-    run("sgdisk", "-d", str(num), "-n", f"{num}:{start}:+200M", "-t", f"{num}:8300",
-        "-n", f"{num + 1}:0:+{root // GIB}G", "-t", f"{num + 1}:8300",
-        "-n", f"{num + 2}:0:0", "-t", f"{num + 2}:8309", path)
+    esp, mac, build = OUR_NAMES
+    run("sgdisk", "-d", str(num), "-n", f"{num}:{start}:+200M", "-t", f"{num}:8300", "-c", f"{num}:{esp}",
+        "-n", f"{num + 1}:0:+{root // GIB}G", "-t", f"{num + 1}:8300", "-c", f"{num + 1}:{mac}",
+        "-n", f"{num + 2}:0:0", "-t", f"{num + 2}:8309", "-c", f"{num + 2}:{build}", path)
     run("udevadm", "settle")
     # The installer partition is mounted, so the kernel may not re-read the table by itself.
     sp.run(["partx", "--delete", "--nr", f"{num}:{num}", path], check=False)
@@ -542,7 +583,12 @@ def prepare_beside(d, seq, region, root):
 
 
 def select_beside():
-    found = beside_candidates(disks(), live_disk_or_none(), partition_is_blank)
+    listing, said, live = disks(), verdicts(), live_disk_or_none()
+    show_refused(listing, said, True, live)
+
+    def blank_too(d, num):
+        return num in said[d["name"]]["blank_partitions"] and partition_is_blank(d, num)
+    found = beside_candidates([d for d in listing if not refused(said.get(d["name"]), True)], live, blank_too)
     require(found, f"No internal GPT disk has at least {MIN_REGION // GIB + 1} GiB of free space or an empty partition.")
     options = []
     for d, t, regions in found:
@@ -567,51 +613,138 @@ def live_disk_or_none():
 
 
 
-def copy_verified(image, device, size, used=None):
-    """Write `image` to `device` and read it back. With `used`, only that many leading bytes: the engine
-    writes the volume front to back, so the rest of the container is free space and is left as it is."""
-    require(image.stat().st_size == size, "Unexpected image size")
-    require(int(output("blockdev", "--getsize64", device)) == size, "Partition size changed")
-    used = size if used is None else used
-    require(0 < used <= size, "Unexpected used size")
-    with image.open("rb") as src, open(device, "r+b", buffering=0) as dst:
-        want = hashlib.sha256()
-        left = used
-        while left and (data := src.read(min(4 * MIB, left))):
-            left -= len(data)
-            want.update(data)
-            require(dst.write(data) == len(data), "Short write")
-        require(not left, "Short image")
-        os.fsync(dst.fileno())
-    run("blockdev", "--flushbufs", device)
-    got = hashlib.sha256()
-    with open(device, "rb") as src:
-        left = used
-        while left and (data := src.read(min(4 * MIB, left))):
-            left -= len(data)
-            got.update(data)
-    require(got.digest() == want.digest(), "Read-back failed")
+# ---- who logs in, with which keyboard ------------------------------------------------------------------------------
+
+def on_screen():
+    """Whether the installer is typed on the PC's own keyboard, not over a serial line."""
+    try:
+        return not Path("/sys/class/tty/console/active").read_text().split()[-1].startswith("ttyS")
+    except (OSError, IndexError):
+        return True
 
 
-def populate(efi, out, disk, seq):
-    """The boot partition. The macOS volume is already on its partition: the engine wrote it there (build --target)."""
-    uuid = (out / "volume-uuid").read_text().strip()
-    tree = out / "esp"
-    args = (tree / "anathema/xargs.txt").read_text().split()
-    require(re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", uuid)
-            and "boot-uuid=" + uuid in args, "Root UUID mismatch")
-    for f in ("EFI/BOOT/BOOTX64.EFI", "anathema/xkernel", "anathema/xkc.bin"):
-        require((tree / f).stat().st_size, "Incomplete ESP")
-    fat = out / "esp.img"
-    with fat.open("xb") as f:
-        f.truncate(ESP)
-    run("mkfs.fat", "-F", "32", "-h", "2048", "-n", "ESP", fat)
-    run("mcopy", "-s", "-i", fat, tree / "EFI", tree / "anathema", "::/")
-    print("Writing and verifying the boot partition. Do not interrupt.")
-    confirm_drive(disk, seq)
-    t = time.monotonic()
-    copy_verified(fat, efi, ESP)
-    note(f"boot partition written and read back in {time.monotonic() - t:.0f} s")
+def choose_keyboard():
+    """The layout macOS starts with, and the one this console types with from here on."""
+    layouts = boot("keyboards")["keyboards"]
+    while True:
+        answer = input("\nKeyboard layout (Enter for English (US), ? lists them, or type a name or code) > ").strip()
+        want = (answer or "us").lower()
+        if want == "?":
+            print("\n".join(f"  {k['id']:<16} {k['name']}" for k in layouts))
+            continue
+        found = [k for k in layouts if k["id"] == want] or [k for k in layouts if want in k["name"].lower()]
+        if len(found) != 1:
+            print("Several match, type the code: " + ", ".join(f"{k['id']} ({k['name']})" for k in found)
+                  if found else "No such layout. ? lists them.")
+            continue
+        layout = found[0]
+        if on_screen():
+            boot("keymap", "--layout", layout["id"])
+        elif layout["id"] != "us":
+            print("On a serial line you type with your own computer's layout.")
+        print(f"Keyboard: {layout['name']}")
+        return layout["id"]
+
+
+def ask_account(layout):
+    """Full name, account name and password, by the graphical installer's rules."""
+    def check(**asked):
+        return boot("account", asked=asked)
+
+    while True:
+        full = input("Your full name > ").strip()
+        told = check(full_name=full)
+        if not told["name"]:
+            break
+        print(plain(told["name"]))
+    suggested = told["suggested"]
+    while True:
+        offer = f" (Enter for {suggested})" if suggested else ""
+        user = input(f"Account name{offer} > ").strip() or suggested
+        problem = check(user=user)["user"]
+        if not problem:
+            break
+        print(plain(problem))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        while True:
+            password = getpass.getpass(f"New password for the account {user} > ")
+            told = check(password=password, layout=layout)
+            if told["password"]:
+                print(plain(told["password"]))
+                continue
+            if told["warning"]:
+                print(plain(told["warning"]))
+            if password == getpass.getpass("Repeat password > "):
+                return full, user, password
+            print("The two passwords don't match.")
+
+
+# ---- which system starts --------------------------------------------------------------------------------------------
+
+def choose_start(question):
+    """The graphical installer's question in plain text. The first choice, the other system, is preselected."""
+    if question is None:
+        return "other"
+    print("\n" + plain(question["title"]))
+    for line in question["intro"] + question["notes"]:
+        print(plain(line))
+    for n, c in enumerate(question["choices"], 1):
+        print(f"  {n}  {plain(c['label'])}")
+    while True:
+        answer = input("Choose (Enter for 1) > ").strip()
+        if answer in ("", "1", "2"):
+            break
+        print("Type 1 or 2.")
+    start = question["choices"][int(answer or 1) - 1]["value"]
+    if start == "macos" and question["macos_note"]:
+        print(plain(question["macos_note"]))
+    return start
+
+
+def installed():
+    """Drives that hold a finished Anathema installation."""
+    return [d for d in boot("drives")["drives"] if d["installed"] and d["refusal"] != "BootMedium"]
+
+
+def change_start():
+    """Change which system starts first, on an installation that is there already."""
+    found = installed()
+    require(found, "No drive here has Anathema on it. Plug in the drive that does, then choose 10 again.")
+    for n, d in enumerate(found, 1):
+        print(f"  {n}  {d['id']}   {d['friendly']}   serial ending {d['serial'][-6:]}")
+    pick = input("Which one (number, Enter goes back) > ").strip()
+    require(pick.isdigit() and 1 <= int(pick) <= len(found), "Nothing was changed. Choose 10 to start again.")
+    disk = found[int(pick) - 1]["id"]
+    told = boot("change", "--disk", disk)
+    plan, question = told["plan"], told["question"]
+    print()
+    for line in plan["found"]:
+        print(plain(line))
+    if plan["list"]:
+        print(plain("The boot list now: " + "   ".join(plan["list"])))
+    actions = []
+    if question:
+        print("\n" + plain(question["title"]))
+        for line in question["notes"]:
+            print(plain(line))
+        actions += [(plain(c["label"]), c["value"]) for c in question["choices"]]
+        print("Only Anathema's own start-up file and the boot settings are changed.")
+    if plan["can_go_back"]:
+        actions.append(("Let this drive start by itself again (for a PC whose boot menu doesn't list macOS. "
+                        "Your PC may then start macOS first.)", "drive"))
+    actions.append(("Start macOS once, now (the PC restarts. Take out the USB drive when the screen goes dark.)", "once"))
+    for n, (label, _) in enumerate(actions, 1):
+        print(f"  {n}  {label}")
+    pick = input("Choose (number, Enter changes nothing) > ").strip()
+    require(pick.isdigit() and 1 <= int(pick) <= len(actions), "Nothing was changed. Choose 10 to start again.")
+    what = actions[int(pick) - 1][1]
+    if what == "once":
+        boot("once", "--disk", disk)
+        run("sync")
+        run("systemctl", "reboot", "--force")
+        return
+    print(plain(boot("change", "--disk", disk, "--start", what)["said"]))
 
 
 def install(usb=False, tail=False, beside=False):
@@ -638,17 +771,20 @@ def install(usb=False, tail=False, beside=False):
     elif usb:
         print("USB target: its whole contents are lost. Do not unplug it or the installer USB until it finishes.")
     wait_online()
+    Path("/run/anathema").mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         terms = engine("fetch", "--cache", tmp, preview=True)
     run("less", "-E", "-", input=terms, text=True, env=dict(os.environ, LESSSECURE="1"))
     require(input("Type AGREE to accept Apple's displayed license > ") == "AGREE", "License declined")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        password = getpass.getpass("New password for the anathema account > ")
-        require(len(password) >= 4 and password.isprintable(), "Use at least four printable characters")
-        require(password == getpass.getpass("Repeat password > "), "Passwords did not match")
+    layout = choose_keyboard()
+    full_name, user, password = ask_account(layout)
     root = choose_root({"size": sysfs(target["name"], "size") * 512} if tail
                        else {"size": region["sectors"] * SECTOR} if beside else disk)
+    # before anything is written: what else is in this PC, and which of the two should start
+    told = boot("find", "--disk", disk["name"], *(["--beside"] if beside else []))
+    start = choose_start(told["question"])
+    if told["question"]:
+        print(plain(told["question"]["after"][start]))
     if beside:
         phrase = f"INSTALL BESIDE {disk['name']} {disk['serial'][-6:]}"
         print(f"Install into {region['sectors'] * SECTOR // GIB} GiB of {disk['model']}. macOS gets {root // GIB} GiB. "
@@ -668,11 +804,11 @@ def install(usb=False, tail=False, beside=False):
         efi, apfs, scratch = prepare(disk, seq, root, usb)
         nums = (1, 2, 3)
     WORK.mkdir(mode=0o700, exist_ok=True)
-    run("cryptsetup", "open", "--type", "plain", "--cipher", "aes-xts-plain64",
-        "--key-size", "512", "--key-file", "-", scratch, "ana-build", input=os.urandom(64))
+    run("cryptsetup", "open", "--type", "plain", "--allow-discards", "--cipher", "aes-xts-plain64",
+        "--key-size", "512", "--key-file", "-", scratch, "anathema-build", input=os.urandom(64))
     try:
         run("mkfs.ext4", "-q", "-m", "0", "-E", "nodiscard", MAPPER)
-        run("mount", "-o", "nodev,nosuid", MAPPER, WORK)
+        run("mount", "-o", "nodev,nosuid,discard", MAPPER, WORK)
         try:
             os.environ["TMPDIR"] = str(WORK)
             watch_scratch()
@@ -685,25 +821,41 @@ def install(usb=False, tail=False, beside=False):
             confirm_drive(disk, seq)
             engine("build", "--cache", cache, "--out", out, "--assets", ASSETS, "--installed",
                    "--target", apfs, "--clang", CLANG, "--size", str(root), "--aot", "all",
-                   "--jobs", str(max(2, os.cpu_count() or 2)), "--password-stdin", password=password)
-            populate(efi, out, disk, seq)
+                   "--jobs", str(max(2, os.cpu_count() or 2)), "--user", user, "--full-name", full_name,
+                   "--keyboard", layout, "--password-stdin", password=password)
+            confirm_drive(disk, seq)
+            note("writing the boot partition and finishing the drive. Do not interrupt.")
+            os.environ.pop("TMPDIR", None)
+            # the graphical installer's last steps: boot files (with the start menu where another system is in this PC),
+            # the final partition table, the loader's name and the boot entries. It closes the build area itself.
+            done = boot("place", "--disk", disk["name"], "--generation", seq, "--esp", str(nums[0]),
+                        "--macos", str(nums[1]), "--build", str(nums[2]), "--out", str(out), "--start", start,
+                        *(["--beside"] if beside else []))
         finally:
             os.environ.pop("TMPDIR", None)
-            run("umount", WORK)
+            if WORK.is_mount():
+                run("umount", WORK)
     finally:
-        run("cryptsetup", "close", "ana-build")
-    confirm_drive(disk, seq)
-    first, second, last = map(str, nums)
-    run("sgdisk", "-d", last, "-t", second + ":af0a", "-t", first + ":ef00", "/dev/" + disk["name"])
+        if Path(MAPPER).exists():
+            run("cryptsetup", "close", "anathema-build")
     run("sync")
-    if not (usb or tail):
-        boot_entry("/dev/" + disk["name"], nums[0])
-    note(f"done. peak RAM in use {PEAK['used_mib']} MiB, peak scratch {PEAK['scratch_gib']:.1f} GiB of {SCRATCH // GIB}. Shut down, remove the USB and select the new UEFI disk.")
+    note(f"done. peak RAM in use {PEAK['used_mib']} MiB, peak scratch {PEAK['scratch_gib']:.1f} GiB of {SCRATCH // GIB}.")
+    print("\nShut down and take out the installer's USB drive.")
+    for line in done["said"]:
+        print(plain(line))
+    if not done["said"]:
+        print("If macOS doesn't start: press the boot-menu key as the PC starts (F12 on most PCs; F8, F9, F11 or Esc on "
+              "others) and choose this drive.")
 
 
 def main():
     check_assets()
     watch_memory()
+    # anathema-boot never offers or searches the drive the installer started from
+    BOOT_DISK.parent.mkdir(mode=0o700, exist_ok=True)
+    live = live_disk_or_none()
+    if live:
+        BOOT_DISK.write_text(live + "\n")
     print("\nAnathema 27.3 | Online installer\n")
     print("A dedicated empty SSD is required. Nothing is written until you confirm erasure.")
     while True:
@@ -713,6 +865,7 @@ def main():
             print("7  Install on this USB's last partition (experimental)")
             print("8  Install beside other systems, in free space (keeps everything else)")
             print("9  Start over on a drive with an unfinished installation    0  Power off")
+            print("10 Change which system starts first (for a PC that has Anathema already)")
             choice = input("Choose > ").strip()
             if choice == "1":
                 engine("check")
@@ -734,6 +887,8 @@ def main():
                 install(beside=True)
             elif choice == "9":
                 start_over()
+            elif choice == "10":
+                change_start()
             elif choice == "5":
                 wait_online()
                 with tempfile.TemporaryDirectory(dir="/run") as tmp:
@@ -746,6 +901,8 @@ def main():
                 return
         except (OSError, ValueError, RuntimeError, sp.CalledProcessError, getpass.GetPassWarning, KeyboardInterrupt) as err:
             print("\nStopped.", err)
+            print("Choose a number below to try again. If it stops again, take a photo of this screen and ask in the "
+                  "Anathema Discord: discord.gg/ZSQxYC8RT7")
 
 
 if __name__ == "__main__":

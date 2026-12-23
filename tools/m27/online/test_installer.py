@@ -112,14 +112,6 @@ class GuardTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 i.choose_root(big)
 
-    def test_only_the_used_prefix_is_written(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(i, "output", return_value="8"), patch.object(i, "run"):
-            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
-            src.write_bytes(b"datafree")
-            dst.write_bytes(b"XXXXXXXX")
-            i.copy_verified(src, dst, 8, 4)
-            self.assertEqual(dst.read_bytes(), b"dataXXXX")
-
     def test_prepare_hands_back_the_three_partitions(self):
         disk = dict(EMPTY, size=256 * i.GIB)
         lengths = iter([i.ESP, i.ROOT_DEFAULT, 100 * i.GIB])
@@ -132,32 +124,6 @@ class GuardTests(unittest.TestCase):
     def test_partition_names(self):
         self.assertEqual(i.partition("/dev/nvme0n1", 3), "/dev/nvme0n1p3")
         self.assertEqual(i.partition("/dev/sda", 1), "/dev/sda1")
-
-    def test_efi_must_point_to_root(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(i, "copy_verified") as write:
-            out = Path(tmp)
-            (out / "esp/anathema").mkdir(parents=True)
-            (out / "volume-uuid").write_text("fedcba98-1234-1234-1234-123456789abc")
-            (out / "esp/anathema/xargs.txt").write_text("boot-uuid=0000")
-            with self.assertRaisesRegex(RuntimeError, "UUID"):
-                i.populate("efi", out, EMPTY, "13")
-            write.assert_not_called()
-
-    def test_wrong_size_and_readback(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(i, "output", return_value="4"):
-            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
-            src.write_bytes(b"test")
-            dst.write_bytes(b"disk")
-            with self.assertRaisesRegex(RuntimeError, "image size"):
-                i.copy_verified(src, dst, 3)
-            self.assertEqual(dst.read_bytes(), b"disk")
-            with patch.object(i, "run"):
-                i.copy_verified(src, dst, 4)
-            self.assertEqual(dst.read_bytes(), b"test")
-            with patch.object(i, "run", side_effect=lambda *args: dst.write_bytes(b"oops")):
-                with self.assertRaisesRegex(RuntimeError, "Read-back"):
-                    i.copy_verified(src, dst, 4)
-
 
 STICK = {"name": "sdb", "serial": "stick-654321", "type": "disk", "tran": "usb", "ro": False,
          "log-sec": 512, "model": "Stick", "size": 1 << 40,
@@ -220,6 +186,7 @@ class TailTests(unittest.TestCase):
         self.assertNotIn("-o", sgdisk)
         self.assertIn("3:3180544:+200M", sgdisk)
         self.assertIn(f"4:0:+{root // i.GIB}G", sgdisk)
+        self.assertIn("3:Anathema EFI", sgdisk)
         self.assertEqual(sgdisk[1:3], ("-d", "3"))
 
 
@@ -379,42 +346,6 @@ class BesideTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "disk changed"):
             self.run_prepare(region, [taken, taken])
 
-    def test_boot_entry_leaves_the_boot_order_alone(self):
-        calls = []
-
-        def fake(cmd, **k):
-            calls.append(cmd)
-            # an older installation's entry is listed first, before and after
-            new = "Boot0007* Anathema\tHD(5,GPT)" if "--create-only" in cmd else ""
-            return type("R", (), {"returncode": 0, "stdout": "BootCurrent: 0001\nBoot0002* Anathema\tHD(1,GPT)\n" + new})()
-        with patch.object(i.sp, "run", side_effect=fake):
-            i.boot_entry("/dev/nvme0n1", 5)
-        self.assertIn("--create-only", calls[1])
-        self.assertEqual(calls[2], ["efibootmgr", "--bootnext", "0007"])
-        self.assertFalse(any("--bootorder" in c or "-o" in c for c in calls))
-
-    def test_a_number_the_boot_order_still_lists_is_not_taken(self):
-        calls = []
-
-        def fake(cmd, **k):
-            calls.append(cmd)
-            out = "BootNext: 0002\nBootCurrent: 0008\nBootOrder: 0000,0001\nBoot0001* Windows Boot Manager\tHD(1,GPT)"
-            return type("R", (), {"returncode": 0, "stdout": out})()
-        with patch.object(i.sp, "run", side_effect=fake), patch("builtins.print"):
-            i.boot_entry("/dev/nvme0n1", 1)
-        self.assertEqual(calls[1][calls[1].index("--bootnum") + 1], "0003")
-
-    def test_no_boot_entry_is_guessed(self):
-        calls = []
-
-        def fake(cmd, **k):
-            calls.append(cmd)
-            return type("R", (), {"returncode": 0, "stdout": "Boot0002* Anathema\tHD(1,GPT)"})()
-        with patch.object(i.sp, "run", side_effect=fake), patch("builtins.print"):
-            i.boot_entry("/dev/nvme0n1", 1)
-        self.assertFalse(any("--bootnext" in c for c in calls))
-
-
 def left_behind(names=i.OUR_NAMES, types=(i.LINUX, i.LINUX, i.LUKS), fs=(None, None, None), **over):
     """What `prepare` leaves when the installation stops: the drive as lsblk shows it, and its table."""
     kids = [{"name": f"nvme0n1p{n}", "fstype": f, "mountpoints": [None]} for n, f in enumerate(fs, 1)]
@@ -455,6 +386,7 @@ class StartOverTests(unittest.TestCase):
         before = d if before is None else before
         shown = iter([[before], [before if after is None else after]])
         with patch.object(i, "live_disk", return_value="sda"), patch.object(i, "disks", side_effect=lambda: next(shown)), \
+             patch.object(i, "verdicts", return_value={"nvme0n1": said(), "sda": said("sda")}), \
              patch.object(i, "gpt", return_value=t), patch.object(i, "holders", return_value=[]), patch("builtins.print"), \
              patch.object(i, "generation", side_effect=list(gens)), patch("builtins.input", side_effect=answers), \
              patch.object(i, "run") as command:
@@ -482,6 +414,206 @@ class StartOverTests(unittest.TestCase):
         self.assertIn("replaced", self.start(["nvme0n1", phrase], gens=("13", "14")))
         self.assertIn("No drive holds", self.start([], before=dict(d, name="sda", tran="sata")))
         self.assertIn("No drive holds", self.start([], before=EMPTY))
+
+
+def said(name="nvme0n1", **over):
+    """What anathema-boot says about one drive."""
+    return {"id": name, "friendly": "Disk", "serial": "test-123456", "refusal": None, "why": None, "beside_refusal": None,
+            "beside_why": None, "unrecognised": False, "blank_partitions": [], "installed": False, **over}
+
+
+QUESTION = {"title": "Which system should start when you turn on this PC?", "intro": [], "notes": [],
+            "choices": [{"value": "other", "label": "Windows on Disk."}, {"value": "macos", "label": "macOS."}],
+            "macos_note": "If your PC starts Windows anyway, ...", "after": {"other": "a", "macos": "b"}}
+
+
+def answers(*values):
+    return patch("builtins.input", side_effect=list(values))
+
+
+class SameRulesTests(unittest.TestCase):
+    def test_a_raid_member_and_an_unreadable_drive_are_refused(self):
+        raid = said(refusal="Group", why="This drive works together with another drive as one (RAID or similar).",
+                    beside_refusal="Group", beside_why="This drive works together with another drive as one (RAID or similar).")
+        self.assertIn("RAID", i.refused(raid))
+        self.assertIn("RAID", i.refused(raid, True))
+        self.assertIn("can't be read", i.refused(said(unrecognised=True)))
+        self.assertIn("can't be read", i.refused(None))
+        self.assertIsNone(i.refused(said()))
+        # too small for the graphical layout is judged by this installer's own sizes
+        self.assertIsNone(i.refused(said(refusal="TooSmall", why="Use a drive of 107 GB or larger.")))
+
+    def test_a_refused_drive_is_not_offered(self):
+        raid = said(refusal="Group", why="RAID member", beside_refusal="Group", beside_why="RAID member")
+        with patch.object(i, "disks", return_value=[dict(EMPTY, model="Disk")]), \
+             patch.object(i, "verdicts", return_value={"nvme0n1": raid}), patch("builtins.print") as shown:
+            with self.assertRaisesRegex(RuntimeError, "No empty"):
+                i.select_disk()
+            self.assertIn("not offered: RAID member", shown.call_args_list[0].args[0])
+            with patch.object(i, "live_disk_or_none", return_value=None), patch.object(i, "gpt") as table:
+                with self.assertRaisesRegex(RuntimeError, "No internal GPT"):
+                    i.select_beside()
+                table.assert_not_called()
+
+    def test_the_helper_answers_in_json_and_its_errors_stop(self):
+        def ran(out, code=0):
+            return patch.object(i.sp, "run", return_value=type("R", (), {"returncode": code, "stdout": out, "stderr": ""})())
+        with ran('{"ok": true, "said": "x"}'):
+            self.assertEqual(i.boot("drives")["said"], "x")
+        with ran('{"ok": false, "error": "the drive is no longer there"}', 1):
+            with self.assertRaisesRegex(RuntimeError, "no longer there"):
+                i.boot("find", "--disk", "sda")
+        with ran("", 101):
+            with self.assertRaisesRegex(RuntimeError, "Restart from the USB"):
+                i.boot("drives")
+        with ran('{"ok": true}') as run:
+            i.boot("account", asked={"password": "secret"})
+            self.assertNotIn("secret", " ".join(map(str, run.call_args.args[0])), "never on the command line")
+
+
+class QuestionTests(unittest.TestCase):
+    def test_the_other_system_is_preselected(self):
+        with patch("builtins.print"):
+            for typed, want in [("", "other"), ("1", "other"), ("2", "macos")]:
+                with answers(typed):
+                    self.assertEqual(i.choose_start(QUESTION), want, typed)
+            with answers("3", "x", "2"):
+                self.assertEqual(i.choose_start(QUESTION), "macos")
+        with answers():
+            self.assertEqual(i.choose_start(None), "other")
+
+    def test_console_text_has_no_curly_quotes(self):
+        self.assertEqual(i.plain("your PC\u2019s \u201cAnathema\u201d"), "your PC's \"Anathema\"")
+
+
+LAYOUTS = {"keyboards": [{"id": "us", "name": "English (US)"}, {"id": "gb", "name": "English (UK)"},
+                         {"id": "de", "name": "German"}]}
+
+
+class AccountTests(unittest.TestCase):
+    def test_keyboard_by_code_or_name(self):
+        calls = []
+
+        def fake(*a, **k):
+            calls.append(a)
+            return LAYOUTS
+        with patch.object(i, "boot", side_effect=fake), patch.object(i, "on_screen", return_value=True), patch("builtins.print"):
+            for typed, want in [(("",), "us"), (("german",), "de"), (("english", "zz", "?", "gb"), "gb")]:
+                calls.clear()
+                with answers(*typed):
+                    self.assertEqual(i.choose_keyboard(), want)
+                self.assertEqual(calls[-1], ("keymap", "--layout", want))
+        with patch.object(i, "boot", side_effect=fake), patch.object(i, "on_screen", return_value=False), \
+             patch("builtins.print"), answers("de"):
+            calls.clear()
+            self.assertEqual(i.choose_keyboard(), "de")
+            self.assertEqual([c[0] for c in calls], ["keyboards"], "a serial line keeps its own layout")
+
+    def test_name_account_and_password_are_asked_again_until_they_will_do(self):
+        def fake(cmd, asked):
+            self.assertEqual(cmd, "account")
+            if "full_name" in asked:
+                return {"name": None if asked["full_name"] else "Enter your name.", "suggested": "ada"}
+            if "user" in asked:
+                return {"user": "macOS keeps that name for itself." if asked["user"] == "root" else None}
+            self.assertEqual(asked["layout"], "de")
+            return {"password": "Use at least 4 characters." if len(asked["password"]) < 4 else None, "warning": None}
+        passwords = ["abc", "good", "goof", "good", "good"]
+        with patch.object(i, "boot", side_effect=fake), patch("builtins.print"), answers("", "Ada Lovelace", "root", ""), \
+             patch.object(i.getpass, "getpass", side_effect=passwords):
+            self.assertEqual(i.ask_account("de"), ("Ada Lovelace", "ada", "good"))
+
+
+PLAN = {"found": ["Anathema on Disk.", "Also found: Windows on Disk."], "list": ["1. Anathema"], "can_go_back": True}
+
+
+class ChangeTests(unittest.TestCase):
+    def change(self, typed, question=QUESTION, plan=PLAN):
+        calls = []
+
+        def fake(*a, **k):
+            calls.append(a)
+            if a == ("drives",):
+                return {"drives": [said(installed=True), said("sda")]}
+            if a[0] == "change" and "--start" not in a:
+                return {"plan": plan, "question": question}
+            return {"said": "done"}
+        with patch.object(i, "boot", side_effect=fake), patch.object(i, "run") as run, patch("builtins.print"), answers(*typed):
+            i.change_start()
+        return calls[2:], [c.args for c in run.call_args_list]
+
+    def test_each_choice_is_its_own_command(self):
+        for typed, want in [("1", "other"), ("2", "macos"), ("3", "drive")]:
+            self.assertEqual(self.change(["1", typed])[0], [("change", "--disk", "nvme0n1", "--start", want)])
+        calls, ran = self.change(["1", "4"])
+        self.assertEqual(calls, [("once", "--disk", "nvme0n1")])
+        self.assertIn(("systemctl", "reboot", "--force"), ran)
+
+    def test_enter_changes_nothing(self):
+        for typed in (["1", ""], [""]):
+            with self.assertRaisesRegex(RuntimeError, "Nothing was changed"):
+                self.change(typed)
+
+    def test_without_another_system_only_the_way_back_and_one_start(self):
+        calls, _ = self.change(["1", "1"], question=None)
+        self.assertEqual(calls, [("change", "--disk", "nvme0n1", "--start", "drive")])
+
+    def test_no_installation(self):
+        with patch.object(i, "boot", return_value={"drives": [said()]}):
+            with self.assertRaisesRegex(RuntimeError, "No drive here"):
+                i.change_start()
+
+
+class InstallTests(unittest.TestCase):
+    """The whole of menu 4 and 8 with the machine replaced: what reaches the engine and anathema-boot, and in what order."""
+
+    def install(self, beside, finish_fails=False):
+        calls, engine = [], []
+        disk = dict(EMPTY, size=256 * i.GIB, model="Disk")
+        region = {"start": 4096, "sectors": 300 * GIB_S, "partition": None}
+
+        def fake_boot(*a, **k):
+            calls.append(a)
+            if a[0] == "find":
+                return {"question": QUESTION}
+            if finish_fails:
+                raise RuntimeError("the PC did not take it")
+            return {"said": ["The boot order is set."]}
+
+        def fake_engine(*a, **k):
+            engine.append(a)
+            return "terms"
+        def returning(value):
+            return lambda *a, **k: value
+        nothing = returning(None)
+        replaced = dict(
+            check_assets=nothing, select_disk=returning(disk), select_beside=returning((disk, None, region)),
+            generation=returning("13"), wait_online=nothing, engine=fake_engine, run=nothing, choose_keyboard=returning("de"),
+            ask_account=returning(("Ada Lovelace", "ada", "good")), choose_root=returning(i.ROOT_MIN), watch_scratch=nothing,
+            boot=fake_boot, note=nothing, prepare=returning(["p1", "p2", "p3"]),
+            prepare_beside=returning((["p5", "p6", "p7"], (5, 6, 7))))
+        typed = ("AGREE", "2", f"{'INSTALL BESIDE' if beside else 'ERASE'} nvme0n1 {EMPTY['serial'][-6:]}")
+        with patch.multiple(i, **replaced), patch.multiple(i.Path, is_file=returning(True), exists=returning(False),
+                                                           mkdir=nothing, is_mount=returning(False)), \
+             patch.object(i.tempfile, "TemporaryDirectory"), patch("builtins.print"), answers(*typed):
+            i.install(beside=beside)
+        return calls, engine
+
+    def test_the_engine_and_the_finishing_step_get_what_was_chosen(self):
+        for beside, numbers in [(False, ("1", "2", "3")), (True, ("5", "6", "7"))]:
+            calls, engine = self.install(beside)
+            flag = ("--beside",) if beside else ()
+            self.assertEqual(calls[0], ("find", "--disk", "nvme0n1", *flag))
+            self.assertEqual(calls[1][:11], ("place", "--disk", "nvme0n1", "--generation", "13", "--esp", numbers[0],
+                                             "--macos", numbers[1], "--build", numbers[2]))
+            self.assertEqual(calls[1][13:], ("--start", "macos", *flag))
+            build = next(c for c in engine if c[0] == "build")
+            for option, value in [("--user", "ada"), ("--full-name", "Ada Lovelace"), ("--keyboard", "de")]:
+                self.assertEqual(build[build.index(option) + 1], value)
+
+    def test_a_failed_finish_is_an_error(self):
+        with self.assertRaisesRegex(RuntimeError, "did not take"):
+            self.install(False, finish_fails=True)
 
 
 if __name__ == "__main__":
