@@ -1,0 +1,12 @@
+[package]
+name = "fwsim-install"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Firmware simulator: what each installer design writes, with the installer's own efi.rs"
+
+[workspace]
+
+[dependencies]
+anathema-installer = { path = "../../gui/installer" }
