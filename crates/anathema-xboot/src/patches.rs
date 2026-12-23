@@ -624,6 +624,142 @@ pub fn patch_pci_10bit_tags(kext_blob: &mut [u8]) -> usize {
     hits.len()
 }
 
+/// The two xHCI reset routines of AppleUSBXHCI each contain a debug log block that is skipped unless the driver's debug mask
+/// has bit 14 set (`bt reg, 0xe; jae +0xf8`); on a normal boot it never runs. Returns the blob offsets of the two blocks,
+/// counted from the end of the 29-byte signature that finds them (so that later patches can still find both), each
+/// `XHCI_LOG_BLOCK_LEN` bytes long: the xHCI patches below reuse those bytes for their small routines.
+fn xhci_log_blocks(kext_blob: &[u8]) -> Option<[usize; 2]> {
+    const RESET_SIG: [u8; 29] = [
+        0x41, 0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00, 0x8b, 0x83, 0x34, 0x05, 0x00, 0x00, 0x0f, 0xba, 0xe0, 0x0e, 0x0f, 0x83, 0xf8, 0x00,
+        0x00, 0x00, 0x0f, 0xba, 0xe0, 0x1e, 0x73, 0x6e,
+    ];
+    let hits: Vec<usize> = kext_blob.windows(RESET_SIG.len()).enumerate().filter(|(_, w)| *w == RESET_SIG).map(|(i, _)| i + RESET_SIG.len()).collect();
+    if hits.len() != 2 || hits.iter().any(|h| h + XHCI_LOG_BLOCK_LEN > kext_blob.len()) {
+        return None;
+    }
+    Some([hits[0], hits[1]])
+}
+
+/// Length of the debug log blocks `xhci_log_blocks` finds.
+const XHCI_LOG_BLOCK_LEN: usize = 0xf8 - 6;
+
+/// Bytes at the end of the second log block that `patch_xhci_write64_split` uses for its routine.
+const XHCI_W64_ROUTINE_LEN: usize = 79;
+
+/// The Intel 51ed xHCI (Raptor Lake) freezes the whole machine on the first 64-bit register write macOS's driver does (the
+/// event ring's dequeue pointer); Linux never does one: it writes 64-bit registers as two 32-bit halves, low first. This
+/// replaces every call of the driver's 64-bit write method (vtable slot 0xcf8) by a call to a small routine that makes two
+/// calls of its 32-bit write method (slot 0xcf0). The routine lives at the end of the second reset routine's dead debug
+/// log block. Returns how many call sites were patched (0 when the build is not the expected one).
+pub fn patch_xhci_write64_split(kext_blob: &mut [u8]) -> usize {
+    // (offset from the collection's base address, bytes of the call)
+    const SITES: [(u64, &[u8]); 14] = [
+        (0x350967, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x3512a0, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353e20, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353e41, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353ea1, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353ed6, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x3540d4, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35a82f, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35ab62, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35ace2, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35f881, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x38cecd, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x390e6d, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x39659b, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+    ];
+    // write64(this = rdi, base = rsi, offset = rdx, value = rcx): write32(this, base, offset, lo); write32(this, base, offset + 4, hi)
+    const ROUTINE: [u8; XHCI_W64_ROUTINE_LEN] = [
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, // push rbp; mov rbp,rsp; push rbx, r12, r13, r14
+        0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xd5, 0x49, 0x89, 0xce, // mov rbx,rdi; r12,rsi; r13,rdx; r14,rcx
+        0x48, 0x8b, 0x03, 0x48, 0x89, 0xdf, 0x4c, 0x89, 0xe6, 0x4c, 0x89, 0xea, 0x44, 0x89, 0xf1, // rax=[rbx]; rdi=rbx; rsi=r12; rdx=r13; ecx=r14d
+        0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00, // call [rax+0xcf0]
+        0x48, 0x8b, 0x03, 0x48, 0x89, 0xdf, 0x4c, 0x89, 0xe6, 0x49, 0x8d, 0x55, 0x04, 0x4c, 0x89, 0xf1, 0x48, 0xc1, 0xe9, 0x20, // rax=[rbx]; rdi=rbx; rsi=r12; rdx=r13+4; rcx=r14>>32
+        0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00, // call [rax+0xcf0]
+        0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0x5d, 0xc3, // pop r14, r13, r12, rbx, rbp; ret
+    ];
+    if kext_blob.len() < 64 {
+        return 0;
+    }
+    let base = u64::from_le_bytes(kext_blob[8..16].try_into().unwrap());
+    let off = |va: u64| (va.wrapping_sub(base) as usize).wrapping_add(64);
+    let Some(blocks) = xhci_log_blocks(kext_blob) else { return 0 };
+    let cave = blocks[1] + XHCI_LOG_BLOCK_LEN - ROUTINE.len();
+    let mut sites: Vec<usize> = Vec::new();
+    for (rel, bytes) in SITES.iter() {
+        let o = off(0xffffff8002000000 + rel);
+        if kext_blob.get(o..o + bytes.len()) != Some(*bytes) {
+            return 0;
+        }
+        sites.push(o);
+    }
+    kext_blob[cave..cave + ROUTINE.len()].copy_from_slice(&ROUTINE);
+    for (o, (_, bytes)) in sites.iter().zip(SITES.iter()) {
+        let rel = cave as i64 - (*o as i64 + 5);
+        kext_blob[*o] = 0xe8;
+        kext_blob[*o + 1..*o + 5].copy_from_slice(&(rel as i32).to_le_bytes());
+        for b in kext_blob[*o + 5..*o + bytes.len()].iter_mut() {
+            *b = 0x90;
+        }
+    }
+    sites.len()
+}
+
+/// Bytes at the start of the first log block that `patch_xhci_read64_split` uses for its routine.
+const XHCI_R64_ROUTINE_LEN: usize = 78;
+
+/// The 51ed's registers also answer a 64-bit read with junk. AppleUSBXHCI saves interrupter 0's ERSTBA and ERDP (and other
+/// registers) with its 64-bit register read (vtable slot 0xce8) before a power change and writes them back afterwards, so
+/// it restored junk addresses and the controller failed a memory access ("command failure", no device ever found).
+/// This replaces every call of that read by a call to a routine that does two 32-bit reads (slot 0xce0), low half first.
+/// The routine lives at the start of the first reset routine's dead debug log block. Returns how many call sites were
+/// patched (0 when the build is not the expected one).
+pub fn patch_xhci_read64_split(kext_blob: &mut [u8]) -> usize {
+    // virtual addresses of the calls: `ff 90 e8 0c 00 00` through rax, or `ff 91 ...` through rcx
+    const SITES: [u64; 17] = [
+        0xffffff8002350bda, 0xffffff800235385c, 0xffffff80023538e2, 0xffffff8002353f68, 0xffffff8002353f89, 0xffffff800235429e,
+        0xffffff80023542c0, 0xffffff8002354310, 0xffffff8002354330, 0xffffff800235440c, 0xffffff800235a803, 0xffffff800235a925,
+        0xffffff800235aa18, 0xffffff800235ab01, 0xffffff800235adc6, 0xffffff800235aeac, 0xffffff800235f7be,
+    ];
+    // read64(this = rdi, base = rsi, offset = rdx) -> rax: read32 low, read32 high
+    const ROUTINE: [u8; XHCI_R64_ROUTINE_LEN] = [
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, // push rbp; mov rbp,rsp; push rbx, r12, r13, r14
+        0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xd5, // mov rbx,rdi; mov r12,rsi; mov r13,rdx
+        0x48, 0x8b, 0x03, 0x48, 0x89, 0xdf, 0x4c, 0x89, 0xe6, 0x4c, 0x89, 0xea, // rax=[rbx]; rdi=rbx; rsi=r12; rdx=r13
+        0xff, 0x90, 0xe0, 0x0c, 0x00, 0x00, // call [rax+0xce0]
+        0x41, 0x89, 0xc6, // mov r14d,eax
+        0x48, 0x8b, 0x03, 0x48, 0x89, 0xdf, 0x4c, 0x89, 0xe6, 0x49, 0x8d, 0x55, 0x04, // rax=[rbx]; rdi=rbx; rsi=r12; rdx=r13+4
+        0xff, 0x90, 0xe0, 0x0c, 0x00, 0x00, // call [rax+0xce0]
+        0x89, 0xc0, 0x48, 0xc1, 0xe0, 0x20, 0x4c, 0x09, 0xf0, // mov eax,eax; shl rax,32; or rax,r14
+        0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0x5d, 0xc3, // pop r14, r13, r12, rbx, rbp; ret
+    ];
+    if kext_blob.len() < 64 {
+        return 0;
+    }
+    let base = u64::from_le_bytes(kext_blob[8..16].try_into().unwrap());
+    let off = |va: u64| (va.wrapping_sub(base) as usize).wrapping_add(64);
+    let Some(blocks) = xhci_log_blocks(kext_blob) else { return 0 };
+    let cave = blocks[0];
+    let cave_va = base.wrapping_add((cave as u64).wrapping_sub(64));
+    for va in SITES.iter() {
+        let o = off(*va);
+        let Some(b) = kext_blob.get(o..o + 6) else { return 0 };
+        if b != [0xff, 0x90, 0xe8, 0x0c, 0x00, 0x00] && b != [0xff, 0x91, 0xe8, 0x0c, 0x00, 0x00] {
+            return 0;
+        }
+    }
+    kext_blob[cave..cave + ROUTINE.len()].copy_from_slice(&ROUTINE);
+    for va in SITES.iter() {
+        let o = off(*va);
+        let rel = (cave_va as i64 - (*va as i64 + 5)) as i32;
+        kext_blob[o] = 0xe8;
+        kext_blob[o + 1..o + 5].copy_from_slice(&rel.to_le_bytes());
+        kext_blob[o + 5] = 0x90;
+    }
+    SITES.len()
+}
+
 /// Makes `AppleUSBXHCIPCI::start` skip its MSI interrupt and take the INTx one, when both sites match exactly once in
 /// `xkc.bin` (see xhci.rs for why). Returns 1 when patched, otherwise the larger hit count (0 or 2 and up).
 pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {

@@ -52,7 +52,7 @@ mod uefi_app {
     use core::fmt::Write;
     use anathema_xboot::patches::{
         apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
-        commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
+        commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site, patch_xhci_read64_split, patch_xhci_write64_split,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
@@ -2226,8 +2226,10 @@ mod uefi_app {
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
         // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
         let mut vectors = Vec::new();
+        let mut intel_xhci = false;
         if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
+                intel_xhci |= cfg.len() > 1 && u16::from_le_bytes([cfg[0], cfg[1]]) == 0x8086;
                 let n = xhci::msi_vectors(cfg);
                 println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
                 vectors.push(n);
@@ -2243,6 +2245,14 @@ mod uefi_app {
             } else {
                 println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
             }
+        }
+        // an Intel xHCI freezes the machine on the 64-bit register writes of AppleUSBXHCI and answers its 64-bit reads with junk: do both as
+        // two 32-bit halves
+        if intel_xhci {
+            let n = patch_xhci_write64_split(&mut kext_blob);
+            println!("xhci: {} call(s) of the driver's 64-bit register write now write two 32-bit halves", n);
+            let n = patch_xhci_read64_split(&mut kext_blob);
+            println!("xhci: {} call(s) of the driver's 64-bit register read now read two 32-bit halves", n);
         }
         let xkc = parse_xkc_header(&kext_blob);
         checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
@@ -3133,6 +3143,21 @@ mod uefi_app {
         // a hang shows which step after exit_boot_services did not finish
         unsafe {
             paint_band(16, 0x0000_00ff); // blue: boot services left, cr0.wp off
+        }
+        // Intel xHCIs the firmware left running: halt and reset them before the kernel's usb driver programs their event
+        // rings (on the 51ed that write froze the machine)
+        if xhci::intel_xhci_present() {
+            unsafe {
+                let cycles_per_us = (tsc_ratio.max(1) as u64) * 100;
+                let spin = |us: u64| {
+                    let t0 = core::arch::x86_64::_rdtsc();
+                    while core::arch::x86_64::_rdtsc().wrapping_sub(t0) < us * cycles_per_us {
+                        core::hint::spin_loop();
+                    }
+                };
+                xhci::reset_intel_xhcis(&spin);
+                paint_band(64, 0x00ff_ffff); // white: intel usb controllers halted and reset
+            }
         }
 
         for r in s3_regions.iter() {
