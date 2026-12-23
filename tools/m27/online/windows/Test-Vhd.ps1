@@ -64,9 +64,11 @@ try {
     }
     $publish = [Action]{
         $verify.Invoke()
+        Write-Host 'APFS read back. Changing only the VHDX target type.'
         Set-Partition -InputObject $part -GptType $apfs -ErrorAction Stop
         if ($before -ne [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$part.Guid,$apfs,
             $part.Offset,$part.Size,$part.Guid)) { throw 'Unexpected GPT change after readback' }
+        Write-Host 'GPT copies verified. Publishing on the VHDX FAT32 volume.'
         Publish-AnathemaBootFiles $temp @{Esp=$efi; Previous=$null; PreviousArgs=$null; BootProof=$null}
     }
     $src = [IO.File]::OpenRead($img)
@@ -81,6 +83,7 @@ try {
         } catch {
             if ($_.Exception.Message -notlike '*Target contains files*') { throw }
         }
+        Write-Host 'Late NTFS file refused under lock.'
         if ([IO.File]::ReadAllText($sentinel) -ne 'intact') { throw 'Late file lost' }
         [IO.File]::Delete($sentinel)
         try {

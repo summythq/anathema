@@ -9,13 +9,27 @@ This experimental path stages an installed macOS 27.3 (26C62) system in Linux st
 
 - Use an x86-64 UEFI PC with Secure Boot off and a firmware option to boot an EFI file. The scripts refuse installation when they cannot confirm Secure Boot is off. They leave firmware settings alone.
 - Use a dedicated 40–512 GiB partition on a fixed internal SATA or NVMe GPT disk with 512-byte logical sectors. Both the start and size must be multiples of 4 KiB. Copy the **exact byte count** from the plan, even when it includes a partial MiB. A 75,000,000,512-byte target needs 18,310,547 APFS blocks. The scripts do not create, delete, move or resize partitions.
-- On Linux, both copies of the GPT must be intact and equal, with a plain protective MBR beside them. A damaged or contradictory table is refused, even where `sfdisk` and the kernel would go on with the better copy, and so is a hybrid MBR. Repair the table with your disk tool first.
+- Disconnect any clone of the target. Both hosts refuse another attached disk with the same GPT disk ID, even if the hardware serials differ. Each destination drive must also have a nonblank, unique serial number.
+- Both copies of each destination GPT must be intact and equal, with 128 entries of 128 bytes, a protective MBR and no hybrid MBR. The installer refuses overlapping entries, mismatched tables and the GPT “required by the platform” flag on either the target or the ESP. Stop if the disk tool reports damage. The installer never repairs a table or clears a required flag.
 - For a **fresh install**, prepare an empty partition as described for your host below. To replace an existing Anathema system, go directly to [Reinstall](#reinstall). Keep the old partition and boot files intact for identification.
 - The existing FAT32 ESP needs space for the kernel, kernel collection, loader, support files and 16 MiB of headroom. Existing `/anathema` or `/EFI/Anathema` entries block a fresh install. If space is short, stop. Do not delete another system’s boot files.
 - Use a trusted **Linux x86-64 core bundle** (`.tar.gz`) or the uncompressed **1,536 MiB text installer image** (`.img`) with the 26C62 engine, Cranelift and a verified runtime. Obtain the SHA-256 of that exact file from its publisher. The GUI USB image, compressed USB downloads and the old #134 build are incompatible. The staging script checks the digest before extracting or executing the tools.
 - Use Debian 13 or equivalent with Python 3.12 or newer, `less`, coreutils and CA certificates. Reading the raw text image also needs `mtools` and `squashfs-tools`. Staging uses a private directory on ext4, XFS or Btrfs. Allow roughly 100–150 GiB of free space for a typical build, plus room for larger images if needed. On Windows check free space on the physical drive holding WSL too.
 
 Run commands from the repository root. The preview fetches catalog and license data and stops **before acceptance or full download**. Only supply a size after inspecting the plan. That starts the interactive license review and prompts for a new password for the `anathema` account. The engine checks the license digest again before downloading the installer and KDK. The default compiler job budget is two.
+
+## How this differs from the graphical installer
+
+[Destinal’s partition rules](https://github.com/destinal/anathema/blob/agent/installer-say-why/tools/m27/gui/docs/partition-rules.md) cover choosing space during a separate installer boot. These commands run from the installed host OS.
+
+| Decision | Dedicated partition installer |
+| --- | --- |
+| Running system | The running host and mounted neighbors may share the disk. Its system volume cannot be the target. Linux uses a mounted ESP on that disk. Windows uses its own system ESP, which can be on a second disk. |
+| Space and choice | You supply one existing partition and type a confirmation. No automatic choice, free-space allocation, deletion, combining or resizing. Use the exact 4 KiB-aligned size, including a partial final MiB. |
+| Fresh target | One type per host. Linux requires APFS type and reads every byte for zeros instead of sampling. Windows requires fully decrypted Basic Data NTFS and checks emptiness again under lock. |
+| Existing contents | No override for unknown data, encrypted volumes or other filesystems. Replacement requires matching Anathema APFS and boot evidence. Only Linux supports a recorded interrupted write with the same build. |
+| GPT and writing | No exception for two valid tables that disagree after a power cut. The target stays locked through full readback. On a fresh Windows install the handle stays open while Windows takes over the type change. Both hosts read every image byte back. Only a fresh Windows install changes a GPT entry, and only its type. |
+| Boot choice | Select the EFI file in firmware. This path leaves boot order and the default OS alone. |
 
 ## Native Linux
 
@@ -88,7 +102,9 @@ Only after verifying the disk, drive letter, partition GUID and available EFI sp
 ./tools/m27/online/windows/Install.ps1 -DriveLetter T -Stage $stage -Install
 ```
 
-The erase phrase includes the drive letter and partition GUID. The writer checks the open volume’s single disk extent, locks the volume, verifies the image again and dismounts NTFS. After a full readback it changes only the selected GPT type to APFS and publishes the loader last. Decline any Windows offer to format the result.
+The erase phrase includes the drive letter and partition GUID. The writer verifies the volume’s single disk extent, locks it, checks the image again and reads NTFS file records through the locked handle before dismounting. Only the Windows system metadata directory and an empty Recycle Bin are allowed at the root. Use a newly formatted volume with a small, contiguous master file table. Unsupported layouts stop the write.
+
+After full readback, Windows changes the selected GPT type to APFS, checks both copies again, and publishes the loader last. It flushes the staged files and the directory moves to the ESP. Decline any Windows offer to format the result.
 
 ## Reinstall
 
@@ -100,6 +116,14 @@ The previous boot arguments must contain one `rd=uuid` and one `boot-uuid` match
 
 - **Boot files already on the destination ESP.** Both Anathema directories must be present, with a recognizable xboot, matching arguments, kernel and collection. Unknown files and partial installations stop the plan. The ESP needs room for the complete new set alongside the old one. After APFS readback, the installer moves the previous directories, including recognized logs and firmware dumps, under `/anathema-previous-<unique-id>/`. This archive contains boot files only.
 - **Boot files on a separate USB.** Leave the destination paths free. Supply the previous `anathema/xargs.txt` from that USB or a saved copy of the previous build. The installer only reads this file. Keep it accessible through verification. Save it outside the staging workspace before starting another build there.
+
+### Reinstall after a system update
+
+Keep the updater’s files in place. The installer recognizes the pending, undo and rollback records, plus `.prev`, `.new` and empty `.prev-absent` markers for known boot payloads. It verifies the active `BOOTX64.EFI` and any `.prev` or `.new` loader in `EFI/Anathema` using xboot’s own identifying strings. An unrelated file with the same suffix still stops the plan.
+
+The archive includes xboot settings, empty presence switches such as `xreport` and `xnosmt`, trial files, logs and recognized firmware dumps. A quoted UUID is accepted in previous arguments. Trial and saved argument files must also identify this M27 volume. A changed file stops the write. The new installation gets only the staged files.
+
+Use a bundle containing the rebuilt Companion helper with shared-ESP support from [#442](https://github.com/summythq/anathema/pull/442) before applying system updates. An older helper can overwrite another system’s fallback loader. This installer does not rebuild or verify the bundled helper version.
 
 ### Preview from Linux
 
@@ -198,4 +222,4 @@ Separate [Debian 13 tests](../PROGRESS.md#2026-12-20) in QEMU/KVM exercised the 
 
 The [full-size reinstall tests](../PROGRESS.md#2026-12-21) used a 75,000,000,512-byte virtual SATA partition. The first used an external arguments file to replace a synthetic single-volume system with M27 and Preboot. A copy launched xboot and shut down before loading a kernel. A second reinstall on that copy archived all 12 existing Anathema files, including xboot’s logs. The host verified every partition byte, the GPT, the ext4 neighbor and the EFI files after both runs.
 
-Physical dual boot, a real Windows system ESP and a fresh macOS 27.3 build and login through this path remain unverified.
+The update and switch tests use constructed boot directories. Clone and serial refusals use simulated disk inventories. No physical disk, real Windows system ESP, attached hardware clone, actual Companion update followed by reinstall, or Windows power-cut recovery was tested in this revision. The CI smoke boot stops in xboot before kernel load. A fresh macOS 27.3 build, kernel boot and desktop login through this path remain unverified.

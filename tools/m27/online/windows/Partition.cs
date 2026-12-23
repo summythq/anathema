@@ -190,6 +190,9 @@ namespace Anathema {
             Control(h, 0x90020); // FSCTL_DISMOUNT_VOLUME
             Control(h, 0x90083); // allow the last sectors beyond NTFS's usable clusters
             WriteVerified(h, size, src, hash);
+            // Set-Partition needs its own access after NTFS has been replaced.
+            // Keep the handle alive through the GPT checks and EFI publication.
+            Control(h, 0x9001c); // FSCTL_UNLOCK_VOLUME
             publish();
         }
 
