@@ -18,11 +18,14 @@ DESIGNS = {
     "named-last": ("named-last", [run.OWN]),
     "unlisted": ("unlisted", [run.OWN]),
     "menu": ("menu", [run.FALLBACK, "menu"]),
+    "menu-ok": ("menu", [run.FALLBACK, "menu-ok"]),  # goes back to the OpenCore that started it, with success
+    "menu-nf": ("menu", [run.FALLBACK, "menu-nf"]),  # the same with EFI_NOT_FOUND
     "menu-hidden": ("menu", [run.FALLBACK, "menu", HIDE]),
 }
 # how the firmware gets to OpenCore, RequestBootVarRouting, which drive is on the first port
 STARTED = {"fallback": None, "own-entry": ("OpenCore", "\\EFI\\OC\\OpenCore.efi")}
-ROUTING = {"routing": True, "no-routing": False}
+# "no-picker": routing off and ShowPicker off
+ROUTING = {"routing": True, "no-routing": False, "no-picker": False}
 LAYOUTS = ["two", "two-ours-first"]
 
 
@@ -35,7 +38,7 @@ def release():
     return zipfile.ZipFile(io.BytesIO(path.read_bytes()))
 
 
-def files(z, routing):
+def files(z, routing, picker):
     """The least that shows the picker and starts a file: the release's sample settings without anything for macOS."""
     c = plistlib.loads(z.read("Docs/Sample.plist"))
     for k in ("Add", "Delete", "Patch"):
@@ -47,7 +50,7 @@ def files(z, routing):
     c["NVRAM"].update(Add={}, Delete={}, LegacySchema={}, WriteFlash=False)
     c["PlatformInfo"].update(Automatic=False, UpdateDataHub=False, UpdateNVRAM=False, UpdateSMBIOS=False)
     c["Misc"].update(Entries=[], Tools=[])
-    c["Misc"]["Boot"].update(ShowPicker=True, Timeout=2, LauncherOption="Disabled", PickerMode="Builtin")
+    c["Misc"]["Boot"].update(ShowPicker=picker, Timeout=2, LauncherOption="Disabled", PickerMode="Builtin")
     c["Misc"]["Security"].update(ScanPolicy=0, SecureBootModel="Disabled", Vault="Optional", DmgLoading="Any", AllowSetDefault=True)
     c["UEFI"]["APFS"].update(EnableJumpstart=False)
     c["UEFI"]["Drivers"] = [d for d in c["UEFI"]["Drivers"] if d["Path"] == "OpenRuntime.efi"]
@@ -61,15 +64,24 @@ def files(z, routing):
 
 class Picker:
     """Reads OpenCore's picker from the serial log and presses the key of our entry at the step where the plan says p.
-    True when OpenCore has stopped for good."""
+    What has happened when nothing more will come: OpenCore stopped, waits in its picker, or starts us
+    over and over."""
 
     def __init__(self):
-        self.done, self.lists, self.pressed = 0, [], None
+        self.lists, self.pressed, self.size, self.since = [], None, 0, time.time()
+        self.stopped = None
 
     def __call__(self, log, socket):
         text = re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "\n", log.read_text(errors="replace") if log.exists() else "")
         if "Halting on critical error" in text:
-            return True
+            return "halts"
+        this = text[max(text.rfind("@@ STEP"), 0):]
+        if this.count("@@ MENU return") > 5:
+            return "loop"
+        if len(text) != self.size:
+            self.size, self.since = len(text), time.time()
+        elif "@@ MENU return" in this and time.time() - self.since > 20:
+            return "picker"
         steps = list(re.finditer(r"@@ STEP \d+ (\w)", text))
         if not steps or steps[-1][1] != "p" or self.pressed == steps[-1].start():
             return
@@ -108,14 +120,14 @@ def one(case):
 
 def text(r):
     n = f"{r.restarts}" if r.restarts else ""
-    return {"tahoe": "o", "ours": "A", "loop": "LOOP", "waits": "WAITS", "halts": "HALTS"}.get(r.ran, "?") + n + ("d" if "direct" in r.menu else "")
+    return {"tahoe": "o", "ours": "A", "loop": "LOOP", "waits": "WAITS", "halts": "HALTS", "picker": "PICKER"}.get(r.ran, "?") + n + ("d" if "direct" in r.menu else "")
 
 
 def main():
     lock = run.setup("--no-build" not in sys.argv)
     z = release()
     for name, on in ROUTING.items():
-        run.drive(f"oc-{name}", [("other", files(z, on)), ("tahoe", ["System/Library/CoreServices/boot.efi"])])
+        run.drive(f"oc-{name}", [("other", files(z, on, name != "no-picker")), ("tahoe", ["System/Library/CoreServices/boot.efi"])])
     run.drive("ours-none", [])
     for name, (_, f) in DESIGNS.items():
         run.drive(f"oc-{name}", [("ours", f)])

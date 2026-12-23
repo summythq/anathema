@@ -5,7 +5,7 @@
   ./run.py -d beta1 -q book    only these designs and quirk profiles (comma separated), also -p for PCs
   ./run.py --cold              real restarts between the starts instead of returning to the quirk layer
 """
-import argparse, collections, concurrent.futures, fcntl, itertools, os, pathlib, shutil, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
+import argparse, collections, concurrent.futures, contextlib, fcntl, itertools, os, pathlib, shutil, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = HERE / "work"
@@ -32,6 +32,9 @@ PROFILES = {
     "keep-next": ("keep-next", "never clears BootNext"),
     "ignore-next": ("ignore-next", "ignores BootNext, but clears it"),
     "next-listed-only": ("next-listed-only", "ignores BootNext for entries that aren't in BootOrder"),
+    "f12-default": ("f12-default", "Gigabyte: a system chosen in the boot menu three times becomes the default"),
+    "asus-415": ("uefi-last+own-anew+clean-dead+capitals", "AMI BIOS 415 of an ASUS laptop, as measured"),
+    "asus-415+self-first": ("uefi-last+own-anew+clean-dead+capitals+self-first", ""),
     # not a quirk but a PC: BootOrder names an entry that is gone. fwsim-install puts it there before the installation
     "stale-first": ("book", "a dead number first in BootOrder"),
     "stale-middle": ("book", "a dead number between two entries"),
@@ -61,6 +64,8 @@ DESIGNS = {
     "no-next": [FALLBACK],     # beta1 without BootNext
     "menu": [FALLBACK, "menu"],  # beta1 without BootNext, and the file is a menu that hands over to the other system
 }
+
+MENUS = ["menu", "menu-ok", "menu-nf"]  # stand-ins other than "ours", see standin.rs
 
 # ---- other systems: name -> (files, label and path of its entry)
 MS = "EFI/Microsoft/Boot/bootmgfw.efi"
@@ -103,10 +108,10 @@ def drive(name, systems):
         marker = b"FWSIM-NAME:unnamed"
         assert program.count(marker) == 1
         exe = fat.with_suffix(".efi")
-        stand_in = "menu" if "menu" in files else who
+        stand_in = next((f for f in files if f in MENUS), who)
         exe.write_bytes(program.replace(marker, b"FWSIM-NAME:" + stand_in.encode().ljust(7, b".")))
         made = set()
-        for f in [f for f in files if f != "menu"]:
+        for f in [f for f in files if f not in MENUS]:
             f, content = (f, exe.read_bytes()) if isinstance(f, str) else f
             for parent in list(reversed(pathlib.PurePosixPath(f).parents))[1:]:
                 if parent not in made:
@@ -220,11 +225,31 @@ def available_mb():
     return int(next(l for l in open("/proc/meminfo") if l.startswith("MemAvailable")).split()[1]) // 1024
 
 
-def start(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
+@contextlib.contextmanager
+def slot():
+    """One of the VMS places on this machine, shared with runs in other folders."""
+    while True:
+        for n in range(VMS):
+            with open(os.open(pathlib.Path(tempfile.gettempdir()) / f"fwsim-slot{n}", os.O_CREAT | os.O_RDWR, 0o666)) as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                while available_mb() < 600:
+                    time.sleep(5)
+                yield
+                return
+        time.sleep(0.1)
+
+
+def start(*args, **kw):
+    with slot():
+        return vm(*args, **kw)
+
+
+def vm(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
     """One VM: the quirk layer goes through the plan. Returns the lines it said. `watch` is called with the serial
     log and the monitor's socket while the VM runs."""
-    while available_mb() < 600:
-        time.sleep(5)
     log = vars_file.with_suffix(".log")
     socket = pathlib.Path(tempfile.gettempdir()) / f"fwsim-{os.getpid()}-{threading.get_ident()}.qmp"  # must be short
     log.unlink(missing_ok=True)
@@ -234,14 +259,14 @@ def start(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
            "-kernel", str(WORK / "layer.efi"), "-append", f"{quirks} {plan}{' cold' if cold else ''}"]
     for i, image in enumerate(images):
         cmd += ["-drive", f"if=none,id=d{i},format=raw,snapshot=on,file={image}", "-device", f"ide-hd,drive=d{i},bus=ide.{i}"]
-    halted = False
+    halted = None
     if watch:
         cmd += ["-qmp", f"unix:{socket},server=on,wait=off"]
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as r:
             while r.poll() is None:
                 time.sleep(0.2)
-                if watch(log, socket):  # nothing more will come
-                    halted = True
+                halted = watch(log, socket)
+                if halted:  # nothing more will come
                     r.terminate()
                     r.wait()
         socket.unlink(missing_ok=True)
@@ -249,7 +274,7 @@ def start(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
         r = subprocess.run(cmd, capture_output=True, text=True)
     said = [l[3:] for l in log.read_text(errors="replace").splitlines() if l.startswith("@@ ")]
     if halted:
-        said += ["RUN halts", "END"]
+        said += [f"RUN {halted}", "END"]
     if not said or said[-1] != "END" or any(l.startswith("ERROR") for l in said):
         raise RuntimeError(f"{vars_file.stem}: exit {r.returncode}, {(r.stderr or '')[-300:]} last lines {said[-4:]}, log {log}")
     return said
@@ -309,7 +334,7 @@ def run(case, cold):
     did = edit(v, case.design, *place("ours", case.layout))
     # 5 restarts, ours from the menu, 3 restarts; then the list, the other system from the menu, and the list again
     first = "aaraa" if "cmos" in case.profile else "aaaaa"
-    runs, lists = starts(start(v, drives(case.system, case.layout, DESIGNS[case.design]), PROFILES[case.profile][0], first + "maaalol", cold))
+    runs, lists = starts(start(v, drives(case.system, case.layout, DESIGNS[case.design]), PROFILES[case.profile][0], first + ("mmmaaalol" if case.profile == "f12-default" else "maaalol"), cold))
     v.unlink()
     v.with_suffix(".log").unlink()
     return did, runs, lists
@@ -328,7 +353,7 @@ Verdict = collections.namedtuple("Verdict", "text taken reach stuck extra direct
 def verdict(case, did, runs, lists):
     """taken: ours started though nobody chose it. reach: it started when chosen in the boot menu. stuck: nothing or
     a loop. extra: the most restarts it took until a system ran. direct: our menu had to start the other system itself"""
-    auto = [r for r in runs if r.letter in "ar"]
+    auto = [r for r in runs if r.letter in "ar"]  # with f12-default, being the default after three picks counts too
     if case.design in ONCE:  # ours is meant to start at the first restart
         auto = auto[1:]
     text = " ".join("[" + letter(r) + "]" if r.letter in "mo" else letter(r) for r in runs)

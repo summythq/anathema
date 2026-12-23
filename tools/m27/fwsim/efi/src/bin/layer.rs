@@ -148,6 +148,37 @@ impl Pc {
                 }
             }
         }
+        if self.has("clean-dead") {
+            let there = |g: Option<[u8; 16]>| self.d.partitions.iter().any(|p| Some(p.guid) == g);
+            let mut o = order();
+            o.retain(|n| entry(*n).is_some_and(|e| there(e.partition)));
+            set_order(&o);
+            for n in entries() {
+                if !entry(n).is_some_and(|e| there(e.partition)) {
+                    self.remove(n);
+                }
+            }
+        }
+        if self.has("capitals") {
+            for n in entries() {
+                let mut v = get(&boot_name(n), &GLOBAL).unwrap();
+                if let Some(p) = entry(n).and_then(|e| e.path) {
+                    let old = bytes(&p.encode_utf16().collect::<Vec<u16>>());
+                    let new = bytes(&p.to_ascii_uppercase().encode_utf16().collect::<Vec<u16>>());
+                    if let Some(at) = v.windows(old.len()).rposition(|w| w == old) {
+                        v[at..at + old.len()].copy_from_slice(&new);
+                        set(&boot_name(n), &GLOBAL, &v);
+                    }
+                }
+            }
+        }
+        if self.has("own-anew") {
+            for n in entries() {
+                if self.own(n) {
+                    self.remove(n);
+                }
+            }
+        }
         // named entries nobody has seen here before
         let seen = get("Seen", &SIM);
         let mut now = vec![0; 8]; // never empty: writing an empty variable deletes it
@@ -260,6 +291,20 @@ impl Pc {
         v
     }
 
+    /// The third time in a row that an entry is chosen in the boot menu, it goes first.
+    fn count(&mut self, t: &Target) {
+        let Some(n) = t.number else { return };
+        let old = words(&get("Chosen", &SIM).unwrap_or_default());
+        let times = if old.first() == Some(&n) { old[1] + 1 } else { 1 };
+        set("Chosen", &SIM, &bytes(&[n, times]));
+        if times == 3 {
+            let mut o = order();
+            o.retain(|x| *x != n);
+            o.insert(0, n);
+            set_order(&o);
+        }
+    }
+
     fn start(&mut self, letter: char) {
         if letter == 'r' {
             for n in entries() {
@@ -279,11 +324,14 @@ impl Pc {
         let mut choice: Vec<Target> = Vec::new();
         if letter == 'm' || letter == 'o' {
             let menu = self.menu();
-            let wanted = menu.into_iter().find(|t| matches!(self.d.name(t.partition, &t.path).as_deref(), Some("ours" | "menu")) == (letter == 'm'));
+            let wanted = menu.into_iter().find(|t| self.d.name(t.partition, &t.path).is_some_and(|n| n == "ours" || n.starts_with("menu")) == (letter == 'm'));
             let Some(t) = wanted else {
                 say!("RUN -");
                 return;
             };
+            if self.has("f12-default") {
+                self.count(&t);
+            }
             choice.push(t);
         } else {
             if let Some(n) = get("BootNext", &GLOBAL).map(|v| words(&v)[0]) {

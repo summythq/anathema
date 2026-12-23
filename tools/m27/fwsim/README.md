@@ -49,6 +49,8 @@ Reported = somebody saw it on a real PC. Assumed = no report found, or a detail 
 | ignore-next | ignores BootNext | reported: [HP Envy](https://github.com/omacom/omarchy/issues/21794). That it still clears it: assumed |
 | next-listed-only | ignores BootNext for inactive entries and those outside BootOrder | reported: [ASUS X570](https://github.com/CachyOS/CachyOS-Settings/issues/315), [B550-E](https://github.com/CachyOS/CachyOS-Settings/issues/330) |
 | keep-next | never clears BootNext | assumed, no report found |
+| f12-default | the third choice in a row in the boot menu makes that system the default | reported by a user of a Gigabyte board; "a few times" = 3 is assumed |
+| asus-415 | "UEFI OS" made anew and last at every start, but not beside our entry for the fallback file; dead numbers and entries of missing drives cleaned up; an order written by Linux kept; paths in capitals | measured by destinal on an ASUS laptop, AMI BIOS 415 |
 | cmos | forgets everything before the third start, then makes its own entries by port | assumed |
 | stale-* | not a quirk: a PC whose BootOrder names an entry that is gone | assumed for the reported PCs |
 | self-first | the other system puts itself first when it starts | [bcdboot](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdboot-command-line-options-techref-di) does at upgrades; at a normal start [one PC](https://7ji.github.io/booting/2023/04/18/stay-low-make-windows-bootloader-behave.html) |

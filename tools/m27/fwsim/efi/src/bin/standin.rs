@@ -7,7 +7,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use fwsim_efi::disk::{Drives, Target};
 use fwsim_efi::*;
-use uefi::boot;
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::prelude::*;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, ResetType};
@@ -20,7 +20,17 @@ static NAME: [u8; 32] = *b"FWSIM-NAME:unnamed.............\0";
 fn main() -> Status {
     let name: [u8; 32] = unsafe { core::ptr::read_volatile(&NAME) };
     let name = core::str::from_utf8(&name[11..]).unwrap_or("?").trim_end_matches(['.', '\0']);
-    if name == "menu" {
+    if name.starts_with("menu") {
+        // menu-ok and menu-nf leave to an OpenCore that started them, instead of trying to start it again
+        let back = match name {
+            "menu-ok" => Some(Status::SUCCESS),
+            "menu-nf" => Some(Status::NOT_FOUND),
+            _ => None,
+        };
+        if let Some(status) = back.filter(|_| get(KEY, &SIM).is_none() && from_opencore()) {
+            say!("MENU return");
+            return status;
+        }
         menu();
     } else {
         say!("RUN {name}");
@@ -32,6 +42,20 @@ fn main() -> Status {
         runtime::reset(ResetType::COLD, Status::SUCCESS, None);
     }
     Status::SUCCESS
+}
+
+/// Whether OpenCore started this program: its image is our parent.
+fn from_opencore() -> bool {
+    let image = |h| {
+        let params = OpenProtocolParams { handle: h, agent: boot::image_handle(), controller: None };
+        unsafe { boot::open_protocol::<LoadedImage>(params, OpenProtocolAttributes::GetProtocol) }.ok()
+    };
+    // the crate doesn't give out ParentHandle, the second field of the protocol
+    let parent = |i: boot::ScopedProtocol<LoadedImage>| unsafe { Handle::from_ptr(*(&*i as *const LoadedImage).cast::<*mut core::ffi::c_void>().add(1)) };
+    let Some(caller) = image(boot::image_handle()).and_then(parent).and_then(image) else { return false };
+    let Some(path) = caller.file_path() else { return false };
+    let text: alloc::string::String = path.node_iter().flat_map(|n| words(n.data())).filter_map(|u| char::from_u32(u as u32)).collect();
+    text.to_ascii_lowercase().contains("opencore.efi")
 }
 
 /// Puts the named entry of this system first: the one that was started, else the one with the same file.
