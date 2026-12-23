@@ -176,7 +176,7 @@ impl Drop for Sim {
 }
 
 fn part(number: u32, start_mib: u64, size_mib: u64, kind: &str, name: &str, fs: &str, label: &str) -> Part {
-    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), replaceable: true, blank: false, pending: false }
+    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), replaceable: true, blank: false, pending: false, windows: label == "Windows", asleep: false, given_up: false }
 }
 
 pub fn demo_disks() -> Vec<Disk> {
@@ -199,7 +199,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: None,
             generation: "11".into(),
             loader: false,
-            unrecognised: false, table_id: 0, guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false,
         },
         Disk {
             id: "sda".into(),
@@ -214,7 +214,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: None,
             generation: "12".into(),
             loader: false,
-            unrecognised: false, table_id: 0, guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false,
         },
         Disk {
             id: "sdb".into(),
@@ -229,7 +229,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: None,
             generation: "13".into(),
             loader: false,
-            unrecognised: false, table_id: 0, guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false,
         },
         Disk {
             id: "sdc".into(),
@@ -244,7 +244,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: Some(Refusal::TooSmall { need: DISK_MIN }),
             generation: "14".into(),
             loader: false,
-            unrecognised: false, table_id: 0, guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false,
         },
         Disk {
             id: "sdd".into(),
@@ -259,7 +259,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: Some(Refusal::BootMedium),
             generation: "15".into(),
             loader: false,
-            unrecognised: false, table_id: 0, guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false,
         },
     ]
 }
@@ -388,18 +388,19 @@ impl Platform for Sim {
         if self.sc.reasons {
             d[0].parts[2].fs = "BitLocker".into();
             d[0].parts[2].label = String::new();
+            d[0].parts[2].windows = false;
             d[1].parts = vec![part(1, 1, 512, "EFI system", "", "FAT32", ""), part(2, 60_000, 400_000, "Linux filesystem", "", "ext4", "ubuntu-root"), part(3, 540_000, 340_000, "Linux filesystem", "", "ext4", "home")];
             d[2].table = "MBR".into();
             d[2].parts = vec![part(1, 1, 1_500_000, "NTFS", "", "NTFS", "Old PC")];
             d[2].systems = vec!["Windows".into()];
-            let other = |id: &str, model: &str, bus: Bus, size: u64, refusal: Refusal| Disk { id: id.into(), model: model.into(), serial: format!("S-{id}"), size, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: Some(refusal), generation: format!("3-{id}"), loader: false, unrecognised: true, table_id: 0, guid: String::new() };
+            let other = |id: &str, model: &str, bus: Bus, size: u64, refusal: Refusal| Disk { id: id.into(), model: model.into(), serial: format!("S-{id}"), size, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: Some(refusal), generation: format!("3-{id}"), loader: false, unrecognised: true, table_id: 0, guid: String::new(), usable: None, twin: false };
             d.push(other("nvme1n1", "KIOXIA EXCERIA PLUS G3", Bus::Nvme, 1_000_204_886_016, Refusal::Sector(4096)));
             d.push(other("sde", "Samsung Flash Drive FIT", Bus::Usb, 128_320_801_792, Refusal::UsbNotEmpty));
             d.push(other("sdf", "Intel SSDSC2KW256G8", Bus::Sata, 256_060_514_304, Refusal::InUse));
         }
         d[2].unrecognised = self.sc.unrecognised;
         if self.sc.blank_usb {
-            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new() });
+            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false });
         }
         if self.sc.no_disks {
             d.retain(|d| d.refusal.is_some());

@@ -443,6 +443,37 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         let r = crate::offer::plan(&d, marks);
         Ok((d, r.unwrap_or(Region { start: 0, size: 0, gone: vec![] })))
     };
+    // the page of a drive: what was chosen with the drive (its empty space), then Windows instead, the whole drive, a drive
+    // whose table can't be used, one that was cut off, and the size
+    for (name, id) in [("20ta-page-empty-space", "a"), ("20tb-page-windows", "b"), ("20tc-page-whole", "c"), ("20td-page-damaged", "d"), ("20te-page-cut-off", "e"), ("20tf-page-size", "f")] {
+        shot(name, "room", &|st| {
+            online(st)?;
+            agree(st)?;
+            st.app.go(Screen::Disk);
+            st.wait("the disks", |s| s.disks_loaded)?;
+            st.app.backend.sh.set(|s| match id {
+                "d" => s.disks[0].table = GPT_ODD.into(),
+                "e" => {
+                    let p = &mut s.disks[0].parts[2];
+                    (p.fs, p.label, p.windows, p.given_up) = (String::new(), String::new(), false, true);
+                }
+                _ => {}
+            });
+            let d = pick(st, "nvme0n1")?;
+            st.app.open_sections(&d);
+            match id {
+                "b" => (st.app.marked, st.app.page_choice) = (vec![3], None),
+                "c" => st.app.page_choice = Some(Place::Whole),
+                "f" => {
+                    st.app.macos_size = Some(120_000_000_000);
+                    st.app.size_text = "120".into();
+                    st.app.dialog = Dialog::Size;
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
     shot("20t-sections", "reasons", &|st| mark(st, "sda", &[], false).map(|_| ()))?;
     shot("20u-sections-plan", "reasons", &|st| mark(st, "sda", &[3], false).map(|_| ()))?;
     shot("20v-sections-apart", "reasons", &|st| mark(st, "nvme0n1", &[3], false).map(|_| ()))?;

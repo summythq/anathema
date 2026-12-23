@@ -211,11 +211,13 @@ pub struct App {
     /// what was chosen on that drive; None: nothing yet, and then nothing can be started
     pub place: Option<Place>,
     /// the drive as it was when `place` was chosen: a list that changed under the choice is noticed by it
-    pub(crate) place_on: Option<Disk>,
+    pub place_on: Option<Disk>,
     /// the screen on which sections are marked for deletion, with the drive as it was when it was opened
     pub(crate) sections: Option<Disk>,
     /// the numbers of the marked ones; marking changes nothing on the drive
     pub marked: Vec<u32>,
+    /// chosen on that page instead of marks: empty space, or the whole drive
+    pub page_choice: Option<Place>,
     /// what was typed into the question before anything is deleted
     pub(crate) confirm_word: String,
     /// a choice was dropped because the drive changed: the next one is made by hand, even with one drive to choose from
@@ -281,6 +283,7 @@ impl App {
             place_on: None,
             sections: None,
             marked: vec![],
+            page_choice: None,
             confirm_word: String::new(),
             choice_dropped: false,
             start_over_asked: false,
@@ -389,8 +392,8 @@ impl App {
             Act::UsePlan => {
                 self.sync_sections();
                 if let Some(d) = self.sections.take() {
-                    match crate::offer::plan(&d, &self.marked) {
-                        Ok(r) => self.choose_place(&d, Some(Place::Instead(r))),
+                    match self.page_place(&d) {
+                        Ok(p) => self.choose_place(&d, Some(p)),
                         Err(_) => self.sections = Some(d),
                     }
                 }
@@ -437,7 +440,7 @@ impl App {
     /// How the rest of the drive is after something was written: untouched, but for what the person gave up.
     fn the_rest(&self) -> &'static str {
         match self.snap.install.place.region() {
-            Some(r) if !r.gone.is_empty() => "The sections you chose are deleted. Everything else on the drive is as it was.",
+            Some(r) if !r.gone.is_empty() => "The partitions you chose are deleted. Everything else on the drive is as it was.",
             _ => "Everything else on the drive is as it was.",
         }
     }
@@ -525,6 +528,7 @@ impl App {
         if !self.snap.disks.iter().any(|d| d == on) {
             self.sections = None;
             self.marked.clear();
+            self.page_choice = None;
             self.place = None;
             self.place_on = None;
             self.disk_choice = None;
@@ -534,11 +538,12 @@ impl App {
 
     pub(crate) fn open_sections(&mut self, d: &Disk) {
         // marks made before are shown again as long as they were made on this drive as it is now
-        let keep = self.chosen_place().and_then(|p| match p {
-            Place::Instead(r) => Some(r.gone),
-            _ => None,
-        });
-        self.marked = keep.unwrap_or_default();
+        (self.marked, self.page_choice) = match self.chosen_place() {
+            Some(Place::Instead(r)) => (r.gone, None),
+            // an empty partition is shown as what it is, a partition that goes
+            Some(Place::Beside(r)) if !r.gone.is_empty() => (r.gone, None),
+            other => (vec![], other),
+        };
         self.sections = Some(d.clone());
     }
 
@@ -562,8 +567,11 @@ impl App {
 
     /// The most macOS can get in the chosen place, and what it gets when the person does not say.
     pub fn macos_limits(&self) -> Option<(u64, u64)> {
-        let d = self.chosen_disk()?;
-        match self.chosen_place()? {
+        Self::limits_of(&self.chosen_disk()?, &self.chosen_place()?)
+    }
+
+    pub(crate) fn limits_of(d: &Disk, place: &Place) -> Option<(u64, u64)> {
+        match place {
             Place::Whole => Some((macos_room(d.size)?, macos_default(d.size)?)),
             Place::Beside(r) | Place::Instead(r) => Some((macos_room_beside(r.size)?, layout_beside(r.size, None)?.macos)),
         }
@@ -571,23 +579,18 @@ impl App {
 
     /// The layout the chosen drive gets with the size the user picked.
     pub fn chosen_layout(&self) -> Option<crate::model::Layout> {
-        let d = self.chosen_disk()?;
-        match self.chosen_place()? {
-            Place::Whole => {
-                let want = match self.macos_size {
-                    Some(u64::MAX) => macos_room(d.size),
-                    other => other,
-                };
-                // a size picked for another drive may not fit this one: then the recommended size
-                layout_with(d.size, want).or_else(|| layout_with(d.size, None))
-            }
-            Place::Beside(r) | Place::Instead(r) => {
-                let want = match self.macos_size {
-                    Some(u64::MAX) => macos_room_beside(r.size),
-                    other => other,
-                };
-                layout_beside(r.size, want).or_else(|| layout_beside(r.size, None))
-            }
+        self.layout_of(&self.chosen_disk()?, &self.chosen_place()?)
+    }
+
+    /// The layout of a place with the size the user picked. A size picked for another one may not fit: then it is the
+    /// recommended size.
+    pub(crate) fn layout_of(&self, d: &Disk, place: &Place) -> Option<crate::model::Layout> {
+        let (room, _) = Self::limits_of(d, place)?;
+        let want = self.macos_size.map(|m| if m == u64::MAX { room } else { m });
+        // whole GB are typed, and whole GiB are laid out: the smallest number that can be typed is still enough
+        match place {
+            Place::Whole => layout_with(d.size, want).or_else(|| layout_with(d.size, None)),
+            Place::Beside(r) | Place::Instead(r) => layout_beside(r.size, want).or_else(|| layout_beside(r.size, None)),
         }
     }
 
@@ -990,9 +993,13 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                w::modal(ctx, "erase", "Erase this drive?", 540.0, |ui| {
+                let tallest = ctx.content_rect().height() - 150.0;
+                w::modal(ctx, "erase", "Erase this drive?", 760.0, |ui| {
+                    // on a small screen the text scrolls, and the answers stay where they can be reached
+                    egui::ScrollArea::vertical().max_height(tallest).min_scrolled_height(tallest).show(ui, |ui| {
                     // kit: warnings get the 45 degree cut
                     w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
+                    crate::screens::bars(ui, &disk, &Place::Whole, self.layout_of(&disk, &Place::Whole).as_ref());
                     let lost = crate::screens::what_is_lost(&disk);
                     if lost.is_empty() {
                         w::para(ui, Type::Body, INK2, "On it now: nothing we can read. Anything that is on it all the same will be deleted for good.");
@@ -1013,6 +1020,7 @@ impl App {
                     }
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
                     w::para(ui, Type::Body, INK2, crate::model::AFTER_WHOLE);
+                    });
                     buttons(ui, &mut |ui| {
                         // the safe choice is the default and sits on the right (5.13)
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
@@ -1044,28 +1052,32 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
-                w::modal(ctx, "beside", "Install next to what is on this drive?", 540.0, |ui| {
+                let layout = self.layout_of(&disk, &Place::Beside(region.clone()));
+                let tallest = ctx.content_rect().height() - 150.0;
+                w::modal(ctx, "beside", "Install next to what is on this drive?", 760.0, |ui| {
+                    // on a small screen the text scrolls, and the answers stay where they can be reached
+                    egui::ScrollArea::vertical().max_height(tallest).min_scrolled_height(tallest).show(ui, |ui| {
                     w::notice(ui, Tone::Note, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                     if let Some(note) = crate::say::copies(&self.snap.disks, &disk) {
                         w::para(ui, Type::Body, INK, note);
                     }
+                    crate::screens::bars(ui, &disk, &Place::Beside(region.clone()), layout.as_ref());
                     if let Some(n) = region.gone.first() {
-                        let what = disk.parts.iter().find(|p| p.number == *n).map(|p| format!("{} ({})", crate::screens::part_label(p).trim_end_matches('.'), human_size(p.size))).unwrap_or_else(|| "an empty section".to_string());
-                        w::para(ui, Type::Body, INK, format!("One section is replaced: {what}. It looks empty. Every byte of it is read first, which can take a while on a large drive, and if anything is found nothing is changed. Everything else stays exactly as it is:"));
+                        let what = disk.parts.iter().find(|p| p.number == *n).map(crate::screens::part_label).unwrap_or_else(|| "an empty partition".to_string());
+                        w::para(ui, Type::Body, INK, format!("One partition is replaced: {what}. It looks empty. Every byte of it is read first, which can take a while on a large drive, and if anything is found nothing is changed. Everything else stays exactly as it is:"));
                     } else {
                         w::para(ui, Type::Body, INK, "Nothing on this drive is erased or changed. These stay exactly as they are:");
                     }
                     ui.spacing_mut().item_spacing.y = S4;
                     let kept = crate::screens::what_is_kept(&disk, &region);
                     if kept.is_empty() {
-                        bullet(ui, "Nothing: this drive has no other sections.");
+                        bullet(ui, "Nothing: this drive has no other partitions.");
                     }
                     for k in &kept {
                         bullet(ui, k);
                     }
                     ui.spacing_mut().item_spacing.y = S12;
-                    let what = if !region.gone.is_empty() { "the empty section" } else { "free space" };
+                    let what = if !region.gone.is_empty() { "the empty partition" } else { "empty space" };
                     match layout {
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
@@ -1074,6 +1086,7 @@ impl App {
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The installation goes ahead all the same.", warn.short));
                     }
+                    });
                     buttons(ui, &mut |ui| {
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
                         if self.take_focus("Cancel") {
@@ -1138,7 +1151,7 @@ impl App {
                     _ => {
                         w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                         if disk.stopped_beside() {
-                            w::para(ui, Type::Body, INK2, "macOS was started next to other things on this drive and never finished. Those sections are removed and their room is free again. Everything else on the drive stays exactly as it is.");
+                            w::para(ui, Type::Body, INK2, "macOS was started next to other things on this drive and never finished. Those partitions are removed and their room is free again. Everything else on the drive stays exactly as it is.");
                             w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         } else {
                             w::para(ui, Type::Body, INK2, "macOS was started on this drive and never finished, so nothing on it works. It will be erased and the drive left empty, ready for a new installation.");
@@ -1246,7 +1259,7 @@ impl App {
 
     fn prev_dialog_closed(&self) -> bool {
         // no control of a dialog was on the screen last frame
-        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close"))
+        !self.last_widgets.iter().any(|i| matches!(i.label.as_str(), "Read it again" | "Keep installing" | "Cancel" | "Search" | "Close" | "Done"))
     }
 
     /// True once, for the control that was asked to take the focus.

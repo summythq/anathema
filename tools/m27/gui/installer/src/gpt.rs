@@ -305,6 +305,12 @@ impl Table {
         if (0..4).any(|i| !matches!(front[446 + 16 * i + 4], 0x00 | 0xEE)) {
             return Err("a hybrid MBR".into());
         }
+        // exactly one protective entry, beginning where the table does: without it the kernel (and Windows) sees no
+        // partitions at all, whatever the GPT says
+        let protective: Vec<usize> = (0..4).map(|i| 446 + 16 * i).filter(|&e| front[e + 4] == 0xEE).collect();
+        if protective.len() != 1 || u32_at(front, protective[0] + 8) != 1 {
+            return Err("no protective MBR entry".into());
+        }
         let (pe, be) = (&front[1024..1024 + ENTRY_BYTES], &back[..ENTRY_BYTES]);
         check_header(&front[512..1024], 1, sectors)?;
         check_header(&back[ENTRY_BYTES..ENTRY_BYTES + 512], sectors - 1, sectors)?;
@@ -385,10 +391,10 @@ impl Table {
     }
 }
 
-/// Every entry in `before` that is not in `except` is in `after` byte for byte, and nothing else changed but
+/// Sector 0, the drive's id and the usable range are the same, every entry in `before` that is not in `except` is in `after` byte for byte, and nothing else changed but
 /// entries that were empty before or are listed in `except`/`added`.
 pub fn others_unchanged(before: &Table, after: &Table, except: &[u32], added: &[u32]) -> bool {
-    if before.disk_guid != after.disk_guid || before.first_usable != after.first_usable || before.last_usable != after.last_usable {
+    if before.disk_guid != after.disk_guid || before.first_usable != after.first_usable || before.last_usable != after.last_usable || before.mbr != after.mbr {
         return false;
     }
     (1..=ENTRIES as u32).all(|n| except.contains(&n) || added.contains(&n) || before.raw_entry(n) == after.raw_entry(n))

@@ -275,6 +275,14 @@ pub struct Part {
     /// a boot partition that still holds the loader's folder under its waiting name: the last second of an
     /// installation never happened (target.rs, `name_loader`)
     pub pending: bool,
+    /// a Windows is installed in it: there is a `Windows` folder at its top (`ntfs.rs`)
+    pub windows: bool,
+    /// that Windows is only sleeping (hibernated, or shut down with Fast Startup): it still counts on every partition it
+    /// had open being as it left it
+    pub asleep: bool,
+    /// an installation was making room here when it was cut off: what was in it is gone, and the table still lists it
+    /// (target.rs, `Marker`)
+    pub given_up: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -317,6 +325,10 @@ pub struct Disk {
     pub table_id: u32,
     /// the drive's own id in its table (GPT) or its signature (MBR): two drives with the same one are copies of each other
     pub guid: String,
+    /// the first byte the table leaves usable and the one after the last, as its header says; None without a usable table
+    pub usable: Option<(u64, u64)>,
+    /// another attached drive has the same serial number: nothing goes next to what is on either
+    pub twin: bool,
 }
 
 /// The other drives here that are a copy of this one, or that it is a copy of.
@@ -553,7 +565,7 @@ pub fn macos_default(disk_size: u64) -> Option<u64> {
 /// The layout with macOS at `macos` bytes (the default when None). The build area is whatever is left behind it.
 pub fn layout_with(disk_size: u64, macos: Option<u64>) -> Option<Layout> {
     let room = macos_room(disk_size)?;
-    let macos = macos.or_else(|| macos_default(disk_size))? / GIB * GIB;
+    let macos = macos.or_else(|| macos_default(disk_size))? / MIB * MIB;
     if macos < MACOS_MIN || macos > room {
         return None;
     }
@@ -568,7 +580,7 @@ pub fn layout_beside(size: u64, macos: Option<u64>) -> Option<Layout> {
     }
     let room = ((size - ESP_SIZE - SCRATCH_SIZE) / GIB * GIB).min(MACOS_MAX);
     let default = (room / 2 / GIB * GIB).clamp((64 * GIB).min(room), (256 * GIB).min(room));
-    let macos = macos.unwrap_or(default) / GIB * GIB;
+    let macos = macos.unwrap_or(default) / MIB * MIB;
     if !(MACOS_MIN..=room).contains(&macos) {
         return None;
     }
@@ -1036,10 +1048,10 @@ mod place_tests {
     use super::*;
 
     fn gpt_disk(parts: Vec<Part>, size: u64) -> Disk {
-        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new() }
+        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
     }
     fn part(number: u32, start_gib: u64, gib: u64, kind: &str, name: &str, fs: &str) -> Part {
-        Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", replaceable: true, blank: false, pending: false }
+        Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }
     }
 
     #[test]

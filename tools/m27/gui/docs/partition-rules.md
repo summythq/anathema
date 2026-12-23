@@ -1,7 +1,7 @@
 # Which places on a drive may be offered
 
 One set of rules for every Anathema installer that can go next to another system. The graphical installer has them in
-`installer/src/offer.rs`, with tests; a change there is a change here. "Section" is what the screens call a partition.
+`installer/src/offer.rs`, with tests; a change there is a change here. "Section" here means a partition; the screens say "partition" and "empty space".
 
 All of it is built in the graphical installer. Points taken over from the rules of #400 (m1guelkx) are marked (#400).
 
@@ -11,12 +11,13 @@ Nothing is offered next to what is on a drive unless all of this holds:
 
 - It is inside the PC: NVMe or SATA. Not USB, not a card reader, not a hot-plug bay marked removable.
 - It isn't the drive the running installer, or the system it runs in, was started from.
-- It can be written to, has 512-byte logical sectors, and has a serial number no other attached drive has.
+- It can be written to, has 512-byte logical sectors, and has a serial number no other attached drive has
+  (`Disk::twin`; such a drive inside the PC can still be erased as a whole).
 - Nothing on it is mounted, used as swap, or held by another device (LUKS, LVM, RAID). Judged by what a program sees
   now. An installer that runs inside Linux or Windows has the running system on such a drive: it needs an exception of
   its own for that (named in its own document), and then judges each section by "in use" instead of the whole drive.
-- It has a GPT: both copies whole and equal, 128 entries of 128 bytes, a protective MBR and no other MBR entry (no
-  hybrid MBR), every entry inside the usable range, no two overlapping. A table that fails is refused, never repaired.
+- It has a GPT: both copies whole and equal, 128 entries of 128 bytes, a protective MBR with exactly one entry, of type EE, that
+  begins at sector 1 (no hybrid MBR; without that entry no system sees the table at all), every entry inside the usable range, no two overlapping. A table that fails is refused, never repaired.
   One exception: a power cut in the middle of a change of Anathema's own (see 6).
 
 When another drive in the PC has the same drive id in its table, it is a copy of this one: the screen says so, with the end
@@ -38,7 +39,8 @@ of both serial numbers, on the drive's card and in every question about it.
 ## 3. The room
 
 The minimum comes from one place, `offer::need_beside()` (`installer/src/model.rs` has the sizes behind it). Don't write
-the number down anywhere else: it is going down. A place is cut to whole MiB on both sides before it is measured.
+the number down anywhere else: it is going down. A place is cut to whole MiB on both sides before it is measured, and
+ends where the table's own header says that the usable range does.
 
 ## 4. Offered as it is
 
@@ -67,6 +69,9 @@ applies to the place that results.
   erase the whole drive here, which costs more, or delete the section with another program that asks nothing. A damaged
   file system, or one from a system we don't know, is the usual case, and its owner knows what it was. Its type still has
   to be on the list in 2.
+- When a Windows that stays is only sleeping (Fast Startup, seen by `hiberfil.sys` in an NTFS volume, `ntfs.rs`), or could
+  be (BitLocker), the plan and the question say to restart it first: it may still have open what is deleted. It is a
+  warning, not a refusal.
 - Every marked section has to be part of the place. One that something else lies between isn't deleted along the way: the
   screen says so and the plan can't be used.
 - Marks and the plan are dropped when the drive, a byte of its table or what was found in a section is no longer the same.
@@ -83,18 +88,33 @@ applies to the place that results.
   entries stay byte for byte the same, in the same slots.
 - Old signatures are wiped before the table is written, only inside the place and the bounds of the deleted sections, and
   every range is checked against what stays before the first is written.
+- Before the first of these wipes, the first sector of every section that goes gets a marker that names its entry in the
+  table (id, first and last sector). It is taken away after the new table is written and read back.
 - A power cut at any point leaves a drive that can be dealt with, because people who are stuck reach for `dd`:
-  - before the table: the old table is there, and the same plan can be made again;
+  - before the table: the old table is there, and the same plan can be made again. The marker says which sections were being
+    deleted, so the next start calls them that instead of "not recognised";
   - in the middle of writing a copy of the table: the other copy is whole. When the slots that differ can only come from
     our change, the whole copy counts, and the next change puts the other one right;
   - after it: the three partitions of an unfinished installation, which "Start over" removes. The deleted sections stay gone.
   - One state is refused: a drive that wrote the sectors of one request out of order, so that none of our entries is in the
     half that arrived. The table's other copy is whole and nothing touches the drive.
-- Afterwards the installer reads both copies of the table back and compares: everything not in the plan is identical, or
-  the installation stops there.
+- Afterwards the installer reads both copies of the table back, from the drive and not from memory, and compares: sector 0,
+  the drive's id, the usable range and every entry not in the plan are identical, ours are what was written, and the first
+  and last MiB of every section that stays hold what they held before the first write. Otherwise it stops there. The rest
+  of those sections isn't read: that no write can reach them is checked before the first one.
 
 ## 7. Everything else gets a reason
 
 What isn't offered is still shown, with the reason and, where there is one, the way to make room (`installer/src/say.rs`):
 Windows' Disk Management with the number of MB to type, BitLocker switched off first, GParted for Linux, `mbr2gpt` for an
 old table.
+
+## 8. Testing with a real NTFS volume
+
+`ntfs.rs` has a test that reads a volume made by mkntfs, when `ANATHEMA_NTFS` names one. To make it (no root needed):
+
+    truncate -s 300M v.img && mkntfs -F -Q -L "Büro" v.img && ntfs-3g v.img m
+    for i in $(seq 1 600); do mkdir m/folder-with-a-long-name-$i; done; mkdir m/Windows
+    head -c 1M /dev/zero > m/hiberfil.sys; fusermount -u m
+
+With `HIBR` as the first four bytes of `hiberfil.sys` and `ANATHEMA_NTFS_ASLEEP=1` it is a sleeping Windows.

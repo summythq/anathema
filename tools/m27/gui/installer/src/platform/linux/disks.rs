@@ -87,13 +87,17 @@ fn telling(serial: &str) -> bool {
 }
 
 /// Two attached drives with one number: the number on the screen does not say which of them is meant, so none of those on
-/// USB is a target. (Internal drives with the same number keep being told apart by what else is known of them.)
+/// USB is a target. Internal drives with the same number are told apart by what else is known of them and can still be
+/// erased as a whole, but nothing goes next to what is on them (rule 1 in docs/partition-rules.md).
 fn refuse_same_serials(drives: &mut [Disk]) {
     let serials: Vec<String> = drives.iter().map(|d| d.serial.clone()).collect();
     for d in drives.iter_mut().filter(|d| d.bus == Bus::Usb && d.refusal.is_none()) {
         if serials.iter().filter(|s| **s == d.serial).count() > 1 {
             d.refusal = Some(Refusal::SameSerial);
         }
+    }
+    for d in drives.iter_mut() {
+        d.twin = !d.serial.is_empty() && serials.iter().filter(|s| **s == d.serial).count() > 1;
     }
 }
 
@@ -190,6 +194,10 @@ pub fn probe(f: &File, off: u64) -> (String, String) {
     }
     if at(3, b"EXFAT   ") {
         return fs("exFAT", String::new());
+    }
+    // also what a Windows Dev Drive is
+    if at(3, b"ReFS\0") {
+        return fs("ReFS", String::new());
     }
     if at(0, b"LUKS\xba\xbe") {
         return fs("encrypted (LUKS)", String::new());
@@ -409,6 +417,13 @@ fn usable_gpt(f: &File, front: &[u8], size: u64) -> Option<crate::gpt::Table> {
     crate::gpt::Table::parse_repairable(front, &back, size / 512).ok()
 }
 
+/// The bytes the table of a drive leaves usable: (first, one after the last).
+pub fn usable_range(f: &File, size: u64) -> Option<(u64, u64)> {
+    let mut front = vec![0u8; 34 * 512];
+    f.read_exact_at(&mut front, 0).ok()?;
+    usable_gpt(f, &front, size).map(|t| (t.first_usable * 512, (t.last_usable + 1) * 512))
+}
+
 /// The id a drive's table gives it: the GPT's, or the MBR's signature.
 fn table_guid(f: &File, table: &str) -> String {
     let mut b = [0u8; 1024];
@@ -463,7 +478,11 @@ pub fn sections(f: &File, size: u64) -> (String, Vec<Part>, Vec<String>) {
             // a damaged table may say anything; what is shown ends where the drive does
             let last = last.min(size / 512 - 1);
             let pname: String = char::decode_utf16(e[56..128].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0)).map(|c| c.unwrap_or('?')).collect();
-            let (fs, label) = probe(f, first * 512);
+            let (fs, mut label) = probe(f, first * 512);
+            let inside = if fs == "NTFS" { crate::ntfs::look(f, first * 512, (last - first + 1) * 512) } else { Default::default() };
+            if fs == "NTFS" {
+                label = inside.label;
+            }
             let raw_kind = guid(&e[..16]);
             let kind = gpt_kind(&raw_kind).to_string();
             let mut pending = false;
@@ -480,7 +499,8 @@ pub fn sections(f: &File, size: u64) -> (String, Vec<Part>, Vec<String>) {
             // only worth reading for a partition big enough to hold an installation, and never a reserved one
             let blank = !reserved && crate::gpt::may_replace(&raw_kind, 0) && size >= crate::offer::need_beside() && fs.is_empty() && zero_ends(f, first * 512, size) && zeros_at(f, &places_between(size).iter().map(|at| first * 512 + at).collect::<Vec<_>>());
             let replaceable = crate::gpt::may_replace(&raw_kind, 0);
-            parts.push(Part { number: i as u32 + 1, start: first * 512, size, kind, name: pname, fs, label, reserved, replaceable, blank, pending });
+            let given_up = whole.is_some() && super::target::given_up(f, e[16..32].try_into().unwrap(), first, last);
+            parts.push(Part { number: i as u32 + 1, start: first * 512, size, kind, name: pname, fs, label, reserved, replaceable, blank, pending, windows: inside.windows, asleep: inside.asleep, given_up });
         }
     } else if head[510] == 0x55 && head[511] == 0xAA && head[446..510].chunks_exact(16).any(|e| e[4] != 0) && probe(f, 0).0.is_empty() {
         table = "MBR".to_string();
@@ -495,7 +515,7 @@ pub fn sections(f: &File, size: u64) -> (String, Vec<Part>, Vec<String>) {
             if fs == "FAT32" {
                 boot_names.extend(fat32_boot_names(f, first * 512));
             }
-            parts.push(Part { number: i as u32 + 1, start: first * 512, size: count * 512, kind: mbr_kind(t).to_string(), name: String::new(), fs, label, reserved: false, replaceable: true, blank: false, pending: false });
+            parts.push(Part { number: i as u32 + 1, start: first * 512, size: count * 512, kind: mbr_kind(t).to_string(), name: String::new(), fs, label, reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false });
         }
     } else {
         // no table: perhaps one file system on the whole drive
@@ -504,7 +524,7 @@ pub fn sections(f: &File, size: u64) -> (String, Vec<Part>, Vec<String>) {
             return (String::new(), vec![], vec![]);
         }
         table = "none".to_string();
-        parts.push(Part { number: 0, start: 0, size, kind: String::new(), name: String::new(), fs, label, reserved: false, replaceable: true, blank: false, pending: false });
+        parts.push(Part { number: 0, start: 0, size, kind: String::new(), name: String::new(), fs, label, reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false });
     }
     (table, parts, boot_names)
 }
@@ -600,6 +620,7 @@ pub fn list() -> Vec<Disk> {
         let sector = rd_u64(format!("{base}/queue/logical_block_size")) as u32;
         let (table, parts, boot_names, table_id) = partitions(&name, size);
         let guid = File::open(format!("/dev/{name}")).map(|f| table_guid(&f, &table)).unwrap_or_default();
+        let usable = File::open(format!("/dev/{name}")).ok().and_then(|f| usable_range(&f, size));
         let systems = if boot_names.iter().any(|b| b == "ANATHEMA") && parts.len() == 1 && bus == Bus::Usb { vec!["Anathema installer".to_string()] } else { systems(&parts, &boot_names) };
         let refusal = if let Some(r) = refusal_first(name == boot, bus, !parts.is_empty() || !(table.is_empty() || table == "none") || !blank_everywhere(&name, size)) {
             Some(r)
@@ -619,7 +640,7 @@ pub fn list() -> Vec<Disk> {
             None
         };
         let unrecognised = unrecognised(File::open(format!("/dev/{name}")), size, &table, &parts);
-        out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised, table_id, guid });
+        out.push(Disk { id: name.clone(), model, serial, size, bus, rotational: rd(format!("{base}/queue/rotational")) == "1", table: if table == "none" { String::new() } else { table }, parts, systems, refusal, generation: rd(format!("{base}/diskseq")), loader: boot_names.iter().any(|b| b == "EFI/BOOT/BOOTX64.EFI"), unrecognised, table_id, guid, usable, twin: false });
     }
     refuse_same_serials(&mut out);
     // what can be used first, then the rest; biggest first within each
@@ -697,7 +718,7 @@ mod tests {
 
     #[test]
     fn usb_drives_with_the_same_number_are_all_refused() {
-        let disk = |id: &str, bus: Bus, serial: &str, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: serial.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new() };
+        let disk = |id: &str, bus: Bus, serial: &str, refusal: Option<Refusal>| Disk { id: id.into(), model: "T".into(), serial: serial.into(), size: 200 * GIB, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false };
         let mut d = vec![
             disk("sda", Bus::Usb, "0123456789AB", None),
             disk("sdb", Bus::Usb, "0123456789AB", None),
@@ -711,6 +732,12 @@ mod tests {
         let got: Vec<_> = d.iter().map(|d| (d.id.as_str(), d.refusal.clone())).collect();
         let same = Some(Refusal::SameSerial);
         assert_eq!(got, [("sda", same.clone()), ("sdb", same.clone()), ("sdc", None), ("sdd", Some(Refusal::BootMedium)), ("sde", same.clone()), ("nvme0n1", None), ("sdf", same)]);
+        // the one inside the PC can still be erased as a whole, but nothing goes next to what is on it
+        assert_eq!(d.iter().filter(|d| d.twin).map(|d| d.id.as_str()).collect::<Vec<_>>(), ["sda", "sdb", "sdd", "sde", "nvme0n1", "sdf"]);
+        let mut inside = d.remove(5);
+        inside.table = "GPT".into();
+        assert_eq!(crate::offer::drive(&inside), Some(crate::offer::DriveWhy::Twin));
+        assert!(crate::offer::regions(&inside).is_empty() && crate::offer::offered(&inside, &Place::Whole));
     }
 
     #[test]
@@ -760,7 +787,7 @@ mod tests {
 
     #[test]
     fn systems_are_named_the_way_people_name_them() {
-        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false };
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false };
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Microsoft reserved", "", 1), p("Microsoft basic data", "NTFS", 400)], &["EFI".into(), "EFI/MICROSOFT".into(), "EFI/BOOT".into()]), vec!["Windows"]);
         assert_eq!(systems(&[p("EFI system", "FAT32", 1), p("Linux filesystem", "ext4", 200)], &["EFI".into(), "EFI/UBUNTU".into()]), vec!["Ubuntu"]);
         assert_eq!(systems(&[p("Linux filesystem", "Btrfs", 200)], &[]), vec!["Linux"]);
@@ -829,7 +856,7 @@ mod tests {
     /// "No loader" only means "unfinished" when our two partitions are all the drive holds (destinal's test from #370).
     #[test]
     fn no_loader_is_unfinished_only_on_a_drive_that_is_all_ours() {
-        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false };
+        let p = |kind: &str, fs: &str, gib: u64| Part { number: 1, start: 0, size: gib * GIB, kind: kind.into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false };
         let named = |kind: &str, fs: &str, gib: u64, name: &str| {
             let mut x = p(kind, fs, gib);
             x.name = name.into();
@@ -914,7 +941,7 @@ mod tests {
         f.write_all_at(&[0x5A; 4096], 50 * MIB).unwrap();
         assert!(unrecognised(open(), size, "", &[]) && unrecognised(open(), size, "GPT", &[]));
         // with partitions the drive is described by them
-        let linux = Part { number: 1, start: MIB, size: 100 * MIB, kind: "Linux filesystem".into(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false };
+        let linux = Part { number: 1, start: MIB, size: 100 * MIB, kind: "Linux filesystem".into(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false };
         assert!(!unrecognised(open(), size, "GPT", &[linux]));
         std::fs::remove_file(&path).unwrap();
         assert!(unrecognised(open(), size, "", &[]), "cannot be read");
@@ -975,10 +1002,10 @@ mod tests {
         fn drive(&self) -> Disk {
             let f = File::open(&self.0).unwrap();
             let (names, (fs, _)) = (fat32_boot_names(&f, 0), probe(&f, 0));
-            let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending };
+            let part = |number: u32, name: &str, kind: &str, fs: &str, pending: bool| Part { number, start: 0, size: GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending, windows: false, asleep: false, given_up: false };
             let parts = vec![part(1, crate::gpt::NAME_ESP, "EFI system", &fs, loader_waits(&names)), part(2, crate::gpt::NAME_MACOS, "APFS", "APFS", false)];
             let loader = names.iter().any(|n| n == "EFI/BOOT/BOOTX64.EFI");
-            Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, table_id: 0, guid: String::new() }
+            Disk { id: "x".into(), model: "T".into(), serial: "S".into(), size: 200 * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), systems: systems(&parts, &names), parts, refusal: None, generation: "1".into(), loader, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
         }
         fn assert_kept(&self, damaged: bool) {
             let d = self.drive();

@@ -316,7 +316,7 @@ def beside(a):
         result["offered"] = offered
         run.pick_drive("OTHEROS000001")
         run.shot("disk-beside")
-        tick = next(w for w in d.widgets() if "free space" in w["label"])
+        tick = next(w for w in d.widgets() if "empty space" in w["label"])
         d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
         time.sleep(1)
         run.shot("disk-beside-chosen")
@@ -457,7 +457,7 @@ def stop_then_start_over(a, whole, cut=None):
         run.to_disk_screen()
         run.pick_drive("OTHEROS000001")
         if not whole:
-            tick = next(w for w in d.widgets() if "free space" in w["label"])
+            tick = next(w for w in d.widgets() if "empty space" in w["label"])
             d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
             time.sleep(1)
         run.shot("drive")
@@ -564,7 +564,7 @@ def swapped(a, whole=True):
         run.to_disk_screen()
         run.pick_drive("OTHEROS000001")
         if not whole:
-            tick = next((w for w in d.widgets() if "free space" in w["label"] and w["enabled"]), None)
+            tick = next((w for w in d.widgets() if "empty space" in w["label"] and w["enabled"]), None)
             if tick is not None:  # with one piece of free space the installer has chosen it already
                 d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
                 time.sleep(1)

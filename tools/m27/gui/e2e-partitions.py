@@ -117,7 +117,7 @@ def reasons(a):
                 time.sleep(1)
         off = lambda serial, text: any(text in label and not on for label, on in seen[serial]["ticks"])
         checks = {
-            "windows: full, nothing ticked, install shut": off("WINDOWS000001", "there’s no free space") and not seen["WINDOWS000001"]["install"],
+            "windows: full, nothing ticked, install shut": off("WINDOWS000001", "there’s no empty space") and not seen["WINDOWS000001"]["install"],
             "linux: free space in pieces": off("LINUX00000001", "in 3 pieces") and not seen["LINUX00000001"]["install"],
             "mbr: the old kind of table": off("OLDDRIVE00001", "(MBR)") and not seen["OLDDRIVE00001"]["install"],
             "empty: ready to install": seen["EMPTY00000001"]["install"] and not seen["EMPTY00000001"]["ticks"],
@@ -152,14 +152,14 @@ def delete(a, name, disk, marks):
     try:
         run.to_disk_screen()
         run.pick_drive("DELETE0000001")
-        d.click("Delete sections…")
+        d.click("Choose partitions…")
         time.sleep(1)
         for text, _ in marks:
             w = next(x for x in d.widgets() if x["kind"] == "tick" and text in x["label"])
             d.click(x=w["x"] + 12, y=w["y"] + w["h"] / 2)
             time.sleep(0.5)
         run.shot("plan")
-        d.click("Use this space")
+        d.click("Use this plan")
         time.sleep(1)
         run.shot("chosen")
         checks["nothing written before the question"] = look() == before
@@ -210,12 +210,12 @@ def delete(a, name, disk, marks):
 
 def windows(a):
     windows_like(a.out / "disk.raw", 200)
-    delete(a, "windows", a.out / "disk.raw", [("(NTFS), 2", 3)])
+    delete(a, "windows", a.out / "disk.raw", [("Windows files, 2", 3)])
 
 
 def bitlocker(a):
     windows_like(a.out / "disk.raw", 200, "bitlocker")
-    delete(a, "bitlocker", a.out / "disk.raw", [("(BitLocker)", 3)])
+    delete(a, "bitlocker", a.out / "disk.raw", [("locked with BitLocker", 3)])
 
 
 def two_linux(a):
@@ -226,7 +226,7 @@ def two_linux(a):
 def full(a):
     total = 250 * 1024
     make_drive(a.out / "disk.raw", 250 * GIB, [(ESP_T, 1, 512, "EFI", "esp:fedora"), (LINUX_T, 513, 60_000, "root", "ext4"), (LINUX_T, 60_513, 70_000, "home", "ext4"), (DATA_T, 130_513, 60_000, "data", "ntfs"), (LINUX_T, 190_513, total - 190_514, "more", "ext4")])
-    delete(a, "full", a.out / "disk.raw", [("73 GB", 3), ("(NTFS)", 4)])
+    delete(a, "full", a.out / "disk.raw", [("73 GB", 3), ("Windows files", 4)])
 
 
 def finish(a, name, result):

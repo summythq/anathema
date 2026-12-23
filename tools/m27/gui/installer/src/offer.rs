@@ -23,6 +23,8 @@ pub enum DriveWhy {
     Refused(Refusal),
     /// only NVMe and SATA drives inside the PC
     NotInternal,
+    /// another attached drive has the same serial number
+    Twin,
     /// the old kind of partition table (MBR)
     OldTable,
     /// a GPT whose two copies do not add up, or of a shape the installer does not change
@@ -59,9 +61,11 @@ pub struct Stretch {
     pub why: Option<Why>,
 }
 
-/// The first and last byte the table itself leaves usable on a drive of this size (GPT, 128 entries).
-fn usable_bytes(size: u64) -> (u64, u64) {
-    (34 * 512, size.saturating_sub(34 * 512))
+/// The first and last byte the table itself leaves usable on this drive (GPT, 128 entries): what its header says, and
+/// never more than a table on a drive of this size can.
+fn usable_bytes(d: &Disk) -> (u64, u64) {
+    let (first, last) = (34 * 512, d.size.saturating_sub(34 * 512));
+    d.usable.map_or((first, last), |(a, b)| (a.max(first), b.min(last)))
 }
 
 pub fn drive(d: &Disk) -> Option<DriveWhy> {
@@ -71,6 +75,9 @@ pub fn drive(d: &Disk) -> Option<DriveWhy> {
     }
     if !matches!(d.bus, Bus::Nvme | Bus::Sata) {
         return Some(DriveWhy::NotInternal);
+    }
+    if d.twin {
+        return Some(DriveWhy::Twin);
     }
     match d.table.as_str() {
         "GPT" => None,
@@ -113,7 +120,7 @@ pub fn is_locked(p: &Part) -> bool {
 /// Everything on the drive in the order it lies there, each piece with the reason it is not offered. Free space is cut
 /// to whole MiB, and what is less than one is left out.
 pub fn stretches(d: &Disk) -> Vec<Stretch> {
-    let (first, last) = usable_bytes(d.size);
+    let (first, last) = usable_bytes(d);
     let mut parts: Vec<&Part> = d.parts.iter().collect();
     parts.sort_by_key(|p| p.start);
     let mut out = vec![];
@@ -157,7 +164,7 @@ pub fn regions(d: &Disk) -> Vec<Region> {
 /// What deleting a section needs said about it besides its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Risk {
-    /// a file system that was recognised, or nothing in it
+    /// a file system that was recognised, or nothing in it, or what an interrupted installation already deleted
     Known,
     /// BitLocker or LUKS: nobody can see what is lost
     Locked,
@@ -177,7 +184,7 @@ pub fn may_delete(p: &Part) -> Result<Risk, Why> {
         Ok(Risk::Locked)
     } else if p.fs == "LVM" || p.kind == "Linux LVM" {
         Ok(Risk::Piece)
-    } else if p.fs.is_empty() && !p.blank {
+    } else if p.fs.is_empty() && !p.blank && !p.given_up {
         Ok(Risk::Unknown)
     } else {
         Ok(Risk::Known)
@@ -216,7 +223,7 @@ pub fn plan(d: &Disk, marked: &[u32]) -> Result<Region, NoPlan> {
         return Err(NoPlan::Apart);
     }
     // out to the neighbours that stay, or to what the table leaves usable
-    let (first, last) = usable_bytes(d.size);
+    let (first, last) = usable_bytes(d);
     let lo = stays().map(|p| p.start + p.size).filter(|&end| end <= from).max().unwrap_or(first).max(first).div_ceil(MIB) * MIB;
     let hi = stays().map(|p| p.start).filter(|&start| start >= to).min().unwrap_or(last).min(last) / MIB * MIB;
     let size = hi.saturating_sub(lo);
@@ -269,7 +276,7 @@ const LEAVE: u64 = 32 * GIB;
 
 /// The free space right behind a section.
 pub fn free_behind(d: &Disk, p: &Part) -> u64 {
-    let (_, last) = usable_bytes(d.size);
+    let (_, last) = usable_bytes(d);
     let end = p.start + p.size;
     d.parts.iter().map(|q| q.start).filter(|&s| s >= end).min().unwrap_or(last).min(last).saturating_sub(end)
 }
@@ -305,10 +312,10 @@ mod tests {
     use super::*;
 
     fn disk(parts: Vec<Part>, gib: u64) -> Disk {
-        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size: gib * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new() }
+        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size: gib * GIB, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
     }
     fn part(number: u32, start: u64, size: u64, fs: &str) -> Part {
-        Part { number, start, size, kind: "Microsoft basic data".into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false }
+        Part { number, start, size, kind: "Microsoft basic data".into(), name: String::new(), fs: fs.into(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }
     }
 
     #[test]

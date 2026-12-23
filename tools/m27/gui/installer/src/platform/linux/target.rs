@@ -79,7 +79,7 @@ fn reread(f: &File) {
         if unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as libc::Ioctl) } == 0 {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(std::time::Duration::from_millis(if cfg!(test) { 0 } else { 250 }));
     }
 }
 
@@ -88,7 +88,7 @@ fn wait_for(path: &Path) -> Result<(), String> {
         if path.exists() {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(if cfg!(test) { 0 } else { 100 }));
     }
     Err(format!("{} did not appear", path.display()))
 }
@@ -303,6 +303,47 @@ fn write_table(dev: &File, t: &Table) -> Result<(), String> {
     Ok(())
 }
 
+/// `read_table` after a write, from the drive itself and not from what the kernel still has in memory of it.
+fn read_back(dev: &File, sectors: u64) -> Result<Table, String> {
+    for (at, len) in [(0, 34 * SECTOR), ((sectors - 33) * SECTOR, 33 * SECTOR)] {
+        unsafe { libc::posix_fadvise(dev.as_raw_fd(), at as libc::off_t, len as libc::off_t, libc::POSIX_FADV_DONTNEED) };
+    }
+    read_table(dev, sectors)
+}
+
+/// What the ends of the partitions that stay hold: a checksum of the first and the last MiB of each, read from the drive.
+/// Taken before the first write and compared after the table is written. None where one can't be read: that is no reason
+/// to stop, as long as it stays so.
+fn edges(dev: &File, stays: &[&Part]) -> Vec<Option<u32>> {
+    let sum = |at: u64, len: u64| {
+        let mut b = vec![0u8; len as usize];
+        unsafe { libc::posix_fadvise(dev.as_raw_fd(), at as libc::off_t, len as libc::off_t, libc::POSIX_FADV_DONTNEED) };
+        dev.read_exact_at(&mut b, at).ok().map(|_| crc32(&b))
+    };
+    stays.iter().flat_map(|p| {
+        let n = p.size.min(MIB);
+        [sum(p.start, n), sum(p.start + p.size - n, n)]
+    }).collect()
+}
+
+/// The first sector of a partition that is being deleted, from before the first of its bytes goes until the table no longer
+/// has it. A PC that loses power in between still lists the partition, and this says why nothing is in it. It names the
+/// entry it is for, so that it means nothing anywhere else.
+fn marker(unique: &[u8; 16], first: u64, last: u64) -> [u8; 512] {
+    let mut b = [0u8; 512];
+    b[..24].copy_from_slice(b"ANATHEMA WAS MAKING ROOM");
+    b[32..48].copy_from_slice(unique);
+    b[48..56].copy_from_slice(&first.to_le_bytes());
+    b[56..64].copy_from_slice(&last.to_le_bytes());
+    b
+}
+
+/// Whether an installation was cut off while it was deleting this partition.
+pub fn given_up(f: &File, unique: &[u8; 16], first: u64, last: u64) -> bool {
+    let mut b = [0u8; 512];
+    f.read_exact_at(&mut b, first * SECTOR).is_ok() && b == marker(unique, first, last)
+}
+
 fn read_table(dev: &File, sectors: u64) -> Result<Table, String> {
     let mut front = vec![0u8; 34 * 512];
     let mut back = vec![0u8; 33 * 512];
@@ -325,7 +366,7 @@ fn read_table_repairing(dev: &File, sectors: u64) -> Result<(Table, bool), Drive
             match Table::parse_repairable(&front, &back, sectors) {
                 Ok(t) => {
                     write_table(dev, &t)?;
-                    Ok((read_table(dev, sectors)?, true))
+                    Ok((read_back(dev, sectors)?, true))
                 }
                 Err(_) => Err(DriveError::nothing_written(first)),
             }
@@ -405,8 +446,9 @@ fn ours_to_write(cur: &Disk, region: &Region) -> Vec<(u64, u64)> {
 }
 
 /// Wipes what identifies old contents in the sections that go and where the new partitions begin and end, so that nothing
-/// is found again in the new layout. Every range is checked against `ours_to_write` before the first of them is written.
-fn wipe_place(dev: &File, cur: &Disk, region: &Region, parts: &[GptPart]) -> Result<(), DriveError> {
+/// is found again in the new layout. The first sector of each section that goes gets its `marker` before that, which
+/// `clear_markers` takes away once the table is written. Every range is checked against `ours_to_write` before the first of them is written.
+fn wipe_place(dev: &File, cur: &Disk, region: &Region, parts: &[GptPart], goes: &[gpt::Entry]) -> Result<(), DriveError> {
     let may = ours_to_write(cur, region);
     let gone = cur.gone(region).into_iter().map(|p| (p.start, p.size));
     let new = parts.iter().map(|p| (p.first * SECTOR, (p.last + 1 - p.first) * SECTOR));
@@ -424,11 +466,32 @@ fn wipe_place(dev: &File, cur: &Disk, region: &Region, parts: &[GptPart]) -> Res
     if !ranges.iter().all(|(at, n)| may.iter().any(|(from, to)| at >= from && at + n <= *to) && !stays.iter().any(|p| *at < p.start + p.size && p.start < at + n)) {
         return Err(DriveError::nothing_written("wiping the place would touch something that stays, so nothing was written"));
     }
+    let marks: Vec<u64> = goes.iter().map(|e| e.first * SECTOR).collect();
+    for e in goes {
+        put(dev, &marker(&e.unique, e.first, e.last), e.first * SECTOR).map_err(err("marking what is deleted"))?;
+    }
+    flush(dev)?;
     for (at, n) in ranges {
-        zero(dev, at, n)?;
+        // around the markers
+        let mut from = at;
+        let mut inside: Vec<u64> = marks.iter().copied().filter(|m| *m >= at && *m < at + n).collect();
+        inside.sort_unstable();
+        for m in inside {
+            zero(dev, from, m - from)?;
+            from = m + SECTOR;
+        }
+        zero(dev, from, at + n - from)?;
     }
     flush(dev)?;
     Ok(())
+}
+
+/// The table no longer has the sections that went: their markers have done their work.
+fn clear_markers(dev: &File, goes: &[gpt::Entry]) -> Result<(), String> {
+    for e in goes {
+        zero(dev, e.first * SECTOR, SECTOR)?;
+    }
+    flush(dev)
 }
 
 fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, progress: Progress, note: Note) -> Result<Target, DriveError> {
@@ -464,13 +527,13 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, p
         Place::Beside(region) | Place::Instead(region) => {
             let gone = cur.gone(region);
             for p in &gone {
-                note(&format!("section {} goes: {} \"{}\", {}, {} at byte {}", p.number, p.kind, p.name, if p.fs.is_empty() { "nothing recognised in it" } else { &p.fs }, human_size(p.size), p.start));
+                note(&format!("partition {} goes: {} \"{}\", {}, {} at byte {}", p.number, p.kind, p.name, if p.fs.is_empty() { "nothing recognised in it" } else { &p.fs }, human_size(p.size), p.start));
             }
             note(&format!("making three partitions in {} at byte {}; {} existing ones are not touched", human_size(region.size), region.start, cur.parts.len() - gone.len()));
             let (before, mended) = read_table_repairing(&dev, size / SECTOR)?;
             // up to the new table nothing is written but that repair
             let refused = |text: String| DriveError { text, written: mended };
-            let mut t = before.clone();
+            let (mut t, mut goes) = (before.clone(), vec![]);
             for p in &gone {
                 // judged by the table itself once more, not by the list the plan was made from
                 let e = before.used().into_iter().find(|e| e.number == p.number).ok_or_else(|| refused("a partition that was to go is not there any more".into()))?;
@@ -480,12 +543,13 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, p
                 // One that was offered because it looked empty has to be empty: every byte of it, while nothing else can
                 // write to the drive. The person was told that nothing goes.
                 if matches!(place, Place::Beside(_)) {
-                    note(&format!("reading all of section {} to make sure that it is empty", p.number));
+                    note(&format!("reading all of partition {} to make sure that it is empty", p.number));
                     if let Some(at) = first_byte(&dev, p.start, p.size, progress).map_err(refused)? {
-                        return Err(refused(format!("the section that looked empty is not: there is something {} into it. It was left as it is. It can still be deleted by name, under \u{201c}Delete sections\u{201d}", human_size(at - p.start))));
+                        return Err(refused(format!("the partition that looked empty is not: there is something {} into it. It was left as it is. It can still be deleted by name, under \u{201c}Choose partitions\u{201d}", human_size(at - p.start))));
                     }
                 }
                 t.remove(p.number);
+                goes.push(e);
             }
             let replaced = region.gone.clone();
             let first = region.start / SECTOR;
@@ -500,13 +564,19 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, p
             }
             // Wiped before the table is written, not after: whenever the power goes, the drive has either its old table
             // still, or the new one with three partitions that nothing old is found in, which "Start over" knows.
-            wipe_place(&dev, &cur, region, &parts).map_err(|e| DriveError { written: e.written || mended, ..e })?;
+            let stays = cur.kept(region);
+            let ends = edges(&dev, &stays);
+            wipe_place(&dev, &cur, region, &parts, &goes).map_err(|e| DriveError { written: e.written || mended, ..e })?;
             write_table(&dev, &t)?;
             // read back what the drive holds: the old entries must be untouched
-            let after = read_table(&dev, size / SECTOR)?;
-            if !gpt::others_unchanged(&before, &after, &replaced, &nums) {
+            let after = read_back(&dev, size / SECTOR)?;
+            if !gpt::others_unchanged(&before, &after, &replaced, &nums) || nums.iter().any(|n| after.raw_entry(*n) != t.raw_entry(*n)) {
                 return Err("an existing partition changed while the new ones were added. Stopping".into());
             }
+            if edges(&dev, &stays) != ends {
+                return Err("what is in a partition that stays changed while the new ones were added. Stopping".into());
+            }
+            clear_markers(&dev, &goes)?;
             nums
         }
     };
@@ -658,7 +728,7 @@ fn erase_unfinished_on(drives: &dyn Drives, disk: &Disk, note: Note) -> Result<(
         }
         flush(&dev)?;
         write_table(&dev, &t)?;
-        let after = read_table(&dev, size / SECTOR)?;
+        let after = read_back(&dev, size / SECTOR)?;
         if !gpt::others_unchanged(&before, &after, &numbers, &[]) || after.used().len() + numbers.len() != before.used().len() {
             return Err("another partition changed while ours were removed. Stopping".into());
         }
@@ -989,7 +1059,7 @@ fn finish_on(drives: &dyn Drives, target: &Target, ok: bool, note: Note) -> Resu
             return Err("finishing would change a partition that is not ours, so the table was not written".into());
         }
         let written = write_table(&dev, &table).and_then(|_| {
-            let after = read_table(&dev, sectors)?;
+            let after = read_back(&dev, sectors)?;
             if gpt::others_unchanged(&before, &after, &[esp.number, mac.number, build.number], &[]) { Ok(()) } else { Err("another partition changed while finishing".to_string()) }
         });
         let _ = dev.sync_all();
@@ -1163,6 +1233,26 @@ mod tests {
         (4, WIN, 1, 380 * G, 2 * G, (3, b"NTFS    ")),
     ];
 
+    /// Windows 11 as its installer lays it out, on a drive with nothing free: every partition on a whole MiB, so that the
+    /// place begins exactly where a deleted one did. 3 Windows with BitLocker, 5 a Dev Drive (ReFS), 6 data.
+    const WIN11: [Section; 6] = [
+        (1, ESP_GUID, 0, 2048, 204_800, (3, b"MSDOS5.0")),
+        (2, "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", 0, 206_848, 32_768, (0, b"")),
+        (3, WIN, 0, 239_616, 130 * G, (3, b"-FVE-FS-")),
+        (4, "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", 0x8000_0000_0000_0001, 239_616 + 130 * G, G, (3, b"NTFS    ")),
+        (5, WIN, 0, 239_616 + 131 * G, 120 * G, (3, b"ReFS\0\0\0\0")),
+        (6, WIN, 0, 239_616 + 251 * G, LAB_SIZE / SECTOR - 2048 - 239_616 - 251 * G, (3, b"NTFS    ")),
+    ];
+    /// OpenCore on the EFI partition, a Mac's container behind it, a Linux, and free space at the end.
+    const TAHOE: [Section; 4] = [
+        (1, ESP_GUID, 0, 40, 409_600, (3, b"BSD  4.4")),
+        (2, APFS_GUID, 0, 409_640, 150 * G, (32, b"NXSB")),
+        (3, LINUX_GUID, 0, 409_640 + 150 * G, 60 * G, (1080, b"\x53\xEF")),
+        (4, "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F", 0, 409_640 + 210 * G, 8 * G, (4086, b"SWAPSPACE2")),
+    ];
+    /// Every drive of these tests with what is deleted on it: one replaced, and several that touch, in one go.
+    const DRIVES: [(&str, &[Section], &[&[u32]]); 3] = [("lab", &LAB, &[&[5, 6], &[9]]), ("win11", &WIN11, &[&[3], &[5, 6], &[6]]), ("tahoe", &TAHOE, &[&[2], &[3, 4], &[2, 3, 4]])];
+
     struct Lab {
         path: PathBuf,
         /// done to the image the next time the drives are listed: what changes behind the installer's back
@@ -1176,9 +1266,12 @@ mod tests {
     }
     impl Lab {
         fn new(name: &str) -> Lab {
+            Lab::with(name, &LAB)
+        }
+        fn with(name: &str, sections: &[Section]) -> Lab {
             let path = std::env::temp_dir().join(format!("anathema-lab-{name}-{}", std::process::id()));
             let lab = Lab { path, on_list: RefCell::default(), on_open: RefCell::default() };
-            lab.fill(&LAB);
+            lab.fill(sections);
             lab
         }
         fn file(&self) -> File {
@@ -1212,7 +1305,7 @@ mod tests {
             let f = self.file();
             let (table, parts, _) = disks::sections(&f, LAB_SIZE);
             let table_id = disks::table_id(&f, LAB_SIZE).unwrap();
-            Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: LAB_SIZE, bus: Bus::Sata, rotational: false, table, parts, systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id, guid: String::new() }
+            Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: LAB_SIZE, bus: Bus::Sata, rotational: false, table, parts, systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id, guid: String::new(), usable: disks::usable_range(&f, LAB_SIZE), twin: false }
         }
         /// Everything on the image that isn't zero, outside the given stretches: a checksum per 64 KiB.
         fn all_but(&self, except: &[(u64, u64)]) -> Vec<(u64, u32)> {
@@ -1301,19 +1394,19 @@ mod tests {
             assert!(o.status.success() && text.contains("No problems found"), "{text}");
         }
     }
-    fn plans(d: &Disk) -> Vec<Region> {
-        // one section, two that touch and begin on odd sectors, and one on its own
-        [vec![5, 6], vec![9]].iter().map(|m| offer::plan(d, m).unwrap()).collect()
+    /// The list says exactly of the partitions in `gone` that an installation was cut off while deleting them.
+    fn says_it_was_cut(d: &Disk, gone: &[u32]) -> bool {
+        d.parts.iter().filter(|p| p.given_up).map(|p| p.number).eq(d.parts.iter().map(|p| p.number).filter(|n| gone.contains(n))) && crate::say::cut_off(d).is_some() != gone.is_empty()
     }
 
     #[test]
     fn deleting_sections_writes_only_where_they_were() {
-        for which in 0..2 {
-            let lab = Lab::new(&format!("delete-{which}"));
+        for (drive, sections, marks) in DRIVES.iter().flat_map(|(n, s, m)| m.iter().map(move |m| (n, s, m))) {
+            let lab = Lab::with(&format!("delete-{drive}-{}", marks.len() * 10 + marks[0] as usize), sections);
             let disk = lab.disk();
             assert_eq!(disk.table, "GPT");
-            assert_eq!(disk.parts.iter().filter(|p| p.reserved).map(|p| p.number).collect::<Vec<_>>(), [1, 2, 3, 4]);
-            let r = plans(&disk).remove(which);
+            assert_eq!(disk.parts.iter().filter(|p| p.reserved).map(|p| p.number).collect::<Vec<_>>(), match *drive { "lab" => vec![1, 2, 3, 4], "win11" => vec![1, 2, 4], _ => vec![1] });
+            let r = offer::plan(&disk, marks).unwrap();
             let except = may_change(&disk, &r);
             let (before, table) = (lab.all_but(&except), lab.table().unwrap());
             let e = lab.prepare(&disk, &Place::Instead(r.clone()));
@@ -1324,8 +1417,19 @@ mod tests {
             let stays: Vec<u32> = disk.kept(&r).iter().map(|p| p.number).collect();
             assert!(stays.iter().all(|n| after.raw_entry(*n) == table.raw_entry(*n)));
             assert_eq!(after.used().len(), stays.len() + 3);
+            // what the picture of the plan shows is where the partitions really are
+            let layout = layout_beside(r.size, None).unwrap();
+            let shown: Vec<(u64, u64)> = crate::plan::after(&disk, &Place::Instead(r.clone()), &layout).iter().filter(|p| p.what == crate::plan::What::Macos).map(|p| (p.start, p.size)).collect();
+            let made: Vec<(u64, u64)> = [NAME_ESP, NAME_MACOS].iter().map(|n| after.used().into_iter().find(|e| e.name == *n).map(|e| (e.first * SECTOR, (e.last + 1 - e.first) * SECTOR)).unwrap()).collect();
+            assert_eq!(shown, made);
             let now = lab.disk();
-            assert!(now.stopped_beside(), "{now:?}");
+            assert!(now.stopped_beside() && says_it_was_cut(&now, &[]), "{now:?}");
+            // nothing of the markers is left, wherever a deleted partition began
+            for p in disk.gone(&r) {
+                let mut b = [0u8; 512];
+                lab.file().read_exact_at(&mut b, p.start).unwrap();
+                assert!(!b.starts_with(b"ANATHEMA"));
+            }
             // and "Start over" gives the room back, the sections that were given up stay gone
             erase_unfinished_on(&lab, &now, &|_| {}).unwrap();
             trusted_tools_agree(&lab.path);
@@ -1461,14 +1565,17 @@ mod tests {
             ("back header gone", Box::new(move |f, _, _| f.write_all_at(&[0; 512], last * SECTOR).unwrap())),
             ("back copy gone", Box::new(move |f, _, _| f.write_all_at(&[0; 33 * 512], (last - 32) * SECTOR).unwrap())),
             ("no protective MBR", raw(510, 0)),
+            ("no protective entry", raw(446 + 4, 0)),
+            ("a protective entry that begins elsewhere", raw(446 + 8, 2)),
+            ("two protective entries", raw(446 + 16 + 4, 0xEE)),
             ("hybrid MBR", raw(446 + 16 + 4, 0x07)),
             ("hybrid MBR in the last slot", raw(446 + 48 + 4, 0x83)),
-            ("two sections overlap", entry(3, 32, 100 * G)),
+            ("two partitions overlap", entry(3, 32, 100 * G)),
             ("one inside another", entry(4, 32, 200 * G)),
-            ("a section past the end", entry(4, 40, last)),
-            ("a section over the table", entry(1, 32, 20)),
-            ("a section that ends before it begins", entry(4, 40, 379 * G)),
-            ("a section with an endless end", entry(4, 40, u64::MAX)),
+            ("a partition past the end", entry(4, 40, last)),
+            ("a partition over the table", entry(1, 32, 20)),
+            ("a partition that ends before it begins", entry(4, 40, 379 * G)),
+            ("a partition with an endless end", entry(4, 40, u64::MAX)),
             ("another entry size", both(|h| h[84..88].copy_from_slice(&256u32.to_le_bytes()))),
             ("fewer entries", both(|h| h[80..84].copy_from_slice(&64u32.to_le_bytes()))),
             ("another header size", both(|h| h[12..16].copy_from_slice(&512u32.to_le_bytes()))),
@@ -1478,7 +1585,7 @@ mod tests {
             ("the copies have other ranges", Box::new(|f, m, e| set_tables(f, m, e, |h| h[40..48].copy_from_slice(&2048u64.to_le_bytes()), |_| {}))),
             ("the front copy says it is somewhere else", Box::new(|f, m, e| set_tables(f, m, e, |h| h[24..32].copy_from_slice(&5u64.to_le_bytes()), |_| {}))),
             ("the front entries are somewhere else", Box::new(|f, m, e| set_tables(f, m, e, |h| h[72..80].copy_from_slice(&40u64.to_le_bytes()), |_| {}))),
-            ("the copies differ in a section of somebody's", Box::new(move |f, m, e| {
+            ("the copies differ in a partition of somebody's", Box::new(move |f, m, e| {
                 set_tables(f, m, e, |_| {}, |_| {});
                 let mut front = vec![0; 34 * 512];
                 f.read_exact_at(&mut front, 0).unwrap();
@@ -1515,10 +1622,10 @@ mod tests {
     #[test]
     fn a_power_cut_after_any_write_leaves_a_drive_that_can_be_dealt_with() {
         let mut seen = std::collections::BTreeMap::<&str, usize>::new();
-        for which in 0..2 {
-            let lab = Lab::new(&format!("cut-{which}"));
+        for (which, sections, marks) in DRIVES.iter().flat_map(|(n, s, m)| m.iter().map(move |m| (format!("{n} {m:?}"), *s, m))) {
+            let lab = Lab::with(&format!("cut-{}", which.replace([' ', '[', ']', ','], "-")), sections);
             let disk = lab.disk();
-            let r = plans(&disk).remove(which);
+            let r = offer::plan(&disk, marks).unwrap();
             let except = may_change(&disk, &r);
             let (before, table) = (lab.all_but(&except), lab.table().unwrap());
             lab.prepare(&disk, &Place::Instead(r.clone()));
@@ -1541,7 +1648,7 @@ mod tests {
                     if how != "whole" && matches!(now, Op::Flush) {
                         continue;
                     }
-                    lab.fill(&LAB);
+                    lab.fill(sections);
                     // on the drive for certain is what was flushed; the rest may be, in any order
                     let flushed = ops[..k].iter().rposition(|o| matches!(o, Op::Flush)).map_or(0, |i| i + 1);
                     let sure = if how == "only the last" { flushed.min(k - 1) } else { k - 1 };
@@ -1564,6 +1671,7 @@ mod tests {
                         erase_unfinished_on(&lab, &d, &|_| {}).unwrap_or_else(|e| panic!("{name}: {e:?}"));
                         let t = lab.table().unwrap();
                         assert!(others(&t) && t.used().len() == disk.parts.len() - r.gone.len(), "{name}");
+                        assert!(says_it_was_cut(&lab.disk(), &[]), "{name}");
                         trusted_tools_agree(&lab.path);
                     } else {
                         *seen.entry("again").or_default() += 1;
@@ -1572,6 +1680,9 @@ mod tests {
                         lab.file().read_exact_at(&mut back, LAB_SIZE - 33 * 512).unwrap();
                         let t = Table::parse_repairable(&front, &back, LAB_SIZE / SECTOR).unwrap();
                         assert!(t.raw() == table.raw(), "{name}: still the old table");
+                        // as soon as anything of a partition is gone, the drive says so itself
+                        let zeroed = ops[..k].iter().any(|o| matches!(o, Op::Write(_, b) if b.iter().all(|&x| x == 0)));
+                        assert!(!zeroed || says_it_was_cut(&d, &r.gone), "{name}: nobody would know why the partition is empty");
                         assert_eq!(offer::plan(&d, &r.gone).as_ref(), Ok(&r), "{name}: the same can be chosen again");
                         assert!(lab.prepare(&d, &Place::Instead(r.clone())).text.contains("did not appear"), "{name}");
                         assert!(others(&lab.table().unwrap()) && lab.disk().stopped_beside(), "{name}");
@@ -1581,7 +1692,64 @@ mod tests {
             }
         }
         println!("{seen:?}");
-        assert!(seen["again"] > 100 && seen["start over"] >= 6 && seen.get("refused").is_none_or(|n| *n <= 4), "{seen:?}");
+        assert!(seen["again"] > 400 && seen["start over"] >= 24 && seen.get("refused").is_none_or(|n| *n <= 16), "{seen:?}");
+    }
+
+    #[test]
+    fn a_table_that_leaves_less_usable_gives_a_smaller_place() {
+        let lab = Lab::with("range", &TAHOE);
+        let (mut mbr, mut entries) = ([0u8; 512], vec![0u8; 128 * 128]);
+        lab.file().read_exact_at(&mut mbr, 0).unwrap();
+        lab.file().read_exact_at(&mut entries, 1024).unwrap();
+        let last = 380 * G - 1;
+        set_tables(&lab.file(), &mbr, &entries, |h| h[48..56].copy_from_slice(&last.to_le_bytes()), |h| h[48..56].copy_from_slice(&last.to_le_bytes()));
+        let disk = lab.disk();
+        let r = disk.regions().remove(0);
+        assert_eq!(r.start + r.size, 380 * GIB);
+        let e = lab.prepare(&disk, &Place::Beside(r));
+        assert!(e.text.contains("did not appear") && lab.disk().stopped_beside(), "{e:?}");
+    }
+
+    /// 128 partitions: there is a place, but no room for it in the table until three are deleted.
+    #[test]
+    fn a_full_table_is_refused_until_three_go() {
+        let names: Vec<Section> = (1..=128).map(|n| (n, WIN, 0, 2048 + (n as u64 - 1) * 2 * G, 2 * G, (3u64, b"NTFS    " as &[u8]))).collect();
+        let lab = Lab::with("full", &names);
+        let disk = lab.disk();
+        assert_eq!((disk.parts.len(), disk.table.as_str()), (128, "GPT"));
+        assert!(disk.regions().is_empty());
+        assert_eq!(offer::plan(&disk, &[127, 128]), Err(offer::NoPlan::Refused));
+        let r = offer::plan(&disk, &[126, 127, 128]).unwrap();
+        let except = may_change(&disk, &r);
+        let before = lab.all_but(&except);
+        let e = lab.prepare(&disk, &Place::Instead(r));
+        assert!(e.text.contains("did not appear") && lab.all_but(&except) == before, "{e:?}");
+        assert_eq!(lab.table().unwrap().used().len(), 128);
+    }
+
+    /// A drive with 4096-byte sectors has its table elsewhere: it is never taken for one that can be changed. (`list` refuses
+    /// such a drive before that.)
+    #[test]
+    fn a_table_for_large_sectors_is_not_usable() {
+        let lab = Lab::new("4k");
+        let f = File::create(&lab.path).unwrap();
+        f.set_len(LAB_SIZE).unwrap();
+        let (front, _) = gpt(LAB_SIZE / 4096, [9; 16], &[]);
+        f.write_all_at(&front[..512], 0).unwrap();
+        f.write_all_at(&front[512..1024], 4096).unwrap();
+        let d = lab.disk();
+        assert!(d.table != "GPT" && d.regions().is_empty(), "{}", d.table);
+    }
+
+    #[test]
+    fn what_changes_at_the_ends_of_a_partition_that_stays_is_noticed() {
+        let lab = Lab::new("edges");
+        let disk = lab.disk();
+        let stays: Vec<&Part> = disk.parts.iter().filter(|p| p.number != 9).collect();
+        let before = edges(&lab.file(), &stays);
+        assert!(before == edges(&lab.file(), &stays) && before.iter().all(|e| e.is_some()));
+        lab.file().write_all_at(&[1], stays[2].start + stays[2].size - 1).unwrap();
+        assert!(before != edges(&lab.file(), &stays));
     }
 
     // ---- another drive gets the name at the worst moment. Image files stand in for the drives
@@ -1672,7 +1840,7 @@ mod tests {
         Layout { esp: 200 * MIB, macos: 400 * MIB, scratch: 0 }
     }
     fn chosen() -> Disk {
-        Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: SIZE, bus: Bus::Sata, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new() }
+        Disk { id: "sdx".into(), model: "T".into(), serial: "S1".into(), size: SIZE, bus: Bus::Sata, rotational: false, table: "GPT".into(), parts: vec![], systems: vec![], refusal: None, generation: "5".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false }
     }
     /// The same drive plugged in again, one that only has the same serial number, and one that only has another size.
     const OTHERS: [(&str, (&str, u64, &str)); 3] = [("again", ("6", SIZE, "S1")), ("serial", ("5", SIZE, "S2")), ("size", ("5", SIZE + GIB, "S1"))];
@@ -1710,7 +1878,7 @@ mod tests {
     #[test]
     fn a_failed_start_says_whether_the_drive_may_have_been_written_to() {
         let mut disk = chosen();
-        disk.parts = vec![Part { number: 1, start: MIB, size: GIB, kind: "Linux filesystem".into(), name: "somebody's".into(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false }];
+        disk.parts = vec![Part { number: 1, start: MIB, size: GIB, kind: "Linux filesystem".into(), name: "somebody's".into(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }];
         let region = disk.regions().remove(0);
         let beside = Place::Beside(region.clone());
         let other = ("6", SIZE, "S1");
@@ -1745,7 +1913,7 @@ mod tests {
     #[test]
     fn start_over_does_not_write_to_a_drive_that_took_the_name() {
         for (name, other) in OTHERS {
-            let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false };
+            let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false };
             let mut disk = chosen();
             disk.parts = vec![part(1, NAME_ESP, "Linux filesystem"), part(2, NAME_MACOS, "Linux filesystem"), part(3, NAME_BUILD, "Encrypted Linux")];
             assert!(disk.is_unfinished());
@@ -1760,7 +1928,7 @@ mod tests {
 
     #[test]
     fn a_start_over_that_fails_at_its_first_write_counts_as_written() {
-        let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false };
+        let part = |number: u32, name: &str, kind: &str| Part { number, start: number as u64 * GIB, size: GIB, kind: kind.into(), name: name.into(), fs: String::new(), label: String::new(), reserved: false, replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false };
         let mut disk = chosen();
         disk.parts = vec![part(1, NAME_ESP, "Linux filesystem"), part(2, NAME_MACOS, "Linux filesystem"), part(3, NAME_BUILD, "Encrypted Linux")];
         let mut b = Bench::new("over-read-only", &disk, ("6", SIZE, "S1"));
