@@ -185,6 +185,8 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             other.pause(true);
+            // both signals at once would end it before it is held at all
+            std::thread::sleep(std::time::Duration::from_millis(500));
             other.stop();
             other.pause(true); // the watch over the temperature doesn't hold it again
         });
