@@ -406,7 +406,12 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     // per-program wall times, for finding what the stage waits on
     let _ = fs::write(out.join("times.tsv"), times.into_inner().unwrap());
     ev::log(format!("recompiling took {:.0} s on {workers} workers of {per} threads", t_all.elapsed().as_secs_f64()));
-    let failed: HashSet<String> = done.into_inner().unwrap().2.into_iter().collect();
+    // one that failed beside others may only have been short of memory (the kernel ends the biggest then): once more, alone
+    let failed = try_alone(done.into_inner().unwrap().2, |rel| {
+        let (_, src) = queue.iter().find(|(r, _)| r == rel).context("not in the queue")?;
+        let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
+        one(&tool, &rt, how, rel, src, out, 1)
+    });
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
     }
@@ -604,6 +609,23 @@ fn mem_available() -> Option<u64> {
     let m = fs::read_to_string("/proc/meminfo").ok()?;
     let kb: u64 = m.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
     Some(kb * 1024)
+}
+
+/// Tries each of `failed` once more, one after the other. What fails again.
+fn try_alone(failed: Vec<String>, mut again: impl FnMut(&str) -> Result<()>) -> HashSet<String> {
+    failed
+        .into_iter()
+        .filter(|rel| match again(rel) {
+            Ok(()) => {
+                ev::log(format!("m27aot: {rel}: worked on its own"));
+                false
+            }
+            Err(e) => {
+                ev::warn(format!("m27aot: {rel}, on its own: {e:#}"));
+                true
+            }
+        })
+        .collect()
 }
 
 fn one(tool: &Path, rt: &Path, how: How, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
@@ -914,6 +936,19 @@ mod tests {
         assert!(aot_list("all").len() > 900);
         assert!(!aot_list("all").contains("usr/bin/shortcuts"));
         assert!(aot_list("none").is_empty());
+    }
+
+    #[test]
+    fn a_program_that_failed_is_tried_once_more_alone() {
+        let mut asked = vec![];
+        let still = try_alone(vec!["a".into(), "b".into(), "c".into()], |rel| {
+            asked.push(rel.to_string());
+            ensure!(rel == "b", "exit None");
+            Ok(())
+        });
+        assert_eq!(asked, ["a", "b", "c"], "each once, one after the other");
+        assert_eq!(still, HashSet::from(["a".to_string(), "c".to_string()]));
+        assert!(try_alone(vec![], |_| panic!("nothing failed")).is_empty());
     }
 
     #[test]
