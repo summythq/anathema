@@ -37,6 +37,7 @@ macOS draws the pointer as before. That happens when
 - the boot before ended inside the driver's start (then it is not tried, in case it was the reason),
 - the card refuses anything of it at the start: class, size, memory, test writes, the first picture, no room in the channel. The display stays lit. The record says why,
 - later on, the card refuses a picture five times in a row, or takes no position for a second. Then the plane is emptied and IOFramebuffer sets itself up again to draw the pointer. Until then the last picture stays.
+  In QEMU the pointer then came back with the next move of the mouse, not before: nothing asks IOFramebuffer to draw it until then.
 
 Newer cards than Turing have other class numbers and the same code in NVIDIA's driver. They are not used unless `nvc_cursor=2`, because nobody has tried them.
 

@@ -12,6 +12,8 @@ D=$(cd "$(dirname "$0")" && pwd); M=/private/var/db/anathema-metal
 [ -f "$D/metal/i" ] && [ -f "$D/desktop/i" ] || { echo "The folder on the stick is not complete. Nothing changed."; exit 1; }
 [ "${1:-install}" = install ] || exec sh "$D/desktop/i" "$1"
 sh "$D/desktop/i" ready || exit 1           # everything desktop/i can find wrong, before the Metal layer is touched
+# an undo of the older package that was cut off while it deleted its own folder: the files were back before that
+if [ -d "$M/old" ] && ! { [ -f "$M/i" ] && [ -f "$M/sums" ]; }; then rm -rf /private/var/db/anathema-metal; fi
 if [ -d "$M/old" ] && ! { cmp -s "$M/sums" "$D/metal/sums" && sh "$M/i" check > /dev/null; }; then
 	echo "An older Metal layer is installed: taking it back first."; sh "$M/i" undo || exit 1; fi
 [ -d "$M/old" ] || sh "$D/metal/i" || exit 1

@@ -10,14 +10,19 @@ K=/private/var/db/anathema-desktop; L=$K/log; O=/private/var/db/anathema-desktop
 say() { echo "$(date -u '+%Y-%m-%d %H:%M:%S') $*" >> "$L"; tail -n 200 "$L" > "$O"; sync; }
 drop() { [ ! -e "${1:?}" ] || unlink "${1:?}"; }
 ST=$(cat "$K/state" 2>/dev/null); KIND=normal; case " $(sysctl -n kern.bootargs) " in *" nvc_pipe=1 "*) KIND=card;; esac
-num() { ioreg -r -c NVCleanFB -d 1 2>/dev/null | sed -n "s/.*\"NVCleanPipe$1\" = \([0-9]*\).*/\1/p" | head -1; }
+# LIMIT (fifths of a second) FILE COMMAND...: what asks the kernel or the stick may never answer when the driver is stuck. Then we go on without it
+lim() { n=$1; o=$2; shift 2; "$@" > "$o" 2>/dev/null & lp=$!
+	while kill -0 $lp 2>/dev/null && [ $n -gt 0 ]; do sleep 0.2; n=$((n - 1)); done; kill -9 $lp 2>/dev/null; }
+num() { drop "$K/num"; lim 25 "$K/num" ioreg -r -c NVCleanFB -d 1; sed -n "s/.*\"NVCleanPipe$1\" = \([0-9]*\).*/\1/p" "$K/num" | head -1; }
+to_sticks() { for v in /Volumes/*/desktop /Volumes/*/card/desktop; do [ -f "$v/i" ] && cp -X "$O" "$v/guard-log.txt" && cp -X "$W" "$v/guard-why.txt"; done; }
 nap() { sleep 3 & wait $!; t=$((t + 3)); }     # a signal is heard at once
 way_back() { # why, and "stay" to go on without another start
 	say "TAKING IT BACK: $1"
-	{ echo "== why: $1"; echo "== WindowServer: $(pgrep -x WindowServer | paste -sd' ' -), frames $(num Frames), looks with a picture $(num Picture), black $(num Black)"
-	  dmesg | grep -a "nvclean\|NVRM\|Xid\|anathema-\(ga\|dp\)" | tail -n 120; } > "$W" 2>&1
 	if sh "$K/i" back >> "$L" 2>&1; then say "taken back"; else say "NOT ALL OF IT IS BACK; tried again at the next start"; fi
-	for v in /Volumes/*/desktop /Volumes/*/card/desktop; do [ -f "$v/i" ] && cp -X "$O" "$v/guard-log.txt" && cp -X "$W" "$v/guard-why.txt"; done 2>/dev/null
+	lim 50 "$K/why" dmesg       # only now: nothing here may stand in the way of the line above
+	{ echo "== why: $1"; echo "== WindowServer: $(pgrep -x WindowServer | paste -sd' ' -), frames $(num Frames), looks with a picture $(num Picture), black $(num Black)"
+	  grep -a "nvclean\|NVRM\|Xid\|anathema-\(ga\|dp\)" "$K/why" | tail -n 120; } > "$W" 2>&1
+	lim 100 /dev/null to_sticks
 	drop "$K/run"; sync; [ -n "$2" ] && return
 	say "macOS starts again"; shutdown -r now > /dev/null 2>&1 & sleep 45; reboot -q & sleep 20; reboot -nq; exit 0; }
 trap 'drop "$K/run"; say "macOS shuts down"; exit 0' TERM

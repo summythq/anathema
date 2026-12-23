@@ -37,7 +37,7 @@ back() { # everything as it was. Can be cut off anywhere and started again
 	state undone; }
 gone() { # our own files, each by its name; a folder with anything else in it stays
 	drop "$J"; drop "$J.new"; sync
-	for f in part/cache part/cache.sum part/plist old/cache old/cache.sum old/plist cachefix i g seen run twice log state.new state; do drop "${K:?}/${f:?}"; done
+	for f in part/cache part/cache.sum part/plist old/cache old/cache.sum old/plist cachefix i g seen run twice num why log state.new state; do drop "${K:?}/${f:?}"; done
 	[ ! -d /private/var/db/anathema-desktop/part ] || rmdir /private/var/db/anathema-desktop/part
 	[ ! -d /private/var/db/anathema-desktop/old ] || rmdir /private/var/db/anathema-desktop/old
 	rmdir /private/var/db/anathema-desktop; sync; }

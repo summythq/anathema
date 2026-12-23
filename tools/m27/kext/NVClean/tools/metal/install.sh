@@ -10,6 +10,8 @@
 D=$(cd "$(dirname "$0")" && pwd); K=/private/var/db/anathema-metal; LINK=/Library/Anathema/Vulkan/lib/libvulkan.1.dylib; WANT=${METAL_FOR:-26C5056a}
 B=/System/Library/Extensions/AnathemaMetal.bundle
 [ "$(id -u)" = 0 ] || { echo "This needs sudo:  sudo sh $0"; exit 1; }
+# our own folder, at the end of an undo. "old" goes first and at once: without it, whatever a cut leaves of the folder counts as not installed
+wipe() { [ ! -d $K/old ] || mv $K/old $K/part || return 1; sync; rm -rf $K; }
 sum() { shasum -a 256 "$1" 2>/dev/null | cut -c1-64; }
 writable() { mount -uw / 2>/dev/null; touch /System/Library/Extensions/.w 2>/dev/null && rm -f /System/Library/Extensions/.w && return; echo "The system volume cannot be written; nothing changed."; exit 1; }
 # next to the old file, then over it: a library written in place keeps the signature the kernel remembers, and is refused
@@ -41,15 +43,15 @@ install)
 	readlink $LINK > $K/link 2>/dev/null || : > $K/link
 	mv $K/part $K/old && sync
 	exec 3< $K/sums; while read -r s f t <&3; do m=644; case "$t" in *.dylib|*/MacOS/*) m=755;; esac
-		dirs "$t" && put "$D/$f" "$t" $m || { echo "$t could not be written; taking everything back."; exec 3<&-; back && rm -rf $K && echo "Nothing is left of it."; exit 1; }; done; exec 3<&-
+		dirs "$t" && put "$D/$f" "$t" $m || { echo "$t could not be written; taking everything back."; exec 3<&-; back && wipe && echo "Nothing is left of it."; exit 1; }; done; exec 3<&-
 	ln -s libvulkan.1.4.363.dylib $LINK.new && mv -f $LINK.new $LINK; sync
-	check $K/sums || { echo "The files on the disk are not right; taking everything back."; back && rm -rf $K; exit 1; }
+	check $K/sums || { echo "The files on the disk are not right; taking everything back."; back && wipe; exit 1; }
 	echo "INSTALLED, $n files. What was there before: $(ls $K/old | wc -l | tr -d ' ') files, kept in $K/old."
 	echo "Take it back with: sudo sh $K/i undo";;
 undo) [ -d $K/old ] || { echo "Nothing to take back."; exit 1; }; writable
 	back || { echo "NOT ALL OF IT IS BACK; the backup stays in $K/old."; exit 1; }
 	[ -e $B ] && [ -z "$(ls $K/old | grep AnathemaMetal.bundle)" ] && echo "left alone: $B"
-	rm -rf $K; echo "TAKEN BACK. The disk is as before.";;
+	wipe; echo "TAKEN BACK. The disk is as before.";;
 check) [ -d $K/old ] || { echo "Not installed."; exit 1; }; check $K/sums && echo "INSTALLED, all files are right.";;
 *) sed -n '2,6p' "$0"; exit 1;;
 esac
