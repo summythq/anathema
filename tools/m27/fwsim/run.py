@@ -5,7 +5,7 @@
   ./run.py -d beta1 -q book    only these designs and quirk profiles (comma separated), also -p for PCs
   ./run.py --cold              real restarts between the starts instead of returning to the quirk layer
 """
-import argparse, collections, concurrent.futures, fcntl, itertools, os, pathlib, shutil, struct, subprocess, sys, time, uuid, zlib
+import argparse, collections, concurrent.futures, fcntl, itertools, os, pathlib, shutil, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = HERE / "work"
@@ -58,6 +58,7 @@ DESIGNS = {
     "unlisted": [OWN],         # no fallback file, an entry that isn't in BootOrder
     "file-only": [FALLBACK],   # fallback file, no entry
     "nothing": [OWN],          # neither
+    "no-next": [FALLBACK],     # beta1 without BootNext
     "menu": [FALLBACK, "menu"],  # beta1 without BootNext, and the file is a menu that hands over to the other system
 }
 
@@ -73,9 +74,9 @@ LAYOUTS = ["one", "two", "two-ours-first"]
 
 SECTOR, MIB = 512, 2048
 ESP_TYPE = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
-FIRST = {"other": 1 * MIB, "ours": 10 * MIB}
+FIRST = {"other": 1 * MIB, "ours": 10 * MIB, "tahoe": 10 * MIB}
 SIZE = 8 * MIB
-GUID = {"other": uuid.UUID(int=0x11111111111141118111111111111111).bytes_le, "ours": uuid.UUID(int=0x22222222222242228222222222222222).bytes_le}
+GUID = {"other": uuid.UUID(int=0x11111111111141118111111111111111).bytes_le, "ours": uuid.UUID(int=0x22222222222242228222222222222222).bytes_le, "tahoe": uuid.UUID(int=0x44444444444444448444444444444444).bytes_le}
 
 
 def sh(*cmd, **kw):
@@ -88,7 +89,8 @@ def sh(*cmd, **kw):
 # ---- drives
 
 def drive(name, systems):
-    """A small GPT drive with an EFI partition for each (who, files) of `systems`. Made once, never written to."""
+    """A small GPT drive with a FAT partition for each (who, files) of `systems`. Made once, never written to. A file
+    is a path where that system's stand-in goes, or a path and its content."""
     out = WORK / "drives" / f"{name}.img"
     total = 19 * MIB
     parts, blobs = b"", []
@@ -96,7 +98,7 @@ def drive(name, systems):
         parts += ESP_TYPE + GUID[who] + struct.pack("<QQQ", FIRST[who], FIRST[who] + SIZE - 1, 0) + "EFI".encode("utf-16-le").ljust(72, b"\0")
         fat = out.with_suffix(f".{who}.fat")
         fat.unlink(missing_ok=True)
-        sh("mkfs.vfat", "-C", fat, SIZE // 2)
+        sh("mkfs.vfat", "-n", who.upper(), "-C", fat, SIZE // 2)
         program = (WORK / "standin.efi").read_bytes()
         marker = b"FWSIM-NAME:unnamed"
         assert program.count(marker) == 1
@@ -105,11 +107,15 @@ def drive(name, systems):
         exe.write_bytes(program.replace(marker, b"FWSIM-NAME:" + stand_in.encode().ljust(7, b".")))
         made = set()
         for f in [f for f in files if f != "menu"]:
+            f, content = (f, exe.read_bytes()) if isinstance(f, str) else f
             for parent in list(reversed(pathlib.PurePosixPath(f).parents))[1:]:
                 if parent not in made:
                     sh("mmd", "-i", fat, f"::/{parent}")
                     made.add(parent)
-            sh("mcopy", "-i", fat, exe, f"::/{f}")
+            one = fat.with_suffix(".file")
+            one.write_bytes(content)
+            sh("mcopy", "-i", fat, one, f"::/{f}")
+            one.unlink()
         blobs.append((FIRST[who], fat.read_bytes()))
         fat.unlink(), exe.unlink()
     parts = parts.ljust(128 * 128, b"\0")
@@ -214,21 +220,38 @@ def available_mb():
     return int(next(l for l in open("/proc/meminfo") if l.startswith("MemAvailable")).split()[1]) // 1024
 
 
-def start(vars_file, images, quirks, plan, cold):
-    """One VM: the quirk layer goes through the plan. Returns the lines it said."""
+def start(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
+    """One VM: the quirk layer goes through the plan. Returns the lines it said. `watch` is called with the serial
+    log and the monitor's socket while the VM runs."""
     while available_mb() < 600:
         time.sleep(5)
     log = vars_file.with_suffix(".log")
-    cmd = ["timeout", "120", "qemu-system-x86_64", "-name", "anathema-fwsim", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", str(MEMORY_MB), "-smp", "1",
+    socket = pathlib.Path(tempfile.gettempdir()) / f"fwsim-{os.getpid()}-{threading.get_ident()}.qmp"  # must be short
+    log.unlink(missing_ok=True)
+    cmd = ["timeout", str(seconds), "qemu-system-x86_64", "-name", "anathema-fwsim", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", str(MEMORY_MB), "-smp", "1",
            "-display", "none", "-vga", "none", "-nic", "none", "-monitor", "none", "-serial", f"file:{log}",
            "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={vars_file}",
            "-kernel", str(WORK / "layer.efi"), "-append", f"{quirks} {plan}{' cold' if cold else ''}"]
     for i, image in enumerate(images):
         cmd += ["-drive", f"if=none,id=d{i},format=raw,snapshot=on,file={image}", "-device", f"ide-hd,drive=d{i},bus=ide.{i}"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    halted = False
+    if watch:
+        cmd += ["-qmp", f"unix:{socket},server=on,wait=off"]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as r:
+            while r.poll() is None:
+                time.sleep(0.2)
+                if watch(log, socket):  # nothing more will come
+                    halted = True
+                    r.terminate()
+                    r.wait()
+        socket.unlink(missing_ok=True)
+    else:
+        r = subprocess.run(cmd, capture_output=True, text=True)
     said = [l[3:] for l in log.read_text(errors="replace").splitlines() if l.startswith("@@ ")]
+    if halted:
+        said += ["RUN halts", "END"]
     if not said or said[-1] != "END" or any(l.startswith("ERROR") for l in said):
-        raise RuntimeError(f"{vars_file.stem}: exit {r.returncode}, {r.stderr[-300:]} last lines {said[-4:]}, log {log}")
+        raise RuntimeError(f"{vars_file.stem}: exit {r.returncode}, {(r.stderr or '')[-300:]} last lines {said[-4:]}, log {log}")
     return said
 
 
@@ -316,21 +339,15 @@ def verdict(case, did, runs, lists):
 ONCE = {"beta1"}
 
 
-def main():
-    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("-d", "--designs", default=",".join(DESIGNS))
-    a.add_argument("-q", "--profiles", default=",".join(PROFILES))
-    a.add_argument("-p", "--pcs", default=",".join(f"{s}/{l}" for s in SYSTEMS for l in LAYOUTS), help="system/layout")
-    a.add_argument("--cold", action="store_true")
-    a.add_argument("--no-build", action="store_true")
-    o = a.parse_args()
+def setup(build):
+    """The programs and empty work folders; one run at a time."""
     WORK.mkdir(exist_ok=True)
     lock = open(WORK / "lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("another run is going on in this folder")
-    if not o.no_build:
+    if build:
         sh("cargo", "build", "-j2", "--release", "--target", "x86_64-unknown-uefi", cwd=HERE / "efi")
         sh("cargo", "build", "-j2", cwd=HERE / "install")
         for f in ["layer.efi", "standin.efi"]:
@@ -339,6 +356,18 @@ def main():
     for d in ["drives", "pcs"]:
         shutil.rmtree(WORK / d, ignore_errors=True)
         (WORK / d).mkdir()
+    return lock
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("-d", "--designs", default=",".join(DESIGNS))
+    a.add_argument("-q", "--profiles", default=",".join(PROFILES))
+    a.add_argument("-p", "--pcs", default=",".join(f"{s}/{l}" for s in SYSTEMS for l in LAYOUTS), help="system/layout")
+    a.add_argument("--cold", action="store_true")
+    a.add_argument("--no-build", action="store_true")
+    o = a.parse_args()
+    lock = setup(not o.no_build)
     designs, profiles = o.designs.split(","), o.profiles.split(",")
     pcs = [p.split("/") for p in o.pcs.split(",")]
     for (system, layout), ours in itertools.product(pcs, [None] + [DESIGNS[d] for d in designs]):

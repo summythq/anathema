@@ -51,7 +51,7 @@ fn main() {
         // the same call as target.rs makes at the end of an installation
         "beta1" => println!("{:?}", efi::add_entry(vars, &option(efi::LABEL, efi::LOADER_PATH), id)),
         // beta1's places without the start of ours at the first restart
-        "menu" => {
+        "menu" | "no-next" => {
             println!("{:?}", efi::add_entry(vars, &option(efi::LABEL, efi::LOADER_PATH), id));
             let _ = fs::remove_file(&next);
         }

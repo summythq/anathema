@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""A real OpenCore (its public release, no Apple files) as the other system, on its own drive, by-the-book firmware.
+
+Its drive has a second partition with a stand-in for the user's macOS at \\System\\Library\\CoreServices\\boot.efi, which
+is what OpenCore is meant to start. Starts: the installation's restart, two more, ours from OpenCore's own picker
+(the key is pressed in the VM), two more. Same requirements as run.py, plus the download.
+"""
+import concurrent.futures, hashlib, itertools, json, pathlib, plistlib, re, shutil, socket as sockets, sys, time, urllib.request, zipfile, io
+import run
+
+URL = "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip"
+SHA256 = "2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6d27b"
+
+HIDE = ("EFI/BOOT/.contentVisibility", b"Disabled")
+DESIGNS = {
+    "beta1": ("beta1", [run.FALLBACK]),
+    "beta1-hidden": ("beta1", [run.FALLBACK, HIDE]),  # the file that tells OpenCore not to list the fallback file
+    "named-last": ("named-last", [run.OWN]),
+    "unlisted": ("unlisted", [run.OWN]),
+    "menu": ("menu", [run.FALLBACK, "menu"]),
+    "menu-hidden": ("menu", [run.FALLBACK, "menu", HIDE]),
+}
+# how the firmware gets to OpenCore, RequestBootVarRouting, which drive is on the first port
+STARTED = {"fallback": None, "own-entry": ("OpenCore", "\\EFI\\OC\\OpenCore.efi")}
+ROUTING = {"routing": True, "no-routing": False}
+LAYOUTS = ["two", "two-ours-first"]
+
+
+def release():
+    path = run.HERE / "work" / URL.rsplit("/", 1)[1]
+    if not path.exists():
+        path.write_bytes(urllib.request.urlopen(URL).read())
+    if hashlib.sha256(path.read_bytes()).hexdigest() != SHA256:
+        sys.exit(f"{path} is not the expected release")
+    return zipfile.ZipFile(io.BytesIO(path.read_bytes()))
+
+
+def files(z, routing):
+    """The least that shows the picker and starts a file: the release's sample settings without anything for macOS."""
+    c = plistlib.loads(z.read("Docs/Sample.plist"))
+    for k in ("Add", "Delete", "Patch"):
+        c["ACPI"][k] = []
+    for k in ("Add", "Block", "Force", "Patch"):
+        c["Kernel"][k] = []
+    c["Booter"]["MmioWhitelist"] = c["Booter"]["Patch"] = []
+    c["DeviceProperties"] = {"Add": {}, "Delete": {}}
+    c["NVRAM"].update(Add={}, Delete={}, LegacySchema={}, WriteFlash=False)
+    c["PlatformInfo"].update(Automatic=False, UpdateDataHub=False, UpdateNVRAM=False, UpdateSMBIOS=False)
+    c["Misc"].update(Entries=[], Tools=[])
+    c["Misc"]["Boot"].update(ShowPicker=True, Timeout=2, LauncherOption="Disabled", PickerMode="Builtin")
+    c["Misc"]["Security"].update(ScanPolicy=0, SecureBootModel="Disabled", Vault="Optional", DmgLoading="Any", AllowSetDefault=True)
+    c["UEFI"]["APFS"].update(EnableJumpstart=False)
+    c["UEFI"]["Drivers"] = [d for d in c["UEFI"]["Drivers"] if d["Path"] == "OpenRuntime.efi"]
+    c["UEFI"]["Output"].update(TextRenderer="SystemText", ProvideConsoleGop=False)
+    c["UEFI"]["Quirks"].update(RequestBootVarRouting=routing)
+    return [(run.FALLBACK, z.read("X64/EFI/BOOT/BOOTx64.efi")), HIDE,
+            ("EFI/OC/OpenCore.efi", z.read("X64/EFI/OC/OpenCore.efi")),
+            ("EFI/OC/Drivers/OpenRuntime.efi", z.read("X64/EFI/OC/Drivers/OpenRuntime.efi")),
+            ("EFI/OC/config.plist", plistlib.dumps(c))]
+
+
+class Picker:
+    """Reads OpenCore's picker from the serial log and presses the key of our entry at the step where the plan says p.
+    True when OpenCore has stopped for good."""
+
+    def __init__(self):
+        self.done, self.lists, self.pressed = 0, [], None
+
+    def __call__(self, log, socket):
+        text = re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "\n", log.read_text(errors="replace") if log.exists() else "")
+        if "Halting on critical error" in text:
+            return True
+        steps = list(re.finditer(r"@@ STEP \d+ (\w)", text))
+        if not steps or steps[-1][1] != "p" or self.pressed == steps[-1].start():
+            return
+        shown = re.findall(r"(?m)^\W*(\d)\.\s+(.*?)\s*$", text[steps[-1].start():])
+        if not shown:
+            return
+        self.pressed = steps[-1].start()
+        self.lists = shown
+        ours = [n for n, name in shown if "OURS" in name.upper()]
+        if ours:
+            with sockets.socket(sockets.AF_UNIX) as s:
+                s.connect(str(socket))
+                f = s.makefile("rw")
+                f.readline()
+                for c in [{"execute": "qmp_capabilities"}, {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": ours[0]}]}}]:
+                    f.write(json.dumps(c) + "\n"), f.flush(), f.readline()
+
+
+def one(case):
+    started, routing, layout, design = case
+    v = run.WORK / "pcs" / f"oc.{'.'.join(case)}.fd"
+    shutil.copy(run.OVMF / "OVMF_VARS_4M.fd", v)
+    v.chmod(0o644)
+    if STARTED[started]:
+        run.edit(v, "system", *STARTED[started], *run.place("other", layout))
+    theirs, empty, ours = (run.WORK / "drives" / f"{n}.img" for n in (f"oc-{routing}", "ours-none", f"oc-{design}"))
+    ports = lambda other: [other, theirs] if layout == "two-ours-first" else [theirs, other]
+    runs, _ = run.starts(run.start(v, ports(empty), "book", "aa", True, Picker(), 200))
+    if [r.ran for r in runs] != ["tahoe"] * 2:
+        raise RuntimeError(f"OpenCore alone doesn't start its macOS: {[r.ran for r in runs]}")
+    did = run.edit(v, DESIGNS[design][0], *run.place("ours", layout))
+    picker = Picker()
+    runs, lists = run.starts(run.start(v, ports(ours), "book", "aaapaal", True, picker, 400))
+    return did, runs, picker.lists
+
+
+def text(r):
+    n = f"{r.restarts}" if r.restarts else ""
+    return {"tahoe": "o", "ours": "A", "loop": "LOOP", "waits": "WAITS", "halts": "HALTS"}.get(r.ran, "?") + n + ("d" if "direct" in r.menu else "")
+
+
+def main():
+    lock = run.setup("--no-build" not in sys.argv)
+    z = release()
+    for name, on in ROUTING.items():
+        run.drive(f"oc-{name}", [("other", files(z, on)), ("tahoe", ["System/Library/CoreServices/boot.efi"])])
+    run.drive("ours-none", [])
+    for name, (_, f) in DESIGNS.items():
+        run.drive(f"oc-{name}", [("ours", f)])
+    wanted = [a for a in sys.argv[1:] if not a.startswith("-")]
+    cases = [c for c in itertools.product(STARTED, ROUTING, LAYOUTS, DESIGNS) if not wanted or ".".join(c) in wanted]
+    began, failed = time.time(), 0
+    print("| OpenCore started by | routing | first port | design | 3 starts, [picked in the picker], 2 starts | the picker shows |\n|---|---|---|---|---|---|")
+    with concurrent.futures.ThreadPoolExecutor(run.VMS) as pool:
+        for case, f in [(c, pool.submit(one, c)) for c in cases]:
+            row = [case[0], case[1], "ours" if case[2] == "two-ours-first" else "OpenCore", case[3]]
+            try:
+                did, runs, shown = f.result()
+                row += [" ".join(f"[{text(r)}]" if r.letter == "p" else text(r) for r in runs), ", ".join(f"{n} {name}" for n, name in shown)]
+            except Exception as e:
+                failed += 1
+                row += [f"FAILED: {e}", ""]
+            print("| " + " | ".join(row) + " |", flush=True)
+    print(f"\n{len(cases)} cases in {time.time() - began:.0f} s, {failed} failed")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

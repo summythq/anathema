@@ -7,9 +7,9 @@
 #![no_std]
 extern crate alloc;
 
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use alloc::{format, vec};
 use fwsim_efi::disk::{Drives, Target};
 use fwsim_efi::*;
 use uefi::boot;
@@ -150,7 +150,7 @@ impl Pc {
         }
         // named entries nobody has seen here before
         let seen = get("Seen", &SIM);
-        let mut now = Vec::new();
+        let mut now = vec![0; 8]; // never empty: writing an empty variable deletes it
         let mut new = Vec::new();
         for n in order() {
             if self.own(n) {
