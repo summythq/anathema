@@ -171,6 +171,31 @@ QEMU, 26C5056a, faked card, with the files that are staged. "Taken back" as abov
 | the two staged collections on a VM without an NVIDIA card, with and without `nvc_vbl=0` | the normal desktop, four starts |
 | `card/b` on the normal line, with and without the blank | result file complete; macOS did not listen to the blank |
 
+### Build `bdb574dc781c`: `main` with the fix for the buffer map hang, textures that wait for nobody
+
+**This is the one to boot; no older desktop collection has `6b929466`.** QEMU, 26C5056a, faked card, on a disk like the test PC's: new WindowManager, only the one needed QuartzCore switch.
+
+| Case | Seen |
+|---|---|
+| `card/i` on the normal line, over an older Metal layer | `INSTALLED`, `check` right; four minutes with both checks |
+| the restart after it, normal line, with and without `anametal=1` | the normal desktop on the changed shared cache, hardware cursor on, the FAT32 stick mounted |
+| card line, the test command | PASS: a window moved by a program 21.2 frames a second, a scrolling text 21.8, a Metal window 22.0; 250 vertical blanks from the card, 0 from the timer; 6889 short jobs a second, none wrong; the guard content after 150 s |
+| the normal line again, `undo`, the next start | taken back, the normal desktop, shared cache and preference file as before |
+| a kernel panic in the restart after `card/i` | it came 5.6 s after the start, before the guard was running, so nothing was taken back: the next start reached the normal desktop with the installation in place, the guard content after 150 s |
+| plug pulled in that restart | taken back in the next start after 70 s, normal desktop |
+| plug pulled in the first start on the card | taken back in the next start after 61 s, normal desktop |
+| a display that stays black | taken back 221 s after the start, normal desktop |
+| nobody says that the desktop is there | taken back 731 s after the start, normal desktop |
+| the two staged collections on a VM without an NVIDIA card, with and without `anametal=1` | the normal desktop in four starts, the FAT32 stick mounted |
+| Metal by itself (`card/metal/m`), on lavapipe | compute 40, `rttest` 43, `r2test` 56 with `newtex` and `newtex reuse`, window, ending: all passed |
+| `newtex` and `newtex reuse` with the Metal layer from before `a3732b58` | both fail: a texture took 0.5 s to make, as long as the card was held up. With it: 0.1 ms, at most 4.3 ms beside large buffers |
+| `agpu-smoke`, "map while one waits" on the faked card | 10 us; with the driver before `6b929466` 2.95 s, the whole wait |
+| `card/b` on the normal line, with and without `nvc_vbl=0` | result files complete, the same speed (16.6 and 17.7 frames a second); macOS did not listen to the blank |
+
+The first try of the restart after `card/i` ended in a kernel panic. It was in the private test variant only: a probe of ours there read 80 bytes past a text buffer. The real driver has no such code; the probe is gone and every run was repeated.
+
+On the changed shared cache only twins of the staged collections ran, from the same sources and with the faked card: without an NVIDIA card the staged files have nothing to light. They themselves ran on the original cache.
+
 ### The window at 15.6 frames a second
 
 On the card the triangle's window ran at 15.6 frames a second and waited 63.7 ms for each. Measured in the VM, frames a second:
