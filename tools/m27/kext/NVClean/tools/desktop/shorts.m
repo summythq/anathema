@@ -7,13 +7,14 @@
 static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
 int main(int argc, char **argv)
 {
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	@autoreleasepool {
 		const double secs = argc > 1 ? atof(argv[1]) : 5;
 		id<MTLDevice> d = MTLCreateSystemDefaultDevice();
 		if (!d) { printf("shorts: no Metal device\n"); return 2; }
 		id<MTLCommandQueue> q = [d newCommandQueueWithMaxCommandBufferCount:64];
 		id<MTLBuffer> b = [d newBufferWithLength:32 * 256 options:MTLResourceStorageModeShared];
-		dispatch_semaphore_t room = dispatch_semaphore_create(32);
+		dispatch_semaphore_t room = dispatch_semaphore_create(0); for (int i = 0; i < 32; i++) dispatch_semaphore_signal(room); // created with 32 it must not be freed below 32
 		static _Atomic long done, failed; long n = 0, wrong = 0; const double t0 = now(); double slowest = 0, last = t0;
 		for (double t = t0; t - t0 < secs; t = now()) @autoreleasepool {
 			if (dispatch_semaphore_wait(room, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) { printf("shorts: a job did not end in 5 s, after %ld\n", n); return 1; }

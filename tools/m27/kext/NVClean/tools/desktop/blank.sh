@@ -31,7 +31,7 @@ b=$(prop NVCleanFB NVCleanBlank); c1=$(prop NVCleanFB NVCleanBlankCard); t1=$(pr
 if [ -z "$b" ]; then tell "vertical blank:        none from the driver (nvc_vbl=0, or no display of ours)"
 else tell "vertical blank:        $((c1 - c0)) from the card and $((t1 - t0)) from the timer in that time"; tell "                       $b"; fi
 tell "$(run 30 "$T/shorts" 6)"; sleep 1; s1=$(storms)
-tell "interrupt storms:      ${s1:-?} since the start, ${s0:-?} before the short jobs"
+if [ -n "$s1" ]; then tell "interrupt storms:      $s1 since the start, ${s0:-0} before the short jobs"; else tell "interrupt storms:      not known, the driver has counted no interrupt of the card"; fi
 tell "                       $(prop NVCleanGPU NVCleanInterrupt)"
 tell "new errors of the card: $(($(dmesg 2>/dev/null | grep -a -c Xid) - X0))"
 echo "== the driver's messages" >> "$R"; dmesg | grep -a "nvclean\|NVRM\|Xid" | tail -n 60 | cut -c1-300 >> "$R"

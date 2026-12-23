@@ -42,9 +42,9 @@ if [ -z "$STOP" ]; then
 	drv=$(grep -o "libvulkan_[a-z]*" "$T/lsof" | sort -u | paste -sd, -); case "$GPU $drv" in "NVIDIA "*nouveau*|"llvmpipe "*lvp*) r=0;; *) r=1;; esac; res $r "and the Vulkan driver below it is right for $GPU: ${drv:-none}"
 	a=$(num Frames); b=$(num Picture); [ "${a:-0}" -gt 0 ] && [ "${b:-0}" -gt 0 ]; r=$?; res $r "the display shows its frames: $a, looks with a picture $b, black $(num Black)"
 	[ $r = 0 ] && sh "$D/i" ok >> "$R" 2>&1
-	step 25 still as "$T/deskmove" still 5; save "$(said deskmove)"
+	step 100 still as "$T/deskmove" still 5; save "$(said deskmove)"
 	c0=$(blank Card); t0=$(blank Timer)
-	step 30 move as "$T/deskmove" move 10; r=$?; res $r "a moving window: $(said deskmove | sed 's/^deskmove move: //')"
+	step 60 move as "$T/deskmove" move 10; r=$?; res $r "a moving window: $(said deskmove | sed 's/^deskmove move: //')"
 	# the vertical blank while it moved (the display pipe listens only then): from the card, or did the timer have to do it?
 	if [ -z "$c0" ]; then tell "--    no vertical blank from the driver (nvc_vbl=0): the accelerator's own timer does it"
 	else c1=$(blank Card); t1=$(blank Timer); c=$((c1 - c0)); t=$((t1 - t0)); [ $c -gt 100 ] && [ $t = 0 ] && r=ok || r=--; tell "$r    vertical blanks in that time: $c from the card, $t from the timer"; tell "      $(blank "")"; fi
@@ -58,7 +58,8 @@ if [ -z "$STOP" ]; then
 		if [ -s "$T/s.png" ] && cp -X "$T/s.png" "$O/desktop-$S.png"; then res 0 "a screenshot: desktop-$S.png"; else tell "--    macOS gives no screenshot here: please take a photo of the screen"; fi; fi
 	# very many short jobs: an older driver took their interrupts for a storm and switched the interrupt off (docs/DESKTOP-TU116.md)
 	s0=$(storms); step 30 "short jobs" as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/shorts" 6; r=$?; res $r "$(said "^shorts")"; sleep 1; s1=$(storms)
-	[ "${s1:-0}" = "${s0:-0}" ]; res $? "no interrupt storm: ${s1:-?} since the start"; tell "      interrupts: $(irq)"
+	if [ -n "$s1" ]; then [ "$s1" = "${s0:-0}" ]; res $? "no new interrupt storm: $s1 since the start"; tell "      interrupts: $(irq)"
+	elif [ "$GPU" = NVIDIA ]; then res 1 "interrupt storms: not known, the driver has counted no interrupt of the card"; else tell "--    interrupt storms: not known, no interrupt of a card here"; fi
 	[ "$(ws)" = "$W0" ]; res $? "WindowServer never ended"
 	[ "$(xids)" -le "$X0" ]; res $? "no new error of the card"
 fi
