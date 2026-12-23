@@ -47,6 +47,7 @@ public sealed partial class MainWindow : Window
     private bool _keepAwake;
     private bool _closeDialogOpen;
     private bool _reduceMotion;
+    private bool _barRoom;
     private string _cardsSig = "\u0000";
     private string _nextSig = "\u0000";
     private Screen? _lastScreen;
@@ -285,26 +286,31 @@ public sealed partial class MainWindow : Window
         var changedCopy = _lastCopying != copying;
         _lastCopying = copying;
 
-        Headline.Text = Headlines[idx];
-        CaptionText.Text = StepNames[idx];
+        Headline.Text = s == Screen.Room ? "Make room for macOS." : Headlines[idx];
+        CaptionText.Text = s == Screen.Room ? "Make room" : StepNames[idx];
         UpdateSteps(idx);
 
         WelcomePanel.Visibility = Vis(s == Screen.Welcome);
-        ProgressPanel.Visibility = Vis(s == Screen.Fetching || s == Screen.Writing || copying);
+        ProgressPanel.Visibility = Vis(s == Screen.Fetching || s == Screen.Writing || copying || _c.Room is { IsLooking: true } or { IsWorking: true });
         ChoosePanel.Visibility = Vis(s == Screen.ChooseDrive && !copying);
         ConfirmPanel.Visibility = Vis(s == Screen.Confirm);
         DonePanel.Visibility = Vis(s == Screen.Done);
 
+        if (s == Screen.Room)
+        {
+            p = _c.Room?.Problem;
+        }
         RenderProblem(s, p);
         RenderWelcome();
         RenderProgress(s, p);
         RenderChoose();
         RenderConfirm(s, changedScreen);
         RenderDone(s);
+        RenderRoom();
         RenderDetails(s, p);
         RenderButtons(s, p);
 
-        var awake = _c.IsFetching || _c.IsWriting || _c.IsCopying;
+        var awake = _c.IsFetching || _c.IsWriting || _c.IsCopying || _c.Room is { IsWorking: true };
         if (awake != _keepAwake)
         {
             _keepAwake = awake;
@@ -342,6 +348,12 @@ public sealed partial class MainWindow : Window
         var fetching = s == Screen.Fetching;
         var writing = s == Screen.Writing;
         var copy = _c.CopyingFor;
+        _barRoom = false;
+        if (_c.Room is { } room && (room.IsLooking || room.IsWorking))
+        {
+            RenderRoomProgress(room);
+            return;
+        }
         if (!fetching && !writing && copy is null)
         {
             _barTimer.Stop();
@@ -415,7 +427,7 @@ public sealed partial class MainWindow : Window
     private void UpdateBar(bool failed)
     {
         var inner = BarInner();
-        if (_c.ProgressTotal > 0 || failed)
+        if (!_barRoom && (_c.ProgressTotal > 0 || failed))
         {
             BarFill.Margin = new Thickness(0);
             BarFill.Width = inner * (_c.ProgressTotal > 0 ? _c.ProgressPercent : 100) / 100.0;
@@ -620,9 +632,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         _nextSig = sig;
-        NextList.Children.Clear();
+        ShowSteps(NextList, _c.NextSteps);
+    }
+
+    private void ShowSteps(Panel list, IReadOnlyList<string> steps)
+    {
+        list.Children.Clear();
         var n = 0;
-        foreach (var step in _c.NextSteps)
+        foreach (var step in steps)
         {
             n++;
             var row = new Grid();
@@ -642,7 +659,7 @@ public sealed partial class MainWindow : Window
             Grid.SetColumn(text, 1);
             row.Children.Add(num);
             row.Children.Add(text);
-            NextList.Children.Add(row);
+            list.Children.Add(row);
         }
     }
 
@@ -700,6 +717,7 @@ public sealed partial class MainWindow : Window
 
         TryAgainRing.Visibility = Vis(failed);
         CloseRing.Visibility = Vis(s == Screen.Done);
+        RenderRoomButtons(s);
     }
 
     // Input
@@ -725,10 +743,23 @@ public sealed partial class MainWindow : Window
 
     private async void LookAgain_Click(object sender, RoutedEventArgs e)
     {
+        if (_c.Screen == Screen.Room && _c.Room is { } room)
+        {
+            await room.LookAsync();
+            return;
+        }
         await _c.RefreshDrivesAsync();
     }
 
-    private void BackButton_Click(object sender, RoutedEventArgs e) => _c.BackToChoose();
+    private void BackButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_c.Screen == Screen.Room)
+        {
+            _c.Room?.Back();
+            return;
+        }
+        _c.BackToChoose();
+    }
 
     private async void EraseButton_Click(object sender, RoutedEventArgs e)
     {
@@ -737,6 +768,11 @@ public sealed partial class MainWindow : Window
 
     private async void TryAgainButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_c.Screen == Screen.Room && _c.Room is { } room)
+        {
+            await room.TryAgainAsync();
+            return;
+        }
         await _c.TryAgainAsync();
     }
 
@@ -783,7 +819,8 @@ public sealed partial class MainWindow : Window
 
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (!_c.IsWriting)
+        var making = _c.Room is { IsWorking: true };
+        if (!_c.IsWriting && !making)
         {
             return;
         }
@@ -799,9 +836,11 @@ public sealed partial class MainWindow : Window
             {
                 XamlRoot = Content.XamlRoot,
                 RequestedTheme = ElementTheme.Light,
-                Title = "The USB drive is still being written",
-                Content = "Closing now would leave it half written, and it won’t start up. Keep this window open until it finishes.",
-                PrimaryButtonText = "Keep writing",
+                Title = making ? "Windows is still working" : "The USB drive is still being written",
+                Content = making
+                    ? "Windows is making its drive smaller and can’t be stopped half way. Keep this window open until it finishes."
+                    : "Closing now would leave it half written, and it won’t start up. Keep this window open until it finishes.",
+                PrimaryButtonText = making ? "Keep waiting" : "Keep writing",
                 DefaultButton = ContentDialogButton.Primary,
             };
             await dialog.ShowAsync();

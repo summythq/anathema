@@ -29,7 +29,7 @@ public partial class App : Application
             return;
         }
 
-        var controller = new Controller(runner, cache);
+        var controller = new Controller(runner, cache) { OfferRoom = true };
         _window = new MainWindow(controller);
         _window.Activate();
     }
