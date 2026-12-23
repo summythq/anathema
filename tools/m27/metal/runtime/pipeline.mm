@@ -4,6 +4,7 @@
 // threadgroup memory lengths (specialization constants, air2spv/abi.h) and cached.
 #import "runtime.h"
 #import "texture.h"
+#include <atomic>
 #include <map>
 
 @interface NSObject (AnaFunctionSPI)
@@ -53,6 +54,29 @@ air2spv::Options anaTranslatorOptions(AnaVk *vk)
 	return opt;
 }
 
+// binaryFunctions and groups are left out: they name compiled code and call sites, which this layer does not have
+std::vector<air2spv::Options::Linked> anaLinkedFunctions(MTLLinkedFunctions *lf, const char *what)
+{
+	std::vector<air2spv::Options::Linked> v;
+	if (!lf)
+		return v;
+	NSMutableArray<id<MTLFunction>> *all = [NSMutableArray array];
+	if (lf.functions) [all addObjectsFromArray:lf.functions];
+	if ([lf respondsToSelector:@selector(privateFunctions)] && lf.privateFunctions) [all addObjectsFromArray:lf.privateFunctions];
+	for (id<MTLFunction> f in all) {
+		std::vector<uint8_t> air = anaFunctionAIR(f);
+		if (air.empty() || !f.name) {
+			anaLog("linked function %s (%s): no AIR, left out", f.name.UTF8String ?: "?", what);
+			continue;
+		}
+		v.push_back({f.name.UTF8String, std::move(air)});
+	}
+	static std::atomic<int> logged{0};
+	if (!v.empty() && logged++ < 4) // the first few: who builds pipelines from linked functions
+		anaLog("%s linked functions: %zu, the first '%s' (%s)", what, v.size(), v[0].name.c_str(), getprogname());
+	return v;
+}
+
 static std::vector<uint8_t> bytesOf(id bc)
 {
 	__block std::vector<uint8_t> v;
@@ -97,6 +121,7 @@ static std::vector<uint8_t> bytesOf(id bc)
 		return nil;
 	}
 	air2spv::Options opt = anaTranslatorOptions(vk);
+	opt.linked = anaLinkedFunctions(desc.linkedFunctions, "compute");
 	std::vector<uint32_t> spv;
 	std::string err;
 	_entry = fn.name.UTF8String;

@@ -3,6 +3,7 @@
 
 usage: kcbuild.py --kernel KERNEL --ext DIR [--ext DIR2 ...] --out kc.bin --base 0xffffff8002000000 ROOT_ID [ROOT_ID ...]
        --override BUNDLE_ID=PATH_TO.kext   (use this bundle instead of the one in --ext)
+       --kpi warn|error   (imports outside a kext's KPI sets and libraries: list them, or fail)
 """
 import argparse, os, re, struct, sys, plistlib, glob, base64
 
@@ -89,6 +90,56 @@ def kernel_symbols(path):
             else:
                 out.setdefault(nm, v)
     out.update(ext)
+    return out
+
+
+# kcbuild resolves against the whole kernel and a dependency's dependencies, so a private kernel symbol links here
+# and kmutil refuses it. kpi_check lists those imports; it never changes what a symbol resolves to.
+# Mirrors crates/anathema-kc/src/kpi.rs.
+WHOLE_KERNEL = "com.apple.kernel"  # the old whole-kernel library: kxld still honours it
+
+
+def symbol_set(m):
+    """names a KPI symbol set file (System.kext/PlugIns/*) exports: its undefined and indirect externals"""
+    out = set()
+    for i in range(m.sym[1] if m.sym else 0):
+        nm, t, de, v = m.sym_at(i)
+        if t & 1 and (t & 0x0e) in (0x00, 0x0a):
+            out.add(nm)
+    return out
+
+
+def kext_imports(m):
+    """undefined externals (the dysymtab undef range), in table order, once each"""
+    out = []
+    if m.dy:
+        for i in range(m.dy[4], m.dy[4] + m.dy[5]):
+            nm, t, de, v = m.sym_at(i)
+            if (t & 0x0e) == 0 and nm not in out:
+                out.append(nm)
+    return out
+
+
+def kpi_check(imports, reach, sets, kexts, ksyms):
+    """(symbol, why) for each import no library in `reach` (the kext's libraries and theirs, which kmutil also
+    searches: IOAHCIBlockStorage takes _get_bsdtask_info from kpi.unsupported that way) provides. symbols nothing
+    defines are left out: UNRESOLVED has them"""
+    def provides(lib, sym):
+        s = sets.get(lib, kexts.get(lib))
+        return s is not None and sym in s
+    whole = WHOLE_KERNEL in reach
+    out = []
+    for sym in imports:
+        if any(provides(lib, sym) for lib in reach) or (whole and sym in ksyms):
+            continue
+        prov = [lib for lib in sorted(sets) if sym in sets[lib]] + [lib for lib in sorted(kexts) if sym in kexts[lib]]
+        if prov:
+            why = "in %s, not in OSBundleLibraries" % prov[0]
+        elif sym in ksyms:
+            why = "kernel only, in no KPI set"
+        else:
+            continue
+        out.append((sym, why))
     return out
 
 
@@ -180,6 +231,7 @@ def main():
     ap.add_argument("--undefer", action="append", default=[], help="bundle ids whose personalities lose IOMatchDefer (no driverkit handoff on m27)")
     ap.add_argument("--codeless", action="append", default=[], help="bundle ids kept in the plist without their executable")
     ap.add_argument("--prefer-last", action="append", default=[], help="bundle ids taken from the last --ext dir when present there")
+    ap.add_argument("--kpi", choices=("warn", "error"), default="warn", help="imports outside a kext's KPI sets and libraries: list them, or fail")
     ap.add_argument("roots", nargs="+")
     a = ap.parse_args()
     base = int(a.base, 0)
@@ -260,6 +312,21 @@ def main():
         exports_by[bid] = {n: v + cur for n, v in m.exports().items()}
         entries.append(e)
         cur += size
+
+    # what Apple's linker would let a dependent import from each library
+    kpi_sets = {}
+    for bid in order:
+        inf = bundles[bid]["info"]
+        exe = inf.get("CFBundleExecutable")
+        if not exe or not inf.get("OSKernelResource"):
+            continue
+        sp = None
+        for cand in (os.path.join(bundles[bid]["path"], "Contents", "MacOS", exe), os.path.join(bundles[bid]["path"], exe)):
+            if os.path.exists(cand):
+                sp = cand
+        s = macho_slice(open(sp, "rb").read()) if sp else None
+        if s is not None:
+            kpi_sets[bid] = symbol_set(Macho(s))
 
     def deps_closure(bid, seen=None):
         seen = seen if seen is not None else []
@@ -402,6 +469,15 @@ def main():
     for e in entries:
         if e["exe"] and not e.get("kmod"):
             print("NO _kmod_info symbol:", e["bid"], os.path.relpath(e["exe"], e["b"]["root"]))
+    non_kpi = []
+    kpi_kexts = {k: set(v) for k, v in exports_by.items()}
+    for e in entries:
+        if e["exe"]:
+            for sym, why in kpi_check(kext_imports(e["m"]), libs_of(e["bid"]) + deps_closure(e["bid"]), kpi_sets, kpi_kexts, ksyms):
+                if sym not in missing:
+                    non_kpi.append("   %s %s: %s" % (e["bid"], sym, why))
+    if a.kpi == "error" and non_kpi:
+        sys.exit("%d imports outside the KPI sets and libraries of their kexts (--kpi error):\n%s" % (len(non_kpi), "\n".join(non_kpi)))
     # assemble block and plist
     total = cur - base
     block = bytearray(total)
@@ -490,6 +566,9 @@ def main():
     print("kexts selected: %d (with code: %d)" % (len(entries), sum(1 for e in entries if e["exe"])))
     print("block %#x bytes, plist %d bytes, relocs: %s" % (total, len(plist), counts))
     print("corecrypto start %#x kmod %#x" % (cc_start, cc_kmod))
+    if non_kpi:
+        print("non-KPI imports (%d), kmutil would refuse them:" % len(non_kpi))
+        print("\n".join(non_kpi))
     if missing:
         print("UNRESOLVED symbols (%d):" % len(missing))
         for nm, who in sorted(missing.items())[:40]:

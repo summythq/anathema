@@ -300,6 +300,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 		return fail(@"no vertex function");
 	air2spv::Options opt = anaTranslatorOptions(vk);
 	std::vector<uint8_t> air = anaFunctionAIR(vf);
+	opt.linked = anaLinkedFunctions(desc.vertexLinkedFunctions, "vertex");
 	std::vector<uint32_t> spv;
 	std::string err;
 	_vsName = vf.name.UTF8String;
@@ -316,11 +317,13 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 			if (desc.colorAttachments[i].pixelFormat == MTLPixelFormatA8Unorm)
 				opt.alphaTargets |= 1u << i;
 		air = anaFunctionAIR(ff);
+		opt.linked = anaLinkedFunctions(desc.fragmentLinkedFunctions, "fragment");
 		_fsName = ff.name.UTF8String;
 		if (air.empty() || !air2spv::translate(air.data(), air.size(), _fsName, opt, spv, _fsInfo, err)) {
 			// a link error is Metal's pipeline creation error (T-AIR-52)
 			if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: %s", ff.name, err.c_str());
-			anaLog("render pipeline: %s: %s", _fsName.c_str(), err.c_str());
+			anaLog("render pipeline: %s: %s (%zu linked functions%s%s)", _fsName.c_str(), err.c_str(), opt.linked.size(),
+			       opt.linked.empty() ? "" : ", the first ", opt.linked.empty() ? "" : opt.linked[0].name.c_str());
 			return nil;
 		}
 		anaDumpShader(_fsName, air, spv);

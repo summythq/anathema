@@ -199,7 +199,11 @@ const APFS_GUID: [u8; 16] = [0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xA
 
 /// Opens an image that is either a bare APFS container or a GPT disk holding one.
 pub fn open_image(path: &Path) -> Result<Container> {
-    let f = FileAt::open(path).with_context(|| format!("opening {}", path.display()))?;
+    open_disk(Box::new(FileAt::open(path).with_context(|| format!("opening {}", path.display()))?))
+}
+
+/// The same for anything that can be read at an offset.
+pub fn open_disk(f: Box<dyn ReadAt>) -> Result<Container> {
     let mut base = 0u64;
     let mut hdr = [0u8; 92];
     if f.read_exact_at(512, &mut hdr).is_ok() && &hdr[..8] == b"EFI PART" {
@@ -215,7 +219,7 @@ pub fn open_image(path: &Path) -> Result<Container> {
         }
         base = found.context("GPT has no APFS partition")?;
     }
-    Container::open(Box::new(Offset { inner: Box::new(f), base }))
+    Container::open(Box::new(Offset { inner: f, base }))
 }
 
 impl Container {

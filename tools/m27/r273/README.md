@@ -33,8 +33,9 @@ Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and
 
 - fix273cs (`gen_cache.py`): a UserNotificationCenter alert takes SkyLight's secure cursor assertion, and WindowServer
   then denies every app activation. `XSecureCursorPositionTakeAssertion` now always refuses.
-- fix273mb (`guest/apply.sh`): with MenuBarQFA on, WindowServer waits for MenuBarAgent's bar, which never draws. The
-  FeatureFlags override turns MenuBarQFA and LiveActivitiesQFA off, so apps' own menu bars draw.
+- fix273mb (gone since 2026-12-22): with MenuBarQFA on, WindowServer waits for MenuBarAgent's bar, which did not draw, so
+  a FeatureFlags override kept the agent off. The cause was in m27aot (calls to ObjC methods through their IMP, and packed
+  stack arguments of SkyLight's MenuBar.init); MenuBarAgent draws the bar now.
 - fix273ksa: Keyboard Setup Assistant comes up for any keyboard it can't identify (nearly all PC keyboards) and takes
   the front without activating. The app is renamed `.disabled-by-anathema`.
 - fix273cc (`gen_standin_fixes.py`, `tools/m27/fixes/fix273cc-remap.py`): the Tahoe ControlCenter stand-in binds 5

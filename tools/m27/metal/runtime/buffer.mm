@@ -3,6 +3,7 @@
 #import "runtime.h"
 #import "texture.h"
 #include <atomic>
+#include "calltimes.h"
 
 bool gRecycle = [] {
 	NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
@@ -52,6 +53,7 @@ bool gRecycle = [] {
 		// the buffer and back when the command buffer completes
 		_client = noCopy;
 		_dealloc = dealloc;
+		ANA_STEP("noCopy buffer: first copy in");
 		memcpy(a.map, noCopy, len);
 	} else if (host) {
 		if (bytes)

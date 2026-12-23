@@ -45,7 +45,9 @@ The first boots the stick image, clicks through the installer by the labels on i
 port, which it switches on in its copy of the stick), waits for "Done", then starts the installed disk twice,
 typing the password at the login window each time. A second drive is attached during the installation and must
 come out unchanged. The second run stops the installation during the download and checks what the installer says
-and that the other drive was left alone. `--license-sha256` is the digest of Apple's license as the installer
+and that the other drive was left alone. "Desktop" in the results means that the Dock
+is on the screen (`desktop_s`; `menu_bar_s` is the menu bar, which can come later); a system with Remote Login on is asked
+over ssh as well. `python3 tools/m27/gui/test_e2e.py` tests how pictures are read. `--license-sha256` is the digest of Apple's license as the installer
 shows it: giving it says that you read that text and accept it; any other text stops the run. Needs KVM, OVMF and
 mtools; about 50 GB of disk while it runs.
 

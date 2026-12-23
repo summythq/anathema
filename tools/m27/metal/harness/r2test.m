@@ -3,6 +3,7 @@
 // each compared with a CPU reference. One PASS/FAIL line per case.
 //   r2test [-n FRAMES] [CASE...]      cases: tri, g1, stagein, tex (T2-G3 textures and samplers), t2 (03-T2-xx), surfperf, perf,
 //                                     fconst (function constants: types, index vs name, defined(), guarded paths),
+//                                     linked (extern [[visible]] functions from fragmentLinkedFunctions, a null texture),
 //                                     selfread (passes sampling their own colour target, with textureBarrier),
 //                                     mpsint (MPSImageIntegral, which WindowServer runs for window shadows, vs the CPU),
 //                                     allocperf (newBuffer/release time by size and storage mode),
@@ -1502,6 +1503,69 @@ static void fconstCases(void)
 	result("fconst", ok, @"got %d %d %d %d, want 255 120 200 191 (bool, int+named, uint, float/half)", px[0], px[1], px[2], px[3]);
 }
 
+// linked: a fragment function that calls an extern [[visible]] function, defined in another library and given to the
+// pipeline through fragmentLinkedFunctions (privateFunctions, then functions), as Core Image builds its programs (the
+// icons Finder and the Dock show are drawn that way); and linked-nulltex: a default-constructed texture
+// (air.get_null_texture_2d) tested with is_null_texture, which Core Image's programs do too
+static NSString *const kLinkMain = @"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	"struct LkOut { float4 pos [[position]]; };\n"
+	"vertex LkOut lk_vs(uint vid [[vertex_id]]) { float2 p[3] = {float2(-1, -1), float2(3, -1), float2(-1, 3)}; LkOut o; o.pos = float4(p[vid], 0, 1); return o; }\n"
+	"[[visible]] float4 lk_custom(float4 c, float k);\n"
+	"fragment float4 lk_fs(LkOut in [[stage_in]], constant float4 &c [[buffer(0)]]) { return lk_custom(c, 0.5); }\n"
+	"fragment float4 nt_fs(LkOut in [[stage_in]], constant float4 &c [[buffer(0)]]) {\n"
+	"  texture2d<float> n = texture2d<float>();\n"
+	"  return is_null_texture(n) ? float4(c.b * 0.5, c.g * 1.0, c.r * 0.5, 1.0) : float4(0.0); }\n";
+static NSString *const kLinkLib = @"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	"static float lk_twice(float x) { return x * 2.0; }\n"
+	"[[visible]] float4 lk_custom(float4 c, float k) { return float4(c.b * k, lk_twice(c.g) * k, c.r * k, 1.0); }\n";
+
+static void linkedCases(void)
+{
+	NSError *e = nil;
+	id<MTLLibrary> lm = [dev newLibraryWithSource:kLinkMain options:[MTLCompileOptions new] error:&e];
+	if (!lm) { result("linked", NO, @"main library: %@", e.localizedDescription); return; }
+	id<MTLLibrary> ll = [dev newLibraryWithSource:kLinkLib options:[MTLCompileOptions new] error:&e];
+	if (!ll) { result("linked", NO, @"linked library: %@", e.localizedDescription); return; }
+	id<MTLFunction> custom = [ll newFunctionWithName:@"lk_custom"];
+	if (!custom) { result("linked", NO, @"no lk_custom in the linked library"); return; }
+	for (int private_ = 2; private_ >= 0; private_--) {
+		const char *name = private_ == 2 ? "linked-nulltex" : private_ ? "linked-private" : "linked-functions";
+		MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+		d.vertexFunction = [lm newFunctionWithName:@"lk_vs"];
+		d.fragmentFunction = [lm newFunctionWithName:private_ == 2 ? @"nt_fs" : @"lk_fs"];
+		d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+		if (private_ < 2) {
+			MTLLinkedFunctions *lf = [MTLLinkedFunctions linkedFunctions];
+			if (private_) lf.privateFunctions = @[custom]; else lf.functions = @[custom];
+			d.fragmentLinkedFunctions = lf;
+		}
+		id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+		if (!p) { result(name, NO, @"pipeline: %@", e.localizedDescription); continue; }
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO];
+		td.usage = MTLTextureUsageRenderTarget;
+		id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = t;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+		[en setRenderPipelineState:p];
+		float c[4] = {0.2f, 0.3f, 0.8f, 0.0f};
+		[en setFragmentBytes:c length:sizeof c atIndex:0];
+		[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[en endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		uint8_t px[4];
+		[t getBytes:px bytesPerRow:16 fromRegion:MTLRegionMake2D(1, 1, 1, 1) mipmapLevel:0];
+		BOOL ok = abs(px[0] - 102) <= 1 && abs(px[1] - 77) <= 1 && abs(px[2] - 26) <= 1 && px[3] == 255;
+		result(name, ok, @"got %d %d %d %d, want 102 77 26 255 (%s)", px[0], px[1], px[2], px[3],
+		       private_ == 2 ? "a default-constructed texture tested with is_null_texture" : "the linked function and its helper");
+	}
+}
+
 // selfread: passes that sample their own colour target, as CoreAnimation's blend modes and glass do on GPUs without
 // programmable blending (Tcim/Tmua/Tmpc... pipelines bind the target as texture 0), ordered with textureBarrier.
 // Without feedback-loop usage on the image NVIDIA reads stale tiles along the edge between a quad's two triangles.
@@ -2032,6 +2096,8 @@ int main(int argc, char **argv)
 			windCases();
 		if (want(only, @"fconst"))
 			fconstCases();
+		if (want(only, @"linked"))
+			linkedCases();
 		if (want(only, @"selfread"))
 			selfReadCases();
 		if ([only containsObject:@"mpsint"]) // Apple's MPS kernels: only on request

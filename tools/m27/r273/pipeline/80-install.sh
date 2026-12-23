@@ -5,6 +5,7 @@
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
 rsh() { if [ "$DEB" = local ]; then bash -c "$*"; else ssh "$DEB" "$*"; fi; }   # DEB=local: QEMU on this machine
+rm -f "$WORK/trustcache.bin" "$WORK/trustcache.tsv"   # a list belongs to the volume that is replaced now (step 83 makes the new one)
 log "install: booting the helper on $DEB (waits for 'inst: DONE')"
 rsh "cd $DEBDIR && HELPER=$DEBM27 ./vm.sh inst $NAME" | tee "$WORK/80-install.out"
 grep -q '^inst: done' "$WORK/80-install.out" || die "install did not finish (see $DEBDIR/$NAME-inst.log on $DEB)"

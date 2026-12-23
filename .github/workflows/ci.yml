@@ -29,6 +29,8 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
+      - name: The update helper recognises this loader
+        run: ANATHEMA_LOADER_EFI="$PWD/target/x86_64-unknown-uefi/release/anathema-xboot.efi" cargo test --locked -p anathema-xboot --test update_fallback built_loader
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uefi-loader
@@ -114,7 +116,7 @@ jobs:
           workspaces: tools/m27/gui
       - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
       - name: Scripts parse
-        run: python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+        run: python3 tools/m27/gui/test_e2e.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
@@ -166,10 +168,26 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaPS2
         run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/ps2-test" && "$RUNNER_TEMP/ps2-test"
+      - name: Test AnathemaAMFI's trust cache reader and AMFI call 0x5f
+        if: runner.os == 'Linux'
+        env:
+          ANX_SANITIZE: "1"
+        run: bash tools/m27/kext/AnathemaAMFI/tests/run.sh
       - name: Test the framebuffer driver's probe policy
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaFB
         run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/fb-test" && "$RUNNER_TEMP/fb-test"
+      - name: The display pipe contract's two copies are the same (AnathemaFB is built from its folder alone)
+        if: runner.os == 'Linux'
+        run: cmp tools/m27/kext/AnathemaAccel/AnaScanout.h tools/m27/kext/AnathemaFB/AnaScanout.h
+      - name: Test the accelerator's Metal and display pipe policy
+        if: runner.os == 'Linux'
+        working-directory: tools/m27/kext/AnathemaAccel
+        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/accel-test" && "$RUNNER_TEMP/accel-test"
+      - name: Test the display pipe's busy marks
+        if: runner.os == 'Linux'
+        working-directory: tools/m27/kext/AnathemaFB
+        run: clang++ -std=gnu++17 -Wall -Wextra -Werror busymarks_test.cpp -o "$RUNNER_TEMP/busy-test" && "$RUNNER_TEMP/busy-test"
       - name: Updater (signed ESP updates)
         if: runner.os != 'Windows'
         run: cargo test --locked -p anathema-update

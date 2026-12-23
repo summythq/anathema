@@ -32,6 +32,30 @@ die() { log "ERROR: $*"; exit 1; }
 : "${M27_AUTOLOGIN:=0}"
 case $M27_AUTOLOGIN in 0|1) ;; *) die "M27_AUTOLOGIN=$M27_AUTOLOGIN (0 or 1)";; esac
 export M27_AUTOLOGIN
+# The build-time trust cache (tools/m27/kext/README.md): step 81 lists this build's m27aot outputs and Apple binaries,
+# step 70 compiles the list into AnathemaAMFI. It RELAXES A SECURITY CHECK (those binaries pass `anchor apple`).
+# The installs on Linux make one: INSTALL=host in step 81, INSTALL=guest in step 83 (DEB=local). Then m27aot also copies
+# Apple's designated requirement into its signatures (M27AOT_KEEP_REQS), which our ad-hoc code satisfies only through
+# that list.
+: "${M27_TRUST_CACHE:=1}"
+case $M27_TRUST_CACHE in 0|1) ;; *) die "M27_TRUST_CACHE=$M27_TRUST_CACHE (0 or 1)";; esac
+if [ "$M27_TRUST_CACHE" = 1 ] && [ "$(uname -s)" = Linux ] && { [ "$INSTALL" = host ] || [ "$DEB" = local ]; }; then M27AOT_KEEP_REQS=1; else M27AOT_KEEP_REQS=0; fi
+export M27_TRUST_CACHE M27AOT_KEEP_REQS
+# stick_list_args [later]: the loader (anathema-xboot trustlist.rs) starts a kernel collection only with the volume's list
+# in it, since the login window can hang without one. Step 70 asks here before it builds anything: prints the boot argument
+# for a stick without a list on purpose, nothing for one with a list, and stops for one that lost it on the way.
+# "later": step 83 can still put it in.
+stick_list_args() {
+	if [ "$M27_TRUST_CACHE" = 0 ]; then
+		log "M27_TRUST_CACHE=0: this stick has no list of system programs. It starts all the same (anx_no_trust_list=1 in xargs.txt); a system that ran with a list before can hang at the login window"
+		printf ' anx_no_trust_list=1'
+	elif [ -s "$WORK/trustcache.bin" ]; then :
+	elif [ "${1:-}" = later ] && [ "$INSTALL" = guest ] && [ "$DEB" = local ]; then
+		log "no $WORK/trustcache.bin yet: the loader refuses this stick until step 83 has put the volume's list in"
+	else
+		die "no list of system programs for this stick ($WORK/trustcache.bin): the loader would refuse to start it. Step 81 (INSTALL=host) or step 83 (INSTALL=guest, DEB=local) makes one from the installed volume, both on Linux. M27_TRUST_CACHE=0 makes a stick without one on purpose"
+	fi
+}
 
 # A missing line in aot_targets.txt can also mean that 27.3 already has an Intel slice.
 bootlog_targets() {

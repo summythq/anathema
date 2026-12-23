@@ -33,6 +33,31 @@ shift:	push rbp
 	pop rbx
 	pop rbp
 	ret
+# long plain_shift(void): an ordinary call of an entry, followed by `sub rsp, 8` as padding for a later call's stack
+# arguments: how far rsp is from where that padding should leave it (0; -8 when the callee popped 8 bytes).
+	.globl plain_shift
+plain_shift:	push rbp
+	mov rbp, rsp
+	push rbx
+	push r12
+	push r13
+	push r14
+	push r15
+	sub rsp, 56
+	mov [rip+keep], rsp
+	call estub
+	.byte 0x48,0x83,0xec,0x08
+	mov rax, [rip+keep]
+	sub rax, rsp
+	sub rax, 8
+	lea rsp, [rbp-40]
+	pop r15
+	pop r14
+	pop r13
+	pop r12
+	pop rbx
+	pop rbp
+	ret
 	.globl __Unwind_Resume
 __Unwind_Resume: ud2
 	.globl _aot_enter_typed_c, _aot_setjmp_c

@@ -46,7 +46,14 @@ done
 python3 -c 'import mako, yaml' 2>/dev/null || die "python3 needs mako and yaml (Mesa's generators)"
 if want lavapipe; then
 	for t in llvm-tblgen llvm-config; do command -v $t >/dev/null || die "missing tool: $t (lavapipe)"; done
-	[ "$(llvm-config --version)" = "$LLVM" ] || die "lavapipe: host LLVM is $(llvm-config --version), need $LLVM"
+	# the host's llvm-tblgen generates the target LLVM's tables, so building that LLVM needs the same version; once it
+	# is built, the host's libLLVM only runs its llvm-config (linked by soname, libLLVM.so.MAJOR.MINOR)
+	host=$(llvm-config --version)
+	if [ -n "${FORCE_LLVM:-}" ] || [ ! -f "$OUT/llvm/.done" ]; then
+		[ "$host" = "$LLVM" ] || die "lavapipe: host LLVM is $host, need $LLVM to build LLVM $LLVM"
+	else
+		[ "${host%.*}" = "${LLVM%.*}" ] || die "lavapipe: host LLVM is $host, need ${LLVM%.*}.x for the built LLVM's llvm-config"
+	fi
 fi
 want venus || want lavapipe || die "DRIVERS names neither venus nor lavapipe"
 mkdir -p "$OUT/dl" "$OUT/src" "$OUT/build"

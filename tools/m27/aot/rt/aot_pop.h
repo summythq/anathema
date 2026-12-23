@@ -79,4 +79,25 @@ static int aot_async_ret(u64 entry, const u64 *rsp) {
     return code == 0x08ec8348;
 }
 
+/* The same bytes also follow ordinary calls (padding before the next call's stack arguments), and m27aot cannot always
+ * tell that a function is not async: one whose only exits are jumps through a register (closure forwarders,
+ * reabstraction thunks) has no `ret` to go by. Popping 8 bytes for such a call leaves the native caller, and everything
+ * it calls, on a stack that is off by 8, until an aligned SSE access faults (Weather with Metal on: a general protection
+ * fault in swift_getGenericMetadata). Native async functions reach each other by jmp, so the only `call` an async
+ * function returns to is the job loop's, in libswift_Concurrency. `lib` names the library a return address is in (NULL:
+ * not known, then the bytes decide alone); the answer is kept per return address. */
+#define AOT_CALLERS 256
+static int aot_async_caller(u64 *tab, u64 ret, const char *(*lib)(u64 ret)) {
+    u64 *e = &tab[(ret ^ ret >> 8) % AOT_CALLERS];
+    u64 v = __atomic_load_n(e, __ATOMIC_RELAXED);
+    if (v >> 1 == ret) return v & 1;
+    const char *p = lib(ret), *b = p;
+    if (!p) return 1;
+    for (; *p; p++)
+        if (*p == '/') b = p + 1;
+    int yes = !__builtin_strcmp(b, "libswift_Concurrency.dylib");
+    __atomic_store_n(e, ret << 1 | (u64)yes, __ATOMIC_RELAXED);
+    return yes;
+}
+
 #endif

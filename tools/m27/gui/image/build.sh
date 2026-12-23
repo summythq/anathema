@@ -2,6 +2,7 @@
 # Builds the installer's boot image: one EFI program for PXE and USB, the firmware pack, and a USB stick image.
 #
 #   build.sh WORK --bundle anathema-beta1-linux-x86_64.tar.gz [--libcxx DIR] [--cmdline "..."] [--dev-rt]
+#            [--metal DIR | --no-metal]
 #
 # WORK is a scratch folder (about 15 GB; not /tmp). Everything fetched is pinned by hash: Buildroot by this
 # script, every package by Buildroot. The bundle is the Linux core bundle of a release: the loader, the kexts and
@@ -9,18 +10,23 @@
 # so they match each other. Needs: a Linux host with gcc, make, rustup (target x86_64-unknown-linux-musl and
 # x86_64-unknown-uefi), clang (only to build the translator's runtime objects, never shipped), python3, cpio,
 # zstd, squashfs-tools, mtools, binutils. Nothing here needs root.
+# The Metal layer (AnathemaMetal.bundle and anathema-vulkan-macos-x86_64.tar.gz, about 35 MB) comes from the
+# bundle's assets, or from --metal DIR (tools/m27/metal/assets.sh DIR builds both on Linux); the core puts it into
+# every system it installs. --no-metal makes an image whose systems get no Metal.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
 work=$(realpath "${1:?usage: build.sh WORK --bundle BUNDLE.tar.gz}")
 shift
-bundle= libcxx= cmdline= devrt=
+bundle= libcxx= cmdline= devrt= metal= nometal=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--bundle) bundle=$(realpath "$2"); shift 2 ;;
 	--libcxx) libcxx=$(realpath "$2"); shift 2 ;;
 	--cmdline) cmdline=$2; shift 2 ;;
 	--dev-rt) devrt=1; shift ;;
+	--metal) metal=$(realpath "$2"); shift 2 ;;
+	--no-metal) nometal=1; shift ;;
 	*) echo "build.sh: unknown option $1" >&2; exit 2 ;;
 	esac
 done
@@ -77,6 +83,18 @@ assets=$stage/ours/opt/anathema/assets
 mkdir -p "$assets"
 for f in BOOTX64.EFI Anathema.app; do cp -a "$stage/bundle/assets/$f" "$assets/"; done
 cp -a "$stage/bundle"/assets/Anathema*.kext "$assets/"
+# the Metal layer (crates/anathema-core payload.rs: GPU_VULKAN, GPU_METAL)
+[ -n "$metal" ] || metal=$stage/bundle/assets
+if [ -f "$metal/anathema-vulkan-macos-x86_64.tar.gz" ] && [ -f "$metal/AnathemaMetal.bundle/Contents/Info.plist" ]; then
+	cp -a "$metal/AnathemaMetal.bundle" "$metal/anathema-vulkan-macos-x86_64.tar.gz" "$assets/"
+	echo "Metal layer: from $metal ($(du -sk "$assets/AnathemaMetal.bundle" "$assets/anathema-vulkan-macos-x86_64.tar.gz" | awk '{s+=$1} END {print int(s/1024)}') MB)"
+elif [ -n "$nometal" ]; then
+	echo "Metal layer: left out (--no-metal); the systems this image installs get no Metal"
+else
+	echo "build.sh: no Metal layer in $metal (AnathemaMetal.bundle, anathema-vulkan-macos-x86_64.tar.gz)." >&2
+	echo "          Build it with tools/m27/metal/assets.sh DIR and pass --metal DIR, or say --no-metal" >&2
+	exit 1
+fi
 [ ! -d "$stage/bundle/LICENSES" ] || cp -a "$stage/bundle/LICENSES" "$stage/ours/opt/anathema/"
 install -m 755 "$work/target-aot/$t/release/m27aot" "$assets/m27aot"
 if [ -n "$libcxx" ]; then export M27AOT_LIBCXX_INC=$libcxx; fi

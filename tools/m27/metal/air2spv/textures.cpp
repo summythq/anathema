@@ -329,6 +329,8 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 			return c->getCalledFunction() && c->getCalledFunction()->getName() == "air.get_read_sampler";
 		return isa<Argument>(v) || isa<Constant>(v);
 	};
+	if (tn.op == "get_null") // a default-constructed texture (MSL 2.9): handle 0, which is_null_texture tests
+		return b.cU64(0);
 	Value *texV = A(0);
 	Id tex = value(texV);
 	bool nu = !uniform(texV);

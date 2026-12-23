@@ -115,7 +115,7 @@ static void calibrate(void)
 		[cb commit];
 		[cb waitUntilCompleted];
 		double t = CACurrentMediaTime() - t0;
-		if (t > 0.02 || it > (1u << 30)) {
+		if (t > 0.02 || it >= (1u << 30)) { // times 4 once more is 0: without an end on a card that does nothing
 			busyIters = (uint32_t)(it * (0.05 / t));
 			printf("busy kernel: %u iterations for ~50 ms\n", busyIters);
 			return;

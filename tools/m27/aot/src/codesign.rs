@@ -3,8 +3,14 @@
 //! Writes what `codesign -s - -f -i ID --entitlements FILE` writes for a thin x86_64 Mach-O:
 //! an LC_CODE_SIGNATURE whose SuperBlob holds a version 0x20400 CodeDirectory (SHA-256, 4 KiB
 //! pages, exec-segment fields, special slots for requirements / entitlements / DER entitlements),
-//! the empty requirements set, the XML and DER entitlements blobs and the empty CMS wrapper.
-//! Also reads the identifier and entitlements out of an existing signature (the arm64e input's).
+//! the requirements set, the XML and DER entitlements blobs and the empty CMS wrapper.
+//! Also reads the identifier, entitlements, requirements set and CodeDirectory platform byte out of an existing
+//! signature (the arm64e input's). The last two are carried over (owner decisions D3/D4 of the trust-cache work):
+//! with Apple's designated requirement (`identifier "x" and anchor apple`) in our signature, keychain ACLs and TCC
+//! records made for our build survive a rebuild, and `platform N` requirements see the original's platform (27).
+//! Of the requirements set only the designated requirement (type 3) is kept, in a set of its own; other types (host,
+//! guest, library, plugin) are reported, not copied: nothing could satisfy them for our ad-hoc code (spec 05 Q4).
+//! It is copied only when the caller asks (main.rs: builds with a trust cache).
 
 use crate::macho::{rd32, rd64, LC_CODE_SIGNATURE, LC_SEGMENT_64};
 
@@ -88,6 +94,13 @@ pub struct Identity {
     pub ents_xml: Option<Vec<u8>>,
     /// the whole DER entitlements blob
     pub ents_der: Option<Vec<u8>>,
+    /// a requirements set (magic and length included) holding only the original's designated requirement, when the
+    /// original's set is well formed and has one
+    pub reqs: Option<Vec<u8>>,
+    /// the other requirement types the original's set had (not copied)
+    pub other_req_types: Vec<u32>,
+    /// the CodeDirectory's platform byte (27 on 27.3's system binaries, 0 elsewhere)
+    pub platform: u8,
 }
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
@@ -132,6 +145,7 @@ fn parse_superblob(sb: &[u8], id: &mut Identity) {
         let Some(blob) = sb.get(o..o + l as usize) else { return };
         match (t, m) {
             (0, MAGIC_CD) if id.ident.is_none() => {
+                id.platform = blob.get(38).copied().unwrap_or(0);
                 if let Some(io) = be32(blob, 20) {
                     let io = io as usize;
                     if let Some(e) = blob.get(io..).and_then(|s| s.iter().position(|&c| c == 0)) {
@@ -139,11 +153,55 @@ fn parse_superblob(sb: &[u8], id: &mut Identity) {
                     }
                 }
             }
+            (2, MAGIC_REQS) if reqs_ok(blob) => {
+                let (dr, others) = designated_only(blob);
+                id.reqs = dr;
+                id.other_req_types = others;
+            }
             (5, MAGIC_ENTS) => id.ents_xml = Some(blob.to_vec()),
             (7, MAGIC_DER) => id.ents_der = Some(blob.to_vec()),
             _ => {}
         }
     }
+}
+
+/// A requirements set we are willing to copy: magic, a length that matches, a count whose index fits, and every
+/// entry's offset inside the blob. Anything else is dropped (the output gets the empty set, as before).
+fn reqs_ok(b: &[u8]) -> bool {
+    let (Some(m), Some(l), Some(n)) = (be32(b, 0), be32(b, 4), be32(b, 8)) else { return false };
+    if m != MAGIC_REQS || l as usize != b.len() || n > 16 || 12 + 8 * n as usize > b.len() {
+        return false;
+    }
+    (0..n as usize).all(|i| be32(b, 16 + 8 * i).is_some_and(|o| o as usize >= 12 + 8 * n as usize && (o as usize) + 8 <= b.len()))
+}
+
+const MAGIC_REQ: u32 = 0xfade_0c00;
+const REQ_DESIGNATED: u32 = 3;
+
+/// A requirements set with only `set`'s designated requirement (None if it has none, or that entry is not a
+/// requirement blob that fits), and the types of the entries left out.
+fn designated_only(set: &[u8]) -> (Option<Vec<u8>>, Vec<u32>) {
+    let n = be32(set, 8).unwrap_or(0) as usize;
+    let (mut dr, mut others) = (None, vec![]);
+    for i in 0..n {
+        let (Some(t), Some(o)) = (be32(set, 12 + 8 * i), be32(set, 16 + 8 * i)) else { continue };
+        if t != REQ_DESIGNATED {
+            others.push(t);
+            continue;
+        }
+        let o = o as usize;
+        if let (Some(MAGIC_REQ), Some(l)) = (be32(set, o), be32(set, o + 4)) {
+            if let Some(req) = set.get(o..o + l as usize).filter(|r| r.len() >= 12) {
+                let mut body = vec![];
+                body.extend_from_slice(&1u32.to_be_bytes());
+                body.extend_from_slice(&REQ_DESIGNATED.to_be_bytes());
+                body.extend_from_slice(&20u32.to_be_bytes());
+                body.extend_from_slice(req);
+                dr = Some(blob(MAGIC_REQS, &body));
+            }
+        }
+    }
+    (dr, others)
 }
 
 // ---------------------------------------------------------------- entitlements: XML plist -> DER
@@ -387,6 +445,10 @@ pub struct SignOpts<'a> {
     pub ents_der: Option<&'a [u8]>,
     /// ld64-style "linker-signed" signature: flags 0x20002, CodeDirectory only, no special slots
     pub linker_signed: bool,
+    /// requirements set to embed (a whole blob, as `Identity::reqs`: only a designated requirement); None = the empty set
+    pub reqs: Option<&'a [u8]>,
+    /// CodeDirectory platform byte (0 = not a platform binary's signature)
+    pub platform: u8,
 }
 
 fn align(v: usize, a: usize) -> usize {
@@ -458,7 +520,10 @@ pub fn sign(mut buf: Vec<u8>, o: &SignOpts) -> Result<Vec<u8>, String> {
     buf.resize(data_off, 0);
 
     // blobs
-    let reqs = blob(MAGIC_REQS, &[0, 0, 0, 0]);
+    let reqs = match o.reqs {
+        Some(r) if reqs_ok(r) => r.to_vec(),
+        _ => blob(MAGIC_REQS, &[0, 0, 0, 0]),
+    };
     let ents_xml = o.ents.map(|e| blob(MAGIC_ENTS, e));
     let ents_der = match (o.ents, o.ents_der) {
         (Some(_), Some(d)) => Some(d.to_vec()),
@@ -527,7 +592,8 @@ pub fn sign(mut buf: Vec<u8>, o: &SignOpts) -> Result<Vec<u8>, String> {
     be(&mut cd, nspecial as u32);
     be(&mut cd, ncode as u32);
     be(&mut cd, data_off as u32);
-    cd.extend_from_slice(&[32, 2, 0, 12]); // hashSize, SHA-256, platform, 4 KiB pages
+    // hashSize, SHA-256, platform, 4 KiB pages; a linker signature never claims a platform
+    cd.extend_from_slice(&[32, 2, if o.linker_signed { 0 } else { o.platform }, 12]);
     cd.extend_from_slice(&[0; 16]); // spare2, scatter, team, spare3
     cd.extend_from_slice(&0u64.to_be_bytes()); // codeLimit64
     let (tfo, tfs) = (rd64(&buf, text + 40), rd64(&buf, text + 48));
@@ -577,8 +643,162 @@ pub fn sign(mut buf: Vec<u8>, o: &SignOpts) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A thin x86_64 MH_EXECUTE: __TEXT (one __text section at 0x1000) and __LINKEDIT at 0x2000, unsigned.
+    pub(crate) fn tiny_macho() -> Vec<u8> {
+        let mut b = vec![0u8; 0x2100];
+        let w32 = |b: &mut Vec<u8>, o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        let w64 = |b: &mut Vec<u8>, o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        w32(&mut b, 0, 0xfeedfacf);
+        w32(&mut b, 4, 0x0100_0007);
+        w32(&mut b, 8, 3);
+        w32(&mut b, 12, 2);
+        w32(&mut b, 16, 2);
+        w32(&mut b, 20, 72 + 80 + 72);
+        let t = 32;
+        w32(&mut b, t, LC_SEGMENT_64);
+        w32(&mut b, t + 4, 72 + 80);
+        b[t + 8..t + 14].copy_from_slice(b"__TEXT");
+        w64(&mut b, t + 24, 0x1_0000_0000);
+        w64(&mut b, t + 32, 0x2000);
+        w64(&mut b, t + 40, 0);
+        w64(&mut b, t + 48, 0x2000);
+        w32(&mut b, t + 64, 1);
+        let sct = t + 72;
+        b[sct..sct + 6].copy_from_slice(b"__text");
+        b[sct + 16..sct + 22].copy_from_slice(b"__TEXT");
+        w64(&mut b, sct + 32, 0x1_0000_1000);
+        w64(&mut b, sct + 40, 0x10);
+        w32(&mut b, sct + 48, 0x1000);
+        let l = sct + 80;
+        w32(&mut b, l, LC_SEGMENT_64);
+        w32(&mut b, l + 4, 72);
+        b[l + 8..l + 18].copy_from_slice(b"__LINKEDIT");
+        w64(&mut b, l + 24, 0x1_0000_2000);
+        w64(&mut b, l + 32, 0x1000);
+        w64(&mut b, l + 40, 0x2000);
+        w64(&mut b, l + 48, 0x100);
+        for (i, x) in b[0x1000..0x1010].iter_mut().enumerate() {
+            *x = 0xc3 - i as u8;
+        }
+        b
+    }
+
+    pub(crate) fn opts<'a>(reqs: Option<&'a [u8]>, platform: u8) -> SignOpts<'a> {
+        SignOpts { ident: "com.apple.airport.airportd", ents: None, ents_der: None, linker_signed: false, reqs, platform }
+    }
+
+    /// (special slot hashes, slot 2 blob, platform byte) of a signed image's CodeDirectory
+    fn parts(img: &[u8]) -> (Vec<[u8; 32]>, Vec<u8>, u8) {
+        let id = read_identity(img);
+        let off = (32..32 + rd32(img, 20) as usize).step_by(1).find(|&o| rd32(img, o) == LC_CODE_SIGNATURE).unwrap();
+        let sb = &img[rd32(img, off + 8) as usize..];
+        let cdo = be32(sb, 16).unwrap() as usize;
+        let cd = &sb[cdo..];
+        let (hash_off, nspecial) = (be32(cd, 16).unwrap() as usize, be32(cd, 24).unwrap() as usize);
+        let slots = (1..=nspecial).map(|k| cd[hash_off - 32 * k..hash_off - 32 * (k - 1)].try_into().unwrap()).collect();
+        let _ = id;
+        // slot 2 as stored (the superblob's second index entry is the requirements set)
+        assert_eq!(be32(sb, 20), Some(2));
+        let ro = be32(sb, 24).unwrap() as usize;
+        let reqs = sb[ro..ro + be32(sb, ro + 4).unwrap() as usize].to_vec();
+        (slots, reqs, cd[38])
+    }
+
+    // `identifier "com.apple.airport.airportd" and anchor apple` as a requirements set with one DR (type 3): the
+    // bytes are ours (built from the published blob layout), what matters is that they travel unchanged
+    pub(crate) fn apple_dr() -> Vec<u8> {
+        let mut expr = vec![];
+        for v in [6u32, 2, 26] {
+            expr.extend_from_slice(&v.to_be_bytes()); // and, ident, len
+        }
+        expr.extend_from_slice(b"com.apple.airport.airportd  ");
+        expr.extend_from_slice(&3u32.to_be_bytes()); // anchor apple
+        let mut req = 0xfade0c00u32.to_be_bytes().to_vec();
+        req.extend_from_slice(&((12 + expr.len()) as u32).to_be_bytes());
+        req.extend_from_slice(&1u32.to_be_bytes());
+        req.extend(expr);
+        let mut set = MAGIC_REQS.to_be_bytes().to_vec();
+        set.extend_from_slice(&((20 + req.len()) as u32).to_be_bytes());
+        set.extend_from_slice(&1u32.to_be_bytes());
+        set.extend_from_slice(&3u32.to_be_bytes());
+        set.extend_from_slice(&20u32.to_be_bytes());
+        set.extend(req);
+        set
+    }
+
+    #[test]
+    fn designated_requirement_and_platform_are_copied() {
+        let dr = apple_dr();
+        assert!(reqs_ok(&dr));
+        let out = sign(tiny_macho(), &opts(Some(&dr), 27)).unwrap();
+        let (slots, reqs, platform) = parts(&out);
+        assert_eq!(reqs, dr, "slot 2 holds the original's requirements set byte for byte");
+        assert_eq!(slots[1], sha256(&dr), "special slot 2 hashes the copied set");
+        assert_eq!(platform, 27);
+        // and they survive a second signing that takes them from the first (`--sign` in place)
+        let id = read_identity(&out);
+        assert_eq!(id.platform, 27);
+        let again = sign(out.clone(), &opts(id.reqs.as_deref(), id.platform)).unwrap();
+        assert_eq!(again, out);
+    }
+
+    #[test]
+    fn without_an_original_the_signature_is_as_before() {
+        let out = sign(tiny_macho(), &opts(None, 0)).unwrap();
+        let (slots, reqs, platform) = parts(&out);
+        let empty = blob(MAGIC_REQS, &[0, 0, 0, 0]);
+        assert_eq!((reqs, platform), (empty.clone(), 0));
+        assert_eq!(slots[1], sha256(&empty));
+    }
+
+    #[test]
+    fn a_malformed_requirements_set_is_not_copied() {
+        let mut bad = apple_dr();
+        bad[19] = 0xf0; // the DR's offset points past the end
+        assert!(!reqs_ok(&bad));
+        let mut short = apple_dr();
+        short.truncate(30); // length field no longer matches
+        assert!(!reqs_ok(&short));
+        let out = sign(tiny_macho(), &opts(Some(&bad), 27)).unwrap();
+        assert_eq!(parts(&out).1, blob(MAGIC_REQS, &[0, 0, 0, 0]));
+    }
+
+    /// a set with a library requirement (type 4) before the DR: only the DR is kept, the other type is reported
+    #[test]
+    fn only_the_designated_requirement_is_kept() {
+        let dr = apple_dr();
+        let req = &dr[20..]; // the DR's requirement blob
+        let lib = [0xfa, 0xde, 0x0c, 0x00, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 1]; // `always`
+        let mut set = MAGIC_REQS.to_be_bytes().to_vec();
+        set.extend_from_slice(&((28 + lib.len() + req.len()) as u32).to_be_bytes());
+        set.extend_from_slice(&2u32.to_be_bytes());
+        for (t, o) in [(4u32, 28u32), (3, 28 + lib.len() as u32)] {
+            set.extend_from_slice(&t.to_be_bytes());
+            set.extend_from_slice(&o.to_be_bytes());
+        }
+        set.extend_from_slice(&lib);
+        set.extend_from_slice(req);
+        assert!(reqs_ok(&set));
+        assert_eq!(designated_only(&set), (Some(dr.clone()), vec![4]));
+        // read from a signature that carries the whole set
+        let signed = sign(tiny_macho(), &opts(Some(&set), 27)).unwrap();
+        let id = read_identity(&signed);
+        assert_eq!((id.reqs, id.other_req_types), (Some(dr), vec![4]));
+        // no DR at all: nothing to copy
+        assert_eq!(designated_only(&blob(MAGIC_REQS, &[0, 0, 0, 0])), (None, vec![]));
+    }
+
+    #[test]
+    fn a_linker_signature_claims_no_platform() {
+        let o = SignOpts { linker_signed: true, ..opts(Some(&[]), 27) };
+        let out = sign(tiny_macho(), &o).unwrap();
+        let off = 32 + rd32(&out, 20) as usize - 16;
+        let sb = &out[rd32(&out, off + 8) as usize..];
+        assert_eq!(sb[be32(sb, 16).unwrap() as usize + 38], 0);
+    }
 
     #[test]
     fn sha256_vectors() {

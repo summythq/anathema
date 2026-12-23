@@ -101,6 +101,14 @@ struct Options {
 	// fragment functions: the vertex function's outputs (KernelInfo::varyings of the vertex translation); inputs
 	// are matched by key, a missing key is a link error (spec 03 §14.4)
 	std::vector<IfaceVar> link;
+	// the pipeline's linked functions (MTLLinkedFunctions functions + privateFunctions): [[visible]] functions that
+	// an extern declaration in the entry's module names; their modules are linked in before translation. Core Image
+	// builds its programs this way (the entry calls `NAME.MTL_VISIBLE_FN_REF`, the linked function is NAME)
+	struct Linked {
+		std::string name;
+		std::vector<uint8_t> air;
+	};
+	std::vector<Linked> linked;
 };
 
 // the stage of a function (kernel, vertex, fragment); false if the module does not declare it as an entry

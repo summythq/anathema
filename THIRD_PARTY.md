@@ -424,6 +424,8 @@ for macOS guests; no source of theirs is in this repository except our patches t
 - LLVM 23.1.5 (https://llvm.org), Apache-2.0 WITH LLVM-exception, linked statically into lavapipe.
 
 The package carries their licence texts in `/Library/Anathema/Vulkan/LICENSES`; a copy of the package must keep them.
+Every system anathema-core builds from assets that have the package and the Metal bundle (`tools/m27/metal/assets.sh`)
+installs both, and the GUI installer image carries both in its assets, licence texts included.
 
 ## LLVM and SPIRV-Headers in the Metal layer (tools/m27/metal)
 
@@ -432,6 +434,19 @@ translator uses; Apache-2.0 WITH LLVM-exception, the same LLVM `build-vulkan.sh`
 SPIRV-Headers vulkan-sdk-1.4.335.0 (https://github.com/KhronosGroup/SPIRV-Headers, MIT), which `build-macos.sh`
 fetches at that tag and checks against its SHA-256. The bundle carries both licence texts in
 `Contents/Resources/LICENSES`; a copy of it must keep them. The Metal layer's own code is MIT.
+## NVIDIA open GPU kernel modules and GSP firmware (NVClean)
+
+`tools/m27/kext/NVClean` builds NVIDIA's open GPU kernel modules (https://github.com/NVIDIA/open-gpu-kernel-modules,
+tag 620.70.06; dual MIT/GPL-2.0, used under MIT) into its kext. Nothing of them is in this repository: `build.sh` fetches
+the tag at build time.
+
+NVIDIA's GSP firmware (`gsp_tu10x.bin`, `ucodes_tu10x.bin`, `gsp_ga10x.bin`, `ucodes_ga10x.bin`) comes from NVIDIA's
+Linux driver package `NVIDIA-Linux-x86_64-620.70.06.run` under the **NVIDIA Driver License Agreement** (v. February 25,
+2025), which is not an open source licence. Its section 1.1(d) allows distribution only for use with operating system
+kernels distributed under an OSI-approved open source licence, with the binaries unmodified (except uncompressing) and
+the Agreement provided to each recipient. Owner policy for Anathema: **builds we distribute contain no NVIDIA firmware**
+(`NVC_NO_FIRMWARE=1`); the installer fetches it on the user's own machine at install time, pinned by SHA-256, and shows
+NVIDIA's licence, as it does for Apple's files. Local builds for one's own machines may embed it (the default).
 
 ## Graphical installer (tools/m27/gui)
 

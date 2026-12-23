@@ -5,3 +5,14 @@
 5 NSString id = 42 and z
 6 child ok
 7 plain 123456789
+8 id = 2199023255552 AND 0.125 < 3
+9 1
+10 dom -5 text 1.5 arr x
+11 NSString NSArray NSSet NSNumber NSData NSDate
+12 tea costs 2.75
+13 100%d|b|c|d|e|f|g
+14 alone
+wait 0.75 2 for 9.5 4
+wait 0.50 1 none
+15 1 0
+16 f.m:12:34 3 here 6.5 77

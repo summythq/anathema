@@ -139,7 +139,8 @@ Id Translator::call(CallInst *ci)
 	}
 
 	if (n.rfind("air.", 0) != 0)
-		throw Unsupported("call to undefined function '" + n + "'");
+		throw Unsupported("call to undefined function '" + n + "'" +
+		                  (StringRef(n).ends_with(".MTL_VISIBLE_FN_REF") ? " (a [[visible]] function none of the pipeline's linked functions defines)" : ""));
 	return airCall(ci, n);
 }
 

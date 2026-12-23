@@ -64,6 +64,8 @@ MTLComputePipelineReflection *anaComputeReflection(const air2spv::KernelInfo &in
 MTLRenderPipelineReflection *anaRenderReflection(const air2spv::KernelInfo &vs, const air2spv::KernelInfo *fs);
 std::vector<uint8_t> anaFunctionAIR(id<MTLFunction> fn); // -[MTLFunction bitcodeData] (PROBE.md §2)
 air2spv::Options anaTranslatorOptions(AnaVk *vk);
+// a pipeline descriptor's linked functions (functions + privateFunctions) for the translator; WHAT names the stage in the log
+std::vector<air2spv::Options::Linked> anaLinkedFunctions(MTLLinkedFunctions *lf, const char *what);
 NSMethodSignature *anaForwardSignature(SEL s); // object.mm: the unimplemented-selector safety net
 void anaForwardZero(id self, NSInvocation *inv);
 

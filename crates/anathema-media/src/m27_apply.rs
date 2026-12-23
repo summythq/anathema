@@ -580,7 +580,6 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
-const MENUBAR_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MenuBarQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>LiveActivitiesQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 
@@ -705,20 +704,15 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
-/// fix273mb, fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
+/// fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
 /// from drawing or lets a slow runningboardd stall WindowServer.
 pub fn menu_bar(t: &mut Tree) -> Result<()> {
-    // With MenuBarQFA on, MenuBarAgent registers with _XRegisterMenuBarAgent and WindowServer drops every app's own
-    // menu bars, but the agent's own bar window never comes on screen here, so the bar stays blank. With both flags
-    // off WindowServer draws the apps' menu bars the classic way and MenuBarAgent is not started.
-    t.say("== fix273mb: legacy menu bar (MenuBar/MenuBarQFA and LiveActivitiesQFA off)");
     for d in ["Library/Preferences/FeatureFlags", "Library/Preferences/FeatureFlags/Domain"] {
         if !t.exists(d) {
             t.mkdir(d)?;
             t.set(d, None, None, Some(0o755)); // root's mkdir -p, not the host umask
         }
     }
-    t.put("Library/Preferences/FeatureFlags/Domain/MenuBar.plist", MENUBAR_FF.as_bytes(), 0o644)?;
     // 27.3 turns enable_skybridge on, so WindowServer calls FUSBBeginTrackingProcess on its main thread for every new
     // client, blocking on a synchronous runningboardd lookup (up to 6.8 s stalls on real hardware).
     t.say("== fix273sb: SkyBridge off (FuseBoard/enable_skybridge)");
@@ -892,7 +886,11 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     featureflags_wrapper(t)?;
     t.say("== fix273wn: wallpaper");
     let idx = format!("{home}/Library/Application Support/com.apple.wallpaper/Store/Index.plist");
-    t.put(&idx, &fs::read(pay("Index.plist"))?, 0o644)?;
+    let still = fs::read(pay("Index.plist"))?;
+    t.put(&idx, &still, 0o644)?;
+    // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which needs a
+    // GPU and stays white here
+    t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
     t.say("== fix273t: home ownership, container roots");
     for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
         t.mkdir(&format!("{home}/Library/{d}"))?;
@@ -1313,12 +1311,8 @@ mod tests {
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
-        let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
-        assert!(!bin);
-        for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
-            assert!(matches!(ff.get(k).and_then(|d| d.get("Enabled")), Some(Value::Bool(false))), "{k}");
-        }
-        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap(), 0o644);
+        // MenuBarAgent draws the menu bar: its feature flags stay Apple's
+        assert!(!t.exists("Library/Preferences/FeatureFlags/Domain/MenuBar.plist"));
         let (sb, sb_bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap();
         assert!(!sb_bin);
         assert!(matches!(sb.get("enable_skybridge").and_then(|d| d.get("Enabled")), Some(Value::Bool(false))));

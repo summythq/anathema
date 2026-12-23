@@ -200,6 +200,7 @@ pub fn image_tree(t: &Tree, build_time: u64) -> Result<(ATree, u64)> {
                         Data::Path(p) => AData::Path(p.clone()),
                         Data::Slice(p, off, _) => AData::Slice(p.clone(), *off),
                         Data::Bytes(b) => AData::Bytes(b.to_vec()),
+                        Data::Patched(pf) => AData::Patched(pf.clone()),
                     };
                     stamp(&mut i, inode.mtime.unwrap_or(build_time));
                     i
@@ -518,6 +519,7 @@ mod tests {
             AData::Path(p) => std::fs::read(p).unwrap(),
             AData::Slice(p, off) => std::fs::read(p).unwrap()[*off as usize..(*off + ino.size) as usize].to_vec(),
             AData::Bytes(b) => b.clone(),
+            AData::Patched(p) => anathema_rootapply::Data::Patched(p.clone()).read().unwrap(),
             AData::None => vec![],
         }
     }
@@ -737,7 +739,7 @@ mod tests {
         assert_eq!(back["/Library/Anathema/anathema-update-helper"], "f x86 anathema-update-helper n1 0:0 755");
         assert_eq!(back["/Applications/Anathema.app/Contents/Info.plist"], "f companion info n1 0:0 644");
         assert_eq!(back["/Applications/Anathema.app/Contents/Resources/bundle.json"], "f bundle n1 0:0 644");
-        let info = "{\n  \"format\": 1,\n  \"system\": \"0.1.0\",\n  \"build\": \"0123abcd\",\n  \"built\": \"2026-12-06\",\n  \"components\": {\n    \"loader\": \"0.1.0\",\n    \"kexts\": \"0.1.0\",\n    \"kernel\": \"27.3\"\n  },\n  \"previous\": null,\n  \"updated\": null\n}\n";
+        let info = "{\n  \"format\": 1,\n  \"system\": \"0.2.0\",\n  \"build\": \"0123abcd\",\n  \"built\": \"2026-12-06\",\n  \"components\": {\n    \"loader\": \"0.1.0\",\n    \"kexts\": \"0.2.0\",\n    \"kernel\": \"27.3\"\n  },\n  \"previous\": null,\n  \"updated\": null\n}\n";
         assert_eq!(back["/Library/Anathema/install.json"], format!("f {info} n1 0:0 644"));
         let daemon = &back["/Library/LaunchDaemons/net.summyt.anathema.updater.plist"];
         assert!(daemon.contains("<string>/Library/Anathema/anathema-update-helper</string>") && daemon.ends_with(" 0:0 644"), "{daemon}");

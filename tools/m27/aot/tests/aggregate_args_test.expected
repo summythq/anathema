@@ -1,0 +1,15 @@
+argument and result 11 2 33 44
+argument 1234
+result in registers on both 25 40
+after a scalar 1 2 6 4
+three, the last on the arm stack 91 182 273 364
+between pointers 4324 0x77
+integers to doubles 5 6 7 8
+three doubles 1 2 3
+floats 3 10, 4 5 10
+matrix 2 4 6 8
+matrix 11 14 17 20
+matrix 28 32 36 40
+matrix 53 58 63 68
+through a variable 11 22 33 44
+through dlsym 110 220 330 440

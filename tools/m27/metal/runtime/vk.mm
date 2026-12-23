@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "calltimes.h"
 #include "vk.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -735,6 +736,7 @@ bool AnaVk::subAlloc(uint32_t type, const VkMemoryRequirements &req, bool host, 
 	uint64_t align = req.alignment > 16 ? req.alignment : 16, size = (req.size + 15) & ~15ull;
 	std::unique_lock<std::mutex> g(blockLock, std::defer_lock);
 	{
+		ANA_STEP("subAlloc/subFree: waiting for blockLock");
 		g.lock();
 	}
 	for (int pass = 0; pass < 2; pass++) {
@@ -783,6 +785,7 @@ void AnaVk::subFree(AnaAlloc &a)
 {
 	std::unique_lock<std::mutex> g(blockLock, std::defer_lock);
 	{
+		ANA_STEP("subAlloc/subFree: waiting for blockLock");
 		g.lock();
 	}
 	AnaBlock *b = a.block;
@@ -827,6 +830,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	           VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT; // or back a texture buffer
 	bool created;
 	{
+		ANA_STEP("alloc: vkCreateBuffer");
 		created = vkCreateBuffer(dev, &bi, nullptr, &out.buf) == VK_SUCCESS;
 	}
 	if (!created) {
@@ -835,6 +839,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	}
 	VkMemoryRequirements req;
 	{
+		ANA_STEP("alloc: vkGetBufferMemoryRequirements");
 		vkGetBufferMemoryRequirements(dev, out.buf, &req);
 	}
 	int type = host ? memShared : memPrivate;
@@ -869,15 +874,18 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	}
 	bool sub = false;
 	if (type >= 0 && req.size <= kSubMax && !getenv("ANATHEMA_METAL_NO_SUBALLOC")) {
+		ANA_STEP("alloc: subAlloc");
 		sub = subAlloc((uint32_t)type, req, host, out);
 	}
 	if (sub) {
 		{
+			ANA_STEP("alloc: vkBindBufferMemory (sub)");
 			vkBindBufferMemory(dev, out.buf, out.mem, out.blockOff);
 		}
 		VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
 		da.buffer = out.buf;
 		{
+			ANA_STEP("alloc: device address (sub)");
 			out.addr = subAddress(out, da);
 		}
 		allocated += out.charged;
@@ -892,6 +900,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	ai.memoryTypeIndex = (uint32_t)type;
 	bool got = false;
 	if (type >= 0) {
+		ANA_STEP("alloc: vkAllocateMemory (own)");
 		got = vkAllocateMemory(dev, &ai, nullptr, &out.mem) == VK_SUCCESS;
 	}
 	if (!got) {
@@ -903,6 +912,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	vkBindBufferMemory(dev, out.buf, out.mem, 0);
 	bool mapped = true;
 	if (host) {
+		ANA_STEP("alloc: vkMapMemory (own)");
 		mapped = vkMapMemory(dev, out.mem, 0, VK_WHOLE_SIZE, 0, &out.map) == VK_SUCCESS;
 	}
 	if (!mapped) {
@@ -924,6 +934,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 
 void AnaVk::free(AnaAlloc &a)
 {
+	ANA_STEP("free (buffer and memory)");
 	if (a.buf) vkDestroyBuffer(dev, a.buf, nullptr);
 	if (a.block) {
 		allocated -= a.charged;
@@ -941,6 +952,7 @@ uint64_t AnaVk::submit(VkCommandBuffer cb)
 {
 	std::unique_lock<std::mutex> g(submitLock, std::defer_lock);
 	{
+		ANA_STEP("submit: waiting for submitLock");
 		g.lock();
 	}
 	if (lost)
@@ -956,6 +968,7 @@ uint64_t AnaVk::submit(VkCommandBuffer cb)
 	si.pSignalSemaphores = &timeline;
 	VkResult r;
 	{
+		ANA_STEP("submit: vkQueueSubmit");
 		r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
 	}
 	if (r != VK_SUCCESS) {
@@ -978,6 +991,7 @@ bool AnaVk::wait(uint64_t value, uint64_t timeoutNs)
 	wi.pValues = &value;
 	VkResult r;
 	{
+		ANA_STEP("wait: vkWaitSemaphores");
 		r = vkWaitSemaphores(dev, &wi, timeoutNs);
 	}
 	if (r == VK_ERROR_DEVICE_LOST)
@@ -1026,6 +1040,7 @@ void AnaVk::testStall(double seconds)
 	{
 		std::unique_lock<std::mutex> g(submitLock, std::defer_lock);
 	{
+		ANA_STEP("submit: waiting for submitLock");
 		g.lock();
 	}
 		vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);

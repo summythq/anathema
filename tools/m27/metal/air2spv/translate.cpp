@@ -19,6 +19,8 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/GetElementPtrTypeIterator.h>
 #include <llvm/IR/InstIterator.h>
@@ -28,6 +30,7 @@
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Operator.h>
+#include <llvm/Linker/Linker.h>
 #include <llvm/Support/MemoryBuffer.h>
 
 #include <algorithm>
@@ -484,6 +487,15 @@ void Translator::emitBuiltins()
 	Id rem = b.op(spv::OpISub, tV3, {grid, b.op(spv::OpIMul, tV3, {tgpos, tgsize})});
 	Id partial = b.op(spv::OpExtInst, tV3, {b.glsl450(), 38 /* UMin */, tgsize, rem});
 	Id tgThis = b.op(spv::OpSelect, tV3, {b.op(spv::OpCompositeConstruct, b.tVec(tBool, 3), {nonuni, nonuni, nonuni}), partial, tgsize});
+	if (info.usesBarrier || info.usesSimdgroup) {
+		// Invocations past the grid take part in barriers, so they must reach the same ones as the threads that exist: with
+		// their own positions they could leave early ("if (gid >= n) return;"), and a hardware thread that ends without its
+		// barrier leaves the others waiting (Haswell: GPU hang). They run as the last thread of the grid; what they write is
+		// dropped anyway
+		Id one = b.cU32(1), ones = b.cComposite(tV3, {one, one, one});
+		local = b.op(spv::OpExtInst, tV3, {b.glsl450(), 38 /* UMin */, local, b.op(spv::OpISub, tV3, {tgThis, ones})});
+		gpos = b.op(spv::OpExtInst, tV3, {b.glsl450(), 38 /* UMin */, gpos, b.op(spv::OpISub, tV3, {grid, ones})});
+	}
 	tgThreadsThis = b.op(spv::OpIMul, tU32, {b.op(spv::OpIMul, tU32, {b.op(spv::OpCompositeExtract, tU32, {tgThis, 0}),
 		b.op(spv::OpCompositeExtract, tU32, {tgThis, 1})}), b.op(spv::OpCompositeExtract, tU32, {tgThis, 2})});
 	Id tgThreads = b.op(spv::OpIMul, tU32, {b.op(spv::OpIMul, tU32, {b.op(spv::OpCompositeExtract, tU32, {tgsize, 0}),
@@ -627,12 +639,67 @@ bool functionStage(const void *bitcode, size_t size, const std::string &name, St
 	}
 }
 
+// The pipeline's linked functions resolve the module's extern [[visible]] declarations: Apple's compiler names such
+// a declaration NAME.MTL_VISIBLE_FN_REF (or plain NAME), the linked function defines NAME. Each one found is linked in
+// whole (it may declare further visible functions: repeated until nothing more resolves); the inliner then treats it
+// like any function of the module. A declaration nothing resolves stays and is refused where it is called.
+static void linkVisibleFunctions(LLVMContext &ctx, Module &m, const std::vector<Options::Linked> &linked)
+{
+	static const StringRef kRef = ".MTL_VISIBLE_FN_REF";
+	std::string diag;
+	ctx.setDiagnosticHandlerCallBack(
+	    [](const DiagnosticInfo *di, void *p) {
+		    if (di->getSeverity() != DS_Error) return;
+		    raw_string_ostream os(*(std::string *)p);
+		    DiagnosticPrinterRawOStream dp(os);
+		    di->print(dp);
+	    },
+	    &diag);
+	std::vector<bool> done(linked.size());
+	for (bool more = true; more;) {
+		more = false;
+		for (Function &g : m) {
+			StringRef n = g.getName();
+			if (!g.isDeclaration() || n.starts_with("air.") || n.starts_with("llvm."))
+				continue;
+			StringRef want = n.ends_with(kRef) ? n.drop_back(kRef.size()) : n;
+			size_t i = 0;
+			while (i < linked.size() && (done[i] || linked[i].name != want)) i++;
+			if (i == linked.size())
+				continue;
+			done[i] = true;
+			auto lm = loadModule(ctx, linked[i].air.data(), linked[i].air.size());
+			Function *def = lm->getFunction(want);
+			if (!def || def->isDeclaration())
+				throw Unsupported("linked function '" + want.str() + "' has no body in its module");
+			// only NAME leaves the linked module; everything else of it stays private to it
+			for (GlobalValue &gv : lm->global_values())
+				if (&gv != def && !gv.isDeclaration() && !gv.hasLocalLinkage()) gv.setLinkage(GlobalValue::InternalLinkage);
+			std::string w = want.str();
+			if (n != want) {
+				if (Function *same = m.getFunction(w)) { // both spellings declared: one declaration
+					same->replaceAllUsesWith(&g);
+					same->eraseFromParent();
+				}
+				g.setName(w);
+			}
+			if (Linker::linkModules(m, std::move(lm), Linker::Flags::LinkOnlyNeeded))
+				throw Unsupported("linking the visible function '" + w + "' failed: " + (diag.empty() ? "?" : diag));
+			more = true;
+			break; // the module's function list changed
+		}
+	}
+	ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
+}
+
 bool translate(const void *bitcode, size_t size, const std::string &entry, const Options &opt,
                std::vector<uint32_t> &spirv, KernelInfo &info, std::string &error)
 {
 	try {
 		LLVMContext ctx;
 		auto m = loadModule(ctx, bitcode, size);
+		if (!opt.linked.empty())
+			linkVisibleFunctions(ctx, *m, opt.linked);
 		Function *f = m->getFunction(entry);
 		if (!f || f->isDeclaration())
 			throw Unsupported("no function named '" + entry + "'");

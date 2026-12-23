@@ -149,6 +149,24 @@ pub(crate) fn layers(inputs: &Path) -> Result<BTreeMap<String, Entry>> {
     Ok(out)
 }
 
+/// Apple's own files at the places the system has them, for the trust cache to compare changed programs with.
+pub(crate) struct AppleFiles(BTreeMap<String, Entry>);
+
+impl AppleFiles {
+    pub(crate) fn load(inputs: &Path) -> Result<Self> {
+        Ok(AppleFiles(layers(inputs)?))
+    }
+}
+
+impl anathema_media::trustcache::Originals for AppleFiles {
+    fn ident(&self, rel: &str) -> Result<Option<String>> {
+        match self.0.get(rel) {
+            Some(e) if e.kind == 'f' => Ok(anathema_media::trustcache::apple_ident(&e.src.read()?)),
+            _ => Ok(None),
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub enum Slice {
     /// not a Mach-O
@@ -201,6 +219,15 @@ pub fn slice_of(head: &[u8]) -> Slice {
         return if arm { Slice::ArmOnly } else { Slice::AsIs };
     }
     Slice::No
+}
+
+/// Whether the volume holds a file's content as Apple ships it (or a slice of it), as far as its path and first bytes
+/// tell: not an arm64-only program, which is translated or left out, and not one the volume writer compresses. A wrong
+/// guess costs space or a copy, nothing else.
+pub(crate) fn stays_as_is(path: &str, size: u64, head: &[u8]) -> bool {
+    use anathema_media::compress::{compressible, excluded, MAX_SIZE};
+    let compressed = (4097..=MAX_SIZE).contains(&size) && !excluded(path) && compressible(path, head);
+    !compressed && slice_of(head) != Slice::ArmOnly
 }
 
 /// Opens a file for reading. Apple ships some programs execute-only (visudo is 0111), and the
@@ -473,6 +500,12 @@ pub fn check_backend(tool: &Path, backend: &str) -> Result<()> {
     Ok(())
 }
 
+/// Our builds keep Apple's designated requirement (`anchor apple and identifier ...`): the trust cache made from the
+/// finished system is what lets them satisfy it (tools/m27/kext/README.md).
+pub(crate) fn keep_requirements(m27aot: &mut Command) {
+    m27aot.env("M27AOT_KEEP_REQS", "1");
+}
+
 /// How one program is translated.
 #[derive(Clone, Copy)]
 struct How<'a> {
@@ -491,6 +524,7 @@ fn aot_key(tool: &Path, rt: &Path, backend: &str, glue: &str) -> String {
     if x86_fma() {
         h.update(b"x86-fma");
     }
+    h.update(b"keep-reqs");
     h.update(format!("{backend} {glue}\n"));
     h.update(fs::read(tool).unwrap_or_default());
     for f in crate::rt::FILES {
@@ -636,6 +670,7 @@ fn one_from(tool: &Path, rt: &Path, how: How, rel: &str, src: &Path, out: &Path,
     let ents = Command::new(tool).arg("--dump-ents").arg(src).output()?.stdout;
     let mut cmd = Command::new(tool);
     cmd.env("M27AOT_X86_FMA", if x86_fma() { "1" } else { "0" });
+    keep_requirements(&mut cmd);
     cmd.arg(src).arg("-o").arg(&tmp).arg("--work").arg(&work).arg("--jobs").arg(jobs.to_string()).arg("--portable").arg("--rt-objs").arg(rt);
     // the program's name goes into the build (its logs, its watch file): never a blob's number
     cmd.arg("--name").arg(rel.rsplit('/').next().unwrap_or(rel));

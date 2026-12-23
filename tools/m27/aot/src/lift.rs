@@ -279,6 +279,11 @@ impl<'a> Lifter<'a> {
     }
 
     /// Flags leave the unit (return, tail call, call): store them for whoever runs next.
+    /// `fcmpe` raises invalid for a quiet NaN too: see clif.rs, cmpe
+    fn cmpe(&self, e: bool, a: &str, b: &str) -> String {
+        if e && self.p.fpflags { format!("{{ extern void aot_x_cmpe(double, double); aot_x_cmpe({a}, {b}); }} ") } else { String::new() }
+    }
+
     fn fsave(&self) -> &'static str {
         if self.fl { "FSAVE; " } else { "" }
     }
@@ -1156,7 +1161,7 @@ impl<'a> Lifter<'a> {
                     9 => format!("__builtin_ceil{}({a})", fsuf(ftype)),
                     10 => format!("__builtin_floor{}({a})", fsuf(ftype)),
                     11 => format!("__builtin_trunc{}({a})", fsuf(ftype)),
-                    12 => format!("__builtin_round{}({a})", fsuf(ftype)),
+                    12 => format!("ROUNDA{}({a})", fsuf(ftype)),
                     14 | 15 => format!("__builtin_rint{}({a})", fsuf(ftype)),
                     _ => return self.unsup(pc, word, "fp1"),
                 };
@@ -1195,17 +1200,19 @@ impl<'a> Lifter<'a> {
                 };
                 format!("{set}({rd}, {e});")
             }
-            Fcmp { ftype: 3, rn, rm, zero, .. } => {
+            Fcmp { ftype: 3, rn, rm, zero, e } => {
                 let b = if zero { "0.0".to_string() } else { format!("H2F(c->v[{rm}].h[0])") };
-                format!("FCMP(H2F(c->v[{rn}].h[0]), {b});")
+                let pre = self.cmpe(e, &format!("H2F(c->v[{rn}].h[0])"), &b);
+                format!("{pre}FCMP(H2F(c->v[{rn}].h[0]), {b});")
             }
             Fcsel { ftype: 3, rd, rn, rm, cond: cc } => {
                 format!("c->v[{rd}].q = (u16)({} ? c->v[{rn}].h[0] : c->v[{rm}].h[0]);", cond(cc))
             }
-            Fcmp { ftype, rn, rm, zero, .. } => {
+            Fcmp { ftype, rn, rm, zero, e } => {
                 let (get, _) = fpacc(ftype);
                 let b = if zero { "0.0".to_string() } else { format!("c->v[{rm}].{get}[0]") };
-                format!("FCMP(c->v[{rn}].{get}[0], {b});")
+                let pre = self.cmpe(e, &format!("c->v[{rn}].{get}[0]"), &b);
+                format!("{pre}FCMP(c->v[{rn}].{get}[0], {b});")
             }
             Fcsel { ftype, rd, rn, rm, cond: cc } => {
                 let (get, set) = fpacc(ftype);
@@ -1224,6 +1231,10 @@ impl<'a> Lifter<'a> {
                     format!("{set}({rd}, c->v[{rn}].{get}[0]);")
                 }
             }
+            CvtFI { rd, rn, mode: 5, .. } => {
+                let (get, _) = fpacc(1);
+                format!("{{ extern u64 aot_x_jcvt(double); u64 r = aot_x_jcvt(c->v[{rn}].{get}[0]); {} N = C = V = 0; Z = r >> 32; }}", setr(false, rd, "(u32)r"))
+            }
             CvtFI { sf, ftype, rd, rn, signed, mode, fbits } => {
                 let (get, _) = fpacc(ftype);
                 let src = if ftype == 3 { format!("H2F(c->v[{rn}].h[0])") } else { format!("(double)c->v[{rn}].{get}[0]") };
@@ -1232,9 +1243,9 @@ impl<'a> Lifter<'a> {
                 if fbits != 0 {
                     e = format!("{e} * 0x1p{fbits}");
                 }
-                let rnd = ["roundeven", "ceil", "floor", "trunc", "round"][mode as usize];
+                let rnd = ["__builtin_roundeven", "__builtin_ceil", "__builtin_floor", "", "ROUNDA"][mode as usize];
                 if mode != 3 {
-                    e = format!("__builtin_{rnd}({e})");
+                    e = format!("{rnd}({e})");
                 }
                 setr(sf, rd, &format!("{f}({e})"))
             }
@@ -1253,12 +1264,13 @@ impl<'a> Lifter<'a> {
                     format!("{set}({rd}, ({ct}){src});")
                 }
             }
-            Fccmp { ftype, rn, rm, cond: cc, nzcv, .. } => {
+            Fccmp { ftype, rn, rm, cond: cc, nzcv, e } => {
                 let (get, _) = fpacc(ftype);
                 let v = |r: u8| if ftype == 3 { format!("H2F(c->v[{r}].h[0])") } else { format!("c->v[{r}].{get}[0]") };
                 format!(
-                    "if ({}) {{ FCMP({}, {}); }} else {{ N = {}; Z = {}; C = {}; V = {}; }}",
+                    "if ({}) {{ {}FCMP({}, {}); }} else {{ N = {}; Z = {}; C = {}; V = {}; }}",
                     cond(cc),
+                    self.cmpe(e, &v(rn), &v(rm)),
                     v(rn),
                     v(rm),
                     (nzcv >> 3) & 1,
@@ -1296,7 +1308,7 @@ impl<'a> Lifter<'a> {
                     FOp::FrintP => (format!("__builtin_ceil{f}({a})"), false),
                     FOp::FrintM => (format!("__builtin_floor{f}({a})"), false),
                     FOp::FrintZ => (format!("__builtin_trunc{f}({a})"), false),
-                    FOp::FrintA => (format!("__builtin_round{f}({a})"), false),
+                    FOp::FrintA => (format!("ROUNDA{f}({a})"), false),
                     FOp::FrintX => (format!("__builtin_rint{f}({a})"), false),
                     FOp::Sqrt => (format!("__builtin_sqrt{f}({a})"), false),
                     FOp::Eq => (mask(format!("{a} == {b}")), true),
@@ -1768,8 +1780,8 @@ impl<'a> Lifter<'a> {
         match Self::sysreg(id) {
             (3, 3, 13, 0, 3) => setx(rt, "aot_tsd_base()"),
             (3, 3, 13, 0, 2) => setx(rt, "c->tpidr"),
-            (3, 3, 4, 4, 0) => setx(rt, "c->fpcr"),
-            (3, 3, 4, 4, 1) => setx(rt, "c->fpsr"),
+            (3, 3, 4, 4, 0) => setx(rt, "aot_fpcr_get(c)"),
+            (3, 3, 4, 4, 1) => setx(rt, "aot_fpsr_get(c)"),
             (3, 3, 4, 2, 0) => setx(rt, "((u64)N << 31) | ((u64)Z << 30) | ((u64)C << 29) | ((u64)V << 28)"),
             (3, 3, 14, 0, 1) | (3, 3, 14, 0, 2) | (3, 3, 14, 0, 6) | (3, 3, 14, 0, 5) => setx(rt, "aot_cntvct()"),
             (3, 3, 14, 0, 0) => setx(rt, "aot_cntfrq()"),
@@ -1783,8 +1795,8 @@ impl<'a> Lifter<'a> {
     fn msr(&mut self, pc: u64, word: u32, rt: u8, id: u16) -> String {
         match Self::sysreg(id) {
             (3, 3, 13, 0, 2) => format!("c->tpidr = {};", x(rt)),
-            (3, 3, 4, 4, 0) => format!("c->fpcr = {};", x(rt)),
-            (3, 3, 4, 4, 1) => format!("c->fpsr = {};", x(rt)),
+            (3, 3, 4, 4, 0) => format!("aot_fpcr_set(c, {});", x(rt)),
+            (3, 3, 4, 4, 1) => format!("aot_fpsr_set(c, {});", x(rt)),
             (3, 3, 4, 2, 0) => format!(
                 "N = ({v} >> 31) & 1; Z = ({v} >> 30) & 1; C = ({v} >> 29) & 1; V = ({v} >> 28) & 1;",
                 v = x(rt)
@@ -1841,7 +1853,7 @@ mod commpage_tests {
             tiny: vec![],
             data: vec![],
             eh: Default::default(),
-            go: false,
+            go: false, fpflags: false,
             resume: vec![],
         }
     }
@@ -1946,7 +1958,7 @@ mod eh_tests {
             tiny: vec![],
             data: vec![],
             eh,
-            go: false,
+            go: false, fpflags: false,
             resume: vec![],
         }
     }

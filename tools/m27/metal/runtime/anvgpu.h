@@ -40,6 +40,10 @@ enum {
 	ANVGPU_SCANOUT = 16,           /* struct in: anvgpu_scanout: show a blob on a display output, or give it back */
 	ANVGPU_SYNC_EXPORT = 17,       /* scalar in: handle  out: token lo, hi (128 bits; the same for every export) */
 	ANVGPU_SYNC_IMPORT = 18,       /* scalar in: token lo, hi  out: handle (a new one, in this connection) */
+	/* 19, 20: not used (an earlier IOSurface binding, removed; refused as unknown selectors) */
+	ANVGPU_BLOB_FROM_MEMORY = 21,  /* struct in: anvgpu_blob_from_memory  struct out: anvgpu_create_blob_out */
+	/* 22: ANVGPU_METAL_CPU (the gate, gate.m) */
+	ANVGPU_SURFACE_TWIN = 23,      /* struct in: anvgpu_surface_twin  out: ANVGPU_TWIN_* */
 	ANVGPU_SELECTOR_COUNT
 };
 
@@ -62,6 +66,15 @@ enum {
 	ANVGPU_PARAM_SCREEN_FLUSHES = 0x107,   /* desktop updates sent to the host so far (all outputs; measurements) */
 	ANVGPU_PARAM_SCANOUT_FLUSHES = 0x108,  /* direct-scanout frames flushed so far */
 	ANVGPU_PARAM_SYNC_SHARE = 0x10a,       /* 1: ANVGPU_SYNC_EXPORT / ANVGPU_SYNC_IMPORT exist */
+	/* 0x10b: not used (the removed IOSurface binding; answers 0) */
+	ANVGPU_PARAM_BLOB_FROM_MEMORY = 0x10d, /* 1: ANVGPU_BLOB_FROM_MEMORY exists */
+	ANVGPU_PARAM_SURFACE_TWIN = 0x10e,     /* 1: ANVGPU_SURFACE_TWIN exists */
+	ANVGPU_PARAM_SURFACE_BUSY = 0x10f,     /* 2: ANVGPU_SURFACE_TWIN takes ANVGPU_TWIN_BUSY / ANVGPU_TWIN_IDLE with a
+	                                          submission number (1 was an unnumbered count) */
+	ANVGPU_PARAM_PIPE_FLIPS = 0x10c,       /* 1: the display pipe shows surfaces in place on this boot (the host shows
+	                                          blob scanouts, or boot-arg anapipeflip=1); 0: every frame is copied from
+	                                          the IOSurface's own pages, so they must hold the picture. Can go from
+	                                          1 to 0 while running (the host refused a flip, or left one unanswered) */
 	ANVGPU_PARAM_SCANOUT_SHOWN = 0x109,    /* 1: the host's display is known to show direct scanout (boot-arg
 	                                          anfb_scanout=1, from the VM's launcher); 0: unknown, don't by default */
 };
@@ -137,6 +150,47 @@ struct anvgpu_scanout {
 	uint32_t format;               /* ANVGPU_FORMAT_* */
 	uint32_t stride;               /* bytes per row in the blob */
 	uint64_t offset;               /* bytes into the blob of the first pixel */
+};
+
+/* ANVGPU_BLOB_FROM_MEMORY: a GUEST blob over memory the caller already has mapped (an IOSurface's pages, a buffer),
+ * page aligned, at most 64 MiB. The pages stay wired, read-write, until the blob is destroyed and the device has let
+ * go of them; the caller may unmap or free its memory meanwhile (the pages are kept). Not mappable through
+ * ANVGPU_MAP (the caller has them already). Counted with the connection's other guest blobs (1 GiB) and the device's
+ * (a quarter of physical memory): kIOReturnNoResources over either. kIOReturnBadArgument: not page aligned, or not
+ * memory of the calling task. Attached to the connection's context when it has one (Venus imports it from there). */
+struct anvgpu_blob_from_memory {
+	uint64_t address;              /* page aligned, in the caller's task */
+	uint64_t size;                 /* bytes, page aligned */
+	uint32_t flags;                /* 0 */
+	uint32_t pad;
+};
+
+/* ANVGPU_SURFACE_TWIN: a display's IOSurface whose picture the host takes from a host blob instead of the surface's pages.
+ * The display server's GPU copies each finished picture into a linear buffer in host-visible memory it has mapped, and
+ * names that buffer here once, by its address; from then on the display shows it whenever it is handed the surface, and
+ * nothing has to be copied into the pages. The caller finishes each copy before it hands the surface over. Only for the
+ * task that has the display's framebuffer open (kIOReturnNotPrivileged otherwise), and only memory of its own that lies in
+ * one host blob. The twin ends with CLEAR, with its blob, or when the host refuses it: a state without ANVGPU_TWIN_IS_SET
+ * means that the pages are shown again; if a twin was set before, the caller writes them and then sends CLEAR. */
+#define ANVGPU_TWIN_QUERY 0u
+#define ANVGPU_TWIN_SET   1u
+#define ANVGPU_TWIN_CLEAR 2u
+/* BUSY / IDLE (address: the command buffer's submission number, not 0, rising; size, pitch 0): the caller's GPU starts /
+ * has finished a command buffer that draws into the surface, and with twins off its pages hold the result. The display
+ * pipe holds a frame of the surface back (at most 100 ms) until every mark submitted before the frame is gone, so the
+ * caller may report the command buffer "scheduled" at submission. At most 64 marks; BUSY answers kIOReturnNoResources
+ * when they are taken (wait for the GPU instead). A mark older than 1 s, or the server's connection made again, is gone.
+ * Works with or without a twin. */
+#define ANVGPU_TWIN_BUSY  3u
+#define ANVGPU_TWIN_IDLE  4u
+#define ANVGPU_TWIN_SHOWN  0x1u        /* out: the display showed this surface lately and can show a twin */
+#define ANVGPU_TWIN_IS_SET 0x2u        /* out: it has a twin */
+struct anvgpu_surface_twin {
+	uint32_t surface_id;           /* IOSurfaceGetID; not 0 */
+	uint32_t op;
+	uint64_t address, size;        /* of the first pixel, in the caller's task; bytes, at most 64 MiB */
+	uint32_t pitch;
+	uint32_t pad;                  /* 0 */
 };
 
 #define ANVGPU_SYNC_WAIT_ALL 1
@@ -285,6 +339,14 @@ static inline kern_return_t anvgpu_sync_import(io_connect_t c, const uint64_t to
 	kern_return_t kr = IOConnectCallScalarMethod(c, ANVGPU_SYNC_IMPORT, token, 2, &out, &n);
 	*handle = (uint32_t)out;
 	return kr;
+}
+
+static inline kern_return_t anvgpu_create_blob_from_memory(io_connect_t c, uint64_t address, uint64_t size,
+                                                    struct anvgpu_create_blob_out *out)
+{
+	struct anvgpu_blob_from_memory m = {address, size, 0, 0};
+	size_t got = sizeof *out;
+	return IOConnectCallMethod(c, ANVGPU_BLOB_FROM_MEMORY, NULL, 0, &m, sizeof m, NULL, NULL, out, &got);
 }
 
 static inline kern_return_t anvgpu_scanout(io_connect_t c, const struct anvgpu_scanout *s)

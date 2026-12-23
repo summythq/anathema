@@ -109,6 +109,11 @@ tptg = np.where(gid >= 768, 232, 256)
 nxt = gid - lid + (lid + 1) % tptg
 case("t1_07_early_return", "tgmem.metal", "early_return_barrier", ("threads", 1000, 1, 1), (256, 1, 1),
      [out(0, np.concatenate([nxt, np.zeros(24)]).astype(np.uint32), "u32", size=1024 * 4)])
+# 120 invocations past the grid's end, whole SIMD-groups of them: hardware waits for ever if they skip the barrier
+lid = gid % 224
+nxt = gid - lid + (lid + 1) % np.where(gid >= 896, 104, 224)
+case("t1_07b_early_return_simd", "tgmem.metal", "early_return_barrier", ("threads", 1000, 1, 1), (224, 1, 1),
+     [out(0, np.concatenate([nxt, np.zeros(24)]).astype(np.uint32), "u32", size=1024 * 4)])
 gid = np.arange(512)
 lid = gid % 256
 j = (lid + 1) % 256
