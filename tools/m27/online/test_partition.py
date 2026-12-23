@@ -38,12 +38,12 @@ class ProofTests(unittest.TestCase):
         support.mkdir()
         for name in ("xkernel", "xkc.bin", "xkc.bin.prev", "xkernel.new", "update-undo"):
             (support / name).write_bytes(b"data")
-        for name in ("xreport", "xpatch-amd", "xbootlog", "no-usb-map", "xcpu.txt.prev-absent"):
+        for name in ("watchdog", "xreport", "xpatch-amd", "xbootlog", "no-usb-map", "xcpu.txt.prev-absent"):
             (support / name).touch()
         for name in ("xargs.txt", "xargs.txt.prev", "xargs-try.txt"):
             (support / name).write_text(f'rd=uuid boot-uuid="{old.volume}" anathema.update=1')
         proof = previous.evidence(esp, old, None)
-        self.assertEqual(len(proof.files), 15)
+        self.assertEqual(len(proof.files), 16)
         self.assertEqual(unfinished.fold(proof.files, "anathema"),
                          unfinished.fold(unfinished.tree(support, "anathema").items(), "anathema"))
         (support / "xreport").write_bytes(b"1")
@@ -53,6 +53,12 @@ class ProofTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
                 previous.evidence(esp, old, None)
             (support / extra).unlink()
+        firmware = support / "firmware-acpi"
+        firmware.mkdir()
+        (firmware / "notes.txt").write_text("keep")
+        with self.assertRaisesRegex(RuntimeError, "firmware directory"):
+            unfinished.tree(support, "anathema")
+        (firmware / "notes.txt").unlink()
         backup.write_bytes(b"MZ foreign")
         with self.assertRaisesRegex(RuntimeError, "Unrecognized previous"):
             previous.evidence(esp, old, None)
@@ -588,13 +594,13 @@ class TableTests(unittest.TestCase):
                           for n, (kind, ident, first, last) in enumerate(self.parts)]}
 
     def check(self):
-        gptcheck.check(io.BytesIO(self.image), self.SECTORS, self.seen())
+        return gptcheck.check(io.BytesIO(self.image), self.SECTORS, self.seen())
 
     def test_good_tables(self):
-        self.check()
+        proof = self.check()
         struct.pack_into("<I", self.image, 458, 0xffffffff)     # as some tools write it
         self.image[446] = 0x80
-        self.check()
+        self.assertNotEqual(proof, self.check())
 
     def test_platform_required_target_or_esp(self):
         writing = [str(part[1]) for part in self.parts]

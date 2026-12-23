@@ -249,7 +249,7 @@ try {
     [IO.File]::WriteAllText($backup,'MZ foreign')
     Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'Unrecognized previous'
     [IO.File]::Copy("$efi\EFI\Anathema\BOOTX64.EFI",$backup,$true)
-    foreach ($name in 'xreport','xpatch-amd','xbootlog','no-usb-map','xcpu.txt.prev-absent') {
+    foreach ($name in 'watchdog','xreport','xpatch-amd','xbootlog','no-usb-map','xcpu.txt.prev-absent') {
         [IO.File]::WriteAllText("$efi\anathema\$name",'')
     }
     foreach ($name in 'xkc.bin.prev','xkernel.new','update-undo') {

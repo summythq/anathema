@@ -51,10 +51,10 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
         $hashes[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data))
     }
     if (!$hashes.ContainsKey('bootx64.efi')) { throw 'Missing previous EFI loader.' }
-    $switches = 'xbootlog','xpoweroff','xhwdump','xpatch-tsc','xpat-wc','xpatch-amd','xpatch-spoof',
+    $switches = 'watchdog','xbootlog','xpoweroff','xhwdump','xpatch-tsc','xpat-wc','xpatch-amd','xpatch-spoof',
                 'xamdflat','xreport','xnosmt','xacpiforce','xfwvars','no-usb-map','xnosleep','no-usb-handoff'
     $payloads = $switches + @('xargs.txt','xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin',
-                'xcpu.txt','xwatchdog','xwatchdog-try','xskip','xstop','xigpu','xgop','watchdog','xlogo.raw',
+                'xcpu.txt','xwatchdog','xwatchdog-try','xskip','xstop','xigpu','xgop','xlogo.raw',
                 'xargs-try.txt','xkc-try.bin')
     $logs = 'update-pending','update-undo','update-rolled-back','xargs-tried.txt','xkc-tried.bin','boot.log',
             'boot-try.log','drives.log','early0.log','early1.log','early2.log','kernel-prev.log','update.log',

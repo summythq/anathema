@@ -15,10 +15,11 @@ from staged import BLOCK, LOADER, SUPPORT, block, checkpoint, regular, sha256, v
 LOGS = {"xargs-tried.txt", "xkc-tried.bin", "boot.log", "boot-try.log", "drives.log", "early0.log", "early1.log",
         "early2.log", "kernel-prev.log", "update.log", "hwdump.txt", "report.txt", "usbmap.txt"}
 FIRMWARE = "firmware-acpi"
+DUMP = re.compile(r"(?:dsdt|ssdt-[0-9]+-[a-z0-9_-]{0,8})\.aml|variables\.txt")
 # xboot main.rs tests these by presence. A zero-byte switch is intentional.
-SWITCHES = {"xbootlog", "xpoweroff", "xhwdump", "xpatch-tsc", "xpat-wc", "xpatch-amd", "xpatch-spoof",
+SWITCHES = {"watchdog", "xbootlog", "xpoweroff", "xhwdump", "xpatch-tsc", "xpat-wc", "xpatch-amd", "xpatch-spoof",
             "xamdflat", "xreport", "xnosmt", "xacpiforce", "xfwvars", "no-usb-map", "xnosleep", "no-usb-handoff"}
-SETTINGS = {"xcpu.txt", "xwatchdog", "xwatchdog-try", "xskip", "xstop", "xigpu", "xgop", "watchdog", "xlogo.raw",
+SETTINGS = {"xcpu.txt", "xwatchdog", "xwatchdog-try", "xskip", "xstop", "xigpu", "xgop", "xlogo.raw",
             "xargs-try.txt", "xkc-try.bin"}
 # updater.rs swaps only payloads. Never recognize an arbitrary file by its suffix.
 PAYLOADS = set(SUPPORT) | SWITCHES | SETTINGS
@@ -162,7 +163,7 @@ def evidence(esp, identity, external):
             require(path.is_dir() and not path.is_symlink() and path.stat().st_dev == esp.stat().st_dev,
                     "Invalid firmware directory")
             for dump in path.iterdir():
-                require(re.fullmatch(r"(?:dsdt|ssdt-[0-9]+-[a-z0-9_-]{0,8})\.aml|variables\.txt", dump.name.lower()),
+                require(DUMP.fullmatch(dump.name.lower()),
                         "Unexpected file in previous firmware directory")
                 files["anathema/firmware-acpi/" + dump.name.lower()] = sha256(regular(dump))
             continue

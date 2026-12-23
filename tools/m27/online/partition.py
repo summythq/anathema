@@ -48,6 +48,7 @@ class Plan:
     prior: previous.Evidence | None = None
     retry: unfinished.Record | None = None
     boot_state: tuple = ()
+    table_proof: bytes = b""
 
     def ident(self):
         return self.disk_uuid, self.guid, self.start, self.size
@@ -139,8 +140,9 @@ def unique_disk(disk, attached):
     # A byte-for-byte clone has different hardware but the same GPT GUIDs.
     serial = (disk["serial"] or "").strip().casefold()
     require(serial, "The target drive has no serial number")
+    disk_id = guid(disk["ptuuid"])
     others = [d for d in attached if d["name"] != disk["name"]]
-    require(all((d.get("ptuuid") or "").upper() != guid(disk["ptuuid"]) for d in others),
+    require(all((d.get("ptuuid") or "").upper() != disk_id for d in others),
             "Another attached drive has the same GPT disk ID. Disconnect the clone before installing.")
     require(all((d.get("serial") or "").strip().casefold() != serial for d in others),
             "The target serial number is not unique. Disconnect the other drive before installing.")
@@ -166,7 +168,8 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False):
     table = online.gpt("/dev/" + name)
     result = validate(disks[0], table, target, mounts[0], generation, reinstall or retry)
     with open("/dev/" + name, "rb") as raw:
-        gptcheck.check(raw, disks[0]["size"] // SECTOR, table, (result.guid, result.esp_guid))
+        proof = gptcheck.check(raw, disks[0]["size"] // SECTOR, table, (result.guid, result.esp_guid))
+    result = replace(result, table_proof=proof)
     info = os.lstat(target)
     require(stat.S_ISBLK(info.st_mode) and device_id(info.st_rdev) == result.device
             and device_id(esp.stat().st_dev) == result.esp_device, "Device node or EFI mount changed")

@@ -4,6 +4,7 @@ sfdisk and the kernel repair what they can in memory: one good copy of the table
 is erased, everything on the disk that says where partitions are has to agree.
 """
 from dataclasses import dataclass
+import hashlib
 import struct
 from uuid import UUID
 import zlib
@@ -32,8 +33,9 @@ def sector(src, number):
     return data
 
 
-def header(src, number, which):
+def header(src, number, which, digest):
     data = sector(src, number)
+    digest.update(data)
     magic, revision, length, crc, zero = struct.unpack_from("<8sIIII", data)
     require(magic == b"EFI PART" and revision == 0x10000 and length == 92 and not zero and not any(data[92:]),
             f"The {which} GPT header is missing or unknown. {FIX}")
@@ -57,9 +59,11 @@ def protective(data, sectors):
 def table(src, sectors, writing=()):
     """Both copies of the GPT, checked against each other: disk GUID, first and last usable sector, entries."""
     require(sectors > 67, "The disk is too small")
-    protective(sector(src, 0), sectors)
-    main = header(src, 1, "first")
-    backup = header(src, sectors - 1, "second")
+    mbr = sector(src, 0)
+    protective(mbr, sectors)
+    digest = hashlib.sha256(mbr)
+    main = header(src, 1, "first", digest)
+    backup = header(src, sectors - 1, "second", digest)
     require((main.other, backup.other) == (sectors - 1, 1), f"The two GPT headers do not point to each other. {FIX}")
     require((main.first, main.last, main.disk, main.count, main.crc)
             == (backup.first, backup.last, backup.disk, backup.count, backup.crc) and UUID(bytes_le=main.disk).int,
@@ -72,6 +76,7 @@ def table(src, sectors, writing=()):
         src.seek(head.entries * SECTOR)
         data = src.read(length * SECTOR)
         require(len(data) == length * SECTOR and zlib.crc32(data) == head.crc, f"The {which} GPT list is damaged. {FIX}")
+        digest.update(data)
         copies.append(data)
     require(copies[0] == copies[1], f"The two copies of the GPT disagree. {FIX}")
     parts = {}
@@ -87,12 +92,13 @@ def table(src, sectors, writing=()):
         if ident in writing:
             require(not (entry[48] & 1), "The platform requires this partition. Choose another target or ESP.")
         parts[index + 1] = (UUID(bytes_le=entry[:16]), ident, start, end - start + 1)
-    return UUID(bytes_le=main.disk), main.first, main.last, parts
+    return UUID(bytes_le=main.disk), main.first, main.last, parts, digest.digest()
 
 
 def check(src, sectors, seen, writing=()):
     """`seen` is installer.gpt()'s answer from sfdisk. It has to be what the disk says."""
-    disk, first, last, parts = table(src, sectors, {UUID(value) for value in writing})
+    disk, first, last, parts, proof = table(src, sectors, {UUID(value) for value in writing})
     require(UUID(seen["id"]) == disk and (seen["first"], seen["last"]) == (first, last)
             and {p["num"]: (UUID(p["type"]), UUID(p["uuid"]), p["start"], p["size"]) for p in seen["parts"]} == parts,
             "The partition table on the disk is not the one the system reports")
+    return proof
