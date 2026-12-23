@@ -54,7 +54,7 @@ def protective(data, sectors):
     require(start == 1 and count in (min(sectors - 1, 0xffffffff), 0xffffffff), f"Wrong protective MBR. {FIX}")
 
 
-def table(src, sectors):
+def table(src, sectors, writing=()):
     """Both copies of the GPT, checked against each other: disk GUID, first and last usable sector, entries."""
     require(sectors > 67, "The disk is too small")
     protective(sector(src, 0), sectors)
@@ -84,13 +84,15 @@ def table(src, sectors):
         require(main.first <= start <= end <= main.last and ident.int
                 and all(end < p[2] or p[2] + p[3] <= start for p in parts.values())
                 and all(ident != p[1] for p in parts.values()), f"Overlapping or ambiguous GPT entries. {FIX}")
+        if ident in writing:
+            require(not (entry[48] & 1), "The platform requires this partition. Choose another target or ESP.")
         parts[index + 1] = (UUID(bytes_le=entry[:16]), ident, start, end - start + 1)
     return UUID(bytes_le=main.disk), main.first, main.last, parts
 
 
-def check(src, sectors, seen):
+def check(src, sectors, seen, writing=()):
     """`seen` is installer.gpt()'s answer from sfdisk. It has to be what the disk says."""
-    disk, first, last, parts = table(src, sectors)
+    disk, first, last, parts = table(src, sectors, {UUID(value) for value in writing})
     require(UUID(seen["id"]) == disk and (seen["first"], seen["last"]) == (first, last)
             and {p["num"]: (UUID(p["type"]), UUID(p["uuid"]), p["start"], p["size"]) for p in seen["parts"]} == parts,
             "The partition table on the disk is not the one the system reports")

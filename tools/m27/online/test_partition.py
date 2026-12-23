@@ -49,6 +49,14 @@ class PlanTests(unittest.TestCase):
     def select(self):
         return p.validate(self.disk, self.table, self.target, self.mount, 78)
 
+    def test_attached_clone_or_repeated_serial(self):
+        other = dict(self.disk, name="sdb", serial="different", ptuuid=str(uuid4()))
+        p.unique_disk(self.disk, [self.disk, other])
+        with self.assertRaisesRegex(RuntimeError, "Disconnect the clone"):
+            p.unique_disk(self.disk, [self.disk, dict(other, ptuuid=self.disk["ptuuid"].upper())])
+        with self.assertRaisesRegex(RuntimeError, "not unique"):
+            p.unique_disk(self.disk, [self.disk, dict(other, serial=" TEST-123 ")])
+
     def test_explicit_device(self):
         self.assertEqual(p.disk_name("/dev/sdaa12"), "sdaa")
         self.assertEqual(p.disk_name("/dev/nvme10n11p3"), "nvme10n11")
@@ -529,8 +537,8 @@ class TableTests(unittest.TestCase):
         self.parts = [(p.ESP, uuid4(), 2048, 40000), (p.APFS, uuid4(), 40960, 90111)]
         self.build()
 
-    def build(self):
-        entries = b"".join(UUID(kind).bytes_le + ident.bytes_le + struct.pack("<QQQ", first, last, 0) + bytes(72)
+    def build(self, required=None):
+        entries = b"".join(UUID(kind).bytes_le + ident.bytes_le + struct.pack("<QQQ", first, last, ident == required) + bytes(72)
                            for kind, ident, first, last in self.parts).ljust(128 * 128, b"\0")
         self.image = bytearray(self.SECTORS * 512)
         self.image[446:462] = struct.pack("<4s4sII", bytes(4), b"\xee\xff\xff\xff", 1, self.SECTORS - 1)
@@ -560,6 +568,13 @@ class TableTests(unittest.TestCase):
         struct.pack_into("<I", self.image, 458, 0xffffffff)     # as some tools write it
         self.image[446] = 0x80
         self.check()
+
+    def test_platform_required_target_or_esp(self):
+        writing = [str(part[1]) for part in self.parts]
+        for part in self.parts:
+            self.build(required=part[1])
+            with self.assertRaisesRegex(RuntimeError, "platform requires"):
+                gptcheck.check(io.BytesIO(self.image), self.SECTORS, self.seen(), writing)
 
     def test_damage_in_either_copy(self):
         last = self.SECTORS - 1

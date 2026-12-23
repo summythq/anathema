@@ -135,6 +135,17 @@ def device_id(number):
     return f"{os.major(number)}:{os.minor(number)}"
 
 
+def unique_disk(disk, attached):
+    # A byte-for-byte clone has different hardware but the same GPT GUIDs.
+    serial = (disk["serial"] or "").strip().casefold()
+    require(serial, "The target drive has no serial number")
+    others = [d for d in attached if d["name"] != disk["name"]]
+    require(all((d.get("ptuuid") or "").upper() != guid(disk["ptuuid"]) for d in others),
+            "Another attached drive has the same GPT disk ID. Disconnect the clone before installing.")
+    require(all((d.get("serial") or "").strip().casefold() != serial for d in others),
+            "The target serial number is not unique. Disconnect the other drive before installing.")
+
+
 def plan(target, esp, reinstall=False, previous_args=None, retry=False):
     require(not (retry and reinstall), "--retry already knows what was replaced: leave --reinstall out")
     require(reinstall or previous_args is None, "--previous-args requires --reinstall")
@@ -146,14 +157,16 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False):
     fields = ("NAME,MAJ:MIN,TYPE,TRAN,SIZE,SERIAL,RM,RO,LOG-SEC,HOTPLUG,START,PTTYPE,PTUUID,"
               "PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,FSVER,MOUNTPOINTS")
     generation = online.sysfs(name, "diskseq")
-    disks = json.loads(online.output("lsblk", "--bytes", "--json", "--output", fields, "/dev/" + name))["blockdevices"]
+    attached = json.loads(online.output("lsblk", "--bytes", "--json", "--output", fields))["blockdevices"]
+    disks = [d for d in attached if d["name"] == name]
     mounts = json.loads(online.output("findmnt", "--json", "--mountpoint", esp, "--output",
                                       "ID,TARGET,MAJ:MIN,FSTYPE,FSROOT,OPTIONS"))["filesystems"]
     require(len(disks) == len(mounts) == 1 and mounts[0]["target"] == str(esp), "Ambiguous disk or EFI mount")
+    unique_disk(disks[0], attached)
     table = online.gpt("/dev/" + name)
-    with open("/dev/" + name, "rb") as raw:
-        gptcheck.check(raw, disks[0]["size"] // SECTOR, table)
     result = validate(disks[0], table, target, mounts[0], generation, reinstall or retry)
+    with open("/dev/" + name, "rb") as raw:
+        gptcheck.check(raw, disks[0]["size"] // SECTOR, table, (result.guid, result.esp_guid))
     info = os.lstat(target)
     require(stat.S_ISBLK(info.st_mode) and device_id(info.st_rdev) == result.device
             and device_id(esp.stat().st_dev) == result.esp_device, "Device node or EFI mount changed")

@@ -121,10 +121,9 @@ def run_loop_test(fixture, export):
                 return Path(loop).name
 
             def test_output(*args):
-                value = output(*args)
                 if args[0] != "lsblk":
-                    return value
-                report = json.loads(value)
+                    return output(*args)
+                report = json.loads(output(*args, loop))
                 disk, = report["blockdevices"]
                 require(disk["type"] == "loop" and disk["name"] == Path(loop).name, "Unexpected test disk")
                 disk.update(type="disk", tran="nvme", serial="fixture")
