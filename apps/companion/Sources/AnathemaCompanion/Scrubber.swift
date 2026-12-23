@@ -111,9 +111,11 @@ struct Scrubber: Equatable, Sendable {
         (Rule(#"(?i)((?:crashReporterKey|anonymous uuid|incident identifier|incident_id|incident)["']?\s*[:=]\s*["']?)[0-9a-f-]{16,}"#), "$1[id]"),
         (Rule(#"(?i)(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])"#), "[id]"),
         // what an optional Mac identity holds: board serial, system serial, hardware UUID and ROM
-        (Rule(#"(?i)((?<![\p{L}\p{N}])(?:MLB|ROM|BoardSerialNumber|board[ _-]?serial(?:[ _-]?number)?|mlb[ _-]serial(?:[ _-]number)?|SystemSerialNumber|SystemUUID|(?:IOPlatform|hardware )UUID)["']?\s*[=:]\s*["'<]?)(?!\[)(?=[^\s"'<>,;]*\p{N})[\p{L}\p{N}%+/=:-]{6,}"#), "$1[serial number]"),
+        (Rule(#"(?i)((?<![\p{L}\p{N}])(?:MLB|ROM|BoardSerialNumber|board[ _-]?serial(?:[ _-]?number)?|mlb[ _-]serial(?:[ _-]number)?|SystemSerialNumber|SystemUUID|(?:IOPlatform|hardware )UUID)["']?\s*[=:]\s*["'<]{0,2})(?!\[)(?=[^\s"'<>,;]*\p{N})[\p{L}\p{N}%+/=:-]{6,}"#), "$1[serial number]"),
         (Rule(#"(?i)((?<![\p{L}\p{N}])(?:MLB|board serial)\s+)(?=[A-Z]*\p{N})[A-Z0-9]{10,}"#), "$1[serial number]"),
         (Rule(#"(?i)((?<![\p{L}\p{N}])ROM["']?\s*[=:]?\s*<)[0-9a-f ]{12,}(>)"#), "$1[serial number]$2"),
+        // as the nvram command prints it, bytes as %xx
+        (Rule(#"(?i)((?<![\p{L}\p{N}])ROM\s+)(?=\S*%)\S{6,}"#), "$1[serial number]"),
         // hardware addresses
         (Rule(#"(?i)(?<![0-9a-f:-])[0-9a-f]{2}([:-])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}(?![0-9a-f]|\1[0-9a-f])"#), "[hardware address]"),
         (Rule(#"(?i)\b(en|wl|ww)x[0-9a-f]{12}\b"#), "$1x[hardware address]"),

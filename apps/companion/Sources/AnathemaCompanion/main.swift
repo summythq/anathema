@@ -33,6 +33,7 @@ if let dir = options.snapshotDir {
         // AppKit: ImageRenderer needs an application object to exist before it can draw.
         _ = NSApplication.shared
         await Snapshots.renderAll(to: dir)
+        await IdentitySnapshots.renderAll(to: dir)
         exit(0)
     }
     RunLoop.main.run()
