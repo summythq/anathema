@@ -27,6 +27,7 @@ public sealed partial class MainWindow
         RoomChoosePanel.Visibility = Vis(stage == RoomStage.Choose);
         RoomPlanPanel.Visibility = Vis(stage == RoomStage.Plan);
         RoomDonePanel.Visibility = Vis(stage == RoomStage.Done);
+        RoomWritten.Visibility = Vis(_c.Selected is not null);
         RoomWritten.Text = (_c.Selected?.DisplayName ?? "The USB drive") + " is written and checked.";
 
         var sig = room.Room is { } i ? i.Volume + "|" + room.Bytes + "|" + stage : "";
@@ -67,7 +68,7 @@ public sealed partial class MainWindow
             }
             if (stage == RoomStage.Done)
             {
-                RoomDoneText.Text = (long)(room.Freed / Gb) + " GB are now empty. Windows and your files are still there.";
+                RoomDoneText.Text = (long)(room.Freed / Gb) + " GB are now empty. Windows did not delete any file.";
                 ShowSteps(RoomNextList, room.NextSteps);
             }
         }
@@ -120,11 +121,12 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(2),
                 Margin = new Thickness(0, 0, 2, 0),
             };
-            if (text.Length > 0 && share > 0.14)
+            if (text.Length > 0 && share > 0.1)
             {
                 piece.Child = new TextBlock
                 {
                     Text = text,
+                    TextWrapping = TextWrapping.NoWrap,
                     Style = (Style)Application.Current.Resources["SysLabel"],
                     Foreground = Res(fill == "InkBrush" ? "PaperBrush" : "InkBrush"),
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -149,7 +151,7 @@ public sealed partial class MainWindow
                 Add(part.Size - empty, "InkBrush", "InkBrush", "Windows " + (long)((part.Size - empty) / Gb) + " GB");
                 if (empty > 0)
                 {
-                    Add(empty, "PaperBrush", "RedBrush", "Empty " + (long)(empty / Gb) + " GB");
+                    Add(empty, "PaperBrush", "RedBrush", (long)(empty / Gb) + " GB");
                 }
             }
             else if (part.Kind == "data")
@@ -195,6 +197,7 @@ public sealed partial class MainWindow
         var busy = room is { IsLooking: true } or { IsWorking: true };
         var failed = room?.Problem is not null;
 
+        BeginRing.Visibility = Vis(s == Screen.Welcome);
         NotNowButton.Visibility = Vis(room is not null && !busy && stage != RoomStage.Done && stage != RoomStage.Plan);
         MakeRoomRing.Visibility = Vis(stage == RoomStage.Offer && !failed);
         ContinueRing.Visibility = Vis(stage == RoomStage.Choose && room?.Room is { Ok: true });
@@ -213,6 +216,8 @@ public sealed partial class MainWindow
         TryAgainRing.Visibility = Vis(failed && stage != RoomStage.Plan);
         CloseRing.Visibility = Vis(stage == RoomStage.Done);
     }
+
+    private void RoomLink_Click(object sender, RoutedEventArgs e) => _c.OpenRoom();
 
     private void NotNowButton_Click(object sender, RoutedEventArgs e) => _c.LeaveRoom();
 

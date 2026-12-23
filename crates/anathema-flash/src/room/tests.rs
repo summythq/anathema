@@ -118,6 +118,7 @@ fn every_sentence_is_plain() {
         for key in ["why", "hint"] {
             let s = r[key].as_str().unwrap();
             assert!(!s.is_empty() && !s.contains(['\u{2014}', '\u{2013}', ';']), "{s}");
+            assert!(!["NTFS", "GPT", "MBR", "NVMe", "partition"].iter().any(|w| s.contains(w)), "{s}");
         }
     }
 }

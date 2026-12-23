@@ -51,7 +51,7 @@ public sealed class RoomFlow
     public bool IsWorking => Stage == RoomStage.Working && Problem is null;
 
     public bool CanMake =>
-        Stage == RoomStage.Plan && Room is { Ok: true } r && Problem is null && Backup && (!r.BitLocker || RecoveryKey) &&
+        Stage == RoomStage.Plan && Room is { Ok: true } r && Problem is null or { Declined: true } && Backup && (!r.BitLocker || RecoveryKey) &&
         string.Equals(Typed.Trim(), r.Confirm, StringComparison.OrdinalIgnoreCase);
 
     public async Task LookAsync()
@@ -88,7 +88,7 @@ public sealed class RoomFlow
             Room = rooms.FirstOrDefault();
             if (Room is null)
             {
-                Problem = new Problem { Message = "There is no Windows drive here that can be made smaller.", Hint = "Nothing was changed." };
+                Problem = new Problem { Message = "There is no Windows drive here that can be made smaller.", Hint = "Nothing was changed. You can still use the USB drive to put macOS on another drive or another PC." };
             }
             else
             {
@@ -179,6 +179,7 @@ public sealed class RoomFlow
             return;
         }
         Stage = RoomStage.Working;
+        Problem = null;
         StepTitle = "";
         NextSteps = Array.Empty<string>();
         Freed = 0;
@@ -266,6 +267,8 @@ public sealed class RoomFlow
         }
         else if (r.StartError is not null)
         {
+            message = "Windows couldn't start this step.";
+            hint = "Nothing was changed. Restart the PC and try again.";
             details.Add(r.StartError);
         }
         details.Add("Exit code: " + r.ExitCode);

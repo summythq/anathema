@@ -136,29 +136,32 @@ fn refusal(code: &'static str, why: impl Into<String>, hint: impl Into<String>) 
 
 fn name_of(p: &Part) -> String {
     if p.letter.is_empty() {
-        "This partition".into()
+        "this drive".into()
     } else {
-        format!("Drive {}:", p.letter.to_uppercase())
+        format!("drive {}:", p.letter.to_uppercase())
     }
 }
+
+/// What is left to do when this drive can never be shared.
+const ELSEWHERE: &str = "Nothing was changed. You can still use the USB drive to put macOS on another drive or another PC.";
 
 /// Reasons that are about the PC or the whole drive.
 fn drive_refusal(f: &Facts, d: &Drive) -> Option<Refusal> {
     let has = |kinds: &[&str]| d.parts.iter().any(|p| kinds.contains(&p.kind.as_str()));
     Some(if d.bus == "raid" {
-        refusal("raid", "This drive runs through a RAID driver.", "Anathema can't share it. Nothing was changed.")
+        refusal("raid", "This PC runs its drive in RAID mode, which the installer can't share.", ELSEWHERE)
     } else if d.bus == "spaces" || has(&[STORAGE_SPACES]) {
-        refusal("spaces", "This drive is part of Storage Spaces.", "Anathema can't share it. Nothing was changed.")
+        refusal("spaces", "This drive is part of Storage Spaces, which joins drives together.", ELSEWHERE)
     } else if has(&[LDM_METADATA, LDM_DATA]) {
-        refusal("dynamic", "This is a dynamic disk.", "Anathema can only share a basic disk. Nothing was changed.")
+        refusal("dynamic", "This is a dynamic disk, a special Windows setup the installer can't share.", ELSEWHERE)
     } else if !matches!(d.bus.as_str(), "nvme" | "sata" | "ata") {
-        refusal("not-internal", "This drive isn't built into the PC.", "macOS can only share an NVMe or SATA drive inside the computer.")
+        refusal("not-internal", "This drive isn't built into the PC.", ELSEWHERE)
     } else if d.style != "GPT" {
-        refusal("mbr", "This drive uses the old kind of partition table (MBR).", "The installer can only share a GPT drive. Nothing was changed.")
+        refusal("mbr", "This drive is set up in an older way that the installer can't share.", ELSEWHERE)
     } else if f.restart_pending {
-        refusal("restart-pending", "Windows needs to restart first.", "An update is waiting. Restart the PC, then open Anathema again.")
+        refusal("restart-pending", "Windows needs to restart first.", "An update is waiting. Restart the PC, open Anathema and choose Make room for macOS.")
     } else if f.on_battery {
-        refusal("battery", "Plug the PC into power first.", "This should not stop half way. Plug in the charger, then look again.")
+        refusal("battery", "Plug the PC into power first.", "This should not stop half way. Plug in the charger, then choose Look again.")
     } else {
         return None;
     })
@@ -169,15 +172,15 @@ fn volume_refusal(p: &Part) -> Option<Refusal> {
     let name = name_of(p);
     let fs = p.volume.as_ref().map(|v| v.fs.as_str()).unwrap_or_default();
     Some(if p.bitlocker == 6 {
-        refusal("bitlocker-locked", format!("{name} is locked by BitLocker."), "Unlock it in File Explorer, then look again.")
+        refusal("bitlocker-locked", format!("BitLocker has locked {name}"), "Unlock it in File Explorer, then choose Look again.")
     } else if matches!(p.bitlocker, 3 | 4) {
-        refusal("bitlocker-busy", format!("BitLocker is still working on {name}"), "Wait until it has finished, then look again.")
+        refusal("bitlocker-busy", format!("BitLocker is still working on {name}"), "Wait until it has finished, then choose Look again.")
     } else if fs.eq_ignore_ascii_case("refs") {
-        refusal("refs", format!("{name} uses ReFS, which Windows can't make smaller."), "Nothing was changed.")
+        refusal("refs", format!("Windows can't make {name} smaller, because it uses the ReFS format."), ELSEWHERE)
     } else if p.volume.is_none() {
         return None;
     } else if !fs.eq_ignore_ascii_case("ntfs") || p.kind != BASIC_DATA || p.letter.is_empty() {
-        refusal("not-ntfs", "Only a Windows NTFS drive can be made smaller.", "Nothing was changed.")
+        refusal("not-ntfs", format!("Windows can't make {name} smaller, because of the way it is formatted."), ELSEWHERE)
     } else if !p.volume.as_ref().is_some_and(|v| v.healthy) {
         errors(p)
     } else {
@@ -190,7 +193,7 @@ fn errors(p: &Part) -> Refusal {
     refusal(
         "errors",
         format!("Windows found errors on {name}"),
-        format!("Let Windows repair it first. In File Explorer, right click the drive, choose Properties, then Tools, then Check. Restart the PC and look again."),
+        "Let Windows repair it first. In File Explorer, right click the drive, choose Properties, then Tools, then Check. Restart the PC and try again.",
     )
 }
 
@@ -216,7 +219,7 @@ fn too_little(give: u64, l: &Limits) -> Refusal {
     refusal(
         "too-little",
         format!("Windows can only give {} GB, and macOS needs {} GB.", gb(give), l.need.div_ceil(GB)),
-        "Empty the Recycle Bin and move large files to another drive, then look again. Windows also has files it can't move, so it often gives less than what is free.",
+        "Empty the Recycle Bin and move large files to another drive, then choose Look again. Windows also has files it can't move, so it often gives less than what is free.",
     )
 }
 
@@ -229,7 +232,7 @@ pub fn judge(f: &Facts, d: &Drive, p: &Part, l: &Limits) -> Result<u64, Refusal>
         Some(give) if range(give, l).is_some() => Ok(give),
         Some(give) => Err(too_little(give, l)),
         None if !f.elevated => Err(needs_admin()),
-        None => Err(refusal("unknown", "Windows didn't say how much this drive can give.", "Restart the PC and look again. Nothing was changed.")),
+        None => Err(refusal("unknown", "Windows didn't say how much this drive can give.", "Nothing was changed. Restart the PC and try again.")),
     }
 }
 
@@ -283,7 +286,7 @@ pub fn describe(f: &Facts, l: &Limits) -> Vec<serde_json::Value> {
                 Some(p) => judge(f, d, p, l),
                 None => Err(drive_refusal(f, d).unwrap_or_else(|| {
                     if f.elevated {
-                        refusal("not-ntfs", "There is no Windows drive here that can be made smaller.", "Nothing was changed.")
+                        refusal("not-ntfs", "There is no Windows drive here that can be made smaller.", ELSEWHERE)
                     } else {
                         // without rights Windows may not say what is on the drive at all
                         needs_admin()
@@ -349,7 +352,7 @@ pub struct Request {
 }
 
 pub const NEXT_STEPS: &[&str] = &[
-    "Keep the USB drive plugged in.",
+    "Plug in the Anathema USB drive, if it isn't already.",
     "Restart like this: open the Start menu, then hold Shift while you choose Shut down.",
     "Turn Secure Boot off in the PC's setup screen (BIOS), if you haven't yet.",
     "Turn the PC on, open the boot menu (usually F12, F11, F10, Esc or Del) and choose the USB drive.",
@@ -370,7 +373,7 @@ fn find<'a>(f: &'a Facts, req: &Request) -> Option<(&'a Drive, &'a Part)> {
 }
 
 fn changed() -> Failure {
-    nothing("room-changed", "The drive changed since you looked at it.", "Look again and check the plan.")
+    nothing("room-changed", "The drive changed since you looked at it.", "Choose Try again and check the plan.")
 }
 
 pub fn make(env: &Env, req: &Request, out: &mut dyn Sink) -> Result<(), Failure> {
@@ -390,7 +393,7 @@ pub fn make(env: &Env, req: &Request, out: &mut dyn Sink) -> Result<(), Failure>
             return Err(nothing("room-consent", "The recovery key box wasn't ticked.", ""));
         }
         if req.bytes < l.need || req.bytes > give {
-            return Err(nothing("room-amount", "Windows can't give that much any more.", "Look again and choose a new size."));
+            return Err(nothing("room-amount", "Windows can't give that much any more.", "Choose Try again and pick a new size."));
         }
         Ok((d.clone(), p.clone(), p.size - req.bytes))
     };
@@ -409,10 +412,10 @@ pub fn make(env: &Env, req: &Request, out: &mut dyn Sink) -> Result<(), Failure>
     // Windows gets a size in whole MiB, rounded down, and never below what it said it can do
     let new = wanted / MIB * MIB;
     if p.min.is_none_or(|min| new < min) || new >= p.size {
-        return Err(nothing("room-amount", "Windows can't give that much any more.", "Look again and choose a new size."));
+        return Err(nothing("room-amount", "Windows can't give that much any more.", "Choose Try again and pick a new size."));
     }
-    let before = (env.table)(&d).map_err(|e| nothing("room-table", "The partition table couldn't be read.", "Restart the PC and try again.").details(e))?;
-    check_table(&before, &p, d.sector).map_err(|e| nothing("room-table", "The partition table isn't what Anathema expects.", "Please don't change anything, and ask in the Anathema Discord.").details(e))?;
+    let before = (env.table)(&d).map_err(|e| nothing("room-table", "Anathema couldn't read how the drive is divided up.", "Restart the PC and try again.").details(e))?;
+    check_table(&before, &p, d.sector).map_err(|e| nothing("room-table", "The drive is divided up in a way Anathema doesn't expect.", "Copy the details and ask in the Anathema Discord.").details(e))?;
 
     out.emit(Event::Step { id: "room-shrink", title: "Making room".into() });
     out.emit(Event::Log(format!("disk {} partition {}: {} to {} bytes", d.number, p.number, p.size, new)));
@@ -424,20 +427,20 @@ pub fn make(env: &Env, req: &Request, out: &mut dyn Sink) -> Result<(), Failure>
         (_, Ok(t)) => t,
         (r, Err(e)) => {
             let e = format!("{e}; {}", r.as_ref().err().cloned().unwrap_or_default());
-            return Err(Failure::new("room-gone", "The drive stopped answering.", "Restart the PC. If Windows asks to check the drive, let it. Then look again.").details(e).wrote(true));
+            return Err(Failure::new("room-gone", "The drive stopped answering.", "Restart the PC. If Windows asks to check the drive, let it. Then try again.").details(e).wrote(true));
         }
     };
     if let Err(e) = resized {
         if after == before {
-            return Err(nothing("room-windows", "Windows didn't make the drive smaller.", "Restart the PC and look again. If it happens again, try a smaller size.").details(e));
+            return Err(nothing("room-windows", "Windows didn't make the drive smaller.", "Restart the PC and try again. If it happens again, choose a smaller size.").details(e));
         }
-        return Err(Failure::new("room-part", "Windows stopped before it finished.", "Restart the PC. If Windows asks to check the drive, let it. Don't install macOS before you have looked again.").details(e).wrote(true));
+        return Err(Failure::new("room-part", "Windows stopped before it finished.", "Restart the PC. If Windows asks to check the drive, let it. Then try again before you install macOS.").details(e).wrote(true));
     }
     let size = only_the_end_moved(&before, &after, &p, d.sector).map_err(|e| {
-        Failure::new("room-table", "The partition table isn't what it should be.", "Don't install macOS. Copy the details and ask in the Anathema Discord.").details(e).wrote(true)
+        Failure::new("room-table", "The drive isn't divided up as it should be now.", "Don't install macOS yet. Copy the details and ask in the Anathema Discord.").details(e).wrote(true)
     })?;
     if size.abs_diff(new) > MIB {
-        return Err(Failure::new("room-size", "Windows made the drive another size than asked.", "Don't install macOS before you have looked again.").details(format!("asked for {new}, got {size}")).wrote(true));
+        return Err(Failure::new("room-size", "Windows made the drive another size than asked.", "Don't install macOS yet. Choose Try again to look at the drive.").details(format!("asked for {new}, got {size}")).wrote(true));
     }
     out.emit(Event::RoomMade { freed: p.size - size, size });
     out.emit(Event::Next(NEXT_STEPS.iter().map(|s| s.to_string()).collect()));

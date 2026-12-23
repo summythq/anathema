@@ -184,6 +184,11 @@
                                             <TextBlock x:Name="WelcomeNotice" Grid.Column="1" Style="{StaticResource VoiceBody}" />
                                         </Grid>
 
+                                        <Button x:Name="RoomLink" Style="{StaticResource LinkButton}" Click="RoomLink_Click"
+                                                HorizontalAlignment="Left">
+                                            <TextBlock Text="Already made the USB drive? Make room for macOS" Style="{StaticResource LinkText}" />
+                                        </Button>
+
                                         <Button x:Name="FaqLink" Style="{StaticResource LinkButton}" Click="FaqLink_Click"
                                                 HorizontalAlignment="Left">
                                             <TextBlock Text="Project FAQ" Style="{StaticResource LinkText}" />
@@ -351,6 +356,15 @@
                                     <!-- Make room for macOS, after the drive is written -->
                                     <StackPanel x:Name="RoomPanel" Spacing="12" Visibility="Collapsed">
                                         <StackPanel.Resources>
+                                            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderTrackFill" Color="#BDBDBF" />
+                                            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#BDBDBF" />
+                                            <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#BDBDBF" />
+                                            <SolidColorBrush x:Key="SliderThumbBackground" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#111111" />
                                             <!-- DESIGN.md 5.4: paper box, ink border and check -->
                                             <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUnchecked" Color="#FFFFFF" />
                                             <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" Color="#EFEFF0" />
@@ -437,7 +451,7 @@
                                                      AutomationProperties.Name="Words to confirm"
                                                      TextChanged="RoomTyped_TextChanged" />
                                             <TextBlock Style="{StaticResource VoiceSmall}"
-                                                       Text="Windows will ask you to approve administrator access. You can’t cancel once it starts." />
+                                                       Text="Make room works after the tick and the words. Windows then asks you to approve administrator access. You can’t cancel once it starts." />
                                         </StackPanel>
 
                                         <StackPanel x:Name="RoomDonePanel" Spacing="12">

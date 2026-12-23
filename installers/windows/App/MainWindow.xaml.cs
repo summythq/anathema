@@ -279,7 +279,8 @@ public sealed partial class MainWindow : Window
     {
         var s = _c.Screen;
         var p = _c.Problem;
-        var idx = Index(s);
+        // opened from the first screen, making room is not the end of writing a drive
+        var idx = s == Screen.Room && _c.Selected is null ? 0 : Index(s);
         var changedScreen = _lastScreen != s;
         _lastScreen = s;
         var copying = _c.CopyingFor is not null;
@@ -338,6 +339,7 @@ public sealed partial class MainWindow : Window
 
     private void RenderWelcome()
     {
+        RoomLink.Visibility = Vis(_c.OfferRoom && !_c.HelperMissing);
         WelcomeNotice.Text = _c.HelperMissing
             ? "A part of this app is missing. Download the installer again."
             : "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet.";
@@ -665,7 +667,7 @@ public sealed partial class MainWindow : Window
 
     private void RenderDetails(Screen s, Problem? p)
     {
-        var working = s == Screen.Fetching || s == Screen.Writing || _c.CopyingFor is not null;
+        var working = s == Screen.Fetching || s == Screen.Writing || _c.CopyingFor is not null || (s == Screen.Room && p is not null);
         var notes = working ? _c.Notes : Array.Empty<string>();
         var text = new List<string>();
         if (p is not null && p.Details.Length > 0)
@@ -790,7 +792,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Everything under Details, also while they are closed.</summary>
     private void CopyDetails_Click(object sender, RoutedEventArgs e)
     {
-        var lines = _c.Problem is { } p ? new List<string> { p.Details } : new List<string>(_c.Notes);
+        var lines = (_c.Screen == Screen.Room ? _c.Room?.Problem : _c.Problem) is { } p ? new List<string> { p.Details } : new List<string>(_c.Notes);
         var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
         data.SetText(string.Join("\n", lines));
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);

@@ -131,9 +131,11 @@ public class RoomFlowTests
         await f.MakeAsync();
         Assert.Equal(RoomStage.Plan, f.Stage);
         Assert.Equal(RoomFlow.MakeDeclinedText, f.Problem!.Message);
-        await f.TryAgainAsync();
-        Assert.Null(f.Problem);
-        Assert.Equal(RoomStage.Plan, f.Stage);
+        // the button still works: nothing has to be typed again
+        Assert.True(f.CanMake);
+        r.Declined = false;
+        await f.MakeAsync();
+        Assert.Equal(RoomStage.Done, f.Stage);
     }
 
     [Fact]
@@ -173,5 +175,15 @@ public class RoomFlowTests
         Assert.Equal(Screen.Room, c.Screen);
         c.LeaveRoom();
         Assert.Equal(Screen.Done, c.Screen);
+    }
+
+    [Fact]
+    public void Room_can_be_opened_again_without_writing_a_drive()
+    {
+        using var c = new Controller(new FakeRunner(), "cache", TimeSpan.Zero) { OfferRoom = true };
+        c.OpenRoom();
+        Assert.Equal(Screen.Room, c.Screen);
+        c.LeaveRoom();
+        Assert.Equal(Screen.Welcome, c.Screen);
     }
 }

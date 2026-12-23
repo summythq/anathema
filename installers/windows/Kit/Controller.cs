@@ -648,7 +648,22 @@ public sealed class Controller : IDisposable
         Raise();
     }
 
-    /// <summary>"Not now", or "Close" on a screen of making room that is over: back to the written drive.</summary>
+    /// <summary>
+    /// "Make room for macOS" from the first screen, for someone who has the USB drive already: a refusal can ask for a
+    /// restart, and making the drive again would be no way back.
+    /// </summary>
+    public void OpenRoom()
+    {
+        if (!OfferRoom || _runner is null || Screen != Screen.Welcome)
+        {
+            return;
+        }
+        Room = new RoomFlow(_runner, Raise);
+        Screen = Screen.Room;
+        Raise();
+    }
+
+    /// <summary>"Not now", or "Close" on a screen of making room that is over: back to where it was opened.</summary>
     public void LeaveRoom()
     {
         if (Screen != Screen.Room || Room is { IsWorking: true } or { IsLooking: true })
@@ -656,7 +671,8 @@ public sealed class Controller : IDisposable
             return;
         }
         Room = null;
-        Screen = Screen.Done;
+        // without a written drive it was opened from the first screen
+        Screen = Selected is null ? Screen.Welcome : Screen.Done;
         Raise();
     }
 
