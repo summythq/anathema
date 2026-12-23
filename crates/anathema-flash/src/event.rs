@@ -16,6 +16,10 @@ pub enum Event {
     /// The image is on disk and verified: where, its digest.
     Fetched { path: String, sha256: String, version: String },
     Next(Vec<String>),
+    /// A Windows volume that could give room to macOS, or why it can't (`room::describe`).
+    Room { room: Value },
+    /// Windows made its partition smaller: the bytes now empty, the partition's new size.
+    RoomMade { freed: u64, size: u64 },
     /// What this build can add to the drive: whether it can, which macOS, the bytes to download, the smallest drive.
     Macos { available: bool, build: String, download: u64, drive: u64 },
     /// The copy of macOS is in the cache and every block of it was checked.
@@ -40,6 +44,12 @@ impl Event {
             }
             Event::Fetched { path, sha256, version } => json!({"event": "fetched", "path": path, "sha256": sha256, "version": version}),
             Event::Next(steps) => json!({"event": "next", "steps": steps}),
+            Event::Room { room } => {
+                let mut v = room.clone();
+                v["event"] = "room".into();
+                v
+            }
+            Event::RoomMade { freed, size } => json!({"event": "room-made", "freed": freed, "size": size}),
             Event::Macos { available, build, download, drive } => json!({"event": "macos", "available": available, "build": build, "download": download, "drive": drive}),
             Event::MacosFetched { path, bytes } => json!({"event": "macos-fetched", "path": path, "bytes": bytes}),
             Event::Error { code, text, hint, wrote, details } => json!({"event": "error", "code": code, "text": text, "hint": hint, "wrote": wrote, "details": details}),
@@ -59,6 +69,8 @@ impl Event {
             "log" => Event::Log(s("text")),
             "warn" => Event::Warn(s("text")),
             "disk" => Event::Disk { disk: v.clone() },
+            "room" => Event::Room { room: v.clone() },
+            "room-made" => Event::RoomMade { freed: v.get("freed").and_then(Value::as_u64).unwrap_or(0), size: v.get("size").and_then(Value::as_u64).unwrap_or(0) },
             "fetched" => Event::Fetched { path: s("path"), sha256: s("sha256"), version: s("version") },
             "next" => Event::Next(v.get("steps").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()),
             "macos" => {
@@ -75,7 +87,7 @@ impl Event {
 
 /// The ids and units are a closed set; reading one from a child process gives it the static lifetime.
 fn leak(s: &str) -> &'static str {
-    const KNOWN: &[&str] = &["sums", "download", "verify-image", "disks", "unmount", "write", "readback", "macos", "write-macos", "readback-macos", "table", "bytes", ""];
+    const KNOWN: &[&str] = &["sums", "download", "verify-image", "disks", "unmount", "write", "readback", "macos", "write-macos", "readback-macos", "table", "room-check", "room-shrink", "room-verify", "bytes", ""];
     KNOWN.iter().find(|k| **k == s).copied().unwrap_or("other")
 }
 

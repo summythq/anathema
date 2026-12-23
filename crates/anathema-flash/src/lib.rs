@@ -10,6 +10,7 @@
 //!   `write`     image to drive, read back from the drive, compared by SHA-256
 //!   `elevate`   running `write` as administrator and following its events
 //!   `macos`     the optional copy of macOS: downloaded, checked, put behind the image (`anathema-mediapack`)
+//!   `room`      "Make room for macOS": Windows makes its own partition smaller (`room_windows` asks it)
 //!
 //! Without that copy nothing here downloads macOS, and nothing here ever builds it: that happens on the PC that boots
 //! the USB drive.
@@ -22,6 +23,9 @@ pub mod flow;
 pub mod identity;
 pub mod macos;
 pub mod platform;
+pub mod room;
+#[cfg(windows)]
+pub mod room_windows;
 pub mod safety;
 pub mod sums;
 pub mod texts;

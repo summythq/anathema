@@ -85,7 +85,7 @@ const NO_ANSWER: &str = "the system does not answer. If your Mac asks whether An
 #[cfg(not(target_os = "macos"))]
 const NO_ANSWER: &str = "the system does not answer. Restart the computer, then try again";
 
-fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+pub(crate) fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
     let run = |e: std::io::Error| format!("running {cmd}: {e}");
     let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(run)?;
     // read on the side, so that a long answer does not fill the pipe and stop the tool
