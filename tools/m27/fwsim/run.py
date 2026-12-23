@@ -73,6 +73,14 @@ for next_, a in {"works": "", "deleted": "+ignore-next", "left": "+ignore-next+k
         for clock, c in {"good": "", "none": "+no-clock", "slow": "+slow-return", "stuck": "+same-clock", "power": "+power-clock"}.items():
             GUARD[f"guard-{next_}-{counter}-{clock}"] = ("by-drive" + a + b + c, "")
 
+# A healthy PC whose clock gives no time, 24 starts in a row with nobody there. When the menu waits, somebody takes the
+# other system. `-q long`
+LONG = {
+    "long-real": ("by-drive+no-clock", ""),
+    "long-same": ("by-drive+no-clock+count-same", ""),
+    "long-error": ("by-drive+no-clock+count-error", ""),
+}
+
 # ---- designs: name -> path of our loader on the drive (what is written to the firmware is in install/src/main.rs)
 FALLBACK, OWN = "EFI/BOOT/BOOTX64.EFI", "EFI/Anathema/BOOTX64.EFI"
 DESIGNS = {
@@ -282,12 +290,24 @@ def slot():
         time.sleep(0.1)
 
 
-def start(*args, **kw):
-    with slot():
-        return vm(*args, **kw)
+class Slow(RuntimeError):
+    pass
 
 
-def vm(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
+def start(vars_file, *args, **kw):
+    """Up to three times when the time runs out: on a busy machine that says nothing."""
+    before = vars_file.read_bytes()
+    for left in (2, 1, 0):
+        try:
+            with slot():
+                return vm(vars_file, *args, **kw)
+        except Slow:
+            if not left:
+                raise
+            vars_file.write_bytes(before)
+
+
+def vm(vars_file, images, quirks, plan, cold, watch=None, seconds=300):
     """One VM: the quirk layer goes through the plan. Returns the lines it said. `watch` is called with the serial
     log and the monitor's socket while the VM runs."""
     log = vars_file.with_suffix(".log")
@@ -316,7 +336,7 @@ def vm(vars_file, images, quirks, plan, cold, watch=None, seconds=120):
     if halted:
         said += [f"RUN {halted}", "END"]
     if not said or said[-1] != "END" or any(l.startswith("ERROR") for l in said):
-        raise RuntimeError(f"{vars_file.stem}: exit {r.returncode}, {(r.stderr or '')[-300:]} last lines {said[-4:]}, log {log}")
+        raise (Slow if r.returncode == 124 else RuntimeError)(f"{vars_file.stem}: exit {r.returncode}, {(r.stderr or '')[-300:]} last lines {said[-4:]}, log {log}")
     return said
 
 
@@ -373,12 +393,15 @@ def run(case, cold):
     shutil.copy(base, v)
     if case.design in START:
         did = edit(v, case.design, *other_loader(case.system), *place("other", case.layout), *place("ours", case.layout))
-        cold, watch = True, StartMenu()
+        cold, watch = True, StartMenu(answer=case.profile in LONG)
     else:
         did, watch = edit(v, case.design, *place("ours", case.layout)), None
+    plan = "a" * 24 + "l" if case.profile in LONG else None
     # 5 restarts, ours from the menu, 3 restarts; then the list, the other system from the menu, and the list again
     first = "aaraa" if "cmos" in case.profile else "aaaaa"
-    runs, lists = starts(start(v, drives(case.system, case.layout, designed(case.design, case.system)), PROFILES[case.profile][0], first + ("mmmaaalol" if case.profile == "f12-default" else "maaalol"), cold, watch, 300))
+    runs, lists = starts(start(v, drives(case.system, case.layout, designed(case.design, case.system)), PROFILES[case.profile][0], plan or first + ("mmmaaalol" if case.profile == "f12-default" else "maaalol"), cold, watch, 900))
+    for n in watch.answered if watch else []:
+        runs[n].menu.append("asked")
     if KEEP:
         v.with_suffix(".log").rename(v.with_suffix(".kept"))
     else:
@@ -390,8 +413,9 @@ def run(case, cold):
 class StartMenu:
     """Somebody at the PC: picks macOS by its number when the plan says so. Also notices a menu that waits for good."""
 
-    def __init__(self):
+    def __init__(self, answer=False):
         self.pressed, self.size, self.since = None, 0, time.time()
+        self.answer, self.answered = answer, []
 
     def __call__(self, log, socket):
         text = re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "\n", log.read_text(errors="replace") if log.exists() else "")
@@ -404,7 +428,11 @@ class StartMenu:
             self.pressed = at
             press(socket, shown[-1])
         if "Which system should start?" in this and "@@ RUN" not in this and time.time() - self.since > 15:
-            return "waits"
+            if not self.answer:
+                return "waits"
+            self.since = time.time()
+            self.answered.append(int(this.split()[2]))
+            press(socket, "1")
 
 
 def press(socket, key):
@@ -416,10 +444,10 @@ def press(socket, key):
             f.write(json.dumps(c) + "\n"), f.flush(), f.readline()
 
 
-# o the other system, A ours; o1 after one extra restart by our menu, d the other system started by our menu itself
+# o the other system (?o after the menu waited and somebody picked it), A ours; o1 after one extra restart by our menu, d the other system started by our menu itself
 def letter(r):
     if r.ran == "other":
-        return ("d" if "direct" in r.menu else "o") + (str(r.restarts) if r.restarts else "")
+        return ("?" if "asked" in r.menu else "") + ("d" if "direct" in r.menu else "o") + (str(r.restarts) if r.restarts else "")
     return {"ours": "A", "-": "-", "loop": "LOOP", "waits": "WAITS"}.get(r.ran, "nothing")
 
 
@@ -475,8 +503,8 @@ def main():
     a.add_argument("--no-build", action="store_true")
     o = a.parse_args()
     lock = setup(not o.no_build)
-    designs, profiles = o.designs.split(","), list(GUARD) if o.profiles == "guard" else o.profiles.split(",")
-    PROFILES.update(GUARD)
+    designs, profiles = o.designs.split(","), list({"guard": GUARD, "long": LONG}[o.profiles]) if o.profiles in ("guard", "long") else o.profiles.split(",")
+    PROFILES.update(GUARD | LONG)
     pcs = [p.split("/") for p in o.pcs.split(",")]
     for (system, layout), d in itertools.product(pcs, [None] + designs):
         drives(system, layout, d and designed(d, system))

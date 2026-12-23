@@ -73,6 +73,9 @@ built file at `work/anathema-start-menu.efi` and name the designs: `./run.py -d 
 Where BootNext works, every start has to reach the other system. Where it is ignored, the menu has to wait for a key
 (WAITS) after a few tries and never restart for ever (LOOP).
 
+`-q long`: a healthy PC without a clock, 24 starts in a row. `?` marks the starts where the menu waited and somebody
+picked the other system.
+
 ## What it can't show
 
 Which of these a given board does. Time (a slow drive that isn't ready), setup menus, Fast Boot, Secure Boot, TPM and
