@@ -4,6 +4,10 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(realpath "${1:?work dir}")
 bundle=$(realpath "${2:?bundle dir}")
+tools=$(realpath "${3:?the folder tools.sh made}")
+for f in anathema-boot start-menu.efi; do
+    test -s "$tools/$f" || { echo "missing $tools/$f (tools.sh makes it)" >&2; exit 1; }
+done
 root=$work/root
 [ "$work" != / ] && [ -d "$root/usr/lib/live/boot" ] && [ ! -L "$root" ] && [ ! -e "$root/proc/self" ] ||
     { echo "expected an unmounted Debian live build tree" >&2; exit 1; }
@@ -20,6 +24,8 @@ for f in anathema-core assets/{m27aot,BOOTX64.EFI,rt/rt.manifest,Anathema{Accel,
 done
 grep -aq 'license-sha256' "$bundle/anathema-core" ||
     { echo "this core cannot bind a download to the reviewed license (needs fetch --license-sha256)" >&2; exit 1; }
+grep -aq -- '--full-name' "$bundle/anathema-core" && grep -aq -- '--keyboard' "$bundle/anathema-core" ||
+    { echo "this core cannot set the full name and keyboard layout (needs build --full-name --keyboard)" >&2; exit 1; }
 dest=$root/opt/anathema
 mkdir -p "$dest" "$root/etc/systemd/system/multi-user.target.wants"
 cp -a --no-preserve=ownership "$bundle/anathema-core" "$bundle/assets" "$dest/"
@@ -27,7 +33,8 @@ cp -a --no-preserve=ownership "$bundle/anathema-core" "$bundle/assets" "$dest/"
 # a bundle can carry an older list
 install -D -m 644 "$here/../../../THIRD_PARTY_CRATES.txt" "$dest/LICENSES/THIRD_PARTY_CRATES.txt"
 rm -rf "$tmp"
-install -m 755 "$here/installer.py" "$dest/"
+install -m 755 "$here/installer.py" "$tools/anathema-boot" "$dest/"
+install -D -m 644 "$tools/start-menu.efi" "$root/usr/share/anathema/start-menu.efi"
 install -m 644 "$here/online.service" "$root/etc/systemd/system/"
 ln -sfn ../online.service "$root/etc/systemd/system/multi-user.target.wants/online.service"
 for service in getty@tty1 serial-getty@ttyS0 NetworkManager-wait-online; do
@@ -48,7 +55,7 @@ chroot "$root" /opt/anathema/assets/m27aot --backends | grep -qx cranelift ||
 mksquashfs "$root" "$work/filesystem.squashfs" -noappend -no-progress -comp zstd -processors 4 \
     -e boot var/cache/apt var/lib/apt/lists var/log var/lib/systemd/random-seed usr/share/doc usr/share/man
 grub-mkstandalone -O x86_64-efi --locales="" --fonts="" \
-    --modules="part_gpt fat search search_fs_file linux chain normal serial" \
+    --modules="part_gpt fat search search_fs_file linux chain normal serial test" \
     -o "$work/BOOTX64.EFI" "boot/grub/grub.cfg=$here/grub.cfg"
 
 # Leave slack on nominal 2 GB devices. Build FAT in a file to avoid probing any host drives.
