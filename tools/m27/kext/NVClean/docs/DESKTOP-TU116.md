@@ -98,6 +98,11 @@ A frame has 6.9 ms. Expect uneven ones in this first version:
 
 `nvc_60hz=1` in the boot line lights the same picture at 60 Hz: the comparison to make if 144 Hz looks uneven. It works for every line here.
 
+## 26C5056a or 26C62?
+
+26C5056a can do it: what is needed there is known byte for byte, checked before it is changed, and can be taken back. 26C62 would not be safer by itself: its shared cache is another file, so the two places, the checksums and all the tests
+here would have to be done again, and `cachefix` and the installer refuse it as they are. It is worth the move only for other reasons, such as following what Anathema's main branch supports.
+
 ## Writing to video memory: `\anathema\xpat-wc`
 
 macOS asks for write-combining when it maps the screen. On AMD processors the boot loader's patch set for them changes that memory type to uncached, so every pixel goes over PCIe on its own. **On the GTX 1650's PC that
@@ -132,6 +137,11 @@ A dead display (the card line on a VM without any NVIDIA card) and programs that
 
 **Power cut during the install**, after 3, 10, 20, 35, 50, 75 and 85 seconds: every time the next starts reached the normal desktop, with either the old files (up to 75 s) or the complete new ones (85 s), never a mixture. After a cut in
 the copying a folder of ours is left; `card/i check` says so and `undo` removes it.
+
+**Power cut during the undo**, after 1, 3, 6, 10 and 15 seconds: the guard finished the undo in the next start, and the start after that removed the last of our files.
+
+**The installer, again and again:** the Metal part 25 times and all of it 3 times in one start, no failure. In one of the runs before, one file could not be copied from the stick; the installer said so and took everything back. The cause
+was not found and it never came again. It now tries each file three times.
 
 ### The window at 15.6 frames a second
 

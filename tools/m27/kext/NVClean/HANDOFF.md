@@ -5,6 +5,23 @@ NVIDIA's own open kernel modules (620.70.06) and GSP firmware under a macOS OS l
 
 m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 
+## Start here (23 December 2026)
+
+| Branch | What | State |
+|---|---|---|
+| `agent/nvclean-turing-metal`, PR #464 | Metal for single programs, with the results | passed on the GTX 1650; waits for review |
+| `agent/nvclean-turing-desktop`, on top of it | hardware cursor; desktop drawn by the card | host and QEMU only. **Next: m1guelkx's boots**, the cursor first, then the desktop |
+| `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
+
+Next steps, in this order:
+
+1. Read what the two boots say: the line `NVCleanCursor` of the framebuffer; the file `desktop-….txt` of the test command, and `guard-why.txt` if the guard took it back. The test plans are with the staged files on the test PC,
+   the same facts are in [docs/CURSOR.md](docs/CURSOR.md) and [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md).
+2. A vertical blank interrupt for NVCleanFB. It has none, and that is the first suspect for the window that ran at 15.6 frames a second.
+3. `nvc_pipecopy=1`, then `nvc_pipeflip=1`, one boot each.
+4. **`main` has moved on:** the trust cache work changed the boot loader and AnathemaAMFI together (`4ddff339`). It was not merged here, because the loader on the test PC's stick is older, and a new loader refuses a collection
+   whose AnathemaAMFI is old. Merge it when the stick's loader is renewed in the same step, and link the collections again.
+
 ## Result so far
 
 **It lights a GTX 1650 at its native mode, 1920x1080 at 144 Hz, and macOS reaches the desktop.** On the card so far:
