@@ -345,6 +345,18 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	return _vk->heapBytes;
 }
 - (NSUInteger)currentAllocatedSize { return (NSUInteger)_vk->allocated.load(); }
+// how the working set splits into the GPU's own memory and the computer's. With both zero Core Image rendered nothing
+// at all and gave nil pictures
+- (uint64_t)dedicatedMemorySize { return self.hasUnifiedMemory ? 0 : self.recommendedMaxWorkingSetSize; }
+- (uint64_t)sharedMemorySize
+{
+	if (self.hasUnifiedMemory)
+		return self.recommendedMaxWorkingSetSize;
+	uint64_t mem = 0;
+	size_t len = sizeof mem;
+	sysctlbyname("hw.memsize", &mem, &len, nullptr, 0);
+	return mem / 2;
+}
 - (BOOL)hasUnifiedMemory
 {
 	return _vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || _vk->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
@@ -421,6 +433,39 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 - (NSUInteger)maxTextureDimensionCube { return 16384; }
 - (NSUInteger)maxTextureLayers { return 2048; }
 - (NSUInteger)maxTextureBufferWidth { return 1u << 28; }
+// the rest of the limits Apple's devices state (_MTLDevice answers 0 to all of them when a subclass gives none). Core Image divides
+// by the surface alignment (SIGFPE); the others are Metal's own numbers for Mac2, which this layer's bindings hold
+- (NSUInteger)iosurfaceTextureAlignmentBytes { return 64; } // copied row by row, any pitch works
+- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 64; }
+- (NSUInteger)deviceLinearTextureAlignmentBytes { return 256; }
+- (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes { return 256; }
+- (NSUInteger)linearTextureAlignmentBytes { return 256; }
+- (NSUInteger)linearTextureArrayAlignmentBytes { return 256; }
+- (NSUInteger)minConstantBufferAlignmentBytes { return 32; }
+- (NSUInteger)minBufferNoCopyAlignmentBytes { return 4096; }
+- (NSUInteger)maxColorAttachments { return 8; }
+- (NSUInteger)maxViewportCount { return 16; }
+- (NSUInteger)maxVertexAttributes { return 31; }
+- (NSUInteger)maxVertexBuffers { return 31; }
+- (NSUInteger)maxVertexTextures { return 128; }
+- (NSUInteger)maxVertexSamplers { return 16; }
+- (NSUInteger)maxVertexInlineDataSize { return 4096; }
+- (NSUInteger)maxFragmentBuffers { return 31; }
+- (NSUInteger)maxFragmentTextures { return 128; }
+- (NSUInteger)maxFragmentSamplers { return 16; }
+- (NSUInteger)maxFragmentInlineDataSize { return 4096; }
+- (NSUInteger)maxComputeBuffers { return 31; }
+- (NSUInteger)maxComputeTextures { return 128; }
+- (NSUInteger)maxComputeSamplers { return 16; }
+- (NSUInteger)maxComputeInlineDataSize { return 4096; }
+- (NSUInteger)maxComputeLocalMemorySizes { return 31; }
+- (NSUInteger)maxComputeThreadgroupMemory { return self.maxThreadgroupMemoryLength; }
+- (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes { return 16; }
+- (NSUInteger)maxTotalComputeThreadsPerThreadgroup { return std::min(1024u, _vk->props.limits.maxComputeWorkGroupInvocations); }
+- (NSUInteger)maxFunctionConstantIndices { return 65536; }
+- (NSUInteger)maxInterpolants { return 32; }
+- (NSUInteger)maxInterpolatedComponents { return 124; }
+- (NSUInteger)maxVisibilityQueryOffset { return 262136; }
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)fs { return (NSInteger)fs >= 10000 && (NSInteger)fs <= 10005; }
 
 - (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(MTLResourceOptions)options

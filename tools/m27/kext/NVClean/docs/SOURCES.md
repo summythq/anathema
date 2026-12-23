@@ -64,6 +64,13 @@ Methods of the tests (`tools/agpu-smoke.c`, `src/nvos/gputest.c`):
 | Freed video memory is cleared by default on TU116 | `src/nvidia/generated/g_mem_mgr_nvoc.c:343-353` (`bScrubOnFreeEnabled`); switched off only in the cases of `kernel/gpu/mem_mgr/arch/maxwell/mem_mgr_gm107.c:1395` |
 | The compute program and its launch descriptor (QMD 2.2 for 0xC5C0) | made by Mesa's compiler, `tools/agpu-shader-gen.c`; every set bit compared with Mesa's `src/nouveau/headers/nvidia/classes/clc5c0qmd.h` |
 
+The pointer (`src/kext/cursor.cpp`, `src/nvos/kms.c`): class `NVC57A` `class/clc57a.h` (FREE 0x8, UPDATE 0x200, SET_CURSOR_HOT_SPOT_POINT_OUT 0x208), how a move is written `src/nvidia-modeset/src/nvkms-cursor3.c`
+(`MoveCursorC5`); the full table is in [CURSOR.md](CURSOR.md).
+
+A finished flip on TU116 (`nvc_pipeflip=1`, `NVKMS_EVENT_TYPE_FLIP_OCCURRED`): its display is DISPv0400, where the window channel's AWAKEN interrupt reports it (`kdispServiceAwakenIntr_v03_00`,
+`src/nvidia/src/kernel/gpu/disp/arch/v03/kern_disp_0300.c:715`), not the window semaphore interrupt that later displays use (`kdispHandleWinSemEvt_v04_01`): `src/nvidia/generated/g_kern_disp_nvoc.c:609-618`,
+`:654-662`.
+
 ## The macOS build of NVK (`tools/nvk`)
 
 | What | Source |
