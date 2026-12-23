@@ -22,6 +22,7 @@ import tempfile
 import time
 
 PASSWORD = "anathema-test-1234"
+FULL_NAME = "Test Person"
 os.environ["PATH"] += ":/usr/sbin:/sbin"
 MIB = 1 << 20
 
@@ -30,7 +31,7 @@ def sh(*cmd, **kw):
     return subprocess.run(cmd, check=True, text=True, capture_output=True, **kw).stdout
 
 
-def make_windows_disk(path, size_gib):
+def make_windows_disk(path, size_gib, loader=None):
     """A disk that already has a Windows-like layout: ESP with a boot manager file, MSR, 40 GiB NTFS partition holding
     random data under an NTFS signature, a recovery partition, and the rest free."""
     with open(path, "xb") as f:
@@ -44,7 +45,7 @@ def make_windows_disk(path, size_gib):
     sh("mformat", "-i", fat, "-F", "-T", str(esp["size"]), "-h", "64", "-H", "2048", "::")
     sh("mmd", "-i", fat, "::EFI", "::EFI/Microsoft", "::EFI/Microsoft/Boot")
     boot = Path(str(path) + ".bootmgfw")
-    boot.write_bytes(os.urandom(MIB))
+    boot.write_bytes(Path(loader).read_bytes() if loader else os.urandom(MIB))
     sh("mcopy", "-i", fat, str(boot), "::EFI/Microsoft/Boot/bootmgfw.efi")
     boot.unlink()
     ntfs = t[2]
@@ -132,11 +133,14 @@ def main():
     ap.add_argument("--smp", type=int, default=4)
     ap.add_argument("--log", type=Path, default=Path("e2e-console.log"))
     ap.add_argument("--beside", action="store_true", help="the disk already holds a Windows-like layout; use menu 8")
+    ap.add_argument("--second", type=Path, help="with --beside: an EFI program that stands in for the other system's loader")
+    ap.add_argument("--start", choices=("other", "macos"), default="other", help="the answer to which system should start")
     a = ap.parse_args()
-    if subprocess.run(["pgrep", "-f", "^qemu-system"], stdout=subprocess.DEVNULL).returncode != 1:
+    # a machine that shares its VM places out says so itself
+    if not os.getenv("QEMU_SLOT_HELD") and subprocess.run(["pgrep", "-f", "^qemu-system"], stdout=subprocess.DEVNULL).returncode != 1:
         raise SystemExit("QEMU slot unavailable")
     if a.beside:
-        make_windows_disk(a.target, a.size_gib)
+        make_windows_disk(a.target, a.size_gib, a.second)
         kept_before = partitions(a.target)
         prints_before = fingerprint(a.target, kept_before)
     else:
@@ -155,7 +159,7 @@ def main():
                 "-drive", f"if=pflash,format=raw,file={nvram}",
                 "-device", "qemu-xhci", "-drive", f"if=none,id=stick,readonly=on,format=raw,file={a.image}",
                 "-device", "usb-storage,drive=stick,bootindex=1",
-                "-drive", f"if=none,id=target,format=raw,file={a.target},cache=unsafe",
+                "-drive", f"if=none,id=target,format=raw,file={a.target},cache=unsafe,discard=unmap,detect-zeroes=unmap",
                 "-device", "nvme,serial=ANATHEMA0001,drive=target,bootindex=2",
                 "-nic", "user,model=e1000", "-no-reboot", "-name", "online-e2e"]
         t_start = time.monotonic()
@@ -188,12 +192,22 @@ def main():
                     s.expect(r"Type AGREE to accept Apple's displayed license > ", 60)
                     stages["catalog and license"] = time.monotonic() - t0
                     s.send("AGREE\r")
-                    s.expect(r"New password for the anathema account > ")
+                    s.expect(r"Keyboard layout \(Enter for English \(US\)[^>]*> ")
+                    s.send("\r")
+                    s.expect(r"Your full name > ")
+                    s.send(FULL_NAME + "\r")
+                    s.expect(r"Account name \(Enter for test\) > ")
+                    s.send("\r")
+                    s.expect(r"New password for the account test > ")
                     s.send(PASSWORD + "\r")
                     s.expect(r"Repeat password > ")
                     s.send(PASSWORD + "\r")
                     s.expect(r"Size \(Enter for standard\) > ")
                     s.send(os.getenv("MACOS_SIZE", "") + "\r")
+                    if a.beside:
+                        s.expect(r"Which system should start when you turn on this PC\?", 60)
+                        s.expect(r"Choose \(Enter for 1\) > ")
+                        s.send(("2" if a.start == "macos" else "") + "\r")
                     m = s.expect(r"Type (ERASE \S+ \S+|INSTALL BESIDE \S+ \S+) to begin > ")
                     s.send(m.group(1).decode() + "\r")
                     t_install = time.monotonic()

@@ -165,6 +165,8 @@ python3 -B tools/m27/online/smoke.py anathema-online.img \
 # a whole install into a virtual NVMe disk over the serial console (KVM, about an hour):
 python3 -B tools/m27/online/e2e.py anathema-online.img target.raw \
   /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+# the same beside a Windows-like layout (menu 8), with an EFI program standing in for Windows' loader:
+python3 -B tools/m27/online/e2e.py anathema-online.img target.raw CODE VARS --beside --second standin.efi
 ```
 
 The smoke test uses a private firmware variables copy, attaches only a read-only USB and
