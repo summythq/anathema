@@ -69,8 +69,8 @@ PROFILES = {
 # the boot counter (GetNextMonotonicCount) says, and what the clock says. `-q guard` runs all of them.
 GUARD = {}
 for next_, a in {"works": "", "deleted": "+ignore-next", "left": "+ignore-next+keep-next"}.items():
-    for counter, b in {"real": "", "same": "+count-same", "error": "+count-error", "zero": "+count-zero"}.items():
-        for clock, c in {"good": "", "none": "+no-clock", "stuck": "+same-clock", "power": "+power-clock"}.items():
+    for counter, b in {"real": "", "same": "+count-same", "error": "+count-error", "zero": "+count-zero", "warm": "+count-warm", "double": "+count-double"}.items():
+        for clock, c in {"good": "", "none": "+no-clock", "slow": "+slow-return", "stuck": "+same-clock", "power": "+power-clock"}.items():
             GUARD[f"guard-{next_}-{counter}-{clock}"] = ("by-drive" + a + b + c, "")
 
 # ---- designs: name -> path of our loader on the drive (what is written to the firmware is in install/src/main.rs)
@@ -379,8 +379,11 @@ def run(case, cold):
     # 5 restarts, ours from the menu, 3 restarts; then the list, the other system from the menu, and the list again
     first = "aaraa" if "cmos" in case.profile else "aaaaa"
     runs, lists = starts(start(v, drives(case.system, case.layout, designed(case.design, case.system)), PROFILES[case.profile][0], first + ("mmmaaalol" if case.profile == "f12-default" else "maaalol"), cold, watch, 300))
+    if KEEP:
+        v.with_suffix(".log").rename(v.with_suffix(".kept"))
+    else:
+        v.with_suffix(".log").unlink()
     v.unlink()
-    v.with_suffix(".log").unlink()
     return did, runs, lists
 
 
@@ -438,6 +441,7 @@ def verdict(case, did, runs, lists):
 
 
 ONCE = {"beta1"}
+KEEP = "--keep-logs" in sys.argv
 
 
 def setup(build):
@@ -467,6 +471,7 @@ def main():
     a.add_argument("-q", "--profiles", default=",".join(PROFILES))
     a.add_argument("-p", "--pcs", default=",".join(f"{s}/{l}" for s in SYSTEMS for l in LAYOUTS), help="system/layout")
     a.add_argument("--cold", action="store_true")
+    a.add_argument("--keep-logs", action="store_true", help="work/pcs/*.kept: everything on the serial port")
     a.add_argument("--no-build", action="store_true")
     o = a.parse_args()
     lock = setup(not o.no_build)

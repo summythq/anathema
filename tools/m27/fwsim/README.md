@@ -62,13 +62,13 @@ Reported = somebody saw it on a real PC. Assumed = no report found, or a detail 
 built file at `work/anathema-start-menu.efi` and name the designs: `./run.py -d start-other,start-macos`,
 `./opencore.py start-other start-macos`. Needs an `efi.rs` with `arrange()`. These runs always restart for real.
 
-`-q guard` is for its guard against loops: 48 profiles, all on firmware that starts ours first at every start.
+`-q guard` is for its guard against loops: 90 profiles, all on firmware that starts ours first at every start.
 
 | Part | Values |
 |---|---|
 | BootNext | works; ignored and deleted; ignored and left |
-| boot counter | real (OVMF's own, one more at every reset); always the same; an error; from 0 after every power-off |
-| clock | good (each start a day later, a restart 20 seconds); none; stuck; the same date after every power-off |
+| boot counter | real (OVMF's own, one more at every reset); always the same; an error; from 0 after every power-off; not counting warm restarts (the menu's are cold, the other system's warm); 2 more at every reset |
+| clock | good (each start a day later, a restart 20 seconds); slow (good, but a restart takes 90 seconds); none; stuck; the same date after every power-off |
 
 Where BootNext works, every start has to reach the other system. Where it is ignored, the menu has to wait for a key
 (WAITS) after a few tries and never restart for ever (LOOP).

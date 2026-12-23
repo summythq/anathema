@@ -79,9 +79,19 @@ mod clock {
     pub fn install(quirks: &[String], step: usize, extra: usize, hurry: bool) {
         let has = |q: &str| quirks.iter().any(|x| x == q);
         DAY.store(if has("no-clock") { 0 } else if has("same-clock") || has("power-clock") { 1 } else { step as u32 + 1 }, Relaxed);
-        SECOND.store(if has("same-clock") { 0 } else { extra as u32 * 20 }, Relaxed);
+        SECOND.store(if has("same-clock") { 0 } else { extra as u32 * if has("slow-return") { 90 } else { 20 } }, Relaxed);
         unsafe {
             let st = system_table_raw().unwrap().as_ref();
+            if has("count-warm") || has("count-double") {
+                // counted here at every reset. A start of the plan follows a warm restart by the system that ran before,
+                // which count-warm doesn't count; a restart by the menu is a cold one
+                let one = if has("count-double") { 2 } else { (extra > 0) as u16 };
+                let c = get("Count", &SIM).map(|v| words(&v)[0]).unwrap_or(100) + one;
+                set("Count", &SIM, &bytes(&[c]));
+                COUNT.store(c as u32, Relaxed);
+                (*st.boot_services.cast::<BootServices>()).get_next_monotonic_count = count;
+                (*st.runtime_services.cast::<RuntimeServices>()).get_next_high_monotonic_count = count_high;
+            }
             if has("count-same") || has("count-error") || has("count-zero") {
                 // count-zero: from 0 again after every power-off, so only restarts within a start are counted
                 COUNT.store(if has("count-zero") { extra as u32 } else { 7 }, Relaxed);
