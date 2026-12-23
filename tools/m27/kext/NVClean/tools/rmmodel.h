@@ -409,7 +409,7 @@ static void rm(nvidia_kernel_rmapi_ops_t *o, int kernel)
         break; }
     case NV04_DUP_OBJECT: {
         struct obj *x = find(o->params.dupObject.hClientSrc, o->params.dupObject.hObjectSrc);
-        CHECK(x && x->mem && kernel && kernelClient(o->params.dupObject.hClient) == 1);
+        CHECK(x && x->mem && kernel && kernelClient(o->params.dupObject.hClient) >= 0);     /* a program's memory into the kernel's client, the lit surface or a twin into the copy channel's */
         CHECK(find(o->params.dupObject.hClient, o->params.dupObject.hParent));
         if ((*st = failDup) || !x) break;
         mems[x->mem].refs++;
@@ -496,8 +496,39 @@ int model_gpu(void)
 /* ---- stand-ins for the kext --------------------------------------------------------------------------------------------- */
 int nvc_mock(void) { return 0; }
 int nvc_bar1_taken(void) { return 0; }
-/* kms.c is not part of this model: nothing is lit */
-int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size) { (void)hClient; (void)hMem; (void)size; return 0; }
+/* kms.c is not part of this model: nothing is lit, unless a check lights it: a memory of a client of the modesetting core's own */
+#define LIT_CLIENT 0xd15c0001u
+#define LIT_MEM    0xd15c0002u
+static int litMem;
+NvU8 *model_light(NvU64 size)            /* 0: dark again */
+{
+    NvU8 *va = NULL;
+    model_enter();
+    if (!size) { struct obj *o = find(LIT_CLIENT, LIT_MEM); if (o) drop(o, 0); litMem = 0; }
+    else for (int i = 1; i < NMEM && !va; i++) if (!mems[i].refs && size <= sizeof(vram[0])) {
+        mems[i] = (struct mem){ .refs = 1, .vram = 1, .size = size, .va = vram[i] };
+        add(LIT_CLIENT, LIT_MEM, LIT_CLIENT, NV01_MEMORY_LOCAL_USER, i);
+        va = vram[litMem = i];
+    }
+    model_leave();
+    return va;
+}
+int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size)
+{
+    if (!litMem) return 0;
+    *hClient = LIT_CLIENT; *hMem = LIT_MEM; *size = mems[litMem].size;
+    return 1;
+}
+/* where a byte that a program's connection has mapped at va is: what its GPU would write to */
+NvU8 *model_bytes(NvU64 va)
+{
+    NvU8 *p = NULL;
+    model_enter();
+    for (int i = 0; i < NOBJ && !p; i++)
+        if (dmas[i].size && va >= dmas[i].va && va < dmas[i].va + dmas[i].size && mems[dmas[i].mem].vram && dmas[i].mem != litMem) p = memAt(dmas[i].mem, dmas[i].off + (va - dmas[i].va));
+    model_leave();
+    return p;
+}
 NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool ramfc, nvc_chan_state *s)
 {
     struct chan *ch;

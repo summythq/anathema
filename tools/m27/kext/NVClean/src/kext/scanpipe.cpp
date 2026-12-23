@@ -8,6 +8,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOService.h>
 #include "../mk.h"
 #include "../accel.h"
 #include "scanpipe.h"
@@ -44,9 +45,13 @@ struct ScanPipe {
     bool cardAsked;
     uint64_t second;                    // offset of the second lit surface; 0: there is none
     bool atSecond, flipping;            // which is shown; pictures are made in the other one
+    bool unsure;                        // a flip was asked for and never reported: either may be shown, so both get every picture
     uint64_t flips, blankNs, blankMaxNs;
     uint64_t byCard, byTwin, kept;      // kept: frames not shown because their pages were stale
     struct { uint32_t sid; uint64_t at; } shown[8];     // the surfaces shown last
+    // for whoever watches from outside (tools/desktop): properties of the framebuffer
+    OSNumber *nFrames, *nPicture, *nBlack;              // frames shown; looks at the screen's memory that found a picture, or only black
+    uint64_t frames, looked[2], lookedAt;
 };
 
 static ScanPipe *thePipe;                               // one display
@@ -88,15 +93,38 @@ static bool blank(ScanPipe *p, uint64_t *took)
     const uint64_t t = *took = mk_now_ns() - t0;
     p->blankNs += t;
     if (t > p->blankMaxNs) p->blankMaxNs = t;
-    if (pending) noFlips(p, pending == 1 ? "did not happen in 100 ms" : "state unknown");
+    if (pending) {
+        p->unsure = true;
+        noFlips(p, pending == 1 ? "did not happen in 100 ms" : "state unknown");
+    }
     return !pending;
+}
+
+// Is there a picture in the surface that is shown? 64 pixels, read back through BAR1: what the display engine reads, whoever wrote it.
+static bool picture(const ScanPipe *p)
+{
+    const uint8_t *va = p->va + (p->atSecond ? p->second : 0);
+    for (uint32_t y = 0; y < 8; y++)
+        for (uint32_t x = 0; x < 8; x++)
+            if (*(const volatile uint32_t *)(va + (uint64_t)(p->h * (2 * y + 1) / 16) * p->pitch + (p->w * (2 * x + 1) / 16) * 4) & 0xffffff) return true;
+    return false;
+}
+
+static void count(ScanPipe *p, uint64_t now)            // the copy thread, after a frame
+{
+    p->frames++;
+    if (p->nFrames) p->nFrames->setValue(p->frames);
+    if (p->lookedAt && now - p->lookedAt < 1000000000ULL) return;
+    p->lookedAt = now;
+    const bool is = picture(p);
+    if (OSNumber *n = is ? p->nPicture : p->nBlack) n->setValue(++p->looked[is]);
 }
 
 // What does not fit is cut, what the frame does not cover is black.
 // The surface is mapped a window at a time: its pages are mapped by WindowServer already, and every further mapping of a
 // page takes an entry from a small reserve of the kernel (nvos/nv.c, nv_alloc_pages). A whole 2560x1440 frame would take
 // 3600 of the about 4000 a machine with 4 GB has; a window takes 257 at most and gives them back.
-static bool copy(ScanPipe *p, const AnaScanoutFrame &f)
+static bool copy(ScanPipe *p, const AnaScanoutFrame &f, uint64_t to)
 {
     const uint64_t size = f.md->getLength(), max = 1024 * 1024;
     const uint32_t px = f.w < p->w ? f.w : p->w;
@@ -114,7 +142,7 @@ static bool copy(ScanPipe *p, const AnaScanoutFrame &f)
         const uint64_t t1 = mk_now_ns();
         const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + (off - start);
         for (uint32_t k = 0; k < n; k++, y++) {
-            uint8_t *out = p->va + (p->atSecond ? p->second : 0) + (size_t)y * p->pitch;
+            uint8_t *out = p->va + to + (size_t)y * p->pitch;
             scan_line((uint32_t *)out, (const uint32_t *)(src + (size_t)k * f.stride), px, ten);
             if (px < p->w) bzero(out + (size_t)px * 4, (size_t)(p->w - px) * 4);
         }
@@ -122,7 +150,7 @@ static bool copy(ScanPipe *p, const AnaScanoutFrame &f)
         map->release();
         p->mapNs += t1 - t0 + (mk_now_ns() - t2);
     }
-    for (uint32_t y = rows; y < p->h; y++) bzero(p->va + (size_t)y * p->pitch, (size_t)p->w * 4);
+    for (uint32_t y = rows; y < p->h; y++) bzero(p->va + to + (size_t)y * p->pitch, (size_t)p->w * 4);
     __asm__ volatile("sfence" ::: "memory");
     return true;
 }
@@ -176,6 +204,7 @@ static void worker(void *ctx)
         if (card) {
             const bool hidden = p->flipping && blank(p, &blanked);
             card = card_copy(p->card, c.f.sid, c.f.md, c.f.mdOffset, c.f.stride, hidden != p->atSecond ? p->second : 0, &twin);
+            if (card && p->unsure) card = card_copy(p->card, c.f.sid, c.f.md, c.f.mdOffset, c.f.stride, p->atSecond ? 0 : p->second, &twin);
             if (card && hidden) {
                 if (nvc_display_flip(!p->atSecond) == 0) {
                     p->atSecond = !p->atSecond;
@@ -187,8 +216,10 @@ static void worker(void *ctx)
             }
         }
         const bool stale = !card && p->card && card_twin_stale(p->card, c.f.sid);      // the last picture stays instead
-        const bool ok = card || (!stale && copy(p, c.f));
+        const uint64_t at = p->atSecond ? p->second : 0;
+        const bool ok = card || (!stale && copy(p, c.f, at) && (!p->unsure || copy(p, c.f, p->second - at)));
         const uint64_t t2 = mk_now_ns();
+        if (ok) count(p, t2);
         drop(&c);
         IOLockLock(p->lock);
         const uint64_t seq = p->q.finish();
@@ -223,7 +254,14 @@ static void worker(void *ctx)
     IOLockUnlock(p->lock);
 }
 
-ScanPipe *scan_create(void *va, uint32_t width, uint32_t height, uint32_t pitch)
+static void numbersGone(ScanPipe *p)                    // the framebuffer keeps its own references
+{
+    OSSafeReleaseNULL(p->nFrames);
+    OSSafeReleaseNULL(p->nPicture);
+    OSSafeReleaseNULL(p->nBlack);
+}
+
+ScanPipe *scan_create(IOService *owner, void *va, uint32_t width, uint32_t height, uint32_t pitch)
 {
     if (!va || !width || !height || pitch < (uint64_t)width * 4) return nullptr;
     ScanPipe *p = (ScanPipe *)IOMallocZero(sizeof(ScanPipe));
@@ -233,9 +271,15 @@ ScanPipe *scan_create(void *va, uint32_t width, uint32_t height, uint32_t pitch)
     p->h = height;
     p->pitch = pitch;
     p->saidAt = mk_now_ns();
+    struct { const char *name; OSNumber **n; } seen[] = {
+        { "NVCleanPipeFrames", &p->nFrames }, { "NVCleanPipePicture", &p->nPicture }, { "NVCleanPipeBlack", &p->nBlack },
+    };
+    for (auto &k : seen)
+        if (owner && (*k.n = OSNumber::withNumber(0ULL, 64))) owner->setProperty(k.name, *k.n);
     p->lock = IOLockAlloc();
     if (p->lock && mk_thread_start(worker, p) == 0) return thePipe = p;
     if (p->lock) IOLockFree(p->lock);
+    numbersGone(p);
     IOFree(p, sizeof(ScanPipe));
     return nullptr;
 }
@@ -253,6 +297,7 @@ void scan_destroy(ScanPipe *p)
     IOLockUnlock(p->lock);
     scan_release(p);                                    // one that came in between
     card_copy_destroy(p->card);
+    numbersGone(p);
     IOLockFree(p->lock);
     IOFree(p, sizeof(ScanPipe));
 }

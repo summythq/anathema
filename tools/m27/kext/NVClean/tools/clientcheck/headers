@@ -14,3 +14,4 @@ libkern/OSAtomic.h
 sys/kauth.h
 sys/proc.h
 sys/systm.h
+IOKit/IOMemoryDescriptor.h

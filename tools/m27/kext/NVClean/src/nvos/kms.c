@@ -576,9 +576,16 @@ int nvc_display_start(nvc_display *out)
         }
         DLOG("display: 4 of 4 test writes read back");
         STEP("clearing the surface");
-        mk_memset(kmem_va, 0, total);
-        __asm__ volatile("sfence" ::: "memory");
-        DLOG("display: surface cleared (last word reads 0x%08x)", p[n - 1]);
+        {
+            const NvU64 t = mk_now_ns();
+            NvU32 last;
+            mk_memset(kmem_va, 0, total);
+            __asm__ volatile("sfence" ::: "memory");
+            last = p[n - 1];                    /* the read waits for the writes */
+            mk_trace_pin("display: surface cleared (last word reads 0x%08x), %llu MB/s%s", last,
+                         (unsigned long long)(total * 1000 / (mk_now_ns() - t + 1)), mk_wc_works() ? "" :
+                         ": NOT write-combined, the processor draws slowly. An empty file \\anathema\\xpat-wc on the boot stick changes that");
+        }
         panic_surf.pitch = pitch; panic_surf.width = best.timings.hVisible; panic_surf.height = best.timings.vVisible;
         panic_surf.va = kmem_va;
     }

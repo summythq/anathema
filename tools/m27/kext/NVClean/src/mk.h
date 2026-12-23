@@ -56,6 +56,8 @@ void *mk_map_phys(uint64_t phys, uint64_t size, int cache);
 /* Map n 4 KiB pages at the given physical addresses into one contiguous kernel range; mk_unmap to undo. */
 void *mk_map_pages(const uint64_t *phys, uint64_t n, int cache);
 void mk_unmap(void *va);
+/* Is memory mapped with MK_CACHE_WC really write-combined? 0: every such mapping is uncached, writes to video memory are slow. */
+int mk_wc_works(void);
 /* The physical address behind a kernel virtual address that mk_map_phys returned (0 if unknown). */
 uint64_t mk_mapped_phys(const void *va);
 
