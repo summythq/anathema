@@ -310,6 +310,12 @@ jobs:
         run: cargo test --locked -p anathema-flash --test windows_device
         env:
           ANATHEMA_DEVICE_TESTS: required
+      # Windows makes its own partitions on virtual disks smaller: files hashed, both tables compared, the disk pulled
+      - name: Make room for macOS on virtual disks
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p anathema-flash --test windows_room -- --nocapture --test-threads=1
+        env:
+          ANATHEMA_DEVICE_TESTS: required
       - name: The writer on loop devices
         if: runner.os == 'Linux'
         run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo -E' ANATHEMA_DEVICE_TESTS=required cargo test --locked -p anathema-flash --test linux_device
