@@ -6,6 +6,9 @@ import AnathemaUI
 struct LaunchOptions {
     var mock: MockUpdateVariant?
     var snapshotDir: String?
+    /// `--large` draws the snapshots at the biggest text size, `--dark` with the Mac in Dark Mode.
+    var large = false
+    var dark = false
 
     init(_ arguments: [String]) {
         if arguments.contains("--mock") { mock = .available }
@@ -13,6 +16,8 @@ struct LaunchOptions {
             mock = MockUpdateVariant(rawValue: String(a.dropFirst("--mock-update=".count))) ?? .available
         }
         if let i = arguments.firstIndex(of: "--snapshots"), i + 1 < arguments.count { snapshotDir = arguments[i + 1] }
+        large = arguments.contains("--large")
+        dark = arguments.contains("--dark")
     }
 }
 
@@ -32,6 +37,9 @@ if let dir = options.snapshotDir {
     Task { @MainActor in
         // AppKit: ImageRenderer needs an application object to exist before it can draw.
         _ = NSApplication.shared
+        if options.dark { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        Snapshots.large = options.large
+        Snapshots.dark = options.dark
         await Snapshots.renderAll(to: dir)
         await IdentitySnapshots.renderAll(to: dir)
         exit(0)

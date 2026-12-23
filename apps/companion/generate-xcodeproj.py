@@ -58,6 +58,15 @@ for f in app_src:
 for f in test_src:
     add(ids["t:" + f], f, f'{{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = {q(os.path.basename(f))}; path = {q(f)}; sourceTree = "<group>"; }}')
     add(ids["tb:" + f], f + " in Sources", f'{{isa = PBXBuildFile; fileRef = {ids["t:" + f]}; }}')
+# files copied into the app's Resources
+res_src = sorted(os.listdir(os.path.join(HERE, "Sources/AnathemaCompanion/Resources")))
+res_builds = []
+for f in res_src:
+    ref, build = oid("fileref:res:" + f), oid("build:res:" + f)
+    ids["r:" + f] = ref
+    res_builds.append(build)
+    add(ref, f, f'{{isa = PBXFileReference; lastKnownFileType = text.json; name = {q(f)}; path = {q("Resources/" + f)}; sourceTree = "<group>"; }}')
+    add(build, f + " in Resources", f'{{isa = PBXBuildFile; fileRef = {ref}; }}')
 add(info_ref, "Info.plist", '{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }')
 add(app_product, "Anathema.app", '{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Anathema.app; sourceTree = BUILT_PRODUCTS_DIR; }')
 add(test_product, "AnathemaTests.xctest", '{isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AnathemaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; }')
@@ -86,6 +95,7 @@ for i, (oi, c, b) in enumerate(objs):
 app_group, test_group, products, main_group = oid("group:app"), oid("group:tests"), oid("group:products"), oid("group:main")
 add(app_group, "Sources", '{isa = PBXGroup; children = (\n' + "".join(f'\t\t\t\t{ids["a:" + f]} /* {f} */,\n' for f in top)
     + "".join(f'\t\t\t\t{g} /* {s} */,\n' for s, (g, _) in sub_groups.items())
+    + "".join(f'\t\t\t\t{ids["r:" + f]} /* {f} */,\n' for f in res_src)
     + '\t\t\t); path = Sources/AnathemaCompanion; sourceTree = "<group>"; }')
 add(test_group, "Tests", '{isa = PBXGroup; children = (\n' + "".join(f'\t\t\t\t{ids["t:" + f]} /* {f} */,\n' for f in test_src)
     + '\t\t\t); path = Tests/AnathemaCompanionTests; sourceTree = "<group>"; }')
@@ -111,7 +121,7 @@ def phase_obj(isa, key, files):
 
 app_sources = phase_obj("PBXSourcesBuildPhase", "app", [ids["ab:" + f] for f in app_src])
 app_frames = phase_obj("PBXFrameworksBuildPhase", "app", [deps[("app", p)][1] for p in ("AnathemaKit", "AnathemaUI")])
-app_res = phase_obj("PBXResourcesBuildPhase", "app", [])
+app_res = phase_obj("PBXResourcesBuildPhase", "app", res_builds)
 test_sources = phase_obj("PBXSourcesBuildPhase", "test", [ids["tb:" + f] for f in test_src])
 test_frames = phase_obj("PBXFrameworksBuildPhase", "test", [deps[("test", p)][1] for p in ("AnathemaKit", "AnathemaUI")])
 test_res = phase_obj("PBXResourcesBuildPhase", "test", [])

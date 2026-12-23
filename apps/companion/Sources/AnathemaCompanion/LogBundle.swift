@@ -25,7 +25,7 @@ struct LogBundle: Equatable, Sendable {
             if let data = system?[file] {
                 items.append(LogItem(name: name, what: what, text: scrubber.clean(String(decoding: data, as: UTF8.self))))
             } else {
-                missing.append(system == nil ? "\(what) could not be read." : "\(what) is not on this PC.")
+                missing.append(system == nil ? "\(what) could not be read. Update the app in Updates, then try again." : "\(what) is not on this PC.")
             }
         }
         var used = Set<String>()

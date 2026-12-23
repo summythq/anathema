@@ -106,7 +106,8 @@ final class LogCollectionTests: XCTestCase {
         XCTAssertNil(system)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: paths.requests.path), [], "the request is taken back")
         let bundle = LogBundle.make(report: "r", system: system, crashes: [root.appendingPathComponent("gone.ips")], scrubber: Scrubber())
-        XCTAssertEqual(bundle.missing, ["The start log could not be read.", "The install log could not be read.", "1 crash report could not be read."])
+        XCTAssertEqual(bundle.missing, ["The start log could not be read. Update the app in Updates, then try again.",
+                                        "The install log could not be read. Update the app in Updates, then try again.", "1 crash report could not be read."])
         XCTAssertEqual(LogBundle.make(report: "r", system: [:], crashes: [], scrubber: Scrubber()).missing,
                        ["The start log is not on this PC.", "The install log is not on this PC.", "There are no crash reports from the last seven days."])
     }

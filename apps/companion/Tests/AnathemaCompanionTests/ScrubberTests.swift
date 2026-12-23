@@ -121,6 +121,21 @@ final class MacIdentityPrivacyTests: XCTestCase {
         check(me.clean("seen \(rom.joined(separator: " and ")) and c02madeup123"))
     }
 
+    /// The identity file on the boot partition and the request that writes it, should either ever get into a log.
+    func testTheIdentityFileAndRequest() {
+        let out = Scrubber().clean("""
+        model=iMacPro1,1
+        serial=C02MADEUP123
+        board-serial=C02123456789ABCDE
+        uuid=7A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9
+        rom=abcdefabcdef
+        check=ok
+        {"action":"set-identity","identity":{"serial":"C02MADEUP123","board_serial":"C02123456789ABCDE","uuid":"7A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9","rom":"abcdefabcdef"}}
+        """)
+        check(out)
+        XCTAssertFalse(out.contains("abcdefabcdef"), out)
+    }
+
     func testAnOptionRomIsNotAnIdentity() {
         let line = "pci 0000:01:00.0: ROM [mem 0xfc000000-0xfc07ffff pref], Boot ROM: disabled"
         XCTAssertEqual(Scrubber().clean(line), line)

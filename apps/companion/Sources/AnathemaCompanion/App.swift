@@ -20,10 +20,23 @@ struct CompanionApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 900, height: 680)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(before: .toolbar) {
+                Button("Make Text Bigger") { model.changeTextSize(1) }.keyboardShortcut("+", modifiers: .command)
+                Button("Make Text Smaller") { model.changeTextSize(-1) }.keyboardShortcut("-", modifiers: .command)
+                Button("Actual Text Size") { model.textSize = 1 }.keyboardShortcut("0", modifiers: .command)
+                Divider()
+            }
+        }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Sheets, pop ups and scroll bars stay light too.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .aqua)
+    }
+
     /// Closing the window must not cut an update off halfway.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         let model = AppContext.model

@@ -39,7 +39,6 @@ struct ReportView: View {
             }
             Text("Both open GitHub in your browser with details about this Mac filled in. GitHub receives those details when the page opens. Nothing is posted until you submit it.")
                 .voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true)
-            Rectangle().fill(Theme.rule).frame(height: 1).padding(.vertical, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.trailing, 4).padding(.bottom, 12)
@@ -98,6 +97,7 @@ struct LogSheetView: View {
             .padding(22)
         }
         .padding(18)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.desk)
     }
 
@@ -110,7 +110,7 @@ struct LogSheetView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.what).sysText(14, bold: true)
-                            Text("\(item.name), \(Safety.formatSize(item.size))").machine(10).lineLimit(1).truncationMode(.middle)
+                            Text("\(item.name), \(Int64(item.size).formatted(.byteCount(style: .file)))").machine(10).lineLimit(1).truncationMode(.middle)
                         }
                         Spacer(minLength: 8)
                         SysButton(title: "Read") { model.openLog = item.name }

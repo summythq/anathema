@@ -25,7 +25,7 @@ struct Pane: Identifiable, Hashable, Sendable {
 
 extension Pane {
     /// Every page, in the sidebar's order.
-    static let all: [Pane] = [.thisMac, .works, .updates, .report, .macIdentity, .links]
+    static let all: [Pane] = [.thisMac, .works, .problems, .updates, .report, .macIdentity, .links]
 
     static let thisMac = Pane(id: "this-mac", title: "This Mac", statement: "What this PC runs.") { ThisMacView() }
     static let works = Pane(id: "what-works", title: "What works", statement: "What works here.") { WorksView() }

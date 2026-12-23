@@ -8,10 +8,19 @@ import AnathemaUI
 @MainActor
 enum Snapshots {
     static let width: CGFloat = 900
+    static var large = false
+    static var dark = false
 
     static func model(_ variant: MockUpdateVariant = .available) -> CompanionModel {
-        CompanionBuild.make(mock: variant, defaults: UserDefaults(suiteName: "snap-\(UUID().uuidString)")!)
+        let m = CompanionBuild.make(mock: variant, defaults: UserDefaults(suiteName: "snap-\(UUID().uuidString)")!)
+        if large { m.textSize = Preferences.textSizes.last! }
+        return m
     }
+
+    static let cannedText = LogBundle(items: [
+        LogItem(name: "start-log.txt", what: "The start log",
+                text: "anathema-xboot boot log\nprevious boot trail: none\ncommand line: -v boot-uuid=[id]\nframebuffer: 1920x1080\n"),
+    ], missing: [])
 
     static let cannedLogs = LogBundle(items: [
         LogItem(name: "hardware-report.txt", what: "The hardware report", text: String(repeating: "x", count: 1_840)),
@@ -59,6 +68,18 @@ enum Snapshots {
         window("21-what-works", m, .works)
 
         m = model(); await m.loadHardware()
+        window("22-known-problems", m, .problems)
+
+        m = model(); await m.loadHardware(); m.openProblem = "password"; m.timeZone = "America/New_York"
+        window("23-known-problem-open", m, .problems)
+
+        m = model(); await m.loadHardware(); m.openProblem = "boot"
+        window("24-known-problem-boot", m, .problems)
+
+        m = model(); await m.loadHardware(); m.openLog = "start-log.txt"
+        made.append(Shot(name: "25-log-open", view: AnyView(LogSheetView(bundle: cannedText).environment(m)), size: CGSize(width: 680, height: 560)))
+
+        m = model(); await m.loadHardware()
         window("07-links", m, .links)
 
         m = model(); await m.loadHardware(); m.openDetails = "2"
@@ -99,7 +120,7 @@ enum Snapshots {
             content = AnyView(shot.view.frame(width: width).environment(\.isSnapshot, true))
             proposed = ProposedViewSize(width: width, height: nil)
         }
-        let renderer = ImageRenderer(content: content)
+        let renderer = ImageRenderer(content: content.environment(\.colorScheme, dark ? .dark : .light))
         renderer.scale = 2
         renderer.proposedSize = proposed
         guard let cg = renderer.cgImage,

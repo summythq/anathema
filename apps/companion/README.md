@@ -1,6 +1,6 @@
 # Anathema companion
 
-`Anathema.app` shows hardware and build details, installs signed system updates and helps you report problems. The [companion guide](../../docs/companion-app.md#how-it-gets-into-the-image) explains which images include it.
+`Anathema.app` shows hardware and build details and what works on the PC, lists common problems, installs signed system updates and helps you report problems with a cleaned hardware report and log zip. The [companion guide](../../docs/companion-app.md#how-it-gets-into-the-image) explains which images include it.
 
 The interface uses SwiftUI and AppKit. It shares AnathemaKit and AnathemaUI with the macOS installer. The [privileged update helper](../../crates/anathema-update/) is written in Rust.
 
@@ -39,7 +39,7 @@ The app also updates itself from `app-vX.Y.Z` releases, see [App self-update](..
 - No telemetry: no analytics, crash reporter, identifier or cookie.
 - The only network requests the app makes by itself are the update check: two unauthenticated calls to the GitHub Releases API on launch (system and app) plus the two small manifest files of a newer release, and only while "Check for updates automatically" is on (it is on by default). GitHub sees the IP address. The update files themselves are downloaded only when the user presses Install update.
 - The hardware list is made on the Mac from the copy of the database inside the app. It is never downloaded or sent.
-- The report buttons only open the browser on a prefilled page you can edit. Logs are only listed when you open "Attach logs", and they are only copied to a folder on your Desktop.
+- The report buttons only open the browser on a prefilled page you can edit. The hardware report and the logs are only copied or saved on your PC, after personal values are taken out.
 - A test scans the sources for web views, `Process(`, `system(`, `posix_spawn` and `/usr/bin/`, so the app stays native.
 
 ## Try it without a Mac like the target

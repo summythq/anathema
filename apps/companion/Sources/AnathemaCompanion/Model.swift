@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import AnathemaKit
+import AnathemaUI
 
 enum UpdateStatus: Equatable, Sendable {
     case unchecked, checking, upToDate
@@ -62,6 +63,7 @@ struct FeatureFile {
 /// The only setting (on by default), and which finished job has already been reported.
 struct Preferences {
     static let autoCheckKey = "checkForUpdatesAutomatically"
+    static let textSizes: [Double] = [1, 1.15, 1.3]
     /// Off until driver updates have passed an install test. Keys of the feature file, not of the preferences.
     static let driverUpdatesKey = "EnableDriverUpdates"
     static let buildUpdatesKey = "EnableMacOSBuildUpdates"
@@ -88,6 +90,11 @@ struct Preferences {
     var wantedBuild: String? {
         get { defaults.string(forKey: Self.wantedBuildKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.wantedBuildKey) }
+    }
+
+    var textSize: Double {
+        get { min(Self.textSizes.last!, max(1, defaults.object(forKey: "textSize") as? Double ?? 1)) }
+        nonmutating set { defaults.set(newValue, forKey: "textSize") }
     }
 
     var autoCheck: Bool {
@@ -163,6 +170,12 @@ final class CompanionModel {
     var collectingLogs = false
     var logSaved: URL?
     var logError: String?
+    let problems = KnownProblem.load()
+    var openProblem: String?
+    var timeZone = TimeZone.current.identifier
+    var terminalNote: String?
+    /// Replaceable in tests.
+    @ObservationIgnored var openTerminal: () -> Bool = { Terminal.open() }
     /// The file of the sheet that is being read.
     var openLog: String?
     @ObservationIgnored var crashFolders: [URL]?
@@ -179,6 +192,16 @@ final class CompanionModel {
         set { withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue } }
     }
 
+    /// "Bigger text" in the View menu. The fonts read it, so the window is drawn again when it changes.
+    var textSize: Double = 1 {
+        didSet { AppFonts.textScale = textSize; prefs.textSize = textSize }
+    }
+
+    func changeTextSize(_ step: Int) {
+        let i = Preferences.textSizes.firstIndex(of: textSize) ?? 0
+        textSize = Preferences.textSizes[min(Preferences.textSizes.count - 1, max(0, i + step))]
+    }
+
     init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
          appChecker: UpdateChecker? = nil, driversChecker: UpdateChecker? = nil, prefs: Preferences,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
@@ -190,6 +213,8 @@ final class CompanionModel {
         self.appVersion = appVersion; self.provider = provider; self.compatProvider = compatProvider; self.checker = checker
         self.appChecker = appChecker; self.driversChecker = driversChecker
         self.prefs = prefs; self.reveal = reveal; self.home = home; self.desktop = desktop; self.now = now; self.services = services
+        textSize = prefs.textSize
+        AppFonts.textScale = textSize
     }
 
     // MARK: hardware
@@ -217,7 +242,7 @@ final class CompanionModel {
         var rows = [WorkRow(title: "Processor", name: s.processor, id: nil, state: .working)]
         if s.memory > 0 { rows.append(WorkRow(title: "Memory", name: Safety.formatSize(Int(s.memory)), id: nil, state: .working)) }
         rows += Parts.all(s).map {
-            WorkRow(title: $0.kind.title, name: $0.bus == "USB" ? "Plugged in by USB" : $0.name, id: "\($0.bus) \($0.id)", state: $0.state)
+            WorkRow(title: $0.kind.title, name: $0.bus == "USB" ? "USB device" : $0.name, id: "\($0.bus) \($0.id)", state: $0.state)
         }
         return rows
     }
@@ -520,6 +545,17 @@ final class CompanionModel {
         }.value
         logSaved = nil; logError = nil; openLog = nil
         logSheet = LogSheet(bundle: bundle)
+    }
+
+    func openTimeZoneTerminal(pasteboard: NSPasteboard = .general) {
+        guard let command = Terminal.timeZoneCommand(timeZone) else {
+            terminalNote = "Choose a time zone first."
+            return
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(command, forType: .string)
+        terminalNote = openTerminal() ? "Copied. Paste it into Terminal with Command V."
+            : "Copied. Open Terminal from Applications, Utilities, then paste with Command V."
     }
 
     func saveLogs() {

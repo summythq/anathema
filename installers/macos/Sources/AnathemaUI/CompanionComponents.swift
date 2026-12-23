@@ -49,7 +49,7 @@ public struct PartRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 0) {
                 Text(Texts.partTitle(row.item)).sys(.label, bold: true, color: Theme.muted)
-                    .frame(width: 104, alignment: .leading).padding(.top, 6)
+                    .frame(width: 104 * AppFonts.textScale, alignment: .leading).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.count > 1 ? "\(row.displayName)  \u{00D7}\(row.count)" : row.displayName).voice(.title).fixedSize(horizontal: false, vertical: true)
                     if !row.detail.isEmpty {
@@ -57,12 +57,12 @@ public struct PartRow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                VerdictChip(verdict: row.verdict).frame(width: 102, alignment: .trailing).padding(.top, 4)
+                VerdictChip(verdict: row.verdict).frame(width: 102 * AppFonts.textScale, alignment: .trailing).padding(.top, 4)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(row.spokenSummary)
             if !row.technical.isEmpty {
-                DetailsDisclosure(lines: row.technical, expanded: detailsOpen).padding(.leading, 104)
+                DetailsDisclosure(lines: row.technical, expanded: detailsOpen).padding(.leading, 104 * AppFonts.textScale)
             }
         }
         .padding(.vertical, 8)

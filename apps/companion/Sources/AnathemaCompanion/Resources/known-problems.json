@@ -1,0 +1,92 @@
+[
+  {
+    "id": "boot",
+    "title": "Your PC starts Anathema instead of Windows",
+    "text": [
+      "Your other system is still there. Open the boot menu while the PC starts, usually with F12, F11, F9, F8 or Esc. Choose Windows Boot Manager or your other system's drive. Then put it first in the BIOS boot order.",
+      "If it isn't listed, don't erase or reinstall anything. Ask us on Discord.",
+      "Installed with 0.1.0 or 0.1.1? Make a new USB drive with the 0.1.2 app and start your PC from it. At \"Choose a drive\", click \"Change which system starts first\" at the drive with macOS. This erases nothing."
+    ],
+    "action": {"kind": "link", "label": "Open Discord", "target": "https://discord.gg/ZSQxYC8RT7"}
+  },
+  {
+    "id": "start",
+    "title": "macOS stops or restarts while it starts",
+    "text": [
+      "If it stays on a line with \"PCI configuration\" or \"kdp_core\" for more than 3 minutes, turn Resize BAR off in the BIOS. It is also called Re-Size BAR or Smart Access Memory. If that isn't enough, turn off Above 4G Decoding too.",
+      "If the PC restarts while macOS starts, unplug all screens except one and try again.",
+      "The first start can sit for about 2 minutes after a line with \"kdp_core\". That is normal. Don't turn the PC off.",
+      "Still stuck? Send us a photo of the screen with the names of your board and graphics card."
+    ]
+  },
+  {
+    "id": "password",
+    "title": "System Settings says your password is wrong",
+    "text": [
+      "Your password is right. System Settings can't check it yet. The login window and Terminal accept it.",
+      "To set the time zone, choose yours here and open Terminal. The command is copied for you. Paste it with Command V, press Return and type your password. Nothing shows while you type it. It may also print an error line, which you can ignore."
+    ],
+    "action": {"kind": "timezone", "label": "Open Terminal", "target": ""}
+  },
+  {
+    "id": "menubar",
+    "title": "The menu bar is missing",
+    "text": ["Click any app in the Dock and it comes back."]
+  },
+  {
+    "id": "desktop",
+    "title": "The desktop is white or black, or the Dock is missing",
+    "text": [
+      "Restart the Mac from the Apple menu. That sometimes helps.",
+      "A black bar can stay after a notification. Open a window over it, or restart."
+    ]
+  },
+  {
+    "id": "lock",
+    "title": "The screen turns black after a while",
+    "text": [
+      "macOS locks after 20 minutes without use. Press Return or click to bring the login window back. It hides again after about 30 seconds.",
+      "On a PC without a graphics driver, keep the black screen saver. With another one the screen may not come back."
+    ],
+    "action": {"kind": "settings", "label": "Open Screen Saver settings", "target": "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension"}
+  },
+  {
+    "id": "safari",
+    "title": "Safari asks about Adaptive Dark Mode",
+    "text": [
+      "Choose \"Not Now\". On a PC without a graphics driver the picture freezes if you try it.",
+      "If it froze, hold the power button to turn the PC off and start it again. Then press \"Turn Off\" in the bar at the top of Safari. The normal dark mode works."
+    ]
+  },
+  {
+    "id": "hardware",
+    "title": "No sound, Wi-Fi, laptop keyboard or touchpad",
+    "text": [
+      "Built-in Wi-Fi, laptop keyboards and touchpads don't work yet. Sound has been confirmed on two PCs so far.",
+      "Use an Ethernet cable and a USB keyboard and mouse. Save your work before you unplug a USB keyboard or mouse. On one PC that ended the session."
+    ],
+    "action": {"kind": "page", "label": "See what works here", "target": "what-works"}
+  },
+  {
+    "id": "graphics",
+    "title": "Animations are slow or only one screen works",
+    "text": ["Most graphics cards are not accelerated yet, so animations are slow and games don't work well. Only one screen works on PCs without a graphics driver for macOS."],
+    "action": {"kind": "page", "label": "See what works here", "target": "what-works"}
+  },
+  {
+    "id": "apps",
+    "title": "Apps don't install or close right away",
+    "text": [
+      "Disk images (.dmg files) don't open yet, and opening a .zip file with a double click fails. So most apps from the internet can't be installed the usual way. The App Store doesn't install apps either.",
+      "Screenshots don't work yet. Some of Apple's apps close as soon as you open them, for example Weather, Books, Clock and Shortcuts."
+    ]
+  },
+  {
+    "id": "privacy",
+    "title": "Keep private things off this beta",
+    "text": [
+      "Privacy permissions do not protect you yet. A program can give itself access to your microphone, camera, screen, keyboard and files without asking you.",
+      "Only run software you trust. Don't use this beta for anything private or sensitive."
+    ]
+  }
+]

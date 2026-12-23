@@ -16,7 +16,8 @@ let package = Package(
             dependencies: [
                 .product(name: "AnathemaKit", package: "macos"),
                 .product(name: "AnathemaUI", package: "macos"),
-            ]
+            ],
+            resources: [.process("Resources")]
         ),
         .testTarget(
             name: "AnathemaCompanionTests",

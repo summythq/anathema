@@ -11,7 +11,7 @@ struct TextBox: View {
     var body: some View {
         Group {
             if snapshot {
-                Text(String(text.prefix(4000))).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink)
+                Text(String(text.prefix(4000))).font(.system(size: 11 * AppFonts.textScale, design: .monospaced)).foregroundStyle(Theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -37,7 +37,7 @@ private struct PlainTextView: NSViewRepresentable {
             view.isEditable = false
             view.isRichText = false
             view.drawsBackground = false
-            view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            view.font = .monospacedSystemFont(ofSize: 11 * AppFonts.textScale, weight: .regular)
             view.textColor = .black
             view.textContainerInset = NSSize(width: 6, height: 8)
         }

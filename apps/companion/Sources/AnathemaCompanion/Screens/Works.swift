@@ -40,7 +40,7 @@ struct WorkRowView: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(row.title).sysText(13, bold: true, color: Theme.ink3).frame(width: 110, alignment: .leading)
+            Text(row.title).sysText(13, bold: true, color: Theme.ink3).frame(width: 110 * AppFonts.textScale, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.name).voice(19).fixedSize(horizontal: false, vertical: true)
                 if let id = row.id { Text(id).machine(10) }
@@ -66,7 +66,7 @@ struct StateChip: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 9).padding(.vertical, 4)
             .background(state == .working ? Theme.works : state == .unsupported ? Theme.no : Theme.ink)
-            .frame(maxWidth: 150, alignment: .trailing)
+            .frame(maxWidth: 150 * AppFonts.textScale, alignment: .trailing)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

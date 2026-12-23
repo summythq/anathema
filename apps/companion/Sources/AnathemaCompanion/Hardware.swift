@@ -90,6 +90,20 @@ enum PartKindName: Int, CaseIterable, Comparable, Sendable {
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
+    /// What to call one with no name of its own, after the maker's.
+    var chip: String {
+        switch self {
+        case .graphics: return "graphics card"
+        case .wired: return "network chip"
+        case .wifi: return "Wi-Fi chip"
+        case .sound: return "sound chip"
+        case .bluetooth: return "Bluetooth chip"
+        case .storage: return "drive controller"
+        case .usbController: return "USB controller"
+        case .usbDevice: return "device"
+        }
+    }
+
     var title: String {
         switch self {
         case .graphics: return "Graphics"
@@ -185,7 +199,7 @@ enum Parts {
         let vendorName = HardwareParsing.vendors[UInt16(truncatingIfNeeded: v)]
         return Part(kind: kind, bus: "PCI", id: String(format: "%04x:%04x", v, d),
                     subsystem: n.subVendor.flatMap { sv in n.subDevice.map { String(format: "%04x:%04x", sv, $0) } },
-                    classCode: String(format: "%06x", cls), name: n.model ?? "\(vendorName.map { $0 + " " } ?? "")\(kind.title.lowercased()) device",
+                    classCode: String(format: "%06x", cls), name: n.model ?? "\(vendorName.map { $0 + " " } ?? "")\(kind.chip)",
                     drivers: drivers, state: state)
     }
 

@@ -1,6 +1,6 @@
 # Anathema.app, the companion app
 
-Images built with the companion overlay include `/Applications/Anathema.app`. It shows hardware and build details, prepares reports and checks for signed system updates. If the app is missing, check [how the image was assembled](#how-it-gets-into-the-image).
+Images built with the companion overlay include `/Applications/Anathema.app`. It shows hardware and build details, shows what works on the PC, lists common problems, prepares reports and logs, and checks for signed system updates. If the app is missing, check [how the image was assembled](#how-it-gets-into-the-image).
 
 ## Native only
 
@@ -8,7 +8,7 @@ The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sy
 
 ## What it is not
 
-- Not a telemetry client. It sends nothing about the machine unless the user presses a button that opens a page they can read and edit first.
+- Not a telemetry client. It sends nothing about the machine unless the user presses a button that opens a page they can read and edit first. Reports and logs are only copied or saved on the PC.
 - Not a launcher or a store. No ads, no recommendations.
 - Not a daemon. It runs when the user opens it, plus one small login item that does the update check if the user left it on.
 
@@ -17,9 +17,23 @@ The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sy
 Same look and rules as the installer: brand kit edition 3 (grey desk, white windows, Pixelify for the system voice, condensed Garamond for ours), plain words, one obvious action per screen, details behind a "Details" disclosure.
 
 1. **This Mac.** The dashboard. Top: "Anathema 1.2.3, macOS 27.3 (build)". Then a short list of versions: loader, driver set, core files. Below it the hardware, one row per part with the verdict chip and note from the hardware database ("Works", "Partly works", "Untested", "Not yet"), using the same code as the installer's check screen (`AnathemaKit` compat and hwdb). Technical ids sit under each row's Details.
-2. **Updates.** Shows "You are up to date" or "A system update is available." with the release notes and one button. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
-3. **Report.** Two buttons: "Report a problem" (issue in `summythq/anathema`) and "Report my hardware" (issue in `summythq/anathema-hwdb`, parts prefilled from the dashboard). Both open the browser on a prefilled page. GitHub receives the details when the page opens. The user can read and edit them there, and nothing is posted until they submit it. An optional "Attach logs" step lists the exact files that would be included (name, size, where), lets the user untick each one, and puts them in a folder on the Desktop for the user to drag into the issue. The app never uploads them.
-4. **Links.** Discord, GitHub, release notes, the FAQ. A plain list, each opens the browser.
+2. **What works.** Each part as macOS drives it right now: "Working", "Working without acceleration" or "Not supported yet". This is observed, not predicted: graphics count as accelerated only with an `IOAccelerator` under the card (not `AnathemaAccel`, which accelerates nothing) and a Metal device, network needs a network interface, sound needs an audio engine.
+3. **Known problems.** The most common ones and what to do, from [`known-problems.json`](../apps/companion/Sources/AnathemaCompanion/Resources/known-problems.json). Keep it in step with the release notes' known issues. Where the app can help, there is a button: copy the time zone command and open Terminal (nothing is run), open a settings page, or go to another page.
+4. **Updates.** Shows "You are up to date" or "A system update is available." with the release notes and one button. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
+5. **Report.** See [reports and logs](#reports-and-logs). Also "Report a problem" (issue in `summythq/anathema`) and "Report my hardware" (issue in `summythq/anathema-hwdb`, parts prefilled from the dashboard). Both open the browser on a prefilled page. GitHub receives the details when the page opens. The user can read and edit them there, and nothing is posted until they submit it.
+6. **Links.** Discord, GitHub, release notes, the FAQ. A plain list, each opens the browser.
+
+The pages are one list, `Pane.all` in `Pages.swift`. View > Make Text Bigger (Command +) has two larger sizes. The app looks the same in light and dark mode, like the installer.
+
+## Reports and logs
+
+**Make hardware report** collects board and BIOS, processor, memory, Resize BAR (only what the size of a graphics card's memory window tells), graphics, network, Wi-Fi, sound, storage and USB with PCI and USB ids and the driver that took each, screens, macOS build, Anathema versions and the names of the last seven days' crash reports. The person reads it, then copies it or saves it to the Desktop.
+
+**Collect logs** adds the start log (`anathema/boot.log`), the install log (`anathema-install-log/installer.log`) and the crash reports of the last seven days. The list is shown first, each file can be read, and "Save zip to Desktop" writes exactly what was shown.
+
+Both go through `Scrubber.swift`, which removes serial numbers, UUIDs, the values of an optional Mac identity, user, computer and network names, hardware and IP addresses, email addresses, home paths and drive names. It cuts out the values this PC knows about itself and uses patterns for the rest. Patterns cannot know every private word in a free text log, so the person can read everything first.
+
+The two logs on the boot partition can only be read by root. The app asks the helper (`export-logs`), which copies those two files into `/Library/Anathema/Updates/logs/`, readable by the asking account alone, and the app removes them after reading. **This relaxes a check:** before, only root could read them. Now any program of an admin account can ask for them without a password.
 
 There is no settings sprawl. The only setting is the update check switch.
 
@@ -113,8 +127,9 @@ The helper gets `{"action":"stage-drivers","staged":"<dir>"}`. It checks the sig
 - The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
+- The hardware report and the log zip stay on the PC until the person sends them.
 - The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help. GitHub receives it when the page opens, the user sees all of it, and can delete any of it before posting.
-- Logs are never read until the user opens "Attach logs", and they leave the Mac only by the user dragging them into an issue.
+- Logs are never read until the user presses "Collect logs".
 
 ## How it gets into the image
 

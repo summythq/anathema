@@ -96,7 +96,7 @@ enum HardwareParsing {
     static let vendors: [UInt16: String] = [
         0x8086: "Intel", 0x10de: "NVIDIA", 0x1002: "AMD", 0x1022: "AMD", 0x14e4: "Broadcom", 0x10ec: "Realtek",
         0x144d: "Samsung", 0x15b7: "SanDisk", 0x1b21: "ASMedia", 0x168c: "Qualcomm Atheros", 0x1969: "Qualcomm Atheros",
-        0x1c5c: "SK hynix", 0x1987: "Phison", 0xc0a9: "Micron", 0x1b4b: "Marvell", 0x1106: "VIA", 0x1912: "Renesas",
+        0x14c3: "MediaTek", 0x1c5c: "SK hynix", 0x1987: "Phison", 0xc0a9: "Micron", 0x1b4b: "Marvell", 0x1106: "VIA", 0x1912: "Renesas",
     ]
 
     static func kindLabel(_ item: String) -> String {

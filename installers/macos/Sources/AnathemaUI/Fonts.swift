@@ -80,13 +80,18 @@ public enum AppFonts {
         make("EBGaramond", size, condensed: condensed, cascade: ["EBGaramond-Greek"])
     }
 
+    /// The Companion app's "Bigger text" setting. The installer leaves it at 1. Set on the main thread only.
+    nonisolated(unsafe) public static var textScale: CGFloat = 1
+
     public static func sys(_ size: CGFloat, bold: Bool = false) -> Font {
+        let size = size * textScale
         if let f = sysCT(size, bold: bold) { return Font(f) }
         return .system(size: size, weight: bold ? .semibold : .regular, design: .monospaced)
     }
 
     /// Everything we say goes through here, headlines included: always the condensed path.
     public static func serif(_ size: CGFloat) -> Font {
+        let size = size * textScale
         if let f = serifCT(size) { return Font(f) }
         return .system(size: size, design: .serif)
     }
@@ -96,6 +101,7 @@ public enum AppFonts {
     }
 
     public static func mono(_ size: CGFloat) -> Font {
+        let size = size * textScale
         if let f = make("MartianMono", size, noLigatures: true) { return Font(f) }
         return .system(size: size, design: .monospaced)
     }

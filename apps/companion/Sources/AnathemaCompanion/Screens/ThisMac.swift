@@ -27,7 +27,7 @@ struct ThisMacView: View {
 
     private func versionLine(_ title: String, _ value: String) -> some View {
         HStack(spacing: 12) {
-            Text(title).sysText(13, color: Theme.ink3).frame(width: 92, alignment: .leading)
+            Text(title).sysText(13, color: Theme.ink3).frame(width: 92 * AppFonts.textScale, alignment: .leading)
             Text(value == SystemInfo.unknown ? "Not known" : value).voice(19)
         }
         .accessibilityElement(children: .ignore)

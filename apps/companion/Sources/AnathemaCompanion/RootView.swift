@@ -15,13 +15,13 @@ struct RootView: View {
             if snapshot {
                 // ImageRenderer cannot draw a split view, so snapshots lay out the same two columns by hand.
                 HStack(alignment: .top, spacing: 0) {
-                    Sidebar().frame(width: 190)
+                    Sidebar().frame(width: 190 * model.textSize)
                     Detail()
                 }
             } else {
                 NavigationSplitView {
                     Sidebar()
-                        .navigationSplitViewColumnWidth(190)
+                        .navigationSplitViewColumnWidth(190 * model.textSize)
                         .toolbar(removing: .sidebarToggle)
                 } detail: {
                     Detail()
@@ -34,8 +34,12 @@ struct RootView: View {
                 .padding(.leading, 26).padding(.bottom, 6)
                 .accessibilityLabel("App version \(model.appVersion)")
         }
+        // the fonts read the text size when a view is drawn, so a new size draws everything again
+        .id(model.textSize)
+        // one look in light and dark mode, like the installer (DESIGN.md 9.5)
+        .preferredColorScheme(.light)
         .frame(minWidth: 900, minHeight: 640)
-        .sheet(item: $model.logSheet) { sheet in LogSheetView(bundle: sheet.bundle).frame(minWidth: 640, minHeight: 520) }
+        .sheet(item: $model.logSheet) { sheet in LogSheetView(bundle: sheet.bundle).frame(minWidth: 640, minHeight: 520).preferredColorScheme(.light) }
         .task {
             guard autoload else { return }
             await model.launch()
@@ -72,7 +76,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))), modifiers: .command)
+                .keyboardShortcut(KeyEquivalent(Character(String(min(index + 1, 9)))), modifiers: .command)
                 .accessibilityLabel(pane.title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
