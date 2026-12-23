@@ -30,7 +30,7 @@ CFLAGS := $(TARGET) -include $(C)/sdk/nvidia/inc/cpuopsys.h $(addprefix -I$(C)/,
 SHADERS := turing ampere hopper blackwell gb20x
 BCS := $(patsubst %,$(OUT)/bc/%.bc,$(SRCS) $(SRCS_CXX)) $(OUT)/bc/nvid.c.bc
 all: $(OUT)/nv-modeset-kernel.o $(OUT)/shaders.o $(OUT)/kapi_mem.o
-# ours, with the core's headers; an object of its own, so the core stays as it was but for one more name it exports
+# ours, with the core's headers; an object of its own, so the core stays as it was but for the few more names it exports
 $(OUT)/kapi_mem.o: $(HERE)/../src/rm/kapi_mem.c
 	@mkdir -p $(OUT)
 	$(CLANG) $(filter-out -emit-llvm,$(CFLAGS)) -std=gnu11 -c $< -o $@
@@ -64,7 +64,7 @@ $(OUT)/shaders.o: $(OUT)/shaders.s
 $(OUT)/exports.txt: $(SRC)/exports_link_command.txt $(HERE)/nvkms.mk
 	@mkdir -p $(OUT)
 	tr ' ' '\n' < $< | sed -n 's/^--undefined=//p' > $@
-	echo nvFindDevEvoByDeviceId >> $@
+	for n in nvFindDevEvoByDeviceId nvRmAddVBlankCallback nvRmRemoveVBlankCallback; do echo $$n >> $@; done
 $(OUT)/nv-modeset-kernel.o: $(BCS) $(OUT)/exports.txt
 	llvm-link -o $(OUT)/kms.bc $(BCS)
 	opt -passes='internalize,globaldce,default<O2>' -internalize-public-api-file=$(OUT)/exports.txt $(OUT)/kms.bc -o $(OUT)/kms-opt.bc

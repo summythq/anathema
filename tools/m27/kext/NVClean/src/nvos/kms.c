@@ -833,6 +833,39 @@ done:
                       CUR_DIM, (unsigned long long)((mk_now_ns() - t0) / 1000));
 }
 
+/* ---- the vertical blank ------------------------------------------------------------------------------------------ */
+NvU32 nvc_kapi_vblank(const struct NvKmsKapiDevice *dev, NvU32 apiHead, void (*proc)(void *, void *), void *arg);   /* src/rm/kapi_mem.c */
+void nvc_kapi_vblank_end(const struct NvKmsKapiDevice *dev, NvU32 handle);
+static NvU32 vbl_handle;
+static nvc_vblank_fn *vbl_fn;
+static void *vbl_arg;
+
+static void vblank_cb(void *unused, void *arg)
+{
+    (void)unused; (void)arg;
+    vbl_fn(vbl_arg, mk_now_ns());
+}
+
+int nvc_vblank_start(nvc_vblank_fn *fn, void *arg)
+{
+    if (!kdev || vbl_handle) return -1;
+    vbl_fn = fn; vbl_arg = arg;
+    mk_mutex_lock(kms_lock);
+    vbl_handle = nvc_kapi_vblank(kdev, khead, vblank_cb, NULL);
+    mk_mutex_unlock(kms_lock);
+    mk_trace_pin("display: vertical blank callback of head %u: %s", khead, vbl_handle ? "taken" : "refused");
+    return vbl_handle ? 0 : -1;
+}
+
+void nvc_vblank_stop(void)
+{
+    if (!kdev || !vbl_handle) return;
+    mk_mutex_lock(kms_lock);
+    nvc_kapi_vblank_end(kdev, vbl_handle);
+    vbl_handle = 0;
+    mk_mutex_unlock(kms_lock);
+}
+
 /* src/rm/kapi_mem.c */
 void nvc_kapi_memory(const struct NvKmsKapiDevice *dev, const struct NvKmsKapiMemory *mem, NvU32 *hClient, NvU32 *hMem, NvU64 *size);
 
@@ -875,6 +908,7 @@ void nvc_display_stop(void)
     panic_surf.va = NULL;
     if (mock_va) { mk_unmap(mock_va); mock_va = NULL; }
     if (!kdev) return;
+    nvc_vblank_stop();
     cursor_stop();
     if (flip_req) { mk_free(flip_req, sizeof(*flip_req)); flip_req = NULL; }
     if (ksurf2) { kapi.destroySurface(kdev, ksurf2); ksurf2 = NULL; }

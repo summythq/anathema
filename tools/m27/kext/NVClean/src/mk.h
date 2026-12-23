@@ -290,6 +290,11 @@ typedef struct {
 } nvc_cursor_hw;
 int nvc_cursor_plane(nvc_cursor_hw *out);
 int nvc_cursor_show(int slot);
+/* The lit head's vertical blank (kms.c): fn(arg, mk_now_ns()) inside RM's interrupt handling at each one, so it may only take
+ * note and wake a thread. 0: the card was asked for it. stop: fn does not run any more when it returns; may be called twice. */
+typedef void nvc_vblank_fn(void *arg, uint64_t now);
+int nvc_vblank_start(nvc_vblank_fn *fn, void *arg);
+void nvc_vblank_stop(void);
 int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size);   /* RM handles of the lit surface; 0: none */
 
 /* The GPU tests (gputest.c): start their own threads if nvc_gputest is 1 to 4, once the display is up. */

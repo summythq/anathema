@@ -5,9 +5,11 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOInterruptEventSource.h>
+class IOTimerEventSource;
 #include <IOKit/pci/IOPCIDevice.h>
 #include <pexpert/pexpert.h>
 #include "../mk.h"
+#include "irqguard.h"
 
 void mk_init(void);
 void mk_maps_init(void);
@@ -76,10 +78,12 @@ private:
     bool up;
     bool setUpInterrupt();
     static void interrupt(OSObject *owner, IOInterruptEventSource *src, int count);
-    // interrupt-storm guard (on the interrupt thread only)
-    uint64_t irqWindowNs, irqTraceNs;
-    uint32_t irqOurs, irqNotOurs, irqWindowNotOurs;
-    bool irqStopped;
+    // the interrupt and its guard (irqguard.h), on the interrupt's work loop only
+    IrqGuard guard;
+    IOTimerEventSource *irqTimer;       // while the interrupt is switched off: looks for the card's work, and tries it again
+    uint64_t irqTraceNs, irqTellNs;
+    static void irqLook(OSObject *owner, IOTimerEventSource *t);
+    void tellIrq(uint64_t now);
     static void thread(void *arg);
     static void progress(void *ctx, const char *stage, int done, int ok);
 };

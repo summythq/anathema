@@ -10,7 +10,7 @@
 // nvc_reg: NVIDIA's logging and registry options. nvc_pipe=1 (with anametal=1) offers the display to the accelerator
 // AnathemaGA, so that WindowServer can draw with Metal and hand over whole frames (scanpipe.cpp); without it nothing
 // about the display differs from a build that does not know the accelerator. nvc_cursor=0: no hardware cursor (cursor.cpp),
-// macOS draws the pointer into the picture.
+// macOS draws the pointer into the picture. nvc_vbl=0: no vertical blank for macOS (vblank.h), nvc_vbl=2: from a timer, not the card.
 // SPDX-License-Identifier: MIT
 #include <IOKit/graphics/IOFramebuffer.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -22,6 +22,7 @@
 #include "cursor.h"
 #include "scanpipe.h"
 #include "surffence.h"
+#include "vblank.h"
 #include "../accel.h"
 #include "../uapi/AnathemaGPU.h"
 
@@ -54,6 +55,7 @@ class NVCleanFB : public IOFramebuffer {
         bool offered;                   // the accelerator has been asked for (offerCard)
         ScanPipe *pipe;                 // set once, before the accelerator can find this framebuffer
         HwCursor *cursor;               // set once, before the native mode
+        Vblank *vblank;                 // the same; none with nvc_vbl=0
     } *s;
     const Mode &mode(IODisplayModeID id) const { return id == kNativeMode ? s->native : s->boot; }
     bool validMode(IODisplayModeID id) const { return id == s->cur; }
@@ -70,7 +72,8 @@ class NVCleanFB : public IOFramebuffer {
     void nameAccelerator();
     static void cursorLost(void *ctx);
     static void cursorStats(void *ctx, const CursorStats *n);
-    static const AnaScanoutOps scanoutOps;
+    static const AnaScanoutOps scanoutOps, scanoutOpsVbl;
+    static void vblankReport(void *ctx, const char *text, uint64_t byCard, uint64_t byTimer);
     static NVCleanFB *self(IOService *fb) { return OSDynamicCast(NVCleanFB, fb); }
     static IOReturn opScanoutMemory(IOService *fb, IOMemoryDescriptor **md);
     static IOReturn opShow(IOService *fb, AnaScanoutFrame *f);
@@ -336,6 +339,7 @@ void NVCleanFB::displayUp(const nvc_display &d)
         s->cursor = cur_create(&plane, n.w, n.h, n.refreshMilliHz, cursorLost, cursorStats, this);
         mk_log("hardware cursor: %s", s->cursor ? "on" : "no memory: macOS draws the pointer");
     }
+    if (const uint64_t vbl = mk_boot_arg("nvc_vbl", 1)) s->vblank = vbl_create(n.refreshMilliHz, vbl != 2, vblankReport, this);
     // Last, and without the graphics family's gate: normally nobody has opened the framebuffer yet. An open that is
     // waiting in enableController holds that gate, and reads the mode only after it goes on.
     __sync_synchronize();
@@ -464,18 +468,19 @@ IOReturn NVCleanFB::opSetEvents(IOService *fb, AnaScanoutEventFn *fn, void *arg)
     return f ? scan_events(f->s->pipe, fn, arg) : kIOReturnBadArgument;
 }
 
-// No hardware vertical blank yet: the accelerator runs its timer at the mode's refresh rate.
-const AnaScanoutOps NVCleanFB::scanoutOps = {
-    kAnaScanoutMagic, kAnaScanoutVersion, sizeof(AnaScanoutOps),
-    kAnaScanoutShowCopies | kAnaScanoutDoneEvents | kAnaScanoutDeviceMemory,
-    opScanoutMemory, opShow, opDone, opRelease, opAnnounceMode, opTiming, nullptr, nullptr, nullptr, opSetEvents,
-};
+// Without a vertical blank of ours (nvc_vbl=0) the accelerator runs its timer at the mode's refresh rate.
+#define SCANOUT_OPS(more) { \
+    kAnaScanoutMagic, kAnaScanoutVersion, sizeof(AnaScanoutOps), \
+    kAnaScanoutShowCopies | kAnaScanoutDoneEvents | kAnaScanoutDeviceMemory | (more), \
+    opScanoutMemory, opShow, opDone, opRelease, opAnnounceMode, opTiming, nullptr, nullptr, nullptr, opSetEvents }
+const AnaScanoutOps NVCleanFB::scanoutOps = SCANOUT_OPS(0);
+const AnaScanoutOps NVCleanFB::scanoutOpsVbl = SCANOUT_OPS(kAnaScanoutHardwareVBL);
 
 IOReturn NVCleanFB::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4)
 {
     if (s && s->offerPipe && name && name->isEqualTo(kAnaScanoutGetOps)) {
         if (!p1) return kIOReturnBadArgument;
-        *(const AnaScanoutOps **)p1 = &scanoutOps;
+        *(const AnaScanoutOps **)p1 = s->vblank ? &scanoutOpsVbl : &scanoutOps;
         if (p2) *(uint32_t *)p2 = kAnaScanoutVersion;
         return kIOReturnSuccess;
     }
@@ -550,6 +555,14 @@ void NVCleanFB::cursorStats(void *ctx, const CursorStats *n)
     ((NVCleanFB *)ctx)->setProperty("NVCleanCursor", t);
 }
 
+void NVCleanFB::vblankReport(void *ctx, const char *text, uint64_t byCard, uint64_t byTimer)
+{
+    NVCleanFB *fb = (NVCleanFB *)ctx;
+    fb->setProperty("NVCleanBlank", text);
+    fb->setProperty("NVCleanBlankCard", byCard, 64);
+    fb->setProperty("NVCleanBlankTimer", byTimer, 64);
+}
+
 void NVCleanFB::stop(IOService *provider)
 {
     if (s && s->gpu) { s->gpu->end(); s->gpu->detach(provider); OSSafeReleaseNULL(s->gpu); }
@@ -558,7 +571,7 @@ void NVCleanFB::stop(IOService *provider)
 
 void NVCleanFB::free()
 {
-    if (s) { cur_destroy(s->cursor); scan_destroy(s->pipe); OSSafeReleaseNULL(s->gpu); IOFree(s, sizeof(State)); s = nullptr; }
+    if (s) { vbl_destroy(s->vblank); cur_destroy(s->cursor); scan_destroy(s->pipe); OSSafeReleaseNULL(s->gpu); IOFree(s, sizeof(State)); s = nullptr; }
     IOFramebuffer::free();
 }
 
@@ -732,6 +745,13 @@ bool NVCleanFB::isConsoleDevice()
 IOReturn NVCleanFB::registerForInterruptType(IOSelect type, IOFBInterruptProc proc, OSObject *target, void *ref,
                                              void **interruptRef)
 {
+    if (type == kIOFBVBLInterruptType && s->vblank && proc && interruptRef) {
+        void *which = vbl_add(s->vblank, (void (*)(void *, void *))proc, target, ref);
+        mk_log("vertical blank: %s", which ? "a listener" : "no room for another listener");
+        if (!which) return kIOReturnNoResources;
+        *interruptRef = which;
+        return kIOReturnSuccess;
+    }
     if (type != kIOFBConnectInterruptType) return IOFramebuffer::registerForInterruptType(type, proc, target, ref, interruptRef);
     connectProc = proc;
     connectTarget = target;
@@ -743,6 +763,7 @@ IOReturn NVCleanFB::registerForInterruptType(IOSelect type, IOFBInterruptProc pr
 
 IOReturn NVCleanFB::unregisterInterrupt(void *interruptRef)
 {
+    if (vbl_remove(s->vblank, interruptRef)) return kIOReturnSuccess;
     if (interruptRef != &connectProc) return IOFramebuffer::unregisterInterrupt(interruptRef);
     connectProc = nullptr;
     connectOn = false;
@@ -751,6 +772,7 @@ IOReturn NVCleanFB::unregisterInterrupt(void *interruptRef)
 
 IOReturn NVCleanFB::setInterruptState(void *interruptRef, UInt32 state)
 {
+    if (vbl_set(s->vblank, interruptRef, state != 0)) return kIOReturnSuccess;
     if (interruptRef != &connectProc) return IOFramebuffer::setInterruptState(interruptRef, state);
     connectOn = state != 0;
     return kIOReturnSuccess;
