@@ -14,7 +14,65 @@ pub const PENDING: &str = "anathema/update-pending";
 /// Tells the helper that the loader undid the update.
 pub const ROLLED_BACK: &str = "anathema/update-rolled-back";
 pub const MAX_TRIES: u32 = 3;
-const LOADER: &str = "EFI/BOOT/BOOTX64.EFI";
+/// The fallback path every firmware tries. On a shared boot partition the file there can be another system's, so it
+/// is only touched when [`is_ours`] says so. In a manifest and on a `target=` line this name means "our loader".
+pub const LOADER: &str = "EFI/BOOT/BOOTX64.EFI";
+/// Where the loader lives when the boot partition is shared with other systems.
+pub const OWN_LOADER: &str = "EFI/Anathema/BOOTX64.EFI";
+/// Printed by a loader that reads the `loader=` lines. One without it cannot undo an update of [`OWN_LOADER`].
+pub const TWO_PLACES: &str = "anathema-xboot: loader at EFI/BOOT or EFI/Anathema\n";
+/// The boot argument that tells the helper which of the two this start came from.
+const STARTED: &str = "anxloader=";
+
+fn has(data: &[u8], needle: &[u8]) -> bool {
+    data.windows(needle.len()).any(|w| w == needle)
+}
+
+/// An EFI program that prints as our loader does and reads our kernel. Every loader shipped so far has both strings.
+pub fn is_ours(data: &[u8]) -> bool {
+    let kernel: Vec<u8> = "\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    data.starts_with(b"MZ") && has(data, b"anathema-xboot: ") && has(data, &kernel)
+}
+
+pub fn knows_two_places(data: &[u8]) -> bool {
+    has(data, TWO_PLACES.as_bytes())
+}
+
+/// Which of the two places a path the firmware loaded us from is. FAT ignores case.
+pub fn place_of(path: &str) -> Option<&'static str> {
+    let parts: Vec<&str> = path.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    let path = parts.join("/");
+    [LOADER, OWN_LOADER].into_iter().find(|p| p.eq_ignore_ascii_case(&path))
+}
+
+/// `args` saying where this start came from. An `anxloader=` already there is dropped: it would be a guess.
+pub fn with_started_arg(args: &str, place: Option<&str>) -> String {
+    let mut out: String = if args.contains(STARTED) {
+        args.split_whitespace().filter(|t| !t.starts_with(STARTED)).collect::<Vec<_>>().join(" ")
+    } else {
+        args.into()
+    };
+    let value = match place {
+        Some(LOADER) => "boot",
+        Some(OWN_LOADER) => "anathema",
+        _ => return out,
+    };
+    let arg = format!(" {STARTED}{value}");
+    // the kernel's command line holds 1023 bytes
+    if out.len() + arg.len() <= 1023 {
+        out.push_str(&arg);
+    }
+    out
+}
+
+/// The place named by the running system's boot arguments.
+pub fn started_from(args: &str) -> Option<&'static str> {
+    match args.split_whitespace().find_map(|t| t.strip_prefix(STARTED))? {
+        "boot" => Some(LOADER),
+        "anathema" => Some(OWN_LOADER),
+        _ => None,
+    }
+}
 
 /// The ESP. Paths are relative, with `/`.
 pub trait Esp {
@@ -44,6 +102,8 @@ struct Pending<'a> {
     previous: &'a str,
     tries: u32,
     targets: Vec<&'a str>,
+    /// where the helper put the new loader, empty from a helper that only knew [`LOADER`]
+    loaders: Vec<&'a str>,
 }
 
 fn allowed(path: &str) -> bool {
@@ -62,6 +122,7 @@ fn allowed(path: &str) -> bool {
 fn parse(text: &str) -> Option<Pending<'_>> {
     let body = text.strip_suffix("end\n")?;
     let (mut version, mut previous, mut tries, mut targets) = (None, None, None, Vec::new());
+    let mut loaders = Vec::new();
     for line in body.lines() {
         match line.split_once('=')? {
             ("version", v) => version = Some(v),
@@ -69,13 +130,15 @@ fn parse(text: &str) -> Option<Pending<'_>> {
             ("tries", v) => tries = v.parse().ok(),
             ("target", v) if allowed(v) => targets.push(v),
             ("target", _) => return None,
+            ("loader", v) if v == LOADER || v == OWN_LOADER => loaders.push(v),
+            ("loader", _) => return None,
             _ => {}
         }
     }
     if targets.is_empty() {
         return None;
     }
-    Some(Pending { version: version?, previous: previous?, tries: tries?, targets })
+    Some(Pending { version: version?, previous: previous?, tries: tries?, targets, loaders })
 }
 
 /// Run once per boot, before anything else is read from the ESP. `log` gets a line for the boot log.
@@ -113,12 +176,30 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
     let _ = writeln!(log, "update {} did not start {MAX_TRIES} times: going back to {}", p.version, p.previous);
     // the loader last: until it is swapped, this one is still here to finish after a power cut
     let mut targets = p.targets.clone();
-    targets.sort_by_key(|t| *t == LOADER);
+    targets.retain(|t| *t != LOADER);
+    if targets.len() < p.targets.len() {
+        if p.loaders.is_empty() {
+            targets.push(LOADER);
+        } else {
+            targets.extend(&p.loaders);
+        }
+    }
     // (target, true: there is an old copy, false: there was no file before the update). A target with neither was
     // never swapped, or is already back.
     let mut plan: Vec<(&str, bool)> = Vec::new();
     for t in targets {
         let prev = format!("{t}.prev");
+        // another system may have put its loader there since: that file and the old copy beside it stay
+        if t == LOADER && esp.exists(t) != Some(false) {
+            match esp.read(t) {
+                Some(d) if is_ours(&d) => {}
+                Some(_) => {
+                    let _ = writeln!(log, "{t} is not Anathema's loader, left alone");
+                    continue;
+                }
+                None => return Outcome::Failed,
+            }
+        }
         match (esp.exists(&prev), esp.exists(&format!("{t}.prev-absent"))) {
             (Some(true), _) => {
                 // read every old copy first: a half-restored set is worse than the new one

@@ -1,0 +1,329 @@
+//! A boot partition shared with other systems: our loader is `EFI/Anathema/BOOTX64.EFI`, and whatever is at
+//! `EFI/BOOT/BOOTX64.EFI` is not ours to touch unless it is our loader too.
+mod common;
+use anathema_update::updater::{Outcome, Updater};
+use anathema_xboot::update::{check, Esp};
+use common::*;
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+
+const BOOT: &str = "efi/boot/bootx64.efi";
+const BOOT_PREV: &str = "efi/boot/bootx64.efi.prev";
+const OWN: &str = "efi/anathema/bootx64.efi";
+const GRUB: &[u8] = b"MZ another system's fallback loader";
+
+/// An installed system with `loaders` on it, next to Windows.
+fn image(loaders: &[(&str, Vec<u8>)]) -> Mem {
+    let args = format!("rd=uuid boot-uuid={UUID}\n").into_bytes();
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("EFI/Microsoft/Boot/bootmgfw.efi", b"windows"),
+        ("anathema/xkc.bin", &[2u8; 9000]),
+        ("anathema/xkernel", &[3u8; 5000]),
+        ("anathema/xargs.txt", &args),
+    ];
+    files.extend(loaders.iter().map(|(p, d)| (*p, d.as_slice())));
+    make_image(36, &files)
+}
+
+fn shared() -> Mem {
+    image(&[("EFI/BOOT/BOOTX64.EFI", GRUB.to_vec()), ("EFI/Anathema/BOOTX64.EFI", fake_loader(1, 3000))])
+}
+
+fn both() -> Mem {
+    image(&[("EFI/BOOT/BOOTX64.EFI", fake_loader(1, 3000)), ("EFI/Anathema/BOOTX64.EFI", fake_loader(2, 3000))])
+}
+
+fn single() -> Mem {
+    image(&[("EFI/BOOT/BOOTX64.EFI", fake_loader(1, 3000))])
+}
+
+fn updater<'a>(env: &Env, op: &'a Opener) -> Updater<'a> {
+    let mut u = Updater::new(env.root(), key().verifying_key(), op);
+    u.session = String::new();
+    u
+}
+
+fn stage(env: &Env, version: &str, files: &[UpFile]) -> String {
+    let dir = env.staged(version);
+    write_update(&dir, &manifest_json(version, Some("0.1.0"), files), files);
+    dir.to_str().unwrap().to_string()
+}
+
+fn apply(env: &Env, op: &Opener, started: Option<&'static str>) -> Outcome {
+    let mut u = updater(env, op);
+    u.started_from = started;
+    u.apply(&stage(env, "0.2.0", &standard_update()))
+}
+
+fn new_loader() -> Vec<u8> {
+    standard_update().remove(0).data
+}
+
+/// The loader's view of the test image.
+struct Image(Mem);
+
+impl Image {
+    fn fs(&self) -> fatfs::FileSystem<Mem> {
+        fatfs::FileSystem::new(self.0.clone(), fatfs::FsOptions::new()).unwrap()
+    }
+}
+
+impl Esp for Image {
+    fn read(&mut self, p: &str) -> Option<Vec<u8>> {
+        let fs = self.fs();
+        let mut f = fs.root_dir().open_file(p).ok()?;
+        let mut out = Vec::new();
+        f.read_to_end(&mut out).ok()?;
+        Some(out)
+    }
+    fn exists(&mut self, p: &str) -> Option<bool> {
+        Some(self.fs().root_dir().open_file(p).is_ok())
+    }
+    fn write(&mut self, p: &str, data: &[u8]) -> bool {
+        let fs = self.fs();
+        let Ok(mut f) = fs.root_dir().create_file(p) else { return false };
+        f.truncate().is_ok() && f.write_all(data).is_ok()
+    }
+    fn remove(&mut self, p: &str) -> bool {
+        self.fs().root_dir().remove(p).is_ok()
+    }
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        let fs = self.fs();
+        let root = fs.root_dir();
+        root.rename(from, &root, to).is_ok()
+    }
+}
+
+/// Three starts that never reach macOS, and the one that gives up.
+fn never_boots(mem: &Mem) {
+    let mut esp = Image(mem.clone());
+    for _ in 0..4 {
+        check(&mut esp, &mut String::new());
+    }
+}
+
+/// Everything but the counter's own traces. A pending file cut short while being written is ignored by the loader.
+fn files(mem: &Mem) -> BTreeMap<String, Vec<u8>> {
+    let mut s = snapshot(mem);
+    s.retain(|k, v| !k.ends_with(".new") && k != "anathema/update-rolled-back" && !(k == "anathema/update-pending" && !v.ends_with(b"end\n")));
+    s
+}
+
+#[test]
+fn an_update_on_a_shared_esp_leaves_the_other_loader() {
+    let env = Env::new();
+    let mem = shared();
+    let op = Opener::new(mem.clone());
+    assert_eq!(apply(&env, &op, None), Outcome::Done);
+    let after = snapshot(&mem);
+    assert_eq!(after[BOOT], GRUB);
+    assert_eq!(after[OWN], new_loader());
+    assert!(!after.contains_key(BOOT_PREV));
+    // and the next one, which clears the old undo files first
+    let u = updater(&env, &op);
+    assert_eq!(u.confirm(), Outcome::Done);
+    assert_eq!(u.apply(&stage(&env, "0.3.0", &standard_update())), Outcome::Done);
+    assert_eq!(snapshot(&mem)[BOOT], GRUB);
+}
+
+#[test]
+fn fat_names_are_found_in_any_case() {
+    let env = Env::new();
+    let mem = image(&[("efi/boot/bootx64.efi", GRUB.to_vec()), ("efi/ANATHEMA/bootx64.efi", fake_loader(1, 3000))]);
+    let op = Opener::new(mem.clone());
+    assert_eq!(apply(&env, &op, None), Outcome::Done);
+    assert_eq!(snapshot(&mem)[BOOT], GRUB);
+    assert_eq!(snapshot(&mem)[OWN], new_loader());
+}
+
+#[test]
+fn another_systems_undo_file_is_never_deleted() {
+    // in every case it stays, whether or not the update goes in
+    let foreign = ("EFI/BOOT/BOOTX64.EFI.prev", b"their backup".to_vec());
+    for (boot, own, ok) in [
+        (GRUB.to_vec(), true, true),
+        (fake_loader(1, 3000), true, true),
+        // ours was put over theirs by an old helper, and there is nowhere else to update
+        (fake_loader(1, 3000), false, false),
+    ] {
+        let env = Env::new();
+        let mut loaders = vec![("EFI/BOOT/BOOTX64.EFI", boot.clone()), foreign.clone()];
+        if own {
+            loaders.push(("EFI/Anathema/BOOTX64.EFI", fake_loader(2, 3000)));
+        }
+        let mem = image(&loaders);
+        let before = snapshot(&mem);
+        let op = Opener::new(mem.clone());
+        assert_eq!(apply(&env, &op, None) == Outcome::Done, ok);
+        let after = snapshot(&mem);
+        assert_eq!(after[BOOT_PREV], foreign.1);
+        assert_eq!(after[BOOT], boot);
+        if !ok {
+            assert_eq!(after, before);
+            assert!(env.status()["message"].as_str().unwrap().contains("would delete it"));
+        }
+    }
+}
+
+#[test]
+fn without_our_loader_the_update_is_refused_and_nothing_changes() {
+    for loaders in [
+        vec![("EFI/BOOT/BOOTX64.EFI", GRUB.to_vec())],
+        vec![("EFI/BOOT/BOOTX64.EFI", GRUB.to_vec()), ("EFI/Anathema/BOOTX64.EFI", b"broken".to_vec())],
+    ] {
+        let env = Env::new();
+        let mem = image(&loaders);
+        let before = snapshot(&mem);
+        let op = Opener::new(mem.clone());
+        assert_eq!(apply(&env, &op, None), Outcome::Failed);
+        assert_eq!(snapshot(&mem), before);
+        assert_eq!(op.writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(env.status()["message"].as_str().unwrap().contains("belongs to another system"));
+        assert_eq!(env.install()["system"], "0.1.0");
+    }
+}
+
+#[test]
+fn an_update_without_a_loader_does_not_care() {
+    let env = Env::new();
+    let mem = image(&[("EFI/BOOT/BOOTX64.EFI", GRUB.to_vec())]);
+    let op = Opener::new(mem.clone());
+    let files = vec![standard_update().remove(1)];
+    assert_eq!(updater(&env, &op).apply(&stage(&env, "0.2.0", &files)), Outcome::Done);
+    assert_eq!(snapshot(&mem)[BOOT], GRUB);
+}
+
+#[test]
+fn with_ours_in_both_places_the_one_that_started_is_updated() {
+    for (started, boot, own) in [
+        (Some("EFI/BOOT/BOOTX64.EFI"), true, false),
+        (Some("EFI/Anathema/BOOTX64.EFI"), false, true),
+        (None, true, true),
+    ] {
+        let env = Env::new();
+        let mem = both();
+        let before = snapshot(&mem);
+        let op = Opener::new(mem.clone());
+        assert_eq!(apply(&env, &op, started), Outcome::Done);
+        let after = snapshot(&mem);
+        assert_eq!(after[BOOT], if boot { new_loader() } else { before[BOOT].clone() }, "{started:?}");
+        assert_eq!(after[OWN], if own { new_loader() } else { before[OWN].clone() }, "{started:?}");
+        assert_eq!(updater(&env, &op).rollback(), Outcome::Done);
+        assert_eq!(files(&mem), before, "{started:?}");
+    }
+}
+
+#[test]
+fn the_start_place_counts_only_if_ours_is_there() {
+    let env = Env::new();
+    let mem = shared();
+    let op = Opener::new(mem.clone());
+    assert_eq!(apply(&env, &op, Some("EFI/BOOT/BOOTX64.EFI")), Outcome::Done);
+    assert_eq!(snapshot(&mem)[BOOT], GRUB);
+    assert_eq!(snapshot(&mem)[OWN], new_loader());
+}
+
+#[test]
+fn a_loader_we_could_not_recognise_later_is_not_installed() {
+    let mut old = new_loader();
+    let at = old.windows(2).position(|w| w == b": ").unwrap() + 2;
+    old[at] = b'x'; // still ours, but from before two places
+    for (mem, data, ok) in [(single(), b"MZ junk".to_vec(), false), (shared(), old.clone(), false), (single(), old.clone(), true)] {
+        let env = Env::new();
+        let before = snapshot(&mem);
+        let op = Opener::new(mem.clone());
+        let files = vec![UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data }];
+        assert_eq!(updater(&env, &op).apply(&stage(&env, "0.2.0", &files)) == Outcome::Done, ok);
+        if !ok {
+            assert_eq!(snapshot(&mem), before);
+        }
+    }
+}
+
+#[test]
+fn both_rollbacks_restore_every_layout() {
+    for mem in [single(), shared(), both()] {
+        let before = snapshot(&mem);
+        for by_loader in [true, false] {
+            let env = Env::new();
+            let mem = mem.deep_clone();
+            let op = Opener::new(mem.clone());
+            assert_eq!(apply(&env, &op, None), Outcome::Done);
+            if by_loader {
+                never_boots(&mem);
+                assert_eq!(updater(&env, &op).confirm(), Outcome::Done);
+                assert_eq!(env.status()["state"], "rolled-back");
+            } else {
+                assert_eq!(updater(&env, &op).rollback(), Outcome::Done);
+            }
+            assert_eq!(files(&mem), before);
+        }
+    }
+}
+
+#[test]
+fn a_rollback_leaves_a_loader_installed_since_by_another_system() {
+    let env = Env::new();
+    let mem = single();
+    let op = Opener::new(mem.clone());
+    assert_eq!(apply(&env, &op, None), Outcome::Done);
+    assert!(Image(mem.clone()).write("EFI/BOOT/BOOTX64.EFI", GRUB));
+    assert_eq!(updater(&env, &op).rollback(), Outcome::Done);
+    let after = snapshot(&mem);
+    assert_eq!(after[BOOT], GRUB);
+    assert!(after.contains_key(BOOT_PREV));
+    assert_eq!(after["anathema/xkc.bin"], vec![2u8; 9000]);
+}
+
+/// The power goes at every write of an update, then the machine never reaches macOS.
+#[test]
+fn a_cut_update_is_undone_in_every_layout() {
+    for (name, mem0) in [("single", single()), ("shared", shared()), ("both", both())] {
+        let before = snapshot(&mem0);
+        let mut n = 0;
+        loop {
+            let env = Env::new();
+            let mem = mem0.deep_clone();
+            let mut op = Opener::new(mem.clone());
+            op.fail_from = Some(n);
+            let done = apply(&env, &op, None) == Outcome::Done;
+            if name == "shared" {
+                assert_eq!(snapshot(&mem)[BOOT], GRUB, "{name} cut at {n}");
+            }
+            never_boots(&mem);
+            assert_eq!(files(&mem), before, "{name} cut at {n}");
+            if done {
+                break;
+            }
+            n += 1;
+        }
+        assert!(n > 10);
+    }
+}
+
+/// An undo from macOS cut at every write can be run again.
+#[test]
+fn a_cut_undo_can_be_run_again_on_a_shared_esp() {
+    for mem0 in [shared(), both()] {
+        let before = snapshot(&mem0);
+        let mut n = 0;
+        loop {
+            let env = Env::new();
+            let mem = mem0.deep_clone();
+            let mut op = Opener::new(mem.clone());
+            assert_eq!(apply(&env, &op, None), Outcome::Done);
+            assert_eq!(updater(&env, &op).confirm(), Outcome::Done);
+            op.fail_from = Some(op.writes.load(std::sync::atomic::Ordering::SeqCst) + n);
+            let done = updater(&env, &op).rollback() == Outcome::Done;
+            op.fail_from = None;
+            if !done {
+                assert_eq!(updater(&env, &op).rollback(), Outcome::Done, "cut at {n}");
+            }
+            assert_eq!(files(&mem), before, "cut at {n}");
+            if done {
+                break;
+            }
+            n += 1;
+        }
+    }
+}

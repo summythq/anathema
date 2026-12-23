@@ -16,6 +16,7 @@
 //!   --check-rt DIR       fail unless the runtime objects in DIR define every symbol translated code can use
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
 
+mod argdump;
 mod bridge;
 mod callsites;
 #[cfg(feature = "cranelift")]
@@ -322,6 +323,7 @@ fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
 
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
+/// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
 /// The translator and CFG inspection still only accept ARM input.
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
@@ -365,6 +367,33 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             }
         }
         println!("entries {} maybe-async {maybe} more-than-8 {big}", p.entry_of.len());
+        return Ok(());
+    }
+    if what == "--dump-stack-args" {
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let l = argdump::stack_args(&m, &p, std::env::var_os("M27AOT_ALL_ENTRIES").is_some());
+        l.iter().for_each(|e| println!("{e}"));
+        println!("functions reading past x5: {}, with narrow or unaligned stack loads: {}", l.len(), l.iter().filter(|e| e.packed()).count());
+        return Ok(());
+    }
+    if what == "--dump-blocks" {
+        // block invoke functions and their signatures (objc::block_types); * marks those entered by signature
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let b = objc::block_types(&m, &|a| p.entry_of.contains_key(&a), &mut p.insns.iter().map(|(a, (_, i))| (*a, i)));
+        for (inv, enc) in &b {
+            println!("{inv:#x}{} {enc}", if objc::block_needs_typed(enc) { " *" } else { "" });
+        }
+        println!("blocks {}", b.len());
+        return Ok(());
+    }
+    if what == "--dump-packed-calls" {
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let l = argdump::packed_calls(&m, &p);
+        l.iter().for_each(|(name, (n, first))| println!("{name}\t{n}\t{first}"));
+        println!("imports called with packed stack arguments: {}", l.len());
         return Ok(());
     }
     if what == "--dump-resolved" {
@@ -556,7 +585,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -705,7 +734,7 @@ fn real_main() -> Result<(), String> {
         );
     }
     // typed entries: ObjC methods whose signature the register mapping can't carry
-    let mtypes = objc::method_types(&m);
+    let mut mtypes = objc::method_types(&m);
     // M27AOT_OBJC_LOG=1: the typed methods that only the method-list scan finds (no class or category names them)
     if std::env::var_os("M27AOT_OBJC_LOG").is_some() {
         let named = objc::named_method_types(&m);
@@ -713,6 +742,15 @@ fn real_main() -> Result<(), String> {
             if !named.contains_key(&imp) && objc::needs_typed(&enc) {
                 eprintln!("m27aot-objc: {imp:#x} {sel} {enc}");
             }
+        }
+    }
+    let nmeth = mtypes.len();
+    // block invoke functions with a signature whose struct arguments the register mapping can't carry
+    let blocks = objc::block_types(&m, &|a| p.entry_of.contains_key(&a), &mut p.insns.iter().map(|(a, (_, i))| (*a, i)));
+    let nblk = blocks.values().filter(|e| objc::block_needs_typed(e)).count();
+    for (inv, enc) in blocks {
+        if objc::block_needs_typed(&enc) {
+            mtypes.entry(inv).or_insert(enc);
         }
     }
     let typed = |s: &u64| mtypes.get(s).is_some_and(|enc| objc::needs_typed(enc));
@@ -892,7 +930,7 @@ fn real_main() -> Result<(), String> {
         );
         ntyped += 1;
     }
-    eprintln!("m27aot: {} objc methods, {ntyped} entered by signature", mtypes.len());
+    eprintln!("m27aot: {nmeth} objc methods and {nblk} blocks with struct arguments, {ntyped} entered by signature");
     // the entries without room for the runtime's SIGILL handler: image offset, stub
     let _ = writeln!(ents_s, "\t.globl _aot_stubs_hi\n_aot_stubs_hi:\n\t.section __TEXT,__const\n\t.p2align 2\n\t.globl _aot_noroom\n_aot_noroom:");
     for s in &plan.noroom {

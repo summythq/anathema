@@ -7,6 +7,7 @@ use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest};
 use crate::revoked::Channel;
 use crate::state::*;
+use anathema_xboot::update::{is_ours, knows_two_places, started_from, LOADER, OWN_LOADER};
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -31,6 +32,8 @@ pub struct Updater<'a> {
     pub session: String,
     /// the running macOS build (kern.osversion), empty when unknown
     pub build: String,
+    /// the loader place this start came from, None when the loader did not say
+    pub started_from: Option<&'static str>,
     pub runner: &'a dyn Runner,
     /// how long the new app has to say it started
     pub launch_wait: Duration,
@@ -42,7 +45,8 @@ pub struct Updater<'a> {
 
 #[cfg(target_os = "macos")]
 fn sysctl_text(name: &std::ffi::CStr) -> String {
-    let mut buf = [0u8; 64];
+    // kern.bootargs is up to 1024 bytes
+    let mut buf = [0u8; 2048];
     let mut len = buf.len();
     // SAFETY: a NUL terminated name, and a buffer with its length
     let r = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
@@ -62,6 +66,11 @@ fn os_build() -> String {
     sysctl_text(c"kern.osversion")
 }
 
+#[cfg(target_os = "macos")]
+fn boot_args() -> String {
+    sysctl_text(c"kern.bootargs")
+}
+
 #[cfg(not(target_os = "macos"))]
 fn boot_session() -> String {
     String::new()
@@ -69,6 +78,11 @@ fn boot_session() -> String {
 
 #[cfg(not(target_os = "macos"))]
 fn os_build() -> String {
+    String::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn boot_args() -> String {
     String::new()
 }
 
@@ -119,6 +133,43 @@ pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String>
         h.update(&buf[..n]);
     }
     Ok(hex(&h.finalize()))
+}
+
+fn holds_ours(root: &Root, path: &str) -> Result<bool, String> {
+    if !exists(root, path)? {
+        return Ok(false);
+    }
+    let mut data = Vec::new();
+    root.open_file(path).map_err(|e| format!("{path}: {e}"))?.read_to_end(&mut data).map_err(fe)?;
+    Ok(is_ours(&data))
+}
+
+/// Where a new loader goes. [`OWN_LOADER`] when ours is there, else [`LOADER`]; with ours in both, the one this system
+/// started from, or both when that is not known. Nothing of another system at [`LOADER`] is ever chosen.
+fn loader_places(root: &Root, started: Option<&str>) -> Result<Vec<&'static str>, String> {
+    let own = holds_ours(root, OWN_LOADER)?;
+    let fallback = holds_ours(root, LOADER)?;
+    // an old copy beside it that is not ours would be lost by the next swap
+    let prev = format!("{LOADER}.prev");
+    let foreign_prev = exists(root, &prev)? && !holds_ours(root, &prev)?;
+    let places = match (own, fallback) {
+        (true, true) if started == Some(OWN_LOADER) => vec![OWN_LOADER],
+        (true, true) if started == Some(LOADER) => vec![LOADER],
+        (true, true) if !foreign_prev => vec![OWN_LOADER, LOADER],
+        (true, _) => vec![OWN_LOADER],
+        (false, false) if exists(root, LOADER)? => {
+            return Err(format!(
+                "{LOADER} on the boot partition belongs to another system and Anathema's own boot loader was not found, so this update cannot be installed. Nothing was changed."
+            ))
+        }
+        (false, _) => vec![LOADER],
+    };
+    if foreign_prev && places.contains(&LOADER) {
+        return Err(format!(
+            "{prev} on the boot partition belongs to another system, and installing this update would delete it. Move that file somewhere else first. Nothing was changed."
+        ));
+    }
+    Ok(places)
 }
 
 pub(crate) fn open_fs(esp: &dyn EspOpener) -> Result<Fs, String> {
@@ -194,7 +245,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -293,13 +344,34 @@ impl<'a> Updater<'a> {
         }
 
         // 2. the boot partition
-        let targets: Vec<Target> = m.files.iter().map(|f| Target::new(manifest::esp_path(&f.target).unwrap())).collect();
         let fs = open_fs(self.esp)?;
         // its pending file and undo files are still needed, so nothing may be written over them
         if exists(&fs.root_dir(), PENDING)? {
             return Err("Restart your Mac before installing another update.".into());
         }
-        let total: u64 = m.files.iter().map(|f| f.size).sum();
+        // one target per file, two for a loader that goes to both places. `from` is each one's file.
+        let (mut targets, mut from, mut loaders) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, f) in m.files.iter().enumerate() {
+            let path = manifest::esp_path(&f.target)?;
+            let places = if path == LOADER {
+                let new = fs::read(wd.join(&f.name)).map_err(fe)?;
+                if !is_ours(&new) {
+                    return Err("The boot loader in this update is not Anathema's. Nothing was changed.".into());
+                }
+                loaders = loader_places(&fs.root_dir(), self.started_from)?;
+                if loaders.contains(&OWN_LOADER) && !knows_two_places(&new) {
+                    return Err("The boot loader in this update is too old for a shared boot partition. Nothing was changed.".into());
+                }
+                loaders.clone()
+            } else {
+                vec![path]
+            };
+            for p in places {
+                targets.push(Target::new(p));
+                from.push(i);
+            }
+        }
+        let total: u64 = from.iter().map(|&i| m.files[i].size).sum();
         let st = fs.stats().map_err(fe)?;
         let free = st.free_clusters() as u64 * st.cluster_size() as u64;
         if free < total + (1 << 20) {
@@ -309,7 +381,7 @@ impl<'a> Updater<'a> {
         let old_applied = fs::read(self.paths.applied()).ok();
         let mut begun: Vec<usize> = Vec::new();
         let mut swap_started = false;
-        let r = self.write_and_swap(&fs, m, wd, &targets, installed, &mut begun, &mut swap_started);
+        let r = self.write_and_swap(&fs, m, wd, &targets, &from, &loaders, installed, &mut begun, &mut swap_started);
         let r = match r {
             Ok(()) => fs.unmount().map_err(fe),
             Err(e) => {
@@ -322,8 +394,8 @@ impl<'a> Updater<'a> {
             self.set("working", "apply", &m.version, "check", 0.9, "Checking the installed files.");
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
-            for (f, t) in m.files.iter().zip(&targets) {
-                if sha_of_esp_file(&root, &t.path)? != f.sha256 {
+            for (&i, t) in from.iter().zip(&targets) {
+                if sha_of_esp_file(&root, &t.path)? != m.files[i].sha256 {
                     return Err(format!("{} did not read back correctly.", t.path));
                 }
             }
@@ -363,15 +435,18 @@ impl<'a> Updater<'a> {
         m: &Manifest,
         wd: &Path,
         targets: &[Target],
+        from: &[usize],
+        loaders: &[&str],
         installed: &str,
         begun: &mut Vec<usize>,
         swap_started: &mut bool,
     ) -> Result<(), String> {
         let root = fs.root_dir();
         root.create_dir("anathema").map_err(|e| format!("create anathema: {e}"))?;
-        let n = m.files.len() as f64;
+        let n = targets.len() as f64;
         // write each file next to its target as .new and read it back
-        for (i, (f, t)) in m.files.iter().zip(targets).enumerate() {
+        for (i, (&file, t)) in from.iter().zip(targets).enumerate() {
+            let f = &m.files[file];
             self.set("working", "apply", &m.version, "write", 0.3 + 0.4 * i as f64 / n, "Writing the update to the boot partition.");
             remove_if(&root, &t.new_())?;
             let mut out = root.create_file(&t.new_()).map_err(|e| format!("create {}: {e}", t.new_()))?;
@@ -401,8 +476,12 @@ impl<'a> Updater<'a> {
         // what the loader counts boots against (anathema-xboot update.rs). Written before the first move, so a swap
         // cut short is undone too; `end` marks a complete file.
         let mut text = format!("version={}\nprevious={}\ntries=0\nsession={}\n", m.version, installed, self.session);
-        for t in targets {
-            text.push_str(&format!("target={}\n", t.path));
+        // `target=` names are the manifest's, which every loader knows; `loader=` says where the loader really went
+        for f in &m.files {
+            text.push_str(&format!("target={}\n", manifest::esp_path(&f.target)?));
+        }
+        for p in loaders {
+            text.push_str(&format!("loader={p}\n"));
         }
         text.push_str("end\n");
         let mut pending = root.create_file(PENDING).map_err(fe)?;
@@ -498,7 +577,9 @@ impl<'a> Updater<'a> {
         let mut targets = Vec::new();
         for t in applied["targets"].as_array().ok_or_else(nothing)? {
             let p = t.as_str().ok_or_else(nothing)?;
-            manifest::esp_path(&format!("esp:{p}"))?;
+            if p != OWN_LOADER {
+                manifest::esp_path(&format!("esp:{p}"))?;
+            }
             targets.push(Target::new(p));
         }
         if targets.is_empty() {
@@ -517,6 +598,11 @@ impl<'a> Updater<'a> {
         applied["undoing"] = json!(true);
         write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).map_err(fe)?, 0o644).map_err(fe)?;
         for t in &targets {
+            // another system may have put its loader there since: that file and the old copy beside it stay
+            if t.path == LOADER && exists(&root, LOADER)? && !holds_ours(&root, LOADER)? {
+                self.log(&format!("{LOADER} is not Anathema's loader, left alone"));
+                continue;
+            }
             if exists(&root, &t.prev())? {
                 remove_if(&root, &t.path)?;
                 root.rename(&t.prev(), &root, &t.path).map_err(|e| format!("restore {}: {e}", t.path))?;

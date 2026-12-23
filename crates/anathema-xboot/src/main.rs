@@ -1742,6 +1742,20 @@ mod uefi_app {
         }
     }
 
+    // which of the two loader places the firmware started, for the update helper
+    fn started_from() -> Option<&'static str> {
+        use uefi::proto::device_path::media::FilePath;
+        let image = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())?;
+        let mut path = String::new();
+        for node in image.file_path()?.node_iter() {
+            let Ok(file) = <&FilePath>::try_from(node) else { continue };
+            let name: Vec<u16> = file.path_name().to_vec();
+            path.push('/');
+            path.extend(char::decode_utf16(name.into_iter().take_while(|&c| c != 0)).filter_map(Result::ok));
+        }
+        anathema_xboot::update::place_of(&path)
+    }
+
     // a system update that never reached macos is undone here, before anything is read from the boot volume.
     fn check_update(note: &mut String) -> anathema_xboot::update::Outcome {
         let volume = boot::get_image_file_system(boot::image_handle()).and_then(|mut fs| fs.open_volume().map(|v| (fs, v)));
@@ -1768,6 +1782,7 @@ mod uefi_app {
             }
         }
         com1("anathema-xboot: start\n");
+        com1(anathema_xboot::update::TWO_PLACES);
         let prev = previous_run();
         let prev_log = prev.as_ref().map(|p| p.raw_log()).unwrap_or_default();
         println!("previous kernel log: {} bytes", prev_log.len());
@@ -1948,6 +1963,7 @@ mod uefi_app {
         };
         let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
         println!("{}", fwcfg_note);
+        let args = anathema_xboot::update::with_started_arg(&args, started_from());
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a

@@ -217,6 +217,7 @@ typedef struct xframe {
 void aot_xcall(xframe *f);
 void aot_call_generic(cpu_t *c, u64 target);
 int aot_is_entry(u64 target);
+int aot_typed_stub_call(cpu_t *c, u64 target);
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 
 /* incoming frame built by aot_enter (offsets used by aot_x86.s) */

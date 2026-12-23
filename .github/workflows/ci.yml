@@ -29,6 +29,8 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
+      - name: The update helper recognises this loader
+        run: ANATHEMA_LOADER_EFI="$PWD/target/x86_64-unknown-uefi/release/anathema-xboot.efi" cargo test --locked -p anathema-xboot --test update_fallback built_loader
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uefi-loader

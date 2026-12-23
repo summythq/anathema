@@ -44,7 +44,7 @@ fn apply_confirm_rollback() {
     assert_eq!(after["anathema/xkc.bin.prev"], before["anathema/xkc.bin"]);
     assert!(after.contains_key("anathema/xnew.bin.prev-absent"));
     assert_eq!(after["anathema/xkernel"], before["anathema/xkernel"]);
-    assert_eq!(after["anathema/update-pending"], b"version=0.2.0\nprevious=0.1.0\ntries=0\nsession=\ntarget=EFI/BOOT/BOOTX64.EFI\ntarget=anathema/xkc.bin\ntarget=anathema/xnew.bin\nend\n");
+    assert_eq!(after["anathema/update-pending"], b"version=0.2.0\nprevious=0.1.0\ntries=0\nsession=\ntarget=EFI/BOOT/BOOTX64.EFI\ntarget=anathema/xkc.bin\ntarget=anathema/xnew.bin\nloader=EFI/BOOT/BOOTX64.EFI\nend\n");
     assert!(!after.keys().any(|k| k.ends_with(".new")));
 
     let inst = env.install();

@@ -1310,6 +1310,29 @@ void aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed) {
 
 /* ---------- x86 -> arm typed entry ---------- */
 
+/* A call from lifted code to the typed entry of another translated image (a T_ stub: `lea r11, [rip + TE]; jmp
+ * aot_enter_typed`, maybe behind the jmp of its patched arm entry): that entry takes the SysV convention of its
+ * signature, not the word mapping aot_call_generic uses between translated images, so marshal by the same signature
+ * (a block taking an NSRect, called by another image: the rect goes in memory). The other image's own parsed-signature
+ * cache is not used: it may be another m27aot's layout. */
+int aot_typed_stub_call(cpu_t *c, u64 target) {
+    const u8 *p = (const u8 *)target;
+    if (p[0] == 0xeb) p += 2 + (i8)p[1];
+    if (p[0] == 0xe9) {
+        i32 d;
+        memcpy(&d, p + 1, 4);
+        p += 5 + d;
+    }
+    if (!(p[0] == 0x4c && p[1] == 0x8d && p[2] == 0x1d && p[7] == 0xe9)) return 0;
+    i32 d;
+    memcpy(&d, p + 3, 4);
+    const tentry *te = (const tentry *)(p + 7 + d);
+    asig s;
+    if (!te->enc || parse_sig(te->enc, &s) != 0) return 0;
+    call_typed(c, target, 0, &s);
+    return 1;
+}
+
 /* Like aot_enter_c, but marshals by signature. f->fn holds the tentry*. */
 void aot_enter_typed_c(eframe *f) {
     tentry *te = (tentry *)(void *)f->fn;

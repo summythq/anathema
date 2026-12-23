@@ -1157,6 +1157,16 @@ impl Program {
     }
 }
 
+/// Program::arg_scan's result.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ArgScan {
+    pub x6: bool,
+    pub x7: bool,
+    /// (offset from the sp at entry, bytes, integer load), sorted
+    pub loads: Vec<(i64, i64, bool)>,
+    pub words: i64,
+}
+
 impl Program {
     /// How many bytes the x86_64 twin of the async function at `entry` pops when it returns, as far as its code shows:
     /// a lower bound, 8 at least. An argument nothing reads stays unseen; rt/aot_pop.h finds the exact number at run
@@ -1167,13 +1177,27 @@ impl Program {
     /// evidence: x6 or x7 read before anything is written to it, a load from above the stack pointer the function was
     /// entered with, and a jump out with the stack pointer above that (it popped its own arm area).
     pub fn async_pop(&self, imports: &[crate::macho::Import], entry: u64) -> u64 {
+        let a = self.arg_scan(imports, entry);
+        let (x6, x7, words) = (a.x6, a.x7, a.words);
+        let int_slot = a.loads.iter().any(|l| l.2);
+        let slots: BTreeSet<i64> = a.loads.iter().map(|l| l.0).collect();
+        // integer words on the arm stack mean that x6 and x7 are arguments too; doubles spill on their own
+        let regs = if int_slot || x7 { 2 } else { x6 as u64 };
+        let s = regs + words.max(slots.len() as i64) as u64;
+        8 * (s.max(1) | 1)
+    }
+
+    /// What the function at `entry` reads of what its caller passed beyond the registers x0..x5: x6, x7 (read before
+    /// written), and loads from its incoming stack area (offset from the entry sp, size, integer load), plus the words
+    /// a jump out shows it popped. A lower bound: an argument nothing reads does not show.
+    pub fn arg_scan(&self, imports: &[crate::macho::Import], entry: u64) -> ArgScan {
         // a place in the code with what is known there: where sp and x29 are relative to the entry's sp, and whether
         // x6 and x7 still hold what the caller passed
         type At = (u64, Option<i64>, Option<i64>, bool, bool);
         let mut todo: Vec<At> = vec![(entry, Some(0), None, true, true)];
         let mut seen = BTreeSet::new();
-        let (mut x6, mut x7, mut int_slot) = (false, false, false);
-        let mut slots: BTreeSet<i64> = BTreeSet::new();
+        let (mut x6, mut x7) = (false, false);
+        let mut loads: BTreeSet<(i64, i64, bool)> = BTreeSet::new();
         let mut words = 0i64;
         while let Some(at) = todo.pop() {
             if seen.len() >= 4096 || !seen.insert(at) {
@@ -1192,9 +1216,8 @@ impl Program {
                     _ => None,
                 };
                 if let Some(o) = base.map(|b| b + off).filter(|o| (0..1024).contains(o)) {
-                    slots.insert(o);
+                    loads.insert((o, size, int));
                     words = words.max((o + size + 7) / 8);
-                    int_slot |= int;
                 }
             };
             match *ins {
@@ -1264,10 +1287,7 @@ impl Program {
                 _ => fall(&mut todo),
             }
         }
-        // integer words on the arm stack mean that x6 and x7 are arguments too; doubles spill on their own
-        let regs = if int_slot || x7 { 2 } else { x6 as u64 };
-        let s = regs + words.max(slots.len() as i64) as u64;
-        8 * (s.max(1) | 1)
+        ArgScan { x6, x7, loads: loads.into_iter().collect(), words }
     }
 
     /// What a short helper the code calls with `bl` does to sp and x29 (LLVM's outlined code: a Swift async prologue

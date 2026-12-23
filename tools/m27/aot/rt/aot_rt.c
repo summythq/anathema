@@ -45,6 +45,7 @@ u64 aot_gs_read(u64 slot);
 #define ARM_STACK (8ull << 20)
 
 static aot_site aot_sites[AOT_SITES]; /* aot_pop.h */
+static u64 aot_callers[AOT_CALLERS];  /* aot_pop.h */
 static pthread_key_t aot_key;
 static pthread_once_t aot_once = PTHREAD_ONCE_INIT;
 
@@ -182,6 +183,12 @@ void aot_err(const char *fmt, ...) {
         write(fd, buf, n);
         close(fd);
     }
+}
+
+/* The path of the library an address is in, NULL if dyld does not know it (aot_async_caller, once per call site). */
+static const char *aot_lib_of(u64 a) {
+    Dl_info di;
+    return dladdr((void *)a, &di) ? di.dli_fname : 0;
 }
 
 /* One symbolized frame (crash details only; dladdr takes dyld's lock): lib:symbol+off, or i+<x86 image offset>
@@ -627,10 +634,24 @@ static void aot_sigill(int sig, siginfo_t *si, void *uc_) {
     aot_crash(sig, si, uc_);
 }
 
+/* What this image registers points into it for good: the destructor of aot_key, the hook each thread calls when it starts
+ * and ends (nothing takes a hook out of libpthread's chain again), the signal handlers. So a library must stay loaded:
+ * WindowServer unloads the plug-ins of /System/Library/HIDPlugins when a mouse or keyboard is unplugged, and the next of
+ * its threads to end jumped to where one had been. Taking the registrations back would not do: a thread may still
+ * be in the hook, and those that ran this code would never free their arm stack.
+ * RTLD_NOLOAD finds the image itself, and the handle is never closed. Nothing unloads a program (MH_EXECUTE). */
+static void aot_stay_loaded(void) {
+    Dl_info di;
+    if (*(const u32 *)IMG(12) == 2 /* mach_header_64.filetype: MH_EXECUTE */) return;
+    if (!dladdr((void *)aot_free_cpu, &di) || !di.dli_fname || !dlopen(di.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE))
+        aot_err("m27aot[%s]: cannot stay loaded: unloading it will crash\n", aot_name);
+}
+
 static u64 aot_sigtramp; /* libsystem's _sigtramp, which calls every signal handler (aot_enter_c) */
 
 __attribute__((constructor)) static void aot_install_crash(void) {
     struct sigaction sa;
+    aot_stay_loaded(); /* before anything below is registered */
     aot_crash_detail_init();
     {
         const void *(*range)(size_t *) = dlsym(RTLD_DEFAULT, "_dyld_get_shared_cache_range");
@@ -807,7 +828,7 @@ done:
      * always returns plainly: an ordinary call can be followed by the same bytes (padding before the next call's stack
      * arguments; SwiftUI's confirmationDialog calls its message closure so). */
     f->pop = 0;
-    if (aot_async_ret(f->entry, f->rsp)) {
+    if (aot_async_ret(f->entry, f->rsp) && aot_async_caller(aot_callers, f->rsp[0], aot_lib_of)) {
         u64 slot = (u64)f->rsp;
         f->pop = aot_async_pop(aot_sites, f->rsp[0], M64(slot - 8), slot, (f->entry >> 40 & 0xff) * 8);
         if (__builtin_expect(!f->pop, 0)) {
@@ -1464,6 +1485,7 @@ void aot_icall(cpu_t *c, u64 target) {
         fn(c, entry);
         return;
     }
+    if (aot_typed_stub_call(c, target)) return; /* another translated image's typed entry */
     if (msgsend_call(c, target)) return;
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
@@ -1495,6 +1517,7 @@ void aot_icall_sret(cpu_t *c, u64 target) {
         fn(c, entry);
         return;
     }
+    if (aot_typed_stub_call(c, target)) return; /* takes x8 from the signature; the word mapping made x0 the buffer */
     if (aot_regarg_call(c, target)) return;
     if (aot_call_imp(c, target)) return;
     int sw;
