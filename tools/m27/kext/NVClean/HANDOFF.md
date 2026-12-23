@@ -19,8 +19,8 @@ Next steps, in this order:
    the same facts are in [docs/CURSOR.md](docs/CURSOR.md) and [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md).
 2. A vertical blank interrupt for NVCleanFB. It has none, and that is the first suspect for the window that ran at 15.6 frames a second.
 3. `nvc_pipecopy=1`, then `nvc_pipeflip=1`, one boot each.
-4. **`main` has moved on:** the trust cache work changed the boot loader and AnathemaAMFI together (`4ddff339`). It was not merged here, because the loader on the test PC's stick is older, and a new loader refuses a collection
-   whose AnathemaAMFI is old. Merge it when the stick's loader is renewed in the same step, and link the collections again.
+4. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
+   AnathemaAMFI. The new loader refuses such a collection. The loader on the test PC's stick is older, too, so they fit together. Whoever renews the one has to link and renew the other in the same step.
 
 ## Result so far
 
