@@ -102,7 +102,7 @@ Only after verifying the disk, drive letter, partition GUID and available EFI sp
 ./tools/m27/online/windows/Install.ps1 -DriveLetter T -Stage $stage -Install
 ```
 
-The erase phrase includes the drive letter and partition GUID. The writer verifies the volume’s single disk extent, locks it, checks the image again and reads NTFS file records through the locked handle before dismounting. Only the Windows system metadata directory and an empty Recycle Bin are allowed at the root. Use a newly formatted volume with a small, contiguous master file table. Unsupported layouts stop the write.
+The erase phrase includes the drive letter and partition GUID. The writer verifies the volume’s single disk extent, locks it, checks the image again and reads NTFS file records through the locked handle before dismounting. Only the Windows system metadata directory and an empty Recycle Bin are allowed at the root. Use a newly formatted volume. The initialized part of its NTFS master file table must fit in the first extent and be at most 32 MiB. Unsupported layouts stop the write.
 
 After full readback, Windows changes the selected GPT type to APFS, checks both copies again, and publishes the loader last. It flushes the staged files and the directory moves to the ESP. Decline any Windows offer to format the result.
 
@@ -221,5 +221,7 @@ The [partition workflow](../.github/workflows/partition.yml) checks two syntheti
 Separate [Debian 13 tests](../PROGRESS.md#2026-12-20) in QEMU/KVM exercised the unmodified Linux installer on virtual NVMe and SATA disks. Each had a 160 MiB FAT32 ESP, a mounted 32 MiB ext4 neighbor and a 40 GiB target. After shutdown, the host compared the full synthetic APFS image, GPT, neighbor and boot files. A test selector simulated choosing the installed EFI file on a copy of each disk. Both copies started xboot and powered off before kernel load.
 
 The [full-size reinstall tests](../PROGRESS.md#2026-12-21) used a 75,000,000,512-byte virtual SATA partition. The first used an external arguments file to replace a synthetic single-volume system with M27 and Preboot. A copy launched xboot and shut down before loading a kernel. A second reinstall on that copy archived all 12 existing Anathema files, including xboot’s logs. The host verified every partition byte, the GPT, the ext4 neighbor and the EFI files after both runs.
+
+[Partition CI on `fdeba2ad`](https://github.com/summythq/anathema/actions/runs/51440901186) passed both jobs. The Windows VHDX kept the late file and the Recycle Bin entry intact on refusal, then completed install and reinstall after the test removed those files. Linux verified a retry after an interrupted write.
 
 The update and switch tests use constructed boot directories. Clone and serial refusals use simulated disk inventories. No physical disk, real Windows system ESP, attached hardware clone, actual Companion update followed by reinstall, or Windows power-cut recovery was tested in this revision. The CI smoke boot stops in xboot before kernel load. A fresh macOS 27.3 build, kernel boot and desktop login through this path remain unverified.
