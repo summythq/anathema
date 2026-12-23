@@ -83,7 +83,7 @@ impl Drives {
         let name = read().map(|file| {
             let mark = b"FWSIM-NAME:";
             let at = file.windows(mark.len()).position(|w| w == mark).map(|p| p + mark.len());
-            at.map(|p| file[p..].iter().take_while(|b| **b != b'.' && **b != 0).map(|b| *b as char).collect()).unwrap_or("?".into())
+            at.map(|p| file[p..].iter().take_while(|b| **b != b'.' && **b != 0).map(|b| *b as char).collect()).unwrap_or(if self.partitions[partition].guid[..7] == [0x22; 7] { "menu".into() } else { "?".into() })
         });
         self.names.insert(key, name.clone());
         name

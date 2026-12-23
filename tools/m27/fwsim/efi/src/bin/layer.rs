@@ -18,7 +18,57 @@ use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, ResetType};
 
 /// More restarts than this until a system runs is a loop.
-const LOOP: usize = 6;
+const LOOP: usize = 5;
+
+/// The PC's clock as programs see it, set through the runtime services table. The starts of a run are seconds apart,
+/// those of a real PC hours: each start of the plan is a day later here, and a restart within it 20 seconds. Waiting
+/// for a tenth of a second or longer, which only a menu's countdown does, takes a fiftieth of the time.
+mod clock {
+    use super::*;
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+    use uefi::table::system_table_raw;
+    use uefi_raw::table::boot::BootServices;
+    use uefi_raw::table::runtime::{RuntimeServices, TimeCapabilities};
+    use uefi_raw::time::Time;
+
+    static STALL: AtomicUsize = AtomicUsize::new(0);
+    /// day and second of this start; day 0: no clock
+    static DAY: AtomicU32 = AtomicU32::new(0);
+    static SECOND: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "efiapi" fn stall(us: usize) -> Status {
+        let real: unsafe extern "efiapi" fn(usize) -> Status = core::mem::transmute(STALL.load(Relaxed));
+        real(if us >= 100_000 { us / 50 } else { us })
+    }
+
+    unsafe extern "efiapi" fn get_time(time: *mut Time, _: *mut TimeCapabilities) -> Status {
+        let day = DAY.load(Relaxed);
+        if day == 0 {
+            return Status::DEVICE_ERROR;
+        }
+        let second = SECOND.load(Relaxed);
+        let mut t = Time::invalid();
+        (t.year, t.month, t.day) = (2027, 1, day as u8);
+        (t.hour, t.minute, t.second, t.nanosecond) = (12, (second / 60) as u8, (second % 60) as u8, 0);
+        time.write(t);
+        Status::SUCCESS
+    }
+
+    pub fn install(quirks: &[String], step: usize, extra: usize, hurry: bool) {
+        let has = |q: &str| quirks.iter().any(|x| x == q);
+        DAY.store(if has("no-clock") { 0 } else if has("same-clock") { 1 } else { step as u32 + 1 }, Relaxed);
+        SECOND.store(if has("same-clock") { 0 } else { extra as u32 * 20 }, Relaxed);
+        unsafe {
+            let st = system_table_raw().unwrap().as_ref();
+            (*st.runtime_services.cast::<RuntimeServices>()).get_time = get_time;
+            let bs = st.boot_services.cast::<BootServices>();
+            if STALL.load(Relaxed) == 0 {
+                STALL.store((*bs).stall as usize, Relaxed);
+            }
+            (*bs).stall = if hurry { stall } else { core::mem::transmute(STALL.load(Relaxed)) };
+        }
+    }
+}
 
 struct Pc {
     quirks: Vec<String>,
@@ -49,15 +99,21 @@ fn main() -> Status {
     loop {
         let step = number("Step").unwrap_or(0);
         let extra = number("Extra").unwrap_or(0) + 1;
-        if get(AGAIN, &SIM).is_some() {
+        if get(AGAIN, &SIM).is_some() || get(PENDING, &SIM).is_some() {
             delete(AGAIN, &SIM);
+            delete(PENDING, &SIM);
             if extra <= LOOP {
                 set("Extra", &SIM, &bytes(&[extra as u16]));
                 say!("RESTART {extra}");
+                clock::install(&pc.quirks, step, extra, get(KEY, &SIM).is_none());
+                if cold {
+                    set(PENDING, &SIM, &[1]);
+                }
                 pc.start('a');
                 continue;
             }
             say!("RUN loop");
+            break;
         }
         delete("Extra", &SIM);
         let Some(&letter) = plan.get(step) else { break };
@@ -76,12 +132,18 @@ fn main() -> Status {
         } else {
             delete(KEY, &SIM);
         }
+        // somebody who picks macOS needs the countdown to be as long as it is
+        clock::install(&pc.quirks, step, 0, !matches!(letter, 'm' | 'p'));
+        if cold {
+            set(PENDING, &SIM, &[1]);
+        }
         pc.start(letter);
         if cold {
+            delete(PENDING, &SIM); // nothing was started
             runtime::reset(ResetType::COLD, Status::SUCCESS, None);
         }
     }
-    for v in ["Step", NOW, KEY, COLD, SELF_FIRST] {
+    for v in ["Step", "Extra", NOW, KEY, COLD, SELF_FIRST, PENDING] {
         delete(v, &SIM);
     }
     say!("END");
@@ -237,6 +299,12 @@ impl Pc {
                     self.add_own(label, &t, !empty && self.has("uefi-first"));
                 }
             }
+        }
+        // the internal drives as the setup sorts them (here by port), each with its named entries before "UEFI OS"
+        if self.has("sort-drives") {
+            let mut o = order();
+            o.sort_by_key(|n| (entry(*n).and_then(|e| self.d.partitions.iter().find(|p| Some(p.guid) == e.partition)).map(|p| p.drive.clone()), self.own(*n)));
+            set_order(&o);
         }
         // the order made anew from the setup's list of drives
         let old = get("Drives", &SIM);

@@ -34,6 +34,7 @@ fn main() -> Status {
         menu();
     } else {
         say!("RUN {name}");
+        delete(PENDING, &SIM);
         if name != "ours" && get(SELF_FIRST, &SIM).is_some() {
             self_first();
         }

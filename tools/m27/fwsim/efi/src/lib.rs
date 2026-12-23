@@ -23,6 +23,9 @@ pub const COLD: &str = "Cold";
 pub const NOW: &str = "Now";
 /// Set by the layer while somebody sits at the PC and picks macOS in our menu.
 pub const KEY: &str = "Key";
+/// Set by the layer before it starts anything in a run with real restarts, and deleted by the system that comes up. Still
+/// there at the next start: somebody restarted the PC before a system ran.
+pub const PENDING: &str = "Pending";
 /// Set by the menu when it restarts the PC, for the layer to count.
 pub const AGAIN: &str = "Again";
 

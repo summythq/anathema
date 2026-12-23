@@ -5,7 +5,7 @@
   ./run.py -d beta1 -q book    only these designs and quirk profiles (comma separated), also -p for PCs
   ./run.py --cold              real restarts between the starts instead of returning to the quirk layer
 """
-import argparse, collections, concurrent.futures, contextlib, fcntl, itertools, os, pathlib, shutil, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
+import argparse, collections, concurrent.futures, contextlib, fcntl, itertools, json, os, pathlib, re, shutil, socket as sockets, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = HERE / "work"
@@ -35,8 +35,12 @@ PROFILES = {
     "f12-default": ("f12-default", "Gigabyte: a system chosen in the boot menu three times becomes the default"),
     "asus-415": ("uefi-last+own-anew+clean-dead+capitals", "AMI BIOS 415 of an ASUS laptop, as measured"),
     "asus-415+self-first": ("uefi-last+own-anew+clean-dead+capitals+self-first", ""),
-    "dell-a14": ("uefi-first+no-mark", "Dell XPS 8700, BIOS A14: UEFI OS first, without AMI's bytes"),
-    "dell-a14-double": ("uefi-first+no-mark+uefi-double", "the same, also beside an entry for the same file"),
+    "dell-a14": ("uefi-last+no-mark+clean-dead+sort-drives", "Dell XPS 8700, BIOS A14: sorts BootOrder by kind of device at every start, as measured"),
+    # the start menu's guard against loops needs a clock: where it comes up at every start, and with BootNext ignored
+    "by-drive+no-clock": ("by-drive+no-clock", "and the PC's clock gives no time"),
+    "by-drive+same-clock": ("by-drive+same-clock", "and it gives the same time at every start"),
+    "by-drive+ignore-next+no-clock": ("by-drive+ignore-next+no-clock", ""),
+    "by-drive+ignore-next+same-clock": ("by-drive+ignore-next+same-clock", ""),
     # not a quirk but a PC: BootOrder names an entry that is gone. fwsim-install puts it there before the installation
     "stale-first": ("book", "a dead number first in BootOrder"),
     "stale-middle": ("book", "a dead number between two entries"),
@@ -74,6 +78,10 @@ DESIGNS = {
 }
 
 MENUS = ["menu", "menu-ok", "menu-nf"]  # stand-ins other than "ours", see standin.rs
+
+# The real start menu, when its file is in work/ (see README.md). Its settings depend on the other system: `designed`.
+START = {"start-other": "other", "start-macos": "macos"}
+DESIGNS |= {d: [d] for d in START}
 
 # ---- other systems: name -> (files, label and path of its entry)
 MS = "EFI/Microsoft/Boot/bootmgfw.efi"
@@ -119,7 +127,7 @@ def drive(name, systems):
         stand_in = next((f for f in files if f in MENUS), who)
         exe.write_bytes(program.replace(marker, b"FWSIM-NAME:" + stand_in.encode().ljust(7, b".")))
         made = set()
-        for f in [f for f in files if f not in MENUS]:
+        for f in [f for f in files if f not in MENUS and f not in START]:
             f, content = (f, exe.read_bytes()) if isinstance(f, str) else f
             for parent in list(reversed(pathlib.PurePosixPath(f).parents))[1:]:
                 if parent not in made:
@@ -147,9 +155,25 @@ def drive(name, systems):
             f.seek(at * SECTOR), f.write(blob)
 
 
+def designed(design, system):
+    """The files on our partition."""
+    if design not in START:
+        return DESIGNS[design]
+    label, path = system if isinstance(system, tuple) else other_loader(system)
+    settings = f"default={START[design]}\nname={label}\npart={GUID['other'].hex()}\npath={path}\n"
+    menu, hide = (WORK / "anathema-start-menu.efi").read_bytes(), b"Disabled"
+    return [design, OWN, (FALLBACK, menu), ("EFI/Anathema/menu.efi", menu), ("EFI/BOOT/.contentVisibility", hide),
+            ("EFI/Anathema/.contentVisibility", hide), ("anathema/start.cfg", settings.encode())]
+
+
+def other_loader(system):
+    label, path = SYSTEMS[system][1] or ("OpenCore", FALLBACK)
+    return label, "\\" + path.replace("/", "\\")
+
+
 def drives(system, layout, ours):
     """The drive images of a PC by port. `ours`: the files of our partition, None before the installation."""
-    files, tag = SYSTEMS[system][0], "none" if ours is None else "menu" if "menu" in ours else ours[0].split("/")[1].lower()
+    files, tag = SYSTEMS[system][0], "none" if ours is None else f"{ours[0]}-{system}" if ours[0] in START else "menu" if "menu" in ours else ours[0].split("/")[1].lower()
     if layout == "one":
         name, wanted = [f"one-{system}-{tag}"], [[("other", files)] + ([("ours", ours)] if ours else [])]
     else:
@@ -339,13 +363,46 @@ def run(case, cold):
     base = WORK / "pcs" / f"{case.profile}.{case.system}.{case.layout}.fd"
     v = WORK / "pcs" / f"{'.'.join(case)}.fd"
     shutil.copy(base, v)
-    did = edit(v, case.design, *place("ours", case.layout))
+    if case.design in START:
+        did = edit(v, case.design, *other_loader(case.system), *place("other", case.layout), *place("ours", case.layout))
+        cold, watch = True, StartMenu()
+    else:
+        did, watch = edit(v, case.design, *place("ours", case.layout)), None
     # 5 restarts, ours from the menu, 3 restarts; then the list, the other system from the menu, and the list again
     first = "aaraa" if "cmos" in case.profile else "aaaaa"
-    runs, lists = starts(start(v, drives(case.system, case.layout, DESIGNS[case.design]), PROFILES[case.profile][0], first + ("mmmaaalol" if case.profile == "f12-default" else "maaalol"), cold))
+    runs, lists = starts(start(v, drives(case.system, case.layout, designed(case.design, case.system)), PROFILES[case.profile][0], first + ("mmmaaalol" if case.profile == "f12-default" else "maaalol"), cold, watch, 300))
     v.unlink()
     v.with_suffix(".log").unlink()
     return did, runs, lists
+
+
+class StartMenu:
+    """Somebody at the PC: picks macOS by its number when the plan says so. Also notices a menu that waits for good."""
+
+    def __init__(self):
+        self.pressed, self.size, self.since = None, 0, time.time()
+
+    def __call__(self, log, socket):
+        text = re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "\n", log.read_text(errors="replace") if log.exists() else "")
+        if len(text) != self.size:
+            self.size, self.since = len(text), time.time()
+        at = text.rfind("@@ STEP")
+        this = text[at:]
+        shown = re.findall(r"(\d)  macOS", this)
+        if this.startswith("@@ STEP") and this.split()[3:4] == ["m"] and shown and self.pressed != at:
+            self.pressed = at
+            press(socket, shown[-1])
+        if "Which system should start?" in this and "@@ RUN" not in this and time.time() - self.since > 15:
+            return "waits"
+
+
+def press(socket, key):
+    with sockets.socket(sockets.AF_UNIX) as s:
+        s.connect(str(socket))
+        f = s.makefile("rw")
+        f.readline()
+        for c in [{"execute": "qmp_capabilities"}, {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": key}]}}]:
+            f.write(json.dumps(c) + "\n"), f.flush(), f.readline()
 
 
 # o the other system, A ours; o1 after one extra restart by our menu, d the other system started by our menu itself
@@ -362,10 +419,13 @@ def verdict(case, did, runs, lists):
     """taken: ours started though nobody chose it. reach: it started when chosen in the boot menu. stuck: nothing or
     a loop. extra: the most restarts it took until a system ran. direct: our menu had to start the other system itself"""
     auto = [r for r in runs if r.letter in "ar"]  # with f12-default, being the default after three picks counts too
+    wrong = "ours"
+    if case.design == "start-macos":  # here ours is wanted, and the other system unasked is the mistake
+        wrong = "other"
     if case.design in ONCE:  # ours is meant to start at the first restart
         auto = auto[1:]
     text = " ".join("[" + letter(r) + "]" if r.letter in "mo" else letter(r) for r in runs)
-    return Verdict(text, any(r.ran == "ours" for r in auto), next(r.ran == "ours" for r in runs if r.letter == "m"),
+    return Verdict(text, any(r.ran == wrong for r in auto), next((r.ran == "ours" for r in runs if r.letter == "m"), False),
                    any(r.ran in ("loop", "waits", "nothing") for r in runs), max(r.restarts for r in runs), any("direct" in r.menu for r in runs))
 
 
@@ -382,7 +442,8 @@ def setup(build):
         sys.exit("another run is going on in this folder")
     if build:
         sh("cargo", "build", "-j2", "--release", "--target", "x86_64-unknown-uefi", cwd=HERE / "efi")
-        sh("cargo", "build", "-j2", cwd=HERE / "install")
+        arrange = "pub fn arrange" in (HERE.parent / "gui/installer/src/efi.rs").read_text()
+        sh("cargo", "build", "-j2", *(["--features", "arrange"] if arrange else []), cwd=HERE / "install")
         for f in ["layer.efi", "standin.efi"]:
             shutil.copy(HERE / "efi/target/x86_64-unknown-uefi/release" / f, WORK / f)
         shutil.copy(HERE / "install/target/debug/fwsim-install", WORK)
@@ -394,7 +455,7 @@ def setup(build):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("-d", "--designs", default=",".join(DESIGNS))
+    a.add_argument("-d", "--designs", default=",".join(d for d in DESIGNS if d not in START), help="also " + ", ".join(START))
     a.add_argument("-q", "--profiles", default=",".join(PROFILES))
     a.add_argument("-p", "--pcs", default=",".join(f"{s}/{l}" for s in SYSTEMS for l in LAYOUTS), help="system/layout")
     a.add_argument("--cold", action="store_true")
@@ -403,8 +464,8 @@ def main():
     lock = setup(not o.no_build)
     designs, profiles = o.designs.split(","), o.profiles.split(",")
     pcs = [p.split("/") for p in o.pcs.split(",")]
-    for (system, layout), ours in itertools.product(pcs, [None] + [DESIGNS[d] for d in designs]):
-        drives(system, layout, ours)
+    for (system, layout), d in itertools.product(pcs, [None] + designs):
+        drives(system, layout, d and designed(d, system))
     began, failed, results = time.time(), [], {}
     with concurrent.futures.ThreadPoolExecutor(VMS) as pool:
         def each(work):

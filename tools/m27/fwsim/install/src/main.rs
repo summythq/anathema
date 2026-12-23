@@ -1,5 +1,7 @@
 //! Writes boot variables into a folder shaped like efivarfs, with the installer's own efi.rs.
 //!   fwsim-install system DIR LABEL PATH NUMBER FIRST SECTORS GUIDHEX   another system's installer: its entry, put first
+//!   fwsim-install start-other|start-macos DIR LABEL PATH NUMBER FIRST SECTORS GUIDHEX NUMBER FIRST SECTORS GUIDHEX
+//!                                                                       the start menu: the other system, then ours
 //!   fwsim-install DESIGN DIR NUMBER FIRST SECTORS GUIDHEX              ours, as DESIGN does it (the match below)
 use anathema_installer::efi;
 use std::fs;
@@ -81,6 +83,12 @@ fn main() {
                 Some(b) => fs::write(&order, b).unwrap(),
                 None => drop(fs::remove_file(&order)),
             }
+        }
+        #[cfg(feature = "arrange")]
+        d @ ("start-other" | "start-macos") => {
+            let n = |i: usize| a[i].parse::<u64>().unwrap();
+            let other = efi::Loader { label: a[3].clone(), partition: n(5) as u32, first_lba: n(6), sectors: n(7), unique: guid(&a[8]), path: a[4].clone() };
+            println!("{:?}", efi::arrange(vars, &option(efi::LABEL, efi::OWN_PATH), id, &other, d == "start-macos"));
         }
         // no entry, with and without a fallback file
         "file-only" | "nothing" => println!("no entry"),

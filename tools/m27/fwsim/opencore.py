@@ -5,7 +5,7 @@ Its drive has a second partition with a stand-in for the user's macOS at \\Syste
 is what OpenCore is meant to start. Starts: the installation's restart, two more, ours from OpenCore's own picker
 (the key is pressed in the VM), two more. Same requirements as run.py, plus the download.
 """
-import concurrent.futures, hashlib, itertools, json, pathlib, plistlib, re, shutil, socket as sockets, sys, time, urllib.request, zipfile, io
+import concurrent.futures, hashlib, itertools, plistlib, re, shutil, sys, time, urllib.request, zipfile, io
 import run
 
 URL = "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip"
@@ -21,7 +21,7 @@ DESIGNS = {
     "menu-ok": ("menu", [run.FALLBACK, "menu-ok"]),  # goes back to the OpenCore that started it, with success
     "menu-nf": ("menu", [run.FALLBACK, "menu-nf"]),  # the same with EFI_NOT_FOUND
     "menu-hidden": ("menu", [run.FALLBACK, "menu", HIDE]),
-}
+} | {d: (d, None) for d in run.START}  # the real start menu
 # how the firmware gets to OpenCore, RequestBootVarRouting, which drive is on the first port
 STARTED = {"fallback": None, "own-entry": ("OpenCore", "\\EFI\\OC\\OpenCore.efi")}
 # "no-picker": routing off and ShowPicker off
@@ -62,12 +62,13 @@ def files(z, routing, picker):
             ("EFI/OC/config.plist", plistlib.dumps(c))]
 
 
-class Picker:
+class Picker(run.StartMenu):
     """Reads OpenCore's picker from the serial log and presses the key of our entry at the step where the plan says p.
     What has happened when nothing more will come: OpenCore stopped, waits in its picker, or starts us
     over and over."""
 
     def __init__(self):
+        super().__init__()
         self.lists, self.pressed, self.size, self.since = [], None, 0, time.time()
         self.stopped = None
 
@@ -82,6 +83,9 @@ class Picker:
             self.size, self.since = len(text), time.time()
         elif "@@ MENU return" in this and time.time() - self.since > 20:
             return "picker"
+        # our own start menu, where the firmware started it
+        if "Which system should start?" in this and "@@ RUN" not in this and time.time() - self.since > 15:
+            return "waits"
         steps = list(re.finditer(r"@@ STEP \d+ (\w)", text))
         if not steps or steps[-1][1] != "p" or self.pressed == steps[-1].start():
             return
@@ -92,12 +96,11 @@ class Picker:
         self.lists = shown
         ours = [n for n, name in shown if "OURS" in name.upper()]
         if ours:
-            with sockets.socket(sockets.AF_UNIX) as s:
-                s.connect(str(socket))
-                f = s.makefile("rw")
-                f.readline()
-                for c in [{"execute": "qmp_capabilities"}, {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": ours[0]}]}}]:
-                    f.write(json.dumps(c) + "\n"), f.flush(), f.readline()
+            run.press(socket, ours[0])
+
+
+def loader(started):
+    return STARTED[started] or ("OpenCore", "\\EFI\\BOOT\\BOOTX64.EFI")
 
 
 def one(case):
@@ -107,12 +110,13 @@ def one(case):
     v.chmod(0o644)
     if STARTED[started]:
         run.edit(v, "system", *STARTED[started], *run.place("other", layout))
-    theirs, empty, ours = (run.WORK / "drives" / f"{n}.img" for n in (f"oc-{routing}", "ours-none", f"oc-{design}"))
+    theirs, empty, ours = (run.WORK / "drives" / f"{n}.img" for n in (f"oc-{routing}", "ours-none", f"oc-{design}" + (f"-{started}" if design in run.START else "")))
     ports = lambda other: [other, theirs] if layout == "two-ours-first" else [theirs, other]
     runs, _ = run.starts(run.start(v, ports(empty), "book", "aa", True, Picker(), 200))
     if [r.ran for r in runs] != ["tahoe"] * 2:
         raise RuntimeError(f"OpenCore alone doesn't start its macOS: {[r.ran for r in runs]}")
-    did = run.edit(v, DESIGNS[design][0], *run.place("ours", layout))
+    theirs_first = [*loader(started), *run.place("other", layout)] if design in run.START else []
+    did = run.edit(v, DESIGNS[design][0], *theirs_first, *run.place("ours", layout))
     picker = Picker()
     runs, lists = run.starts(run.start(v, ports(ours), "book", "aaapaal", True, picker, 400))
     return did, runs, picker.lists
@@ -130,9 +134,13 @@ def main():
         run.drive(f"oc-{name}", [("other", files(z, on, name != "no-picker")), ("tahoe", ["System/Library/CoreServices/boot.efi"])])
     run.drive("ours-none", [])
     for name, (_, f) in DESIGNS.items():
-        run.drive(f"oc-{name}", [("ours", f)])
+        if f:
+            run.drive(f"oc-{name}", [("ours", f)])
+        elif (run.WORK / "anathema-start-menu.efi").exists():
+            for started in STARTED:
+                run.drive(f"oc-{name}-{started}", [("ours", run.designed(name, loader(started)))])
     wanted = [a for a in sys.argv[1:] if not a.startswith("-")]
-    cases = [c for c in itertools.product(STARTED, ROUTING, LAYOUTS, DESIGNS) if not wanted or ".".join(c) in wanted]
+    cases = [c for c in itertools.product(STARTED, ROUTING, LAYOUTS, DESIGNS) if not wanted or c[3] in wanted or ".".join(c) in wanted]
     began, failed = time.time(), 0
     print("| OpenCore started by | routing | first port | design | 3 starts, [picked in the picker], 2 starts | the picker shows |\n|---|---|---|---|---|---|")
     with concurrent.futures.ThreadPoolExecutor(run.VMS) as pool:
