@@ -180,7 +180,7 @@ namespace Anathema {
         }
 
         public static void Reinstall(uint disk, uint number, Guid id, long start, long size, string previous,
-                                     Stream src, string uuid, string hash, Action verifyBoot) {
+                                     Stream src, string uuid, string hash, Action verifyBoot, Action publish) {
             using var h = OpenApfs(disk, number, id, start, size, true);
             CheckApfsHandle(h, disk, number, id, start, size);
             Control(h, 0x90018); // FSCTL_LOCK_VOLUME, never fall back to a whole-disk write
@@ -195,6 +195,7 @@ namespace Anathema {
             // driver rejects NTFS's extended DASD request even with the lock held.
             WriteVerified(h, size, src, hash);
             CheckApfsHandle(h, disk, number, id, start, size);
+            publish();
         }
     }
 }

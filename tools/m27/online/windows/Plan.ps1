@@ -1,4 +1,42 @@
 # Shared by the console installer and the disposable-media tests.
+function Assert-UniqueDisk($Disk, $Attached) {
+    $serial = ([string]$Disk.SerialNumber).Trim()
+    if (!$serial -or !$Disk.Guid -or [guid]$Disk.Guid -eq [guid]::Empty) {
+        throw 'A disk serial number and GPT disk ID are required.'
+    }
+    foreach ($other in $Attached) {
+        if ($other.Number -eq $Disk.Number) { continue }
+        if ($other.Guid -and [guid]$other.Guid -eq [guid]$Disk.Guid) {
+            throw 'Another attached drive has the same GPT disk ID. Disconnect the clone before installing.'
+        }
+        if (([string]$other.SerialNumber).Trim() -eq $serial) {
+            throw 'The disk serial number is not unique. Disconnect the other drive before installing.'
+        }
+    }
+}
+
+function Get-AnathemaTableProof($Part, $Attached, [guid]$ChangingType, [guid]$Type = $Part.GptType) {
+    $matchesDisk = @($Attached | Where-Object Number -eq $Part.DiskNumber)
+    if ($matchesDisk.Count -ne 1) { throw 'Disk missing or ambiguous.' }
+    $disk = $matchesDisk[0]
+    Assert-UniqueDisk $disk $Attached
+    if ($disk.LogicalSectorSize -ne 512 -or $disk.IsOffline -or $disk.IsReadOnly) {
+        throw 'Expected an online, writable disk with 512-byte sectors.'
+    }
+    $proof = [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$Part.Guid,$Type,
+        $Part.Offset,$Part.Size,$ChangingType)
+    return "$($disk.SerialNumber.Trim())/$proof"
+}
+
+function Assert-AnathemaTables($Plan, [switch]$Converted) {
+    $attached = @(Get-Disk -ErrorAction Stop)
+    $type = if ($Converted) { '7c3457ef-0000-11aa-aa11-00306543ecac' } else { $Plan.TargetPart.GptType }
+    if ((Get-AnathemaTableProof $Plan.TargetPart $attached $Plan.PartitionId $type) -ne $Plan.TargetProof -or
+        (Get-AnathemaTableProof $Plan.EspPart $attached $Plan.PartitionId) -ne $Plan.EspProof) {
+        throw 'Disk identity or GPT changed since confirmation.'
+    }
+}
+
 function Assert-AnathemaPartition($Disk, $Part) {
     if ($Disk.PartitionStyle -ne 'GPT' -or $Disk.BusType -notin @('SATA','NVMe','ATA') -or
         $Disk.IsOffline -or $Disk.IsReadOnly -or $Disk.LogicalSectorSize -ne 512 -or
@@ -94,10 +132,17 @@ function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber
     $system = @(Get-Partition | Where-Object { $_.IsSystem -and
         [guid]$_.GptType -eq [guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' })
     if ($system.Count -ne 1) { throw 'Cannot identify one Windows system ESP.' }
+    $attached = @(Get-Disk -ErrorAction Stop)
+    $targetProof = Get-AnathemaTableProof $p $attached $p.Guid
+    $espProof = Get-AnathemaTableProof $system[0] $attached $p.Guid
     $esp = Get-AnathemaEsp $system[0]
     [pscustomobject]@{
         Disk = $disk.Number
         DiskId = $disk.UniqueId
+        TargetPart = $p
+        TargetProof = $targetProof
+        EspPart = $system[0]
+        EspProof = $espProof
         Model = $disk.FriendlyName
         Number = $p.PartitionNumber
         Offset = $p.Offset
@@ -114,7 +159,7 @@ function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber
 }
 
 function Assert-SamePlan($Before, $After) {
-    foreach ($key in 'Disk','DiskId','Number','PartitionId','Offset','Bytes','VolumeId','EspId','Esp',
+    foreach ($key in 'Disk','DiskId','TargetProof','EspProof','Number','PartitionId','Offset','Bytes','VolumeId','EspId','Esp',
                      'Previous','PreviousArgs','BootProof') {
         if ($Before.$key -ne $After.$key) { throw "Target changed ($key). Stop and inspect the disks." }
     }

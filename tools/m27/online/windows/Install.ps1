@@ -17,7 +17,7 @@ if (!(Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\
     (Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' 'UEFISecureBootEnabled') -ne 0) {
     throw 'The unsigned loader requires a compatible UEFI configuration. No changes made.'
 }
-Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 if ($PSCmdlet.ParameterSetName -eq 'Reinstall') {
     if (!$Reinstall) { throw 'Specify -Reinstall explicitly to select an existing installation.' }
     if ($PreviousArgs) { $PreviousArgs = (Get-Item -LiteralPath $PreviousArgs).FullName }
@@ -75,28 +75,37 @@ try {
         Assert-SamePlan $plan (Get-AnathemaPlan @selection)
         Write-Host 'Writing and verifying the selected partition. Do not interrupt.'
         $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
+        $verify = [Action]{
+            Assert-AnathemaBootCopy $temp $receipt.boot
+            Assert-AnathemaBootProof $plan
+            Assert-AnathemaTables $plan
+        }
+        $publish = [Action]{
+            Assert-AnathemaTables $plan
+            if (!$Reinstall) {
+                $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
+                if ($p.Guid -ne $plan.PartitionId -or $p.Size -ne $plan.Bytes -or $p.Offset -ne $plan.Offset -or
+                    $p.IsBoot -or $p.IsSystem -or [guid]$p.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7') {
+                    throw 'Partition identity changed after readback. EFI files were not published.'
+                }
+                Set-Partition -InputObject $p -GptType $apfs -ErrorAction Stop
+            }
+            $after = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
+            if ($after.Guid -ne $plan.PartitionId -or [guid]$after.GptType -ne [guid]$apfs -or
+                $after.Size -ne $plan.Bytes -or $after.Offset -ne $plan.Offset -or $after.IsBoot -or $after.IsSystem) {
+                throw 'APFS partition identity verification failed.'
+            }
+            Assert-AnathemaTables $plan -Converted
+            Assert-AnathemaBootCopy $temp $receipt.boot
+            Publish-AnathemaBootFiles $temp $plan
+        }
         if ($Reinstall) {
             [Anathema.Partition]::Reinstall($plan.Disk, $plan.Number, $plan.PartitionId, $plan.Offset,
-                $plan.Bytes, $plan.Previous, $src, $uuid, $hash, [Action]{
-                    Assert-AnathemaBootCopy $temp $receipt.boot
-                    Assert-AnathemaBootProof $plan
-                })
+                $plan.Bytes, $plan.Previous, $src, $uuid, $hash, $verify, $publish)
         } else {
-            [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src, $uuid, $hash)
-            $p = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
-            if ($p.Guid -ne $plan.PartitionId -or $p.Size -ne $plan.Bytes -or $p.Offset -ne $plan.Offset -or
-                $p.IsBoot -or $p.IsSystem -or [guid]$p.GptType -ne [guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7') {
-                throw 'Partition identity changed after readback. EFI files were not published.'
-            }
-            Set-Partition -InputObject $p -GptType $apfs -ErrorAction Stop
+            [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src,
+                $uuid, $hash, $verify, $publish)
         }
-        $after = Get-Partition -DiskNumber $plan.Disk -PartitionNumber $plan.Number
-        if ($after.Guid -ne $plan.PartitionId -or [guid]$after.GptType -ne [guid]$apfs -or
-            $after.Size -ne $plan.Bytes -or $after.Offset -ne $plan.Offset -or $after.IsBoot -or $after.IsSystem) {
-            throw 'APFS partition identity verification failed.'
-        }
-        Assert-AnathemaBootCopy $temp $receipt.boot
-        Publish-AnathemaBootFiles $temp $plan
     } catch {
         Write-Warning 'The partition or EFI files may be incomplete. Look for the reason first, then see "After a cut" in docs/partition-install.md.'
         throw

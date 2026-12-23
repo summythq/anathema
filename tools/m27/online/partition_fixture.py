@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import subprocess
 import uuid
+import zlib
 
 import previous
 import staged
@@ -11,6 +12,38 @@ import staged
 
 # Same partial final MiB as a 75 GB partition rounded up to an APFS block.
 SIZE = (640 << 20) + 147 * staged.BLOCK
+
+
+def gpt_image(sectors, disk, parts, required=None):
+    entries = b"".join(uuid.UUID(kind).bytes_le + ident.bytes_le + struct.pack("<QQQ", first, last, ident == required) + bytes(72)
+                       for kind, ident, first, last in parts).ljust(128 * 128, b"\0")
+    image = bytearray(sectors * 512)
+    image[446:462] = struct.pack("<4s4sII", bytes(4), b"\xee\xff\xff\xff", 1, sectors - 1)
+    image[510:512] = b"\x55\xaa"
+    for here, other, table in ((1, sectors - 1, 2), (sectors - 1, 1, sectors - 33)):
+        image[table * 512:table * 512 + len(entries)] = entries
+        image[here * 512:here * 512 + 92] = struct.pack(
+            "<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, here, other, 34, sectors - 34,
+            disk.bytes_le, table, 128, 128, zlib.crc32(entries))
+        sign_header(image, here)
+    return image
+
+
+def sign_header(image, sector):
+    at = sector * 512
+    image[at + 16:at + 20] = bytes(4)
+    image[at + 16:at + 20] = struct.pack("<I", zlib.crc32(image[at:at + 92]))
+
+
+def make_gpt_fixture(root):
+    # Keep both copies individually valid even in the disagreement case.
+    ident, disk = uuid.uuid4(), uuid.uuid4()
+    parts = [("7c3457ef-0000-11aa-aa11-00306543ecac", ident, 40, 79)]
+    plain = gpt_image(128, disk, parts)
+    required = gpt_image(128, disk, parts, ident)
+    (root / "plain.gpt").write_bytes(plain)
+    (root / "required.gpt").write_bytes(required)
+    (root / "split.gpt").write_bytes(plain[:32768] + required[32768:])
 
 
 def make_used(fresh, used, xid=1):
@@ -98,3 +131,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     make_fixture(args.media.resolve(), args.destination, args.xboot)
     make_fixture(args.media.resolve(), args.destination / "replacement", args.xboot)
+    make_gpt_fixture(args.destination)

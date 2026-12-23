@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Fixture)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\Plan.ps1"
-Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 
 # The private directory is not a volume. Only Test-Vhd calls the real flush.
 $script:flushes = 0
@@ -17,6 +17,24 @@ function Expect-Refusal([scriptblock]$Action, [string]$Reason) {
     throw "Expected refusal matching $Reason"
 }
 
+$plain = [IO.File]::ReadAllBytes((Join-Path $Fixture 'plain.gpt'))
+$diskGuid = [guid]::new([byte[]]$plain[568..583])
+$partGuid = [guid]::new([byte[]]$plain[1040..1055])
+function Test-Table([byte[]]$Data) {
+    $image = [IO.MemoryStream]::new($Data)
+    try {
+        [Anathema.Partition]::ImageProof($image,$diskGuid,$partGuid,'7c3457ef-0000-11aa-aa11-00306543ecac',20480,20480)
+    } finally { $image.Dispose() }
+}
+if (!(Test-Table $plain)) { throw 'No GPT proof' }
+Expect-Refusal { Test-Table ([IO.File]::ReadAllBytes((Join-Path $Fixture 'required.gpt'))) } 'required by the platform'
+Expect-Refusal { Test-Table ([IO.File]::ReadAllBytes((Join-Path $Fixture 'split.gpt'))) } 'copies disagree'
+foreach ($byte in 466, 528, 1056, 48800, 65040) {
+    $changed = $plain.Clone()
+    $changed[$byte] = $changed[$byte] -bxor 1
+    Expect-Refusal { Test-Table $changed } $(if ($byte -eq 466) { 'hybrid' } else { 'Damaged' })
+}
+
 # A short final chunk must not include leftover data from the previous read.
 $bytes = [byte[]]::new(4MB + 31)
 $bytes[4MB] = 17
@@ -28,7 +46,16 @@ try {
 } finally { $stream.Dispose() }
 
 $disk = @{PartitionStyle='GPT'; BusType='NVMe'; IsOffline=$false; IsReadOnly=$false
-          LogicalSectorSize=512; UniqueId='test'; Number=2}
+          LogicalSectorSize=512; UniqueId='test'; Number=2; Guid=[guid]::NewGuid(); SerialNumber='Serial1'}
+$other = @{Number=3; Guid=[guid]::NewGuid(); SerialNumber='Serial2'}
+Assert-UniqueDisk $disk @($disk,$other)
+$other.Guid = $disk.Guid
+Expect-Refusal { Assert-UniqueDisk $disk @($disk,$other) } 'Disconnect the clone'
+$other.Guid = [guid]::NewGuid()
+$other.SerialNumber = ' serial1 '
+Expect-Refusal { Assert-UniqueDisk $disk @($disk,$other) } 'not unique'
+$other.SerialNumber = ' '
+Expect-Refusal { Assert-UniqueDisk $other @($disk,$other) } 'serial number and GPT'
 $p = @{DiskNumber=2; IsBoot=$false; IsSystem=$false; IsReadOnly=$false; IsOffline=$false; IsHidden=$false
        DriveLetter='T'; Guid=[guid]::NewGuid(); GptType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'; Size=40GB; Offset=1MB}
 $v = @{DriveType='Fixed'; DriveLetter='T'; FileSystem='NTFS'; FileSystemLabel='ANATHEMA';

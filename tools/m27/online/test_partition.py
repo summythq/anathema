@@ -10,7 +10,6 @@ import struct
 import sys
 import tempfile
 import unittest
-import zlib
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -20,7 +19,7 @@ import partition as p
 import previous
 import staged
 import unfinished
-from partition_fixture import SIZE
+from partition_fixture import SIZE, gpt_image, sign_header
 
 
 XBOOT = b"MZ...anathema-xboot: loader" + r"\anathema\xkernel".encode("utf-16-le")
@@ -578,22 +577,10 @@ class TableTests(unittest.TestCase):
         self.build()
 
     def build(self, required=None):
-        entries = b"".join(UUID(kind).bytes_le + ident.bytes_le + struct.pack("<QQQ", first, last, ident == required) + bytes(72)
-                           for kind, ident, first, last in self.parts).ljust(128 * 128, b"\0")
-        self.image = bytearray(self.SECTORS * 512)
-        self.image[446:462] = struct.pack("<4s4sII", bytes(4), b"\xee\xff\xff\xff", 1, self.SECTORS - 1)
-        self.image[510:512] = b"\x55\xaa"
-        for here, other, table in ((1, self.SECTORS - 1, 2), (self.SECTORS - 1, 1, self.SECTORS - 33)):
-            self.image[table * 512:table * 512 + len(entries)] = entries
-            self.image[here * 512:here * 512 + 92] = struct.pack(
-                "<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, here, other, 34, self.SECTORS - 34,
-                self.disk.bytes_le, table, 128, 128, zlib.crc32(entries))
-            self.sign(here)
+        self.image = gpt_image(self.SECTORS, self.disk, self.parts, required)
 
     def sign(self, sector):
-        at = sector * 512
-        self.image[at + 16:at + 20] = bytes(4)
-        self.image[at + 16:at + 20] = struct.pack("<I", zlib.crc32(self.image[at:at + 92]))
+        sign_header(self.image, sector)
 
     def seen(self):
         return {"id": str(self.disk).upper(), "first": 34, "last": self.SECTORS - 34,

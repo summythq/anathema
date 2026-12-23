@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This VHD integration test is for a disposable GitHub-hosted Windows runner.'
 }
-Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
+Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 . "$PSScriptRoot\Plan.ps1"
 $folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
 $path = Join-Path $folder.FullName 'empty.vhdx'
@@ -54,6 +54,21 @@ try {
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter
     Sync-AnathemaEsp $efi
+    $disk = Get-DiskImage -ImagePath $path | Get-Disk
+    $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
+    $before = [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$part.Guid,$part.GptType,
+        $part.Offset,$part.Size,$part.Guid)
+    $verify = [Action]{
+        if ($before -ne [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$part.Guid,$part.GptType,
+            $part.Offset,$part.Size,$part.Guid)) { throw 'GPT changed before write' }
+    }
+    $publish = [Action]{
+        $verify.Invoke()
+        Set-Partition -InputObject $part -GptType $apfs -ErrorAction Stop
+        if ($before -ne [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$part.Guid,$apfs,
+            $part.Offset,$part.Size,$part.Guid)) { throw 'Unexpected GPT change after readback' }
+        Publish-AnathemaBootFiles $temp @{Esp=$efi; Previous=$null; PreviousArgs=$null; BootProof=$null}
+    }
     $src = [IO.File]::OpenRead($img)
     try {
         # A late file must be refused even when planning was skipped.
@@ -61,7 +76,7 @@ try {
         [IO.File]::WriteAllText($sentinel, 'intact')
         try {
             [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
-                $part.Offset, $part.Size, $src, $id, $hash)
+                $part.Offset, $part.Size, $src, $id, $hash, $verify, $publish)
             throw 'Unexpected success with a late NTFS file'
         } catch {
             if ($_.Exception.Message -notlike '*Target contains files*') { throw }
@@ -70,7 +85,7 @@ try {
         [IO.File]::Delete($sentinel)
         try {
             [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
-                $part.Offset, $part.Size, $src, $id, ('0' * 64))
+                $part.Offset, $part.Size, $src, $id, ('0' * 64), $verify, $publish)
             throw 'Unexpected success with a bad digest'
         } catch {
             if ($_.Exception.Message -notlike '*Staged APFS image changed*') { throw }
@@ -78,15 +93,12 @@ try {
         Assert-FreeBootPaths $efi
         if (![IO.Directory]::Exists($vol.Path)) { throw 'Failed hash left NTFS inaccessible' }
         [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
-            $part.Offset, $part.Size, $src, $id, $hash)
+            $part.Offset, $part.Size, $src, $id, $hash, $verify, $publish)
     } finally { $src.Dispose() }
-    $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'
-    Set-Partition -InputObject $part -GptType $apfs
     $after = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
     if ([guid]$after.GptType -ne [guid]$apfs -or $after.Guid -ne $part.Guid -or
         $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')) -or
         $prior -ne (Get-FileHash -LiteralPath $proof).Hash) { throw 'Unexpected partition change' }
-    Publish-AnathemaBootFiles $temp @{Esp=$efi; Previous=$null; PreviousArgs=$null; BootProof=$null}
     foreach ($name in $receipt.boot.Keys) {
         if ((Get-BootFileHash ([IO.Path]::Combine($efi, $name.Replace('/','\')))) -ne $receipt.boot[$name]) {
             throw "FAT32 publication failed for $name"
@@ -142,6 +154,7 @@ try {
     $temp = [IO.Path]::Combine($efi,'ana-reinstall')
     Copy-AnathemaBootFiles $newFiles $temp $newReceipt.boot
     $src = [IO.File]::OpenRead("$next\apfs.img")
+    $publishBoot = [Action]{ Publish-AnathemaBootFiles $temp $plan }
     $verifyBoot = [Action]{
         Assert-AnathemaBootCopy $temp $newReceipt.boot
         Assert-AnathemaBootProof $plan
@@ -151,7 +164,7 @@ try {
         $plan.BootProof = 'stale'
         try {
             [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
-                $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot)
+                $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot,$publishBoot)
             throw 'Unexpected success with changed EFI files'
         } catch {
             if ($_.Exception.Message -notlike '*Previous boot files changed*') { throw }
@@ -159,7 +172,7 @@ try {
         $plan.BootProof = $proofBefore
         try {
             [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
-                ($found + 'changed'),$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot)
+                ($found + 'changed'),$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot,$publishBoot)
             throw 'Unexpected success with a stale checkpoint'
         } catch {
             if ($_.Exception.Message -notlike '*Previous APFS installation changed*') { throw }
@@ -168,12 +181,11 @@ try {
             throw 'Refused reinstall modified the previous installation'
         }
         [Anathema.Partition]::Reinstall($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size,
-            $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot)
+            $found,$src,$newReceipt.volume_uuid,$newReceipt.sha256,$verifyBoot,$publishBoot)
     } finally { $src.Dispose() }
     $newId = [Anathema.Partition]::ProbeInstalled($disk.Number,$old.PartitionNumber,$old.Guid,$old.Offset,$old.Size)
     if ($newId -cne [IO.File]::ReadAllText("$next\apfs.img.identity")) { throw 'Reinstall UUID mismatch' }
     Assert-AnathemaBootCopy $temp $newReceipt.boot
-    Publish-AnathemaBootFiles $temp $plan
     $archived = [IO.Directory]::GetDirectories($efi, 'anathema-previous-*')
     if ($archived.Length -ne 1 -or (Get-AnathemaBootProof $archived[0] $found $null) -cne $plan.BootProof -or
         $efiPrior -ne (Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi'))) {
