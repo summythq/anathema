@@ -11,6 +11,10 @@ and compare every byte of every section that stays, sector 0, the table's other 
   bitlocker   the same, locked
   two-linux   the second of two Linux systems; the first stays
   full        two sections side by side on a drive without free space, two others stay
+With --standin STANDIN.efi (tools/m27/fwsim on agent/firmware-sim builds it) the other systems of these drives are programs that
+say their name and end. Each is started before the installation, and afterwards twice: by its own path with fresh firmware
+settings, and with the settings the installation left, once macOS had its one start. Which system comes up then is noted;
+that every other system still can is a check.
 Never point this at real disks: it makes its own sparse files and refuses names that exist.
 """
 import argparse
@@ -33,6 +37,42 @@ DATA_T = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 WINRE_T = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC"
 
 
+STANDIN = None  # the program that stands in for a system, from --standin
+
+
+def stand_in(name):
+    """The program under this name (7 letters at most, as in fwsim's run.py)."""
+    marker = b"FWSIM-NAME:unnamed"
+    data = STANDIN.read_bytes()
+    assert data.count(marker) == 1 and len(name) <= 7
+    return data.replace(marker, b"FWSIM-NAME:" + name.lower().encode().ljust(7, b"."))
+
+
+# where each system has its loader, inside its folder in EFI
+LOADERS = {"Microsoft": "Boot/bootmgfw.efi", "ubuntu": "shimx64.efi", "fedora": "shimx64.efi"}
+
+
+def who_starts(a, disk, name, vars_from=None):
+    """Starts the drive in a small VM and returns the names that come up on its serial port, in order. The drive isn't changed:
+    what the VM writes is thrown away."""
+    firmware = argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=str(vars_from or a.ovmf_vars))
+    disks = ["-drive", f"if=none,id=t,format=raw,file={disk},snapshot=on", "-device", "nvme,serial=OTHEROS000001,drive=t", "-nic", "none"]
+    proc = eb.e2e.qemu(firmware, name, a.out, disks, False, 256, 1, "host")
+    log, seen = a.out / name / "serial.log", []
+    try:
+        for _ in range(60):
+            time.sleep(1)
+            text = log.read_bytes().decode("latin-1") if log.exists() else ""
+            seen = [line.split("RUN ", 1)[1].strip() for line in text.splitlines() if line.startswith("@@ RUN ")]
+            if seen or proc.poll() is not None:
+                break
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+    return seen
+
+
 def make_drive(path, size, parts):
     """parts: (type, start MiB, size MiB, name, what). `what` is esp:FOLDER, ntfs, bitlocker, ext4 or raw. Every section
     gets random data at its first and last MiB (behind the signature) and in the middle."""
@@ -50,6 +90,16 @@ def fill(path, sections):
             note.write_bytes(os.urandom(100000))
             subprocess.run(["mcopy", "-i", fat, str(note), f"::EFI/{what[4:]}/loader.efi"], check=True, env=ENV)
             note.unlink()
+            if STANDIN:
+                folder = what[4:]
+                note.write_bytes(stand_in({"Microsoft": "windows"}.get(folder, folder)))
+                sub, _, file = LOADERS[folder].rpartition("/")
+                if sub:
+                    subprocess.run(["mmd", "-i", fat, f"::EFI/{folder}/{sub}"], check=True, env=ENV)
+                subprocess.run(["mmd", "-i", fat, "::EFI/BOOT"], check=True, env=ENV)
+                for to in (f"EFI/{folder}/{LOADERS[folder]}", "EFI/BOOT/BOOTX64.EFI"):
+                    subprocess.run(["mcopy", "-i", fat, str(note), f"::{to}"], check=True, env=ENV)
+                note.unlink()
             continue
         with open(path, "r+b") as f:
             if what == "ext4":
@@ -146,6 +196,9 @@ def delete(a, name, disk, marks):
     stays = {i + 1: struct.unpack_from("<QQ", e, 32) for i, e in enumerate(old) if e[:16] != bytes(16) and i + 1 not in numbers}
     look = lambda: {"sector 0": eb.sha_range(disk, 0, 0), "bystander": eb.digest_whole(by), **{f"section {n}": eb.sha_range(disk, *r) for n, r in stays.items()}, **{f"entry {n}": raw_entries(disk)[n - 1].hex() for n in stays}}
     before = look()
+    other = who_starts(a, disk, "other-before") if STANDIN else []
+    if STANDIN and not other:
+        raise SystemExit("the other system doesn't start before the installation: this run would prove nothing")
     password = "e2e-" + secrets.token_hex(5)
     run = eb.Run(a, "install", [(disk, "DELETE0000001"), (by, "BYSTANDER0001")])
     d, checks, result = run.d, {}, {}
@@ -205,6 +258,15 @@ def delete(a, name, disk, marks):
             checks["starts to the login window"], result["start"] = False, str(e)
         # the other system's boot files too: macOS must not write a loader into an EFI partition that isn't its own
         compare("started")
+        after_macos = a.out / "boot-vars.fd"
+    else:
+        after_macos = None
+    if STANDIN:
+        # its own path, as a firmware that knows no entries finds it: the first EFI partition's loader
+        fresh = who_starts(a, disk, "other-after")
+        checks[f"{other[0]} still starts"] = fresh[:1] == other[:1]
+        if after_macos and after_macos.exists():
+            result["the start after macos"] = who_starts(a, disk, "second-start", after_macos) or "macOS, or nothing that says its name"
     finish(a, name, {**result, "names": names, "checks": checks})
 
 
@@ -251,6 +313,7 @@ def main():
     ap.add_argument("--boot-smp", type=int, default=4)
     ap.add_argument("--seconds", type=int, default=900)
     ap.add_argument("--skip-boot", action="store_true")
+    ap.add_argument("--standin", type=Path, help="fwsim's standin.efi: the other systems can then be started")
     ap.add_argument("--ovmf-code")
     ap.add_argument("--ovmf-vars")
     a = ap.parse_args()
@@ -260,6 +323,7 @@ def main():
             raise SystemExit("OVMF not found")
         a.ovmf_code, a.ovmf_vars = found
     a.out = a.out.resolve()
+    globals()["STANDIN"] = a.standin
     a.out.mkdir(parents=True, exist_ok=True)
     globals()[a.scenario.replace("-", "_")](a)
 

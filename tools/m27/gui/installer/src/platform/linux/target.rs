@@ -1750,7 +1750,7 @@ mod tests {
                     }
                     let mut d = lab.disk();
                     // as `list` has it
-                    d.erasing &= !d.parts.iter().any(|p| p.name == NAME_ESP);
+                    d.erasing &= disks::still_erasing(&d);
                     if lab.all_but(&[]) == before {
                         seen[0] += 1;
                     } else if d.is_unfinished() {

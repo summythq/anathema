@@ -601,6 +601,12 @@ fn refuse_other_halves(drives: &mut [Disk]) {
     }
 }
 
+/// The mark of a drive that was being erased goes after the new table is written. With both copies of that table there, it is
+/// an unfinished installation like any other.
+pub fn still_erasing(d: &Disk) -> bool {
+    !d.is_unfinished()
+}
+
 /// Every drive, usable or not, each with the reason when it is not.
 pub fn list() -> Vec<Disk> {
     let boot = rd("/run/anathema/boot-disk");
@@ -628,8 +634,7 @@ pub fn list() -> Vec<Disk> {
         let sector = rd_u64(format!("{base}/queue/logical_block_size")) as u32;
         let (table, parts, boot_names, table_id) = partitions(&name, size);
         let guid = File::open(format!("/dev/{name}")).map(|f| table_guid(&f, &table)).unwrap_or_default();
-        // the table of a new installation comes before the mark goes: then it is an unfinished one like any other
-        let erasing = File::open(format!("/dev/{name}")).is_ok_and(|f| super::target::was_erasing(&f, size)) && !parts.iter().any(|p| p.name == crate::gpt::NAME_ESP);
+        let erasing = File::open(format!("/dev/{name}")).is_ok_and(|f| super::target::was_erasing(&f, size));
         let usable = File::open(format!("/dev/{name}")).ok().and_then(|f| usable_range(&f, size));
         let systems = if boot_names.iter().any(|b| b == "ANATHEMA") && parts.len() == 1 && bus == Bus::Usb { vec!["Anathema installer".to_string()] } else { systems(&parts, &boot_names) };
         let places: Vec<(u64, u64)> = parts.iter().map(|p| (p.start, p.size)).collect();
@@ -664,6 +669,7 @@ pub fn list() -> Vec<Disk> {
     let sleeping: Vec<String> = out.iter().filter(|d| d.parts.iter().any(|p| p.asleep)).map(|d| d.id.clone()).collect();
     for d in out.iter_mut() {
         d.asleep_elsewhere = sleeping.iter().any(|s| *s != d.id);
+        d.erasing &= still_erasing(d);
     }
     // what can be used first, then the rest; biggest first within each
     out.sort_by(|a, b| (a.refusal.is_some(), std::cmp::Reverse(a.size)).cmp(&(b.refusal.is_some(), std::cmp::Reverse(b.size))));
