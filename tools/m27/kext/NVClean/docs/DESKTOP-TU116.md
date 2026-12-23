@@ -1,0 +1,94 @@
+# A desktop drawn by the card on TU116 (GTX 1650), macOS 26C5056a
+
+Written 23 December 2026. **Nothing here has run on the GTX 1650 yet.** What ran, and where, is in "Tested" below. Metal for single programs did pass on the card ([METAL-TU116.md](METAL-TU116.md)).
+
+    WindowServer -> Metal -> AnathemaMetal.bundle -> libanametal -> NVK -> AnathemaGPU (NVClean) -> card
+    the finished frame -> AnathemaAccel's display pipe (IOPresentment) -> NVCleanFB -> scanpipe.cpp -> the lit surface
+
+## What it takes
+
+| What | Where |
+|---|---|
+| NVClean of this branch and AnathemaAccel | in the kernel collection. `AnathemaMetalNub` stays out: AnathemaAccel names the Metal layer itself |
+| boot line | the normal one plus `nvc_pipe=1 anametal=1 anaiop=1 kernel_stack_pages=8` |
+| the Metal layer and NVK | `metal/i`, as in METAL-TU116.md |
+| two places in the shared cache changed, one preference file moved away | `desktop/i`, below |
+| `\anathema\xpat-wc` on the boot stick, an empty file | wanted, not needed: see "Writing to video memory" |
+
+For the first boot the processor copies the finished frame to the screen. `nvc_pipecopy=1` (the card copies) and then `nvc_pipeflip=1` (two surfaces, switched at the vertical blank) are for later boots.
+
+## The changes on the disk
+
+The installer of macOS under Anathema changed the shared cache of 26C5056a in two ways that keep CoreDisplay off the display pipe ("fix39", "fix40"). Both have to go, and one check of CoreDisplay for the
+framebuffer's maker has to let ours pass. In `/System/Library/dyld/dyld_shared_cache_x86_64` (920,780,800 bytes, UUID `51107703-62ba-38cd-88a0-69b985b64f5a`):
+
+| File offset | Before | After | What |
+|---|---|---|---|
+| 127250272 | `31 c0 c3` | `80 3d 16` | `UseIOPresentment()` gets its own first bytes back: fix40 had made it answer "no" |
+| 128108660 | `01` | `02` | CoreDisplay's class for a framebuffer of an unknown maker: as for a built-in GPU |
+| two entries of the code directory | | | SHA-256 of the two 4 KiB pages above |
+
+68 bytes in all. SHA-256 of the file before `591498963a495da8cced87dc1304d954f084492909ebe607006679a54e73dcbc`, after `6e5950aee485b3f47bbd58d04fb7757f20689f3e1499bb8a57c2440707c00c94`. And
+`/Library/Preferences/com.apple.CoreDisplay.plist` (`useIOP` and `useIOP_onIG` set to no, fix39) is moved away.
+
+`tools/desktop/cachefix.c` makes the change. It checks the UUID, the form of the signature, 8 to 13 bytes on both sides of each place and the checksum of every page first, writes a new file, reads that back
+from the disk and checks all of it again. Everything it does not know is refused. The installer refuses more: only the file with exactly the first SHA-256 is taken, and only the second may come out.
+
+**What this relaxes.** The shared cache is the code of nearly all of Apple's libraries. On an Anathema disk it is already signed again without a certificate, so nobody vouches for it but its checksums. This change
+keeps it that way and turns no check off: no boot argument, no SIP setting, and the kernel still checks every page against the file's own checksums. The guard is one more program that runs as root at each start.
+
+## Installing, and the way back
+
+    sudo sh /Volumes/SMOKE/desktop/i          install (needs 6 GB free, keeps 0.9 GB)
+    sudo sh /Volumes/SMOKE/desktop/i undo     take it back; also: sudo sh /private/var/db/anathema-desktop/i undo
+    sudo sh /Volumes/SMOKE/desktop/i check    is it installed, and right?
+    sudo sh /Volumes/SMOKE/desktop/t          the test, two minutes; it also tells the guard that the desktop is there
+
+In order: the checks above, free space, a full copy of the old file compared by SHA-256, the new file under another name, the kernel's own test of it (`cachefix try`: signature taken, every page read as code), the
+guard, then the preference file, and last the new file over the old one in one rename. A cut before that leaves the old one in use, a cut after it the new one, never half of one.
+
+**The guard** (`g`, a LaunchDaemon) runs at every start while this is installed. It needs no screen and no keyboard. It takes everything back and starts macOS again when
+
+- the start before ended in the middle (panic, freeze, power),
+- after 150 s there is no login window, or no picture in the memory the display shows (the driver looks at 64 of its pixels once a second),
+- WindowServer ended three times in that time,
+- with `nvc_pipe=1`, nobody said within ten minutes that the desktop can be seen. Once is enough.
+
+It also finishes an installation or an undo that was cut off. Its log is `/private/var/db/anathema-desktop.log`, and a copy goes to the stick if that is there.
+
+**With the changed cache, the normal collection and boot line still reach the normal desktop:** without the display pipes of AnathemaAccel, which need `nvc_pipe=1`, CoreDisplay has nothing to use.
+
+**What the guard cannot help with:** if the kernel did not take the changed cache, no program would start, whatever the boot line, and the guard is a program. Against that stand the exact checksum (the file is the one that
+ran in QEMU, byte for byte), the kernel's test before it is put in place, and the single rename. The old file is then still on the disk, in `/private/var/db/anathema-desktop/old/cache`, and can be put back from another
+system that can write to the volume.
+
+## Turing in the display path, checked against NVIDIA's open source (620.70.06)
+
+`scanpipe.cpp`, `cardcopy.cpp`, `scantwin.h` and the flip in `kms.c` had run only on Blackwell.
+
+| What | TU116 | Source |
+|---|---|---|
+| Copy class | `TURING_DMA_COPY_A` 0xC5B5, the only copy class the chip has; picked from the list RM gives | `g_gpu_class_list.c` |
+| LAUNCH_DMA 0x300 | not pipelined (1:0 = 2), flush (2), pitch in and out (7, 8), many lines (9), virtual addresses (12, 13 = 0): the same bits | `class/clc5b5.h` |
+| Addresses, pitches, length, lines: 0x400 to 0x41C | the same offsets; the upper half of an address has 17 bits | `class/clc5b5.h` |
+| Method headers, semaphores, work token | already in use by the user client on this card | `class/clc46f.h` |
+| Page kinds: 0 for a pitch surface, 6 for blocks | the same | `tu102/dev_mmu.h` |
+| Display classes C570, C573, C57A, C57B, C57D, C57E | in the chip's list; the modesetting core picks them | `g_gpu_class_list.c` |
+| The flip | NVIDIA's own code (KAPI) for all families; nothing of ours knows the generation. Its event has not been seen on Turing | `nvidia-modeset/kapi` |
+| Registers | `scanpipe.cpp` and `cardcopy.cpp` touch none | |
+
+**No class, method or page kind had to change.** What did:
+
+- **Rows below a frame that is shorter than the screen** were cleared in the first surface, also when the second one was being drawn (`nvc_pipeflip=1`).
+- **A flip whose end is never reported** froze the picture: later frames went to the surface that was believed hidden. Now every frame goes to both.
+- **New counts on the framebuffer** for the guard and the test: `NVCleanPipeFrames`, `NVCleanPipePicture`, `NVCleanPipeBlack`.
+- **New line in the log:** how fast the processor writes to the lit surface.
+
+`tools/clientcheck` now runs all of it, as Turing and as GB20x, against the model of RM and the card: frames by the processor and by the card; a copy that fails, a card that hangs, a method the card refuses; flips, a
+refused one, one that is never reported; twins and a stale one; sizes and formats that do not fit; and each of the 41 RM calls refused once. Five faults put into the code on purpose were all found.
+
+## Writing to video memory: `\anathema\xpat-wc`
+
+macOS asks for write-combining when it maps the screen. On AMD processors the boot loader's patch set for them changes that memory type to uncached, so every pixel goes over PCIe on its own. **On the GTX 1650's PC that
+is so today:** three boots show about 0.2 s for clearing 8.3 MB, 42 MB/s. An empty file `anathema\xpat-wc` on the boot stick makes the loader keep the type. Anathema's loader has had this for longer; it is not new here.
+In QEMU the copy of one frame takes 830 ms without it and 15 ms with it. It concerns every such mapping, also NVIDIA's code, which is what that code expects (Linux does the same). It works for the normal desktop, too.

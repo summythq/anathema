@@ -43,7 +43,9 @@ if [ -z "$STOP" ]; then
 	step 30 move as "$T/deskmove" move 10; r=$?; res $r "a moving window: $(said deskmove | sed 's/^deskmove move: //')"
 	step 30 scroll as "$T/deskmove" scroll 10; r=$?; res $r "a scrolling text: $(said deskmove | sed 's/^deskmove scroll: //')"
 	step 60 window as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 10 --size 1280x800; r=$?; res $r "the Metal window: $(said "fps\|frames")"
-	if [ -z "$STOP" ]; then step 20 screenshot launchctl asuser "$I" screencapture -x "$T/s.png"; [ -s "$T/s.png" ] && cp -X "$T/s.png" "$O/desktop-$S.png"; res $? "a screenshot: desktop-$S.png"; fi
+	if [ -z "$STOP" ]; then # macOS refuses it in some places, whoever draws the desktop: that says nothing about the card
+		step 20 screenshot launchctl asuser "$I" screencapture -x "$T/s.png"
+		if [ -s "$T/s.png" ] && cp -X "$T/s.png" "$O/desktop-$S.png"; then res 0 "a screenshot: desktop-$S.png"; else tell "--    macOS gives no screenshot here: please take a photo of the screen"; fi; fi
 	[ "$(ws)" = "$W0" ]; res $? "WindowServer never ended"
 	[ "$(xids)" -le "$X0" ]; res $? "no new error of the card"
 fi

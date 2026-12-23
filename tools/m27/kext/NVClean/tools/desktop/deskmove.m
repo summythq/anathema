@@ -1,5 +1,5 @@
 // deskmove move|scroll|still [SECONDS]: gives WindowServer something to draw and says how many frames reached the display. A window that moves in a circle, a
-// text that scrolls, or nothing at all. The frames are the display pipe's own count (NVCleanPipeFrames of the framebuffer), not the program's. MIT licence.
+// text that scrolls, or a window that does nothing. The frames are the display pipe's own count (NVCleanPipeFrames of the framebuffer), not the program's. MIT licence.
 #import <AppKit/AppKit.h>
 #import <IOKit/IOKitLib.h>
 #import <QuartzCore/QuartzCore.h>
@@ -28,7 +28,8 @@ int main(int argc, char **argv)
 		NSMutableString *t = [NSMutableString string];
 		for (int i = 0; i < 2000; i++) [t appendFormat:@"%4d  The quick brown fox jumps over the lazy dog, and the desktop draws it.  %08x\n", i, i * 2654435761u];
 		tv.string = t; tv.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular]; sv.documentView = tv; sv.hasVerticalScroller = YES; w.contentView = sv;
-		if (strcmp(what, "still")) { [w makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
+		[w makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
+		id awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"a measurement"]; (void)awake;
 		const NSPoint o = w.frame.origin;
 		__block int steps = 0; __block double t0 = 0; __block long long f0 = 0;
 		[NSTimer scheduledTimerWithTimeInterval:0.004 repeats:YES block:^(NSTimer *tm) {
