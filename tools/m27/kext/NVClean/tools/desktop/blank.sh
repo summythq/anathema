@@ -13,12 +13,12 @@ R="$O/blank-$S.txt"; T=$(mktemp -d /private/tmp/blank.XXXXXX) && chmod 755 "$T" 
 tell() { echo "$*"; echo "$*" >> "$R"; sync; }
 prop() { ioreg -r -c "$1" -d 1 2>/dev/null | sed -n "s/.*\"$2\" = \"*\([^\"]*\)\"*/\1/p" | head -1; }
 storms() { prop NVCleanGPU NVCleanInterrupt | sed -n 's/.*storms \([0-9]*\).*/\1/p'; }
-run() { # LIMIT COMMAND...: as the user, its last line
+run() { # LIMIT COMMAND...: as the user; the line with its result, or its last one
 	max=$(($1 * 5)); shift; echo "-- $*: running" >> "$R"; sync
 	launchctl asuser "$I" sudo -u "$U" env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$@" > "$T/out" 2>&1 < /dev/null & p=$!; t=0
 	while kill -0 $p 2>/dev/null && [ $t -lt $max ]; do sleep 0.2; t=$((t + 1)); done
 	kill -0 $p 2>/dev/null && { pkill -9 -U "$I" -f "^$T/"; kill -9 $p; echo "no end in time" >> "$T/out"; }; wait $p 2>/dev/null
-	grep -a -v "^dyld\[" "$T/out" | tail -1 | cut -c1-150; }
+	grep -a "^window\|^shorts" "$T/out" | tail -1 | cut -c1-150 | grep . || grep -a -v "^dyld\[" "$T/out" | tail -1 | cut -c1-150; }
 X0=$(dmesg 2>/dev/null | grep -a -c Xid); s0=$(storms)
 tell "The vertical blank, $(date -u '+%Y-%m-%d %H:%M:%S') UTC, macOS $(sw_vers -buildVersion)"
 tell "driver: $(tail -1 /private/var/db/nvclean.history 2>/dev/null | sed 's/ *$//')"
@@ -29,7 +29,8 @@ tell "window 160x100:        $(run 20 "$T/mtlwin" --seconds 5 --size 160x100)"
 tell "window without sync:   $(run 20 env MTLWIN_NOSYNC=1 "$T/mtlwin" --seconds 5 --size 1280x800)"
 b=$(prop NVCleanFB NVCleanBlank); c1=$(prop NVCleanFB NVCleanBlankCard); t1=$(prop NVCleanFB NVCleanBlankTimer)
 if [ -z "$b" ]; then tell "vertical blank:        none from the driver (nvc_vbl=0, or no display of ours)"
-else tell "vertical blank:        $((c1 - c0)) from the card and $((t1 - t0)) from the timer in that time"; tell "                       $b"; fi
+else tell "vertical blank:        $((c1 - c0)) from the card and $((t1 - t0)) from the timer in that time"
+	[ $((c1 - c0 + t1 - t0)) -gt 0 ] || tell "                       macOS did not listen in that time; the next line begins with who would give it"; tell "                       $b"; fi
 tell "$(run 30 "$T/shorts" 6)"; sleep 1; s1=$(storms)
 if [ -n "$s1" ]; then tell "interrupt storms:      $s1 since the start, ${s0:-0} before the short jobs"; else tell "interrupt storms:      not known, the driver has counted no interrupt of the card"; fi
 tell "                       $(prop NVCleanGPU NVCleanInterrupt)"
