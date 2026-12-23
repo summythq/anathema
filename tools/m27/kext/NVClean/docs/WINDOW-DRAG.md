@@ -20,7 +20,7 @@ memory and not the QuartzCore switches: with the old file the window vanishes wi
 | new (`c659e35a847c`) | normal | there, in every picture of 4 drags | there | 5, none lost | never |
 | new | card line | there, in every picture of 3 drags | there | 5, none lost | never |
 
-**Real card:** nothing of this yet. Which file is on that PC's disk is not known either; `card/m` says so without changing anything. With `12e2d6e7cf61` or a newer one the cause would be another.
+**GTX 1650, 23 December: cured.** The disk had the faulty `11b4757d9944`. After `card/m set` and a restart the windows stay visible while they are dragged.
 
 ## The installer
 
@@ -55,6 +55,8 @@ has to stay: without it WindowServer ends in a loop on the normal line, and on t
     sudo sh /Volumes/SMOKE/card/w          show the switches; changes nothing
     sudo sh /Volumes/SMOKE/card/w set      keep a copy of the file, take the four out; counts from the next start on
     sudo sh /Volumes/SMOKE/card/w undo     put the copy back; also: sudo sh /private/var/db/anathema-switches/w undo
+
+**GTX 1650, 23 December:** `card/w set` went through, windows still stay visible, and the pointer is smooth now even with build `01723934c806`, which has no hardware cursor.
 
 It changes only WindowServer's launchd plist, and in it only those four, with a guard like the one above (`tools/desktop/switches.sh`).
 

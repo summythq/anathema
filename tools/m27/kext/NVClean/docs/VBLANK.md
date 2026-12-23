@@ -1,6 +1,6 @@
 # The vertical blank, and the guard against a stuck interrupt
 
-**Not run on a card yet.** What was tested where is at the end.
+**On the GTX 1650 since 23 December 2026, normal line: the signal comes from the card.** The desktop drawn by the card, where macOS uses it, has not run on a card. What was tested where is at the end.
 
 ## What macOS gets
 
@@ -62,4 +62,13 @@ call; a stuck line with and without a vertical blank, for a moment and for good.
 
 The case at half the rate gave no answer in the VM (the PC was busy); it is covered by the host check only.
 
-**Real card:** nothing yet.
+**GTX 1650, one boot, 23 December, build `cc6a23a24767`, normal line** (`card/b`):
+
+| What | Seen |
+|---|---|
+| the card's vertical blank | comes: 11 signals, none lost, and the driver chose it over the timer. macOS did not listen, as in QEMU |
+| short jobs through Metal | 70095 in 6 s, 11672 a second, 0 failed, 0 bytes wrong |
+| interrupt calls | 86464 with work, 0 without; 0 storms, no Xid. So these jobs would not have set off the old rule on this card either |
+| the turning window | 12.2 frames a second at 1280x800, 22.7 at 160x100, 30.4 without display sync |
+
+Not measured on the card: the rate of the blank over a longer time, and anything that listens to it.
