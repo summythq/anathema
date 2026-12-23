@@ -99,6 +99,10 @@ function Assert-AnathemaBootProof($Plan) {
     if ($proof -cne $Plan.BootProof) { throw 'Previous boot files changed.' }
 }
 
+function Sync-AnathemaEsp([string]$Esp) {
+    [Anathema.Partition]::FlushEsp([guid]$Esp.Substring(10,38))
+}
+
 function Publish-AnathemaBootFiles([string]$Temporary, $Plan) {
     Assert-AnathemaBootProof $Plan
     $esp = $Plan.Esp
@@ -113,6 +117,7 @@ function Publish-AnathemaBootFiles([string]$Temporary, $Plan) {
                 $dst = [IO.Path]::Combine($backup, $name)
                 [IO.Directory]::Move($src, $dst)
                 $moves.Push(@($dst,$src))
+                Sync-AnathemaEsp $esp
             }
         }
         # Directory.Move refuses replacements. Publish the new loader last.
@@ -121,12 +126,14 @@ function Publish-AnathemaBootFiles([string]$Temporary, $Plan) {
             $dst = [IO.Path]::Combine($esp, $name)
             [IO.Directory]::Move($src, $dst)
             $moves.Push(@($dst,$src))
+            Sync-AnathemaEsp $esp
         }
     } catch {
         while ($moves.Count) {
             $from,$to = $moves.Pop()
             [IO.Directory]::Move($from, $to)
         }
+        Sync-AnathemaEsp $esp
         throw
     }
 }

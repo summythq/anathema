@@ -53,11 +53,21 @@ try {
     if ($part.Size -ne $length) { throw "Unexpected test partition length $($part.Size)" }
     $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ANATHEMA' -Confirm:$false | Out-Null
     $vol = Get-Volume -DriveLetter $part.DriveLetter
+    Sync-AnathemaEsp $efi
     $src = [IO.File]::OpenRead($img)
     try {
-        # A failed final hash must release the lock and leave NTFS readable.
+        # A late file must be refused even when planning was skipped.
         $sentinel = "$($part.DriveLetter):\before"
         [IO.File]::WriteAllText($sentinel, 'intact')
+        try {
+            [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
+                $part.Offset, $part.Size, $src, $id, $hash)
+            throw 'Unexpected success with a late NTFS file'
+        } catch {
+            if ($_.Exception.Message -notlike '*Target contains files*') { throw }
+        }
+        if ([IO.File]::ReadAllText($sentinel) -ne 'intact') { throw 'Late file lost' }
+        [IO.File]::Delete($sentinel)
         try {
             [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
                 $part.Offset, $part.Size, $src, $id, ('0' * 64))
@@ -65,9 +75,8 @@ try {
         } catch {
             if ($_.Exception.Message -notlike '*Staged APFS image changed*') { throw }
         }
-        if ([IO.File]::ReadAllText($sentinel) -ne 'intact') { throw 'Failed hash modified NTFS' }
         Assert-FreeBootPaths $efi
-        [IO.File]::Delete($sentinel)
+        if (![IO.Directory]::Exists($vol.Path)) { throw 'Failed hash left NTFS inaccessible' }
         [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
             $part.Offset, $part.Size, $src, $id, $hash)
     } finally { $src.Dispose() }

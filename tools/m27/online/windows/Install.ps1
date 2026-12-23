@@ -71,6 +71,7 @@ try {
     try {
         # Verify the EFI copy and available space before any destructive I/O.
         Copy-AnathemaBootFiles $files $temp $receipt.boot
+        Sync-AnathemaEsp $plan.Esp
         Assert-SamePlan $plan (Get-AnathemaPlan @selection)
         Write-Host 'Writing and verifying the selected partition. Do not interrupt.'
         $apfs = '{7c3457ef-0000-11aa-aa11-00306543ecac}'

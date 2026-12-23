@@ -5,6 +5,10 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot\Plan.ps1"
 Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs"
 
+# The private directory is not a volume. Only Test-Vhd calls the real flush.
+$script:flushes = 0
+function Sync-AnathemaEsp([string]$Esp) { $script:flushes++ }
+
 function Expect-Refusal([scriptblock]$Action, [string]$Reason) {
     try { & $Action } catch {
         if ($_.Exception.Message -notlike "*$Reason*") { throw }
@@ -276,6 +280,7 @@ try {
     Expect-Refusal { Copy-AnathemaBootFiles $files "$stage\changed" $receipt.boot } 'verification failed'
     [IO.File]::Delete("$stage\esp\anathema\xcpu.txt")
     Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'list changed'
+    if ($script:flushes -ne 10) { throw 'Expected flushes after moves and rollback' }
     'Partition policy, extent, APFS UUID, readback hash and EFI isolation passed.'
 } finally {
     $dir.Delete($true)

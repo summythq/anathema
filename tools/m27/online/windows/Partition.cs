@@ -165,6 +165,58 @@ namespace Anathema {
             return available;
         }
 
+        public static void FlushEsp(Guid volume) {
+            using var h = CreateFile(@"\\?\Volume" + volume.ToString("B"), 0x40000000, 3,
+                                     IntPtr.Zero, 3, 0, IntPtr.Zero);
+            Win(!h.IsInvalid);
+            Win(FlushFileBuffers(h));
+        }
+
+        // FSCTL_LOCK_VOLUME excludes directory opens too. Bind the directory check
+        // to the in-use NTFS file records, then compare again through the lock.
+        // A new file, hard link, rename or stream changes the record set or bytes.
+        static byte[] FileRecords(SafeFileHandle h) {
+            var info = Control(h, 0x90064, 96); // FSCTL_GET_NTFS_VOLUME_DATA
+            int size = BitConverter.ToInt32(info, 48);
+            long length = BitConverter.ToInt64(info, 56);
+            Check(size >= 512 && size <= 65536 && length >= 16L * size && length % size == 0,
+                  "Invalid NTFS file record bounds");
+            var record = new byte[size + 16];
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            digest.AppendData(info, 0, 8); // volume serial
+            var input = Marshal.AllocHGlobal(8);
+            try {
+                // GET_NTFS_FILE_RECORD returns the highest in-use record <= the
+                // request. Slots 0..15 are NTFS's own mutable volume metadata.
+                for (long next = length / size - 1; next >= 16; ) {
+                    Marshal.WriteInt64(input, next);
+                    Win(DeviceIoControl(h, 0x90068, input, 8, record, record.Length, out int count, IntPtr.Zero));
+                    long id = BitConverter.ToInt64(record, 0) & 0xffffffffffffL;
+                    Check(count >= 12 + size && BitConverter.ToInt32(record, 8) == size && id <= next,
+                          "Cannot verify NTFS file records");
+                    if (id < 16) break;
+                    digest.AppendData(record, 0, 12 + size);
+                    next = id - 1;
+                }
+                return digest.GetHashAndReset();
+            } finally {
+                Marshal.FreeHGlobal(input);
+            }
+        }
+
+        static byte[] EmptyNtfs(SafeFileHandle h, Guid volume) {
+            var before = FileRecords(h);
+            var root = new DirectoryInfo(@"\\?\Volume" + volume.ToString("B") + @"\");
+            foreach (var item in root.GetFileSystemInfos()) {
+                bool bin = item.Name.Equals("$RECYCLE.BIN", StringComparison.OrdinalIgnoreCase);
+                Check((bin || item.Name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase))
+                      && item is DirectoryInfo && !item.Attributes.HasFlag(FileAttributes.ReparsePoint),
+                      "Target contains files or links. Only an empty partition may be used.");
+                if (bin) Check(((DirectoryInfo)item).GetFileSystemInfos().Length == 0, "Recycle bin is not empty.");
+            }
+            return before;
+        }
+
         public static void Install(Guid volume, uint disk, long start, long size, Stream src, string uuid, string hash) {
             Check(Environment.Is64BitProcess && start > 0 && start % Block == 0, "Invalid partition bounds");
             // Construct a volume GUID path only. Never open PhysicalDrive or address the GPT.
@@ -172,11 +224,14 @@ namespace Anathema {
                                      IntPtr.Zero, 3, 0x80000000, IntPtr.Zero);
             Win(!h.IsInvalid);
             CheckExtent(Control(h, 0x560000, 32), disk, start, size);
+            var empty = EmptyNtfs(h, volume);
             Control(h, 0x90018); // FSCTL_LOCK_VOLUME, released on handle close
             // A full hash over WSL can take minutes. Keep new files off the checked
             // target during that window, and leave NTFS mounted if verification fails.
             CheckImage(src, size, uuid, hash);
             CheckExtent(Control(h, 0x560000, 32), disk, start, size);
+            Check(FileRecords(h).AsSpan().SequenceEqual(empty),
+                  "NTFS contents changed before locking. Check that the target is still empty.");
             Control(h, 0x90020); // FSCTL_DISMOUNT_VOLUME
             Control(h, 0x90083); // allow the last sectors beyond NTFS's usable clusters
             WriteVerified(h, size, src, hash);
