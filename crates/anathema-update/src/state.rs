@@ -31,6 +31,10 @@ impl Paths {
     pub fn logs(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/logs")
     }
+    /// What the last change of the optional Mac identity did. Never a value of it.
+    pub fn identity(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/identity.json")
+    }
     pub fn status(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/status.json")
     }

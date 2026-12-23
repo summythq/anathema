@@ -444,7 +444,8 @@ public struct UpdateStager: Sendable {
 
 public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app", stageDrivers = "stage-drivers",
     unstageDrivers = "unstage-drivers", wantBuild = "want-build", cancelBuild = "cancel-build",
-    exportLogs = "export-logs" }
+    exportLogs = "export-logs",
+    setIdentity = "set-identity", clearIdentity = "clear-identity" }
 
 public enum HelperState: String, Sendable {
     case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown
@@ -453,6 +454,8 @@ public enum HelperState: String, Sendable {
 public struct HelperRequest: Codable, Equatable, Sendable {
     public var action: HelperAction
     public var staged: String?
+    /// Only with `setIdentity`. Never logged.
+    public var identity: [String: String]?
     public init(action: HelperAction, staged: String? = nil) { self.action = action; self.staged = staged }
 }
 
@@ -570,7 +573,10 @@ public struct HelperChannel: Sendable {
         let final = dir.appendingPathComponent(name)
         do {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try enc.encode(request).write(to: tmp)
+            // readable by this account and the helper alone: a request can hold a Mac identity
+            guard FileManager.default.createFile(atPath: tmp.path, contents: try enc.encode(request), attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             try FileManager.default.moveItem(at: tmp, to: final)
         } catch {
             try? FileManager.default.removeItem(at: tmp)

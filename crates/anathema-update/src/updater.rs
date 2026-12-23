@@ -750,14 +750,21 @@ impl<'a> Updater<'a> {
             }
         }
         reqs.sort();
-        // Handing over logs is not an update job: it must not stand in the way of confirming one.
+        // Handing over logs and the Mac identity are not update jobs: they must not stand in the way of confirming one.
         let mut out = Vec::new();
         reqs.retain(|(_, p, body)| {
             let v: Option<Value> = serde_json::from_slice(body).ok();
-            if v.as_ref().and_then(|v| v["action"].as_str()) != Some("export-logs") {
+            let action = v.as_ref().and_then(|v| v["action"].as_str());
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some("set-identity" | "clear-identity") = action {
+                // first: the values are in it
+                let _ = fs::remove_file(p);
+                out.push(self.identity_request(&name, v.as_ref().unwrap()));
+                return false;
+            }
+            if action != Some("export-logs") {
                 return true;
             }
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let owner = owner_of(p);
             let _ = fs::remove_file(p);
             out.push(match owner {

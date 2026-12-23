@@ -163,6 +163,7 @@ enum CompanionBuild {
             let m = model(MockUpdates.appVersion, MockSystemInfo(hasPrevious: mock == .undo), checker, services ?? MockUpdates.services())
             MockUpdates.preset(mock, on: m)
             m.logTimeout = 0
+            m.identity.store = MockIdentityStore()
             return m
         }
         let v = version ?? "dev"

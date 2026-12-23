@@ -140,6 +140,7 @@ final class CompanionModel {
     let desktop: URL
     let now: () -> Date
     var services: UpdateServices?
+    let identity = IdentityModel()
 
     var section: Pane = .thisMac
     var info: SystemInfo = .empty
