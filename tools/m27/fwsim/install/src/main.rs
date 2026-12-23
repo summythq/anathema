@@ -87,7 +87,7 @@ fn main() {
         #[cfg(feature = "arrange")]
         d @ ("start-other" | "start-macos") => {
             let n = |i: usize| a[i].parse::<u64>().unwrap();
-            let other = efi::Loader { label: a[3].clone(), partition: n(5) as u32, first_lba: n(6), sectors: n(7), unique: guid(&a[8]), path: a[4].clone() };
+            let other = efi::Loader { label: a[3].clone(), partition: n(5) as u32, first_lba: n(6), sectors: n(7), unique: guid(&a[8]), path: a[4].clone(), mbr: false };
             println!("{:?}", efi::arrange(vars, &option(efi::LABEL, efi::OWN_PATH), id, &other, d == "start-macos"));
         }
         // no entry, with and without a fallback file
