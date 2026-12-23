@@ -425,7 +425,7 @@ pub fn run(a: &Args) -> Result<()> {
         return fail("args", "--carry-meta needs --image-from entries", "");
     }
     // ROOT_REV 2: System/x86Support is left out of the volume; 3: no clock or random values; 4: the disk installer; 5: the companion app; 6: the Bluetooth stub; 7: app
-    // extensions, no screen saver
+    // extensions
     const ROOT_REV: u32 = 7;
     let installer_stamp = if installed {
         "installed".to_string()

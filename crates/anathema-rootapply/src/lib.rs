@@ -599,16 +599,6 @@ impl Applier {
             self.t.chown(&format!("{cd}.plist"), 0, 0);
         }
 
-        // Without a GPU the saver's video keeps two cores busy and the screen never comes back. This is only the default,
-        // for the login window too: what a person sets in System Settings is their own and comes first.
-        say("== no screen saver unless somebody turns it on");
-        let ss = "/Library/Preferences/com.apple.screensaver";
-        for key in ["idleTime", "loginWindowIdleTime"] {
-            self.defaults(ss, key, Value::Integer(0.into()))?;
-        }
-        self.t.chmod(&format!("{ss}.plist"), 0o644);
-        self.t.chown(&format!("{ss}.plist"), 0, 0);
-
         // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
         // loginwindow still finds the local user, so no Setup Assistant runs
         say("== fix56: no .AppleSetupDone, no /System/Installation");
