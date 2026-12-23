@@ -56,7 +56,8 @@ def files(z, routing, picker):
     c["UEFI"]["Drivers"] = [d for d in c["UEFI"]["Drivers"] if d["Path"] == "OpenRuntime.efi"]
     c["UEFI"]["Output"].update(TextRenderer="SystemText", ProvideConsoleGop=False)
     c["UEFI"]["Quirks"].update(RequestBootVarRouting=routing)
-    return [(run.FALLBACK, z.read("X64/EFI/BOOT/BOOTx64.efi")), HIDE,
+    # the two .contentVisibility files of the release keep OpenCore from listing, and starting, itself
+    return [(run.FALLBACK, z.read("X64/EFI/BOOT/BOOTx64.efi")), HIDE, ("EFI/OC/.contentVisibility", HIDE[1]),
             ("EFI/OC/OpenCore.efi", z.read("X64/EFI/OC/OpenCore.efi")),
             ("EFI/OC/Drivers/OpenRuntime.efi", z.read("X64/EFI/OC/Drivers/OpenRuntime.efi")),
             ("EFI/OC/config.plist", plistlib.dumps(c))]
