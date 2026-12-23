@@ -261,17 +261,35 @@ class Run:
         return d.wait(test=lambda s: s["ui"]["screen"] == "Disk" and len(s["disks"]) > 0)
 
     def pick_drive(self, serial):
+        """Chooses a drive on the drive screen and leaves its card at the top, so that what belongs to it is in view: only what
+        can be seen is in the installer's list of controls."""
         d = self.d
-        st = d.state()
-        order = [x["serial"] for x in st["disks"]]
-        cards = [w for w in d.widgets() if w["kind"] == "choice"]
-        if len(cards) != len(order):
-            raise SystemExit(f"{len(cards)} drive cards for {len(order)} drives")
-        if serial not in order:
-            raise SystemExit(f"no drive with serial {serial}; the installer lists {[(x['id'], x['serial'], x['bus'] if 'bus' in x else None, x['refusal']) for x in st['disks']]}")
-        card = cards[order.index(serial)]
-        d.click(x=card["x"] + card["w"] / 2, y=card["y"] + 20)
+        disks = d.state()["disks"]
+        gb = lambda x: f"{x['size'] / 1e12:.1f} TB".replace(".0 ", " ") if x["size"] >= 0.95e12 else f"{x['size'] / 1e9:.0f} GB"
+        mine = [x for x in disks if x["serial"] == serial]
+        if not mine:
+            raise SystemExit(f"no drive with serial {serial}; the installer lists {[(x['id'], x['serial'], x['bus'] if 'bus' in x else None, x['refusal']) for x in disks]}")
+        if [gb(x) for x in disks].count(gb(mine[0])) > 1:
+            raise SystemExit(f"two drives of {gb(mine[0])}: their cards can't be told apart")
+        card = lambda: next((w for w in d.widgets() if w["kind"] == "choice" and w["label"].startswith(gb(mine[0]))), None)
+        d.call("input", events=[{"type": "move", "x": 700, "y": 400}])
+        d.scroll(-20000)
         time.sleep(1)
+        for clicked in (False, True):
+            last = None
+            for _ in range(60):
+                w = card()
+                y = w["y"] if w else None
+                if y is not None and (y < 260 or y == last):
+                    break
+                last = y
+                d.scroll(min(y - 170, 200) if y else 200)
+                time.sleep(0.4)
+            else:
+                raise SystemExit(f"the card of the {gb(mine[0])} drive can't be brought into view")
+            if not clicked:
+                d.click(x=w["x"] + w["w"] / 2, y=max(w["y"], 156) + 20)
+                time.sleep(1)
 
     def account(self, password):
         d = self.d

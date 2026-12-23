@@ -344,6 +344,8 @@ def cuts(a):
               ("while macOS is downloaded", lambda s: stage(s, "download")["done"] > 500_000_000),
               ("while programs are translated", lambda s: stage(s, "translate")["done"] > 0), (None, None)]
     old, password = raw_entries(disk)[2], "e2e-" + secrets.token_hex(5)
+    if a.short:
+        points = points[:2] + [(None, None)]
     first = True
     for n, (when, there) in enumerate(points):
         run = eb.Run(a, f"attempt-{n + 1}", [(disk, "DELETE0000001"), (by, "BYSTANDER0001")])
@@ -367,6 +369,9 @@ def cuts(a):
                 run.pick_drive("DELETE0000001")
                 run.shot("after-start-over")
                 first = False
+                if a.short and when is None:
+                    result["short"] = "the installation after the cuts was left out"
+                    break
             elif not first:
                 raise SystemExit("neither a new plan nor Start over was offered")
             if raw_entries(disk)[2] == old:
@@ -404,7 +409,7 @@ def cuts(a):
         a.ovmf_vars = str(a.out / f"vars-{n + 1}.fd")
         compare(f"cut {n + 1}" if when else "installed")
     checks["what stays is sound"] = file_systems(disk).get(2) == 0
-    if checks["installed"]:
+    if checks.get("installed"):
         result["the start before"] = "ubuntu on disk"
         check_starts(a, disk, by, password, run, before_order, compare, checks, result)
     finish(a, "cuts", {**result, "checks": checks})
@@ -457,6 +462,7 @@ def main():
     ap.add_argument("--boot-mem", type=int, default=6144)
     ap.add_argument("--boot-smp", type=int, default=4)
     ap.add_argument("--seconds", type=int, default=900)
+    ap.add_argument("--short", action="store_true", help="cuts: two cuts and starting over, without the installation at the end (enough with --mem 2048)")
     ap.add_argument("--skip-boot", action="store_true")
     ap.add_argument("--ovmf-code")
     ap.add_argument("--ovmf-vars")
