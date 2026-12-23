@@ -36,7 +36,7 @@ makes `libvulkan_nouveau.dylib`, `nvkprobe` and `nvkwork` for x86_64 macOS 13 an
 
 | Needed for macOS | Where it comes from |
 |---|---|
-| Mesa, and destinal's patch, `nvkprobe`, `nvkwork` | Mesa by commit; the port from `agent/nvk-darwin` `6ccd8ffe` in destinal's fork (`17e725d6` until 22 December: it stops under Metal, [METAL-TU116.md](METAL-TU116.md)) |
+| Mesa, and destinal's patch, `nvkprobe`, `nvkwork` | Mesa by commit; the port from `agent/nvk-stencil-bind` `00d728f8` in destinal's fork (`6ccd8ffe` until 23 December: see below; `17e725d6` until 22 December: it stops under Metal, [METAL-TU116.md](METAL-TU116.md)) |
 | C headers of macOS, the names in libSystem | Zig 0.17.1, which collects them from Apple's open source releases |
 | C++ headers | LLVM's, from the same archive, with a configuration of our own |
 | IOKit and CoreFoundation | `tools/nvk/sdk`: own headers with the 19 names the port uses, written from the public documentation |
@@ -103,6 +103,16 @@ Mesa `41b693e` with destinal's patch, built on Debian 13 for Linux as `setup-hos
 
 To repeat it: `nvktest` needs two changes. `model_turing` must be set before `start()` (it reads no `FAMILY`), and `gpulimit.cpp`, new on this branch, must be linked in. Debian's `cbindgen` is too old (0.28 or
 newer is needed), and `mesa_clc` and `vtn_bindgen2` have to be built first from the same source with LLVM 19.
+
+## Depth images with stencil, 23 December 2026 (host test, no card)
+
+destinal's `00d728f8`: a `D32_SFLOAT_S8_UINT` image has a third plane, for stencil copies. On Turing and Ampere it is bound on its own, and its offset was not a multiple of 64 KiB, so the
+program ended at an assertion. Checked with the driver built for Linux from the port, over this branch's user client and the model as a Turing card (`FAMILY=turing nvktest`):
+
+- with the fix taken out of the same source: it aborts at "image 1001x777 d32s8" (`nvkmd_va_bind_mem`), after 44 checks;
+- with it: 50 checks, all right, nothing left in the user client or RM.
+
+Not run on a card. The driver that ran there on 22 December does not have the fix.
 
 ## Order
 
