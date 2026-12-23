@@ -15,6 +15,39 @@ from staged import BLOCK, LOADER, SUPPORT, block, checkpoint, regular, sha256, v
 LOGS = {"xargs-tried.txt", "xkc-tried.bin", "boot.log", "boot-try.log", "drives.log", "early0.log", "early1.log",
         "early2.log", "kernel-prev.log", "update.log", "hwdump.txt", "report.txt", "usbmap.txt"}
 FIRMWARE = "firmware-acpi"
+# xboot main.rs tests these by presence. A zero-byte switch is intentional.
+SWITCHES = {"xbootlog", "xpoweroff", "xhwdump", "xpatch-tsc", "xpat-wc", "xpatch-amd", "xpatch-spoof",
+            "xamdflat", "xreport", "xnosmt", "xacpiforce", "xfwvars", "no-usb-map", "xnosleep", "no-usb-handoff"}
+SETTINGS = {"xcpu.txt", "xwatchdog", "xwatchdog-try", "xskip", "xstop", "xigpu", "xgop", "watchdog", "xlogo.raw",
+            "xargs-try.txt", "xkc-try.bin"}
+# updater.rs swaps only payloads. Never recognize an arbitrary file by its suffix.
+PAYLOADS = set(SUPPORT) | SWITCHES | SETTINGS
+UPDATE = {"update-pending", "update-undo", "update-rolled-back"}
+SUFFIXES = (".prev", ".new", ".prev-absent")
+
+
+def payload_name(name):
+    return next((name.removesuffix(s) for s in SUFFIXES if name.endswith(s)), name)
+
+
+def previous_file(path):
+    name = path.name.lower()
+    base = payload_name(name)
+    absent = name.endswith(".prev-absent")
+    if base in PAYLOADS and (absent or base in SWITCHES):
+        require(not path.is_symlink() and path.is_file() and (not absent or not path.stat().st_size),
+                f"Invalid switch or update marker: {name}")
+        return path
+    return regular(path)
+
+
+def loader_hash(path):
+    require(regular(path).stat().st_size <= 16 << 20, "Oversized previous EFI loader")
+    data = path.read_bytes()
+    # Match xboot update::is_ours for the active loader and every saved copy.
+    require(data.startswith(b"MZ") and b"anathema-xboot: " in data
+            and r"\anathema\xkernel".encode("utf-16-le") in data, "Unrecognized previous EFI loader")
+    return hashlib.sha256(data).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -100,7 +133,8 @@ def installed(src, size):
 def boot_arguments(path, identity):
     require(regular(path).stat().st_size <= 65536, "Oversized previous boot arguments")
     data = path.read_bytes()
-    tokens = data.decode().split()
+    # esp::boot_uuid_of also understands a quoted UUID. Keep the one-root rule.
+    tokens = [re.sub(r'^boot-uuid="([0-9a-fA-F-]{36})"$', r'boot-uuid=\1', t) for t in data.decode().split()]
     require(valid_arguments(tokens, identity.volume), "Previous boot UUID does not match this installation")
     return hashlib.sha256(data).hexdigest()
 
@@ -114,14 +148,14 @@ def evidence(esp, identity, external):
     for directory in (support, esp / "EFI", loader.parent):
         require(directory.is_dir() and not directory.is_symlink() and directory.stat().st_dev == esp.stat().st_dev,
                 "Missing previous Anathema boot directories. For a separate USB, provide --previous-args")
-    require([p.name.lower() for p in loader.parent.iterdir()] == ["bootx64.efi"],
-            "Unexpected files in the previous EFI loader directory")
-    require(regular(loader).stat().st_size <= 16 << 20, "Oversized previous EFI loader")
-    data = loader.read_bytes()
-    require(data.startswith(b"MZ") and b"anathema-xboot" in data, "Unrecognized previous EFI loader")
-    files = {LOADER: hashlib.sha256(data).hexdigest(),
-             "anathema/xargs.txt": boot_arguments(support / "xargs.txt", identity)}
-    known = set(SUPPORT) | {"xcpu.txt"} | LOGS
+    files = {}
+    for path in loader.parent.iterdir():
+        name = path.name.lower()
+        suffix = name.removeprefix("bootx64.efi")
+        require(name.startswith("bootx64.efi") and suffix in ("", ".prev", ".new") and LOADER + suffix not in files,
+                "Unexpected files in the previous EFI loader directory")
+        files[LOADER + suffix] = loader_hash(path)
+    require(LOADER in files, "Missing previous EFI loader directory entry")
     for path in support.iterdir():
         name = path.name.lower()
         if name == FIRMWARE:
@@ -132,8 +166,14 @@ def evidence(esp, identity, external):
                         "Unexpected file in previous firmware directory")
                 files["anathema/firmware-acpi/" + dump.name.lower()] = sha256(regular(dump))
             continue
-        require(name in known, f"Unexpected file in previous Anathema directory: {path.name}")
-        if name != "xargs.txt":
-            files["anathema/" + name] = sha256(regular(path))
+        base = payload_name(name)
+        key = "anathema/" + name
+        require(key not in files and (base in PAYLOADS or name in LOGS | UPDATE),
+                f"Unexpected file in previous Anathema directory: {path.name}")
+        if base in ("xargs.txt", "xargs-try.txt") and not name.endswith(".prev-absent"):
+            files[key] = boot_arguments(path, identity)
+        else:
+            files[key] = sha256(previous_file(path))
+    require("anathema/xargs.txt" in files, "Missing previous boot arguments")
     require("anathema/xkernel" in files and "anathema/xkc.bin" in files, "Missing previous kernel or collection")
     return Evidence(identity, None, tuple(sorted(files.items())))

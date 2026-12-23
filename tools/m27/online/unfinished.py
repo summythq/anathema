@@ -13,7 +13,7 @@ import re
 import shutil
 
 from installer import require
-from previous import FIRMWARE, LOGS
+from previous import FIRMWARE, LOGS, previous_file
 from staged import BLOCK, LOADER, SUPPORT, regular, sha256
 
 NAME = "started.json"
@@ -96,7 +96,7 @@ def tree(folder, prefix):
     for path in folder.rglob("*"):
         require(not path.is_symlink(), "Redirected boot files on the ESP")
         if not path.is_dir():
-            out[prefix + "/" + path.relative_to(folder).as_posix()] = sha256(regular(path))
+            out[prefix + "/" + path.relative_to(folder).as_posix()] = sha256(previous_file(path))
     return out
 
 

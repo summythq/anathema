@@ -214,7 +214,30 @@ try {
     foreach ($log in 'boot.log','kernel-prev.log','firmware-acpi\DSDT.aml','firmware-acpi\SSDT-2-OEM.aml') {
         [IO.File]::WriteAllText("$efi\anathema\$log",'previous boot')
     }
+    $backup = "$efi\EFI\Anathema\BOOTX64.EFI.prev"
+    [IO.File]::WriteAllText($backup,'MZ foreign')
+    Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'Unrecognized previous'
+    [IO.File]::Copy("$efi\EFI\Anathema\BOOTX64.EFI",$backup,$true)
+    foreach ($name in 'xreport','xpatch-amd','xbootlog','no-usb-map','xcpu.txt.prev-absent') {
+        [IO.File]::WriteAllText("$efi\anathema\$name",'')
+    }
+    foreach ($name in 'xkc.bin.prev','xkernel.new','update-undo') {
+        [IO.File]::WriteAllText("$efi\anathema\$name",'saved')
+    }
+    foreach ($name in 'personal.prev','xkernel.prev.new','update-other','xreport2') {
+        [IO.File]::WriteAllText("$efi\anathema\$name",'keep')
+        Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'Unexpected previous'
+        [IO.File]::Delete("$efi\anathema\$name")
+    }
+    $trial = "$efi\anathema\xargs-try.txt"
+    [IO.File]::WriteAllText($trial,"rd=uuid boot-uuid=$([guid]::NewGuid())")
+    Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'Previous boot UUID'
+    [IO.File]::WriteAllText($trial,('rd=uuid boot-uuid="{0}" anathema.update=1' -f $uuid))
+    [IO.File]::Copy($trial,"$efi\anathema\xargs.txt.prev")
     $replace.BootProof = Get-AnathemaBootProof $efi $oldIdentity $null
+    [IO.File]::WriteAllText("$efi\anathema\xreport",'1')
+    Expect-Refusal { Assert-AnathemaBootProof $replace } 'boot files changed'
+    [IO.File]::WriteAllText("$efi\anathema\xreport",'')
     Assert-EspSpace $replace $files
     [IO.File]::WriteAllText("$efi\anathema\foreign.txt",'keep')
     Expect-Refusal { Assert-AnathemaBootProof $replace } 'Unexpected previous'

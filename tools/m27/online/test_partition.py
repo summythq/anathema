@@ -23,6 +23,46 @@ import unfinished
 from partition_fixture import SIZE
 
 
+XBOOT = b"MZ...anathema-xboot: loader" + r"\anathema\xkernel".encode("utf-16-le")
+
+
+class ProofTests(unittest.TestCase):
+    def test_update_and_switches_are_bound_to_previous_system(self):
+        old = previous.Installation(str(uuid4()), "a" * 64)
+        esp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        loader = esp / staged.LOADER
+        loader.parent.mkdir(parents=True)
+        loader.write_bytes(XBOOT)
+        backup = loader.with_suffix(".EFI.prev")
+        backup.write_bytes(XBOOT)
+        support = esp / "anathema"
+        support.mkdir()
+        for name in ("xkernel", "xkc.bin", "xkc.bin.prev", "xkernel.new", "update-undo"):
+            (support / name).write_bytes(b"data")
+        for name in ("xreport", "xpatch-amd", "xbootlog", "no-usb-map", "xcpu.txt.prev-absent"):
+            (support / name).touch()
+        for name in ("xargs.txt", "xargs.txt.prev", "xargs-try.txt"):
+            (support / name).write_text(f'rd=uuid boot-uuid="{old.volume}" anathema.update=1')
+        proof = previous.evidence(esp, old, None)
+        self.assertEqual(len(proof.files), 15)
+        self.assertEqual(unfinished.fold(proof.files, "anathema"),
+                         unfinished.fold(unfinished.tree(support, "anathema").items(), "anathema"))
+        (support / "xreport").write_bytes(b"1")
+        self.assertNotEqual(proof, previous.evidence(esp, old, None))
+        for extra in ("personal.prev", "xkernel.prev.new", "update-other", "xreport2"):
+            (support / extra).write_bytes(b"keep")
+            with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
+                previous.evidence(esp, old, None)
+            (support / extra).unlink()
+        backup.write_bytes(b"MZ foreign")
+        with self.assertRaisesRegex(RuntimeError, "Unrecognized previous"):
+            previous.evidence(esp, old, None)
+        backup.unlink()
+        (support / "xargs-try.txt").write_text(f"rd=uuid boot-uuid={uuid4()}")
+        with self.assertRaisesRegex(RuntimeError, "Previous boot UUID"):
+            previous.evidence(esp, old, None)
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self):
         self.target = "/dev/nvme0n1p3"
@@ -247,7 +287,7 @@ class WriteTests(unittest.TestCase):
             (support / "xkernel").write_bytes(b"prior kernel")
             (support / "xkc.bin").write_bytes(b"prior collection")
             (self.esp / staged.LOADER).parent.mkdir()
-            (self.esp / staged.LOADER).write_bytes(b"MZ...anathema-xboot")
+            (self.esp / staged.LOADER).write_bytes(XBOOT)
         proof = previous.evidence(self.esp, old, args if external else None)
         self.selected = replace(self.selected, prior=proof)
         self.discover.return_value = self.selected
@@ -330,7 +370,7 @@ class WriteTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(args.read_bytes(), original)
         self.assertEqual((self.esp / "anathema/xkernel").read_bytes(), b"prior kernel")
-        self.assertEqual((self.esp / staged.LOADER).read_bytes(), b"MZ...anathema-xboot")
+        self.assertEqual((self.esp / staged.LOADER).read_bytes(), XBOOT)
         self.assertEqual(self.assert_unfinished().prior, self.selected.prior.installation.volume)
 
     def test_reinstall_keeps_previous_efi_if_temporary_copy_changes(self):
