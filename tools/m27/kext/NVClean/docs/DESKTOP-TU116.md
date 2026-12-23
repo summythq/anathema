@@ -42,7 +42,10 @@ keeps it that way and turns no check off: no boot argument, no SIP setting, and 
     sudo sh /Volumes/SMOKE/card/i          install: the Metal layer (in place of an older one), then this (needs 6 GB free, keeps 0.9 GB)
     sudo sh /Volumes/SMOKE/card/i undo     take it back; also: sudo sh /private/var/db/anathema-desktop/i undo
     sudo sh /Volumes/SMOKE/card/i check    is it installed, and right?
-    sudo sh /Volumes/SMOKE/card/desktop/t  the test, two minutes; it also tells the guard that the desktop is there
+    sudo sh /Volumes/SMOKE/card/desktop/t  the test, three minutes; it also tells the guard that the desktop is there
+    sudo sh /Volumes/SMOKE/card/b          the vertical blank and the interrupt, one minute, on any boot line; changes nothing
+    sudo sh /Volumes/SMOKE/card/m          a newer WindowManager, so that dragged windows stay visible ([WINDOW-DRAG.md](WINDOW-DRAG.md)): show, set, undo
+    sudo sh /Volumes/SMOKE/card/w          WindowServer's QuartzCore switches ([WINDOW-DRAG.md](WINDOW-DRAG.md)): show, set, undo
 
 In order: the checks above, free space, a full copy of the old file compared by SHA-256, the new file under another name, the kernel's own test of it (`cachefix try`: signature taken, every page read as code), the
 guard, then the preference file, and last the new file over the old one in one rename. A cut before that leaves the old one in use, a cut after it the new one, never half of one.
@@ -94,7 +97,7 @@ refused one, one that is never reported; twins and a stale one; sizes and format
 
 A frame has 6.9 ms. Expect uneven ones in this first version:
 
-- The accelerator's vertical blank is a timer at the mode's rate, not the card's own (`NVCleanFB::opSetEvents`): the two drift against each other.
+- The vertical blank is the card's own since `cc6a23a24767`, with a timer in reserve ([VBLANK.md](VBLANK.md)). `nvc_vbl=0` brings back the accelerator's timer, which drifts against the screen: the boot to compare with.
 - After a flip `scanpipe.cpp` waits in steps of a millisecond, for up to 100 ms (`nvc_pipeflip=1`).
 - Without `nvc_pipecopy=1` the processor copies each frame, 8.3 MB, over PCIe. With `xpat-wc` that should take a few milliseconds (15 in QEMU), without it about 200: five frames a second. So the first boot needs that file.
 - One copy by the card that takes longer than 200 ms turns `nvc_pipecopy` off until the next start: it shares the card with WindowServer's own drawing. The processor copies from then on, and the log says so.
@@ -153,6 +156,10 @@ the copying a folder of ours is left; `card/i check` says so and `undo` removes 
 **The installer, again and again:** the Metal part 25 times and all of it 3 times in one start, no failure. In one of the runs before, one file could not be copied from the stick; the installer said so and took everything back. The cause
 was not found and it never came again. It now tries each file three times.
 
+### Build `cc6a23a24767`: vertical blank, new interrupt guard, newer Metal layer and NVK
+
+The results of the last run with the final files follow here.
+
 ### The window at 15.6 frames a second
 
 On the card the triangle's window ran at 15.6 frames a second and waited 63.7 ms for each. Measured in the VM, frames a second:
@@ -166,7 +173,6 @@ On the card the triangle's window ran at 15.6 frames a second and waited 63.7 ms
 | 160x100, not waiting for the display | 20.3 | 20.5 | 35.6 |
 
 So it is **not** the number of pixels, nor how fast they are copied, nor who draws the desktop. The window waits for the pace at which WindowServer takes its frames, and with display sync it seems to get every second turn.
-**A desktop drawn by the card is therefore not sure to cure it.** One known cause for a slow pace is ours: NVCleanFB has no vertical blank interrupt, so on the normal line macOS gets no beat from the display, and on the card line only the
-accelerator's timer. Not proven: the VM shares its processor with everything else, and WindowServer used all of one core there. The test command now measures a small window and one without sync on the card; if those two are also slow
-there, the vertical blank is the next thing to build.
+**A desktop drawn by the card is therefore not sure to cure it.** One suspect was ours: until `cc6a23a24767` NVCleanFB had no vertical blank interrupt. On the card line the accelerator now follows the card's. On the normal line macOS did not listen to it in QEMU, so nothing should change there. Not proven: the VM shares its processor with everything else, and WindowServer used all of one core there. The test command now measures a small window and one without sync on the card; `card/b` measures
+the same on any boot line. To compare: the card line with and without `nvc_vbl=0`.
 

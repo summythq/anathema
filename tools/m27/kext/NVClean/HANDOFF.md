@@ -10,14 +10,14 @@ m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 | Branch | What | State |
 |---|---|---|
 | merged into `main` as `a02c4feb` (PR #464) | Metal for single programs, with the results | passed on the GTX 1650 |
-| `agent/nvclean-turing-desktop`, with `main` merged in, draft PR #474 | hardware cursor; desktop drawn by the card | **the cursor passed on the GTX 1650** (23 December); the desktop is host and QEMU only, and is being rebuilt before its first boot |
+| `agent/nvclean-turing-desktop`, with `main` merged in, draft PR #474 | hardware cursor; desktop drawn by the card | **the cursor passed on the GTX 1650** (23 December); the vertical blank, the new interrupt guard and the desktop are host and QEMU only, build `cc6a23a24767`, staged for the next boots |
 | `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
 
 Next steps, in this order:
 
-1. Read what the two boots say: the line `NVCleanCursor` of the framebuffer; the file `desktop-….txt` of the test command, and `guard-why.txt` if the guard took it back. The test plans are with the staged files on the test PC,
-   the same facts are in [docs/CURSOR.md](docs/CURSOR.md) and [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md).
-2. A vertical blank interrupt for NVCleanFB. It has none, and that is the first suspect for the window that ran at 15.6 frames a second.
+1. Read what the next boots say, in the order of the test plan (`TEST-PLAN-cc6a23a24767.md`, with the staged files on the test PC): `blank-….txt` ([docs/VBLANK.md](docs/VBLANK.md): does the card's
+   signal come, and steadily? On the normal line macOS does not listen to it, so no faster window is expected there), then `desktop-….txt` of the desktop's test command, and `guard-why.txt` if the guard took it back ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)).
+2. If the card's blank does not come on TU116 (`from the timer (the card is silent)`): `nvc_kapi_vblank` in `src/rm/kapi_mem.c` and the log line "vertical blank callback of head". The timer does the work until then.
 3. `nvc_pipecopy=1`, then `nvc_pipeflip=1`, one boot each.
 4. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
    AnathemaAMFI. The new loader refuses such a collection. The loader on the test PC's stick is older, too, so they fit together. Whoever renews the one has to link and renew the other in the same step.
@@ -97,6 +97,13 @@ in pieces, RM gets no mapping for it, and the start ends with the boot screen's 
 The pointer has its own plane on the card: [docs/CURSOR.md](docs/CURSOR.md), `src/kext/cursor.cpp`, `cursor_start` in `src/nvos/kms.c`, `nvc_kapi_cursor` in `src/rm/kapi_mem.c`; host check `tools/cursorcheck`.
 On by default on Turing, `nvc_cursor=0` turns it off. **Passed on the GTX 1650, one boot, 23 December: smooth, 5704 moves, none late, longest call 18 us.** It touches the stop order in one place: `cursor_stop()` at the start of
 `nvc_display_stop`. The user client is untouched.
+
+## The vertical blank, the interrupt guard, the vanishing window (23 December 2026, same branch)
+
+- [docs/VBLANK.md](docs/VBLANK.md): `src/kext/vblank.cpp`, `vblpace.h`, `irqguard.h`; `nvc_vblank_start/stop` in `src/nvos/kms.c`, `nvc_kapi_vblank` in `src/rm/kapi_mem.c`; host check `tools/blankcheck.cpp`. `nvc_vbl=0` turns it off, `nvc_vbl=2` leaves only the timer.
+  **For destinal: the stop order is touched in one more place**, `nvc_vblank_stop()` at the start of `nvc_display_stop`, before `cursor_stop()`; and `NVCleanGPU::interrupt`, `setUpInterrupt`, `end` and `free` in `src/kext/gpu.cpp` have the new guard. The user client is untouched.
+- [docs/WINDOW-DRAG.md](docs/WINDOW-DRAG.md): a window vanishes while it is dragged. The cause is a WindowManager translated by an old `m27aot` (fixed in `main` by `9d77d5b3`), not NVClean. A new translation cures it in QEMU, on the normal line and on the card line; `card/m` installs it.
+  The translated file is made from macOS: only on the test PC, never here. `card/w` is another matter: four QuartzCore switches that only cost speed.
 
 ## The desktop drawn by the card on TU116 (23 December 2026, same branch)
 
