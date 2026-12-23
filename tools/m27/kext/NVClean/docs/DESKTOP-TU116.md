@@ -136,6 +136,13 @@ page, a cut file and an unknown signature are refused with nothing written.
 
 After each of the last four the next start, still on the card line, reached the normal desktop.
 
+With the last change of the guard (the accelerator on a display that NVClean did not light) install, card line, `nvc=0` and that dark display were run again: the first three stay, the last is taken back after 200 s.
+
+**20 minutes without touching it, card line:** the same WindowServer, the guard content. After 10 minutes macOS puts the display to sleep; the picture stands still, since the head is not turned off. After waking (`caffeinate -u`) new
+frames come and the pointer is back on its plane. **A mouse move did not wake it, on the normal line either, and one tap on Shift did not on the card line.** Why is open; for tests, `pmset -a displaysleep 0`.
+
+The pointer is on the plane on the card line as well.
+
 A dead display (the card line on a VM without any NVIDIA card) and programs that never answer the guard (`ioreg`, `dmesg` replaced by ones that hang) were taken back, too: 210 s and 494 s after the start.
 
 **Power cut during the install**, after 3, 10, 20, 35, 50, 75 and 85 seconds: every time the next starts reached the normal desktop, with either the old files (up to 75 s) or the complete new ones (85 s), never a mixture. After a cut in
