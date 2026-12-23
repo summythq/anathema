@@ -50,11 +50,28 @@ Reported = somebody saw it on a real PC. Assumed = no report found, or a detail 
 | next-listed-only | ignores BootNext for inactive entries and those outside BootOrder | reported: [ASUS X570](https://github.com/CachyOS/CachyOS-Settings/issues/315), [B550-E](https://github.com/CachyOS/CachyOS-Settings/issues/330) |
 | keep-next | never clears BootNext | assumed, no report found |
 | f12-default | the third choice in a row in the boot menu makes that system the default | reported by a user of a Gigabyte board; "a few times" = 3 is assumed |
-| dell-a14, dell-a14-double | "UEFI OS" for the internal drive's fallback file, first in the order, without the bytes 00 00 42 4F | measured by destinal on a Dell XPS 8700, BIOS A14. Whether it does so beside a named entry for the same file isn't known, so there are both |
+| dell-a14 | sorts BootOrder by kind of device at every start; "UEFI OS" for the drive's fallback file right behind the named entries of that drive, without the bytes 00 00 42 4F; dead entries removed. Which internal drive is first: both, by port | measured by destinal on a Dell XPS 8700, BIOS A14 |
 | asus-415 | "UEFI OS" made anew and last at every start, but not beside our entry for the fallback file; dead numbers and entries of missing drives cleaned up; an order written by Linux kept; paths in capitals | measured by destinal on an ASUS GV301QE, AMI BIOS 415 |
 | cmos | forgets everything before the third start, then makes its own entries by port | assumed |
 | stale-* | not a quirk: a PC whose BootOrder names an entry that is gone | assumed. The reported Gigabyte once had two Linux systems that were deleted |
 | self-first | the other system puts itself first when it starts | [bcdboot](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdboot-command-line-options-techref-di) does at upgrades; at a normal start [one PC](https://7ji.github.io/booting/2023/04/18/stay-low-make-windows-bootloader-behave.html) |
+
+## The start menu
+
+`start-other` and `start-macos` run the real menu (tools/m27/gui/chooser) as it is, with both of its defaults. Put the
+built file at `work/anathema-start-menu.efi` and name the designs: `./run.py -d start-other,start-macos`,
+`./opencore.py start-other start-macos`. Needs an `efi.rs` with `arrange()`. These runs always restart for real.
+
+`-q guard` is for its guard against loops: 48 profiles, all on firmware that starts ours first at every start.
+
+| Part | Values |
+|---|---|
+| BootNext | works; ignored and deleted; ignored and left |
+| boot counter | real (OVMF's own, one more at every reset); always the same; an error; from 0 after every power-off |
+| clock | good (each start a day later, a restart 20 seconds); none; stuck; the same date after every power-off |
+
+Where BootNext works, every start has to reach the other system. Where it is ignored, the menu has to wait for a key
+(WAITS) after a few tries and never restart for ever (LOOP).
 
 ## What it can't show
 

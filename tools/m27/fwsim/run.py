@@ -65,6 +65,14 @@ PROFILES = {
     "cmos+ignore-next": ("cmos+ignore-next", ""),
 }
 
+# The start menu's guard against loops, on firmware that starts ours first every time: what happens to BootNext, what
+# the boot counter (GetNextMonotonicCount) says, and what the clock says. `-q guard` runs all of them.
+GUARD = {}
+for next_, a in {"works": "", "deleted": "+ignore-next", "left": "+ignore-next+keep-next"}.items():
+    for counter, b in {"real": "", "same": "+count-same", "error": "+count-error", "zero": "+count-zero"}.items():
+        for clock, c in {"good": "", "none": "+no-clock", "stuck": "+same-clock", "power": "+power-clock"}.items():
+            GUARD[f"guard-{next_}-{counter}-{clock}"] = ("by-drive" + a + b + c, "")
+
 # ---- designs: name -> path of our loader on the drive (what is written to the firmware is in install/src/main.rs)
 FALLBACK, OWN = "EFI/BOOT/BOOTX64.EFI", "EFI/Anathema/BOOTX64.EFI"
 DESIGNS = {
@@ -462,7 +470,8 @@ def main():
     a.add_argument("--no-build", action="store_true")
     o = a.parse_args()
     lock = setup(not o.no_build)
-    designs, profiles = o.designs.split(","), o.profiles.split(",")
+    designs, profiles = o.designs.split(","), list(GUARD) if o.profiles == "guard" else o.profiles.split(",")
+    PROFILES.update(GUARD)
     pcs = [p.split("/") for p in o.pcs.split(",")]
     for (system, layout), d in itertools.product(pcs, [None] + designs):
         drives(system, layout, d and designed(d, system))

@@ -21,7 +21,8 @@ use uefi::runtime::{self, ResetType};
 const LOOP: usize = 5;
 
 /// The PC's clock as programs see it, set through the runtime services table. The starts of a run are seconds apart,
-/// those of a real PC hours: each start of the plan is a day later here, and a restart within it 20 seconds. Waiting
+/// those of a real PC hours: each start of the plan is a day later here, and a restart within it 20 seconds. With
+/// power-clock every start of the plan comes after a power-off that put the clock back to the same date. Waiting
 /// for a tenth of a second or longer, which only a menu's countdown does, takes a fiftieth of the time.
 mod clock {
     use super::*;
@@ -30,6 +31,27 @@ mod clock {
     use uefi_raw::table::boot::BootServices;
     use uefi_raw::table::runtime::{RuntimeServices, TimeCapabilities};
     use uefi_raw::time::Time;
+
+    /// what the boot counter says, when it isn't OVMF's own: that one is right, it goes up at every reset
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    static BROKEN: AtomicU32 = AtomicU32::new(0);
+    static LOW: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "efiapi" fn count(value: *mut u64) -> Status {
+        if BROKEN.load(Relaxed) == 1 {
+            return Status::DEVICE_ERROR;
+        }
+        value.write((COUNT.load(Relaxed) as u64) << 32 | LOW.fetch_add(1, Relaxed) as u64);
+        Status::SUCCESS
+    }
+
+    unsafe extern "efiapi" fn count_high(value: *mut u32) -> Status {
+        if BROKEN.load(Relaxed) == 1 {
+            return Status::DEVICE_ERROR;
+        }
+        value.write(COUNT.load(Relaxed));
+        Status::SUCCESS
+    }
 
     static STALL: AtomicUsize = AtomicUsize::new(0);
     /// day and second of this start; day 0: no clock
@@ -56,10 +78,20 @@ mod clock {
 
     pub fn install(quirks: &[String], step: usize, extra: usize, hurry: bool) {
         let has = |q: &str| quirks.iter().any(|x| x == q);
-        DAY.store(if has("no-clock") { 0 } else if has("same-clock") { 1 } else { step as u32 + 1 }, Relaxed);
+        DAY.store(if has("no-clock") { 0 } else if has("same-clock") || has("power-clock") { 1 } else { step as u32 + 1 }, Relaxed);
         SECOND.store(if has("same-clock") { 0 } else { extra as u32 * 20 }, Relaxed);
         unsafe {
             let st = system_table_raw().unwrap().as_ref();
+            if has("count-same") || has("count-error") || has("count-zero") {
+                // count-zero: from 0 again after every power-off, so only restarts within a start are counted
+                COUNT.store(if has("count-zero") { extra as u32 } else { 7 }, Relaxed);
+                BROKEN.store(has("count-error") as u32, Relaxed);
+                (*st.boot_services.cast::<BootServices>()).get_next_monotonic_count = count;
+                (*st.runtime_services.cast::<RuntimeServices>()).get_next_high_monotonic_count = count_high;
+            }
+            let mut now = 0u64;
+            let status = ((*st.boot_services.cast::<BootServices>()).get_next_monotonic_count)(&mut now);
+            say!("COUNT {} {status}", now >> 32);
             (*st.runtime_services.cast::<RuntimeServices>()).get_time = get_time;
             let bs = st.boot_services.cast::<BootServices>();
             if STALL.load(Relaxed) == 0 {
