@@ -68,7 +68,7 @@ public sealed class RoomFlow
         var args = new[] { "room", "list", "--json" };
         var (result, rooms) = await ListAsync(e => _runner.RunAsync(args, e, CancellationToken.None)).ConfigureAwait(false);
         // without rights Windows says little or nothing: ask for them and look again
-        var needsAdmin = result.LastError?.Code == "room-look" || (rooms.Count > 0 && !rooms.Any(r => r.Ok) && rooms[0].Reason == "needs-admin");
+        var needsAdmin = result.LastError?.Code == "room-look" || (result.Success && (rooms.Count == 0 || rooms[0].Reason == "needs-admin"));
         if (needsAdmin)
         {
             (result, rooms) = await ListAsync(e => _runner.WriteAsync(args, e)).ConfigureAwait(false);
@@ -84,7 +84,8 @@ public sealed class RoomFlow
         }
         else
         {
-            Room = rooms.FirstOrDefault(r => r.Ok) ?? rooms.FirstOrDefault();
+            // the helper puts the volume Windows runs from first; another one is never taken in its place
+            Room = rooms.FirstOrDefault();
             if (Room is null)
             {
                 Problem = new Problem { Message = "There is no Windows drive here that can be made smaller.", Hint = "Nothing was changed." };

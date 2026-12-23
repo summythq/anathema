@@ -80,7 +80,7 @@ public sealed partial class MainWindow
 
     private void ShowChoice(RoomFlow room, RoomInfo info, long keeps, long gb)
     {
-        RoomDrive.Text = (info.Letter.Length > 0 ? "Windows drive " + info.Letter + ":" : "Windows drive") + "  /  " + info.Model + "  /  " + Format.Bytes(info.DiskSize);
+        RoomDrive.Text = (info.Letter.Length > 0 ? "Windows drive " + info.Letter + ":" : "This PC's drive") + "  /  " + info.Model + "  /  " + Format.Bytes(info.DiskSize);
         RoomWhy.Visibility = Vis(!info.Ok);
         RoomWhyText.Text = info.Why;
         RoomWhyHint.Text = info.Hint;

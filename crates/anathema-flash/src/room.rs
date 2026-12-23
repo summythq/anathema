@@ -228,9 +228,14 @@ pub fn judge(f: &Facts, d: &Drive, p: &Part, l: &Limits) -> Result<u64, Refusal>
     match can_give(p, l) {
         Some(give) if range(give, l).is_some() => Ok(give),
         Some(give) => Err(too_little(give, l)),
-        None if !f.elevated => Err(refusal("needs-admin", "Windows needs your permission to look at this drive.", "Allow it when Windows asks.")),
+        None if !f.elevated => Err(needs_admin()),
         None => Err(refusal("unknown", "Windows didn't say how much this drive can give.", "Restart the PC and look again. Nothing was changed.")),
     }
+}
+
+/// Without administrator rights Windows does not say everything: the app asks for them and looks again.
+fn needs_admin() -> Refusal {
+    refusal("needs-admin", "Windows needs your permission to look at this drive.", "Allow it when Windows asks.")
 }
 
 /// The partitions worth showing: volumes with a letter or a data type on the drives Windows is on, the one Windows runs
@@ -276,7 +281,14 @@ pub fn describe(f: &Facts, l: &Limits) -> Vec<serde_json::Value> {
         .map(|(d, p)| {
             let judged = match p {
                 Some(p) => judge(f, d, p, l),
-                None => Err(drive_refusal(f, d).unwrap_or_else(|| refusal("not-ntfs", "There is no Windows drive here that can be made smaller.", "Nothing was changed."))),
+                None => Err(drive_refusal(f, d).unwrap_or_else(|| {
+                    if f.elevated {
+                        refusal("not-ntfs", "There is no Windows drive here that can be made smaller.", "Nothing was changed.")
+                    } else {
+                        // without rights Windows may not say what is on the drive at all
+                        needs_admin()
+                    }
+                })),
             };
             let free = p.and_then(|p| p.volume.as_ref()).map(|v| v.free).unwrap_or(0);
             let size = p.map(|p| p.size).unwrap_or(0);
