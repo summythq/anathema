@@ -140,6 +140,11 @@ P=$MP/Library/Preferences/com.apple.CoreDisplay
 /usr/bin/defaults write $P useIOP -bool NO; /usr/bin/defaults write $P useIOP_onIG -bool NO
 /bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
 
+say "== no screen saver unless somebody turns it on (without a GPU its video keeps the screen from coming back)"
+P=$MP/Library/Preferences/com.apple.screensaver
+/usr/bin/defaults write $P idleTime -int 0; /usr/bin/defaults write $P loginWindowIdleTime -int 0
+/bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
+
 say "== fix56: no .AppleSetupDone, no /System/Installation (WindowServer lets windows order in before login)"
 /bin/rmdir $MP/System/Installation 2>/dev/null && say "removed System/Installation"
 [ -e $MP/var/db/.AppleSetupDone ] && /bin/rm -f $MP/var/db/.AppleSetupDone && say "removed .AppleSetupDone"
