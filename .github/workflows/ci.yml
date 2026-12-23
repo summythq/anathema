@@ -310,15 +310,25 @@ jobs:
         run: cargo test --locked -p anathema-flash --test windows_device
         env:
           ANATHEMA_DEVICE_TESTS: required
-      # Windows makes its own partitions on virtual disks smaller: files hashed, both tables compared, the disk pulled
-      - name: Make room for macOS on virtual disks
-        if: runner.os == 'Windows'
-        run: cargo test --locked -p anathema-flash --test windows_room -- --nocapture --test-threads=1
-        env:
-          ANATHEMA_DEVICE_TESTS: required
       - name: The writer on loop devices
         if: runner.os == 'Linux'
         run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo -E' ANATHEMA_DEVICE_TESTS=required cargo test --locked -p anathema-flash --test linux_device
+
+  # Windows makes its own partitions on virtual disks smaller: files hashed, both tables compared, the disk pulled.
+  # A job of its own: it takes a quarter of an hour
+  flash-room:
+    name: Make room for macOS on virtual disks (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --locked -p anathema-flash --test windows_room -- --nocapture --test-threads=1
+        env:
+          ANATHEMA_DEVICE_TESTS: required
 
   installer-windows:
     name: Windows app (WinUI 3)
