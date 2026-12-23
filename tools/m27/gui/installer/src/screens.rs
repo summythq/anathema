@@ -920,35 +920,8 @@ impl App {
 
     // ---- account (6.4) ---------------------------------------------------------------------------------------
     fn account_errors(&self) -> [Option<&'static str>; 4] {
-        // anathema-core refuses the same names, but only once the drive has been prepared
-        let full = self.full_name.trim();
-        let name = if full.is_empty() {
-            Some("Enter your name.")
-        } else if full.chars().count() > 80 {
-            Some("Use up to 80 characters.")
-        } else if full.chars().any(char::is_control) {
-            Some("That has a character the login window can’t take.")
-        } else {
-            None
-        };
-        let u = &self.user;
-        let user_ok = u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.len() <= 31 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        let user = if !user_ok {
-            Some("Start with a letter. Only a–z, 0–9 and _, up to 31.")
-        } else if ["root", "daemon", "nobody", "shared", "admin", "guest", "wheel", "staff"].contains(&u.to_ascii_lowercase().as_str()) {
-            Some("macOS keeps that name for itself. Choose another.")
-        } else {
-            None
-        };
-        let pw = if self.password.chars().count() < 4 {
-            Some("Use at least 4 characters.")
-        } else if self.password.chars().any(|c| c.is_control()) {
-            Some("That has a character the login window can’t take.")
-        } else {
-            None
-        };
         let again = (self.password != self.password2).then_some("The two passwords don’t match.");
-        [name, user, pw, again]
+        [name_problem(&self.full_name), user_problem(&self.user), password_problem(&self.password), again]
     }
 
     pub(crate) fn submit_account(&mut self) {
@@ -1020,7 +993,7 @@ impl App {
         w::tick(ui, &mut self.show_password, "Show the passwords");
         // by the fields, where it is read while typing
         if !crate::keymap::same_on_macos(&self.layout_id, &self.password) {
-            w::para(ui, Type::Small, RED, "macOS may have some characters of this password on other keys, so you might not be able to log in with it. To be sure, use other characters.");
+            w::para(ui, Type::Small, RED, PASSWORD_KEYS_WARNING);
         }
         w::rule(ui);
         let name = crate::keymap::find(&self.layout_id).map(|l| l.name).unwrap_or("English (US)");
@@ -1318,30 +1291,6 @@ pub fn offline_retry(f: Option<&Failure>) -> Option<&'static str> {
     matches!(f.map_or("", |f| f.code.as_str()), "" | "failed" | "core").then_some("Connect this PC to the internet with an Ethernet cable or a phone’s USB tethering, then try again. It picks up where it stopped.")
 }
 
-fn suggest_user(full: &str) -> String {
-    let first = full.split_whitespace().next().unwrap_or("");
-    let mut u: String = first.chars().filter_map(|c| {
-        let c = c.to_ascii_lowercase();
-        match c {
-            'a'..='z' | '0'..='9' => Some(c),
-            'ä' | 'á' | 'à' | 'â' | 'å' | 'ã' => Some('a'),
-            'ö' | 'ó' | 'ò' | 'ô' | 'ø' | 'õ' => Some('o'),
-            'ü' | 'ú' | 'ù' | 'û' => Some('u'),
-            'é' | 'è' | 'ê' | 'ë' => Some('e'),
-            'í' | 'ì' | 'î' | 'ï' => Some('i'),
-            'ñ' => Some('n'),
-            'ç' => Some('c'),
-            'ß' => Some('s'),
-            _ => None,
-        }
-    }).collect();
-    while u.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        u.remove(0);
-    }
-    u.truncate(31);
-    u
-}
-
 /// The line that tells this drive from the others. As much of the serial number as the text installer and the loader
 /// show, so that people can compare them.
 pub fn which_drive(d: &Disk) -> String {
@@ -1392,21 +1341,6 @@ pub fn contents(d: &Disk) -> String {
 }
 
 /// DESIGN.md 7.3, for internal drives.
-fn refusal_text(r: &Refusal) -> String {
-    match r {
-        Refusal::BootMedium => "This is the installer’s own USB drive.".into(),
-        Refusal::External => "This is a removable drive. macOS goes on an internal drive, or on an empty USB drive.".into(),
-        Refusal::UsbNotEmpty => "This USB drive isn’t empty. The easiest way is to use a new, empty one. To use this one, first save what you need from it, then overwrite the whole drive with zeros on another computer. Deleting the files or formatting it isn’t enough.".into(),
-        Refusal::TooSmall { need } => format!("Use a drive of {} or larger.", human_size(*need)),
-        Refusal::ReadOnly => "This drive can’t be written to right now. It may be read-only.".into(),
-        Refusal::Sector(_) => "This drive uses a sector size the installer can’t write.".into(),
-        Refusal::InUse => "This drive is in use.".into(),
-        Refusal::NoSerial => "This drive can’t be identified reliably.".into(),
-        Refusal::Group => "This drive works together with another drive as one (RAID or similar). Erasing it could destroy what’s on the other one too. Use another drive.".into(),
-        Refusal::SameSerial => "Another drive here has the same serial number. Unplug one of the two, then choose Look again.".into(),
-    }
-}
-
 pub fn part_label(p: &Part) -> String {
     let what = if !p.label.is_empty() && !p.fs.is_empty() {
         format!("{} ({})", p.label, p.fs)

@@ -1126,7 +1126,7 @@ impl App {
                         self.confirm(*disk, now);
                     }
                     other => {
-                        w::modal(ctx, "which", "Which system should start when you turn on this PC?", 640.0, |ui| {
+                        w::modal(ctx, "which", WHICH_SYSTEM, 640.0, |ui| {
                             match &other {
                                 OtherSystem::Named { name, .. } => {
                                     start_choice(ui, name, &mut self.start_choice);
@@ -1134,7 +1134,7 @@ impl App {
                                         w::para(ui, Type::Small, INK2, anyway_line(name));
                                     }
                                     if name.starts_with("OpenCore") {
-                                        w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
+                                        w::para(ui, Type::Small, INK2, OPENCORE_NOTE);
                                     }
                                 }
                                 OtherSystem::Unclear { on, old } => {
@@ -1211,7 +1211,7 @@ impl App {
                                 w::para(ui, Type::Small, INK2, format!("The boot list now: {}", plan.list.join("   ")));
                             }
                             if let Some(name) = &plan.other {
-                                w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
+                                w::para(ui, Type::Body, INK, WHICH_SYSTEM);
                                 start_choice(ui, name, &mut self.start_choice);
                                 if self.start_choice == Start::MacOs {
                                     w::para(ui, Type::Small, INK2, anyway_line(name));
@@ -1354,11 +1354,11 @@ impl App {
 /// The two choices, as they are on the page before installing and on the one that changes it later.
 fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     let mut first = *start == Start::Other;
-    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds.")).clicked() {
+    if w::tick(ui, &mut first, &start_label(other, Start::Other)).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
-    if w::tick(ui, &mut mac, &format!("macOS. Pick {other} in the boot menu when you want it.")).clicked() {
+    if w::tick(ui, &mut mac, &start_label(other, Start::MacOs)).clicked() {
         *start = Start::MacOs;
     }
 }
@@ -1366,23 +1366,12 @@ fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
 /// The choice where the menu has nothing of the other drive to start.
 fn ask_choice(ui: &mut Ui, start: &mut Start) {
     let mut ask = *start == Start::Other;
-    if w::tick(ui, &mut ask, "Ask me at every start").clicked() {
+    if w::tick(ui, &mut ask, ASK_EVERY_START).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
     if w::tick(ui, &mut mac, "macOS").clicked() {
         *start = Start::MacOs;
-    }
-}
-
-/// What the last confirmation says about which system will start.
-fn after_line(other: &OtherSystem, start: Start) -> String {
-    match (other, start) {
-        (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
-        (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
-        (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
-        (OtherSystem::Unclear { .. }, Start::MacOs) => "Afterwards this PC starts macOS.".to_string(),
-        _ => "No other system was found on this PC.".to_string(),
     }
 }
 

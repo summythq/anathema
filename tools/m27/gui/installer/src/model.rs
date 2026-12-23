@@ -443,6 +443,110 @@ pub fn start_text(o: &Outcome, vendor: &str) -> String {
     }
 }
 
+// ---- rules and words the graphical and the text installer share -------------------------------------------------
+
+/// Why the full name can't be used. anathema-core refuses the same ones, but only once the drive has been prepared.
+pub fn name_problem(full_name: &str) -> Option<&'static str> {
+    let full = full_name.trim();
+    if full.is_empty() {
+        Some("Enter your name.")
+    } else if full.chars().count() > 80 {
+        Some("Use up to 80 characters.")
+    } else if full.chars().any(char::is_control) {
+        Some("That has a character the login window can’t take.")
+    } else {
+        None
+    }
+}
+
+pub fn user_problem(u: &str) -> Option<&'static str> {
+    let ok = u.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && u.len() <= 31 && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        Some("Start with a letter. Only a–z, 0–9 and _, up to 31.")
+    } else if ["root", "daemon", "nobody", "shared", "admin", "guest", "wheel", "staff"].contains(&u.to_ascii_lowercase().as_str()) {
+        Some("macOS keeps that name for itself. Choose another.")
+    } else {
+        None
+    }
+}
+
+pub fn password_problem(password: &str) -> Option<&'static str> {
+    if password.chars().count() < 4 {
+        Some("Use at least 4 characters.")
+    } else if password.chars().any(|c| c.is_control()) {
+        Some("That has a character the login window can’t take.")
+    } else {
+        None
+    }
+}
+
+/// Said where the password has a character that macOS may type with other keys.
+pub const PASSWORD_KEYS_WARNING: &str = "macOS may have some characters of this password on other keys, so you might not be able to log in with it. To be sure, use other characters.";
+
+/// The account name offered for a full name.
+pub fn suggest_user(full: &str) -> String {
+    let first = full.split_whitespace().next().unwrap_or("");
+    let mut u: String = first.chars().filter_map(|c| {
+        let c = c.to_ascii_lowercase();
+        match c {
+            'a'..='z' | '0'..='9' => Some(c),
+            'ä' | 'á' | 'à' | 'â' | 'å' | 'ã' => Some('a'),
+            'ö' | 'ó' | 'ò' | 'ô' | 'ø' | 'õ' => Some('o'),
+            'ü' | 'ú' | 'ù' | 'û' => Some('u'),
+            'é' | 'è' | 'ê' | 'ë' => Some('e'),
+            'í' | 'ì' | 'î' | 'ï' => Some('i'),
+            'ñ' => Some('n'),
+            'ç' => Some('c'),
+            'ß' => Some('s'),
+            _ => None,
+        }
+    }).collect();
+    while u.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        u.remove(0);
+    }
+    u.truncate(31);
+    u
+}
+
+/// Why a drive is not offered, as a person reads it.
+pub fn refusal_text(r: &Refusal) -> String {
+    match r {
+        Refusal::BootMedium => "This is the installer’s own USB drive.".into(),
+        Refusal::External => "This is a removable drive. macOS goes on an internal drive, or on an empty USB drive.".into(),
+        Refusal::UsbNotEmpty => "This USB drive isn’t empty. The easiest way is to use a new, empty one. To use this one, first save what you need from it, then overwrite the whole drive with zeros on another computer. Deleting the files or formatting it isn’t enough.".into(),
+        Refusal::TooSmall { need } => format!("Use a drive of {} or larger.", human_size(*need)),
+        Refusal::ReadOnly => "This drive can’t be written to right now. It may be read-only.".into(),
+        Refusal::Sector(_) => "This drive uses a sector size the installer can’t write.".into(),
+        Refusal::InUse => "This drive is in use.".into(),
+        Refusal::NoSerial => "This drive can’t be identified reliably.".into(),
+        Refusal::Group => "This drive works together with another drive as one (RAID or similar). Erasing it could destroy what’s on the other one too. Use another drive.".into(),
+        Refusal::SameSerial => "Another drive here has the same serial number. Unplug one of the two, then choose Look again.".into(),
+    }
+}
+
+pub const WHICH_SYSTEM: &str = "Which system should start when you turn on this PC?";
+pub const ASK_EVERY_START: &str = "Ask me at every start";
+pub const OPENCORE_NOTE: &str = "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.";
+
+/// The two choices beside a named system.
+pub fn start_label(other: &str, start: Start) -> String {
+    match start {
+        Start::Other => format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds."),
+        Start::MacOs => format!("macOS. Pick {other} in the boot menu when you want it."),
+    }
+}
+
+/// What the last confirmation says about which system will start.
+pub fn after_line(other: &OtherSystem, start: Start) -> String {
+    match (other, start) {
+        (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
+        (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
+        (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
+        (OtherSystem::Unclear { .. }, Start::MacOs) => "Afterwards this PC starts macOS.".to_string(),
+        _ => "No other system was found on this PC.".to_string(),
+    }
+}
+
 /// "Change which system starts first", or the way back: what was found and can be done.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BootMovePlan {
