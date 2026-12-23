@@ -20,5 +20,6 @@ pub mod render;
 pub mod runner;
 pub mod screens;
 pub mod shots;
+pub mod textcli;
 pub mod theme;
 pub mod widgets;

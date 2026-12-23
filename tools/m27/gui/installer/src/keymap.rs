@@ -6,13 +6,26 @@ use std::sync::OnceLock;
 
 const DATA: &str = include_str!("../assets/keymaps/keymaps.txt");
 const ON_MACOS: &str = include_str!("../assets/keymaps/on-macos.txt");
-const DEAD: u32 = 0x110000;
+/// added to an accent in a table: a dead key
+pub const DEAD: u32 = 0x110000;
 
 pub struct Layout {
     pub id: &'static str,
     pub name: &'static str,
     /// evdev key code -> the character at the levels plain, Shift, AltGr, Shift+AltGr (0: nothing)
     keys: HashMap<u16, [u32; 4]>,
+}
+
+impl Layout {
+    /// Every key that types something: the evdev code and its four levels.
+    pub fn keys(&self) -> impl Iterator<Item = (u16, [u32; 4])> + '_ {
+        self.keys.iter().map(|(k, v)| (*k, *v))
+    }
+}
+
+/// (accent, base letter, the accented letter), for every dead key.
+pub fn compositions() -> impl Iterator<Item = (u32, u32, u32)> {
+    tables().compose.iter().map(|((a, b), c)| (*a, *b, *c))
 }
 
 struct Tables {
