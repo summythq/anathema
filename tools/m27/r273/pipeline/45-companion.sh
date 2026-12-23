@@ -13,14 +13,14 @@
 #             Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
 #   81-install-host.sh unpacks it after the overlay and signed tars. Without COMPANION_APP the step only warns, so a
 #   build without a Mac-built app still works (no companion in that image).
-# Version facts: SYSTEM_VERSION (default 0.1.0) names the whole system and is what system-vX.Y.Z releases compare to;
+# Version facts: SYSTEM_VERSION (default 0.2.0, as anathema-rootapply's) names the whole system and is what system-vX.Y.Z releases compare to;
 # the loader version is anathema-xboot's crate version; the kernel is the source tree's SystemVersion.plist.
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
 : "${COMPANION_APP:=$WORK/companion/Anathema.app}"
 : "${SRC_ROOT:=$WORK/root27}"
 : "${AOT_RT_OBJS:=$WORK/prebuilt/rt}"
-: "${SYSTEM_VERSION:=0.1.0}"
+: "${SYSTEM_VERSION:=0.2.0}"
 OUT=$DEBDIR/$NAME.companion.tar
 if [ ! -x "$COMPANION_APP/Contents/MacOS/Anathema" ]; then
 	log "WARNING: no companion app at $COMPANION_APP (build it with apps/companion/make-app.sh); this image ships without it"

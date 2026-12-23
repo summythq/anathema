@@ -168,6 +168,11 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaPS2
         run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/ps2-test" && "$RUNNER_TEMP/ps2-test"
+      - name: Test AnathemaAMFI's trust cache reader and AMFI call 0x5f
+        if: runner.os == 'Linux'
+        env:
+          ANX_SANITIZE: "1"
+        run: bash tools/m27/kext/AnathemaAMFI/tests/run.sh
       - name: Test the framebuffer driver's probe policy
         if: runner.os == 'Linux'
         working-directory: tools/m27/kext/AnathemaFB

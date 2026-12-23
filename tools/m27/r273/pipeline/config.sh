@@ -32,6 +32,15 @@ die() { log "ERROR: $*"; exit 1; }
 : "${M27_AUTOLOGIN:=0}"
 case $M27_AUTOLOGIN in 0|1) ;; *) die "M27_AUTOLOGIN=$M27_AUTOLOGIN (0 or 1)";; esac
 export M27_AUTOLOGIN
+# The build-time trust cache (tools/m27/kext/README.md): step 81 lists this build's m27aot outputs and Apple binaries,
+# step 70 compiles the list into AnathemaAMFI. It RELAXES A SECURITY CHECK (those binaries pass `anchor apple`).
+# The installs on Linux make one: INSTALL=host in step 81, INSTALL=guest in step 83 (DEB=local). Then m27aot also copies
+# Apple's designated requirement into its signatures (M27AOT_KEEP_REQS), which our ad-hoc code satisfies only through
+# that list.
+: "${M27_TRUST_CACHE:=1}"
+case $M27_TRUST_CACHE in 0|1) ;; *) die "M27_TRUST_CACHE=$M27_TRUST_CACHE (0 or 1)";; esac
+if [ "$M27_TRUST_CACHE" = 1 ] && [ "$(uname -s)" = Linux ] && { [ "$INSTALL" = host ] || [ "$DEB" = local ]; }; then M27AOT_KEEP_REQS=1; else M27AOT_KEEP_REQS=0; fi
+export M27_TRUST_CACHE M27AOT_KEEP_REQS
 
 # A missing line in aot_targets.txt can also mean that 27.3 already has an Intel slice.
 bootlog_targets() {

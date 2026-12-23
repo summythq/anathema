@@ -35,12 +35,19 @@ CS=System/Library/CoreServices
 # the targets: aot_targets.txt (shared with build_root.py, which puts no Tahoe stand-in at these paths)
 TARGETS=(); while IFS= read -r l; do case $l in ''|'#'*) ;; *) TARGETS+=("$l");; esac; done < "$P/aot_targets.txt"
 bootlog_targets "$SRC_ROOT"
+# outputs signed with the other M27AOT_KEEP_REQS setting (config.sh) are out of date: their requirements set differs.
+# Outputs from before the setting existed carry no designated requirement; they are kept (the trust cache lists them
+# by cdhash all the same) with a warning, and the stamp is written only once nothing unstamped is reused.
+SIGNING="keep_reqs=$M27AOT_KEEP_REQS"; OLD_SIGNING=$(cat "$O/.signing" 2>/dev/null || true); UNSTAMPED=0
+[ -z "$OLD_SIGNING" ] || [ "$OLD_SIGNING" = "$SIGNING" ] || log "aot: outputs were signed with $OLD_SIGNING, now $SIGNING: rebuilding them"
 : > "$O/list.tsv.tmp"
 for rel in "${TARGETS[@]}"; do
 	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=$SRC_ROOT/$rel
 	[ -f "$src" ] || die "missing in SRC_ROOT: $src"
-	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ] && [ "$O/$n.x86" -nt "$AOT_RT_OBJS/rt.stamp" ]; then
+	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ] && [ "$O/$n.x86" -nt "$AOT_RT_OBJS/rt.stamp" ] \
+		&& { [ -z "$OLD_SIGNING" ] || [ "$OLD_SIGNING" = "$SIGNING" ]; }; then
 		log "aot $n: up to date"
+		[ -n "$OLD_SIGNING" ] || UNSTAMPED=1
 	else
 		log "aot $n"
 		"$AOT" --dump-ents "$src" > "$O/$n.ents" 2>/dev/null || true
@@ -55,6 +62,8 @@ for rel in "${TARGETS[@]}"; do
 	printf '%s\t%s\n' "$rel" "$n.x86" >> "$O/list.tsv.tmp"
 done
 mv "$O/list.tsv.tmp" "$O/list.tsv"
+if [ "$UNSTAMPED" = 0 ]; then echo "$SIGNING" > "$O/.signing"
+elif [ "$M27AOT_KEEP_REQS" = 1 ]; then log "aot: warning: outputs from before M27AOT_KEEP_REQS carry no Apple designated requirement (delete $O/*.x86 to rebuild them with it)"; fi
 # weaken what the x86 dyld cache the root ships lacks (importcheck.py); it re-signs through the portable codesign shim
 SRC_ROOT=$SRC_ROOT M27AOT=$AOT PATH="$P/portable/bin:$PATH" python3 "$M27T/importcheck.py" aot "$O" > "$O/importcheck.log" 2> "$O/importcheck.err" \
 	|| { cat "$O/importcheck.err" >&2; die "importcheck failed"; }

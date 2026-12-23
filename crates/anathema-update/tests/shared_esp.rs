@@ -327,3 +327,66 @@ fn a_cut_undo_can_be_run_again_on_a_shared_esp() {
         }
     }
 }
+
+/// A kext collection with a place for the list of system programs (tools/m27/kext/AnathemaAMFI/build.sh) holding `list`.
+fn collection(fill: u8, list: &[u8]) -> Vec<u8> {
+    let mut b = vec![fill; 3000];
+    b.extend(b"AnathemaTCSlot1\0");
+    b.extend(1024u32.to_le_bytes());
+    b.extend((list.len() as u32).to_le_bytes());
+    b.extend(list);
+    b.resize(3000 + 24 + 1024, 0);
+    b.extend(vec![fill; 2000]);
+    b
+}
+
+fn trust_list() -> Vec<u8> {
+    let mut b = [&b"ANTC"[..], &1u32.to_le_bytes(), &[7; 16], &1u32.to_le_bytes(), &[0; 4], &[9; 22]].concat();
+    let sum = <sha2::Sha256 as sha2::Digest>::digest(&b);
+    b.extend(sum);
+    b
+}
+
+/// The installed list goes into the new collection and the loader only where it is ours, in one update. With our loader
+/// in both places there are more targets than files, so each target has to be checked against its own file.
+#[test]
+fn the_trust_list_is_carried_in_every_layout() {
+    for (name, mem) in [("shared", shared()), ("both", both()), ("single", single())] {
+        let old = collection(2, &trust_list());
+        assert!(Image(mem.clone()).write("anathema/xkc.bin", &old));
+        let before = snapshot(&mem);
+        let (env, op) = (Env::new(), Opener::new(mem.clone()));
+        let mut up = standard_update();
+        up.iter_mut().find(|f| f.name == "xkc.bin").unwrap().data = collection(9, &[]);
+        assert_eq!(updater(&env, &op).apply(&stage(&env, "0.2.0", &up)), Outcome::Done, "{name}: {}", env.status());
+        let after = snapshot(&mem);
+        assert_eq!(after["anathema/xkc.bin"], collection(9, &trust_list()), "{name}: the new collection with this Mac's list");
+        assert_eq!(after["anathema/xkc.bin.prev"], old, "{name}");
+        if name == "shared" {
+            assert_eq!(after[BOOT], GRUB);
+            assert!(!after.contains_key(BOOT_PREV));
+        } else {
+            assert_eq!(after[BOOT], new_loader(), "{name}");
+        }
+        if name != "single" {
+            assert_eq!(after[OWN], new_loader(), "{name}");
+        }
+        never_boots(&mem);
+        let back = files(&mem);
+        for f in ["anathema/xkc.bin", BOOT, OWN] {
+            assert_eq!(back.get(f), before.get(f), "{name}: {f} after the loader's rollback");
+        }
+    }
+}
+
+#[test]
+fn a_list_that_cannot_be_carried_changes_nothing_on_a_shared_esp() {
+    let mem = shared();
+    assert!(Image(mem.clone()).write("anathema/xkc.bin", &collection(2, &trust_list())));
+    let before = snapshot(&mem);
+    let (env, op) = (Env::new(), Opener::new(mem.clone()));
+    // the standard update's collection has no place for a list
+    assert_eq!(updater(&env, &op).apply(&stage(&env, "0.2.0", &standard_update())), Outcome::Failed);
+    assert!(env.status()["message"].as_str().unwrap().contains("list of system programs"));
+    assert_eq!(snapshot(&mem), before);
+}

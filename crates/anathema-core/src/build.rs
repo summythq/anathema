@@ -314,14 +314,11 @@ pub fn run(a: &Args) -> Result<()> {
         }
     }
     let mut steps = Steps { done: ctx.out.join(".done"), key: env!("CARGO_PKG_VERSION").into() };
-    // the kernel collection depends on the KDK and the kexts only: built beside the extraction and translation, with
-    // its own stamp (it does not wait for, or redo after, the steps before it)
-    let (kernel_job, kc_params) = {
-        let (ctx, kernel) = (ctx.clone(), ctx.out.join("kernel"));
-        let kc_params = kernel_params(&ctx.assets, ctx.test_vm);
-        let for_esp = kc_params.clone();
-        let mut ksteps = Steps { done: ctx.out.join(".done"), key: format!("{} kernel", env!("CARGO_PKG_VERSION")) };
-        (std::thread::spawn(move || ksteps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(&ctx, &kernel))), for_esp)
+    // the kernel collection holds the trust cache, which is made from the finished volume, so it is linked after the
+    // volume; the Kernel Debug Kit it is made from (the long part) is fetched beside the extraction and translation
+    let kdk_job = {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || kc::fetch_kdk(&ctx))
     };
 
     let inputs = ctx.out.join("inputs");
@@ -507,7 +504,7 @@ pub fn run(a: &Args) -> Result<()> {
         Some(_) => return fail("args", "--target-reserve goes with --target", ""),
         None => 0,
     };
-    let apfs_params = format!("{}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
+    let apfs_params = format!("trust-cache1 {}{}{}", size_arg.as_deref().unwrap_or("auto5"), if compress { " compress-lzvn8 allowlist2" } else { "" }, target.as_ref().map(|t| format!(" onto {} reserving {reserve}", t.display())).unwrap_or_default());
     steps.run("apfs", "Writing the macOS volume", &apfs_params, || {
         // a stale value must never describe a new image
         let _ = std::fs::remove_file(ctx.out.join("apfs.used"));
@@ -520,6 +517,10 @@ pub fn run(a: &Args) -> Result<()> {
             ev::log(format!("{} inodes ({} with ownership from the installer)", t.inodes.len(), stats.from_manifest));
             t
         };
+        // before the files are compressed. Without a list nothing on the volume is a platform program, so Apple's own
+        // daemons would lose the keys AnathemaAMFI keeps for platform code: no list, no install
+        trust_cache(&ctx, &inputs, &aot_dir, &t, &volume_opts(&account_stamp, deterministic, 0).vol_uuid)
+            .context("the trust cache (the list of the system's programs) could not be made")?;
         let spill = ctx.out.join("compress.spill");
         if compress {
             let t0 = std::time::Instant::now();
@@ -588,10 +589,10 @@ pub fn run(a: &Args) -> Result<()> {
         Ok(())
     })?;
 
-    // the kernel step (the KDK's kernel and kexts, the kernel collection) needs none of the steps before it: it ran
-    // beside them from the start
+    // the kernel step (the KDK's kernel and kexts, the kernel collection with the trust cache of the volume)
     let kernel = ctx.out.join("kernel");
-    kernel_job.join().map_err(|_| anyhow::anyhow!("the kernel step panicked"))??;
+    kdk_job.join().map_err(|_| anyhow::anyhow!("fetching the Kernel Debug Kit panicked"))??;
+    let kc_params = kernel_step(&ctx, &mut steps, &kernel)?;
 
     let esp = ctx.out.join("esp");
     let vol_uuid_now = std::fs::read_to_string(&uuid_file).unwrap_or_default();
@@ -602,6 +603,42 @@ pub fn run(a: &Args) -> Result<()> {
         kc::esp(&ctx, &kernel, &esp, uuid.trim())
     })?;
     ev::emit(json!({"event": "built", "out": ctx.out.display().to_string(), "user": user}));
+    Ok(())
+}
+
+/// The kernel step: the kernel and the kernel collection, which carries the volume's trust list. Without a usable list
+/// it fails, and so does the build. Returns the step's parameters (the boot partition's step builds on them).
+fn kernel_step(ctx: &Ctx, steps: &mut Steps, kernel: &Path) -> Result<String> {
+    let kc_params = kernel_params(&ctx.assets, ctx.test_vm) + &fingerprint(&ctx.out.join(TRUST_CACHE));
+    steps.run("kernel", "Preparing the kernel", &kc_params, || kc::build(ctx, kernel))?;
+    Ok(kc_params)
+}
+
+/// The list of the programs on the volume, for AnathemaAMFI (kc::build puts it there).
+pub(crate) const TRUST_CACHE: &str = "trustcache.bin";
+
+/// Lists the programs of the finished system that are Apple's or our builds of Apple's, by the rules of the r273
+/// pipeline's step 81. RELAXES A SECURITY CHECK: they pass `anchor apple` and are platform programs to the kernel.
+fn trust_cache(ctx: &Ctx, inputs: &Path, aot_dir: &Path, t: &apfs_tree_write::Tree, volume: &[u8; 16]) -> Result<()> {
+    use anathema_media::trustcache as tc;
+    let bin = ctx.out.join(TRUST_CACHE);
+    // a list always belongs to the volume that is written now
+    let _ = std::fs::remove_file(&bin);
+    let ours = format!("Applications/{COMPANION_APP}/");
+    let aot = tc::read_aot_except(&aot_dir.join("list.tsv"), |rel| rel.starts_with(&ours))?;
+    let (entries, rows) = tc::build(&tc::ImageTree::new(t)?, &aot, Some(&root::AppleFiles::load(inputs)?), ctx.jobs.min(4))?;
+    let list = tc::encode(volume, &entries)?;
+    std::fs::write(ctx.out.join("trustcache.tsv"), tc::report(&rows))?;
+    std::fs::write(&bin, &list)?;
+    let count = |c: tc::Class| rows.iter().filter(|r| r.class == c).count();
+    ev::log(format!(
+        "trust cache: {} entries for volume {} ({} recompiled programs, {} of Apple's unchanged, {} of Apple's patched by this build)",
+        tc::decode(&list)?.1.len(),
+        tc::uuid_text(volume),
+        count(tc::Class::M27aot),
+        count(tc::Class::Apple),
+        count(tc::Class::ApplePatched)
+    ));
     Ok(())
 }
 
@@ -660,6 +697,50 @@ pub(crate) fn dir_bytes(p: &Path) -> Result<u64> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// No usable trust list, no kernel collection and no build: the kernel step fails before the KDK is touched, and
+    /// its stamp is not written (a rerun tries again)
+    #[test]
+    fn the_kernel_step_fails_without_a_usable_trust_list() {
+        use anathema_media::trustcache as tc;
+        let d = std::env::temp_dir().join(format!("anathema-kstep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("out/.done")).unwrap();
+        // a cache that cannot hold a KDK: should the list check ever come after the KDK, this fails without a download
+        std::fs::write(d.join("cache"), b"not a folder").unwrap();
+        let ctx = Ctx {
+            cache: d.join("cache/x"),
+            out: d.join("out"),
+            assets: d.join("assets"),
+            jobs: 1,
+            store: m27::Store::Tree,
+            image_from_entries: false,
+            clang: None,
+            aot_backend: String::new(),
+            aot_glue: String::new(),
+            test_vm: false,
+            gpu: false,
+        };
+        let entry = |flags| tc::Entry { cdhash: [1; 20], hash_type: tc::HASH_SHA256, flags };
+        let mut damaged = tc::encode(&[7; 16], &[entry(tc::FLAG_M27AOT)]).unwrap();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
+        for (what, list) in [
+            ("no list", None),
+            ("a damaged list", Some(damaged)),
+            ("a list that marks nothing", Some(tc::encode(&[7; 16], &[entry(tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM)]).unwrap())),
+        ] {
+            let _ = std::fs::remove_file(ctx.out.join(TRUST_CACHE));
+            if let Some(l) = list {
+                std::fs::write(ctx.out.join(TRUST_CACHE), l).unwrap();
+            }
+            let mut steps = Steps { done: ctx.out.join(".done"), key: "k".into() };
+            let e = kernel_step(&ctx, &mut steps, &ctx.out.join("kernel")).expect_err(what);
+            assert!(format!("{e:#}").contains("without the trust cache"), "{what}: {e:#}");
+            assert!(!ctx.out.join(".done/kernel").exists() && !ctx.out.join("kernel").exists(), "{what}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// Many small files with long names: the metadata-heavy case. The writer must fit in the size it is given.
     #[test]

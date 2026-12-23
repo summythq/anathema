@@ -4,7 +4,7 @@ use anathema_media::kdk::hfs::Hfs;
 use anathema_media::kdk::udif::Udif;
 use anathema_media::readat::{FileAt, ReadAt};
 use anathema_media::zip::Zip;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -524,13 +524,22 @@ fn cmd_extract_ridiff(
     let t0 = Instant::now();
     let (_udif, hfs) = open_hfs_from_dmg(dmg_path)?;
     let zip_path = find_update_zip(&hfs)?;
-    let zf: Arc<dyn ReadAt + Send + Sync> = Arc::new(hfs.open_file(&zip_path)?);
+    let mut zf: Arc<dyn ReadAt + Send + Sync> = Arc::new(hfs.open_file(&zip_path)?);
     let z = Zip::open(&*zf)?;
     let e = z.find(member).ok_or_else(|| anyhow!("member not found: {member}"))?.clone();
+    let mut base = z.data_offset(&e)?;
     if e.method != 0 {
-        bail!("extract-ridiff requires method=0 zip member (got {})", e.method);
+        // the App cryptex is stored deflated, and the patch is read at random places: inflate it next to the output
+        let (e, mut r) = zip_member_reader(zf.clone(), &z, member)?;
+        fs::create_dir_all(out_dir)?;
+        let p = out_dir.with_extension("ridiff");
+        let n = io::copy(&mut r, &mut File::create(&p)?)?;
+        ensure!(n == e.size, "{member}: {n} bytes inflated, {} expected", e.size);
+        zf = Arc::new(FileAt::open(&p)?);
+        // the open file stays readable without its name
+        fs::remove_file(&p)?;
+        base = 0;
     }
-    let base = z.data_offset(&e)?;
     let mut fixed = [0u8; 30];
     zf.read_exact_at(base, &mut fixed)?;
     if &fixed[..8] != b"RIDIFF10" { bail!("not RIDIFF10"); }

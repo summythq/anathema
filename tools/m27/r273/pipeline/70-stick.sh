@@ -198,6 +198,24 @@ cp -R "$M27T/kext/AnathemaACPIPlatform" "$S/acpi_src"
 cp -R "$S/acpi_src/AnathemaACPIPlatform.kext" "$S/ext_ana/"
 NET_ROOTS="$NET_ROOTS com.apple.iokit.IOACPIFamily net.summyt.anathema.acpi"
 
+# AnathemaAMFI (kext/AnathemaAMFI): takes over the kernel's AMFI interface (the entitlement answers), dyld's launch
+# policy and the trust cache query (call 0x5f), as in 70-stick-portable.sh. The loader refuses a kext collection without
+# it (boot_data.rs amfi_pairing). The trust cache from step 81 ($WORK/trustcache.bin) is compiled in when it is for this
+# volume; without one nothing is marked platform.
+[ "${M27_AMFI_POLICY:-1}" = 1 ] || die "M27_AMFI_POLICY=0: without AnathemaAMFI nothing answers the kernel's entitlement queries, and the loader refuses such a kext collection"
+TC=
+if [ "${M27_TRUST_CACHE:-1}" = 1 ] && [ -f "$WORK/trustcache.bin" ]; then
+  TC=$WORK/trustcache.bin
+  "$(media_bin)" trust-cache-info "$TC" --uuid "$BOOT_UUID" >&2 || die "$TC does not belong to volume $BOOT_UUID (run step 81 again, or M27_TRUST_CACHE=0)"
+  log "AnathemaAMFI with the trust cache of volume $BOOT_UUID"
+else
+  log "AnathemaAMFI without a trust cache (no $WORK/trustcache.bin or M27_TRUST_CACHE=0): call 0x5f answers 0 for every cdhash"
+fi
+rm -rf "$S/amfi_src"
+cp -R "$M27T/kext/AnathemaAMFI" "$S/amfi_src"
+(cd "$S/amfi_src" && ANX_TRUST_CACHE=$TC bash ./build.sh) >"$S/amfi_build.log" 2>&1 || { tail -20 "$S/amfi_build.log" >&2; die "AnathemaAMFI build failed (log: $S/amfi_build.log)"; }
+cp -R "$S/amfi_src/AnathemaAMFI.kext" "$S/ext_ana/"
+
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
@@ -214,7 +232,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel net.summyt.anathema.usbmap net.summyt.anathema.amfi $NET_ROOTS $FB_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())
@@ -225,6 +243,10 @@ while i >= 0:
 open(sys.argv[2], 'wb').write(d); print('timing patched', n, file=sys.stderr)
 if n != 2: sys.exit('expected 2 IONDRV timing hits, got %d' % n)
 PY
+# the loader refuses a kext collection whose AnathemaAMFI does not take over the AMFI interface (anathema-xboot
+# boot_data.rs amfi_pairing, the same text): a stick with one would never start macOS, so none is made
+grep -aqF "AnathemaAMFI: takes over the AMFI interface" "$S/xkc.bin" ||
+  die "the kext collection has no AnathemaAMFI that takes over the AMFI interface: the loader would refuse this stick"
 
 # ---- 5. UEFI loader
 log "anathema-xboot loader"

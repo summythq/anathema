@@ -138,19 +138,10 @@ ANATHEMA_XMARK=tools/m27/debian/xmark-273.bin cargo test -p anathema-xboot
 `CPUID_*`, `MSGBUF_PA`, `MSG_MAGIC`, `DEBUG_BUF_*`, `PE_KPUTC_PA` and `AMFI_GLOBAL_PA` (`0x1180828`, boot_data.rs) are
 data and did not move. `PLATFORM_UUID_DONE_PA` did not move either.
 
-## AMFI stand-in symbols (boot_data.rs)
+## AMFI interface
 
-| `AMFI_SYMS` field | 26C5056a | 26C60 | symbol |
-|---|---|---|---|
-| kalloc_data | `0x284a30` | `0x2848e0` | `_kalloc_data` |
-| kfree_data | `0x285240` | `0x2850f0` | `_kfree_data` |
-| ubc_cs_blob_get | `0x851a30` | `0x851900` | `_ubc_cs_blob_get` |
-| os_unserialize_xml | `0x9a0560` | `0x9a0430` | `__Z16OSUnserializeXMLPKcmPP8OSString` |
-| safe_meta_cast | `0x96c190` | `0x96c060` | `__ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass` |
-| osdict_metaclass | `0x1051f08` | `0x1051f08` | `__ZN12OSDictionary10gMetaClassE` |
-| osdict_get_object | `0x9732d0` | `0x9731a0` | `__ZNK12OSDictionary9getObjectEPKc` |
-
-`tests/boot_data.rs` holds the 27.2 addresses the stub was compiled with. They are not tied to the RC and are unchanged.
+The loader's AMFI table holds no kernel addresses any more: the rules are AnathemaAMFI's (amfi_rules.c), which the
+kext collection links by symbol name. Only `AMFI_GLOBAL_PA` (above) is per build.
 
 ## Commpage stubs (tools/xcp, rebuilt into xcp.bin, xcp2.bin, xcp3.bin)
 

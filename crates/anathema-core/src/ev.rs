@@ -154,6 +154,8 @@ mod tests {
         let g = got.clone();
         set_sink(move |v| g.lock().unwrap().push(v.clone()));
         step("extract", "Extracting");
+        // the sink is the whole program's: another test's steps can end while this one runs
+        step_end("esp", 0.1, false);
         let other = std::thread::spawn(|| {
             step("kernel", "Preparing the kernel");
             Progress::new("bytes").at(5, 10);
@@ -168,7 +170,7 @@ mod tests {
         assert!(prog.contains(&("kernel", "bytes")) && prog.contains(&("extract", "files")) && prog.contains(&("aot/early", "binaries")), "{prog:?}");
         assert!(v.iter().any(|e| e["step"] == "aot/early" && e["total_exact"] == false));
         assert!(v.iter().filter(|e| e["step"] == "kernel" && e["event"] == "progress").all(|e| e.get("total_exact").is_none()));
-        let end = v.iter().find(|e| e["event"] == "step_end").unwrap();
+        let end = v.iter().find(|e| e["event"] == "step_end" && e["secs"] == 1.5).unwrap();
         assert_eq!((end["id"].as_str(), end["secs"].as_f64(), end["skipped"].as_bool()), (Some("kernel"), Some(1.5), Some(false)));
         assert!(v.iter().filter(|e| e["event"] == "step").all(|e| e["t"].as_f64().is_some_and(|t| t > 1.7e9)));
     }

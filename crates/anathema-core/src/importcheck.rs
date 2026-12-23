@@ -1019,6 +1019,7 @@ fn sign_with_m27aot(m27aot: &Path, original: &[u8], changed: Vec<u8>, fallback: 
     let bin = tmp.0.join("bin");
     std::fs::write(&bin, &changed)?;
     let mut cmd = Command::new(m27aot);
+    crate::root::keep_requirements(&mut cmd);
     cmd.arg("--sign").arg(&bin).arg("--ident").arg(if ident.is_empty() { fallback } else { &ident });
     if let Some(e) = &ents {
         cmd.arg("--entitlements").arg(e);
