@@ -1150,7 +1150,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                     add(KNOWN.len(), &label, &label, path);
                 }
             }
-            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
+            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b) && !crate::bootmove::is_menu(&b)) {
                 unclear.get_or_insert_with(|| (d.friendly(), false));
             }
             let _ = run("umount", &[&at.display().to_string()]);
@@ -1255,11 +1255,22 @@ fn present_partitions() -> Vec<[u8; 16]> {
 
 const BY_HAND: &str = "Nothing was changed. By hand: open the BIOS boot settings and put your other system’s drive, or “Windows Boot Manager”, first. In Windows, an administrator terminal can also do it: bcdedit /set \"{fwbootmgr}\" displayorder \"{bootmgr}\" /addfirst";
 
+/// Our boot partition among a drive's: by its name and our macOS partition's, or, for an installation of the first text
+/// installer, which named nothing, the only EFI partition with an APFS partition directly behind it. What is on it is
+/// looked at before anything is changed.
+fn our_boot_partition(used: &[gpt::Entry]) -> Option<&gpt::Entry> {
+    if used.iter().any(|e| e.name == NAME_ESP || e.name == NAME_MACOS) {
+        return used.iter().find(|e| e.name == NAME_ESP).filter(|_| used.iter().any(|e| e.name == NAME_MACOS));
+    }
+    let mut found = used.iter().filter(|e| e.kind == ESP_GUID && used.iter().any(|m| m.kind == APFS_GUID && m.first > e.last && m.first - e.last <= MIB / SECTOR));
+    found.next().filter(|_| found.next().is_none())
+}
+
 /// Our boot partition on this drive: its place, as a load option names it, and its node.
 fn our_esp(drives: &dyn Drives, disk: &Disk) -> Result<(crate::bootmove::Esp, PathBuf), String> {
     let dev = open_drive(drives, disk, OpenOptions::new().read(true))?;
     let used = gpt::entries_to_look_at(&dev, disk.size / SECTOR);
-    let esp = used.iter().find(|e| e.name == NAME_ESP).filter(|_| used.iter().any(|e| e.name == NAME_MACOS)).ok_or("this drive has no Anathema boot partition")?;
+    let esp = our_boot_partition(&used).ok_or("this drive has no Anathema boot partition")?;
     Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique }, dev_of(&disk.id, esp.number)))
 }
 
@@ -1362,6 +1373,20 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installation_without_partition_names_is_found_by_its_shape() {
+        let e = |number: u32, kind: &str, name: &str, first: u64, last: u64| gpt::Entry { number, kind: kind.into(), unique: [number as u8; 16], first, last, name: name.into() };
+        let esp = |n, name: &str, first| e(n, ESP_GUID, name, first, first + 409_599);
+        let mac = |n, name: &str, first| e(n, APFS_GUID, name, first, first + 999_999);
+        let found = |v: &[gpt::Entry]| our_boot_partition(v).map(|e| e.number);
+        assert_eq!(found(&[esp(1, NAME_ESP, 2048), mac(2, NAME_MACOS, 411_648)]), Some(1));
+        assert_eq!(found(&[esp(1, "", 2048), mac(2, "", 411_648)]), Some(1), "beta1's text installer, whole drive");
+        assert_eq!(found(&[esp(1, "EFI system partition", 2048), esp(5, "", 4_000_000), mac(6, "", 4_409_600)]), Some(5), "beside Windows");
+        assert_eq!(found(&[esp(1, "", 2048), mac(2, "", 5_000_000)]), None, "not directly behind");
+        assert_eq!(found(&[esp(1, "", 2048), mac(2, "", 411_648), esp(3, "", 3_000_000), mac(4, "", 3_409_600)]), None, "two: not guessed");
+        assert_eq!(found(&[esp(1, NAME_ESP, 2048), mac(2, "", 411_648)]), None, "half named is something else");
+    }
 
     #[test]
     fn a_linux_that_starts_in_bios_mode_from_a_gpt_drive_is_not_missed() {
