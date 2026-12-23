@@ -55,7 +55,7 @@ class NVCleanFB : public IOFramebuffer {
         bool offered;                   // the accelerator has been asked for (offerCard)
         ScanPipe *pipe;                 // set once, before the accelerator can find this framebuffer
         HwCursor *cursor;               // set once, before the native mode
-        Vblank *vblank;                 // the same; none with nvc_vbl=0
+        Vblank *vblank;                 // set once, before the accelerator or the native mode; none with nvc_vbl=0
     } *s;
     const Mode &mode(IODisplayModeID id) const { return id == kNativeMode ? s->native : s->boot; }
     bool validMode(IODisplayModeID id) const { return id == s->cur; }
@@ -235,6 +235,8 @@ bool NVCleanFB::start(IOService *provider)
         mk_log("IOFramebuffer::start failed");
         return false;
     }
+    // The accelerator asks what this framebuffer can do (scanoutOps) before the display is lit, and only once: without this it ran its own timer beside ours.
+    if (s->offerPipe && mk_boot_arg("nvc_vbl", 1)) s->vblank = vbl_create(b.refreshMilliHz, vblankReport, this);
     if (s->offerPipe && mk_boot_arg("nvc_early", 1)) offerCard("before the card's start");
     mk_log("showing the boot framebuffer %ux%u at 0x%llx", b.w, b.h, b.phys);
 
@@ -339,7 +341,10 @@ void NVCleanFB::displayUp(const nvc_display &d)
         s->cursor = cur_create(&plane, n.w, n.h, n.refreshMilliHz, cursorLost, cursorStats, this);
         mk_log("hardware cursor: %s", s->cursor ? "on" : "no memory: macOS draws the pointer");
     }
-    if (const uint64_t vbl = mk_boot_arg("nvc_vbl", 1)) s->vblank = vbl_create(n.refreshMilliHz, vbl != 2, vblankReport, this);
+    if (const uint64_t vbl = mk_boot_arg("nvc_vbl", 1)) {
+        if (!s->vblank) s->vblank = vbl_create(n.refreshMilliHz, vblankReport, this);
+        vbl_lit(s->vblank, n.refreshMilliHz, vbl != 2);
+    }
     // Last, and without the graphics family's gate: normally nobody has opened the framebuffer yet. An open that is
     // waiting in enableController holds that gate, and reads the mode only after it goes on.
     __sync_synchronize();

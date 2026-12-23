@@ -30,6 +30,7 @@ struct VblPace {
     void resume(uint64_t now)
     {
         if (card && cardLast + patience() < now) { card = false; steady = 0; }
+        if (card) return;               // its rhythm went on: the next one is due when it comes, not half a frame later
         if (last < now) last = now;
         if (next < now) next = now + period;
     }

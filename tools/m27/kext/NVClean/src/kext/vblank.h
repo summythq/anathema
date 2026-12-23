@@ -12,7 +12,9 @@
 struct Vblank;
 typedef void VblReportFn(void *ctx, const char *text, uint64_t byCard, uint64_t byTimer);    // about once a second, on its thread
 
-Vblank *vbl_create(uint32_t refreshMilliHz, bool askCard, VblReportFn *report, void *ctx);
+// It runs on the timer until the display is lit: whoever asks for it first (the accelerator does so before the card's start) is served from then on.
+Vblank *vbl_create(uint32_t refreshMilliHz, VblReportFn *report, void *ctx);
+void vbl_lit(Vblank *v, uint32_t refreshMilliHz, bool askCard);         // the display shows this mode now: its rate, and the card's own signal
 void vbl_destroy(Vblank *v);            // a thread that can block; no calls into v any more
 // proc(target, ref) at every blank while it is on, on a thread of its own and with no lock held. A new one is off.
 // NULL: no room. The result is the reference for the other two calls.

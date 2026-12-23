@@ -28,7 +28,9 @@ struct Vblank {
     VblReportFn *report;
     void *ctx;
     // for the report
-    uint64_t saidAt, saidCard, saidTimer, lastAt, shortest, longest;
+    uint64_t toCard, toTimer;           // blanks given to listeners, by who made them
+    uint64_t saidAt, lastAt, shortest, longest;
+    uint64_t onAt, onNs, onBlanks;      // since the last report: how long somebody listened, and what they got
 };
 
 static void poke(Vblank *v) { if (v->asleep) { v->asleep = false; thread_wakeup(&v->asleep); } }
@@ -44,16 +46,16 @@ static void fromCard(void *arg, uint64_t now)
     IOSimpleLockUnlockEnableInterrupt(v->lock, i);
 }
 
-static void say(Vblank *v, uint64_t now, VblPace p, uint32_t signals, uint32_t on, uint64_t lo, uint64_t hi)
+// The display pipe listens only while something moves, so the rate is over the time in which somebody listened.
+struct Said { VblPace p; uint32_t signals, on; uint64_t card, timer, ns, blanks, lo, hi; };
+static void say(Vblank *v, const Said &d)
 {
-    char t[200];
-    const uint64_t ms = (now - v->saidAt) / 1000000, n = p.byCard + p.byTimer - v->saidCard - v->saidTimer;
-    const uint64_t rate = ms ? n * 10000 / ms : 0;
-    snprintf(t, sizeof(t), "from %s, %llu.%llu a second, %llu to %llu us apart; card %llu, timer %llu, not used %llu, lost %u, signals %u, listeners on %u",
-             p.card ? "the card" : v->asked ? "the timer (the card is silent)" : "the timer", rate / 10, rate % 10, lo / 1000, hi / 1000, p.byCard,
-             p.byTimer, p.extra, p.lost, signals, on);
-    v->saidAt = now; v->saidCard = p.byCard; v->saidTimer = p.byTimer;
-    v->report(v->ctx, t, p.byCard, p.byTimer);
+    char t[256];
+    const uint64_t ms = d.ns / 1000000, rate = ms ? d.blanks * 10000 / ms : 0;
+    snprintf(t, sizeof(t), "from %s, %llu.%llu a second in %llu ms of listening, %llu to %llu us apart; given: card %llu, timer %llu; card's signals %u, not used %llu, lost %u, listeners on %u",
+             d.p.card ? "the card" : v->asked ? "the timer (the card is silent)" : "the timer", rate / 10, rate % 10, ms, d.lo / 1000, d.hi / 1000,
+             d.card, d.timer, d.signals, d.p.extra, d.p.lost, d.on);
+    v->report(v->ctx, t, d.card, d.timer);
 }
 
 static void run(void *arg)
@@ -62,11 +64,13 @@ static void run(void *arg)
     bool wasOn = false, wasCard = false;
     IOInterruptState i = IOSimpleLockLockDisableInterrupt(v->lock);
     v->thread = current_thread();
-    v->pace.begin(v->pace.period, mk_now_ns());
+    if (!v->pace.last) v->pace.begin(v->pace.period, mk_now_ns());
     v->saidAt = v->pace.last;
+    bool first = true;                  // say at once that it is there, also when nobody listens yet
     while (!v->quit) {
         uint64_t now = mk_now_ns();
-        if (v->on && !wasOn) { v->pace.resume(now); v->lastAt = 0; }
+        if (v->on && !wasOn) { v->pace.resume(now); v->lastAt = 0; v->onAt = now; }
+        if (!v->on && wasOn) v->onNs += now - v->onAt;
         wasOn = v->on != 0;
         bool blank = false;
         if (v->signals != v->taken) {
@@ -82,6 +86,8 @@ static void run(void *arg)
                 if (gap > v->longest) v->longest = gap;
             }
             v->lastAt = v->pace.last;
+            if (v->pace.card) v->toCard++; else v->toTimer++;
+            v->onBlanks++;
             for (int k = 0; k < LISTENERS; k++) {
                 const Listener l = v->who[k];
                 if (!l.used || !l.on) continue;
@@ -94,16 +100,16 @@ static void run(void *arg)
         }
         const bool turned = v->pace.card != wasCard;
         now = mk_now_ns();
-        if (turned || (v->on && now - v->saidAt >= SECOND)) {
-            const VblPace p = v->pace;
-            const uint32_t signals = v->signals, on = v->on;
-            const uint64_t lo = v->shortest, hi = v->longest;
-            v->shortest = v->longest = 0;
-            wasCard = p.card;
+        if (turned || first || (v->on && now - v->saidAt >= SECOND)) {
+            first = false;
+            if (wasOn) { v->onNs += now - v->onAt; v->onAt = now; }
+            const Said d = { v->pace, v->signals, v->on, v->toCard, v->toTimer, v->onNs, v->onBlanks, v->shortest, v->longest };
+            v->shortest = v->longest = v->onNs = v->onBlanks = 0;
+            v->saidAt = now;
+            wasCard = d.p.card;
             IOSimpleLockUnlockEnableInterrupt(v->lock, i);
-            if (turned && p.lost < VblPace::CHANCES + 1)
-                mk_log("vertical blank: from %s now (%u signals of the card, lost %u times)", p.card ? "the card" : "the timer", signals, p.lost);
-            say(v, now, p, signals, on, lo, hi);
+            if (turned) mk_log("vertical blank: from %s now (%u signals of the card, lost %u times)", d.p.card ? "the card" : "the timer", d.signals, d.p.lost);
+            say(v, d);
             i = IOSimpleLockLockDisableInterrupt(v->lock);
             continue;                   // time has passed
         }
@@ -124,24 +130,35 @@ static void run(void *arg)
     IOSimpleLockUnlockEnableInterrupt(v->lock, i);
 }
 
-Vblank *vbl_create(uint32_t refreshMilliHz, bool askCard, VblReportFn *report, void *ctx)
+static uint64_t frame(uint32_t milliHz) { return 1000000000000ull / (milliHz < 10000 || milliHz > 1000000 ? 60000 : milliHz); }
+
+Vblank *vbl_create(uint32_t refreshMilliHz, VblReportFn *report, void *ctx)
 {
-    if (refreshMilliHz < 10000 || refreshMilliHz > 1000000) return nullptr;
     Vblank *v = (Vblank *)mk_alloc(sizeof(*v));
     if (!v) return nullptr;
     v->lock = IOSimpleLockAlloc();
     v->report = report; v->ctx = ctx;
     v->calling = -1;
-    v->pace.period = 1000000000000ull / refreshMilliHz;
+    v->pace.period = frame(refreshMilliHz);
     if (!v->lock || mk_thread_start(run, v)) {
         if (v->lock) IOSimpleLockFree(v->lock);
         mk_free(v, sizeof(*v));
         return nullptr;
     }
-    v->asked = askCard && nvc_vblank_start(fromCard, v) == 0;
-    mk_log("vertical blank: a frame is %llu us; %s", v->pace.period / 1000, v->asked ? "the card is asked for its signal, the timer goes first" :
-           askCard ? "the card gives no signal: the timer" : "the timer (nvc_vbl=2)");
     return v;
+}
+
+void vbl_lit(Vblank *v, uint32_t refreshMilliHz, bool askCard)
+{
+    if (!v) return;
+    const uint64_t period = frame(refreshMilliHz);
+    IOInterruptState i = IOSimpleLockLockDisableInterrupt(v->lock);
+    v->pace.begin(period, mk_now_ns());
+    poke(v);
+    IOSimpleLockUnlockEnableInterrupt(v->lock, i);
+    v->asked = askCard && nvc_vblank_start(fromCard, v) == 0;
+    mk_log("vertical blank: a frame is %llu us; %s", period / 1000, v->asked ? "the card is asked for its signal, the timer goes first" :
+           askCard ? "the card gives no signal: the timer" : "the timer (nvc_vbl=2)");
 }
 
 void vbl_destroy(Vblank *v)

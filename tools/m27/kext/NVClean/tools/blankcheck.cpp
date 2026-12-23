@@ -59,6 +59,9 @@ static void pace()
     { Run r; const uint64_t t = now; r.p.begin(F, now); run(r, now, t + S, F, t, never); r.n = 0;
       now += 100 * S; r.p.resume(now); run(r, now, now + S, F, never, never);
       check(near(r.n, 144, 1) && !r.p.card, "nobody listened for a while: no burst afterwards"); }
+    { Run r; const uint64_t t = now; r.p.begin(F, now); run(r, now, t + S, F, t, never);
+      now = r.p.last + F * 3 / 4; r.p.resume(now); const uint64_t next = r.p.last + F;
+      check(r.p.card && r.p.signal(next), "somebody listens again a quarter of a frame before a blank: that one counts"); now = next; }
     { Run r; r.p.begin(S / 60, now); run(r, now, now + 10 * S, S / 60, now, never); check(near(r.n, 600, 2) && r.p.card, "60 Hz"); }
 }
 
