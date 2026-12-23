@@ -60,7 +60,7 @@ fn from_opencore() -> bool {
 
 /// Puts the named entry of this system first: the one that was started, else the one with the same file.
 fn self_first() {
-    let mine = |n: &u16| entry(*n).is_some_and(|e| e.label != "Anathema" && !e.optional.ends_with(&OWN) && e.partition.is_some());
+    let mine = |n: &u16| entry(*n).is_some_and(|e| e.label != "Anathema" && e.label != "UEFI OS" && !e.optional.ends_with(&OWN) && e.partition.is_some());
     let current = get("BootCurrent", &GLOBAL).map(|v| words(&v)[0]);
     let Some(n) = current.filter(mine).or_else(|| order().into_iter().find(mine)) else { return };
     let mut o = order();

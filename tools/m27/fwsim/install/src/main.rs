@@ -29,7 +29,7 @@ fn main() {
             o.extend(fs::read(&order).map(|f| efi::parse_order(&f)).unwrap_or_default());
             fs::write(&order, efi::variable(&o.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>())).unwrap();
         }
-        // a PC with a number in its order whose entry is gone: at a[3] = first, middle or last. The number is the one
+        // a PC with a number in its order whose entry is gone: at a[3] = first, middle, last or two-*. The number is the one
         // that efi.rs takes next. For "middle" there is also an entry for a drive that was taken out.
         "stale" => {
             let names: Vec<String> = fs::read_dir(vars).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -43,6 +43,20 @@ fn main() {
                     1
                 }
                 "last" => o.len(),
+                // two systems that were deleted: the lower number first and the higher last, the other way round, or
+                // both ahead as their installers left them
+                "two-low" => {
+                    o.push(number + 1);
+                    0
+                }
+                "two-high" => {
+                    o.insert(0, number + 1);
+                    o.len()
+                }
+                "two-front" => {
+                    o.insert(0, number + 1);
+                    1
+                }
                 p => panic!("stale {p}"),
             };
             o.insert(at, number);

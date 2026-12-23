@@ -99,7 +99,7 @@ impl Pc {
     }
 
     fn own(&self, number: u16) -> bool {
-        entry(number).is_some_and(|e| e.optional.ends_with(&OWN))
+        entry(number).is_some_and(|e| e.optional.ends_with(&OWN) || e.label == "UEFI OS")
     }
 
     fn add_own(&mut self, label: &str, t: &Target, first: bool) {
@@ -113,7 +113,9 @@ impl Pc {
         v.extend((list.len() as u16).to_le_bytes());
         v.extend(label.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()));
         v.extend(list);
-        v.extend(OWN);
+        if !self.has("no-mark") {
+            v.extend(OWN);
+        }
         let used = entries();
         let n = (0..=u16::MAX).find(|n| !used.contains(n)).unwrap();
         set(&boot_name(n), &GLOBAL, &v);
