@@ -62,16 +62,15 @@ fn cannot_tell_means_no_power_off() {
 }
 
 #[test]
-fn halt_flag_is_set_only_for_a_halt() {
+fn halt_flag_is_set_for_a_halt_and_cleared_for_a_restart() {
     let rel = |b: &[u8], at: usize, base: u64| {
         (base + at as u64 + 4).wrapping_add(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as i64 as u64)
     };
     let t = halt_flag(0x300_0800, 0x300_0000);
-    assert_eq!(&t[..4], &[0x85, 0xff, 0x75, 0x07]); // test edi,edi; jnz over the store (edi != 0: a restart)
-    assert_eq!(t.len(), 4 + 7); // the jump skips exactly the store, into the reset routine behind it
-    assert_eq!(&t[4..6], &[0xc6, 0x05]);
-    assert_eq!(rel(&t, 6, 0x300_0800) + 1, 0x300_0000 + HDR_HALT); // rip-relative, imm8 follows the disp32
-    assert_eq!(t[10], 1);
+    // test edi,edi; setz byte [rip+halt]: 1 for reboot = 0 (a shutdown), 0 for a restart; no branch, no flags needed after
+    assert_eq!(&t[..5], &[0x85, 0xff, 0x0f, 0x94, 0x05]);
+    assert_eq!(t.len(), 9);
+    assert_eq!(rel(&t, 5, 0x300_0800), 0x300_0000 + HDR_HALT); // rip-relative, nothing follows the disp32
     // a byte of its own: past the reset hook id (16), before the next header field
     assert!(HDR_HALT > 16 && HDR_HALT < HDR_SEQ);
     // the reset routine behind it starts by storing the hook id, never at HDR_HALT

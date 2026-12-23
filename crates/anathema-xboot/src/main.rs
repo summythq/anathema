@@ -1111,6 +1111,22 @@ mod uefi_app {
         build_device_tree_with_display_props(&seed, &sysid, &cfg_tables, boot_uuid, fsb_hz, display_dp, display_extra, extra)
     }
 
+    // \anathema\xs3: \_S3 from the firmware's hidden XS3 package, in an SSDT behind a new xsdt
+    fn restore_hidden_s3() -> String {
+        let Some(aml) = aml_tables() else { return String::from("xs3: no DSDT found, nothing added") };
+        if anathema_xboot::acpi::aml_names_s3(&aml) {
+            return String::from("xs3: the firmware names _S3 already, nothing added");
+        }
+        let Some((a, b)) = anathema_xboot::acpi::aml_hidden_s3(&aml) else {
+            return String::from("xs3: no XS3 package in the DSDT/SSDTs, nothing added");
+        };
+        let ssdt = anathema_xboot::acpi::build_s3_ssdt(a, b);
+        match unsafe { acpi_rsdp().and_then(|r| add_acpi_tables(r, &[&ssdt])) } {
+            Some(base) => alloc::format!("xs3: \\_S3 = {{{}, {}}} from the firmware's XS3, new xsdt at {:#x}", a, b, base),
+            None => String::from("xs3: could not add the S3 table"),
+        }
+    }
+
     // the DSDT (through the FADT) and every SSDT. None: no ACPI 2.0 tables or no DSDT, so nothing can be said
     fn aml_tables() -> Option<Vec<&'static [u8]>> {
         const ACPI20: [u8; 16] = [
@@ -2474,6 +2490,12 @@ mod uefi_app {
         }
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
+        }
+        // \anathema\xs3: firmware that hides its S3 package as XS3 (UM5606WA, Modern Standby only) gets it back as \_S3 from
+        // a table of ours, so the sleep set up below is ACPI S3. Opt-in: whether such a board wakes from S3 is only known
+        // once it has been tried.
+        if fs.read(cstr16!("\\anathema\\xs3")).is_ok() {
+            println!("{}", restore_hidden_s3().trim_end());
         }
         // usb port map: AppleUSBXHCI creates at most 15 root ports per xhci, so pick the ones to keep from ACPI _UPC/_PLD
         let mut usb_log: Vec<String> = Vec::new();

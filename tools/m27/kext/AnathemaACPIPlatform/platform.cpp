@@ -6,6 +6,8 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include <pexpert/pexpert.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <IOKit/IOMessage.h>
 extern "C" {
 #include "acpi.h"
 #include "accommon.h"
@@ -47,6 +49,14 @@ bool AnathemaPlatform::initACPI() {
     if (!rsdp) { IOLog("AnathemaACPI: no RSDP in /efi/configuration-table\n"); return false; }
     anacpiSetRsdp(rsdp);
     anacpiFindS3Block();
+    // Windows lets a method that ends without Return hand back a value (an implicit return), and firmware counts on it:
+    // on the UM5606WA \_SB.ALIB stores the result of A026, which returns nothing, so EC0._INI and AC0._PSR abort with
+    // AE_AML_NO_RETURN_VALUE (native boot logs, and acpiexec on its tables; with slack both finish). ACPICA's slack mode
+    // gives the same leniency. Off unless boot-arg anacpislack=1: it lets _INI code run that has never run here.
+    uint32_t slack = 0;
+    PE_parse_boot_argn("anacpislack", &slack, sizeof(slack));
+    AcpiGbl_EnableInterpreterSlack = slack != 0;
+    IOLog("AnathemaACPI: interpreter slack %s\n", slack ? "on (anacpislack=1: implicit returns, as Windows)" : "off");
     const char *step = "AcpiInitializeSubsystem";
     ACPI_STATUS s = AcpiInitializeSubsystem();
     if (ACPI_SUCCESS(s)) { step = "AcpiInitializeTables"; s = AcpiInitializeTables(NULL, 32, FALSE); }
@@ -173,6 +183,7 @@ bool AnathemaPlatform::start(IOService *provider) {
     publishResource("IORTC", this);
     startNVRAM();
     startSleep();
+    startHaltMark();
     return true;
 }
 
@@ -604,12 +615,90 @@ IOReturn AnathemaPlatform::getDevicePowerState(IOACPIPlatformDevice *device, UIn
     return kIOReturnSuccess;
 }
 
+// ---- shutdown mark for the loader
+// The loader's report mode keeps a log area at physical 0x600_0000 (magic "ANXLOG01"); its byte at +0x11 (HDR_HALT) says
+// "the last run was a shutdown, switch the machine off instead of booting again". Only the _halt_all_cpus reset hook set it,
+// and on the UM5606WA a Shut Down resets before that function runs (boots twice: the reset looks like a crash and macOS
+// starts again). So the platform sets it itself as soon as IOKit announces a power off, and flushes the caches so the byte
+// is in RAM when the machine resets. A restart (kIOMessageSystemWillRestart) never sets it. anahalt=0 turns this off.
+static const uint64_t kLogAreaPA = 0x6000000;
+static const uint32_t kLogHaltOffset = 0x11;
+#ifndef kIOMessageSystemWillPowerOff
+#define kIOMessageSystemWillPowerOff 0xe0000250
+#endif
+
+static IOReturn haltMarkInterest(void *target, void *ref, UInt32 type, IOService *provider, void *arg, vm_size_t size);
+
+void AnathemaPlatform::startHaltMark(void) {
+    haltMark = NULL;
+    uint32_t on = 1;
+    PE_parse_boot_argn("anahalt", &on, sizeof(on));
+    if (!on) { kprintf("AnathemaACPI: shutdown mark off (anahalt=0)\n"); return; }
+    IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(kLogAreaPA, 0x1000, kIODirectionOutIn | kIOMemoryMapperNone, NULL);
+    IOMemoryMap *map = md ? md->map() : NULL;
+    if (md) md->release();
+    if (!map) { IOLog("AnathemaACPI: shutdown mark: cannot map the loader log area\n"); return; }
+    volatile uint8_t *a = (volatile uint8_t *)map->getVirtualAddress();
+    // only where the loader really put its log area: the magic is there (with the area left off, this is other memory)
+    if (!a || memcmp((const void *)a, "ANXLOG01", 8) != 0) {
+        IOLog("AnathemaACPI: shutdown mark: no loader log area (report mode off)\n");
+        map->release();
+        return;
+    }
+    haltMark = a + kLogHaltOffset;              // the mapping stays for the life of the platform
+    // a plain function of the kernel's power management (RootDomain.h), no root domain object needed
+    if (registerPrioritySleepWakeInterest(haltMarkInterest, this, NULL)) IOLog("AnathemaACPI: shutdown mark waits for kIOMessageSystemPagingOff\n");
+    else IOLog("AnathemaACPI: shutdown mark: no sleep/wake interest (only systemWillShutdown and haltRestart set it)\n");
+    IOLog("AnathemaACPI: shutdown mark ready (loader log area at %#llx)\n", (unsigned long long)kLogAreaPA);
+}
+
+// Where the mark is really set: IOKit's own systemWillShutdown never reaches the platform on this path (gfx2 boot: reboot(2)
+// 0x8, PMRD "sysPowerDownHandler message kIOMessageSystemPagingOff", then unmounts and the reset, and none of the platform's
+// shutdown lines). PMRD sends kIOMessageSystemPagingOff to its sleep/wake clients first thing in every shutdown, restart
+// included. So this marks at that message, and the loader's _halt_all_cpus hook then keeps the mark for a halt (reboot = 0)
+// and clears it for a restart (halt_flag in the loader), as haltRestart(kPERestartCPU) does.
+static IOReturn haltMarkInterest(void *target, void *, UInt32 type, IOService *, void *, vm_size_t) {
+    if (type == kIOMessageSystemPagingOff) ((AnathemaPlatform *)target)->markHalt("kIOMessageSystemPagingOff");
+    return kIOReturnSuccess;
+}
+
+// A restart must never leave the mark: kIOMessageSystemPagingOff sets it for a restart too, and if that restart then resets without
+// passing the loader's _halt_all_cpus hook, the next start would switch the machine off.
+void AnathemaPlatform::clearHalt(const char *why) {
+    if (!haltMark) return;
+    *haltMark = 0;
+    __asm__ volatile("wbinvd" ::: "memory");
+    kprintf("AnathemaACPI: shutdown mark cleared (%s)\n", why);
+}
+
+void AnathemaPlatform::markHalt(const char *why) {
+    if (!haltMark) return;
+    *haltMark = 1;
+    __asm__ volatile("wbinvd" ::: "memory");
+    kprintf("AnathemaACPI: shutdown marked (%s)\n", why);
+}
+
+// Reached on a shutdown or restart before haltRestart. The 26C62 boots that ended with reboot(2) flags 0x8 reset before
+// _halt_all_cpus, so this line (kprintf, into the loader log) shows whether IOKit's shutdown got as far as the platform.
+void AnathemaPlatform::systemWillShutdown(IOOptionBits specifier) {
+    kprintf("AnathemaACPI: systemWillShutdown(%#x)\n", (unsigned)specifier);
+    if (specifier == kIOMessageSystemWillPowerOff) markHalt("systemWillShutdown, power off");
+    super::systemWillShutdown(specifier);
+}
+
 int AnathemaPlatform::haltRestart(unsigned int type) {
+    // kprintf, not IOLog: this runs with the system going down, and the log must show how far it got (a boot that ends
+    // with no reset hook and none of these lines never got here)
+    kprintf("AnathemaACPI: haltRestart(%u)\n", type);
+    if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) markHalt("haltRestart");
     if (type == kPERestartCPU) {
+        clearHalt("haltRestart, restart");
         AcpiReset();
         out8(0xcf9, 0x06);
     } else if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
-        if (ACPI_SUCCESS(AcpiEnterSleepStatePrep(ACPI_STATE_S5))) {
+        ACPI_STATUS s = AcpiEnterSleepStatePrep(ACPI_STATE_S5);
+        kprintf("AnathemaACPI: S5 prepared (_PTS): %u\n", (unsigned)s);
+        if (ACPI_SUCCESS(s)) {
             __asm__ volatile("cli");
             AcpiEnterSleepState(ACPI_STATE_S5);
         }

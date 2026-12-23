@@ -121,6 +121,8 @@ pub const CHECKPOINTS: &[&str] = &[
     "_panic_double_fault64",
     "_panic_machine_check64",
     "_mca_dump",
+    // the shutdown path (reboot(2) with RB_HALT never reached _halt_all_cpus on the zenbook): where the ring ends shows how far it got
+    "_reboot_kernel",
 ];
 
 /// Where the kernel ends up after a panic: each gets a reset stub, so a panic reboots and the next start reports it.
@@ -373,11 +375,12 @@ pub fn tail_lines(text: &str, n: usize) -> &str {
 }
 
 /// Goes in front of the `_halt_all_cpus` reset routine: `halt_all_cpus(boolean_t reboot)` gets reboot = 0 for a
-/// shutdown, and then this sets HDR_HALT, so the next start can power the machine off instead of booting again.
+/// shutdown, and then this sets HDR_HALT, so the next start can power the machine off instead of booting again. For a
+/// restart (reboot != 0) it clears HDR_HALT: the power driver sets the mark as soon as a shutdown or restart begins
+/// (kIOMessageSystemPagingOff, which cannot tell the two apart), and a restart must not end as a power-off.
 pub fn halt_flag(tramp_pa: u64, area_pa: u64) -> Vec<u8> {
-    let mut c: Vec<u8> = alloc::vec![0x85, 0xff, 0x75, 0x07, 0xc6, 0x05]; // test edi,edi; jnz +7; mov byte [rip+halt], 1
-    c.extend(rel32(tramp_pa + 11, area_pa + HDR_HALT));
-    c.push(1);
+    let mut c: Vec<u8> = alloc::vec![0x85, 0xff, 0x0f, 0x94, 0x05]; // test edi,edi; setz byte [rip+halt]
+    c.extend(rel32(tramp_pa + 9, area_pa + HDR_HALT));
     c
 }
 

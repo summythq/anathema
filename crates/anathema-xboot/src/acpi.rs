@@ -107,6 +107,65 @@ pub fn aml_names_s3(tables: &[&[u8]]) -> bool {
     tables.iter().any(|t| t.get(36..).is_some_and(|b| b.windows(4).any(|w| w == b"_S3_")))
 }
 
+/// The sleep types of a hidden S3 package: firmware for Modern Standby that keeps S3 under another name, as the
+/// UM5606WA's DSDT does with `Name (XS3, Package (0x04) {0x03, Zero, Zero, Zero})` next to `_S0`, `_S4` and `_S5`.
+/// Some((PM1a SLP_TYP, PM1b SLP_TYP)) from the first `Name (XS3_ …)` or `Name (\XS3_ …)` package whose first two
+/// elements are integers of 0..=7; None if there is none.
+pub fn aml_hidden_s3(tables: &[&[u8]]) -> Option<(u8, u8)> {
+    fn integer(b: &[u8]) -> Option<(u64, usize)> {
+        match *b.first()? {
+            0x00 => Some((0, 1)),
+            0x01 => Some((1, 1)),
+            0x0a => Some((*b.get(1)? as u64, 2)),
+            0x0b => Some((u16::from_le_bytes([*b.get(1)?, *b.get(2)?]) as u64, 3)),
+            0x0c => Some((u32::from_le_bytes(b.get(1..5)?.try_into().ok()?) as u64, 5)),
+            _ => None,
+        }
+    }
+    fn package(b: &[u8]) -> Option<(u8, u8)> {
+        // PkgLength: the top two bits of its first byte count the bytes that follow
+        let lead = *b.first()?;
+        let skip = 1 + (lead >> 6) as usize;
+        let count = *b.get(skip)?;
+        let rest = b.get(skip + 1..)?;
+        let (a, used) = integer(rest)?;
+        let b_ = if count >= 2 { integer(rest.get(used..)?)?.0 } else { 0 };
+        (a <= 7 && b_ <= 7).then_some((a as u8, b_ as u8))
+    }
+    for t in tables {
+        let Some(body) = t.get(36..) else { continue };
+        for (at, w) in body.windows(5).enumerate() {
+            if w != b"XS3_\x12" {
+                continue;
+            }
+            let named = at >= 1 && body[at - 1] == 0x08 || at >= 2 && body[at - 1] == b'\\' && body[at - 2] == 0x08;
+            if named {
+                if let Some(s) = body.get(at + 5..).and_then(package) {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// An SSDT that names `\_S3_` with these sleep types: `Name (\_S3, Package (0x04) {a, b, Zero, Zero})`.
+pub fn build_s3_ssdt(a: u8, b: u8) -> Vec<u8> {
+    let mut ssdt = vec![0u8; 36];
+    ssdt[..4].copy_from_slice(b"SSDT");
+    ssdt[8] = 2;
+    ssdt[10..16].copy_from_slice(b"ANTHMA");
+    ssdt[16..24].copy_from_slice(b"S3FROMXS");
+    ssdt[24] = 1;
+    ssdt[28..32].copy_from_slice(b"ANTH");
+    ssdt[32] = 1;
+    ssdt.extend_from_slice(&[0x08, b'\\', b'_', b'S', b'3', b'_', 0x12, 0x08, 0x04, 0x0a, a & 7, 0x0a, b & 7, 0x00, 0x00]);
+    let l = ssdt.len() as u32;
+    ssdt[4..8].copy_from_slice(&l.to_le_bytes());
+    ssdt[9] = acpi_sum(&ssdt);
+    ssdt
+}
+
 /// Builds an ACPI SSDT declaring `Processor` aliases (`PR00`..`PRnn`) under `\_SB_` for `\_SB.PLTF.C0xx`.
 pub fn build_amd_cpu_ssdt(threads: usize) -> Vec<u8> {
     let threads = threads.min(32);

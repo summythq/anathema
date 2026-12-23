@@ -184,6 +184,10 @@ class AnathemaPlatform : public IOACPIPlatformExpert {
 public:
     void startNVRAM(void);        // nvram.cpp
     void startSleep(void);        // sleep.cpp
+    volatile uint8_t *haltMark;   // the loader log area header, mapped (platform.cpp), NULL if the loader left it off
+    void startHaltMark(void);
+    void markHalt(const char *why);
+    void clearHalt(const char *why);
     void sleepMachine(void);      // S3 and back, on the boot CPU
     AnathemaCPUInterruptController *cpuIC;
     AnathemaIOAPIC *ioapic;
@@ -204,6 +208,7 @@ public:
     virtual IOReturn registerInterruptController(OSSymbol *name, IOInterruptController *ic) APPLE_KEXT_OVERRIDE;
     virtual IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4) APPLE_KEXT_OVERRIDE;
     virtual int      haltRestart(unsigned int type) APPLE_KEXT_OVERRIDE;
+    virtual void     systemWillShutdown(IOOptionBits specifier) APPLE_KEXT_OVERRIDE;
     virtual long     getGMTTimeOfDay(void) APPLE_KEXT_OVERRIDE;
     virtual void     setGMTTimeOfDay(long secs) APPLE_KEXT_OVERRIDE;
     virtual bool     getMachineName(char *name, int max) APPLE_KEXT_OVERRIDE;

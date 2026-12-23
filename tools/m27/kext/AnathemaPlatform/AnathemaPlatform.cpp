@@ -2,10 +2,12 @@
 //   AnathemaEC        PNP0C09  serves the embedded controller's address space to the firmware's AML
 //   AnathemaBattery   PNP0C0A  publishes an AppleSmartBattery power source for powerd and the menu bar
 //   AnathemaLid       PNP0C0D  reports the lid switch to the root domain, which may sleep the machine (boot-arg anlid_sleep=0: it does not)
+//   AnathemaASUSWMI   PNP0C14   ASUS's WMI device (_UID ATK): Fn key codes, the keyboard backlight
 //   AnathemaBacklight          the panel's _BCL/_BCM/_BQC as its display's brightness parameter, and its keys
 // They follow the firmware's Notify()s. Without ACPI events (boot-arg anacpi_events) they poll, and on a machine with an
 // embedded controller they do both: its firmware sends most Notify()s from the controller's query methods (_Qxx), which
-// nothing runs yet.
+// AnathemaEC runs when the controller raises an event (SCI_EVT; it looks every 100 ms on ASUS firmware; on any other only with
+// boot-arg anec_query=<ms>; 0: off).
 #include <IOKit/IOService.h>
 // RootDomain.h in this SDK uses these without declaring them
 typedef uint64_t IOPMDriverAssertionID;
@@ -25,6 +27,10 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
 #include <pexpert/pexpert.h>
 #include "acpi_power.h"
+#include "ec_query.h"
+#include "edp_backlight.h"
+#include "hotkeys.h"
+#include "asus_wmi.h"
 #include "storage_trace.h"
 
 static IOACPIPlatformDevice *acpiDevice(IORegistryEntry *e) {
@@ -77,6 +83,20 @@ static bool isEC(IOACPIPlatformDevice *d) {
     bool yes = id && d->compareName(id, &matched);
     OSSafeReleaseNULL(id);
     return yes;
+}
+
+/* The DSDT's OEM ID, from the platform's "ACPI Tables" (asus_firmware in asus_wmi.h) */
+static bool asusMachine(void) {
+    static int is = -1;
+    if (is < 0) {
+        IOService *platform = IOService::getPlatform();
+        OSObject *o = platform ? platform->copyProperty("ACPI Tables") : nullptr;
+        OSDictionary *tables = OSDynamicCast(OSDictionary, o);
+        OSData *dsdt = tables ? OSDynamicCast(OSData, tables->getObject("DSDT")) : nullptr;
+        is = dsdt && asus_firmware((const uint8_t *)dsdt->getBytesNoCopy(), dsdt->getLength());
+        OSSafeReleaseNULL(o);
+    }
+    return is == 1;
 }
 
 // ---------------------------------------------------------------- base: read the firmware again when it says so
@@ -135,32 +155,98 @@ OSDefineMetaClassAndAbstractStructors(AnathemaPolled, IOService)
 static inline uint8_t inb_(uint16_t port) { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline void outb_(uint16_t port, uint8_t v) { __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(port)); }
 
+static void postHotKey(IOService *on, HotKey key);      // after AnathemaHotKeys
+static bool hotKeysOn(void);
+
 class AnathemaEC : public IOService {
     OSDeclareDefaultStructors(AnathemaEC)
     IOLock *lock;
     uint16_t dataPort, commandPort;
     int failures;
+    // the protocol itself is in ec_query.h (host-tested against a model of the controller); these are its ports
+    EcPorts ports;
+    static uint8_t portIn(void *, uint16_t port) { return inb_(port); }
+    static void portOut(void *, uint16_t port, uint8_t value) { outb_(port, value); }
+    static void portDelay(void *, unsigned us) { IODelay(us); }
+    void setPorts() { ports = EcPorts{this, portIn, portOut, portDelay, dataPort, commandPort}; }
 
-    bool wait(uint8_t mask, uint8_t want) {
-        for (int i = 0; i < 2000; i++, IODelay(i < 100 ? 2 : 50))
-            if ((inb_(commandPort) & mask) == want) return true;
-        return false;
-    }
-    bool inputFree() { return wait(2, 0); }
-    bool outputReady() { return wait(1, 1); }
-    bool access(uint8_t address, uint8_t *value, bool write) {
-        if (!inputFree()) return false;
-        outb_(commandPort, write ? 0x81 : 0x80);
-        if (!inputFree()) return false;
-        outb_(dataPort, address);
-        if (write) {
-            if (!inputFree()) return false;
-            outb_(dataPort, *value);
-            return inputFree();
+    bool wait(uint8_t mask, uint8_t want) { return ec_wait(&ports, mask, want); }
+    bool inputFree() { return wait(EC_IBF, 0); }
+    bool outputReady() { return wait(EC_OBF, EC_OBF); }
+    bool access(uint8_t address, uint8_t *value, bool write) { return ec_access(&ports, address, value, write); }
+
+    // ---- events: the controller's SCI_EVT, answered with a query and the firmware's _Qxx for it
+    IOACPIPlatformDevice *device;
+    IOWorkLoop *queryLoop;
+    IOTimerEventSource *queryTimer;
+    uint32_t queryPeriod, trace, logged, queryFailures;
+    uint64_t queries;
+    uint8_t seen[256];          // how often each query came in, for the log
+    void runQuery(uint8_t query) {
+        char name[5];
+        ec_query_method(query, name);
+        // F7 on an ASUS laptop: the firmware's _Q11 types LeftWin+P into the keyboard controller, which macOS takes for Cmd+P. Not run, the
+        // AirPlay key is sent instead (anahotkeys=0 runs it as before)
+        if (asusMachine() && hk_ec_skips_aml(query) && hotKeysOn()) {
+            queries++;
+            postHotKey(this, hk_from_ec_query(query));
+            if (trace || seen[query] < 4) IOLog("AnathemaEC: event 0x%02x, %s not run (it types Win+P): AirPlay key sent\n", query, name);
+            if (seen[query] < 255) seen[query]++;
+            setProperty("AnathemaECQueries", queries, 64);
+            setProperty("AnathemaECLastQuery", query, 32);
+            return;
         }
-        if (!outputReady()) return false;
-        *value = inb_(dataPort);
-        return true;
+        // a query without a method (UM5606WA: 0xd0, every second or so from some point on) is what Windows ignores too:
+        // no AML to run, and a line in the log for the first few only
+        bool has = device->validateObject(name) == kIOReturnSuccess;
+        IOReturn r = has ? device->evaluateObject(name) : kIOReturnNotFound;
+        queries++;
+        uint8_t n = seen[query] < 255 ? ++seen[query] : 255;
+        // the first four of each query on every boot (a repeating one would fill the log), every one with anec_trace=1
+        if (trace || n <= 4) {
+            logged++;
+            IOLog("AnathemaEC: event 0x%02x, %s%s: 0x%x%s\n", query, name, has ? "" : " (no such method)", r,
+                  !trace && n == 4 ? " (not logged again)" : "");
+        }
+        setProperty("AnathemaECQueries", queries, 64);
+        setProperty("AnathemaECLastQuery", query, 32);
+    }
+    static void queryFired(OSObject *owner, IOTimerEventSource *) {
+        AnathemaEC *ec = (AnathemaEC *)owner;
+        // a few in a row: the firmware queues several at once (plugging in the adapter: _QA0, then the battery's)
+        for (int n = 0; n < 16; n++) {
+            uint8_t query = 0;
+            IOLockLock(ec->lock);
+            int r = ec_query(&ec->ports, &query);
+            IOLockUnlock(ec->lock);
+            if (r < 0) {
+                if (ec->queryFailures++ < 8)
+                    IOLog("AnathemaEC: query timed out (status 0x%02x)\n", inb_(ec->commandPort));
+                break;
+            }
+            if (r == 0) break;
+            ec->runQuery(query);       // not under the lock: the method reads and writes the controller through handle()
+        }
+        ec->queryTimer->setTimeoutMS(ec->queryPeriod);
+    }
+    void startQueries() {
+        uint32_t ms = 0;
+        bool given = PE_parse_boot_argn("anec_query", &ms, sizeof(ms));
+        queryPeriod = ec_query_period(given, ms, asusMachine());
+        trace = 0;
+        PE_parse_boot_argn("anec_trace", &trace, sizeof(trace));
+        if (!queryPeriod) { IOLog("AnathemaEC: events not queried (%s)\n", given ? "anec_query=0" : "not ASUS firmware: anec_query=<ms> turns it on"); return; }
+        queryLoop = IOWorkLoop::workLoop();
+        queryTimer = queryLoop ? IOTimerEventSource::timerEventSource(this, queryFired) : nullptr;
+        if (!queryTimer || queryLoop->addEventSource(queryTimer) != kIOReturnSuccess) {
+            IOLog("AnathemaEC: no work loop for events\n");
+            OSSafeReleaseNULL(queryTimer);
+            OSSafeReleaseNULL(queryLoop);
+            return;
+        }
+        setProperty("AnathemaECQueryPeriod", queryPeriod, 32);
+        IOLog("AnathemaEC: events queried every %u ms%s\n", queryPeriod, ec_event_pending(&ports) ? ", one pending" : "");
+        queryTimer->setTimeoutMS(1);
     }
     static IOReturn handle(UInt32 operation, IOACPIAddress address, UInt64 *value, UInt32 bitWidth, UInt32,
                            void *context) {
@@ -183,6 +269,12 @@ class AnathemaEC : public IOService {
     }
 
 public:
+    // IOKit tells every service when the system is going down (leaf to root); log it for the halt path (kprintf: the log
+    // must show how far a shutdown got), and change nothing
+    void systemWillShutdown(IOOptionBits specifier) override {
+        kprintf("AnathemaEC: systemWillShutdown(%#x) after %llu queries\n", (unsigned)specifier, (unsigned long long)queries);
+        IOService::systemWillShutdown(specifier);
+    }
     bool start(IOService *provider) override {
         IOACPIPlatformDevice *d = acpiDevice(provider);
         if (!d || !IOService::start(provider) || !(lock = IOLockAlloc())) return false;
@@ -192,6 +284,8 @@ public:
         if (OSData *crs = OSDynamicCast(OSData, o))
             ec_ports((const uint8_t *)crs->getBytesNoCopy(), crs->getLength(), &dataPort, &commandPort);
         OSSafeReleaseNULL(o);
+        setPorts();
+        device = d;
         IOReturn r = d->registerAddressSpaceHandler(kIOACPIAddressSpaceIDEmbeddedController, handle, this, 0);
         IOLog("AnathemaEC: ports 0x%x/0x%x, address space handler 0x%x\n", dataPort, commandPort, r);
         if (r != kIOReturnSuccess) return false;
@@ -202,6 +296,7 @@ public:
         OSSafeReleaseNULL(args[0]);
         OSSafeReleaseNULL(args[1]);
         registerService();
+        startQueries();
         return true;
     }
 };
@@ -266,7 +361,10 @@ class AnathemaBattery : public AnathemaPolled {
     IOACPIPlatformDevice *device, *adapter;
     AppleSmartBattery *source;
     BatteryInfo info;
-    bool haveInfo, newInfo, logged;
+    bool haveInfo, newInfo, logged, psrBroken;
+    uint8_t psrFails;
+    uint64_t lastBst;
+    int lastOnline;
 
     static bool isAdapter(IOACPIPlatformDevice *d) { return d->validateObject("_PSR") == kIOReturnSuccess; }
 
@@ -300,9 +398,18 @@ class AnathemaBattery : public AnathemaPolled {
             if (!haveInfo) return;
         }
         uint64_t online = 0;
-        bool knowAC = adapter && integer(adapter, "_PSR", &online);
+        bool knowAC = false;
+        if (adapter && !psrBroken) {
+            knowAC = integer(adapter, "_PSR", &online);
+            if (knowAC) psrFails = 0;
+            else if (++psrFails >= 2) {         // there, but it does not run (UM5606WA): the battery's own state says it
+                psrBroken = true;
+                IOLog("AnathemaBattery: AC _PSR unavailable, using _BST discharging state\n");
+            }
+        }
         BatteryState s;
         size_t c = numbers(device, "_BST", n, 4);
+        if (!knowAC && c >= 1) online = (n[0] & 1) == 0;
         if (!battery_state(n, c, &info, (int)online, &s)) return;
         if (!knowAC) online = !s.discharging;
         if (!source) {
@@ -314,10 +421,13 @@ class AnathemaBattery : public AnathemaPolled {
         } else {
             source->publish(info, s, online);
         }
-        if (!logged) {
+        if (!logged || n[0] != lastBst || (int)online != lastOnline) {      // the first reading and every change of state
             logged = true;
-            IOLog("AnathemaBattery: %u%%, %u/%u mAh, %s\n", s.percent, s.current_mah, info.full_mah,
-                  online ? "on ac" : "on battery");
+            lastBst = n[0];
+            lastOnline = (int)online;
+            IOLog("AnathemaBattery: %u%%, %u/%u mAh, %s (bst=0x%llx chg=%d dis=%d rate=%llu)\n", s.percent, s.current_mah,
+                  info.full_mah, online ? "on ac" : "on battery", (unsigned long long)n[0], (int)s.charging, (int)s.discharging,
+                  (unsigned long long)(c >= 2 ? n[1] : 0));
         }
     }
 
@@ -326,7 +436,7 @@ public:
         device = acpiDevice(provider);
         if (!device || !AnathemaPolled::start(provider)) return false;
         registerService();
-        return run(1000, 10000, 60000);
+        return run(1000, 3000, 60000);          // the menu bar follows the adapter within 3 s
     }
     IOReturn message(UInt32 type, IOService *provider, void *argument) override {
         // 0x80: the state changed; 0x81: the information (another battery, another full charge)
@@ -402,21 +512,100 @@ public:
 };
 OSDefineMetaClassAndStructors(AnathemaLid, AnathemaPolled)
 
+// ---------------------------------------------------------------- ASUS WMI
+
+// The firmware queues a code and does Notify (ATKD, 0xFF); _WED (0xFF) hands the codes out. Not every machine that
+// matches PNP0C14 is one of these: the DSDT must be ASUS's and WMNB must be there. Codes and calls: asus_wmi.h. What this does with them: the
+// keyboard backlight keys move the backlight through DEVS (0..3); the others are logged, the first 32 on every boot and
+// all of them with boot-arg anasus_trace=1, so that the next ones to handle are known from a real run.
+class AnathemaASUSWMI : public AnathemaPolled {
+    OSDeclareDefaultStructors(AnathemaASUSWMI)
+    IOACPIPlatformDevice *device;
+    bool kbd;
+    uint32_t kbdLevel, kbdLast, trace, logged, keys;
+
+    // WMNB (0, method, five dwords): the integer it returns, ASUS_NO_EVENT if the call failed
+    uint32_t call(uint32_t method, uint32_t device_id, uint32_t value) {
+        uint8_t bytes[ASUS_ARGS_LEN];
+        asus_args(bytes, device_id, value);
+        OSObject *args[3] = {OSNumber::withNumber((uint64_t)0, 32), OSNumber::withNumber((uint64_t)method, 32),
+                             OSData::withBytes(bytes, sizeof(bytes))};
+        uint32_t out = ASUS_NO_EVENT;
+        if (args[0] && args[1] && args[2]) {
+            OSObject *r = evaluate(device, "WMNB", args, 3);
+            if (OSNumber *n = OSDynamicCast(OSNumber, r)) out = (uint32_t)n->unsigned64BitValue();
+            OSSafeReleaseNULL(r);
+        }
+        for (OSObject *a : args) OSSafeReleaseNULL(a);
+        return out;
+    }
+    void setKeyboard(uint32_t level) {
+        call(ASUS_METHOD_DEVS, ASUS_DEVID_KBD_BACKLIGHT, asus_kbd_value(level));
+        if (level) kbdLast = level;
+        kbdLevel = level;
+        setProperty("AnathemaKeyboardBacklight", level, 32);
+    }
+    void handle(uint32_t code) {
+        AsusKey key = asus_key(code);
+        keys++;
+        if (trace || logged < 32) {
+            logged++;
+            IOLog("AnathemaASUSWMI: key 0x%02x (%s)\n", code & 0xff, key == ASUS_KEY_NONE ? "unknown" : key == ASUS_KEY_OTHER ? "noted" : "handled");
+        }
+        setProperty("AnathemaASUSLastKey", code & 0xff, 32);
+        if (key == ASUS_KEY_KBD_UP || key == ASUS_KEY_KBD_DOWN || key == ASUS_KEY_KBD_TOGGLE) {
+            if (kbd) setKeyboard(asus_kbd_next(kbdLevel, key, kbdLast));
+        }
+        // media keys, and the keys macOS has no name for (microphone F18, camera F19): the HID side of hotkeys.h
+        HotKey hot = hk_from_atk(code);
+        if (hot != HK_NONE && hotKeysOn()) {
+            postHotKey(this, hot);
+            if (trace || logged < 32) IOLog("AnathemaASUSWMI: key 0x%02x sent as hot key %d\n", code & 0xff, (int)hot);
+        }
+    }
+    void poll() override {
+        for (int n = 0; n < 16; n++) {          // a few queued at once (the firmware's queue holds 16)
+            OSObject *arg = OSNumber::withNumber((uint64_t)0xFF, 32);
+            OSObject *r = arg ? evaluate(device, "_WED", &arg, 1) : nullptr;
+            OSSafeReleaseNULL(arg);
+            OSNumber *code = OSDynamicCast(OSNumber, r);
+            uint32_t v = code ? (uint32_t)code->unsigned64BitValue() : ASUS_NO_EVENT;
+            OSSafeReleaseNULL(r);
+            if (v == ASUS_NO_EVENT) break;
+            handle(v);
+        }
+    }
+public:
+    bool start(IOService *provider) override {
+        device = acpiDevice(provider);
+        if (!device || !asusMachine() || device->validateObject("WMNB") != kIOReturnSuccess || !AnathemaPolled::start(provider)) return false;
+        trace = logged = keys = 0;
+        PE_parse_boot_argn("anasus_trace", &trace, sizeof(trace));
+        // INIT: from now on the firmware queues its key codes (ATKP)
+        uint32_t init = call(ASUS_METHOD_INIT, 0, 0);
+        uint32_t state = call(ASUS_METHOD_DSTS, ASUS_DEVID_KBD_BACKLIGHT, 0);
+        kbd = asus_kbd_present(state);
+        kbdLevel = kbd ? asus_kbd_level(state) : 0;
+        kbdLast = kbdLevel ? kbdLevel : 1;
+        IOLog("AnathemaASUSWMI: INIT 0x%x, keyboard backlight %s%s\n", init, kbd ? "at level " : "not present",
+              kbd ? (kbdLevel == 0 ? "0" : kbdLevel == 1 ? "1" : kbdLevel == 2 ? "2" : "3") : "");
+        if (kbd) setProperty("AnathemaKeyboardBacklight", kbdLevel, 32);
+        registerService();
+        return run(1000, 0, 0);     // only when the firmware notifies; one look at the start for what was queued before
+    }
+};
+OSDefineMetaClassAndStructors(AnathemaASUSWMI, AnathemaPolled)
+
 // ---------------------------------------------------------------- brightness keys
 
 // The firmware only says that a key was pressed. Sent on as the keyboard usages macOS knows, so that it moves the
 // brightness itself, with its usual picture on the screen.
 class AnathemaHotKeys : public IOHIDDevice {
     OSDeclareDefaultStructors(AnathemaHotKeys)
+    HotKeyState state;
 public:
-    enum { kBrightnessUp = 1, kBrightnessDown = 2 };
-    static constexpr uint8_t kDescriptor[] = {
-        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,                                     // a keyboard, so that it is one to macOS
-        0x05, 0x0c, 0x15, 0x00, 0x25, 0x01, 0x09, 0x6f, 0x09, 0x70,             // consumer: brightness up, down
-        0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x95, 0x06, 0x81, 0x01, 0xc0,
-    };
     IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override {
-        *descriptor = IOBufferMemoryDescriptor::withBytes(kDescriptor, sizeof(kDescriptor), kIODirectionOut);
+        *descriptor = IOBufferMemoryDescriptor::withBytes(hk_descriptor, sizeof(hk_descriptor), kIODirectionOut);
         return *descriptor ? kIOReturnSuccess : kIOReturnNoMemory;
     }
     OSString *newTransportString() const override { return OSString::withCString("ACPI"); }
@@ -425,10 +614,12 @@ public:
     OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(0x1209, 32); }
     OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(0xa703, 32); }
     OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(0x41435049, 32); }
-    void press(uint8_t keys) {
-        const uint8_t reports[2] = {keys, 0};
-        for (const uint8_t &report : reports) {
-            IOBufferMemoryDescriptor *d = IOBufferMemoryDescriptor::withBytes(&report, 1, kIODirectionOut);
+    // the firmware says "pressed" once, never "released": down and up in a row
+    void post(HotKey key) {
+        for (int down = 1; down >= 0; down--) {
+            uint8_t report[3];
+            size_t n = hk_report(&state, key, down, report);
+            IOBufferMemoryDescriptor *d = n ? IOBufferMemoryDescriptor::withBytes(report, n, kIODirectionOut) : nullptr;
             if (d) { handleReport(d, kIOHIDReportTypeInput, 0); d->release(); }
         }
     }
@@ -444,9 +635,33 @@ public:
         OSSafeReleaseNULL(h);
         return nullptr;
     }
+    // one device for every producer (the backlight, the EC, ASUS WMI), made by the first
+    static AnathemaHotKeys *shared(IOService *on) {
+        static AnathemaHotKeys *only;
+        static IOLock *lock;
+        if (!lock) lock = IOLockAlloc();
+        if (!lock) return nullptr;
+        IOLockLock(lock);
+        if (!only) only = publish(on);
+        IOLockUnlock(lock);
+        return only;
+    }
 };
-constexpr uint8_t AnathemaHotKeys::kDescriptor[];
 OSDefineMetaClassAndStructors(AnathemaHotKeys, IOHIDDevice)
+
+// anahotkeys=0 leaves the function keys to the firmware alone: no AirPlay/microphone/camera/media keys, F7 as it types
+static bool hotKeysOn(void) {
+    static int on = -1;
+    if (on < 0) {
+        uint32_t v = 1;
+        PE_parse_boot_argn("anahotkeys", &v, sizeof(v));
+        on = v != 0;
+    }
+    return on;
+}
+static void postHotKey(IOService *on, HotKey key) {
+    if (AnathemaHotKeys *h = AnathemaHotKeys::shared(on)) h->post(key);
+}
 
 // ---------------------------------------------------------------- backlight
 
@@ -496,6 +711,10 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         OSSafeReleaseNULL(result);
         OSSafeReleaseNULL(arg);
         setProperty("AnathemaBrightness", best, 32);
+        setProperty("AnathemaBrightnessSlider", shown, 32);       // 0..kBrightnessRange, what a display driver turns into its own value
+        // On this laptop (UM5606WA) _BCM ends in the GPU's ATIF method: a notification for the GPU's driver, which is
+        // what moves the panel (edp_backlight.h). With none loaded, only this number changes.
+        setProperty("AnathemaBacklightActuator", "ACPI _BCM only; the panel needs the display driver (see docs/zenbook-power-plan.md)");
     }
     void read() {
         uint64_t min, max, now;
@@ -518,18 +737,18 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         display->setProperty(kIODisplayParametersKey, all);
         all->release();
     }
-    void step(int by, uint8_t pressed) {
+    void step(int by, HotKey pressed) {
         int v = (int)value + by;
         set(v < 0 ? 0 : (uint32_t)v);
         publish();
-        if (keys) keys->press(pressed);
+        if (keys) keys->post(pressed);
     }
     static IOReturn notified(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t) {
         AnathemaBacklight *self = (AnathemaBacklight *)target;
         if (type != kIOACPIMessageDeviceNotification || !argument) return kIOReturnSuccess;
         switch (*(UInt32 *)argument) {
-        case 0x86: self->step(kBrightnessStep, AnathemaHotKeys::kBrightnessUp); break;
-        case 0x87: self->step(-kBrightnessStep, AnathemaHotKeys::kBrightnessDown); break;
+        case 0x86: self->step(kBrightnessStep, HK_BRIGHT_UP); break;
+        case 0x87: self->step(-kBrightnessStep, HK_BRIGHT_DOWN); break;
         default:   if (self->power == kIODisplayPowerStateOn) { self->read(); self->publish(); } break;  // set by the firmware
         }
         return kIOReturnSuccess;
@@ -554,7 +773,7 @@ public:
         }
         power = kIODisplayPowerStateOn;
         read();
-        keys = AnathemaHotKeys::publish(this);
+        keys = AnathemaHotKeys::shared(this);
         output->registerInterest(gIOGeneralInterest, notified, this);
         IOLog("AnathemaBacklight: %zu levels, now %u/%u\n", count - 2, value, kBrightnessRange);
         registerService();
