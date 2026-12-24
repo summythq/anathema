@@ -47,7 +47,8 @@
     "id": "password",
     "title": "System Settings says your password is wrong",
     "text": [
-      "Your password is right. System Settings can't check it yet. The login window and Terminal accept it.",
+      "Your password is right. System Settings refuses it wherever it asks for an administrator. This is a fault in this version.",
+      "The login window and Terminal accept it.",
       "To set the time zone, choose yours here and open Terminal. The command is copied for you. Paste it with Command V, press Return and type your password. Nothing shows while you type it. It may also print an error line, which you can ignore."
     ],
     "action": {
@@ -118,6 +119,26 @@
       "label": "See what works here",
       "target": "what-works"
     }
+  },
+  {
+    "id": "appsbutton",
+    "title": "The Apps button is slow",
+    "text": [
+      "On one PC with a Ryzen 5 5600G it was slow every time.",
+      "It was a bit faster with Reduce transparency turned on, in System Settings > Accessibility > Display."
+    ],
+    "action": {
+      "kind": "settings",
+      "label": "Open Accessibility settings",
+      "target": "x-apple.systempreferences:com.apple.Accessibility-Settings.extension"
+    }
+  },
+  {
+    "id": "controlcenter",
+    "title": "Control Center does nothing",
+    "text": [
+      "On one PC with a Ryzen 5 5600G, clicking Control Center did nothing. That isn't fixed in 0.1.2. Use System Settings instead, for example for sound and network."
+    ]
   },
   {
     "id": "apps",
