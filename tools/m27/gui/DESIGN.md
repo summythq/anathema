@@ -164,6 +164,9 @@ Kept from the text installer:
   image's own id; USB and removable disks are refused anyway).
 - Too-small disks, read-only disks, disks without a serial number and 4K-sector disks are shown with the reason
   and cannot be chosen.
+- Which places next to other systems are offered is decided in one module (`offer.rs`, rules in
+  `docs/partition-rules.md`). Every section and free stretch that isn't offered gets its reason in plain words, and the
+  drive screen says how to make room, with the number to type into Windows' Disk Management (`say.rs`).
 - The disk is identified again (name, serial, size, model, the kernel's disk sequence number) immediately
   before the first write. A mismatch stops with nothing erased.
 - The licence is shown in full and accepted by the user's own click; its SHA-256 is passed to the download

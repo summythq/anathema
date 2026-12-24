@@ -1230,27 +1230,36 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         let now = sh.platform.disks();
         let place = sh.state.lock().unwrap().install.place.clone();
         let same = now.iter().find(|d| d.id == disk.id).is_some_and(|d| {
-            d.same_as(disk)
-                && match &place {
-                    Place::Whole => d.refusal.is_none(),
-                    Place::Beside(r) => d.beside_refusal().is_none() && d.regions().contains(r),
-                }
+            // the plan was made from a list: with sections on the drive that stay, or that go by name, it has to be the
+            // same list still
+            d.same_as(disk) && crate::offer::offered(d, &place) && (place == Place::Whole || crate::offer::unchanged(d, disk))
         });
         if !same {
             // "Try again" after an attempt that got as far as writing ends here too: the drive is not what it was then
+            let written = sh.state.lock().unwrap().written.contains(&disk.key());
+            if written && place != Place::Whole {
+                // the first attempt made its partitions and failed later: the place is taken by them, and nothing else changed
+                let ours = now.iter().any(|d| d.same_as(disk) && (d.is_unfinished() || d.unfinished_parts().is_some()));
+                let text = format!("An earlier attempt already made room on the {} ({}).", disk.friendly(), disk.model);
+                return Err(fail(if ours { "prepare-again" } else { "prepare-check-beside" }, text, "Use Start over on the drive screen."));
+            }
             let erased = if sh.state.lock().unwrap().written.contains(&disk.key()) { "An earlier attempt may already have erased it." } else { "Nothing was erased." };
             return Err(fail("prepare-check", format!("The {} ({}) is not the one that was chosen any more: it was removed, replaced or changed. {erased}", disk.friendly(), disk.model), "Choose the drive again."));
         }
         let macos = *sh.macos_size.lock().unwrap();
         let layout = match &place {
             Place::Whole => layout_with(disk.size, macos),
-            Place::Beside(r) => layout_beside(r.size, macos),
+            Place::Beside(r) | Place::Instead(r) => layout_beside(r.size, macos),
         }
-        .ok_or_else(|| fail("prepare-check", "The drive is too small for the size that was chosen.".into(), ""))?;
+        .ok_or_else(|| fail("space", "The drive is too small for the size that was chosen.".into(), ""))?;
         sh.log("info", format!("layout: macOS {}, build area {}", human_size(layout.macos), human_size(layout.scratch)));
-        let t = writing(sh, disk, || sh.platform.prepare_target(disk, layout, &place, &note)).map_err(|e| {
+        let t = writing(sh, disk, || sh.platform.prepare_target(disk, layout, &place, &|done, total| { run.progress("prepare", done, total, "bytes"); !stopped() }, &note)).map_err(|e| {
             let written = sh.state.lock().unwrap().written.contains(&disk.key());
-            fail("prepare", format!("The drive could not be prepared: {}.", e.text), if written { "The drive may already have been erased." } else { "" })
+            fail("prepare", format!("The drive could not be prepared: {}.", e.text), match (written, &place) {
+                (false, _) => "",
+                (true, Place::Whole) => "The drive may already have been erased.",
+                (true, _) => "The place for macOS may already have been changed. Everything else on the drive is as it was.",
+            })
         })?;
         *sh.target.lock().unwrap() = Some(t.clone());
         run.end("prepare");

@@ -226,10 +226,24 @@ fn read_value(vars: &Path, name: &str) -> Option<Vec<u8>> {
 /// then the "next start" if it points at one, then the entry itself. Entries of anyone else are not touched. Returns
 /// the numbers removed. `vars` is the efivarfs folder.
 pub fn remove_ours(vars: &Path, partitions: &[[u8; 16]]) -> Vec<u16> {
+    remove_where(vars, |value| is_ours(value, partitions))
+}
+
+/// Entries of any system that start nothing any more: their loader's system was deleted (`folders`: the boot partition and
+/// the folder under EFI), or their whole partition is gone (`vanished`). Only for what the person gave up by name.
+pub fn remove_dead(vars: &Path, folders: &[([u8; 16], String)], vanished: &[[u8; 16]]) -> Vec<u16> {
+    remove_where(vars, |value| {
+        let Some((_, nodes)) = parse_option(value) else { return false };
+        let Some(partition) = partition_of(&nodes) else { return false };
+        vanished.contains(&partition) || file_path(&nodes).and_then(|p| crate::gone::folder(&p)).is_some_and(|dir| folders.iter().any(|(id, f)| *id == partition && *f == dir))
+    })
+}
+
+fn remove_where(vars: &Path, goes: impl Fn(&[u8]) -> bool) -> Vec<u16> {
     let mut gone = Vec::new();
     for n in entry_numbers(vars) {
         let Some(value) = read_value(vars, &entry_file(n)) else { continue };
-        if !is_ours(&value, partitions) {
+        if !goes(&value) {
             continue;
         }
         if let Ok(file) = fs::read(vars.join(order_file())) {
@@ -307,6 +321,14 @@ pub fn add_entry_among(vars: &Path, option: &[u8], partition: [u8; 16], present:
         Ok(now) if now == longer => BootEntry::Listed { number },
         _ => once("the firmware did not keep the new boot order".into()),
     }
+}
+
+/// Puts our entry first, for when the system that was first has just been deleted and no other is left.
+pub fn put_first(vars: &Path, number: u16) -> bool {
+    let Ok(file) = fs::read(vars.join(order_file())) else { return false };
+    let mut wanted = vec![number];
+    wanted.extend(parse_order(&file).into_iter().filter(|n| *n != number));
+    write_var(vars, &order_file(), &order_bytes(&file[..4], &wanted)).is_ok() && fs::read(vars.join(order_file())).is_ok_and(|f| parse_order(&f) == wanted)
 }
 
 /// Every entry and the boot order, as text for the log: what to put back by hand if it is ever needed.
@@ -812,6 +834,25 @@ mod tests {
         assert_eq!(fs::read(d.join(order_file())).unwrap().len(), 4 + 4);
         remove_ours(&d, &[OURS]);
         assert_eq!(fs::read(d.join(order_file())).unwrap(), variable(&[0, 0]));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_deleted_system_leaves_the_boot_list_and_one_that_stays_does_not() {
+        let d = folder("remove-dead-system");
+        let entry = |id: [u8; 16], path: &str| load_option("x", 1, 2048, 2048, id, path);
+        put(&d, &entry_file(0), &entry([1; 16], "\\EFI\\Ubuntu\\shimx64.efi"));
+        put(&d, &entry_file(1), &entry([1; 16], "\\EFI\\fedora\\shimx64.efi"));
+        put(&d, &entry_file(2), &entry([2; 16], "\\EFI\\ubuntu\\shimx64.efi"));
+        put(&d, &entry_file(3), &entry([3; 16], "\\EFI\\BOOT\\BOOTX64.EFI"));
+        set_order(&d, &[0, 1, 2, 3]);
+        put(&d, &next_file(), &0u16.to_le_bytes());
+        // ubuntu on the first boot partition was deleted, and the drive with the fourth entry was erased
+        assert_eq!(remove_dead(&d, &[([1; 16], "ubuntu".into())], &[[3; 16]]), vec![0, 3]);
+        assert_eq!(order_of(&d), vec![1, 2]);
+        assert!(!d.join(next_file()).exists() && d.join(entry_file(1)).exists() && d.join(entry_file(2)).exists());
+        assert!(put_first(&d, 2));
+        assert_eq!(order_of(&d), vec![2, 1]);
         let _ = fs::remove_dir_all(&d);
     }
 

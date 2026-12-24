@@ -295,7 +295,8 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         agree(st)?;
         st.app.go(Screen::Disk);
         st.wait("the disks", |s| s.disks_loaded)?;
-        st.app.disk_choice = Some("nvme0n1".into());
+        let d = st.app.backend.state(|s| s.disks[0].clone());
+        st.app.choose_disk(&d);
         Ok(())
     })?;
     shot("20-disk-erase-confirm", "", &|st| {
@@ -303,8 +304,9 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         agree(st)?;
         st.app.go(Screen::Disk);
         st.wait("the disks", |s| s.disks_loaded)?;
-        st.app.disk_choice = Some("nvme0n1".into());
         let d = st.app.backend.state(|s| s.disks[0].clone());
+        st.app.choose_disk(&d);
+        st.app.choose_place(&d, Some(Place::Whole));
         st.app.dialog = Dialog::Erase(Box::new(d));
         Ok(())
     })?;
@@ -313,7 +315,9 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         agree(st)?;
         st.app.go(Screen::Disk);
         st.wait("the disks", |s| s.disks_loaded)?;
-        st.app.disk_choice = Some("nvme0n1".into());
+        let d = st.app.backend.state(|s| s.disks[0].clone());
+        st.app.choose_disk(&d);
+        st.app.choose_place(&d, Some(Place::Whole));
         st.app.macos_size = Some(300_000_000_000);
         st.app.size_text = "300".into();
         st.app.dialog = Dialog::Size;
@@ -445,6 +449,74 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.dialog = Dialog::Beside(Box::new(d), r);
         Ok(())
     })?;
+    // why a drive or a part of it isn't offered, and how to make room
+    shot("20l-disk-no-room", "", &|st| pick(st, "nvme0n1").map(|_| ()))?;
+    shot("20m-disk-reasons", "reasons", &|st| pick(st, "sda").map(|_| ()))?;
+    for (name, scenario, id) in [("20n-room-windows", "", "nvme0n1"), ("20o-room-bitlocker", "reasons", "nvme0n1"), ("20p-room-linux", "reasons", "sda"), ("20q-room-old-table", "reasons", "sdb"), ("20s-room-whats-there", "room", "nvme0n1")] {
+        shot(name, scenario, &|st| {
+            pick(st, id)?;
+            let d = st.app.backend.state(|s| s.disks.iter().find(|d| d.id == id).cloned()).ok_or("no such drive")?;
+            st.app.dialog = Dialog::Room(Box::new(d));
+            Ok(())
+        })?;
+    }
+    // deleting sections to make room
+    let mark = |st: &mut Stage, id: &str, marks: &[u32], copy: bool| -> Result<(Disk, Region), String> {
+        if copy {
+            st.app.backend.sh.set(|s| s.disks.iter_mut().take(2).for_each(|d| d.guid = "A".into()));
+        }
+        let d = pick(st, id)?;
+        st.app.open_sections(&d);
+        st.app.marked = marks.to_vec();
+        let r = crate::offer::plan(&d, marks);
+        Ok((d, r.unwrap_or(Region { start: 0, size: 0, gone: vec![] })))
+    };
+    // the page of a drive: what was chosen with the drive (its empty space), then Windows instead, the whole drive, a drive
+    // whose table can't be used, one that was cut off, and the size
+    for (name, id) in [("20ta-page-empty-space", "a"), ("20tb-page-windows", "b"), ("20tc-page-whole", "c"), ("20td-page-damaged", "d"), ("20te-page-cut-off", "e"), ("20tf-page-size", "f")] {
+        shot(name, "room", &|st| {
+            online(st)?;
+            agree(st)?;
+            st.app.go(Screen::Disk);
+            st.wait("the disks", |s| s.disks_loaded)?;
+            st.app.backend.sh.set(|s| match id {
+                "d" => s.disks[0].table = GPT_ODD.into(),
+                "e" => {
+                    let p = &mut s.disks[0].parts[2];
+                    (p.fs, p.label, p.windows, p.given_up) = (String::new(), String::new(), false, true);
+                }
+                _ => {}
+            });
+            let d = pick(st, "nvme0n1")?;
+            st.app.open_sections(&d);
+            match id {
+                "b" => (st.app.marked, st.app.page_choice) = (vec![3], None),
+                "c" => st.app.page_choice = Some(Place::Whole),
+                "f" => {
+                    st.app.macos_size = Some(120_000_000_000);
+                    st.app.size_text = "120".into();
+                    st.app.dialog = Dialog::Size;
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
+    shot("20t-sections", "reasons", &|st| mark(st, "sda", &[], false).map(|_| ()))?;
+    shot("20u-sections-plan", "reasons", &|st| mark(st, "sda", &[3], false).map(|_| ()))?;
+    shot("20v-sections-apart", "reasons", &|st| mark(st, "nvme0n1", &[3], false).map(|_| ()))?;
+    for (name, scenario, id, n) in [("20w-sections-chosen", "reasons", "sda", 3), ("20x-sections-confirm", "reasons", "sda", 3), ("20y-sections-confirm-locked", "reasons", "nvme0n1", 3)] {
+        shot(name, scenario, &|st| {
+            let (d, r) = mark(st, id, &[n], false)?;
+            st.app.sections = None;
+            st.app.choose_place(&d, Some(Place::Instead(r.clone())));
+            if name != "20w-sections-chosen" {
+                st.app.confirm_word = "delete".into();
+                st.app.dialog = Dialog::Replace(Box::new(d), r);
+            }
+            Ok(())
+        })?;
+    }
     shot("20e-disk-unfinished", "unfinished", &|st| pick(st, "sdb").map(|_| ()))?;
     shot("20f-start-over-confirm", "unfinished", &|st| {
         let d = pick(st, "sdb")?;

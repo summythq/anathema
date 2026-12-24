@@ -34,6 +34,9 @@ pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
     None
 }
 
+/// `Disk::table` of a drive whose GPT is damaged or arranged in a way the installer never changes (`gpt::Table::parse`).
+pub const GPT_ODD: &str = "GPT, not usable";
+
 pub const UNFINISHED: &str = "An unfinished Anathema installation";
 pub const MACOS: &str = "macOS 27.3";
 /// Apple's build the core pins.
@@ -261,14 +264,25 @@ pub struct Part {
     pub fs: String,
     pub label: String,
     /// a partition a system needs to start or recover (EFI system, Microsoft reserved, Windows recovery, BIOS
-    /// boot): never reused, even when it looks empty
+    /// boot, a mark of the PC maker's, a boot loader in it), or a piece of a volume that spans several: never reused
+    /// and never deleted, even when it looks empty (`gpt::keep`)
     pub reserved: bool,
+    /// its type is on the list of those that may be deleted or replaced (`gpt::may_replace`)
+    pub replaceable: bool,
     /// no file system, no signature, and the first and last megabyte are zeros: only read for partitions big enough
     /// to hold an installation
     pub blank: bool,
     /// a boot partition that still holds the loader's folder under its waiting name: the last second of an
     /// installation never happened (target.rs, `name_loader`)
     pub pending: bool,
+    /// a Windows is installed in it: there is a `Windows` folder at its top (`ntfs.rs`)
+    pub windows: bool,
+    /// that Windows is only sleeping (hibernated, or shut down with Fast Startup): it still counts on every partition it
+    /// had open being as it left it
+    pub asleep: bool,
+    /// an installation was making room here when it was cut off: what was in it is gone, and the table still lists it
+    /// (target.rs, `Marker`)
+    pub given_up: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -308,9 +322,19 @@ pub struct Disk {
     pub loader: bool,
     /// no partitions, but not zeros either: a whole-drive encrypted volume, or a drive whose start was damaged
     pub unrecognised: bool,
-    /// the drive's own id in its table (GPT) or its signature (MBR), empty without one: two drives with the same one are
-    /// copies of each other
+    /// a checksum of both copies of the partition table and the sector before them, as they were read for this list:
+    /// when it is another one at the moment of writing, the plan was made for another table
+    pub table_id: u32,
+    /// the drive's own id in its table (GPT) or its signature (MBR): two drives with the same one are copies of each other
     pub guid: String,
+    /// the first byte the table leaves usable and the one after the last, as its header says; None without a usable table
+    pub usable: Option<(u64, u64)>,
+    /// another attached drive has the same serial number: nothing goes next to what is on either
+    pub twin: bool,
+    /// a Windows on another drive of this PC is only sleeping (`Part::asleep`)
+    pub asleep_elsewhere: bool,
+    /// an installation was cut off while it was erasing the whole drive: nothing on it can be used any more
+    pub erasing: bool,
 }
 
 /// The other drives here that are a copy of this one, or that it is a copy of.
@@ -473,8 +497,21 @@ pub enum BootMove {
 pub enum Place {
     /// the whole drive, erased
     Whole,
-    /// into free space (or one empty partition) of a drive that keeps everything else it has
+    /// into free space (or one empty partition) of a drive that keeps everything it has. Can't delete anything that
+    /// isn't empty: such a region is refused wherever this is acted on
     Beside(Region),
+    /// where sections were that the person marked, saw listed and gave up by typing a word; everything else stays
+    Instead(Region),
+}
+
+impl Place {
+    /// The stretch of the drive it is; None for the whole drive.
+    pub fn region(&self) -> Option<&Region> {
+        match self {
+            Place::Whole => None,
+            Place::Beside(r) | Place::Instead(r) => Some(r),
+        }
+    }
 }
 
 /// A stretch of a drive an installation can go in, in bytes from the start of the drive, on 1 MiB boundaries.
@@ -482,60 +519,36 @@ pub enum Place {
 pub struct Region {
     pub start: u64,
     pub size: u64,
-    /// the number of an empty partition that is replaced; None for free space
-    pub partition: Option<u32>,
+    /// the numbers of the sections that go: none for free space
+    pub gone: Vec<u32>,
 }
 
 /// The smallest stretch of free space an installation fits in: boot partition, the smallest macOS, the build area and
 /// a little to spare.
 pub const REGION_MIN: u64 = ESP_SIZE + MACOS_MIN + SCRATCH_SIZE + GIB;
 
-/// The first and last sector the table itself leaves usable on a disk of this size (GPT, 128 entries).
-fn usable_bytes(size: u64) -> (u64, u64) {
-    (34 * 512, size.saturating_sub(34 * 512))
-}
-
 impl Disk {
-    /// The reason this drive may not be installed beside other systems, if there is one. A drive that is too small
-    /// for a whole install is judged by its free space instead, so that refusal does not count here.
+    /// The refusal that also keeps an installation from going next to what is on the drive.
     pub fn beside_refusal(&self) -> Option<Refusal> {
-        match &self.refusal {
-            Some(Refusal::TooSmall { .. }) | None => None,
-            Some(r) => Some(r.clone()),
+        match crate::offer::drive(self) {
+            Some(crate::offer::DriveWhy::Refused(r)) => Some(r),
+            _ => None,
         }
     }
 
-    /// Stretches of this drive an installation can go in without touching anything: free space, and empty
-    /// partitions of installable size. Empty unless the drive is internal, has a plain GPT and nothing refuses it.
+    /// The places an installation can go in next to what is on the drive (`offer.rs` has the rules).
     pub fn regions(&self) -> Vec<Region> {
-        if self.table != "GPT" || self.beside_refusal().is_some() || !matches!(self.bus, Bus::Nvme | Bus::Sata) {
-            return vec![];
-        }
-        let (lo_limit, hi_limit) = usable_bytes(self.size);
-        let mut parts: Vec<&Part> = self.parts.iter().collect();
-        parts.sort_by_key(|p| p.start);
-        let mut out = vec![];
-        let mut cur = lo_limit;
-        let end_mark = Part { number: 0, start: hi_limit, size: 0, kind: String::new(), name: String::new(), fs: String::new(), label: String::new(), reserved: false, blank: false, pending: false };
-        for p in parts.iter().copied().chain(std::iter::once(&end_mark)) {
-            let lo = cur.div_ceil(MIB) * MIB;
-            let hi = p.start.min(hi_limit) / MIB * MIB;
-            if hi > lo && hi - lo >= REGION_MIN {
-                out.push(Region { start: lo, size: hi - lo, partition: None });
-            }
-            cur = cur.max(p.start + p.size);
-        }
-        for p in &self.parts {
-            if !p.reserved && p.blank && p.size >= REGION_MIN && p.number > 0 {
-                out.push(Region { start: p.start, size: p.size, partition: Some(p.number) });
-            }
-        }
-        out
+        crate::offer::regions(self)
     }
 
-    /// What stays exactly as it is when installing into `region`: every partition but the one being replaced.
+    /// What stays exactly as it is when installing into `region`: every partition but the ones that go.
     pub fn kept(&self, region: &Region) -> Vec<&Part> {
-        self.parts.iter().filter(|p| Some(p.number) != region.partition).collect()
+        self.parts.iter().filter(|p| !region.gone.contains(&p.number)).collect()
+    }
+
+    /// The sections that go when installing into `region`.
+    pub fn gone(&self, region: &Region) -> Vec<&Part> {
+        self.parts.iter().filter(|p| region.gone.contains(&p.number)).collect()
     }
 
     /// An installation that was started on this drive and never finished: its table is exactly the partitions this
@@ -590,6 +603,11 @@ impl Disk {
 
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty() && self.systems.is_empty()
+    }
+    /// Nothing at all: no table, no sections, and what was looked at reads as zeros. The only kind of drive that may be
+    /// chosen for erasing before the person has said so.
+    pub fn holds_nothing(&self) -> bool {
+        self.is_empty() && self.table.is_empty() && !self.unrecognised
     }
     /// Who made it, when the model says so in a way we know ("Samsung SSD 970 EVO" does, "QEMU HARDDISK" does not).
     pub fn maker(&self) -> Option<&'static str> {
@@ -675,7 +693,7 @@ pub fn macos_default(disk_size: u64) -> Option<u64> {
 /// The layout with macOS at `macos` bytes (the default when None). The build area is whatever is left behind it.
 pub fn layout_with(disk_size: u64, macos: Option<u64>) -> Option<Layout> {
     let room = macos_room(disk_size)?;
-    let macos = macos.or_else(|| macos_default(disk_size))? / GIB * GIB;
+    let macos = macos.or_else(|| macos_default(disk_size))? / MIB * MIB;
     if macos < MACOS_MIN || macos > room {
         return None;
     }
@@ -690,7 +708,7 @@ pub fn layout_beside(size: u64, macos: Option<u64>) -> Option<Layout> {
     }
     let room = ((size - ESP_SIZE - SCRATCH_SIZE) / GIB * GIB).min(MACOS_MAX);
     let default = (room / 2 / GIB * GIB).clamp((64 * GIB).min(room), (256 * GIB).min(room));
-    let macos = macos.unwrap_or(default) / GIB * GIB;
+    let macos = macos.unwrap_or(default) / MIB * MIB;
     if !(MACOS_MIN..=room).contains(&macos) {
         return None;
     }
@@ -989,6 +1007,12 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// A size that is needed or missing, never rounded down: whoever makes exactly the room that was asked for has enough.
+pub fn human_size_needed(bytes: u64) -> String {
+    let step = if bytes >= 950_000_000_000 { 100_000_000_000 } else if bytes >= 950_000_000 { 1_000_000_000 } else { 1_000_000 };
+    human_size(bytes.div_ceil(step) * step)
+}
+
 /// "about 40 minutes", "about 1 hour 10 minutes", "less than a minute": never falsely exact.
 pub fn human_duration(secs: f64) -> String {
     let s = secs.max(0.0);
@@ -1025,6 +1049,13 @@ mod size_tests {
     /// the build area holds main's measured peak with room to spare.
     #[test]
     fn a_120_gb_drive_is_enough_and_the_build_area_has_a_margin() {
+        // the number on the screen is enough when somebody makes a drive or free space of exactly that size
+        for need in [DISK_MIN, REGION_MIN, 1, 1_000_001, 999_000_001, 113_400_000_000, 1_010_000_000_000] {
+            let t = human_size_needed(need);
+            let (n, unit) = t.split_once(' ').unwrap();
+            let unit = match unit { "TB" => 1e12, "GB" => 1e9, "MB" => 1e6, u => panic!("{u}") };
+            assert!(n.parse::<f64>().unwrap() * unit + 0.5 >= need as f64, "{need}: {t}");
+        }
         assert_eq!(smallest_drive_gb(), 120);
         assert!(macos_room(120_034_123_776).is_some_and(|m| m >= MACOS_MIN));
         assert!(macos_room(100 * 1_000_000_000).is_none());
@@ -1158,10 +1189,10 @@ mod place_tests {
     use super::*;
 
     fn gpt_disk(parts: Vec<Part>, size: u64) -> Disk {
-        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, guid: String::new() }
+        Disk { id: "nvme0n1".into(), model: "Test".into(), serial: "S1".into(), size, bus: Bus::Nvme, rotational: false, table: "GPT".into(), parts, systems: vec![], refusal: None, generation: "1".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false }
     }
     fn part(number: u32, start_gib: u64, gib: u64, kind: &str, name: &str, fs: &str) -> Part {
-        Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", blank: false, pending: false }
+        Part { number, start: start_gib * GIB, size: gib * GIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: String::new(), reserved: kind == "EFI system" || kind == "Microsoft reserved" || kind == "Windows recovery", replaceable: true, blank: false, pending: false, windows: false, asleep: false, given_up: false }
     }
 
     #[test]
@@ -1169,7 +1200,7 @@ mod place_tests {
         let d = gpt_disk(vec![part(1, 0, 1, "EFI system", "", "FAT32"), part(2, 1, 99, "Microsoft basic data", "", "NTFS")], 512 * GIB);
         let r = d.regions();
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].start, r[0].partition), (100 * GIB, None));
+        assert_eq!((r[0].start, r[0].gone.len()), (100 * GIB, 0));
         assert!(r[0].size >= REGION_MIN && r[0].start + r[0].size <= d.size - 34 * 512);
         assert_eq!(r[0].start % MIB, 0);
         assert_eq!(r[0].size % MIB, 0);
@@ -1227,13 +1258,13 @@ mod place_tests {
         assert!(d.regions().is_empty());
         let d = gpt_disk(vec![part(1, 0, 10, "EFI system", "", "FAT32"), empty.clone(), part(2, 250, 49, "Microsoft basic data", "", "NTFS")], 300 * GIB);
         let r = d.regions();
-        let Some(rep) = r.iter().find(|r| r.partition == Some(3)) else { panic!("no replace option: {r:?}") };
+        let Some(rep) = r.iter().find(|r| r.gone == [3]) else { panic!("no replace option: {r:?}") };
         assert_eq!((rep.start, rep.size), (100 * GIB, 150 * GIB));
         assert_eq!(d.kept(rep).len(), 2, "the partition being replaced is not in what is kept");
         empty.fs = "ext4".into();
         empty.blank = false;
         let d = gpt_disk(vec![empty], 300 * GIB);
-        assert!(d.regions().iter().all(|r| r.partition.is_none()));
+        assert!(d.regions().iter().all(|r| r.gone.is_empty()));
     }
 
     #[test]

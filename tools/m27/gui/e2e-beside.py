@@ -225,7 +225,7 @@ class Run:
                 disks += ["-device", f"nvme,serial={serial},drive=d{i}"]
         for file, ident in spare:
             disks += ["-drive", f"if=none,id={ident},format=raw,file={file},discard=unmap,detect-zeroes=unmap,cache=none,aio=native"]
-        disks += ["-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{a.port}-:7000", "-device", "e1000e,netdev=n0", "-device", "virtio-rng-pci"]
+        disks += ["-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{a.port}-:7000", "-device", "e1000e,netdev=n0"]
         (self.out / name).mkdir(parents=True, exist_ok=True)
         self.proc = e2e.qemu(argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=a.ovmf_vars), name, self.out, disks, False, a.mem, a.smp, "host")
         self.nvram = self.out / f"{name}-vars.fd"
@@ -261,17 +261,35 @@ class Run:
         return d.wait(test=lambda s: s["ui"]["screen"] == "Disk" and len(s["disks"]) > 0)
 
     def pick_drive(self, serial):
+        """Chooses a drive on the drive screen and leaves its card at the top, so that what belongs to it is in view: only what
+        can be seen is in the installer's list of controls."""
         d = self.d
-        st = d.state()
-        order = [x["serial"] for x in st["disks"]]
-        cards = [w for w in d.widgets() if w["kind"] == "choice"]
-        if len(cards) != len(order):
-            raise SystemExit(f"{len(cards)} drive cards for {len(order)} drives")
-        if serial not in order:
-            raise SystemExit(f"no drive with serial {serial}; the installer lists {[(x['id'], x['serial'], x['bus'] if 'bus' in x else None, x['refusal']) for x in st['disks']]}")
-        card = cards[order.index(serial)]
-        d.click(x=card["x"] + card["w"] / 2, y=card["y"] + 20)
+        disks = d.state()["disks"]
+        gb = lambda x: f"{x['size'] / 1e12:.1f} TB".replace(".0 ", " ") if x["size"] >= 0.95e12 else f"{x['size'] / 1e9:.0f} GB"
+        mine = [x for x in disks if x["serial"] == serial]
+        if not mine:
+            raise SystemExit(f"no drive with serial {serial}; the installer lists {[(x['id'], x['serial'], x['bus'] if 'bus' in x else None, x['refusal']) for x in disks]}")
+        if [gb(x) for x in disks].count(gb(mine[0])) > 1:
+            raise SystemExit(f"two drives of {gb(mine[0])}: their cards can't be told apart")
+        card = lambda: next((w for w in d.widgets() if w["kind"] == "choice" and w["label"].startswith(gb(mine[0]))), None)
+        d.call("input", events=[{"type": "move", "x": 700, "y": 400}])
+        d.scroll(-20000)
         time.sleep(1)
+        for clicked in (False, True):
+            last = None
+            for _ in range(60):
+                w = card()
+                y = w["y"] if w else None
+                if y is not None and (y < 260 or y == last):
+                    break
+                last = y
+                d.scroll(min(y - 170, 200) if y else 200)
+                time.sleep(0.4)
+            else:
+                raise SystemExit(f"the card of the {gb(mine[0])} drive can't be brought into view")
+            if not clicked:
+                d.click(x=w["x"] + w["w"] / 2, y=max(w["y"], 156) + 20)
+                time.sleep(1)
 
     def account(self, password):
         d = self.d
@@ -290,6 +308,29 @@ class Run:
         if self.proc.poll() is None:
             self.proc.terminate()
             self.proc.wait()
+
+
+def which_system(run, mac=True):
+    """With another system in the PC, "Install…" first asks which one starts. Answers it, when it is asked, and goes on to
+    the last question. Returns whether it was asked."""
+    d = run.d
+    asked = False
+    for _ in range(60):
+        if d.state()["ui"]["dialog"] != "Which":
+            break
+        # "macOS", or "macOS. Pick … in the boot menu when you want it."
+        tick = next((w for w in d.widgets() if w["kind"] == "tick" and (w["label"] == "macOS" or w["label"].startswith("macOS. Pick"))), None)
+        if tick is None:
+            time.sleep(1)
+            continue
+        asked = True
+        run.shot("which")
+        if mac:
+            d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
+            time.sleep(0.5)
+        d.click("Continue")
+        time.sleep(2.8)
+    return asked
 
 
 def region_tick(d, word):
@@ -318,15 +359,16 @@ def beside(a):
         result["offered"] = offered
         run.pick_drive("OTHEROS000001")
         run.shot("disk-beside")
-        tick = next(w for w in d.widgets() if "free space" in w["label"])
+        tick = next(w for w in d.widgets() if "empty space" in w["label"])
         d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
         time.sleep(1)
         run.shot("disk-beside-chosen")
         d.click("Install…")
         time.sleep(2.8)
+        which_system(run)
         run.shot("beside-confirm")
         asked = d.state()["ui"].get("dialog_drive") or {}
-        if asked.get("serial") != "OTHEROS000001" or asked.get("replaces_partition") is not None:
+        if asked.get("serial") != "OTHEROS000001" or asked.get("deletes") != []:
             raise SystemExit(f"the beside question is not about free space on the other-system drive: {asked}")
         d.click("Install next to it")
         run.account(password)
@@ -397,15 +439,18 @@ def beside(a):
         raise SystemExit("THE OTHER SYSTEM'S PARTITIONS CHANGED DURING macOS'S FIRST START")
 
 
-def boot_other(a, disk, bystander, password, vars_from):
-    """Start the drive alone with the firmware settings the installer left (its BootNext is in them)."""
+def boot_other(a, disk, bystander, password, vars_from, by_entries=False):
+    """Start the drive alone with the firmware settings the installer left (its BootNext is in them). `by_entries`: with the
+    second drive too, and in the order the firmware's own entries say, not the one QEMU gives."""
     name = "boot"
     # e2e.qemu copies the stock OVMF_VARS over the file it names: pass our saved copy in its place
     stock = argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=str(vars_from))
     bdir = a.out / name
     bdir.mkdir(exist_ok=True)
-    disks = ["-drive", f"if=none,id=target,format=raw,file={disk},cache=none,aio=native", "-device", "nvme,serial=OTHEROS000001,drive=target,bootindex=0",
+    disks = ["-drive", f"if=none,id=target,format=raw,file={disk},cache=none,aio=native", "-device", "nvme,serial=OTHEROS000001,drive=target" + ("" if by_entries else ",bootindex=0"),
              "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
+    if by_entries:
+        disks += ["-drive", f"if=none,id=second,format=raw,file={bystander},cache=none,aio=native", "-device", "nvme,serial=BYSTANDER0001,drive=second"]
     proc = e2e.qemu(stock, name, a.out, disks, False, a.boot_mem, a.boot_smp, os.getenv("CPU", "Haswell-noTSX,stepping=3"))
     result = {"login_window_s": None, "desktop_s": None}
     t0 = time.monotonic()
@@ -459,12 +504,13 @@ def stop_then_start_over(a, whole, cut=None):
         run.to_disk_screen()
         run.pick_drive("OTHEROS000001")
         if not whole:
-            tick = next(w for w in d.widgets() if "free space" in w["label"])
+            tick = next(w for w in d.widgets() if "empty space" in w["label"])
             d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
             time.sleep(1)
         run.shot("drive")
         d.click("Install…")
         time.sleep(2.8)
+        which_system(run)
         run.shot("question")
         d.click("Install next to it" if not whole else "Erase and install")
         run.account("e2e-" + secrets.token_hex(5))
@@ -566,12 +612,13 @@ def swapped(a, whole=True):
         run.to_disk_screen()
         run.pick_drive("OTHEROS000001")
         if not whole:
-            tick = next((w for w in d.widgets() if "free space" in w["label"]), None)
+            tick = next((w for w in d.widgets() if "empty space" in w["label"] and w["enabled"]), None)
             if tick is not None:  # with one piece of free space the installer has chosen it already
                 d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
                 time.sleep(1)
         d.click("Install…")
         time.sleep(2.8)
+        which_system(run)
         run.shot("question")
         r1 = qmp.cmd("device_del", id="nv0")
         time.sleep(6)

@@ -383,6 +383,48 @@ pub fn tick(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A whole number on a line between two others: dragged, clicked, or moved with the arrow keys. True when it changed.
+pub fn slider(ui: &mut Ui, label: &str, value: &mut u64, range: std::ops::RangeInclusive<u64>) -> bool {
+    let (lo, hi) = (*range.start(), (*range.end()).max(*range.start()));
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click_and_drag());
+    register(ui, "slider", label, rect, true, r.has_focus());
+    let (from, to, y) = (rect.min.x + 14.0, rect.max.x - 14.0, rect.min.y + 14.0);
+    let before = *value;
+    if let Some(at) = r.interact_pointer_pos() {
+        *value = lo + (((at.x - from) / (to - from)).clamp(0.0, 1.0) as f64 * (hi - lo) as f64).round() as u64;
+        r.request_focus();
+    }
+    if r.has_focus() {
+        // the arrows are for the number, not for the way to the next control
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let (less, more) = ui.input(|i| (i.num_presses(egui::Key::ArrowLeft) as u64, i.num_presses(egui::Key::ArrowRight) as u64));
+        *value = value.saturating_add(more).saturating_sub(less);
+    }
+    *value = (*value).clamp(lo, hi);
+    let x = from + (to - from) * if hi > lo { (*value - lo) as f32 / (hi - lo) as f32 } else { 0.0 };
+    ui.painter().rect_filled(snap_rect(ui, Rect::from_min_max(pos2(from, y - 2.0), pos2(to, y + 2.0))), 0, LINE);
+    ui.painter().rect_filled(snap_rect(ui, Rect::from_min_max(pos2(from, y - 2.0), pos2(x, y + 2.0))), 0, INK);
+    ui.painter().rect(snap_rect(ui, Rect::from_center_size(pos2(x, y), vec2(14.0, 24.0))), 0, PAPER, Stroke::new(BORDER, INK), StrokeKind::Inside);
+    for (n, right) in [(lo, false), (hi, true)] {
+        let g = ui.painter().layout_no_wrap(format!("{n} GB"), font(Type::SysLabel), INK2);
+        ui.painter().galley(pos2(if right { rect.max.x - g.size().x } else { rect.min.x }, rect.max.y - g.size().y), g, INK2);
+    }
+    focus_ring(ui, rect, 0, 3.0, &r);
+    r.on_hover_cursor(CursorIcon::PointingHand);
+    *value != before
+}
+
+/// A choice that can't be taken now: the same line in grey, no button.
+pub fn tick_off(ui: &mut Ui, label: &str) {
+    let galley = ui.painter().layout(label.to_string(), font(Type::Body), MUTED, (ui.available_width() - 22.0 - S12).max(80.0));
+    let h = galley.size().y.max(22.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0 + S12 + galley.size().x, h + S8), Sense::hover());
+    register(ui, "tick", label, rect, false, false);
+    let sq = snap_rect(ui, Rect::from_min_size(pos2(rect.min.x, rect.center().y - 11.0), Vec2::splat(22.0)));
+    ui.painter().rect(sq, 0, PAPER, Stroke::new(BORDER, LINE), StrokeKind::Inside);
+    ui.painter().galley(pos2(sq.max.x + S12, rect.center().y - galley.size().y / 2.0), galley, MUTED);
+}
+
 // ---- chips (5.6; the kit gives them a 2 px border) ---------------------------------------------------------------
 pub fn chip(ui: &mut Ui, s: Support) -> Rect {
     let (word, fill, fg, border) = match s {

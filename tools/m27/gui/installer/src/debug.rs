@@ -188,7 +188,8 @@ impl DebugShared {
             // which drive the erase question on the screen is about: a test must be able to see it is the right one
             "dialog_drive": match &app.dialog {
                 crate::app::Dialog::Erase(d) | crate::app::Dialog::StartOver(d) => json!({"id": d.id, "serial": d.serial, "model": d.model, "size": d.size}),
-                crate::app::Dialog::Beside(d, r) => json!({"id": d.id, "serial": d.serial, "model": d.model, "size": d.size, "region_start": r.start, "region_size": r.size, "replaces_partition": r.partition}),
+                crate::app::Dialog::Beside(d, r) => json!({"id": d.id, "serial": d.serial, "model": d.model, "size": d.size, "region_start": r.start, "region_size": r.size, "deletes": r.gone, "asks_for_a_word": false}),
+                crate::app::Dialog::Replace(d, r) => json!({"id": d.id, "serial": d.serial, "model": d.model, "size": d.size, "region_start": r.start, "region_size": r.size, "deletes": r.gone, "asks_for_a_word": true}),
                 _ => Value::Null,
             },
             "focused": focused,

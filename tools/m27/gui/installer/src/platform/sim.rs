@@ -61,9 +61,14 @@ pub struct Scenario {
     pub unfinished: bool,
     /// the second drive holds a finished installation of ours whose boot partition cannot be read
     pub damaged: bool,
+    /// the second drive holds a finished installation of ours
+    pub installed: bool,
     pub blank_usb: bool,
     /// the second drive has no partitions, but is full of data that nothing recognises
     pub unrecognised: bool,
+    /// every kind of drive that can't take macOS next to what is on it: Windows with BitLocker, free space in pieces, an
+    /// old partition table, 4096-byte blocks, a USB drive with files, a drive in use
+    pub reasons: bool,
     /// this PC was not started from a USB drive (a netboot): there is no stick to keep the log on
     pub no_stick: bool,
     /// joining a Wi-Fi network takes several seconds, as a real one does with a wrong password
@@ -76,7 +81,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, installed: false, blank_usb: false, unrecognised: false, reasons: false, no_stick: false, slow_join: false, media: false, zone: None }
     }
 }
 
@@ -119,7 +124,9 @@ impl Scenario {
                 "room" => sc.room = true,
                 "unfinished" => sc.unfinished = true,
                 "damaged" => sc.damaged = true,
+                "installed" => sc.installed = true,
                 "unrecognised" => sc.unrecognised = true,
+                "reasons" => sc.reasons = true,
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
@@ -153,6 +160,10 @@ pub struct Sim {
     /// how often an installation went beside other systems, how often an unfinished one was erased, and the logs
     /// "saved to the stick" as (reason, text)
     pub beside: std::sync::atomic::AtomicUsize,
+    /// the numbers of the sections that were deleted to make room
+    pub deleted: Mutex<Vec<u32>>,
+    /// partitions that an installation made on the first drive (tests put them there)
+    pub made: Mutex<Vec<Part>>,
     pub unfinished_erased: std::sync::atomic::AtomicUsize,
     pub chosen: Mutex<crate::model::Start>,
     pub saved_logs: Mutex<Vec<(String, String)>>,
@@ -175,7 +186,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), deleted: Mutex::new(vec![]), made: Mutex::new(vec![]), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -198,7 +209,7 @@ impl Drop for Sim {
 }
 
 fn part(number: u32, start_mib: u64, size_mib: u64, kind: &str, name: &str, fs: &str, label: &str) -> Part {
-    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), blank: false, pending: false }
+    Part { number, start: start_mib * MIB, size: size_mib * MIB, kind: kind.into(), name: name.into(), fs: fs.into(), label: label.into(), reserved: matches!(kind, "EFI system" | "Microsoft reserved" | "Windows recovery"), replaceable: true, blank: false, pending: false, windows: label == "Windows", asleep: false, given_up: false }
 }
 
 pub fn demo_disks() -> Vec<Disk> {
@@ -221,8 +232,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: None,
             generation: "11".into(),
             loader: false,
-            unrecognised: false,
-            guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false,
         },
         Disk {
             id: "sda".into(),
@@ -237,8 +247,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: None,
             generation: "12".into(),
             loader: false,
-            unrecognised: false,
-            guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false,
         },
         Disk {
             id: "sdb".into(),
@@ -253,8 +262,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: None,
             generation: "13".into(),
             loader: false,
-            unrecognised: false,
-            guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false,
         },
         Disk {
             id: "sdc".into(),
@@ -269,8 +277,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: Some(Refusal::TooSmall { need: DISK_MIN }),
             generation: "14".into(),
             loader: false,
-            unrecognised: false,
-            guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false,
         },
         Disk {
             id: "sdd".into(),
@@ -285,8 +292,7 @@ pub fn demo_disks() -> Vec<Disk> {
             refusal: Some(Refusal::BootMedium),
             generation: "15".into(),
             loader: false,
-            unrecognised: false,
-            guid: String::new(),
+            unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false,
         },
     ]
 }
@@ -417,15 +423,35 @@ impl Platform for Sim {
             d[2].systems = vec![UNFINISHED.to_string()];
             debug_assert!(d[2].is_unfinished());
         }
+        if self.sc.installed {
+            d[2].table = "GPT".into();
+            d[2].parts = vec![part(1, 1, 512, "EFI system", "Anathema EFI", "FAT32", ""), part(2, 513, 1_900_000, "APFS", "Anathema macOS", "APFS", "")];
+            d[2].systems = vec!["macOS (Anathema)".into()];
+            d[2].loader = true;
+        }
         if self.sc.damaged {
             d[2].table = "GPT".into();
             d[2].parts = vec![part(1, 1, 200, "EFI system", "Anathema EFI", "", ""), part(2, 201, 61_440, "APFS", "Anathema macOS", "APFS", "")];
             d[2].systems = vec!["macOS".into()];
         }
+        if self.sc.reasons {
+            d[0].parts[2].fs = "BitLocker".into();
+            d[0].parts[2].label = String::new();
+            d[0].parts[2].windows = false;
+            d[1].parts = vec![part(1, 1, 512, "EFI system", "", "FAT32", ""), part(2, 60_000, 400_000, "Linux filesystem", "", "ext4", "ubuntu-root"), part(3, 540_000, 340_000, "Linux filesystem", "", "ext4", "home")];
+            d[2].table = "MBR".into();
+            d[2].parts = vec![part(1, 1, 1_500_000, "NTFS", "", "NTFS", "Old PC")];
+            d[2].systems = vec!["Windows".into()];
+            let other = |id: &str, model: &str, bus: Bus, size: u64, refusal: Refusal| Disk { id: id.into(), model: model.into(), serial: format!("S-{id}"), size, bus, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: Some(refusal), generation: format!("3-{id}"), loader: false, unrecognised: true, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false };
+            d.push(other("nvme1n1", "KIOXIA EXCERIA PLUS G3", Bus::Nvme, 1_000_204_886_016, Refusal::Sector(4096)));
+            d.push(other("sde", "Samsung Flash Drive FIT", Bus::Usb, 128_320_801_792, Refusal::UsbNotEmpty));
+            d.push(other("sdf", "Intel SSDSC2KW256G8", Bus::Sata, 256_060_514_304, Refusal::InUse));
+        }
         d[2].unrecognised = self.sc.unrecognised;
         if self.sc.blank_usb {
-            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, guid: String::new() });
+            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, table_id: 0, guid: String::new(), usable: None, twin: false, asleep_elsewhere: false, erasing: false });
         }
+        d[0].parts.extend(self.made.lock().unwrap().iter().cloned());
         if self.sc.no_disks {
             d.retain(|d| d.refusal.is_some());
         }
@@ -518,7 +544,7 @@ impl Platform for Sim {
         self.sc.media.then(|| "/dev/sim-usb".into())
     }
 
-    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError> {
+    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, _progress: crate::platform::Progress, note: Note) -> Result<Target, DriveError> {
         let now = self.disks();
         let cur = now.iter().find(|d| d.id == disk.id).ok_or(DriveError::nothing_written("the disk is no longer there"))?;
         if !cur.same_as(disk) || self.sc.prepare == "early" {
@@ -529,9 +555,12 @@ impl Platform for Sim {
                 self.erased.fetch_add(1, Ordering::SeqCst);
                 note(&format!("erasing {} ({} partitions)", disk.model, disk.parts.len()));
             }
-            Place::Beside(r) => {
-                if !cur.regions().contains(r) {
-                    return Err(DriveError::nothing_written("the free space is not what was offered"));
+            Place::Beside(r) | Place::Instead(r) => {
+                if !crate::offer::offered(cur, place) || !crate::offer::unchanged(cur, disk) {
+                    return Err(DriveError::nothing_written("the place is not what was offered"));
+                }
+                if !r.gone.is_empty() {
+                    self.deleted.lock().unwrap().extend(&r.gone);
                 }
                 self.beside.fetch_add(1, Ordering::SeqCst);
                 note(&format!("adding three partitions in {} of free room; the other {} are not touched", human_size(r.size), disk.parts.len()));

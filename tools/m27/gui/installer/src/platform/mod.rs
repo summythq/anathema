@@ -60,6 +60,8 @@ pub struct Target {
 }
 
 pub type Note<'a> = &'a (dyn Fn(&str) + Sync);
+/// Told how much of how much is done; answers false when the work is to stop.
+pub type Progress<'a> = &'a (dyn Fn(u64, u64) -> bool + Sync);
 
 /// Whether `drive` (a whole drive) has a finished copy of macOS for `manifest`, in its second partition.
 pub fn has_pack(drive: &Path, manifest: anathema_mediapack::Manifest) -> bool {
@@ -181,7 +183,7 @@ pub trait Platform: Send + Sync {
     // ---- the target disk
     /// Checks the disk is still the one that was chosen, lays it out (wiping it, or only adding partitions beside
     /// what is there) and mounts the build area.
-    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError>;
+    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, progress: Progress, note: Note) -> Result<Target, DriveError>;
     /// Erases a drive that holds nothing but an unfinished installation of ours. Looks at the drive again first and
     /// refuses anything else.
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError>;

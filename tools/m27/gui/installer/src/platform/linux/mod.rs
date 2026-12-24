@@ -262,8 +262,8 @@ impl Platform for Linux {
         "/run/anathema/tmp".into()
     }
 
-    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError> {
-        target::prepare(disk, layout, place, note)
+    fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, progress: crate::platform::Progress, note: Note) -> Result<Target, DriveError> {
+        target::prepare(disk, layout, place, progress, note)
     }
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError> {
         target::erase_unfinished(disk, note)

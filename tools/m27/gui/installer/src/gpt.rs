@@ -10,6 +10,7 @@ pub const SECTOR: u64 = 512;
 const ENTRIES: usize = 128;
 const ENTRY: usize = 128;
 const ENTRY_BYTES: usize = ENTRIES * ENTRY;
+const MIB_SECTORS: u64 = 2048;
 const ENTRY_SECTORS: u64 = (ENTRY_BYTES / SECTOR as usize) as u64;
 
 pub const ESP_GUID: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
@@ -19,6 +20,31 @@ pub const LUKS_GUID: &str = "CA7D7CCB-63ED-4C53-861C-1742536059CC";
 /// Partitions a system needs to start or to recover that are never reused, even when they look empty: the EFI system
 /// partition, Microsoft reserved, Windows recovery, and BIOS boot.
 pub const KEEP_TYPES: [&str; 4] = [ESP_GUID, "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "21686148-6449-6E6F-744E-656564454649"];
+
+/// Parts of something bigger than themselves, or what another system starts from: the extended boot loader partition, the
+/// two kinds a Windows dynamic disk has, and Storage Spaces.
+const KEEP_ALSO: [&str; 4] = ["BC13C2FF-59E6-4262-A352-B275FD6F7172", "5808C8AA-7E8F-42E0-85D2-E1E90434CFB3", "AF9B60A0-1431-4F62-BC68-3311714A69AD", "E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D"];
+
+/// What may be deleted or replaced: types that are known to hold one system's files or its swap, and nothing a PC or
+/// another part of a volume depends on. Windows data; Linux file systems, root (x86-64), /usr, /home, /srv, /var, swap,
+/// LVM, LUKS and dm-crypt; Mac OS Extended and APFS. Any other type, however harmless it may be, is not touched.
+const REPLACE_TYPES: [&str; 13] = [
+    "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", LINUX_GUID, "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709", "8484680C-9521-48C6-9C11-B0720656F69E",
+    "933AC7E1-2EB4-4F13-B844-0E14E2AEF915", "3B8F8425-20E0-4F3B-907F-1A25A76F98E8", "4D21B016-B534-45C2-A9FB-5C16E091FD2D",
+    "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F", "E6D6D379-F507-44C2-A23C-238F2A3DF928", LUKS_GUID, "7FFEC5C9-2D00-49B7-8941-3EA10A5586B7",
+    "48465300-0000-11AA-AA11-00306543ECAC", APFS_GUID,
+];
+
+/// Whether a partition with this type and these attributes may be deleted or replaced at all.
+pub fn may_replace(kind: &str, attributes: u64) -> bool {
+    REPLACE_TYPES.contains(&kind) && !keep(kind, attributes)
+}
+
+/// Whether a partition with this type and these attributes is one that is never reused and never deleted, whatever is in
+/// it. Attribute bit 0 is "required by the platform": PC makers set it on their recovery and diagnostic partitions.
+pub fn keep(kind: &str, attributes: u64) -> bool {
+    KEEP_TYPES.contains(&kind) || KEEP_ALSO.contains(&kind) || attributes & 1 != 0
+}
 
 /// The names the three partitions of an installation carry from the moment they are made. The text installer
 /// (tools/m27/online/installer.py, PART_NAMES) uses the same ones, so each recognises the other's installations.
@@ -146,7 +172,14 @@ pub struct Entry {
     pub unique: [u8; 16],
     pub first: u64,
     pub last: u64,
+    pub attributes: u64,
     pub name: String,
+}
+
+impl Entry {
+    pub fn may_replace(&self) -> bool {
+        may_replace(&self.kind, self.attributes)
+    }
 }
 
 fn read_entry(number: u32, e: &[u8]) -> Entry {
@@ -157,6 +190,7 @@ fn read_entry(number: u32, e: &[u8]) -> Entry {
         unique: e[16..32].try_into().unwrap(),
         first: u64::from_le_bytes(e[32..40].try_into().unwrap()),
         last: u64::from_le_bytes(e[40..48].try_into().unwrap()),
+        attributes: u64::from_le_bytes(e[48..56].try_into().unwrap()),
         name,
     }
 }
@@ -180,16 +214,53 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
-/// Every entry slot that differs between two copies of the entry array is empty or ours (by name) in both.
-fn only_ours_differ(a: &[u8], b: &[u8]) -> bool {
-    let ours = |e: &[u8]| e[..16].iter().all(|&x| x == 0) || {
+/// Two copies of the entry array are what a power cut between the two writes of a change of ours leaves, `front` being the
+/// new one: every slot that differs is empty or ours (by name) in both. Or the change was one that put our three
+/// partitions where others had been: then the old copy may still have those, each inside the room our three take now.
+fn only_ours_differ(front: &[u8], back: &[u8]) -> bool {
+    let empty = |e: &[u8]| e[..16].iter().all(|&x| x == 0);
+    let ours = |e: &[u8]| empty(e) || {
         let n = read_entry(0, e).name;
         [NAME_ESP, NAME_MACOS, NAME_BUILD].contains(&n.as_str()) || OLD_NAMES.contains(&n.as_str())
     };
-    a.chunks_exact(ENTRY).zip(b.chunks_exact(ENTRY)).all(|(x, y)| x == y || (ours(x) && ours(y)))
+    let room = fresh_room(front);
+    let gave_way = |e: &[u8]| {
+        let e = read_entry(0, e);
+        e.may_replace() && room.is_some_and(|(first, last)| e.first <= e.last && e.first >= first && e.last <= last)
+    };
+    front.chunks_exact(ENTRY).zip(back.chunks_exact(ENTRY)).all(|(f, b)| f == b || (ours(f) && (ours(b) || gave_way(b))))
 }
 
-fn check_header(h: &[u8], entries: &[u8], this: u64, sectors: u64) -> Result<(), String> {
+/// The front copy was being written when the power went, so its entries don't add up: some of its sectors are the new ones
+/// and some still the old, which the back copy has whole. Ours to put right only when every slot that differs is one
+/// a change of ours writes (ours or emptied, where the old one was empty, ours, or one that may be replaced), and at least
+/// one of them is ours: it is always the first to be written, because ours take the lowest slots.
+fn torn_by_us(front: &[u8], back: &[u8]) -> bool {
+    let empty = |e: &[u8]| e[..16].iter().all(|&x| x == 0);
+    let named = |e: &[u8]| !empty(e) && [NAME_ESP, NAME_MACOS, NAME_BUILD].contains(&read_entry(0, e).name.as_str());
+    let differ: Vec<(&[u8], &[u8])> = front.chunks_exact(ENTRY).zip(back.chunks_exact(ENTRY)).filter(|(f, b)| f != b).collect();
+    differ.is_empty() || differ.iter().any(|(f, b)| named(f) || named(b)) && differ.iter().all(|(f, b)| (empty(f) || named(f)) && (empty(b) || named(b) || read_entry(0, b).may_replace()))
+}
+
+/// Where the three partitions of an installation that was just begun are: exactly one of each name, of the types they
+/// have until the end, one behind the other. With the MiB on each side that the rounding may have taken.
+fn fresh_room(entries: &[u8]) -> Option<(u64, u64)> {
+    let used: Vec<Entry> = entries.chunks_exact(ENTRY).filter(|e| e[..16].iter().any(|&b| b != 0)).map(|e| read_entry(0, e)).collect();
+    let one = |name: &str, kind: &str| {
+        let mut hits = used.iter().filter(|e| e.name == name && e.kind == kind);
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    let (esp, mac, build) = (one(NAME_ESP, LINUX_GUID)?, one(NAME_MACOS, LINUX_GUID)?, one(NAME_BUILD, LUKS_GUID)?);
+    let next = |a: &Entry, b: &Entry| a.first <= a.last && a.last.checked_add(1) == Some(b.first) && b.first <= b.last;
+    (next(esp, mac) && next(mac, build)).then(|| (esp.first.saturating_sub(MIB_SECTORS - 1), build.last.saturating_add(MIB_SECTORS - 1)))
+}
+
+/// Whether the entries are the ones this header was written for.
+fn sums_up(h: &[u8], entries: &[u8]) -> bool {
+    crc32(entries) == u32_at(h, 88)
+}
+
+fn check_header(h: &[u8], this: u64, sectors: u64) -> Result<(), String> {
     if &h[..8] != b"EFI PART" || u32_at(h, 12) != 92 {
         return Err("no GPT header".into());
     }
@@ -200,9 +271,6 @@ fn check_header(h: &[u8], entries: &[u8], this: u64, sectors: u64) -> Result<(),
     }
     if u64_at(h, 24) != this || u32_at(h, 80) as usize != ENTRIES || u32_at(h, 84) as usize != ENTRY {
         return Err("a GPT of a shape this installer does not change".into());
-    }
-    if crc32(entries) != u32_at(h, 88) {
-        return Err("the GPT's entries do not add up".into());
     }
     let (first, last) = (u64_at(h, 40), u64_at(h, 48));
     if first < 2 + ENTRY_SECTORS || last >= sectors - 1 - ENTRY_SECTORS || first > last {
@@ -218,9 +286,10 @@ impl Table {
         Self::parse_inner(front, back, sectors, false)
     }
 
-    /// Like `parse`, but two valid copies of the table that differ only in entries of ours (the PC lost power between
-    /// the two writes of a change of ours) are accepted; the table is the primary copy. Writing it back mends the
-    /// backup copy. Copies that differ anywhere else are refused as ever.
+    /// Like `parse`, but two valid copies of the table that differ only in entries of ours, or in ones ours took the place
+    /// of (the PC lost power between the two writes of a change of ours), are accepted. So is one copy that was cut in the
+    /// middle of being written, when it can be told that it was a change of ours: then the table is the whole copy. Of two
+    /// whole copies the table is the primary one. Writing it back mends the other. Copies that differ anywhere else are refused as ever.
     pub fn parse_repairable(front: &[u8], back: &[u8], sectors: u64) -> Result<Table, String> {
         Self::parse_inner(front, back, sectors, true)
     }
@@ -236,15 +305,27 @@ impl Table {
         if (0..4).any(|i| !matches!(front[446 + 16 * i + 4], 0x00 | 0xEE)) {
             return Err("a hybrid MBR".into());
         }
+        // exactly one protective entry, beginning where the table does: without it the kernel (and Windows) sees no
+        // partitions at all, whatever the GPT says
+        let protective: Vec<usize> = (0..4).map(|i| 446 + 16 * i).filter(|&e| front[e + 4] == 0xEE).collect();
+        if protective.len() != 1 || u32_at(front, protective[0] + 8) != 1 {
+            return Err("no protective MBR entry".into());
+        }
         let (pe, be) = (&front[1024..1024 + ENTRY_BYTES], &back[..ENTRY_BYTES]);
-        check_header(&front[512..1024], pe, 1, sectors)?;
-        check_header(&back[ENTRY_BYTES..ENTRY_BYTES + 512], be, sectors - 1, sectors)?;
+        check_header(&front[512..1024], 1, sectors)?;
+        check_header(&back[ENTRY_BYTES..ENTRY_BYTES + 512], sectors - 1, sectors)?;
         let (p, b) = (&front[512..1024], &back[ENTRY_BYTES..ENTRY_BYTES + 512]);
-        let entries_agree = pe == be || (repairable && only_ours_differ(pe, be));
+        let (front_whole, back_whole) = (sums_up(p, pe), sums_up(b, be));
+        let (entries, entries_agree) = match (front_whole, back_whole) {
+            (true, true) => (pe, pe == be || (repairable && only_ours_differ(pe, be))),
+            (true, false) if repairable => (pe, only_ours_differ(pe, be)),
+            (false, true) if repairable => (be, torn_by_us(pe, be)),
+            _ => return Err("the GPT's entries do not add up".into()),
+        };
         if !entries_agree || p[56..72] != b[56..72] || p[40..56] != b[40..56] || u64_at(p, 72) != 2 || u64_at(b, 72) != sectors - 1 - ENTRY_SECTORS {
             return Err("the two copies of the GPT differ".into());
         }
-        let t = Table { sectors, disk_guid: p[56..72].try_into().unwrap(), first_usable: u64_at(p, 40), last_usable: u64_at(p, 48), entries: pe.to_vec(), mbr: front[..512].to_vec() };
+        let t = Table { sectors, disk_guid: p[56..72].try_into().unwrap(), first_usable: u64_at(p, 40), last_usable: u64_at(p, 48), entries: entries.to_vec(), mbr: front[..512].to_vec() };
         // every entry sane: inside the usable range, not overlapping another
         let used = t.used();
         for e in &used {
@@ -310,10 +391,10 @@ impl Table {
     }
 }
 
-/// Every entry in `before` that is not in `except` is in `after` byte for byte, and nothing else changed but
+/// Sector 0, the drive's id and the usable range are the same, every entry in `before` that is not in `except` is in `after` byte for byte, and nothing else changed but
 /// entries that were empty before or are listed in `except`/`added`.
 pub fn others_unchanged(before: &Table, after: &Table, except: &[u32], added: &[u32]) -> bool {
-    if before.disk_guid != after.disk_guid || before.first_usable != after.first_usable || before.last_usable != after.last_usable {
+    if before.disk_guid != after.disk_guid || before.first_usable != after.first_usable || before.last_usable != after.last_usable || before.mbr != after.mbr {
         return false;
     }
     (1..=ENTRIES as u32).all(|n| except.contains(&n) || added.contains(&n) || before.raw_entry(n) == after.raw_entry(n))
@@ -449,6 +530,64 @@ mod tests {
     }
 
     const SECT: u64 = 2_000_000;
+
+    #[test]
+    fn sections_that_must_stay_are_known_by_type_and_by_mark() {
+        for t in KEEP_TYPES.iter().chain(&KEEP_ALSO) {
+            assert!(keep(t, 0), "{t}");
+        }
+        let data = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+        assert!(!keep(data, 0) && !keep(LINUX_GUID, 0) && !keep(APFS_GUID, 0) && !keep(LUKS_GUID, 0));
+        assert!(keep(data, 1) && keep(data, 0x8000_0000_0000_0001) && !keep(data, 0x8000_0000_0000_0000), "bit 0 is the mark, no other");
+    }
+
+    /// The copies a cut leaves when ours took the place of others: front new, back old. `f` changes the two before they
+    /// are looked at.
+    fn cut_after_replacing(f: impl Fn(&mut Table, &mut Table)) -> Result<Table, String> {
+        let old = |kind, first, last, name, u| GptPart { kind, unique: [u; 16], first, last, name };
+        let (fr, ba) = gpt(SECT, [9; 16], &[old(ESP_GUID, 2048, 4095, "EFI", 1), old("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 4096, 500_100, "Windows", 2), old(LINUX_GUID, 501_000, 799_999, "root", 3), old(LINUX_GUID, 800_000, 900_000, "home", 4)]);
+        let mut back = Table::parse(&fr, &ba, SECT).unwrap();
+        let mut front = back.clone();
+        front.remove(2);
+        front.remove(3);
+        for p in [old(LINUX_GUID, 4096, 8191, NAME_ESP, 5), old(LINUX_GUID, 8192, 600_063, NAME_MACOS, 6), old(LUKS_GUID, 600_064, 798_719, NAME_BUILD, 7)] {
+            front.add(&p).unwrap();
+        }
+        f(&mut front, &mut back);
+        let (fr, _) = front.write_bytes();
+        let (_, ba) = back.write_bytes();
+        assert!(Table::parse(&fr, &ba, SECT).is_err());
+        Table::parse_repairable(&fr, &ba, SECT)
+    }
+
+    #[test]
+    fn a_cut_between_the_copies_after_replacing_sections_is_known_and_nothing_else_is() {
+        let t = cut_after_replacing(|_, _| {}).unwrap();
+        assert_eq!(t.used().iter().map(|e| e.name.clone()).collect::<Vec<_>>(), ["EFI", NAME_ESP, NAME_MACOS, "home", NAME_BUILD]);
+        let set = |t: &mut Table, n: usize, at: usize, bytes: &[u8]| t.entries[(n - 1) * ENTRY + at..(n - 1) * ENTRY + at + bytes.len()].copy_from_slice(bytes);
+        // a section that stays differs: in anything
+        assert!(cut_after_replacing(|_, b| set(b, 4, 48, &[4])).is_err());
+        assert!(cut_after_replacing(|_, b| set(b, 4, 40, &900_001u64.to_le_bytes())).is_err());
+        assert!(cut_after_replacing(|_, b| b.remove(4)).is_err());
+        assert!(cut_after_replacing(|f, _| f.remove(4)).is_err());
+        // the section in the old copy isn't inside the room ours take
+        assert!(cut_after_replacing(|_, b| set(b, 2, 40, &900_002u64.to_le_bytes())).is_err());
+        assert!(cut_after_replacing(|_, b| set(b, 2, 32, &1_000_000u64.to_le_bytes())).is_err());
+        assert!(cut_after_replacing(|_, b| set(b, 3, 32, &100u64.to_le_bytes())).is_err());
+        // it is one that is never deleted, so this is not our doing
+        assert!(cut_after_replacing(|_, b| set(b, 2, 48, &[1])).is_err());
+        assert!(cut_after_replacing(|_, b| set(b, 2, 0, &guid_bytes(ESP_GUID))).is_err());
+        // ours are not the three of an installation just begun
+        assert!(cut_after_replacing(|f, _| f.remove(5)).is_err());
+        assert!(cut_after_replacing(|f, _| set(f, 3, 0, &guid_bytes(APFS_GUID))).is_err());
+        assert!(cut_after_replacing(|f, _| set(f, 3, 32, &8193u64.to_le_bytes())).is_err());
+        // and the other way round, the old table in front, is nothing that can come from us
+        let old = |first, last, name, u| GptPart { kind: LINUX_GUID, unique: [u; 16], first, last, name };
+        let a = gpt(SECT, [9; 16], &[old(4096, 700_000, "root", 1)]);
+        let b = gpt(SECT, [9; 16], &[old(4096, 8191, NAME_ESP, 5), old(8192, 600_063, NAME_MACOS, 6), GptPart { kind: LUKS_GUID, ..old(600_064, 700_415, NAME_BUILD, 7) }]);
+        assert!(Table::parse_repairable(&a.0, &b.1, SECT).is_err());
+        assert!(Table::parse_repairable(&b.0, &a.1, SECT).is_ok());
+    }
 
     fn p(kind: &'static str, first: u64, last: u64, name: &'static str, u: u8) -> GptPart {
         GptPart { kind, unique: [u; 16], first, last, name }
