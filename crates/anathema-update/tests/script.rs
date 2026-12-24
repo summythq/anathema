@@ -66,17 +66,17 @@ fn release_script_output_verifies_with_the_library() {
     // the embedded project key must not verify a test signature
     assert!(manifest::verify_signature(&mbytes, &sig, &anathema_update::embedded_key()).is_err());
 
-    // a loader for systems whose update helper may not know where the loader is (before 0.1.1) is refused: 0.2.0, the
+    // a loader for systems whose update helper may not know where the loader is (before 0.1.1) is refused: 0.1.3, the
     // floor for every boot file, covers it
     for extra in [&[][..], &["--min-from", "0.1.0"][..], &["--min-from", "0.1.1"][..]] {
         let out = Command::new("bash").arg(&script).args(extra).arg("0.3.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
         if extra.is_empty() {
-            // left out: the script fills 0.2.0 in
+            // left out: the script fills 0.1.3 in
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let m = manifest::parse(&std::fs::read(p("o3/manifest.json")).unwrap()).unwrap();
-            assert_eq!(m.min_from.as_deref(), Some("0.2.0"));
+            assert_eq!(m.min_from.as_deref(), Some("0.1.3"));
         } else {
-            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("needs 0.2.0 or newer"), "{extra:?}");
+            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("needs 0.1.3 or newer"), "{extra:?}");
         }
     }
 
@@ -122,7 +122,7 @@ fn app_release_script_output_verifies_and_unpacks() {
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     std::fs::write(
         app.join("Contents/Info.plist"),
-        "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.0</string></dict></plist>",
+        "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.1.3</string></dict></plist>",
     )
     .unwrap();
     let bin = fat(false, &[ARM64, X86_64]);
@@ -138,13 +138,13 @@ fn app_release_script_output_verifies_and_unpacks() {
     let run = |version: &str, out: &str, bundle: &std::path::Path| {
         Command::new("bash").arg(&script).arg(version).arg(p(out)).arg(&key).arg(bundle).output().unwrap()
     };
-    let out = run("0.2.0", "out", &app);
+    let out = run("0.1.3", "out", &app);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let mbytes = std::fs::read(p("out/manifest.json")).unwrap();
     manifest::verify_signature(&mbytes, &std::fs::read(p("out/manifest.json.sig")).unwrap(), &pubkey).unwrap();
     let m = manifest::parse(&mbytes).unwrap();
     assert_eq!(m.kind.as_deref(), Some("app"));
-    assert_eq!(m.version, "0.2.0");
+    assert_eq!(m.version, "0.1.3");
     let data = std::fs::read(p("out/Anathema.app.tar")).unwrap();
     assert_eq!(sha_hex(&data), m.files[0].sha256);
     assert_eq!(data.len() as u64, m.files[0].size);
@@ -164,7 +164,7 @@ fn app_release_script_output_verifies_and_unpacks() {
     // the wrong version, a bad version and something that is not Anathema.app are refused
     assert!(!run("0.3.0", "o2", &app).status.success());
     assert!(!run("1.2", "o3", &app).status.success());
-    assert!(!run("0.2.0", "o4", &p("src")).status.success());
+    assert!(!run("0.1.3", "o4", &p("src")).status.success());
 
     // PCs run x86_64: both executables need that slice
     let mut truncated = fat(false, &[ARM64, X86_64]);
@@ -174,14 +174,14 @@ fn app_release_script_output_verifies_and_unpacks() {
         let good = std::fs::read(&path).unwrap();
         for (i, bad) in [thin(ARM64), fat(false, &[ARM64]), fat(true, &[ARM64]), b"#!/bin/sh\n".to_vec(), Vec::new(), truncated.clone()].iter().enumerate() {
             std::fs::write(&path, bad).unwrap();
-            let out = run("0.2.0", "bad", &app);
+            let out = run("0.1.3", "bad", &app);
             assert!(!out.status.success(), "{exe} case {i}");
             assert!(String::from_utf8_lossy(&out.stderr).contains("x86_64"), "{exe} case {i}: {}", String::from_utf8_lossy(&out.stderr));
         }
         std::fs::remove_file(&path).unwrap();
-        assert!(!run("0.2.0", "bad", &app).status.success(), "{exe} missing");
+        assert!(!run("0.1.3", "bad", &app).status.success(), "{exe} missing");
         std::fs::write(&path, fat(true, &[X86_64])).unwrap();
-        assert!(run("0.2.0", "wide", &app).status.success(), "{exe} fat64");
+        assert!(run("0.1.3", "wide", &app).status.success(), "{exe} fat64");
         std::fs::write(&path, good).unwrap();
     }
     assert!(!p("bad/Anathema.app.tar").exists() && !p("bad/manifest.json").exists());
@@ -212,7 +212,7 @@ fn system_release_script_records_a_macos_build() {
     assert!(!run(&["--macos-version", "27.3", "--macos-build", "nope"], "o4").status.success());
 }
 
-/// Installs before 0.2.0 have no list of system programs, and the loader does not start a new collection without it.
+/// Installs before 0.1.3 have no list of system programs, and the loader does not start a new collection without it.
 #[cfg(unix)]
 #[test]
 fn boot_files_are_only_for_installs_that_can_start_them() {
@@ -234,12 +234,24 @@ fn boot_files_are_only_for_installs_that_can_start_them() {
         Ok(manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap().min_from)
     };
     for target in ["esp:EFI/BOOT/BOOTX64.EFI:loader", "esp:anathema/xkc.bin:kexts", "esp:anathema/xkernel:kernel"] {
-        assert_eq!(min_from(&[], "0.2.1", target), Ok(Some("0.2.0".into())), "{target}");
+        assert_eq!(min_from(&[], "0.1.4", target), Ok(Some("0.1.3".into())), "{target}");
         assert_eq!(min_from(&["--min-from", "0.10.0"], "0.11.0", target), Ok(Some("0.10.0".into())));
-        assert!(min_from(&["--min-from", "0.1.9"], "0.3.0", target).unwrap_err().contains("needs 0.2.0 or newer"));
-        assert!(min_from(&[], "0.2.0", target).unwrap_err().contains("no install could take"));
+        assert!(min_from(&["--min-from", "0.1.2"], "0.3.0", target).unwrap_err().contains("needs 0.1.3 or newer"));
+        assert!(min_from(&[], "0.1.3", target).unwrap_err().contains("no install could take"));
     }
-    assert_eq!(min_from(&[], "0.2.0", "esp:anathema/xargs.txt:boot-args"), Ok(None));
+    // what the released installers write into an installation: 0.1.0 and 0.1.1 both "0.1.0"
+    min_from(&[], "0.1.4", "esp:anathema/xkc.bin:kexts").unwrap();
+    let m = manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap();
+    for old in ["0.1.0", "0.1.2"] {
+        assert!(manifest::check_applies(&m, old).unwrap_err().contains("needs 0.1.3 or newer"), "{old}");
+    }
+    assert_eq!(manifest::check_applies(&m, "0.1.3"), Ok(()));
+    assert_eq!(manifest::check_applies(&m, anathema_rootapply::SYSTEM_VERSION), Ok(()), "a new installation gets the next update");
+    // without a collection: 0.1.2 would call itself 0.1.4 after it, and the next collection would not start there
+    let args = "esp:anathema/xargs.txt:boot-args";
+    assert_eq!(min_from(&[], "0.1.4", args), Ok(Some("0.1.3".into())));
+    assert!(min_from(&["--min-from", "0.1.0"], "0.1.4", args).unwrap_err().contains("needs 0.1.3 or newer"));
+    assert_eq!(min_from(&[], "0.1.2", args), Ok(None));
 }
 
 #[cfg(unix)]

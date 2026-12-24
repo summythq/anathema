@@ -19,6 +19,7 @@ typedef unsigned long u64;
 #define KFREE_EXT 0xffffff8000284c20ul
 #define KHEAP_DATA_PRIVATE 0xffffff8001188e00ul
 #define STRLEN 0xffffff80003b5800ul
+#define IOSLEEP 0xffffff80009dac60ul
 #endif
 
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
@@ -33,8 +34,7 @@ static const char kextids[] __attribute__((section(".text"), aligned(1))) =
 	"com.apple.filesystems.lifs\0"
 	"com.apple.driver.AppleDiskImages2\0";
 static const char fmt[] __attribute__((section(".text"), aligned(1))) = "anx loadkext %s: %d\n";
-static const char fmt2[] __attribute__((section(".text"), aligned(1))) = "anx sandbox reg: %d\n";
-static const char fmt3[] __attribute__((section(".text"), aligned(1))) = "anx sandbox: pid %d slot %d\n";
+static const char fmt3[] __attribute__((section(".text"), aligned(1))) = "sandbox: pid %d slot %d\n";
 static const char nm[] __attribute__((section(".text"), aligned(1))) = "Sandbox";
 static const char fn[] __attribute__((section(".text"), aligned(1))) = "Sandbox stand-in";
 /* the policy names libquarantine and the entitlement checks look for */
@@ -65,6 +65,9 @@ static const char sentinel[] __attribute__((section(".text"), aligned(1))) = "an
 /* the end of the reserve, behind the Quarantine conf: nothing writes there (in table entries, and its bytes) */
 #define SBX_ZEROS ((0x1900 - SBX_TAB) / 8)
 #define SBX_ZEROS_LEN 0x700
+/* behind the Quarantine conf: an int, how many ms launchd may still wait for AnathemaAMFI's policies. the loader sets
+ * it (patches.rs, QTN_MAILBOX_OFF), the kext stores 0 once they are registered */
+#define QTN_MAILBOX 0x1880
 #define UID_MASK ((1ul << 40) - 1)
 
 __attribute__((noinline)) static u64 *sbx_table(void)
@@ -96,19 +99,19 @@ __attribute__((noinline)) static u64 live_key(int pid)
 static void sbx_record(void *p)
 {
 	u64 *t = sbx_table(), k = key_of(p);
+	int i;
 	for (int pass = 0; pass < 2; pass++)
-		for (int i = 0; i < SBX_SLOTS; i++) {
+		for (i = 0; i < SBX_SLOTS; i++) {
 			u64 old = t[i];
 			if (old == k)
 				return;
 			if (old && (!pass || live_key((int)(old >> 40)) == old))
 				continue;
-			if (__sync_bool_compare_and_swap(&t[i], old, k)) {
-				((int (*)(const char *, ...))KPRINTF)(fmt3, (int)(k >> 40), i);
-				return;
-			}
+			if (__sync_bool_compare_and_swap(&t[i], old, k))
+				goto done;
 		}
-	((int (*)(const char *, ...))KPRINTF)(fmt3, (int)(k >> 40), -1);
+done: /* slot SBX_SLOTS: the table is full */
+	((int (*)(const char *, ...))KPRINTF)(fmt3, (int)(k >> 40), i);
 }
 
 /* noinline, for the size: EFAULT when the caller can't write there */
@@ -134,7 +137,9 @@ static int sbx_syscall(void *p, int call, u64 arg)
 		return 0;
 	}
 	u64 a[7], one = 1;
-	if (call == 4)
+	/* 182 is libquarantine's audit token lookup, asked of the Quarantine stand-in below: nothing here can answer it,
+	 * and a 0 without a token made tccd take what was in its buffer for the responsible process */
+	if (call == 4 || call == 182)
 		return 22;
 	/* calls 2, 5 and 21 pass 0x38 bytes, call 6 only 0x18: copy in no more than was passed */
 	if ((call != 2 && call != 5 && call != 6 && call != 21) || ((int (*)(u64, void *, u64))COPYIN)(arg, a, call == 6 ? 0x18 : sizeof a))
@@ -183,6 +188,17 @@ static int sbx_syscall(void *p, int call, u64 arg)
 	return 0;
 }
 
+/* waits until *left, which says how many ms are left, has gone below 0. asm: the compiler writes the locked
+ * subtraction longer, and twice */
+static inline void wait_for_kext(int *left)
+{
+again:
+	__asm__ goto("lock subl $10, %0\n js %l1" : : "m"(*left) : "memory", "cc" : over);
+	((void (*)(unsigned))IOSLEEP)(10);
+	goto again;
+over:;
+}
+
 static void register_sandbox(void)
 {
 	/* volatile: keeps the compiler from folding SBXBASE + offset into new constants the loader cannot relocate */
@@ -194,11 +210,16 @@ static void register_sandbox(void)
 	*(void **)(conf + 0x20) = ops;
 	*(void **)(ops + 0x3a8) = (void *)sbx_syscall;
 	int r = ((reg_t)MAC_POLICY_REGISTER)(conf, conf + 0x50, 0);
-	((int (*)(const char *, ...))KPRINTF)(fmt2, r);
-	/* the Quarantine stand-in shares the sandbox ops table. AnathemaAMFI (quarantine.c) registers a Quarantine policy
-	 * of its own long before this runs, which answers libquarantine's audit token lookup; this registration then gets
-	 * EEXIST and only stands in on a collection without AnathemaAMFI */
+	((int (*)(const char *, ...))KPRINTF)(fmt, nm, r);
+	/* AnathemaAMFI (quarantine.c) registers a Quarantine policy of its own, which answers libquarantine's audit token
+	 * lookup. The first one to register keeps the name until the next start, and the kext's thread can be held up until
+	 * now (mac_policy_register waits for every running hook): so launchd waits here until the kext has said that it is
+	 * through. The loader sets how long, in ms: 0 when the collection has no kext that says so, or with anx_qtn_wait=0.
+	 * the kext stores a 0 there; the subtraction is one locked instruction, so it can't undo that store */
 	unsigned char *q = conf + 0x1800;
+	wait_for_kext((int *)(q + QTN_MAILBOX - 0x1800));
+	/* the stand-in shares the sandbox ops table. It gets EEXIST after the kext's; otherwise it answers instead (0 and
+	 * nothing done), but refuses the token lookup, so tccd denies what it can't attribute */
 	*(const char **)(q + 0x0) = qn;
 	*(const char **)(q + 0x8) = fn + 8; /* "stand-in" */
 	*(void **)(q + 0x20) = ops;

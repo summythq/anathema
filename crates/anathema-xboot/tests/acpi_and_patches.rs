@@ -8,7 +8,7 @@ use anathema_xboot::patches::{
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
-    vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
+    qtn_wait_ms, write_qtn_mailbox, QTN_SIGNAL_TEXT, vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -351,6 +351,23 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     relocate_placeholder(&mut real, LOADKEXTS_PLACEHOLDER, KBASE + 0x207_e000);
     assert!(!real.windows(8).any(|w| w == ph));
     assert_eq!(real.windows(8).filter(|w| *w == (KBASE + 0x207_e000).to_le_bytes()).count(), 2);
+
+    // launchd waits for AnathemaAMFI's policies only if the collection's kext says when they are in
+    let mut kc = vec![0u8; 0x400];
+    assert_eq!(qtn_wait_ms(&kc, "-v anx_qtn_wait=60"), 0);
+    kc[0x155..0x155 + QTN_SIGNAL_TEXT.len()].copy_from_slice(QTN_SIGNAL_TEXT);
+    for (args, ms) in [("", 30_000), ("-v anx_qtn_wait=0", 0), ("anx_qtn_wait=5 -v", 5_000), ("anx_qtn_wait=x", 30_000), ("anx_qtn_wait=99999999", 120_000)] {
+        assert_eq!(qtn_wait_ms(&kc, args), ms, "{args}");
+    }
+    // the same text, offset and magic on the other two sides
+    let kext = include_str!("../../../tools/m27/kext/AnathemaAMFI/quarantine.c");
+    assert!(kext.contains(core::str::from_utf8(QTN_SIGNAL_TEXT).unwrap()) && kext.contains("\"ANXQTNMB\"") && kext.contains("#define ANX_NOTE_OFF 0xff0"));
+    assert!(include_str!("../../../tools/xcp/loadkexts.c").contains("#define QTN_MAILBOX 0x1880"));
+    let (mut tables, mut page) = (vec![0u8; 0x2000], vec![0u8; 0x1000]);
+    write_qtn_mailbox(&mut tables, KBASE + 0x207_e000, &mut page, 30_000);
+    assert_eq!(tables[0x1880..0x1884], 30_000i32.to_le_bytes());
+    assert_eq!(&page[0xff0..0xff8], b"ANXQTNMB");
+    assert_eq!(page[0xff8..0x1000], (KBASE + 0x207_f880).to_le_bytes());
 
     // AMD CPUID Haswell spoof cave
     let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];

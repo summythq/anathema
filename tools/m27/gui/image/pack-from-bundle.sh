@@ -90,6 +90,7 @@ git -C "$src" merge-base --is-ancestor "$cut_from" "$head_commit" || { echo "pac
 want=$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' "$src/crates/anathema-rootapply/src/lib.rs")
 got=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "$b/assets/Anathema.app/Contents/Info.plist")
 [ -n "$want" ] && [ "$got" = "$want" ] || { echo "pack-from-bundle.sh: the bundle's Anathema.app is version $got, this release is $want: build the app again (apps/companion/make-app.sh)" >&2; exit 1; }
+[ "${release%%-*}" = "$want" ] || { echo "pack-from-bundle.sh: this is release $release, but an installation made with it would call itself $want (SYSTEM_VERSION in crates/anathema-rootapply)" >&2; exit 1; }
 echo "Anathema $release, bundle $bundlever, cut from $cut_from: $(wc -l < "$work/build-info.sha256") files match"
 
 say "our programs (static, musl) and the EFI stub, from $head_commit"

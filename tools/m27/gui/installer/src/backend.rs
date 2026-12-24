@@ -1410,18 +1410,21 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
 
 /// Copies the log onto the installer's USB drive, once an installation ended (done, stopped or failed) or the PC is
 /// switched off. The text is what the log screen shows: every password was cut out of it as it was written.
+/// The log as it may leave this PC: passwords never entered it, and names and serial numbers are masked.
+fn log_text(sh: &Arc<Shared>) -> String {
+    let s = sh.state.lock().unwrap();
+    let raw: String = s.log.lines.iter().map(|l| format!("{:9.1} {:9} {:5} {}\n", l.t, format!("{:?}", l.source), l.level, l.text)).collect();
+    let serials: Vec<String> = s.disks.iter().map(|d| d.serial.clone()).chain(s.install.disk.iter().map(|d| d.serial.clone())).collect();
+    let ssids: Vec<String> = s.net.wifi.nets.iter().map(|n| n.ssid.clone()).chain(s.net.wifi.connected.clone()).chain(s.net.wifi.joining.clone()).collect();
+    mask_log(&raw, &serials, &ssids, &{
+        let mut v = vec![s.install.user.clone(), s.install.full_name.clone()];
+        v.extend(s.install.full_name.split_whitespace().map(|w| w.to_string()));
+        v
+    })
+}
+
 fn save_log(sh: &Arc<Shared>, reason: &str) {
-    let text = {
-        let s = sh.state.lock().unwrap();
-        let raw: String = s.log.lines.iter().map(|l| format!("{:9.1} {:9} {:5} {}\n", l.t, format!("{:?}", l.source), l.level, l.text)).collect();
-        let serials: Vec<String> = s.disks.iter().map(|d| d.serial.clone()).chain(s.install.disk.iter().map(|d| d.serial.clone())).collect();
-        let ssids: Vec<String> = s.net.wifi.nets.iter().map(|n| n.ssid.clone()).chain(s.net.wifi.connected.clone()).chain(s.net.wifi.joining.clone()).collect();
-        mask_log(&raw, &serials, &ssids, &{
-            let mut v = vec![s.install.user.clone(), s.install.full_name.clone()];
-            v.extend(s.install.full_name.split_whitespace().map(|w| w.to_string()));
-            v
-        })
-    };
+    let text = log_text(sh);
     let r = sh.platform.save_log(reason, &text);
     match &r {
         Ok(name) => sh.log("info", format!("a copy of this log was saved to the installer's USB drive as logs/{name}")),
@@ -1484,8 +1487,20 @@ fn keep_log(sh: &Arc<Shared>, done: &AtomicBool) {
     let (mut next, mut knext) = (0u64, 0u64);
     let mut files: Option<(std::fs::File, std::fs::File)> = None;
     let mut said = false;
+    // and on the installer's USB drive, where it can be read on any computer: at each new step and once a minute
+    let mut on_stick: Option<(Option<&'static str>, Instant)> = None;
+    let mut stick_failed = false;
     loop {
         let last = done.load(Ordering::SeqCst);
+        // (at the end the finished log is saved under its own name)
+        let step = sh.state.lock().unwrap().install.stages.iter().find(|s| s.state == StageState::Active).map(|s| s.id);
+        if !last && !stick_failed && on_stick.is_none_or(|(was, at)| was != step || at.elapsed() >= Duration::from_secs(60)) {
+            on_stick = Some((step, Instant::now()));
+            if let Err(e) = sh.platform.save_running_log(&log_text(sh)) {
+                stick_failed = true;
+                sh.log("warn", format!("the log is not copied to the installer's USB drive while installing: {e}"));
+            }
+        }
         if files.is_none() {
             let dir = sh.target.lock().unwrap().as_ref().and_then(|t| sh.platform.log_dir(t));
             if let Some(dir) = dir {

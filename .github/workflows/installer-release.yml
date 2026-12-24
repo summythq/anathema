@@ -56,6 +56,9 @@ jobs:
           # the apps fetch the installer of their own version, so it has to be the one of the tag
           own=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/anathema-flash/Cargo.toml | head -1)
           [[ ${BASH_REMATCH[1]} == "$own" || -n ${BASH_REMATCH[2]} ]] || { echo "::error::$tag, but crates/anathema-flash is $own"; exit 1; }
+          # what an installation calls itself decides which updates it is offered
+          system=$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' crates/anathema-rootapply/src/lib.rs)
+          [[ ${BASH_REMATCH[1]} == "$system" || -n ${BASH_REMATCH[2]} ]] || { echo "::error::$tag, but the system it installs is $system"; exit 1; }
           echo "macos_copy=$(sha256sum crates/anathema-mediapack/data/macos.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"

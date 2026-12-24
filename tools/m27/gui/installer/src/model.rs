@@ -35,6 +35,22 @@ pub fn unfinished_triple(parts: &[Part], table: &str) -> Option<Vec<usize>> {
 }
 
 pub const UNFINISHED: &str = "An unfinished Anathema installation";
+
+/// What partition `i` of the drive is called when it is one of ours from an installation that never finished. None for
+/// anything that is not surely ours. It goes by the names we give our partitions in the table: our present names on a
+/// partition that still has its not-yet-final type, and the earlier ones ("macOS", "EFI System Partition", which others
+/// use too) only when the whole set of an unfinished installation is there. Never by size or by what is on it.
+pub fn half_made(d: &Disk, i: usize) -> Option<&'static str> {
+    let p = d.parts.get(i)?;
+    let in_the_set = d.is_unfinished() && d.table == "GPT" || d.unfinished_parts().is_some_and(|set| set.contains(&i));
+    let new_names = [crate::gpt::NAME_ESP, crate::gpt::NAME_MACOS, crate::gpt::NAME_BUILD];
+    let not_final = d.table == "GPT" && matches!(p.kind.as_str(), "Linux filesystem" | "Encrypted Linux");
+    if !in_the_set && !(not_final && new_names.contains(&p.name.as_str())) {
+        return None;
+    }
+    let which = new_names.iter().position(|n| *n == p.name).or_else(|| crate::gpt::OLD_NAMES.iter().position(|n| *n == p.name))?;
+    Some(["Anathema start-up files, unfinished", "Anathema macOS, unfinished", "Anathema work space, unfinished"][which])
+}
 pub const MACOS: &str = "macOS 27.3";
 /// Apple's build the core pins.
 pub const BUILD: &str = "26C62";

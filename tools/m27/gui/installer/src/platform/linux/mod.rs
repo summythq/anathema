@@ -271,6 +271,9 @@ impl Platform for Linux {
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError> {
         target::erase_unfinished(disk, note)
     }
+    fn save_running_log(&self, text: &str) -> Result<(), String> {
+        target::save_running_log(text)
+    }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String> {
         target::save_log(reason, text)
     }

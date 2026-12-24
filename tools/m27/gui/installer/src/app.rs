@@ -191,6 +191,8 @@ pub struct App {
     turned: f64,
     /// where the window's body ends on the screen: a screen that fills the body (the license) sizes itself by it
     pub(crate) body_bottom: f32,
+    /// the drive whose warning that installing erases it has been brought into view
+    pub(crate) warned_for: Option<DriveKey>,
     /// how much of the page was out of sight last frame, above and below, and how tall the part in sight is
     scroll_room: (f32, f32, f32),
     /// what the keys asked the page to scroll by, not yet done
@@ -276,6 +278,7 @@ impl App {
             seen_phase: Phase::Idle,
             turned: f64::NEG_INFINITY,
             body_bottom: 0.0,
+            warned_for: None,
             scroll_room: (0.0, 0.0, 0.0),
             scroll_by: 0.0,
             last_widgets: vec![],
@@ -1213,6 +1216,13 @@ impl App {
                     self.backend.sh.set(|s| s.start_over = StartOver::Running(disk.id.clone()));
                     self.backend.send(Cmd::EraseUnfinished(*disk));
                 } else if close {
+                    // the drive has other places now: chosen afresh, so that what is kept is what is preselected, never
+                    // the erasing that was the only way before
+                    if matches!(&state, StartOver::Done(id) if *id == disk.id) {
+                        if let Some(now) = self.snap.disks.iter().find(|d| d.id == disk.id).cloned() {
+                            self.choose_disk(&now);
+                        }
+                    }
                     self.start_over_asked = false;
                     self.dialog = Dialog::None;
                     self.backend.send(Cmd::Disks);

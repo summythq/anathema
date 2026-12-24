@@ -709,6 +709,37 @@ pub const COMMPAGE_ENTER_PLACEHOLDER: u64 = 0x1122_3344_5566_7788;
 /// The placeholder in `xcp3.bin` that becomes the sandbox stand-in's table address.
 pub const LOADKEXTS_PLACEHOLDER: u64 = 0xaabb_ccdd_eeff_1122;
 
+/// The mailbox between `xcp3.bin` and AnathemaAMFI in the sandbox stand-in's tables (tools/xcp/loadkexts.c, QTN_MAILBOX):
+/// an i32, how many ms launchd may still wait for the kext's policies. The kext stores 0 once they are registered. It
+/// finds the mailbox through [`QTN_NOTE_OFF`].
+pub const QTN_MAILBOX_OFF: usize = 0x1880;
+/// Where the loader's AMFI interface table page (`write_amfi_standin`) names that mailbox: magic, then its address.
+pub const QTN_NOTE_OFF: usize = 0xff0;
+pub const QTN_NOTE_MAGIC: [u8; 8] = *b"ANXQTNMB";
+/// AnathemaAMFI's log line when it writes to the mailbox (tools/m27/kext/AnathemaAMFI/quarantine.c). A collection
+/// without it never would: then nothing waits.
+pub const QTN_SIGNAL_TEXT: &[u8] = b"AnathemaAMFI: launchd may start: policies are in";
+/// How long launchd waits at most, in seconds (boot argument anx_qtn_wait, 0 = not at all, 120 at most). After that macOS
+/// starts without permission questions: the stand-in in `xcp3.bin` refuses them.
+pub const QTN_WAIT_SECS: u32 = 30;
+
+/// How many ms `xcp3.bin` may wait for this collection's AnathemaAMFI.
+pub fn qtn_wait_ms(kc: &[u8], boot_args: &str) -> i32 {
+    if !kc.windows(QTN_SIGNAL_TEXT.len()).any(|w| w == QTN_SIGNAL_TEXT) {
+        return 0;
+    }
+    let secs = boot_args.split_whitespace().rev().find_map(|a| a.strip_prefix("anx_qtn_wait=")?.parse::<u32>().ok());
+    (secs.unwrap_or(QTN_WAIT_SECS).min(120) * 1000) as i32
+}
+
+/// Sets the mailbox in `tables` (the sandbox stand-in's, at `sbx_va`) and names it in the AMFI table page. No
+/// allocation: runs after exit_boot_services.
+pub fn write_qtn_mailbox(tables: &mut [u8], sbx_va: u64, amfi_page: &mut [u8], wait_ms: i32) {
+    tables[QTN_MAILBOX_OFF..QTN_MAILBOX_OFF + 4].copy_from_slice(&wait_ms.to_le_bytes());
+    amfi_page[QTN_NOTE_OFF..QTN_NOTE_OFF + 8].copy_from_slice(&QTN_NOTE_MAGIC);
+    amfi_page[QTN_NOTE_OFF + 8..QTN_NOTE_OFF + 16].copy_from_slice(&(sbx_va + QTN_MAILBOX_OFF as u64).to_le_bytes());
+}
+
 /// Replaces every 8-byte little-endian `placeholder` in `buf` with `value`, in place. It does not
 /// allocate: the loader runs it after exit_boot_services, when there is no allocator any more.
 pub fn relocate_placeholder(buf: &mut [u8], placeholder: u64, value: u64) {

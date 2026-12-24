@@ -114,6 +114,7 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x9731a0, "__ZNK12OSDictionary9getObjectEPKc", 0x0),
     (0x98cfe0, "__ZN6OSKext22loadKextWithIdentifierEPKcbbhhP7OSArray", 0x0),
     (0x9a0430, "__Z16OSUnserializeXMLPKcmPP8OSString", 0x0),
+    (0x9dac60, "_IOSleep", 0x0),
     (0x9dcb79, "_StartIOKitMatching", 0x19),
     (0x9dcb9d, "_StartIOKitMatching", 0x3d),
     (0xa3e465, "__ZN22IOPlatformExpertDevice20generatePlatformUUIDEv", 0x405),

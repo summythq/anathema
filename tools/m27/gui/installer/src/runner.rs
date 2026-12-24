@@ -54,6 +54,14 @@ pub struct FrameOut {
     pub cursor: egui::CursorIcon,
 }
 
+fn words(shape: &egui::Shape, into: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => into.push(t.galley.text().to_string()),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| words(s, into)),
+        _ => {}
+    }
+}
+
 pub struct Runner {
     pub app: App,
     pub ctx: egui::Context,
@@ -64,13 +72,15 @@ pub struct Runner {
     /// added to the clock: the screenshot maker jumps ahead so animations are at rest in every picture
     pub time_skip: f64,
     pub frames: u64,
+    /// every line of text the last frame drew: tests read a page's words, not only its controls
+    pub painted: Vec<String>,
 }
 
 impl Runner {
     pub fn new(backend: Backend, width: usize, height: usize) -> Runner {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        Runner { app: App::new(backend), ctx, canvas: Canvas::new(width, height), ppp: crate::theme::scale_for(width as u32, height as u32), debug: None, start: Instant::now(), time_skip: 0.0, frames: 0 }
+        Runner { app: App::new(backend), ctx, canvas: Canvas::new(width, height), ppp: crate::theme::scale_for(width as u32, height as u32), debug: None, start: Instant::now(), time_skip: 0.0, frames: 0, painted: Vec::new() }
     }
 
     pub fn now(&self) -> f64 {
@@ -97,6 +107,10 @@ impl Runner {
         let app = &mut self.app;
         let out = self.canvas.frame(&self.ctx, raw, |ctx| app.ui(ctx));
         self.frames += 1;
+        self.painted.clear();
+        for s in &out.shapes {
+            words(&s.shape, &mut self.painted);
+        }
         let repaint_after = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::from_secs(1));
         if let Some(d) = &self.debug {
             d.after_frame(&self.app, &self.canvas, self.ppp);

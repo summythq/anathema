@@ -787,8 +787,9 @@ mod tests {
             assert!(!tree.join("Applications/Anathema.app/Contents/_CodeSignature").exists());
             let info = fs::read_to_string(tree.join("Library/Anathema/install.json")).unwrap();
             assert!(info.contains(r#""build": "0123abcd""#), "{info}");
-            // 0.2.0 and up: installs whose AnathemaAMFI takes over the AMFI interface, which later loader updates need
-            assert!(info.contains(r#""system": "0.2.0""#) && info.contains(r#""kexts": "0.2.0""#), "{info}");
+            // 0.1.3 and up: installs whose AnathemaAMFI takes over the AMFI interface, which later loader updates need
+            let v = anathema_rootapply::SYSTEM_VERSION;
+            assert!(info.contains(&format!(r#""system": "{v}""#)) && info.contains(&format!(r#""kexts": "{v}""#)), "{info}");
 
             // the record carries the PBKDF2 blob of exactly this password and salt
             let rec = Value::from_file(tree.join("private/var/db/dslocal/nodes/Default/users/mallory.plist")).unwrap();

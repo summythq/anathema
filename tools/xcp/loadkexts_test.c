@@ -11,11 +11,27 @@ static int copy_out(const void *from, unsigned long to, unsigned long n)
 		return 14;
 	return memcpy((void *)to, from, n), 0;
 }
+static int say(const char *f, ...) { return (void)f, 0; }
+static void oid(void *o) { (void)o; }
+static const char *names[4];
+static int registered, naps, kext_after;
+static int reg(void **conf, void *h, void *x)
+{
+	return (void)h, (void)x, names[registered++] = conf[0], 0;
+}
+/* the kext's side: writes its 0 after so many naps */
+static void nap(unsigned ms)
+{
+	assert(ms == 10);
+	if (++naps == kext_after)
+		__atomic_store_n((int *)(reserve + 0x1880), 0, __ATOMIC_RELEASE);
+}
 #define LOAD_KEXT 0
-#define KPRINTF 0
-#define MAC_POLICY_REGISTER 0
+#define KPRINTF say
+#define MAC_POLICY_REGISTER reg
+#define IOSLEEP nap
 #define SBXBASE reserve
-#define SYSCTL_REGISTER_OID 0
+#define SYSCTL_REGISTER_OID oid
 #define SYSCTL_HANDLE_STRING 0
 #define SYSCTL_SECURITY_MAC_CHILDREN 0
 #define COPYIN copy_in
@@ -50,6 +66,21 @@ int main(void)
 	}
 	writable_end = answers + 2000;
 	assert(bulk(4999) == 14);
+	/* the Quarantine stand-in refuses the audit token lookup: a 0 would say that it wrote a token */
+	assert(sbx_syscall(0, 182, 0) == 22);
+	assert(sbx_syscall(0, 4, 0) == 22 && sbx_syscall(0, 3, 0) == 0);
+	/* launchd waits for the kext: until its 0, at most as long as the loader says, and not at all for a 0 */
+	int box[][3] = {/* ms, kext after so many naps (0 = never), naps */ {0, 0, 0}, {30000, 7, 7}, {30000, 1, 1}, {200, 0, 20}, {5, 0, 0}};
+	for (int i = 0; i < 5; i++) {
+		memset(reserve, 0, sizeof reserve);
+		*(int *)(reserve + 0x1880) = box[i][0];
+		registered = naps = 0;
+		kext_after = box[i][1];
+		register_sandbox();
+		assert(naps == box[i][2]);
+		assert(registered == 2 && !strcmp(names[0], "Sandbox") && !strcmp(names[1], "Quarantine"));
+		assert(*(int *)(reserve + 0x1880) < 0); /* the kext sees that nobody waits any more */
+	}
 	puts("loadkexts_test: ok");
 	return 0;
 }

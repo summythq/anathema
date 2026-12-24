@@ -55,13 +55,15 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
-/// Names the whole system; system-vX.Y.Z releases compare to it. 0.2.0: the first system whose kext collection's
-/// AnathemaAMFI takes over the AMFI interface (the trust cache, #269). Loaders from then on refuse a collection without
-/// that, so their updates must not be offered to 0.1.0 installs (beta1, which never relink xkc.bin): their manifests
-/// carry --min-from 0.2.0, and this number is how the updater tells the two apart.
-/// It is never older than the installer that ships these files, or a fresh install would be offered an older update (a
-/// test in anathema-flash compares the two).
-pub const SYSTEM_VERSION: &str = "0.2.0";
+/// The version of the whole system, written into every new installation. This is its only place: the pipeline
+/// (45-companion.sh), the companion app (generate-xcodeproj.py) and the release scripts read it here. A release is an
+/// installer with this very version (installer-release.yml, pack-from-bundle.sh). An older number would offer a fresh
+/// installation an older update; a newer one, and it would never be offered the next.
+pub const SYSTEM_VERSION: &str = "0.1.3";
+/// The first version whose kext collection has the list of system programs (#269). It stays when SYSTEM_VERSION goes on.
+/// Loaders from then on refuse a collection without the list, so updates with boot files are not for older
+/// installations: tools/release/system-update.sh takes its floor for --min-from from here.
+pub const FIRST_WITH_LIST: &str = "0.1.3";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.

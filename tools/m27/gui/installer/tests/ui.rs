@@ -1720,3 +1720,154 @@ fn a_page_with_more_below_scrolls_with_the_keyboard() {
         }
     }
 }
+
+// ---- a drive that a power cut left (the installer's page must say what "Install…" would do) ------------------------
+
+/// The "Choose a drive" page, tall enough to draw all of it, with the drive of this scenario chosen.
+fn cut_page(scenario: &str, drive: &str) -> Stage {
+    let mut st = tall_stage(scenario);
+    to_disk_screen(&mut st);
+    assert!(st.click(drive), "{drive}");
+    st.wait("the look for other systems", |s| !matches!(s.other, OtherSystem::Looking)).unwrap();
+    st
+}
+
+fn page(st: &Stage) -> String {
+    st.painted.join("\n")
+}
+
+const CUT: &str = "161 GB Western Digital drive";
+
+#[test]
+fn after_a_cut_the_page_says_that_install_erases_the_drive_and_names_what_is_there() {
+    let st = cut_page("speed=900,cut=full", CUT);
+    assert_eq!(st.app.chosen_place(), Place::Whole, "there is no free space: installing erases");
+    let page = page(&st);
+    for never in ["stays free", "/  free", "the free space", "next to what"] {
+        assert!(!page.contains(never), "{never}: {page}");
+    }
+    assert!(page.contains("Installing now erases everything on this drive, Debian included."), "{page}");
+    assert!(page.contains("To keep Debian, choose “Start over…” first. It removes only what Anathema added."), "{page}");
+    assert_eq!(st.widget("Start over…").expect("the way that keeps Debian").kind, "button");
+}
+
+#[test]
+fn an_unfinished_installation_has_no_capital_in_the_middle_of_a_sentence() {
+    let st = cut_page("speed=900,cut=full", CUT);
+    let page = page(&st);
+    assert!(page.contains("Debian and an unfinished Anathema installation"), "{page}");
+    let st = cut_page("speed=900,unfinished", "2 TB Western Digital drive");
+    assert!(page_has_line_ending(&st, "An unfinished Anathema installation"));
+}
+
+fn page_has_line_ending(st: &Stage, words: &str) -> bool {
+    st.painted.iter().any(|l| l.ends_with(words))
+}
+
+#[test]
+fn our_half_made_partitions_are_named_as_ours() {
+    let st = cut_page("speed=900,cut=full", CUT);
+    let page = page(&st);
+    for name in ["Anathema start-up files, unfinished", "Anathema macOS, unfinished", "Anathema work space, unfinished", "OTHEROS (FAT32)", "Linux filesystem (ext2)"] {
+        assert!(page.contains(name), "{name}: {page}");
+    }
+    assert!(!page.contains("Encrypted Linux"), "{page}");
+}
+
+/// The erase question is the last guard: the same list, in the same words, before and after this change.
+#[test]
+fn the_erase_question_after_a_cut_lists_what_it_listed_before() {
+    let mut st = cut_page("speed=900,cut=full", CUT);
+    assert!(st.click("Install…"));
+    if matches!(st.app.dialog, Dialog::Which(_)) {
+        assert!(st.click("Continue"));
+    }
+    st.settle();
+    assert!(matches!(st.app.dialog, Dialog::Erase(_)), "{:?}", st.app.dialog);
+    let page = page(&st);
+    for line in ["Everything on it will be deleted for good:", "Debian, and everything stored in it.", "An unfinished Anathema installation, and everything stored in it.", "Linux filesystem, ", "Encrypted Linux, ", "This can’t be undone"] {
+        assert!(page.contains(line), "{line}: {page}");
+    }
+    assert!(st.widget("Erase and install").is_some() && st.widget("Cancel").is_some());
+}
+
+#[test]
+fn after_start_over_the_drive_is_not_left_on_erase() {
+    let mut st = cut_page("speed=900,cut=full", CUT);
+    assert!(st.click("Start over…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase it"));
+    st.wait("our partitions are gone", |s| matches!(s.start_over, StartOver::Done(_))).unwrap();
+    assert!(st.click("Close"));
+    st.settle();
+    st.settle();
+    assert!(matches!(st.app.chosen_place(), Place::Beside(_)), "Debian is kept: {:?}", st.app.chosen_place());
+    assert!(!page(&st).contains("erases everything"), "{}", page(&st));
+}
+
+#[test]
+fn a_cut_with_free_space_left_installs_beside_and_offers_start_over() {
+    let mut st = cut_page("speed=900,cut=room", "500 GB Western Digital drive");
+    assert!(matches!(st.app.chosen_place(), Place::Beside(_)));
+    let said = page(&st);
+    assert!(!said.contains("erases everything"), "{said}");
+    assert!(said.contains("The unfinished installation stays on the drive. “Start over…” removes it first."), "{said}");
+    assert!(st.click("Erase the whole drive and use all of it. Everything on it is deleted."));
+    st.settle();
+    let said = page(&st);
+    assert!(said.contains("Installing now erases everything on this drive, Debian included."), "{said}");
+    assert!(!said.contains("stays free") && !said.contains("/  free"), "{said}");
+}
+
+#[test]
+fn a_drive_with_only_our_unfinished_installation_says_that_it_is_erased() {
+    let st = cut_page("speed=900,unfinished", "2 TB Western Digital drive");
+    let said = page(&st);
+    assert!(said.contains("Installing now erases everything on this drive, the unfinished installation included."), "{said}");
+    assert!(!said.contains("To keep") && !said.contains("stays free"), "{said}");
+    assert!(st.widget("Start over…").is_some());
+}
+
+/// Two half-made installations: which partitions are whose is not sure, so there is no "Start over", and the page does
+/// not offer a way it does not have.
+#[test]
+fn two_unfinished_installations_offer_no_start_over() {
+    let st = cut_page("speed=900,cut=twice", "500 GB Western Digital drive");
+    assert_eq!(st.app.chosen_place(), Place::Whole);
+    let said = page(&st);
+    assert!(said.contains("Installing now erases everything on this drive, Debian included."), "{said}");
+    assert!(said.contains("To keep Debian, choose another drive."), "{said}");
+    assert!(st.widget("Start over…").is_none() && !said.contains("Start over"), "{said}");
+    assert!(said.contains("Anathema macOS, unfinished"), "{said}");
+}
+
+/// A PC that loses power in the middle of an installation has its log on the USB drive all the same.
+#[test]
+fn the_log_is_on_the_stick_while_the_installation_still_runs() {
+    let mut st = stage("speed=4");
+    to_disk_screen(&mut st);
+    confirm_and_fill_account(&mut st);
+    let t = std::time::Instant::now();
+    while st.sim.running_logs.lock().unwrap().is_empty() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "no copy while installing");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Running);
+    assert!(st.app.backend.state(|s| s.install.log_copy.is_none()), "the page says nothing about a copy yet");
+    assert!(st.sim.running_logs.lock().unwrap().iter().all(|l| !l.contains(PASSWORD)));
+}
+
+/// On the usual screen the drive is low on the page: the warning is brought into view, not left under "More below".
+#[test]
+fn the_warning_is_on_the_screen_at_1280_by_800() {
+    let mut st = stage("speed=900,cut=full");
+    to_disk_screen(&mut st);
+    assert!(st.click(CUT));
+    for _ in 0..6 {
+        st.settle();
+    }
+    let said = page(&st);
+    assert!(said.contains("Installing now erases everything on this drive, Debian included.") && said.contains("To keep Debian"), "{said}");
+    let button = st.widget("Start over…").expect("on the screen");
+    assert!(button.y + button.h < 800.0, "{} {}", button.y, button.h);
+}

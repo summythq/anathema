@@ -56,7 +56,7 @@ mod uefi_app {
         apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
-        LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
+        LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, DEBUG_BUF_BASE_PA, DEBUG_BUF_INIT_VA, LOG_AREA_LEN, LOG_AREA_MAGIC, LOG_HDR_LEN, LOG_AREA_PA, LOG_PANIC_LEN, LOG_RING_LEN, LOG_SERIAL_LEN, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA, PE_KPUTC_PA, build_kputc_cave, kputc_site_patch, MSGBUF_PA, MSG_MAGIC, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
         CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, AMFI_STANDIN_PATCHES, CSR_INTERNAL_PATCHES, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, LOG_PA,
         MARKER_MAGIC, NOKEXT_PATCHES, PLATFORM_UUID_DONE_PA, TSC_RATIO_SITE_PA, vm_patches, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
@@ -1343,7 +1343,7 @@ mod uefi_app {
     // starts kexts that have no matching personality (tmpfs, the fs compression types) by calling the kernel's own
     // OSKext::loadKextWithIdentifier right before launchd starts. code lives in the spare part of the kext block.
     // after exit_boot_services too: relocated in place, no allocation
-    unsafe fn install_loadkexts(blob: &[u8]) {
+    unsafe fn install_loadkexts(blob: &[u8], qtn_wait: i32) {
         if !loadkexts_blob_fits(blob.len(), CP_STORE_VA) {
             com1("anathema-xboot: loadkexts stub not installed\n");
             return;
@@ -1359,6 +1359,10 @@ mod uefi_app {
         let code = core::slice::from_raw_parts_mut(dst_va.wrapping_sub(KBASE) as *mut u8, blob.len());
         code.copy_from_slice(blob);
         relocate_placeholder(code, LOADKEXTS_PLACEHOLDER, SBX_VA);
+        // the AMFI table page follows the runtime stub's (install_kext_block)
+        let amfi_page = core::slice::from_raw_parts_mut((CP_STORE_VA + 0x800).wrapping_sub(KBASE) as *mut u8, 0x1000);
+        let tables = core::slice::from_raw_parts_mut(SBX_VA.wrapping_sub(KBASE) as *mut u8, 0x2000);
+        write_qtn_mailbox(tables, SBX_VA, amfi_page, qtn_wait);
         let _ = patch_jmp_rel32(site, &want, KBASE + LOAD_INIT_PA, dst_va, 6);
         com1("anathema-xboot: loadkexts hook installed\n");
     }
@@ -2485,6 +2489,8 @@ mod uefi_app {
         com1("anathema-xboot: amfi interface: ");
         com1(amfi_why);
         com1("\n");
+        let qtn_wait = qtn_wait_ms(&kext_blob, &args);
+        println!("launchd waits up to {} ms for AnathemaAMFI's policies", qtn_wait);
         // diagnostic: log every call the kernel makes through the AMFI interface (tools/amfi_trace.c); no answer changes
         let amfi_trace = args.split_whitespace().any(|a| a == "anx_amfi_trace=1");
         let kern = match parse_kernel(&kernel_file) {
@@ -3463,7 +3469,7 @@ mod uefi_app {
                 install_commpage_enter(&cp2_blob);
             }
             if !cp3_blob.is_empty() {
-                install_loadkexts(&cp3_blob);
+                install_loadkexts(&cp3_blob, qtn_wait);
             }
             if !mark_blob.is_empty() {
                 install_markers(&mark_blob);

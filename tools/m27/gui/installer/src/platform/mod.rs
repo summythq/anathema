@@ -199,6 +199,11 @@ pub trait Platform: Send + Sync {
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError>;
     /// Copies the log to the installer's USB drive (a `logs` folder, one file per call). The name of the file it
     /// wrote, or why not. The text has been cleaned of every password already.
+    /// The log of the installation that is running, written over the one before on the installer's USB drive, so that
+    /// a PC that loses power leaves it there.
+    fn save_running_log(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn save_log(&self, reason: &str, text: &str) -> Result<String, String>;
     /// Bytes of the build area in use.
     fn scratch_used(&self, target: &Target) -> u64;

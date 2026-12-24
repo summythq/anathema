@@ -397,9 +397,9 @@ mod tests {
         assert!(all_pages(|_| Err("no answer".into())).is_err());
     }
 
-    /// SYSTEM_VERSION as anathema-rootapply has it (this program does not link that crate).
-    fn anathema_rootapply_version() -> &'static str {
-        include_str!("../../anathema-rootapply/src/lib.rs").split("SYSTEM_VERSION: &str = \"").nth(1).unwrap().split('"').next().unwrap()
+    /// SYSTEM_VERSION or FIRST_WITH_LIST as anathema-rootapply has it (this program does not link that crate).
+    fn anathema_rootapply_version(name: &str) -> &'static str {
+        include_str!("../../anathema-rootapply/src/lib.rs").split(&format!("pub const {name}: &str = \"")).nth(1).unwrap().split('"').next().unwrap()
     }
 
     /// The release of an installer carries one version everywhere. The system it installs has its own, which is never
@@ -407,15 +407,23 @@ mod tests {
     #[test]
     fn every_part_of_the_installer_has_this_version() {
         let v = OWN_VERSION;
-        let system = anathema_rootapply_version();
+        let (system, listed) = (anathema_rootapply_version("SYSTEM_VERSION"), anathema_rootapply_version("FIRST_WITH_LIST"));
         let number = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap()).collect::<Vec<_>>();
         assert!(number(system) >= number(v), "the installed system ({system}) is older than the installer ({v})");
+        // while a release is being made the installer's number follows last; more than one step apart, and a fresh install
+        // would miss the updates in between (it was 0.2.0 beside 0.1.2)
+        assert!(system == v || number(system) == [&number(v)[..2], &[number(v)[2] + 1][..]].concat(), "the installed system ({system}) is not the installer's ({v}) nor the next one");
+        assert!(number(listed) <= number(system), "{listed}, {system}");
         for (file, text, line) in [
             ("linux", include_str!("../../../installers/linux/Cargo.toml"), format!("version = \"{v}\"")),
             ("macos", include_str!("../../../installers/macos/make-app.sh"), format!("VERSION=\"${{VERSION:-{v}}}\"")),
             ("windows", include_str!("../../../installers/windows/App/Anathema.App.csproj"), format!("<Version>{v}</Version>")),
             ("windows build", include_str!("../../../installers/windows/build.ps1"), format!("[string]$Version = \"{v}\"")),
-            ("the installed system (pipeline)", include_str!("../../../tools/m27/r273/pipeline/45-companion.sh"), format!("SYSTEM_VERSION:={system}}}")),
+            // these read the number where it is, and have none of their own
+            ("the installed system (pipeline)", include_str!("../../../tools/m27/r273/pipeline/45-companion.sh"), "\nSYSTEM_VERSION=$(sed -n 's/^pub const SYSTEM_VERSION: &str = ".into()),
+            ("the floor of system updates", include_str!("../../../tools/release/system-update.sh"), "\nBOOT_FROM=$(sed -n 's/^pub const FIRST_WITH_LIST: &str = ".into()),
+            ("the image from a bundle", include_str!("../../../tools/m27/gui/image/pack-from-bundle.sh"), "[ \"${release%%-*}\" = \"$want\" ] || ".into()),
+            ("the release workflow", include_str!("../../../.github/workflows/installer-release.yml"), "== \"$system\" || -n ${BASH_REMATCH[2]} ]] || ".into()),
             // written by apps/companion/generate-xcodeproj.py, which reads SYSTEM_VERSION
             ("the companion app", include_str!("../../../apps/companion/Anathema.xcodeproj/project.pbxproj"), format!("MARKETING_VERSION = {system};")),
             ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),

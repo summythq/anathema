@@ -772,7 +772,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // what a person calls it first; the model as the maker wrote it in the small print
                             w::text_nowrap(ui, Type::Item, if ok { INK } else { MUTED }, d.friendly());
-                            w::text_nowrap(ui, Type::SysLabel, if ok { INK2 } else { MUTED }, format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d)));
+                            w::text(ui, Type::SysLabel, if ok { INK2 } else { MUTED }, format!("{}{SEP}{}{SEP}{}", d.model, bus_name(d), contents(d)));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" });
@@ -791,10 +791,12 @@ impl App {
                         disk_map(ui, d, selected);
                         if let (true, Some(l)) = (selected, layout_now) {
                             let left = match &place_now {
-                                Place::Beside(reg) => reg.size - l.esp - l.macos,
-                                Place::Whole => d.size - l.esp - l.macos,
+                                Place::Beside(reg) => Some(reg.size - l.esp - l.macos),
+                                // erasing: no word of free room, which reads as if what is there stayed
+                                Place::Whole => (!erasing_destroys(d)).then(|| d.size - l.esp - l.macos),
                             };
-                            w::text_nowrap(ui, Type::SysLabel, INK2, format!("After installing: macOS {}{SEP}free {}", human_size(l.macos), human_size(left)));
+                            let left = left.map(|b| format!("{SEP}free {}", human_size(b))).unwrap_or_default();
+                            w::text_nowrap(ui, Type::SysLabel, INK2, format!("After installing: macOS {}{left}", human_size(l.macos)));
                         }
                         if selected && d.bus == Bus::Usb {
                             w::text(ui, Type::Small, INK2, "This is a USB drive. Keep it plugged in until the installation is done. Afterwards, start the PC from it through the boot menu (F12 on most PCs).");
@@ -834,7 +836,26 @@ impl App {
                         });
                     });
                 }
-                if (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse)) && w::link(ui, "Start over…").clicked() {
+                let mut offered_above = false;
+                let mut start_over_button = |ui: &mut Ui| {
+                    offered_above = can_start_over(d);
+                    if offered_above && w::button(ui, Btn::Plain, "Start over…", true).clicked() {
+                        start_over = Some(d.clone());
+                    }
+                };
+                if selected && place_now == Place::Whole && erasing_destroys(d) {
+                    let (title, body) = erase_warning(d);
+                    let rect = ui.scope(|ui| w::notice(ui, Tone::Warn, &title, &body, &mut start_over_button)).response.rect;
+                    // once, when it first stands there: on a small screen it would be under the fold, and "Install…" is
+                    // not. After that the page is the person's to scroll
+                    if self.warned_for.as_ref() != Some(&d.key()) {
+                        self.warned_for = Some(d.key());
+                        ui.scroll_to_rect(rect, None);
+                    }
+                } else if selected && d.unfinished_parts().is_some() && can_start_over(d) {
+                    w::notice(ui, Tone::Note, "", "The unfinished installation stays on the drive. “Start over…” removes it first.", &mut start_over_button);
+                }
+                if !offered_above && can_start_over(d) && w::link(ui, "Start over…").clicked() {
                     start_over = Some(d.clone());
                 }
                 // an installation that is there already: which system the PC starts can be changed without installing
@@ -869,10 +890,19 @@ impl App {
                 };
                 let free = total - l.esp - l.macos;
                 let all = Some(l.macos) == room;
-                let (where_, rest) = if matches!(place, Place::Beside(_)) { ("the free space", "stays free") } else { ("this drive", "stays free") };
+                let beside = matches!(place, Place::Beside(_));
+                let erases = !beside && self.chosen_disk().is_some_and(|d| erasing_destroys(&d));
+                let where_ = if beside { "the free space" } else { "this drive" };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = S8;
-                    w::text(ui, Type::Small, INK2, if all { format!("macOS gets {}, as much as fits in {where_}.", human_size(l.macos)) } else { format!("macOS gets {} of {where_}, and {} {rest}.", human_size(l.macos), human_size(free)) });
+                    let said = if all {
+                        format!("macOS gets {}, as much as fits in {where_}.", human_size(l.macos))
+                    } else if erases {
+                        format!("macOS gets {} of {where_}.", human_size(l.macos))
+                    } else {
+                        format!("macOS gets {} of {where_}, and {} stays free.", human_size(l.macos), human_size(free))
+                    };
+                    w::text(ui, Type::Small, INK2, said);
                     if w::link(ui, "Change").clicked() {
                         self.size_text = format!("{:.0}", l.macos as f64 / 1e9);
                         self.dialog = Dialog::Size;
@@ -897,7 +927,8 @@ impl App {
         let typed: Option<u64> = self.size_text.trim().parse::<u64>().ok().filter(|v| (min_gb..=max_gb).contains(v));
         let mut close = escape;
         w::modal(ctx, "size", "macOS size", 520.0, |ui| {
-            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. What is left stays free for another system or for later.", drive_name(&self.snap.disks, &d)));
+            let rest = if self.chosen_place() == Place::Whole && erasing_destroys(&d) { "The drive is erased first, and what macOS doesn’t get is left empty." } else { "What is left stays free for another system or for later." };
+            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. {rest}", drive_name(&self.snap.disks, &d)));
             let mut on = self.macos_size.is_none();
             if w::tick(ui, &mut on, &format!("Recommended: {}", human_size(def))).clicked() {
                 self.macos_size = None;
@@ -1565,7 +1596,9 @@ pub const UNRECOGNISED: &str = "contains data we don’t recognise, may be encry
 
 pub fn contents(d: &Disk) -> String {
     if !d.systems.is_empty() {
-        return d.systems.join(" and ");
+        // behind another name it is in the middle of a sentence
+        let said = |(i, s): (usize, &String)| if i > 0 && s == UNFINISHED { "an unfinished Anathema installation".to_string() } else { s.clone() };
+        return d.systems.iter().enumerate().map(said).collect::<Vec<_>>().join(" and ");
     }
     match d.parts.len() {
         0 if d.unrecognised => UNRECOGNISED.into(),
@@ -1605,13 +1638,54 @@ pub fn part_label(p: &Part) -> String {
     format!("{what}, {}", human_size(p.size))
 }
 
+/// A partition as the drive page calls it: ours from an unfinished installation by name, everything else as before.
+fn page_part_label(d: &Disk, p: &Part) -> String {
+    match d.parts.iter().position(|x| x.number == p.number && x.start == p.start).and_then(|i| half_made(d, i)) {
+        Some(name) => format!("{name}, {}", human_size(p.size)),
+        None => part_label(p),
+    }
+}
+
+/// "Start over…" can be used on this drive: it takes off our own partitions and nothing else.
+fn can_start_over(d: &Disk) -> bool {
+    (d.is_unfinished() || d.stopped_beside()) && matches!(d.refusal, None | Some(Refusal::InUse))
+}
+
+/// Erasing this drive would destroy something.
+fn erasing_destroys(d: &Disk) -> bool {
+    !d.is_empty() || d.unrecognised
+}
+
+/// What the page says, before "Install…" is pressed, when installing means erasing a drive that holds something: the
+/// title and the sentences under it.
+fn erase_warning(d: &Disk) -> (String, String) {
+    let others: Vec<&str> = d.systems.iter().map(String::as_str).filter(|s| *s != UNFINISHED).collect();
+    let ours = d.systems.iter().any(|s| s == UNFINISHED);
+    let included = match (others.is_empty(), ours) {
+        (false, _) => format!(", {} included", join_and(&others)),
+        (true, true) => ", the unfinished installation included".to_string(),
+        (true, false) => String::new(),
+    };
+    let keep = if others.is_empty() { "the rest of the drive".to_string() } else { join_and(&others) };
+    let body = if !d.regions().is_empty() {
+        format!("To keep {keep}, use the free space instead.")
+    } else if can_start_over(d) && d.stopped_beside() {
+        format!("To keep {keep}, choose “Start over…” first. It removes only what Anathema added.")
+    } else if !others.is_empty() {
+        format!("To keep {keep}, choose another drive.")
+    } else {
+        String::new()
+    };
+    (format!("Installing now erases everything on this drive{included}."), body)
+}
+
 /// What installing into `region` leaves alone, in the user's terms: every section but the empty one that is replaced.
 pub fn what_is_kept(d: &Disk, region: &Region) -> Vec<String> {
     let mut parts = d.kept(region);
     parts.sort_by(|a, b| b.size.cmp(&a.size));
     let mut v: Vec<String> = vec![];
     for p in parts.iter().take(5) {
-        v.push(format!("{}.", part_label(p)));
+        v.push(format!("{}.", page_part_label(d, p)));
     }
     if parts.len() > 5 {
         v.push(format!("{} more sections of the drive.", parts.len() - 5));
@@ -1661,7 +1735,7 @@ fn disk_map(ui: &mut Ui, d: &Disk, legend: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(S4, 0.0);
         for (k, p) in d.parts.iter().enumerate() {
-            let galley = ui.painter().layout_no_wrap(part_label(p), font(Type::SysLabel), INK2);
+            let galley = ui.painter().layout_no_wrap(page_part_label(d, p), font(Type::SysLabel), INK2);
             let (r, _) = ui.allocate_exact_size(vec2(14.0 + galley.size().x + S12, 22.0), Sense::hover());
             let sq = w::snap_rect(ui, Rect::from_min_size(pos2(r.min.x, r.center().y - 4.0), vec2(8.0, 8.0)));
             ui.painter().rect_filled(sq, 0, TONES[k % TONES.len()]);

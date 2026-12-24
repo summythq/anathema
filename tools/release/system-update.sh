@@ -7,9 +7,10 @@
 #
 # --macos-version and --macos-build (together, for example 27.3 and 26C62) say which macOS build the files are for.
 # Machines on another build are not given them as an ordinary update.
-# --min-from is 0.2.0 when it is left out and a loader, kernel or kext collection is among the files, and no less is
-# taken then: installs before 0.2.0 have no list of system programs for the new collection, and the loader would not
-# start it. 0.2.0 also covers the loader's place: systems before 0.1.1 have an update helper that writes
+# --min-from is 0.1.3 when it is left out and a loader, kernel or kext collection is among the files, and no less is
+# taken then: installs before 0.1.3 have no list of system programs for the new collection, and the loader would not
+# start it. The same goes for every update without a collection from 0.1.3 on: an older install would call itself 0.1.3
+# after it and still have no list. 0.1.3 also covers the loader's place: systems before 0.1.1 have an update helper that writes
 # EFI/BOOT/BOOTX64.EFI, which brings back the file an installation beside another system keeps away from that path.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
 # loader|kernel|kexts|boot-args|other (default other). The key is an Ed25519 private key in PEM.
@@ -68,8 +69,9 @@ trap 'rm -rf "$tmp"' EXIT
 rows="$tmp/files.tsv"
 : > "$rows"
 names=()
-# the first system version whose installs have the list (anathema-rootapply SYSTEM_VERSION, docs/companion-app.md)
-BOOT_FROM=0.2.0
+# the first system version whose installs have the list (docs/companion-app.md)
+BOOT_FROM=$(sed -n 's/^pub const FIRST_WITH_LIST: &str = "\(.*\)";$/\1/p' "$(dirname "$0")/../../crates/anathema-rootapply/src/lib.rs")
+[ -n "$BOOT_FROM" ] || die "no FIRST_WITH_LIST in crates/anathema-rootapply/src/lib.rs"
 boot_files=
 at_least() { # at_least A B: is version A B or newer?
     local a b i
@@ -97,9 +99,9 @@ for spec in "${specs[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rest" "$(sha "$path")" "$(wc -c < "$path" | tr -d ' ')" "$component" >> "$rows"
 done
 
-if [ -n "$boot_files" ]; then
+if [ -n "$boot_files" ] || at_least "$version" "$BOOT_FROM"; then
     min_from=${min_from:-$BOOT_FROM}
-    at_least "$min_from" "$BOOT_FROM" || die "--min-from $min_from: a new loader, kernel or kext collection needs $BOOT_FROM or newer"
+    at_least "$min_from" "$BOOT_FROM" || die "--min-from $min_from: a loader, kernel or kext collection, and any update from $BOOT_FROM on, needs $BOOT_FROM or newer"
     at_least "$min_from" "$version" && die "no install could take version $version: these files need $min_from or newer, and an update must be newer than what is installed"
 fi
 

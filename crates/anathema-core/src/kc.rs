@@ -437,7 +437,7 @@ fn fits(installed: &[u8], new: &[u8]) -> Result<()> {
 fn installed_list(image: &[u8], xkc: &Path) -> Result<Vec<u8>> {
     anathema_media::trustcache::embedded(image)
         .with_context(|| format!("the list of system programs in {}", xkc.display()))?
-        .with_context(|| format!("{} has no list of system programs: that system is older than 0.2.0 and needs a test kit made for it", xkc.display()))
+        .with_context(|| format!("{} has no list of system programs: that system is older than {} and needs a test kit made for it", xkc.display(), anathema_rootapply::FIRST_WITH_LIST))
 }
 
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
@@ -695,7 +695,7 @@ mod tests {
         put(Some(&[entry(1, tc::FLAG_M27AOT)])).unwrap();
         assert_eq!(installed_list(&fs::read(&kext).unwrap(), &kext).unwrap(), fs::read(&list).unwrap());
         assert!(installed_list(&image, &kext).is_err(), "an installed collection without its list");
-        assert!(format!("{:#}", installed_list(b"a collection from before 0.2.0", &kext).unwrap_err()).contains("older than 0.2.0"));
+        assert!(format!("{:#}", installed_list(b"a collection from before 0.1.3", &kext).unwrap_err()).contains("older than 0.1.3"));
         assert!(put(Some(&[])).is_err(), "an empty list");
         assert!(put(Some(&[entry(1, tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM), entry(2, 0)])).is_err(), "nothing it would mark");
         let mut bad = tc::encode(&[7; 16], &[entry(1, tc::FLAG_M27AOT)]).unwrap();

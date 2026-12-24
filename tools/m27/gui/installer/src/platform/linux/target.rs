@@ -667,18 +667,34 @@ fn stick_partition() -> Option<PathBuf> {
 /// Copies the log to `logs/` on the installer's USB drive, one file per call, named by time and reason. The text is
 /// already free of passwords. The stick is mounted only for this and let go of again.
 pub fn save_log(reason: &str, text: &str) -> Result<String, String> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let name = log_file_name(secs, reason);
+    write_on_stick(&name, text)?;
+    Ok(name)
+}
+
+/// The one file the running installation keeps writing over.
+pub fn save_running_log(text: &str) -> Result<(), String> {
+    write_on_stick("install-running.log", text)
+}
+
+/// Writes `logs/name` on the installer's USB drive: beside it first, then given its name, so that a PC that loses power
+/// while writing leaves the copy before.
+fn write_on_stick(name: &str, text: &str) -> Result<(), String> {
+    // one at a time: both ways mount the same partition
+    static STICK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = STICK.lock().unwrap_or_else(|e| e.into_inner());
     let part = stick_partition().ok_or("this PC was not started from the installer's USB drive")?;
     fs::create_dir_all(STICK_MNT).map_err(err(STICK_MNT))?;
     run("mount", &["-t", "vfat", "-o", "rw,nodev,nosuid,noexec,flush", &part.display().to_string(), STICK_MNT]).map_err(|e| format!("the USB drive cannot be written to ({e})"))?;
-    let result = (|| -> Result<String, String> {
+    let result = (|| -> Result<(), String> {
         let dir = Path::new(STICK_MNT).join("logs");
         fs::create_dir_all(&dir).map_err(err("the logs folder"))?;
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let name = log_file_name(secs, reason);
-        let file = File::create(dir.join(&name)).map_err(err("the log file"))?;
+        let beside = dir.join("writing.new");
+        let file = File::create(&beside).map_err(err("the log file"))?;
         std::io::Write::write_all(&mut &file, text.as_bytes()).map_err(err("the log file"))?;
         file.sync_all().map_err(err("the log file"))?;
-        Ok(name)
+        fs::rename(&beside, dir.join(name)).map_err(err("the log file"))
     })();
     unsafe { libc::sync() };
     let _ = run("umount", &[STICK_MNT]);
