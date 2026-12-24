@@ -7,10 +7,12 @@
 #
 # --macos-version and --macos-build (together, for example 27.3 and 26C62) say which macOS build the files are for.
 # Machines on another build are not given them as an ordinary update.
-# --min-from is 0.2.0 when it is left out and a loader, kernel or kext collection is among the files, and no less is
-# taken then: installs before 0.2.0 have no list of system programs for the new collection, and the loader would not
-# start it. 0.2.0 also covers the loader's place: systems before 0.1.1 have an update helper that writes
-# EFI/BOOT/BOOTX64.EFI, which brings back the file an installation beside another system keeps away from that path.
+# --min-from is 0.3.0 when it is left out and a loader, kernel, kext collection or xcp3.bin is among the files, and no less
+# is taken then. Installs before 0.2.0 have no list of system programs for the new collection, and the loader would not
+# start it. Installs before 0.3.0 have a system volume made for the sandbox and quarantine stand-ins, which these files no
+# longer bring (AnathemaSandbox and Apple's Quarantine.kext are for new installs only). 0.2.0 also covers the loader's
+# place: systems before 0.1.1 have an update helper that writes EFI/BOOT/BOOTX64.EFI, which brings back the file an
+# installation beside another system keeps away from that path.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
 # loader|kernel|kexts|boot-args|other (default other). The key is an Ed25519 private key in PEM.
 set -euo pipefail
@@ -68,8 +70,10 @@ trap 'rm -rf "$tmp"' EXIT
 rows="$tmp/files.tsv"
 : > "$rows"
 names=()
-# the first system version whose installs have the list (anathema-rootapply SYSTEM_VERSION, docs/companion-app.md)
-BOOT_FROM=0.2.0
+# The first system version whose installs can take new boot files (anathema-rootapply SYSTEM_VERSION, docs/companion-app.md).
+# This line alone decides it: 0.3.0 = new installs only. An updater that brings the system volume up to date as well (cache
+# patch, siriactionsd's job, the programs' signatures and list) may put it back to 0.2.0; it writes 0.3.0 when it is done.
+BOOT_FROM=0.3.0
 boot_files=
 at_least() { # at_least A B: is version A B or newer?
     local a b i
@@ -92,7 +96,7 @@ for spec in "${specs[@]}"; do
     [[ $name =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "bad asset name $name"
     for n in ${names[@]+"${names[@]}"}; do [ "$n" != "$name" ] || die "two files are named $name"; done
     names+=("$name")
-    case $(printf %s "$rest" | tr A-Z a-z) in esp:efi/boot/bootx64.efi|esp:anathema/xkc.bin|esp:anathema/xkernel) boot_files=1 ;; esac
+    case $(printf %s "$rest" | tr A-Z a-z) in esp:efi/boot/bootx64.efi|esp:anathema/xkc.bin|esp:anathema/xkernel|esp:anathema/xcp3.bin) boot_files=1 ;; esac
     cp "$path" "$out/$name"
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rest" "$(sha "$path")" "$(wc -c < "$path" | tr -d ' ')" "$component" >> "$rows"
 done

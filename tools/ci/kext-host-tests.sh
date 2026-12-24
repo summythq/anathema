@@ -35,6 +35,8 @@ echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
 bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30
 echo "== AnathemaAMFI/tests/run.sh"
 ANX_SANITIZE=1 bash "$K/AnathemaAMFI/tests/run.sh"
+echo "== AnathemaSandbox/tests/run.sh"
+ANX_SANITIZE=1 bash "$K/AnathemaSandbox/tests/run.sh"
 echo "== AnathemaHDA/test/run.sh"
 # clang: gcc does not take a cast as a case label, which OpenBSD's azalia has
 CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null

@@ -35,7 +35,6 @@ CD = '/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay'
 QC = '/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore'
 SL = '/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight'
 TCC = '/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC'
-SECINIT = '/usr/lib/system/libsystem_secinit.dylib'
 SANDBOX = '/usr/lib/system/libsystem_sandbox.dylib'
 XPC = '/usr/lib/system/libxpc.dylib'
 DISPATCH = '/usr/lib/system/libdispatch.dylib'
@@ -58,7 +57,6 @@ PATCHES = [
     (SL, DISPLAY_STATE, 0xd1b, '83bdf0fcffff05', '83bdf0fcffff7f', 'fix45 mode gate'),
     (SL, DISPLAY_STATE, 0x1293, '83bdd0fdffff04', '83bdd0fdffff7f', 'fix45 record gate'),
     (QC, ROI, 0x103, '0f847b0f0000', '660f1f440000', 'fix63 ogl prepare_layers_roi assert'),
-    (SECINIT, '__libsecinit_initializer', 0x87, '84c0741c', '84c0eb1c', 'fix273m libsecinit skip AppSandbox'),
     (SANDBOX, '_sandbox_init_with_parameters', 0x0, '554889e5', '31c0c390', 'fix273m sandbox_init_with_parameters -> 0'),
     (SANDBOX, '_sandbox_apply_bytecode', 0x0, '554889e5', '31c0c390', 'fix273m sandbox_apply_bytecode -> 0'),
     (TCC, '_TCCAccessLaunchDisclosurePromptIfNeeded', 0x0, '554889e5', 'c34889e5', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
@@ -76,8 +74,9 @@ PATCHES = [
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
-    # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
-    # sandbox or container: error 22": every app extension died at launch. SECURITY: this accepts a missing container
+    # written when nothing was sandboxed (fix273m skipped libsecinit's app sandbox), so no extension had a container and
+    # both hosts raised "plugin has invalid sandbox or container: error 22". App-sandboxed extensions have one now
+    # (AnathemaSandbox), so this only matters for an extension without the app sandbox. SECURITY: this accepts a missing container
     # only when the extension's own executable (proc_pidpath) is under /System, and not under /System/V(olumes).
     # /System is root-writable on Anathema: the point is that only root can add an extension that skips the check.
     # Every other extension is refused as before. Replaces the refusal's log-and-zero block with:

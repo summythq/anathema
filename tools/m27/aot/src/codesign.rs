@@ -101,6 +101,18 @@ pub struct Identity {
     pub other_req_types: Vec<u32>,
     /// the CodeDirectory's platform byte (27 on 27.3's system binaries, 0 elsewhere)
     pub platform: u8,
+    /// special slot 1 of the SHA-256 CodeDirectory: the hash of the bundle's Info.plist (or of an embedded one)
+    pub info_plist: Option<[u8; 32]>,
+}
+
+/// Special slot 1 (cdInfoSlot) of a SHA-256 CodeDirectory, when the signature binds an Info.plist.
+fn info_plist_slot(cd: &[u8]) -> Option<[u8; 32]> {
+    let (hash_off, nspecial) = (be32(cd, 16)? as usize, be32(cd, 24)?);
+    if cd.get(36..38)? != [32, 2] || nspecial < 1 {
+        return None;
+    }
+    let h: [u8; 32] = cd.get(hash_off.checked_sub(32)?..hash_off)?.try_into().ok()?;
+    (h != [0; 32]).then_some(h)
 }
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
@@ -143,6 +155,10 @@ fn parse_superblob(sb: &[u8], id: &mut Identity) {
         let o = o as usize;
         let (Some(m), Some(l)) = (be32(sb, o), be32(sb, o + 4)) else { return };
         let Some(blob) = sb.get(o..o + l as usize) else { return };
+        // the CodeDirectory, or its SHA-256 alternate (0x1000..) where the first one is SHA-1
+        if m == MAGIC_CD && id.info_plist.is_none() {
+            id.info_plist = info_plist_slot(blob);
+        }
         match (t, m) {
             (0, MAGIC_CD) if id.ident.is_none() => {
                 id.platform = blob.get(38).copied().unwrap_or(0);
@@ -495,6 +511,10 @@ pub struct SignOpts<'a> {
     pub ents: Option<&'a [u8]>,
     /// ready-made DER blob for `ents` (else generated from the XML)
     pub ents_der: Option<&'a [u8]>,
+    /// the Info.plist hash to bind (`Identity::info_plist`: the original's bundle has the same Info.plist). Without it
+    /// the program's bundle id is unknown to whoever asks the signature: secinitd then refuses the app sandbox and
+    /// libsecinit ends the program before main. None = the embedded __info_plist's, if there is one
+    pub info_plist: Option<[u8; 32]>,
     /// ld64-style "linker-signed" signature: flags 0x20002, CodeDirectory only, no special slots
     pub linker_signed: bool,
     /// requirements set to embed (a whole blob, as `Identity::reqs`: only a designated requirement); None = the empty set
@@ -584,7 +604,7 @@ pub fn sign(mut buf: Vec<u8>, o: &SignOpts) -> Result<Vec<u8>, String> {
     };
     let wrapper = blob(MAGIC_WRAPPER, &[]);
     // codesign binds an embedded __TEXT,__info_plist through special slot 1 (cdInfoSlot)
-    let info_hash = info_plist.and_then(|(off, sz)| buf.get(off..off + sz)).map(sha256);
+    let info_hash = o.info_plist.or_else(|| info_plist.and_then(|(off, sz)| buf.get(off..off + sz)).map(sha256));
     let nspecial = if o.linker_signed { 0 } else if ents_xml.is_some() { 7 } else { 2 };
     let mut special: Vec<[u8; 32]> = vec![[0u8; 32]; nspecial];
     if !o.linker_signed {
@@ -739,7 +759,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn opts<'a>(reqs: Option<&'a [u8]>, platform: u8) -> SignOpts<'a> {
-        SignOpts { ident: "com.apple.airport.airportd", ents: None, ents_der: None, linker_signed: false, reqs, platform }
+        SignOpts { ident: "com.apple.airport.airportd", ents: None, ents_der: None, info_plist: None, linker_signed: false, reqs, platform }
     }
 
     /// (special slot hashes, slot 2 blob, platform byte) of a signed image's CodeDirectory
@@ -850,6 +870,41 @@ pub(crate) mod tests {
         let off = 32 + rd32(&out, 20) as usize - 16;
         let sb = &out[rd32(&out, off + 8) as usize..];
         assert_eq!(sb[be32(sb, 16).unwrap() as usize + 38], 0);
+    }
+
+    /// The Info.plist binding survives a translation (the original's signature gives the hash) and a second signing.
+    #[test]
+    fn info_plist_slot_is_kept() {
+        // a thin x86_64 image: header, __TEXT with no sections, an empty __LINKEDIT at the end
+        let seg = |name: &[u8], off: u64, size: u64| {
+            let mut c = vec![];
+            for v in [0x19u32, 72] {
+                c.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut n = name.to_vec();
+            n.resize(16, 0);
+            c.extend(n);
+            for v in [off, 0x1000u64, off, size] {
+                c.extend_from_slice(&v.to_le_bytes());
+            }
+            c.extend_from_slice(&[0; 16]);
+            c
+        };
+        let mut img = vec![];
+        for v in [0xfeed_facfu32, 0x0100_0007, 3, 2, 2, 144, 0, 0] {
+            img.extend_from_slice(&v.to_le_bytes());
+        }
+        img.extend(seg(b"__TEXT", 0, 0x1000));
+        img.extend(seg(b"__LINKEDIT", 0x1000, 0x10));
+        img.resize(0x1010, 0);
+        let o = |info_plist| super::SignOpts { ident: "com.example.app", ents: None, ents_der: None, info_plist, linker_signed: false, reqs: None, platform: 0 };
+        let h = super::sha256(b"the bundle's Info.plist");
+        let signed = super::sign(img.clone(), &o(Some(h))).unwrap();
+        let id = super::read_identity(&signed);
+        assert_eq!((id.ident.as_deref(), id.info_plist), (Some("com.example.app"), Some(h)));
+        let again = super::sign(signed.clone(), &o(id.info_plist)).unwrap();
+        assert_eq!(super::read_identity(&again).info_plist, Some(h));
+        assert_eq!(super::read_identity(&super::sign(img, &o(None)).unwrap()).info_plist, None);
     }
 
     #[test]

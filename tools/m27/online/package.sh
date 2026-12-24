@@ -15,7 +15,7 @@ case "$bundle" in
     *) echo "give the bundle as anathema-beta1-linux-x86_64.tar.gz" >&2; exit 1 ;;
 esac
 bundle=$tmp
-for f in anathema-core assets/{m27aot,BOOTX64.EFI,rt/rt.manifest,Anathema{Accel,ACPIPlatform}.kext/Contents/Info.plist}; do
+for f in anathema-core assets/{m27aot,BOOTX64.EFI,rt/rt.manifest,Anathema{Accel,ACPIPlatform,AMFI,Sandbox}.kext/Contents/Info.plist}; do
     test -s "$bundle/$f" || { echo "missing $f" >&2; exit 1; }
 done
 grep -aq 'license-sha256' "$bundle/anathema-core" ||

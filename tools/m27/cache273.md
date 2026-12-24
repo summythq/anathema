@@ -28,6 +28,9 @@ The VM kernel has no Sandbox MAC policy, so sandbox setup fails and the callers 
 | main | 355387396 | 0x7ff8152ec804 | libsystem_sandbox `sandbox_init_with_parameters` (sandbox_init jumps here) | 554889e5 -> 31c0c390 |
 | main | 355398258 | 0x7ff8152ef272 | libsystem_sandbox `sandbox_apply_bytecode` | 554889e5 -> 31c0c390 |
 
+The libsecinit row is gone since 2026-12-21: AnathemaSandbox answers what libsecinit asks, so secinitd sets up the app
+sandbox and the container for real (`kext/AnathemaSandbox`). The other two still are.
+
 Re-signed: main .sig 7143424 bytes at 913637376, .06 .sig 8912896 bytes at 1139245056 (4 KiB pages).
 
 ## TCC launch disclosure (fix273o)

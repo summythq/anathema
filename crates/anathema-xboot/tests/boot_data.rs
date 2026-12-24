@@ -1,7 +1,7 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
     prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
-    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, AMFI_TAKE_OVER_TEXT,
+    write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
 
@@ -374,6 +374,23 @@ mod amfi_trace {
     }
 }
 
+/// Exactly one of the two brings the "Sandbox" policy: AnathemaSandbox in the kext collection, or the stand-in of an older
+/// xcp3.bin. With neither the kernel is not started, and the screen says what to copy.
+#[test]
+fn the_collection_and_xcp3_go_together() {
+    let new3 = include_bytes!("../../anathema-setup/assets/xcp3.bin");
+    let mut old3 = new3.to_vec();
+    old3.extend_from_slice(&anathema_xboot::patches::LOADKEXTS_PLACEHOLDER.to_le_bytes());
+    let old = vec![0u8; 4096];
+    let new = [&old[..], SANDBOX_POLICY_TEXT, b" %s (%d)"].concat();
+    assert!(sandbox_pairing(&new, true, new3).unwrap().starts_with("AnathemaSandbox"));
+    assert!(sandbox_pairing(&old, true, &old3).unwrap().contains("stand-in"));
+    assert!(sandbox_pairing(&new, true, &old3).unwrap().contains("xcp3.bin is older"));
+    assert!(sandbox_pairing(&[], false, new3).is_ok());
+    let why = sandbox_pairing(&old, true, new3).unwrap_err();
+    assert!(why.contains("xkc.bin") && why.lines().count() == 2 && why.lines().last().unwrap().contains("previous xcp3.bin back"), "{why}");
+}
+
 /// The stick scripts make no stick this loader refuses: both build AnathemaAMFI into the collection (or stop), and both
 /// check the finished collection for the same takeover text the loader looks for.
 #[test]
@@ -390,6 +407,24 @@ fn stick_scripts_check_the_amfi_takeover() {
         assert!(script.contains("M27_AMFI_POLICY=0: without AnathemaAMFI"), "{name}: M27_AMFI_POLICY=0 not refused");
         assert!(script.contains("net.summyt.anathema.amfi"), "{name}: AnathemaAMFI is no root of the collection");
     }
+    // both also build the sandbox policy and link Apple's Quarantine against it, before the collection is made, and check
+    // the finished one for it: xcp3.bin and AnathemaAMFI have no stand-ins for either any more
+    let text = std::str::from_utf8(SANDBOX_POLICY_TEXT).unwrap();
+    let guard = format!("grep -aqF '{text}' \"$S/xkc.bin\" ||");
+    for (name, script) in [
+        ("70-stick.sh", include_str!("../../../tools/m27/r273/pipeline/70-stick.sh")),
+        ("70-stick-portable.sh", include_str!("../../../tools/m27/r273/pipeline/70-stick-portable.sh")),
+    ] {
+        let kcbuild = script.find("python3 \"$REPO/tools/kcbuild.py\"").unwrap_or_else(|| panic!("{name}: no kcbuild call"));
+        let link = &script[kcbuild..kcbuild + script[kcbuild..].find("die \"kcbuild failed").unwrap()];
+        assert!(link.contains(" $SBX_ROOTS "), "{name}: the two are no roots of the collection");
+        assert!(script[..kcbuild].contains("SBX_ROOTS=\"com.apple.security.sandbox com.apple.security.quarantine\""), "{name}");
+        assert!(script[..kcbuild].contains("AnathemaSandbox.kext\" \"$S/ext_ana/") || script[..kcbuild].contains("kext_build AnathemaSandbox"), "{name}: AnathemaSandbox is not built");
+        assert!(script[..kcbuild].contains("cp -R \"$M27T/kext/shared\" \"$S/shared\""), "{name}: AnathemaSandbox includes ../shared/plist.h");
+        let at = script.find(&guard).unwrap_or_else(|| panic!("{name}: no sandbox check on xkc.bin"));
+        assert!(at > kcbuild && script[at..].contains("# ---- 5. UEFI loader"), "{name}");
+    }
+    assert!(include_str!("../../../tools/m27/kext/AnathemaSandbox/sandbox.c").contains(&text.replace('"', "\\\"")));
     let portable = include_str!("../../../tools/m27/r273/pipeline/70-stick-portable.sh");
     assert!(!portable.contains("no AnathemaAMFI ($KEXT_HOW)"), "70-stick-portable.sh goes on without a kext compiler");
 }

@@ -43,6 +43,9 @@ com.apple.iokit.IONDRVSupport
 com.apple.filesystems.lifs
 # hdiutil and the disk image mounter cannot attach a .dmg without it; tools/xcp/loadkexts.c starts it
 com.apple.driver.AppleDiskImages2
+# the older disk image driver: diskimages-helper (hdiutil create, UDZO and friends) loads it on demand and fails with
+# "unable to load disk image driver" (0xE00002C0) when it is not in the collection
+com.apple.driver.DiskImages
 com.apple.driver.usb.IOUSBHostHIDDevice
 com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
 com.apple.iokit.IOHIDEventDriver

@@ -293,7 +293,8 @@ mod set_executable_tests {
 
 /// Sign `path` with the built-in signer (ad hoc, no team id). `like` supplies identifier and entitlements to keep:
 /// the input's entitlements are carried over unless `ents` (a file) overrides them; the identifier is `ident`, else the
-/// input's, else `fallback` (the output's file name; for unsigned inputs only).
+/// input's, else `fallback` (the output's file name; for unsigned inputs only). The Info.plist the input's signature
+/// binds stays bound: it is the same file next to our build.
 /// The CodeDirectory platform byte comes from the original: `like` when there is one, else the signature `path`
 /// already has (`--sign` re-signs a file in place, e.g. importcheck's weakened builds, which then keep what their first
 /// signature carried). The original's requirements set (Apple's designated requirement, `identifier "x" and anchor
@@ -331,7 +332,8 @@ fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&st
         // Apple's 27.3 binaries carry only a DR; a change in Apple's signing should show in the build log
         eprintln!("m27aot: {fallback}: the original's requirements also have type(s) {:?}; only the designated requirement is copied", orig.other_req_types);
     }
-    let opts = codesign::SignOpts { ident: &ident, ents: ents_bytes.as_deref(), ents_der: der, linker_signed, reqs, platform: orig.platform };
+    // the Info.plist the input's signature binds stays bound (same file next to our build); `orig` is `like`, else the file's own signature
+    let opts = codesign::SignOpts { ident: &ident, ents: ents_bytes.as_deref(), ents_der: der, info_plist: orig.info_plist, linker_signed, reqs, platform: orig.platform };
     let out = codesign::sign(buf, &opts)?;
     std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))
 }

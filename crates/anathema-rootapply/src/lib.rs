@@ -58,10 +58,12 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// Names the whole system; system-vX.Y.Z releases compare to it. 0.2.0: the first system whose kext collection's
 /// AnathemaAMFI takes over the AMFI interface (the trust cache, #269). Loaders from then on refuse a collection without
 /// that, so their updates must not be offered to 0.1.0 installs (beta1, which never relink xkc.bin): their manifests
-/// carry --min-from 0.2.0, and this number is how the updater tells the two apart.
+/// carry --min-from, and this number is how the updater tells the two apart. 0.3.0: the first system whose volume is made
+/// for AnathemaSandbox and Apple's Quarantine.kext (#414: libsecinit unpatched, siriactionsd on). An older volume was made
+/// for the stand-ins, so those boot files are for new installs only (tools/release/system-update.sh, BOOT_FROM).
 /// It is never older than the installer that ships these files, or a fresh install would be offered an older update (a
 /// test in anathema-flash compares the two).
-pub const SYSTEM_VERSION: &str = "0.2.0";
+pub const SYSTEM_VERSION: &str = "0.3.0";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.
@@ -912,9 +914,8 @@ impl Applier {
         say(&format!("KeyboardSetupAssistant: {}", self.t.list(&cs).into_iter().filter(|x| x.starts_with("KeyboardSetupAssistant.app")).collect::<Vec<_>>().join(" ")));
 
         // off for every account, not only uid 501: see guest/apply.sh
-        say("== fix273sa, fix273dd: user services that can't work here, off for every account");
+        say("== fix273dd: user services that can't work here, off for every account");
         for j in [
-            "com.apple.siriactionsd",
             "com.apple.identityservicesd",
             "com.apple.imagent",
             "com.apple.findmy.findmylocateagent",

@@ -40,9 +40,9 @@ Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and
   the front without activating. The app is renamed `.disabled-by-anathema`.
 - fix273cc (`gen_standin_fixes.py`, `tools/m27/fixes/fix273cc-remap.py`): the Tahoe ControlCenter stand-in binds 5
   imports 27.3 dropped weakly to NULL and crash-loops. They are remapped to surviving symbols.
-- fix273sa: siriactionsd exits 1 when its sandbox self-check fails (always, here) and ControlCenter's main thread
-  blocks forever on a synchronous VoiceShortcutClient call to it while building its main menu, so no clock or Control
-  Center item. Its launchd job is moved to `com.apple.siriactionsd.plist.off`, so it is off for every account.
+- fix273sa (gone): siriactionsd exits 1 when its sandbox self-check fails, and ControlCenter's main thread blocked on a
+  synchronous VoiceShortcutClient call to it while building its main menu. Its job was moved aside; now AnathemaSandbox
+  enforces its profile (the self-check passes) and it stays on, which also keeps Control Center's controls alive.
 
 If the right side of the bar is empty again, `sample` ControlCenter and look for a synchronous XPC wait.
 

@@ -27,7 +27,7 @@ mod uefi_app {
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
         efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
-        amfi_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
+        amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
     };
@@ -2485,6 +2485,15 @@ mod uefi_app {
         com1("anathema-xboot: amfi interface: ");
         com1(amfi_why);
         com1("\n");
+        match sandbox_pairing(&kext_blob, have_kext, &cp3_blob) {
+            Ok(why) => {
+                println!("sandbox policy: {}", why);
+                com1("anathema-xboot: sandbox policy: ");
+                com1(why);
+                com1("\n");
+            }
+            Err(why) => return fail(&stops::MISMATCH, why),
+        }
         // diagnostic: log every call the kernel makes through the AMFI interface (tools/amfi_trace.c); no answer changes
         let amfi_trace = args.split_whitespace().any(|a| a == "anx_amfi_trace=1");
         let kern = match parse_kernel(&kernel_file) {

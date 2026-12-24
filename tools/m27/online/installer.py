@@ -60,7 +60,9 @@ def check_assets():
     for tool in (CORE, ASSETS / "m27aot"):
         require(os.access(tool, os.X_OK), f"Missing executable {tool.name}")
     for name in ("BOOTX64.EFI", "AnathemaACPIPlatform.kext/Contents/MacOS/AnathemaACPIPlatform",
-                 "AnathemaAccel.kext/Contents/MacOS/AnathemaAccel"):
+                 "AnathemaAccel.kext/Contents/MacOS/AnathemaAccel",
+                 "AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI",
+                 "AnathemaSandbox.kext/Contents/MacOS/AnathemaSandbox"):
         require((ASSETS / name).stat().st_size, f"Missing {name}")
     require((ASSETS / "rt" / "rt.manifest").is_file(), "Missing the runtime manifest")
 

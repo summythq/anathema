@@ -1,4 +1,4 @@
-use anathema_xboot::boot_data::amfi_pairing;
+use anathema_xboot::boot_data::{amfi_pairing, sandbox_pairing};
 use anathema_xboot::stops::{Details, Log, ALL, BACK_FOOT, DAMAGED, PAGE_FOOT};
 use anathema_xboot::trustlist::{stop_message, Fault};
 
@@ -44,6 +44,7 @@ fn pages_and_their_details_fit_80_by_25() {
     // the longest reasons the loader has
     let mut details = vec![
         amfi_pairing(&[], true).unwrap_err().to_string(),
+        sandbox_pairing(&[], true, &[]).unwrap_err().to_string(),
         format!("the test kext collection is not started: its list of system programs {}. The next start uses the installed one.", Fault::Damaged("its size does not fit the room for it")),
         format!("this system needs processor features this PC does not have. It was built for a processor with: {0}. This one lacks: {0}", "sse3 ssse3 sse41 sse42 popcnt aes avx f16c rdrand"),
     ];

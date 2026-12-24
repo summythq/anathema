@@ -33,10 +33,9 @@ done
 # (Initialize... would open Disk Utility behind the installer). DiskArbitrationAgent posts that dialog.
 DU=$MP/private/var/db/com.apple.xpc.launchd/disabled.501.plist
 /usr/bin/defaults write "${DU%.plist}" com.apple.DiskArbitrationAgent -bool true
-# siriactionsd exits without a sandbox and ControlCenter hangs waiting on it (pipeline fix273sa); the others crash-loop
-# and need an Apple Account, push or iCloud (pipeline fix273dd); mobilerepaird needs Apple's repair frameworks, which
-# no x86 cache has. Off for every account, and kept on installs.
-for j in com.apple.siriactionsd com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
+# These crash-loop and need an Apple Account, push or iCloud (pipeline fix273dd); mobilerepaird needs Apple's repair
+# frameworks, which no x86 cache has. Off for every account, and kept on installs.
+for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
 	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
 	com.apple.sirittsd com.apple.mobilerepaird; do
 	A=$MP/System/Library/LaunchAgents/$j.plist

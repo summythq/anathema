@@ -753,7 +753,7 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
-/// fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
+/// fix273sb, fix273ksa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
 /// from drawing or lets a slow runningboardd stall WindowServer.
 pub fn menu_bar(t: &mut Tree) -> Result<()> {
     for d in ["Library/Preferences/FeatureFlags", "Library/Preferences/FeatureFlags/Domain"] {
@@ -773,14 +773,11 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
         t.rename(KSA, &format!("{KSA}.disabled-by-anathema"))?;
         t.say(format!("moved {KSA} aside"));
     }
-    // siriactionsd checks that its sandbox took effect and exits 1 when it didn't (always: the sandbox stand-in keeps
-    // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
-    // while building its main menu, so the clock and Control Center item never appear. Without the job the lookup fails.
-    // Off for every account: an entry in disabled.501.plist only helped the first one.
+    // siriactionsd stays on (fix273sa is gone): it exits unless its sandbox denies its own profile cache, and
+    // AnathemaSandbox enforces its profile (kext/AnathemaSandbox calls.h anx_self_checker). With it off, Control
+    // Center's controls crashed (no VoiceShortcuts service).
     // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, ...) are not here: this image has
     // m27aot builds of the 27.3 binaries in their place. modelmanagerd's m27aot build crashes too: off in apply.
-    t.say("== fix273sa: siriactionsd off for every account");
-    t.off(&format!("{LA}/com.apple.siriactionsd.plist"))?;
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
@@ -1370,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_bar_flags_ksa_and_siriactionsd() {
+    fn menu_bar_flags_ksa_and_cmfsyncagent() {
         let tmp = Tmp::new("menubar");
         let mut t = Tree::new(&tmp.0);
         t.put(&format!("{KSA}/Contents/MacOS/KeyboardSetupAssistant"), b"x", 0o755).unwrap();
@@ -1398,15 +1395,15 @@ mod tests {
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
         assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
         assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);
-        // off for every account, with nothing kept per user
-        assert!(!t.exists(&siri) && t.exists(&format!("{siri}.off")));
+        // siriactionsd stays on (its sandbox is enforced by AnathemaSandbox), nothing kept per user
+        assert!(t.exists(&siri) && !t.exists(&format!("{siri}.off")));
         assert!(!t.exists("private/var/db/com.apple.xpc.launchd/disabled.501.plist"));
         let (da, _) = t.read_plist(DA_PREFS).unwrap();
         assert!(matches!(da.get("DADisableUnreadableNotification"), Some(Value::Bool(true))));
         assert_eq!(t.meta[DA_PREFS]["mode"].as_u64(), Some(0o644));
-        // a second pass (KSA, siriactionsd and cmfsyncagent already moved) changes nothing and doesn't fail
+        // a second pass (KSA and cmfsyncagent already moved) changes nothing and doesn't fail
         menu_bar(&mut t).unwrap();
-        assert!(!t.exists(&siri) && t.exists(&format!("{siri}.off")));
+        assert!(t.exists(&siri) && !t.exists(&format!("{cmf}")) && t.exists(&format!("{cmf}.off")));
     }
 
     #[test]

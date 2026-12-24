@@ -57,8 +57,7 @@ fn names(v: &Value, key: &str) -> Vec<String> {
 }
 
 /// user services moved aside for every account, as in guest/apply.sh
-const USER_SERVICES_OFF: [&str; 9] = [
-    "com.apple.siriactionsd",
+const USER_SERVICES_OFF: [&str; 8] = [
     "com.apple.identityservicesd",
     "com.apple.imagent",
     "com.apple.findmy.findmylocateagent",
@@ -203,7 +202,8 @@ fn applies_like_apply_sh() {
     // left on, it stops the menu bar clock
     assert!(tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist.off").exists());
     assert!(!tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist").exists());
-    // off for every account (siriactionsd stops an account's Control Center at its first login), nothing kept per user
+    // off for every account, nothing kept per user; siriactionsd stays on (AnathemaSandbox enforces its profile)
+    assert!(!tree.join("System/Library/LaunchAgents/com.apple.siriactionsd.plist.off").exists());
     for j in USER_SERVICES_OFF {
         assert!(tree.join(format!("System/Library/LaunchAgents/{j}.plist.off")).exists(), "{j}");
         assert!(!tree.join(format!("System/Library/LaunchAgents/{j}.plist")).exists(), "{j}");

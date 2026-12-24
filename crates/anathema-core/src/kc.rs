@@ -19,7 +19,7 @@ const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
 const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
 const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
-const EXTRA_ROOTS: [&str; 8] = [
+const EXTRA_ROOTS: [&str; 10] = [
     "com.apple.iokit.IOSurface",
     "com.apple.iokit.IOAcceleratorFamily2",
     "com.apple.AppleGPUWrangler",
@@ -29,6 +29,11 @@ const EXTRA_ROOTS: [&str; 8] = [
     "net.summyt.anathema.acpi",
     // answers dyld's launch policy question; AMFI below is codeless, and without an answer dyld denies @rpath loads
     "net.summyt.anathema.amfi",
+    // ours (bundle id com.apple.security.sandbox, tools/m27/kext/AnathemaSandbox): 27.3 ships Sandbox.kext for arm64
+    // only, and Apple's x86_64 Quarantine.kext links against it. Both are AppleSecurityExtension kexts the kernel
+    // starts before any driver. Replaces the sandbox and quarantine stand-ins (xcp3, AnathemaAMFI)
+    "com.apple.security.sandbox",
+    "com.apple.security.quarantine",
     // the key bag: 27.3's x86_64 AppleKeyStore is the software keystore of a Mac without a Secure Enclave (data
     // protection classes, the keychain's class keys, unlock at login). It brings AppleCredentialManager, which
     // LocalAuthentication needs. Its entitlement question goes to AnathemaAMFI (`keystore_answered`)
@@ -455,7 +460,8 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     copy_dir(&ext(&k27), &ext27)?;
     ev::log(apfs_no_aks_wait(&ext27).map_err(|e| anyhow!(e))?);
     let accel = work.join("accel");
-    for k in ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext", "AnathemaAMFI.kext"] {
+    // accel comes first in the search path, so AnathemaSandbox wins over the KDK's arm64-only Sandbox.kext
+    for k in ["AnathemaAccel.kext", "AnathemaACPIPlatform.kext", "AnathemaAMFI.kext", "AnathemaSandbox.kext"] {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }

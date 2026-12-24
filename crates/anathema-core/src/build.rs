@@ -114,7 +114,7 @@ fn fingerprint(p: &Path) -> String {
 
 /// What the kernel step is made from.
 fn kernel_params(assets: &Path, test_vm: bool) -> String {
-    format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")))
+    format!("{}{} {} {} {}", kc::stamp(), if test_vm { " test-vm" } else { "" }, fingerprint(&assets.join("AnathemaAccel.kext")), fingerprint(&assets.join("AnathemaACPIPlatform.kext")), fingerprint(&assets.join("AnathemaAMFI.kext")) + " " + &fingerprint(&assets.join("AnathemaSandbox.kext")))
         + &kc::OPTIONAL_KEXTS.iter().map(|(k, _)| fingerprint(&assets.join(k))).collect::<String>()
 }
 
@@ -306,6 +306,7 @@ pub fn run(a: &Args) -> Result<()> {
     need(ctx.assets.join("AnathemaAccel.kext/Contents/Info.plist"), "the prebuilt AnathemaAccel.kext")?;
     need(ctx.assets.join("AnathemaACPIPlatform.kext/Contents/Info.plist"), "the prebuilt AnathemaACPIPlatform.kext (the platform driver)")?;
     need(ctx.assets.join("AnathemaAMFI.kext/Contents/Info.plist"), "the prebuilt AnathemaAMFI.kext (without it third-party apps do not start)")?;
+    need(ctx.assets.join("AnathemaSandbox.kext/Contents/Info.plist"), "the prebuilt AnathemaSandbox.kext (the Sandbox policy Quarantine.kext links against)")?;
     // --installed: the volume goes straight onto the target disk (the online installer), so it gets no on-stick disk
     // installer: no app, no installer-mode marker, no agent, DiskArbitrationAgent left on
     let installed = a.flag("installed");
