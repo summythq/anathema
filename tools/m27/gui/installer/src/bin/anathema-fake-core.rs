@@ -184,7 +184,7 @@ fn main() {
         Some("check") => check(std::env::var("FAKE_CORE_PC").as_deref() == Ok("weak"), std::env::var("FAKE_CORE_PC").as_deref() == Ok("newcpu")),
         Some("driver-list") => match std::env::var("FAKE_CORE_DRIVERS").as_deref() {
             Ok("match") => {
-                for (hardware, name, level) in [("pci:8086:08b1", "OpenIntel Wireless", "test"), ("pci:8086:8c31", "USB for Lynx Point", "approved")] {
+                for (hardware, name, level) in [("pci:8086:08b1", "OpenIntel Wireless", "approved"), ("pci:8086:8c31", "USB for Lynx Point", "approved"), ("pci:8086:8c20", "Lynx Point Sound", "test")] {
                     emit(&serde_json::json!({"event": "driver", "hardware": hardware, "name": name, "level": level}).to_string());
                 }
                 emit(r#"{"event":"done"}"#);

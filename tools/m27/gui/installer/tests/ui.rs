@@ -1891,10 +1891,12 @@ fn a_driver_somebody_made_is_named_where_anathema_has_none() {
     st.wait("the list", |s| s.drivers.as_ref().is_some_and(|d| !d.is_empty())).unwrap();
     st.settle();
     let said = st.painted.join("\n").replace('\n', " ");
-    assert!(said.contains(&format!("{MADE} OpenIntel Wireless, a test driver.")), "{said}");
+    assert!(said.contains(&format!("Plan on an Ethernet cable. {MADE} OpenIntel Wireless, an approved driver.")), "{said}");
     // only where there is no driver: USB works in part and keeps its own words
     assert!(!said.contains("Lynx Point"), "{said}");
-    assert!(said.contains("No sound in macOS on this PC for now."), "a part nobody made one for: {said}");
+    // a test driver is not named: the sound card's row keeps its own words
+    assert!(!said.contains("Lynx Point Sound"), "{said}");
+    assert!(said.contains("No sound in macOS on this PC for now."), "{said}");
 }
 
 #[test]
