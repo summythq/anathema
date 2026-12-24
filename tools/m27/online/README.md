@@ -35,7 +35,8 @@ refuses USB, hot-plug, read-only, partitioned, mounted or signature-bearing targ
 A disk containing an empty GPT still counts as partitioned. Do not use a disk with data to keep.
 
 Choose the device name, review the terms, type `AGREE` if you accept them and set the password
-for the `anathema` account. The final erase prompt includes the device name and the end of its
+for the `anathema` account. Then type the time zone macOS should use, a city such as Berlin or
+Chicago. The final erase prompt includes the device name and the end of its
 serial number. Entering anything else cancels. The installer checks the drive again before writing.
 
 After confirmation it creates a 200 MiB EFI partition, the system partition and temporary

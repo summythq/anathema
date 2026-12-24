@@ -132,6 +132,35 @@ def wait_online(seconds=60):
         print("No network connection yet. Use option 2 to connect (Wi-Fi asks for its password there).")
 
 
+ZONEINFO = Path("/usr/share/zoneinfo")
+
+
+def time_zones(table=ZONEINFO / "zone.tab"):
+    return [l.split("\t")[2].strip() for l in table.read_text().splitlines() if l and not l.startswith("#")]
+
+
+def find_zone(typed, zones):
+    """The zone meant by "europe/berlin", "Berlin" or "new york"; None when nothing or several fit."""
+    want = "_".join(typed.split()).lower()
+    for names in ({z.lower(): z for z in zones}, {z.rsplit("/", 1)[-1].lower(): z for z in zones}):
+        if want in names:
+            return names[want]
+    return None
+
+
+def ask_time_zone(zones=None, local=Path("/etc/localtime")):
+    """Which time zone macOS gets. Its Setup Assistant never asks. Offers this computer's when it has one."""
+    zones = zones or time_zones()
+    here = os.path.realpath(local).partition("zoneinfo/")[2]
+    here = here if here in zones else ""
+    while True:
+        typed = input("Time zone for macOS, such as Europe/Berlin or Chicago" + (f" [{here}]" if here else "") + " > ").strip()
+        zone = find_zone(typed, zones) if typed else here
+        if zone:
+            return zone
+        print("No time zone of that name. Type the nearest big city, or Continent/City.")
+
+
 def engine(*args, password=None, preview=False):
     # Consume the core's JSON stream. Never put account credentials on the command line.
     license_text = None
@@ -673,6 +702,7 @@ def install(usb=False, tail=False, beside=False):
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
         terms = engine("fetch", "--cache", tmp, preview=True)
     password = review(terms)
+    zone = ask_time_zone()
     root = choose_root({"size": sysfs(target["name"], "size") * 512} if tail
                        else {"size": region["sectors"] * SECTOR} if beside else disk)
     if beside:
@@ -711,7 +741,7 @@ def install(usb=False, tail=False, beside=False):
             confirm_drive(disk, seq)
             engine("build", "--cache", cache, "--out", out, "--assets", ASSETS, "--installed",
                    "--target", apfs, "--clang", CLANG, "--size", str(root), "--aot", "all",
-                   "--jobs", str(max(2, os.cpu_count() or 2)), "--password-stdin", password=password)
+                   "--jobs", str(max(2, os.cpu_count() or 2)), "--timezone", zone, "--password-stdin", password=password)
             populate(efi, out, disk, seq)
         finally:
             os.environ.pop("TMPDIR", None)

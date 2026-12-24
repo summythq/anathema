@@ -61,7 +61,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
         .collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), crate::root::Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: crate::inputs::Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
+            all.insert(d.into(), crate::root::Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: crate::inputs::Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new(), first: None });
         }
     }
     all.retain(|p, _| !p.starts_with("System/Library/dyld/dyld_shared_cache_x86_64"));

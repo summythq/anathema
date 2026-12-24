@@ -17,8 +17,9 @@ LC_ALL=C
 export LC_ALL
 OUT=${1:-hwprobe.txt}
 
-# one line of printable text, at most 80 characters
-one() { tr -d '\r' | head -n 1 | tr -c '[:print:]' ' ' | cut -c1-80 | sed 's/^ *//; s/ *$//'; }
+# one line of printable text, at most 80 characters. Lenovo's cameras carry their "8S" part code, serial number
+# included, as the USB manufacturer: it is left out
+one() { tr -d '\r' | head -n 1 | tr -c '[:print:]' ' ' | sed 's/8S[0-9A-Z]\{18,\}/(part code)/g' | cut -c1-80 | sed 's/^ *//; s/ *$//'; }
 rd() { [ -r "$1" ] && one <"$1"; }
 # a hex sysfs value without its 0x
 hx() { [ -r "$1" ] && one <"$1" | sed 's/^0x//'; }

@@ -1,6 +1,44 @@
 # Hardware compatibility
 
-Use the [progress table](../PROGRESS.md#where-it-stands) for current results. These reports describe individual tests. Check the image, firmware settings and CPU count before comparing two machines.
+## What works, in short
+
+For the installer 0.1.2 (beta 1). Problems and what to try are in [troubleshooting](troubleshooting.md).
+
+- **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
+- **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
+- **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
+- **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) doesn't work in 0.1.2.
+- **Laptops:** built-in keyboards and touchpads don't work yet.
+
+## Real PCs, December 20 to 23, 2026
+
+These are reports from testers, mostly not repeated by us. They used different builds, so a result holds for that build. "Desktop" means macOS 27.3 showed its desktop.
+
+| PC | Result | What didn't work, or what it took |
+| --- | --- | --- |
+| Gigabyte B550I board, AMD, beside Windows | Desktop | Resize BAR off. One screen (with two, the PC restarts while macOS starts). RTL8125B Ethernet only with a newer driver. |
+| B550 board, Ryzen 5 5500, RTX 3050 6GB | Booted | Safari froze when "Adaptive Dark Mode" was tried. |
+| A520 board, Ryzen 3 4100, Radeon 550 | Desktop | Resize BAR and Above 4G Decoding off. Ethernet, front audio and 1080p video worked. |
+| Intel i9-10900, RTX 2070 Super, beside Windows | Desktop, installed in 12 minutes | One screen. Disk images don't open. |
+| Intel i9-9900K, Gigabyte AORUS Pro Wifi, UHD 630 | Desktop | 0.1.1. Sound and wired network worked. |
+| Intel NUC8 | Desktop | With 0.1.0 the PC then started Anathema instead of the other system. |
+| Dell XPS 8700, beside Linux | Desktop | Installed with a candidate of 0.1.2. Needed a fix for a black screen after the start menu, which is in the released 0.1.2. The picture stays at 800 by 600. |
+| HP laptop from 2017, beside Windows | Desktop | 0.1.1. Built-in keyboard and touchpad dead, USB keyboard works. White wallpaper. |
+| ASUS Vivobook M513UA, Ryzen 5 5500U | Booted | No keyboard or touchpad. |
+| Lenovo ThinkPad T14s Gen 2 AMD, Ryzen 7 PRO 5850U | Desktop | Keyboard and trackpad dead. |
+| MacBook Pro 2019 (16 inch) | Booted from USB | Needs a changed loader for the T2 chip. It is on `main`, not in 0.1.2. |
+| HP 14 inch laptop, Core 3 100U (Raptor Lake) | Login window and desktop with local builds | Needs loader and driver changes that are not released. |
+| ASUS ROG Flow X13 | Start menu only | 19 of 19 starts went to Linux. macOS was not installed. |
+| Acer Nitro ANV15-51, i5-13400H | Stops when the loader hands over | |
+| Dell PC with a 12th generation Intel processor | Stops when the loader hands over | |
+| Lenovo Legion Pro 7, Ryzen 9 9955HX3D | Stops with a kernel panic | |
+| HP Pavilion x360 11-ab047TU, Pentium N3710 | Installs, then stops while macOS starts | |
+
+Some people reported that macOS stopped with Resize BAR on and started with it off.
+
+## Earlier tests and device notes
+
+The rest of this page is about developer builds made with the pipeline in `tools/m27`, not the installer. It was written before the installer was released. Check the [progress table](../PROGRESS.md#where-it-stands) for newer results.
 
 ## How status is judged
 
@@ -53,7 +91,8 @@ On Linux, [portable step 70](../tools/m27/r273/pipeline/70-stick-portable.sh) ne
 | Intel 82540EM, 82574L, I217 through I219, I210 and I350 | [AnathemaEM](../tools/m27/kext/AnathemaEM/) by default. `M27_NET_GBE=1` selects the older [AnathemaGbE](../tools/m27/drivers/handoff/ethernet.md) for its smaller set of chips. |
 | Broadcom BCM57765 family and Aquantia AQC107/AQC113 | AnathemaBGE and AnathemaAQ by default |
 | Intel I225/I226 or 82599/X540/X550 | `M27_NET_IGC=1` or `M27_NET_IX=1`, respectively |
-| Realtek RTL8111/8168 or RTL8125/8126 | `M27_NET_RE=1` or `M27_NET_RGE=1`, respectively |
+| Realtek RTL8111/8168 | `M27_NET_RE=1` |
+| Realtek RTL8125A/B/BP/D, RTL8126 or Killer E3000 | none on a stick you build yourself, it's in by default; a published installer has it only if its release carries `AnathemaRGE.kext` (AnathemaRGE; one real RTL8125B board: link at 1 Gbit, about 31 MB without an error, by aiyan's side's reading of its report; 2.5 Gbit and the other chips only ran in QEMU or not at all, please [test it](ethernet-test.md)); `M27_NET_RGE=0` leaves it out |
 | Atheros AR816x/817x or Marvell Yukon-2 | `M27_NET_ALC=1` or `M27_NET_MSK=1`, respectively |
 | USB ASIX AX88179 or Realtek RTL8153/8156 | `M27_NET_AXEN=1` or `M27_NET_URE=1`, respectively |
 
@@ -78,7 +117,9 @@ The [reported tests](../PROGRESS.md#2026-12-15) used emulated cards. Physical ra
 
 ### Laptops and sleep
 
-Portable step 70 offers `M27_LAPTOP=1`. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
+A laptop's own keyboard and touchpad should work, but have not been tried on every laptop: keep a USB keyboard and mouse at hand. The drivers cover PS/2 and HID over I2C (Intel, AMD). Two-finger scrolling depends on the touchpad's mouse mode, and there are no gestures. If one stays dead, send the lines of `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO) state'`.
+
+Portable step 70 offers `M27_LAPTOP=1` for battery, lid and backlight. The [platform tests](../tools/m27/drivers/PLATFORM.md) used QEMU models for battery, AC power, lid events, PS/2 typing and I2C touchpad input. In S3 tests, opening the lid woke the guest. Closing it did not trigger sleep. Record the display driver and wake source.
 
 ### CPU
 

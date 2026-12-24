@@ -549,6 +549,23 @@ class BesideTests(unittest.TestCase):
         self.assertFalse(any("--bootnext" in c for c in calls))
 
 
+class TimeZone(unittest.TestCase):
+    ZONES = ["Europe/Berlin", "America/Chicago", "America/New_York"]
+
+    def test_a_city_or_the_whole_name_is_taken(self):
+        for typed, zone in [("Europe/Berlin", "Europe/Berlin"), ("europe/berlin", "Europe/Berlin"),
+                            ("chicago", "America/Chicago"), ("New York", "America/New_York"), ("Atlantis", None)]:
+            self.assertEqual(i.find_zone(typed, self.ZONES), zone, typed)
+
+    def test_return_keeps_the_computers_zone_and_without_one_it_asks_again(self):
+        with patch("os.path.realpath", return_value="/usr/share/zoneinfo/America/Chicago"), patch("builtins.input", return_value=""):
+            self.assertEqual(i.ask_time_zone(self.ZONES), "America/Chicago")
+        with patch("os.path.realpath", return_value="/usr/share/zoneinfo/Etc/UTC"), \
+                patch("builtins.input", side_effect=["", "nowhere", "berlin"]) as asked, patch("builtins.print"):
+            self.assertEqual(i.ask_time_zone(self.ZONES), "Europe/Berlin")
+            self.assertEqual(asked.call_count, 3)
+
+
 def left_behind(names=i.OUR_NAMES, types=(i.LINUX, i.LINUX, i.LUKS), fs=(None, None, None), **over):
     """What `prepare` leaves when the installation stops: the drive as lsblk shows it, and its table."""
     kids = [{"name": f"nvme0n1p{n}", "fstype": f, "mountpoints": [None]} for n, f in enumerate(fs, 1)]

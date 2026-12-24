@@ -71,7 +71,7 @@ The [native Windows helper, #185](https://github.com/summythq/anathema/pull/185)
 
 ## Booting the stick
 
-Use the firmware's UEFI boot menu to select the test device. The loader expects UEFI mode with Secure Boot off. Check the [storage notes](hardware.md#sata-ahci-and-raid-mode) before changing any firmware settings. The Dell result only covers specific Intel controllers.
+If Windows on the PC uses BitLocker, save its recovery key first: Windows can ask for it afterwards. Use the firmware's UEFI boot menu to select the test device. The loader expects UEFI mode with Secure Boot off. Check the [storage notes](hardware.md#sata-ahci-and-raid-mode) before changing any firmware settings. The Dell result only covers specific Intel controllers.
 
 **For a boot test, stop at the login screen, desktop or installer agreement.** Record the last visible stage and whether the keyboard and mouse respond. You can file a report without selecting an installation target.
 

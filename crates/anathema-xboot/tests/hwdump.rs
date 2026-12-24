@@ -178,3 +178,13 @@ fn renders_the_probe_format() {
     // a value never starts a line of its own, so it cannot fake a section
     assert!(!text.lines().any(|l| l.starts_with("[pci x]")));
 }
+
+#[test]
+fn lenovo_part_codes_are_left_out() {
+    // 8S, a ten character part number, an eleven character serial number
+    assert_eq!(clean("8SSC20X12345L1HF00000AB"), "(part code)");
+    assert_eq!(clean("8SSC20X12345L1HF00000AB Integrated RGB Camera"), "(part code) Integrated RGB Camera");
+    for same in ["USB Receiver", "8S", "Model 8S2000", "Kamera\u{fc} 8Sx", ""] {
+        assert_eq!(clean(same), same);
+    }
+}

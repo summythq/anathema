@@ -23,7 +23,7 @@ jobs:
         with:
           toolchain: "1.99.1"
           targets: x86_64-unknown-uefi
-      - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
+      - run: tools/build-loader.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uefi

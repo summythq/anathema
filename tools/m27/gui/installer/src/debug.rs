@@ -193,6 +193,7 @@ impl DebugShared {
             },
             "focused": focused,
             "keyboard": app.layout_id,
+            "region": app.region(),
             "width": canvas.width,
             "height": canvas.height,
             "pixels_per_point": ppp,

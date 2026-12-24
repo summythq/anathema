@@ -7,6 +7,8 @@ use crate::backend::Cmd;
 use crate::model::*;
 use crate::theme::*;
 use crate::widgets::{self as w, Btn, Field, Mark, Tone};
+use crate::app::Pick;
+use crate::region::{self, RegionChoice};
 use egui::{pos2, vec2, Align, Layout, Rect, Sense, Stroke, StrokeKind, Ui};
 
 /// The separator of compound lines: two spaces, a slash, two spaces.
@@ -21,6 +23,7 @@ impl App {
             Screen::ThisPc => "Will it run here?",
             Screen::Licence => "Apple’s terms.",
             Screen::Disk => "Choose a drive.",
+            Screen::Region => "Where are you?",
             Screen::Account => "Choose a login.",
             Screen::Install => match self.snap.install.phase {
                 Phase::Failed => "It stopped.",
@@ -59,7 +62,8 @@ impl App {
                 Foot::default().back(true).button(Btn::Plain, "Disagree", ready, Act::Disagree).button(Btn::Plain, "Agree", ready, Act::Agree)
             }
             Screen::Disk => Foot::default().link("Look again", Act::Rescan).back(true).button(Btn::Primary, "Install…", self.chosen_disk().is_some() && self.agreed_sha256.is_some(), Act::AskErase),
-            Screen::Account => Foot::default().button(Btn::Primary, "Install", true, Act::SubmitAccount),
+            Screen::Region => Foot::default().button(Btn::Primary, "Next", true, Act::Next),
+            Screen::Account => Foot::default().back(true).button(Btn::Primary, "Install", true, Act::SubmitAccount),
             Screen::Install => match s.install.phase {
                 Phase::Failed => {
                     let f = failure_words(s.install.failure.as_ref());
@@ -82,6 +86,7 @@ impl App {
             Screen::ThisPc => self.this_pc(ui),
             Screen::Licence => self.licence(ui),
             Screen::Disk => self.disk(ui),
+            Screen::Region => self.region_page(ui),
             Screen::Account => self.account(ui),
             Screen::Install => self.install(ui),
             Screen::Done => self.done(ui),
@@ -918,6 +923,163 @@ impl App {
         }
     }
 
+    /// What the download does while questions are answered.
+    fn download_line(&self, ui: &mut Ui) {
+        // the download is already running: say so, quietly. The line is there from the first picture on and as tall as its
+        // longest wording needs, so the fields under it never move away from under a click
+        let i = &self.snap.install;
+        let media = self.snap.media.is_some();
+        let running = |detail: &str| {
+            if media {
+                format!("macOS is being copied from the USB drive in the meantime: {detail}. Keep the drive plugged in.")
+            } else {
+                format!("macOS is downloading in the meantime: {detail}.")
+            }
+        };
+        let failed = format!("The {} has stopped. Finish here: the next screen says what happened.", if media { "copy" } else { "download" });
+        let done = format!("macOS has been {}. Installing carries on as soon as you are done here.", if media { "copied from the USB drive" } else { "downloaded" });
+        let before = if media {
+            "The drive is being prepared, and macOS is copied from the USB drive in the meantime. Keep the USB drive plugged in.".to_string()
+        } else {
+            "The drive is being prepared, and the download starts in the meantime.".to_string()
+        };
+        let st = i.stages.iter().find(|s| s.id == "download");
+        let line = match (st.map(|s| s.state), i.phase) {
+            (_, Phase::Failed) => failed.clone(),
+            (Some(StageState::Done), _) => done.clone(),
+            (Some(StageState::Active), _) if st.is_some_and(|s| s.total > 0) => running(&stage_detail(st.unwrap())),
+            _ => before.clone(),
+        };
+        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running("000.0 GB of 000.0 GB")]);
+    }
+
+    // ---- region ----------------------------------------------------------------------------------------------
+    /// What the page shows and what is sent: what was chosen by hand, and the guess for the rest.
+    pub fn region(&self) -> RegionChoice {
+        let guess = region::guess(&self.layout_id, self.snap.other_zone.as_deref());
+        let zone = self.zone_chosen.map_or(guess.zone, str::to_string);
+        // a zone chosen by hand takes the region with it, until a region is chosen too
+        let of_zone = self.zone_chosen.and_then(region::country_of);
+        let country = self.country_chosen.or(of_zone).map_or(guess.country, str::to_string);
+        let language = self.language_chosen.map_or(guess.language, str::to_string);
+        RegionChoice { zone, country, language }
+    }
+
+    fn region_page(&mut self, ui: &mut Ui) {
+        self.download_line(ui);
+        w::para(ui, Type::Title, INK, "Set the clock, units and language of the installed Mac.");
+        w::para(ui, Type::Body, INK2, "We filled these in for you. Change what is wrong, then choose Next. You can also change them later in System Settings.");
+        let r = self.region();
+        let rows = [
+            (Pick::Zone, "Time zone", region::zone_name(&r.zone), "Change the time zone", None),
+            (Pick::Country, "Region", region::country_name(&r.country).to_string(), "Change the region", Some(region::units_line(&r.country))),
+            (Pick::Language, "Language", region::language_name(&r.language).to_string(), "Change the language", (r.language != "en").then(|| "This installer stays in English.".to_string())),
+        ];
+        for (what, label, value, change, note) in rows {
+            w::rule(ui);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = S12;
+                let (at, _) = ui.allocate_exact_size(vec2(96.0, 28.0), Sense::hover());
+                ui.painter().text(egui::pos2(at.min.x, at.center().y - 1.0), egui::Align2::LEFT_CENTER, label, font(Type::SysLabel), MUTED);
+                let said = w::text_nowrap(ui, Type::SysBodyBold, INK, &value);
+                w::status(ui, &format!("{label}: {value}"), said.rect);
+                ui.add_space(S8);
+                if w::link(ui, change).clicked() {
+                    self.pick_filter.clear();
+                    self.pick_at = None;
+                    self.dialog = Dialog::Pick(what);
+                }
+            });
+            // under the value it belongs to
+            if let Some(note) = note {
+                ui.horizontal(|ui| {
+                    ui.add_space(96.0 + S12);
+                    w::para(ui, Type::Small, INK2, note);
+                });
+            }
+        }
+    }
+
+    pub(crate) fn pick_dialog(&mut self, ctx: &egui::Context, what: Pick, escape: bool) {
+        let mut close = escape;
+        let now = self.region();
+        let (title, hint, current, all, none) = match what {
+            Pick::Zone => ("Time zone", "a city near you, or your country", now.zone, region::zones(), "Nothing with that name. Try your country."),
+            Pick::Country => ("Region", "your country", now.country, region::countries(), "No region with that name."),
+            Pick::Language => ("Language", "for example Deutsch", now.language, region::languages(), "No language with that name."),
+        };
+        w::modal(ctx, "pick", title, 500.0, |ui| {
+            let before = self.pick_filter.clone();
+            let r = Field::new("Search").hint(hint).width(452.0).no_line().show(ui, &mut self.pick_filter);
+            if self.take_focus("Search") {
+                r.request_focus();
+            }
+            if self.pick_filter != before {
+                self.pick_at = None;
+            }
+            let found: Vec<_> = all.iter().filter(|e| region::matches(e, &self.pick_filter)).collect();
+            // the arrows walk the list from what is chosen, Return takes the row they are on (else the first that
+            // fits what was typed)
+            let start = if self.pick_filter.is_empty() { found.iter().position(|e| e.id == current).unwrap_or(0) } else { 0 };
+            let (down, up, enter) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
+            let moved = down || up;
+            if moved && !found.is_empty() {
+                let from = self.pick_at.unwrap_or(start) as isize;
+                self.pick_at = Some((from + down as isize - up as isize).clamp(0, found.len() as isize - 1) as usize);
+            }
+            let asked = self.pick_at.is_some() || !self.pick_filter.trim().is_empty();
+            let mut chosen = found.get(self.pick_at.unwrap_or(0)).filter(|_| enter && r.lost_focus() && asked).map(|e| e.id);
+            let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), 272.0), Sense::hover());
+            let list = w::snap_rect(ui, list);
+            ui.painter().rect_stroke(list, 0, Stroke::new(w::px(ui, 1.0), INK), StrokeKind::Inside);
+            let mut lui = w::area(ui, list.shrink(w::px(ui, 1.0)), Layout::top_down(Align::Min));
+            // opened on what is chosen now; typing starts at the top; the arrows keep their row in view
+            let id = egui::Id::new(("pick", title, self.pick_filter.clone()));
+            let fresh = ui.data_mut(|d| d.get_temp::<bool>(id).is_none());
+            let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("pick-list", title));
+            if fresh || moved {
+                ui.data_mut(|d| d.insert_temp(id, true));
+                scroll = scroll.vertical_scroll_offset((self.pick_at.unwrap_or(start) as f32 - 3.0).max(0.0) * 34.0);
+            }
+            // only the rows in view are laid out: the zones are some hundreds
+            lui.spacing_mut().item_spacing.y = 0.0;
+            scroll.show_rows(&mut lui, 34.0, found.len(), |ui, shown| {
+                for i in shown {
+                    let e = found[i];
+                    let row = w::row(ui, &e.name, e.id == current);
+                    if self.pick_at == Some(i) {
+                        ui.painter().rect_stroke(row.rect, 0, Stroke::new(w::px(ui, 2.0), INK), StrokeKind::Inside);
+                    }
+                    if row.clicked() {
+                        chosen = Some(e.id);
+                    }
+                }
+            });
+            if found.is_empty() {
+                lui.add_space(S24);
+                lui.vertical_centered(|ui| w::text(ui, Type::Small, INK2, none));
+            }
+            if let Some(c) = chosen {
+                match what {
+                    Pick::Zone => self.zone_chosen = Some(c),
+                    Pick::Country => self.country_chosen = Some(c),
+                    Pick::Language => self.language_chosen = Some(c),
+                }
+                close = true;
+            }
+            ui.add_space(S4);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if w::button(ui, Btn::Plain, "Cancel", true).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            ctx.data_mut(|d| d.remove_by_type::<bool>());
+            self.dialog = Dialog::None;
+        }
+    }
+
     // ---- account (6.4) ---------------------------------------------------------------------------------------
     fn account_errors(&self) -> [Option<&'static str>; 4] {
         // anathema-core refuses the same names, but only once the drive has been prepared
@@ -958,38 +1120,13 @@ impl App {
         }
         if !self.account_sent {
             self.account_sent = true;
-            self.backend.send(Cmd::InstallAccount(Account { full_name: self.full_name.trim().to_string(), user: self.user.clone(), password: self.password.clone(), keyboard: self.layout_id.clone() }));
+            self.backend.send(Cmd::InstallAccount(Account { full_name: self.full_name.trim().to_string(), user: self.user.clone(), password: self.password.clone(), keyboard: self.layout_id.clone(), region: self.region() }));
         }
         self.go(Screen::Install);
     }
 
     fn account(&mut self, ui: &mut Ui) {
-        // the download is already running: say so, quietly. The line is there from the first picture on and as tall as its
-        // longest wording needs, so the fields under it never move away from under a click
-        let i = &self.snap.install;
-        let media = self.snap.media.is_some();
-        let running = |detail: &str| {
-            if media {
-                format!("macOS is being copied from the USB drive in the meantime: {detail}. Keep the drive plugged in.")
-            } else {
-                format!("macOS is downloading in the meantime: {detail}.")
-            }
-        };
-        let failed = format!("The {} has stopped. Finish here: the next screen says what happened.", if media { "copy" } else { "download" });
-        let done = format!("macOS has been {}. Installing carries on as soon as you are done here.", if media { "copied from the USB drive" } else { "downloaded" });
-        let before = if media {
-            "The drive is being prepared, and macOS is copied from the USB drive in the meantime. Keep the USB drive plugged in.".to_string()
-        } else {
-            "The drive is being prepared, and the download starts in the meantime.".to_string()
-        };
-        let st = i.stages.iter().find(|s| s.id == "download");
-        let line = match (st.map(|s| s.state), i.phase) {
-            (_, Phase::Failed) => failed.clone(),
-            (Some(StageState::Done), _) => done.clone(),
-            (Some(StageState::Active), _) if st.is_some_and(|s| s.total > 0) => running(&stage_detail(st.unwrap())),
-            _ => before.clone(),
-        };
-        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running("000.0 GB of 000.0 GB")]);
+        self.download_line(ui);
         w::para(ui, Type::Title, INK, "Choose a login for the installed Mac.");
         w::para(ui, Type::Body, INK2, "Keep it separate from your Apple Account and use a password you don’t use anywhere else.");
         let e = if self.account_tried { self.account_errors() } else { [None, None, None, (!self.password2.is_empty() && self.password != self.password2 && self.password2.len() >= self.password.len()).then_some("The two passwords don’t match.")] };
@@ -1590,8 +1727,8 @@ pub fn describe(i: &CheckItem) -> Row {
         ("firmware", Supported, _) => "",
         ("firmware", _, _) => "This PC was started the old way (BIOS or “legacy” mode). macOS needs UEFI: choose it in the PC’s setup screen and start the installer again.",
         ("secure-boot", Supported, _) => "",
-        ("secure-boot", Unsupported | Partial, _) => "Turn Secure Boot off in the PC’s setup screen (BIOS) before starting macOS. If this PC has Windows, save its BitLocker recovery key first: Windows can ask for it afterwards.",
-        ("secure-boot", Unknown, _) => "We couldn’t tell whether Secure Boot is on. If macOS doesn’t start, turn it off in the PC’s setup screen (BIOS).",
+        ("secure-boot", Unsupported | Partial, _) => "If this PC has Windows with BitLocker, save its recovery key first: Windows can ask for it afterwards. Then turn Secure Boot off in the PC’s setup screen (BIOS), before starting macOS.",
+        ("secure-boot", Unknown, _) => "We couldn’t tell whether Secure Boot is on. If macOS doesn’t start: if Windows uses BitLocker, save its recovery key first, then turn Secure Boot off in the PC’s setup screen (BIOS).",
         ("storage", Supported, _) => "Your drives can be used.",
         ("storage", Partial, _) => "Your drives should work. This kind hasn’t been tried on many PCs yet.",
         ("storage", Unknown, _) => "We don’t know yet whether macOS can use these drives.",

@@ -270,9 +270,21 @@ pub fn smbios_system(table: &[u8]) -> Vec<(&'static str, String)> {
     out
 }
 
-/// One line of printable text, at most 80 characters: what a value in the dump may hold
+/// One line of printable text, at most 80 characters, without part codes: what a value in the dump may hold
 pub fn clean(s: &str) -> String {
-    one_line(s).chars().take(80).collect()
+    without_part_codes(&one_line(s)).chars().take(80).collect()
+}
+
+/// Lenovo's cameras carry their "8S" part code (8S, part number, serial number) as the USB manufacturer
+fn without_part_codes(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(at) = rest.find("8S") {
+        let len = rest[at..].bytes().take_while(|b| b.is_ascii_digit() || b.is_ascii_uppercase()).count();
+        out.push_str(&rest[..at]);
+        out.push_str(if len >= 20 { "(part code)" } else { &rest[at..at + len] });
+        rest = &rest[at + len..];
+    }
+    out + rest
 }
 
 fn one_line(s: &str) -> String {

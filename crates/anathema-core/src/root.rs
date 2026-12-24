@@ -78,6 +78,8 @@ pub(crate) struct Entry {
     pub target: String,
     /// the installer's time of the content, when known
     pub mtime: Option<u64>,
+    /// for another name of a file ('h'): the root-relative path of its first name
+    pub first: Option<String>,
     /// BSD flags and extended attributes as the installer has them (used only with --carry-meta)
     pub flags: u32,
     pub xattrs: Vec<(String, Vec<u8>)>,
@@ -94,7 +96,8 @@ fn read_part(part: &Part, out: &mut BTreeMap<String, Entry>, map: impl Fn(&str) 
         // a hard link is its first name's content
         let kind = if row.kind == 'h' { 'f' } else { row.kind };
         let mtime = if kind == 'f' { part.mtime(path, row) } else { row.mtime };
-        let e = Entry { kind, mode: row.mode, uid: row.uid, gid: row.gid, src: part.content(path, row), target: row.target.clone(), mtime, flags: row.flags, xattrs: row.xattrs.clone() };
+        let first = (row.kind == 'h').then(|| map(row.target.trim_start_matches('/'))).flatten();
+        let e = Entry { first, kind, mode: row.mode, uid: row.uid, gid: row.gid, src: part.content(path, row), target: row.target.clone(), mtime, flags: row.flags, xattrs: row.xattrs.clone() };
         out.insert(rel, e);
     }
     Ok(())
@@ -316,14 +319,42 @@ pub(crate) fn x86_fma() -> bool {
     std::env::var_os("M27AOT_X86_FMA").is_some_and(|v| v == "1")
 }
 
+/// The names a file in `wanted` has beside the ones `wanted` gives, each with a listed name of the same file. Apple ships
+/// some programs under several names (hard links), and the root drops an arm64-only name that has no build: Phone and
+/// the incoming call window came without their FaceTime helper. Sorted by the added name.
+fn other_names(all: &BTreeMap<String, Entry>, wanted: &HashSet<String>) -> Vec<(String, String)> {
+    // one file: the names that point at one first name and have its content (a later layer may replace a name)
+    let file = |rel: &str, e: &Entry| (e.first.clone().unwrap_or_else(|| rel.to_string()), e.src.path.clone(), e.src.off);
+    let mut listed: HashMap<_, &str> = HashMap::new();
+    for (rel, e) in all.iter().filter(|(rel, e)| e.kind == 'f' && wanted.contains(*rel)) {
+        listed.entry(file(rel, e)).or_insert(rel);
+    }
+    all.iter()
+        .filter(|(rel, e)| e.kind == 'f' && !wanted.contains(*rel))
+        .filter_map(|(rel, e)| listed.get(&file(rel, e)).map(|as_| (rel.clone(), as_.to_string())))
+        .collect()
+}
+
 /// Builds every listed arm64-only binary with m27aot, several at a time. OUT/list.tsv names the ones that built;
 /// a build that already exists is kept, so an interrupted step resumes.
 /// `from` holds results of an earlier m27aot run (the same flat `<path>.x86` names), used instead of recompiling.
 pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let all = layers(&ctx.out.join("inputs"))?;
-    let wanted = aot_list(mode);
+    let mut wanted = aot_list(mode);
+    // test-only `list:FILE` stays exactly what the file names
+    let mut linked = if mode.starts_with("list:") { Vec::new() } else { other_names(&all, &wanted) };
+    // the keep list wins here too: a program left out on purpose does not come back under another name of it
+    if mode == "all" {
+        linked.retain(|(name, _)| !KEEP.lines().any(|l| l.split('\t').next() == Some(name.as_str())));
+    }
     let mut required: HashSet<String> = if mode.starts_with("list:") { HashSet::new() } else { aot_list("minimal") };
+    for (name, listed) in linked {
+        if all[&name].src.head(4096).is_ok_and(|h| slice_of(&h) == Slice::ArmOnly) {
+            ev::log(format!("{name} is another name of {listed}: translated too"));
+            wanted.insert(name);
+        }
+    }
     let mut queue = Vec::new();
     for rel in &wanted {
         let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
@@ -813,7 +844,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     let rebuilt: HashSet<String> = fs::read_to_string(aot_dir.join("list.tsv"))?.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect();
     for d in MOUNT_POINTS {
         if !all.get(d).is_some_and(|e| e.kind == 'd') {
-            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new() });
+            all.insert(d.into(), Entry { kind: 'd', mode: 0o755, uid: 0, gid: 0, src: Loc::whole(PathBuf::new()), target: String::new(), mtime: None, flags: 0, xattrs: Vec::new(), first: None });
         }
     }
     // the stock x86 caches stay out: the payload brings the patched ones
@@ -907,6 +938,50 @@ mod tests {
         let got = aot_list(&format!("list:{}", f.display()));
         fs::remove_file(&f).unwrap();
         assert_eq!(got, HashSet::from(["usr/bin/one".to_string(), "usr/bin/two".to_string()]));
+    }
+
+    /// Apple ships each of these as one file under several names. The build writes a new file over a name it
+    /// translates, so a name left off the list stays arm64 only (Phone could not load its helper and crashed).
+    #[test]
+    fn every_name_of_a_translated_file_is_listed() {
+        let helper = "Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper";
+        let picker = "Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker";
+        let [phone, facetime] = ["System/Applications/Phone.app", "System/Applications/FaceTime.app"];
+        let groups = [
+            vec![format!("{facetime}/{helper}"), format!("{phone}/{helper}"), format!("System/Library/CoreServices/MacInCallService.app/{helper}")],
+            vec![format!("{facetime}/{picker}"), format!("{phone}/{picker}")],
+            vec!["usr/sbin/quotaoff".to_string(), "usr/sbin/quotaon".to_string()],
+        ];
+        let listed = aot_list("converted");
+        for name in groups.iter().flatten() {
+            assert!(listed.contains(name), "{name} is not in aot_targets.txt");
+        }
+    }
+
+    #[test]
+    fn every_name_of_a_listed_file_is_translated() {
+        let d = std::env::temp_dir().join(format!("anathema-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let tsv = |name: &str, rows: &[(&str, char, &str)]| {
+            let mut s = String::from("path\ttype\tmode\tuid\tgid\tflags\tsize\tino\ttarget\txattrs\n");
+            for (p, k, t) in rows {
+                s.push_str(&format!("/{p}\t{k}\t755\t0\t0\t0\t1\t1\t{t}\t\n"));
+            }
+            fs::write(d.join(format!("{name}.tsv")), s).unwrap();
+        };
+        tsv("system", &[("usr/bin/one", 'f', ""), ("usr/bin/two", 'h', "/usr/bin/one"), ("usr/bin/three", 'h', "/usr/bin/one"), ("usr/bin/other", 'f', "")]);
+        tsv("cryptex-app", &[("Applications/a", 'f', ""), ("Applications/b", 'h', "/Applications/a")]);
+        tsv("cryptex-rosetta", &[]);
+        let all = layers(&d).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        let got = |listed: &[&str]| other_names(&all, &listed.iter().map(|s| s.to_string()).collect());
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // from the first name and from a later one; a file of its own brings nothing
+        assert_eq!(got(&["usr/bin/one", "usr/bin/other"]), [pair("usr/bin/three", "usr/bin/one"), pair("usr/bin/two", "usr/bin/one")]);
+        assert_eq!(got(&["usr/bin/two"]), [pair("usr/bin/one", "usr/bin/two"), pair("usr/bin/three", "usr/bin/two")]);
+        let app = format!("{APP_CRYPTEX}Applications/");
+        assert_eq!(got(&[&format!("{app}a")]), [pair(&format!("{app}b"), &format!("{app}a"))]);
     }
 
     #[test]

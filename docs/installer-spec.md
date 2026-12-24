@@ -37,8 +37,8 @@ Progress events: `step` (id, title), `progress` (done, total, unit), `log` (leve
 6. **Erase warning.** Use the M27Installer wording: the disk name, its size, the volumes on it, and that
    everything on it will be erased. The user has to retype the disk name. There's no "don't ask again".
 7. **Write and verify.**
-8. **Next steps.** BIOS settings for the detected board (UEFI, Secure Boot off, CSM off, SATA mode), how to
-   pick the boot device, and what to send if it fails (`report`).
+8. **Next steps.** Save the BitLocker recovery key first, if Windows uses it. BIOS settings for the detected board (UEFI,
+   Secure Boot off, CSM off, SATA mode), how to pick the boot device, and what to send if it fails (`report`).
 
 The install onto the PC's internal disk happens later, from the booted stick (the r273 USB installer app), not
 in these front ends. `build` puts that app on every stick, from `assets/M27Installer.app`.

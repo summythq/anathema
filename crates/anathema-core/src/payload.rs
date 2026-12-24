@@ -354,6 +354,29 @@ pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
     }
 }
 
+/// Keeps the time zone ("Europe/Berlin"), country ("DE") and language ("de") chosen in the installer beside the
+/// account for root-apply, and returns what they add to the stamp of the root step. A value nobody knows is logged and
+/// left out: it is no reason to stop.
+pub fn region(dir: &Path, zone: Option<&str>, country: Option<&str>, language: Option<&str>) -> Result<String> {
+    use anathema_rootapply::region::{is_country, is_language, is_zone};
+    let file = dir.join("region");
+    let known = |what: &str, v: Option<&str>, ok: fn(&str) -> bool| match v {
+        Some(v) if ok(v) => v.to_string(),
+        Some(v) => {
+            ev::log(format!("unknown {what} {v:?}: left out"));
+            String::new()
+        }
+        None => String::new(),
+    };
+    let lines = [known("time zone", zone, is_zone), known("region", country, is_country), known("language", language, is_language)];
+    if lines.iter().all(String::is_empty) {
+        let _ = fs::remove_file(&file);
+        return Ok(String::new());
+    }
+    fs::write(&file, format!("{}\n", lines.join("\n")))?;
+    Ok(format!(" region {}", lines.join(",")))
+}
+
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
 /// And Apple's "Hello" as the screen saver: an image is none, so without a choice of its own the idle screen falls back
 /// to Apple's video, which decodes on the processor for as long as nobody is there. This is what a new account starts
@@ -482,7 +505,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "fullname", "keyboard", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "region", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -709,6 +732,12 @@ mod tests {
             // and one has a keyboard layout: it must reach the file the login window reads
             let layout = (!autologin).then_some("de");
             assert_eq!(keyboard(&account, layout).unwrap(), if autologin { "" } else { " keyboard de" });
+            // and a time zone, a region and a language: they must reach the files macOS reads
+            if !autologin {
+                assert_eq!(region(&account, Some("Europe/Berlin"), Some("DE"), Some("de")).unwrap(), " region Europe/Berlin,DE,de");
+            } else {
+                assert_eq!(region(&account, None, None, None).unwrap(), "");
+            }
 
             // `make` copies the account and the two apps, then stops for want of Apple's files; the rest of the
             // payload root-apply reads is made up here
@@ -766,6 +795,21 @@ mod tests {
             assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
+
+            let gp = tree.join("Library/Preferences/.GlobalPreferences.plist");
+            let zone = fs::read_link(tree.join("private/etc/localtime")).ok();
+            if autologin {
+                assert!(zone.is_none() && !gp.exists(), "nothing was chosen, nothing is written");
+            } else {
+                assert_eq!(zone.as_deref(), Some(Path::new("/var/db/timezone/zoneinfo/Europe/Berlin")));
+                let gp = Value::from_file(gp).unwrap();
+                let gp = gp.as_dictionary().unwrap();
+                let text = |k: &str| gp.get(k).unwrap().as_string().unwrap().to_string();
+                assert_eq!((text("AppleLocale"), text("Country")), ("de_DE".to_string(), "DE".to_string()));
+                assert_eq!(gp.get("AppleLanguages").unwrap().as_array().unwrap()[0].as_string(), Some("de-DE"));
+                assert_eq!((text("AppleTemperatureUnit"), text("AppleMeasurementUnits")), ("Celsius".to_string(), "Centimeters".to_string()));
+                assert_eq!(gp.get("AppleMetricUnits").unwrap().as_boolean(), Some(true));
+            }
 
             let hi = tree.join("Library/Preferences/com.apple.HIToolbox.plist");
             assert_eq!(hi.exists(), layout.is_some());

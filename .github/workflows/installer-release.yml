@@ -20,6 +20,11 @@ on:
 permissions:
   contents: read
 
+# a new manual run ends an older one of the same branch; a tag's run is never ended
+concurrency:
+  group: installer-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST: "1.99.1"
@@ -112,8 +117,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  flash-macos:
-    name: anathema-flash (macOS, universal)
+  # the flasher and the app that wraps it in one job: one wait for a Mac, not two
+  macos:
+    name: macOS flasher and app (cancelled means not run)
     needs: plan
     if: needs.plan.outputs.published != 'true'
     runs-on: macos-latest
@@ -137,15 +143,16 @@ jobs:
           d=Anathema-flash-macos-$VERSION
           mkdir "$d" && cp bin/anathema-flash LICENSE THIRD_PARTY_CRATES.txt "$d/"
           ditto -c -k --keepParent "$d" "out/$d.zip"
+      - name: Anathema.app
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT="$PWD/app" VERSION="$VERSION" installers/macos/make-app.sh --flash "$PWD/bin/anathema-flash"
+          ditto -c -k --keepParent app/Anathema.app "out/Anathema-macos-$VERSION.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: flash-macos-bin
-          path: bin/anathema-flash
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: installer-flash-macos
+          name: installer-macos
           path: out/
           if-no-files-found: error
           retention-days: 1
@@ -182,34 +189,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-flash-windows
-          path: out/
-          if-no-files-found: error
-          retention-days: 1
-
-  macos:
-    name: macOS app (SwiftUI)
-    needs: [plan, flash-macos]
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: flash-macos-bin
-          path: flash
-      - name: Anathema.app
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          chmod +x flash/anathema-flash
-          mkdir out
-          OUT="$PWD/app" VERSION="$VERSION" installers/macos/make-app.sh --flash "$PWD/flash/anathema-flash"
-          ditto -c -k --keepParent app/Anathema.app "out/Anathema-macos-$VERSION.zip"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: installer-macos
           path: out/
           if-no-files-found: error
           retention-days: 1
@@ -277,7 +256,7 @@ jobs:
 
   draft:
     name: Draft release
-    needs: [plan, notices, flash-linux, flash-macos, flash-windows, macos, linux, windows]
+    needs: [plan, notices, flash-linux, flash-windows, macos, linux, windows]
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') }}
     runs-on: ubuntu-latest
     permissions:

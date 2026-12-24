@@ -22,6 +22,7 @@
 		859EE365353D2EBF13164869 /* AppUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F02787C6D1A72EC862FAAE5; };
 		87F82EE82BA552CB33E7D1E2 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6E973345C74FFA5E79A5CB; };
 		88BE27D4914EA8F961AF7531 /* UpdateServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739E335C6148CE70D9842110; };
+		8BFBF2ED38AC1D0A81F1ED94 /* Revocations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D77E56CD9DAB5066802A44F; };
 		9A845ED447B75CE8FF0B7666 /* Scrolling.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF68998F1E1B476CA46355BF; };
 		9DBBB5A09B9A07733B745119 /* Screens/Updates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0262554034FB20F14A05F22B; };
 		AC1EDBB6FEEAD76442D181A0 /* DriverUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7EC452DE4E355E7AC8738C; };
@@ -43,6 +44,7 @@
 		0262554034FB20F14A05F22B /* Screens/Updates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Updates.swift"; sourceTree = "<group>"; };
 		12F1C9823B7D241C34392D7F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		18A50E6E5F79E153DD191499 /* CompanionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompanionTests.swift"; path = "CompanionTests.swift"; sourceTree = "<group>"; };
+		1D77E56CD9DAB5066802A44F /* Revocations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Revocations.swift"; path = "Revocations.swift"; sourceTree = "<group>"; };
 		1FC6A56E4CC1FFE3ADC6F527 /* Screens/ThisMac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ThisMac.swift"; sourceTree = "<group>"; };
 		29DB5D884CA90D868E2F6EC7 /* DriversTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DriversTests.swift"; path = "DriversTests.swift"; sourceTree = "<group>"; };
 		2C6E973345C74FFA5E79A5CB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootView.swift"; path = "RootView.swift"; sourceTree = "<group>"; };
@@ -116,6 +118,7 @@
 				2F02787C6D1A72EC862FAAE5 /* AppUpdateTests.swift */,
 				18A50E6E5F79E153DD191499 /* CompanionTests.swift */,
 				29DB5D884CA90D868E2F6EC7 /* DriversTests.swift */,
+				1D77E56CD9DAB5066802A44F /* Revocations.swift */,
 				B998E050D2B13B06C8DFBE6B /* UpdateInstallTests.swift */,
 			); path = Tests/AnathemaCompanionTests; sourceTree = "<group>"; };
 /* End PBXGroup section */
@@ -168,6 +171,7 @@
 				859EE365353D2EBF13164869,
 				D3810077BA2212CF6F1EAADC,
 				6DB517C85D681F909D4DC003,
+				8BFBF2ED38AC1D0A81F1ED94,
 				C17F61E3F755DA77CE6DBBA9,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		E4513FA2498FA40BB7267151 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
@@ -202,13 +206,13 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 0.2.0;
 				DEBUG_INFORMATION_FORMAT = dwarf-with-dsym;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_TESTABILITY = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				ONLY_ACTIVE_ARCH = NO;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = "macosx";
@@ -232,13 +236,13 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 0.2.0;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				ONLY_ACTIVE_ARCH = NO;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = "macosx";
