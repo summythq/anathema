@@ -141,6 +141,7 @@ public:
     }
     virtual IOService *probe(IOService *, SInt32 *) { return this; }
     virtual void stop(IOService *) {}
+    virtual IOReturn setProperties(OSObject *) { return kIOReturnUnsupported; }
     virtual bool start(IOService *) { return true; }
     virtual bool attach(IOService *) { return true; }
     virtual void detach(IOService *) {}

@@ -280,7 +280,7 @@ void nvc_stack_report(const char *when);           /* stack use of the other thr
  * BAR1 physical, drawing released. */
 int nvc_display_start(nvc_display *out);
 void nvc_display_stop(void);
-uint64_t nvc_display_second(void);          /* kms.c, as the next two: a second surface to make pictures in (nvc_pipeflip) */
+uint64_t nvc_display_second(void);          /* kms.c, as the next two: a second surface to make pictures in (not with nvc_pipeflip=0) */
 int nvc_display_flip(int second);
 int nvc_display_flip_pending(void);
 /* The head's cursor plane (kms.c, driven by src/kext/cursor.cpp). plane: 1 if the card took a picture at the start: slot 0,

@@ -9,6 +9,8 @@
 #include <libkern/version.h>
 #include "kext.h"
 #include "../accel.h"
+#include <IOKit/IOUserClient.h>
+#include "scanpipe.h"
 
 OSDefineMetaClassAndStructors(NVCleanGPU, IOService)
 
@@ -358,6 +360,7 @@ void NVCleanGPU::thread(void *arg)
     g->up = ok;
     if (ok) {
         nvc_power_watch();
+        nvc_perf_boost((int)mk_boot_arg("nvc_boost", 0));
         g->setProperty("NVCleanGPUUp", true);
         // user space finds the GPU interface by this property (AnathemaGPU.h): only when RM can take its clients
         if (clients && (nvc_accel_ready() || nvc_accel_mock())) g->setProperty(AGPU_SERVICE_PROPERTY, (unsigned long long)AGPU_ABI_MAJOR, 32);
@@ -392,6 +395,33 @@ void NVCleanGPU::thread(void *arg)
     panic_watch_end();
     persist_close();
     g->release();
+}
+
+IOReturn NVCleanGPU::setProperties(OSObject *properties)
+{
+    OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+    OSBoolean *measure = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanMeasure")) : nullptr;
+    OSBoolean *hold = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanHold")) : nullptr;
+    OSNumber *boost = d ? OSDynamicCast(OSNumber, d->getObject("NVCleanBoost")) : nullptr;
+    if (!measure && !hold && !boost) return IOService::setProperties(properties);
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) return kIOReturnNotPrivileged;
+    if (hold) scan_hold(hold->isTrue());
+    if (boost) nvc_perf_boost((int)boost->unsigned32BitValue());
+    if (!measure) return kIOReturnSuccess;
+    scan_measure(measure->isTrue());
+    nvc_perf_measure(measure->isTrue());
+    if (measure->isTrue()) return kIOReturnSuccess;
+    char line[512];
+    if (OSArray *lines = OSArray::withCapacity(16)) {
+        nvc_perf_said(line, sizeof(line));
+        for (uint32_t i = 0;; i++) {
+            if (OSString *o = OSString::withCString(line)) { lines->setObject(o); o->release(); }
+            if (!scan_gap_line(i, line, sizeof(line))) break;
+        }
+        setProperty("NVCleanMeasured", lines);
+        lines->release();
+    }
+    return kIOReturnSuccess;
 }
 
 void NVCleanGPU::end()

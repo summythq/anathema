@@ -68,6 +68,10 @@ public:
     // The GPU user client (gpuclient.cpp, AnathemaGPU.h): type AGPU_CLIENT_TYPE once the GPU is up.
     IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties,
                            IOUserClient **handler) override;
+    // Switches for measuring while the desktop runs, for the administrator only (IORegistryEntrySetCFProperty):
+    // NVCleanMeasure true, then false: the property NVCleanMeasured says where the time went (scantimes.h) and at which performance levels.
+    // NVCleanHold, NVCleanBoost: nvc_pipehold and nvc_boost until the next start of macOS.
+    IOReturn setProperties(OSObject *properties) override;
 
 private:
     IOPCIDevice *pci;

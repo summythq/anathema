@@ -188,6 +188,7 @@ void IOMemoryMap::free() { md->release(); allocs--; OSObject::free(); }
 
 NVCleanGPU *NVCleanGPU::create(IOPCIDevice *, const nvc_gpu_desc *) { return nullptr; }
 void NVCleanGPU::free() {}
+IOReturn NVCleanGPU::setProperties(OSObject *p) { return IOService::setProperties(p); }
 static NVCleanGPU gpu;
 
 extern "C" {
@@ -1097,6 +1098,8 @@ extern "C" int nvc_display_flip(int second)
     nextFront = second; flipAt = flips == FlipLost && flipCount > 3 ? ~0ull : now() + 2000000;
     return 0;
 }
+static std::atomic<int> pictures{0};
+extern "C" void nvc_perf_frame(void) { pictures++; }
 extern "C" int nvc_display_flip_pending(void) { flipNow(); return flipAt != 0; }
 
 struct Pic {
@@ -1152,7 +1155,7 @@ static void pipePart(int mode)
     CHECK((lit = model_light(two ? 2 * ONE : ONE)));
     memset(lit, 0x55, two ? 2 * ONE : ONE);
     CHECK(sfr_init());
-    CHECK((thePipeHere = scan_create(&owner, lit, W, H, PITCH)));
+    CHECK((thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)));
     CHECK(!scan_events(thePipeHere, frameDone, nullptr));
     scan_server(program);
     {
@@ -1220,12 +1223,86 @@ static void pipePart(int mode)
     model_light(0);
     for (OSObject *o : owner.props) if (o) o->release();
 }
+// a frame handed over while the card still draws it (AGPU_TWIN_BUSY / IDLE)
+static uint32_t markIt(uint32_t op, uint32_t sid, uint64_t seq)
+{
+    uint64_t st = 9;
+    agpu_surface_twin t = { sid, op, seq, 0, 0, 0 };
+    return call(AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &st, 1);
+}
+static AnaScanoutFrame hand(Pic &p)
+{
+    AnaScanoutFrame f = {};
+    f.sid = p.sid; f.w = p.w; f.h = p.h; f.stride = p.stride; f.format = p.fmt; f.md = p.md; f.mdOffset = p.off; f.surface = p.surface;
+    CHECK(!scan_show(thePipeHere, &f));
+    return f;
+}
+static bool in(uint32_t ms, uint64_t seq) { for (uint32_t i = 0; i < ms && !scan_done(thePipeHere, seq); i++) usleep(1000); return scan_done(thePipeHere, seq); }
+static void marks(int byCard)
+{
+    IOService owner;
+    char line[512];
+    flips = byCard ? FlipsWork : -1; bootArgs[0] = { "nvc_pipecopy", (uint64_t)byCard };
+    C = openVm();
+    CHECK(markIt(AGPU_TWIN_BUSY, 1, 1) == (uint32_t)kIOReturnNotPrivileged);                    // not the display server
+    scan_server(program);
+    CHECK(markIt(AGPU_TWIN_BUSY, 1, 1) == (uint32_t)kIOReturnNoResources);                      // no pipe: the layer has to wait
+    CHECK((lit = model_light(2 * ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)) && !scan_events(thePipeHere, frameDone, nullptr));
+    {
+        Pic a(1, W, H), b(2, W, H);
+        CHECK(markIt(AGPU_TWIN_BUSY, 1, 0) == (uint32_t)kIOReturnBadArgument && markIt(5, 1, 1) == (uint32_t)kIOReturnBadArgument && markIt(AGPU_TWIN_BUSY, 0, 1) == (uint32_t)kIOReturnBadArgument);
+        scan_measure(true);
+        a.draw(1); AnaScanoutFrame f = hand(a); CHECK(in(200, f.seq) && within(landed) && isShown(a, 1));
+        // the frame waits for the drawing, and for nothing drawn into the surface later or into another one
+        uint64_t seq = 1;
+        for (uint32_t i = 2; i < 8; i++) {
+            Pic &p = i & 1 ? a : b;
+            CHECK(!markIt(AGPU_TWIN_BUSY, p.sid, ++seq));
+            f = hand(p); const uint64_t mine = seq;
+            CHECK(!markIt(AGPU_TWIN_BUSY, p.sid, ++seq) && !markIt(AGPU_TWIN_BUSY, 3 - p.sid, ++seq));
+            CHECK(!in(12, f.seq));
+            p.draw(i); CHECK(!markIt(AGPU_TWIN_IDLE, p.sid, mine));
+            CHECK(in(100, f.seq) && within(landed) && isShown(p, i));
+            CHECK(!markIt(AGPU_TWIN_IDLE, p.sid, mine + 1) && !markIt(AGPU_TWIN_IDLE, 3 - p.sid, mine + 2));
+        }
+        // a drawing that takes too long: the frame is let go, and shown again when the drawing is there
+        CHECK(!markIt(AGPU_TWIN_BUSY, 1, ++seq)); f = hand(a); uint64_t t0 = now();
+        CHECK(!in(60, f.seq) && in(400, f.seq) && now() - t0 > 95000000ull && now() - t0 < 300000000ull);
+        a.draw(50); CHECK(!markIt(AGPU_TWIN_IDLE, 1, seq)); usleep(20000); CHECK(within(landed) && isShown(a, 50));
+        // the same, but a newer picture came first: the old one is never shown over it
+        CHECK(!markIt(AGPU_TWIN_BUSY, 1, ++seq)); f = hand(a); CHECK(in(400, f.seq));
+        b.draw(51); AnaScanoutFrame g = hand(b); CHECK(in(100, g.seq));
+        a.draw(52); CHECK(!markIt(AGPU_TWIN_IDLE, 1, seq)); usleep(20000); CHECK(within(landed) && isShown(b, 51));
+        // an end that never comes: after a second the mark is gone. It is given back with the pipe, too
+        CHECK(!markIt(AGPU_TWIN_BUSY, 2, ++seq)); f = hand(b); CHECK(in(400, f.seq)); usleep(950000);
+        t0 = now(); f = hand(b); CHECK(in(100, f.seq) && now() - t0 < 80000000ull);
+        // 64 of them, then no more
+        for (int i = 0; i < 64; i++) CHECK(!markIt(AGPU_TWIN_BUSY, 9, ++seq));
+        CHECK(markIt(AGPU_TWIN_BUSY, 9, ++seq) == (uint32_t)kIOReturnNoResources);
+        scan_server(program);                                   // a new display server: none of them counts
+        CHECK(!markIt(AGPU_TWIN_BUSY, 9, ++seq) && !markIt(AGPU_TWIN_IDLE, 9, seq));
+        scan_hold(false); CHECK(markIt(AGPU_TWIN_BUSY, 1, ++seq) == (uint32_t)kIOReturnNoResources);
+        a.draw(60); f = hand(a); CHECK(in(100, f.seq) && within(landed) && isShown(a, 60));
+        scan_hold(true); CHECK(!markIt(AGPU_TWIN_BUSY, 1, ++seq) && !markIt(AGPU_TWIN_IDLE, 1, seq));
+        scan_measure(false);
+        CHECK(scan_gap_line(0, line, sizeof line)); if (verbose) puts(line);
+        CHECK(scan_gap_line(1, line, sizeof line) && strstr(line, "most of it waiting for the drawing")); if (verbose) puts(line);
+        CHECK(!scan_gap_line(13, line, sizeof line));
+        // the end of the pipe while a frame waits
+        CHECK(!markIt(AGPU_TWIN_BUSY, 1, ++seq)); hand(a); usleep(3000);
+        CHECK(pictures > 10);
+        t0 = now(); scan_destroy(thePipeHere); CHECK(now() - t0 < 80000000ull); thePipeHere = nullptr;
+    }
+    CHECK(!IOServiceClose(C)); C = 0;
+    model_light(0);
+    for (OSObject *o : owner.props) if (o) o->release();
+}
 // a twin whose copy fails: its pages are old, so the last picture stays until the program says they are new
 static void staleTwin(int)
 {
     IOService owner;
     flips = -1; bootArgs[0] = { "nvc_pipecopy", 1 }; bootArgs[1] = { "nvc_pipecopy_fail", 4 };
-    CHECK((lit = model_light(ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH)) && !scan_events(thePipeHere, frameDone, nullptr));
+    CHECK((lit = model_light(ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)) && !scan_events(thePipeHere, frameDone, nullptr));
     scan_server(program);
     {
         Pic a(1, W, H);
@@ -1253,7 +1330,7 @@ static void pipeRefused(int op)
 {
     IOService owner;
     flips = -1; bootArgs[0] = { "nvc_pipecopy", 1 };
-    CHECK((lit = model_light(ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH)) && !scan_events(thePipeHere, frameDone, nullptr));
+    CHECK((lit = model_light(ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)) && !scan_events(thePipeHere, frameDone, nullptr));
     model_ops = 0; model_fail_op = op;
     { Pic a(1, W, H), b(2, W, H); for (uint32_t i = 0; i < 4; i++) { Pic &p = i & 1 ? b : a; p.draw(i); CHECK(show(p) && isShown(p, i)); } }
     model_fail_op = 0;
@@ -1312,6 +1389,8 @@ int main(int argc, char **argv)
         for (int m = 0; m < NPIPE; m++) if (way[m] && result(way[m])) { printf("clientcheck: failed: %s\n", pipeNames[m]); bad++; }
         if (*only) return bad != 0;
         if (result(inChild(staleTwin, 0))) { printf("clientcheck: failed: a twin older than its picture\n"); bad++; }
+        int m0 = inChild(marks, 0), m1 = inChild(marks, 1), r0 = result(m0), r1 = result(m1);
+        if (r0 || r1) { printf("clientcheck: failed: frames held for the card's drawing\n"); bad++; }
         int calls = inChild([](int) { pipeRefused(0); sh[4] = model_ops; }, 0);
         if (result(calls)) { printf("clientcheck: failed: the short pipe\n"); bad++; }
         for (int op = 1, seen = 0; op <= shared[4] && k < 96; op++) {
@@ -1320,7 +1399,7 @@ int main(int argc, char **argv)
             for (; seen < k; seen++) pid[seen] = result(pid[seen]);
         }
         for (int i = 0; i < k; i++) if (pid[i]) { printf("clientcheck: failed: the pipe with RM call %d refused\n", i + 1); bad++; }
-        if (!bad) printf("clientcheck: display pipe ok (%s, %d ways, %d refused RM calls)\n", model_turing ? "Turing" : "GB20x", NPIPE + 1, k);
+        if (!bad) printf("clientcheck: display pipe ok (%s, %d ways, held frames, %d refused RM calls)\n", model_turing ? "Turing" : "GB20x", NPIPE + 1, k);
         return bad != 0;
     }
     if (const char *only = getenv("PART")) {        // one of them alone

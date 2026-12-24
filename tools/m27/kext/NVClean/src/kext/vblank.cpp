@@ -11,6 +11,7 @@
 #include "vblpace.h"
 
 enum { LISTENERS = 8 };
+extern volatile uint64_t nvc_blank_given;   // scanpipe.cpp: to say how long after a blank WindowServer begins a frame
 static const uint64_t SECOND = 1000000000ull;
 
 struct Listener { void (*proc)(void *, void *); void *target, *ref; bool used, on; };
@@ -86,6 +87,7 @@ static void run(void *arg)
                 if (gap > v->longest) v->longest = gap;
             }
             v->lastAt = v->pace.last;
+            nvc_blank_given = v->pace.last;
             if (v->pace.card) v->toCard++; else v->toTimer++;
             v->onBlanks++;
             for (int k = 0; k < LISTENERS; k++) {

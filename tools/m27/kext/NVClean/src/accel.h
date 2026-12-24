@@ -43,6 +43,11 @@ int nvc_accel_mock(void);
 uint64_t nvc_accel_features(void);
 void nvc_power_watch(void);                    /* tells RM when a laptop goes on or off mains power (perf.c) */
 void nvc_perf_log(void);                       /* nvc_perflog=S: performance level and temperature to the log (perf.c) */
+/* perf.c: higher clocks while the desktop moves, and the levels seen meanwhile */
+void nvc_perf_boost(int level);                /* 0: the card decides alone, 1: one level up, 2: the highest */
+void nvc_perf_frame(void);                     /* the display pipe showed a picture */
+void nvc_perf_measure(int on);                 /* counts the levels from now on, or stops */
+void nvc_perf_said(char *text, uint32_t size); /* what was counted */
 uint64_t nvc_accel_vram(void);                 /* the card's video memory in bytes; 0: RM did not say */
 int nvc_accel_device_info(nvc_accel_conn *c, struct agpu_device_info *out);
 int nvc_accel_getparam(nvc_accel_conn *c, uint64_t param, uint64_t *value);

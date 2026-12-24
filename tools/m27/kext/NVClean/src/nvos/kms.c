@@ -251,7 +251,7 @@ static struct NvKmsKapiFunctionsTable kapi = { .versionString = NV_VERSION_STRIN
 static struct NvKmsKapiDevice *kdev;
 static struct NvKmsKapiMemory *kmem;
 static struct NvKmsKapiSurface *ksurf;
-static struct NvKmsKapiSurface *ksurf2;             /* nvc_pipeflip: in the same memory, surf2_off further */
+static struct NvKmsKapiSurface *ksurf2;             /* in the same memory, surf2_off further (surfaces_wanted) */
 static NvU64 surf2_off;
 static struct NvKmsKapiRequestedModeSetConfig *flip_req;
 static NvU32 flip_head;
@@ -265,6 +265,11 @@ static void gpu_cb(const struct NvKmsKapiGpuInfo *info) { if (!kgpus++) kgpu = *
 /* flips asked for and flips that have happened; NVKMS reports each at the blank (kapi.getFlipPendingStatus is declared, but
  * this release never fills it in) */
 static volatile NvU32 flips_asked, flips_done;
+/* two when the display pipe shows frames that the card copies (scanpipe.cpp), unless nvc_pipeflip=0 */
+static int surfaces_wanted(void)
+{
+    return mk_boot_arg("nvc_pipe", 0) && mk_boot_arg("anametal", 0) && mk_boot_arg("nvc_pipecopy", 1) && mk_boot_arg("nvc_pipeflip", 1) ? 2 : 1;
+}
 static void event_cb(const struct NvKmsKapiEvent *e)
 {
     if (e->type != NVKMS_EVENT_TYPE_FLIP_OCCURRED) mk_log("nvkms event %d", (int)e->type);
@@ -541,8 +546,8 @@ int nvc_display_start(nvc_display *out)
     align = res->caps.pitchAlignment ? res->caps.pitchAlignment : 256;
     pitch = (best.timings.hVisible * 4 + align - 1) / align * align;
     size = ((NvU64)pitch * best.timings.vVisible + 0xffff) & ~0xffffULL;
-    /* nvc_pipeflip: a second surface behind the first, for pictures made while the other is shown */
-    total = mk_boot_arg("nvc_pipeflip", 0) == 1 ? 2 * size : size;
+    /* a second surface behind the first, for pictures made while the other is shown */
+    total = surfaces_wanted() * size;
     mk_memset(&mp, 0, sizeof(mp));
     mp.layout = NvKmsSurfaceMemoryLayoutPitch;
     mp.type = NVKMS_KAPI_ALLOCATION_TYPE_SCANOUT;
@@ -551,6 +556,11 @@ int nvc_display_start(nvc_display *out)
     mp.noDisplayCaching = NV_TRUE;          /* the CPU draws into it while it is shown */
     mp.compressible = &compressible;        /* written without a check (nvKmsKapiAllocateVideoMemory) */
     kmem = kapi.allocateMemory(kdev, &mp);
+    if (!kmem && total > size) {
+        DLOG("display: no memory for two surfaces: one, and pictures go into the one that is shown");
+        total = mp.size = size;
+        kmem = kapi.allocateMemory(kdev, &mp);
+    }
     if (!kmem) { DFAIL("display: allocateMemory (%llu bytes) failed", (unsigned long long)total); goto done; }
     DLOG("display: surface memory allocated: %llu bytes, pitch %u, compressible %u", (unsigned long long)total, pitch,
          compressible);

@@ -866,8 +866,9 @@ IOReturn NVCleanGPUClient::getSyncs(uint64_t ptr, uint32_t n, SyncRefs *out)
 IOReturn NVCleanGPUClient::surfaceTwin(const agpu_surface_twin *t, uint64_t *state)
 {
     *state = 0;
-    if (!t->surface_id || t->op > AGPU_TWIN_CLEAR || t->pad) return kIOReturnBadArgument;
-    if (t->op != AGPU_TWIN_SET) return scan_twin(task, t->surface_id, t->op, nullptr, 0, 0, 0, state);
+    if (!t->surface_id || t->op > AGPU_TWIN_IDLE || t->pad) return kIOReturnBadArgument;
+    if (t->op >= AGPU_TWIN_BUSY && (!t->va || t->size || t->pitch)) return kIOReturnBadArgument;
+    if (t->op != AGPU_TWIN_SET) return scan_twin(task, t->surface_id, t->op, nullptr, t->va, 0, 0, state);
     IOReturn rc = kIOReturnNotFound;
     IOLockLock(clientsLock);
     for (NVCleanGPUClient *c = openClients; c && rc == kIOReturnNotFound; c = c->nextClient) {

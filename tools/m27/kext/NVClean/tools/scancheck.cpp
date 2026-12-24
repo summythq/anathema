@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <initializer_list>
 #include "../src/kext/scanq.h"
+#include "../src/kext/scantimes.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "scancheck: FAILED %s (line %d)\n", #c, __LINE__); fails++; } } while (0)
@@ -54,6 +55,28 @@ int main()
             }
             CHECK(y == rows);
         }
+
+    // where the time went: the stages add up to the gap, what overlaps counts once, and the longest gaps are kept in order
+    {
+        ScanGaps g;
+        g.begin(7000000, 0);
+        ScanTimes t = { 90, 100, 200, 300, 400, 500, 600 };
+        g.add(t); CHECK(!g.n && g.last == 600);                                     // the first has none before it
+        t = { 500, 550, 900, 1000, 1200, 1250, 1600 }; g.add(t);                    // begun while the one before was copied
+        CHECK(g.n == 1 && g.total == 1000 && !g.sum[SCAN_BEFORE] && g.sum[SCAN_DRAWING] == 400 && g.sum[SCAN_HELD] == 200 && g.sum[SCAN_FLIP] == 50 && g.sum[SCAN_COPY] == 350);
+        CHECK(g.worst[0].card == 350 && g.worst[0].blank == 50 && g.bin[0] == 1);
+        t = { 0, 0, 0, 1700, 1700, 1700, 1800 }; g.add(t);                          // nothing known of the drawing
+        CHECK(g.sum[SCAN_BEFORE] == 100 && g.cards == 1 && g.worst[1].gap == 200);
+        t = { 0, 0, 0, 0, 0, 0, 1800 + kScanPauseNs + 1 }; g.add(t); CHECK(g.n == 2 && g.pauses == 1 && g.pauseMax == kScanPauseNs + 1);
+        uint64_t at = t.done, r = 1;
+        for (int i = 0; i < 500; i++) { r = r * 6364136223846793005ull + 1442695040888963407ull; at += 1000000 + (r >> 33) % 60000000; t = { at - 9, at - 8, at - 7, at - 6, at - 5, at - 4, at }; g.add(t); }
+        uint64_t s = 0, bins = 0;
+        for (uint64_t x : g.sum) s += x;
+        for (uint64_t x : g.bin) bins += x;
+        CHECK(s == g.total && bins == g.n && g.n == 502 && g.kept == ScanGaps::WORST);
+        for (uint32_t i = 1; i < g.kept; i++) CHECK(g.worst[i - 1].gap >= g.worst[i].gap);
+        CHECK(g.worst[0].gap > 58000000 && g.bin[7] > 50);
+    }
 
     uint32_t in[2] = { 0x3ff00000u, 0x000ffc00u | 0x3ffu }, out[3] = { 0, 0, 7 };
     scan_line(out, in, 2, true);

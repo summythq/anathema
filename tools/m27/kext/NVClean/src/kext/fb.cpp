@@ -383,7 +383,7 @@ void NVCleanFB::offerCard(const char *when)
 void NVCleanFB::offerDisplay(const nvc_display &d)
 {
     if (!s->offerPipe) return;
-    s->pipe = scan_create(this, d.va, d.mode.width, d.mode.height, d.pitch);
+    s->pipe = scan_create(this, d.va, d.mode.width, d.mode.height, d.pitch, d.mode.refresh_mhz);
     if (!s->pipe) { mk_log("display pipe: no memory or thread: the display is not offered to the accelerator"); return; }
     nvc_accel_conn *c = nullptr;
     agpu_device_info *info = (agpu_device_info *)IOMallocZero(sizeof(agpu_device_info));
