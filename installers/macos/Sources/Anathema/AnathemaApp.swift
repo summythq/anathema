@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The write cannot be cancelled. Anything else is only a download, which resumes next time.
         if controller.writing { controller.dialog = .keepWriting; return .terminateCancel }
         controller.cancelFetch()
+        controller.cancelCopy()
         return .terminateNow
     }
 }

@@ -1,0 +1,9 @@
+[package]
+name = "anathema-mediapack"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "The optional copy of macOS on the installer's USB drive: what is in it, where it lies, and how it is checked"
+
+[dependencies]
+sha2 = "0.10"

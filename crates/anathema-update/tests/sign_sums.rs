@@ -144,7 +144,12 @@ fn add_image_lists_every_file_of_the_release() {
     let zst = [0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00, 0x01, 0x00, 0x00];
     std::fs::write(files.join(&text), zst).unwrap();
     std::fs::write(files.join(&gui), zst).unwrap();
-    std::fs::write(files.join(&pack), [0u8; 1024]).unwrap();
+    // a licence archive with the list of the crates' licences in it, and one without
+    let mut tar = tar::Builder::new(std::fs::File::create(files.join(&pack)).unwrap());
+    tar.append_path_with_name(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY_CRATES.txt"), "rust/THIRD_PARTY_CRATES.txt").unwrap();
+    tar.finish().unwrap();
+    let bare_pack = format!("{stem}-text-licenses.tar");
+    std::fs::write(files.join(&bare_pack), [0u8; 1024]).unwrap();
     let mut empty_zip = b"PK\x05\x06".to_vec();
     empty_zip.resize(22, 0);
     std::fs::write(files.join(&zip), empty_zip).unwrap();
@@ -177,6 +182,8 @@ fn add_image_lists_every_file_of_the_release() {
     let text_zip = format!("{stem}-text-x86_64.img.zip");
     std::fs::write(files.join(&text_zip), b"not a zip").unwrap();
     assert!(!run("installer-v1.0.0", &[&gui, &text_zip]).status.success());
+    let bare = run("installer-v1.0.0", &[&gui, &bare_pack]);
+    assert!(!bare.status.success() && String::from_utf8_lossy(&bare.stderr).contains("THIRD_PARTY_CRATES.txt"));
     assert_eq!(std::fs::read_to_string(release.join("SHA256SUMS")).unwrap(), before);
     assert!(release.join("SHA256SUMS.sig").exists() && !release.join(&gui).exists());
 

@@ -31,6 +31,8 @@ pub enum SimNet {
 pub struct Scenario {
     /// what the firmware takes at the end: "" (an entry at the end of the boot order), "once" or "none"
     pub boot_entry: String,
+    /// another system is in the PC: the loader goes to its own path
+    pub other: bool,
     pub net: SimNet,
     pub no_disks: bool,
     /// how many times faster than real the fake core runs
@@ -66,11 +68,13 @@ pub struct Scenario {
     pub no_stick: bool,
     /// joining a Wi-Fi network takes several seconds, as a real one does with a wrong password
     pub slow_join: bool,
+    /// the USB drive holds a copy of macOS
+    pub media: bool,
 }
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false }
     }
 }
 
@@ -106,6 +110,7 @@ impl Scenario {
                 "newcpu" => sc.new_cpu = true,
                 "leak" => sc.leak = true,
                 "bootentry" => sc.boot_entry = v.to_string(),
+                "other" => sc.other = true,
                 "sidebyside" => sc.side_by_side = true,
                 "hot" => sc.hot = true,
                 "nopack" => sc.no_pack = true,
@@ -115,6 +120,7 @@ impl Scenario {
                 "unrecognised" => sc.unrecognised = true,
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
+                "media" => sc.media = true,
                 _ => return Err(format!("unknown scenario key {k}")),
             }
         }
@@ -124,6 +130,15 @@ impl Scenario {
 
 pub struct Sim {
     pub sc: Scenario,
+    /// tests: the cable or the access point is gone, and the router does not hand out addresses (yet)
+    pub no_link: AtomicBool,
+    pub no_answer: AtomicBool,
+    /// tests: a laptop without its power adapter
+    pub unplugged: AtomicBool,
+    /// tests: nothing beyond the router answers, so the core's downloads fail
+    no_internet: PathBuf,
+    /// the interfaces that are asked for an address and have none
+    asking: Mutex<std::collections::HashSet<String>>,
     wifi_joined: AtomicBool,
     b43_fetched: AtomicBool,
     static_ok: AtomicBool,
@@ -136,18 +151,28 @@ pub struct Sim {
     /// "saved to the stick" as (reason, text)
     pub beside: std::sync::atomic::AtomicUsize,
     pub unfinished_erased: std::sync::atomic::AtomicUsize,
+    pub chosen: Mutex<crate::model::Start>,
     pub saved_logs: Mutex<Vec<(String, String)>>,
     /// the share of its speed the processor was last allowed (percent)
     pub speed: std::sync::atomic::AtomicUsize,
 }
 
 impl Sim {
+    /// Tests: whether anything beyond the router answers.
+    pub fn set_internet(&self, there: bool) {
+        if there {
+            let _ = std::fs::remove_file(&self.no_internet);
+        } else {
+            std::fs::write(&self.no_internet, b"").expect("the simulated PC's folder");
+        }
+    }
+
     pub fn new(sc: Scenario) -> Sim {
         // one folder for each simulated PC: tests run many of them in one process, at the same time
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { sc, wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -194,6 +219,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "11".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sda".into(),
@@ -209,6 +235,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "12".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdb".into(),
@@ -224,6 +251,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "13".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdc".into(),
@@ -239,6 +267,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "14".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
         Disk {
             id: "sdd".into(),
@@ -254,6 +283,7 @@ pub fn demo_disks() -> Vec<Disk> {
             generation: "15".into(),
             loader: false,
             unrecognised: false,
+            guid: String::new(),
         },
     ]
 }
@@ -280,8 +310,8 @@ impl Platform for Sim {
     }
 
     fn ifaces(&self) -> Vec<Iface> {
-        let wired = |carrier| Iface { name: "enp3s0".into(), kind: IfKind::Wired, carrier, driver: "r8169".into() };
-        let wifi = || Iface { name: "wlan0".into(), kind: IfKind::Wifi, carrier: self.wifi_joined.load(Ordering::SeqCst), driver: "iwlwifi".into() };
+        let wired = |carrier| Iface { name: "enp3s0".into(), kind: IfKind::Wired, carrier: carrier && !self.no_link.load(Ordering::SeqCst), driver: "r8169".into() };
+        let wifi = || Iface { name: "wlan0".into(), kind: IfKind::Wifi, carrier: self.wifi_joined.load(Ordering::SeqCst) && !self.no_link.load(Ordering::SeqCst), driver: "iwlwifi".into() };
         match self.sc.net {
             SimNet::Wired | SimNet::NoDhcp | SimNet::Blocked | SimNet::NoDns => vec![wired(true), wifi()],
             SimNet::Wifi => vec![wired(false), wifi()],
@@ -294,23 +324,33 @@ impl Platform for Sim {
     fn link_up(&self, _iface: &str) {}
     fn dhcp(&self, iface: &str, _wait: Duration) -> Result<Ipv4, String> {
         self.pause(1.5);
+        self.asking.lock().unwrap().insert(iface.to_string());
+        self.lease(iface).ok_or_else(|| "no answer from a DHCP server yet".to_string())
+    }
+    fn lease(&self, iface: &str) -> Option<Ipv4> {
+        if self.no_link.load(Ordering::SeqCst) || self.no_answer.load(Ordering::SeqCst) || !self.asking.lock().unwrap().contains(iface) {
+            return None;
+        }
         let lease = Ipv4 { address: "192.168.1.57".into(), mask: "255.255.255.0".into(), gateway: "192.168.1.1".into(), dns: "192.168.1.1".into() };
         match (self.sc.net, iface) {
-            (SimNet::NoDhcp, _) => Err("no answer from a DHCP server".into()),
-            (_, "wlan0") if self.wifi_joined.load(Ordering::SeqCst) => Ok(Ipv4 { address: "192.168.178.23".into(), gateway: "192.168.178.1".into(), dns: "192.168.178.1".into(), ..lease }),
-            (SimNet::Wired | SimNet::Blocked | SimNet::NoDns, "enp3s0") => Ok(lease),
-            _ => Err("no link".into()),
+            (SimNet::NoDhcp, _) => None,
+            (_, "wlan0") if self.wifi_joined.load(Ordering::SeqCst) => Some(Ipv4 { address: "192.168.178.23".into(), gateway: "192.168.178.1".into(), dns: "192.168.178.1".into(), ..lease }),
+            (SimNet::Wired | SimNet::Blocked | SimNet::NoDns, "enp3s0") => Some(lease),
+            _ => None,
         }
     }
-    fn apply_static(&self, _iface: &str, ip: &Ipv4) -> Result<(), String> {
+    fn apply_static(&self, iface: &str, ip: &Ipv4) -> Result<(), String> {
         self.pause(0.5);
+        self.release(iface);
         if ip.address.parse::<std::net::Ipv4Addr>().is_err() {
             return Err(format!("{} is not an IPv4 address", ip.address));
         }
         self.static_ok.store(true, Ordering::SeqCst);
         Ok(())
     }
-    fn release(&self, _iface: &str) {}
+    fn release(&self, iface: &str) {
+        self.asking.lock().unwrap().remove(iface);
+    }
     fn wifi_gaps(&self) -> Vec<WifiGap> {
         match self.sc.net {
             SimNet::B43 if !self.b43_fetched.load(Ordering::SeqCst) => vec![WifiGap::NeedsB43Firmware { chip: "Broadcom BCM4322".into(), legacy: false }],
@@ -381,7 +421,7 @@ impl Platform for Sim {
         }
         d[2].unrecognised = self.sc.unrecognised;
         if self.sc.blank_usb {
-            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false });
+            d.push(Disk { id: "sde".into(), model: "Kingston DataTraveler".into(), serial: "0019E06B4A2C".into(), size: 128_043_712_512, bus: Bus::Usb, rotational: false, table: String::new(), parts: vec![], systems: vec![], refusal: None, generation: "16".into(), loader: false, unrecognised: false, guid: String::new() });
         }
         if self.sc.no_disks {
             d.retain(|d| d.refusal.is_some());
@@ -390,9 +430,9 @@ impl Platform for Sim {
     }
     fn machine(&self) -> (u64, usize, Option<bool>) {
         if self.sc.weak_pc {
-            (3_900, 2, self.sc.battery.then_some(true))
+            (3_900, 2, self.unplugged.load(Ordering::SeqCst).then_some(true))
         } else {
-            (16_000, 8, self.sc.battery.then_some(true))
+            (16_000, 8, self.unplugged.load(Ordering::SeqCst).then_some(true))
         }
     }
     fn cpu_id(&self) -> Option<(u32, u32)> {
@@ -405,6 +445,7 @@ impl Platform for Sim {
     fn core(&self) -> CoreCmd {
         let me = std::env::current_exe().unwrap_or_default();
         let mut env = vec![("FAKE_CORE_SPEED".to_string(), self.sc.speed.to_string())];
+        env.push(("FAKE_CORE_NO_INTERNET".into(), self.no_internet.display().to_string()));
         if let Some(f) = &self.sc.fail {
             env.push(("FAKE_CORE_FAIL".into(), f.clone()));
         }
@@ -419,6 +460,10 @@ impl Platform for Sim {
         }
         if self.sc.leak {
             env.push(("FAKE_CORE_LEAK".into(), "1".into()));
+        }
+        // with no network at all, a download without the drive's copy fails as the real one does
+        if self.sc.net == SimNet::Nothing {
+            env.push(("FAKE_CORE_OFFLINE".into(), "1".into()));
         }
         // beside this program; under `cargo test` the test binary sits one folder below the fake core
         let program = std::env::var_os("ANATHEMA_FAKE_CORE").map(PathBuf::from).unwrap_or_else(|| {
@@ -466,6 +511,9 @@ impl Platform for Sim {
     fn temp_dir(&self) -> PathBuf {
         self.dir.clone()
     }
+    fn media(&self) -> Option<PathBuf> {
+        self.sc.media.then(|| "/dev/sim-usb".into())
+    }
 
     fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError> {
         let now = self.disks();
@@ -510,6 +558,36 @@ impl Platform for Sim {
         }
         progress(used, used);
         Ok(())
+    }
+    fn other_system(&self, _disk: &Disk, _place: &Place) -> crate::model::OtherSystem {
+        if self.sc.other {
+            crate::model::OtherSystem::Named { name: "Windows on Samsung SSD 870".into(), on: "Samsung SSD 870".into() }
+        } else {
+            crate::model::OtherSystem::None
+        }
+    }
+    fn vendor(&self) -> String {
+        "HP".into()
+    }
+    fn choose_start(&self, start: crate::model::Start) {
+        *self.chosen.lock().unwrap() = start;
+    }
+    fn outcome(&self) -> Option<crate::model::Outcome> {
+        self.sc.other.then(|| crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked: *self.chosen.lock().unwrap(), kept: self.sc.boot_entry != "none", unread: false, old: false })
+    }
+    fn start_macos_once(&self, _disk: &Disk, note: Note) -> Result<(), String> {
+        note("macOS starts once");
+        Ok(())
+    }
+    fn boot_move_plan(&self, disk: &Disk) -> Result<crate::model::BootMovePlan, String> {
+        Ok(crate::model::BootMovePlan { list: vec!["1. UEFI OS (added by your PC)".into(), "2. Windows Boot Manager".into()], can_go_back: false, other: Some("Windows on Samsung SSD 870".into()), unclear: None, found: vec![format!("Anathema on {}.", disk.friendly()), "Also found: Windows on Samsung SSD 870.".into()] })
+    }
+    fn boot_move(&self, _disk: &Disk, start: Option<crate::model::Start>, note: Note) -> Result<String, String> {
+        note("the boot order was changed");
+        Ok(match start {
+            Some(asked) => crate::model::start_text(&crate::model::Outcome { other: "Windows on Samsung SSD 870".into(), asked, kept: true, unread: false, old: false }, "HP"),
+            None => "Done.".into(),
+        })
     }
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError> {
         let now = self.disks();

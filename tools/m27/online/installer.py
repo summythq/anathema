@@ -185,7 +185,7 @@ def live_disk():
     return parent
 
 
-def eligible(d, usb=False, live=None):
+def usable(d, usb=False, live=None):
     # Menu 4 takes only fixed SATA/NVMe drives, so a stick or an existing OS/data disk is never
     # a candidate there. Menu 6 takes only USB drives (which usually report removable or
     # hotplug), and never the one the installer booted from.
@@ -195,10 +195,13 @@ def eligible(d, usb=False, live=None):
         medium = d["tran"] in ("nvme", "sata", "ata") and not d["rm"] and not d["hotplug"]
     return (d["type"] == "disk" and medium
             and not d["ro"] and d["log-sec"] == 512
-            and d["size"] >= MIN_DISK and not d.get("children")
-            and not any(d["mountpoints"]) and not d["fstype"] and not d["pttype"]
+            and d["size"] >= MIN_DISK and not any(d["mountpoints"]) and not d["fstype"]
             and bool((d["serial"] or "").strip())
             and re.fullmatch(r"(sd[a-z]+|nvme\d+n\d+)", d["name"]) is not None)
+
+
+def eligible(d, usb=False, live=None):
+    return usable(d, usb, live) and not d.get("children") and not d["pttype"]
 
 
 def disks():
@@ -230,7 +233,8 @@ def select_disk(usb=False):
         print(f"  {d['name']}   {d['model']}   {d['size'] // GIB} GiB   serial ending {d['serial'][-6:]}")
     need = f"of at least {MIN_DISK // GIB + 1} GiB with 512-byte sectors"
     require(candidates, f"No empty USB drive {need}, other than the installer." if usb
-            else f"No empty, non-removable SATA/NVMe drive {need}.")
+            else f"No empty, non-removable SATA/NVMe drive {need}. "
+                 "If an installation stopped halfway on it, clear it with option 9 first.")
     choice = input("Destination name (Enter cancels) > ").strip()
     matches = [d for d in candidates if d["name"] == choice]
     require(len(matches) == 1, "No destination selected")
@@ -241,13 +245,23 @@ def select_disk(usb=False):
 def boot_entry(device, part=1):
     """Add a UEFI boot entry for the new boot partition and make it the next boot only (BootNext). BootOrder and other
     systems' entries are left alone; the removable path on the ESP is the fallback. Best effort."""
+    def entries(text):
+        return set(re.findall(r"^Boot([0-9A-Fa-f]{4})\*? Anathema", text, re.M))
     try:
-        made = sp.run(["efibootmgr", "--create-only", "--disk", device, "--part", str(part), "--label", "Anathema",
+        # an entry of an earlier installation has the same name: the new one is the one that wasn't there
+        old = sp.run(["efibootmgr"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+        # efibootmgr takes the lowest number without an entry, but the order (or a next start) can still list one that
+        # was deleted, and ours would get its place there, perhaps the first
+        taken = set(re.findall(r"^Boot([0-9A-Fa-f]{4})\b", old.stdout, re.M))
+        for line in re.findall(r"^Boot(?:Order|Next): *([0-9A-Fa-f, ]+)$", old.stdout, re.M):
+            taken.update(re.findall(r"[0-9A-Fa-f]{4}", line))
+        number = next(n for n in range(0x10000) if n not in {int(t, 16) for t in taken})
+        made = sp.run(["efibootmgr", "--create-only", "--bootnum", f"{number:04X}", "--disk", device, "--part", str(part), "--label", "Anathema",
                        "--loader", "\\EFI\\BOOT\\BOOTX64.EFI"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
-        entry = re.search(r"^Boot([0-9A-Fa-f]{4})\*? Anathema", made.stdout, re.M)
-        if made.returncode or not entry:
+        new = entries(made.stdout) - entries(old.stdout)
+        if old.returncode or made.returncode or len(new) != 1:
             raise OSError("no entry")
-        if sp.run(["efibootmgr", "--bootnext", entry.group(1)], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
+        if sp.run(["efibootmgr", "--bootnext", new.pop()], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
             raise OSError("no bootnext")
     except OSError:
         print("No UEFI boot entry was added. Pick the new disk in the boot menu.")
@@ -285,6 +299,51 @@ def choose_root(d):
     return root_size(d, choice)
 
 
+OUR_NAMES = ("Anathema EFI", "Anathema macOS", "Anathema build")
+LINUX, LUKS = "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "CA7D7CCB-63ED-4C53-861C-1742536059CC"
+
+
+def unfinished(d, usb=False, live=None):
+    """A drive that holds exactly our three partitions as `prepare` makes them and nothing else. A finished
+    installation has no build partition and other types, so it is never one."""
+    kids = d.get("children") or []
+    if not (usable(d, usb, live) and d["pttype"] == "gpt" and len(kids) == 3):
+        return False
+    if any(any(c["mountpoints"]) or c.get("children") for c in kids):
+        return False
+    path = "/dev/" + d["name"]
+    fs = {"/dev/" + c["name"]: c["fstype"] for c in kids}
+    parts = gpt(path)["parts"]
+    return ([(p["num"], p["name"], p["type"]) for p in parts] == [(n + 1, name, kind) for n, (name, kind) in
+                                                                  enumerate(zip(OUR_NAMES, (LINUX, LINUX, LUKS)))]
+            and fs.get(partition(path, 1), "?") in (None, "vfat") and fs.get(partition(path, 2), "?") in (None, "apfs")
+            and fs.get(partition(path, 3), "?") is None)
+
+
+def start_over():
+    """Empties a drive that holds only an unfinished installation of ours, so that it can be installed on again."""
+    live = live_disk()
+    found = [d for d in disks() if d["name"] != live and (unfinished(d) or unfinished(d, True, live))]
+    require(found, "No drive holds only an unfinished Anathema installation. The graphical installer can also erase a drive.")
+    for d in found:
+        print(f"  {d['name']}   {d['model']}   {d['size'] // GIB} GiB   serial ending {d['serial'][-6:]}")
+    choice = input("Drive to clear (Enter cancels) > ").strip()
+    d = next((d for d in found if d["name"] == choice), None)
+    require(d is not None, "No drive selected")
+    seq = generation(d)
+    phrase = f"START OVER {d['name']} {d['serial'][-6:]}"
+    print(f"The unfinished installation on {d['model']} is removed. After that the drive is empty.")
+    require(input(f"Type {phrase} to begin > ") == phrase, "Cancelled")
+    require(d in disks() and (unfinished(d) or unfinished(d, True, live)), "Drive changed, cancelled")
+    require(not any(holders(c["name"]) for c in d["children"]), "Drive busy")
+    confirm_drive(d, seq)
+    path = "/dev/" + d["name"]
+    run("wipefs", "--all", *(partition(path, n) for n in (1, 2, 3)))
+    run("sgdisk", "--zap-all", path)
+    run("udevadm", "settle")
+    print(f"{d['name']} is empty now. Choose option {'6' if d['tran'] == 'usb' else '4'} to install on it.")
+
+
 def prepare(d, seq, root, usb=False):
     live = live_disk() if usb else None
     require(d in disks() and eligible(d, usb, live), "Drive changed, cancelled")
@@ -292,8 +351,11 @@ def prepare(d, seq, root, usb=False):
     path = blank(d)
     confirm_drive(d, seq)
     # Reserve the final partitions before building. Keep them unbootable until verification.
-    run("sgdisk", "-o", "-n", "1:2048:+200M", "-t", "1:8300",
-        "-n", f"2:0:+{root // GIB}G", "-t", "2:8300", "-n", "3:0:0", "-t", "3:8309", path)
+    # Their names are how "Start over" (here and in the graphical installer) knows an unfinished installation again.
+    esp, mac, build = OUR_NAMES
+    run("sgdisk", "-o", "-n", "1:2048:+200M", "-t", "1:8300", "-c", "1:" + esp,
+        "-n", f"2:0:+{root // GIB}G", "-t", "2:8300", "-c", "2:" + mac,
+        "-n", "3:0:0", "-t", "3:8309", "-c", "3:" + build, path)
     run("udevadm", "settle")
     parts = [partition(path, i) for i in (1, 2, 3)]
     for dev, expected in zip(parts, (ESP, root, None)):
@@ -473,7 +535,7 @@ def prepare_beside(d, seq, region, root):
     esp, mac, scratch = plan_layout(region, root)
     nums = new_numbers(before, region["partition"])
     cmd = ["sgdisk"] + (["-d", str(region["partition"])] if region["partition"] else [])
-    for n, (a, b), name in zip(nums, (esp, mac, scratch), ("Anathema EFI", "Anathema macOS", "Anathema build")):
+    for n, (a, b), name in zip(nums, (esp, mac, scratch), OUR_NAMES):
         cmd += ["-n", f"{n}:{a}:{b}", "-t", f"{n}:8300", "-c", f"{n}:{name}"]
     run(*cmd, path)
     run("udevadm", "settle")
@@ -675,7 +737,8 @@ def main():
             print("\n1  Hardware check     2  Configure network     3  Test HTTPS")
             print("4  Install on blank SSD    5  Check Apple package    6  Install on blank USB")
             print("7  Install on this USB's last partition (experimental)")
-            print("8  Install beside other systems, in free space (keeps everything else)    0  Power off")
+            print("8  Install beside other systems, in free space (keeps everything else)")
+            print("9  Start over on a drive with an unfinished installation    0  Power off")
             choice = input("Choose > ").strip()
             if choice == "1":
                 engine("check")
@@ -695,6 +758,8 @@ def main():
                 install(tail=True)
             elif choice == "8":
                 install(beside=True)
+            elif choice == "9":
+                start_over()
             elif choice == "5":
                 wait_online()
                 with tempfile.TemporaryDirectory(dir="/run") as tmp:

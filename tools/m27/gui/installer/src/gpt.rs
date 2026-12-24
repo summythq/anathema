@@ -320,9 +320,133 @@ pub fn others_unchanged(before: &Table, after: &Table, except: &[u32], added: &[
         && added.iter().all(|n| before.raw_entry(*n).iter().all(|&b| b == 0) || except.contains(n))
 }
 
+/// The entries of a drive's partition table for LOOKING only, never for writing: from whichever copy has its signature,
+/// without the checks `read_table` makes. A drive whose two copies differ (a system cloned to a larger drive) or that
+/// has no protective MBR still has its systems, and they must not be overlooked.
+///
+/// Only for 512-byte sectors. A drive with larger ones (`has_4k_table`) shows nothing here, and is one that could not be read.
+pub fn entries_to_look_at(f: &std::fs::File, sectors: u64) -> Vec<Entry> {
+    use std::os::unix::fs::FileExt;
+    for lba in [1, sectors.saturating_sub(1)] {
+        let mut h = [0u8; 512];
+        if f.read_exact_at(&mut h, lba * SECTOR).is_err() || &h[..8] != b"EFI PART" {
+            continue;
+        }
+        let at = u64::from_le_bytes(h[72..80].try_into().unwrap_or_default());
+        let count = u32::from_le_bytes(h[80..84].try_into().unwrap_or_default()) as usize;
+        let size = u32::from_le_bytes(h[84..88].try_into().unwrap_or_default()) as usize;
+        if count > 1024 || !(ENTRY..=4096).contains(&size) || at >= sectors {
+            continue;
+        }
+        let mut all = vec![0u8; count * size];
+        if f.read_exact_at(&mut all, at * SECTOR).is_err() {
+            continue;
+        }
+        let found: Vec<Entry> = all.chunks_exact(size).enumerate().filter(|(_, e)| e[..16].iter().any(|&b| b != 0)).map(|(i, e)| read_entry(i as u32 + 1, &e[..ENTRY])).collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    vec![]
+}
+
+/// Whether a drive has a GPT in 4096-byte sectors: its header is at byte 4096. (With 512-byte sectors that place is in
+/// the middle of the table.)
+pub fn has_4k_table(f: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileExt;
+    let mut h = [0u8; 8];
+    f.read_exact_at(&mut h, 4096).is_ok() && &h == b"EFI PART"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small drive with one boot partition: copies at the front and at `back` (None: no backup).
+    fn drawn(front: bool, back: Option<u64>, differ: bool, protective: bool) -> Vec<u8> {
+        let mut d = vec![0u8; 128 * 512];
+        let mut copy = |d: &mut Vec<u8>, header: u64, table: u64, id: u8| {
+            let h = header as usize * 512;
+            d[h..h + 8].copy_from_slice(b"EFI PART");
+            d[h + 56..h + 72].copy_from_slice(&[id; 16]);
+            d[h + 72..h + 80].copy_from_slice(&table.to_le_bytes());
+            d[h + 80..h + 84].copy_from_slice(&4u32.to_le_bytes());
+            d[h + 84..h + 88].copy_from_slice(&128u32.to_le_bytes());
+            let t = table as usize * 512;
+            d[t..t + 16].copy_from_slice(&guid_bytes(ESP_GUID));
+            d[t + 16..t + 32].copy_from_slice(&[5; 16]);
+            d[t + 32..t + 40].copy_from_slice(&40u64.to_le_bytes());
+            d[t + 40..t + 48].copy_from_slice(&50u64.to_le_bytes());
+        };
+        if front {
+            copy(&mut d, 1, 2, 1);
+        }
+        if let Some(at) = back {
+            copy(&mut d, at, at - 1, if differ { 2 } else { 1 });
+        }
+        if protective {
+            d[450] = 0xee;
+            d[510] = 0x55;
+            d[511] = 0xaa;
+        }
+        d
+    }
+    fn looked(name: &str, d: &[u8]) -> usize {
+        let path = std::env::temp_dir().join(format!("anathema-look-{name}-{}", std::process::id()));
+        std::fs::write(&path, d).unwrap();
+        let n = entries_to_look_at(&std::fs::File::open(&path).unwrap(), 128).len();
+        let _ = std::fs::remove_file(&path);
+        n
+    }
+
+    #[test]
+    fn drives_the_strict_reader_would_refuse_are_still_seen() {
+        assert_eq!(looked("differ", &drawn(true, Some(127), true, true)), 1, "the two copies differ");
+        assert_eq!(looked("nobackup", &drawn(true, None, false, true)), 1, "no backup copy");
+        assert_eq!(looked("cloned", &drawn(true, Some(60), false, true)), 1, "a clone on a larger drive: the backup is not at the end");
+        assert_eq!(looked("nomb", &drawn(true, Some(127), false, false)), 1, "no protective MBR");
+        assert_eq!(looked("front-gone", &drawn(false, Some(127), false, true)), 1, "only the backup at the end");
+        // an old MBR drive has no GPT entries: what decides there is that partitions are seen on it
+        let mut mbr = vec![0u8; 128 * 512];
+        mbr[450] = 0x07;
+        mbr[510] = 0x55;
+        mbr[511] = 0xaa;
+        assert_eq!(looked("mbr", &mbr), 0);
+        // 4096-byte sectors: the header at byte 4096, the table at block 2. Known for what it is, and not read
+        let mut big = vec![0u8; 128 * 512];
+        big[4096..4104].copy_from_slice(b"EFI PART");
+        big[4096 + 72..4096 + 80].copy_from_slice(&2u64.to_le_bytes());
+        big[4096 + 80..4096 + 84].copy_from_slice(&4u32.to_le_bytes());
+        big[4096 + 84..4096 + 88].copy_from_slice(&128u32.to_le_bytes());
+        big[8192..8208].copy_from_slice(&guid_bytes(ESP_GUID));
+        assert_eq!(looked("4k", &big), 0);
+        // a drive that gives read errors
+        let path = std::env::temp_dir().join(format!("anathema-noread-{}", std::process::id()));
+        let f = std::fs::File::create(&path).unwrap();
+        assert!(entries_to_look_at(&f, 128).is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_table_that_may_not_be_written_is_still_looked_at() {
+        // one copy only, and no protective MBR: read_table refuses it, and its boot partition is still found
+        let mut d = vec![0u8; 64 * 512];
+        d[512..520].copy_from_slice(b"EFI PART");
+        d[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+        d[512 + 80..512 + 84].copy_from_slice(&4u32.to_le_bytes());
+        d[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
+        d[1024..1040].copy_from_slice(&guid_bytes(ESP_GUID));
+        d[1024 + 16..1024 + 32].copy_from_slice(&[5; 16]);
+        d[1024 + 32..1024 + 40].copy_from_slice(&40u64.to_le_bytes());
+        d[1024 + 40..1024 + 48].copy_from_slice(&50u64.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("anathema-loose-{}", std::process::id()));
+        std::fs::write(&path, &d).unwrap();
+        let f = std::fs::File::open(&path).unwrap();
+        let found = entries_to_look_at(&f, 64);
+        assert_eq!(found.iter().map(|e| (e.number, e.kind.as_str(), e.unique, e.first)).collect::<Vec<_>>(), vec![(1, ESP_GUID, [5; 16], 40)]);
+        // (the reader that writing relies on refuses this one: it has one copy and no protective MBR)
+        let _ = std::fs::remove_file(&path);
+    }
 
     const SECT: u64 = 2_000_000;
 

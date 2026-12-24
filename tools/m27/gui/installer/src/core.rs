@@ -60,19 +60,41 @@ pub fn parse(line: &str) -> CoreEvent {
 
 /// A handle to stop the core from another thread.
 #[derive(Clone, Default)]
-pub struct Running(Arc<Mutex<Option<u32>>>);
+pub struct Running(Arc<Mutex<Now>>);
+
+#[derive(Default)]
+struct Now {
+    pid: Option<u32>,
+    /// it was asked to stop: also what is only being started right now, and has no number here yet
+    stopping: bool,
+}
+
+/// Ends the core and what it started (m27aot): they share its process group. One that is held still doesn't hear the
+/// signal until it runs again.
+fn end(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGTERM);
+        libc::kill(-(pid as i32), libc::SIGCONT);
+    }
+}
 
 impl Running {
     pub fn stop(&self) {
-        if let Some(pid) = *self.0.lock().unwrap() {
-            // the core and what it started (m27aot) share its process group
-            unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+        let mut now = self.0.lock().unwrap();
+        now.stopping = true;
+        if let Some(pid) = now.pid {
+            end(pid);
         }
+    }
+    /// A new installation begins, or one goes on: what was asked to stop before is over.
+    pub fn begin(&self) {
+        self.0.lock().unwrap().stopping = false;
     }
     /// Holds the core and everything it started still (to let a hot PC cool), or lets them run again. A stopped
     /// process keeps its memory and its place; nothing is lost.
     pub fn pause(&self, on: bool) {
-        if let Some(pid) = *self.0.lock().unwrap() {
+        let now = self.0.lock().unwrap();
+        if let Some(pid) = now.pid.filter(|_| !(on && now.stopping)) {
             unsafe { libc::kill(-(pid as i32), if on { libc::SIGSTOP } else { libc::SIGCONT }) };
         }
     }
@@ -91,7 +113,14 @@ pub fn run(cmd: &CoreCmd, args: &[String], stdin: Option<&str>, running: &Runnin
         c.process_group(0);
     }
     let mut child: Child = c.spawn().map_err(|e| format!("could not start {}: {e}", cmd.program.display()))?;
-    *running.0.lock().unwrap() = Some(child.id());
+    {
+        let mut now = running.0.lock().unwrap();
+        now.pid = Some(child.id());
+        // Stop was pressed between the last look and here: nobody else will tell it
+        if now.stopping {
+            end(child.id());
+        }
+    }
     if let Some(mut si) = child.stdin.take() {
         if let Some(text) = stdin {
             let _ = si.write_all(text.as_bytes());
@@ -123,13 +152,48 @@ pub fn run(cmd: &CoreCmd, args: &[String], stdin: Option<&str>, running: &Runnin
         on_event(CoreEvent::Text(e));
     }
     let status = child.wait().map_err(|e| e.to_string())?;
-    *running.0.lock().unwrap() = None;
+    running.0.lock().unwrap().pid = None;
     Ok(status.code().unwrap_or(-1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sleeper() -> CoreCmd {
+        CoreCmd { program: "/bin/sleep".into(), assets: None, env: vec![], build_flags: vec![] }
+    }
+    fn secs(running: &Running) -> f64 {
+        let t = std::time::Instant::now();
+        let _ = run(&sleeper(), &["20".into()], None, running, &|_| {}, &mut |_| {});
+        t.elapsed().as_secs_f64()
+    }
+
+    /// Stop between two programs, or while one is being started, has to reach the one that starts after it.
+    #[test]
+    fn a_stop_reaches_a_program_that_is_only_being_started() {
+        let r = Running::default();
+        r.stop();
+        assert!(secs(&r) < 5.0);
+    }
+
+    #[test]
+    fn a_stop_reaches_a_program_that_is_held_still() {
+        let r = Running::default();
+        let other = r.clone();
+        let t = std::thread::spawn(move || {
+            while other.0.lock().unwrap().pid.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other.pause(true);
+            // both signals at once would end it before it is held at all
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            other.stop();
+            other.pause(true); // the watch over the temperature doesn't hold it again
+        });
+        assert!(secs(&r) < 5.0);
+        t.join().unwrap();
+    }
 
     #[test]
     fn parses_the_core_events() {

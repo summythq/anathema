@@ -56,7 +56,7 @@ impl Mac {
                 format!("echo \"umount $*\" >> {d}/calls; [ -e {d}/busy ] && exit 1; grep -v -e \"^$1 on \" -e \" on $1 (\" {d}/mounts > {d}/m2; mv {d}/m2 {d}/mounts"),
             ),
             ("defaults", "exit 1".into()),
-            ("pmset", "exit 0".into()),
+            ("pmset", format!("echo \"$*\" >> {d}/pmset")),
             ("launchctl", "exit 0".into()),
             // "late": the volume shows up while the script waits
             ("sleep", format!("[ ! -e {d}/late ] || {{ rm {d}/late; cat {d}/added >> {d}/ioreg; }}")),
@@ -81,6 +81,7 @@ impl Mac {
                 .replace("> /dev/console", &format!(">> {d}/log"))
                 .replace("/etc/fstab", &format!("{d}/fstab"))
                 .replace("/var/run/", &format!("{d}/"))
+                .replace("/var/db/", &format!("{d}/"))
                 .replace("L=/System/", &format!("L={d}/System/"))
                 .replace("/usr/local/sbin/anathema-datavol", &format!("/bin/sh {d}/datavol"))
                 .replace("mkdir -p $M", ":");
@@ -229,4 +230,19 @@ fn apply_sh_replaces_an_older_wrapper() {
         assert_eq!(fs::read_to_string(f.with_extension("real")).unwrap(), "apple");
     }
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Sleep is switched off at the first start only: a setting made afterwards survives a restart.
+#[test]
+fn sleep_settings_are_left_alone_after_the_first_start() {
+    let m = Mac::new("sleep", &with_root(&[("disk3s5", "CCCC-5", "AnxData")]), ROOT, "", "CCCC-1");
+    let asked = || fs::read_to_string(m.dir.join("pmset")).unwrap_or_default().lines().filter(|l| l.contains("displaysleep")).count();
+    for start in 1..=2 {
+        assert!(m.command("bootfix", &[]).status().unwrap().success());
+        assert!(m.dir.join("anathema-bootfix.done").exists());
+        // /var/run is empty after a restart
+        fs::remove_file(m.dir.join("anathema-bootfix.done")).unwrap();
+        assert_eq!(asked(), 1, "start {start}");
+    }
+    fs::remove_dir_all(&m.dir).unwrap();
 }

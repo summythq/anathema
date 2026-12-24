@@ -2,7 +2,8 @@
 //!
 //!   anathema-flash                     the terminal app (same as `tui`)
 //!   anathema-flash disks [--json]      list drives and say which may be written
-//!   anathema-flash fetch [--json]      download and check the signed image (no privileges)
+//!   anathema-flash macos-info [--json] can a copy of macOS be added to the drive, and how large is it
+//!   anathema-flash fetch [--json]      download and check the signed image (no privileges); --macos: the copy too
 //!   anathema-flash write --json ...    write and check it (administrator); what the apps run
 //!
 //! `--json` prints one event per line (apps/shared/CONTRACT.md); without it the same events print as text.
@@ -14,15 +15,16 @@ mod testrelease;
 use anathema_flash::event::{Event, Failure, JsonLines, Sink};
 use anathema_flash::flow::{self, Env, WriteRequest};
 use anathema_flash::safety::{Picked, Policy};
-use anathema_flash::{identity, platform, MIN_DRIVE_BYTES};
+use anathema_flash::{identity, macos, platform, MIN_DRIVE_BYTES};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage:
   anathema-flash [tui] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR]
   anathema-flash disks [--json] [--allow-fixed]
-  anathema-flash fetch [--json] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR]
-  anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --identity HEX --confirm TEXT [--allow-fixed] | --to-file FILE)
+  anathema-flash macos-info [--json]
+  anathema-flash fetch [--json] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR] [--macos]
+  anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --identity HEX --confirm TEXT [--allow-fixed] [--authopen] | --to-file FILE) [--macos PACK]
 ";
 
 struct Plain;
@@ -60,13 +62,21 @@ impl Sink for Plain {
                 );
             }
             Event::Fetched { path, version, .. } => println!("\nthe image of {version} is ready: {path}"),
+            Event::Macos { available: false, .. } => println!("this version cannot add a copy of macOS to the drive"),
+            Event::Macos { build, download, drive, .. } => println!("a copy of macOS {build} can be added: {:.1} GB to download, a drive of {:.1} GB or more", download as f64 / 1e9, drive as f64 / 1e9),
+            Event::MacosFetched { path, .. } => println!("\nthe copy of macOS is ready: {path}"),
             Event::Next(steps) => {
                 println!("\nDone. Next:");
                 for (i, s) in steps.iter().enumerate() {
                     println!("  {}. {s}", i + 1);
                 }
             }
-            Event::Error { text, hint, .. } => eprintln!("\nerror: {text}\n{hint}"),
+            Event::Error { code, text, hint, details, .. } => {
+                eprintln!("\nerror: {text}\n{hint}");
+                if !details.is_empty() {
+                    eprintln!("\ndetails (code {code}):\n{details}");
+                }
+            }
             Event::Done => {}
         }
     }
@@ -78,13 +88,14 @@ struct Args {
 }
 
 impl Args {
-    fn parse(list: &[String]) -> Result<Args, String> {
-        const SWITCHES: &[&str] = &["json", "allow-fixed"];
+    fn parse(cmd: &str, list: &[String]) -> Result<Args, String> {
+        const SWITCHES: &[&str] = &["json", "allow-fixed", "authopen"];
         let (mut flags, mut switches) = (HashMap::new(), Vec::new());
         let mut it = list.iter();
         while let Some(a) = it.next() {
             let k = a.strip_prefix("--").ok_or_else(|| format!("unexpected `{a}`"))?;
-            if SWITCHES.contains(&k) {
+            // `fetch --macos` asks for the copy, `write --macos PACK` names it
+            if SWITCHES.contains(&k) || (cmd == "fetch" && k == "macos") {
                 switches.push(k.to_string());
             } else {
                 flags.insert(k.to_string(), it.next().ok_or_else(|| format!("`--{k}` needs a value"))?.clone());
@@ -129,7 +140,7 @@ fn main() {
         print!("{USAGE}");
         return;
     }
-    let args = match Args::parse(rest) {
+    let args = match Args::parse(cmd, rest) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
@@ -155,8 +166,19 @@ fn main() {
                 version = version.or_else(|| std::env::var("ANATHEMA_FLASH_VERSION").ok().filter(|v| !v.is_empty()));
                 base = base.or_else(|| std::env::var("ANATHEMA_FLASH_BASE").ok().filter(|v| !v.is_empty()));
             }
-            let r = flow::fetch(version.as_deref(), base.as_deref(), &cache, out.as_mut()).map(|_| ());
+            let copy = args.has("macos").then(macos::manifest);
+            let r = match copy {
+                Some(None) => Err(macos::unavailable()),
+                copy => flow::fetch(version.as_deref(), base.as_deref(), &cache, out.as_mut()).and_then(|f| match copy.flatten() {
+                    None => Ok(()),
+                    Some(m) => macos::check_fit(&f.needs, &m).and_then(|()| macos::fetch(&m, &cache, out.as_mut())).map(|p| out.emit(Event::MacosFetched { path: p.display().to_string(), bytes: m.pack_len })),
+                }),
+            };
             report(out.as_mut(), r)
+        }
+        "macos-info" => {
+            sink(args.has("json")).emit(macos::info(macos::manifest().as_ref()));
+            0
         }
         "write" => write_cmd(&args),
         #[cfg(debug_assertions)]
@@ -182,8 +204,16 @@ fn write_cmd(args: &Args) -> i32 {
         return 2;
     };
     let image = PathBuf::from(image);
+    let copy = match args.get("macos").map(|p| (macos::manifest(), PathBuf::from(p))) {
+        None => None,
+        Some((Some(m), pack)) => Some((m, pack)),
+        Some((None, _)) => return report(out.as_mut(), Err(macos::unavailable())),
+    };
     if let Some(to) = args.get("to-file") {
-        let r = flow::write_file(&image, sha, &PathBuf::from(to), out.as_mut());
+        let r = match copy {
+            None => flow::write_file(&image, sha, &PathBuf::from(to), out.as_mut()),
+            Some((m, pack)) => flow::write_file_macos(&image, sha, &PathBuf::from(to), m, &pack, out.as_mut()),
+        };
         return report(out.as_mut(), r);
     }
     let (Some(disk), Some(confirm)) = (args.get("disk"), args.get("confirm")) else {
@@ -199,6 +229,10 @@ fn write_cmd(args: &Args) -> i32 {
     let picked = Picked { id: disk.to_string(), model: args.get("model").unwrap_or_default().to_string(), size: args.get("size").and_then(|s| s.parse().ok()).unwrap_or(0), serial, attachment };
     let policy = Policy { allow_fixed: args.has("allow-fixed"), image_len: len };
     let req = WriteRequest { image: &image, sha256: sha, picked, confirm, policy };
-    let r = flow::write_disk(&Env::system(), &req, out.as_mut());
+    let env = if args.has("authopen") { Env::system_authorized() } else { Env::system() };
+    let r = match copy {
+        None => flow::write_disk(&env, &req, out.as_mut()),
+        Some((m, pack)) => flow::write_disk_macos(&env, &req, m, &pack, out.as_mut()),
+    };
     report(out.as_mut(), r)
 }

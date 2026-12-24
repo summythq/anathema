@@ -16,13 +16,13 @@ pub const PKG_NAME: &str = "InstallAssistant.pkg";
 /// The public catalog, as in fetch_apple.py.
 const CATALOG: &str = "https://swscan.apple.com/content/catalogs/others/index-27-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz";
 
-struct Product {
-    id: String,
-    url: String,
-    size: u64,
-    sha1: Option<String>,
+pub(crate) struct Product {
+    pub id: String,
+    pub url: String,
+    pub size: u64,
+    pub sha1: Option<String>,
     /// Apple's per-chunk SHA-256 list for the package.
-    integrity: Option<String>,
+    pub integrity: Option<String>,
 }
 
 fn text_after<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -30,7 +30,7 @@ fn text_after<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
     Some(&rest[..rest.find(close)?])
 }
 
-fn find_product() -> Result<Product> {
+pub(crate) fn find_product() -> Result<Product> {
     let client = http::client()?;
     let raw = http::get_bytes(&client, CATALOG)?;
     let xml = if raw.starts_with(&[0x1f, 0x8b]) {
@@ -105,8 +105,7 @@ fn html_to_text(h: &str) -> String {
 }
 
 /// The English license of the installer app, read out of the pkg's small `Payload` member.
-fn license_text(url: &str) -> Result<String> {
-    let pkg: Arc<dyn ReadAt + Send + Sync> = Arc::new(http::Remote::open(http::client()?, url)?);
+pub(crate) fn license_text(pkg: Arc<dyn ReadAt + Send + Sync>) -> Result<String> {
     let x = Xar::open(pkg.clone())?;
     let f = x.file("Payload")?;
     let mut data = vec![0u8; f.length as usize];
@@ -124,6 +123,28 @@ fn license_text(url: &str) -> Result<String> {
     found.ok_or_else(|| anyhow!("the installer has no English license"))
 }
 
+/// The license step: reads the text, shows it, and (with --accept-license) records that it was agreed to in `cache`.
+/// Some(exit code) when `fetch` ends here.
+pub(crate) fn license_step(a: &Args, cache: &Path, product: &str, pkg: Arc<dyn ReadAt + Send + Sync>) -> Result<Option<i32>> {
+    ev::step("license", "Apple's software license");
+    let text = license_text(pkg)?;
+    let digest = hex(&<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()));
+    ev::emit(json!({"event": "license", "sha256": digest, "text": text}));
+    if !a.flag("accept-license") {
+        ev::error("license", "Apple's license has not been accepted", "show it to the user, then run again with --accept-license");
+        return Ok(Some(3));
+    }
+    // a front end that showed the user one text passes its digest: a changed license must be read again
+    if let Some(want) = a.opt("license-sha256") {
+        if want != digest {
+            return fail("license", "Apple's license has changed since it was shown", "review the current terms before downloading").map(|()| Some(1));
+        }
+    }
+    std::fs::write(cache.join("license.txt"), &text)?;
+    std::fs::write(cache.join("license-accepted.txt"), format!("build {BUILD}\nproduct {product}\nsha256 {digest}\n"))?;
+    Ok(None)
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -131,34 +152,33 @@ fn hex(b: &[u8]) -> String {
 pub fn run(a: &Args) -> Result<i32> {
     let cache = a.path("cache").unwrap_or_else(default_cache);
     std::fs::create_dir_all(&cache).with_context(|| format!("creating {}", cache.display()))?;
+    // the copy on the installer's USB drive, when there is a right one; else everything comes from Apple
+    if let Some(path) = a.opt("media") {
+        if a.flag("full") {
+            ev::log("--full downloads the whole package: the copy on the drive holds only the parts the installer reads");
+        } else {
+            match crate::media::Media::embedded(Path::new(path)) {
+                Ok(m) => return crate::media::run(a, &cache, Arc::new(m)),
+                Err(e) => ev::log(format!("not using the copy of macOS at {path}: {e}")),
+            }
+        }
+    }
     ev::step("catalog", "Finding macOS 27.3 in Apple's catalog");
     let p = find_product()?;
     ev::log(format!("Apple product {}: {} bytes", p.id, p.size));
-    ev::step("license", "Apple's software license");
-    let text = license_text(&p.url)?;
-    let digest = hex(&<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()));
-    ev::emit(json!({"event": "license", "sha256": digest, "text": text}));
-    if !a.flag("accept-license") {
-        ev::error("license", "Apple's license has not been accepted", "show it to the user, then run again with --accept-license");
-        return Ok(3);
+    let pkg: Arc<dyn ReadAt + Send + Sync> = Arc::new(http::Remote::open(http::client()?, &p.url)?);
+    if let Some(code) = license_step(a, &cache, &p.id, pkg)? {
+        return Ok(code);
     }
-    // a front end that showed the user one text passes its digest: a changed license must be read again
-    if let Some(want) = a.opt("license-sha256") {
-        if want != digest {
-            return fail("license", "Apple's license has changed since it was shown", "review the current terms before downloading").map(|()| 1);
-        }
-    }
-    std::fs::write(cache.join("license.txt"), &text)?;
-    std::fs::write(cache.join("license-accepted.txt"), format!("build {BUILD}\nproduct {}\nsha256 {digest}\n", p.id))?;
 
     ev::step("download", "Downloading macOS 27.3 from Apple");
     // the parts of the package the build reads, block by block, unless the whole package is asked for (or there
     // is no chunk list to check blocks against)
-    if !a.flag("full") && p.integrity.is_some() && !complete(&cache, &p) {
+    if !a.flag("full") && p.integrity.is_some() && !complete(&cache, p.size) {
         return fetch_store(a, &cache, &p);
     }
     let target = cache.join(PKG_NAME);
-    if !complete(&cache, &p) {
+    if !complete(&cache, p.size) {
         let free = free_space(&cache);
         let have = ["InstallAssistant.pkg", "InstallAssistant.pkg.part"].iter().filter_map(|n| cache.join(n).metadata().ok()).map(|m| m.len()).max().unwrap_or(0);
         if free.is_some_and(|f| f < p.size.saturating_sub(have)) {
@@ -208,8 +228,8 @@ fn fetch_store(a: &Args, cache: &Path, p: &Product) -> Result<i32> {
 /// Connections a store download uses (one already fills most lines; four filled 113 of 113 MB/s in tests).
 pub const FETCH_CONNECTIONS: usize = 4;
 
-fn complete(cache: &Path, p: &Product) -> bool {
-    cache.join(PKG_NAME).metadata().is_ok_and(|m| m.len() == p.size) && cache.join("InstallAssistant.sha256").exists()
+pub(crate) fn complete(cache: &Path, size: u64) -> bool {
+    cache.join(PKG_NAME).metadata().is_ok_and(|m| m.len() == size) && cache.join("InstallAssistant.sha256").exists()
 }
 
 fn download_with_progress(p: &Product, cache: &Path, target: &Path) -> Result<()> {

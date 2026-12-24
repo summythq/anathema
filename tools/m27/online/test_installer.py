@@ -518,12 +518,104 @@ class BesideTests(unittest.TestCase):
 
         def fake(cmd, **k):
             calls.append(cmd)
-            return type("R", (), {"returncode": 0, "stdout": "BootCurrent: 0001\nBoot0007* Anathema\tHD(5,GPT)"})()
+            # an older installation's entry is listed first, before and after
+            new = "Boot0007* Anathema\tHD(5,GPT)" if "--create-only" in cmd else ""
+            return type("R", (), {"returncode": 0, "stdout": "BootCurrent: 0001\nBoot0002* Anathema\tHD(1,GPT)\n" + new})()
         with patch.object(i.sp, "run", side_effect=fake):
             i.boot_entry("/dev/nvme0n1", 5)
-        self.assertIn("--create-only", calls[0])
-        self.assertEqual(calls[1], ["efibootmgr", "--bootnext", "0007"])
+        self.assertIn("--create-only", calls[1])
+        self.assertEqual(calls[2], ["efibootmgr", "--bootnext", "0007"])
         self.assertFalse(any("--bootorder" in c or "-o" in c for c in calls))
+
+    def test_a_number_the_boot_order_still_lists_is_not_taken(self):
+        calls = []
+
+        def fake(cmd, **k):
+            calls.append(cmd)
+            out = "BootNext: 0002\nBootCurrent: 0008\nBootOrder: 0000,0001\nBoot0001* Windows Boot Manager\tHD(1,GPT)"
+            return type("R", (), {"returncode": 0, "stdout": out})()
+        with patch.object(i.sp, "run", side_effect=fake), patch("builtins.print"):
+            i.boot_entry("/dev/nvme0n1", 1)
+        self.assertEqual(calls[1][calls[1].index("--bootnum") + 1], "0003")
+
+    def test_no_boot_entry_is_guessed(self):
+        calls = []
+
+        def fake(cmd, **k):
+            calls.append(cmd)
+            return type("R", (), {"returncode": 0, "stdout": "Boot0002* Anathema\tHD(1,GPT)"})()
+        with patch.object(i.sp, "run", side_effect=fake), patch("builtins.print"):
+            i.boot_entry("/dev/nvme0n1", 1)
+        self.assertFalse(any("--bootnext" in c for c in calls))
+
+
+def left_behind(names=i.OUR_NAMES, types=(i.LINUX, i.LINUX, i.LUKS), fs=(None, None, None), **over):
+    """What `prepare` leaves when the installation stops: the drive as lsblk shows it, and its table."""
+    kids = [{"name": f"nvme0n1p{n}", "fstype": f, "mountpoints": [None]} for n, f in enumerate(fs, 1)]
+    parts = [{"num": n, "start": n * 4096, "size": 2048, "type": t, "uuid": str(n), "name": name}
+             for n, (name, t) in enumerate(zip(names, types), 1)]
+    return {**EMPTY, "model": "Disk", "pttype": "gpt", "children": kids, **over}, {"first": 34, "last": 10**9, "parts": parts}
+
+
+class StartOverTests(unittest.TestCase):
+    def is_ours(self, *a, usb=False, live=None, **k):
+        d, t = left_behind(*a, **k)
+        with patch.object(i, "gpt", return_value=t):
+            return i.unfinished(d, usb, live)
+
+    def test_only_our_three_unfinished_partitions(self):
+        self.assertTrue(self.is_ours())
+        self.assertTrue(self.is_ours(fs=("vfat", "apfs", None)))
+        efi, apfs = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "7C3457EF-0000-11AA-AA11-00306543ECAC"
+        for k in [
+            dict(types=(efi, apfs, i.LUKS)), dict(types=(i.LINUX, i.LINUX, i.LINUX)), dict(names=("", "", "")),
+            dict(names=("Anathema EFI", "Anathema macOS", "Data")), dict(fs=(None, "ext4", None)),
+            dict(fs=(None, None, "crypto_LUKS")), dict(fs=("ntfs", None, None)), dict(pttype="dos"), dict(ro=True),
+            dict(tran="usb"), dict(serial=None), dict(rm=True), dict(mountpoints=["/"]),
+        ]:
+            with self.subTest(k):
+                self.assertFalse(self.is_ours(**k))
+        # two partitions (a finished installation), four, or one in use
+        d, t = left_behind()
+        four = d["children"] + [{"name": "nvme0n1p4", "fstype": None, "mountpoints": [None]}]
+        used = [dict(d["children"][0], mountpoints=["/mnt"])] + d["children"][1:]
+        held = d["children"][:2] + [dict(d["children"][2], children=[{"name": "ana-build"}])]
+        for kids in (d["children"][:2], four, used, held):
+            with patch.object(i, "gpt", return_value=t):
+                self.assertFalse(i.unfinished(dict(d, children=kids)))
+
+    def start(self, answers, before=None, after=None, gens=("13", "13")):
+        d, t = left_behind()
+        before = d if before is None else before
+        shown = iter([[before], [before if after is None else after]])
+        with patch.object(i, "live_disk", return_value="sda"), patch.object(i, "disks", side_effect=lambda: next(shown)), \
+             patch.object(i, "gpt", return_value=t), patch.object(i, "holders", return_value=[]), patch("builtins.print"), \
+             patch.object(i, "generation", side_effect=list(gens)), patch("builtins.input", side_effect=answers), \
+             patch.object(i, "run") as command:
+            try:
+                i.start_over()
+            except RuntimeError as e:
+                command.assert_not_called()
+                return str(e)
+            return [c.args for c in command.call_args_list]
+
+    def test_the_name_has_to_be_typed(self):
+        phrase = "START OVER nvme0n1 " + EMPTY["serial"][-6:]
+        self.assertEqual(self.start(["nvme0n1", phrase]), [
+            ("wipefs", "--all", "/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"), ("sgdisk", "--zap-all", "/dev/nvme0n1"),
+            ("udevadm", "settle")])
+        self.assertEqual(self.start(["nvme0n1", "yes"]), "Cancelled")
+        self.assertEqual(self.start(["nvme0n1", phrase.lower()]), "Cancelled")
+        self.assertEqual(self.start([""]), "No drive selected")
+        self.assertEqual(self.start(["sda"]), "No drive selected")
+
+    def test_another_drive_in_its_place_is_left_alone(self):
+        d, _ = left_behind()
+        phrase = "START OVER nvme0n1 " + EMPTY["serial"][-6:]
+        self.assertIn("changed", self.start(["nvme0n1", phrase], after=dict(d, serial="other")))
+        self.assertIn("replaced", self.start(["nvme0n1", phrase], gens=("13", "14")))
+        self.assertIn("No drive holds", self.start([], before=dict(d, name="sda", tran="sata")))
+        self.assertIn("No drive holds", self.start([], before=EMPTY))
 
 
 if __name__ == "__main__":

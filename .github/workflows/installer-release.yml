@@ -33,21 +33,51 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
+      macos_copy: ${{ steps.plan.outputs.macos_copy }}
+      published: ${{ steps.plan.outputs.published }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: plan
         env:
           INPUT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = push ]; then tag=$GITHUB_REF_NAME; else tag=installer-v$INPUT; fi
           # a suffix (installer-v0.0.0-test) is for trials: the installers ignore such tags
           [[ $tag =~ ^installer-v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::bad tag $tag"; exit 1; }
+          # the apps fetch the installer of their own version, so it has to be the one of the tag
+          own=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/anathema-flash/Cargo.toml | head -1)
+          [[ ${BASH_REMATCH[1]} == "$own" || -n ${BASH_REMATCH[2]} ]] || { echo "::error::$tag, but crates/anathema-flash is $own"; exit 1; }
+          echo "macos_copy=$(sha256sum crates/anathema-mediapack/data/macos.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          # publishing a draft creates its tag, which starts this workflow again: there is nothing left to build then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$tag is already published: nothing to build"
+          fi
+
+  notices:
+    name: The licence list is complete
+    needs: plan
+    if: needs.plan.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST }}
+      - run: python3 tools/notices/crates.py --check
 
   flash-linux:
     name: anathema-flash (Linux)
     needs: plan
+    if: needs.plan.outputs.published != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +97,7 @@ jobs:
           d=Anathema-flash-linux-x86_64-$VERSION
           mkdir -p "$d" out
           install -m755 target/release/anathema-flash "$d/"
-          cp LICENSE "$d/"
+          cp LICENSE THIRD_PARTY_CRATES.txt "$d/"
           tar -czf "out/$d.tar.gz" "$d"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -85,6 +115,7 @@ jobs:
   flash-macos:
     name: anathema-flash (macOS, universal)
     needs: plan
+    if: needs.plan.outputs.published != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +135,7 @@ jobs:
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/anathema-flash -output bin/anathema-flash
           codesign -s - -f bin/anathema-flash
           d=Anathema-flash-macos-$VERSION
-          mkdir "$d" && cp bin/anathema-flash LICENSE "$d/"
+          mkdir "$d" && cp bin/anathema-flash LICENSE THIRD_PARTY_CRATES.txt "$d/"
           ditto -c -k --keepParent "$d" "out/$d.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -122,6 +153,7 @@ jobs:
   flash-windows:
     name: anathema-flash (Windows)
     needs: plan
+    if: needs.plan.outputs.published != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,7 +171,7 @@ jobs:
           set -euo pipefail
           d=Anathema-flash-windows-x64-$VERSION
           mkdir -p "$d" out
-          cp target/release/anathema-flash.exe LICENSE "$d/"
+          cp target/release/anathema-flash.exe LICENSE THIRD_PARTY_CRATES.txt "$d/"
           7z a -tzip "out/$d.zip" "./$d"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -245,32 +277,43 @@ jobs:
 
   draft:
     name: Draft release
-    needs: [plan, flash-linux, flash-macos, flash-windows, macos, linux, windows]
+    needs: [plan, notices, flash-linux, flash-macos, flash-windows, macos, linux, windows]
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: installer-*
           merge-multiple: true
           path: release
+      - name: Every download carries the licences
+        run: |
+          set -euo pipefail
+          for f in release/Anathema-*; do src/installers/check-licenses.sh "$f"; done
       - name: Checksums, manifest and the draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
+          MACOS_COPY: ${{ needs.plan.outputs.macos_copy }}
+          # the oldest app that may write this installer: raise it when an older one would make a drive that doesn't work
+          MIN_APP: "0.1.0"
         run: |
           set -euo pipefail
           cd release
           ls Anathema-* > /dev/null || { echo "::error::nothing was built"; exit 1; }
           sha256sum -- Anathema-* > ../SHA256SUMS
           python3 -I - "$VERSION" ../SHA256SUMS > installer-manifest.json <<'PY'
-          import json, sys
+          import json, os, sys
           version, sums = sys.argv[1:]
           files = {name: hexsum for hexsum, name in (line.split() for line in open(sums))}
-          print(json.dumps({"installer": version, "notes": "", "sha256": files}))
+          print(json.dumps({"installer": version, "min_app": os.environ["MIN_APP"], "macos_copy": os.environ["MACOS_COPY"], "notes": "", "sha256": files}))
           PY
           sha256sum -- installer-manifest.json >> ../SHA256SUMS
           mv ../SHA256SUMS .

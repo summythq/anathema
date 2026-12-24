@@ -52,7 +52,7 @@ impl Disk {
             // a drive that does not say it is fine is not fine
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
             why: s("why"),
-            alike: s("reason") == "not-alone",
+            alike: matches!(s("reason").as_str(), "not-alone" | "sector-size"),
             serial: s("serial"),
             identity: s("identity"),
             confirm: s("confirm"),
@@ -127,7 +127,10 @@ pub enum Ev {
     Disk(Disk),
     Fetched { path: String, sha256: String, version: String },
     Next(Vec<String>),
-    Error { code: String, text: String, hint: String },
+    /// `macos-info`: whether a copy of macOS can be put on the drive, its download and the smallest drive for it.
+    MacOs { available: bool, download: u64, drive: u64 },
+    MacOsFetched(String),
+    Error { code: String, text: String, hint: String, details: String },
     Done,
 }
 
@@ -142,11 +145,31 @@ pub fn parse_line(line: &str) -> Option<Ev> {
         "warn" => Ev::Warn(s("text")),
         "disk" => Ev::Disk(Disk::from_value(&v)?),
         "fetched" => Ev::Fetched { path: v.get("path")?.as_str()?.to_string(), sha256: v.get("sha256")?.as_str()?.to_string(), version: s("version") },
+        "macos" => Ev::MacOs { available: v.get("available")?.as_bool()?, download: v.get("download").and_then(Value::as_u64).unwrap_or(0), drive: v.get("drive").and_then(Value::as_u64).unwrap_or(0) },
+        "macos-fetched" => Ev::MacOsFetched(v.get("path")?.as_str()?.to_string()),
         "next" => Ev::Next(v.get("steps").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()),
-        "error" => Ev::Error { code: s("code"), text: s("text"), hint: s("hint") },
+        "error" => Ev::Error { code: s("code"), text: s("text"), hint: s("hint"), details: s("details") },
         "done" => Ev::Done,
         _ => return None,
     })
+}
+
+/// What the copy of macOS needs, in bytes: its download, and the smallest drive for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MacOs {
+    pub download: u64,
+    pub drive: u64,
+}
+
+/// A download as "about X" wants it: whole gigabytes, or the plain size below one.
+pub fn round_size(bytes: u64) -> String {
+    if bytes < 1_000_000_000 { size_text(bytes) } else { format!("{:.0} GB", bytes as f64 / 1e9) }
+}
+
+/// The size on the box of the smallest drive that holds `bytes`. Drives hold a little less than they say (a "16 GB" one
+/// about 15.5).
+pub fn sold_size(bytes: u64) -> String {
+    [4u64, 8, 16, 32, 64, 128, 256, 512].iter().find(|gb| bytes <= **gb * 968_750_000).map_or_else(|| size_text(bytes), |gb| format!("{gb} GB"))
 }
 
 // ---------------------------------------------------------------- finding and starting the helper
@@ -167,6 +190,17 @@ pub fn cache_dir() -> PathBuf {
 
 pub fn fetch_args(cache: &Path) -> Vec<String> {
     vec!["fetch".into(), "--json".into(), "--cache".into(), cache.display().to_string()]
+}
+
+/// The same download with the copy of macOS after it.
+pub fn fetch_macos_args(cache: &Path) -> Vec<String> {
+    let mut args = fetch_args(cache);
+    args.push("--macos".into());
+    args
+}
+
+pub fn macos_info_args() -> Vec<String> {
+    vec!["macos-info".into(), "--json".into()]
 }
 
 pub fn disks_args() -> Vec<String> {
@@ -237,6 +271,8 @@ pub enum Kind {
     Fetch,
     Disks,
     Write,
+    Info,
+    Copy,
 }
 
 #[derive(Debug)]
@@ -374,6 +410,8 @@ pub struct Activity {
     pub done: u64,
     pub total: u64,
     pub logs: Vec<String>,
+    /// the helper's id of the latest step
+    pub step_id: String,
     eta: Eta,
 }
 
@@ -384,11 +422,20 @@ impl Activity {
 
     fn apply(&mut self, ev: &Ev) {
         match ev {
-            Ev::Step { title, .. } => {
+            Ev::Step { id, title } => {
+                // the steps of the macOS copy have the app's own titles
+                let title = match id.as_str() {
+                    "macos" => "Downloading macOS",
+                    "write-macos" => "Copying macOS to the drive",
+                    "readback-macos" => "Checking the copy",
+                    "table" => "Finishing the drive",
+                    _ => title,
+                };
+                self.step_id = id.clone();
                 if let Some(last) = self.steps.last_mut() {
                     last.1 = true;
                 }
-                self.steps.push((title.clone(), false));
+                self.steps.push((title.to_string(), false));
                 self.eta.reset();
                 (self.fraction, self.done, self.total) = (None, 0, 0);
             }
@@ -434,11 +481,13 @@ pub struct Fail {
     pub details: String,
 }
 
+const STOPPED_WHILE_WRITING: &str = "The drive is incomplete and will not start a PC. Your other drives were not touched. Unplug it, plug it back in and write it again. If it keeps happening, copy the details and ask in the Anathema Discord.";
+
 fn build_fail(error: Option<Fail>, x: &Exit) -> Fail {
     let tail = x.stderr.trim();
     if let Some(mut f) = error {
         if !tail.is_empty() {
-            f.details = tail.to_string();
+            f.details = format!("{}\n{tail}", f.details).trim().to_string();
         }
         return f;
     }
@@ -449,7 +498,7 @@ fn build_fail(error: Option<Fail>, x: &Exit) -> Fail {
     if !tail.is_empty() {
         details = format!("{details}\n{tail}").trim().to_string();
     }
-    Fail { code: "stopped".into(), text: "Something went wrong.".into(), hint: "Try again. If it keeps happening, open Details and share what it says.".into(), details }
+    Fail { code: "stopped".into(), text: "Anathema stopped before it finished.".into(), hint: "Nothing was written to any drive. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.".into(), details }
 }
 
 // ---------------------------------------------------------------- the flow
@@ -512,6 +561,22 @@ pub struct Flow {
     fetch_err: Option<Fail>,
     write_err: Option<Fail>,
     write_done: bool,
+    /// `None` until `macos-info` answers, and when the copy is not offered (also by a helper too old to know it)
+    pub macos: Option<MacOs>,
+    asked_macos: bool,
+    pub wants_macos: bool,
+    /// the downloaded copy, kept when the box is unticked
+    pub macos_path: Option<String>,
+    /// not `Idle` while the chosen drive waits for the copy, or after its download failed
+    pub copy_run: Run,
+    pub copy_act: Activity,
+    /// the write stopped after the installer itself was written and checked
+    pub copy_write_failed: bool,
+    info: Option<Job>,
+    copy: Option<Job>,
+    copy_err: Option<Fail>,
+    /// writing goes through pkexec
+    elevate: bool,
 }
 
 impl Flow {
@@ -544,6 +609,17 @@ impl Flow {
             fetch_err: None,
             write_err: None,
             write_done: false,
+            macos: None,
+            asked_macos: false,
+            wants_macos: false,
+            macos_path: None,
+            copy_run: Run::Idle,
+            copy_act: Activity::default(),
+            copy_write_failed: false,
+            info: None,
+            copy: None,
+            copy_err: None,
+            elevate: needs_elevation(),
         }
     }
 
@@ -553,7 +629,7 @@ impl Flow {
 
     /// Something that must not be interrupted lightly runs: the download, or the write.
     pub fn busy(&self) -> bool {
-        self.fetch_run == Run::Running || (self.stage == Stage::Writing && self.write_run == Run::Running)
+        self.fetch_run == Run::Running || self.copy_run == Run::Running || (self.stage == Stage::Writing && self.write_run == Run::Running)
     }
 
     pub fn writing(&self) -> bool {
@@ -587,6 +663,8 @@ impl Flow {
             Kind::Fetch => self.fetch = job,
             Kind::Disks => self.disks = job,
             Kind::Write => self.write = job,
+            Kind::Info => self.info = job,
+            Kind::Copy => self.copy = job,
         }
     }
 
@@ -602,6 +680,7 @@ impl Flow {
         self.fetch_act = Activity::default();
         self.fetch_err = None;
         self.fetched = None;
+        self.macos_path = None;
         let args = fetch_args(&self.cache);
         self.start(Kind::Fetch, args, false);
     }
@@ -621,7 +700,48 @@ impl Flow {
         self.stage = Stage::Choosing;
         self.confirming = None;
         self.write_run = Run::Idle;
+        // no network; asked once
+        if !self.asked_macos {
+            self.asked_macos = true;
+            self.start(Kind::Info, macos_info_args(), false);
+        }
         self.start_disks();
+    }
+
+    pub fn set_wants_macos(&mut self, on: bool) {
+        if self.stage != Stage::Choosing || self.copy_run != Run::Idle {
+            return;
+        }
+        self.wants_macos = on && self.macos.is_some();
+        if self.picked_disk().is_some_and(|d| self.too_small(d)) {
+            self.picked = None;
+        }
+    }
+
+    /// The copy is wanted and this drive cannot hold it.
+    pub fn too_small(&self, d: &Disk) -> bool {
+        self.wants_macos && self.macos.is_some_and(|m| d.size < m.drive)
+    }
+
+    /// Also "Try again": the helper carries on with the download by itself.
+    pub fn start_copy(&mut self) {
+        if self.stage != Stage::Choosing || self.copy_run == Run::Running || self.picked.is_none() {
+            return;
+        }
+        self.notice = None;
+        self.copy_run = Run::Running;
+        self.copy_act = Activity::default();
+        self.copy_err = None;
+        let args = fetch_macos_args(&self.cache);
+        self.start(Kind::Copy, args, false);
+    }
+
+    /// Stops the download (it resumes next time), or puts away its failure: back to the drives.
+    pub fn cancel_copy(&mut self) {
+        match (&self.copy_run, &self.copy) {
+            (Run::Running, Some(j)) => j.handle.cancel(),
+            _ => self.copy_run = Run::Idle,
+        }
     }
 
     /// A fresh listing, unless one is already running. Called again every 2 seconds on the Choose screen.
@@ -633,13 +753,20 @@ impl Flow {
     }
 
     pub fn pick(&mut self, id: &str) {
-        if self.drives.iter().any(|d| d.id == id) {
+        if self.copy_run == Run::Idle && self.drives.iter().any(|d| d.id == id && !self.too_small(d)) {
             self.picked = Some(id.to_string());
         }
     }
 
     pub fn go_confirm(&mut self) {
         if let Some(d) = self.picked_disk().cloned() {
+            if self.too_small(&d) {
+                return;
+            }
+            if self.wants_macos && self.macos_path.is_none() {
+                self.start_copy();
+                return;
+            }
             self.confirming = Some(d);
             self.notice = None;
             self.stage = Stage::Confirming;
@@ -673,6 +800,7 @@ impl Flow {
         self.write_act = Activity::default();
         self.write_err = None;
         self.write_done = false;
+        self.copy_write_failed = false;
         self.recheck = Some(self.last_typed.clone());
         // a listing that started before this one could be out of date: its answer is not used
         self.disks = None;
@@ -688,6 +816,10 @@ impl Flow {
 
     /// After a failed write: back to Confirm, which starts blank.
     pub fn confirm_again(&mut self) {
+        // the downloaded copy was refused: choosing the drive again fetches it again
+        if self.wants_macos && self.macos_path.is_none() {
+            return self.choose_another();
+        }
         self.write_run = Run::Idle;
         self.stage = Stage::Confirming;
     }
@@ -706,6 +838,8 @@ impl Flow {
             Kind::Fetch => &self.fetch,
             Kind::Disks => &self.disks,
             Kind::Write => &self.write,
+            Kind::Info => &self.info,
+            Kind::Copy => &self.copy,
         };
         if current.as_ref().map(|j| j.id) != Some(m.job) {
             return;
@@ -717,13 +851,46 @@ impl Flow {
             (Kind::Disks, Body::Exit(x)) => self.disks_exit(x),
             (Kind::Write, Body::Event(e)) => self.write_event(e),
             (Kind::Write, Body::Exit(x)) => self.write_exit(x),
+            // an older helper fails here without an event: not offered
+            (Kind::Info, Body::Event(Ev::MacOs { available, download, drive })) => self.macos = available.then_some(MacOs { download, drive }),
+            (Kind::Info, Body::Event(_)) => {}
+            (Kind::Info, Body::Exit(x)) => {
+                self.info = None;
+                if x.code != Some(0) {
+                    self.macos = None;
+                }
+            }
+            (Kind::Copy, Body::Event(e)) => self.copy_event(e),
+            (Kind::Copy, Body::Exit(x)) => self.copy_exit(x),
+        }
+    }
+
+    fn copy_event(&mut self, e: Ev) {
+        match &e {
+            Ev::Fetched { path, sha256, .. } => self.fetched = Some((path.clone(), sha256.clone())),
+            Ev::MacOsFetched(path) => self.macos_path = Some(path.clone()),
+            Ev::Error { code, text, hint, details } => self.copy_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: details.clone() }),
+            _ => self.copy_act.apply(&e),
+        }
+    }
+
+    fn copy_exit(&mut self, x: Exit) {
+        self.copy = None;
+        if x.cancelled {
+            self.copy_run = Run::Idle;
+        } else if x.code == Some(0) && self.macos_path.is_some() {
+            self.copy_act.finish();
+            self.copy_run = Run::Idle;
+            self.go_confirm();
+        } else {
+            self.copy_run = Run::Failed(build_fail(self.copy_err.take(), &x));
         }
     }
 
     fn fetch_event(&mut self, e: Ev) {
         match &e {
             Ev::Fetched { path, sha256, .. } => self.fetched = Some((path.clone(), sha256.clone())),
-            Ev::Error { code, text, hint } => self.fetch_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.fetch_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: details.clone() }),
             _ => self.fetch_act.apply(&e),
         }
     }
@@ -745,7 +912,7 @@ impl Flow {
     fn disks_event(&mut self, e: Ev) {
         match e {
             Ev::Disk(d) => self.pending.push(d),
-            Ev::Error { code, text, hint } => self.drives_error = Some(Fail { code, text, hint, details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.drives_error = Some(Fail { code, text, hint, details }),
             _ => {}
         }
     }
@@ -782,8 +949,11 @@ impl Flow {
         match self.drives.iter().find(|d| d.id == seen.id).filter(|now| seen.same_as(now)).cloned() {
             Some(now) => {
                 let Some(f) = self.fetched.clone() else { return };
-                let args = write_args(&Fetched { path: f.0, sha256: f.1 }, &now);
-                let elevate = needs_elevation();
+                let mut args = write_args(&Fetched { path: f.0, sha256: f.1 }, &now);
+                if let Some(pack) = self.macos_path.clone().filter(|_| self.wants_macos) {
+                    args.extend(["--macos".into(), pack]);
+                }
+                let elevate = self.elevate;
                 self.start(Kind::Write, args, elevate);
             }
             None => {
@@ -801,7 +971,7 @@ impl Flow {
         match &e {
             Ev::Next(steps) => self.next_steps = steps.clone(),
             Ev::Done => self.write_done = true,
-            Ev::Error { code, text, hint } => self.write_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: String::new() }),
+            Ev::Error { code, text, hint, details } => self.write_err = Some(Fail { code: code.clone(), text: text.clone(), hint: hint.clone(), details: details.clone() }),
             _ => self.write_act.apply(&e),
         }
     }
@@ -812,11 +982,31 @@ impl Flow {
             self.write_act.finish();
             self.write_run = Run::Finished;
             self.stage = Stage::Done;
-        } else if matches!(x.code, Some(126) | Some(127)) && self.write_err.is_none() {
-            // pkexec: 126 is "not authorized", 127 is a closed prompt
+        } else if x.code == Some(126) && self.write_err.is_none() {
+            // pkexec: 126 is a closed prompt
             self.write_run = Run::Declined;
+        } else if x.code == Some(127) && self.write_err.is_none() && !x.stderr.trim().is_empty() {
+            // and 127 "not authorized", or a desktop where nothing can ask for the password
+            self.write_run = Run::Failed(Fail { code: "admin".into(), text: "Administrator access didn\u{2019}t work.".into(), hint: "Nothing was written. Try again. If no password window appears, open a terminal in the app\u{2019}s folder and run: sudo ./anathema-flash".into(), details: x.stderr.trim().to_string() });
         } else {
-            self.write_run = Run::Failed(build_fail(self.write_err.take(), &x));
+            // `macos`: the installer is good and only the copy is missing. `macos-table` and every other code are not that.
+            let code = self.write_err.as_ref().map(|f| f.code.as_str());
+            self.copy_write_failed = code == Some("macos");
+            if code == Some("macos-pack") {
+                self.macos_path = None;
+            }
+            let said = self.write_err.is_some();
+            let mut fail = build_fail(self.write_err.take(), &x);
+            // it ended without saying why: the drive was cleared when the write step was announced
+            let wrote = self.write_act.steps.len() > 3;
+            if !said && wrote {
+                fail.hint = STOPPED_WHILE_WRITING.into();
+            }
+            // what the helper logged, such as where the read back differed, goes with the details a person sends
+            if !self.write_act.logs.is_empty() {
+                fail.details = format!("{}\n{}", self.write_act.logs.join("\n"), fail.details).trim().to_string();
+            }
+            self.write_run = Run::Failed(fail);
         }
     }
 }
@@ -859,7 +1049,7 @@ pub fn run_auto(helper: Option<PathBuf>, cache: PathBuf, out: &mut dyn Write) ->
                 }
                 if f.drives_loaded && !f.disks_running() {
                     let Some(d) = f.drives.first().cloned() else {
-                        eprintln!("No USB drive found. Plug one in (2 GB or bigger).");
+                        eprintln!("No USB drive found. Plug one in (2 GB or bigger). If it is plugged in, try another port. It does not need to be formatted.");
                         return 1;
                     };
                     f.pick(&d.id);
@@ -909,7 +1099,7 @@ mod tests {
         assert_eq!(parse_line(r#"{"event":"progress","done":5,"total":10,"unit":"bytes","extra":1}"#), Some(Ev::Progress { done: 5, total: 10 }));
         assert_eq!(parse_line(r#"{"event":"fetched","path":"/a/b.img","sha256":"ab","version":"0.0.1"}"#), Some(Ev::Fetched { path: "/a/b.img".into(), sha256: "ab".into(), version: "0.0.1".into() }));
         assert_eq!(parse_line(r#"{"event":"next","steps":["one","two"]}"#), Some(Ev::Next(vec!["one".into(), "two".into()])));
-        assert_eq!(parse_line(r#"{"event":"error","code":"x","text":"t","hint":"h"}"#), Some(Ev::Error { code: "x".into(), text: "t".into(), hint: "h".into() }));
+        assert_eq!(parse_line(r#"{"event":"error","code":"x","text":"t","hint":"h"}"#), Some(Ev::Error { code: "x".into(), text: "t".into(), hint: "h".into(), details: String::new() }));
         assert_eq!(parse_line(r#"{"event":"done"}"#), Some(Ev::Done));
         assert_eq!(parse_line(r#"{"event":"somethingnew"}"#), None);
         assert_eq!(parse_line("not json at all"), None);
@@ -1176,8 +1366,264 @@ mod tests {
         let (tx, _rx) = async_channel::unbounded();
         let mut f = Flow::new(None, PathBuf::new(), tx);
         f.write = Some(Job { id: 9, handle: Handle { child: None, cancelled: Arc::new(AtomicBool::new(false)) } });
-        f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(126), cancelled: false, stderr: "Error executing command as another user: Not authorized".into(), spawn_error: None }) });
+        f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(126), cancelled: false, stderr: "Error executing command as another user: Request dismissed".into(), spawn_error: None }) });
         assert_eq!(f.write_run, Run::Declined);
+    }
+
+    #[test]
+    fn a_desktop_that_cannot_ask_for_the_password_is_told_apart_from_a_declined_prompt() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut f = Flow::new(None, PathBuf::new(), tx);
+        f.write = Some(Job { id: 9, handle: Handle { child: None, cancelled: Arc::new(AtomicBool::new(false)) } });
+        f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(127), cancelled: false, stderr: "Error executing command as another user: No authentication agent found.\n".into(), spawn_error: None }) });
+        let Run::Failed(e) = &f.write_run else { panic!("{:?}", f.write_run) };
+        assert_eq!(e.code, "admin");
+        assert!(e.hint.contains("Nothing was written") && e.hint.contains("sudo ./anathema-flash"));
+        assert_eq!(e.details, "Error executing command as another user: No authentication agent found.");
+    }
+
+    /// A helper that knows the macOS copy: each command prints a file next to it and exits with the matching code.
+    /// Every command line is kept in `calls`. With a file `hang` the copy's download never ends.
+    const COPY_HELPER: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+[ "$1" = probe ] && exit 0
+echo "$*" >> "$d/calls"
+say() { cat "$d/$1.out" 2>/dev/null; exit "$(cat "$d/$1.code" 2>/dev/null || echo 0)"; }
+case "$*" in
+  macos-info*) say info ;;
+  disks*) say disks ;;
+  fetch*--macos) if [ -f "$d/hang" ]; then exec sleep 60; fi; say copy ;;
+  fetch*) say fetch ;;
+  write*) say write ;;
+esac
+"#;
+
+    struct Copy {
+        dir: PathBuf,
+        flow: Flow,
+        rx: async_channel::Receiver<Msg>,
+    }
+
+    impl Copy {
+        /// At "Choose a USB drive" with a 16 GB and an 8 GB drive; the copy needs 15 GB.
+        fn new(name: &str, info: &str) -> Copy {
+            let dir = scratch(name);
+            let helper = dir.join("flash.sh");
+            std::fs::write(&helper, COPY_HELPER).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            for _ in 0..200 {
+                match Command::new(&helper).arg("probe").status() {
+                    Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
+                    _ => break,
+                }
+            }
+            let put = |n: &str, s: String| std::fs::write(dir.join(n), s + "\n").unwrap();
+            put("info.out", info.to_string());
+            put("disks.out", [disk_line("sdb", "Big", 16_000_000_000, true), disk_line("sdc", "Small", 8_000_000_000, true)].join("\n"));
+            put("fetch.out", r#"{"event":"fetched","path":"/img","sha256":"ab","version":"1"}"#.into());
+            put("copy.out", [r#"{"event":"step","id":"macos","title":"x"}"#, r#"{"event":"progress","done":1,"total":2,"unit":"bytes"}"#, r#"{"event":"macos-fetched","path":"/pack","bytes":2}"#].join("\n"));
+            put("write.out", r#"{"event":"done"}"#.into());
+            let (tx, rx) = async_channel::unbounded();
+            let mut flow = Flow::new(Some(helper), dir.join("cache"), tx);
+            flow.elevate = false;
+            flow.begin();
+            pump(&mut flow, &rx, |f| f.fetch_run != Run::Running);
+            flow.go_choose();
+            pump(&mut flow, &rx, |f| f.drives_loaded && f.info.is_none());
+            Copy { dir, flow, rx }
+        }
+
+        fn set(&self, name: &str, text: &str) {
+            std::fs::write(self.dir.join(name), format!("{text}\n")).unwrap();
+        }
+
+        fn calls(&self, verb: &str) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("calls")).unwrap().lines().filter(|l| l.starts_with(verb)).map(String::from).collect()
+        }
+
+        fn wait(&mut self, until: impl Fn(&Flow) -> bool) {
+            pump(&mut self.flow, &self.rx, until);
+        }
+
+        fn choose(&mut self, id: &str) {
+            self.flow.pick(id);
+            self.flow.go_confirm();
+            self.wait(|f| f.copy_run != Run::Running);
+        }
+
+        fn write(&mut self) {
+            self.flow.confirm_write("Big 0C41").unwrap();
+            self.wait(|f| f.stage == Stage::Done || matches!(f.write_run, Run::Failed(_)));
+        }
+
+        fn todays_write(&self) -> String {
+            write_args(&Fetched { path: "/img".into(), sha256: "ab".into() }, &disk("sdb", "Big", 16_000_000_000, true)).join(" ")
+        }
+    }
+
+    impl Drop for Copy {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const OFFERED: &str = r#"{"event":"macos","available":true,"build":"26C62","download":6000000000,"drive":15000000000}"#;
+
+    #[test]
+    fn unticked_passes_todays_arguments() {
+        let mut c = Copy::new("unticked", OFFERED);
+        assert!(!c.flow.wants_macos && c.flow.macos.is_some());
+        c.choose("sdb");
+        c.write();
+        assert_eq!(c.flow.stage, Stage::Done);
+        assert_eq!(c.calls("fetch"), [fetch_args(&c.dir.join("cache")).join(" ")]);
+        assert_eq!(c.calls("write"), [c.todays_write()]);
+    }
+
+    #[test]
+    fn ticked_downloads_the_copy_then_writes_it() {
+        let mut c = Copy::new("ticked", OFFERED);
+        c.flow.set_wants_macos(true);
+        assert_eq!(c.calls("fetch").len(), 1, "ticking alone downloads nothing");
+        c.choose("sdb");
+        assert_eq!(c.flow.stage, Stage::Confirming);
+        assert_eq!(c.calls("fetch")[1], fetch_macos_args(&c.dir.join("cache")).join(" "));
+        c.write();
+        assert_eq!(c.calls("write"), [c.todays_write() + " --macos /pack"]);
+        // unticked again, the downloaded copy stays off the drive
+        c.flow.stage = Stage::Choosing;
+        c.flow.set_wants_macos(false);
+        c.choose("sdb");
+        c.write();
+        assert_eq!(c.calls("write")[1], c.todays_write());
+    }
+
+    #[test]
+    fn not_available_and_an_older_helper_offer_nothing() {
+        let mut c = Copy::new("unavailable", r#"{"event":"macos","available":false,"build":"","download":0,"drive":0}"#);
+        assert!(c.flow.macos.is_none());
+        c.flow.set_wants_macos(true);
+        assert!(!c.flow.wants_macos);
+        let older = Copy::new("older", "");
+        older.set("info.code", "2");
+        let mut older = older;
+        older.flow.asked_macos = false;
+        older.flow.go_choose();
+        older.wait(|f| f.info.is_none() && !f.disks_running());
+        assert!(older.flow.macos.is_none() && older.flow.drives_error.is_none());
+        assert_eq!(older.flow.drives.len(), 2);
+    }
+
+    #[test]
+    fn a_small_drive_is_unusable_only_while_ticked() {
+        let mut c = Copy::new("small", OFFERED);
+        c.flow.pick("sdc");
+        c.flow.set_wants_macos(true);
+        assert!(c.flow.picked.is_none(), "a picked drive that became too small is let go");
+        c.flow.pick("sdc");
+        assert!(c.flow.picked.is_none());
+        c.flow.set_wants_macos(false);
+        c.choose("sdc");
+        assert_eq!(c.flow.stage, Stage::Confirming);
+    }
+
+    #[test]
+    fn the_new_steps_come_in_order_with_plain_titles() {
+        let mut c = Copy::new("order", OFFERED);
+        c.set("write.out", &(["write", "readback", "write-macos", "readback-macos", "table"].map(|id| json!({"event":"step","id":id,"title":id}).to_string()).join("\n") + "\n{\"event\":\"done\"}"));
+        c.flow.set_wants_macos(true);
+        c.choose("sdb");
+        assert_eq!(c.flow.copy_act.title(), Some("Downloading macOS"));
+        c.write();
+        let titles: Vec<&str> = c.flow.write_act.steps.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(titles, ["write", "readback", "Copying macOS to the drive", "Checking the copy", "Finishing the drive"]);
+    }
+
+    #[test]
+    fn the_download_can_be_cancelled_and_tried_again() {
+        let mut c = Copy::new("cancel", OFFERED);
+        c.set("hang", "");
+        c.flow.set_wants_macos(true);
+        c.flow.pick("sdb");
+        c.flow.go_confirm();
+        assert_eq!(c.flow.copy_run, Run::Running);
+        assert!(c.flow.busy());
+        c.flow.cancel_copy();
+        c.wait(|f| f.copy_run != Run::Running);
+        assert_eq!((c.flow.stage, &c.flow.copy_run), (Stage::Choosing, &Run::Idle));
+        assert!(c.flow.wants_macos);
+
+        std::fs::remove_file(c.dir.join("hang")).unwrap();
+        let good = std::fs::read_to_string(c.dir.join("copy.out")).unwrap();
+        c.set("copy.out", r#"{"event":"error","code":"fetch","text":"No connection.","hint":"Try again."}"#);
+        c.set("copy.code", "1");
+        c.choose("sdb");
+        assert!(matches!(&c.flow.copy_run, Run::Failed(f) if f.text == "No connection."));
+        c.set("copy.out", &good);
+        c.set("copy.code", "0");
+        c.flow.start_copy();
+        c.wait(|f| f.copy_run != Run::Running);
+        assert_eq!(c.flow.stage, Stage::Confirming);
+    }
+
+    #[test]
+    fn a_failed_copy_keeps_the_helpers_words_and_can_be_written_again() {
+        let mut c = Copy::new("copyfail", OFFERED);
+        c.set("write.out", &[r#"{"event":"step","id":"write-macos","title":"x"}"#, r#"{"event":"error","code":"macos","text":"The copy of macOS failed.","hint":"The drive is still a good installer."}"#].join("\n"));
+        c.set("write.code", "1");
+        c.flow.set_wants_macos(true);
+        c.choose("sdb");
+        c.write();
+        assert!(c.flow.copy_write_failed);
+        assert!(matches!(&c.flow.write_run, Run::Failed(f) if f.text == "The copy of macOS failed." && f.hint == "The drive is still a good installer."));
+        c.flow.confirm_again();
+        c.set("write.out", r#"{"event":"done"}"#);
+        c.set("write.code", "0");
+        c.write();
+        assert_eq!(c.flow.stage, Stage::Done);
+        assert!(!c.flow.copy_write_failed);
+    }
+
+    /// Only the code `macos` says the drive is still a good installer, whichever step it came after.
+    #[test]
+    fn other_codes_during_the_copy_do_not_call_the_drive_good() {
+        for code in ["macos-table", "io", "disk-gone"] {
+            let mut c = Copy::new(&format!("code-{code}"), OFFERED);
+            c.set("write.out", &[r#"{"event":"step","id":"table","title":"x"}"#.to_string(), json!({"event":"error","code":code,"text":"No.","hint":"Again."}).to_string()].join("\n"));
+            c.set("write.code", "1");
+            c.flow.set_wants_macos(true);
+            c.choose("sdb");
+            c.write();
+            assert!(matches!(&c.flow.write_run, Run::Failed(f) if f.code == code));
+            assert!(!c.flow.copy_write_failed, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_refused_pack_is_downloaded_again_and_never_left_out() {
+        let mut c = Copy::new("badpack", OFFERED);
+        c.set("write.out", r#"{"event":"error","code":"macos-pack","text":"Bad.","hint":"Again."}"#);
+        c.set("write.code", "1");
+        c.flow.set_wants_macos(true);
+        c.choose("sdb");
+        c.write();
+        c.flow.confirm_again();
+        assert_eq!(c.flow.stage, Stage::Choosing, "not back to a write that would leave the copy out");
+        c.wait(|f| f.disks.is_none());
+        c.choose("sdb");
+        assert_eq!(c.calls("fetch").iter().filter(|l| l.ends_with("--macos")).count(), 2);
+    }
+
+    #[test]
+    fn drive_sizes_are_the_ones_on_the_box() {
+        assert_eq!(sold_size(8_100_000_000), "16 GB");
+        assert_eq!(sold_size(15_500_000_000), "16 GB");
+        assert_eq!(sold_size(15_600_000_000), "32 GB");
+        assert_eq!(round_size(6_400_000_000), "6 GB");
     }
 
     #[test]

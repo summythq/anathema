@@ -1,0 +1,31 @@
+[package]
+name = "fwsim-efi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Firmware simulator: the quirk layer and the stand-in systems (tools/m27/fwsim/README.md)"
+
+# its own workspace, like the graphical installer: only built for x86_64-unknown-uefi, by run.py
+[workspace]
+
+[[bin]]
+name = "layer"
+path = "src/bin/layer.rs"
+
+[[bin]]
+name = "standin"
+path = "src/bin/standin.rs"
+
+[[bin]]
+name = "count"
+path = "src/bin/count.rs"
+
+[dependencies]
+uefi = { version = "0.42", features = ["alloc", "global_allocator", "panic_handler"] }
+uefi-raw = "0.18"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

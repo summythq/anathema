@@ -21,6 +21,7 @@ tag=$1; shift
 repo=${ANATHEMA_REPO:-summythq/anathema}
 [[ $tag =~ ^installer-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "$tag is not an installer-vX.Y.Z tag"
 stem=anathema-online-installer-${BASH_REMATCH[1]}
+crates=$(cd -- "$(dirname -- "$0")/../.." && pwd)/THIRD_PARTY_CRATES.txt
 # everything is checked before the release is touched
 for file in "$@"; do
     name=$(basename "$file")
@@ -36,6 +37,18 @@ for file in "$@"; do
         *.zst) if command -v zstd > /dev/null; then zstd -tq "$file" || die "$name is not a valid zstd file"; fi ;;
         *.zip) python3 -I -c 'import sys, zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).testzip() is not None)' "$file" 2> /dev/null || die "$name is not a valid zip file" ;;
         *.tar) tar -tf "$file" > /dev/null 2>&1 || die "$name is not a valid tar file" ;;
+    esac
+    # the archive that goes with an image has the licences of the Rust crates in it, as they are in this checkout
+    case $name in *-licenses.tar | *-licenses.tar.zst)
+        case $name in *.zst) unpack=(zstd -dcq) ;; *) unpack=(cat) ;; esac
+        "${unpack[@]}" "$file" | python3 -I -c '
+import sys, tarfile
+want, found = open(sys.argv[1], "rb").read(), []
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as t:
+    for m in t:
+        if m.isfile() and m.name.rsplit("/", 1)[-1] == "THIRD_PARTY_CRATES.txt":
+            found.append(t.extractfile(m).read() == want)
+sys.exit(not found or not all(found))' "$crates" || die "$name does not hold THIRD_PARTY_CRATES.txt as it is in this checkout" ;;
     esac
 done
 command -v gh > /dev/null || die "gh is not installed"

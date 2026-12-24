@@ -94,10 +94,19 @@ struct DrivesView: View {
     var controller: FlashController
 
     var body: some View {
+        if let drive = controller.copyingFor {
+            CopyView(controller: controller, drive: drive)
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(Texts.chooseLead).voice(.title).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 640, alignment: .leading)
             if let notice = controller.notice { Notice(notice) }
+            if let macOS = controller.macOS { MacOSOption(controller: controller, info: macOS) }
             if let failure = controller.failure {
                 ErrorPanel(failure: failure) { Task { await controller.performFailureAction() } }
             } else if !controller.drivesLoaded {
@@ -108,7 +117,7 @@ struct DrivesView: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(controller.drives, id: \.id) { drive in
-                        DriveCard(drive: drive) { controller.select(drive) }
+                        DriveCard(drive: drive, reason: reason(drive)) { Task { await controller.choose(drive) } }
                     }
                     ForEach(controller.alike, id: \.id) { drive in
                         DriveCard(drive: drive) {}.disabled(true)
@@ -120,34 +129,92 @@ struct DrivesView: View {
         // Looks again every 2 seconds while this screen is up.
         .task { await controller.pollDrives() }
     }
+
+    private func reason(_ drive: Drive) -> String? {
+        guard controller.tooSmall(drive), let macOS = controller.macOS else { return nil }
+        return Texts.macTooSmall(drive: Safety.soldSize(macOS.drive))
+    }
 }
 
+/// The box that puts macOS on the drive too. Off until ticked.
+struct MacOSOption: View {
+    var controller: FlashController
+    var info: FlashController.MacOSInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Tick(isOn: Binding(get: { controller.wantsMacOS }, set: { controller.setWantsMacOS($0) }), label: Texts.macTick)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(Texts.macBody(download: Safety.roundSize(info.download), drive: Safety.soldSize(info.drive)))
+                    .voice(.small, color: Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
+                SysLink(title: Texts.appleLicense) { NSWorkspace.shared.open(InstallerLinks.appleLicense) }
+                    .padding(.leading, -4)
+            }
+            // Under the label, past the 22 square and its 12.
+            .padding(.leading, 34)
+        }
+    }
+}
+
+/// The copy of macOS on its way, after a drive was chosen.
+struct CopyView: View {
+    var controller: FlashController
+    var drive: Drive
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(Safety.name(for: drive))\(Texts.separator)\(drive.id)").sys(.body, bold: true)
+            if let failure = controller.copyFailure {
+                ErrorPanel(failure: failure) { Task { await controller.fetchCopy(for: drive) } }
+                ActivityView(activity: controller.copyActivity, barLabel: "macOS download progress", failed: true)
+            } else {
+                ActivityView(activity: controller.copyActivity, barLabel: "macOS download progress")
+                Text(Texts.copyNote).voice(.small, color: Theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// With a `reason` the drive cannot be used: it says why and is not a button (DESIGN.md 5.11).
 struct DriveCard: View {
     var drive: Drive
+    var reason: String?
     var choose: () -> Void
     @State private var hover = false
 
     var body: some View {
-        Button(action: choose) {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Safety.name(for: drive)).voice(.item)
-                    Text(detail).sys(.label, color: Theme.ink2)
-                    if !drive.ok { Text(drive.why).voice(.small, color: Theme.muted).fixedSize(horizontal: false, vertical: true) }
-                }
-                Spacer(minLength: 12)
-                if drive.ok { Text(Texts.select).sys(.body, bold: true) }
-            }
-            .padding(.leading, 14).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hover ? Theme.pale : Theme.paper)
-            .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: 2))
-            .contentShape(Rectangle())
+        if let why {
+            face
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(Safety.name(for: drive)), \(detail), unavailable, \(why)")
+        } else {
+            Button(action: choose) { face }
+                .buttonStyle(.plain)
+                .onHover { hover = $0 }
+                .accessibilityLabel("\(Safety.name(for: drive)), \(detail)")
+                .accessibilityHint(Texts.select)
         }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .accessibilityLabel("\(Safety.name(for: drive)), \(detail)")
-        .accessibilityHint(drive.ok ? Texts.select : drive.why)
+    }
+
+    /// Why this card cannot be picked: the helper's reason, or the copy of macOS not fitting.
+    private var why: String? { drive.ok ? reason : drive.why }
+
+    private var face: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Safety.name(for: drive)).voice(.item)
+                Text(detail).sys(.label, color: Theme.ink2)
+                if let why { Text(why).voice(.small, color: Theme.muted).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 12)
+            Text(why == nil ? Texts.select : Texts.unavailable).sys(.body, bold: true, color: why == nil ? Theme.ink : Theme.muted)
+        }
+        .padding(.leading, 14).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(hover && why == nil ? Theme.pale : Theme.paper)
+        .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: 2))
+        .contentShape(Rectangle())
     }
 
     private var detail: String {
@@ -197,7 +264,7 @@ struct WriteView: View {
                 Text("\(Safety.name(for: drive))\(Texts.separator)\(drive.id)").sys(.body, bold: true)
             }
             if let failure = controller.failure {
-                ErrorPanel(failure: failure, extra: controller.adminRefused ? nil : Texts.writeIncomplete,
+                ErrorPanel(failure: failure, 
                            secondary: failure.action == .chooseAnotherDrive ? nil : (Texts.driveChoice, { controller.backToDrives() })) {
                     Task { await controller.performFailureAction() }
                 }
