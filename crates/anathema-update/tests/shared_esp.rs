@@ -110,6 +110,30 @@ fn files(mem: &Mem) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn the_chooser_and_its_settings_survive_update_and_rollback() {
+    let env = Env::new();
+    let menu = b"MZ anathema-start-menu 1".to_vec();
+    let mem = image(&[
+        ("EFI/BOOT/BOOTX64.EFI", menu.clone()),
+        ("EFI/Anathema/menu.efi", menu),
+        ("EFI/Anathema/.contentVisibility", b"Disabled".to_vec()),
+        ("EFI/Anathema/BOOTX64.EFI", fake_loader(1, 3000)),
+        ("anathema/start.cfg", b"default=other\nname=Windows\npart=00112233445566778899aabbccddeeff\npath=\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n".to_vec()),
+    ]);
+    let before = snapshot(&mem);
+    assert_eq!(apply(&env, &Opener::new(mem.clone()), None), Outcome::Done);
+    let after = snapshot(&mem);
+    assert_eq!(after[OWN], new_loader());
+    never_boots(&mem);
+    let restored = snapshot(&mem);
+    assert_eq!(restored[OWN], before[OWN]);
+    for p in [BOOT, "efi/anathema/menu.efi", "efi/anathema/.contentvisibility", "anathema/start.cfg"] {
+        assert_eq!(after[p], before[p]);
+        assert_eq!(restored[p], before[p]);
+    }
+}
+
+#[test]
 fn an_update_on_a_shared_esp_leaves_the_other_loader() {
     let env = Env::new();
     let mem = shared();

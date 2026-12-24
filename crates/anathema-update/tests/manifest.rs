@@ -53,6 +53,8 @@ fn rejects_bad_targets() {
         "anathema/x",
         "esp:anathema/update-pending",
         "esp:anathema/update-undo",
+        "esp:anathema/START.cfg",
+        "esp:anathema/boot-order-before.txt",
         "esp:anathema/x.prev",
         "esp:anathema/x.new",
         "esp:anathema/x.prev-absent",
