@@ -178,7 +178,7 @@ fn only_a_whole_earlier_collection_is_gone_back_to() {
 #[test]
 fn the_message_says_what_is_wrong_and_how_to_go_on() {
     let m = stop_message(Fault::Damaged("checksum does not match"));
-    for part in ["\\anathema\\xkc.bin", "is damaged (checksum does not match)", "restart the computer. After 3 starts", "To start macOS again", "install stick"] {
+    for part in ["\\anathema\\xkc.bin", "is damaged (checksum does not match)", "restart the computer. After 3 starts", "To start macOS again", "anathema.summyt.net/help", "install stick", "with your files on it"] {
         assert!(m.contains(part), "{part}: {m}");
     }
     assert!(!m.contains(NO_LIST_ARG));

@@ -150,7 +150,10 @@ pub fn amfi_pairing(kc: &[u8], have_kc: bool) -> Result<&'static str, &'static s
              left out): this loader would refuse every entitlement query and macOS would not start. Install the kext \
              collection that came with this loader (\\anathema\\xkc.bin).\n\
              To start macOS again: put the previous BOOTX64.EFI back (\\EFI\\BOOT\\BOOTX64.EFI on this disk's EFI \
-             partition), or start from the install stick.")
+             partition).\n\
+             Get help first: anathema.summyt.net/help\n\
+             Only if nothing else helps, start from the install stick and install again. That erases the drive you choose, \
+             with your files on it.")
     }
 }
 

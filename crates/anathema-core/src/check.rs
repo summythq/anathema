@@ -71,8 +71,8 @@ pub fn run() -> Result<()> {
     }
     match hw.secure_boot {
         Some(false) => item("secure-boot", "Secure Boot off", "supported", ""),
-        Some(true) => item("secure-boot", "Secure Boot on", "partial", "turn Secure Boot off in the firmware setup"),
-        None => item("secure-boot", "Secure Boot", "unknown", "must be off"),
+        Some(true) => item("secure-boot", "Secure Boot on", "partial", "If Windows uses BitLocker, save its recovery key first. Then turn Secure Boot off in the firmware setup"),
+        None => item("secure-boot", "Secure Boot", "unknown", "If Windows uses BitLocker, save its recovery key first. Secure Boot must be off"),
     }
     for p in &hw.pci {
         let kind = match p.class >> 8 {

@@ -343,6 +343,8 @@ jobs:
           exit "$fail"
       - name: Target KDK preflight
         run: bash tools/m27/r273/pipeline/test-kdk.sh
+      - name: Secure Boot texts name the BitLocker key first
+        run: python3 -B tools/test_secure_boot_texts.py
       - name: Boot log comparison
         run: python3 -B tools/test_boot_compare.py
       - name: Which parts the Mac workflow runs

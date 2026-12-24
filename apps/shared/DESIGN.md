@@ -728,7 +728,8 @@ Progress units: bytes shown as `{done} of {total}`, `binaries` as `{done} of {to
 
 ### 7.5 Next steps (fallback when the core sends none)
 
-1. Restart the PC and open the firmware setup (Del or F2). Set UEFI boot, Secure Boot off and CSM off.
+1. If Windows on the PC uses BitLocker, save its recovery key first: Windows can ask for it afterwards. Restart the PC and
+   open the firmware setup (Del or F2). Set UEFI boot, Secure Boot off and CSM off.
 2. SATA mode: AHCI. Intel RAID mode works as it is. (If storage was Not yet: Switch the SATA mode to AHCI. This PC’s
    storage controller isn’t supported in its current mode.)
 3. Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.

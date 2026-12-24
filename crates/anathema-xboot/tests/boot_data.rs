@@ -66,9 +66,11 @@ fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
     // a collection without the takeover (main-era, or M27_AMFI_POLICY=0) is refused, with the way out named
     let why = amfi_pairing(&kc, true).unwrap_err();
     assert!(why.contains("does not take over") && why.contains("xkc.bin") && why.contains("BOOTX64.EFI"), "{why}");
-    // the way back, on a line of its own: the previous loader, or the install stick
+    // the way back: the previous loader, then help, and only then the install stick, which erases
     let last = why.lines().last().unwrap();
-    assert!(why.lines().count() == 2 && last.contains("previous BOOTX64.EFI back") && last.contains("install stick"), "{why}");
+    let lines: Vec<&str> = why.lines().collect();
+    assert!(lines.len() == 4 && lines[1].contains("previous BOOTX64.EFI back") && lines[2].contains("anathema.summyt.net/help"), "{why}");
+    assert!(last.contains("install stick") && last.contains("erases the drive you choose, with your files on it"), "{why}");
     assert!(amfi_pairing(&kc, false).is_ok());
     kc[1000..1000 + AMFI_TAKE_OVER_TEXT.len()].copy_from_slice(AMFI_TAKE_OVER_TEXT);
     assert!(kc_takes_over_amfi(&kc));

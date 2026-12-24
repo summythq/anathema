@@ -14,7 +14,7 @@ On every page: the small symbols in the sidebar and in lists are plain coloured 
 | VPN | works | The same list as Network. | Opens. Nothing pressed yet. | [picture](system-settings/vpn.png) |
 | Energy | works | Two switches. | Opens. Nothing pressed yet. | [picture](system-settings/powerpreferences.png) |
 | General | works | The list of General pages. | Yes. | [picture](system-settings/generalsettings.png) |
-| General, About | wrong | The processor is a speed with no name. Serial number is "Unavailable". | No: it does not say which processor this is. | [picture](system-settings/aboutextension.png) |
+| General, About | wrong | The processor is a speed with no name. "About This Mac" says "Chip 3.19 GHz Unknown". Serial number is "Unavailable". | No: it does not say which processor this is. Fix waiting in pull request 507. | [picture](system-settings/aboutextension.png) |
 | General, Software Update | wrong | "Unable to check for updates. Couldn't communicate with a helper application." | No. macOS updates are off on purpose, but the page reads like a fault. | [picture](system-settings/softwareupdatesettingsextension.png) |
 | General, Storage | doesn't do what it says | A bar, then "Loading items..." that was still there after 20 seconds. | No: it does not show what takes the space. | [picture](system-settings/storage.png) |
 | General, AppleCare & Warranty | works | Asks you to sign in. | Needs an account. | [picture](system-settings/coveragesettings.png) |
@@ -34,12 +34,12 @@ On every page: the small symbols in the sidebar and in lists are plain coloured 
 | Menu Bar | works | What shows in the menu bar. | Opens. Nothing pressed yet. | [picture](system-settings/controlcentersettings.png) |
 | Siri | works | Turn On Siri, language, voice. Sometimes only the title. | Not pressed. A fix is on destinal's branch agent/bluetooth-off-answer. | [picture](system-settings/siripreferenceextension.png) |
 | Spotlight | works | What Spotlight may show. | Opens. Nothing pressed yet. | [picture](system-settings/spotlightpreferenceextension.png) |
-| Wallpaper | doesn't do what it says | A spinner where the pictures should be. No pictures to pick. | No: the wallpaper cannot be changed here. | [picture](system-settings/wallpaper.png) |
+| Wallpaper | doesn't do what it says | A spinner where the pictures should be. The part that supplies the pictures does not answer, and their small previews are missing from the system. | No: the wallpaper cannot be changed here. | [picture](system-settings/wallpaper.png) |
 | Notifications | works | Choices per app. | Opens. Nothing pressed yet. | [picture](system-settings/notificationssettings.png) |
 | Sound | works | Alert sound, output and input. | Opens. Nothing pressed yet. | [picture](system-settings/sound.png) |
 | Focus | works | Do Not Disturb. | Opens. Nothing pressed yet. | [picture](system-settings/focussettingsextension.png) |
 | Screen Time | wrong | The title, over the page that was open before. | No. A fix is on destinal's branch agent/no-account-answer. | [picture](system-settings/screentimepreferencesextension.png) |
-| Lock Screen | wrong | A blank page. Its extension crashes. | No. | [picture](system-settings/lockscreen.png) |
+| Lock Screen | wrong | A blank page. It crashes because this PC has no Apple key store to ask how soon to require the password. | No. | [picture](system-settings/lockscreen.png) |
 | Privacy & Security | works | What apps may access. | Opens. Nothing pressed yet. | [picture](system-settings/securityprivacyextension.png) |
 | Login Password | works | Change the password. | Opens. Nothing pressed yet. | [picture](system-settings/touch-id-password.png) |
 | Users & Groups | works | The accounts, Add User. | Second user not yet tried. The picture picker extension crashes. | [picture](system-settings/usersgroups.png) |
