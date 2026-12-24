@@ -4,6 +4,7 @@
 #import "formats.h"
 
 #define F(m, v, b, k, ...) {MTLPixelFormat##m, VK_FORMAT_##v, b, 1, 1, k, __VA_ARGS__}
+#define C(m, v, b, w, h, srgb, twin) {MTLPixelFormat##m, VK_FORMAT_##v, b, w, h, 'f', false, false, srgb, true, MTLPixelFormat##twin}
 static const AnaFormat kFormats[] = {
 	F(A8Unorm, R8_UNORM, 1, 'f', false, false, false, true), // stored as R8: alpha swizzle on reads, .aaaa on writes
 	F(R8Unorm, R8_UNORM, 1, 'f', false, false, false, false, MTLPixelFormatR8Unorm_sRGB),
@@ -57,8 +58,52 @@ static const AnaFormat kFormats[] = {
 	F(Stencil8, S8_UINT, 1, 'u', false, true, false, false),
 	F(Depth32Float_Stencil8, D32_SFLOAT_S8_UINT, 8, 'f', true, true, false, false),
 	F(X32_Stencil8, D32_SFLOAT_S8_UINT, 8, 'u', false, true, false, false),
+	// block compressed: sampled and copied, never drawn into. ASTC only where the driver has it (RADV decodes it on upload)
+	C(BC1_RGBA, BC1_RGBA_UNORM_BLOCK, 8, 4, 4, false, BC1_RGBA_sRGB),
+	C(BC1_RGBA_sRGB, BC1_RGBA_SRGB_BLOCK, 8, 4, 4, true, BC1_RGBA),
+	C(BC2_RGBA, BC2_UNORM_BLOCK, 16, 4, 4, false, BC2_RGBA_sRGB),
+	C(BC2_RGBA_sRGB, BC2_SRGB_BLOCK, 16, 4, 4, true, BC2_RGBA),
+	C(BC3_RGBA, BC3_UNORM_BLOCK, 16, 4, 4, false, BC3_RGBA_sRGB),
+	C(BC3_RGBA_sRGB, BC3_SRGB_BLOCK, 16, 4, 4, true, BC3_RGBA),
+	C(BC4_RUnorm, BC4_UNORM_BLOCK, 8, 4, 4, false, Invalid),
+	C(BC4_RSnorm, BC4_SNORM_BLOCK, 8, 4, 4, false, Invalid),
+	C(BC5_RGUnorm, BC5_UNORM_BLOCK, 16, 4, 4, false, Invalid),
+	C(BC5_RGSnorm, BC5_SNORM_BLOCK, 16, 4, 4, false, Invalid),
+	C(BC6H_RGBFloat, BC6H_SFLOAT_BLOCK, 16, 4, 4, false, Invalid),
+	C(BC6H_RGBUfloat, BC6H_UFLOAT_BLOCK, 16, 4, 4, false, Invalid),
+	C(BC7_RGBAUnorm, BC7_UNORM_BLOCK, 16, 4, 4, false, BC7_RGBAUnorm_sRGB),
+	C(BC7_RGBAUnorm_sRGB, BC7_SRGB_BLOCK, 16, 4, 4, true, BC7_RGBAUnorm),
+	C(ASTC_4x4_LDR, ASTC_4x4_UNORM_BLOCK, 16, 4, 4, false, ASTC_4x4_sRGB),
+	C(ASTC_4x4_sRGB, ASTC_4x4_SRGB_BLOCK, 16, 4, 4, true, ASTC_4x4_LDR),
+	C(ASTC_5x4_LDR, ASTC_5x4_UNORM_BLOCK, 16, 5, 4, false, ASTC_5x4_sRGB),
+	C(ASTC_5x4_sRGB, ASTC_5x4_SRGB_BLOCK, 16, 5, 4, true, ASTC_5x4_LDR),
+	C(ASTC_5x5_LDR, ASTC_5x5_UNORM_BLOCK, 16, 5, 5, false, ASTC_5x5_sRGB),
+	C(ASTC_5x5_sRGB, ASTC_5x5_SRGB_BLOCK, 16, 5, 5, true, ASTC_5x5_LDR),
+	C(ASTC_6x5_LDR, ASTC_6x5_UNORM_BLOCK, 16, 6, 5, false, ASTC_6x5_sRGB),
+	C(ASTC_6x5_sRGB, ASTC_6x5_SRGB_BLOCK, 16, 6, 5, true, ASTC_6x5_LDR),
+	C(ASTC_6x6_LDR, ASTC_6x6_UNORM_BLOCK, 16, 6, 6, false, ASTC_6x6_sRGB),
+	C(ASTC_6x6_sRGB, ASTC_6x6_SRGB_BLOCK, 16, 6, 6, true, ASTC_6x6_LDR),
+	C(ASTC_8x5_LDR, ASTC_8x5_UNORM_BLOCK, 16, 8, 5, false, ASTC_8x5_sRGB),
+	C(ASTC_8x5_sRGB, ASTC_8x5_SRGB_BLOCK, 16, 8, 5, true, ASTC_8x5_LDR),
+	C(ASTC_8x6_LDR, ASTC_8x6_UNORM_BLOCK, 16, 8, 6, false, ASTC_8x6_sRGB),
+	C(ASTC_8x6_sRGB, ASTC_8x6_SRGB_BLOCK, 16, 8, 6, true, ASTC_8x6_LDR),
+	C(ASTC_8x8_LDR, ASTC_8x8_UNORM_BLOCK, 16, 8, 8, false, ASTC_8x8_sRGB),
+	C(ASTC_8x8_sRGB, ASTC_8x8_SRGB_BLOCK, 16, 8, 8, true, ASTC_8x8_LDR),
+	C(ASTC_10x5_LDR, ASTC_10x5_UNORM_BLOCK, 16, 10, 5, false, ASTC_10x5_sRGB),
+	C(ASTC_10x5_sRGB, ASTC_10x5_SRGB_BLOCK, 16, 10, 5, true, ASTC_10x5_LDR),
+	C(ASTC_10x6_LDR, ASTC_10x6_UNORM_BLOCK, 16, 10, 6, false, ASTC_10x6_sRGB),
+	C(ASTC_10x6_sRGB, ASTC_10x6_SRGB_BLOCK, 16, 10, 6, true, ASTC_10x6_LDR),
+	C(ASTC_10x8_LDR, ASTC_10x8_UNORM_BLOCK, 16, 10, 8, false, ASTC_10x8_sRGB),
+	C(ASTC_10x8_sRGB, ASTC_10x8_SRGB_BLOCK, 16, 10, 8, true, ASTC_10x8_LDR),
+	C(ASTC_10x10_LDR, ASTC_10x10_UNORM_BLOCK, 16, 10, 10, false, ASTC_10x10_sRGB),
+	C(ASTC_10x10_sRGB, ASTC_10x10_SRGB_BLOCK, 16, 10, 10, true, ASTC_10x10_LDR),
+	C(ASTC_12x10_LDR, ASTC_12x10_UNORM_BLOCK, 16, 12, 10, false, ASTC_12x10_sRGB),
+	C(ASTC_12x10_sRGB, ASTC_12x10_SRGB_BLOCK, 16, 12, 10, true, ASTC_12x10_LDR),
+	C(ASTC_12x12_LDR, ASTC_12x12_UNORM_BLOCK, 16, 12, 12, false, ASTC_12x12_sRGB),
+	C(ASTC_12x12_sRGB, ASTC_12x12_SRGB_BLOCK, 16, 12, 12, true, ASTC_12x12_LDR),
 };
 #undef F
+#undef C
 
 const AnaFormat *anaFormat(MTLPixelFormat f)
 {

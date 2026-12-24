@@ -57,6 +57,16 @@ AnaImage::~AnaImage()
 	if (surface) CFRelease(surface);
 }
 
+// a copy of a block compressed level in whole blocks may reach past the level's edge in Metal, not in Vulkan
+void anaClampBlocks(AnaTexture *t, NSUInteger level, VkBufferImageCopy *c)
+{
+	if (t.format->blockW == 1) return;
+	if (!c->bufferRowLength) c->bufferRowLength = (c->imageExtent.width + t.format->blockW - 1) / t.format->blockW * t.format->blockW;
+	if (!c->bufferImageHeight) c->bufferImageHeight = (c->imageExtent.height + t.format->blockH - 1) / t.format->blockH * t.format->blockH;
+	c->imageExtent.width = std::min(c->imageExtent.width, std::max(1u, (uint32_t)t.width >> level) - (uint32_t)c->imageOffset.x);
+	c->imageExtent.height = std::min(c->imageExtent.height, std::max(1u, (uint32_t)t.height >> level) - (uint32_t)c->imageOffset.y);
+}
+
 static VkImageViewType viewTypeOf(MTLTextureType t)
 {
 	switch (t) {
@@ -401,7 +411,8 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 		b.subresourceRange = {asp, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
 		vk->vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 		VkImageSubresourceRange r{asp, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-		if (asp & VK_IMAGE_ASPECT_COLOR_BIT) {
+		if (_fmt->blockW > 1) { // cannot be cleared: undefined until written, as Metal has it
+		} else if (asp & VK_IMAGE_ASPECT_COLOR_BIT) {
 			VkClearColorValue z{};
 			vk->vkCmdClearColorImage(cb, image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r);
 		} else {
@@ -641,13 +652,13 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
        bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi toImage:(BOOL)up
 {
 	AnaVk *vk = self.anaDevice.vk;
-	NSUInteger tb = _fmt->bytes;
-	NSUInteger rowBytes = region.size.width * tb;
-	NSUInteger tight = rowBytes * region.size.height * region.size.depth;
+	const NSUInteger rows = (region.size.height + _fmt->blockH - 1) / _fmt->blockH; // of blocks, as rowBytes counts
+	const NSUInteger rowBytes = (region.size.width + _fmt->blockW - 1) / _fmt->blockW * _fmt->bytes;
+	const NSUInteger tight = rowBytes * rows * region.size.depth;
 	if (!tight)
 		return YES;
 	if (!bpi)
-		bpi = bpr * region.size.height;
+		bpi = bpr * rows;
 	AnaAlloc st;
 	if (!vk->alloc(tight, true, st)) {
 		anaLog("texture copy: no staging memory");
@@ -655,8 +666,8 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 	}
 	if (up)
 		for (NSUInteger z = 0; z < region.size.depth; z++)
-			for (NSUInteger y = 0; y < region.size.height; y++)
-				memcpy((uint8_t *)st.map + (z * region.size.height + y) * rowBytes, (const uint8_t *)bytes + z * bpi + y * bpr, rowBytes);
+			for (NSUInteger y = 0; y < rows; y++)
+				memcpy((uint8_t *)st.map + (z * rows + y) * rowBytes, (const uint8_t *)bytes + z * bpi + y * bpr, rowBytes);
 	VkBufferImageCopy c{};
 	VkImageAspectFlags asp = _img->aspects;
 	if (asp == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
@@ -665,6 +676,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 	c.imageSubresource = {asp, (uint32_t)(_baseLevel + level), (uint32_t)(_baseLayer + (is3D ? 0 : slice)), 1};
 	c.imageOffset = {(int32_t)region.origin.x, (int32_t)region.origin.y, (int32_t)(is3D ? region.origin.z : 0)};
 	c.imageExtent = {(uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)(is3D ? region.size.depth : 1)};
+	anaClampBlocks(self, level, &c);
 	VkImage image = _img->image;
 	VkBuffer sb = st.buf;
 	bool ok = vk->immediate([&](VkCommandBuffer cb) {
@@ -678,8 +690,8 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 	});
 	if (ok && !up)
 		for (NSUInteger z = 0; z < region.size.depth; z++)
-			for (NSUInteger y = 0; y < region.size.height; y++)
-				memcpy((uint8_t *)bytes + z * bpi + y * bpr, (const uint8_t *)st.map + (z * region.size.height + y) * rowBytes, rowBytes);
+			for (NSUInteger y = 0; y < rows; y++)
+				memcpy((uint8_t *)bytes + z * bpi + y * bpr, (const uint8_t *)st.map + (z * rows + y) * rowBytes, rowBytes);
 	vk->free(st);
 	return ok;
 }

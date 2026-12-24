@@ -302,6 +302,7 @@ bool AnaVk::init(std::string &why)
 		e.shaderStorageImageReadWithoutFormat = h.shaderStorageImageReadWithoutFormat;
 		e.shaderImageGatherExtended = h.shaderImageGatherExtended;
 		e.textureCompressionBC = h.textureCompressionBC;
+		e.textureCompressionASTC_LDR = h.textureCompressionASTC_LDR;
 		e.occlusionQueryPrecise = h.occlusionQueryPrecise;
 		e.alphaToOne = h.alphaToOne;
 		e.shaderResourceMinLod = h.shaderResourceMinLod;

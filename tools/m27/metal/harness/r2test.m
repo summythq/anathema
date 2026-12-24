@@ -5,6 +5,7 @@
 //                                     fconst (function constants: types, index vs name, defined(), guarded paths),
 //                                     linked (extern [[visible]] functions from fragmentLinkedFunctions, a null texture),
 //                                     selfread (passes sampling their own colour target, with textureBarrier),
+//                                     compressed (BC and ASTC textures, with replaceRegion and blits),
 //                                     mpsint (MPSImageIntegral, which WindowServer runs for window shadows, vs the CPU),
 //                                     allocperf (newBuffer/release time by size and storage mode),
 //                                     queuespi (setCompletionQueue:/setSubmissionQueue:/setGPUPriority:, SPI CoreDisplay uses),
@@ -237,6 +238,7 @@ static id<MTLLibrary> texLib;
 static id<MTLComputePipelineState> kernelNamed(NSString *n)
 {
 	NSError *e = nil;
+	if (!texLib) texLib = [dev newLibraryWithSource:kTexSource options:[MTLCompileOptions new] error:nil];
 	id<MTLFunction> f = [texLib newFunctionWithName:n];
 	id<MTLComputePipelineState> p = f ? [dev newComputePipelineStateWithFunction:f error:&e] : nil;
 	if (!p) printf("  kernel %s: %s\n", n.UTF8String, f ? e.description.UTF8String : "not in the library");
@@ -1129,6 +1131,121 @@ static void textureCases(void)
 		lib = keep;
 		BOOL ok = got[0] == wantLevel[0] && got[1] == wantLevel[1] && got[2] == wantLevel[2];
 		result("tex-fragment", ok, @"64x64 mipmapped on 16x16: implicit level %d (want 2), level(1) %d (want 1), bias(1) %d (want 3)", got[0], got[1], got[2]);
+	}
+}
+
+// one block of a single colour: the encodings whose endpoints are easy to write down. rgba: 8 bits each, tol: what is lost
+static BOOL solidBlock(MTLPixelFormat f, const uint8_t c[4], uint8_t *b)
+{
+	memset(b, 0, 16);
+	const uint16_t k = (uint16_t)((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | c[2] >> 3);
+	switch (f) {
+	case MTLPixelFormatBC1_RGBA: memcpy(b, &k, 2); memcpy(b + 2, &k, 2); return YES;
+	case MTLPixelFormatBC2_RGBA: memset(b, (c[3] >> 4) * 17, 8); memcpy(b + 8, &k, 2); memcpy(b + 10, &k, 2); return YES;
+	case MTLPixelFormatBC3_RGBA: b[0] = b[1] = c[3]; memcpy(b + 8, &k, 2); memcpy(b + 10, &k, 2); return YES;
+	case MTLPixelFormatBC4_RUnorm: b[0] = b[1] = c[0]; return YES;
+	case MTLPixelFormatBC5_RGUnorm: b[0] = b[1] = c[0]; b[8] = b[9] = c[1]; return YES;
+	case MTLPixelFormatBC7_RGBAUnorm: { // mode 6: 7 bits per endpoint and channel, and a shared lowest bit
+		unsigned __int128 v = 1 << 6;
+		for (int i = 0; i < 8; i++) v |= (unsigned __int128)(c[i / 2] >> 1) << (7 + 7 * i);
+		v |= (unsigned __int128)3 << 63;
+		memcpy(b, &v, 16);
+		return YES;
+	}
+	default: // ASTC: a void-extent block, 16 bits per channel
+		memcpy(b, (uint8_t[]){0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, 8);
+		for (int i = 0; i < 4; i++) b[8 + 2 * i] = b[9 + 2 * i] = c[i];
+		return YES;
+	}
+}
+static void compressedCases(void)
+{
+	static const struct { const char *name; MTLPixelFormat f; int w, h, bytes, channels, tol; } k[] = {
+		{"BC1", MTLPixelFormatBC1_RGBA, 4, 4, 8, 3, 8}, {"BC2", MTLPixelFormatBC2_RGBA, 4, 4, 16, 4, 16}, {"BC3", MTLPixelFormatBC3_RGBA, 4, 4, 16, 4, 8},
+		{"BC4", MTLPixelFormatBC4_RUnorm, 4, 4, 8, 1, 1}, {"BC5", MTLPixelFormatBC5_RGUnorm, 4, 4, 16, 2, 1}, {"BC7", MTLPixelFormatBC7_RGBAUnorm, 4, 4, 16, 4, 1},
+		{"ASTC 4x4", MTLPixelFormatASTC_4x4_LDR, 4, 4, 16, 4, 1}, {"ASTC 6x5", MTLPixelFormatASTC_6x5_LDR, 6, 5, 16, 4, 1},
+		{"ASTC 8x8", MTLPixelFormatASTC_8x8_LDR, 8, 8, 16, 4, 1}, {"ASTC 12x12", MTLPixelFormatASTC_12x12_LDR, 12, 12, 16, 4, 1}};
+	for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+		const int W = 45, H = 34, levels = 4; // edges inside a block at every level
+		id<MTLTexture> t = tex2d(k[i].f, W, H, YES, MTLTextureUsageShaderRead);
+		if (!t) {
+			result(k[i].name, k[i].name[0] == 'A', @"the device has none of it");
+			continue;
+		}
+		int bad = 0, off = 0;
+		for (int l = 0; l < levels; l++) {
+			const int w = W >> l, h = H >> l, bw = (w + k[i].w - 1) / k[i].w, bh = (h + k[i].h - 1) / k[i].h;
+			uint8_t blocks[12 * 9 * 16], colour[12 * 9][4];
+			for (int n = 0; n < bw * bh; n++) {
+				for (int c = 0; c < 4; c++) colour[n][c] = (uint8_t)(17 + 61 * n + 83 * c + 29 * l) | 1;
+				uint8_t b[16];
+				solidBlock(k[i].f, colour[n], b);
+				memcpy(blocks + n * k[i].bytes, b, k[i].bytes);
+			}
+			if (l & 1) { // the blit's way, in whole blocks
+				id<MTLBuffer> src = [dev newBufferWithBytes:blocks length:sizeof blocks options:MTLResourceStorageModeShared];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+				[e copyFromBuffer:src sourceOffset:0 sourceBytesPerRow:bw * k[i].bytes sourceBytesPerImage:0 sourceSize:MTLSizeMake(bw * k[i].w, bh * k[i].h, 1)
+				        toTexture:t destinationSlice:0 destinationLevel:l destinationOrigin:MTLOriginMake(0, 0, 0)];
+				[e endEncoding];
+				[cb commit];
+				[cb waitUntilCompleted];
+			} else
+				[t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l withBytes:blocks bytesPerRow:bw * k[i].bytes];
+			id<MTLTexture> v = [t newTextureViewWithPixelFormat:k[i].f textureType:MTLTextureType2D levels:NSMakeRange(l, 1) slices:NSMakeRange(0, 1)];
+			id<MTLBuffer> out = [dev newBufferWithLength:16 * 16 * 16 options:MTLResourceStorageModeShared];
+			if (!runKernel(kernelNamed(@"k_read"), MTLSizeMake(MIN(16, w), MIN(16, h), 1), @[v], @[], @[out])) bad++;
+			const float *o = out.contents;
+			for (int y = 0; y < MIN(16, h); y++)
+				for (int x = 0; x < MIN(16, w); x++)
+					for (int c = 0; c < k[i].channels; c++) {
+						int d = abs((int)lroundf(o[(y * 16 + x) * 4 + c] * 255) - colour[y / k[i].h * bw + x / k[i].w][c]);
+						bad += d > k[i].tol;
+						off = MAX(off, d);
+					}
+		}
+		result(k[i].name, !bad, @"%dx%d, %d levels: %d components wrong, at most %d of 255 off", W, H, levels, bad, off);
+	}
+}
+
+// BC6H, mode 11: one pair of 10-bit endpoints per channel, both the same. Unquantised and scaled by 31/64 (31/32 signed) they are the
+// bits of a half
+static void bc6Cases(void)
+{
+	static const int e[4][3] = {{480, 0, 300}, {1, 77, 511}, {400, 401, 402}, {250, 511, 9}};
+	for (int sign = 0; sign < 2; sign++) {
+		const char *name = sign ? "BC6H signed" : "BC6H";
+		id<MTLTexture> t = tex2d(sign ? MTLPixelFormatBC6H_RGBFloat : MTLPixelFormatBC6H_RGBUfloat, 8, 8, NO, MTLTextureUsageShaderRead);
+		if (!t) {
+			result(name, !dev.supportsBCTextureCompression, @"the device has none of it");
+			continue;
+		}
+		uint8_t blocks[4][16];
+		float want[4][4];
+		for (int n = 0; n < 4; n++) {
+			unsigned __int128 v = 3;
+			for (int c = 0; c < 3; c++) {
+				const int x = sign && (n + c) % 2 ? -e[n][c] : sign ? e[n][c] : e[n][c] * 2, m = abs(x);
+				v |= (unsigned __int128)(x & 1023) << (5 + 10 * c) | (unsigned __int128)(x & 1023) << (35 + 10 * c);
+				const int u = m == 0 ? 0 : sign ? m >= 511 ? 0x7fff : (m << 15 | 0x4000) >> 9 : m == 1023 ? 0xffff : (m << 16 | 0x8000) >> 10;
+				uint16_t h = (uint16_t)(sign ? u * 31 >> 5 | (x < 0 ? 0x8000 : 0) : u * 31 >> 6);
+				__fp16 f;
+				memcpy(&f, &h, 2);
+				want[n][c] = f;
+			}
+			want[n][3] = 1;
+			memcpy(blocks[n], &v, 16);
+		}
+		[t replaceRegion:MTLRegionMake2D(0, 0, 8, 8) mipmapLevel:0 withBytes:blocks bytesPerRow:32];
+		id<MTLBuffer> out = [dev newBufferWithLength:16 * 16 * 16 options:MTLResourceStorageModeShared];
+		BOOL ok = runKernel(kernelNamed(@"k_read"), MTLSizeMake(8, 8, 1), @[t], @[], @[out]);
+		int bad = 0;
+		const float *o = out.contents;
+		for (int y = 0; y < 8; y++)
+			for (int x = 0; x < 8; x++)
+				for (int c = 0; c < 4; c++) bad += o[(y * 16 + x) * 4 + c] != want[y / 4 * 2 + x / 4][c];
+		result(name, ok && !bad, @"four blocks: %d of 256 components wrong; first %g %g %g, want %g %g %g", bad, o[0], o[1], o[2], want[0][0], want[0][1], want[0][2]);
 	}
 }
 
@@ -2164,6 +2281,10 @@ int main(int argc, char **argv)
 			CFRelease(s);
 		}
 
+		if (want(only, @"compressed")) {
+			compressedCases();
+			bc6Cases();
+		}
 		if (want(only, @"perf")) { // per pass: clear + one triangle, 64x64, many passes in one command buffer; compare with vkdraw -n
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
 			td.usage = MTLTextureUsageRenderTarget;

@@ -409,6 +409,7 @@ static VkImageAspectFlags copyAspects(AnaTexture *t, MTLBlitOption o)
 	c.imageSubresource.layerCount = (uint32_t)layers;
 	c.imageOffset = {(int32_t)o.x, (int32_t)o.y, (int32_t)(is3D ? o.z : 0)};
 	c.imageExtent = {(uint32_t)sz.width, (uint32_t)sz.height, (uint32_t)(is3D ? sz.depth : 1)};
+	anaClampBlocks(t, level, &c);
 	VkCommandBuffer cb = [_cb vkcb];
 	if (up)
 		_vk->vkCmdCopyBufferToImage(cb, b.mem->a.buf, t.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);

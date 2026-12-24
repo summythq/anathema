@@ -376,7 +376,7 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supports32BitFloatFiltering { return NO; }
 - (BOOL)supports32BitMSAA { return NO; }
-- (BOOL)supportsBCTextureCompression { return NO; }
+- (BOOL)supportsBCTextureCompression { return _vk->features.textureCompressionBC; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)supportsShaderBarycentricCoordinates { return NO; }

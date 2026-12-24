@@ -133,7 +133,7 @@ bool gRecycle = [] {
 	if (d.textureType == MTLTextureTypeTextureBuffer)
 		return [[AnaBufferTexture alloc] initWithDevice:self.anaDevice buffer:self offset:o bytesPerRow:b descriptor:d];
 	const AnaFormat *f = anaFormat(d.pixelFormat);
-	if (d.textureType != MTLTextureType2D || !f || f->depth || f->stencil || d.mipmapLevelCount != 1 || !b || b % f->bytes ||
+	if (d.textureType != MTLTextureType2D || !f || f->blockW > 1 || f->depth || f->stencil || d.mipmapLevelCount != 1 || !b || b % f->bytes ||
 	    o + b * (d.height - 1) + d.width * f->bytes > self.length) {
 		anaLog("linear texture over a buffer: unsupported layout (type %lu format %lu bpr %lu)", (unsigned long)d.textureType,
 		       (unsigned long)d.pixelFormat, (unsigned long)b);
