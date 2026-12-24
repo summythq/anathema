@@ -190,6 +190,18 @@ ISC: Permission to use, copy, modify, and distribute this software for any purpo
 granted, provided that the above copyright notice and this permission notice appear in all copies. (The full text,
 with its disclaimer, is in each file.)
 
+## Linux i915, as OpenBSD carries it (AnathemaGen9, Intel graphics)
+
+`tools/m27/kext/AnathemaGen9/g9.cpp`, `g9_regs.h` and `g9_state.h` are a rewrite of parts of Linux's i915 driver for one engine,
+taken from OpenBSD's copy (revision 2bf812c, `sys/dev/pci/drm/i915`). Files used: in `gt/` `intel_lrc.c`, `intel_lrc.h`,
+`intel_lrc_reg.h`, `intel_execlists_submission.c`, `gen8_engine_cs.c`, `gen8_ppgtt.c`, `intel_ggtt.c`, `intel_gtt.c`, `intel_gtt.h`,
+`intel_reset.c`, `intel_workarounds.c`, `intel_mocs.c`, `intel_sseu.c`, `intel_tlb.c`, `intel_renderstate.c`, `gen9_renderstate.c`,
+`intel_engine_regs.h`, `intel_gt_regs.h`, `intel_gpu_commands.h`; `intel_uncore.c`, `intel_step.c` and `i915_reg.h`; the device ids are
+from Linux's `include/drm/intel/pciids.h` (MIT, Intel Corporation), their names from Mesa's `include/pci_ids/iris_pci_ids.h`. The simulated chip in `tests/g9_sim.h` was written from the same files.
+Licence: MIT, Copyright (c) 2003-2024 Intel Corporation; `i915_reg.h` also Copyright 2003 Tungsten Graphics, Inc. The header of each
+file in `gt/`, of `intel_uncore.c` and of `i915_reg.h` was checked; the notice is kept at the top of `g9.cpp`. Nothing was taken from the DRM core.
+The shape of the interface (operations, clients, one lock held by the caller) follows destinal's `hgt` for Haswell (MIT, AnathemaHSW).
+
 ## OpenBSD axen(4) (AnathemaAXEN)
 
 `tools/m27/kext/AnathemaAXEN/AnathemaAXEN.cpp` is a port of OpenBSD `sys/dev/usb/if_axen.c` revision 1.34 (ISC,
