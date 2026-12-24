@@ -1,0 +1,22 @@
+ypSgSg: 4 words, nil is case 1, .some(nil) case 0
+  destroyed
+  copied: 1
+  .some(nil) over it: 0
+  nil over that: 1
+  42 over it: 42 1, case 0
+  nil over that: 1
+s23CustomStringConvertible_pSgSg: 5 words, nil is case 1, .some(nil) case 0
+  destroyed
+  copied: 1
+  .some(nil) over it: 0
+  nil over that: 1
+yXlSgSg: 1 words, nil is case 1, .some(nil) case 0
+  destroyed
+  copied: 1
+  .some(nil) over it: 0
+  nil over that: 1
+s5Error_pSgSg: 1 words, nil is case 1, .some(nil) case 0
+  destroyed
+  copied: 1
+  .some(nil) over it: 0
+  nil over that: 1
