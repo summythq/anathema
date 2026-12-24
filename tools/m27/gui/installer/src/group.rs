@@ -196,6 +196,23 @@ mod tests {
         }
     }
 
+    /// The installed system's guard (AnathemaDriveGuard) has its marks in a file of its own language: every one is known here too
+    #[test]
+    fn the_guard_of_the_installed_system_knows_the_same_marks() {
+        let list = include_str!("../../../kext/AnathemaDriveGuard/raid_marks.h");
+        let mut n = 0;
+        for l in list.lines().filter_map(|l| l.trim().strip_prefix("MARK(")) {
+            let f: Vec<&str> = l.split(',').map(|x| x.trim().trim_matches('"')).collect();
+            let (from_end, at): (u64, u64) = (f[0].parse().unwrap(), f[1].parse().unwrap());
+            let bytes: Vec<u8> = (0..f[2].len() / 2).map(|i| u8::from_str_radix(&f[2][2 * i..2 * i + 2], 16).unwrap_or(0xee)).collect();
+            let at = if from_end == 0 { at } else { SIZE - from_end * 512 + at };
+            assert!(Image::new(&format!("guard-{n}"), &[(at, &bytes)]).member(&[]), "not known here: {l}");
+            n += 1;
+        }
+        // Intel 2, AMD, DDF 2, Promise 13, NVIDIA, $XIDE$, DPTM, JMicron, HighPoint 5: whoever adds one to firmware_raid adds it there
+        assert_eq!(n, 27);
+    }
+
     #[test]
     fn a_member_of_a_raid_is_known_wherever_its_mark_is() {
         let md = 0xa92b_4efcu32.to_le_bytes();

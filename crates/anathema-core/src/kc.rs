@@ -69,7 +69,8 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
+    ("AnathemaDriveGuard.kext", DRIVE_GUARD),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -91,6 +92,8 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
 /// cards, so a bundle carries one of the two.
 const NET_DRIVERS: [&str; 7] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", "net.summyt.anathema.rge", IO80211_DRIVER, "net.summyt.anathema.wifi"];
 const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
+/// Keeps the volumes of a firmware RAID's member drives from being mounted: macOS writes on each half of a mirror by itself.
+const DRIVE_GUARD: &str = "net.summyt.anathema.driveguard";
 /// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
 const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125CP, USB adapters, VirtIO.
@@ -493,6 +496,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     if have.iter().any(|(_, id)| id.ends_with(".hda")) {
         shim.push(AUDIO_ROOT);
+    }
+    if !have.iter().any(|(_, id)| *id == DRIVE_GUARD) {
+        ev::log("no AnathemaDriveGuard in the assets: macOS will mount and change volumes on the member drives of a firmware RAID");
     }
     let ov = overrides(&ext27, &work.join("overrides"), &shim)?;
 

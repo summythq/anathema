@@ -78,6 +78,10 @@ Record the exact panic and loader revision. `Failed to write to stdout` identifi
 
 The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The driver for it also takes the RAID mode IDs of Intel's 4th to 11th generation chipsets that Linux or FreeBSD drives as plain AHCI (`INTEL_RAID_IDS` in `crates/anathema-core/src/kc.rs`); of those, only `8086:2822` has run on a real PC. That result does not establish support for arbitrary RAID controllers or arrays.
 
+**Drives joined in a real RAID** (Intel RST and others; a mirror, a stripe or an SSD cache) aren't supported: don't use them in macOS. macOS sees each member as a drive of its own. Until 0.1.2 it mounted the volumes on both halves of a mirror by itself and changed them, so the halves no longer matched (measured in a VM). `AnathemaDriveGuard` now looks for the RAID's mark and has macOS leave such a drive alone. You can still mount a volume of it yourself, in Disk Utility or with `diskutil mount`, and erase it: that breaks the RAID. The drive that macOS starts from is exempt. A mark that the guard doesn't know isn't noticed. The boot argument `andriveguard=0` switches it off.
+
+**An NVMe drive that isn't there** may be hidden behind the SATA controller (RAID mode, "Intel RST with Optane") or behind VMD, from about the 6th generation of Core on. macOS has no driver for either. The drive isn't damaged. Switching to AHCI in the PC's settings makes it visible, but Windows may not start any more after that unless it was prepared for the change.
+
 ### USB (xHCI)
 
 The Dell controller (`8086:8c31`) logged a 15-port limit. Try another physical port and record which ones work. Check whether the image includes [AnathemaUSBMap](../tools/m27/kext/AnathemaUSBMap/) before comparing logs.
