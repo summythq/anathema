@@ -1,5 +1,5 @@
 <#
-  Pictures of the app's error screens, for CI: the app is driven through UI Automation against a stand-in helper
+  Pictures of the app's error screens and of "Make room for macOS", for CI: the app is driven through UI Automation against a stand-in helper
   (crates/anathema-flash/examples/fake_errors.rs). Fails when a sentence is not on the screen in full.
 #>
 param(
@@ -50,22 +50,31 @@ function Shot($window, [string]$name) {
     Write-Host "$name ($([int]$r.Width)x$([int]$r.Height))"
 }
 
-foreach ($how in "not-ready", "stopped", "check", "busy", "download") {
+function Start-App([string]$how) {
     $env:ANATHEMA_FAKE_ERROR = $how
     $p = Start-Process -FilePath (Join-Path $stage "Anathema.exe") -PassThru
+    $window = $null
+    for ($i = 0; $i -lt 120 -and -not $window; $i++) {
+        Start-Sleep -Milliseconds 500
+        $window = $auto::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($auto::ProcessIdProperty, $p.Id)))
+    }
+    if (-not $window) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; throw "the app showed no window" }
+    return $p, $window
+}
+function Type-Into($element, [string]$text) { $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
+function Tick($element) { $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
+# choose the stand-in drive, type its name, write
+function Write-Drive($window) {
+    Press (Find $window 'Lexar' "Button")
+    Type-Into (Find $window 'Drive name and end of serial number' "Edit") "Lexar USB Flash Drive"
+    Press (Find $window '^Erase' "Button")
+}
+
+foreach ($how in "not-ready", "stopped", "check", "busy", "download") {
+    $p, $window = Start-App $how
     try {
-        $window = $null
-        for ($i = 0; $i -lt 120 -and -not $window; $i++) {
-            Start-Sleep -Milliseconds 500
-            $window = $auto::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($auto::ProcessIdProperty, $p.Id)))
-        }
-        if (-not $window) { throw "the app showed no window" }
         Press (Find $window '^Begin' "Button")
-        if ($how -ne "download") {
-            Press (Find $window 'Lexar' "Button")
-            (Find $window 'Drive name and end of serial number' "Edit").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Lexar USB Flash Drive")
-            Press (Find $window '^Erase' "Button")
-        }
+        if ($how -ne "download") { Write-Drive $window }
         $toggle = Find $window 'Details' "Button"
         Dump $window
         Shot $window $how
@@ -82,3 +91,53 @@ foreach ($how in "not-ready", "stopped", "check", "busy", "download") {
     }
     finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 }
+
+# "Make room for macOS", every screen
+$p, $window = Start-App "room"
+try {
+    [void](Find $window '^Begin' "Button")
+    Shot $window "welcome"
+    Press (Find $window '^Begin' "Button")
+    Write-Drive $window
+    $make = Find $window '^Make room' "Button"
+    Shot $window "room-1-offer"
+    Press $make
+    $next = Find $window '^Continue' "Button"
+    Shot $window "room-2-amount"
+    Press $next
+    $tick = Find $window '^I have a backup' "CheckBox"
+    Shot $window "room-3-plan"
+    Tick $tick
+    Tick (Find $window '^I have my recovery key' "CheckBox")
+    Type-Into (Find $window 'Words to confirm' "Edit") "shrink C"
+    $go = Find $window '^Make room$' "Button"
+    $go.SetFocus()
+    Shot $window "room-4-ready"
+    Press $go
+    [void](Find $window '^Making room' "Text")
+    Shot $window "room-5-working"
+    [void](Find $window '^Room made' "Text")
+    Shot $window "room-6-done"
+}
+catch { Dump $window; Shot $window "room-failed"; throw }
+finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+
+$p, $window = Start-App "room-refused"
+try {
+    Press (Find $window '^Begin' "Button")
+    Write-Drive $window
+    Press (Find $window '^Make room' "Button")
+    [void](Find $window '^Windows can only give' "Text")
+    Shot $window "room-refused"
+}
+finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+
+$p, $window = Start-App "room-already"
+try {
+    Press (Find $window '^Begin' "Button")
+    Write-Drive $window
+    Press (Find $window '^Make room' "Button")
+    [void](Find $window '^There is room already' "Text")
+    Shot $window "room-already"
+}
+finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }

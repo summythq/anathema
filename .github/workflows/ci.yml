@@ -263,6 +263,22 @@ jobs:
         if: runner.os == 'Linux'
         run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo -E' ANATHEMA_DEVICE_TESTS=required cargo test --locked -p anathema-flash --test linux_device
 
+  # Windows makes its own partitions on virtual disks smaller: files hashed, both tables compared, the disk pulled.
+  # A job of its own: it takes a quarter of an hour
+  flash-room:
+    name: Make room for macOS on virtual disks (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --locked -p anathema-flash --test windows_room -- --nocapture --test-threads=1
+        env:
+          ANATHEMA_DEVICE_TESTS: required
+
   installer-windows:
     name: Windows app (WinUI 3)
     runs-on: windows-latest
@@ -311,6 +327,17 @@ jobs:
           got=$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1 | tr -d '\\')
           echo "got $got want $want"
           [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
+      # the whole app with the release helper, for a tester with a spare PC
+      - name: Build the app to try
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p anathema-flash
+          installers/windows/build.ps1 -Flash "$PWD\target\release\anathema-flash.exe" -Out "$PWD\try" -Version 0.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app-to-try
+          if-no-files-found: error
+          path: try/*.zip
 
   kext-tests:
     # every host test of our kexts, with the address and undefined behaviour sanitizers. They need no kernel

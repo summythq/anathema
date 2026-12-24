@@ -5,6 +5,8 @@
 //!   anathema-flash macos-info [--json] can a copy of macOS be added to the drive, and how large is it
 //!   anathema-flash fetch [--json]      download and check the signed image (no privileges); --macos: the copy too
 //!   anathema-flash write --json ...    write and check it (administrator); what the apps run
+//!   anathema-flash room list [--json]  Windows: which volume could give room to macOS
+//!   anathema-flash room make ...       Windows: make it smaller (administrator); what the app runs
 //!
 //! `--json` prints one event per line (apps/shared/CONTRACT.md); without it the same events print as text.
 
@@ -15,7 +17,7 @@ mod testrelease;
 use anathema_flash::event::{Event, Failure, JsonLines, Sink};
 use anathema_flash::flow::{self, Env, WriteRequest};
 use anathema_flash::safety::{Picked, Policy};
-use anathema_flash::{identity, macos, platform, MIN_DRIVE_BYTES};
+use anathema_flash::{identity, macos, platform, room, MIN_DRIVE_BYTES};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -25,6 +27,8 @@ const USAGE: &str = "usage:
   anathema-flash macos-info [--json]
   anathema-flash fetch [--json] [--version X.Y.Z] [--base URL-OR-FOLDER] [--cache DIR] [--macos]
   anathema-flash write [--json] --image FILE --sha256 HEX (--disk ID --model NAME --size BYTES --identity HEX --confirm TEXT [--allow-fixed] [--authopen] | --to-file FILE) [--macos PACK]
+  anathema-flash room list [--json]
+  anathema-flash room make [--json] --disk N --volume ID --bytes N --confirm TEXT --have-backup [--have-recovery-key]
 ";
 
 struct Plain;
@@ -77,6 +81,16 @@ impl Sink for Plain {
                     eprintln!("\ndetails (code {code}):\n{details}");
                 }
             }
+            Event::Room { room } => {
+                let gb = |k: &str| room[k].as_u64().unwrap_or(0) / 1_000_000_000;
+                let s = |k: &str| room[k].as_str().unwrap_or("").to_string();
+                if room["ok"].as_bool() == Some(true) {
+                    println!("  disk {} {}: can give {} to {} GB  --volume {}  --confirm \"{}\"", room["disk"], s("letter"), gb("least"), gb("most"), s("volume"), s("confirm"));
+                } else {
+                    println!("  disk {} {}: {} {}", room["disk"], s("letter"), s("why"), s("hint"));
+                }
+            }
+            Event::RoomMade { freed, .. } => println!("\n{:.1} GB are now empty", freed as f64 / 1e9),
             Event::Done => {}
         }
     }
@@ -89,7 +103,7 @@ struct Args {
 
 impl Args {
     fn parse(cmd: &str, list: &[String]) -> Result<Args, String> {
-        const SWITCHES: &[&str] = &["json", "allow-fixed", "authopen"];
+        const SWITCHES: &[&str] = &["json", "allow-fixed", "authopen", "have-backup", "have-recovery-key"];
         let (mut flags, mut switches) = (HashMap::new(), Vec::new());
         let mut it = list.iter();
         while let Some(a) = it.next() {
@@ -136,6 +150,12 @@ fn main() {
         Some(c) if c.starts_with("--") => ("tui", &argv[..]),
         Some(c) => (c, &argv[1..]),
     };
+    // `room list` and `room make` are one command each
+    let (cmd, rest) = match (cmd, rest.first().map(String::as_str)) {
+        ("room", Some("list")) => ("room list", &rest[1..]),
+        ("room", Some("make")) => ("room make", &rest[1..]),
+        _ => (cmd, rest),
+    };
     if matches!(cmd, "help" | "-h" | "--help") {
         print!("{USAGE}");
         return;
@@ -181,6 +201,7 @@ fn main() {
             0
         }
         "write" => write_cmd(&args),
+        "room list" | "room make" => room_cmd(cmd == "room make", &args),
         #[cfg(debug_assertions)]
         "test-release" => match testrelease::run(&PathBuf::from(args.get("out").unwrap_or("test-release")), args.get("version").unwrap_or("0.0.1"), args.get("mb").and_then(|m| m.parse().ok()).unwrap_or(24)) {
             Ok(()) => 0,
@@ -233,6 +254,31 @@ fn write_cmd(args: &Args) -> i32 {
     let r = match copy {
         None => flow::write_disk(&env, &req, out.as_mut()),
         Some((m, pack)) => flow::write_disk_macos(&env, &req, m, &pack, out.as_mut()),
+    };
+    report(out.as_mut(), r)
+}
+
+fn room_cmd(make: bool, args: &Args) -> i32 {
+    let mut out = sink(args.has("json"));
+    let request = if make {
+        let number = |k: &str| args.get(k).and_then(|v| v.parse::<u64>().ok());
+        let (Some(disk), Some(volume), Some(bytes), Some(confirm)) = (number("disk").and_then(|n| u32::try_from(n).ok()), args.get("volume"), number("bytes"), args.get("confirm")) else {
+            eprintln!("room make needs --disk, --volume, --bytes and --confirm\n{USAGE}");
+            return 2;
+        };
+        Some(room::Request { disk, volume: volume.into(), bytes, confirm: confirm.into(), backup: args.has("have-backup"), recovery_key: args.has("have-recovery-key") })
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let r = anathema_flash::room_windows::with_system(|env| match &request {
+        Some(req) => room::make(env, req, out.as_mut()),
+        None => room::list(env, out.as_mut()),
+    });
+    #[cfg(not(windows))]
+    let r = {
+        let _ = request;
+        Err(Failure::new("room-system", "Making room works only on Windows.", "Nothing was changed."))
     };
     report(out.as_mut(), r)
 }

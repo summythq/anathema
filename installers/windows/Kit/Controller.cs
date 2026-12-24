@@ -10,6 +10,8 @@ public enum Screen
     ChooseDrive,
     Confirm,
     Writing,
+    /// <summary>"Make room for macOS", optional, between the written drive and Done.</summary>
+    Room,
     Done,
 }
 
@@ -59,6 +61,11 @@ public sealed class Controller : IDisposable
     }
 
     public event Action? Changed;
+
+    /// <summary>After a written drive, offer to make room on this PC. Off for the auto mode.</summary>
+    public bool OfferRoom { get; init; }
+    /// <summary>Set while <see cref="Screen"/> is Room.</summary>
+    public RoomFlow? Room { get; private set; }
 
     public bool HelperMissing => _runner is null;
     public Screen Screen { get; private set; } = Screen.Welcome;
@@ -613,7 +620,15 @@ public sealed class Controller : IDisposable
             {
                 NextSteps = FallbackSteps;
             }
-            Screen = Screen.Done;
+            if (OfferRoom)
+            {
+                Room = new RoomFlow(_runner, Raise);
+                Screen = Screen.Room;
+            }
+            else
+            {
+                Screen = Screen.Done;
+            }
             Raise();
             return;
         }
@@ -630,6 +645,34 @@ public sealed class Controller : IDisposable
                 // it ended without saying why: the drive was cleared when the write step was announced
                 StepId is "write" or "readback" or "write-macos" or "readback-macos" or "table" ? "The drive is incomplete and will not start a PC. Your other drives were not touched. Unplug it, plug it back in and write it again. If it keeps happening, copy the details and ask in the Anathema Discord." : "Nothing was written to any drive. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.",
                 (Selected is { } d ? ", " + d.Model + " " + d.Size + " bytes" : "") + (StepId.Length > 0 ? ", step: " + StepId : ""));
+        Raise();
+    }
+
+    /// <summary>
+    /// "Make room for macOS" from the first screen, for someone who has the USB drive already: a refusal can ask for a
+    /// restart, and making the drive again would be no way back.
+    /// </summary>
+    public void OpenRoom()
+    {
+        if (!OfferRoom || _runner is null || Screen != Screen.Welcome)
+        {
+            return;
+        }
+        Room = new RoomFlow(_runner, Raise);
+        Screen = Screen.Room;
+        Raise();
+    }
+
+    /// <summary>"Not now", or "Close" on a screen of making room that is over: back to where it was opened.</summary>
+    public void LeaveRoom()
+    {
+        if (Screen != Screen.Room || Room is { IsWorking: true } or { IsLooking: true })
+        {
+            return;
+        }
+        Room = null;
+        // without a written drive it was opened from the first screen
+        Screen = Selected is null ? Screen.Welcome : Screen.Done;
         Raise();
     }
 

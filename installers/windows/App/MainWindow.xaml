@@ -160,7 +160,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Rectangle Width="7" Height="7" Fill="{StaticResource InkBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,8,0,0" />
                                                 <TextBlock Grid.Column="1" Style="{StaticResource VoiceBody}"
-                                                           Text="An administrator account. Windows asks you to approve it once, when the drive is written." />
+                                                           Text="An administrator account. Windows asks for your approval to write the drive, and again if you make room for macOS." />
                                             </Grid>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
@@ -183,6 +183,11 @@
                                             <Rectangle Fill="{StaticResource RedBrush}" />
                                             <TextBlock x:Name="WelcomeNotice" Grid.Column="1" Style="{StaticResource VoiceBody}" />
                                         </Grid>
+
+                                        <Button x:Name="RoomLink" Style="{StaticResource LinkButton}" Click="RoomLink_Click"
+                                                HorizontalAlignment="Left">
+                                            <TextBlock Text="Already made the USB drive? Make room for macOS" Style="{StaticResource LinkText}" />
+                                        </Button>
 
                                         <Button x:Name="FaqLink" Style="{StaticResource LinkButton}" Click="FaqLink_Click"
                                                 HorizontalAlignment="Left">
@@ -348,6 +353,117 @@
                                         </Grid>
                                     </StackPanel>
 
+                                    <!-- Make room for macOS, after the drive is written -->
+                                    <StackPanel x:Name="RoomPanel" Spacing="12" Visibility="Collapsed">
+                                        <StackPanel.Resources>
+                                            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderTrackFill" Color="#BDBDBF" />
+                                            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#BDBDBF" />
+                                            <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#BDBDBF" />
+                                            <SolidColorBrush x:Key="SliderThumbBackground" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#111111" />
+                                            <!-- DESIGN.md 5.4: paper box, ink border and check -->
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUnchecked" Color="#FFFFFF" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" Color="#EFEFF0" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPressed" Color="#EFEFF0" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#FFFFFF" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#EFEFF0" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#EFEFF0" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#111111" />
+                                            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#111111" />
+                                            <Thickness x:Key="CheckBoxBorderThemeThickness">2</Thickness>
+                                        </StackPanel.Resources>
+
+                                        <StackPanel x:Name="RoomOfferPanel" Spacing="12">
+                                            <TextBlock x:Name="RoomWritten" Style="{StaticResource VoiceState}" />
+                                            <TextBlock Style="{StaticResource VoiceTitle}"
+                                                       Text="Do you want macOS next to Windows on this PC? Anathema can ask Windows to make its drive smaller. The installer then offers the free space." />
+                                            <TextBlock Style="{StaticResource VoiceSmall}"
+                                                       Text="This is optional. Skip it if macOS goes on another PC or on a drive of its own." />
+                                        </StackPanel>
+
+                                        <StackPanel x:Name="RoomChoosePanel" Spacing="12">
+                                            <TextBlock x:Name="RoomDrive" Style="{StaticResource SysBodyBold}" />
+                                            <Grid x:Name="RoomBar" Height="32" />
+                                            <TextBlock x:Name="RoomSummary" Style="{StaticResource VoiceTitle}" />
+                                            <Grid x:Name="RoomWhy" ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="4" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Rectangle Fill="{StaticResource InkBrush}" />
+                                                <StackPanel Grid.Column="1" Spacing="4">
+                                                    <TextBlock x:Name="RoomWhyText" Style="{StaticResource SysBodyBold}" />
+                                                    <TextBlock x:Name="RoomWhyHint" Style="{StaticResource VoiceBody}" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <StackPanel x:Name="RoomAmount" Spacing="4">
+                                                <TextBlock Text="Space for macOS" Style="{StaticResource SysCaption}" />
+                                                <Slider x:Name="RoomSlider" StepFrequency="1" SmallChange="1" LargeChange="10"
+                                                        AutomationProperties.Name="Space for macOS in GB"
+                                                        ValueChanged="RoomSlider_ValueChanged" />
+                                                <TextBlock x:Name="RoomRange" Style="{StaticResource VoiceSmall}" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <StackPanel x:Name="RoomPlanPanel" Spacing="8">
+                                            <TextBlock Text="Now" Style="{StaticResource SysCaption}" />
+                                            <Grid x:Name="RoomBefore" Height="24" />
+                                            <TextBlock Text="After" Style="{StaticResource SysCaption}" />
+                                            <Grid x:Name="RoomAfter" Height="24" />
+                                            <TextBlock x:Name="RoomPlanText" Style="{StaticResource VoiceTitle}" />
+                                            <TextBlock x:Name="RoomWarning" Style="{StaticResource SysBodyBold}" />
+                                            <CheckBox x:Name="BackupCheck" Click="BackupCheck_Click"
+                                                      AutomationProperties.Name="I have a backup of my files, or I accept that they could be lost if something goes wrong.">
+                                                <TextBlock Style="{StaticResource VoiceBody}" Foreground="{StaticResource InkBrush}"
+                                                           Text="I have a backup of my files, or I accept that they could be lost if something goes wrong." />
+                                            </CheckBox>
+                                            <StackPanel x:Name="RecoveryPanel" Spacing="4">
+                                                <TextBlock x:Name="RecoveryText" Style="{StaticResource VoiceBody}" />
+                                                <TextBlock Style="{StaticResource VoiceBody}"
+                                                           Text="Save the key first. On Windows Pro, open Start, type BitLocker and choose Manage BitLocker. On Windows Home, open Settings, Privacy &amp; security, Device encryption. The key is then in your Microsoft account." />
+                                                <CheckBox x:Name="RecoveryCheck" Click="RecoveryCheck_Click" AutomationProperties.Name="I have my recovery key">
+                                                    <TextBlock x:Name="RecoveryTick" Text="I have my recovery key" Style="{StaticResource VoiceBody}" Foreground="{StaticResource InkBrush}" />
+                                                </CheckBox>
+                                            </StackPanel>
+                                            <TextBlock x:Name="RoomTypePrompt" Style="{StaticResource VoiceBody}" />
+                                            <TextBox x:Name="RoomTyped"
+                                                     FontFamily="{StaticResource SysFont}"
+                                                     FontSize="16"
+                                                     Foreground="{StaticResource InkBrush}"
+                                                     Background="{StaticResource PaperBrush}"
+                                                     BorderBrush="{StaticResource InkBrush}"
+                                                     BorderThickness="2"
+                                                     CornerRadius="0"
+                                                     Padding="10,8,10,8"
+                                                     MinHeight="38"
+                                                     MaxWidth="320"
+                                                     HorizontalAlignment="Left"
+                                                     MinWidth="320"
+                                                     AutomationProperties.Name="Words to confirm"
+                                                     TextChanged="RoomTyped_TextChanged" />
+                                            <TextBlock Style="{StaticResource VoiceSmall}"
+                                                       Text="Make room works after the tick and the words. Windows then asks you to approve administrator access. You can’t cancel once it starts." />
+                                        </StackPanel>
+
+                                        <StackPanel x:Name="RoomDonePanel" Spacing="12">
+                                            <TextBlock x:Name="RoomDoneTitle" Text="Room made." Style="{StaticResource VoiceState}" />
+                                            <TextBlock x:Name="RoomDoneText" Style="{StaticResource VoiceTitle}" />
+                                            <Rectangle Height="1" Fill="{StaticResource LineBrush}" />
+                                            <StackPanel x:Name="RoomNextList" Spacing="8" />
+                                        </StackPanel>
+                                    </StackPanel>
+
                                     <!-- Details (closed by default) -->
                                     <StackPanel x:Name="DetailsArea" Spacing="8">
                                         <Button x:Name="DetailsToggle" Style="{StaticResource LinkButton}" Click="DetailsToggle_Click"
@@ -401,6 +517,24 @@
                                     <Border x:Name="TryAgainRing" Style="{StaticResource RingBorder}">
                                         <Button x:Name="TryAgainButton" Style="{StaticResource PixelButton}" MinWidth="104" Click="TryAgainButton_Click">
                                             <TextBlock Text="Try again" Style="{StaticResource SysButtonText}" />
+                                        </Button>
+                                    </Border>
+                                    <Button x:Name="NotNowButton" Style="{StaticResource PixelButton}" Click="NotNowButton_Click">
+                                        <TextBlock Text="Not now" Style="{StaticResource SysButtonText}" />
+                                    </Button>
+                                    <Border x:Name="MakeRoomRing" Style="{StaticResource RingBorder}">
+                                        <Button x:Name="MakeRoomButton" Style="{StaticResource PixelButton}" MinWidth="104" Click="MakeRoomButton_Click">
+                                            <TextBlock Text="Make room…" Style="{StaticResource SysButtonText}" />
+                                        </Button>
+                                    </Border>
+                                    <Border x:Name="ContinueRing" Style="{StaticResource RingBorder}">
+                                        <Button x:Name="ContinueButton" Style="{StaticResource PixelButton}" MinWidth="104" Click="ContinueButton_Click">
+                                            <TextBlock Text="Continue" Style="{StaticResource SysButtonText}" />
+                                        </Button>
+                                    </Border>
+                                    <Border x:Name="ShrinkRing" Style="{StaticResource RingBorder}">
+                                        <Button x:Name="ShrinkButton" Style="{StaticResource DangerButton}" MinWidth="104" Click="ShrinkButton_Click">
+                                            <TextBlock Text="Make room" Style="{StaticResource SysButtonText}" />
                                         </Button>
                                     </Border>
                                     <Border x:Name="CloseRing" Style="{StaticResource RingBorder}">

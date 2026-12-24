@@ -85,7 +85,7 @@ const NO_ANSWER: &str = "the system does not answer. If your Mac asks whether An
 #[cfg(not(target_os = "macos"))]
 const NO_ANSWER: &str = "the system does not answer. Restart the computer, then try again";
 
-fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+pub(crate) fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
     let mut c = Command::new(cmd);
     c.args(args);
     answer_of(c, cmd, limit)

@@ -85,6 +85,10 @@ public sealed class FlashEvent
     // disk
     public Drive? Disk { get; init; }
 
+    // room, room-made
+    public RoomInfo? Room { get; init; }
+    public long Freed { get; init; }
+
     /// <summary>
     /// Parses one stdout line. Returns null for blank lines, lines that are not JSON, JSON that is not an object,
     /// and events this app does not know. Unknown fields are ignored.
@@ -125,6 +129,10 @@ public sealed class FlashEvent
                     return new FlashEvent { Kind = kind, Steps = StrList(root, "steps") };
                 case "error":
                     return new FlashEvent { Kind = kind, Code = Str(root, "code"), Text = Str(root, "text"), Hint = Str(root, "hint"), Details = Str(root, "details"), Wrote = Bool(root, "wrote") };
+                case "room":
+                    return new FlashEvent { Kind = kind, Room = RoomInfo.Read(root) };
+                case "room-made":
+                    return new FlashEvent { Kind = kind, Freed = Num(root, "freed") };
                 case "done":
                     return new FlashEvent { Kind = kind };
                 default:

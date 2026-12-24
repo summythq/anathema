@@ -12,6 +12,13 @@ The Choose drive screen has "Also put macOS on this drive", off by default and s
 `anathema-flash.exe macos-info` says the copy is available. The copy is downloaded (`fetch --macos`) when a drive is
 chosen with the box ticked, and passed to `write` as `--macos PATH`.
 
+After the drive is written the app offers "Make room for macOS" (skipped in auto mode), and the first screen has a
+link to it for someone who has the drive already. `anathema-flash room list
+--json` sends one `room` event per Windows volume (what Windows can give, or why it can't be done) and `room make`
+(administrator) has Windows make that partition smaller through its storage cmdlets, then reads the partition table
+back: only that partition's end may differ. The rules are in `crates/anathema-flash/src/room.rs`, and how much macOS
+needs is read at build time from the installer (`tools/m27/gui/installer/src/model.rs`).
+
 The helper is found next to `Anathema.exe`, then at the path in `ANATHEMA_FLASH`.
 
 ## Layout

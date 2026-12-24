@@ -227,7 +227,7 @@ mod mac {
 }
 
 #[cfg(windows)]
-pub use win::{ioctl, of_handle, of_path, removable_media};
+pub use win::{comes_out, ioctl, of_handle, of_path, removable_media};
 
 #[cfg(windows)]
 mod win {
@@ -292,6 +292,13 @@ mod win {
     /// Of the drive at a device path.
     pub fn of_path(path: &str) -> Result<Identity, String> {
         of_handle(&look(path).map_err(|e| e.to_string())?)
+    }
+
+    /// Can the drive be taken out, or plugged in while the PC runs? Byte 4 (MediaRemovable) and byte 6 (DeviceHotplug)
+    /// of STORAGE_HOTPLUG_INFO. None when it does not answer.
+    pub fn comes_out(path: &str) -> Option<bool> {
+        let h = ioctl(&look(path).ok()?, io::IOCTL_STORAGE_GET_HOTPLUG_INFO, &[], 8).ok()?;
+        Some(*h.get(4)? != 0 || *h.get(6)? != 0)
     }
 
     /// RemovableMedia, byte 10 of the drive's STORAGE_DEVICE_DESCRIPTOR. None when it does not answer.
