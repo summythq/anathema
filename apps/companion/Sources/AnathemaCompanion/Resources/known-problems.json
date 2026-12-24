@@ -120,6 +120,26 @@
     }
   },
   {
+    "id": "appsbutton",
+    "title": "The Apps button is slow",
+    "text": [
+      "On one PC with a Ryzen 5 5600G it was slow every time.",
+      "It was a bit faster with Reduce transparency turned on, in System Settings > Accessibility > Display."
+    ],
+    "action": {
+      "kind": "settings",
+      "label": "Open Accessibility settings",
+      "target": "x-apple.systempreferences:com.apple.Accessibility-Settings.extension"
+    }
+  },
+  {
+    "id": "controlcenter",
+    "title": "Control Center does nothing",
+    "text": [
+      "On one PC with a Ryzen 5 5600G, clicking Control Center did nothing. That isn't fixed in 0.1.2. Use System Settings instead, for example for sound and network."
+    ]
+  },
+  {
     "id": "apps",
     "title": "Apps don't install or close right away",
     "text": [
