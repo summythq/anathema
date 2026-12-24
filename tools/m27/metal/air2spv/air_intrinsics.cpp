@@ -322,6 +322,9 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 		// NaN; false only for +0 and -0. A float-to-unsigned conversion first would make -1 false.
 		if (s == 'f' && t->getScalarType()->isIntegerTy(1))
 			return b.op(spv::OpFUnordNotEqual, ty(), {arg(0), fconst(*this, st, 0.0)});
+		// integer to bool the same way: a truncation would keep the lowest bit only, and bool(2) be false
+		if (s != 'f' && t->getScalarType()->isIntegerTy(1) && !st->getScalarType()->isIntegerTy(1))
+			return b.op(spv::OpINotEqual, ty(), {arg(0), iconst(*this, st, 0)});
 		Instruction::CastOps cop;
 		if (s == 'f' && d == 'f')
 			cop = t->getScalarSizeInBits() < st->getScalarSizeInBits() ? Instruction::FPTrunc : Instruction::FPExt;

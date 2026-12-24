@@ -8,6 +8,7 @@
 //                                     mpsint (MPSImageIntegral, which WindowServer runs for window shadows, vs the CPU),
 //                                     allocperf (newBuffer/release time by size and storage mode),
 //                                     queuespi (setCompletionQueue:/setSubmissionQueue:/setGPUPriority:, SPI CoreDisplay uses),
+//                                     msaa (four samples resolved by store actions, by an empty pass, by shaders),
 //                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -1979,6 +1980,126 @@ static void cdlibCases(void)
 	if (s) CFRelease(s);
 }
 
+// ---- multisampling: every way a client gets one sample out of four ----
+static NSString *const kMsSource = @"#include <metal_stdlib>\n"
+	"using namespace metal;\n"
+	"vertex float4 ms_vs(uint vid [[vertex_id]]) { return float4(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n"
+	"fragment float4 ms_half(float4 p [[position]]) { if (p.x > 8.0) discard_fragment(); return float4(1.0, 0.5, 0.0, 1.0); }\n"
+	"fragment float4 ms_resolve(float4 p [[position]], texture2d_ms<float> t [[texture(0)]]) {\n"
+	"  uint n = t.get_num_samples(); float4 v = 0.0; for (uint i = 0; i < n; i++) v += t.read(uint2(p.xy), i); return v / float(n); }\n"
+	"kernel void int_bool(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+	"  bool2 b = bool2(i & uint2(2, 1)); uint2 v = select(uint2(0), uint2(2, 1), b); out[i] = (v.x | v.y) + (bool(i & 4) ? 4 : 0); }\n"
+	"kernel void ms_read(texture2d_ms<float> t [[texture(0)]], device float4 *out [[buffer(0)]]) {\n"
+	"  out[0] = float4(t.get_num_samples(), t.get_width(), t.get_height(), 0.0); out[1] = t.read(uint2(2, 2), 0); out[2] = t.read(uint2(12, 2), 3); }\n";
+
+static BOOL msCheck(id<MTLTexture> t, NSString *name, NSString *what)
+{
+	uint8_t px[16 * 16 * 4];
+	memset(px, 0x77, sizeof px);
+	[t getBytes:px bytesPerRow:64 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+	const uint8_t *l = px + (2 * 16 + 2) * 4, *r = px + (2 * 16 + 12) * 4;
+	BOOL ok = l[0] == 255 && abs(l[1] - 128) <= 1 && l[2] == 0 && l[3] == 255 && r[0] == 0 && r[1] == 0 && r[2] == 255 && r[3] == 255;
+	result(name.UTF8String, ok, @"%@: drawn (%d,%d,%d,%d) want (255,128,0,255), cleared (%d,%d,%d,%d) want (0,0,255,255)", what, l[0], l[1], l[2], l[3], r[0], r[1], r[2], r[3]);
+	return ok;
+}
+
+static void msaaCases(void)
+{
+	NSError *e = nil;
+	id<MTLLibrary> l = [dev newLibraryWithSource:kMsSource options:[MTLCompileOptions new] error:&e];
+	if (!l) { result("msaa", NO, @"library: %@", e.localizedDescription); return; }
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [l newFunctionWithName:@"ms_vs"];
+	d.fragmentFunction = [l newFunctionWithName:@"ms_half"];
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	d.rasterSampleCount = 4;
+	id<MTLRenderPipelineState> draw = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	d.fragmentFunction = [l newFunctionWithName:@"ms_resolve"];
+	d.rasterSampleCount = 1;
+	id<MTLRenderPipelineState> res = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+	if (!draw || !res) { result("msaa", NO, @"pipelines %d %d: %@", draw != nil, res != nil, e.localizedDescription); return; }
+	id<MTLTexture> (^target)(void) = ^{ return tex2d(MTLPixelFormatRGBA8Unorm, 16, 16, NO, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead); };
+	id<MTLTexture> (^multi)(MTLTextureUsage) = ^(MTLTextureUsage u) {
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+		td.textureType = MTLTextureType2DMultisample;
+		td.sampleCount = 4;
+		td.usage = u;
+		td.storageMode = MTLStorageModePrivate;
+		return [dev newTextureWithDescriptor:td];
+	};
+	// one pass over m; resolves into t with the store action a, given at the pass or (late) before its end
+	void (^pass)(id<MTLCommandBuffer>, id<MTLTexture>, id<MTLTexture>, MTLLoadAction, MTLStoreAction, BOOL, BOOL) =
+	    ^(id<MTLCommandBuffer> cb, id<MTLTexture> m, id<MTLTexture> t, MTLLoadAction load, MTLStoreAction a, BOOL late, BOOL drawIt) {
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = m;
+		rp.colorAttachments[0].resolveTexture = t;
+		rp.colorAttachments[0].loadAction = load;
+		rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+		rp.colorAttachments[0].storeAction = late ? MTLStoreActionUnknown : a;
+		id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+		if (drawIt) {
+			[en setRenderPipelineState:draw];
+			[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		}
+		if (late) [en setColorStoreAction:a atIndex:0];
+		[en endEncoding];
+	};
+	const MTLTextureUsage rt = MTLTextureUsageRenderTarget, all = rt | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLTexture> t = target();
+		pass(cb, multi(rt), t, MTLLoadActionClear, MTLStoreActionMultisampleResolve, NO, YES);
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-resolve", @"store action MultisampleResolve");
+	}
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLTexture> t = target();
+		pass(cb, multi(all), t, MTLLoadActionClear, MTLStoreActionStoreAndMultisampleResolve, YES, YES);
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-late", @"store action set at the end of the pass");
+	}
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLTexture> t = target(), m = multi(all);
+		pass(cb, m, nil, MTLLoadActionClear, MTLStoreActionStore, NO, YES);
+		pass(cb, m, t, MTLLoadActionLoad, MTLStoreActionMultisampleResolve, NO, NO);
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-empty", @"resolved by a pass that draws nothing");
+	}
+	{ // bool(x) is x != 0, not the lowest bit (ANGLE's blitVS makes its corners so: nothing was drawn)
+		id<MTLBuffer> out = [dev newBufferWithLength:32 options:MTLResourceStorageModeShared];
+		BOOL ok = runKernel([dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"int_bool"] error:&e], MTLSizeMake(8, 1, 1), @[], @[], @[out]);
+		const uint32_t *o = out.contents;
+		for (uint32_t i = 0; i < 8; i++) if (o[i] != i) ok = NO;
+		result("int-bool", ok, @"%u %u %u %u %u %u %u %u want 0 to 7", o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
+	}
+	id<MTLTexture> m = multi(all), t = target();
+	{
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		pass(cb, m, nil, MTLLoadActionClear, MTLStoreActionStore, NO, YES);
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = t;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+		[en setRenderPipelineState:res];
+		[en setFragmentTexture:m atIndex:0];
+		[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[en endEncoding];
+		[cb commit]; [cb waitUntilCompleted];
+		msCheck(t, @"msaa-shader", @"resolved by a fragment function (ANGLE's way: WebGL with antialias)");
+	}
+	{
+		id<MTLBuffer> out = [dev newBufferWithLength:48 options:MTLResourceStorageModeShared];
+		BOOL ok = runKernel([dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"ms_read"] error:&e], MTLSizeMake(1, 1, 1), @[m], @[], @[out]);
+		const float *o = out.contents;
+		ok = ok && o[0] == 4 && o[1] == 16 && o[2] == 16 && near4(o + 4, 1, 0.5, 0, 1, 0.005f) && near4(o + 8, 0, 0, 1, 1, 0.005f);
+		result("msaa-kernel", ok, @"samples %.0f size %.0fx%.0f, drawn (%.2f %.2f %.2f %.2f), cleared (%.2f %.2f %.2f %.2f)", o[0], o[1], o[2], o[4], o[5], o[6], o[7],
+		       o[8], o[9], o[10], o[11]);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
@@ -1996,6 +2117,7 @@ int main(int argc, char **argv)
 		if (!lib) { printf("FAIL library: %s\n", e.description.UTF8String); return 100; }
 		printf("device %s\n", dev.name.UTF8String);
 
+		if (want(only, @"msaa")) msaaCases();
 		if (want(only, @"tri")) { // 03-T2-01: orientation and y-flip, offscreen RGBA8 64x64, read back with getBytes
 			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
 			td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
