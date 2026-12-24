@@ -242,6 +242,8 @@ pub struct LinkInput<'a> {
     pub plan: crate::entries::Plan,
     /// addresses of entries without room that lifted code computes (for the report)
     pub nsites: usize,
+    /// pointers for the second entry of a function (swiftdoors.rs): where, to which function, relative or not
+    pub redirect: Vec<(u64, u64, bool)>,
     /// `--stamp`: the contents of a `__ANATHEMA,__xlate` section in a segment of its own after __XDATA
     pub stamp: Option<Vec<u8>>,
 }
@@ -281,6 +283,10 @@ fn lazy_load_for_x86(m: &Macho, blob: &mut [u8], out: &mut [u8]) -> Result<(), S
     }
     Err(format!("lazy load dylib info: chain at {got:#x} is longer than its {count} symbols"))
 }
+
+/// Value-witness tables whose extra inhabitants follow the x86 rule in libswiftCore, and their arm-rule copies in
+/// rt/aot_abi.c (see swiftxi.rs for the rule).
+pub const ARM_RULE_VWT: [(&str, &str); 3] = [("_$sBoWV", "_aot_xi_Bo"), ("_$sBOWV", "_aot_xi_BO"), ("_$sBbWV", "_aot_xi_Bb")];
 
 pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     let m = li.m;
@@ -602,6 +608,17 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
                     fixups.insert(a, OutFix::Rebase((t as i64 + addend) as u64, 0));
                     continue;
                 }
+                // libswiftCore's builtin value witnesses of a single reference, which the image's own metadata uses:
+                // arm-rule copies (rt/aot_abi.c), so a generic path agrees with the image's inlined Optionals
+                if let Some(&t) = ARM_RULE_VWT.iter().find(|e| e.0 == name && !crate::swiftxi::off()).and_then(|e| obj_defs.get(e.1)) {
+                    fixups.insert(a, OutFix::Rebase((t as i64 + addend) as u64, 0));
+                    continue;
+                }
+                // the runtime's compact value witnesses in the image's value witness tables (rt/aot_swhook.c, when linked in)
+                if let Some(&t) = crate::swiftdoors::native_witness(&name).and_then(|n| obj_defs.get(n.as_str())) {
+                    fixups.insert(a, OutFix::Rebase((t as i64 + addend) as u64, 0));
+                    continue;
+                }
                 fixups.insert(a, OutFix::Bind(ImpKey { name, ord: imp.lib_ordinal, weak: imp.weak, addend: *addend }));
             }
         }
@@ -707,6 +724,16 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
         li.nsites
     );
     eprintln!("m27aot: patched {patched} arm entries");
+    for &(at, f, relative) in &li.redirect {
+        let to = *sym_addr.get(&format!("_D_{f:x}")).ok_or_else(|| format!("no second entry for {f:#x}"))?;
+        if relative {
+            let v = i32::try_from(to as i64 - at as i64).map_err(|_| format!("relative pointer at {at:#x} cannot reach {to:#x}"))?;
+            let fo = m.off_of(at).ok_or("relative pointer outside file")?;
+            out[fo..fo + 4].copy_from_slice(&v.to_le_bytes());
+        } else if let Some(OutFix::Rebase(t, _)) = fixups.get_mut(&at) {
+            *t = to;
+        }
+    }
 
     // Segment table for the new image.
     struct NSeg {

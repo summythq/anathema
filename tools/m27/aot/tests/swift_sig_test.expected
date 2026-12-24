@@ -1,0 +1,42 @@
+00010203-0405-0607-0809-0A0B0C0D0E0F
+bools s0 two a string longer than fifteen bytes -7 true false true false true
+bar 9 5 s0 dark true false 1 24.5 50 true 0.25 false true Optional(false)
+optionals 1 2 3 4 5 6 7 -7 Optional(-7) nil Optional(1.5) Optional(-7) Optional("s0") nil Optional((-7.0, 2.0)) nil -7
+floats 1.0 2.0 3.0 4.0 5.0 6.0 7.0 -7.0 -3.5 9.5 -7 11.0 (1.0, -7.0, 3.0, 4.0)
+own 1 2 -7 Pair(a: -7, b: true) Big(a: -7, b: -7, c: -7, d: -7, e: -7) Three(a: 3, b: 0.75, c: 3) Pair(a: 5, b: false) true 700 -7 s0 false
+protocols 1 2 3 4 5 -7 s0 s0 true -7 -7 false E1(code: -7)
+generic s0 b c -7 s0 true -7 -6 u
+closures s0 b -7 true -3 false true 0 0.0 0 true
+many -7 (-7, true, 2.5) 0..<4 1.5...2.0 hello [2, 3] true 0.0 seconds 0 false false
+("r-7", true) false
+method (1.0, 2.0, -7.0, 4.0) s0 b c true false true false
+request s0 Big(a: -7, b: -7, c: -7, d: -7, e: -7) 09010203-0405-0607-0812-0A0B0C0D0E18 s0 1 -1 true false true 70000 false use case -7 nil 0 -7
+event s0 Optional(03010203-0405-0607-080C-0A0B0C0D0E12) Optional("s0") nil Optional(05010203-0405-0607-080E-0A0B0C0D0E14) nil ["s0"] Optional("s0") [PS.Theme.dark] Optional("r") Optional("o") Optional("p") Optional(PS.Theme.other) Optional("s0") [0, -7] Optional(PS.Pair(a: -7, b: true)) Optional(PS.Big(a: -7, b: -7, c: -7, d: -7, e: -7)) 0.0 -7.0
+10010203-0405-0607-0819-0A0B0C0D0E1F
+bools s1 two a string longer than fifteen bytes 993 false true false true false
+bar 10 5 s1 other false true 1 24.5 51 false 0.25 true false Optional(true)
+optionals 1 2 3 4 5 6 7 993 nil Optional(false) nil nil nil Optional(200) nil Optional((1.0, 2.0, 3.0, 4.0)) 993
+floats 1.0 2.0 3.0 4.0 5.0 6.0 7.0 993.0 496.5 9.5 993 11.0 (1.0, 993.0, 3.0, 4.0)
+own 1 2 993 Pair(a: 993, b: false) Big(a: 993, b: 993, c: 993, d: 993, e: 993) Three(a: 4, b: 1.0, c: 4) Pair(a: 5, b: true) false 701 993 s1 true
+protocols 1 2 3 4 5 993 s1 s1 false 993 993 true E1(code: 993)
+generic s1 b c 993 s1 false 993 994 u
+closures s1 b 993 false 997 true false 1 1.0 1 false
+many 993 (993, false, 2.5) 0..<5 1.5...3.0 hello [2, 3] false 1.0 seconds 1 true true
+("r993", false) true
+method (1.0, 2.0, 993.0, 4.0) s1 b c false true false true
+request s1 Big(a: 993, b: 993, c: 993, d: 993, e: 993) 09010203-0405-0607-0812-0A0B0C0D0E18 s1 -1 2 false true false 70001 true use case 993 Optional(PS.Theme.dark) 1 993
+event s1 Optional(03010203-0405-0607-080C-0A0B0C0D0E12) nil Optional(04010203-0405-0607-080D-0A0B0C0D0E13) Optional(05010203-0405-0607-080E-0A0B0C0D0E14) nil ["s1"] Optional("s1") [PS.Theme.dark] Optional("r") nil Optional("p") nil Optional("s1") [1, 993] Optional(PS.Pair(a: 993, b: false)) nil 1.0 993.0
+20010203-0405-0607-0829-0A0B0C0D0E2F
+bools s2 two a string longer than fifteen bytes 1993 true false true false true
+bar 11 5 s2 dark true false 1 24.5 52 true 0.25 false true nil
+optionals 1 2 3 4 5 6 7 1993 Optional(1993) Optional(true) Optional(1.5) Optional(1993) Optional("s2") nil Optional((1993.0, 2.0)) nil 1993
+floats 1.0 2.0 3.0 4.0 5.0 6.0 7.0 1993.0 996.5 9.5 1993 11.0 (1.0, 1993.0, 3.0, 4.0)
+own 1 2 1993 Pair(a: 1993, b: true) Big(a: 1993, b: 1993, c: 1993, d: 1993, e: 1993) Three(a: 5, b: 1.25, c: 5) Pair(a: 5, b: false) true 702 1993 s2 false
+protocols 1 2 3 4 5 1993 s2 s2 true 1993 1993 false E1(code: 1993)
+generic s2 b c 1993 s2 true 1993 1994 u
+closures s2 b 1993 true 1997 false true 2 2.0 2 true
+many 1993 (1993, true, 2.5) 0..<6 1.5...4.0 hello [2, 3] true 2.0 seconds 2 false false
+("r1993", true) false
+method (1.0, 2.0, 1993.0, 4.0) s2 b c true false true false
+request s2 Big(a: 1993, b: 1993, c: 1993, d: 1993, e: 1993) 09010203-0405-0607-0812-0A0B0C0D0E18 s2 1 -1 true false true 70002 false use case 1993 nil 2 1993
+event s2 Optional(03010203-0405-0607-080C-0A0B0C0D0E12) Optional("s2") nil Optional(05010203-0405-0607-080E-0A0B0C0D0E14) nil ["s2"] Optional("s2") [PS.Theme.dark] Optional("r") Optional("o") Optional("p") Optional(PS.Theme.other) Optional("s2") [2, 1993] Optional(PS.Pair(a: 1993, b: true)) Optional(PS.Big(a: 1993, b: 1993, c: 1993, d: 1993, e: 1993)) 2.0 1993.0

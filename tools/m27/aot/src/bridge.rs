@@ -208,6 +208,22 @@ const CSIGS: &[(&str, &str)] = &[
     ("audit_write_failure", "is^ciIIIIIii^v"), ("audit_write_failure_ex", "is^ciIIIIIii^v"),
     // UIKit's (UIGeometry.h), for Catalyst apps (Freeform, Books' TemplateUI): the 48-byte transform by value
     ("NSStringFromCGAffineTransform", "@A"),
+    // AVFoundationCF (Music, TV): a CMTime (24 bytes) goes by address on arm64 and on the stack on x86_64. Prototypes as
+    // in WebKit's AVFoundationCF soft links and the AVFoundation methods they stand for; --dump-boundary-calls shows the
+    // copies in the same registers.
+    ("AVCFAssetImageGeneratorCopyCGImageAtTime", "^v^vX^v^v"),
+    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceAfter", "^v^vX"),
+    ("AVCFAssetImageGeneratorSetRequestedTimeToleranceBefore", "^v^vX"),
+    ("AVCFAssetReaderSetTimeRange", "^v^vY"),
+    ("AVCFPlayerItemSeekToTime", "^v^vX"),
+    ("AVCFPlayerItemSeekToTimeWithCompletionCallback", "^v^vX^v^v"),
+    ("AVCFPlayerItemSeekToTimeWithTolerance", "^v^vXXX"),
+    ("AVCFPlayerItemSeekToTimeWithToleranceAndCompletionCallback", "^v^vXXX^v^v"),
+    ("AVCFPlayerItemSetAdvanceTimeForOverlappedPlayback", "^v^vX"),
+    ("AVCFPlayerItemSetForwardPlaybackEndTime", "^v^vX"),
+    // IOHIDFamily's IOHIDEvent.h: range is the eighth integer, touch and options share the first arm stack word
+    // (UniversalControl, SidecarDisplayAgent)
+    ("IOHIDEventCreateDigitizerEvent", "^v^vQIIIIIdddddCCI"),
     // no "audit" in the name: launchd calls it when a network interface appears, and died (pid 1, so a
     // kernel panic) with its flags word taken for the sockaddr; x86 reads the token at 0x10(%rbp)
     ("sandbox_check_network", "iK^v^vi^v"),
@@ -493,9 +509,66 @@ fn expand(s: &str) -> String {
 fn csig(name: &str) -> Option<String> {
     let Some(&(_, s)) = CSIGS.iter().chain(unproven()).find(|(n, _)| *n == name) else {
         let db = crate::csig_db::CSIG_DB;
-        return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string());
+        return db.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| db[i].1.to_string()).or_else(|| iorpc_sig(name));
     };
     Some(expand(s))
+}
+
+/// DriverKit's functions that take an `IORPC` by value (IORPC.h, 24 bytes): `OSMetaClassBase::Dispatch` and `Invoke`, and
+/// what iig generates, `X::_Dispatch(X *, IORPC)` and `X::Method_Invoke(IORPC, OSMetaClassBase *, handler, ...)`, both
+/// static. The other parameters are pointers and integers, read from the mangled name; anything else gives None.
+fn iorpc_sig(name: &str) -> Option<String> {
+    let (scope, params) = name.strip_prefix("_ZN").or(name.strip_prefix("__ZN"))?.split_once('E')?;
+    let method = ["8Dispatch", "6Invoke"].iter().any(|m| scope.ends_with(m));
+    if !method && !["_Dispatch", "_Invoke"].iter().any(|m| scope.ends_with(m)) {
+        return None;
+    }
+    let mut out = String::from(if method { "i^v" } else { "i" });
+    let (p, mut i, mut structs) = (params.as_bytes(), 0, 0);
+    // the end of the type at i: qualifiers and pointers, then a function, a substitution, a name or a letter
+    fn end(p: &[u8], mut i: usize) -> Option<usize> {
+        while matches!(p.get(i)?, b'P' | b'K') {
+            i += 1;
+        }
+        match p[i] {
+            b'F' => {
+                i += 1;
+                while *p.get(i)? != b'E' {
+                    i = end(p, i)?;
+                }
+                Some(i + 1)
+            }
+            b'S' => Some(i + 1 + p[i + 1..].iter().position(|&c| c == b'_')? + 1),
+            b'0'..=b'9' => {
+                let d = p[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                Some(i + d + std::str::from_utf8(&p[i..i + d]).ok()?.parse::<usize>().ok()?).filter(|&e| e <= p.len())
+            }
+            c if c.is_ascii_lowercase() => Some(i + 1),
+            _ => None,
+        }
+    }
+    while i < p.len() {
+        let e = end(p, i)?;
+        match (p[i], &params[i..e]) {
+            (b'P', _) => out += "^v",
+            (_, "5IORPC") => {
+                out += "{IORPC=^v^vII}";
+                structs += 1;
+            }
+            (_, "b") => out += "B",
+            (_, "h") => out += "C",
+            (_, "a") => out += "c",
+            (_, "t") => out += "S",
+            (_, "s") => out += "s",
+            (_, "j") => out += "I",
+            (_, "i") => out += "i",
+            (_, "m" | "y") => out += "Q",
+            (_, "l" | "x") => out += "q",
+            _ => return None,
+        }
+        i = e;
+    }
+    (structs == 1).then_some(out)
 }
 
 fn base(name: &str) -> &str {
@@ -591,6 +664,11 @@ pub enum Kind {
     CxxStr(crate::itanium::StrSig, bool),
     /// A Swift call with packed arm64 stack arguments: (x86 slot, arm offset, size).
     SwiftPk(&'static [(u16, u16, u16)]),
+    /// A native Swift function with nested Optionals around a reference among its register arguments or results, whose
+    /// extra inhabitants are numbered differently (swiftxi.rs); the `how` of rt aot_call_swiftxi
+    SwiftXi(u32),
+    /// A native Swift function that returns the next element of a sequence (swiftxi::NEXT); the `how` of rt aot_call_next
+    SwiftNext(u32),
     /// ___chkstk_darwin: on arm64 the size is in x9 (bytes) and the probe is
     /// against the arm stack, so it is answered in the runtime, never by the x86 one
     Chkstk,
@@ -618,6 +696,13 @@ pub enum Kind {
 /// a window ID), b a Bool, an Optional Bool or the nil flag of an Optional, d a floating-point number on its own (CGFloat,
 /// Font.Weight). An Optional of a number goes as "wb".
 const SWIFT_ARGS: &[(&str, &str)] = &[
+    // GameServices.AchievementDescription.init (gamed): Ref, three strings in x0..x6, two more strings, Int?, two Bools,
+    // Double?, Ref?, String?, a dictionary and the release state. Its one call stores Int?'s nil byte and the first Bool
+    // together and a constant for the state, whose type is private.
+    (
+        "$s12GameServices22AchievementDescriptionV4game2id7groupId5title010unachievedD008achievedD013maximumPoints8isHidden0N10Replayable13rarityPercent5image18activityIdentifier0T10Properties12releaseStateAcA3RefVyAA0A0_pG_S2SSgS3SSiSgS2bSdSgASyAA11ImageEntity_pGSgAVSDyS2SGSgAA07ReleaseX0OSgtcfC",
+        "w ww ww ww ww ww wb b b wb w ww w w",
+    ),
     // SkyLight.SLSMenuBarAgentManager.MenuBars.MenuBar.init: frontmostAppConnectionID, spaceID, displayID, appearance,
     // fullScreenSpace, active, selectedTitleBounds in x0..x7, appleLogoWidth and revealDuration in d0/d1, then imageWindowID
     // (UInt32), revealed, hasHiddenUserMenuBar, the appearance Bool and rightToLeftLayout (Bool?) packed in one arm stack
@@ -625,6 +710,14 @@ const SWIFT_ARGS: &[(&str, &str)] = &[
     (
         "$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC",
         "w w ww w b b w d i b d b b b",
+    ),
+    // AppSubscriptions.UserSubscriptionContextData.init: subscriptionStatus (by address, its library may still change it),
+    // subscriptionIAPId, isAutoRenewEnabled, isSubscriptionPurchaser and three ages in x0..x7, then four Int32 packed in two
+    // words and the address of an OfferType?. Freeform writes one into its usage data: the case number was junk and the
+    // library jumped through the end of its table while encoding it, some seconds after every start.
+    (
+        "$s16AppSubscriptions27UserSubscriptionContextDataV18subscriptionStatus0G5IAPId18isAutoRenewEnabled0jD9Purchaser0G6AgeMos07currentdoP005trialoP00R10StartMonth0rS4Year0gsT00gsU09offerTypeAcA0dH0O_SSSgSbSgSbs5Int32VA6uA05OfferW0OSgtcfC",
+        "w ww b b i i i i i i i w",
     ),
 ];
 
@@ -1052,6 +1145,28 @@ pub fn note_imports<'a>(names: impl IntoIterator<Item = &'a str>) {
     CLASSES.write().unwrap().extend(found);
 }
 
+static SWIFT_LAYOUTS: std::sync::RwLock<std::collections::BTreeMap<String, Option<&'static [(u16, u16, u16)]>>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+/// The packed stack arguments of a Swift import, if its name says it all (swift_sig.rs) or note_swift told.
+fn swift_layout(name: &str) -> Option<&'static [(u16, u16, u16)]> {
+    if !name.starts_with("$s") {
+        return None;
+    }
+    if let Some(l) = SWIFT_LAYOUTS.read().unwrap().get(name) {
+        return *l;
+    }
+    note_swift(name, &crate::swift_sig::signature(name).map_or(crate::swift_sig::Answer::Plain, |s| crate::swift_sig::from_name(&s)))
+}
+
+/// Settle how Swift import `name` is called (before lifting: classify() depends on it).
+pub fn note_swift(name: &str, a: &crate::swift_sig::Answer) -> Option<&'static [(u16, u16, u16)]> {
+    // one entry per name and the process ends with the program: nothing piles up
+    let l = if let crate::swift_sig::Answer::Packed(l) = a { Some(&*Box::leak(l.clone().into_boxed_slice())) } else { None };
+    SWIFT_LAYOUTS.write().unwrap().insert(base(name).to_string(), l);
+    l
+}
+
 /// The string arguments and result of C++ import `name`, if it has any the bridge has to convert.
 pub fn string_sig(name: &str) -> Option<crate::itanium::StrSig> {
     let classes = CLASSES.read().unwrap();
@@ -1194,12 +1309,22 @@ pub fn classify(name: &str) -> Kind {
             _ => Kind::TakesVaList(k),
         };
     }
+    // before the tables: a callee that loads two Bools at once looks like one with a 2-byte argument to gen_swiftpk.py
+    if let Some(l) = swift_layout(b) {
+        return Kind::SwiftPk(l);
+    }
     if let Ok(i) = crate::swiftpk_db::SWIFT_PK.binary_search_by(|e| e.0.cmp(b)) {
         return Kind::SwiftPk(crate::swiftpk_db::SWIFT_PK[i].1);
     }
     if let Some(&(_, p)) = SWIFT_ARGS.iter().find(|e| e.0 == b) {
         // one entry per name and the process ends with the program: nothing piles up
         return Kind::SwiftPk(Box::leak(swift_stack(p).into_boxed_slice()));
+    }
+    if let Some(x) = crate::swiftxi::xi_call(name).filter(|_| !crate::swiftxi::off()) {
+        return Kind::SwiftXi(x.how());
+    }
+    if let Some(how) = crate::swiftxi::next_call(name).filter(|_| !crate::swiftxi::off()) {
+        return Kind::SwiftNext(how);
     }
     if let Some(&(_, n, e)) = CSIG_VA.iter().find(|e| e.0 == b) {
         return Kind::CsigVa(expand(e), n);
@@ -1265,13 +1390,29 @@ pub fn may_sret(name: &str) -> bool {
 
 /// Stack argument words the generic bridge hands every callee (XSTACK_MIN in rt/aot_rt.c).
 pub const STACK_WORDS: u32 = 16;
+/// And the most it hands on where a call has more (XSTACK_MAX).
+pub const STACK_WORDS_MAX: u32 = 128;
+
+/// The stack argument words a call of `name` (None: not known, through a pointer) gets across, `wide` being what
+/// wide_calls found for it. None: a C function, typed or not (callsites::wide_calls says why those don't count).
+pub fn words_given(name: Option<&str>, wide: Option<u32>) -> Option<u32> {
+    let generic = wide.unwrap_or(0).clamp(STACK_WORDS, STACK_WORDS_MAX);
+    match name {
+        None => Some(generic),
+        Some(n) if !n.trim_start_matches('_').starts_with("$s") => None,
+        Some(n) => Some(match classify(n) {
+            Kind::SwiftPk(l) => l.iter().filter(|e| e.1 < crate::swift_sig::REG).map(|e| (e.1 + e.2).div_ceil(8)).max().unwrap_or(0) as u32,
+            _ => generic,
+        }),
+    }
+}
 
 /// Whether import `name` may take more than STACK_WORDS: a Swift function, where a String alone is two words. Not the
 /// metadata accessors (`Ma`), which take a few registers and are called everywhere, and not those with a layout of their
 /// own (swiftpk_db.rs).
 pub fn may_be_wide(name: &str) -> bool {
     let n = name.trim_start_matches('_');
-    (n.starts_with("$s") || n.starts_with("$S")) && !n.ends_with("Ma") && matches!(classify(name), Kind::Generic)
+    (n.starts_with("$s") || n.starts_with("$S")) && !n.ends_with("Ma") && matches!(classify(name), Kind::Generic | Kind::SwiftXi(_) | Kind::SwiftNext(_))
 }
 
 /// What a call site adds to the generic bridge (callsites.rs).
@@ -1422,7 +1563,7 @@ fn pointer_enc(name: &str) -> Option<String> {
 pub fn emit(imports: &[(usize, String)]) -> (String, String) {
     let mut s = String::from("\t.intel_syntax noprefix\n\t.text\n");
     let mut c = String::from(
-        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
+        "#include \"aot.h\"\ntypedef struct { u32 gp, fp; void *ov, *rs; } aot_va;\nvoid aot_call_vaint(cpu_t *c, u64 target, u32 nfixed);\nvoid aot_call_fmt(cpu_t *c, u64 target, u32 fixed, u32 fmtreg, u32 objc_fmt);\nvoid aot_call_swiftxi(cpu_t *c, u64 target, u32 how);\nvoid aot_call_next(cpu_t *c, u64 target, u32 how);\nvoid aot_call_valist(cpu_t *c, u64 target, u32 k, u32 flavor);\nvoid aot_call_vafmt(cpu_t *c, u64 fn, u32 n, u32 flavor);\nvoid aot_call_pairs(cpu_t *c, u64 target, u32 fixed, u32 dbl);\nvoid aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup);\ntypedef struct csig_cache { const char *enc; void *sig; } csig_cache;\nvoid aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);\nvoid aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed);\nvoid aot_fatal_call(cpu_t *c, const char *name);\nvoid aot_sret_callbacks(cpu_t *c);\nvoid aot_chkstk(cpu_t *c);\nvoid aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));\nvoid aot_pthread_stack(cpu_t *c, u64 target, u32 how);\nvoid aot_get_imp(cpu_t *c, u64 target, u32 how);\nvoid aot_jit_call(cpu_t *c, u64 target, u32 how);\nvoid aot_midi(cpu_t *c, u64 target, u32 how);\nvoid aot_tlv(cpu_t *c);\nvoid aot_ssl_cipher(cpu_t *c, u64 target, u32 how);\nvoid aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n);\ntypedef struct { u64 w[3], arm; } aot_xstr;\nvoid aot_xstr_in(cpu_t *c, u32 reg, aot_xstr *s);\nvoid aot_xstr_out(aot_xstr *s, int back);\nu64 aot_xstr_ret(u64 s);\nu32 aot_xstr_static(cpu_t *c, u32 reg);\n",
     );
     for (i, name) in imports {
         let kind = classify(name);
@@ -1468,6 +1609,12 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             }
             Kind::Fenv(k) => {
                 let _ = writeln!(c, "void aot_fenv(cpu_t *c, u32 which); void B_{i}(cpu_t *c) {{ aot_fenv(c, {k}); }}");
+            }
+            Kind::SwiftXi(how) => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_swiftxi(c, (u64)t_{i}, {how}); }}", quote(name));
+            }
+            Kind::SwiftNext(how) => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_call_next(c, (u64)t_{i}, {how}); }}", quote(name));
             }
             Kind::RegArg(r) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ {} }}", regarg_call(&format!("f_{i}"), &r));
@@ -1738,10 +1885,14 @@ mod csig_db_tests {
         let mb = "_$s8SkyLight22SLSMenuBarAgentManagerC8MenuBarsV0gD0V24frontmostAppConnectionID05spaceL007displayL010appearance15fullScreenSpace6active19selectedTitleBounds14appleLogoWidth011imageWindowL08revealed14revealDuration013hasHiddenUserrD00pq16AppearanceOnUserR017rightToLeftLayoutAGs6UInt32V_s6UInt64VSSSo18SLSAppearanceThemeVS2bSaySo6CGRectVG12CoreGraphics7CGFloatVAWSbA5_S3bSgtcfC";
         let super::Kind::SwiftPk(pk) = super::classify(mb) else { panic!("MenuBar.init copied word by word") };
         assert_eq!(pk, [(2, 0, 4), (3, 4, 1), (4, 5, 1), (5, 6, 1), (6, 7, 1)]);
+        // UserSubscriptionContextData.init: four Int32 in two arm words, then the address of an OfferType?
+        let usage = super::SWIFT_ARGS.iter().find(|e| e.0.contains("27UserSubscriptionContextDataV")).unwrap();
+        assert_eq!(super::swift_stack(usage.1), [(2, 0, 4), (3, 4, 4), (4, 8, 4), (5, 12, 4), (6, 16, 8)]);
         for (n, p) in super::SWIFT_ARGS {
             assert!(!crate::swiftpk_db::SWIFT_PK.iter().any(|e| e.0 == *n), "{n} is in both tables");
             let super::Kind::SwiftPk(pk) = super::classify(&format!("_{n}")) else { panic!("{n}") };
-            assert_eq!(pk, super::swift_stack(p));
+            // the types' metadata may know it by now, with the words in registers and room for generic arguments
+            assert!(super::swift_stack(p).iter().all(|e| pk.contains(e)), "{n}: {pk:?}");
             assert!(pk.last().unwrap().0 < 64, "more than the runtime copies");
         }
         // a String the callee loads in one 16-byte vector move fills two slots: with only the first listed, the second was
@@ -2035,6 +2186,30 @@ mod bundle_csig_tests {
     }
 
     /// secinitd's two token calls and the other extension issuers: typed, the token behind the scalars
+    #[test]
+    fn name_before_the_callees_table() {
+        let n = crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0.starts_with("$s12FindMyLocate6DeviceV")).unwrap();
+        assert_eq!(n.1[..3], [(2, 0, 4), (3, 4, 4), (4, 8, 1)]);
+        assert!(matches!(classify(&format!("_{}", n.0)), Kind::SwiftPk(l) if l[2..5] == [(2, 0, 1), (3, 1, 1), (4, 2, 1)]));
+    }
+
+    #[test]
+    fn iorpc_and_cmtime_by_value() {
+        const RPC: &str = "{IORPC=^v^vII}";
+        for (n, e) in [
+            ("__ZN15OSMetaClassBase8DispatchE5IORPC", format!("i^v{RPC}")),
+            ("__ZN9IOService9_DispatchEPS_5IORPC", format!("i^v{RPC}")),
+            ("__ZN9IOService22ConfigureReport_InvokeE5IORPCP15OSMetaClassBasePFiS2_P6OSDatajPjE", format!("i{RPC}^v^v")),
+            ("__ZN21IOTimerDispatchSource20TimerOccurred_InvokeE5IORPCP15OSMetaClassBasePFvS2_P8OSActionyEPK11OSMetaClass", format!("i{RPC}^v^v^v")),
+            ("_AVCFPlayerItemSeekToTime", "^v^v{CMTime=qiIq}".into()),
+            ("_IOHIDEventCreateDigitizerEvent", "^v^vQIIIIIdddddCCI".into()),
+        ] {
+            assert!(matches!(classify(n), Kind::Csig(s) if s == e), "{n}");
+        }
+        // a pointer to a function that takes one
+        assert!(matches!(classify("__ZN12IOUserClient15AsyncCompletionEP8OSActioniPKyjPFiP15OSMetaClassBase5IORPCE"), Kind::Generic));
+    }
+
     #[test]
     fn sandbox_token_last() {
         let k = "{audit_token_t=[8I]}";

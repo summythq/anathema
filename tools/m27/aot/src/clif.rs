@@ -3967,6 +3967,16 @@ pub fn bridges(
                 let w = b.k32(k as i64);
                 b.call("aot_fenv", &[I64, I32], None, &[b.c, w]);
             }),
+            Kind::SwiftXi(how) => Box::new(move |b, _| {
+                let t = b.slot(&ts);
+                let a = b.k32(how as i64);
+                b.call("aot_call_swiftxi", &[I64, I64, I32], None, &[b.c, t, a]);
+            }),
+            Kind::SwiftNext(how) => Box::new(move |b, _| {
+                let t = b.slot(&ts);
+                let a = b.k32(how as i64);
+                b.call("aot_call_next", &[I64, I64, I32], None, &[b.c, t, a]);
+            }),
             Kind::RegArg(r) => {
                 g.valist.push((i, format!("_{}", r.func)));
                 let f = gl::valist_fn(i);
@@ -4229,6 +4239,7 @@ mod string_bridge_tests {
             name: "t",
             eh_sect: [0; 4],
             tlv_sect: [0; 2],
+            swdoors: vec![],
             variadic_sel: vec![],
             targets: vec![],
             generic: vec![],

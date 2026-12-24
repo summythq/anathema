@@ -139,20 +139,57 @@ pub fn sret_reasons(p: &Program, takes_x8: &dyn Fn(usize) -> bool) -> Vec<(u64, 
     out
 }
 
+/// The last instruction of the function at `f` if that is a piece of code the compiler moved out of its callers (-Osize:
+/// OUTLINED_FUNCTION_n): a few instructions in a row that leave sp alone and return. They run as if they stood in the caller.
+fn outlined(p: &Program, f: u64) -> Option<u64> {
+    for a in (f..f + 4 * 32).step_by(4) {
+        let (_, ins) = p.insns.get(&a)?;
+        match ins {
+            Insn::Ret { .. } => return Some(a),
+            _ => {
+                let mut w = vec![];
+                writes(ins, &mut w);
+                if ins.is_term() || w.contains(&SP) || w.contains(&30) {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The instructions that ran right before `call`, the nearest first, at most `max`: back to the last call or jump, but with
+/// outlined ones in place of the call to them (modelmanagerd stores most arguments of AppleIntelligenceInferenceEvent.init
+/// that way).
+fn before(p: &Program, call: u64, max: usize) -> Vec<u64> {
+    let mut out = vec![];
+    let mut a = call;
+    while out.len() < max {
+        a -= 4;
+        match p.insns.get(&a) {
+            Some((_, Insn::Bl { off })) => {
+                let f = (a as i64 + off) as u64;
+                let Some(ret) = outlined(p, f) else { break };
+                out.extend((0..(ret - f) / 4).rev().map(|k| f + 4 * k));
+            }
+            None | Some((_, Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret)) => break,
+            _ => out.push(a),
+        }
+    }
+    out
+}
+
 /// The stack arguments a call is seen to store: (offset from sp, size) of each store since the call before it, by offset.
 pub fn stack_args(p: &Program, call: u64) -> Vec<(i64, i64)> {
     let mut out = vec![];
-    let mut a = call;
     // the stores of one call sit right before it; a frame with more locals than this is no argument list
-    for _ in 0..400 {
-        a -= 4;
-        let Some((_, ins)) = p.insns.get(&a) else { break };
+    for a in before(p, call, 400) {
+        let ins = &p.insns[&a].1;
         let mut put = |off: i64, size: u8, n: i64| (0..n).for_each(|k| out.push((off + (k << size), 1i64 << size)));
         match *ins {
             Insn::St { size, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset }, .. }
             | Insn::VSt { size, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset }, .. } => put(off, size, 1),
             Insn::Stp { sz, rn: SP, off, mode: Mode::Offset, .. } | Insn::VStp { sz, rn: SP, off, mode: Mode::Offset, .. } => put(off, sz, 2),
-            Insn::Bl { .. } | Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } | Insn::Eret => break,
             _ => {
                 let mut w = vec![];
                 writes(ins, &mut w);
@@ -182,7 +219,8 @@ fn stack_words(args: &[(i64, i64)]) -> u32 {
 /// Calls out of the image with more stack argument words than `min`, what the runtime hands every callee, and how many.
 /// The runtime cannot see how many the callee takes. `swift`: the imports this can be true for. C functions with that many
 /// arguments do not exist among the imports, but plenty of calls (stat, memcpy) with a local buffer just stored at sp.
-pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool) -> HashMap<u64, u32> {
+/// `named`: the most words an import's name allows; not every store is seen, and words too many do no harm.
+pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool, named: &dyn Fn(usize) -> u32) -> HashMap<u64, u32> {
     let mut out = HashMap::new();
     for (&a, (_, ins)) in &p.insns {
         let leaves = match *ins {
@@ -195,9 +233,28 @@ pub fn wide_calls(p: &Program, min: u32, swift: &dyn Fn(usize) -> bool) -> HashM
             _ => false,
         };
         if leaves {
-            let n = stack_words(&stack_args(p, a));
+            let n = stack_words(&stack_args(p, a)).max(callee(p, a).map_or(0, named));
             if n > min {
                 out.insert(a, n);
+            }
+        }
+    }
+    out
+}
+
+/// Calls that store more stack words than the callee is handed (`given`), which loses arguments without a trace: the address,
+/// the import if it is one, the words stored and given. `named`: the least and the most words an import's name allows;
+/// what is stored behind them is the caller's own.
+pub fn cut_calls(p: &Program, given: &dyn Fn(Option<usize>, u64) -> Option<u32>, named: &dyn Fn(usize) -> (u32, u32)) -> Vec<(u64, Option<usize>, u32, u32)> {
+    let mut out = vec![];
+    for (&a, (_, ins)) in &p.insns {
+        let to = callee(p, a);
+        let leaves = to.is_some() || matches!(*ins, Insn::Blr { .. } | Insn::Br { .. }) && !p.resolved.contains_key(&a);
+        if let Some(g) = leaves.then(|| given(to, a)).flatten() {
+            let (least, most) = to.map_or((0, u32::MAX), named);
+            let n = stack_words(&stack_args(p, a)).clamp(least, most);
+            if n > g {
+                out.push((a, to, n, g));
             }
         }
     }
@@ -227,6 +284,124 @@ pub fn boundary_calls(p: &Program, untyped: &dyn Fn(usize) -> bool) -> Vec<(u64,
         }
     }
     out
+}
+
+/// What the code before a call stores into its outgoing area, for swift_sig: the stores at sp since the last call or
+/// branch, the last one to each place. A frame of variable size pushes the arguments (`stp x8, x9, [sp, #-32]!`), and
+/// unoptimized code goes through a copy of sp.
+pub fn outgoing(p: &Program, call: u64) -> crate::swift_sig::Site {
+    let mut run = before(p, call, 400);
+    run.reverse();
+    // places are relative to sp at the start; what each register holds: a place, or a constant, which may stand for several
+    // arguments at once
+    let mut sp = 0i64;
+    let mut place: [Option<i64>; 33] = [None; 33];
+    let (mut fixed, mut vfixed) = ([false; 33], [false; 32]);
+    fixed[ZR as usize] = true;
+    let mut st: Vec<(i64, i64, bool, bool)> = vec![];
+    for a in run {
+        let ins = &p.insns[&a].1;
+        place[SP as usize] = Some(sp);
+        // (base, offset, writeback, bytes, registers, vector)
+        let store = match *ins {
+            Insn::St { size, rt, rn, addr: Addr::Imm { off, mode } } => Some((rn, off, mode, 1i64 << size, [Some(rt), None], false)),
+            Insn::VSt { size, rt, rn, addr: Addr::Imm { off, mode } } => Some((rn, off, mode, 1 << size, [Some(rt), None], true)),
+            Insn::Stp { sz, rt, rt2, rn, off, mode } => Some((rn, off, mode, 1 << sz, [Some(rt), Some(rt2)], false)),
+            Insn::VStp { sz, rt, rt2, rn, off, mode } => Some((rn, off, mode, 1 << sz, [Some(rt), Some(rt2)], true)),
+            _ => None,
+        };
+        if let Some((rn, off, mode, size, regs, v)) = store {
+            if let Some(at) = place[rn as usize] {
+                let mut to = if mode == Mode::Post { at } else { at + off };
+                for r in regs.into_iter().flatten() {
+                    st.retain(|s| s.0 < to || s.0 + s.1 > to + size);
+                    st.push((to, size, if v { vfixed[r as usize] } else { fixed[r as usize] }, v));
+                    to += size;
+                }
+                if mode != Mode::Offset {
+                    if rn == SP {
+                        sp = at + off;
+                    } else {
+                        place[rn as usize] = Some(at + off);
+                    }
+                }
+            }
+            continue;
+        }
+        let (mut w, mut vu) = (vec![], vec![]);
+        writes(ins, &mut w);
+        ins.vreg_uses(&mut |r| vu.push(r));
+        let moved = match *ins {
+            Insn::AddSubImm { sf: true, sub, set: false, rn, imm, .. } => place[rn as usize].map(|at| if sub { at - imm as i64 } else { at + imm as i64 }),
+            _ => None,
+        };
+        let constant = matches!(*ins, Insn::MovW { kind, .. } if kind != 3) || matches!(*ins, Insn::LogImm { rn: ZR, .. });
+        for r in w {
+            if r == SP {
+                match moved {
+                    Some(at) => sp = at,
+                    None => return Default::default(),
+                }
+            } else if r != ZR {
+                place[r as usize] = moved;
+                fixed[r as usize] = constant;
+            }
+        }
+        for r in vu {
+            vfixed[r as usize] = matches!(*ins, Insn::Movi { .. });
+        }
+    }
+    let stores = st
+        .into_iter()
+        .filter(|s| (0..0x1000).contains(&(s.0 - sp)))
+        .map(|(at, size, fixed, fp)| crate::swift_sig::Store { off: (at - sp) as u16, size: size as u16, fixed, fp })
+        .collect();
+    // no call keeps v7, so an argument there is set after the last one, maybe before a branch
+    let mut v7 = false;
+    for a in (1..=400).map(|n| call - 4 * n) {
+        match p.insns.get(&a) {
+            Some((_, Insn::Bl { off })) if outlined(p, (a as i64 + off) as u64).is_some() => {}
+            None | Some((_, Insn::Bl { .. } | Insn::Blr { .. })) => break,
+            Some((_, i)) => i.vreg_uses(&mut |r| v7 |= r == 7),
+        }
+    }
+    crate::swift_sig::Site { stores, v7 }
+}
+
+/// Swift imports whose arguments may go to the stack: how many calls, the first, and what swift_sig makes of the name
+/// alone and of the name with those calls.
+pub fn swift_calls(m: &crate::macho::Macho, p: &Program) -> BTreeMap<String, SwiftCalls> {
+    use crate::swift_sig::*;
+    let sigs: Vec<Option<(Sig, Answer)>> = m.imports.iter().map(|i| signature(&i.name).map(|s| (from_name(&s), s)).filter(|(a, s)| *a != Answer::Plain || s.args.iter().any(|a| matches!(a, Arg::Address(_)))).map(|(a, s)| (s, a))).collect();
+    let mut sites: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+    for &a in p.insns.keys() {
+        // the jump in the stub itself is no call
+        if let Some(i) = callee(p, a).filter(|&i| sigs[i].is_some() && m.sect_at(a).is_none_or(|s| s.ty() != 0x8)) {
+            sites.entry(i).or_default().push(a);
+        }
+    }
+    let one = |(i, calls): (usize, Vec<u64>)| {
+        let (sig, name) = sigs[i].as_ref().unwrap();
+        let st: Vec<_> = calls.iter().map(|&a| outgoing(p, a)).collect();
+        let mut all = from_calls(sig, &st);
+        if let Answer::Open(_) = all {
+            let b = m.imports[i].name.trim_start_matches('_');
+            let table = crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0 == b);
+            if let Some(l) = table.and_then(|t| complete(t.1, &st)) {
+                all = Answer::Packed(l);
+            }
+        }
+        (m.imports[i].name.clone(), SwiftCalls { calls: calls.len(), first: calls[0], stores: st.into_iter().next().unwrap().stores, by_name: name.clone(), all })
+    };
+    sites.into_iter().map(one).collect()
+}
+
+pub struct SwiftCalls {
+    pub calls: usize,
+    pub first: u64,
+    pub stores: Vec<crate::swift_sig::Store>,
+    pub by_name: crate::swift_sig::Answer,
+    pub all: crate::swift_sig::Answer,
 }
 
 /// boundary_calls at one call: the instructions since the last call, branch or change of sp before it.
@@ -876,6 +1051,27 @@ mod tests {
         v
     }
 
+    /// Stores the compiler moved to a function of their own (-Osize) belong to the call after it. A helper with a frame, or
+    /// one that calls on, ends the search.
+    #[test]
+    fn outlined_stores_are_seen() {
+        let (sub, strb_0, str_8, str_16) = (0xd100_83ff, 0x3900_03e8, 0xf900_07e9, 0xf900_0bea);
+        let at = |helper: &[u32]| {
+            // sub sp; strb w8, [sp]; bl helper; str x10, [sp, #16]; (the call); ret; helper
+            let mut v = vec![sub, strb_0, 0x9400_0006, str_16, ADRP_X9, LDR_X9, BLR_X9, RET];
+            v.extend(helper);
+            let m = image(&v);
+            let p = Program::build(&m);
+            let call = *p.insns.iter().find(|(_, (w, _))| *w == BLR_X9).unwrap().0;
+            let mut st: Vec<_> = outgoing(&p, call).stores.iter().map(|s| (s.off, s.size)).collect();
+            st.sort();
+            (st, stack_args(&p, call))
+        };
+        assert_eq!(at(&[str_8, RET]), (vec![(0, 1), (8, 8), (16, 8)], vec![(0, 1), (8, 8), (16, 8)]));
+        assert_eq!(at(&[sub, str_8, 0x9100_83ff, RET]), (vec![(16, 8)], vec![(16, 8)]));
+        assert_eq!(at(&[str_8, 0x1400_0000]), (vec![(16, 8)], vec![(16, 8)]));
+    }
+
     #[test]
     fn stack_words_in_a_row() {
         assert_eq!(stack_words(&[]), 0);
@@ -902,10 +1098,12 @@ mod tests {
         m.imports.push(crate::macho::Import { name: "_$s4Test4wideyyF".into(), lib_ordinal: 1, weak: false });
         let p = Program::build(&m);
         let mut lf = crate::lift::Lifter::new(&m, &p);
-        lf.wide = wide_calls(&p, crate::bridge::STACK_WORDS, &|i| crate::bridge::may_be_wide(&m.imports[i].name));
+        lf.wide = wide_calls(&p, crate::bridge::STACK_WORDS, &|i| crate::bridge::may_be_wide(&m.imports[i].name), &|_| 0);
         assert_eq!(lf.wide.values().collect::<Vec<_>>(), [&22]);
-        assert!(wide_calls(&p, 22, &|_| true).is_empty());
-        assert!(wide_calls(&p, 16, &|_| false).is_empty());
+        assert!(wide_calls(&p, 22, &|_| true, &|_| 0).is_empty());
+        assert!(wide_calls(&p, 16, &|_| false, &|_| 40).is_empty());
+        // stores nobody sees: the name's count
+        assert_eq!(wide_calls(&p, 16, &|_| true, &|_| 40).into_values().collect::<Vec<_>>(), [40]);
 
         let dir = std::env::temp_dir().join(format!("m27aot-stack-words-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

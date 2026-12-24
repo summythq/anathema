@@ -9,14 +9,14 @@
 //!   format 1
 //!   built macos-sdk
 //!   commit <40 hex digits of the anathema commit the objects were built from>
-//!   sha256 <hex> <file name>        (one line each for the five .o files and rt.stamp)
+//!   sha256 <hex> <file name>        (one line each for the .o files and rt.stamp)
 
 use crate::{ev, fail};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const FILES: [&str; 7] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "aot_spatial.s.o", "rt.stamp"];
+pub const FILES: [&str; 9] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "aot_swlayout.c.o", "aot_swhook.c.o", "aot_spatial.s.o", "rt.stamp"];
 
 /// Checks a clang for m27aot: version 17 or newer, and its own headers (stdint.h, stddef.h) where the generated code
 /// looks for them (`-print-resource-dir`/include). Returns the version.

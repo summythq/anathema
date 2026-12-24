@@ -2385,6 +2385,206 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
     }
 }
 
+/* ---- Swift extra inhabitants of a reference ----
+ * Swift stores the empty cases of an Optional around a reference (K??, [T]??, String??, an enum's cases without
+ * payload) as impossible pointer values. #k is k on arm64 and k << 1 on x86_64, which keeps the low bit for Objective-C
+ * tagged pointers (SwiftShims System.h: no reserved low bits on arm64, one on x86_64; both start pointers at 4 GB and
+ * cap the count at INT_MAX). #0 is 0 on both, so a plain T? agrees; #1 and up do not. */
+#define XI_COUNT 0x7fffffffu
+#define XI_LEAST 0x100000000ull
+
+static inline u64 xi_to_x86(u64 v) { return v && v < XI_COUNT ? v << 1 : v; }
+static inline u64 xi_to_arm(u64 v) { return v && v < XI_LEAST && !(v & 1) ? v >> 1 : v; }
+
+static void xi_class_witnesses(u64 md);
+
+/* nil of a Data? (and of a Data??) in its second word; see swiftxi.rs */
+static inline u64 xi_data_to_x86(u64 v) { return v == 0xf000000000000000ull || v == 0xb000000000000000ull ? v | 0x0f00000000000000ull : v; }
+static inline u64 xi_data_to_arm(u64 v) { return v == 0xff00000000000000ull || v == 0xbf00000000000000ull ? v & ~0x0f00000000000000ull : v; }
+
+/* An async function goes back by jumping to the continuation in its context, which the caller has put there. While such a call
+ * is on its way, async_back stands in that place and the real continuation waits here, found by the context's address. */
+typedef struct waiting { struct waiting *next; u64 ctx, back; void (*fn)(void *, u64 *); void *arg; } waiting;
+static waiting *all_waiting[256];
+static pthread_mutex_t waiting_lock = PTHREAD_MUTEX_INITIALIZER;
+static waiting *take_waiting(u64 ctx) { /* with the lock held */
+    for (waiting **p = &all_waiting[(ctx >> 4 ^ ctx >> 12) & 255], *w; (w = *p); p = &w->next)
+        if (w->ctx == ctx) {
+            *p = w->next;
+            return w;
+        }
+    return NULL;
+}
+__attribute__((visibility("hidden"), used)) u64 aot_async_back_c(u64 *regs, u64 ctx) {
+    pthread_mutex_lock(&waiting_lock);
+    waiting *w = take_waiting(ctx);
+    pthread_mutex_unlock(&waiting_lock);
+    if (!w) abort();
+    u64 back = w->back;
+    w->fn(w->arg, regs);
+    free(w);
+    return back;
+}
+#ifdef __APPLE__
+#define AOT_CSYM(n) "_" #n
+#else
+#define AOT_CSYM(n) #n
+#endif
+/* swifttailcc: the context is in r14 */
+__attribute__((naked)) static void async_back(void) {
+    __asm__("pushq %rbp\n movq %rsp, %rbp\n subq $208, %rsp\n"
+            "movq %rdi, (%rsp)\n movq %rsi, 8(%rsp)\n movq %rdx, 16(%rsp)\n movq %rcx, 24(%rsp)\n movq %r8, 32(%rsp)\n movq %r9, 40(%rsp)\n"
+            "movq %rax, 48(%rsp)\n movq %r13, 56(%rsp)\n movq %r14, 192(%rsp)\n"
+            "movups %xmm0, 64(%rsp)\n movups %xmm1, 80(%rsp)\n movups %xmm2, 96(%rsp)\n movups %xmm3, 112(%rsp)\n"
+            "movups %xmm4, 128(%rsp)\n movups %xmm5, 144(%rsp)\n movups %xmm6, 160(%rsp)\n movups %xmm7, 176(%rsp)\n"
+            "movq %rsp, %rdi\n movq %r14, %rsi\n callq " AOT_CSYM(aot_async_back_c) "\n movq %rax, %r11\n"
+            "movups 64(%rsp), %xmm0\n movups 80(%rsp), %xmm1\n movups 96(%rsp), %xmm2\n movups 112(%rsp), %xmm3\n"
+            "movups 128(%rsp), %xmm4\n movups 144(%rsp), %xmm5\n movups 160(%rsp), %xmm6\n movups 176(%rsp), %xmm7\n"
+            "movq (%rsp), %rdi\n movq 8(%rsp), %rsi\n movq 16(%rsp), %rdx\n movq 24(%rsp), %rcx\n movq 32(%rsp), %r8\n movq 40(%rsp), %r9\n"
+            "movq 48(%rsp), %rax\n movq 56(%rsp), %r13\n movq 192(%rsp), %r14\n leave\n jmpq *%r11");
+}
+void aot_when_back(cpu_t *c, void (*fn)(void *, u64 *), void *arg) {
+    u64 *ctx = (u64 *)c->x[22];
+    waiting *w = malloc(sizeof *w), *old;
+    if (!w) abort();
+    *w = (waiting){NULL, (u64)ctx, ctx[1], fn, arg};
+    ctx[1] = (u64)async_back;
+    pthread_mutex_lock(&waiting_lock);
+    old = take_waiting((u64)ctx); /* of a call that never came back */
+    waiting **p = &all_waiting[((u64)ctx >> 4 ^ (u64)ctx >> 12) & 255];
+    w->next = *p, *p = w;
+    pthread_mutex_unlock(&waiting_lock);
+    free(old);
+}
+static void xi_back(void *how, u64 *r) {
+    for (int i = 0; i < 4; i++) {
+        if ((u64)how >> (8 + i) & 1) r[i] = xi_to_arm(r[i]);
+        if ((u64)how >> 14 & 1) r[i] = xi_data_to_arm(r[i]);
+    }
+}
+
+/* A call to a native Swift function with such a reference in argument registers (how bits 0-7) or result registers
+ * (bits 8-11), known from its mangled name (swiftxi.rs). Another translated image uses the arm rule itself.
+ * Bit 12: the result is the new metadata of a generic class of the program. Bit 13: a Data? is among the arguments, bit 14:
+ * among the results. Bit 15: an async function, whose results come to its continuation. */
+void aot_call_swiftxi(cpu_t *c, u64 target, u32 how) {
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
+    for (int i = 0; i < 8; i++)
+        if (how >> i & 1) c->x[i] = xi_to_x86(c->x[i]);
+    if (how >> 13 & 1)
+        for (int i = 0; i < 8; i++) c->x[i] = xi_data_to_x86(c->x[i]);
+    if (how >> 15 & 1) {
+        if (how >> 8 & 0x4f) aot_when_back(c, xi_back, (void *)(u64)how);
+        aot_call_generic(c, target);
+        return;
+    }
+    aot_call_generic(c, target);
+    for (int i = 0; i < 4; i++)
+        if (how >> (8 + i) & 1) c->x[i] = xi_to_arm(c->x[i]);
+    if (how >> 14 & 1)
+        for (int i = 0; i < 4; i++) c->x[i] = xi_data_to_arm(c->x[i]);
+    if (how >> 12 & 1) xi_class_witnesses(c->x[0]);
+}
+
+/* The value witnesses of a type laid out as one reference, with the arm rule. libswiftCore's builtin tables ($sBoWV a
+ * native object, $sBOWV an unknown (ObjC) object, $sBbWV a bridge object) are x86 code with the x86 rule, but the
+ * metadata of a translated program's own classes and single-reference structs points at them while the program's code
+ * inlines the arm rule: a VA?? (struct VA { var k: K }) built there read as `some` through the x86 runtime's generic
+ * path. link.rs binds those metadata to these copies instead. Copying and destroying a value is the same on both: they
+ * go to the native table's own witnesses. Swift's calling convention is C's for these signatures. */
+typedef struct swift_vwt {
+    void *(*init_buffer)(void *, void *, const void *);
+    void (*destroy)(void *, const void *);
+    void *(*init_copy)(void *, void *, const void *);
+    void *(*assign_copy)(void *, void *, const void *);
+    void *(*init_take)(void *, void *, const void *);
+    void *(*assign_take)(void *, void *, const void *);
+    unsigned (*get_tag)(const void *, unsigned, const void *);
+    void (*store_tag)(void *, unsigned, unsigned, const void *);
+    u64 size, stride;
+    u32 flags, xi_count;
+} swift_vwt;
+_Static_assert(sizeof(swift_vwt) == 88, "ValueWitnessTable");
+
+/* alignment 8 (mask 7), not POD (IsNonPOD 0x10000), inline, bitwise takable */
+#define XI_FLAGS 0x10007u
+
+/* The empty case of an Optional around such a value, arm rule (the runtime's getEnumTagSinglePayloadImpl and its
+ * store twin for a payload of 8 bytes with XI_COUNT extra inhabitants: more empty cases than that would take a tag
+ * byte after the payload). */
+static unsigned xi_arm_get_tag(const void *value, unsigned empty, const void *self) {
+    if (empty > XI_COUNT && ((const u8 *)value)[8]) {
+        u32 idx;
+        memcpy(&idx, value, 4);
+        return idx + XI_COUNT + 1;
+    }
+    u64 v;
+    memcpy(&v, value, 8);
+    return v < XI_LEAST ? (unsigned)v + 1 : 0; /* as arm64's: no check against the count */
+}
+
+static void xi_arm_store_tag(void *value, unsigned tag, unsigned empty, const void *self) {
+    int extra = empty > XI_COUNT;
+    if (tag <= XI_COUNT) {
+        if (extra) ((u8 *)value)[8] = 0;
+        if (tag == 0) return;
+        u64 v = tag - 1;
+        memcpy(value, &v, 8);
+        return;
+    }
+    u64 idx = tag - 1 - XI_COUNT;
+    memcpy(value, &idx, 8);
+    if (extra) ((u8 *)value)[8] = 1;
+}
+
+enum { XI_BO, XI_BUNK, XI_BB, XI_N };
+static const char *const xi_native_name[XI_N] = { "$sBoWV", "$sBOWV", "$sBbWV" };
+static const swift_vwt *xi_native_tab[XI_N];
+
+static const swift_vwt *xi_native(int k) {
+    const swift_vwt *t = __atomic_load_n(&xi_native_tab[k], __ATOMIC_ACQUIRE);
+    if (__builtin_expect(t != 0, 1)) return t;
+    t = dlsym(RTLD_DEFAULT, xi_native_name[k]);
+    if (!t) {
+        aot_err("m27aot: %s not found, a Swift value cannot be copied\n", xi_native_name[k]);
+        abort();
+    }
+    if (t->size != 8 || t->stride != 8 || t->flags != XI_FLAGS || t->xi_count != XI_COUNT)
+        aot_err("m27aot: %s is size %llu stride %llu flags %x xi %u, the arm-rule copy says 8 8 %x %u\n", xi_native_name[k],
+                (unsigned long long)t->size, (unsigned long long)t->stride, t->flags, t->xi_count, XI_FLAGS, XI_COUNT);
+    __atomic_store_n(&xi_native_tab[k], t, __ATOMIC_RELEASE);
+    return t;
+}
+
+#define XI_COPIES(K)                                                                                       \
+    static void *K##_ib(void *d, void *s, const void *m) { return xi_native(K)->init_buffer(d, s, m); }   \
+    static void K##_de(void *o, const void *m) { xi_native(K)->destroy(o, m); }                           \
+    static void *K##_ic(void *d, void *s, const void *m) { return xi_native(K)->init_copy(d, s, m); }     \
+    static void *K##_ac(void *d, void *s, const void *m) { return xi_native(K)->assign_copy(d, s, m); }   \
+    static void *K##_it(void *d, void *s, const void *m) { return xi_native(K)->init_take(d, s, m); }     \
+    static void *K##_at(void *d, void *s, const void *m) { return xi_native(K)->assign_take(d, s, m); }
+XI_COPIES(XI_BO)
+XI_COPIES(XI_BUNK)
+XI_COPIES(XI_BB)
+#define XI_VWT(K) { K##_ib, K##_de, K##_ic, K##_ac, K##_it, K##_at, xi_arm_get_tag, xi_arm_store_tag, 8, 8, XI_FLAGS, XI_COUNT }
+/* named in link.rs ARM_RULE_VWT; a hidden symbol, bound to within the image only */
+#pragma GCC visibility push(hidden)
+const swift_vwt aot_xi_Bo = XI_VWT(XI_BO);
+const swift_vwt aot_xi_BO = XI_VWT(XI_BUNK);
+const swift_vwt aot_xi_Bb = XI_VWT(XI_BB);
+#pragma GCC visibility pop
+/* The metadata of a non-generic class names its table in the image, where link.rs redirects it. That of a generic one
+ * (Box<Int>) is made at run time, with the runtime's own table: the same redirection, on the word before the metadata. */
+static void xi_class_witnesses(u64 md) {
+    static const swift_vwt *const arm[XI_N] = { &aot_xi_Bo, &aot_xi_BO, &aot_xi_Bb };
+    if (!md) return;
+    for (int k = 0; k < XI_N; k++)
+        if (M64(md - 8) == (u64)xi_native(k)) M64(md - 8) = (u64)arm[k];
+}
+
 /* A C function called through a pointer that a register-by-register call would get wrong: what its bridge does for a
  * direct call. The encoding is bridge.rs pointer_enc's. */
 void aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));

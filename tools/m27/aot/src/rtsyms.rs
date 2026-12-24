@@ -29,6 +29,7 @@ const GENERATED: &[&str] = &[
     "aot_stubs",
     "aot_stubs_hi",
     "aot_stubs_lo",
+    "aot_swdoors",
     "aot_tlv_sect",
     "aot_va",
     "aot_variadic_sel",

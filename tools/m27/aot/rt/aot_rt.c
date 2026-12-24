@@ -723,6 +723,8 @@ static void aot_stay_loaded(void) {
         aot_err("m27aot[%s]: cannot stay loaded: unloading it will crash\n", aot_name);
 }
 
+__attribute__((weak, visibility("hidden"))) void (*aot_sw_begin)(void); /* set by aot_swhook.c, when that is linked in */
+
 static u64 aot_sigtramp; /* libsystem's _sigtramp, which calls every signal handler (aot_enter_c) */
 
 __attribute__((constructor)) static void aot_install_crash(void) {
@@ -758,6 +760,7 @@ __attribute__((constructor)) static void aot_install_crash(void) {
     sa.sa_sigaction = aot_sigill;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGILL, &sa, NULL);
+    if (aot_sw_begin) aot_sw_begin();
 }
 
 static void aot_die(void) __attribute__((noreturn));
@@ -1048,8 +1051,15 @@ static __attribute__((noinline)) void enter_signal(cpu_t *c, eframe *f) {
 }
 
 /* Called from aot_enter. */
+__attribute__((weak, visibility("hidden"))) void (*aot_sw_door)(cpu_t *c, eframe *f); /* set by aot_swhook.c, when that is linked in */
+void aot_enter_arm(cpu_t *c, eframe *f) { enter_arm(c, f, 0); }
 void aot_enter_c(eframe *f) {
     cpu_t *c = aot_cpu_fast();
+    /* bit 33 of the entry word: native Swift code hands values over here (aot_swhook.c) */
+    if (__builtin_expect(f->entry >> 33 & 1, 0) && aot_sw_door) {
+        aot_sw_door(c, f);
+        return;
+    }
     if (__builtin_expect(f->rsp[0] - aot_sigtramp < 128, 0)) enter_signal(c, f);
     else enter_arm(c, f, 0);
 }
@@ -1406,6 +1416,14 @@ int aot_is_entry(u64 target) {
     return p[0] == 0x4c && p[1] == 0x8d && p[2] == 0x1d;
 }
 
+/* A native Swift function that returns the next element of a sequence (swiftxi.rs NEXT). Another translated image hands out
+ * the arm64 form itself. */
+__attribute__((weak, visibility("hidden"))) void (*aot_sw_next)(cpu_t *c, u64 target, u32 how); /* set by aot_swhook.c */
+void aot_call_next(cpu_t *c, u64 target, u32 how) {
+    if (aot_sw_next && !aot_is_entry(target)) aot_sw_next(c, target, how);
+    else aot_call_generic(c, target);
+}
+
 /* Registers as aot_call_generic; x86 stack words st[0..n). */
 static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n) {
     xframe f;
@@ -1436,9 +1454,14 @@ static void xcall_words(cpu_t *c, u64 target, u64 *st, u64 n) {
 }
 
 /* A Swift call whose arm64 stack arguments are packed (narrow types past x7). pk holds n triples
- * (x86 stack slot, arm stack offset, size), from the callees' own loads (see gen_swiftpk.py). Slots not
- * listed copy the arm word at 8*(slot-2). */
+ * (x86 stack slot, arm stack offset or 0xff00 + n for xn, size), from the function's name (swift_sig.rs) or the
+ * callees' own loads (gen_swiftpk.py). Slots not listed copy the arm word at 8*(slot-2). A callee that was
+ * translated too takes the arm layout as it is. */
 void aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n) {
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
     u64 st[64];
     u64 ns = 18;
     for (u32 i = 0; i < n; i++)
@@ -1449,7 +1472,11 @@ void aot_call_swiftpk(cpu_t *c, u64 target, const unsigned short *pk, u32 n) {
     memcpy(&st[2], (void *)c->sp, (ns - 2) * 8);
     for (u32 i = 0; i < n; i++) {
         u64 v = 0;
-        memcpy(&v, (u8 *)c->sp + pk[3 * i + 1], pk[3 * i + 2]);
+        if (pk[3 * i] >= 64) continue;
+        if (pk[3 * i + 1] >= 0xff00)
+            v = c->x[pk[3 * i + 1] & 31];
+        else
+            memcpy(&v, (u8 *)c->sp + pk[3 * i + 1], pk[3 * i + 2]);
         st[pk[3 * i]] = v;
     }
     xcall_words(c, target, st, ns);
