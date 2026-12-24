@@ -43,7 +43,7 @@ back() { # everything as it was. Can be cut off anywhere and started again
 	state undone; }
 gone() { # our own files, each by its name; a folder with anything else in it stays
 	drop "$J"; drop "$J.new"; sync
-	for f in part/cache part/cache.sum part/plist old/cache old/cache.sum old/card.sum old/plist cachefix i g seen run twice num why log state.new state; do drop "${K:?}/${f:?}"; done
+	for f in part/cache part/cache.sum part/plist old/cache old/cache.sum old/card.sum old/plist cachefix i g seen.new seen noted run twice num why log state.new state; do drop "${K:?}/${f:?}"; done
 	[ ! -d /private/var/db/anathema-desktop/part ] || rmdir /private/var/db/anathema-desktop/part
 	[ ! -d /private/var/db/anathema-desktop/old ] || rmdir /private/var/db/anathema-desktop/old
 	rmdir /private/var/db/anathema-desktop; sync; }
@@ -97,7 +97,16 @@ back) [ -d "$K" ] && back;;    # these two are for the guard
 gone) [ "$(cat "$K/state" 2>/dev/null)" = undone ] && gone;;
 ok) [ -d "$K" ] || { echo "Not installed."; exit 1; }
 	case " $(sysctl -n kern.bootargs) " in *" nvc_pipe=1 "*) ;; *) echo "This start does not use the card for the desktop (no nvc_pipe=1 on the boot line), so there is nothing to confirm."; exit 1;; esac
-	: > "$K/seen" && sync && echo "Good. The guard waits no longer.";;
+	# the guard is asked, not only told: it may be taking everything back at this moment. It looks every 3 seconds
+	b=$(sysctl -n kern.bootsessionuuid) && [ -n "$b" ] && echo "$b" > "$K/seen.new" && mv -f "$K/seen.new" "$K/seen" && sync || { echo "That could not be written to the disk."; exit 1; }
+	n=0; ok=; while [ $n -lt 40 ]; do
+		st=$(cat "$K/state" 2>/dev/null); case "$st" in new|good) ;; *) break;; esac
+		[ "$(cat "$K/noted" 2>/dev/null)" = "$b" ] && { ok=1; break; }
+		[ -f "$K/run" ] || { [ "$st" = good ] || state good; ok=1; break; }      # the guard is through with this start already
+		sleep 0.5; n=$((n + 1)); done
+	[ -n "$ok" ] || { echo "Too late, or the guard does not answer (state: ${st:-gone}). See /private/var/db/anathema-desktop.log."; exit 1; }
+	echo "Good. The guard has noted it: this desktop stays, and it is not taken back for want of a picture in this start."
+	echo "It still takes it back if WindowServer keeps ending, or if two starts in a row are cut off.";;
 check) [ -d "$K" ] || { echo "Not installed."; exit 1; }
 	st=$(cat "$K/state" 2>/dev/null); cs=$("$K/cachefix" state "$C" 2>/dev/null); bad=
 	CARD=$(card_of "$(cat "$K/old/cache.sum" 2>/dev/null)"); echo "state: $st"; echo "shared cache: ${cs:-not one this program knows}"
