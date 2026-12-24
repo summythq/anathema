@@ -202,6 +202,8 @@ def main():
                     s.send(PASSWORD + "\r")
                     s.expect(r"Repeat password > ")
                     s.send(PASSWORD + "\r")
+                    s.expect(r"Time zone for macOS")
+                    s.send("Europe/Berlin\r")
                     s.expect(r"Size \(Enter for standard\) > ")
                     s.send(os.getenv("MACOS_SIZE", "") + "\r")
                     if a.beside:

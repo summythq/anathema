@@ -346,6 +346,23 @@ class BesideTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "disk changed"):
             self.run_prepare(region, [taken, taken])
 
+class TimeZone(unittest.TestCase):
+    ZONES = ["Europe/Berlin", "America/Chicago", "America/New_York"]
+
+    def test_a_city_or_the_whole_name_is_taken(self):
+        for typed, zone in [("Europe/Berlin", "Europe/Berlin"), ("europe/berlin", "Europe/Berlin"),
+                            ("chicago", "America/Chicago"), ("New York", "America/New_York"), ("Atlantis", None)]:
+            self.assertEqual(i.find_zone(typed, self.ZONES), zone, typed)
+
+    def test_return_keeps_the_computers_zone_and_without_one_it_asks_again(self):
+        with patch("os.path.realpath", return_value="/usr/share/zoneinfo/America/Chicago"), patch("builtins.input", return_value=""):
+            self.assertEqual(i.ask_time_zone(self.ZONES), "America/Chicago")
+        with patch("os.path.realpath", return_value="/usr/share/zoneinfo/Etc/UTC"), \
+                patch("builtins.input", side_effect=["", "nowhere", "berlin"]) as asked, patch("builtins.print"):
+            self.assertEqual(i.ask_time_zone(self.ZONES), "Europe/Berlin")
+            self.assertEqual(asked.call_count, 3)
+
+
 def left_behind(names=i.OUR_NAMES, types=(i.LINUX, i.LINUX, i.LUKS), fs=(None, None, None), **over):
     """What `prepare` leaves when the installation stops: the drive as lsblk shows it, and its table."""
     kids = [{"name": f"nvme0n1p{n}", "fstype": f, "mountpoints": [None]} for n, f in enumerate(fs, 1)]
@@ -590,6 +607,7 @@ class InstallTests(unittest.TestCase):
             check_assets=nothing, select_disk=returning(disk), select_beside=returning((disk, None, region)),
             generation=returning("13"), wait_online=nothing, engine=fake_engine, run=nothing, choose_keyboard=returning("de"),
             ask_account=returning(("Ada Lovelace", "ada", "good")), choose_root=returning(i.ROOT_MIN), watch_scratch=nothing,
+            ask_time_zone=returning("Europe/Berlin"),
             boot=fake_boot, note=nothing, prepare=returning(["p1", "p2", "p3"]),
             prepare_beside=returning((["p5", "p6", "p7"], (5, 6, 7))))
         typed = ("AGREE", "2", f"{'INSTALL BESIDE' if beside else 'ERASE'} nvme0n1 {EMPTY['serial'][-6:]}")
@@ -608,7 +626,8 @@ class InstallTests(unittest.TestCase):
                                              "--macos", numbers[1], "--build", numbers[2]))
             self.assertEqual(calls[1][13:], ("--start", "macos", *flag))
             build = next(c for c in engine if c[0] == "build")
-            for option, value in [("--user", "ada"), ("--full-name", "Ada Lovelace"), ("--keyboard", "de")]:
+            for option, value in [("--user", "ada"), ("--full-name", "Ada Lovelace"), ("--keyboard", "de"),
+                                  ("--timezone", "Europe/Berlin")]:
                 self.assertEqual(build[build.index(option) + 1], value)
 
     def test_a_failed_finish_is_an_error(self):

@@ -27,7 +27,7 @@ changed=$(git -C "$repo" diff --name-only "$was" "$commit" -- tools/m27/aot tool
 
 export RUSTFLAGS="--remap-path-prefix=$repo=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$out=/work"
 (cd "$repo" && CARGO_TARGET_DIR=$out/target nice -n 15 cargo build -j2 --release --locked --target $t -p anathema-core)
-(cd "$repo" && CARGO_TARGET_DIR=$out/target nice -n 15 cargo build -j2 --release --locked --target x86_64-unknown-uefi -p anathema-xboot)
+CARGO_TARGET_DIR=$out/target nice -n 15 "$repo/tools/build-loader.sh" -j2 --locked
 # the list of crates is this checkout's: add-image.sh refuses a release with any other
 [ ! -d "$b/LICENSES" ] || cp "$repo/THIRD_PARTY_CRATES.txt" "$b/LICENSES/THIRD_PARTY_CRATES.txt"
 install -m 755 "$out/target/$t/release/anathema-core" "$b/anathema-core"

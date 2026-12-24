@@ -281,6 +281,7 @@ pub fn run(a: &Args) -> Result<()> {
         Err(e) => return fail("args", format!("{e:#}"), ""),
     };
     let keyboard_stamp = payload::keyboard(&account, a.opt("keyboard"))?;
+    let region_stamp = payload::region(&account, a.opt("timezone"), a.opt("region"), a.opt("language"))?;
     let source = match a.opt("source") {
         Some(s) => s.to_string(),
         // a whole package when there is one (fetch --full, or an older fetch), else the block store

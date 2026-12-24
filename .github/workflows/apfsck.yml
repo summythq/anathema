@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# an older run of the same branch ends when a new one starts
+concurrency:
+  group: apfsck-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 

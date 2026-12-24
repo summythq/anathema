@@ -32,9 +32,10 @@ A disk containing an empty GPT still counts as partitioned. Do not use a disk wi
 
 Choose the device name, review the terms and type `AGREE` if you accept them. Then pick the keyboard
 layout (Enter is English (US)), your full name, the account name and a password, by the graphical
-installer's rules. Where another system is in the PC it asks which system should start when you turn
-on the PC, with the other one preselected. The final erase prompt includes the device name and the
-end of its serial number. Entering anything else cancels. The installer checks the drive again before writing.
+installer's rules, and type the time zone macOS should use, a city such as Berlin or Chicago. Where
+another system is in the PC it asks which system should start when you turn on the PC, with the other
+one preselected. The final erase prompt includes the device name and the end of its serial number.
+Entering anything else cancels. The installer checks the drive again before writing.
 
 After confirmation it creates a 200 MiB EFI partition, the system partition and temporary
 encrypted storage (see Disk layout). It downloads and builds on that same disk. The license

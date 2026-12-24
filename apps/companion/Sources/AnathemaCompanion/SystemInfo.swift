@@ -27,7 +27,7 @@ struct SystemInfo: Equatable, Sendable {
         }
         return [("System", install.systemText),
                 ("Loader", install.components["loader"] ?? loader),
-                ("Drivers", install.components["kexts"] ?? drivers),
+                ("Drivers", InstallInfo.shown(install.components["kexts"] ?? drivers)),
                 ("macOS", "\(macOSVersion) (\(macOSBuild))"),
                 ("Last update", install.updated.map { UpdateText.day($0, locale: locale) } ?? "Not updated yet")]
     }

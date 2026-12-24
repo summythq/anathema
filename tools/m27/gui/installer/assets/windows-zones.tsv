@@ -1,0 +1,139 @@
+# Windows' time zone name, the zones it stands for, the usual one first (after CLDR's windowsZones)
+UTC-11	Pacific/Pago_Pago Pacific/Niue
+Aleutian Standard Time	America/Adak
+Hawaiian Standard Time	Pacific/Honolulu Pacific/Rarotonga Pacific/Tahiti
+Marquesas Standard Time	Pacific/Marquesas
+Alaskan Standard Time	America/Anchorage America/Juneau
+UTC-09	Pacific/Gambier
+Pacific Standard Time (Mexico)	America/Tijuana
+UTC-08	Pacific/Pitcairn
+Pacific Standard Time	America/Los_Angeles America/Vancouver
+US Mountain Standard Time	America/Phoenix America/Hermosillo
+Mountain Standard Time (Mexico)	America/Mazatlan
+Mountain Standard Time	America/Denver America/Edmonton
+Yukon Standard Time	America/Whitehorse
+Central America Standard Time	America/Guatemala America/Belize America/Costa_Rica America/El_Salvador America/Tegucigalpa America/Managua
+Central Standard Time	America/Chicago America/Winnipeg America/Matamoros
+Easter Island Standard Time	Pacific/Easter
+Central Standard Time (Mexico)	America/Mexico_City America/Monterrey
+Canada Central Standard Time	America/Regina
+SA Pacific Standard Time	America/Bogota America/Lima America/Guayaquil America/Panama America/Jamaica America/Cayman
+Eastern Standard Time (Mexico)	America/Cancun
+Eastern Standard Time	America/New_York America/Toronto America/Nassau
+Haiti Standard Time	America/Port-au-Prince
+Cuba Standard Time	America/Havana
+US Eastern Standard Time	America/Indiana/Indianapolis
+Turks And Caicos Standard Time	America/Grand_Turk
+Paraguay Standard Time	America/Asuncion
+Atlantic Standard Time	America/Halifax Atlantic/Bermuda
+Venezuela Standard Time	America/Caracas
+Central Brazilian Standard Time	America/Cuiaba
+SA Western Standard Time	America/La_Paz America/Puerto_Rico America/Santo_Domingo America/Manaus
+Pacific SA Standard Time	America/Santiago
+Newfoundland Standard Time	America/St_Johns
+Tocantins Standard Time	America/Araguaina
+E. South America Standard Time	America/Sao_Paulo
+SA Eastern Standard Time	America/Cayenne America/Fortaleza America/Paramaribo
+Argentina Standard Time	America/Argentina/Buenos_Aires
+Greenland Standard Time	America/Nuuk
+Montevideo Standard Time	America/Montevideo
+Magallanes Standard Time	America/Punta_Arenas
+Saint Pierre Standard Time	America/Miquelon
+Bahia Standard Time	America/Bahia
+UTC-02	America/Noronha
+Azores Standard Time	Atlantic/Azores
+Cape Verde Standard Time	Atlantic/Cape_Verde
+UTC	UTC
+GMT Standard Time	Europe/London Europe/Dublin Europe/Lisbon Atlantic/Canary Atlantic/Faroe
+Greenwich Standard Time	Atlantic/Reykjavik Africa/Abidjan Africa/Accra Africa/Dakar
+Sao Tome Standard Time	Africa/Sao_Tome
+Morocco Standard Time	Africa/Casablanca
+W. Europe Standard Time	Europe/Berlin Europe/Amsterdam Europe/Rome Europe/Stockholm Europe/Oslo Europe/Vienna Europe/Zurich Europe/Luxembourg Europe/Malta
+Central Europe Standard Time	Europe/Budapest Europe/Prague Europe/Belgrade Europe/Bratislava Europe/Ljubljana Europe/Tirane Europe/Podgorica
+Romance Standard Time	Europe/Paris Europe/Brussels Europe/Madrid Europe/Copenhagen
+Central European Standard Time	Europe/Warsaw Europe/Zagreb Europe/Sarajevo Europe/Skopje
+W. Central Africa Standard Time	Africa/Lagos Africa/Algiers Africa/Douala Africa/Kinshasa Africa/Tunis
+GTB Standard Time	Europe/Bucharest Europe/Athens Asia/Nicosia
+Middle East Standard Time	Asia/Beirut
+Egypt Standard Time	Africa/Cairo
+E. Europe Standard Time	Europe/Chisinau
+Syria Standard Time	Asia/Damascus
+West Bank Standard Time	Asia/Hebron
+South Africa Standard Time	Africa/Johannesburg Africa/Harare Africa/Gaborone
+FLE Standard Time	Europe/Kyiv Europe/Helsinki Europe/Tallinn Europe/Riga Europe/Vilnius Europe/Sofia
+Israel Standard Time	Asia/Jerusalem
+South Sudan Standard Time	Africa/Juba
+Kaliningrad Standard Time	Europe/Kaliningrad
+Sudan Standard Time	Africa/Khartoum
+Libya Standard Time	Africa/Tripoli
+Namibia Standard Time	Africa/Windhoek
+Jordan Standard Time	Asia/Amman
+Arabic Standard Time	Asia/Baghdad
+Turkey Standard Time	Europe/Istanbul
+Arab Standard Time	Asia/Riyadh Asia/Kuwait Asia/Qatar Asia/Bahrain
+Belarus Standard Time	Europe/Minsk
+Russian Standard Time	Europe/Moscow
+E. Africa Standard Time	Africa/Nairobi Africa/Addis_Ababa Africa/Dar_es_Salaam Africa/Kampala
+Volgograd Standard Time	Europe/Volgograd
+Iran Standard Time	Asia/Tehran
+Arabian Standard Time	Asia/Dubai Asia/Muscat
+Astrakhan Standard Time	Europe/Astrakhan
+Azerbaijan Standard Time	Asia/Baku
+Russia Time Zone 3	Europe/Samara
+Mauritius Standard Time	Indian/Mauritius
+Saratov Standard Time	Europe/Saratov
+Georgian Standard Time	Asia/Tbilisi
+Caucasus Standard Time	Asia/Yerevan
+Afghanistan Standard Time	Asia/Kabul
+West Asia Standard Time	Asia/Tashkent Asia/Ashgabat Asia/Dushanbe
+Qyzylorda Standard Time	Asia/Qyzylorda
+Ekaterinburg Standard Time	Asia/Yekaterinburg
+Pakistan Standard Time	Asia/Karachi
+India Standard Time	Asia/Kolkata
+Sri Lanka Standard Time	Asia/Colombo
+Nepal Standard Time	Asia/Kathmandu
+Central Asia Standard Time	Asia/Bishkek
+Bangladesh Standard Time	Asia/Dhaka Asia/Thimphu
+Omsk Standard Time	Asia/Omsk
+Myanmar Standard Time	Asia/Yangon
+SE Asia Standard Time	Asia/Bangkok Asia/Ho_Chi_Minh Asia/Jakarta Asia/Phnom_Penh Asia/Vientiane
+Altai Standard Time	Asia/Barnaul
+W. Mongolia Standard Time	Asia/Hovd
+North Asia Standard Time	Asia/Krasnoyarsk
+N. Central Asia Standard Time	Asia/Novosibirsk
+Tomsk Standard Time	Asia/Tomsk
+China Standard Time	Asia/Shanghai Asia/Hong_Kong Asia/Macau
+North Asia East Standard Time	Asia/Irkutsk
+Singapore Standard Time	Asia/Singapore Asia/Kuala_Lumpur Asia/Manila
+W. Australia Standard Time	Australia/Perth
+Taipei Standard Time	Asia/Taipei
+Ulaanbaatar Standard Time	Asia/Ulaanbaatar
+Aus Central W. Standard Time	Australia/Eucla
+Transbaikal Standard Time	Asia/Chita
+Tokyo Standard Time	Asia/Tokyo
+North Korea Standard Time	Asia/Pyongyang
+Korea Standard Time	Asia/Seoul
+Yakutsk Standard Time	Asia/Yakutsk
+Cen. Australia Standard Time	Australia/Adelaide
+AUS Central Standard Time	Australia/Darwin
+E. Australia Standard Time	Australia/Brisbane
+AUS Eastern Standard Time	Australia/Sydney Australia/Melbourne
+West Pacific Standard Time	Pacific/Port_Moresby Pacific/Guam
+Tasmania Standard Time	Australia/Hobart
+Vladivostok Standard Time	Asia/Vladivostok
+Lord Howe Standard Time	Australia/Lord_Howe
+Bougainville Standard Time	Pacific/Bougainville
+Russia Time Zone 10	Asia/Srednekolymsk
+Magadan Standard Time	Asia/Magadan
+Norfolk Standard Time	Pacific/Norfolk
+Sakhalin Standard Time	Asia/Sakhalin
+Central Pacific Standard Time	Pacific/Guadalcanal Pacific/Noumea Pacific/Efate
+Russia Time Zone 11	Asia/Kamchatka
+New Zealand Standard Time	Pacific/Auckland
+UTC+12	Pacific/Tarawa Pacific/Majuro
+Fiji Standard Time	Pacific/Fiji
+Chatham Islands Standard Time	Pacific/Chatham
+UTC+13	Pacific/Fakaofo
+Tonga Standard Time	Pacific/Tongatapu
+Samoa Standard Time	Pacific/Apia
+Line Islands Standard Time	Pacific/Kiritimati

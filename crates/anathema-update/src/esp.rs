@@ -8,9 +8,16 @@ use std::io::{Read, SeekFrom};
 /// Hands out the ESP device for the updater. Called again when the first handle must be reopened.
 pub trait EspOpener {
     fn open(&self) -> Result<Box<dyn Dev>, String>;
+    /// What was written is on the disk when this returns, not only on its way there.
+    fn settle(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub trait DiskSource {
+    fn settle(&self, _path: &str) -> std::io::Result<()> {
+        Ok(())
+    }
     /// Whole-disk device paths worth looking at.
     fn whole_disks(&self) -> Vec<String>;
     /// Path of the device node of partition `number` (1-based) of a whole disk.
@@ -128,6 +135,12 @@ impl<S: DiskSource> Discovering<S> {
 }
 
 impl<S: DiskSource> EspOpener for Discovering<S> {
+    fn settle(&self) -> Result<(), String> {
+        match &*self.found.lock().unwrap() {
+            Some((path, _)) => self.source.settle(path).map_err(|e| format!("The boot partition did not take the changes: {e}")),
+            None => Ok(()),
+        }
+    }
     fn open(&self) -> Result<Box<dyn Dev>, String> {
         let mut slot = self.found.lock().unwrap();
         if slot.is_none() {

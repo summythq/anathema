@@ -316,7 +316,7 @@ final class AppUpdateTests: XCTestCase {
     func testASystemUpdateTheLoaderUndidIsTold() async throws {
         let m = try await launched(statusJSON("rolled-back", "rollback", "0.2.0", "Update 0.2.0 did not start, so Anathema went back to 0.1.0."), runs: 2)
         XCTAssertEqual(m[0].section, .updates)
-        XCTAssertEqual(m[0].notice, "The last update did not start, so Anathema went back to version 0.1.0.")
+        XCTAssertEqual(m[0].notice, "The last update did not start, so Anathema went back to version 0.1.0 or 0.1.1.")
         XCTAssertNil(m[1].notice)
         let undo = try await launched(statusJSON("rolled-back", "rollback", "0.1.0", "Went back to version 0.1.0. Restart to use it."))
         XCTAssertNil(undo[0].notice, "an undo the user asked for")

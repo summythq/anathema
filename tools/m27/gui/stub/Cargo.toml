@@ -6,11 +6,18 @@ license = "MIT"
 publish = false
 description = "The EFI program of the installer image: starts the Linux kernel it carries, with its initramfs and command line"
 
-# built on its own for x86_64-unknown-uefi
+# built on its own for x86_64-unknown-uefi; `cargo test` runs the check's rules on the host
 [workspace]
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+
+[target.'cfg(target_os = "uefi")'.dependencies]
 uefi = { version = "0.42", features = ["alloc", "global_allocator", "panic_handler"] }
+
+# the check runs over the whole image at every start: fast matters more than small here
+[profile.release.package.sha2]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

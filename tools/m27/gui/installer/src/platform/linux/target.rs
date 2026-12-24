@@ -1177,6 +1177,35 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     }
 }
 
+/// The time zone of a system on this PC's own drives: Windows from its registry, Linux from /etc/localtime. Each
+/// partition is mounted read-only for this (ext4 without replaying its journal), so nothing on it changes. A file
+/// system this cannot read (BitLocker, btrfs, ...) is passed over.
+pub fn other_time_zone(disks: &[Disk]) -> Option<String> {
+    let windows = |at: &Path| {
+        let hive = at.join("Windows/System32/config/SYSTEM");
+        // a real one is some tens of megabytes
+        fs::metadata(&hive).ok().filter(|m| m.is_file() && m.len() < 256 << 20)?;
+        crate::winzone::time_zone(&fs::read(hive).ok()?)
+    };
+    let linux = |at: &Path| {
+        let link = fs::read_link(at.join("etc/localtime")).ok()?;
+        link.to_str()?.split_once("zoneinfo/").map(|(_, z)| z.to_string())
+    };
+    let look = |names: &[&str], kind: &str, how: &str, read: &dyn Fn(&Path) -> Option<String>| {
+        disks.iter().filter(|d| d.bus != Bus::Usb).find_map(|d| {
+            d.parts.iter().filter(|p| names.contains(&p.fs.as_str()) && p.size > 4 << 30).find_map(|p| {
+                let at = Path::new("/run/anathema/other-zone");
+                fs::create_dir_all(at).ok()?;
+                run("mount", &["-t", kind, "-o", how, &dev_of(&d.id, p.number).display().to_string(), &at.display().to_string()]).ok()?;
+                let found = read(at);
+                let _ = run("umount", &[&at.display().to_string()]).or_else(|_| run("umount", &["-l", &at.display().to_string()]));
+                found
+            })
+        })
+    };
+    look(&["NTFS"], "ntfs3", "ro,nodev,nosuid,noexec", &windows).or_else(|| look(&["ext4", "ext3"], "ext4", "ro,noload,nodev,nosuid,noexec", &linux))
+}
+
 pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
     match scan(disk, place) {
         Scan::None => OtherSystem::None,
