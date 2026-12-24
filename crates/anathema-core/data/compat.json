@@ -10,7 +10,7 @@
   "storage": [
     {"match": {"class": 262, "progif": 1}, "status": "supported", "detail": "AHCI"},
     {"match": {"class": 262}, "status": "supported", "detail": "AHCI"},
-    {"match": {"class": 260, "vendor": 32902, "device": [10274, 10278, 10282]}, "status": "supported", "detail": "Intel RAID mode, driven as AHCI"},
+    {"match": {"class": 260, "vendor": 32902, "device": [10274, 10278, 10282, 35844, 35845, 35846, 35847, 35854, 35855, 39940, 39941, 39942, 39943, 39950, 39951, 35972, 35973, 35974, 35975, 35982, 35983, 40069, 40071, 40079, 40197, 40199, 41221, 41222, 41223, 41231, 41606, 41614, 41814, 727, 1750, 1751, 41862, 17364, 17365, 17366, 17367]}, "status": "supported", "detail": "Intel RAID mode, driven as AHCI"},
     {"match": {"class": 260}, "status": "unsupported", "detail": "switch the SATA mode to AHCI in the firmware setup"},
     {"match": {"class": 264}, "status": "partial", "detail": "NVMe driver is Apple's; not tried on real hardware"}
   ],

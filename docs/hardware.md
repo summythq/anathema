@@ -76,7 +76,7 @@ Record the exact panic and loader revision. `Failed to write to stdout` identifi
 
 ### SATA (AHCI and RAID mode)
 
-The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The [AHCI override](../tools/m27/r273/pipeline/gen_ahci_override.py) adds specific Intel IDs. That result does not establish support for arbitrary RAID controllers or arrays.
+The Dell exposed its Intel SATA controller in RAID mode (`8086:2822`). The driver for it also takes the RAID mode IDs of Intel's 4th to 11th generation chipsets that Linux or FreeBSD drives as plain AHCI (`INTEL_RAID_IDS` in `crates/anathema-core/src/kc.rs`); of those, only `8086:2822` has run on a real PC. That result does not establish support for arbitrary RAID controllers or arrays.
 
 ### USB (xHCI)
 
