@@ -190,6 +190,13 @@ fn run_file_macos(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome {
     }
 }
 
+/// What `cmd.exe` is started with. `/d`: without the commands the registry may hold for every start of cmd.
+#[cfg(any(windows, test))]
+fn cmd_params(exe: &Path, args: &[String], log: &Path) -> String {
+    let q = |s: &str| format!("\"{}\"", s.replace('"', ""));
+    format!("/d /c \"{} {} > {} 2>&1\"", q(&exe.display().to_string()), args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" "), q(&log.display().to_string()))
+}
+
 /// `exe`, or its copy in `dir` when the two are on different drives.
 #[cfg(any(windows, test))]
 fn local_copy(exe: &Path, dir: &Path) -> std::io::Result<std::path::PathBuf> {
@@ -220,8 +227,7 @@ fn run_file_windows(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome 
             return Outcome::Failed(format!("The writer could not be started. Nothing was written. Move this program's folder to this PC and try again.\n\nDetails: {e}"));
         }
     };
-    let q = |s: &str| format!("\"{}\"", s.replace('"', ""));
-    let params = format!("/c \"{} {} > {} 2>&1\"", q(&exe.display().to_string()), args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" "), q(&log.display().to_string()));
+    let params = cmd_params(&exe, args, &log);
     let w = |s: &str| -> Vec<u16> { std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect() };
     let cmd = w(&crate::platform::system_exe("cmd.exe"));
     let h = unsafe { ShellExecuteW(std::ptr::null_mut(), w("runas").as_ptr(), cmd.as_ptr(), w(&params).as_ptr(), std::ptr::null(), SW_HIDE) } as isize;
@@ -270,6 +276,12 @@ mod admin_tests {
         assert!(matches!(ended_with(126, "Error executing command as another user: Request dismissed"), Outcome::Declined));
         let Outcome::Failed(t) = ended_with(127, "Error executing command as another user: No authentication agent found.") else { panic!() };
         assert!(t.contains("Nothing was written") && t.contains("sudo ./anathema-flash") && t.contains("No authentication agent found"), "{t}");
+    }
+
+    #[test]
+    fn cmd_starts_without_its_start_up_commands() {
+        let params = cmd_params(Path::new("a b.exe"), &["write".into()], Path::new("e.jsonl"));
+        assert_eq!(params, "/d /c \"\"a b.exe\" \"write\" > \"e.jsonl\" 2>&1\"");
     }
 
     #[test]
