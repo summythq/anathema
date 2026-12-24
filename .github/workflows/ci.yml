@@ -353,6 +353,8 @@ jobs:
         run: tools/m27/r273/usb/test-esp-check.sh
       - name: Boot logger utility selection
         run: python3 -B tools/m27/r273/pipeline/test_bootlog_tools.py
+      - name: Dylibs cut out of the arm64e cache
+        run: python3 -B tools/m27/aot/test_dsc_uncache.py
       - name: python scripts
         shell: python
         run: |

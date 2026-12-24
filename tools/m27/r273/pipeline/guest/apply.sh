@@ -106,7 +106,7 @@ say "removed _PanicOnCrash from $n plists"
 
 say "== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on, as in m27_apply.rs)"
 for j in com.apple.AirPlayXPCHelper com.apple.analyticsd com.apple.audioanalyticsd \
-	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd \
+	com.apple.ecosystemanalyticsd \
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
 
 # both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good
@@ -376,10 +376,15 @@ off $LA/com.apple.siriactionsd.plist
 # mobilerepaird checks Apple parts (battery, display, lid sensor through AppleAuthCP) and needs CoreRepairCore and
 # CoreRepairKit, which no x86 cache has: their imports are weak and bound to NULL, and it called one (pc 0) at every login.
 for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
-	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
+	com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
 	com.apple.sirittsd com.apple.mobilerepaird; do
 	off $LA/$j.plist
 done
+# both call into it, and only the arm64e cache has it: step 40 translates it
+/usr/bin/grep -q '/SPMirrorEntities	' $W/aot/list.tsv || {
+	say "== Find My's searchpartyd and searchpartyuseragent off: this build has no SPMirrorEntities"
+	off $LD/com.apple.icloud.searchpartyd.plist; off $LA/com.apple.icloud.searchpartyuseragent.plist
+}
 
 say "== CMFSyncAgent off: Control Center waits for it"
 # Control Center's main thread waits for calaccessd, that one for communicationtrustd, that one for CMFSyncAgent, and

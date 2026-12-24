@@ -406,6 +406,34 @@ fn no_autologin_without_kcpassword() {
     let _ = fs::remove_dir_all(&work);
 }
 
+/// Find My's services call into SPMirrorEntities: they are on only in a build that has it.
+#[test]
+fn find_my_is_on_with_its_framework() {
+    let work = tmpdir("findmy");
+    let pay = work.join("pay");
+    let fw = "System/Library/PrivateFrameworks/SPMirrorEntities.framework/Versions/A/SPMirrorEntities";
+    let jobs = ["LaunchDaemons/com.apple.icloud.searchpartyd", "LaunchAgents/com.apple.icloud.searchpartyuseragent"];
+    put(&pay, "aot/sp.x86", b"translated");
+    put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
+    put(&pay, "creds/user", b"alice\n");
+    put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
+    put(&pay, "Index.plist", b"idx");
+    for (list, on) in [(String::new(), false), (format!("{fw}\tsp.x86\n"), true)] {
+        put(&pay, "aot/list.tsv", list.as_bytes());
+        let tree = work.join(format!("tree-{on}"));
+        for j in jobs {
+            put(&tree, &format!("System/Library/{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.into()))])));
+        }
+        let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", work.join("m.jsonl").to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+        anathema_rootapply::run(&args).unwrap();
+        assert_eq!(tree.join(fw).exists(), on);
+        for j in jobs {
+            assert_eq!(tree.join(format!("System/Library/{j}.plist")).exists(), on, "{j}");
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+}
+
 /// Every build with the Metal layer in its assets: the Vulkan package at / (its /Library/Anathema/Vulkan part and the
 /// loader's manifests in /usr/local/share/vulkan) and the Metal bundle, root-owned, with IOPresentment still off (fix39)
 /// unless the payload is a --gpu one (gpu/iop). Folders the system already has keep their owner and mode.

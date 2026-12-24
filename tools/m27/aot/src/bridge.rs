@@ -1124,7 +1124,8 @@ pub fn classify(name: &str) -> Kind {
         "objc_msgSendSuper" => return Kind::MsgSend(Dispatch::Super),
         _ => {}
     }
-    if b == "__chkstk_darwin" {
+    // two names of one function; code cut out of the shared cache only has its address
+    if matches!(b, "__chkstk_darwin" | "thread_chkstk_darwin") {
         return Kind::Chkstk;
     }
     match b {
@@ -1647,6 +1648,8 @@ mod csig_db_tests {
         assert!(db.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(matches!(super::classify("_swift_dynamicCast"), super::Kind::RetExt('B')));
         assert!(matches!(super::classify("_CFEqual"), super::Kind::RetExt('C')));
+        // the size is in x9, not in an argument register, under either name
+        assert!(["___chkstk_darwin", "_thread_chkstk_darwin"].iter().all(|n| matches!(super::classify(n), super::Kind::Chkstk)));
     }
     #[test]
     fn narrow_ret() {

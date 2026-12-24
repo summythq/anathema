@@ -32,6 +32,7 @@ else
 fi
 [ -x "$AOT" ] || die "no m27aot at $AOT"
 CS=System/Library/CoreServices
+ARM_CACHE=$SRC_ROOT/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e
 # the targets: aot_targets.txt (shared with build_root.py, which puts no Tahoe stand-in at these paths)
 TARGETS=(); while IFS= read -r l; do case $l in ''|'#'*) ;; *) TARGETS+=("$l");; esac; done < "$P/aot_targets.txt"
 bootlog_targets "$SRC_ROOT"
@@ -43,7 +44,11 @@ SIGNING="keep_reqs=$M27AOT_KEEP_REQS"; OLD_SIGNING=$(cat "$O/.signing" 2>/dev/nu
 : > "$O/list.tsv.tmp"
 for rel in "${TARGETS[@]}"; do
 	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=$SRC_ROOT/$rel
-	[ -f "$src" ] || die "missing in SRC_ROOT: $src"
+	E=()
+	if [ ! -f "$src" ]; then  # a framework that is only in the arm64e cache
+		src=$O/$n.arm64e; E=(--name "${rel##*/}" --ident "${rel##*/}")
+		[ "$src" -nt "$ARM_CACHE" ] || python3 "$AOT_DIR/dsc_normalize.py" "/$rel" "$src" "$ARM_CACHE" >&2 || die "neither SRC_ROOT nor its arm64e cache has $rel"
+	fi
 	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ] && [ "$O/$n.x86" -nt "$AOT_RT_OBJS/rt.stamp" ] \
 		&& { [ -z "$OLD_SIGNING" ] || [ "$OLD_SIGNING" = "$SIGNING" ]; }; then
 		log "aot $n: up to date"
@@ -51,7 +56,7 @@ for rel in "${TARGETS[@]}"; do
 	else
 		log "aot $n"
 		"$AOT" --dump-ents "$src" > "$O/$n.ents" 2>/dev/null || true
-		E=(); [ -s "$O/$n.ents" ] && E=(--entitlements "$O/$n.ents")
+		[ -s "$O/$n.ents" ] && E+=(--entitlements "$O/$n.ents")
 		rm -rf "$O/$n.work"
 		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$AJOBS" --portable --rt-objs "$AOT_RT_OBJS" ${E[@]+"${E[@]}"} > "$O/$n.log" 2>&1 \
 			|| { tail -20 "$O/$n.log"; die "m27aot failed for $n (log $O/$n.log)"; }

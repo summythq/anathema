@@ -577,7 +577,6 @@ impl Applier {
             "com.apple.analyticsd",
             "com.apple.audioanalyticsd",
             "com.apple.ecosystemanalyticsd",
-            "com.apple.icloud.searchpartyd",
             "com.apple.security.cryptexd",
             "com.apple.watchdogd",
             "com.apple.wifianalyticsd",
@@ -918,13 +917,18 @@ impl Applier {
             "com.apple.identityservicesd",
             "com.apple.imagent",
             "com.apple.findmy.findmylocateagent",
-            "com.apple.icloud.searchpartyuseragent",
             "com.apple.SoftwareUpdateNotificationManager",
             "com.apple.AirPlayUIAgent",
             "com.apple.sirittsd",
             "com.apple.mobilerepaird",
         ] {
             self.off(&format!("{la}/{j}.plist"))?;
+        }
+        // both call into it, and only the arm64e cache has it: step 40 of the pipeline translates it, the core doesn't
+        if !list.contains("/SPMirrorEntities\t") {
+            say("== Find My's searchpartyd and searchpartyuseragent off: this build has no SPMirrorEntities");
+            self.off(&format!("{ld}/com.apple.icloud.searchpartyd.plist"))?;
+            self.off(&format!("{la}/com.apple.icloud.searchpartyuseragent.plist"))?;
         }
 
         // Control Center (clock, icons) waits for it through calaccessd and communicationtrustd, and it waits for dasd for

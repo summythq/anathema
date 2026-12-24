@@ -61,8 +61,8 @@ A sweep of `launchctl print system` and `gui/501` for jobs with a bad last exit 
   - parsecd: `DeviceContextUtil.deviceCountryCode()` remapped to the `countryCode` getter (`fix273remap.py`).
   - rapportd: its `companionLinkActivateClient:completion:` reply has 27.3's 3-argument shape (`fix273rp.py`).
 - Disabled, since they need an Apple Account, push or iCloud, or only follow up on blocked updates:
-  - identityservicesd, imagent, findmylocateagent, searchpartyuseragent, SoftwareUpdateNotificationManager,
-    AirPlayUIAgent and sirittsd (uid 501).
+  - identityservicesd, imagent, findmylocateagent, SoftwareUpdateNotificationManager, AirPlayUIAgent and sirittsd
+    (uid 501).
   - modelmanagerd (system).
   - mobilerepaird (every account): it checks Apple parts and needs CoreRepairCore and CoreRepairKit, which no x86 cache
     has, so it called a NULL import at every login.

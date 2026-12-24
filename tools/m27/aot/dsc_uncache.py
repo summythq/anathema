@@ -1,27 +1,27 @@
-"""Undo the dyld shared cache's optimizations on an image extracted from it, so m27aot sees a normal arm64 dylib.
+"""Undo the dyld shared cache's optimizations on an image cut out of it, so m27aot sees a normal arm64 dylib.
 
-The extractor copies an image's bytes but leaves it in cache form:
+`cut()` copies an image's bytes, which leaves it in cache form:
   * no rebase or bind info: data pointers are still slide-info v5 values (cache base + 34-bit offset, auth bits on
     top), and pointers into other images are plain cache addresses;
   * stubs and GOTs are bypassed: a cross-image call is `b`/`bl` to a cache-wide stub island
     (`adrp x17; add x17; ldr x16,[x17]; braa x16,x17`) that loads a shared GOT slot outside the image, and a
-    cross-image data reference is `adrp` + `ldr` from that shared GOT, or `adrp` + `add` straight to the target.
+    cross-image data reference is `adrp` + `ldr` from that shared GOT, or `adrp` + `add` straight to the target;
+  * the 32-bit offsets Swift metadata has to GOT slots (protocols, types and requirements of other images) lead to
+    that shared GOT too.
 
-`analyze()` reads the image (cache addresses, original file offsets) plus the host's dyld cache and returns:
+`analyze()` reads the image (cache addresses, original file offsets) plus the cache and returns:
   * patched instruction words: island branches retargeted to new stubs, shared-GOT adrp/ldr and adrp/add pairs
     retargeted to new GOT slots (an `add` becomes an `ldr` of the slot, which yields the same address);
   * the bytes of a new __XCACHE segment holding those stubs (`adrp x16; ldr x16,[x16,#slot]; br x16`) and slots;
   * every pointer location in the image with what it points at: a rebase inside the image or a bind to
     (symbol, addend) in another image.
 dsc_normalize.py lays the segment out and turns the pointer list into LC_DYLD_CHAINED_FIXUPS, which m27aot reads.
-
-The host cache must be the same build the image came from (checked against the image's __TEXT bytes).
 """
-import bisect, glob, json, os, re, struct, subprocess
+import bisect, glob, struct
 
 CACHE = '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e'
 PAGE = 0x1000
-LC_SEGMENT_64, LC_SYMTAB, LC_ID_DYLIB = 0x19, 0x2, 0xd
+LC_SEGMENT_64, LC_SYMTAB, LC_ID_DYLIB, LC_DYLD_EXPORTS_TRIE = 0x19, 0x2, 0xd, 0x80000033
 DYLIB_CMDS = {0xc, 0x80000018, 0x8000001f, 0x80000023}  # load, weak, reexport, upward: these get ordinals
 LC_REEXPORT_DYLIB = 0x8000001f
 STUB_SIZE = 12
@@ -30,6 +30,7 @@ PROTO_SIZE = 80  # protocol_t through _demangledName; size field says 72 (up to 
 
 class Cache:
     def __init__(self, prefix=CACHE):
+        self.prefix = prefix
         self.maps = []  # (addr, size, fileoff, file, slideoff, slidesize)
         for f in sorted(glob.glob(prefix + '*')):
             if f.endswith(('.map', '.atlas')) or '.symbols' in f:
@@ -145,50 +146,64 @@ def segments(d):
     return segs
 
 
-class Index:
-    """Every image in the extracted cache tree: address ranges, install name, exports, reexports."""
+def trie_exports(t):
+    """[(offset, name, resolver offset or None)] of an export trie; re-exports have no address and are left out."""
+    def uleb(p):
+        v = sh = 0
+        while True:
+            b = t[p]
+            p += 1
+            v |= (b & 0x7f) << sh
+            sh += 7
+            if b < 0x80:
+                return v, p
 
-    def __init__(self, root):
-        self.root = root
-        path = root.rstrip('/') + '.index.json'
-        if os.path.exists(path):
-            j = json.load(open(path))
-        else:
-            j = {'ranges': [], 'files': {}}
-            for dp, _, fs in os.walk(root):
-                for f in fs:
-                    p = os.path.join(dp, f)
-                    if os.path.islink(p):
-                        continue
-                    try:
-                        with open(p, 'rb') as h:
-                            hd = h.read(0x10000)
-                    except OSError:
-                        continue
-                    if len(hd) < 32 or struct.unpack_from('<I', hd, 0)[0] != 0xfeedfacf:
-                        continue
-                    try:
-                        cmds = load_cmds(hd)
-                    except struct.error:
-                        continue
-                    name, reexp = None, []
-                    for o, c, _ in cmds:
-                        if c == LC_ID_DYLIB:
-                            name = hd[o + struct.unpack_from('<I', hd, o + 8)[0]:].split(b'\0')[0].decode()
-                        elif c == LC_REEXPORT_DYLIB:
-                            reexp.append(hd[o + struct.unpack_from('<I', hd, o + 8)[0]:].split(b'\0')[0].decode())
-                    rel = os.path.relpath(p, root)
-                    name = name or '/' + rel
-                    j['files'][name] = {'file': rel, 'reexports': reexp}
-                    for sname, va, vs, *_ in segments(hd):
-                        if vs and sname != '__LINKEDIT':
-                            j['ranges'].append((va, va + vs, name, sname))
-            j['ranges'].sort()
-            json.dump(j, open(path, 'w'))
-        self.ranges = j['ranges']
+    out, todo = [], [(0, b'')]
+    while todo:
+        o, name = todo.pop()
+        size, p = uleb(o)
+        if size:
+            flags, q = uleb(p)
+            if not flags & 8:
+                at, q = uleb(q)
+                out.append((at, name.decode(), uleb(q)[0] if flags & 0x10 else None))
+        p += size
+        n = t[p]
+        p += 1
+        for _ in range(n):
+            e = t.index(b'\0', p)
+            child, q = uleb(e + 1)
+            todo.append((child, name + t[p:e]))
+            p = q
+    return out
+
+
+class Index:
+    """Every image of the cache: address ranges, load commands, exports, reexports."""
+
+    def __init__(self, cache):
+        self.cache = cache
+        self.ranges, self.headers, self.reexports, self.exports = [], {}, {}, {}
+        with open(cache.prefix, 'rb') as h:
+            main = h.read()
+        off, count = struct.unpack_from('<II', main, 0x1c0)
+        for i in range(count):
+            addr, _, _, path = struct.unpack_from('<QQQI', main, off + i * 32)
+            name = main[path:main.index(b'\0', path)].decode()
+            hd = cache.read(addr, 32 + struct.unpack('<I', cache.read(addr + 20, 4))[0])
+            self.headers[name] = hd
+            self.reexports[name] = [hd[o + struct.unpack_from('<I', hd, o + 8)[0]:].split(b'\0')[0].decode()
+                                    for o, c, _ in load_cmds(hd) if c == LC_REEXPORT_DYLIB]
+            for sname, va, vs, *_ in segments(hd):
+                if vs and sname != '__LINKEDIT':
+                    self.ranges.append((va, va + vs, name, sname))
+        self.ranges.sort()
         self.starts = [r[0] for r in self.ranges]
-        self.files = j['files']
-        self.exports = {}
+
+    def linkedit(self, name, off, size):
+        """Bytes at `off`, as the image's load commands count it, of the __LINKEDIT all images share."""
+        le = next(s for s in segments(self.headers[name]) if s[0] == '__LINKEDIT')
+        return self.cache.read(le[1] + off - le[3], size) if size else b''
 
     def owner(self, a):
         i = bisect.bisect_right(self.starts, a) - 1
@@ -197,29 +212,16 @@ class Index:
         return None, None
 
     def syms(self, name):
-        """sorted [(addr, symbol)] of the image's external defined symbols."""
+        """sorted [(addr, symbol)] of the image's exports; a resolver's symbol is also at its stub, where calls land."""
         if name not in self.exports:
-            d = open(os.path.join(self.root, self.files[name]['file']), 'rb').read()
-            out = []
-            for o, c, _ in load_cmds(d):
-                if c == LC_SYMTAB:
-                    so, ns, st, _ = struct.unpack_from('<IIII', d, o + 8)
-                    for i in range(ns):
-                        strx, ty, _, _, val = struct.unpack_from('<IBBHQ', d, so + i * 16)
-                        if ty & 0xe0 == 0 and ty & 1 and ty & 0xe == 0xe:
-                            out.append((val, d[st + strx:d.index(b'\0', st + strx)].decode()))
-            # the cache's own export trie (the host runs this cache): adds resolver stubs, whose address is what
-            # a call lands on, and exports the symtab lacks
-            base = min(r[0] for r in self.ranges if r[2] == name and r[3] == '__TEXT')
-            r = subprocess.run(['dyld_info', '-arch', 'arm64e', '-exports', name], capture_output=True, text=True)
-            for line in r.stdout.splitlines():
-                m = re.match(r'\s+0x([0-9A-Fa-f]+)\s+(\S+)(?:\s+\[dynamic-resolver=0x([0-9A-Fa-f]+)\])?', line)
-                if m:
-                    out.append((base + int(m.group(1), 16), m.group(2)))
-                    if m.group(3):
-                        out.append((base + int(m.group(3), 16), m.group(2)))
-            out = sorted(set(out))
-            self.exports[name] = out
+            hd = self.headers[name]
+            base = next(x[1] for x in segments(hd) if x[0] == '__TEXT')
+            out = set()
+            for o, c, _ in load_cmds(hd):
+                if c == LC_DYLD_EXPORTS_TRIE and struct.unpack_from('<I', hd, o + 12)[0]:
+                    for at, sym, stub in trie_exports(self.linkedit(name, *struct.unpack_from('<II', hd, o + 8))):
+                        out |= {(base + x, sym) for x in (at, stub) if x is not None}
+            self.exports[name] = sorted(out)
         return self.exports[name]
 
     def symbol(self, a):
@@ -244,10 +246,10 @@ class Index:
 
     def closure(self, name, seen=None):
         seen = seen if seen is not None else set()
-        if name in seen or name not in self.files:
+        if name in seen or name not in self.reexports:
             return seen
         seen.add(name)
-        for r in self.files[name]['reexports']:
+        for r in self.reexports[name]:
             self.closure(r, seen)
         return seen
 
@@ -315,14 +317,55 @@ def island_target(cache, a):
     return None
 
 
-def analyze(d, root, log=print):
-    cache = Cache()
-    idx = Index(root)
+def cut(cache, idx, name):
+    """The image `name` as a file: its segments one after the other, at their cache addresses, and a __LINKEDIT with
+    the tables that are its own."""
+    hd = idx.headers[name]
+    d, out = bytearray(hd), bytearray()
+
+    def put(b, align):
+        out.extend(b'\0' * (-len(out) % align))
+        out.extend(b)
+        return len(out) - len(b)
+
+    for o, c, _ in load_cmds(hd):
+        if c != LC_SEGMENT_64:
+            continue
+        sname, va, _, _, fs = struct.unpack_from('<16sQQQQ', hd, o + 8)
+        if sname.rstrip(b'\0') == b'__LINKEDIT':
+            le = o
+            continue
+        at = put(cache.read(va, fs), PAGE)
+        struct.pack_into('<Q', d, o + 40, at)
+        for s in range(o + 72, o + 72 + 80 * struct.unpack_from('<I', hd, o + 64)[0], 80):
+            zerofill = hd[s + 64] in (0x1, 0xc, 0x12)
+            struct.pack_into('<I', d, s + 48, 0 if zerofill else at + struct.unpack_from('<Q', hd, s + 32)[0] - va)
+    start = put(b'', PAGE)
+    for o, c, _ in load_cmds(hd):
+        if c == LC_SYMTAB:
+            symoff, n, stroff, _ = struct.unpack_from('<IIII', hd, o + 8)
+            syms, strs = bytearray(idx.linkedit(name, symoff, n * 16)), bytearray(b'\0')
+            for i in range(0, n * 16, 16):  # the string table is the whole cache's
+                x, s = struct.unpack_from('<I', syms, i)[0], b''
+                while b'\0' not in s:
+                    s += idx.linkedit(name, stroff + x + len(s), 256)
+                struct.pack_into('<I', syms, i, len(strs))
+                strs += s[:s.index(b'\0') + 1]
+            struct.pack_into('<IIII', d, o + 8, put(syms, 8), n, put(strs, 8), len(strs))
+        elif c == 0xb:  # LC_DYSYMTAB: of its tables only the indirect symbols are used
+            off, n = struct.unpack_from('<II', hd, o + 56)
+            struct.pack_into('<I', d, o + 56, put(idx.linkedit(name, off, n * 4), 8))
+        elif c in (LC_DYLD_EXPORTS_TRIE, 0x26, 0x29):  # exports, function starts, data in code
+            off, n = struct.unpack_from('<II', hd, o + 8)
+            struct.pack_into('<I', d, o + 8, put(idx.linkedit(name, off, n), 8))
+    struct.pack_into('<QQQ', d, le + 32, len(out) - start, start, len(out) - start)
+    out[:len(d)] = d
+    return out
+
+
+def analyze(d, cache, idx, log=print):
     segs = segments(d)
     text = next(s for s in segs if s[0] == '__TEXT')
-    ts = next(x for x in text[5] if x[0] == '__text')  # the header differs: the extractor rewrites load commands
-    tb = cache.read(ts[1], min(ts[2], 0x4000))
-    assert tb == bytes(d[ts[3]:ts[3] + len(tb)]), 'host dyld cache is not the build this image came from'
     own = [(s[1], s[1] + s[2]) for s in segs if s[2] and s[0] != '__LINKEDIT']
     inside = lambda a: any(lo <= a < hi for lo, hi in own)
 
@@ -378,9 +421,7 @@ def analyze(d, root, log=print):
     # ObjC: the cache moved selector names, class names and method types into libobjc's __OBJC_RO pool, made
     # relative method lists name selectors and types by offset from one cache-wide base, and pooled the
     # objc_msgSend$sel stubs. Strings are copied back into the image (pool), selectors get selrefs.
-    lobjc = '/usr/lib/libobjc.A.dylib'
-    ld = open(os.path.join(root, idx.files[lobjc]['file']), 'rb').read()
-    opt = next(x for g in segments(ld) for x in g[5] if x[0] == '__objc_opt_ro')
+    opt = next(x for g in segments(idx.headers['/usr/lib/libobjc.A.dylib']) for x in g[5] if x[0] == '__objc_opt_ro')
     sel_base = opt[1] + struct.unpack('<q', cache.read(opt[1] + 40, 8))[0]
 
     def cstr(a):
@@ -720,6 +761,24 @@ def analyze(d, root, log=print):
         else:
             problems.append(f'adrp at {pc:#x} to {pg:#x} ({idx.owner(pg)[0]}): no consumer found')
 
+    # Swift metadata in __TEXT names other images' descriptors by a 32-bit offset to a GOT slot (low bit set where the
+    # field may also be direct); the cache pointed those at its shared GOT. They get our slot.
+    for sn, sa, sz, so, fl in text[5]:
+        if fl & 0x80000400 or sn in ('__cstring', '__unwind_info', '__eh_frame', '__swift5_reflstr'):
+            continue
+        refs = sn == '__swift5_typeref'  # there an offset follows a control byte (1 to 0x17) at any address
+        for p in range(refs, sz - 3, 1 if refs else 4):
+            if refs and not 1 <= d[so + p - 1] <= 0x17:
+                continue
+            t = sa + p + struct.unpack_from('<i', d, so + p)[0]
+            slot = t if refs else t & ~1
+            if inside(slot) or slot % 8 or idx.owner(slot)[0] or not cache.is_ptr(slot):
+                continue
+            i = imp(cache.decode(cache.u64(slot))[0], f'offset at {sa + p:#x}')
+            if i is not None:
+                slots.setdefault(i, len(slots))
+                deferred.append((so + p, 'relgot', sa + p, (i, t - slot)))
+
     # 3. the new segment: [__stubs][__objc_stubs] | page | [__got][__objc_selrefs][__cstring pool]
     xvm = (text[1] + text[2] + PAGE - 1) // PAGE * PAGE
     stub_sz = len(stubs) * STUB_SIZE
@@ -791,7 +850,10 @@ def analyze(d, root, log=print):
             g = got_vm + slots[i] * 8
             words[fo] = 0xf9400000 | (((g & 0xfff) // 8) << 10) | (w & 0x3ff)
     for fo, kind, field, payload in deferred:
-        t = sel_addr(payload) if kind == 'mname' else pool_addr(payload)
+        if kind == 'relgot':
+            t = got_vm + slots[payload[0]] * 8 + payload[1]
+        else:
+            t = sel_addr(payload) if kind == 'mname' else pool_addr(payload)
         words[fo] = (t - field) & 0xffffffff
 
     names = {g[0] for g in segs}

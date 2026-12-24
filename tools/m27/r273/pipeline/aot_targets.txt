@@ -1,6 +1,7 @@
 # The 27.3 arm64e binaries recompiled to x86_64 by m27aot (40-aot.sh, 40-aot-portable.sh), one root-relative path
 # per line. build_root.py, build_overlay.py and build_signed.py put no Tahoe stand-in at these paths: guest/apply.sh
 # installs the m27aot build there. Converting a stand-in (../NO_TAHOE.md) means adding its path here.
+# A framework that only the arm64e dyld cache has is listed by its install name; step 40 cuts it out of the cache.
 System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
 System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
 System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
@@ -969,6 +970,8 @@ System/Library/PrivateFrameworks/PassKitCore.framework/passd
 System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/Contents/MacOS/identityservicesd
 usr/libexec/searchpartyuseragent
 usr/libexec/searchpartyd
+# what both need, in no x86_64 cache: the Swift types they hand to App Intents
+System/Library/PrivateFrameworks/SPMirrorEntities.framework/Versions/A/SPMirrorEntities
 System/Applications/Utilities/System Information.app/Contents/MacOS/System Information
 System/Library/CoreServices/PIPAgent.app/Contents/MacOS/PIPAgent
 System/Library/CoreServices/ControlCenter.app/Contents/XPCServices/ControlCenterHelper.xpc/Contents/MacOS/ControlCenterHelper
