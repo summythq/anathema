@@ -1,6 +1,7 @@
 # Only Install.ps1 loads the native firmware adapter. Tests supply a private dictionary.
 function Read-AnathemaVariable($Name) { [Anathema.Firmware]::Read($Name) }
 function Write-AnathemaVariable($Name, $Value) { [Anathema.Firmware]::Write($Name,$Value) }
+function Read-AnathemaBootNames { [Anathema.Firmware]::BootNames() }
 
 function Get-AnathemaOrder([string]$Hex) {
     $bytes = [Convert]::FromHexString($Hex)
@@ -43,7 +44,9 @@ function Get-AnathemaMenu($Plan, [string]$First, [switch]$Prompt) {
     $numbers = $order.Clone()
     if ($before.BootNext) { $numbers += @(Get-AnathemaOrder $before.BootNext) }
     foreach ($id in $numbers) { $before["Boot$id"] = Read-AnathemaVariable "Boot$id" }
-    # Windows exposes individual UEFI variables. Probe unused slots, never replace an unlisted option.
+    # An Anathema entry outside BootOrder can sit above a free number. The planner has to see it to reuse it.
+    foreach ($slot in Read-AnathemaBootNames) { $before[$slot] = Read-AnathemaVariable $slot }
+    # Never replace an unlisted option.
     for ($free=0; $free -le 65535; $free++) {
         $slot = 'Boot{0:X4}' -f $free
         if ($before.ContainsKey($slot)) { continue }
@@ -124,4 +127,16 @@ function Undo-AnathemaMenu($Menu) {
         }
     }
     Assert-BootVariables $Menu.Before
+}
+
+# PowerShell skips catch on Ctrl+C but still runs finally, so the undo has to live there.
+function Invoke-AnathemaInstall($Menu, $State, [scriptblock]$Write) {
+    try { & $Write } finally {
+        if (!$State.Published) {
+            # A failed undo must not hide why the installation stopped, or the way out.
+            try { if ($Menu.Changed.Count) { Undo-AnathemaMenu $Menu } }
+            catch { Write-Warning "Could not restore the UEFI boot entries: $($_.Exception.Message)" }
+            Write-Warning 'The partition or EFI files may be incomplete. Look for the reason first, then see "After a cut" in docs/partition-install.md.'
+        }
+    }
 }

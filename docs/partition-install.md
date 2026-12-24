@@ -31,7 +31,7 @@ The installer creates one `Anathema` entry if necessary. It leaves `BootNext` an
 
 The [graphical chooser](../tools/m27/gui/chooser/README.md) runs at `\EFI\Anathema\menu.efi` beside `BOOTX64.EFI` (xboot) and `.contentVisibility` (`Disabled`). `anathema/start.cfg` contains the default, display name, ESP GUID in EFI byte order and other loader path. `anathema/boot-order-before.txt` keeps the order before the first installation. Reinstall validates, archives and regenerates the menu while retaining that original order. The shared ESP's `\EFI\BOOT\BOOTX64.EFI` stays exactly as found, even when unknown or absent.
 
-Before writing APFS, the installer stages and verifies the new EFI files, flushes them and checks that firmware kept the planned entries and order. It publishes the directories after APFS readback. On a reported failure it attempts to undo the EFI moves and firmware changes. Sudden power loss or a failing device can prevent rollback. Until the final moves, the new firmware entry may refer to a file that has not yet been published.
+Before writing APFS, the installer stages and verifies the new EFI files, flushes them and checks that firmware kept the planned entries and order. It publishes the directories after APFS readback. On a reported failure or Ctrl+C it attempts to undo the EFI moves and firmware changes. Sudden power loss or a failing device can prevent rollback. Until the final moves, the new firmware entry may refer to a file that has not yet been published.
 
 ### Build the planner before previewing
 

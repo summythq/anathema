@@ -11,6 +11,7 @@ function Initialize-TestBoot([guid]$EspId,$Part) {
     $script:failOrder = $false
 }
 function Read-AnathemaVariable($Name) { $script:bootVars[$Name] }
+function Read-AnathemaBootNames { @($script:bootVars.Keys) -cmatch '\ABoot[0-9A-F]{4}\z' }
 function Write-AnathemaVariable($Name, $Value) {
     if ($script:failOrder -and $Name -eq 'BootOrder') { return }
     if ($Value) { $script:bootVars[$Name] = $Value } else { $script:bootVars.Remove($Name) }

@@ -79,7 +79,8 @@ try {
     Remove-AnathemaLeftovers $plan.Esp
     $temp = [IO.Path]::Combine($plan.Esp, "ana-$([guid]::NewGuid())")
     [void][IO.Directory]::CreateDirectory($temp)
-    try {
+    $state = @{ Published=$false }
+    try { Invoke-AnathemaInstall $menu $state {
         # Verify the EFI copy and available space before any destructive I/O.
         Copy-AnathemaBootFiles $files $temp $receipt.boot
         Sync-AnathemaEsp $plan.Esp
@@ -112,6 +113,7 @@ try {
             Assert-AnathemaBootCopy $temp $receipt.boot
             Assert-BootVariables $menu.After
             Publish-AnathemaBootFiles $temp $plan
+            $state.Published = $true
         }
         if ($Reinstall) {
             [Anathema.Partition]::Reinstall($plan.Disk, $plan.Number, $plan.PartitionId, $plan.Offset,
@@ -120,11 +122,7 @@ try {
             [Anathema.Partition]::Install($plan.VolumeId, $plan.Disk, $plan.Offset, $plan.Bytes, $src,
                 $uuid, $hash, $verify, $publish)
         }
-    } catch {
-        if ($menu.Changed.Count) { Undo-AnathemaMenu $menu }
-        Write-Warning 'The partition or EFI files may be incomplete. Look for the reason first, then see "After a cut" in docs/partition-install.md.'
-        throw
-    } finally {
+    } } finally {
         [IO.Directory]::Delete($temp, $true)
     }
     Write-Host 'Verified. The Anathema entry starts \EFI\Anathema\menu.efi. No restart has been requested.'

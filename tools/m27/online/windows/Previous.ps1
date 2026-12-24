@@ -150,6 +150,7 @@ function Publish-AnathemaBootFiles([string]$Temporary, $Plan) {
     Assert-AnathemaBootProof $Plan
     $esp = $Plan.Esp
     $moves = [Collections.Stack]::new()
+    $done = $false
     try {
         if ($Plan.Previous -and !$Plan.PreviousArgs) {
             $backup = [IO.Path]::Combine($esp, "anathema-previous-$([guid]::NewGuid())")
@@ -171,12 +172,15 @@ function Publish-AnathemaBootFiles([string]$Temporary, $Plan) {
             $moves.Push(@($dst,$src))
             Sync-AnathemaEsp $esp
         }
-    } catch {
-        while ($moves.Count) {
-            $from,$to = $moves.Pop()
-            [IO.Directory]::Move($from, $to)
+        $done = $true
+    } finally {
+        # Not catch: Ctrl+C skips it.
+        if (!$done) {
+            while ($moves.Count) {
+                $from,$to = $moves.Pop()
+                [IO.Directory]::Move($from, $to)
+            }
+            Sync-AnathemaEsp $esp
         }
-        Sync-AnathemaEsp $esp
-        throw
     }
 }

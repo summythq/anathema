@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\Plan.ps1"
 . "$PSScriptRoot\Test-Menu.ps1"
-Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
+# Firmware.cs is compiled for its list parser alone. Its native calls are never made here.
+Add-Type -Path "$PSScriptRoot\Firmware.cs","$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 
 # The private directory is not a volume. Only Test-Vhd calls the real flush.
 $script:flushes = 0
@@ -214,6 +215,84 @@ try {
     Set-AnathemaMenu $menu
     Assert-BootVariables $menu.After
     Undo-AnathemaMenu $menu
+    # An entry of ours outside BootOrder, above a free number, is reused and not created twice.
+    $script:bootVars.Boot0005 = $menu.After[$menu.Key]
+    $again = Get-AnathemaMenu $plan macos
+    if ($again.Key -cne 'Boot0005' -or $again.After.ContainsKey('Boot0000') -and $again.After.Boot0000) {
+        throw "Second Anathema entry planned at $($again.Key)"
+    }
+    $script:bootVars.Remove('Boot0005')
+    function Record($Name, [guid]$Vendor, [switch]$Last) {
+        $text = [Text.Encoding]::Unicode.GetBytes("$Name`0")
+        $next = if ($Last) { 0 } else { [math]::Ceiling((20 + $text.Length) / 4) * 4 }
+        $record = [byte[]]::new($(if ($Last) { 20 + $text.Length } else { $next }))
+        [BitConverter]::GetBytes([uint32]$next).CopyTo($record,0)
+        $Vendor.ToByteArray().CopyTo($record,4)
+        $text.CopyTo($record,20)
+        return ,$record
+    }
+    $global = [guid]'8be4df61-93ca-11d2-aa0d-00e098032b8c'
+    [byte[]]$list = (Record 'Boot0005' $global) + (Record 'Boot0001' ([guid]::NewGuid())) +
+        (Record 'BootCurrent' $global) + (Record 'BootOrder' $global) + (Record 'Boot00AF' $global -Last)
+    $names = [Anathema.Firmware]::ParseBootNames($list) -join ' '
+    if ($names -cne 'Boot0005 Boot00AF') { throw "Wrong boot names: $names" }
+    Expect-Refusal { [Anathema.Firmware]::ParseBootNames((Record 'Boot0000' $global -Last)) } 'lacks BootOrder'
+    Expect-Refusal { [Anathema.Firmware]::ParseBootNames($list[0..30]) } 'Damaged firmware'
+    # A failed installation restores the entries. A published one keeps them.
+    $state = @{ Published=$false }
+    Expect-Refusal { Invoke-AnathemaInstall $menu $state { Set-AnathemaMenu $menu; throw 'write failed' } 3>$null } 'write failed'
+    Assert-BootVariables $menu.Before
+    $state.Published = $true
+    Expect-Refusal { Invoke-AnathemaInstall $menu $state { Set-AnathemaMenu $menu; throw 'after publishing' } } 'after publishing'
+    Assert-BootVariables $menu.After
+    Undo-AnathemaMenu $menu
+    # A refused undo still reports the first error and the way out.
+    $state.Published = $false
+    $warnings = [Collections.ArrayList]::new()
+    Expect-Refusal {
+        Invoke-AnathemaInstall $menu $state {
+            Set-AnathemaMenu $menu
+            $script:failOrder = $true
+            throw 'write failed'
+        } 3>&1 | ForEach-Object { [void]$warnings.Add("$_") }
+    } 'write failed'
+    if ($warnings.Count -ne 2 -or $warnings[0] -notlike '*Could not restore*' -or $warnings[1] -notlike '*After a cut*') {
+        throw "Wrong warnings after a refused undo: $warnings"
+    }
+    $script:failOrder = $false
+    Write-AnathemaVariable BootOrder $menu.Before.BootOrder
+    Assert-BootVariables $menu.Before
+    # Ctrl+C is a pipeline stop. Run one for real in a second runspace on the same simulated firmware.
+    function Test-Stop([scriptblock]$Action, $Argument) {
+        $shared = [hashtable]::Synchronized(@{ Waiting=$false; Argument=$Argument })
+        $shell = [powershell]::Create()
+        try {
+            [void]$shell.AddScript({
+                param($Root, $Variables, $Shared, $Action)
+                . "$Root\Plan.ps1"
+                . "$Root\Test-Menu.ps1"
+                $script:bootVars = $Variables
+                $script:failOrder = $false
+                & ([scriptblock]::Create($Action)) $Shared
+            }).AddArgument($PSScriptRoot).AddArgument($script:bootVars).AddArgument($shared).AddArgument("$Action")
+            $running = $shell.BeginInvoke()
+            while (!$shared.Waiting) {
+                if ($running.IsCompleted) { $shell.EndInvoke($running); throw "Ended early: $($shell.Streams.Error)" }
+                Start-Sleep -Milliseconds 20
+            }
+            $shell.Stop()
+        } finally { $shell.Dispose() }
+    }
+    Test-Stop {
+        param($Shared)
+        $menu = $Shared.Argument
+        Invoke-AnathemaInstall $menu @{ Published=$false } {
+            Set-AnathemaMenu $menu
+            $Shared.Waiting = $true
+            while ($true) { Start-Sleep -Milliseconds 20 }
+        }
+    } $menu
+    Assert-BootVariables $menu.Before
     Add-AnathemaMenu $menu $files $receipt
     $oldIdentity = [IO.File]::ReadAllText("$Fixture\apfs.img.identity")
     $usbArgs = "$stage\esp\anathema\xargs.txt"
@@ -320,6 +399,17 @@ try {
     Expect-Refusal { Publish-AnathemaBootFiles $temp $replace } 'Move'
     Assert-AnathemaBootProof $replace
     [IO.Directory]::Move("$temp\other","$temp\EFI\Anathema")
+    # Ctrl+C between the moves must put the old folders back too.
+    Test-Stop {
+        param($Shared)
+        function Sync-AnathemaEsp([string]$Esp) {
+            if (++$script:synced -eq 3) { $Shared.Waiting = $true; while ($true) { Start-Sleep -Milliseconds 20 } }
+        }
+        $script:synced = 0
+        Publish-AnathemaBootFiles $Shared.Argument[0] $Shared.Argument[1]
+    } @($temp,$replace)
+    Assert-AnathemaBootProof $replace
+    Assert-AnathemaBootCopy $temp $receipt.boot
     Publish-AnathemaBootFiles $temp $replace
     if ([IO.File]::Exists("$efi\anathema\boot.log")) { throw 'Old log published with the new system' }
     $archived = @([IO.Directory]::GetDirectories($efi,'anathema-previous-*') | Where-Object {
