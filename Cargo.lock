@@ -125,6 +125,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "anathema-icons"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "plist",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "anathema-kc"
 version = "0.1.0"
 dependencies = [
@@ -206,6 +216,7 @@ name = "anathema-update"
 version = "0.1.0"
 dependencies = [
  "anathema-fat",
+ "anathema-icons",
  "anathema-rootapply",
  "anathema-xboot",
  "base64 0.22.1",

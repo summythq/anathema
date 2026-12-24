@@ -51,6 +51,8 @@ After a successful install the screen offers "Restart now", which sends the rest
 
 ### Undo and what is installed
 
+The helper also has a second job, `anathema-update-helper icons` ([crate](../crates/anathema-icons/src/lib.rs)). macOS draws an app's icon the first time an account needs it, which takes minutes without a graphics card. The job has macOS draw the icons of its own apps ahead of time, from the start of the PC on, and adds them to each account's icon index. What an account has already stays as it is. The helper sets the job up when it first runs, so an app update brings it to older installations. The log is `/Library/Logs/Anathema/icons.log`; `sudo launchctl disable system/net.summyt.anathema.icons` turns it off.
+
 `/Library/Anathema/install.json` (written by the image build and the helper, read only for the app) holds the installed system, build, component versions, the `previous` set and the last update time. The dashboard shows it (falling back to the app's `bundle.json`), the update check compares against its `system` version, and "Undo last update" appears whenever `previous` is not null. It asks for confirmation, sends a rollback request and shows the same progress.
 
 ## App self-update

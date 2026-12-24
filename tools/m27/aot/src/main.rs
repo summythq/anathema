@@ -824,7 +824,14 @@ fn real_main() -> Result<(), String> {
         EXIT_CLASS.store(2, std::sync::atomic::Ordering::SeqCst);
         return Err(format!("{input}: encrypted (LC_ENCRYPTION_INFO_64 with cryptid set)"));
     }
-    match progfix::apply(codesign::read_identity(&m.data).ident.as_deref(), &mut m.data) {
+    let ident = codesign::read_identity(&m.data).ident;
+    for i in &mut m.imports {
+        if let Some(ours) = progfix::import(ident.as_deref(), &i.name) {
+            eprintln!("m27aot: {name}: calls {ours} for {} (progfix.rs)", i.name);
+            i.name = ours.into();
+        }
+    }
+    match progfix::apply(ident.as_deref(), &mut m.data) {
         Ok(0) => {}
         Ok(n) => eprintln!("m27aot: {name}: {n} change(s) to its code (progfix.rs)"),
         Err(e) => eprintln!("m27aot: warning: {e} (progfix.rs)"),

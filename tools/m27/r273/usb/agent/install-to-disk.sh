@@ -394,6 +394,12 @@ if [ "$DRY" = 1 ]; then
 else
   drop_data_line "$DST/private/etc/fstab" || fail "cannot take the stick's Data volume out of fstab on the copy"
 fi
+# The app icons this system drew before the login and during the copy (crates/anathema-icons): what tar missed goes over
+# now, so that the first login on the new disk shows them at once. Without them they are drawn there: no reason to fail.
+ICONS=/Library/Anathema/anathema-update-helper
+if [ -x "$ICONS" ]; then
+  if [ "$DRY" = 1 ]; then echo "m27inst: + $ICONS icons hand-over $DST"; else "$ICONS" icons hand-over "$DST" || log "WARNING: no icons for the new disk"; fi
+fi
 # the installed system must not start the installer
 run /bin/rm -f "$DST/usr/local/m27/installer-mode"
 [ "$DRY" = 1 ] || [ ! -e "$DST/usr/local/m27/installer-mode" ] || fail "installer-mode marker still present on the copy"

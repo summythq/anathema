@@ -1673,7 +1673,10 @@ impl Program {
 
     /// Of x19..x28: the ones the code at `t` changes for its caller, that is writes without having stored them on the
     /// stack before, and the ones it leaves stored there (an outlined prologue). Along the way that takes no conditional
-    /// branch, for 64 instructions: a function saves what it uses before that.
+    /// branch, for 64 instructions: a function saves what it uses before that. A load is a restore only from the place the
+    /// register was saved to: plist's read_xml_event loads a local into x23, which it had saved, writes it again, and
+    /// counted as changing it. Its callers lost the table base they keep there, and the update helper stopped at its
+    /// first property list.
     fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
         const KEPT: u32 = 0x1ff8_0000;
         if let Some(&v) = memo.get(&t) {
@@ -1682,6 +1685,16 @@ impl Program {
         memo.insert(t, (0, 0)); // a cycle
         let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
         let mut defs = vec![];
+        // how far sp has moved, and where from there each saved register lies; None: not known, any load may be the restore
+        let (mut sp, mut places) = (Some(0i64), [None::<i64>; 32]);
+        // the address a load or store through sp uses; moves sp as it does
+        let slot = |sp: &mut Option<i64>, off: i64, mode: Mode| {
+            let (old, new) = (*sp, sp.map(|s| s + off));
+            if mode != Mode::Offset {
+                *sp = new;
+            }
+            if mode == Mode::Post { old } else { new }
+        };
         for _ in 0..64 {
             let Some((_, i)) = self.insns.get(&x) else { break };
             let pair = |a: u8, b: u8| (1u32 << (a & 31) | 1 << (b & 31)) & KEPT;
@@ -1699,16 +1712,60 @@ impl Program {
                     let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
                     set |= w & !saved;
                     saved |= s;
+                    if w | s != 0 {
+                        // an outlined prologue moves sp
+                        sp = None;
+                    }
                 }
-                Insn::St { size: 3, rt, rn: SP, .. } => saved |= pair(rt, rt) & !set,
-                Insn::Stp { rt, rt2, rn: SP, .. } => saved |= pair(rt, rt2) & !set,
-                // back from the stack
-                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => saved &= !pair(rt, rt),
-                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => saved &= !pair(rt, rt2),
+                Insn::St { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode } } => {
+                    let at = slot(&mut sp, off, mode);
+                    if pair(rt, rt) & !set & !saved != 0 {
+                        saved |= pair(rt, rt);
+                        places[rt as usize] = at;
+                    }
+                }
+                Insn::Stp { sz: 3, rt, rt2, rn: SP, off, mode } => {
+                    let at = slot(&mut sp, off, mode);
+                    for (r, at) in [(rt, at), (rt2, at.map(|a| a + 8))] {
+                        if pair(r, r) & !set & !saved != 0 {
+                            saved |= pair(r, r);
+                            places[r as usize] = at;
+                        }
+                    }
+                }
+                // back from the stack, or something else that is loaded into a register that is saved
+                Insn::Ld { size: 3, rt, rn: SP, addr: Addr::Imm { off, mode }, .. } if pair(rt, rt) & !saved == 0 => {
+                    let at = slot(&mut sp, off, mode);
+                    if pair(rt, rt) != 0 && (at.is_none() || places[rt as usize].is_none() || at == places[rt as usize]) {
+                        saved &= !pair(rt, rt);
+                    }
+                }
+                Insn::Ldp { sz: 3, rt, rt2, rn: SP, off, mode, .. } if pair(rt, rt2) & !saved == 0 => {
+                    let at = slot(&mut sp, off, mode);
+                    for (r, at) in [(rt, at), (rt2, at.map(|a| a + 8))] {
+                        if pair(r, r) != 0 && (at.is_none() || places[r as usize].is_none() || at == places[r as usize]) {
+                            saved &= !pair(r, r);
+                        }
+                    }
+                }
                 ref i => {
                     defs.clear();
                     writes(i, &mut defs);
                     set |= defs.iter().filter(|&&d| d < 31).fold(0, |m, &d| m | 1 << d) & KEPT & !saved;
+                    match *i {
+                        Insn::AddSubImm { sf: true, sub, rd: SP, rn: SP, imm, .. } => sp = sp.map(|s| if sub { s - imm as i64 } else { s + imm as i64 }),
+                        Insn::Ldp { rn: SP, off, mode, .. } | Insn::Stp { rn: SP, off, mode, .. } | Insn::VLdp { rn: SP, off, mode, .. } | Insn::VStp { rn: SP, off, mode, .. } => {
+                            slot(&mut sp, off, mode);
+                        }
+                        Insn::Ld { rn: SP, addr: Addr::Imm { off, mode }, .. }
+                        | Insn::St { rn: SP, addr: Addr::Imm { off, mode }, .. }
+                        | Insn::VLd { rn: SP, addr: Addr::Imm { off, mode }, .. }
+                        | Insn::VSt { rn: SP, addr: Addr::Imm { off, mode }, .. } => {
+                            slot(&mut sp, off, mode);
+                        }
+                        _ if defs.contains(&SP) => sp = None,
+                        _ => {}
+                    }
                 }
             }
             x += 4;
@@ -2428,6 +2485,30 @@ pub(crate) mod tests {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
+    }
+
+    #[test]
+    fn a_saved_register_that_a_local_is_loaded_into_is_still_saved() {
+        // The update helper (Rust, plist's reader): the loop keeps the table's base in x27 and calls a function that saves
+        // x27, loads a local into it, writes it once more and puts it back. The load was taken for the end of saving, the
+        // second write for one the caller sees.
+        //    0: adrp x27, table  1: add x27, x27, #0x100  2: bl 11  3: and x8, x8, #1  4: adr x9, 8
+        //    5: ldrb w10, [x27, x8]  6: add x9, x9, x10, lsl #2  7: br x9  8: b 2  9: ret  10: ret
+        //   11: sub sp, sp, #32  12: stp x28, x27, [sp, #16]  13: cbz x0, 14  14: ldr x27, [sp, #8]  15: mov x27, x0
+        //   16: ldp x28, x27, [sp, #16]  17: add sp, sp, #32  18: ret
+        let code = |local: u32| {
+            [
+                0x9000_003b, 0x9104_037b, 0x9400_0009, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, b(-6), RET, RET, 0xd100_83ff, 0xa901_6ffc, cbz_x0(1),
+                local, 0xaa00_03fb, 0xa941_6ffc, 0x9100_83ff, RET,
+            ]
+        };
+        let p = with_table(&code(0xf940_07fb), &[CODE, CODE + 44], &[0, 1]);
+        match p.resolved.get(&(CODE + 28)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 32, CODE + 36]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+        // loaded from where it was saved (ldr x27, [sp, #24]) and written after that: the caller does see it
+        assert_eq!(with_table(&code(0xf940_0ffb), &[CODE, CODE + 44], &[0, 1]).unresolved_tables(), vec![CODE + 28]);
     }
 
     #[test]

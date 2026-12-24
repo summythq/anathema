@@ -4,6 +4,7 @@ members = [
     "crates/anathema-core",
     "crates/anathema-bootlog",
     "crates/anathema-flash",
+    "crates/anathema-icons",
     "crates/anathema-kc",
     "crates/anathema-media",
     "crates/anathema-mediapack",

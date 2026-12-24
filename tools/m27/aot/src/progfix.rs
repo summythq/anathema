@@ -1,5 +1,5 @@
-//! Changes to single programs of macOS 27, made in their arm64 code before it is lifted. Each one checks the bytes
-//! first; a build where they moved is translated as it is, with a warning.
+//! Changes to single programs of macOS 27, made before they are lifted: in their arm64 code, where each one checks the
+//! bytes first (a build where they moved is translated as it is, with a warning), or in what they import.
 
 /// mds opens the files of an index itself only under five path prefixes, and refuses anything else that lies on the
 /// volume of `/` or of /System/Volumes/Data (EPERM). A Mac's `/` is the sealed system volume, whose index is kept under
@@ -13,6 +13,21 @@ const MDS: [(&[u32], &[u32]); 1] = [(
     // mov w9, #17; the same page; add x10, x10, #0x898
     &[0x5280_0229, 0xf000_0c0a, 0x9122_614a],
 )];
+
+/// iconservicesd writes the pictures of all icons that iconservicesagent drew, on one queue of background class. Such a
+/// thread runs at priority 4: on a PC whose processors are all busy, as at a first login, it gets no time at all. The
+/// pictures then reached /Library/Caches/com.apple.iconservices.store more than a minute late, and the Dock, which waits
+/// for them, with them. A Mac hands work of this class to its efficiency cores. The writing itself is some 2 ms a picture.
+const ICONSERVICESD: [(&str, &str); 1] = [("_dispatch_queue_attr_make_with_qos_class", "_aot_queue_attr_awaited")];
+
+/// The function of the runtime (rt/aot_rt.c) that the program signed as `ident` calls instead of one it imports.
+pub fn import(ident: Option<&str>, name: &str) -> Option<&'static str> {
+    let changes: &[(&str, &'static str)] = match ident {
+        Some("com.apple.iconservicesd") => &ICONSERVICESD,
+        _ => return None,
+    };
+    changes.iter().find(|c| c.0 == name).map(|c| c.1)
+}
 
 /// Applies the changes for the program signed as `ident`. `Err` says what was not found.
 pub fn apply(ident: Option<&str>, data: &mut [u8]) -> Result<usize, String> {
@@ -38,6 +53,15 @@ mod tests {
 
     fn code(w: &[u32]) -> Vec<u8> {
         w.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn only_iconservicesd_gets_its_queue_out_of_the_background() {
+        let make = "_dispatch_queue_attr_make_with_qos_class";
+        assert_eq!(import(Some("com.apple.iconservicesd"), make), Some("_aot_queue_attr_awaited"));
+        assert_eq!(import(Some("com.apple.iconservicesd"), "_dispatch_queue_create"), None);
+        assert_eq!(import(Some("com.apple.iconservicesagent"), make), None);
+        assert_eq!(import(None, make), None);
     }
 
     #[test]

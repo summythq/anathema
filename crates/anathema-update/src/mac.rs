@@ -2,6 +2,7 @@
 
 use crate::blockdev::{Aligned, Dev};
 use crate::esp::DiskSource;
+use crate::state::{log_line, write_atomic, Paths};
 use core_foundation::base::{kCFAllocatorDefault, CFType, TCFType};
 use core_foundation::data::CFData;
 use core_foundation::string::{CFString, CFStringRef};
@@ -45,6 +46,24 @@ pub fn chosen_boot_uuid() -> Result<String, String> {
             return Ok(s.to_string().trim().to_string());
         }
         Err("The boot volume record has an unexpected type.".into())
+    }
+}
+
+/// Gives launchd the job that has the app icons drawn (crates/anathema-icons), at the first start of a system or after an
+/// update of this program. Whoever doesn't want it: `launchctl disable system/net.summyt.anathema.icons`.
+pub fn start_icons(paths: &Paths) {
+    let (file, plist) = (paths.icons_job(), anathema_icons::PLIST.replace("\r\n", "\n"));
+    if std::fs::read(&file).is_ok_and(|b| b == plist.as_bytes()) {
+        return;
+    }
+    let launchctl = |args: &[&std::ffi::OsStr]| std::process::Command::new("/bin/launchctl").args(args).output();
+    // an older version of the job would keep its label; most often there is none
+    let _ = launchctl(&["bootout".as_ref(), "system/net.summyt.anathema.icons".as_ref()]);
+    match write_atomic(&file, plist.as_bytes(), 0o644).and_then(|()| launchctl(&["bootstrap".as_ref(), "system".as_ref(), file.as_os_str()])) {
+        Ok(o) if o.status.success() => {}
+        // from the next boot on launchd finds the file by itself
+        Ok(o) => log_line(paths, &format!("the icon job did not start: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => log_line(paths, &format!("the icon job could not be set up: {e}")),
     }
 }
 

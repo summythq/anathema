@@ -18,6 +18,8 @@ path = "src/main.rs"
 anathema-rootapply = { path = "../anathema-rootapply" }
 # the loader's own rules for which file on the boot partition is ours
 anathema-xboot = { path = "../anathema-xboot" }
+# the job that has the app icons drawn ahead of time: `icons ...`
+anathema-icons = { path = "../anathema-icons" }
 # files change by one sector, so that no power cut loses one
 anathema-fat = { path = "../anathema-fat" }
 base64 = "0.22"

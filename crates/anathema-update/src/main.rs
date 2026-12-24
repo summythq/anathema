@@ -1,5 +1,7 @@
 //! anathema-update-helper: runs as root under launchd (QueueDirectories on the request spool).
 //! The only inputs are --root and --esp for tests, and --self-check; the signing key is always the embedded one.
+//! `icons ...` is a job of its own (crates/anathema-icons): it is in here because this program is all that an app update
+//! puts into root's folder.
 
 use anathema_update::blockdev::{Aligned, Dev};
 use anathema_update::esp::EspOpener;
@@ -42,7 +44,16 @@ impl EspOpener for NoEsp {
 fn main() {
     let mut root = PathBuf::from("/");
     let mut esp: Option<PathBuf> = None;
-    let mut args = std::env::args().skip(1);
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    if given.first().is_some_and(|a| a == "icons") {
+        let rest: Vec<&str> = given[1..].iter().map(String::as_str).collect();
+        if let Err(e) = anathema_icons::command(&rest) {
+            eprintln!("anathema-icons: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let mut args = given.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             // the updater runs this on a new copy before trusting it: exit before touching anything
@@ -57,6 +68,8 @@ fn main() {
     if root == std::path::Path::new("/") {
         use anathema_update::{home, state::Paths};
         home::repair_all(&Paths::new(&root), home::FIRST_UID, &home::home_of);
+        #[cfg(target_os = "macos")]
+        anathema_update::mac::start_icons(&Paths::new(&root));
     }
     let opener: Box<dyn EspOpener> = match esp {
         Some(p) => Box::new(FileEsp(p)),
@@ -70,6 +83,6 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: anathema-update-helper [--root DIR] [--esp IMAGE] [--self-check]");
+    eprintln!("usage: anathema-update-helper [--root DIR] [--esp IMAGE] [--self-check] | icons ...");
     std::process::exit(2);
 }

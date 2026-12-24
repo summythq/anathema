@@ -1725,6 +1725,14 @@ void aot_icall(cpu_t *c, u64 target) {
     aot_call_generic(c, target);
 }
 
+/* dispatch_queue_attr_make_with_qos_class for a program that somebody waits for (src/progfix.rs names it): a queue asked
+ * for as background work gets the class of work a person is waiting for. By dlsym, so that no other program binds it. */
+void *aot_queue_attr_awaited(void *attr, u32 qos, int relative) {
+    void *(*make)(void *, u32, int) = (void *(*)(void *, u32, int))dlsym(RTLD_DEFAULT, "dispatch_queue_attr_make_with_qos_class");
+    if (qos == 0x09 /* QOS_CLASS_BACKGROUND */) qos = 0x19 /* QOS_CLASS_USER_INITIATED */;
+    return make ? make(attr, qos, relative) : attr;
+}
+
 /* `_dyld_lazy_load(&loaded, mh)`, which a program calls before it takes a symbol of a lazily loaded library (macOS 27,
  * LC_LAZY_LOAD_DYLIB_INFO). dyld ends the program when the library does not exist, which a strong import never lets
  * happen on arm64: Preview's CoreUSDEdit is in the arm64 cache only, and opening one of its menus asks whether the
