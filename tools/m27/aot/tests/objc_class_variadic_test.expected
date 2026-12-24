@@ -4,6 +4,16 @@
 4 1 2 3 4 5 6 7 8
 5 NSString id = 42 and z
 6 child ok
+8 TSSPropertyMap 1=5 100=2.25 200=text 2=-6 199=1e+09
+9 TSSPropertyMap 150=0.125 250=o 3=4
+10 OwnMap 200=sub
+11 OwnMap 4=7 101=0.5 201=own
+12 set 3 1 4 1 5 9 2 6 5 3
+13 <%@> 3 of 9, 1.5
+14 d -3 e u x 8 0.25
+15 t main 12 a b c
+16 C m v @ i
+17 2623
 7 plain 123456789
 8 id = 2199023255552 AND 0.125 < 3
 9 1

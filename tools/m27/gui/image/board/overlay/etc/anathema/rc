@@ -76,6 +76,8 @@ mdev -d
 if [ -x /usr/sbin/usbmuxd ]; then
 	mkdir -p /var/lib/lockdown /var/run
 	# it stays in the foreground by itself: put behind, so the start-up goes on (it once did not, and nothing came up)
-	usbmuxd -U root -l /run/anathema/usbmuxd.log </dev/null >/dev/null 2>&1 &
+	# and is started again should it ever end: without it, an iPhone that is unplugged and plugged in again stays silent.
+	# What the phone was told to trust is in /var/lib/lockdown and holds until the PC is switched off
+	(while :; do usbmuxd -U root -l /run/anathema/usbmuxd.log; sleep 2; done) </dev/null >/dev/null 2>&1 &
 fi
 say "drivers loaded: $(lsmod | wc -l) modules; network interfaces: $(ls /sys/class/net | tr '\n' ' ')"

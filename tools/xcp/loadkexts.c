@@ -1,5 +1,6 @@
 typedef unsigned long u64;
 
+#ifndef LOAD_KEXT /* tools/xcp/loadkexts_test.c brings its own */
 #define LOAD_KEXT 0xffffff800098cfe0ul
 #define KPRINTF 0xffffff8000299620ul
 #define MAC_POLICY_REGISTER 0xffffff8000ac25b0ul
@@ -18,6 +19,7 @@ typedef unsigned long u64;
 #define KFREE_EXT 0xffffff8000284c20ul
 #define KHEAP_DATA_PRIVATE 0xffffff8001188e00ul
 #define STRLEN 0xffffff80003b5800ul
+#endif
 
 typedef int (*load_t)(const char *, int, int, unsigned short, unsigned short, void *);
 typedef int (*reg_t)(void *, void *, void *);
@@ -37,7 +39,6 @@ static const char nm[] __attribute__((section(".text"), aligned(1))) = "Sandbox"
 static const char fn[] __attribute__((section(".text"), aligned(1))) = "Sandbox stand-in";
 /* the policy names libquarantine and the entitlement checks look for */
 static const char qn[] __attribute__((section(".text"), aligned(1))) = "Quarantine";
-static const char qfn[] __attribute__((section(".text"), aligned(1))) = "Quarantine stand-in";
 /* security.mac.sandbox.sentinel: libsandbox reads it to build extension tokens (cfprefsd exits 254 without it) */
 static const char sn[] __attribute__((section(".text"), aligned(1))) = "sandbox";
 static const char sen[] __attribute__((section(".text"), aligned(1))) = "sentinel";
@@ -61,9 +62,12 @@ static const char sentinel[] __attribute__((section(".text"), aligned(1))) = "an
  *    carries the parent's profile across fork; a child that checks itself and exits on "no" would stop here */
 #define SBX_TAB 0xc00
 #define SBX_SLOTS 384
+/* the end of the reserve, behind the Quarantine conf: nothing writes there (in table entries, and its bytes) */
+#define SBX_ZEROS ((0x1900 - SBX_TAB) / 8)
+#define SBX_ZEROS_LEN 0x700
 #define UID_MASK ((1ul << 40) - 1)
 
-static u64 *sbx_table(void)
+__attribute__((noinline)) static u64 *sbx_table(void)
 {
 	unsigned char *volatile base = (unsigned char *)SBXBASE;
 	return (u64 *)(base + SBX_TAB);
@@ -107,13 +111,22 @@ static void sbx_record(void *p)
 	((int (*)(const char *, ...))KPRINTF)(fmt3, (int)(k >> 40), -1);
 }
 
+/* noinline, for the size: EFAULT when the caller can't write there */
+__attribute__((noinline)) static int out(const void *from, u64 to, u64 len)
+{
+	return ((int (*)(const void *, u64, u64))COPYOUT)(from, to, len) ? 14 : 0;
+}
+
 /* libsandbox's __mac_syscall("Sandbox", call, arg): 0 applies a compiled profile, 1 a named builtin one, 2 is
  * sandbox_check, 4 the container path lookup by audit token, 5 and 6 issue and consume extensions. for call 2 arg
  * points at libsandbox's check request:
  * +0x00 where the answer goes (u64, nonzero = denied), +0x08 pid, +0x10 operation (NULL = is it sandboxed at all),
  * +0x18 filter type, +0x20 filter value, +0x28 flags (0x80000000: +0x30 is a unique id, 0x40000000: a pidversion).
  * libsandbox reads the answer only when the call returns 0. every operation stays allowed as before; only the
- * NULL-operation question about a recorded process now gets the true answer */
+ * NULL-operation question about a recorded process now gets the true answer.
+ * 21 is sandbox_check_bulk: +0x00 pid, +0x08 pid version, +0x10 operation, +0x18 filter type, +0x20 how many file ids,
+ * +0x28 the ids, +0x30 the answers, one byte each (nonzero = denied). SpotlightIndex presets the answers to "denied",
+ * so they have to be written: without that no Spotlight search found a file on a volume with permissions */
 static int sbx_syscall(void *p, int call, u64 arg)
 {
 	if (call == 0 || call == 1) {
@@ -123,8 +136,8 @@ static int sbx_syscall(void *p, int call, u64 arg)
 	u64 a[7], one = 1;
 	if (call == 4)
 		return 22;
-	/* calls 2 and 5 pass 0x38 bytes, call 6 only 0x18: copy in no more than was passed */
-	if ((call != 2 && call != 5 && call != 6) || ((int (*)(u64, void *, u64))COPYIN)(arg, a, call == 6 ? 0x18 : sizeof a))
+	/* calls 2, 5 and 21 pass 0x38 bytes, call 6 only 0x18: copy in no more than was passed */
+	if ((call != 2 && call != 5 && call != 6 && call != 21) || ((int (*)(u64, void *, u64))COPYIN)(arg, a, call == 6 ? 0x18 : sizeof a))
 		return 0;
 	/* sharingd issues itself an extension for its mds cache, consumes it and gives up when the token is empty or the
 	 * handle 0. call 5 (sandbox_extension_issue_*) gets a token in its buffer at +0x20 (the sentinel string serves);
@@ -135,9 +148,19 @@ static int sbx_syscall(void *p, int call, u64 arg)
 	 * caller's own address space and fails on an address it can't write, which goes back as EFAULT (a NULL buffer
 	 * as EINVAL) so libsandbox reports the failure instead of using a buffer we never filled */
 	if (call == 5)
-		return !a[4] ? 22 : ((int (*)(const void *, u64, u64))COPYOUT)(sentinel, a[4], sizeof sentinel) ? 14 : 0;
+		return !a[4] ? 22 : out(sentinel, a[4], sizeof sentinel);
+	if (call == 21) {
+		int e = 0;
+		a[4] = (unsigned)a[4]; /* an int in libsandbox: a raw syscall can't keep this loop busy for terabytes */
+		for (u64 n; !e && (n = a[4]); a[4] -= n, a[6] += n) {
+			if (n > SBX_ZEROS_LEN)
+				n = SBX_ZEROS_LEN;
+			e = out(sbx_table() + SBX_ZEROS, a[6], n);
+		}
+		return e;
+	}
 	if (call == 6)
-		return !a[2] ? 22 : ((int (*)(const void *, u64, u64))COPYOUT)(&one, a[2], 8) ? 14 : 0;
+		return !a[2] ? 22 : out(&one, a[2], 8);
 	if (a[2])
 		return 0;
 	void *q = ((void *(*)(int))PROC_FIND)((int)a[1]);
@@ -156,7 +179,7 @@ static int sbx_syscall(void *p, int call, u64 arg)
 	}
 	((int (*)(void *))PROC_RELE)(q);
 	if (hit)
-		((int (*)(const void *, u64, u64))COPYOUT)(&one, a[0], 8);
+		out(&one, a[0], 8);
 	return 0;
 }
 
@@ -177,16 +200,14 @@ static void register_sandbox(void)
 	 * EEXIST and only stands in on a collection without AnathemaAMFI */
 	unsigned char *q = conf + 0x1800;
 	*(const char **)(q + 0x0) = qn;
-	*(const char **)(q + 0x8) = qfn;
+	*(const char **)(q + 0x8) = fn + 8; /* "stand-in" */
 	*(void **)(q + 0x20) = ops;
 	((reg_t)MAC_POLICY_REGISTER)(q, q + 0x50, 0);
-	/* sysctl node security.mac.sandbox and the string leaf sentinel (struct sysctl_oid, 0x50 bytes each) */
-	unsigned char *node = conf + 0xb00, *leaf = conf + 0xb60, *kids = conf + 0xbc0;
-	char *val = (char *)(conf + 0xbd0);
-	for (int i = 0; i < 30; i++)
-		val[i] = sentinel[i];
-	val[30] = 0;
-	*(void **)(kids) = 0;
+	/* sysctl node security.mac.sandbox and the string leaf sentinel (struct sysctl_oid, 0x50 bytes each). the empty
+	 * asm hides that leaf is conf + 0xb60: the compiler then writes the short 8-bit offsets, 60 bytes less */
+	unsigned char *leaf = conf + 0xb60;
+	__asm__("" : "+r"(leaf));
+	unsigned char *node = leaf - 0x60, *kids = leaf + 0x60;
 	*(void **)(node + 0x00) = (void *)SYSCTL_SECURITY_MAC_CHILDREN;
 	*(u64 *)(node + 0x10) = 0x80c00001ffffffffull;
 	*(void **)(node + 0x18) = kids;
@@ -196,8 +217,8 @@ static void register_sandbox(void)
 	*(u64 *)(node + 0x48) = 1;
 	*(void **)(leaf + 0x00) = kids;
 	*(u64 *)(leaf + 0x10) = 0x80c00003ffffffffull;
-	*(void **)(leaf + 0x18) = val;
-	*(int *)(leaf + 0x20) = 0x1f;
+	*(const char **)(leaf + 0x18) = sentinel;
+	*(int *)(leaf + 0x20) = sizeof sentinel;
 	*(const char **)(leaf + 0x28) = sen;
 	*(void **)(leaf + 0x30) = (void *)SYSCTL_HANDLE_STRING;
 	*(const char **)(leaf + 0x38) = fmt_a;

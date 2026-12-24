@@ -45,10 +45,23 @@ pub fn ifaces() -> Vec<Iface> {
             IfKind::Wired
         };
         // `carrier` cannot be read while the interface is down
-        Iface { carrier: rd(format!("{base}/carrier")) == "1", name, kind, driver }
+        let up = u32::from_str_radix(rd(format!("{base}/flags")).trim_start_matches("0x"), 16).unwrap_or(0) & libc::IFF_UP as u32 != 0;
+        Iface { carrier: rd(format!("{base}/carrier")) == "1", up, index: rd(format!("{base}/ifindex")).parse().unwrap_or(0), name, kind, driver }
     }).collect();
     v.sort_by(|a, b| (a.kind as u8, &a.name).cmp(&(b.kind as u8, &b.name)));
     v
+}
+
+/// An Android phone among the devices in `usb` (/sys/bus/usb/devices): it offers its files (MTP) or its debugging port
+/// whether or not it shares its connection. (A camera offers pictures only, PTP, and is not taken for one.)
+pub fn android_phone(usb: &Path) -> bool {
+    fs::read_dir(usb).into_iter().flatten().flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((device, _)) = name.split_once(':') else { return false };
+        let class = ["bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol"].map(|f| rd(e.path().join(f)));
+        let debugging = class == ["ff", "42", "01"];
+        (debugging || rd(e.path().join("interface")) == "MTP") && rd(usb.join(device).join("idVendor")) != "05ac"
+    })
 }
 
 pub fn link_up(iface: &str) {
@@ -573,6 +586,28 @@ mod tests {
         let ip = parse_lease("ip=192.168.1.7\nmask=255.255.255.0\nrouter=192.168.1.1 192.168.1.2\ndns=1.1.1.1 9.9.9.9\nlease=3600\n").unwrap();
         assert_eq!((ip.address.as_str(), ip.gateway.as_str(), ip.dns.as_str()), ("192.168.1.7", "192.168.1.1", "1.1.1.1 9.9.9.9"));
         assert!(parse_lease("").is_none() && parse_lease("ip=\nmask=\n").is_none());
+    }
+
+    #[test]
+    fn a_phone_is_told_from_other_usb_devices() {
+        let dir = std::env::temp_dir().join(format!("anathema-usb-{}", std::process::id()));
+        let device = |dev: &str, vendor: &str, class: [&str; 3], text: &str| {
+            let i = dir.join(format!("{dev}:1.0"));
+            fs::create_dir_all(&i).unwrap();
+            fs::create_dir_all(dir.join(dev)).unwrap();
+            fs::write(dir.join(dev).join("idVendor"), format!("{vendor}\n")).unwrap();
+            for (f, v) in ["bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol", "interface"].iter().zip([class[0], class[1], class[2], text]) {
+                fs::write(i.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        device("1-1", "046d", ["03", "01", "02"], "");
+        device("1-2", "04a9", ["06", "01", "01"], "");
+        device("1-3", "05ac", ["06", "01", "01"], "PTP");
+        assert!(!android_phone(&dir), "a mouse, a camera and an iPhone");
+        device("1-4", "18d1", ["06", "01", "01"], "MTP");
+        assert!(android_phone(&dir));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!android_phone(&dir));
     }
 
     #[test]

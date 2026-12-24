@@ -19,8 +19,9 @@ ASUS = "uefi-last+own-anew+clean-dead+capitals"
 
 # One letter a start: a nobody touches anything; w ours from the firmware's boot menu, then nobody touches anything;
 # 2 like w, and macOS is picked in our menu; 1 our menu comes up by itself and the other system is picked in it;
-# e like a, and somebody presses Enter once our menu waits; o the other system from the firmware's boot menu.
-# want: what has to start each time. O the other system, A macOS, W our menu waiting for a person
+# e like a, and somebody presses Enter once our menu waits; 3 the same, and "without restarting" is picked by its number;
+# d like 1, but the line that starts it without a restart is picked, where it is offered; o the other system from the firmware's boot menu.
+# want: what has to start each time. O the other system, S the left-over one, A macOS, W our menu waiting for a person
 CASES = {
     # our two PCs, as measured
     "asus": dict(quirks=ASUS, plan="aaaw2aoa", want="OOOOAOOO"),
@@ -35,7 +36,11 @@ CASES = {
     "no-clock": dict(quirks="by-drive+no-clock", plan="a" * 13, want="O" * 10 + "WWW"),
     # neither clock nor counter: three restarts that nothing can tell apart, then it waits
     "stopped-clock": dict(quirks="by-drive+same-clock+count-same", plan="aaaaa", want="OOOWW"),
-    "next-ignored": dict(quirks="by-drive+ignore-next", plan="aea", want="WOW"),
+    "next-ignored": dict(quirks="by-drive+ignore-next", plan="a3a", want="WOW"),
+    # the menu that waits there: Enter asks for a restart once more, and never starts the other system from here
+    "next-ignored-enter": dict(quirks="by-drive+ignore-next", plan="aea", want="WWW"),
+    # three starts that all come back: what the menu notes about such a PC is written into its flash memory once
+    "next-ignored-noted-once": dict(quirks="by-drive+ignore-next", plan="aaa", want="WWW", writes=1),
     "next-ignored-slow-start": dict(quirks="by-drive+ignore-next+slow-return", plan="a", want="W"),
     "next-ignored-no-clock": dict(quirks="by-drive+ignore-next+no-clock+count-error", plan="a", want="W"),
     "next-ignored-stopped-clock": dict(quirks="by-drive+ignore-next+same-clock+count-same", plan="a", want="W"),
@@ -62,6 +67,42 @@ CASES = {
     "settings-garbage": dict(quirks="by-drive", plan="aa", want="WW", spoil="settings-garbage"),
     # an old updater's loader is where the menu was, and this board starts that file of the drive itself: macOS
     "loader-over-the-menu": dict(quirks="by-drive", plan="aa", want="AA", spoil="old-updater"),
+    # two Windows boot partitions, each on its own drive. "other" is the one with Windows behind it, "stale" was left by
+    # a Windows that is gone: it starts, and then shows Microsoft's error. drives: in the order of the ports. listed:
+    # the boot order before we came; outside: entries it does not list; off: entries that are switched off
+    **{f"two-windows-stale-{where}-{name}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, **more)
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()
+       for name, more in {
+           "right-one-listed-first": dict(listed=["other", "stale"]),
+           "only-right-one-listed": dict(listed=["other"]),
+           "stale-listed-first": dict(listed=["stale", "other"]),
+           "only-stale-listed": dict(listed=["stale"], outside=["other"]),
+           "only-stale-has-entry": dict(listed=["stale"]),
+           "right-one-outside-the-order": dict(listed=[], outside=["other"]),
+           "right-one-switched-off": dict(listed=["other"], off=["other"]),
+           "no-entries": dict(listed=[]),
+       }.items()},
+    # 0.1.2 was installed on such a PC and put the left-over one first; then the next look at it
+    **{f"two-windows-repair-{where}-{name}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, before=["stale"], **more)
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()
+       for name, more in {
+           "stale-listed-first": dict(listed=["stale", "other"]),
+           "right-one-outside-the-order": dict(listed=["stale"], outside=["other"]),
+           "only-stale-has-entry": dict(listed=["stale"]),
+       }.items()},
+    # both are there: one on NTFS, one on ReFS. The order says which is in use, without a question
+    **{f"two-windows-refs-{where}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, listed=["other"], behind={"other": "there", "stale": "there"})
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()},
+    # the one in use is on a partition that isn't recognised (encrypted by another program), and another Windows is
+    # there: it must not be passed over in silence, whatever the order says
+    **{f"two-windows-unrecognised-{where}-{name}": dict(quirks="by-drive", plan="a1d", want="OOO", drives=order, listed=listed, behind={"other": "unknown", "stale": "there"}, pick="other")
+       for where, order in {"before": ["stale", "other"], "after": ["other", "stale"]}.items()
+       for name, listed in {"listed-first": ["other", "stale"], "only-it-has-entry": ["other"], "no-entries": []}.items()},
+    # a drive could not be read, so nothing says which Windows is gone: the installer has to ask, whatever the order says
+    "two-windows-asked-right-one-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["other", "stale"], behind={}, pick="other", plan="a1d", want="OOO"),
+    "two-windows-asked-stale-listed-first": dict(quirks="by-drive", drives=["stale", "other"], listed=["stale", "other"], behind={}, pick="other", plan="a1d", want="OOO"),
+    "two-windows-asked-only-stale-has-entry": dict(quirks="by-drive", drives=["other", "stale"], listed=["stale"], behind={}, pick="other", plan="a1d", want="OOO"),
+    "two-windows-asked-no-entries": dict(quirks="by-drive", drives=["other", "stale"], listed=[], behind={}, pick="other", plan="a1d", want="OOO"),
 }
 # A board that goes by drive starts the drive on the first port: ours goes there. With the other drive there, such a
 # board starts that system by itself, our menu never runs, and a case tests nothing
@@ -107,10 +148,14 @@ def spoil(what, vars_file):
     set_var(vars_file, change)
 
 
+def entry_of(vars_file, who):
+    return next(int(n[4:], 16) for (n, v), x in run.read_vars(vars_file).items() if v == run.GLOBAL.bytes_le and re.fullmatch("Boot[0-9A-F]{4}", n) and run.GUID[who] in x[4])
+
+
 class Pc:
     """One power-on after another, until the plan is through."""
     def __init__(self, name, c, vars_file, images):
-        self.name, self.c, self.vars, self.images, self.out = name, c, vars_file, images, []
+        self.name, self.c, self.vars, self.images, self.out, self.writes = name, c, vars_file, images, [], 0
 
     def screen(self, text):
         """The menu's last screen as lines, None when it has not come up."""
@@ -130,7 +175,7 @@ class Pc:
         log, port = self.vars.with_suffix(".log"), WORK / "s"
         for f in (log, port):
             f.unlink(missing_ok=True)
-        inner = plan.translate(str.maketrans("21e", "mka"))
+        inner = plan.translate(str.maketrans("21ed3", "mkaka"))
         cmd = ["qemu-system-x86_64", "-name", "fwsim-menu", "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "256", "-smp", "1",
                "-display", "none", "-vga", "none", "-nic", "none", "-monitor", "none", "-chardev", f"socket,id=s,path={port},server=on,wait=off,logfile={log}", "-serial", "chardev:s",
                "-drive", f"if=pflash,format=raw,readonly=on,file={run.OVMF}/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={self.vars}",
@@ -166,12 +211,18 @@ class Pc:
                     now = self.screen(parts[-1].split("@@ RESTART")[-1].split("@@ START")[-1])
                     letter, waits = plan[step], now and now[0].startswith("Which") and time.time() - since > 2
                     said = f"{step}:"
-                    if now and letter in "12" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
+                    if now and letter in "12d" and getattr(self, "pressed", "") != said and any(l[-1] == " " or re.match(r"(> )?\d  ", l) for l in now):
                         items = [re.sub("^> ", "", l) for l in now if re.match(r"(> )?\d  ", l)]
-                        pick = next((l[0] for l in items if (l[3:] == "macOS") == (letter == "2") and not l.endswith("this PC")), None)
+                        here = lambda l: l.endswith(("started from here", "without restarting"))
+                        direct = letter == "d" and any(map(here, items))
+                        pick = next((l[0] for l in items if (here(l) if direct else (l[3:] == "macOS") == (letter == "2")) and not l.endswith("this PC")), None)
                         if pick:
                             keys.send(pick.encode())
                             self.pressed = said
+                    elif waits and letter == "3" and getattr(self, "pressed", "") != said:
+                        # its number where the menu waits after a return: the text console may not have the whole line yet
+                        keys.send(b"3")
+                        self.pressed = said
                     elif waits and letter == "e" and getattr(self, "pressed", "") != said:
                         keys.send(b"\r")
                         self.pressed = said
@@ -192,10 +243,13 @@ class Pc:
     def take(self, parts, done):
         """The starts that are over."""
         for p in parts[1:]:
+            if not p.split():
+                continue  # read while it was being written
             n = int(p.split()[0])
             m = re.search(r"@@ RUN (\S+)", p)
             if n == len(self.out) and m and (done or p is not parts[-1]):
-                self.out.append(({"other": "O", "ours": "A"}.get(m[1], m[1].upper()), p.count("@@ RESTART"), self.notes(p)))
+                self.writes += p.count("@@ WRITE")
+                self.out.append(({"other": "O", "ours": "A", "stale": "S"}.get(m[1], m[1].upper()), p.count("@@ RESTART"), self.notes(p)))
         return done
 
     def notes(self, p):
@@ -203,6 +257,7 @@ class Pc:
 
     def end(self, p, what, screen):
         """Nothing more comes: the person sees this and switches the PC off."""
+        self.writes += p.count("@@ WRITE")
         self.out.append((what, p.count("@@ RESTART"), screen))
         set_var(self.vars, lambda f: [f.pop((k, SIM), None) for k in ("Pending", "Again", "Extra")])
 
@@ -225,6 +280,10 @@ def drives(name, c, settings):
         run.drive(name, [other, ("ours", ours)])
         return [WORK / "drives" / f"{name}.img"]
     run.drive(name + "-ours", [("ours", ours)])
+    if "drives" in c:
+        for who in c["drives"]:
+            run.drive(f"{name}-{who}", [(who, other[1])])
+        return [WORK / "drives" / f"{name}-{who}.img" for who in ["ours", *c["drives"]]]
     run.drive(name + "-other", [other])
     v = [None if bad == "drive" else WORK / "drives" / f"{name}-other.img", WORK / "drives" / f"{name}-ours.img"]
     return v[::-1] if layout == "two-ours-first" else v
@@ -238,16 +297,33 @@ def play(name):
     v.chmod(0o644)
     label, path = run.SYSTEMS[system][1]
     path = "\\" + path.replace("/", "\\")
-    run.edit(v, "system", label, path, *run.place("other", layout))
-    settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), label, path, *run.place("other", layout)) + "\n"
+    found = c.get("drives", ["other"])
+    for who in reversed([*c.get("listed", ["other"]), *c.get("outside", [])]):
+        run.edit(v, "system", label, path, *run.place(who, layout))
+    for how, whose in ("unlist", "outside"), ("switch-off", "off"):
+        for who in c.get(whose, []):
+            run.edit(v, how, entry_of(v, who))
+    if "drives" in c and not c["listed"]:  # a boot order has to be there: the firmware's own setup program
+        run.edit(v, "setup")
+    spec = lambda who: (x for w in who for x in (label, path, *run.place(w, layout)))
+    if "before" in c:  # 0.1.2 was installed first, and took this one
+        run.edit(v, "other", *run.place("ours", layout), *spec(c["before"]))
+    os.environ["FWSIM_BEHIND"] = ",".join(c.get("behind", {"other": "there", "stale": "gone"}).get(who, "unknown") for who in found)
+    os.environ.pop("FWSIM_PICK", None)
+    if "pick" in c:
+        os.environ["FWSIM_PICK"] = str(found.index(c["pick"]))
+    settings = run.edit(v, c.get("first", "other"), *run.place("ours", layout), *spec(found)) + "\n"
     # with by-drive the PC has seen both drives, ours last: that one goes first
     if c.get("spoil") in ("entry", "unlist", "large"):
         spoil(c["spoil"], v)
-    out = Pc(name, c, v, drives(name, c, settings)).play()
+    pc = Pc(name, c, v, drives(name, c, settings))
+    out = pc.play()
     # entries for the other system's partition must not pile up
     found = run.read_vars(v)
     left = [n for (n, g), x in found.items() if g == run.GLOBAL.bytes_le and re.fullmatch("Boot[0-9A-F]{4}", n) and run.GUID["other"] in x[4]]
     out[-1] = (*out[-1][:2], [*out[-1][2], f"entries for the other system: {len(left)}"])
+    if pc.writes != c.get("writes", pc.writes):
+        out[-1] = (*out[-1][:2], [*out[-1][2], f"WROTE its note {pc.writes} times, not {c['writes']}"])
     return out
 
 
@@ -271,7 +347,11 @@ def main():
             bad += 1
             continue
         want = [{"W": "W"}.get(w, w) for w in c["want"]]
-        ok = [x[0] for x in out] == want and not re.search(r"system: ([2-9]|\d\d)", str(out[-1][2]))
+        ok = [x[0] for x in out] == want and not re.search(r"system: ([2-9]|\d\d)", str(out[-1][2])) and "WROTE" not in str(out[-1][2])
+        # where ours is started first, the other system can only come up through a restart by our menu, or not at all
+        # (keep-next: after one pick that board goes there by itself for good)
+        unused = "by-drive" in c["quirks"] and "keep-next" not in c["quirks"] and any(w in "OS" and not n and l in "ae" for (w, n, _), l in zip(out, c["plan"]))
+        ok = ok and not unused
         bad += not ok
         print(f"{'ok   ' if ok else 'WRONG'} {name}: plan {c['plan']}, wanted {' '.join(want)}, got {' '.join(w + (f'+{n}' if n else '') for w, n, _ in out)}", flush=True)
         for i, (_, _, said) in enumerate(out):

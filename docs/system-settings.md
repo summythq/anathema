@@ -15,7 +15,7 @@ On every page: the small symbols in the sidebar and in lists are plain coloured 
 | Energy | works | Two switches. | Opens. Nothing pressed yet. | [picture](system-settings/powerpreferences.png) |
 | General | works | The list of General pages. | Yes. | [picture](system-settings/generalsettings.png) |
 | General, About | wrong | The processor is a speed with no name. "About This Mac" says "Chip 3.19 GHz Unknown". Serial number is "Unavailable". | No: it does not say which processor this is. Fix waiting in pull request 507. | [picture](system-settings/aboutextension.png) |
-| General, Software Update | wrong | "Unable to check for updates. Couldn't communicate with a helper application." | No. macOS updates are off on purpose, but the page reads like a fault. | [picture](system-settings/softwareupdatesettingsextension.png) |
+| General, Software Update | works | "macOS updates come with Anathema. Open the Anathema app to check for updates." | Yes. macOS updates are off on purpose, and the switches for automatic updates stay off. | [picture](system-settings/softwareupdatesettingsextension.png) |
 | General, Storage | doesn't do what it says | A bar, then "Loading items..." that was still there after 20 seconds. | No: it does not show what takes the space. | [picture](system-settings/storage.png) |
 | General, AppleCare & Warranty | works | Asks you to sign in. | Needs an account. | [picture](system-settings/coveragesettings.png) |
 | General, AirDrop & Continuity | works | Switches for AirDrop and Handoff. | Opens. Needs hardware and an account. | [picture](system-settings/airdrophandoffextension.png) |

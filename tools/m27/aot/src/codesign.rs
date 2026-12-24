@@ -317,6 +317,58 @@ impl<'a> PlistParser<'a> {
     }
 }
 
+/// Entitlements a program does not get in our build: (signing identifier, key).
+///
+/// AccessibilityUIServer starts at every login and asks to be the front application, though it has no windows and no menu
+/// bar of its own. This key makes WindowServer grant that. When that falls between the check-in of the app loginwindow
+/// named as the one to come to the front and the moment it does, launchservicesd drops that app, no application becomes
+/// active, and the menu bar stays off the screen until the user clicks one. Without the key the request has no effect.
+const LEFT_OUT: &[(&str, &str)] = &[("com.apple.AccessibilityUIServer", "com.apple.private.skylight.unconditional-activation")];
+
+/// `xml` without the entitlements LEFT_OUT names for `ident`, everything else byte for byte; None when there is nothing
+/// to take out.
+pub fn without_left_out(ident: &str, xml: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut out = None;
+    for (_, key) in LEFT_OUT.iter().filter(|(i, _)| *i == ident) {
+        let now = out.as_deref().unwrap_or(xml);
+        if let Some(r) = entry_range(now, key)? {
+            out = Some([&now[..r.start], &now[r.end..]].concat());
+        }
+    }
+    Ok(out)
+}
+
+/// Where `key` and its value stand in the top dictionary of a property list.
+fn entry_range(xml: &[u8], key: &str) -> Result<Option<std::ops::Range<usize>>, String> {
+    let mut p = PlistParser { s: xml, p: 0 };
+    let (mut n, _, mut selfc) = p.tag()?;
+    if n == "plist" {
+        (n, _, selfc) = p.tag()?;
+    }
+    if n != "dict" {
+        return Err(format!("plist: expected <dict>, got <{n}>"));
+    }
+    while !selfc {
+        p.skip_ws();
+        let start = p.p;
+        let (n, close, _) = p.tag()?;
+        if close {
+            break;
+        }
+        if n != "key" {
+            return Err(format!("plist: expected <key>, got <{n}>"));
+        }
+        let k = p.text();
+        p.tag()?;
+        let (vn, _, vsc) = p.tag()?;
+        p.value(&vn, vsc)?;
+        if k == key {
+            return Ok(Some(start..p.p));
+        }
+    }
+    Ok(None)
+}
+
 fn b64(s: &str) -> Result<Vec<u8>, String> {
     let mut out = vec![];
     let (mut acc, mut bits) = (0u32, 0);
@@ -798,6 +850,21 @@ pub(crate) mod tests {
         let off = 32 + rd32(&out, 20) as usize - 16;
         let sb = &out[rd32(&out, off + 8) as usize..];
         assert_eq!(sb[be32(sb, 16).unwrap() as usize + 38], 0);
+    }
+
+    #[test]
+    fn the_accessibility_server_does_not_get_unconditional_activation() {
+        let (id, key) = super::LEFT_OUT[0];
+        let doc = |mid: &str| format!("<?xml version=\"1.0\"?><!DOCTYPE plist><plist version=\"1.0\"><dict><key>a</key><array><string>{key}</string></array>{mid}<key>z</key><dict><key>{key}</key><true/></dict></dict></plist>");
+        let (with, without) = (doc(&format!("<key>{key}</key><true/>")), doc(""));
+        // only the entry itself goes: not the same text as a value or further down
+        assert_eq!(super::without_left_out(id, with.as_bytes()).unwrap().unwrap(), without.as_bytes());
+        // a second signing (importcheck) finds nothing more to take out
+        assert!(super::without_left_out(id, without.as_bytes()).unwrap().is_none());
+        // every other program keeps it
+        assert!(super::without_left_out("com.apple.dock", with.as_bytes()).unwrap().is_none());
+        assert!(super::without_left_out(id, b"<plist version=\"1.0\"><dict/></plist>").unwrap().is_none());
+        assert!(super::without_left_out(id, b"<plist version=\"1.0\"><array/></plist>").is_err());
     }
 
     #[test]

@@ -347,6 +347,7 @@ def beside(a):
         (out / "install.log").write_text("".join(f"{l['t']:9.1f} {l['source']:9} {l['level']:5} {l['text']}\n" for l in log))
         result.update({"ok": i["phase"] == "Done", "phase": i["phase"], "failure": i["failure"], "seconds": round(i["elapsed"], 1)})
         if result["ok"]:
+            time.sleep(1.5)  # a click in the first second of the page is not taken
             try:
                 d.click("Shut down", kind="button")
             except (run.dbg.DebugError, OSError):

@@ -216,7 +216,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # signed sums, resumable download, the drive gate (system, internal and wrong drives refused), write and read back
       # the tests on real block devices run beside this, in flash-devices
-      - run: cargo test --locked -p anathema-flash --lib --bins --test drive_swap --test flash --test macos --test mac_device --test readback
+      - run: cargo test --locked -p anathema-flash --lib --bins --test drive_swap --test flash --test macos --test mac_device --test readback --test windows_helper_env
       - run: cargo build --locked -p anathema-flash
       # to try on a real PC before it is released
       - name: Build a release binary to try

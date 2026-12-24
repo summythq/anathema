@@ -83,6 +83,33 @@ again on wake).
 - Not checked: the kernel's non-monotonic-time panic (AMD_Vanilla patches it out) on boards whose TSCs disagree,
   and Zen 4 behaviour of apps that need AMD_Vanilla's mmap patches.
 
+## Misaligned SSE accesses of programs
+
+Legacy SSE instructions with a 128-bit memory operand (`movaps`, `addpd (mem)`, ...) fault on a real processor when the
+address is not a multiple of 16. Rosetta doesn't check that, and in macOS 27 Apple's x86_64 frameworks run under Rosetta
+only, so some do it: VectorKit died with it in every map. The loader hooks `user_trap` for general-protection faults
+(`crates/anathema-xboot/src/ssealign.rs`), and `AnathemaACPIPlatform/ssealign` carries the access out with the program's own
+rights. Everything else faults as before.
+
+- Boot-arg `anssealign`, or `sudo sysctl kern.anssealign=`: 1 (default) carries out all, 2 all but those on the thread's stack,
+  0 none. `kern.anssealign_count` and `kern.anssealign_stack` count.
+- The kernel log names each program that does it (`AnathemaSSE: ...`). An operand on the stack mostly means a translator bug
+  that left the stack 8 bytes off: those are logged apart ("stack off by 8, likely a translator bug", with image and offset).
+  Test runs should use 2, so that such bugs still crash.
+- Not covered: VEX forms (`vmovaps`), `fxsave`, `cmpxchg16b`, MMX destinations, `fs:`/`gs:` operands.
+  Nor instructions that cpuid does not list although the processor has them (a hypervisor can hide GFNI, for example): a stub must never fault in the kernel.
+- What a program can do with it: nothing it could not do by itself. The instruction is read once into the kernel's own copy and only that copy is
+  decoded, so another thread that rewrites it changes nothing half-way. Memory is reached with `copyin`/`copyout` only: kernel, unmapped and read-only
+  addresses are refused and the program gets the fault it got before. The arithmetic is a fixed stub per instruction, chosen by CPUID, with
+  floating-point exceptions masked. An access costs its own thread 0.6 to 1.9 microseconds (in a VM) with interrupts on; other programs keep their speed.
+- A hardware watchpoint on such an operand is not reported (as with an address given to `read()`). A store over two pages whose second one is
+  read-only can leave its first half written before the fault.
+- Tests: `ssealign/tests/run.sh` (x86_64 Linux) compares every instruction with the processor, runs the kernel side against hostile programs in a made-up
+  address space, takes each guard out once and expects a test to fail (`mutate.py`), and fuzzes the decoder. `cpu_test.c` and `in_macos.c` do the
+  same against the running kernel.
+  `tests/encodings.h` lists every legacy encoding with 16 bytes or more in memory from Intel's and AMD's manuals: ours, left alone, good for any address. The decoder is
+  held against it on every processor; an encoding that a newer processor adds is printed as `NEW:` and fails nothing.
+
 ## Laptops
 
 ### ACPI events

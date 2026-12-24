@@ -35,9 +35,9 @@ public class CmdQuoteTests
             new[] { "write", "--json", "--model", "SanDisk Ultra", "--size", "123" },
             "C:\\Users\\a\\AppData\\Local\\Temp\\anathema-1\\events.jsonl");
         Assert.Equal(
-            "/c \"\"C:\\Program Files\\Anathema\\anathema-flash.exe\" \"write\" \"--json\" \"--model\" \"SanDisk Ultra\" \"--size\" \"123\" > \"C:\\Users\\a\\AppData\\Local\\Temp\\anathema-1\\events.jsonl\"\"",
+            "/d /c \"\"C:\\Program Files\\Anathema\\anathema-flash.exe\" \"write\" \"--json\" \"--model\" \"SanDisk Ultra\" \"--size\" \"123\" > \"C:\\Users\\a\\AppData\\Local\\Temp\\anathema-1\\events.jsonl\"\"",
             p);
-        Assert.StartsWith("/c \"\"", p);
+        Assert.StartsWith("/d /c \"\"", p);
         Assert.EndsWith("\"\"", p);
     }
 

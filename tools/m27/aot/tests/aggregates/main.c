@@ -14,6 +14,8 @@ typedef struct { long v[4]; } I4;
 typedef float V4 __attribute__((vector_size(16)));
 typedef struct { V4 c[4]; } M4;
 typedef struct { V4 c[3]; } M3;
+typedef struct { float a, b, c; short s; struct { u16 u : 3, m : 1, n : 1, r : 11; } f; } Len; /* TemplateUI's length */
+typedef struct { float a, b, c, d; u32 u : 3; } Big;
 static int failed;
 static void check(const char *what, int ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); failed |= !ok; }
 
@@ -54,6 +56,8 @@ static F2 pt2(Buf b, u64 i) { return (F2){b.v[i], b.v[10]}; }
 static F3 pt3(Buf b, u64 i) { return (F3){b.v[i], b.v[i + 1], b.v[10]}; }
 static M4 mat4(M4 m) { for (int i = 0; i < 4; i++) m.c[i] = m.c[i] * (float)(i + 2) + (V4){1, 2, 3, 4}; return m; }
 static M3 mat3(M3 m) { for (int i = 0; i < 3; i++) m.c[i] = m.c[i] * (float)(i + 2) + (V4){1, 2, 3, 4}; return m; }
+static Len len(Len l, u16 k) { l.a += k; l.s = (short)-l.s; l.f.u = 5; l.f.r += k; return l; }
+static Big big(u16 k) { return (Big){k, 2, 3, 4, 5}; }
 static M4 swapped(M4 m) { M4 r = {{m.c[3], m.c[2], m.c[1], m.c[0]}}; return r; }
 
 /* ---- a lifted function that takes and returns a matrix, entered from x86_64 */
@@ -121,6 +125,19 @@ int main(int argc, char **argv) {
         else { M3 t; call(c, mat3, argv[9]); memcpy(&t, &m, sizeof t); t = mat3(t); memcpy(&m, &t, sizeof t); }
         check(cols == 4 ? "a 4x4 matrix" : "a 3x3 matrix", !memcmp(c->v, &m, 16 * cols));
     }
+    Len l = {1.5f, 2, 3, 77, {1, 1, 0, 1000}}, want_l = len(l, 9);
+    u64 canary[4] = {1, 2, 3, 4};
+    c = arm();
+    memcpy(c->x, &l, sizeof l);
+    c->x[2] = 9, c->x[8] = (u64)canary;
+    call(c, len, "{?=fffs{?=b3b1b1b11}}{?=fffs{?=b3b1b1b11}}S");
+    check("floats, a short and bitfields in 16 bytes: x0 and x1", !memcmp(c->x, &want_l, sizeof l));
+    check("nothing written where x8 points", canary[0] == 1 && canary[1] == 2 && canary[2] == 3 && canary[3] == 4);
+    c = arm();
+    Big g = {0};
+    c->x[0] = 6, c->x[8] = (u64)&g;
+    call(c, big, "{?=ffff\"u\"b3}S");
+    check("20 bytes with a bitfield come back through x8", g.a == 6 && g.d == 4 && g.u == 5);
     M4 m;
     for (int i = 0; i < 16; i++) ((float *)&m)[i] = i + 1;
     arm();

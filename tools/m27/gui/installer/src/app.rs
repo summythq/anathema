@@ -186,8 +186,15 @@ pub struct App {
     press_armed: bool,
     release_armed: bool,
     entered: f64,
+    /// how the installation stood in the last frame, and when that changed: the page then turns under the user's hand
+    seen_phase: Phase,
+    turned: f64,
     /// where the window's body ends on the screen: a screen that fills the body (the license) sizes itself by it
     pub(crate) body_bottom: f32,
+    /// how much of the page was out of sight last frame, above and below, and how tall the part in sight is
+    scroll_room: (f32, f32, f32),
+    /// what the keys asked the page to scroll by, not yet done
+    scroll_by: f32,
     pub last_widgets: Vec<w::WidgetInfo>,
 
     // welcome
@@ -266,7 +273,11 @@ impl App {
             press_armed: false,
             release_armed: false,
             entered: -1.0,
+            seen_phase: Phase::Idle,
+            turned: f64::NEG_INFINITY,
             body_bottom: 0.0,
+            scroll_room: (0.0, 0.0, 0.0),
+            scroll_by: 0.0,
             last_widgets: vec![],
             kb_filter: String::new(),
             kb_test: String::new(),
@@ -386,7 +397,7 @@ impl App {
             Act::AskErase => {
                 self.sync_place();
                 if let Some(d) = self.chosen_disk() {
-                    if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. }) {
+                    if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. } | OtherSystem::Several(_)) {
                         self.start_choice = Start::Other;
                         self.open(Dialog::Which(Box::new(d)), now);
                     } else {
@@ -587,6 +598,9 @@ impl App {
     /// Seconds of quiet a destructive answer needs before it is taken.
     pub const ARM_SECS: f64 = 2.0;
 
+    /// Seconds a page that came by itself must have been there before its Restart and Shut down are taken.
+    pub const SEEN_SECS: f64 = 1.0;
+
     /// Called with every frame's input before egui sees it. While an installation runs or a question is on the
     /// screen, a held key counts once: its repeats are dropped, so leaning on the keyboard is one key press.
     pub fn filter_input(&mut self, raw: &mut egui::RawInput) {
@@ -604,6 +618,7 @@ impl App {
                 self.input_now = true;
             }
         }
+        self.scroll_by_keys(raw);
         // a click is a press and, a frame or more later, a release: the release inherits what held at the press
         let quiet = self.armed(raw.time.unwrap_or(0.0)) && !self.input_now;
         for e in &raw.events {
@@ -615,6 +630,43 @@ impl App {
             }
         }
         self.input_now |= raw.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } | egui::Event::Text(_) | egui::Event::MouseWheel { .. }));
+    }
+
+    /// A page with more below it scrolls by Page Up, Page Down and the arrows up and down: a PC here may have no
+    /// mouse. A key that scrolls is taken out, so that it does not move between the buttons as well. At the end of the
+    /// page it does that again. The arrows are left alone while something is typed, and on the licence, whose text box
+    /// they read.
+    fn scroll_by_keys(&mut self, raw: &mut egui::RawInput) {
+        if self.dialog != Dialog::None {
+            return;
+        }
+        let (above, below, seen) = self.scroll_room;
+        let arrows = !matches!(self.prev_focus_kind, Some("field") | Some("password")) && self.screen != Screen::Licence;
+        let by = &mut self.scroll_by;
+        raw.events.retain(|e| {
+            let egui::Event::Key { key, pressed: true, .. } = e else { return true };
+            let step = match key {
+                Key::ArrowDown if arrows => 60.0,
+                Key::ArrowUp if arrows => -60.0,
+                Key::PageDown => (seen - 40.0).max(60.0),
+                Key::PageUp => -(seen - 40.0).max(60.0),
+                _ => return true,
+            };
+            let room = if step > 0.0 { below } else { above };
+            if room <= 2.0 {
+                return true;
+            }
+            *by += step;
+            false
+        });
+    }
+
+    /// How far the page is scrolled, and how much of it is still below (tests).
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll_room.0
+    }
+    pub fn more_below(&self) -> f32 {
+        self.scroll_room.1
     }
 
     /// May a destructive button be pressed now? Only after two seconds in which nothing was pressed: a cat on
@@ -644,6 +696,10 @@ impl App {
         }
         if self.entered < 0.0 {
             self.entered = now;
+        }
+        if self.snap.install.phase != self.seen_phase {
+            self.seen_phase = self.snap.install.phase;
+            self.turned = now;
         }
         self.automatic(now);
         let open = self.dialog != Dialog::None;
@@ -683,12 +739,17 @@ impl App {
             let out = egui::ScrollArea::vertical().id_salt(("body", self.screen, format!("{:?}", self.net_view).len())).auto_shrink([false, false]).show(&mut bui, |ui| {
                 ui.set_width(body.width() - S12);
                 ui.spacing_mut().item_spacing.y = S12;
+                let by = std::mem::take(&mut self.scroll_by);
+                if by != 0.0 {
+                    ui.scroll_with_delta(vec2(0.0, -by));
+                }
                 ui.add_space(S20);
                 self.body(ui);
                 ui.add_space(S20);
             });
             // more below: say so with the fade over the bottom edge (section 3), the one gradient in the system
             let more = out.content_size.y - out.inner_rect.height() - out.state.offset.y;
+            self.scroll_room = (out.state.offset.y, more, out.inner_rect.height());
             if more > 2.0 {
                 let r = Rect::from_min_max(pos2(inner.min.x, foot.min.y - 24.0), pos2(inner.max.x - 14.0, foot.min.y));
                 let mut m = egui::Mesh::default();
@@ -742,6 +803,11 @@ impl App {
             }
         });
 
+        // "Restart" comes up where "Stop installing" was, and Return presses it: what was aimed at the page before must
+        // not switch the PC off before anyone has read that macOS is installed
+        if matches!(clicked, Some(Act::Restart | Act::PowerOff)) && now - self.turned < Self::SEEN_SECS {
+            clicked = None;
+        }
         if let Some(a) = clicked {
             self.act(a, now);
         }
@@ -1162,7 +1228,10 @@ impl App {
                         self.confirm(*disk, now);
                     }
                     other => {
-                        w::modal(ctx, "which", crate::bootplan::WHICH_SYSTEM, 640.0, |ui| {
+                        let several = matches!(other, OtherSystem::Several(_));
+                        let title = if several { "Which system do you use?" } else { crate::bootplan::WHICH_SYSTEM };
+                        let mut picked = None;
+                        w::modal(ctx, "which", title, 640.0, |ui| {
                             match &other {
                                 OtherSystem::Named { name, .. } => {
                                     start_choice(ui, name, &mut self.start_choice);
@@ -1173,6 +1242,7 @@ impl App {
                                         w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
                                     }
                                 }
+                                OtherSystem::Several(lines) => picked = pick_system(ui, lines),
                                 OtherSystem::Unclear { on, old } => {
                                     w::para(ui, Type::Body, INK2, unread_line(on, *old));
                                     ask_choice(ui, &mut self.start_choice);
@@ -1183,7 +1253,7 @@ impl App {
                                 }
                             }
                             buttons(ui, &mut |ui| {
-                                let r = w::button(ui, Btn::Primary, "Continue", true);
+                                let r = w::button(ui, Btn::Primary, "Continue", !several);
                                 if self.take_focus("Continue") {
                                     r.request_focus();
                                 }
@@ -1195,7 +1265,11 @@ impl App {
                                 }
                             });
                         });
-                        if go {
+                        if let Some(i) = picked {
+                            let place = self.chosen_place();
+                            self.backend.sh.set(|s| s.other = OtherSystem::Looking);
+                            self.backend.send(Cmd::OtherPick((*disk).clone(), Some(place), i));
+                        } else if go {
                             self.backend.send(Cmd::StartChoice(self.start_choice));
                             let now = ctx.input(|i| i.time);
                             self.confirm(*disk, now);
@@ -1209,6 +1283,7 @@ impl App {
                 let mut close = escape;
                 let mut go: Option<Option<Start>> = None;
                 let mut once = false;
+                let mut picked = None;
                 let state = self.snap.boot_move.clone();
                 w::modal(ctx, "putfirst", "Change which system starts first", 640.0, |ui| {
                     let done = |app: &mut App, ui: &mut Ui, close: &mut bool| {
@@ -1231,6 +1306,9 @@ impl App {
                         }
                         BootMove::Done(said) => {
                             w::para(ui, Type::Body, INK, said.as_str());
+                            if let Some(t) = crate::model::locked_windows(&self.snap.disks) {
+                                w::para(ui, Type::Body, INK, t);
+                            }
                             w::para(ui, Type::Body, INK2, "What the settings were before is in the logs folder on this USB drive.");
                             done(self, ui, &mut close);
                         }
@@ -1246,6 +1324,9 @@ impl App {
                             }
                             if !plan.list.is_empty() {
                                 w::para(ui, Type::Small, INK2, format!("The boot list now: {}", plan.list.join("   ")));
+                            }
+                            if !plan.several.is_empty() {
+                                picked = pick_system(ui, &plan.several);
                             }
                             if let Some(name) = &plan.other {
                                 w::para(ui, Type::Body, INK, crate::bootplan::WHICH_SYSTEM);
@@ -1285,7 +1366,10 @@ impl App {
                         }
                     }
                 });
-                if once {
+                if let Some(i) = picked {
+                    self.backend.sh.set(|s| s.boot_move = BootMove::Looking);
+                    self.backend.send(Cmd::OtherPick((*disk).clone(), None, i));
+                } else if once {
                     self.backend.sh.set(|s| s.boot_move = BootMove::Working);
                     self.backend.send(Cmd::StartMacos((*disk).clone()));
                 } else if let Some(start) = go {
@@ -1399,6 +1483,19 @@ fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     if w::tick(ui, &mut mac, &crate::bootplan::start_label(other, true)).clicked() {
         *start = Start::MacOs;
     }
+}
+
+/// Which of several systems is the one in use. Nothing is chosen beforehand.
+fn pick_system(ui: &mut Ui, lines: &[String]) -> Option<usize> {
+    w::para(ui, Type::Body, INK2, "We found more than one. Choose the one you use now. If you are not sure, you can change it later with this USB drive.");
+    let mut picked = None;
+    for (i, line) in lines.iter().enumerate() {
+        let mut on = false;
+        if w::tick(ui, &mut on, line).clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
 }
 
 /// The choice where the menu has nothing of the other drive to start.

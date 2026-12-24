@@ -674,8 +674,8 @@ pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
     Ok(())
 }
 
-/// The part of [`system_fixes`] that has to be done on the running system. launchd runs it at boot and again
-/// whenever loginwindow's preferences change. Every part checks first and does nothing when it is already done.
+/// The part of [`system_fixes`] that has to be done on the running system. launchd runs it at boot, again
+/// whenever loginwindow's preferences change, and every five minutes. Every part checks first and does nothing when it is already done.
 pub const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 
 /// Mounts the Data stand-in volume, from [`FEATUREFLAGS`] before any daemon starts and from [`BOOTFIX_SH`] if that failed.
@@ -696,6 +696,38 @@ pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.put("usr/local/sbin/anathema-btstub", BTSTUB, 0o755)?;
     t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
+
+/// Answers in softwareupdated's place while that is off, so that Safari and System Settings don't ask 10 times a second how
+/// far the scan is. It can't start an update. Source and build: tools/m27/r273/sustub.
+pub const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
+
+pub const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
+
+/// Apple's updater off (its updates would overwrite the recompiled system), [`SUSTUB`] in its place.
+pub fn updates_off(t: &mut Tree) -> Result<()> {
+    t.say("== no Apple software updates");
+    let su = "Library/Preferences/com.apple.SoftwareUpdate.plist";
+    for k in ["AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "CriticalUpdateInstall", "ConfigDataInstall"] {
+        t.defaults_write(su, k, Value::Bool(false), 0o644)?;
+    }
+    t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
+    t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
+    // as root-apply: the Software Update page says where updates come from (breaks that file's resource seal)
+    let su_text = anathema_rootapply::SOFTWARE_UPDATE_STRINGS;
+    if t.exists(su_text) {
+        if let Some(out) = anathema_rootapply::software_update_strings(&fs::read(t.p(su_text))?)? {
+            t.put(su_text, &out, 0o644)?;
+        }
+    }
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+        t.defaults_write(DISABLED, j, Value::Bool(true), 0o644)?;
+    }
+    t.put("usr/local/sbin/anathema-sustub", SUSTUB, 0o755)?;
+    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+}
+
+/// launchd's list of switched-off jobs.
+const DISABLED: &str = "private/var/db/com.apple.xpc.launchd/disabled.plist";
 
 /// coreaudiod only stayed up with this HAL plug-in out of the way (it is for Apple's own audio hardware).
 pub const VM_MACAUDIO: &str = "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver";
@@ -752,6 +784,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // Apple's updates are blocked (above in apply): with softwareupdated off it asked launchd for it twice a second for good
+    t.say("== SoftwareUpdateNotificationManager off for every account");
+    t.off(&format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist"))?;
     // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
     t.say("== mobilerepaird off for every account");
     t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
@@ -807,7 +842,13 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     remove_panic_on_crash(t)?;
     t.say("== fix5/fix68, fix7");
     // the crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) used to be in this list: they stay on
-    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "mobileassetd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+        t.off(&ld(&format!("com.apple.{j}.plist")))?;
+    }
+    t.say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
+    // both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good. On again
+    // once the kext collection has EndpointSecurity.kext
+    for j in ["endpointsecurity.endpointsecurityd", "security.xprotectd"] {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
     system_fixes(t, cfg.autologin)?;
@@ -913,25 +954,10 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
     t.say("== fix273t: home ownership, container roots");
     new_home(t, &home, cfg.uid, cfg.gid)?;
-    t.say("== no Apple software updates");
-    let su = "Library/Preferences/com.apple.SoftwareUpdate.plist";
-    for k in ["AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "CriticalUpdateInstall", "ConfigDataInstall"] {
-        t.defaults_write(su, k, Value::Bool(false), 0o644)?;
-    }
-    t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
-    t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
-    // as root-apply: the Software Update page says where updates come from (breaks that file's resource seal)
-    let su_text = anathema_rootapply::SOFTWARE_UPDATE_STRINGS;
-    if t.exists(su_text) {
-        if let Some(out) = anathema_rootapply::software_update_strings(&fs::read(t.p(su_text))?)? {
-            t.put(su_text, &out, 0o644)?;
-        }
-    }
+    updates_off(t)?;
     // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
     // launchd respawns it on demand, 20+ crash reports per boot
-    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
-        t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
-    }
+    t.defaults_write(DISABLED, "com.apple.modelmanagerd", Value::Bool(true), 0o644)?;
     t.say("== networking");
     t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
     t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
@@ -1352,11 +1378,14 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let updates = format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist");
+        t.put(&updates, b"x", 0o644).unwrap();
         let repair = format!("{LA}/com.apple.mobilerepaird.plist");
         t.put(&repair, b"x", 0o644).unwrap();
         let find_my = format!("{LA}/com.apple.icloud.searchpartyuseragent.plist");
         t.put(&find_my, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
+        assert!(!t.exists(&updates) && t.exists(&format!("{updates}.off")));
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
         assert!(!t.exists(&find_my) && t.exists(&format!("{find_my}.off")));
@@ -1515,6 +1544,22 @@ mod tests {
     }
 
     #[test]
+    fn updates_off_leaves_the_stub_behind_softwareupdated() {
+        let tmp = Tmp::new("sustub");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let pl = |t: &Tree, rel: &str| parse_any(&fs::read(t.p(rel)).unwrap()).unwrap().0;
+        for _ in 0..2 {
+            updates_off(&mut t).unwrap();
+            // Apple's updater stays off, and so do its settings
+            assert!(matches!(pl(&t, DISABLED).get("com.apple.softwareupdated"), Some(Value::Bool(true))));
+            assert!(matches!(pl(&t, "Library/Preferences/com.apple.SoftwareUpdate.plist").get("AutomaticDownload"), Some(Value::Bool(false))));
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-sustub")).unwrap(), SUSTUB);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-sustub").unwrap(), 0o755);
+            assert_eq!(t.mode_of(&format!("{LD}/com.anathema.sustub.plist")).unwrap(), 0o644);
+        }
+    }
+
+    #[test]
     fn system_fixes_twice() {
         let tmp = Tmp::new("sysfix");
         let r = tmp.0.join("root");
@@ -1529,6 +1574,7 @@ mod tests {
         assert!(matches!(pl("Library/Preferences/com.apple.loginwindow.plist").get("autoLoginUserScreenLocked"), Some(Value::Bool(false))));
         let w = pl("Library/LaunchDaemons/com.anathema.bootfix.plist");
         assert!(matches!(w.get("RunAtLoad"), Some(Value::Bool(true))));
+        assert!(w.get("StartInterval").is_some(), "WebKit's switch follows a driver that gives up after the login");
         let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
         assert!(matches!(&wp[0], Value::Str(s) if s == "/Library/Preferences/com.apple.loginwindow.plist"));
         let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-bootfix")).unwrap();

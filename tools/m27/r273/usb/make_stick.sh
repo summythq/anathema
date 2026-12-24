@@ -12,7 +12,7 @@ set -euo pipefail
 
 ESP_GUID=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 ESP_MIN_MIB=200
-DEFAULT_ARGS='-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=@UUID@ ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001 anxcsrint=1'
+DEFAULT_ARGS='-v keepsyms=1 debug=0x14e npci=0x3000 dart=0 cpus=1 kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=@UUID@ ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001'
 export PATH=$PATH:/usr/sbin:/sbin
 
 die() { echo "make_stick: ERROR: $*" >&2; exit 1; }

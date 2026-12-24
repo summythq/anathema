@@ -12,7 +12,7 @@ function Get-AnathemaOrder([string]$Hex) {
 function Read-StartSettings($Path) {
     Assert-AnathemaBootFile $Path 2048
     $cfg = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Path))
-    if ($cfg -cnotmatch '\Adefault=(other|macos)\nname=[ -~]{1,64}\npart=([a-f0-9]{32})\npath=(\\[ -~]+)\n\z') {
+    if ($cfg -cnotmatch '\Adefault=(other|macos)\nname=[ -~]{1,80}\npart=([a-f0-9]{32})\npath=(\\[ -~]+)\n\z') {
         throw 'Invalid previous start.cfg'
     }
     return @{First=$Matches[1]; Part=$Matches[2]; Path=$Matches[3]}

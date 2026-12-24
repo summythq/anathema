@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod bcd;
 pub mod bootmove;
 pub mod bootplan;
 #[cfg(target_os = "linux")]

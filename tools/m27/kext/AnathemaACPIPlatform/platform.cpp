@@ -169,6 +169,8 @@ void AnathemaPlatform::startCPUs() {
     IOLog("AnathemaACPI: %u CPUs, %u I/O APIC inputs\n", (unsigned)ncpus, ioapic ? (unsigned)ioapic->count : 0);
 }
 
+extern "C" void anathema_sse_start(void);        // ssealign/trap.c
+
 bool AnathemaPlatform::start(IOService *provider) {
     ioapicName = OSSymbol::withCString("io-apic");
     nextMessagedVector = 0x70;
@@ -179,6 +181,7 @@ bool AnathemaPlatform::start(IOService *provider) {
     publishResource("IORTC", this);
     startNVRAM();
     startSleep();
+    anathema_sse_start();
     return true;
 }
 
@@ -201,6 +204,42 @@ const char *AnathemaPlatform::excludeList(void) { return "()"; }
 // "compatible", and ours is "ACPI" (this driver matches on it).
 bool AnathemaPlatform::getMachineName(char *name, int max) { strlcpy(name, "x86_64", max); return true; }
 bool AnathemaPlatform::getModelName(char *name, int max) { strlcpy(name, "Anathema1,1", max); return true; }
+
+// ---- the drive macOS starts from ----
+
+// Apple's NVMe driver calls a drive external unless its PCI device has "built-in". The loader's /anathema-start-drive
+// says which drive is macOS's own and inside the PC, if one is: pci-path is the number of the root bus, then device and
+// function of each bridge on the way and of the drive (crates/anathema-xboot/src/builtin.rs).
+static bool isStartDrive(IOPCIDevice *device) {
+    IORegistryEntry *node = IORegistryEntry::fromPath("/anathema-start-drive", gIODTPlane);
+    if (!node) return false;
+    OSObject *value = node->copyProperty("pci-path");
+    node->release();
+    OSData *data = OSDynamicCast(OSData, value);
+    unsigned at = data ? data->getLength() : 0;
+    const uint8_t *path = at ? (const uint8_t *)data->getBytesNoCopy() : NULL;
+    bool same = at >= 3 && at % 2;
+    while (same && at > 1) {
+        at -= 2;
+        same = device && device->getDeviceNumber() == path[at] && device->getFunctionNumber() == path[at + 1] &&
+               (at > 1 || device->getBusNumber() == path[0]);
+        IOService *bus = device ? device->getProvider() : NULL;
+        device = bus ? OSDynamicCast(IOPCIDevice, bus->getProvider()) : NULL;
+    }
+    OSSafeReleaseNULL(value);
+    return same && !device;     // the last one was on the root bus
+}
+
+// the kernel asks for every service just before it looks for a driver
+bool AnathemaPlatform::platformAdjustService(IOService *service) {
+    IOPCIDevice *device = OSDynamicCast(IOPCIDevice, service);
+    if (device && device->configRead32(kIOPCIConfigRevisionID) >> 8 == 0x010802 && isStartDrive(device)) {
+        uint8_t one = 1;
+        if (OSData *d = OSData::withBytes(&one, 1)) { device->setProperty("built-in", d); d->release(); }
+        kprintf("AnathemaACPI: %s is the drive macOS starts from, built-in\n", device->getName());
+    }
+    return super::platformAdjustService(service);
+}
 
 // ---- device nubs ----
 

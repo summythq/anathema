@@ -90,6 +90,19 @@ static const char *parse_into(const char *p, aty *into, u16 *off) {
     return p;
 }
 
+/* A run of bitfields after `off`; returns the offset behind it. @encode has their widths, not their declared type, so this
+ * takes the smallest integers that hold the run, on their own alignment: {?=fffs{?=b3b1b1b11}} (TemplateUI's lengths) is
+ * 16 bytes, returned in x0 and x1. With a byte or more for each field it came to 20, a result in memory: the bridge wrote
+ * it to whatever x8 still held (Books: over a string, which crashed later when it was released). */
+static u16 add_bits(aty *t, u16 off, unsigned bits) {
+    u16 n = (u16)((bits + 7) / 8), a = n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 4 : n <= 8 ? 8 : 4;
+    n = (u16)((n + a - 1) & ~(a - 1));
+    off = (u16)((off + a - 1) & ~(a - 1));
+    if (a > t->align) t->align = a;
+    for (u16 o = 0; o < n; o += a) add_leaf(t, (u16)(off + o), K_INT, (u8)a);
+    return (u16)(off + n);
+}
+
 static const char *parse_type(const char *p, aty *t) {
     memset(t, 0, sizeof *t);
     p = skip_quals(p);
@@ -124,7 +137,7 @@ static const char *parse_type(const char *p, aty *t) {
         t->kind = K_INT; t->size = t->align = 8;
         break;
     }
-    case 'b': /* bitfield in a struct: approximate as int of ceil(n/8) bytes */
+    case 'b': /* a bitfield in a union (in a struct: add_bits): an int of ceil(n/8) bytes */
         { int n = atoi(p); p = skip_digits(p); t->kind = K_INT; t->size = (u16)((n + 7) / 8); t->align = 1; }
         break;
     case '[': {
@@ -165,6 +178,16 @@ static const char *parse_type(const char *p, aty *t) {
         u16 off = 0, maxsz = 0;
         while (*p && *p != close) {
             if (*p == '"') { p++; while (*p && *p != '"') p++; if (*p) p++; continue; }
+            if (!is_union && *p == 'b') { /* bitfields next to each other share their bytes */
+                unsigned bits = 0;
+                while (*p == 'b') {
+                    bits += (unsigned)atoi(p + 1);
+                    p = skip_digits(p + 1);
+                    if (*p == '"') { p++; while (*p && *p != '"') p++; if (*p) p++; }
+                }
+                if (bits) off = add_bits(t, off, bits);
+                continue;
+            }
             u16 o = is_union ? 0 : off;
             aty sub;
             const char *q = parse_type(p, &sub);
@@ -970,7 +993,7 @@ typedef struct tentry {
     asig *sig;
 } tentry;
 
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP, P_VARIADIC };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP, P_VARIADIC, P_VATWIN };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -999,6 +1022,26 @@ static const varsel *find_varsel(const char *name) {
         if (r < 0) lo = mid + 1; else hi = mid;
     }
     return NULL;
+}
+
+/* Variadic methods whose arguments only the callee knows the types of: iWork's property maps take property, value, property,
+ * value ..., where the property says whether its value is an int, a double or an object. Their va_list twin does the same and
+ * can be given the arm stack whole; the class method is a new object made with it, autoreleased. */
+static const struct { const char *cls, *sel, *twin; int make; } class_vatwin[] = {
+    { "TSSPropertyMap", "initWithPropertiesAndValues:", "initWithFirstKey:andArgumentList:", 0 },
+    { "TSSPropertyMap", "propertyMapWithPropertiesAndValues:", "initWithFirstKey:andArgumentList:", 1 },
+};
+
+static int is_kind(u64 cls, const char *name) {
+    static const char *(*clsname)(u64);
+    static u64 (*superclass)(u64);
+    if (!clsname) {
+        superclass = rt_sym("class_getSuperclass");
+        clsname = rt_sym("class_getName");
+    }
+    for (; cls; cls = superclass(cls))
+        if (!strcmp(clsname(cls), name)) return 1;
+    return 0;
 }
 
 /* Does the x86_64 function at p take a variadic part? @encode does not say so for a method, but the code does: a function
@@ -1057,6 +1100,12 @@ static int last_arg(const char *enc, int nargs) {
         q = parse_arg(q, &(aty){0});
     }
     return nargs < 3 ? -1 : *last == '*' ? 0 : *last == '@' && last[1] != '?' ? 1 : -1;
+}
+
+static int find_vatwin(u64 cls, const char *name) {
+    for (int i = 0; i < (int)(sizeof class_vatwin / sizeof *class_vatwin); i++)
+        if (!strcmp(class_vatwin[i].sel, name) && is_kind(cls, class_vatwin[i].cls)) return i;
+    return -1;
 }
 
 /* A method no table knows whose selector ends in "format:" and whose last argument is an object or a C string may take
@@ -1135,6 +1184,12 @@ static plan *make_plan(u64 self, u64 cls, u64 sel, void *m, u64 imp) {
         p->kind = !vs->fmt ? P_VAINT : vs->kind == 1 ? P_VACFMT : P_VAFMT;
         p->a = 2 + vs->fixed;
         p->b = vs->fmt ? 1 + vs->fmt : 0;
+        return p;
+    }
+    int tw = sn ? find_vatwin(cls, sn) : -1;
+    if (tw >= 0) {
+        p->kind = P_VATWIN;
+        p->a = tw;
         return p;
     }
     if (!m && cls && getClassMethodish) m = getClassMethodish(cls, sel);
@@ -1339,7 +1394,8 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
             }
         }
     }
-    plan *p = own ? NULL : get_plan(sup ? 0 : self, cls, c->x[1]);
+    /* sx: the lookup may have run a class's +initialize here, and x1 is what that left */
+        plan *p = own ? NULL : get_plan(sup ? 0 : self, cls, sx[1]);
     memcpy(c->x, sx, sizeof sx);
     memcpy(c->v, sv, sizeof sv);
     static int trace = -1;
@@ -1450,6 +1506,27 @@ static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p) {
     case P_VACFMT:
         aot_call_fmt(c, target, (u32)p->a, (u32)p->b, 0);
         return;
+    case P_VATWIN: {
+        static u64 (*regsel)(const char *), (*alloc)(u64), (*autorelease)(u64), send, super, super2;
+        if (!__atomic_load_n(&send, __ATOMIC_ACQUIRE)) {
+            regsel = rt_sym("sel_registerName");
+            alloc = rt_sym("objc_alloc");
+            autorelease = rt_sym("objc_autorelease");
+            super = (u64)rt_sym("objc_msgSendSuper");
+            super2 = (u64)rt_sym("objc_msgSendSuper2");
+            __atomic_store_n(&send, (u64)rt_sym("objc_msgSend"), __ATOMIC_RELEASE);
+        }
+        struct { u32 gp, fp; void *ov, *rs; } va = { 48, 304, (void *)c->sp, 0 };
+        u64 first = c->x[2]; /* alloc may run arm code (a subclass's allocWithZone:) on this cpu_t */
+        if (target == super || target == super2) c->x[0] = ((objc_super_s *)c->x[0])->receiver;
+        if (class_vatwin[p->a].make) c->x[0] = alloc(c->x[0]);
+        c->x[1] = regsel(class_vatwin[p->a].twin);
+        c->x[2] = first;
+        c->x[3] = (u64)&va;
+        aot_call_generic(c, send);
+        if (class_vatwin[p->a].make && !CEXC(c)) c->x[0] = autorelease(c->x[0]);
+        return;
+    }
     case P_TAKESVA: {
         struct { u32 gp, fp; void *ov, *rs; } va = { 48, 304, (void *)c->x[p->a], 0 };
         c->x[p->a] = (u64)&va;

@@ -66,7 +66,8 @@ A sweep of `launchctl print system` and `gui/501` for jobs with a bad last exit 
   - modelmanagerd (system).
   - mobilerepaird (every account): it checks Apple parts and needs CoreRepairCore and CoreRepairKit, which no x86 cache
     has, so it called a NULL import at every login.
-- Left alone: endpointsecurityd restarts every 31 s because there is no EndpointSecurity kext. Nothing depends on it.
+  - endpointsecurityd and xprotectd (system): both end without the EndpointSecurity kext, which the collection
+    does not have, and launchd kept starting them. To be on again once it has.
 
 Finder crashed on Cmd+N, Cmd+F and the Computer window. Both causes were m27aot bugs:
 

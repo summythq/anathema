@@ -69,6 +69,20 @@ const USER_SERVICES_OFF: [&str; 9] = [
     "com.apple.mobilerepaird",
 ];
 
+/// The libraries a 64-bit Mach-O is linked with (LC_LOAD_DYLIB), sorted.
+fn dylibs(b: &[u8]) -> Vec<&str> {
+    let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    let (mut at, mut v) = (32, Vec::new());
+    for _ in 0..u(16) {
+        if u(at) == 0xc {
+            v.push(std::str::from_utf8(&b[at + u(at + 8)..at + u(at + 4)]).unwrap().trim_end_matches('\0'));
+        }
+        at += u(at + 4);
+    }
+    v.sort();
+    v
+}
+
 #[test]
 fn applies_like_apply_sh() {
     let work = tmpdir("t");
@@ -89,8 +103,8 @@ fn applies_like_apply_sh() {
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64", b"stock cache");
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64.03", b"stock cache");
     fs::create_dir_all(tree.join("Library")).unwrap();
-    let off = ["PerfPowerServices", "centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
-    for j in off.iter().chain(&["ReportCrash.Root", "osanalytics.osanalyticshelper"]) {
+    let off = ["PerfPowerServices", "centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd", "endpointsecurity.endpointsecurityd", "security.xprotectd"];
+    for j in off.iter().chain(&["ReportCrash.Root", "osanalytics.osanalyticshelper", "mobileassetd"]) {
         put(&tree, &format!("{ld}/com.apple.{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.to_string()))])));
     }
     put(&tree, "System/Library/LaunchAgents/com.apple.ReportCrash.plist", b"x");
@@ -142,10 +156,37 @@ fn applies_like_apply_sh() {
     let job = job.as_dictionary().unwrap();
     assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-btstub"));
     assert_eq!(job["UserName"].as_string(), Some("nobody"));
+    // the two CoreBluetooth names too: IOBluetooth waits for the first state message for ever
     let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
-    assert_eq!(services, ["com.apple.server.bluetooth.general.xpc"]);
-    let c = [services[0].as_bytes(), b"\0"].concat();
-    assert!(stub.windows(c.len()).any(|w| w == c));
+    assert_eq!(services, ["general", "le.att", "classic"].map(|n| format!("com.apple.server.bluetooth.{n}.xpc")).iter().collect::<Vec<_>>());
+    for n in services {
+        let c = [n.as_bytes(), b"\0"].concat();
+        assert!(stub.windows(c.len()).any(|w| w == c), "{n}");
+    }
+    // so does the one behind softwareupdated, which itself stays off. It must never be able to start an update: it's
+    // linked with these four libraries and nothing that installs, downloads or runs anything
+    let stub = fs::read(tree.join("usr/local/sbin/anathema-sustub")).unwrap();
+    assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+    assert_eq!(dylibs(&stub), [
+        "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+        "/usr/lib/libSystem.B.dylib",
+        "/usr/lib/libobjc.A.dylib",
+    ]);
+    let job = Value::from_file(tree.join(format!("{ld}/com.anathema.sustub.plist"))).unwrap();
+    let job = job.as_dictionary().unwrap();
+    assert_eq!(job["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/local/sbin/anathema-sustub"));
+    assert_eq!(job["UserName"].as_string(), Some("nobody"));
+    let services: Vec<&String> = job["MachServices"].as_dictionary().unwrap().keys().collect();
+    assert_eq!(services, ["com.apple.softwareupdated", "com.apple.softwareupdated.OSUpdate"]);
+    for s in services {
+        let c = [b"\0", s.as_bytes(), b"\0"].concat();
+        assert!(stub.windows(c.len()).any(|w| w == c), "{s}");
+    }
+    let switched_off = Value::from_file(tree.join("private/var/db/com.apple.xpc.launchd/disabled.plist")).unwrap();
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated"] {
+        assert_eq!(switched_off.as_dictionary().unwrap()[j].as_boolean(), Some(true), "{j}");
+    }
     assert!(!tree.join("private/var/db/.AppleSetupDone").exists());
     assert!(!tree.join("System/Library/dyld/dyld_shared_cache_x86_64.03").exists());
     assert_eq!(fs::read(tree.join("System/Library/dyld/dyld_shared_cache_x86_64")).unwrap(), b"patched");
@@ -156,6 +197,8 @@ fn applies_like_apply_sh() {
     }
     assert!(tree.join(format!("{ld}/com.apple.ReportCrash.Root.plist")).exists());
     assert!(tree.join(format!("{ld}/com.apple.osanalytics.osanalyticshelper.plist")).exists());
+    // dictionaries, voices, Siri's and the trust store's updates come through it
+    assert!(tree.join(format!("{ld}/com.apple.mobileassetd.plist")).exists());
     assert!(tree.join("System/Library/LaunchAgents/com.apple.ReportCrash.plist").exists());
     // left on, it stops the menu bar clock
     assert!(tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist.off").exists());
@@ -300,6 +343,8 @@ fn applies_like_apply_sh() {
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
     assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.btstub.plist"], (0, 0, 0o644));
+    assert_eq!(m["/usr/local/sbin/anathema-sustub"], (0, 0, 0o755));
+    assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.sustub.plist"], (0, 0, 0o644));
     assert!(!m.contains_key("/private/var/db/.AppleSetupDone"));
     assert_eq!(m["/System/Library/CoreServices/MenuBarAgent.app/Contents/Info.plist"].0, 0);
     let _ = uuid;

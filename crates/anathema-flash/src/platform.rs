@@ -14,6 +14,24 @@ pub fn system_exe(rel: &str) -> String {
     dir.join(rel).display().to_string()
 }
 
+/// Windows PowerShell as this program starts it, listing drives included: the system's own program with the system's
+/// own modules and no others, and without the session's .NET profiler variables. Nothing it runs depends on the settings
+/// of the person's own PowerShell.
+#[cfg(windows)]
+pub fn powershell(script: &str) -> std::process::Command {
+    let modules = system_exe("WindowsPowerShell\\v1.0\\Modules");
+    let mut c = std::process::Command::new(system_exe("WindowsPowerShell\\v1.0\\powershell.exe"));
+    // nor on what the session says about .NET, which PowerShell runs on
+    for runtime in ["COR", "CORECLR"] {
+        for setting in ["ENABLE_PROFILING", "PROFILER", "PROFILER_PATH", "PROFILER_PATH_32", "PROFILER_PATH_64"] {
+            c.env_remove(format!("{runtime}_{setting}"));
+        }
+    }
+    // said twice: PowerShell may add folders of its own to what it is started with
+    c.env("PSModulePath", &modules).args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("$env:PSModulePath='{}'; {script}", modules.replace('\'', "''")));
+    c
+}
+
 /// Where the downloaded image is kept: the user's cache folder, passed explicitly because an elevated process has
 /// another home.
 pub fn default_cache() -> PathBuf {

@@ -16,7 +16,7 @@ use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const FILES: [&str; 6] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "rt.stamp"];
+pub const FILES: [&str; 7] = ["aot_rt.c.o", "aot_abi.c.o", "aot_eh.c.o", "aot_x86.s.o", "aot_cxx.cpp.o", "aot_spatial.s.o", "rt.stamp"];
 
 /// Checks a clang for m27aot: version 17 or newer, and its own headers (stdint.h, stddef.h) where the generated code
 /// looks for them (`-print-resource-dir`/include). Returns the version.

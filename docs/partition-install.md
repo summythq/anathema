@@ -24,8 +24,8 @@ Both hosts ask **Which system should start when you turn on this PC?** Press Ent
 
 | Choice | UEFI BootOrder after confirmation | If you start Anathema |
 | --- | --- | --- |
-| Other system | Its existing entry first, remaining entries in their existing order, Anathema last | Choose macOS within five seconds. Otherwise the menu requests a one-time start of the other system and restarts. |
-| macOS | Anathema first, the other system immediately behind it, remaining entries in their existing order | The menu starts xboot after five seconds unless you choose otherwise. |
+| Other system | Its existing entry first, remaining entries in their existing order, Anathema last | Choose macOS within ten seconds. Otherwise the menu requests a one-time start of the other system and restarts. |
+| macOS | Anathema first, the other system immediately behind it, remaining entries in their existing order | The menu starts xboot after ten seconds unless you choose otherwise. |
 
 The installer creates one `Anathema` entry if necessary. It leaves `BootNext` and BCD alone and refuses a pending one-time start of its own entry. Firmware can change its order later. Keep the PC's own boot menu available. **The other system must already have an active named UEFI entry on this ESP.** The first eligible entry in BootOrder wins. Its GPT identity, partition geometry and EFI file are checked. A fallback file alone is insufficient. A second xboot at the fallback path would take precedence over the installed loader and stops the plan.
 

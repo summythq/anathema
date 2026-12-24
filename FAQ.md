@@ -44,7 +44,7 @@ The old experiment translated an arm64 **kernel** at runtime. Its crates remain 
 
 ### Will Apple Software Update work?
 
-Keep the image pinned to 26C62. Replacing patched files or the shared cache can break the next boot. Images with [Anathema.app](docs/companion-app.md) have a separate updater for signed Anathema releases.
+Keep the image pinned to 26C62. Replacing patched files or the shared cache can break the next boot. Images with [Anathema.app](docs/companion-app.md) have a separate updater for signed Anathema releases. Apple's updater is switched off: System Settings > Software Update doesn't look for a newer macOS from Apple, it says that macOS updates come with Anathema.
 
 ### Is it related to Stela?
 

@@ -37,6 +37,7 @@ mod uefi_app {
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
+    use anathema_xboot::tsc;
     use anathema_xboot::twin;
     use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
@@ -47,12 +48,12 @@ mod uefi_app {
     use anathema_xboot::macho::find_symbols;
     use anathema_xboot::report::{
         after_call_tramp, checkpoint_site, checkpoint_tramp, prologue_len, reset_tramp, sanitize, tail_lines, CHECKPOINTS, HDR_COUNTS, HDR_HOOKED,
-        HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
+        HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_TSC, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
         boot_context, previous_context, HDR_CONTEXT, watchdog, WATCHDOG_MSG,
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -1137,6 +1138,39 @@ mod uefi_app {
         None
     }
 
+    /// The device tree node of the drive the loader was started from, if macOS should call it built-in; else why not.
+    fn builtin_drive(args: &str) -> Result<Vec<u8>, &'static str> {
+        use anathema_xboot::builtin;
+        use uefi::proto::media::block::BlockIO;
+        if !builtin::wanted(args) {
+            return Err("anxinternal=0 is set");
+        }
+        let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle()).and_then(|i| i.device());
+        let own = own.map(path_bytes).unwrap_or_default();
+        let drive = twin::drive_path(&own).0;
+        let mut parts = Vec::new();
+        for h in boot::find_handles::<BlockIO>().unwrap_or_default() {
+            let path = path_bytes(h);
+            // only its own drive is read
+            if let Some(io) = protocol::<BlockIO>(h).filter(|io| twin::drive_path(&path).0 == drive && io.media().is_media_present()) {
+                let apfs = twin::identify("start drive", &mut Partition(io), &mut String::new()).is_some();
+                parts.push((path, apfs));
+            }
+        }
+        let pci = boot::find_handles::<PciIoLocation>().unwrap_or_default();
+        let function = |path: &[u8]| protocol::<PciIoLocation>(*pci.iter().find(|&&h| path_bytes(h) == path)?);
+        let place = builtin::choose(&own, &parts, |bridge| {
+            let mut pio = function(bridge)?;
+            let me: *mut PciIoLocation = &mut *pio;
+            builtin::port(|offset| {
+                let mut v = 0u32;
+                unsafe { ((*me).pci_read)(me, 2, offset as u32, 1, &mut v) }.is_success().then_some(v)
+            })
+        })?;
+        let (root_bus, ..) = function(&place.first).and_then(|mut f| pci_location(&mut f)).ok_or("its PCI address is unknown")?;
+        Ok(anathema_xboot::dt::start_drive_node(root_bus, &place.hops))
+    }
+
     // the machine's uuid (IOPlatformUUID): the board's, else one made once and kept in NVRAM. It used to be random at
     // every boot, which gave the user a new data-protection keychain folder and a new key bag at every login
     fn platform_uuid() -> [u8; 16] {
@@ -1671,6 +1705,7 @@ mod uefi_app {
     /// reset hook id and checkpoint counters, and the three text buffers.
     struct PrevRun {
         hdr: Vec<u8>,
+        tsc: Vec<u8>,
         msgbuf: Vec<u8>,
         panic: Vec<u8>,
         kprintf: Vec<u8>,
@@ -1822,6 +1857,7 @@ mod uefi_app {
             let oldest = if count > LOG_SERIAL_LEN { (count % LOG_SERIAL_LEN) as usize } else { 0 };
             Some(PrevRun {
                 hdr: bytes(LOG_AREA_PA, HDR_TRAMPS).to_vec(),
+                tsc: bytes(LOG_AREA_PA + HDR_TSC, tsc::TABLE_LEN as u64).to_vec(),
                 // shortcut: msgbuf read as not wrapped (512 KB ring, a boot writes far less), upgrade if logs get longer
                 msgbuf: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN, LOG_RING_LEN), 0),
                 panic: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN, LOG_PANIC_LEN), 0),
@@ -2285,7 +2321,7 @@ mod uefi_app {
             }
             None => args,
         };
-        let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
+        let want_csr_internal = args.split_whitespace().any(|a| a == "anx_apple_internal=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
         // panic, a report and a reset back to the stable files. Both need \anathema\xreport (the log area hooks).
@@ -2404,6 +2440,10 @@ mod uefi_app {
                 let _ = writeln!(kext_note, "amd: pci 10-bit tag site found {} times, not patched", hits);
             }
         }
+        let hits = patch_analytics_hub(&mut kext_blob);
+        if hits != 1 {
+            println!("analytics hub site found {} times, not patched: it will fill the kernel log", hits);
+        }
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
         // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
         let mut vectors = Vec::new();
@@ -2427,6 +2467,8 @@ mod uefi_app {
         }
         print!("{}", kext_note);
         let xkc = parse_xkc_header(&kext_blob);
+        // misaligned sse accesses of programs (ssealign.rs): only if the collection has the kext that carries them out
+        let sse_cave = anathema_xboot::ssealign::find_handler(&kext_blob).and_then(anathema_xboot::ssealign::cave);
         checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
         let have_kext = xkc.is_some();
         let cp_blob: Vec<u8> = fs.read(cstr16!("\\anathema\\xcp.bin")).unwrap_or_default();
@@ -2579,7 +2621,7 @@ mod uefi_app {
                 }
                 let cp_pa = tramp_pa + t.len() as u64;
                 t.extend(checkpoint_tramp(cp_pa, pa, &code[..len], (i + 1) as u8, LOG_AREA_PA));
-                if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
+                if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > HDR_TSC {
                     cp_status[i] = "no room left for its trampoline";
                     continue;
                 }
@@ -2605,7 +2647,7 @@ mod uefi_app {
             let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
             let t = call.and_then(|c| after_call_tramp(tramp_pa, pa, &c, (idx + 1) as u8, LOG_AREA_PA));
             match t {
-                Some(t) if idx < MAX_CHECKPOINTS && HDR_TRAMPS + (tramps.len() + t.len()) as u64 <= LOG_HDR_LEN => {
+                Some(t) if idx < MAX_CHECKPOINTS && HDR_TRAMPS + (tramps.len() + t.len()) as u64 <= HDR_TSC => {
                     tramps.extend(t);
                     cp_sites.push((idx, pa, call.unwrap().to_vec(), checkpoint_site(pa, 5, tramp_pa)));
                     extra_names.push(alloc::format!("after the call at kernel pa {:#x}", pa));
@@ -2625,6 +2667,7 @@ mod uefi_app {
         // R tokens: a 5-byte jmp at the function into a reset routine in the log area, so short functions keep their
         // neighbours intact (a longer inline stub once overwrote panic-path code after the 16-byte PEHaltRestart)
         let mut r_sites: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut tsc_sites: Vec<(u64, Vec<u8>, Vec<u8>)> = Vec::new();
         for (j, &(pa, _)) in stops.iter().filter(|s| s.1 == b'R').enumerate() {
             let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
             // halt_all_cpus(boolean_t reboot): note a shutdown (reboot = 0) before the reset, the next start powers off
@@ -2634,12 +2677,40 @@ mod uefi_app {
                 Vec::new()
             };
             t.extend(reset_tramp(tramp_pa + t.len() as u64, (j + 1) as u8, LOG_AREA_PA));
-            if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
+            if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > HDR_TSC {
                 println!("stop: no room for reset hook {}", j + 1);
                 continue;
             }
             tramps.extend(t);
             r_sites.push((pa, checkpoint_site(pa, 5, tramp_pa)));
+        }
+        // processors whose time stamp counters differ: hooks in the kernel's own start of each (tsc.rs). anxtsc=0 leaves
+        // them out.
+        let mut tsc_note = prev.as_ref().map(|p| tsc::describe(&p.tsc)).unwrap_or_default();
+        if args.split_whitespace().any(|a| a == "anxtsc=0") {
+            tsc_note.push_str("tsc: no hooks (anxtsc=0)\n");
+        } else {
+            let len = tramps.len().next_multiple_of(64);
+            let pa = LOG_AREA_PA + HDR_TRAMPS + len as u64;
+            let at: Vec<Option<(u64, &[u8])>> = find_symbols(&kernel_file, &tsc::SITES)
+                .into_iter()
+                .map(|va| va.and_then(|v| v.checked_sub(KBASE)).and_then(|pa| Some((pa, file_bytes(pa, 16)?))))
+                .collect();
+            let boot_apic = core::arch::x86_64::__cpuid(1).ebx >> 24;
+            let made = match at[..] {
+                [Some(a), Some(b)] => tsc::build(pa, [a, b], (t_tsc1 - t_tsc0) * 20, boot_apic, KBASE + LOG_AREA_PA + HDR_TSC),
+                _ => None,
+            };
+            match made {
+                Some((code, sites)) if HDR_TRAMPS + (len + code.len()) as u64 <= HDR_TSC => {
+                    tramps.resize(len, 0xcc);
+                    tramps.extend(code);
+                    for ((pa, first), site) in at.iter().flatten().zip(sites) {
+                        tsc_sites.push((*pa, first[..site.len()].to_vec(), site));
+                    }
+                }
+                _ => tsc_note.push_str("tsc: no hooks (symbol, first instructions or room)\n"),
+            }
         }
         let probe = |stage: u8| {
             if stage == stop_stage {
@@ -2785,6 +2856,15 @@ mod uefi_app {
         });
         println!("{}", sleep_note.trim_end());
         let mut dt = dt;
+        let drive_note = match builtin_drive(&args) {
+            Ok(node) => {
+                anathema_xboot::dt::add_child(&mut dt, node);
+                String::from("start drive: built-in for macOS\n")
+            }
+            Err(why) => alloc::format!("start drive: left as macOS sees it, {why}\n"),
+        };
+        print!("{}", drive_note);
+        com1(&drive_note);
         if force_nosleep {
             anathema_xboot::dt::add_sleep_disabled(&mut dt);
         }
@@ -3131,6 +3211,7 @@ mod uefi_app {
         }
         hw.push_str(&kext_note);
         hw.push_str(&sleep_note);
+        hw.push_str(&drive_note);
         hw.push_str(&s3_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             hw.push_str(&alloc::format!("memory map entries: {}\n", mm.entries().count()));
@@ -3253,6 +3334,16 @@ mod uefi_app {
             }
             Err(_) => {}
         }
+        if !tsc_sites.is_empty() {
+            tsc_note.push_str(if log_area {
+                "tsc: each processor compares its counter as the kernel starts it; the next start logs what they found\n"
+            } else {
+                "tsc: no hooks (no log area)\n"
+            });
+        }
+        print!("{}", tsc_note);
+        com1(&tsc_note);
+        hw.push_str(&tsc_note);
         hw.push_str(&acpi_note);
         hw.push_str(&fwcfg_note);
         hw.push('\n');
@@ -3376,6 +3467,19 @@ mod uefi_app {
             }
             if !mark_blob.is_empty() {
                 install_markers(&mark_blob);
+            }
+            match &sse_cave {
+                Some(cave) => {
+                    use anathema_xboot::ssealign::{install, SSE_CAVE_PA, USER_TRAP_BYTES, USER_TRAP_PA};
+                    let site = core::slice::from_raw_parts_mut(USER_TRAP_PA as *mut u8, USER_TRAP_BYTES.len());
+                    let room = core::slice::from_raw_parts_mut(SSE_CAVE_PA as *mut u8, cave.len());
+                    com1(if install(site, room, cave) {
+                        "anathema-xboot: user_trap hooked for misaligned sse accesses of programs (anssealign=0 refuses them)\n"
+                    } else {
+                        "anathema-xboot: user_trap hook skipped (bytes differ)\n"
+                    });
+                }
+                None => com1("anathema-xboot: no misaligned sse handler in the kext collection, user_trap not hooked\n"),
             }
             for pt in &topo_patches {
                 let dst = core::slice::from_raw_parts_mut((pt.va - KBASE) as *mut u8, pt.expect.len());
@@ -3515,6 +3619,18 @@ mod uefi_app {
                         mem.copy_from_slice(site);
                         core::ptr::write_volatile((LOG_AREA_PA + HDR_HOOKED + *i as u64) as *mut u8, 1);
                     }
+                }
+                // both or neither: a processor that asks needs one that answers
+                let same = |(pa, orig, _): &(u64, Vec<u8>, Vec<u8>)| core::slice::from_raw_parts(*pa as *const u8, orig.len()) == &orig[..];
+                if tsc_sites.iter().all(same) {
+                    for (pa, _, site) in tsc_sites.iter() {
+                        core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());
+                    }
+                    if !tsc_sites.is_empty() {
+                        core::ptr::copy_nonoverlapping(tsc::MAGIC.as_ptr(), (LOG_AREA_PA + HDR_TSC) as *mut u8, tsc::MAGIC.len());
+                    }
+                } else {
+                    com1("anathema-xboot: tsc hooks skipped (bytes differ)\n");
                 }
                 for (pa, site) in r_sites.iter() {
                     core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());

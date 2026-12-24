@@ -16,6 +16,10 @@
 	<dict>
 		<key>com.apple.server.bluetooth.general.xpc</key>
 		<true/>
+		<key>com.apple.server.bluetooth.le.att.xpc</key>
+		<true/>
+		<key>com.apple.server.bluetooth.classic.xpc</key>
+		<true/>
 	</dict>
 </dict>
 </plist>

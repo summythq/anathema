@@ -444,6 +444,7 @@ def install(a, out):
                        "peak_build_area_mib": i["peak_scratch_mib"], "stages": [{k: s[k] for k in ("id", "title", "state", "secs", "done", "total", "unit")} for s in i["stages"]],
                        "user": i["user"]})
         if result["ok"]:
+            time.sleep(1.5)  # a click in the first second of the page is not taken
             try:
                 d.click("Shut down", kind="button")
             except (dbg.DebugError, OSError):

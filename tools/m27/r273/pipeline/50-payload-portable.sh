@@ -31,6 +31,7 @@ python3 "$P/gen_wallpaper_index.py" "$D/Index.plist" >&2
 cp "$P/guest/apply.sh" "$D/apply.sh"
 cp "$P/guest/anathema-bootfix.sh" "$P/guest/anathema-datavol.sh" "$P/guest/com.anathema.bootfix.plist" "$D/"
 cp "$P/guest/anathema-btstub" "$P/guest/com.anathema.btstub.plist" "$D/"
+cp "$P/guest/anathema-sustub" "$P/guest/com.anathema.sustub.plist" "$D/"
 stage_bootlog "$D"
 if [ "${M27_BOOTLOG:-0}" = 1 ]; then
 	python3 -IB "$P/bootlog_tools.py" "${SRC_ROOT:-$WORK/root27}" --aot "$D/aot"

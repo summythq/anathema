@@ -92,6 +92,9 @@ impl Platform for Linux {
         // itself off (heat) never asks first
         self.arm_wake(iface);
     }
+    fn phone(&self) -> bool {
+        net::android_phone(Path::new("/sys/bus/usb/devices"))
+    }
     fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String> {
         self.net.dhcp(iface, wait)
     }
@@ -291,6 +294,9 @@ impl Platform for Linux {
     }
     fn vendor(&self) -> String {
         ["sys_vendor", "board_vendor"].iter().filter_map(|f| std::fs::read_to_string(format!("/sys/class/dmi/id/{f}")).ok()).map(|v| v.trim().to_string()).find(|v| !v.is_empty() && crate::model::boot_menu_key(v).is_some()).unwrap_or_default()
+    }
+    fn pick_other(&self, index: Option<usize>) {
+        target::pick_other(index)
     }
     fn choose_start(&self, start: Start) {
         target::choose_start(start)

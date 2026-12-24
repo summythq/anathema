@@ -111,11 +111,12 @@ impl Estimator {
         }
     }
 
-    /// Units per second over the recent past, once there is enough to say.
-    pub fn rate(&self, i: usize) -> Option<f64> {
+    /// Units per second over the recent past, once there is enough to say. None once nothing has moved for a while: the
+    /// speed it had says nothing any more.
+    pub fn rate(&self, i: usize, now: f64) -> Option<f64> {
         let s = &self.samples[i];
         let (&(t0, d0), &(t1, d1)) = (s.first()?, s.last()?);
-        (t1 - t0 >= 3.0 && d1 > d0).then(|| (d1 - d0) as f64 / (t1 - t0))
+        (t1 - t0 >= 3.0 && d1 > d0 && now - t1 < 10.0).then(|| (d1 - d0) as f64 / (t1 - t0))
     }
 
     /// A stage finished after `secs`: later stages of its kind learn from it.
@@ -144,7 +145,7 @@ impl Estimator {
                 StageState::Pending => guess,
                 StageState::Active => {
                     let by_guess = (guess - st.secs).max(guess * 0.04);
-                    st.rate = self.rate(i);
+                    st.rate = self.rate(i, now);
                     match st.rate {
                         Some(r) if st.total > st.done => {
                             measured = true;
@@ -216,8 +217,9 @@ impl Calm {
         if step != self.step {
             *self = Calm { step, ..Calm::default() };
         }
-        // a new total (another part of the step appeared) or a count that started again: measure afresh
-        if total != self.total || self.samples.back().is_some_and(|&(_, d)| done < d) {
+        // a new total (another part of the step appeared) or a count that started again: measure afresh. A download that
+        // loses the last pieces with its connection has not started again: it is waited for
+        if total != self.total || self.samples.back().is_some_and(|&(_, d)| done < d.saturating_sub(total / 50)) {
             self.total = total;
             self.samples.clear();
             self.shown = None;
@@ -337,6 +339,19 @@ mod tests {
         }).collect();
         assert!(said.windows(2).all(|p| p[1] <= p[0]), "{said:?}");
         assert!(matches!(seen[480].1, StepTime::Left(_)), "{:?}", seen[480]);
+    }
+
+    #[test]
+    fn a_download_that_loses_its_last_pieces_is_still_seen_to_wait() {
+        let mut calm = Calm::default();
+        let total = 10_000_000_000u64;
+        for t in 0..60 {
+            calm.see(1, t as f64, t * 12_000_000, total, true);
+        }
+        // nothing moves any more, and after half a minute the broken connections take back what was not whole
+        let seen: Vec<StepTime> = (60..100).map(|t| calm.see(1, t as f64, 708_000_000 - if t > 88 { 30_000_000 } else { 0 }, total, true)).collect();
+        assert_eq!(seen[35], StepTime::Waiting);
+        assert_eq!(seen[39], StepTime::Waiting);
     }
 
     #[test]

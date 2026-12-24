@@ -86,8 +86,15 @@ const NO_ANSWER: &str = "the system does not answer. If your Mac asks whether An
 const NO_ANSWER: &str = "the system does not answer. Restart the computer, then try again";
 
 fn output_within(cmd: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    let mut c = Command::new(cmd);
+    c.args(args);
+    answer_of(c, cmd, limit)
+}
+
+/// What a tool that was made ready says, given up after `limit`.
+pub(crate) fn answer_of(mut c: Command, cmd: &str, limit: Duration) -> Result<Vec<u8>, String> {
     let run = |e: std::io::Error| format!("running {cmd}: {e}");
-    let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(run)?;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(run)?;
     // read on the side, so that a long answer does not fill the pipe and stop the tool
     let read = |mut from: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
@@ -300,7 +307,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
         n=$d.Number; path=$d.Path; model=$d.FriendlyName; size=$d.Size; sector=$d.LogicalSectorSize; bus=[string]$d.BusType; system=($d.IsSystem -or $d.IsBoot); \
         parts=@($p | ForEach-Object { [pscustomobject]@{id=[string]$_.PartitionNumber; size=$_.Size; letter=[string]$_.DriveLetter; \
         name=$(if (@('USB','SD','MMC') -contains [string]$d.BusType) { [string](Get-Volume -Partition $_ -ErrorAction SilentlyContinue).FileSystemLabel } else { '' })} }) } })";
-    let raw = output(&crate::platform::system_exe("WindowsPowerShell\\v1.0\\powershell.exe"), &["-NoProfile", "-NonInteractive", "-Command", SCRIPT])?;
+    let raw = answer_of(crate::platform::powershell(SCRIPT), "PowerShell", ANSWER_WITHIN)?;
     let raw = String::from_utf8_lossy(&raw);
     let raw = raw.trim().trim_start_matches('\u{feff}');
     // a single disk comes out as an object, none as nothing

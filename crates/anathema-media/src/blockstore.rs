@@ -20,13 +20,19 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Block size when there is no chunk list (the KDK on GitHub).
 pub const PLAIN_BLOCK: u64 = 4 << 20;
-/// Largest single request: neighbouring missing blocks are joined up to this.
-pub const MAX_REQUEST: u64 = 64 << 20;
+/// Neighbouring missing blocks are fetched and kept together up to this. What is on its way when the connection breaks
+/// is lost, once for each connection, and Apple's own blocks are 10 MB: joining more of them only loses more (it was
+/// 64 MB, on four connections: minutes of a slow line).
+pub const MAX_REQUEST: u64 = 8 << 20;
+
+/// How often [`Store::ensure`] tells of bytes that arrive, between the ends of blocks.
+const TELL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 250 });
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -293,16 +299,20 @@ impl Store {
         Ok(c.as_ref().unwrap().clone())
     }
 
-    /// Fetches blocks `a..b` (all marked Fetching by the caller) in one request, checks them, keeps them.
-    fn fetch_run(&self, a: usize, b: usize) -> Result<()> {
+    /// Fetches blocks `a..b` (all marked Fetching by the caller) together, checks them, keeps them. `seen` is told how
+    /// many of their bytes arrived, as they do; after an error they are all taken back.
+    fn fetch_run(&self, a: usize, b: usize, seen: &dyn Fn(i64)) -> Result<()> {
         let client = self.client()?;
         let (off, end) = (self.bounds[a], self.bounds[b]);
         let mut tries = 0;
         let data = loop {
-            let data = http::fetch_blocks(&client, &self.url, off, end - 1, self.etag.as_deref())?;
+            let data = http::fetch_blocks_seen(&client, &self.url, off, end - 1, self.etag.as_deref(), seen)?;
             self.requests.fetch_add((end - off).div_ceil(http::RETRY_BLOCK), Ordering::Relaxed);
             self.bytes.fetch_add(end - off, Ordering::Relaxed);
             let bad = self.hashes.as_ref().and_then(|h| (a..b).find(|&i| Sha256::digest(&data[(self.bounds[i] - off) as usize..(self.bounds[i + 1] - off) as usize])[..] != h[i][..]));
+            if bad.is_some() {
+                seen(-(data.len() as i64));
+            }
             match bad {
                 None => break data,
                 // a damaged transfer is asked for again (twice), then the run fails
@@ -313,7 +323,7 @@ impl Store {
                 Some(i) => bail!("block {i} of {} keeps failing Apple's chunk list", self.url.split('?').next().unwrap_or("")),
             }
         };
-        self.keep(a, b, &data)?;
+        self.keep(a, b, &data).inspect_err(|_| seen(-(data.len() as i64)))?;
         self.fetched.fetch_add((b - a) as u64, Ordering::Relaxed);
         Ok(())
     }
@@ -397,23 +407,31 @@ impl Store {
             }
             let x = i;
             drop(st);
-            let r = self.fetch_run(x, y);
+            let r = self.fetch_run(x, y, &|_| {});
             self.finish(x, y, r.is_ok());
             r?;
         }
     }
 
     /// Fetches every block of `ranges` that is not on disk, on `threads` connections (runs of neighbours share a
-    /// request). `progress` gets (bytes of the plan on disk, bytes of the plan). Readers may read meanwhile.
+    /// request). `progress` gets (bytes of the plan that are here, bytes of the plan); a few that were still on their way
+    /// can be lost again with a connection. Readers may read meanwhile.
     pub fn ensure(&self, ranges: &[(u64, u64)], threads: usize, progress: &mut (dyn FnMut(u64, u64) + Send)) -> Result<()> {
         self.stopped.store(false, Ordering::Relaxed);
         let blocks = self.blocks_for(ranges);
         let total = self.block_bytes(&blocks);
-        let done = AtomicU64::new(total - self.missing_bytes(&blocks));
+        // the plan's bytes that are here, kept already or not yet. One number, read where it is told: it never goes back
+        // but for bytes that are really lost
+        let here = AtomicI64::new((total - self.missing_bytes(&blocks)) as i64);
         let next = Mutex::new(0usize);
         let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
         let progress = Mutex::new(progress);
-        progress.lock().unwrap()(done.load(Ordering::Relaxed), total);
+        let told = Mutex::new(Instant::now());
+        let tell = || {
+            let mut progress = progress.lock().unwrap();
+            progress((here.load(Ordering::Relaxed).max(0) as u64).min(total), total);
+        };
+        tell();
         std::thread::scope(|s| {
             for _ in 0..threads.max(1) {
                 s.spawn(|| loop {
@@ -441,13 +459,17 @@ impl Store {
                         }
                     };
                     let Some((a, b)) = run else { return };
-                    let r = self.fetch_run(a, b);
+                    let r = self.fetch_run(a, b, &|n| {
+                        here.fetch_add(n, Ordering::Relaxed);
+                        // blocks are big: a slow line would seem to stand still for minutes between two of them
+                        if let Some(mut last) = told.try_lock().ok().filter(|t| t.elapsed() >= TELL) {
+                            *last = Instant::now();
+                            tell();
+                        }
+                    });
                     self.finish(a, b, r.is_ok());
                     match r {
-                        Ok(()) => {
-                            let n = done.fetch_add(self.bounds[b] - self.bounds[a], Ordering::Relaxed) + self.bounds[b] - self.bounds[a];
-                            progress.lock().unwrap()(n, total);
-                        }
+                        Ok(()) => tell(),
                         Err(e) => {
                             err.lock().unwrap().get_or_insert(e);
                             return;
@@ -606,6 +628,49 @@ mod tests {
         assert_eq!(s.read_vec(30_000, 20_000).unwrap(), &d[30_000..50_000]);
         assert_eq!(hits.load(Ordering::SeqCst), before);
         assert_eq!(s.stats().requests, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Apple's blocks are 10 MB: on a phone's connection the number stood still for minutes, and people took it for stuck.
+    #[test]
+    fn a_slow_line_shows_that_it_moves_before_a_block_is_whole() {
+        let d = sample(3000);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", l.local_addr().unwrap());
+        let body = d.clone();
+        std::thread::spawn(move || {
+            for (n, c) in l.incoming().enumerate() {
+                let mut c = c.unwrap();
+                let _ = c.read(&mut [0u8; 4096]);
+                let (range, body) = if n == 0 { ("0-0", &body[..1]) } else { ("0-2999", &body[..]) };
+                let _ = c.write_all(format!("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes {range}/3000\r\netag: \"e1\"\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes());
+                for p in body.chunks(1000) {
+                    let _ = c.write_all(p);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        let dir = tmp("slow");
+        let s = Store::open(&dir, &url, Some(list(&d, 3000))).unwrap();
+        let mut told = vec![];
+        s.ensure(&[(0, 3000)], 1, &mut |n, of| told.push((n, of))).unwrap();
+        assert_eq!((told[0], *told.last().unwrap()), ((0, 3000), (3000, 3000)));
+        assert!(told.iter().any(|t| t.0 > 0 && t.0 < 3000), "{told:?}");
+        assert!(told.windows(2).all(|w| w[0].0 <= w[1].0), "{told:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A number that jumps back and forth has no speed and no time left: the installer starts measuring afresh each time.
+    #[test]
+    fn what_is_told_never_goes_back_while_blocks_end_on_several_connections() {
+        let d = Arc::new(sample(60 << 20));
+        let (url, _) = serve(d.clone(), Arc::new(AtomicU64::new(1000)), false);
+        let dir = tmp("steady");
+        let s = Store::open(&dir, &url, Some(list(&d, 10 << 20))).unwrap();
+        let mut told = vec![];
+        s.ensure(&[(0, d.len() as u64)], 4, &mut |n, _| told.push(n)).unwrap();
+        assert!(told.windows(2).all(|w| w[0] <= w[1]), "{told:?}");
+        assert!(told.len() > 12 && *told.last().unwrap() == d.len() as u64, "{told:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

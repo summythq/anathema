@@ -31,6 +31,8 @@ one AnathemaUSBConsole test.cpp
 one AnathemaACPIPlatform tests/ranges_test.cpp
 one AnathemaACPIPlatform tests/irq_test.cpp
 
+echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
+bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30
 echo "== AnathemaAMFI/tests/run.sh"
 ANX_SANITIZE=1 bash "$K/AnathemaAMFI/tests/run.sh"
 echo "== AnathemaHDA/test/run.sh"

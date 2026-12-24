@@ -299,8 +299,9 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
     // Assign object sections.
     let xtext_vm = align(orig_end_vm, PAGE);
     // Leave zeros in the file under every segment's whole vmsize: a loader that maps a
-    // segment's zero-fill tail from the file (the m27 VM kernel does) must find zeros there,
-    // not the start of __XTEXT.
+    // segment's zero-fill tail from the file must find zeros there, not the start of __XTEXT.
+    // (Seen while the fixup chains counted zero-fill pages, see npages below. It can't help
+    // where another of the original's segments follows.)
     let zero_tail_end = m
         .segs
         .iter()
@@ -879,7 +880,9 @@ pub fn link(li: LinkInput) -> Result<Vec<u8>, String> {
             continue;
         }
         let s = &segs[si];
-        let npages = ((s.vmsize + 0xfff) / 0x1000) as usize;
+        // Only the pages that have bytes in the file, as Apple's linker counts them: dyld has the kernel map
+        // page_count pages from the file, so a zero-fill page counted here shows what follows it there.
+        let npages = s.fsize.div_ceil(0x1000) as usize;
         let mut page_start = vec![0xffffu16; npages];
         for (k, &(a, enc)) in fx.iter().enumerate() {
             let page = ((a - s.vm) / 0x1000) as usize;

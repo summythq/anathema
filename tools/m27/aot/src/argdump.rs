@@ -1,4 +1,4 @@
-//! `--dump-stack-args`, `--dump-packed-calls` and `--dump-fp-calls`: where arguments past the registers cross between arm64 and x86_64
+//! `--dump-stack-args`, `--dump-packed-calls`, `--dump-fp-calls` and `--dump-variadic-sends`: where arguments past the registers cross between arm64 and x86_64
 //! code. Apple's arm64 packs stack arguments to their natural size; x86_64 gives each one an 8-byte word, and the
 //! generic bridges copy words. A packed area at such a crossing needs a signature.
 use crate::cfg::{ArgScan, Program};
@@ -122,6 +122,118 @@ pub fn packed_calls(m: &Macho, p: &Program) -> BTreeMap<String, (usize, String)>
         }
     }
     per
+}
+
+/// Selectors whose sends hand over words on the stack though the arguments they name fit in the registers: variadic methods, which
+/// @encode does not show and, for private ones, no header. Locals at [sp] in a function without stack arguments look the
+/// same, so a few such sends among many mean nothing.
+#[derive(Default)]
+pub struct Sends {
+    /// sends with words on the stack
+    pub stack: usize,
+    /// of those: the last word is zero (a list that ends in nil)
+    pub zero: usize,
+    /// of those: a register holds a constant string with a % in it
+    pub format: usize,
+    pub all: usize,
+    /// the first one's address and stores
+    pub first: String,
+}
+
+pub fn variadic_sends(m: &Macho, p: &Program) -> BTreeMap<String, Sends> {
+    let ptr = |at: u64| match m.fixups.get(&at) {
+        Some(Fixup::Rebase { target, .. }) => m.off_of(*target).map(|o| crate::macho::cstr(&m.data, o)),
+        _ => None,
+    };
+    let mut per: BTreeMap<String, Sends> = BTreeMap::new();
+    let mut b = Block::default();
+    for (&a, (_, ins)) in &p.insns {
+        if p.starts.contains(&a) {
+            b = Block::default();
+        }
+        match *ins {
+            Insn::St { size, rt, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset } } => b.store(off, 1 << size, rt == ZR),
+            Insn::VSt { size, rn: SP, addr: Addr::Imm { off, mode: Mode::Offset }, .. } => b.store(off, 1 << size, false),
+            Insn::Stp { sz, rt, rt2, rn: SP, off, mode: Mode::Offset } => {
+                b.store(off, 1 << sz, rt == ZR);
+                b.store(off + (1 << sz), 1 << sz, rt2 == ZR);
+            }
+            Insn::VStp { sz, rn: SP, off, mode: Mode::Offset, .. } => {
+                b.store(off, 1 << sz, false);
+                b.store(off + (1 << sz), 1 << sz, false);
+            }
+            Insn::AddSubImm { sub: false, set: false, rd, rn: SP, imm, .. } if rd != SP => b.vars = b.vars.min(imm as i64),
+            Insn::AddSubImm { sub: false, set: false, rd, rn, imm, .. } if b.addr.contains_key(&rn) => {
+                b.addr.insert(rd, b.addr[&rn] + imm as u64);
+            }
+            Insn::Adrp { rd, imm } => {
+                b.addr.insert(rd, page(a, imm));
+            }
+            Insn::Ld { size: 3, rt: 1, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if b.addr.contains_key(&rn) => {
+                b.sel = ptr((b.addr[&rn] as i64 + off) as u64);
+            }
+            Insn::Bl { off } => {
+                let to = (a as i64 + off) as u64;
+                let sel = match (p.insns.get(&to), p.insns.get(&(to + 4))) {
+                    // an __objc_stubs entry, which loads the selector itself
+                    (Some(&(_, Insn::Adrp { rd: 1, imm })), Some(&(_, Insn::Ld { size: 3, rt: 1, rn: 1, addr: Addr::Imm { off, .. }, .. }))) => ptr((page(to, imm) as i64 + off) as u64),
+                    _ => b.sel.take().filter(|_| p.stub_import(to).is_some_and(|i| m.imports[i].name.starts_with("_objc_msgSend"))),
+                };
+                let named = sel.as_ref().map_or(0, |s| s.matches(':').count()) as u8;
+                if let Some(s) = sel.filter(|_| named <= 6) {
+                    let run = outgoing(&b.st);
+                    let e = per.entry(s).or_default();
+                    e.all += 1;
+                    if let Some(last) = run.last().filter(|l| l.0 + l.1 <= b.vars) {
+                        if e.stack == 0 {
+                            e.first = format!("{a:#x} {run:?}");
+                        }
+                        e.stack += 1;
+                        e.zero += b.zero.contains(&last.0) as usize;
+                        // a constant NSString: isa, flags, characters, length
+                        e.format += b.addr.range(2..2 + named).any(|(_, &s)| ptr(s + 16).is_some_and(|s| s.contains('%'))) as usize;
+                    }
+                }
+                b = Block::default();
+            }
+            Insn::Blr { .. } | Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. } => b = Block::default(),
+            _ => {}
+        }
+    }
+    per.retain(|_, v| v.stack > 0);
+    per
+}
+
+/// What the instructions since the last branch did, for `variadic_sends`.
+struct Block {
+    st: Vec<(i64, i64)>,
+    /// the stores of a zero
+    zero: Vec<i64>,
+    /// the constant addresses registers hold
+    addr: BTreeMap<u8, u64>,
+    sel: Option<String>,
+    /// the lowest address taken in the frame: what lies from there on is a variable, not an argument
+    vars: i64,
+}
+
+impl Default for Block {
+    fn default() -> Block {
+        Block { st: vec![], zero: vec![], addr: BTreeMap::new(), sel: None, vars: i64::MAX }
+    }
+}
+
+impl Block {
+    fn store(&mut self, off: i64, bytes: i64, zero: bool) {
+        self.st.push((off, bytes));
+        self.zero.retain(|&z| z != off);
+        if zero {
+            self.zero.push(off);
+        }
+    }
+}
+
+fn page(at: u64, imm: i64) -> u64 {
+    ((at & !0xfff) as i64 + imm) as u64
 }
 
 /// The outgoing argument area among a block's stores (offset, bytes): those from [sp] on with no word left out. Locals
@@ -339,6 +451,31 @@ mod tests {
         // locals above the outgoing area, or with no stack argument at all
         assert!(calls(&[STP_X8_X9_SP, STR_W9_SP_20, STR_W8_SP_24]).is_empty());
         assert!(calls(&[STR_W9_SP_20, STR_W8_SP_24]).is_empty());
+    }
+
+    #[test]
+    fn variadic_sends_have_words_on_the_stack_their_selector_does_not_name() {
+        const DATA: u64 = 0x1_0000_4100;
+        // `before`, then a call of a stub that loads the selector from DATA: "f:" at CODE + 0x100
+        let sends = |before: &[u32]| {
+            let mut code = before.to_vec();
+            code.extend([0x9400_0002, RET, 0x9000_0021, 0xf940_8021, 0xd61f_0200]); // bl stub; ret; stub: adrp x1; ldr x1, [x1, #0x100]; br x16
+            code.resize(0x40, RET);
+            code.extend([0x003a_6600]); // "\0f:\0"
+            let mut m = crate::cfg::tests::image(&code);
+            m.func_starts.push(CODE + 4 * (before.len() as u64 + 2));
+            m.fixups.insert(DATA, Fixup::Rebase { target: CODE + 0x101, high8: 0 });
+            let p = Program::build(&m);
+            variadic_sends(&m, &p).into_iter().map(|(s, v)| (s, v.stack, v.zero, v.all)).collect::<Vec<_>>()
+        };
+        const STP_X8_XZR_SP: u32 = 0xa900_7fe8; // stp x8, xzr, [sp]
+        const STP_X8_X9_SP: u32 = 0xa900_27e8;
+        const ADD_X2_SP_8: u32 = 0x9100_23e2; // add x2, sp, #8
+        assert_eq!(sends(&[STP_X8_XZR_SP]), [("f:".to_string(), 1, 1, 1)]);
+        assert_eq!(sends(&[STP_X8_X9_SP]), [("f:".to_string(), 1, 0, 1)]);
+        // nothing on the stack; variables, one of them handed over by address
+        assert!(sends(&[RET]).is_empty());
+        assert!(sends(&[STP_X8_X9_SP, ADD_X2_SP_8]).is_empty());
     }
 
     #[test]

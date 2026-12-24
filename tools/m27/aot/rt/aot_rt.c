@@ -606,6 +606,62 @@ __attribute__((constructor)) static void aot_watch_init(void) {
     aot_err("m27aot-watch[%s]: watching pid %d\n", aot_name, getpid());
 }
 
+/* BOOL is `B` on arm64 and `c` (signed char) on x86_64. NSArchiver data written by an Intel Mac says `c`, and arm64's
+ * Foundation reads it when asked for `B`; x86_64's raises NSArchiverArchiveInconsistency (Grapher at launch, its
+ * Layouts2D.data). It reads both `c` and `B` when asked for `c`, so ask it for `c`. */
+static const char *aot_bool_type(const char *t, char *buf, size_t n) {
+    size_t i = 0;
+    int name = 0, quoted = 0, hit = 0;
+    for (; t && t[i] && i < n - 1; i++) {
+        char c = t[i];
+        if (c == '"') quoted = !quoted;
+        else if (c == '{' || c == '(') name = 1; /* a struct or union name may have a B of its own */
+        else if (c == '=' || c == '}' || c == ')') name = 0;
+        else if (c == 'B' && !name && !quoted) c = 'c', hit = 1;
+        buf[i] = c;
+    }
+    if (!hit || t[i]) return t;
+    buf[i] = 0;
+    return buf;
+}
+/* the former methods; each image wraps them once, over what the image before it left */
+static void (*aot_dec_value)(void *, void *, const char *, void *);
+static void (*aot_dec_array)(void *, void *, const char *, u64, void *);
+static void (*aot_dec_values)(void *, void *, const char *, ...);
+static const char *(*aot_next_type)(const char *, u64 *, u64 *); /* NSGetSizeAndAlignment */
+static void aot_decode_value(void *self, void *cmd, const char *type, void *at) {
+    char b[256];
+    aot_dec_value(self, cmd, aot_bool_type(type, b, sizeof b), at);
+}
+static void aot_decode_array(void *self, void *cmd, const char *type, u64 count, void *at) {
+    char b[256];
+    aot_dec_array(self, cmd, aot_bool_type(type, b, sizeof b), count, at);
+}
+static void aot_decode_values(void *self, void *cmd, const char *types, ...) {
+    char b[256];
+    void *a[16] = {0};
+    int n = 0;
+    va_list ap;
+    va_start(ap, types);
+    for (const char *t = types; t && *t && n < 16; t = aot_next_type(t, 0, 0)) a[n++] = va_arg(ap, void *);
+    va_end(ap);
+    aot_dec_values(self, cmd, aot_bool_type(types, b, sizeof b), a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9],
+                   a[10], a[11], a[12], a[13], a[14], a[15]);
+}
+__attribute__((constructor)) static void aot_unarchive_bools(void) {
+    void *(*get_class)(const char *) = dlsym(RTLD_DEFAULT, "objc_getClass");
+    void *(*sel)(const char *) = dlsym(RTLD_DEFAULT, "sel_registerName");
+    void *(*method)(void *, void *) = dlsym(RTLD_DEFAULT, "class_getInstanceMethod");
+    void *(*set)(void *, void *) = dlsym(RTLD_DEFAULT, "method_setImplementation");
+    aot_next_type = dlsym(RTLD_DEFAULT, "NSGetSizeAndAlignment");
+    if (!get_class || !sel || !method || !set || !aot_next_type) return;
+    void *c = get_class("NSUnarchiver"), *m;
+    if (!c) return;
+    if ((m = method(c, sel("decodeValueOfObjCType:at:")))) aot_dec_value = set(m, (void *)aot_decode_value);
+    if ((m = method(c, sel("decodeArrayOfObjCType:count:at:")))) aot_dec_array = set(m, (void *)aot_decode_array);
+    if ((m = method(c, sel("decodeValuesOfObjCTypes:")))) aot_dec_values = set(m, (void *)aot_decode_values);
+}
+
 /* Smoke test for swapped-in binaries: with M27AOT_LOADONLY set, stop as soon as dyld has bound
  * every import and run the libraries' initializers, before main (safe for daemons and tools that
  * act with no arguments). */
@@ -1615,6 +1671,10 @@ static int msgsend_call(cpu_t *c, u64 target) {
     return 0;
 }
 
+/* What every symbol of a lazily loaded library that this macOS lacks points at: a call of it returns 0, a variable reads
+ * as 0. */
+static const u64 aot_absent[32];
+
 void aot_icall(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
     if (off >= aot_code_lo && off < aot_code_hi) {
@@ -1637,6 +1697,11 @@ void aot_icall(cpu_t *c, u64 target) {
         fflush(stderr);
         __asm__ volatile("callq *%0" : : "r"(target)); /* SIGSEGV at 0, as on arm64 */
     }
+    if (target == (u64)aot_absent) {
+        c->x[0] = c->x[1] = 0;
+        memset(&c->v[0], 0, sizeof c->v[0]);
+        return;
+    }
     if (tlv_call(c, target)) {
         aot_tlv(c);
         return;
@@ -1658,6 +1723,52 @@ void aot_icall(cpu_t *c, u64 target) {
         return;
     }
     aot_call_generic(c, target);
+}
+
+/* `_dyld_lazy_load(&loaded, mh)`, which a program calls before it takes a symbol of a lazily loaded library (macOS 27,
+ * LC_LAZY_LOAD_DYLIB_INFO). dyld ends the program when the library does not exist, which a strong import never lets
+ * happen on arm64: Preview's CoreUSDEdit is in the arm64 cache only, and opening one of its menus asks whether the
+ * document is a UsdDocument. Without the library a class is nil (isKindOfClass: says no), a function returns 0 and a
+ * constant is 0, so only the feature is missing. The blob's layout: link.rs lazy_load_for_x86. */
+void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
+    const u8 *base = mh, *p = base + 32, *info = NULL;
+    u64 text = 0, linkedit = 0; /* linkedit: what to add to a file offset in there */
+    for (u32 n = *(const u32 *)(base + 16); n && !info; n--, p += *(const u32 *)(p + 4)) {
+        u32 cmd = *(const u32 *)p;
+        if (cmd == 0x19 && !strcmp((const char *)p + 8, "__TEXT")) text = *(const u64 *)(p + 24);
+        if (cmd == 0x19 && !strcmp((const char *)p + 8, "__LINKEDIT")) linkedit = *(const u64 *)(p + 24) - *(const u64 *)(p + 40);
+        if (cmd == 0x3a) { /* LC_LAZY_LOAD_DYLIB_INFO */
+            const u8 *b = base + (linkedit - text) + *(const u32 *)(p + 8);
+            if (*(const u32 *)(b + 4) == (u32)((const u8 *)loaded - base)) info = b;
+        }
+    }
+    const char *path = info ? (const char *)info + *(const u32 *)info : NULL;
+    /* looked up here: only three of 1008 programs come this way, the others need no import of them */
+    _Bool (*exists)(const char *) = (_Bool (*)(const char *))dlsym(RTLD_DEFAULT, "dlopen_preflight");
+    void (*load)(u32 *, const void *) = (void (*)(u32 *, const void *))dlsym(RTLD_DEFAULT, "_dyld_lazy_load");
+    if (load && (!path || !exists || exists(path))) {
+        load(loaded, mh);
+        return;
+    }
+    if (!path) {
+        aot_err("m27aot[%s]: a lazily loaded library without its description\n", aot_name);
+        aot_die();
+    }
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    if (!__atomic_load_n(loaded, __ATOMIC_ACQUIRE)) {
+        aot_err("m27aot[%s]: %s is not in this macOS: its classes are nil, its functions return 0\n", aot_name, path);
+        const u32 *name = (const u32 *)(info + *(const u32 *)(info + 20));
+        u64 *slot = (u64 *)(base + *(const u32 *)(info + 12)), v;
+        do { /* DYLD_CHAINED_PTR_64_OFFSET binds; the ordinal is the symbol's index */
+            v = *slot;
+            const char *sym = (const char *)info + name[v & 0xffffff];
+            *slot = !strncmp(sym, "_OBJC_", 6) ? 0 : (u64)aot_absent;
+            slot = (u64 *)((u8 *)slot + (v >> 51 & 0xfff) * 4);
+        } while (v >> 51 & 0xfff);
+        __atomic_store_n(loaded, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&lock);
 }
 
 /* aot_icall for a call site that set x8 to a stack buffer just before (see Lifter::sret_indirect).
