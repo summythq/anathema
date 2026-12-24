@@ -7,7 +7,7 @@ use anathema_xboot::patches::{
     patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
-    EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
+    EARLY_NMI_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, KPRINTF_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
     qtn_wait_ms, write_qtn_mailbox, QTN_SIGNAL_TEXT, vm_patches, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES, VM_TIMEOUT_SHIFT, WORK_INTERVAL_PATCHES,
 };
 
@@ -112,8 +112,10 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
         ("AMD_PATCHES", AMD_PATCHES),
         ("NOKEXT_PATCHES", NOKEXT_PATCHES),
         ("EARLY_VM_PATCHES", EARLY_VM_PATCHES),
+        ("EARLY_NMI_PATCHES", EARLY_NMI_PATCHES),
         ("KEXTD_BUSY_PATCHES", KEXTD_BUSY_PATCHES),
         ("WORK_INTERVAL_PATCHES", WORK_INTERVAL_PATCHES),
+        ("KPRINTF_PATCHES", KPRINTF_PATCHES),
         ("CSR_INTERNAL_PATCHES", CSR_INTERNAL_PATCHES),
         ("VM_LOCK_PANIC_PATCHES", VM_LOCK_PANIC_PATCHES),
     ] {
@@ -145,6 +147,13 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
             );
         }
     }
+}
+
+/// main.rs applies the amd patches that name msr or xcpm on intel cpus too, where the lpss uart can be real
+#[test]
+fn intel_keeps_its_lpss_uart() {
+    let p = AMD_PATCHES.iter().find(|p| p.va == KBASE + 0xab_feaa).unwrap();
+    assert!(!p.why.contains("msr") && !p.why.contains("xcpm"), "{}", p.why);
 }
 
 #[test]
