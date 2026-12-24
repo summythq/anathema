@@ -143,6 +143,25 @@ def run_loop_test(fixture, export):
             firmware.write_bytes(bytes(5))
             with patch.object(start, "VARS", root / "vars"), patch.object(p, "disk_name", test_disk), patch.object(p, "SECURE_BOOT", firmware), \
                     patch.object(online, "ROOT_MIN", 640 * MIB), patch.object(online, "output", test_output):
+                # Exercise both gates through the actual plan, before it could offer a target.
+                def with_clone(*args):
+                    data = test_output(*args)
+                    if args[0] != "lsblk":
+                        return data
+                    report = json.loads(data)
+                    disk, = report["blockdevices"]
+                    report["blockdevices"].append(dict(disk, name="clone", serial="another"))
+                    return json.dumps(report)
+
+                for refusal, mock in (("Disconnect the clone", patch.object(online, "output", with_clone)),
+                                      ("damaged GPT", patch.object(p.gptcheck, "check", side_effect=RuntimeError("damaged GPT")))):
+                    with mock:
+                        try:
+                            p.plan(target, esp, first="")
+                        except RuntimeError as error:
+                            require(refusal in str(error), str(error))
+                        else:
+                            raise RuntimeError(f"Missing refusal: {refusal}")
                 default = p.plan(target, esp, first="")
                 require(default.menu.settings.startswith("default=other"), "Default must be other")
                 if export:
