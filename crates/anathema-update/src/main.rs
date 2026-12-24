@@ -21,7 +21,7 @@ impl EspOpener for FileEsp {
 #[cfg(target_os = "macos")]
 fn discovered() -> Box<dyn EspOpener> {
     match anathema_update::mac::chosen_boot_uuid() {
-        Ok(u) => Box::new(anathema_update::esp::Discovering::new(anathema_update::mac::MacDisks, u)),
+        Ok(u) => Box::new(anathema_update::esp::Discovering::new(anathema_update::mac::MacDisks::default(), u)),
         Err(e) => Box::new(NoEsp(e)),
     }
 }
@@ -64,6 +64,8 @@ fn main() {
     };
     let u = Updater::new(root, anathema_update::embedded_key(), &*opener);
     let outcomes = u.process_queue();
+    drop(u);
+    drop(opener); // before exit(), which drops nothing
     if outcomes.contains(&Outcome::Failed) {
         std::process::exit(1);
     }

@@ -16,6 +16,22 @@ For hangs after userspace starts, a diagnostic build can also [save snapshots on
 Take a photo of the screen instead (with `-v`, and without `serial=` on a PC that has no COM1 port, or the screen
 stops at `kdp_core zlib memory`).
 
+## A start that shows nothing: `\anathema\xargs-safe.txt`
+
+A driver that leaves the screen black on one PC leaves it black on every start. Put `\anathema\xargs-safe.txt` next to
+`xargs.txt`: the same arguments without the driver's. The loader then writes `\anathema\xstarted` before each start, and the
+launchd job `com.anathema.started` takes it away when macOS shuts down or restarts in good order. A start that finds the file
+follows a crash, a hang or a held power button, and uses `xargs-safe.txt`. The one after that tries `xargs.txt` again; if that
+ends badly too, the starts stay safe until `sudo anathema-started full`. `sudo anathema-started safe` asks for safe starts by
+hand. From another system, deleting `xstarted` does the same as `full`.
+
+The file is on the ESP, so this works after a power-off too. `boot.log` says which arguments were used (`safe start:`), and
+`/Library/Logs/anathema-started.log` what the job did. A test boot (`xargs-try.txt`) leaves all this alone. The job looks at the
+EFI partition of the drive macOS runs from. With the loader on another drive nothing takes the mark away and the starts end up
+safe for good, so do not use the file there. While the file is there the partition stays mounted read-only at
+`/var/run/anathema-esp`; to change something on it, `sudo umount /var/run/anathema-esp`, mount it yourself, and unmount it again
+before you shut down.
+
 ## Persistent single-stick logs
 
 The experimental 27.3 option saves loader checkpoints on the EFI partition and userspace snapshots

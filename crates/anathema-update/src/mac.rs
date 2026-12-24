@@ -48,7 +48,20 @@ pub fn chosen_boot_uuid() -> Result<String, String> {
     }
 }
 
-pub struct MacDisks;
+/// `released`: anathema-started's mount of the boot partition is off, and it has to be told to put it back.
+#[derive(Default)]
+pub struct MacDisks {
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for MacDisks {
+    fn drop(&mut self) {
+        if *self.released.get_mut() {
+            // launchctl kill is refused here, even to root
+            let _ = std::process::Command::new("/usr/bin/pkill").args(["-USR1", "-f", "anathema-started run"]).status();
+        }
+    }
+}
 
 impl DiskSource for MacDisks {
     fn settle(&self, path: &str) -> std::io::Result<()> {
@@ -71,6 +84,11 @@ impl DiskSource for MacDisks {
         if matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::ENOTSUP)) { Ok(()) } else { Err(e) }
     }
     fn whole_disks(&self) -> Vec<String> {
+        // the kernel lets nobody open the block device of a mounted partition, not even to read (spec_open)
+        let hold = "/private/var/run/anathema-esp";
+        if std::process::Command::new("/sbin/umount").arg(hold).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
+            self.released.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         (0..32).map(|n| format!("/dev/disk{n}")).filter(|p| std::path::Path::new(p).exists()).collect()
     }
     fn partition_path(&self, disk: &str, number: usize) -> String {

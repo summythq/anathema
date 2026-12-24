@@ -124,6 +124,9 @@ say "== boot-time fixes (anathema-bootfix)"
 inst $W/anathema-bootfix.sh $MP/usr/local/sbin/anathema-bootfix 755 0:0
 inst $W/anathema-datavol.sh $MP/usr/local/sbin/anathema-datavol 755 0:0
 inst $W/com.anathema.bootfix.plist $MP/Library/LaunchDaemons/com.anathema.bootfix.plist 644 0:0
+say "== a safe start after a bad one (anathema-started)"
+inst $W/anathema-started.sh $MP/usr/local/sbin/anathema-started 755 0:0
+inst $W/com.anathema.started.plist $MP/Library/LaunchDaemons/com.anathema.started.plist 644 0:0
 
 say "== no SMC: PerfPowerServices spins"
 # with no SMC (seen in QEMU; PCs have none either) it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop;

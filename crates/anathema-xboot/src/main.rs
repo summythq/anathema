@@ -35,6 +35,7 @@ mod uefi_app {
     use anathema_xboot::fwcfg;
     use anathema_xboot::fwvars;
     use anathema_xboot::usbmap;
+    use anathema_xboot::safe;
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
     use anathema_xboot::tsc;
@@ -2271,7 +2272,12 @@ mod uefi_app {
         let (trial_args, trial_kc) = (args_try.is_some(), kc_try.is_some());
         let test_boot = trial_args || trial_kc;
         checkpoint!("kernel read: {} bytes; trial args: {}; trial kexts: {}", kernel_file.len(), trial_args, trial_kc);
-        let args: String = match args_try.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
+        // a test boot has its own arguments and its own way back
+        let safe_args = if test_boot { None } else { fs.read(cstr16!("\\anathema\\xargs-safe.txt")).ok() };
+        let started = cstr16!("\\anathema\\xstarted");
+        let safe_mark = safe_args.is_some().then(|| safe::next(fs.read(started).ok().as_deref()));
+        let args_file = if safe_mark.is_some_and(|(safe, _)| safe) { safe_args } else { args_try };
+        let args: String = match args_file.map(Ok).unwrap_or_else(|| fs.read(cstr16!("\\anathema\\xargs.txt"))) {
             Ok(d) => String::from_utf8_lossy(&d).trim().into(),
             Err(_) => String::from(DEFAULT_ARGS),
         };
@@ -3355,6 +3361,18 @@ mod uefi_app {
             } else {
                 "no amd patches, xnu's own pat_init makes PA6 write-combining anyway"
             });
+        }
+        // as late as possible: a loader that stopped with a message on the screen is no bad start of macOS
+        if let Some((safe, mark)) = safe_mark {
+            let kept = fs.write(started, &[mark][..]).is_ok();
+            let line = alloc::format!(
+                "safe start: {}, xstarted {}\n",
+                if safe { "the last start did not end well, xargs-safe.txt used" } else { "xargs.txt used" },
+                if kept { char::from(mark) } else { '-' }
+            );
+            print!("{}", line);
+            com1(&line);
+            hw.push_str(&line);
         }
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\n{}\npatches left out: {}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",

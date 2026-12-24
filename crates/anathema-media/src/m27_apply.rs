@@ -683,6 +683,11 @@ pub const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/gues
 
 pub const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 
+/// Takes the loader's `xstarted` away when macOS shuts down in good order; does nothing without `xargs-safe.txt`.
+pub const STARTED_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-started.sh");
+
+pub const STARTED_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.started.plist");
+
 /// Holds bluetoothd's service name while bluetoothd is off, so that its clients ask once instead of thousands of times a
 /// second; it answers "nothing here". Source and build: tools/m27/r273/btstub.
 pub const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
@@ -750,7 +755,10 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
     t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
-    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+    t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
+    t.say("== a safe start after a bad one (anathema-started)");
+    t.put("usr/local/sbin/anathema-started", STARTED_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/LaunchDaemons/com.anathema.started.plist", STARTED_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
 /// fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
@@ -1584,6 +1592,9 @@ mod tests {
         assert_eq!(t.mode_of("usr/local/sbin/anathema-datavol").unwrap(), 0o755);
         assert!(!sh.contains('\r'));
         assert_eq!(t.mode_of("usr/local/sbin/anathema-bootfix").unwrap(), 0o755);
+        let Some(Value::Array(run)) = pl("Library/LaunchDaemons/com.anathema.started.plist").get("ProgramArguments").cloned() else { panic!() };
+        assert!(matches!(&run[0], Value::Str(s) if s == "/usr/local/sbin/anathema-started"));
+        assert_eq!(t.mode_of("usr/local/sbin/anathema-started").unwrap(), 0o755);
     }
 
     #[test]

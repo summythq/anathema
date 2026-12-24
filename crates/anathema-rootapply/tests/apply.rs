@@ -334,6 +334,8 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/usr/local/sbin/anathema-bootfix"], (0, 0, 0o755));
     assert_eq!(m["/usr/local/sbin/anathema-datavol"], (0, 0, 0o755));
     assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
+    assert_eq!(m["/usr/local/sbin/anathema-started"], (0, 0, 0o755));
+    assert_eq!(m["/Library/LaunchDaemons/com.anathema.started.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
     assert_eq!(m["/Library/Preferences/com.apple.screensaver.plist"], (0, 0, 0o644));
     assert_eq!(m["/System/Library/dyld/dyld_shared_cache_x86_64"], (0, 0, 0o755));

@@ -21,6 +21,9 @@ const KEYBOARDS: &str = include_str!("../data/keyboards.tsv");
 const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-datavol.sh");
 const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
+// Takes the loader's xstarted away when macOS shuts down in good order.
+const STARTED_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-started.sh");
+const STARTED_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.started.plist");
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
@@ -606,6 +609,13 @@ impl Applier {
         say(&format!("installed {}", rel(np)));
         let np = "/Library/LaunchDaemons/com.anathema.bootfix.plist";
         self.t.write_bytes(np, BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        say("== a safe start after a bad one (anathema-started)");
+        let np = "/usr/local/sbin/anathema-started";
+        self.t.write_bytes(np, STARTED_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
+        say(&format!("installed {}", rel(np)));
+        let np = "/Library/LaunchDaemons/com.anathema.started.plist";
+        self.t.write_bytes(np, STARTED_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
 
         say("== no SMC: PerfPowerServices spins");
