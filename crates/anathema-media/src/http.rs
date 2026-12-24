@@ -22,6 +22,18 @@ pub fn client() -> Result<Client> {
         .build()?)
 }
 
+/// A small file from outside: all of it or nothing, within `wait` from the first byte asked to the last, and never
+/// more than `limit` bytes of it.
+pub fn get_small(url: &str, limit: usize, wait: Duration) -> Result<Vec<u8>> {
+    let client = Client::builder().connect_timeout(wait).timeout(wait).user_agent("anathema-media/0.1").build()?;
+    // the limit on the request holds for all of it, so a line that trickles is given up on too
+    let answer = client.get(url).timeout(wait).send()?.error_for_status()?;
+    let mut out = vec![];
+    answer.take(limit as u64 + 1).read_to_end(&mut out)?;
+    ensure!(out.len() <= limit, "more than {limit} bytes");
+    Ok(out)
+}
+
 /// The body of an answer, piece by piece. `seen` is told of every piece as it arrives.
 fn body(mut r: Response, seen: &mut dyn FnMut(usize)) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(r.content_length().unwrap_or(0).min(64 << 20) as usize);

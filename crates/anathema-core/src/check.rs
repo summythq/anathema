@@ -98,6 +98,13 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
+/// The hardware ids of this PC's parts, as the list of drivers writes them.
+pub(crate) fn pci_ids() -> Result<Vec<String>> {
+    let mut ids: Vec<String> = probe()?.pci.iter().map(|p| format!("pci:{:04x}:{:04x}", p.vendor, p.device)).collect();
+    ids.dedup();
+    Ok(ids)
+}
+
 #[cfg(target_os = "linux")]
 fn probe() -> Result<Hardware> {
     use std::fs;

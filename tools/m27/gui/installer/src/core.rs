@@ -30,6 +30,8 @@ pub enum CoreEvent {
     License { sha256: String, text: String },
     Check { item: String, name: String, status: String, detail: String },
     Limitation { text: String },
+    /// somebody's driver for a part of this PC (`driver-list`)
+    Driver { hardware: String, name: String, level: String },
     /// which backend the build translates with
     Translator { backend: String, glue: String },
     /// an event this installer has no use for (yet); kept for the debug port
@@ -52,6 +54,7 @@ pub fn parse(line: &str) -> CoreEvent {
         Some("license") => CoreEvent::License { sha256: s("sha256"), text: s("text") },
         Some("check") => CoreEvent::Check { item: s("item"), name: s("name"), status: s("status"), detail: s("detail") },
         Some("limitation") => CoreEvent::Limitation { text: s("text") },
+        Some("driver") => CoreEvent::Driver { hardware: s("hardware"), name: s("name"), level: s("level") },
         Some("translator") => CoreEvent::Translator { backend: s("backend"), glue: s("glue") },
         Some(_) => CoreEvent::Other(v),
         None => CoreEvent::Text(line.to_string()),

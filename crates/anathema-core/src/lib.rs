@@ -10,6 +10,7 @@ mod build;
 mod check;
 mod compare;
 mod disks;
+mod drivers;
 mod ev;
 mod fetch;
 mod importcheck;
@@ -31,6 +32,7 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage: anathema-core <command>
   check
+  driver-list             drivers people made for parts of this PC (reading only)
   disks
   fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--keyboard LAYOUT] [--timezone ZONE] [--region CC] [--language TAG] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
@@ -137,6 +139,7 @@ fn run(argv: &[String]) -> Result<i32> {
     let a = Args::parse(&argv[1..], &FLAGS)?;
     match cmd.as_str() {
         "check" => check::run()?,
+        "driver-list" => drivers::run()?,
         "disks" => disks::run()?,
         "fetch" => return fetch::run(&a),
         "build" => build::run(&a)?,

@@ -591,6 +591,11 @@ fn check_apple(sh: &Arc<Shared>) {
             let sh = sh.clone();
             std::thread::spawn(move || guarded(&sh.busy_hw, || hw_check(&sh)));
         }
+        // once, and only now that there is a network: nothing waits for it
+        if sh.set(|s| s.drivers.is_none().then(|| s.drivers = Some(vec![])).is_some()) {
+            let sh = sh.clone();
+            std::thread::spawn(move || driver_list(&sh));
+        }
     }
 }
 
@@ -895,6 +900,22 @@ fn hw_check(sh: &Arc<Shared>) {
         s.hw.limitations = limits;
         s.hw.error = error;
     });
+}
+
+/// Drivers people made for parts of this PC. Whatever goes wrong, the pages stay as they are without them.
+fn driver_list(sh: &Arc<Shared>) {
+    let cmd = sh.platform.core();
+    let mut found = vec![];
+    let r = core::run(&cmd, &["driver-list".into()], None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
+        CoreEvent::Driver { hardware, name, level } => found.push(FoundDriver { hardware, name, level }),
+        CoreEvent::Log { text, .. } | CoreEvent::Text(text) => sh.core_log("info", text),
+        _ => {}
+    });
+    if r != Ok(0) {
+        sh.log("info", "no list of drivers");
+        return;
+    }
+    sh.set(|s| s.drivers = Some(found));
 }
 
 fn licence_fetch(sh: &Arc<Shared>) {

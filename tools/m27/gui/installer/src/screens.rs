@@ -585,7 +585,13 @@ impl App {
             }
             return;
         }
-        let rows: Vec<Row> = hw.items.iter().map(describe).collect();
+        let mut rows: Vec<Row> = hw.items.iter().map(describe).collect();
+        // a part Anathema has no driver for, and somebody made one
+        for (row, item) in rows.iter_mut().zip(&hw.items) {
+            if let Some(d) = driver_for(item, &self.snap.drivers) {
+                row.detail = driver_line(d);
+            }
+        }
         let bad: Vec<&str> = {
             let mut v: Vec<&str> = rows.iter().filter(|r| r.status == Support::Unsupported).map(|r| r.short).collect();
             v.dedup();
@@ -1810,6 +1816,23 @@ fn processor_name(raw: &str) -> String {
         Some(g) => format!("{n}, {g}{} generation", match (g % 10, g % 100) { (1, x) if x != 11 => "st", (2, x) if x != 12 => "nd", (3, x) if x != 13 => "rd", _ => "th" }),
         None => n,
     }
+}
+
+/// The driver from the list for a part that has none in Anathema, by the id in the part's name ("… [8086:08b1]", or the
+/// id alone).
+pub fn driver_for<'a>(item: &CheckItem, drivers: &'a [FoundDriver]) -> Option<&'a FoundDriver> {
+    if item.status != Support::Unsupported {
+        return None;
+    }
+    let id = item.name.rsplit('[').next().unwrap_or_default().trim_end_matches(']');
+    drivers.iter().find(|d| d.hardware.strip_prefix("pci:") == Some(id))
+}
+
+/// What the page says about it. The name is somebody else's text: cut to the length the list allows, one line.
+pub fn driver_line(d: &FoundDriver) -> String {
+    let name: String = d.name.chars().filter(|c| !c.is_control()).take(40).collect();
+    let level = if d.level == "approved" { "an approved driver" } else { "a test driver" };
+    format!("Somebody made a driver for this. You can try it in Anathema after installing: {name}, {level}.")
 }
 
 /// One line of the core's check, said for the person whose PC it is. The verdict (works, partly, not yet, untested)
