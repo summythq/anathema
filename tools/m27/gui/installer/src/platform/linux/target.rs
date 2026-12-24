@@ -970,9 +970,13 @@ fn with_efivars<T>(f: impl FnOnce(&Path) -> T) -> Option<T> {
     if !vars.is_dir() {
         return None;
     }
+    // read only again afterwards only where it was: on a running system somebody else may need it writable
+    let was_read_only = mount_of(&fs::read_to_string("/proc/mounts").unwrap_or_default(), Path::new(EFIVARS), 1).is_some_and(|(_, ro)| ro);
     let _ = run("mount", &["-o", "remount,rw", EFIVARS]);
     let r = f(vars);
-    let _ = run("mount", &["-o", "remount,ro", EFIVARS]);
+    if was_read_only {
+        let _ = run("mount", &["-o", "remount,ro", EFIVARS]);
+    }
     Some(r)
 }
 
@@ -1129,8 +1133,11 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             }
         }
         for e in esps {
-            let at = Path::new("/run/anathema/other-esp");
-            if fs::create_dir_all(at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &dev_of(&d.id, e.number).display().to_string(), &at.display().to_string()]).is_err() {
+            // a running system has its EFI partition mounted already, and a second mount of it may be refused
+            let node = dev_of(&d.id, e.number);
+            let mounted = mounted_at(&node);
+            let at = mounted.clone().unwrap_or_else(|| "/run/anathema/other-esp".into());
+            if mounted.is_none() && (fs::create_dir_all(&at).is_err() || run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,ro", &node.display().to_string(), &at.display().to_string()]).is_err()) {
                 unclear.get_or_insert_with(|| (d.friendly(), false));
                 continue;
             }
@@ -1153,7 +1160,9 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b) && !crate::bootmove::is_menu(&b)) {
                 unclear.get_or_insert_with(|| (d.friendly(), false));
             }
-            let _ = run("umount", &[&at.display().to_string()]);
+            if mounted.is_none() {
+                let _ = run("umount", &[&at.display().to_string()]);
+            }
         }
     }
     found.sort_by_key(|(rank, _)| *rank);
@@ -1176,9 +1185,17 @@ pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
     }
 }
 
+/// The start menu somewhere else than the installer image has it, for a caller that runs on an installed system.
+static MENU_AT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+pub fn use_menu(at: PathBuf) {
+    *MENU_AT.lock().unwrap() = Some(at);
+}
+
 /// The start menu, as the installer image carries it.
 fn menu_program() -> Result<Vec<u8>, String> {
-    let at = "/usr/share/anathema/start-menu.efi";
+    let at = MENU_AT.lock().unwrap().clone().unwrap_or_else(|| "/usr/share/anathema/start-menu.efi".into()).display().to_string();
+    let at = at.as_str();
     fs::read(at).map_err(err(at)).and_then(|b| if b.is_empty() { Err(format!("{at} is empty")) } else { Ok(b) })
 }
 
@@ -1270,8 +1287,32 @@ fn our_boot_partition(used: &[gpt::Entry]) -> Option<&gpt::Entry> {
 fn our_esp(drives: &dyn Drives, disk: &Disk) -> Result<(crate::bootmove::Esp, PathBuf), String> {
     let dev = open_drive(drives, disk, OpenOptions::new().read(true))?;
     let used = gpt::entries_to_look_at(&dev, disk.size / SECTOR);
-    let esp = our_boot_partition(&used).ok_or("this drive has no Anathema boot partition")?;
+    let esp = match *WHICH_ESP.lock().unwrap() {
+        // a caller that knows where it put the loader, an EFI partition that other systems use too
+        Some(n) => used.iter().find(|e| e.number == n && e.kind == ESP_GUID).ok_or("that partition is not an EFI partition of this drive")?,
+        None => our_boot_partition(&used).ok_or("this drive has no Anathema boot partition")?,
+    };
     Ok((crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: esp.unique }, dev_of(&disk.id, esp.number)))
+}
+
+static WHICH_ESP: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+/// The EFI partition (its number on the drive) that holds our loader, where it is not one the installer made.
+pub fn use_esp(number: u32) {
+    *WHICH_ESP.lock().unwrap() = Some(number);
+}
+
+/// Where `what` is mounted or mounted from, in the text of /proc/mounts (`field` 0: the device, 1: the place), and
+/// whether read only. The last line wins, as it covers the others.
+fn mount_of(mounts: &str, what: &Path, field: usize) -> Option<(PathBuf, bool)> {
+    mounts.lines().rev().find_map(|l| {
+        let f: Vec<&str> = l.split(' ').collect();
+        (f.len() > 3 && Path::new(f[field]) == what).then(|| (PathBuf::from(f[1].replace("\\040", " ")), f[3].split(',').any(|o| o == "ro")))
+    })
+}
+
+fn mounted_at(node: &Path) -> Option<PathBuf> {
+    mount_of(&fs::read_to_string("/proc/mounts").unwrap_or_default(), node, 0).map(|m| m.0)
 }
 
 /// Runs `f` with our boot partition mounted.
@@ -1282,6 +1323,11 @@ fn with_esp<T>(disk: &Disk, writable: bool, f: impl FnOnce(&Path, crate::bootmov
     let (esp, node) = our_esp(&ThisPc, disk)?;
     wait_for(&node)?;
     let held = open_partition(&ThisPc, &node, disk, OpenOptions::new().read(true))?;
+    if let Some(at) = mounted_at(&node) {
+        let r = f(&at, esp);
+        unsafe { libc::sync() };
+        return r;
+    }
     fs::create_dir_all(ESP_MNT).map_err(err(ESP_MNT))?;
     let how = if writable { "nodev,nosuid,noexec,flush" } else { "nodev,nosuid,noexec,ro" };
     run("mount", &["-t", "vfat", "-o", how, &node.display().to_string(), ESP_MNT])?;
@@ -1338,6 +1384,16 @@ pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
     .ok_or("this PC did not start in UEFI mode")?
 }
 
+/// The choice the start menu on this drive was last set up with, for putting it back.
+pub fn saved_start(disk: &Disk) -> Result<Start, String> {
+    let text = with_esp(disk, false, |root, _| fs::read_to_string(root.join("anathema/start.cfg")).map_err(|_| "The start menu was never set up on this drive. Choose which system starts first instead.".to_string()))?;
+    Ok(start_in(&text))
+}
+
+fn start_in(settings: &str) -> Start {
+    if settings.lines().any(|l| l == "default=macos") { Start::MacOs } else { Start::Other }
+}
+
 /// `start`: which system to put first; None is the way back to a drive that starts by itself. Returns what to say.
 pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
     let any = Region { start: 0, size: 0, partition: None };
@@ -1373,6 +1429,18 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounts_and_saved_choices_are_read() {
+        let mounts = "/dev/sda1 /boot/efi vfat rw,relatime 0 0\nefivarfs /sys/firmware/efi/efivars efivarfs ro,nosuid 0 0\n";
+        assert_eq!(mount_of(mounts, Path::new("/dev/sda1"), 0), Some(("/boot/efi".into(), false)));
+        assert_eq!(mount_of(mounts, Path::new("/sys/firmware/efi/efivars"), 1).map(|m| m.1), Some(true));
+        assert_eq!(mount_of(mounts, Path::new("/dev/sda2"), 0), None);
+        let other = efi::Loader { label: "Windows".into(), partition: 1, first_lba: 2048, sectors: 1, unique: [1; 16], path: "\\a.efi".into(), mbr: false };
+        assert_eq!(start_in(&crate::bootmove::settings(&other, "Windows", true)), Start::MacOs);
+        assert_eq!(start_in(&crate::bootmove::settings(&other, "Windows", false)), Start::Other);
+        assert_eq!(start_in(&crate::bootmove::unread_settings("Disk", false, false)), Start::Other);
+    }
 
     #[test]
     fn an_installation_without_partition_names_is_found_by_its_shape() {

@@ -8,10 +8,14 @@
 //!                                   boot files, final partition table and boot entries, as the graphical one finishes
 //!   change --disk sda [--start other|macos|drive]
 //!                                   "Change which system starts first": what was found, or the change
+//!   repair --disk sda               the start menu and the boot order put back as they were chosen
 //!   once --disk sda                 one start of macOS
 //!   account                         the rules for name, account name and password (JSON on standard input)
 //!   keyboards                       the keyboard layouts
 //!   keymap --layout de              makes the PC's own screen and keyboard type with that layout
+//!
+//! For a loader on an EFI partition that other systems use too: `--esp N` (its number on the drive) on change, repair
+//! and once. `--menu FILE` says where the start menu is, when not in the installer image.
 
 use crate::keymap::{self, DEAD};
 use crate::model::*;
@@ -316,11 +320,24 @@ mod linux {
 
     pub fn run(args: &[String]) -> Result<Value, String> {
         let rest = args.get(1..).unwrap_or_default();
+        std::fs::create_dir_all("/run/anathema").map_err(|e| e.to_string())?;
+        if let Some(menu) = arg(rest, "--menu") {
+            target::use_menu(menu.into());
+        }
+        // (place has its own --esp: the boot partition it makes)
+        if let Some(n) = arg(rest, "--esp").filter(|_| args.first().is_some_and(|c| c != "place")) {
+            target::use_esp(n.parse().map_err(|_| "--esp is not a number".to_string())?);
+        }
         match args.first().map(String::as_str) {
             Some("drives") => Ok(drives()),
             Some("find") => find(rest),
             Some("place") => place(rest),
             Some("change") => change(rest),
+            Some("repair") => {
+                let disk = disk(need(rest, "--disk")?)?;
+                let start = target::saved_start(&disk)?;
+                Ok(json!({ "start": start, "said": target::boot_move(&disk, Some(start), &note)? }))
+            }
             Some("once") => target::start_macos_once(&disk(need(rest, "--disk")?)?, &note).map(|()| json!({})),
             Some("account") => {
                 let mut text = String::new();
@@ -329,7 +346,7 @@ mod linux {
             }
             Some("keyboards") => Ok(keyboards()),
             Some("keymap") => keymap_to_console(need(rest, "--layout")?),
-            _ => Err("usage: anathema-boot drives | find | place | change | once | account | keyboards | keymap".into()),
+            _ => Err("usage: anathema-boot drives | find | place | change | repair | once | account | keyboards | keymap".into()),
         }
     }
 }

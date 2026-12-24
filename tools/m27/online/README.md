@@ -105,6 +105,7 @@ answer:
 | `find --disk sda [--beside]` | the other system, and the question to ask about it |
 | `place --disk sda ... --start other\|macos` | boot files, final partition table and boot entries |
 | `change --disk sda [--start other\|macos\|drive]` | "Change which system starts first" |
+| `repair --disk sda` | the start menu and boot order put back as chosen |
 | `once --disk sda` | one start of macOS |
 | `account`, `keyboards`, `keymap --layout de` | the account rules, the layouts, and typing with one on this PC's screen |
 
@@ -122,6 +123,18 @@ exception is the graphical size limit: the text installer checks its own sizes.
 The keyboard layout is loaded into the Linux console from the graphical installer's own tables, so a password is typed
 with the same characters in both. Accents beyond Latin-1 (such as the caron) are not dead keys on the console. Over a
 serial line your own computer's layout applies.
+
+## For other installers
+
+`anathema-boot` is the one program that sets up the start menu. A Linux installer that puts the loader at
+`EFI/Anathema/BOOTX64.EFI` (and `anathema/`) on an EFI partition shared with other systems can call it:
+
+- which EFI partition: `--disk nvme0n1 --esp 1`, and `--menu PATH/start-menu.efi` outside the installer image
+- which other systems: `find --disk nvme0n1 --beside` (the one this PC starts now, or a drive it can't read)
+- which starts first: `change --disk nvme0n1 --esp 1 --start other|macos`
+- repair: `repair --disk nvme0n1 --esp 1` puts the menu and boot order back as they were chosen
+- way back: `change ... --start drive`. One start of macOS: `once --disk nvme0n1 --esp 1`
+- answers are one JSON object with `ok`, and `error` in plain words. Run as root in UEFI mode. No Windows build.
 
 ## Rebuild
 
