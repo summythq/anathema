@@ -5,6 +5,7 @@
 #     sudo sh /Volumes/NAME/card/desktop/i          install
 #     sudo sh /Volumes/NAME/card/desktop/i undo     take it back (also from the disk: sudo sh /private/var/db/anathema-desktop/i undo)
 #     sudo sh /Volumes/NAME/card/desktop/i check    what is installed, and is it right?
+#     sudo sh /Volumes/NAME/card/desktop/i update   installed by an older package: this package's guard and this file, the changed shared cache stays
 #     sudo sh /Volumes/NAME/card/desktop/i ok       "I can see the desktop": the guard stops waiting (the test command says it, too)
 #
 # It changes two things, both only read when macOS starts: two places in the main file of Apple's shared cache (cachefix.c says which), and Apple's
@@ -73,6 +74,11 @@ install|ready)      # ready: only the checks (all.sh)
 	echo "The first time, say within 10 minutes that you see the desktop:  sudo sh $D/t  (the test), or  sudo sh $D/i ok"
 	echo "If nobody does, or no desktop comes, everything is taken back and macOS starts again by itself."
 	echo "Take it back yourself with: sudo sh $K/i undo";;
+update) [ -d "$K" ] || { echo "Not installed."; exit 1; }
+	(cd "$D" && shasum -a 256 -c -s SUMS) || { echo "A file on the stick is missing or damaged. Nothing changed."; exit 1; }
+	sh "$0" check > /dev/null || { sh "$0" check; echo "Nothing changed."; exit 1; }
+	c=0; for f in g i; do cmp -s "$D/$f" "$K/$f" && continue; cp -X "$D/$f" "$K/state.new" && cmp -s "$D/$f" "$K/state.new" && mv -f "$K/state.new" "$K/$f" || { echo "$K/$f could not be written. Start this again."; exit 1; }; c=$((c + 1)); done; sync
+	echo "The desktop's part is this package's now ($c files changed). The shared cache was not touched.";;
 undo) [ -d "$K" ] || { echo "Nothing to take back."; exit 1; }
 	back || { echo "NOT ALL OF IT IS BACK. The backup stays in $K/old; try again, or see the test plan."; exit 1; }
 	gone; echo "TAKEN BACK. The disk is as before; it counts from the next start on.";;
@@ -90,5 +96,5 @@ check) [ -d "$K" ] || { echo "Not installed."; exit 1; }
 	[ ! -e "$P" ] || { echo "$P is there: the display pipe stays unused"; bad=1; }
 	[ -f "$J" ] || { echo "the guard is not installed"; bad=1; }
 	[ -z "$bad" ] && echo "INSTALLED, all of it is right." || { echo "NOT RIGHT: sudo sh $K/i undo takes it back."; exit 1; };;
-*) sed -n '3,8p' "$0"; exit 1;;
+*) sed -n '3,9p' "$0"; exit 1;;
 esac

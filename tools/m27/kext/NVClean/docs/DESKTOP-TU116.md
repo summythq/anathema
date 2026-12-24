@@ -1,6 +1,6 @@
 # A desktop drawn by the card on TU116 (GTX 1650), macOS 26C5056a
 
-Written 23 December 2026. **Nothing here has run on the GTX 1650 yet.** What ran, and where, is in "Tested" below. Metal for single programs did pass on the card ([METAL-TU116.md](METAL-TU116.md)).
+Written 23 December 2026. **It runs on the GTX 1650 since that evening** (build `bdb574dc781c`, four boots): "Tested" below says what ran and where. Metal for single programs did pass on the card ([METAL-TU116.md](METAL-TU116.md)).
 
     WindowServer -> Metal -> AnathemaMetal.bundle -> libanametal -> NVK -> AnathemaGPU (NVClean) -> card
     the finished frame -> AnathemaAccel's display pipe (IOPresentment) -> NVCleanFB -> scanpipe.cpp -> the lit surface
@@ -117,7 +117,22 @@ In QEMU the copy of one frame takes 830 ms without it and 15 ms with it. It conc
 
 ## Tested, 23 December 2026
 
-**Real card: nothing of this yet.**
+**On the GTX 1650, 23 December 2026, build `bdb574dc781c`: the card draws the desktop, Liquid Glass included.** 26C5056a, 1920x1080 at 144 Hz, `xpat-wc` on the boot stick, one boot for each line, `RESULT PASS` in every test, no Xid,
+no interrupt storm, no failed job. The two numbers of the copy line are two runs in the same boot.
+
+| Frames a second | processor copies | card copies (`nvc_pipecopy=1`) | and flips (`nvc_pipeflip=1`) |
+|---|---|---|---|
+| a window moved by a program | 47.1 | 48.6 / 54.9 | 54.5 |
+| scrolling text | 46.1 | 57.5 / 51.5 | 62.2 |
+| a Metal window, 1280x800 | 48.4 | 68.6 / 52.7 | 69.0 |
+| the same, 160x100 | 72.5 | 140.7 / 140.3 | 141.9 |
+| the same, not waiting for the display | 119.6 | 181.5 / 170.9 | 175.0 |
+| short jobs a second, none wrong | 11878 | 12686 / 10899 | 11836 |
+| one frame's copy under steady work | 9.7 ms | 0.48 ms | 0.44 ms |
+| seen on the screen | | tearing | no tearing; a window dragged fast sometimes jumps |
+
+Vertical blanks on the flip line: 1 lost, 4 given by the timer. On the normal line the same evening a dragged window, a scroll and a Metal window had 32.4, 141.7 and 64.7 frames a second (`card/b` with `xpat-wc`).
+**Not tried:** `nvc_vbl=0` and 60 Hz on the card's desktop, sleep, long use. macOS refuses screenshots there.
 
 **Host:** `tools/clientcheck` (as above), `tools/cursorcheck` 264 checks, `tools/desktop/cachecheck.py` 25 of 25: the change and its way back give the exact files, and a wrong UUID, a wrong byte at or around each place, a damaged
 page, a cut file and an unknown signature are refused with nothing written.

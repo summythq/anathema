@@ -1,16 +1,19 @@
 #!/bin/sh
-# test.sh ("t" on the stick): is the desktop drawn by the card, and how fast? About three minutes; run it on the desktop, in Terminal:
+# test.sh ("t" on the stick): is the desktop drawn by the card, how fast, and where does the time go? About five minutes; run it on the desktop, in Terminal:
 #
 #     sudo sh /Volumes/NAME/card/desktop/t
 #
 # Running it also tells the guard that somebody sees the desktop (install.sh, "ok"). Every step is written to the stick before it starts and has a time limit;
 # a new error of the card, or a WindowServer that ended, stops the rest. Results: desktop-DATE.txt and .png beside this file. DESKTOP_GPU=llvmpipe: in a VM
-# without a card, where the processor stands in for it. MIT licence.
+# without a card, where the processor stands in for it.
+#
+# The middle part compares ways to bring a frame to the screen, all in this one start (pipectl.c). It asks you to drag a window by hand twice, 10 seconds each,
+# and which time was better. At the end the switches are as the boot line says. MIT licence.
 D=$(cd "$(dirname "$0")" && pwd); [ "$(id -u)" = 0 ] || { echo "This needs sudo:  sudo sh $0"; exit 1; }
 GPU=${DESKTOP_GPU:-NVIDIA}; U=${SUDO_USER:-}; { [ -n "$U" ] && [ "$U" != root ]; } || U=$(stat -f %Su /dev/console)
 I=$(id -u "$U") && [ "$I" != 0 ] || { echo "nobody is logged in on the screen"; exit 1; }
 S=$(date +%m%d-%H%M%S); O="$D"; ( echo > "$O/desktop-$S.txt" ) 2>/dev/null || { O=/private/var/root; echo "The stick cannot be written: the results go to $O"; }
-R="$O/desktop-$S.txt"; T=$(mktemp -d /private/tmp/desktop.XXXXXX) && chmod 755 "$T" && cp -X "$D/bin/deskmove" "$D/bin/mtlwin" "$D/bin/shorts" "$T/" && chmod 755 "$T/deskmove" "$T/mtlwin" "$T/shorts" || exit 1
+R="$O/desktop-$S.txt"; T=$(mktemp -d /private/tmp/desktop.XXXXXX) && chmod 755 "$T" && cp -X "$D/bin/deskmove" "$D/bin/mtlwin" "$D/bin/shorts" "$D/bin/pipectl" "$T/" && chmod 755 "$T/deskmove" "$T/mtlwin" "$T/shorts" "$T/pipectl" || exit 1
 save() { echo "$*" >> "$R"; sync; }
 tell() { echo "$*"; save "$*"; }
 xids() { dmesg 2>/dev/null | grep -a -c "Xid"; }
@@ -20,6 +23,10 @@ irq() { ioreg -r -c NVCleanGPU -d 1 2>/dev/null | sed -n 's/.*"NVCleanInterrupt"
 storms() { irq | sed -n 's/.*storms \([0-9]*\).*/\1/p'; }
 blank() { ioreg -r -c NVCleanFB -d 1 2>/dev/null | sed -n "s/.*\"NVCleanBlank$1\" = \"*\([^\"]*\)\"*/\1/p" | head -1; }
 as() { launchctl asuser "$I" sudo -u "$U" "$@"; }
+arg() { sysctl -n kern.bootargs | tr ' ' '\n' | sed -n "s/^$1=//p" | tail -1; }       # a number on the boot line
+onoff() { case "${1:-$2}" in 0) echo off;; *) echo on;; esac; }
+cpu() { ps -o time= -p "$(pgrep -x WindowServer | head -1)" 2>/dev/null | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'; }
+as_the_line_says() { "$T/pipectl" hold "$(onoff "$(arg nvc_pipehold)" 1)" queue "$(onoff "$(arg nvc_pipequeue)" 0)" boost "$(arg nvc_boost | grep '^[012]$' || echo 0)" > /dev/null 2>&1; }
 no=0; STOP=; X0=$(xids); W0=$(ws)
 step() { # LIMIT NAME COMMAND...: its output is in $T/out
 	max=$1; n=$2; shift 2; [ -z "$STOP" ] || { tell "not run  $n"; return 1; }
@@ -48,6 +55,23 @@ if [ -z "$STOP" ]; then
 	# the vertical blank while it moved (the display pipe listens only then): from the card, or did the timer have to do it?
 	if [ -z "$c0" ]; then tell "--    no vertical blank from the driver (nvc_vbl=0): the accelerator's own timer does it"
 	else c1=$(blank Card); t1=$(blank Timer); c=$((c1 - c0)); t=$((t1 - t0)); [ $c -gt 100 ] && [ $t = 0 ] && r=ok || r=--; tell "$r    vertical blanks in that time: $c from the card, $t from the timer"; tell "      $(blank "")"; fi
+	if ! "$T/pipectl" hold on > "$T/out" 2>&1; then tell "--    this driver has no switches to compare with: $(tail -1 "$T/out")"; else
+		tell "      the same window, 8 seconds each way. Longest gaps and all numbers: in the file"
+		for way in "off off 0 as before" "on off 0 WindowServer goes on while the card draws" "on on 0 and the copies on their own engine" "on on 2 and the highest clocks" "on off 2 the highest clocks, copies as before" "off off 0 as before, again"; do
+			[ -z "$STOP" ] || break; h=${way%% *}; w=${way#* }; q=${w%% *}; w=${w#* }; b=${w%% *}; w=${w#* }
+			"$T/pipectl" hold "$h" queue "$q" boost "$b" >> "$R" 2>&1; sleep 1; c0=$(cpu); "$T/pipectl" measure on >> "$R" 2>&1
+			step 40 "$w" as "$T/deskmove" move 8; f=$(said deskmove | sed 's/^deskmove move: \([0-9.]*\).*/\1/')
+			"$T/pipectl" measure off > "$T/m" 2>&1; cat "$T/m" >> "$R"; save "  WindowServer's processor time: $(echo "$(cpu) $c0" | awk '{ printf "%.2f", $1 - $2 }') s"; sync
+			long=$(sed -n 's/^ *\([0-9]*\) us at .*most of it \([^:]*\):.*/\1 \2/p' "$T/m" | head -1); tell "--    $(printf '%-46s' "$w") ${f:-?} a second, longest gap ${long:-?}" ; done
+		as_the_line_says
+		if [ -t 0 ] && [ -z "$STOP" ]; then
+			echo; echo "Now by hand: take this window by its title bar and drag it around FAST, for 10 seconds, twice."
+			for k in 1 2; do [ $k = 1 ] && h=off || h=on; "$T/pipectl" hold $h > /dev/null 2>&1; printf "Ready for number $k? Press return, then drag. "; read -r x; sleep 1; "$T/pipectl" measure on > /dev/null; echo "Drag now ..."; sleep 10
+				save "-- dragged by hand, number $k (hold $h)"; "$T/pipectl" measure off > "$T/m" 2>&1; cat "$T/m" >> "$R"; sync; printf '\a'; echo "Stop."; done
+			printf "Which one was smoother, 1, 2, or the same (s)? "; read -r x; save "smoother by hand: $x (1: as before, 2: WindowServer goes on while the card draws)"
+			tell "      by hand: noted"; as_the_line_says; fi
+		[ -n "$STOP" ] || { ( sleep 3; sample WindowServer 3 -mayDie -file "$T/sample" > /dev/null 2>&1 ) & step 30 "a look into WindowServer" as "$T/deskmove" move 6; wait $!; [ ! -s "$T/sample" ] || head -c 400000 "$T/sample" > "$O/windowserver-$S.txt"; }
+	fi
 	step 30 scroll as "$T/deskmove" scroll 10; r=$?; res $r "a scrolling text: $(said deskmove | sed 's/^deskmove scroll: //')"
 	step 60 window as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 10 --size 1280x800; r=$?; res $r "the Metal window: $(said "fps\|frames")"
 	# only to compare (docs/DESKTOP-TU116.md, "The window at 15.6 frames a second"): is it the size, or the pace at which macOS takes frames?
@@ -63,9 +87,10 @@ if [ -z "$STOP" ]; then
 	[ "$(ws)" = "$W0" ]; res $? "WindowServer never ended"
 	[ "$(xids)" -le "$X0" ]; res $? "no new error of the card"
 fi
-save ""; save "== the guard"; tail -n 30 /private/var/db/anathema-desktop.log >> "$R" 2>/dev/null
+save ""; save "== the Metal layer in WindowServer"; step 60 "its messages" log show --last boot --style compact --predicate 'subsystem == "net.summyt.anathema" AND process == "WindowServer"' || true
+save "== the guard"; tail -n 30 /private/var/db/anathema-desktop.log >> "$R" 2>/dev/null
 save "== the framebuffer"; ioreg -r -c NVCleanFB -d 1 | grep "NVClean" | cut -c1-360 >> "$R"
 save "== the driver's messages"; dmesg | grep -a "nvclean\|NVRM\|Xid\|anathema-\(ga\|dp\)" | tail -n 150 | cut -c1-300 >> "$R"
 echo; [ -z "$STOP" ] || tell "STOPPED: $STOP"
 [ $no = 0 ] && [ -z "$STOP" ] && r=0 || r=1; tell "RESULT $([ $r = 0 ] && echo PASS || echo "FAIL ($no wrong)")"; echo "All of it is in $R"
-for f in out lsof s.png deskmove mtlwin shorts; do [ ! -e "${T:?}/${f:?}" ] || unlink "${T:?}/${f:?}"; done; rmdir "${T:?}"; sync; exit $r
+for f in out m sample lsof s.png deskmove mtlwin shorts pipectl; do [ ! -e "${T:?}/${f:?}" ] || unlink "${T:?}/${f:?}"; done; rmdir "${T:?}"; sync; exit $r

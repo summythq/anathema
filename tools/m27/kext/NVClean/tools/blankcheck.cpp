@@ -1,6 +1,7 @@
 // blankcheck.cpp: the rules for the vertical blank (src/kext/vblpace.h) and for a stuck interrupt (src/kext/irqguard.h), on
 // the build machine. The clock is the test's own.
 // SPDX-License-Identifier: MIT
+#include <initializer_list>
 #include <stdio.h>
 #include "../src/kext/vblpace.h"
 #include "../src/kext/irqguard.h"
