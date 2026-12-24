@@ -862,8 +862,20 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
                     start_over = Some(d.clone());
                 }
                 // an installation that is there already: which system the PC starts can be changed without installing
-                if d.loader && d.systems.iter().any(|s| s == "macOS (Anathema)") && w::link(ui, "Change which system starts first…").clicked() {
-                    put_first = Some(d.clone());
+                // Most people who come to a PC that has macOS already want to update it or to change what starts. Said
+                // under the drive whether it is chosen or not, with the one thing that can be done for them as a button
+                if d.systems.iter().any(|s| s == "macOS (Anathema)") {
+                    let rect = ui
+                        .scope(|ui| {
+                            w::notice(ui, Tone::Note, "", HAS_MACOS, |ui| {
+                                if d.loader && w::button(ui, Btn::Plain, "Change which system starts first…", true).clicked() {
+                                    put_first = Some(d.clone());
+                                }
+                            })
+                        })
+                        .response
+                        .rect;
+                    w::status(ui, HAS_MACOS, rect);
                 }
             }
         });
@@ -1672,6 +1684,9 @@ w::para(ui, Type::Title, INK, "Choose a drive. macOS can go next to Windows or L
         }
     }
 }
+
+/// Under a drive that holds an installation of ours.
+pub const HAS_MACOS: &str = "This drive already has macOS. Installing makes a new, empty one. Updating it without losing your files isn’t possible yet.";
 
 /// The network screen's sentence when the USB drive has macOS.
 pub const OFFLINE_OK: &str = "This USB drive has a copy of macOS, so you can go on without a connection.";

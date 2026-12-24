@@ -1991,3 +1991,29 @@ fn the_list_is_walked_with_the_arrow_keys() {
     st.settle();
     assert!(st.widget("Region: United States").is_some());
 }
+
+/// People with macOS make a new stick to update it: nothing on that drive is chosen for them to erase, it is said what
+/// installing does, and changing what starts first is a button right there.
+#[test]
+fn a_drive_with_macos_says_so_and_erasing_it_is_never_chosen_for_the_person() {
+    let mut st = stage("speed=900,installed");
+    to_disk_screen(&mut st);
+    st.settle();
+    assert!(st.widget(anathema_installer::screens::HAS_MACOS).is_some());
+    let button = st.widget("Change which system starts first…").expect("the button");
+    assert_eq!(button.kind, "button");
+    assert!(st.click("2 TB Western Digital drive"));
+    st.settle();
+    assert_eq!(st.app.chosen_place(), None, "erasing is not chosen by itself");
+    assert!(!st.widget("Install…").unwrap().enabled);
+    assert!(st.click("Change which system starts first…"));
+    assert!(matches!(st.app.dialog, Dialog::PutFirst(_)));
+}
+
+#[test]
+fn a_drive_without_macos_says_nothing_about_one() {
+    let mut st = stage("speed=900");
+    to_disk_screen(&mut st);
+    st.settle();
+    assert!(st.widget(anathema_installer::screens::HAS_MACOS).is_none());
+}
