@@ -200,7 +200,8 @@ taken from OpenBSD's copy (revision 2bf812c, `sys/dev/pci/drm/i915`). Files used
 from Linux's `include/drm/intel/pciids.h` (MIT, Intel Corporation), their names from Mesa's `include/pci_ids/iris_pci_ids.h`.
 Licence: MIT, Copyright (c) 2003-2024 Intel Corporation; `i915_reg.h` also Copyright 2003 Tungsten Graphics, Inc. The header of each
 file in `gt/`, of `intel_uncore.c` and of `i915_reg.h` was checked; the notice is kept at the top of `g9.cpp`. Nothing was taken from the DRM core.
-Every file named here was opened and carries an MIT header of its own; none mentions another licence (2026-12-24).
+Every file of i915 and `pciids.h` carries an MIT header of its own and mentions no other licence (each checked, 2026-12-24). Mesa's id
+file has no header; Mesa's `docs/license.rst` puts files without one under MIT. Only product names were taken from it.
 The shape of the interface (operations, clients, one lock held by the caller) follows destinal's `hgt` for Haswell (MIT, AnathemaHSW).
 
 The simulated chip of its tests, `tests/g9_sim.h`, is a separate work that no driver file includes. It was written from the same
