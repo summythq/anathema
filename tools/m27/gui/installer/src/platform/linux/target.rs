@@ -1389,6 +1389,20 @@ fn mbr_may_start(sector: &[u8]) -> bool {
 /// The rank of a loader for whose system no partition is to be seen (`gone::finds_nothing`): behind every other.
 const LAST: usize = 100;
 
+/// What to call the system behind a boot partition whose only loader (`bytes`) is at the removable path. None: it is
+/// not a program, or it is the start menu of another installation of ours.
+fn fallback_system(bytes: &[u8], systems: &[String]) -> Option<String> {
+    if !bytes.starts_with(b"MZ") || crate::bootmove::is_menu(bytes) {
+        return None;
+    }
+    // the drive's one other system says what it is. With none or several, nothing does
+    let others: Vec<&String> = systems.iter().filter(|s| !s.starts_with("macOS") && *s != crate::model::UNFINISHED).collect();
+    Some(match others[..] {
+        [one] => one.clone(),
+        _ => "the system".to_string(),
+    })
+}
+
 /// Loader files that say which system they are, most telling first.
 const KNOWN: &[(&str, &str, &str)] = &[
     // first: where OpenCore is, it is usually what the PC starts, and it starts the others
@@ -1478,8 +1492,22 @@ fn scan(target: &Disk, place: &Place, gone: &Gone) -> (Scan, Vec<efi::Loader>) {
                     add(KNOWN.len(), &label, &label, path);
                 }
             }
-            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b) && !dead_files.contains(&b)) {
-                unclear.get_or_insert_with(|| (d.friendly(), false));
+            // no loader that says what it is, and no entry: a system that starts through the removable path only
+            if found.len() == before {
+                let file = fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).ok().filter(|b| !crate::bootmove::is_our_loader(b) && !dead_files.contains(b));
+                match file.as_deref().and_then(|b| fallback_system(b, &d.systems)) {
+                    // a USB drive is taken out again: it is never what the menu is set up to start
+                    Some(system) if d.bus != Bus::Usb => {
+                        let label = if system == "the system" { "Other system" } else { &system }.to_string();
+                        let loader = efi::Loader { label, partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path: "\\EFI\\BOOT\\BOOTX64.EFI".to_string(), mbr: e.mbr };
+                        // after every loader that says what it is, and still one that is to be seen
+                        found.push((KNOWN.len() + 1, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+                    }
+                    _ if file.is_some() => {
+                        unclear.get_or_insert_with(|| (d.friendly(), false));
+                    }
+                    _ => {}
+                }
             }
             let _ = run("umount", &[&at.display().to_string()]);
         }
@@ -1732,6 +1760,19 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A system with nothing but the removable path is named and offered, and the menu of an installation never is.
+    #[test]
+    fn a_system_at_the_removable_path_only_is_named() {
+        let linux = vec!["Linux".to_string()];
+        assert_eq!(fallback_system(b"MZ some loader", &linux).as_deref(), Some("Linux"));
+        assert_eq!(fallback_system(b"MZ some loader", &[]).as_deref(), Some("the system"));
+        assert_eq!(fallback_system(b"MZ some loader", &["Windows".into(), "Linux".into()]).as_deref(), Some("the system"));
+        assert_eq!(fallback_system(b"MZ some loader", &["macOS (Anathema)".into(), "Linux".into()]).as_deref(), Some("Linux"));
+        for not_a_system in [&b""[..], b"text", b"MZ anathema-start-menu 1"] {
+            assert_eq!(fallback_system(not_a_system, &linux), None, "{not_a_system:?}");
+        }
+    }
 
     #[test]
     fn a_linux_that_starts_in_bios_mode_from_a_gpt_drive_is_not_missed() {
