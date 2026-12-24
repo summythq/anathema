@@ -52,6 +52,8 @@ Methods of the tests (`tools/agpu-smoke.c`, `src/nvos/gputest.c`):
 
 | Methods | Source |
 |---|---|
+| **Which copy engine shares the graphics engine's queue**: `NV2080_CTRL_CMD_CE_GET_CAPS_V2`, capability GRCE | `ctrl/ctrl2080/ctrl2080ce.h:78`, `:91` |
+| **Higher clocks for some seconds**: `NV2080_CTRL_CMD_PERF_BOOST`, one level or the highest, duration in seconds | `ctrl/ctrl2080/ctrl2080perf.h:99`, `:78` |
 | Copy: LAUNCH_DMA 0x300 (type 1:0, flush 2, pitch 7 and 8), OFFSET_IN_UPPER 0x400 .. LINE_COUNT 0x41C, tiled 0x70C-0x750 | `class/clc5b5.h:68-108`, `:139-153`, `:207-273` |
 | Compute, inline data: LINE_LENGTH_IN 0x180, LAUNCH_DMA 0x1B0, LOAD_INLINE_DATA 0x1B4 | `class/clc5c0.h:90`, `:141`, `:174` |
 | Compute, a program: INVALIDATE_SKED_CACHES 0x298, shared window 0x2A0, SEND_PCAS_A 0x2B4, **SEND_SIGNALING_PCAS_B 0x2BC**, local window 0x7B0. Ampere and Blackwell start a program with 0x2C0 instead (`class/clc7c0.h:456`) | `class/clc5c0.h:319`, `:340`, `:357`, `:364`, `:501` |

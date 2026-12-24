@@ -69,7 +69,7 @@ struct ScanPipe {
     bool noMarks;
     ScanFrame again;                                    // shown before its drawing was done: once more when it is
     uint64_t held, heldNs, heldMaxNs, heldOut;          // since the last summary
-    uint64_t drawMaxNs, endless;                        // the longest drawing; drawings whose end never came
+    uint64_t drawMaxNs, endless, endedLate;             // the longest drawing under a second; those over it, and how many ended after all
     struct { uint32_t sid; ScanTimes t; } drawing[8];   // what is known of the next picture of a surface
     ScanGaps gaps, asked;                               // since the last summary; since somebody asked (scan_measure)
     bool measuring;
@@ -218,14 +218,14 @@ static void say(ScanPipe *p, uint64_t now)              // under the lock
            p->copyNs / p->copied / 1000, p->copyMaxNs / 1000, p->waited, p->waited ? p->waitNs / p->waited / 1000 : 0,
            p->gaveUp, p->dropped, p->mapNs / p->copied / 1000, p->rests ? p->restNs / p->rests / 1000 : 0, p->rests, p->byCard, p->byTwin);
     if (p->flips) mk_log("display pipe: %llu flips, waited %llu us each for the one before (worst %llu)", p->flips, p->blankNs / p->flips / 1000, p->blankMaxNs / 1000);
-    if (p->held) mk_log("display pipe: %llu held for the card's drawing, %llu us each, worst %llu, %llu given up; the longest drawing %llu us, %llu without an end", p->held,
-                        p->heldNs / p->held / 1000, p->heldMaxNs / 1000, p->heldOut, p->drawMaxNs / 1000, p->endless);
+    if (p->held) mk_log("display pipe: %llu held for the card's drawing, %llu us each, worst %llu, %llu given up; the longest drawing %llu us, %llu over a second (%llu of such ended)", p->held,
+                        p->heldNs / p->held / 1000, p->heldMaxNs / 1000, p->heldOut, p->drawMaxNs / 1000, p->endless, p->endedLate);
     if (p->gaps.n) {
         char b[512];
         for (uint32_t i = 0; i < 4 && gapLine(p->gaps, i, b, sizeof(b)); i++) mk_log("display pipe: %s%s", i ? "long gap: " : "", b);
     }
     p->gaps.begin(p->period, now);
-    p->held = p->heldNs = p->heldMaxNs = p->heldOut = p->drawMaxNs = p->endless = 0;
+    p->held = p->heldNs = p->heldMaxNs = p->heldOut = p->drawMaxNs = p->endless = p->endedLate = 0;
     p->flips = p->blankNs = p->blankMaxNs = 0;
     p->mapNs = p->restNs = p->rests = p->byCard = p->byTwin = 0;
     p->copied = p->dropped = p->waited = p->gaveUp = p->copyNs = p->copyMaxNs = p->waitNs = 0;
@@ -506,12 +506,14 @@ static IOReturn mark(ScanPipe *p, uint32_t sid, uint64_t seq, bool begins)
     for (uint32_t i = 0; i < 8; i++) if (p->drawing[i].t.begun < p->drawing[at].t.begun) at = i;
     for (uint32_t i = 0; i < 8; i++) if (p->drawing[i].sid == sid) at = i;
     auto &d = p->drawing[at];
+    bool known = begins;
     for (auto &e : p->marks.m) {                        // a frame that was given up: was the card slow, or was the end lost?
         if (!e.sid) continue;
         const uint64_t age = now - e.at;
         if (age >= kMarkNs) { p->endless++; e = {}; }
-        else if (!begins && e.sid == sid && e.seq == seq && age > p->drawMaxNs) p->drawMaxNs = age;
+        else if (!begins && e.sid == sid && e.seq == seq) { known = true; if (age > p->drawMaxNs) p->drawMaxNs = age; }
     }
+    p->endedLate += !known;
     if (begins) {
         if (d.sid != sid) { d.sid = sid; d.t = {}; }
         if (!d.t.begun) { d.t = {}; d.t.begun = now; d.t.blank = nvc_blank_at; }

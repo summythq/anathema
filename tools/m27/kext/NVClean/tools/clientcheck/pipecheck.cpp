@@ -127,6 +127,17 @@ int main()
     CHECK(scan_twin(server, 7, AGPU_TWIN_QUERY, nullptr, 0, 0, 0, &state) == kIOReturnSuccess);
     CHECK(scan_twin(other, 7, AGPU_TWIN_QUERY, nullptr, 0, 0, 0, &state) == kIOReturnNotPrivileged);
 
+    /* a drawing over a second: ended after all, or lost? The log has to tell these apart */
+    ScanPipe *slow = scan_create(nullptr, lit, 64, 16, 256, 143981);
+    auto says = [&](uint32_t op, uint64_t seq) { CHECK(scan_twin(server, 7, op, nullptr, seq, 0, 0, &state) == kIOReturnSuccess); };
+    says(AGPU_TWIN_BUSY, 1); says(AGPU_TWIN_IDLE, 1);
+    CHECK(slow && slow->drawMaxNs && !slow->endless && !slow->endedLate);
+    says(AGPU_TWIN_BUSY, 2); says(AGPU_TWIN_BUSY, 3); says(AGPU_TWIN_BUSY, 4);
+    usleep(1050000);
+    says(AGPU_TWIN_IDLE, 2); says(AGPU_TWIN_IDLE, 3);
+    CHECK(slow->endless == 3 && slow->endedLate == 2);
+    scan_destroy(slow);
+
     pthread_t t[4];
     void *(*const does[4])(void *) = { asks, asks, draws, turns };
     for (int i = 0; i < 4; i++) pthread_create(&t[i], nullptr, does[i], server);
