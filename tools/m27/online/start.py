@@ -40,7 +40,8 @@ def write(name, value):
         path.unlink()
         return
     # efivarfs needs the attributes and value in one write, without O_TRUNC.
-    fd = os.open(path, os.O_WRONLY | (0 if path.exists() else os.O_CREAT | os.O_EXCL), 0o600)
+    # Boot entries are create-only. A racing new variable must never be overwritten.
+    fd = os.open(path, os.O_WRONLY | (0 if name == "BootOrder" else os.O_CREAT | os.O_EXCL), 0o600)
     try:
         require(os.write(fd, value) == len(value), "Short firmware write")
     finally:
@@ -138,14 +139,14 @@ def arranged(menu):
         for key in (f"Boot{menu.number:04X}", "BootOrder"):
             if menu.before[key] != menu.after[key]:
                 require(read(key) == menu.before[key], f"{key} changed")
-                changed.append(key)
                 write(key, menu.after[key])
+                changed.append(key)
                 require(read(key) == menu.after[key], f"Firmware refused {key}")
         verify(menu.after)
         yield
     except BaseException:
         for key in reversed(changed):
-            if read(key) == menu.after[key]:
+            if key == "BootOrder" or read(key) == menu.after[key]:
                 write(key, menu.before[key])
         verify(menu.before)
         raise

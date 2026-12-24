@@ -405,6 +405,17 @@ class WriteTests(unittest.TestCase):
         self.assertEqual((self.esp / staged.LOADER).read_text(), staged.LOADER)
         self.assert_preserved()
 
+    def test_reinstall_rolls_back_even_the_move_whose_flush_failed(self):
+        args = self.prepare_reinstall()
+        original = args.read_bytes()
+        libc = p.ctypes.CDLL(None, use_errno=True)
+        with patch.object(p.ctypes, "CDLL", return_value=libc), \
+                patch.object(libc, "syncfs", side_effect=[0, 0, -1, 0, 0]), \
+                self.assertRaisesRegex(OSError, "sync the ESP"):
+            self.run_install()
+        self.assertEqual(args.read_bytes(), original)
+        self.assertEqual((self.esp / staged.LOADER).read_bytes(), XBOOT)
+
     def test_reinstall_restores_existing_boot_files_if_publish_fails(self):
         args = self.prepare_reinstall()
         original = args.read_bytes()

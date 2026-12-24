@@ -132,7 +132,11 @@ try {
     # Give the private FAT32 volume the same GPT type as a hidden Windows ESP.
     $espType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
     Set-Partition -InputObject $efiPart -GptType $espType
-    # Reattach so Windows discovers an unknown GPT type without the old NTFS drive letter.
+    Remove-ConvertedLetter $after $part.DriveLetter
+    if ([int](Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber).DriveLetter) {
+        throw 'The APFS volume still has a letter before remount'
+    }
+    # Reattach to check persistence as well.
     Dismount-DiskImage -ImagePath $path | Out-Null
     Mount-DiskImage -ImagePath $path -NoDriveLetter | Out-Null
     $disk = Get-DiskImage -ImagePath $path | Get-Disk

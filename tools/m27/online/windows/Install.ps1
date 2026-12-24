@@ -68,6 +68,7 @@ try {
     Write-Warning "Erasing partition $($plan.Number), $($plan.Bytes / 1GB) GiB on $($plan.Model), serial $($plan.Serial). Other partitions keep their data."
     Write-Warning 'Anathema boot files will be published on the Windows ESP.'
     Write-Warning 'Have a backup and any Windows recovery keys available. Anathema relaxes macOS security checks.'
+    if (!$Reinstall) { Write-Host "After conversion the installer removes the target drive letter $letter if it remains." }
     if ((Read-Host "Type $phrase to install") -cne $phrase) { throw 'Cancelled' }
     $current = Get-AnathemaPlan @selection
     Assert-SamePlan $plan $current
@@ -104,6 +105,7 @@ try {
                 $after.Size -ne $plan.Bytes -or $after.Offset -ne $plan.Offset -or $after.IsBoot -or $after.IsSystem) {
                 throw 'APFS partition identity verification failed.'
             }
+            if (!$Reinstall) { Remove-ConvertedLetter $after $letter }
             Assert-AnathemaTables $plan -Converted
             Assert-AnathemaBootCopy $temp $receipt.boot
             Assert-BootVariables $menu.After

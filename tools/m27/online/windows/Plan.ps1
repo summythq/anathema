@@ -79,8 +79,17 @@ function Assert-AnathemaReinstall($Disk, $Part) {
     if ($Part.PartitionNumber -le 0 -or [guid]$Part.GptType -ne [guid]'7c3457ef-0000-11aa-aa11-00306543ecac' -or
         ($Part.DriveLetter -and $Part.DriveLetter -ne [char]0) -or
         ($Part.AccessPaths | Where-Object { $_ -and $_ -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$' })) {
-        throw 'Reinstall requires an unmounted APFS partition without a drive letter.'
+        throw 'Reinstall requires an unmounted APFS partition without a drive letter. Remove only that letter in Disk Management. Never format an installed volume.'
     }
+}
+
+function Remove-ConvertedLetter($Part, [char]$Letter) {
+    if (![int]$Part.DriveLetter) { return }
+    if ($Part.DriveLetter -ne $Letter -or $Part.IsSystem -or $Part.IsBoot -or
+        [guid]$Part.GptType -ne [guid]'7c3457ef-0000-11aa-aa11-00306543ecac') { throw 'Unexpected converted partition.' }
+    Remove-PartitionAccessPath -InputObject $Part -AccessPath "$Letter`:\" -ErrorAction Stop
+    $after = Get-Partition -DiskNumber $Part.DiskNumber -PartitionNumber $Part.PartitionNumber -ErrorAction Stop
+    if ($after.Guid -ne $Part.Guid -or [int]$after.DriveLetter) { throw 'Could not remove converted drive letter.' }
 }
 
 function Get-AnathemaEsp($Part) {
@@ -166,7 +175,7 @@ function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber
 }
 
 function Assert-SamePlan($Before, $After) {
-    foreach ($key in 'Disk','DiskId','TargetProof','EspProof','Number','PartitionId','Offset','Bytes','VolumeId','EspId','Esp',
+    foreach ($key in 'Disk','Serial','DiskId','TargetProof','EspProof','Number','PartitionId','Offset','Bytes','VolumeId','EspId','Esp',
                      'Previous','PreviousArgs','BootProof') {
         if ($Before.$key -ne $After.$key) { throw "Target changed ($key). Stop and inspect the disks." }
     }
@@ -238,7 +247,7 @@ function Assert-EspSpace($Plan, $Files) {
         $needed += 64KB
         if ($file -is [byte[]]) { $needed += $file.Length } else { $needed += [IO.FileInfo]::new($file).Length }
     }
-    if ($Plan.Free -lt $needed) { throw "EFI needs $needed free bytes including headroom. No partitions changed." }
+    if ($Plan.Free -lt $needed) { throw "EFI needs $needed free bytes including headroom. Back up old Anathema archives off the ESP. Leave other boot files alone." }
 }
 
 function Get-BootFileHash([string]$Path) {

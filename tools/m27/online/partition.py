@@ -53,6 +53,8 @@ class Plan:
     table_proof: bytes = b""
     menu: start.Menu | None = None
     original_order: str | None = None
+    model: str = ""
+    label: str = ""
 
     def ident(self):
         return self.disk_uuid, self.guid, self.start, self.size
@@ -133,7 +135,8 @@ def validate(disk, table, target, mount, generation, reinstall=False):
             "Expected an existing mounted FAT32 EFI System Partition")
     return Plan(name, disk["serial"], guid(disk["ptuuid"]), generation, target, part["maj:min"],
                 entry["uuid"], entry["start"], part["size"], Path(mount["target"]),
-                efi["maj:min"], esp_entry["uuid"], mount["id"])
+                efi["maj:min"], esp_entry["uuid"], mount["id"],
+                model=disk.get("model") or "", label=part.get("partlabel") or "")
 
 
 def device_id(number):
@@ -160,7 +163,7 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False, first=No
             "Cannot confirm UEFI with Secure Boot off")
     require(esp.is_absolute() and esp == esp.resolve(strict=True), "Specify the real ESP mount point")
     online.run("udevadm", "settle")
-    fields = ("NAME,MAJ:MIN,TYPE,TRAN,SIZE,SERIAL,RM,RO,LOG-SEC,HOTPLUG,START,PTTYPE,PTUUID,"
+    fields = ("NAME,MAJ:MIN,TYPE,TRAN,SIZE,MODEL,SERIAL,RM,RO,LOG-SEC,HOTPLUG,START,PTTYPE,PTUUID,"
               "PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,FSVER,MOUNTPOINTS")
     generation = online.sysfs(name, "diskseq")
     attached = json.loads(online.output("lsblk", "--bytes", "--json", "--output", fields))["blockdevices"]
@@ -246,7 +249,8 @@ def check_esp(esp, files, selected=None):
         free = shutil.disk_usage(esp).free
         if selected and selected.retry:
             free += unfinished.reclaimable(esp, selected.ident())
-        require(free >= needed, f"EFI needs {needed} free bytes including headroom")
+        require(free >= needed, f"EFI needs {needed} free bytes including headroom. "
+                "Back up old Anathema archives off the ESP. Leave other boot files alone.")
 
 
 def check_open_target(dst, selected):
@@ -341,8 +345,13 @@ def move_directory(src, fd, name):
     require(hasattr(libc, "renameat2") and hasattr(libc, "syncfs"), "This host lacks safe EFI directory operations")
     if libc.renameat2(-100, os.fsencode(src), fd, os.fsencode(name), 1):  # RENAME_NOREPLACE
         raise OSError(ctypes.get_errno(), f"Could not move EFI directory to {name}")
+    # A failed flush is still a completed move. Put it back before the
+    # caller rolls back earlier moves, without replacing a concurrent file.
     if libc.syncfs(fd):
-        raise OSError(ctypes.get_errno(), "Could not sync the ESP")
+        error = ctypes.get_errno()
+        if libc.renameat2(fd, os.fsencode(name), -100, os.fsencode(src), 1) or libc.syncfs(fd):
+            raise OSError(ctypes.get_errno(), f"Could not restore the EFI directory after moving to {name}")
+        raise OSError(error, "Could not sync the ESP")
 
 
 def publish(tmp, fd, archive=(), new=unfinished.DIRS):
@@ -386,7 +395,9 @@ def menu_files(selected, receipt, files):
 def install(selected, src, receipt, files):
     if selected.menu:
         receipt, files = menu_files(selected, receipt, files)
-    print("This erases the selected partition and adds Anathema files to the existing ESP.")
+    print(f"Erasing {selected.target} {selected.label!r}, {selected.size / (1 << 30):.2f} GiB "
+          f"on {selected.model!r}, serial {selected.serial!r}. Other partitions keep their data.")
+    print("Anathema boot files and the listed UEFI changes will be applied.")
     print("Use a disposable test PC with backups. Anathema relaxes macOS security checks.")
     prior, retry = selected.prior, selected.retry
     if retry:
@@ -488,7 +499,8 @@ def main():
     selected = plan(args.target, args.esp, args.reinstall, args.previous_args, args.retry, args.first)
     if selected.menu:
         selected.menu.describe()
-    print(f"Target {selected.target}  {selected.guid}  {selected.size} bytes  disk {selected.serial}")
+    print(f"Target {selected.target} {selected.label!r}  {selected.guid}  {selected.size} bytes  "
+          f"disk {selected.model!r} {selected.serial!r}")
     print(f"Existing ESP {selected.esp}  {selected.esp_guid}")
     if selected.prior:
         print(f"Reinstall would erase existing Anathema volume {selected.prior.installation.volume} and all its data.")

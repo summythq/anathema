@@ -115,7 +115,8 @@ function Set-AnathemaMenu($Menu) {
 function Undo-AnathemaMenu($Menu) {
     while ($Menu.Changed.Count) {
         $key = $Menu.Changed.Pop()
-        if ((Read-AnathemaVariable $key) -eq $Menu.After[$key]) {
+        $now = Read-AnathemaVariable $key
+        if ($now -eq $Menu.After[$key] -or ($key -eq 'BootOrder' -and $now -ne $Menu.Before[$key])) {
             Write-AnathemaVariable $key $Menu.Before[$key]
         }
     }
