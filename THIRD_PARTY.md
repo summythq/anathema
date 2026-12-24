@@ -104,6 +104,10 @@ Copyright (c) 2006 Damien Bergamini, notice kept; what was changed is in the hea
 Intel's firmware for these parts (`iwlwifi-9260-th-b0-jf-b0-46.ucode`, `iwlwifi-9000-pu-b0-jf-b0-46.ucode`, and
 `iwlwifi-{Qu-b0,Qu-c0,QuZ-a0}-jf-b0-77.ucode`) is fetched at build time under the same terms as above.
 
+The 8000 family (Wireless-AC 8265 and 8260; `gen1/IwlGen8000.inc`, `src/iwl/rx_legacy.h`, the second half of
+`iwl_gen1.h`; never run on a real card) follows the same `iwm(4)` files and notices. Its firmware
+(`iwlwifi-8265-36.ucode`, `iwlwifi-8000C-36.ucode`) is fetched at build time under the same terms.
+
 ## OpenBSD qwx(4) (Wi-Fi drivers, Qualcomm WCN6855 and QCA6390)
 
 From OpenBSD src (revision 60b29d91b53a54609601fe927cb77f36a9b6e47d), in `tools/m27/kext/AnathemaWiFi/src/qwx/`, each
