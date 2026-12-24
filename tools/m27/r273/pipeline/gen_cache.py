@@ -31,6 +31,7 @@ CACHES = SPLIT + [
     'System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64.symbols',
 ]
 
+CI = '/System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage'
 CD = '/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay'
 QC = '/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore'
 SL = '/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight'
@@ -65,6 +66,13 @@ PATCHES = [
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),
+    # without Metal CIContext asks OpenGL, whose plug-in loader opens a window server connection: inside WindowServer
+    # that waits for itself forever (a colour filter on a layer, e.g. Safari's dark mode for websites). Only the
+    # no-Metal path gets here. It now takes OpenCL (no connection there: WindowServer has a __CGSERVER section), and
+    # without OpenCL the software context: r12 = objc_msgSend, eax = 2, jmp +0x7f (as if the option asked for it).
+    (CI, '_CIGLIsAccelerated', 0x0, '554889e548833d50a0ba26ff', '31c0c39048833d50a0ba26ff', 'fix273ci CoreImage CIGLIsAccelerated() -> false'),
+    (CI, '-[CIContext initWithOptions:]', 0xc0, 'e8ead80d0084c00f849d030000', '4c8b2560989d226a0258ebb390',
+     'fix273ci CIContext without Metal and OpenCL -> software context, not OpenGL'),
     # nothing is sandboxed here (fix273m), so an extension has no container and both hosts raise "plugin has invalid
     # sandbox or container: error 22": every app extension died at launch. SECURITY: this accepts a missing container
     # only when the extension's own executable (proc_pidpath) is under /System, and not under /System/V(olumes).

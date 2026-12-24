@@ -293,6 +293,8 @@ Offsets are of the first patched byte; old and new are the bytes that change.
 | fix273o TCC launch disclosure | main | 239446580 | 239422004 | `_TCCAccessLaunchDisclosurePromptIfNeeded+0x0` | `55` -> `c3` |
 | fix273y libxpc `sandbox_check` trap | main | 133792766 | 133768190 | `_xpc_objc_main+0xe2` | `7510` -> `eb10` |
 | fix273cs secure cursor assertion | main | 99416983 | 99429319 | `_XSecureCursorPositionTakeAssertion+0x60` | `742e` -> `eb2e` |
+| fix273ci CoreImage acceleration check | main | - | 494245156 | `_CIGLIsAccelerated+0x0` | `554889e5` -> `31c0c390` |
+| fix273ci no OpenGL context | main | - | 493337625 | `-[CIContext initWithOptions:]+0xc0` | `e8ead80d0084c00f849d030000` -> `4c8b2560989d226a0258ebb390` |
 | unwind273 libdispatch CIE | main | 144165337 | 144140761 | `__eh_frame`, the `zPR` CIE `+0x11` | `9b04000000` -> `1b481bbcfa` |
 
 Two places still hold 26C62 offsets and need the next build's: the fix273y byte check in `pipeline/guest/apply.sh`, and
