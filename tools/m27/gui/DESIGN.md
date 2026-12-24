@@ -205,7 +205,11 @@ its memory):
   write-through; the installer's log and the kernel's are appended there every five seconds (folder
   `anathema-install-log`), with a line every thirty seconds saying the stage, the hottest sensor and its margin,
   the fan, the clock and the load. The next start of the installer can read it back (`logs --source previous`
-  on the debug port).
+  on the debug port). That partition can be read by whoever has the drive, so every line is written without names
+  (`private.rs`): account names, joined networks, serial numbers and addresses are replaced as the line is made, in
+  the log on the screen, on the drive, on the USB drive and in the kernel's log. Models, sizes, chips and error
+  texts stay. A name that is also an ordinary word is missing wherever that word stands. Such a log begins with
+  "# Without names:"; the update helper empties the logs of installers up to 0.1.2, which have no such line.
 - **A half-made drive cannot be started.** Firmware starts `\EFI\BOOT\BOOTX64.EFI` from any FAT partition it can
   read and does not always look at partition types, so the guarantee is the loader's name, not the types. The
   loader's folder is written as `anathema\loader-pending` and is renamed to `\EFI` as the very last step, after the
@@ -286,7 +290,8 @@ reports. The port is built never to hand out a secret:
   own screen;
 - typed input is acknowledged by count, never echoed;
 - every log line and event passes a scrubber that cuts out each password and Wi-Fi key the installer was given,
-  whoever wrote the line (a test makes the fake core print the password and checks it is gone).
+  whoever wrote the line (a test makes the fake core print the password and checks it is gone); names, networks and serial numbers
+  are kept out of the logs, while `state` and `events` still have them: they answer only to someone with the token.
 
 Protocol: one JSON object per line. Requests `{"id": 1, "cmd": …}`, answers `{"id": 1, "ok": true, …}`.
 

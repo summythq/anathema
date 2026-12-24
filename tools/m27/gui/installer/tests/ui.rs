@@ -378,6 +378,47 @@ fn passwords_never_reach_logs_events_or_the_debug_port() {
     assert!(everything.matches("[hidden]").count() >= 3, "the leak scenario did not run");
 }
 
+/// The log on the drive itself, the copy on the USB drive and the log on the screen: no name, no network, no serial number in
+/// any of them, and still of use. The core says the names on purpose here.
+#[test]
+fn names_networks_and_serial_numbers_are_in_no_log() {
+    for (k, (user, full)) in [("jörg", "Jörg \"Jo\" Müller-Lüdenscheidt"), ("test", "The Test"), ("ada", "Ada Lovelace")].into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!("anathema-names-{}-{k}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = stage(&format!("net=wifi,speed=900,leak,logdir={}", dir.display()));
+        st.wait("the scan", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.nets.is_empty()).unwrap();
+        let net = st.app.backend.state(|s| s.net.wifi.nets[2].clone());
+        st.app.backend.send(Cmd::WifiJoin(net.clone(), "correct horse".into()));
+        st.wait("the network", |s| s.net.ready()).unwrap();
+        to_disk_screen_from_welcome(&mut st);
+        let disk = st.app.backend.state(|s| s.disks.iter().find(|d| d.serial == "S4EVNX0M512345").cloned()).unwrap();
+        let licence_sha256 = st.app.backend.state(|s| match &s.licence { Licence::Ready { sha256, .. } => sha256.clone(), _ => panic!("no licence") });
+        st.app.backend.send(Cmd::InstallStart { disk, licence_sha256, macos: None, place: Place::Whole });
+        st.app.backend.send(Cmd::InstallAccount(Account { user: user.into(), full_name: full.into(), password: PASSWORD.into(), ..Default::default() }));
+        st.wait("the end", |s| s.install.log_copy.is_some()).unwrap();
+        assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Done);
+        let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+        let (own, kernel) = (read("installer.log"), read("kernel.log"));
+        let copy = st.sim.saved_logs.lock().unwrap().last().unwrap().1.clone();
+        // "test" is also a word of our own, in lines from before anybody typed it
+        let since = |t: &str| t[t.find("--user [account name]").unwrap()..].to_string();
+        for (what, text) in [("drive", &since(&own)), ("kernel", &kernel), ("copy", &copy), ("screen", &since(&log_text(&st)))] {
+            for name in [user, full, "Müller", "Lüdenscheidt", "Lovelace", &net.ssid, "S4EVNX0M512345", "4C530001230512117483", PASSWORD] {
+                let found = text.split(|c: char| !c.is_alphanumeric()).any(|w| w == name) || (name.len() > 5 && text.contains(name));
+                assert!(!found, "{name:?} in the log ({what}):\n{}", text.lines().filter(|l| l.contains(name)).collect::<Vec<_>>().join("\n"));
+            }
+        }
+        for text in [&own, &kernel, &copy] {
+            assert!(text.starts_with(anathema_installer::private::HEADER));
+        }
+        for kept in ["--user [account name] --password-stdin", "/Users/[account name]/Library, 4096 bytes", "Samsung", "wifi: joining a network"] {
+            assert!(own.contains(kept) && copy.contains(kept), "{kept:?} is missing:\n{own}");
+        }
+        assert!(kernel.contains("Samsung [serial number], 500 GB"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 fn to_disk_screen_from_welcome(st: &mut Stage) {
     assert!(st.click("Begin"));
     if st.app.screen == Screen::Network {

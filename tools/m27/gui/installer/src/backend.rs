@@ -5,6 +5,7 @@ use crate::core::{self, CoreEvent, Running};
 use crate::eta::{self, Estimator};
 use crate::model::*;
 use crate::platform::{DriveError, JoinError, Platform, Target};
+use crate::private::{self, Private};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -67,6 +68,8 @@ pub struct Shared {
     busy_install: AtomicBool,
     /// what must never be written anywhere: the account password, Wi-Fi keys
     secrets: Mutex<Vec<String>>,
+    /// what must not be in a log: names, networks, serial numbers
+    private: Mutex<Private>,
 }
 
 #[derive(Clone)]
@@ -108,15 +111,26 @@ impl Shared {
             text
         }
     }
+    /// A line for a log: without secrets and without what is about a person. Every line of every log goes through here
+    /// before it is kept or written anywhere.
+    pub fn clean(&self, text: String) -> String {
+        let text = self.scrub(text);
+        {
+            let s = self.state.lock().unwrap();
+            self.private.lock().unwrap().learn(&s);
+        }
+        let p = self.private.lock().unwrap();
+        text.split('\n').map(|l| p.hide(l)).collect::<Vec<_>>().join("\n")
+    }
     pub fn log(&self, level: &'static str, text: impl Into<String>) {
         let t = self.now();
-        let text = self.scrub(text.into());
+        let text = self.clean(text.into());
         eprintln!("[{t:8.2}] {level}: {text}");
         self.set(|s| s.log.push(t, Source::Installer, level, text));
     }
     fn core_log(&self, level: &'static str, text: impl Into<String>) {
         let t = self.now();
-        let text = self.scrub(text.into());
+        let text = self.clean(text.into());
         self.set(|s| s.log.push(t, Source::Core, level, text));
     }
     fn raw_event(&self, line: &str) {
@@ -155,6 +169,7 @@ impl Backend {
             busy_hw: AtomicBool::new(false),
             busy_install: AtomicBool::new(false),
             secrets: Mutex::new(vec![]),
+            private: Mutex::new(Private::default()),
         });
         let (ram, cpus, battery) = sh.platform.machine();
         let tr = sh.platform.translator();
@@ -324,6 +339,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::InstallRetry => guarded(&sh.busy_install, || install(sh, None)),
         Cmd::InstallAccount(a) => {
             sh.secret(&a.password);
+            sh.private.lock().unwrap().account(&a.user, &a.full_name);
             sh.set(|s| {
                 s.install.user = a.user.clone();
                 s.install.full_name = a.full_name.clone();
@@ -623,7 +639,7 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
         s.net.wifi.joining = Some(net.ssid.clone());
         s.net.wifi.error = None;
     });
-    sh.log("info", format!("wifi: joining \"{}\"", net.ssid));
+    sh.log("info", format!("wifi: joining a network ({:?}, signal {} %)", net.security, net.signal));
     let r = sh.platform.wifi_join(&iface, &net, password);
     match r {
         Ok(()) => {
@@ -638,16 +654,13 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
             });
         }
         Err(e) => {
+            sh.log("warn", format!("wifi: not joined: {e:?}"));
             let text = match e {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
-                JoinError::Other(t) => {
-                    sh.log("warn", format!("wifi: joining failed: {t}"));
-                    format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid)
-                }
+                JoinError::Other(_) => format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid),
             };
-            sh.log("warn", format!("wifi: {text}"));
             sh.set(|s| {
                 s.net.wifi.joining = None;
                 s.net.wifi.error = Some(text);
@@ -704,7 +717,7 @@ fn kernel_watch(sh: &Arc<Shared>) {
                 let low = l.to_lowercase();
                 if WORDS.iter().any(|w| low.contains(w)) {
                     let t = sh.now();
-                    let text = sh.scrub(format!("kernel: {}", l.trim()));
+                    let text = sh.clean(format!("kernel: {}", l.trim()));
                     sh.set(|s| s.log.push(t, Source::Kernel, "warn", text));
                 }
             }
@@ -967,7 +980,7 @@ impl Run<'_> {
     /// Runs one command of the core, turning its steps into stages. `first` is the stage it starts in.
     fn core(&self, args: Vec<String>, stdin: Option<&str>, first: &'static str) -> Result<(), ()> {
         let cmd = self.sh.platform.core();
-        self.sh.log("info", format!("core: {} {}", cmd.program.file_name().unwrap_or_default().to_string_lossy(), args.join(" ")));
+        self.sh.log("info", format!("core: {} {}", cmd.program.file_name().unwrap_or_default().to_string_lossy(), private::shown_args(&args)));
         // The stages that are running. An older core says only when a step begins, so a step ends the one before
         // it. A newer core says when each ends (`step_end`) and runs steps side by side: there a stage ends only
         // when the core says so, and several can be active at once. Such a core is known by the time in its first
@@ -1350,19 +1363,11 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
 }
 
 /// Copies the log onto the installer's USB drive, once an installation ended (done, stopped or failed) or the PC is
-/// switched off. The text is what the log screen shows: every password was cut out of it as it was written.
+/// switched off. The text is what the log screen shows: passwords and names were left out of it as it was written.
 fn save_log(sh: &Arc<Shared>, reason: &str) {
-    let text = {
-        let s = sh.state.lock().unwrap();
-        let raw: String = s.log.lines.iter().map(|l| format!("{:9.1} {:9} {:5} {}\n", l.t, format!("{:?}", l.source), l.level, l.text)).collect();
-        let serials: Vec<String> = s.disks.iter().map(|d| d.serial.clone()).chain(s.install.disk.iter().map(|d| d.serial.clone())).collect();
-        let ssids: Vec<String> = s.net.wifi.nets.iter().map(|n| n.ssid.clone()).chain(s.net.wifi.connected.clone()).chain(s.net.wifi.joining.clone()).collect();
-        mask_log(&raw, &serials, &ssids, &{
-            let mut v = vec![s.install.user.clone(), s.install.full_name.clone()];
-            v.extend(s.install.full_name.split_whitespace().map(|w| w.to_string()));
-            v
-        })
-    };
+    let raw: Vec<String> = sh.state.lock().unwrap().log.lines.iter().map(|l| format!("{:9.1} {:9} {:5} {}\n", l.t, format!("{:?}", l.source), l.level, l.text)).collect();
+    // once more: a line from before a name was typed can have it
+    let text = private::HEADER.to_string() + &sh.clean(raw.concat());
     let r = sh.platform.save_log(reason, &text);
     match &r {
         Ok(name) => sh.log("info", format!("a copy of this log was saved to the installer's USB drive as logs/{name}")),
@@ -1431,7 +1436,12 @@ fn keep_log(sh: &Arc<Shared>, done: &AtomicBool) {
             let dir = sh.target.lock().unwrap().as_ref().and_then(|t| sh.platform.log_dir(t));
             if let Some(dir) = dir {
                 let open = |n: &str| std::fs::OpenOptions::new().create(true).append(true).open(dir.join(n));
-                if let (Ok(a), Ok(b)) = (open("installer.log"), open("kernel.log")) {
+                if let (Ok(mut a), Ok(mut b)) = (open("installer.log"), open("kernel.log")) {
+                    for f in [&mut a, &mut b] {
+                        if f.metadata().is_ok_and(|m| m.len() == 0) {
+                            let _ = f.write_all(private::HEADER.as_bytes());
+                        }
+                    }
                     files = Some((a, b));
                     if !said {
                         said = true;
@@ -1445,6 +1455,7 @@ fn keep_log(sh: &Arc<Shared>, done: &AtomicBool) {
             next = sh.state.lock().unwrap().log.next;
             let (klines, kn) = sh.platform.kernel_log(knext);
             knext = kn;
+            let klines: Vec<String> = klines.into_iter().map(|l| sh.clean(l)).collect();
             let ok = log.write_all(lines.concat().as_bytes()).and_then(|_| log.sync_all()).and_then(|_| klog.write_all((klines.join("\n") + if klines.is_empty() { "" } else { "\n" }).as_bytes())).and_then(|_| klog.sync_all());
             if ok.is_err() {
                 // the partition went away under us (the installation is being finished or given up): stop quietly
@@ -1454,7 +1465,8 @@ fn keep_log(sh: &Arc<Shared>, done: &AtomicBool) {
         if last {
             break;
         }
-        for _ in 0..20 {
+        // the drive is there soon after the start: the file begins with it, not seconds later
+        for _ in 0..if files.is_none() { 1 } else { 20 } {
             if done.load(Ordering::SeqCst) {
                 break;
             }

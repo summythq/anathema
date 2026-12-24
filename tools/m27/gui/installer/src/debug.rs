@@ -389,13 +389,13 @@ impl DebugShared {
                     Some("kernel") => {
                         let (lines, next) = self.backend.sh.platform.kernel_log(since);
                         let from = last(0, lines.len());
-                        let lines: Vec<String> = lines[from..].iter().map(|l| self.backend.sh.scrub(l.clone())).collect();
+                        let lines: Vec<String> = lines[from..].iter().map(|l| self.backend.sh.clean(l.clone())).collect();
                         json!({"lines": lines, "next": next})
                     }
                     // what an earlier installation that never finished left on a drive of this PC
                     Some("previous") => match self.backend.sh.platform.previous_log() {
                         Some(text) => {
-                            let lines: Vec<String> = text.lines().map(|l| self.backend.sh.scrub(l.to_string())).collect();
+                            let lines: Vec<String> = text.lines().map(|l| self.backend.sh.clean(l.to_string())).collect();
                             let from = last(0, lines.len());
                             json!({"lines": lines[from..], "next": 0})
                         }

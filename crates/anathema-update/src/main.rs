@@ -62,6 +62,7 @@ fn main() {
         Some(p) => Box::new(FileEsp(p)),
         None => discovered(),
     };
+    anathema_update::oldlog::clear_once(&anathema_update::state::Paths::new(&root), &*opener);
     let u = Updater::new(root, anathema_update::embedded_key(), &*opener);
     let outcomes = u.process_queue();
     if outcomes.contains(&Outcome::Failed) {

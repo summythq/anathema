@@ -9,7 +9,7 @@
 //!   FAKE_CORE_FAIL=aot   stop with an error when this step starts (catalog, download, extract, aot, ...)
 //!   FAKE_CORE_PC=weak    the hardware check of a PC that cannot run macOS 27
 //!   FAKE_CORE_PC=newcpu  the sample PC with an Intel processor the macOS kernel does not know
-//!   FAKE_CORE_LEAK=1     print the account password in the log, as a misbehaving core might
+//!   FAKE_CORE_LEAK=1     print the account password and the names in the log, as a misbehaving core might
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -213,6 +213,9 @@ fn main() {
                 emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("account password is {}", password.trim())}).to_string());
                 println!("plain text with the password {} in it", password.trim());
                 eprintln!("stderr with the password {} in it", password.trim());
+                let (user, full) = (opt(&args, "--user").unwrap_or(""), opt(&args, "--full-name").unwrap_or(""));
+                println!("the account {user} ({full}): /Users/{user}/Library, 4096 bytes");
+                emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("home of {full:?} is /Users/{user}")}).to_string());
             }
             // as the real core: Cranelift unless told otherwise, and it says which before any work
             let backend = opt(&args, "--aot-backend").unwrap_or("cranelift");

@@ -47,6 +47,8 @@ pub struct Scenario {
     pub new_cpu: bool,
     /// the fake core writes the account password into its log (to prove the scrubbing)
     pub leak: bool,
+    /// where the drive's own copy of the log goes (tests)
+    pub log_dir: Option<PathBuf>,
     /// the fake core sends a newer core's events: steps that end explicitly and overlap
     pub side_by_side: bool,
     /// the processor runs hot: the sensors say so, and cool down when the work is slowed
@@ -81,7 +83,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
+        Scenario { boot_entry: String::new(), other: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, log_dir: None, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
     }
 }
 
@@ -116,6 +118,7 @@ impl Scenario {
                 "weak" => sc.weak_pc = true,
                 "newcpu" => sc.new_cpu = true,
                 "leak" => sc.leak = true,
+                "logdir" => sc.log_dir = Some(v.into()),
                 "bootentry" => sc.boot_entry = v.to_string(),
                 "other" => sc.other = true,
                 "sidebyside" => sc.side_by_side = true,
@@ -519,7 +522,7 @@ impl Platform for Sim {
         None
     }
     fn log_dir(&self, _target: &Target) -> Option<PathBuf> {
-        None
+        self.sc.log_dir.clone()
     }
     fn previous_log(&self) -> Option<String> {
         None
@@ -655,7 +658,7 @@ impl Platform for Sim {
     }
     fn kernel_log(&self, after: u64) -> (Vec<String>, u64) {
         if after == 0 {
-            (vec!["[    0.000000] Linux version 6.18.66-anathema (simulated)".into(), "[    0.412345] simple-framebuffer: format=x8r8g8b8, mode=1024x768x32".into()], 2)
+            (vec!["[    0.000000] Linux version 6.18.66-anathema (simulated)".into(), "[    0.412345] simple-framebuffer: format=x8r8g8b8, mode=1024x768x32".into(), "[    2.236947] usb 1-1: SerialNumber: 4C530001230512117483".into(), "[    2.300000] nvme0n1: Samsung S4EVNX0M512345, 500 GB".into()], 4)
         } else {
             (vec![], after)
         }

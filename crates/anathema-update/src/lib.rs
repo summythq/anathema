@@ -3,7 +3,8 @@
 //! cannot mount FAT here, so everything goes through the `fatfs` crate on the raw partition.
 //! It also replaces Anathema.app itself (`app`), and leaves signed drivers and the wanted macOS build on the ESP
 //! for the installer (`drivers`). At the first start it brings the first account's
-//! home to what a new account has on macOS 27.3 (`home`).
+//! home to what a new account has on macOS 27.3 (`home`), and empties the log with names in it that older installers
+//! left on the ESP (`oldlog`).
 
 pub mod app;
 pub mod blockdev;
@@ -12,6 +13,7 @@ pub mod esp;
 #[cfg(unix)]
 pub mod home;
 pub mod manifest;
+pub mod oldlog;
 pub mod revoked;
 pub mod state;
 pub mod trustlist;

@@ -71,6 +71,10 @@ impl Paths {
     pub fn home_repaired(&self, uid: u32) -> PathBuf {
         self.abs(&format!("/Library/Anathema/home-repaired-{uid}"))
     }
+    /// There once an old installer's log on the boot partition has been looked at (`oldlog`).
+    pub fn install_log_cleared(&self) -> PathBuf {
+        self.abs("/Library/Anathema/install-log-cleared")
+    }
     pub fn users(&self) -> PathBuf {
         self.abs("/Users")
     }
