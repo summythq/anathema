@@ -196,7 +196,8 @@ try {
     $files = Get-AnathemaFiles $stage $receipt
     $plan = @{Esp=$efi; Free=100MB; Previous=$null; PreviousArgs=$null; BootProof=$null}
     $plan.EspId = [guid]::NewGuid()
-    Initialize-TestBoot $plan.EspId
+    $plan.EspPart = @{PartitionNumber=1; Offset=1MB; Size=160MB}
+    Initialize-TestBoot $plan.EspId $plan.EspPart
     $default = Get-AnathemaMenu $plan
     $menu = Get-AnathemaMenu $plan macos
     if ($default.After.BootOrder -ne '0700000001000000' -or $menu.After.BootOrder -ne '0700000000000100' -or

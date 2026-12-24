@@ -27,6 +27,8 @@ function Assert-MenuProgram($Path) {
 
 function Get-AnathemaMenu($Plan, [string]$First, [switch]$Prompt) {
     $guid = [Convert]::ToHexString(([guid]$Plan.EspId).ToByteArray()).ToLowerInvariant()
+    $esp = $Plan.EspPart
+    $extent = '{0}:{1}:{2}' -f $esp.PartitionNumber,($esp.Offset / 512),($esp.Size / 512)
     $previous = '-'
     $default = 'other'
     $cfg = [IO.Path]::Combine($Plan.Esp,'anathema\start.cfg')
@@ -53,7 +55,7 @@ function Get-AnathemaMenu($Plan, [string]$First, [switch]$Prompt) {
     if (![IO.File]::Exists($exe)) { throw 'Build boot-plan.exe first (docs/partition-install.md).' }
     if (!$First) { $First = $default }
     do {
-        $lines = @($snapshot | & $exe $guid $First $free $previous)
+        $lines = @($snapshot | & $exe $guid $First $free $previous $extent)
         if ($LASTEXITCODE -or $lines.Count -ne 10) { throw 'Could not plan a safe start menu.' }
         if (!$Prompt) { break }
         $lines[3..5] | ForEach-Object { Write-Host $_ }

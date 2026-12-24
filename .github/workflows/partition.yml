@@ -4,6 +4,7 @@ on:
     paths:
       - 'tools/m27/online/**'
       - 'tools/m27/gui/chooser/**'
+      - 'tools/m27/gui/installer/src/bootplan.rs'
       - '.github/workflows/partition.yml'
   workflow_dispatch:
 permissions:

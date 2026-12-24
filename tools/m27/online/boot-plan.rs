@@ -39,8 +39,8 @@ fn other_path(path: &str) -> bool {
 
 fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [id, first, free, previous] = &args[..] else {
-        return Err("expected ESP, first, free number and previous path");
+    let [id, first, free, previous, extent] = &args[..] else {
+        return Err("expected ESP, first, free number, previous path and checked ESP geometry");
     };
     let guid: [u8; 16] = bytes(id)?.try_into().map_err(|_| "invalid ESP")?;
     let macos = match first.as_str() {
@@ -103,6 +103,13 @@ fn run() -> Result<(), &'static str> {
             path,
             label,
         };
+        if format!(
+            "{}:{}:{}",
+            loader.partition, loader.first_lba, loader.sectors
+        ) != *extent
+        {
+            return Err("UEFI partition number, start or size does not match the checked ESP");
+        }
         if loader.path.eq_ignore_ascii_case(OWN_PATH) {
             if loader.label != LABEL || ours.replace(number).is_some() {
                 return Err("ambiguous Anathema entry");
@@ -161,11 +168,9 @@ fn run() -> Result<(), &'static str> {
         hex(&entry),
         hex(&order_bytes(&raw[..4], &wanted))
     );
-    println!("Which system should start when you turn on this PC?");
-    println!(
-        "1  {name}. For macOS, choose Anathema in the boot menu, then macOS within five seconds."
-    );
-    println!("2  macOS. Pick {name} in the boot menu when you want it.");
+    println!("{WHICH_SYSTEM}");
+    println!("1  {}", start_label(name, false));
+    println!("2  {}", start_label(name, true));
     print!("{cfg}");
     Ok(())
 }

@@ -45,12 +45,12 @@ class MenuTests(unittest.TestCase):
             loader.parent.mkdir()
             loader.write_bytes(b"MZother")
             with patch("builtins.input", return_value=""):
-                default = start.plan(root, guid)
+                default = start.plan(root, guid, "1:2048:327680")
             self.assertEqual(default.after["BootOrder"][4:], b"\1\0\0\0")
-            mac = start.plan(root, guid, "macos")
+            mac = start.plan(root, guid, "1:2048:327680", "macos")
             self.assertEqual(mac.after["BootOrder"][4:], b"\0\0\1\0")
             self.assertIn("part=" + UUID(guid).bytes_le.hex(), mac.settings)
-            self.assertEqual(start.plan(root, guid, "", mac.settings), mac)
+            self.assertEqual(start.plan(root, guid, "1:2048:327680", "", mac.settings), mac)
             start.verify(mac.before)
             def simulate_write(name, data):
                 path = start.VARS / (name + start.GLOBAL)
@@ -61,9 +61,11 @@ class MenuTests(unittest.TestCase):
                     raise RuntimeError("cut")
             start.verify(mac.before)
             self.assertEqual(fallback.read_bytes(), b"unknown")
+            with self.assertRaisesRegex(RuntimeError, "checked ESP"):
+                start.plan(root, guid, "1:2048:327681", "other")
             loader.unlink()
             with self.assertRaisesRegex(RuntimeError, "other loader"):
-                start.plan(root, guid, "")
+                start.plan(root, guid, "1:2048:327680", "")
 
 
 XBOOT = b"MZ...anathema-xboot: loader" + r"\anathema\xkernel".encode("utf-16-le")

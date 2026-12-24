@@ -48,8 +48,8 @@ try {
     Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi @{ 'EFI/Microsoft/Boot/bootmgfw.efi'=(Get-BootFileHash $dummy) }
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
     $temp = [IO.Path]::Combine($efi, 'ana-staging')
-    Initialize-TestBoot $efiPart.Guid
-    $menu = Get-AnathemaMenu @{Esp=$efi; EspId=$efiPart.Guid} macos
+    Initialize-TestBoot $efiPart.Guid $efiPart
+    $menu = Get-AnathemaMenu @{Esp=$efi; EspId=$efiPart.Guid; EspPart=$efiPart} macos
     $files = Get-AnathemaFiles $Fixture $receipt
     Add-AnathemaMenu $menu $files $receipt
     Copy-AnathemaBootFiles $files $temp $receipt.boot
@@ -178,6 +178,7 @@ try {
     if ($newReceipt.volume_uuid -eq $id) { throw 'Need a different replacement UUID' }
     $newFiles = Get-AnathemaFiles $next $newReceipt
     $plan.EspId = $espPart.Guid
+    $plan.EspPart = $espPart
     $again = Get-AnathemaMenu $plan
     if ($again.Settings -cne $menu.Settings -or $again.Original -cne $menu.Original) { throw 'Reinstall lost menu settings' }
     Add-AnathemaMenu $again $newFiles $newReceipt

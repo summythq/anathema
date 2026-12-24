@@ -72,7 +72,7 @@ def choice(answer, earlier=None):
     return value
 
 
-def plan(esp, ident, first=None, saved=None):
+def plan(esp, ident, extent, first=None, saved=None):
     # Unlike a dedicated ESP, this can already have a foreign fallback. Never
     # claim it. A second xboot would take precedence over our verified loader.
     fallback = esp / FALLBACK[1:].replace("\\", "/")
@@ -105,7 +105,7 @@ def plan(esp, ident, first=None, saved=None):
     require(PLANNER.is_file(), "Build boot-plan first (docs/partition-install.md)")
 
     def preview(value):
-        proc = subprocess.run([PLANNER, guid.hex(), value, str(free), earlier[3] if earlier else "-"],
+        proc = subprocess.run([PLANNER, guid.hex(), value, str(free), earlier[3] if earlier else "-", extent],
                               input=snapshot, text=True, capture_output=True)
         require(proc.returncode == 0, proc.stderr.strip() or "Cannot plan the start menu")
         return proc.stdout.split("\n", 6)

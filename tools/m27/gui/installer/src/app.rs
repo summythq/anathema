@@ -1153,7 +1153,7 @@ impl App {
                         self.confirm(*disk, now);
                     }
                     other => {
-                        w::modal(ctx, "which", "Which system should start when you turn on this PC?", 640.0, |ui| {
+                        w::modal(ctx, "which", crate::bootplan::WHICH_SYSTEM, 640.0, |ui| {
                             match &other {
                                 OtherSystem::Named { name, .. } => {
                                     start_choice(ui, name, &mut self.start_choice);
@@ -1238,7 +1238,7 @@ impl App {
                                 w::para(ui, Type::Small, INK2, format!("The boot list now: {}", plan.list.join("   ")));
                             }
                             if let Some(name) = &plan.other {
-                                w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
+                                w::para(ui, Type::Body, INK, crate::bootplan::WHICH_SYSTEM);
                                 start_choice(ui, name, &mut self.start_choice);
                                 if self.start_choice == Start::MacOs {
                                     w::para(ui, Type::Small, INK2, anyway_line(name));
@@ -1381,11 +1381,11 @@ impl App {
 /// The two choices, as they are on the page before installing and on the one that changes it later.
 fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
     let mut first = *start == Start::Other;
-    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds.")).clicked() {
+    if w::tick(ui, &mut first, &crate::bootplan::start_label(other, false)).clicked() {
         *start = Start::Other;
     }
     let mut mac = *start == Start::MacOs;
-    if w::tick(ui, &mut mac, &format!("macOS. Pick {other} in the boot menu when you want it.")).clicked() {
+    if w::tick(ui, &mut mac, &crate::bootplan::start_label(other, true)).clicked() {
         *start = Start::MacOs;
     }
 }

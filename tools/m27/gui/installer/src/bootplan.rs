@@ -123,3 +123,13 @@ pub fn wanted_order(before: &[u16], ours_n: u16, other_n: u16, macos_first: bool
     let rest: Vec<u16> = before.iter().copied().filter(|n| *n != ours_n && *n != other_n).collect();
     if macos_first { [vec![ours_n, other_n], rest].concat() } else { [vec![other_n], rest, vec![ours_n]].concat() }
 }
+
+pub const WHICH_SYSTEM: &str = "Which system should start when you turn on this PC?";
+
+pub fn start_label(other: &str, macos: bool) -> String {
+    if macos {
+        format!("macOS. Pick {other} in the boot menu when you want it.")
+    } else {
+        format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds.")
+    }
+}

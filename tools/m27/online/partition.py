@@ -210,7 +210,9 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False, first=No
     if retry:
         require(saved, "This interrupted installation predates the start menu. Retry with its original installer.")
         first = start.parse_settings(saved.encode())[0]
-    menu = start.plan(esp, result.esp_guid, first, saved)
+    entry = next(part for part in table["parts"] if part["uuid"] == result.esp_guid)
+    extent = f"{entry['num']}:{entry['start']}:{entry['size']}"
+    menu = start.plan(esp, result.esp_guid, extent, first, saved)
     if retry:
         require(menu.settings == saved, "Retry must keep the recorded start menu")
     original = " ".join(f"{i:04X}" for i, in struct.iter_unpack("<H", menu.before["BootOrder"][4:]))
