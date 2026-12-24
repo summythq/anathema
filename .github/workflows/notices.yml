@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["**/Cargo.toml", "**/Cargo.lock", "tools/notices/**", "THIRD_PARTY_CRATES.txt", ".github/workflows/notices.yml"]
+    paths: ["**/Cargo.toml", "**/Cargo.lock", "tools/notices/**", "THIRD_PARTY_CRATES.txt", "tools/m27/gui/installer/assets/fonts/**", ".github/workflows/notices.yml"]
 
 permissions:
   contents: read

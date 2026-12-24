@@ -22,7 +22,8 @@ pub enum Refusal {
     Unidentified,
     /// the confirmation typed is not the one for this drive (`confirm_text`)
     NotConfirmed,
-    /// the copy of macOS needs 512-byte logical sectors; 0 is a drive that does not say
+    /// the installer's partition table and the copy of macOS are made for 512-byte logical sectors: on others no PC finds
+    /// them. 0 is a drive that does not say, which only the copy is refused for
     Sector(u64),
 }
 
@@ -36,7 +37,8 @@ impl Refusal {
             Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::NotConfirmed => {
                 "Nothing was written. Plug in only the USB drive you want to erase, then pick it again.".into()
             }
-            Refusal::Sector(_) => "Nothing was written. Write the drive without the copy of macOS.".into(),
+            Refusal::Sector(0) => "Nothing was written. Write the drive without the copy of macOS.".into(),
+            Refusal::Sector(_) => "Nothing was written. Use another USB drive.".into(),
         }
     }
 
@@ -67,7 +69,7 @@ impl Refusal {
             Refusal::Unidentified => "This computer can't tell that drive apart from another one, so it was not touched.".into(),
             Refusal::NotConfirmed => "What was typed does not match the drive, so nothing was erased.".into(),
             Refusal::Sector(0) => "This drive does not say how large its sectors are, so the copy of macOS cannot be put on it. Write it without the copy.".into(),
-            Refusal::Sector(n) => format!("This drive has sectors of {n} bytes, and the copy of macOS can only be put on a drive with 512-byte sectors. Write it without the copy."),
+            Refusal::Sector(n) => format!("A PC can't start the installer from this drive, because it has sectors of {n} bytes. Use another USB drive."),
         }
     }
 }
@@ -86,6 +88,9 @@ pub fn check(d: &Disk, p: &Policy) -> Result<(), Refusal> {
     }
     if !d.removable && !p.allow_fixed {
         return Err(Refusal::Internal);
+    }
+    if !matches!(d.sector, 0 | 512) {
+        return Err(Refusal::Sector(d.sector));
     }
     let need = MIN_DRIVE_BYTES.max(p.image_len);
     if d.size < need {

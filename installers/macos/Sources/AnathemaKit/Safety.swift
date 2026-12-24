@@ -20,9 +20,10 @@ public enum Safety {
         drives.filter { $0.ok && !$0.system }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
     }
 
-    /// Drives that look like another one that is plugged in: shown with the reason, never to be picked.
+    /// Drives that look like another one that is plugged in, or that no PC could start from: shown with the reason, never to
+    /// be picked.
     public static func alike(_ drives: [Drive]) -> [Drive] {
-        drives.filter { !$0.ok && !$0.system && $0.reason == "not-alone" }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
+        drives.filter { !$0.ok && !$0.system && ["not-alone", "sector-size"].contains($0.reason) }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
     }
 
     public static func serialText(_ d: Drive) -> String { d.serial.isEmpty ? "no serial number" : "serial \(d.serial)" }

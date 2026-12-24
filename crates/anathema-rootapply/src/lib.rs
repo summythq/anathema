@@ -50,8 +50,9 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 "#;
-/// Names the whole system; system-vX.Y.Z releases compare to it.
-const SYSTEM_VERSION: &str = "0.1.0";
+/// Names the whole system; system-vX.Y.Z releases compare to it. It is the version of the installer that ships these
+/// files, or a fresh install would be offered an older update (a test in anathema-flash compares the two).
+pub const SYSTEM_VERSION: &str = "0.1.2";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
 /// YYYY-MM-DD (UTC) of a Unix time.
@@ -608,6 +609,14 @@ impl Applier {
         self.t.chmod(&format!("{cd}.plist"), 0o644);
         self.t.chown(&format!("{cd}.plist"), 0, 0);
 
+        // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
+        // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
+        say("== no screen saver at the login window");
+        let ss = "/Library/Preferences/com.apple.screensaver";
+        self.defaults(ss, "loginWindowIdleTime", Value::Integer(0.into()))?;
+        self.t.chmod(&format!("{ss}.plist"), 0o644);
+        self.t.chown(&format!("{ss}.plist"), 0, 0);
+
         // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
         // loginwindow still finds the local user, so no Setup Assistant runs
         say("== fix56: no .AppleSetupDone, no /System/Installation");
@@ -745,6 +754,11 @@ impl Applier {
         self.t.mkdir_p(&s)?;
         let idx = fs::read(pay.join("Index.plist")).context("reading Index.plist")?;
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, None)?;
+        // macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which
+        // needs a GPU and stays white here
+        let s = "/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store";
+        self.t.mkdir_p(s)?;
+        self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
         self.t.chown_r(&uh, 501, 20);

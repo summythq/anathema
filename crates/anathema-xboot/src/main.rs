@@ -19,7 +19,7 @@ mod uefi_app {
     use alloc::vec::Vec;
     use anathema_xboot::acpi::{
         append_table_to_xsdt, build_amd_cpu_ssdt, save_firmware_tables, saved_table_name, scan_aml_for_cpus,
-        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_with_tables, TableDir,
+        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_entries, xsdt_with_tables, TableDir,
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
@@ -59,7 +59,66 @@ mod uefi_app {
     use uefi::proto::media::file::{Directory, File, FileAttribute, FileHandle, FileInfo, FileMode};
     use uefi::mem::memory_map::MemoryMap;
     use uefi::prelude::*;
-    use uefi::{cstr16, print, println};
+    use uefi::cstr16;
+
+    /// A line on the firmware's text console, which may be missing or report an error: a program that started us can hold
+    /// the screen (seen on a real PC with our start menu). uefi's own `println!` panics then, before the first log write.
+    fn say(args: core::fmt::Arguments) {
+        if firmware_there() && console_there() {
+            let _ = uefi::system::with_stdout(|o| o.write_fmt(args));
+        }
+    }
+    fn firmware_there() -> bool {
+        uefi::table::system_table_raw().is_some_and(|st| !unsafe { st.as_ref() }.boot_services.is_null())
+    }
+    fn console_there() -> bool {
+        uefi::table::system_table_raw().is_some_and(|st| !unsafe { st.as_ref() }.stdout.is_null())
+    }
+    macro_rules! print {
+        ($($arg:tt)*) => { say(format_args!($($arg)*)) };
+    }
+    macro_rules! println {
+        ($($arg:tt)*) => { say(format_args!("{}\n", format_args!($($arg)*))) };
+    }
+
+    /// What is wrong is kept in \anathema\boot.log, and whoever started us goes on: the start menu, or the firmware with
+    /// its next entry. (uefi's own handler switches the PC off, with nothing written anywhere.)
+    #[panic_handler]
+    fn panic(info: &core::panic::PanicInfo) -> ! {
+        static AGAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        let first = !AGAIN.swap(true, core::sync::atomic::Ordering::Relaxed);
+        com1("anathema-xboot: panic\n");
+        if first && firmware_there() {
+            let text = alloc::format!("anathema-xboot: {}\n", info);
+            com1(&text);
+            print!("{}", text);
+            log_panic(&text);
+            boot::stall(core::time::Duration::from_secs(10));
+            let _ = unsafe { boot::exit(boot::image_handle(), Status::ABORTED, 0, core::ptr::null_mut()) };
+        }
+        // the firmware is gone, or the panic is one of the lines above
+        uefi::runtime::reset(uefi::runtime::ResetType::SHUTDOWN, Status::ABORTED, None);
+        loop {
+            unsafe { asm!("hlt", options(nomem, nostack)) };
+        }
+    }
+
+    /// Adds a line to boot.log. The volume is not asked for exclusively: `run` may hold it.
+    fn log_panic(text: &str) {
+        use uefi::proto::media::fs::SimpleFileSystem;
+        use boot::OpenProtocolAttributes::GetProtocol;
+        let ask = |handle| boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        let Ok(image) = (unsafe { boot::open_protocol::<uefi::proto::loaded_image::LoadedImage>(ask(boot::image_handle()), GetProtocol) }) else { return };
+        let Some(volume) = image.device() else { return };
+        let Ok(mut fs) = (unsafe { boot::open_protocol::<SimpleFileSystem>(ask(volume), GetProtocol) }) else { return };
+        let Ok(mut root) = fs.open_volume() else { return };
+        let file = root.open(cstr16!("\\anathema\\boot.log"), FileMode::CreateReadWrite, FileAttribute::empty());
+        if let Some(mut f) = file.ok().and_then(FileHandle::into_regular_file) {
+            let _ = f.set_position(uefi::proto::media::file::RegularFile::END_OF_FILE);
+            let _ = f.write(text.as_bytes());
+            let _ = f.flush();
+        }
+    }
 
     #[target_feature(enable = "rdrand")]
     unsafe fn rdrand64() -> u64 {
@@ -85,7 +144,11 @@ mod uefi_app {
         out
     }
 
+    // empty when the firmware gave no address
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
+        if at == 0 {
+            return &[];
+        }
         let len = core::ptr::read_unaligned((at + 4) as *const u32) as usize;
         core::slice::from_raw_parts(at as *const u8, len.min(0x40_0000))
     }
@@ -108,10 +171,7 @@ mod uefi_app {
                 return None;
             }
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
-            xsdt.get(36..)?
-                .chunks_exact(8)
-                .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
-                .find(|t| &t[..4] == sig)
+            xsdt_entries(xsdt).map(|at| acpi_table(at)).find(|t| t.starts_with(sig))
         }
     }
 
@@ -136,14 +196,7 @@ mod uefi_app {
                 return Vec::new();
             }
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
-            xsdt.get(36..)
-                .unwrap_or(&[])
-                .chunks_exact(8)
-                .map(|e| u64::from_le_bytes(e.try_into().unwrap()))
-                .filter(|&a| a != 0)
-                .map(|a| acpi_table(a))
-                .filter(|t| t.len() >= 36)
-                .collect()
+            xsdt_entries(xsdt).map(|at| acpi_table(at)).filter(|t| t.len() >= 36).collect()
         }
     }
 
@@ -305,13 +358,12 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             let mut has_processor = false;
             let mut threads = 0usize;
-            for e in xsdt[36..].chunks_exact(8) {
-                let at = u64::from_le_bytes(e.try_into().unwrap());
+            for at in xsdt_entries(xsdt) {
                 let t = acpi_table(at);
                 let mut aml: &[u8] = &[];
-                if &t[..4] == b"SSDT" {
+                if t.starts_with(b"SSDT") {
                     aml = t;
-                } else if &t[..4] == b"FACP" && t.len() >= 148 {
+                } else if t.starts_with(b"FACP") && t.len() >= 148 {
                     let x = u64::from_le_bytes(t[140..148].try_into().unwrap());
                     let d = if x != 0 {
                         x
@@ -765,7 +817,9 @@ mod uefi_app {
         };
         recount(fs, 1);
         let text = twin::screen(&places);
-        let _ = uefi::system::with_stdout(|o| o.clear());
+        if console_there() {
+            let _ = uefi::system::with_stdout(|o| o.clear());
+        }
         print!("\n{}", text);
         com1(&text);
         // keys pressed before this screen do not count
@@ -1036,11 +1090,11 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             let mut aml = Vec::new();
             let mut dsdt = false;
-            for e in xsdt.get(36..)?.chunks_exact(8) {
-                let t = acpi_table(u64::from_le_bytes(e.try_into().unwrap()));
-                if &t[..4] == b"SSDT" {
+            for at in xsdt_entries(xsdt) {
+                let t = acpi_table(at);
+                if t.starts_with(b"SSDT") {
                     aml.push(t);
-                } else if &t[..4] == b"FACP" && t.len() >= 44 {
+                } else if t.starts_with(b"FACP") && t.len() >= 44 {
                     let x = t.get(140..148).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
                     let d = if x != 0 { x } else { u32::from_le_bytes(t[40..44].try_into().unwrap()) as u64 };
                     if d != 0 {

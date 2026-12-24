@@ -1,10 +1,10 @@
 {
-  "source": "docs/hardware.md, 2026-12-10",
+  "source": "docs/hardware.md and beta1 reports, 2026-12-23",
   "cpu": [
-    {"match": {"vendor": "GenuineIntel", "family": 6, "model": [60, 69, 70, 63, 61, 71, 78, 94, 142, 158, 85, 165]}, "status": "supported", "detail": "Haswell to Cascade Lake boot to the desktop in QEMU"},
+    {"match": {"vendor": "GenuineIntel", "family": 6, "model": [60, 69, 70, 63, 61, 71, 78, 94, 142, 158, 85, 165]}, "status": "supported", "detail": "Haswell to Comet Lake: at the desktop in QEMU, and on real PCs with a 4th generation Dell, an 8th generation NUC and an i9-10900"},
     {"match": {"vendor": "GenuineIntel", "family": 6, "model": [23, 26, 30, 31, 46, 37, 44, 47, 42, 45, 58, 62, 125, 126, 159]}, "status": "unknown", "detail": "only Haswell to Cascade Lake have been tried"},
-    {"match": {"vendor": "GenuineIntel"}, "status": "unsupported", "detail": "the macOS 27 kernel does not know this processor yet; known to stop on a real laptop"},
-    {"match": {"vendor": "AuthenticAMD", "family": [23, 25, 26]}, "status": "partial", "detail": "boots with one core; the desktop has not been reached on real hardware"},
+    {"match": {"vendor": "GenuineIntel"}, "status": "unsupported", "detail": "the macOS 27 kernel does not know this processor; the loader presents it as Haswell. 12th to 14th generation and low-power Pentium, Celeron and Atom most likely stop while starting, others have not been reported"},
+    {"match": {"vendor": "AuthenticAMD", "family": [23, 25, 26]}, "status": "partial", "detail": "experimental: a few people have reached the desktop on real AMD PCs, a B550 board with beta1 and an A520 board with all cores on an earlier build"},
     {"match": {"vendor": "Apple"}, "status": "unsupported", "detail": "Anathema boots PCs; a Mac only builds the stick"}
   ],
   "storage": [

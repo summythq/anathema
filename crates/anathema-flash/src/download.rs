@@ -406,6 +406,8 @@ mod tests {
             ("macos", include_str!("../../../installers/macos/make-app.sh"), format!("VERSION=\"${{VERSION:-{v}}}\"")),
             ("windows", include_str!("../../../installers/windows/App/Anathema.App.csproj"), format!("<Version>{v}</Version>")),
             ("windows build", include_str!("../../../installers/windows/build.ps1"), format!("[string]$Version = \"{v}\"")),
+            ("the installed system", include_str!("../../anathema-rootapply/src/lib.rs"), format!("SYSTEM_VERSION: &str = \"{v}\"")),
+            ("the installed system (pipeline)", include_str!("../../../tools/m27/r273/pipeline/45-companion.sh"), format!("SYSTEM_VERSION:={v}}}")),
             ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),
             ("image loader", include_str!("../../../tools/m27/gui/stub/Cargo.toml"), format!("version = \"{v}\"")),
         ] {

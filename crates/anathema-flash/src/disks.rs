@@ -63,6 +63,13 @@ impl Disk {
     }
 }
 
+/// Windows gives a chip soldered to the mainboard (eMMC) the bus of a card, so a card has to say itself that its medium can
+/// be taken out. No answer counts as a drive inside the computer.
+#[cfg(any(windows, test))]
+fn may_be_offered(bus: &str, removable_media: impl Fn() -> Option<bool>) -> bool {
+    bus == "usb" || (matches!(bus, "sd" | "mmc") && removable_media() == Some(true))
+}
+
 #[allow(dead_code)]
 pub(crate) fn output(cmd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     output_within(cmd, args, ANSWER_WITHIN)
@@ -314,7 +321,7 @@ pub fn list() -> Result<Vec<Disk>, String> {
             model: d["model"].as_str().unwrap_or_default().to_string(),
             size: d["size"].as_u64().unwrap_or(0),
             sector: d["sector"].as_u64().unwrap_or(0),
-            removable: bus == "usb" || bus == "sd" || bus == "mmc",
+            removable: may_be_offered(&bus, || identity::removable_media(d["path"].as_str().unwrap_or_default())),
             bus,
             // when the answer is missing the disk counts as the system's
             system: d["system"].as_bool().unwrap_or(true),
@@ -365,6 +372,32 @@ pub fn release(d: &Disk) -> Result<(), String> {
     output("/usr/sbin/diskutil", &["unmountDisk", &format!("/dev/{}", d.id)])?;
     let _ = d;
     Ok(())
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+    use crate::safety::{check, Policy, Refusal};
+
+    #[test]
+    fn a_soldered_chip_is_not_offered_as_a_card() {
+        let judged = |bus: &str, says: Option<bool>| {
+            let d = Disk { id: "PhysicalDrive1".into(), size: 64 << 30, serial: "1".into(), bus: bus.into(), removable: may_be_offered(bus, || says), ..Default::default() };
+            check(&d, &Policy::default())
+        };
+        for bus in ["sd", "mmc"] {
+            assert_eq!(judged(bus, Some(false)), Err(Refusal::Internal), "eMMC on {bus}");
+            assert_eq!(judged(bus, None), Err(Refusal::Internal), "no answer on {bus}");
+            assert_eq!(judged(bus, Some(true)), Ok(()), "a card in a built-in reader, {bus}");
+        }
+        // a USB drive is one whatever it says: many report a fixed medium
+        for says in [Some(true), Some(false), None] {
+            assert_eq!(judged("usb", says), Ok(()));
+            for bus in ["nvme", "sata", "raid", "spaces", ""] {
+                assert_eq!(judged(bus, says), Err(Refusal::Internal), "{bus}");
+            }
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -140,6 +140,11 @@ P=$MP/Library/Preferences/com.apple.CoreDisplay
 /usr/bin/defaults write $P useIOP -bool NO; /usr/bin/defaults write $P useIOP_onIG -bool NO
 /bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
 
+say "== no screen saver at the login window (nothing to lock there; in a session it is the only idle lock and stays on)"
+P=$MP/Library/Preferences/com.apple.screensaver
+/usr/bin/defaults write $P loginWindowIdleTime -int 0
+/bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
+
 say "== fix56: no .AppleSetupDone, no /System/Installation (WindowServer lets windows order in before login)"
 /bin/rmdir $MP/System/Installation 2>/dev/null && say "removed System/Installation"
 [ -e $MP/var/db/.AppleSetupDone ] && /bin/rm -f $MP/var/db/.AppleSetupDone && say "removed .AppleSetupDone"
@@ -205,6 +210,9 @@ X
 say "== fix273wn: wallpaper = Golden Gate still (DefaultAerial.jpg) through the image extension (no GPU for aerials)"
 S="$UH/Library/Application Support/com.apple.wallpaper/Store"
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist"
+# macOS copies this folder into every new home: without it a later account gets the moving wallpaper, which stays white
+S="$MP/Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store"
+/bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist" && /usr/sbin/chown -R root:wheel "${S%/Store}"
 
 say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
 /usr/sbin/chown -R 501:20 $UH

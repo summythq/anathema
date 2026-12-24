@@ -52,7 +52,7 @@ impl Disk {
             // a drive that does not say it is fine is not fine
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
             why: s("why"),
-            alike: s("reason") == "not-alone",
+            alike: matches!(s("reason").as_str(), "not-alone" | "sector-size"),
             serial: s("serial"),
             identity: s("identity"),
             confirm: s("confirm"),
@@ -982,9 +982,12 @@ impl Flow {
             self.write_act.finish();
             self.write_run = Run::Finished;
             self.stage = Stage::Done;
-        } else if matches!(x.code, Some(126) | Some(127)) && self.write_err.is_none() {
-            // pkexec: 126 is "not authorized", 127 is a closed prompt
+        } else if x.code == Some(126) && self.write_err.is_none() {
+            // pkexec: 126 is a closed prompt
             self.write_run = Run::Declined;
+        } else if x.code == Some(127) && self.write_err.is_none() && !x.stderr.trim().is_empty() {
+            // and 127 "not authorized", or a desktop where nothing can ask for the password
+            self.write_run = Run::Failed(Fail { code: "admin".into(), text: "Administrator access didn\u{2019}t work.".into(), hint: "Nothing was written. Try again. If no password window appears, open a terminal in the app\u{2019}s folder and run: sudo ./anathema-flash".into(), details: x.stderr.trim().to_string() });
         } else {
             // `macos`: the installer is good and only the copy is missing. `macos-table` and every other code are not that.
             let code = self.write_err.as_ref().map(|f| f.code.as_str());
@@ -1363,8 +1366,20 @@ mod tests {
         let (tx, _rx) = async_channel::unbounded();
         let mut f = Flow::new(None, PathBuf::new(), tx);
         f.write = Some(Job { id: 9, handle: Handle { child: None, cancelled: Arc::new(AtomicBool::new(false)) } });
-        f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(126), cancelled: false, stderr: "Error executing command as another user: Not authorized".into(), spawn_error: None }) });
+        f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(126), cancelled: false, stderr: "Error executing command as another user: Request dismissed".into(), spawn_error: None }) });
         assert_eq!(f.write_run, Run::Declined);
+    }
+
+    #[test]
+    fn a_desktop_that_cannot_ask_for_the_password_is_told_apart_from_a_declined_prompt() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut f = Flow::new(None, PathBuf::new(), tx);
+        f.write = Some(Job { id: 9, handle: Handle { child: None, cancelled: Arc::new(AtomicBool::new(false)) } });
+        f.on_msg(Msg { kind: Kind::Write, job: 9, body: Body::Exit(Exit { code: Some(127), cancelled: false, stderr: "Error executing command as another user: No authentication agent found.\n".into(), spawn_error: None }) });
+        let Run::Failed(e) = &f.write_run else { panic!("{:?}", f.write_run) };
+        assert_eq!(e.code, "admin");
+        assert!(e.hint.contains("Nothing was written") && e.hint.contains("sudo ./anathema-flash"));
+        assert_eq!(e.details, "Error executing command as another user: No authentication agent found.");
     }
 
     /// A helper that knows the macOS copy: each command prints a file next to it and exits with the matching code.

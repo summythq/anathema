@@ -14,6 +14,11 @@ pub fn acpi_sum(b: &[u8]) -> u8 {
     0u8.wrapping_sub(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)))
 }
 
+/// The tables an XSDT lists. Some firmware leaves entries at 0; Linux and ACPICA skip those too.
+pub fn xsdt_entries(xsdt: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    xsdt.get(36..).unwrap_or(&[]).chunks_exact(8).map(|e| u64::from_le_bytes(e.try_into().unwrap())).filter(|&a| a != 0)
+}
+
 /// Low bits of a local APIC ID that number the threads of one core, from CPUID registers [eax, ebx, ecx, edx]:
 /// leaf 0xB subleaf 0 when it describes the SMT level (ECX[15:8] = 1; EAX[4:0] = shift to the core ID), else AMD leaf
 /// 0x8000001E (EBX[15:8] = threads per core - 1). 0: one thread per core. None: neither leaf says.
@@ -318,4 +323,21 @@ pub fn xsdt_with_tables(xsdt: &[u8], tables: &[&[u8]], base: u64) -> Option<Vec<
     nx.resize(first, 0);
     nx.extend_from_slice(&body);
     Some(nx)
+}
+
+#[cfg(test)]
+mod xsdt_tests {
+    use super::*;
+
+    #[test]
+    fn zero_entries_of_an_xsdt_are_skipped() {
+        let mut x = vec![0u8; 36];
+        for a in [0x1000u64, 0, 0x2000, 0] {
+            x.extend(a.to_le_bytes());
+        }
+        assert_eq!(xsdt_entries(&x).collect::<Vec<_>>(), [0x1000, 0x2000]);
+        x.truncate(36 + 8 + 3);
+        assert_eq!(xsdt_entries(&x).collect::<Vec<_>>(), [0x1000]);
+        assert_eq!(xsdt_entries(&x[..36]).count() + xsdt_entries(&x[..20]).count() + xsdt_entries(&[]).count(), 0);
+    }
 }

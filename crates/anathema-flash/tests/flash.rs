@@ -291,6 +291,23 @@ fn only_the_text_asked_for_confirms() {
     }
 }
 
+/// Firmware reads the table at the drive's second sector, and the installer's is made for sectors of 512 bytes.
+#[test]
+fn a_drive_no_pc_could_start_from_is_refused_before_anything_else_happens() {
+    let p = Policy { allow_fixed: false, image_len: 1 };
+    let with = |sector: u64| Disk { sector, ..disk("sdb", 16 * GB, "usb", true, false) };
+    let e = safety::check(&with(4096), &p).unwrap_err();
+    assert_eq!((e.clone(), e.code()), (Refusal::Sector(4096), "sector-size"));
+    assert!(e.text().contains("can't start") && e.hint().contains("another USB drive") && !e.text().contains("copy"), "{} {}", e.text(), e.hint());
+    // also when a fixed disk is let through on purpose
+    assert_eq!(safety::check(&with(4096), &Policy { allow_fixed: true, image_len: 1 }), Err(Refusal::Sector(4096)));
+    assert_eq!(safety::check(&with(512), &p), Ok(()));
+    // one that does not say is written as before, only not with a copy of macOS
+    assert_eq!(safety::check(&with(0), &p), Ok(()));
+    // the running system's drive is still refused as that
+    assert_eq!(safety::check(&Disk { system: true, ..with(4096) }, &p), Err(Refusal::System));
+}
+
 fn signed_release(dir: &Path, image_name: &str, data: &[u8], sk: &SigningKey, version: &str) -> Source {
     let rel = dir.join("release");
     fs::create_dir_all(&rel).unwrap();

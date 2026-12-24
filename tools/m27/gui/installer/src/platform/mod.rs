@@ -119,8 +119,11 @@ pub trait Platform: Send + Sync {
     // ---- network
     fn ifaces(&self) -> Vec<Iface>;
     fn link_up(&self, iface: &str);
-    /// Asks the network for an address and applies it. Blocks for at most `wait`.
+    /// Asks the network for an address and applies it. Blocks for at most `wait`; without an answer it goes on asking,
+    /// until `release`, another `dhcp` or `apply_static` on that interface.
     fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String>;
+    /// The address `dhcp` got on this interface, also when it came after the wait. Does not block.
+    fn lease(&self, iface: &str) -> Option<Ipv4>;
     fn apply_static(&self, iface: &str, ip: &Ipv4) -> Result<(), String>;
     /// Drops the interface's address (before another interface takes over).
     fn release(&self, iface: &str);
@@ -196,6 +199,32 @@ pub trait Platform: Send + Sync {
     /// What the last `finish_target` told the PC's firmware about the new system. None when it told it nothing.
     fn boot_entry(&self) -> Option<crate::model::BootEntry> {
         None
+    }
+
+    /// Another system that will still be there after installing to `disk` at `place`, found by its loader file.
+    fn other_system(&self, _disk: &Disk, _place: &Place) -> OtherSystem {
+        OtherSystem::None
+    }
+    /// The maker the PC names itself.
+    fn vendor(&self) -> String {
+        String::new()
+    }
+    /// Which system the person wants to start, told before the installation is finished.
+    fn choose_start(&self, _start: Start) {}
+    /// What the last `finish_target` made of that choice. None when there was no other system.
+    fn outcome(&self) -> Option<Outcome> {
+        None
+    }
+    /// Asks the firmware for one start of the installation on this drive.
+    fn start_macos_once(&self, _disk: &Disk, _note: Note) -> Result<(), String> {
+        Err("this platform starts nothing".into())
+    }
+    fn boot_move_plan(&self, _disk: &Disk) -> Result<BootMovePlan, String> {
+        Err("this platform has no boot settings".into())
+    }
+    /// Puts the chosen system first on an installation that is there already (`None`: the way back).
+    fn boot_move(&self, _disk: &Disk, _start: Option<Start>, _note: Note) -> Result<String, String> {
+        Err("this platform has no boot settings".into())
     }
 
     // ---- the rest

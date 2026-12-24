@@ -27,6 +27,9 @@ final class SafetyTests: XCTestCase {
         let twin = Drive(id: "disk5", model: "Twin", size: 5, ok: false, why: "two", reason: "not-alone")
         XCTAssertEqual(Safety.listed([bad, stick, sys, twin]), [stick])
         XCTAssertEqual(Safety.alike([bad, stick, sys, twin]), [twin])
+        let sectors = Drive(id: "disk6", model: "Big sectors", size: 5, ok: false, why: "sectors", reason: "sector-size")
+        XCTAssertEqual(Safety.alike([twin, sectors, bad]), [sectors, twin])
+        XCTAssertEqual(Safety.listed([stick, sectors]), [stick])
     }
 
     func testRecheck() {

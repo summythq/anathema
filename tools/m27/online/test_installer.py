@@ -393,6 +393,17 @@ class BesideTests(unittest.TestCase):
         self.assertEqual(calls[2], ["efibootmgr", "--bootnext", "0007"])
         self.assertFalse(any("--bootorder" in c or "-o" in c for c in calls))
 
+    def test_a_number_the_boot_order_still_lists_is_not_taken(self):
+        calls = []
+
+        def fake(cmd, **k):
+            calls.append(cmd)
+            out = "BootNext: 0002\nBootCurrent: 0008\nBootOrder: 0000,0001\nBoot0001* Windows Boot Manager\tHD(1,GPT)"
+            return type("R", (), {"returncode": 0, "stdout": out})()
+        with patch.object(i.sp, "run", side_effect=fake), patch("builtins.print"):
+            i.boot_entry("/dev/nvme0n1", 1)
+        self.assertEqual(calls[1][calls[1].index("--bootnum") + 1], "0003")
+
     def test_no_boot_entry_is_guessed(self):
         calls = []
 

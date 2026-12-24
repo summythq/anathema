@@ -217,7 +217,10 @@ pub fn run(version: Option<String>, base: Option<String>, cache: Option<PathBuf>
                     continue;
                 }
                 if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
-                    break 130;
+                    if may_quit(&app.screen) {
+                        break 130;
+                    }
+                    continue;
                 }
                 if let Some(code) = key(&mut app, k.code) {
                     break code;
@@ -267,7 +270,7 @@ fn handle(app: &mut App, m: Msg) {
             for d in list {
                 if d["ok"].as_bool().unwrap_or(false) {
                     app.rows.push(Row::of(&d));
-                } else if d["reason"] == "not-alone" {
+                } else if d["reason"] == "not-alone" || d["reason"] == "sector-size" {
                     let r = Row::of(&d);
                     app.alike.push(format!("{} ({}, {:.1} GB): {}", r.name(), r.id, r.size as f64 / 1e9, d["why"].as_str().unwrap_or("")));
                 } else if !d["system"].as_bool().unwrap_or(true) || d["reason"] == "internal-disk" {
@@ -323,6 +326,12 @@ impl Sink for Forward {
     fn emit(&mut self, e: Event) {
         let _ = self.0.send(Msg::Ev(e));
     }
+}
+
+/// The writer is another process with other rights: it would go on after this program has gone, with nothing on the
+/// screen, and the drive would be pulled out half written.
+fn may_quit(s: &Screen) -> bool {
+    !matches!(s, Screen::Write)
 }
 
 fn key(app: &mut App, code: KeyCode) -> Option<i32> {
@@ -544,4 +553,17 @@ fn progress(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Gauge::default().gauge_style(Style::new().fg(EMBER)).ratio(ratio).label(label), parts[1]);
     let last: Vec<Line> = app.log.iter().rev().take(6).rev().map(|l| Line::from(l.clone())).collect();
     f.render_widget(Paragraph::new(last).style(Style::new().add_modifier(Modifier::DIM)), parts[2]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_c_does_not_leave_a_writer_behind() {
+        assert!(!may_quit(&Screen::Write));
+        for s in [Screen::Welcome, Screen::Fetch, Screen::Pick, Screen::Macos, Screen::FetchMacos, Screen::Confirm, Screen::Done, Screen::Failed(String::new())] {
+            assert!(may_quit(&s));
+        }
+    }
 }

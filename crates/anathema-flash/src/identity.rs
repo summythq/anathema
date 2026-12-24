@@ -227,7 +227,7 @@ mod mac {
 }
 
 #[cfg(windows)]
-pub use win::{ioctl, of_handle, of_path};
+pub use win::{ioctl, of_handle, of_path, removable_media};
 
 #[cfg(windows)]
 mod win {
@@ -283,11 +283,21 @@ mod win {
         Ok(Identity { serial: clean_serial(&text(24)), attachment, size, model })
     }
 
-    /// Of the drive at a device path, opened without access to what is on it, which needs no administrator.
-    pub fn of_path(path: &str) -> Result<Identity, String> {
+    /// Opened without access to what is on it, which needs no administrator.
+    fn look(path: &str) -> std::io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
-        let f = std::fs::OpenOptions::new().access_mode(0).share_mode(3).open(path).map_err(|e| e.to_string())?;
-        of_handle(&f)
+        std::fs::OpenOptions::new().access_mode(0).share_mode(3).open(path)
+    }
+
+    /// Of the drive at a device path.
+    pub fn of_path(path: &str) -> Result<Identity, String> {
+        of_handle(&look(path).map_err(|e| e.to_string())?)
+    }
+
+    /// RemovableMedia, byte 10 of the drive's STORAGE_DEVICE_DESCRIPTOR. None when it does not answer.
+    pub fn removable_media(path: &str) -> Option<bool> {
+        let d = ioctl(&look(path).ok()?, io::IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], 4096).ok()?;
+        d.get(10).map(|b| *b != 0)
     }
 }
 

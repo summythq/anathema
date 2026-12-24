@@ -16,6 +16,33 @@ public static class ElevatedWriter
 
     public static string CmdPath => Path.Combine(Environment.SystemDirectory, "cmd.exe");
 
+    /// <summary>
+    /// The helper as an administrator can start it: itself, or a copy in <paramref name="dir"/> when it is on another
+    /// drive than that folder (an elevated program doesn't see this person's network drives) or in a folder whose name
+    /// cmd.exe would change.
+    /// </summary>
+    public static string Reachable(string helper, string dir)
+    {
+        var same = string.Equals(Path.GetPathRoot(Path.GetFullPath(helper)), Path.GetPathRoot(Path.GetFullPath(dir)), StringComparison.OrdinalIgnoreCase);
+        if (same && CmdQuote.IsSafe(helper))
+        {
+            return helper;
+        }
+        var copy = Path.Combine(dir, Path.GetFileName(helper));
+        File.Copy(helper, copy, overwrite: true);
+        return copy;
+    }
+
+    /// <summary>What to say when the command line can't be passed on: which name is in the way.</summary>
+    public static string UnsafeText(IEnumerable<string> args, string dir)
+    {
+        if (!CmdQuote.IsSafe(dir) || args.Any(a => Path.IsPathFullyQualified(a) && !CmdQuote.IsSafe(a)))
+        {
+            return "Your Windows user folder has a % in its name, and the writer can't be started from there. Nothing was written. Use another Windows account to make the drive.";
+        }
+        return "That drive's name has characters this app cannot pass on safely. Nothing was written.";
+    }
+
     public static async Task<FlashResult> RunAsync(
         string helper,
         IReadOnlyList<string> args,
@@ -24,25 +51,24 @@ public static class ElevatedWriter
     {
         var interval = poll ?? TimeSpan.FromMilliseconds(100);
 
-        string parameters;
         var dir = Path.Combine(Path.GetTempPath(), "anathema-" + Guid.NewGuid().ToString("N"));
         var outFile = Path.Combine(dir, "events.jsonl");
         try
         {
-            parameters = CmdQuote.CmdParameters(helper, args, outFile);
-        }
-        catch (ArgumentException)
-        {
-            return new FlashResult
+            string parameters;
+            try
             {
-                ExitCode = -1,
-                StartError = "That drive's name has characters this app cannot pass on safely. Nothing was written.",
-            };
-        }
-
-        try
-        {
-            Directory.CreateDirectory(dir);
+                Directory.CreateDirectory(dir);
+                parameters = CmdQuote.CmdParameters(Reachable(helper, dir), args, outFile);
+            }
+            catch (ArgumentException)
+            {
+                return new FlashResult { ExitCode = -1, StartError = UnsafeText(args, dir) };
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return new FlashResult { ExitCode = -1, StartError = "The writer couldn't be copied to this PC. Nothing was written. Move the Anathema folder to this PC and start it from there." };
+            }
             var psi = new ProcessStartInfo
             {
                 FileName = CmdPath,

@@ -61,6 +61,9 @@ public final class FlashController {
     /// The write stopped after the installer itself was written and checked.
     public private(set) var copyWriteFailed = false
 
+    /// "Erase and write" was pressed and the drives are being looked at once more.
+    public private(set) var checking = false
+
     private var askedMacOS = false
     private var copyRun: FlashRun?
     private var currentRun: FlashRun?
@@ -75,7 +78,7 @@ public final class FlashController {
 
     /// Enough typed to press "Erase and write".
     public var canErase: Bool {
-        guard stage == .confirm, let selected else { return false }
+        guard stage == .confirm, !checking, !writing, let selected else { return false }
         return Safety.nameMatches(typed: typedName, drive: selected)
     }
 
@@ -285,7 +288,11 @@ public final class FlashController {
     /// "Erase and write": looks at the drives once more, then writes with administrator rights.
     public func erase() async {
         guard let runner, canErase, let picked = selected, image != nil else { return }
+        checking = true
         let s = await collect(runner.run(["disks", "--json"]))
+        checking = false
+        // Back was pressed, or another drive chosen, while the list was read
+        guard stage == .confirm, selected == picked else { return }
         let current = s.exit?.code == 0 ? s.drives : []
         guard Safety.recheck(selected: picked, current: current) == .same else {
             drives = Safety.listed(current)
@@ -302,7 +309,7 @@ public final class FlashController {
 
     /// Also the way back after a declined administrator prompt: nothing was written, the confirmation still stands.
     public func runWrite() async {
-        guard let runner, let picked = selected, let image,
+        guard !writing, let runner, let picked = selected, let image,
               Safety.nameMatches(typed: typedName, drive: picked) else { return }
         stage = .write
         failure = nil

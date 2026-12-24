@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod bootmove;
 #[cfg(target_os = "linux")]
 pub mod console;
 pub mod cooling;

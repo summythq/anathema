@@ -45,7 +45,7 @@ Build `anathema-flash.exe` yourself (the script never runs cargo), then in Power
     .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.2
 
 This runs `dotnet publish App -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None
--p:PublishSingleFile=false`, copies the helper next to `Anathema.exe`, adds `LICENSE` and `THIRD_PARTY.txt`, and writes
+-p:PublishSingleFile=false`, copies the helper next to `Anathema.exe`, adds `LICENSE`, `THIRD_PARTY.txt` and `THIRD_PARTY_CRATES.txt`, and writes
 `dist\Anathema-windows-x64-VERSION.zip`.
 
 ## Auto mode (CI)

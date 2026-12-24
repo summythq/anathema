@@ -47,8 +47,9 @@ $license = Join-Path $here "..\..\LICENSE"
 if (-not (Test-Path -LiteralPath $license)) { throw "LICENSE not found at $license" }
 Copy-Item -LiteralPath $license -Destination (Join-Path $stage "LICENSE") -Force
 Copy-Item -LiteralPath (Join-Path $here "THIRD_PARTY.txt") -Destination (Join-Path $stage "THIRD_PARTY.txt") -Force
+Copy-Item -LiteralPath (Join-Path $here "..\..\THIRD_PARTY_CRATES.txt") -Destination (Join-Path $stage "THIRD_PARTY_CRATES.txt") -Force
 
-foreach ($f in @("Anathema.exe", "anathema-flash.exe", "LICENSE", "THIRD_PARTY.txt")) {
+foreach ($f in @("Anathema.exe", "anathema-flash.exe", "LICENSE", "THIRD_PARTY.txt", "THIRD_PARTY_CRATES.txt")) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $f))) { throw "missing from the package: $f" }
 }
 

@@ -105,8 +105,9 @@ fn run_piped(c: &mut Command, out: &mut dyn Sink) -> Outcome {
     }
     match child.wait() {
         Ok(s) if s.success() && done => Outcome::Done,
-        // pkexec: 126 = not authorized, 127 = the prompt was dismissed
-        Ok(s) if matches!(s.code(), Some(126) | Some(127)) && last_error.is_none() => Outcome::Declined,
+        // pkexec: 126 = the prompt was closed, 127 = not authorized, or nothing on this desktop can ask
+        Ok(s) if s.code() == Some(126) && last_error.is_none() => Outcome::Declined,
+        Ok(s) if s.code() == Some(127) && last_error.is_none() => Outcome::Failed(failed("admin", "Administrator access didn't work.", "Nothing was written. Try again. If no password window appears, open a terminal in this folder and run: sudo ./anathema-flash", err.trim())),
         Ok(s) => Outcome::Failed(last_error.unwrap_or_else(|| format!("{STOPPED}\n\nDetails: the writer stopped with {s}: {}", err.trim()))),
         Err(e) => Outcome::Failed(e.to_string()),
     }
@@ -189,6 +190,18 @@ fn run_file_macos(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome {
     }
 }
 
+/// `exe`, or its copy in `dir` when the two are on different drives.
+#[cfg(any(windows, test))]
+fn local_copy(exe: &Path, dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    let drive = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
+    if drive(exe) == drive(dir) {
+        return Ok(exe.to_path_buf());
+    }
+    let to = dir.join("anathema-flash.exe");
+    std::fs::copy(exe, &to)?;
+    Ok(to)
+}
+
 #[cfg(windows)]
 fn run_file_windows(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome {
     use std::os::windows::ffi::OsStrExt;
@@ -199,6 +212,14 @@ fn run_file_windows(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome 
     };
     let log = dir.join("events.jsonl");
     let _ = std::fs::write(&log, b"");
+    // the administrator does not see this person's network drives: from there it runs as a copy
+    let exe = match local_copy(exe, &dir) {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Outcome::Failed(format!("The writer could not be started. Nothing was written. Move this program's folder to this PC and try again.\n\nDetails: {e}"));
+        }
+    };
     let q = |s: &str| format!("\"{}\"", s.replace('"', ""));
     let params = format!("/c \"{} {} > {} 2>&1\"", q(&exe.display().to_string()), args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" "), q(&log.display().to_string()));
     let w = |s: &str| -> Vec<u16> { std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect() };
@@ -234,4 +255,35 @@ pub fn run_sudo_cached(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outco
 /// Run directly, as the current user (already elevated).
 pub fn run_direct(exe: &Path, args: &[String], out: &mut dyn Sink) -> Outcome {
     run_piped(Command::new(exe).args(args), out)
+}
+
+#[cfg(all(test, unix))]
+mod admin_tests {
+    use super::*;
+
+    fn ended_with(code: i32, said: &str) -> Outcome {
+        run_piped(Command::new("/bin/sh").args(["-c", &format!("echo '{said}' >&2; exit {code}")]), &mut crate::event::Collect::default())
+    }
+
+    #[test]
+    fn only_a_closed_prompt_counts_as_declined() {
+        assert!(matches!(ended_with(126, "Error executing command as another user: Request dismissed"), Outcome::Declined));
+        let Outcome::Failed(t) = ended_with(127, "Error executing command as another user: No authentication agent found.") else { panic!() };
+        assert!(t.contains("Nothing was written") && t.contains("sudo ./anathema-flash") && t.contains("No authentication agent found"), "{t}");
+    }
+
+    #[test]
+    fn a_program_on_the_same_drive_is_not_copied() {
+        // on Unix everything hangs under one root
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(local_copy(Path::new("/bin/sh"), dir.path()).unwrap(), Path::new("/bin/sh"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // a relative path starts differently, as another drive letter does
+        let from = std::env::current_dir().unwrap();
+        let there = Path::new("Cargo.toml");
+        assert!(from.join(there).is_file());
+        let copy = local_copy(there, dir.path()).unwrap();
+        assert_eq!(copy, dir.path().join("anathema-flash.exe"));
+        assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(there).unwrap());
+    }
 }

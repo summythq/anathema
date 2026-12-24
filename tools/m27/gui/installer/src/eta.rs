@@ -185,6 +185,85 @@ impl Estimator {
     }
 }
 
+/// What the whole installation usually takes, from the installations measured so far.
+pub const IN_ALL: &str = "usually 12 to 70 minutes";
+
+/// What is said about the time left in the running step. Nothing until the rate has held for a minute, never a longer
+/// time than was said before for the same step, and "waiting" when a download stands still.
+#[derive(Default)]
+pub struct Calm {
+    step: usize,
+    total: u64,
+    samples: std::collections::VecDeque<(f64, u64)>,
+    /// the shortest wording shown for this step, as an index into LEFT
+    cap: Option<usize>,
+    shown: Option<usize>,
+    best_rate: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StepTime {
+    Unknown,
+    Left(&'static str),
+    Waiting,
+}
+
+const LEFT: [(f64, &str); 5] = [(300.0, "a few minutes"), (900.0, "about 10 minutes"), (1500.0, "about 20 minutes"), (2700.0, "about half an hour"), (f64::MAX, "more than half an hour")];
+
+impl Calm {
+    /// `download`: the step fetches or copies bytes, so standing still is worth saying.
+    pub fn see(&mut self, step: usize, now: f64, done: u64, total: u64, download: bool) -> StepTime {
+        if step != self.step {
+            *self = Calm { step, ..Calm::default() };
+        }
+        // a new total (another part of the step appeared) or a count that started again: measure afresh
+        if total != self.total || self.samples.back().is_some_and(|&(_, d)| done < d) {
+            self.total = total;
+            self.samples.clear();
+            self.shown = None;
+            self.best_rate = 0.0;
+        }
+        if self.samples.back().is_none_or(|&(t, _)| now - t >= 1.0) {
+            self.samples.push_back((now, done));
+        }
+        while self.samples.len() > 2 && self.samples[1].0 <= now - 60.0 {
+            self.samples.pop_front();
+        }
+        if total == 0 || done >= total {
+            return StepTime::Unknown;
+        }
+        let at = |t: f64| self.samples.iter().rev().find(|s| s.0 <= t).map(|s| s.1);
+        if let Some(before) = at(now - 30.0) {
+            let rate = done.saturating_sub(before) as f64 / 30.0;
+            if download && rate < (self.best_rate * 0.05).max(20_000.0) {
+                self.shown = None;
+                return StepTime::Waiting;
+            }
+            self.best_rate = self.best_rate.max(rate);
+        }
+        let (Some(a), Some(b), Some(c)) = (at(now - 60.0), at(now - 40.0), at(now - 20.0)) else {
+            return self.shown.map_or(StepTime::Unknown, |i| StepTime::Left(LEFT[i].1));
+        };
+        let parts = [b.saturating_sub(a), c.saturating_sub(b), done.saturating_sub(c)];
+        let (low, high) = (*parts.iter().min().unwrap(), *parts.iter().max().unwrap());
+        let mean = done.saturating_sub(a) as f64 / 60.0;
+        if mean <= 0.0 {
+            self.shown = None;
+            return StepTime::Unknown;
+        }
+        let left = (total - done) as f64 / mean;
+        let bucket = LEFT.iter().position(|l| left < l.0).unwrap_or(LEFT.len() - 1);
+        if low > 0 && high as f64 <= low as f64 * 1.6 && self.cap.is_none_or(|cap| bucket <= cap) {
+            self.shown = Some(bucket);
+            self.cap = Some(bucket);
+        } else if self.shown.is_some_and(|i| left > LEFT[i].0 * 2.0) {
+            // what was said no longer holds, and a longer time is not said: better none
+            self.shown = None;
+        }
+        self.shown.map_or(StepTime::Unknown, |i| StepTime::Left(LEFT[i].1))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +310,33 @@ mod tests {
         assert!(!rough);
         assert!((st[1].rate.unwrap() - 50e6).abs() < 1e6);
         assert!((st[1].left - 190.0).abs() < 5.0, "{}", st[1].left);
+    }
+
+    #[test]
+    fn a_download_that_stalls_says_so_and_the_time_never_goes_up() {
+        let mut calm = Calm::default();
+        let (total, mut done) = (10_000_000_000u64, 0u64);
+        let mut seen = vec![];
+        // 20 MB/s, then almost nothing, then slower than before, then fast again
+        for t in 0..=480u64 {
+            done += match t {
+                0..=149 => 20_000_000,
+                150..=239 => 1_000,
+                240..=359 => 5_000_000,
+                _ => 20_000_000,
+            };
+            seen.push((t, calm.see(1, t as f64, done.min(total - 1), total, true)));
+        }
+        assert!(seen[..59].iter().all(|s| s.1 == StepTime::Unknown), "nothing before a steady minute");
+        assert_eq!(seen[100].1, StepTime::Left("about 10 minutes"));
+        assert!(seen[190..240].iter().all(|s| s.1 == StepTime::Waiting), "{:?}", &seen[180..200]);
+        assert!(seen[320].1 == StepTime::Unknown, "slower now: a longer time is not said: {:?}", seen[320]);
+        let said: Vec<usize> = seen.iter().filter_map(|s| match s.1 {
+            StepTime::Left(w) => LEFT.iter().position(|l| l.1 == w),
+            _ => None,
+        }).collect();
+        assert!(said.windows(2).all(|p| p[1] <= p[0]), "{said:?}");
+        assert!(matches!(seen[480].1, StepTime::Left(_)), "{:?}", seen[480]);
     }
 
     #[test]

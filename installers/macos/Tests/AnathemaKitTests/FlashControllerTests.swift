@@ -6,13 +6,17 @@ import XCTest
 private final class ScriptedRunner: FlashRunning, @unchecked Sendable {
     var disksCalls: [[Drive]]
     var writes = 0
+    /// while set, a list of the drives does not end: `letGo` ends it
+    var holdDisks = false
+    private var held: [() -> Void] = []
+    func letGo() { held.forEach { $0() }; held = [] }
     init(disks: [[Drive]]) { disksCalls = disks }
 
-    private func play(_ events: [FlashEvent], code: Int32 = 0) -> FlashRun {
+    private func play(_ events: [FlashEvent], code: Int32 = 0, hold: Bool = false) -> FlashRun {
         let (stream, c) = AsyncStream.makeStream(of: FlashOutput.self)
         events.forEach { c.yield(.event($0)) }
-        c.yield(.exited(ExitInfo(code: code)))
-        c.finish()
+        let end = { @Sendable in _ = c.yield(.exited(ExitInfo(code: code))); c.finish() }
+        if hold { held.append(end) } else { end() }
         return FlashRun(outputs: stream, canCancel: true, cancel: {})
     }
 
@@ -21,7 +25,7 @@ private final class ScriptedRunner: FlashRunning, @unchecked Sendable {
         case "fetch": return play([.fetched(path: "/img", sha256: "ab", version: "0.0.1")])
         case "disks":
             let drives = disksCalls.count > 1 ? disksCalls.removeFirst() : (disksCalls.first ?? [])
-            return play(drives.map { .disk($0) } + [.done])
+            return play(drives.map { .disk($0) } + [.done], hold: holdDisks)
         default: return play([])
         }
     }
@@ -62,6 +66,40 @@ final class FlashControllerScriptedTests: XCTestCase {
         XCTAssertEqual(c.stage, .drives)
         XCTAssertEqual(c.notice, Texts.driveChanged)
         XCTAssertNil(c.selected)
+    }
+
+    /// A double click on "Erase and write" while the drives are listed again: one writer, and no way to press twice.
+    func testPressingEraseTwiceWritesOnce() async {
+        let runner = ScriptedRunner(disks: [[stick]])
+        let c = FlashController(runner: runner, cacheDirectory: "/tmp/x")
+        await c.begin(); await c.refreshDrives()
+        c.select(stick); c.typedName = "Stick 0C41"
+        runner.holdDisks = true
+        let first = Task { await c.erase() }
+        while !c.checking { await Task.yield() }
+        XCTAssertFalse(c.canErase)
+        await c.erase()
+        XCTAssertEqual(runner.writes, 0)
+        runner.letGo()
+        await first.value
+        XCTAssertEqual(runner.writes, 1)
+        XCTAssertEqual(c.stage, .done)
+    }
+
+    func testGoingBackWhileTheDrivesAreListedAgainWritesNothing() async {
+        let runner = ScriptedRunner(disks: [[stick]])
+        let c = FlashController(runner: runner, cacheDirectory: "/tmp/x")
+        await c.begin(); await c.refreshDrives()
+        c.select(stick); c.typedName = "Stick 0C41"
+        runner.holdDisks = true
+        let first = Task { await c.erase() }
+        while !c.checking { await Task.yield() }
+        c.backToDrives()
+        runner.letGo()
+        await first.value
+        XCTAssertEqual(runner.writes, 0)
+        XCTAssertEqual(c.stage, .drives)
+        XCTAssertFalse(c.checking)
     }
 
     func testDriveThatIsGoneIsRefused() async {

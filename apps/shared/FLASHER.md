@@ -69,7 +69,7 @@ home. `--version X.Y.Z`, `--base URL-OR-FOLDER` exist for tests; do not offer th
 
 Only the drive name, never an internal disk, a system disk or one under 2 GB, reaches step 4. That is `write`'s rule too:
 it refuses anything else with an `error` (`system-disk`, `internal-disk`, `too-small`, `disk-gone`, `disk-changed`,
-`not-alone`, `disk-unknown`, `not-confirmed`, and with `--macos` also `sector-size`) and touches nothing.
+`not-alone`, `disk-unknown`, `not-confirmed`, `sector-size`) and touches nothing.
 
 `write` checks the image first. Then, with nothing slow in between, it lists the drives, compares, unmounts and opens the
 drive, and asks the open handle which drive it is (serial number, model, size, and a number the system gives a drive each
@@ -103,7 +103,7 @@ table that names it.
 | `macos-unavailable` | this build offers no copy | untouched |
 | `macos-fetch`, `macos-space` | `fetch --macos` could not download it, or there is no room for it (`macos-space` can come before any `macos` step) | untouched |
 | `macos-pack` | `write` found the downloaded copy unusable | untouched. The app forgets the path, so choosing the drive again fetches the copy again |
-| `sector-size` | the drive cannot take the copy | untouched |
+| `sector-size` | the drive's sectors are not 512 bytes, so no PC could start from it (listed with the reason, like `not-alone`); with the copy also when the drive does not say | untouched |
 | `macos` | the copy could not be added | **still a good installer**: show `text` and `hint` as they are, and nothing saying the drive may be incomplete |
 | `macos-table` | the partition table could not be written or put back | **not** a good installer |
 

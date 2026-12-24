@@ -165,6 +165,9 @@ fn a_disk_with_volumes_is_written_and_stays_written_after_reattaching() {
     let system = Env::system();
     let real = (system.list)().unwrap().into_iter().find(|d| d.id == format!("PhysicalDrive{n}")).unwrap();
     assert!(!real.removable, "a virtual disk is listed as removable: {real:?}");
+    // what tells a soldered chip from a card: a fixed disk answers "no", a drive that isn't there not at all
+    assert_eq!(identity::removable_media(&real.path), Some(false));
+    assert_eq!(identity::removable_media("\\\\.\\PhysicalDrive250"), None);
     let (result, events) = files.write(&system, &real, false, &mut |_| {});
     assert_eq!(result.unwrap_err().code, "internal-disk");
     assert!(changed_nothing(&events));

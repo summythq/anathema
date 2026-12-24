@@ -30,7 +30,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 14] = [
+const PATCHES: [Patch; 16] = [
     patch!("", 127225696, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
     patch!("", 127452752, [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x74, 0x0a], [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x90, 0x90], "fix42 MetalDevice assert"),
     patch!("", 96375315, [0xe8, 0xc0, 0x30, 0xfa, 0xff, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], [0x0f, 0x1f, 0x44, 0x00, 0x00, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], "fix43 SkyLight display-state header decode"),
@@ -44,6 +44,12 @@ const PATCHES: [Patch; 14] = [
     patch!("", 133768188, [0x85, 0xc0, 0x75, 0x10], [0x85, 0xc0, 0xeb, 0x10], "fix273y libxpc _xpc_objc_main sandbox_check trap skipped"),
     patch!("", 99429317, [0x84, 0xc0, 0x74, 0x2e], [0x84, 0xc0, 0xeb, 0x2e], "fix273cs SkyLight XSecureCursorPositionTakeAssertion refused"),
     patch!(".02", 8369072, [0x41, 0xff, 0xd7, 0x48, 0x89, 0x83, 0x70, 0x01, 0x00, 0x00], [0x31, 0xc0, 0x90, 0x48, 0x89, 0x83, 0x70, 0x01, 0x00, 0x00], "fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil"),
+    // SECURITY, an accepted relaxed check (PROGRESS.md 2026-12-16): nothing is sandboxed here (fix273m), so no app extension
+    // has a container and all of them died with "plugin has invalid sandbox or container: error 22". A missing container is
+    // accepted only when the extension's own program is under /System (not /System/Volumes), where only root can put one.
+    // Every other extension is refused as before. gen_cache.py explains the code.
+    patch!("", 268039595, [0xbf, 0x04, 0x00, 0x00, 0x00, 0xe8, 0xa5, 0xfe, 0x10, 0x00, 0x48, 0x89, 0xc7, 0xe8, 0x0d, 0xfe, 0x10, 0x00, 0x49, 0x89, 0xc6, 0x48, 0x89, 0xc7, 0xbe, 0x10, 0x00, 0x00, 0x00, 0xe8, 0x4b, 0xfe, 0x10, 0x00, 0x84, 0xc0, 0x0f, 0x85, 0x67, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xff, 0x15, 0x12, 0x5f, 0x0b, 0x30, 0x31, 0xdb, 0xeb, 0x13], [0xe8, 0x80, 0xa9, 0x69, 0xf3, 0x99, 0xb6, 0x04, 0x97, 0x4c, 0x89, 0xf6, 0xe8, 0x1e, 0xbc, 0x69, 0xf3, 0x91, 0xe3, 0x17, 0x48, 0xb8, 0x2f, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x2f, 0x49, 0x39, 0x06, 0x0f, 0x94, 0xc3, 0x41, 0x80, 0x7e, 0x08, 0x56, 0x75, 0x02, 0x31, 0xdb, 0xeb, 0x1b, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90], "fix273pk ExtensionFoundation /System extension without a sandbox container accepted"),
+    patch!("", 403782298, [0xbf, 0x04, 0x00, 0x00, 0x00, 0xe8, 0x7c, 0xe5, 0xfd, 0xff, 0x48, 0x89, 0xc7, 0xe8, 0xc2, 0x7a, 0x01, 0x00, 0x49, 0x89, 0xc6, 0x48, 0x89, 0xc7, 0xbe, 0x10, 0x00, 0x00, 0x00, 0xe8, 0xf4, 0x7a, 0x01, 0x00, 0x84, 0xc0, 0x0f, 0x85, 0x6b, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xff, 0x15, 0x23, 0x1a, 0xf4, 0x27, 0x45, 0x31, 0xe4, 0xeb, 0x14], [0xe8, 0x91, 0x64, 0x52, 0xeb, 0x99, 0xb6, 0x04, 0x97, 0x4c, 0x8d, 0xb5, 0xd0, 0xfb, 0xff, 0xff, 0x4c, 0x89, 0xf6, 0xe8, 0x28, 0x77, 0x52, 0xeb, 0x91, 0xe3, 0x18, 0x48, 0xb8, 0x2f, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x2f, 0x49, 0x39, 0x06, 0x41, 0x0f, 0x94, 0xc4, 0x41, 0x80, 0x7e, 0x08, 0x56, 0x75, 0x03, 0x45, 0x31, 0xe4, 0xeb, 0x14], "fix273pk PlugInKit /System extension without a sandbox container accepted"),
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
@@ -221,6 +227,8 @@ fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
 pub fn credentials(dir: &Path, user: &str, full_name: &str, password: &str, autologin: bool) -> Result<String> {
     let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ensure!(ok, "the user name must be ascii letters, digits or _, starting with a letter");
+    // Apple's own accounts and /Users/Shared: the volume ignores case, so writing it would fail at the very end
+    ensure!(!["root", "daemon", "nobody", "shared"].contains(&user.to_ascii_lowercase().as_str()), "macOS keeps the user name {user} for itself");
     ensure!(password.chars().count() >= 4 && !password.chars().any(char::is_control), "the password must be at least 4 characters");
     ensure!(full_name.chars().count() <= 80 && !full_name.chars().any(char::is_control), "the full name must be one line of at most 80 characters");
     fs::create_dir_all(dir)?;
@@ -297,45 +305,43 @@ pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
 }
 
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
+/// And Apple's "Hello" as the screen saver: an image is none, so without a choice of its own the idle screen falls back
+/// to Apple's video, which decodes on the processor for as long as nobody is there. This is what a new account starts
+/// with, in the shape System Settings writes; the person's next choice there replaces it.
 fn wallpaper_index() -> Result<Vec<u8>> {
     const PICTURE: &str = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg";
+    const SAVER: &str = "file:///System/Library/ExtensionKit/Extensions/Hello.appex";
     let s = |v: &str| Value::String(v.into());
     let color = Value::Array([0.2549019607843137, 0.4117647058823529, 0.6666666666666666, 1.0].map(Value::Real).to_vec());
-    let config = bplist(&dict([
+    let image = bplist(&dict([
         ("placement", Value::Integer(4u64.into())),
         ("backgroundColor", dict([("components", color), ("colorSpace", Value::Data(bplist(&s("kCGColorSpaceGenericRGB"))?))])),
     ]))?;
+    let saver = bplist(&dict([("module", dict([("relative", s(SAVER))]))]))?;
     let options = bplist(&dict([("values", dict([("placement", dict([("picker", dict([("_0", dict([("id", s("FillScreen"))]))]))]))]))]))?;
     // 2026-12-06 22:00 UTC
     let when = Value::Date((std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_594_400)).into());
-    let content = || {
+    let choice = |provider: &str, config: Vec<u8>, files: Vec<Value>| {
+        let choice = dict([("Configuration", Value::Data(config)), ("Files", Value::Array(files)), ("Provider", s(provider))]);
         dict([
             (
-                "Linked",
+                "Content",
                 dict([
-                    (
-                        "Content",
-                        dict([
-                            (
-                                "Choices",
-                                Value::Array(vec![dict([
-                                    ("Configuration", Value::Data(config.clone())),
-                                    ("Files", Value::Array(vec![dict([("relative", s(PICTURE))])])),
-                                    ("Provider", s("com.apple.wallpaper.extension.image")),
-                                ])]),
-                            ),
-                            ("EncodedOptionValues", Value::Data(options.clone())),
-                            ("Shuffle", s("$null")),
-                        ]),
-                    ),
-                    ("LastSet", when.clone()),
-                    ("LastUse", when.clone()),
+                    ("Choices", Value::Array(vec![choice])),
+                    ("EncodedOptionValues", Value::Data(options.clone())),
+                    ("Shuffle", s("$null")),
                 ]),
             ),
-            ("Type", s("linked")),
+            ("LastSet", when.clone()),
+            ("LastUse", when.clone()),
         ])
     };
-    bplist(&dict([("AllSpacesAndDisplays", content()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content())]))
+    let content = dict([
+        ("Desktop", choice("com.apple.wallpaper.extension.image", image, vec![dict([("relative", s(PICTURE))])])),
+        ("Idle", choice("com.apple.wallpaper.choice.screen-saver", saver, vec![])),
+        ("Type", s("individual")),
+    ]);
+    bplist(&dict([("AllSpacesAndDisplays", content.clone()), ("Displays", dict([])), ("Spaces", dict([])), ("SystemDefault", content)]))
 }
 
 /// The engine's boot marker (tools m27_apply BOOTMARK): one console line once launchd runs jobs, saying whether the
@@ -429,6 +435,10 @@ mod tests {
         super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
         assert!(super::credentials(&d, "alice", "", "abc", false).is_err());
+        for name in ["root", "Root", "DAEMON", "nobody", "shared", "Shared"] {
+            assert!(super::credentials(&d, name, "", "correct horse", false).is_err(), "{name}");
+        }
+        assert!(super::credentials(&d, "shared1", "", "correct horse", false).is_ok());
         // a full name is kept beside the account name and changes the stamp; taking it away removes it again
         let named = super::credentials(&d, "alice", "Alice Liddell", "correct horse", false).unwrap();
         assert_ne!(named, a);
@@ -449,6 +459,28 @@ mod tests {
     }
 
     use super::*;
+
+    /// This list and the one of the image builders' pipeline (gen_cache.py) patch the same cache. fix273pk was in that one
+    /// only, and every app extension died on installed systems. Places differ in kind (a file offset here, a function
+    /// there), so the names and the bytes are compared.
+    #[test]
+    fn the_cache_patches_are_those_of_gen_cache_py() {
+        let py = include_str!("../../../tools/m27/r273/pipeline/gen_cache.py");
+        let list = py.split_once("\nPATCHES = [").unwrap().1.split_once("\n]").unwrap().0;
+        let code: String = list.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+        let quoted: Vec<&str> = code.split('\'').skip(1).step_by(2).collect();
+        let name = |what: &str| what.split(' ').next().unwrap().to_string();
+        let mut theirs: Vec<(String, String, String)> = (2..quoted.len()).filter(|&i| quoted[i].starts_with("fix")).map(|i| (name(quoted[i]), quoted[i - 2].into(), quoted[i - 1].into())).collect();
+        assert!(theirs.len() >= 15 && py.contains("what = 'unwind273 "), "gen_cache.py is written differently now");
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        // gen_cache.py works unwind273's bytes out from the cache
+        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| name(p.what) != "unwind273").map(|p| (name(p.what), hex(p.old), hex(p.new))).collect();
+        assert_eq!(ours.len() + 1, PATCHES.len());
+        theirs.sort();
+        ours.sort();
+        assert_eq!(ours, theirs);
+        assert!(PATCHES.iter().all(|p| p.old.len() == p.new.len()));
+    }
 
     #[test]
     fn every_layout_the_installer_offers_has_one_in_macos() {
@@ -621,6 +653,24 @@ mod tests {
         assert_eq!(&pbkdf2_sha512(b"password", b"salt", 2, 64)[..8], &[0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
-        assert!(wallpaper_index().unwrap().starts_with(b"bplist00"));
+    }
+
+    /// The idle screen needs a choice of its own: an image is no screen saver, and macOS then plays its video
+    #[test]
+    fn a_new_account_starts_with_a_still_desktop_and_a_light_screen_saver() {
+        let v = Value::from_reader(std::io::Cursor::new(wallpaper_index().unwrap())).unwrap();
+        for k in ["AllSpacesAndDisplays", "SystemDefault"] {
+            let part = |w: &str| {
+                let c = v.as_dictionary()?.get(k)?.as_dictionary()?.get(w)?.as_dictionary()?.get("Content")?.as_dictionary()?;
+                let c = c.get("Choices")?.as_array()?[0].as_dictionary()?;
+                Some((c.get("Provider")?.as_string()?.to_string(), c.get("Configuration")?.as_data()?.to_vec()))
+            };
+            assert_eq!(part("Desktop").expect(k).0, "com.apple.wallpaper.extension.image");
+            let (provider, config) = part("Idle").expect(k);
+            assert_eq!(provider, "com.apple.wallpaper.choice.screen-saver");
+            let c = Value::from_reader(std::io::Cursor::new(config)).unwrap();
+            let url = c.as_dictionary().unwrap()["module"].as_dictionary().unwrap()["relative"].as_string().unwrap();
+            assert_eq!(url, "file:///System/Library/ExtensionKit/Extensions/Hello.appex");
+        }
     }
 }

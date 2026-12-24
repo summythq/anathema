@@ -480,7 +480,7 @@ pub fn waiting(ui: &mut Ui, what: &str, how_long: &str) {
     text(ui, Type::Item, INK, what);
     progress(ui, None, false);
     if !how_long.is_empty() {
-        text(ui, Type::Small, MUTED, how_long);
+        text(ui, Type::Small, INK2, how_long);
     }
 }
 

@@ -241,7 +241,13 @@ def boot_entry(device, part=1):
     try:
         # an entry of an earlier installation has the same name: the new one is the one that wasn't there
         old = sp.run(["efibootmgr"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
-        made = sp.run(["efibootmgr", "--create-only", "--disk", device, "--part", str(part), "--label", "Anathema",
+        # efibootmgr takes the lowest number without an entry, but the order (or a next start) can still list one that
+        # was deleted, and ours would get its place there, perhaps the first
+        taken = set(re.findall(r"^Boot([0-9A-Fa-f]{4})\b", old.stdout, re.M))
+        for line in re.findall(r"^Boot(?:Order|Next): *([0-9A-Fa-f, ]+)$", old.stdout, re.M):
+            taken.update(re.findall(r"[0-9A-Fa-f]{4}", line))
+        number = next(n for n in range(0x10000) if n not in {int(t, 16) for t in taken})
+        made = sp.run(["efibootmgr", "--create-only", "--bootnum", f"{number:04X}", "--disk", device, "--part", str(part), "--label", "Anathema",
                        "--loader", "\\EFI\\BOOT\\BOOTX64.EFI"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
         new = entries(made.stdout) - entries(old.stdout)
         if old.returncode or made.returncode or len(new) != 1:

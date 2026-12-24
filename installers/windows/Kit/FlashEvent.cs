@@ -25,7 +25,7 @@ public sealed class Drive
     public string Confirm { get; init; } = "";
 
     /// <summary>It looks like another drive that is plugged in: shown with the reason, never to be picked.</summary>
-    public bool Alike => !Ok && !System && Reason == "not-alone";
+    public bool Alike => !Ok && !System && Reason is "not-alone" or "sector-size";
 
     public string SerialText => Serial.Length == 0 ? "no serial number" : "serial " + Serial;
 

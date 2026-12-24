@@ -25,6 +25,10 @@ pub const GLOBAL_VARIABLE: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 /// non-volatile, boot service and runtime access: what the firmware keeps across restarts
 pub const ATTRIBUTES: u32 = 0x07;
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+/// Our entry beside another system starts the start menu, which starts what the person chose. The loader itself is at
+/// `\EFI\Anathema\BOOTX64.EFI`, where the updater looks for it; the menu is also at the removable path, so that a
+/// firmware which picks the drive by itself lands in it too.
+pub const OWN_PATH: &str = "\\EFI\\Anathema\\menu.efi";
 
 /// The file name of the variable `Boot0003` in the efivarfs folder.
 pub fn entry_file(number: u16) -> String {
@@ -61,6 +65,33 @@ fn new_number<S: AsRef<str>>(vars: &Path, names: &[S]) -> Option<u16> {
     let mut used = named_numbers(names);
     used.extend([order_file(), next_file()].iter().filter_map(|f| fs::read(vars.join(f)).ok()).flat_map(|f| parse_order(&f)));
     (0..=u16::MAX).find(|n| !used.contains(n))
+}
+
+/// `new_number` for the variables as they are.
+pub fn new_entry_number(vars: &Path) -> Option<u16> {
+    let names: Vec<String> = fs::read_dir(vars).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    new_number(vars, &names)
+}
+
+/// Asks the start menu for one start of macOS. Our entry starts the menu, which would go on to the other system after
+/// its five seconds; it reads this, removes it, and has macOS as the default that once.
+pub fn ask_menu_for_macos(vars: &Path) -> std::io::Result<()> {
+    write_var(vars, "AnathemaOnce-a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11", &variable(&[1]))
+}
+
+/// Which of these loaders the PC starts now: the one that the boot order comes to first, by an entry for exactly that
+/// file, or by one for its partition that names the removable path or no file (what a firmware makes by itself).
+/// Entries that are switched off do not count. None when the order leads to none of them.
+pub fn started_first(vars: &Path, loaders: &[Loader]) -> Option<usize> {
+    let order = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    order.iter().filter_map(|n| read_value(vars, &entry_file(*n))).filter(|v| v.first().is_some_and(|a| a & 1 != 0)).find_map(|v| {
+        let by_partition = || {
+            let (_, nodes) = parse_option(&v)?;
+            let id = partition_of(&nodes)?;
+            file_path(&nodes).is_none_or(|p| p.eq_ignore_ascii_case(FALLBACK_PATH)).then(|| loaders.iter().position(|l| l.unique == id)).flatten()
+        };
+        loaders.iter().position(|l| l.is_started_by(&v)).or_else(by_partition)
+    })
 }
 
 /// An EFI_LOAD_OPTION for a file on a GPT partition: active, the label, then a hard drive device path (the partition
@@ -126,7 +157,7 @@ pub fn parse_option(value: &[u8]) -> Option<(String, Vec<(u8, u8, Vec<u8>)>)> {
 
 /// The unique id of the GPT partition a load option starts from, when it names one.
 pub fn partition_of(nodes: &[(u8, u8, Vec<u8>)]) -> Option<[u8; 16]> {
-    nodes.iter().find(|n| n.0 == 4 && n.1 == 1 && n.2.len() == 38 && n.2[37] == 2).map(|n| n.2[20..36].try_into().unwrap())
+    nodes.iter().find(|n| n.0 == 4 && n.1 == 1 && n.2.len() == 38 && matches!(n.2[37], 1 | 2)).map(|n| n.2[20..36].try_into().unwrap())
 }
 
 /// Whether a load option is one this installer wrote for one of these partitions: its label and its partition both say so.
@@ -161,7 +192,7 @@ fn entry_numbers(vars: &Path) -> Vec<u16> {
 
 /// Writes a variable's file. One that exists is opened as it is and never truncated first: efivarfs takes the whole
 /// value in one write, and a truncation would be a write of its own. A new one is created by its first write.
-fn write_var(vars: &Path, name: &str, file: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_var(vars: &Path, name: &str, file: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let path = vars.join(name);
     match fs::OpenOptions::new().write(true).open(&path) {
@@ -179,7 +210,7 @@ fn write_var(vars: &Path, name: &str, file: &[u8]) -> std::io::Result<()> {
     }
 }
 
-fn is_efivarfs(dir: &Path) -> bool {
+pub(crate) fn is_efivarfs(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
@@ -225,6 +256,12 @@ pub fn remove_ours(vars: &Path, partitions: &[[u8; 16]]) -> Vec<u16> {
 /// the boot order when that keeps the PC's own choice what it was. An entry of ours that is there already for the same
 /// partition is reused: it keeps its number and its place in the order. `vars` is the efivarfs folder.
 pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
+    add_entry_among(vars, option, partition, None)
+}
+
+/// `add_entry`, told which partitions there are: an entry that names a loader on one that is gone (a system erased with
+/// its drive) does not count as another system.
+pub fn add_entry_among(vars: &Path, option: &[u8], partition: [u8; 16], present: Option<&[[u8; 16]]>) -> BootEntry {
     let existing = entry_numbers(vars).into_iter().find(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| is_ours(&v, &[partition])));
     let made = existing.is_none();
     let number = match existing {
@@ -255,7 +292,9 @@ pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
     if order.last() == Some(&number) {
         return BootEntry::Listed { number };
     }
-    if !order.iter().any(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| names_a_loader(&v) && !is_ours(&v, &[partition]))) {
+    if !order.iter().any(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| {
+        names_a_loader(&v) && !is_ours(&v, &[partition]) && present.is_none_or(|there| parse_option(&v).and_then(|(_, n)| partition_of(&n)).is_some_and(|p| there.contains(&p)))
+    })) {
         return once("nothing in this PC's boot order names another system's loader, so an entry of ours there could become the default".into());
     }
     let mut longer: Vec<u16> = order.iter().copied().filter(|n| *n != number).collect();
@@ -268,6 +307,237 @@ pub fn add_entry(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
         Ok(now) if now == longer => BootEntry::Listed { number },
         _ => once("the firmware did not keep the new boot order".into()),
     }
+}
+
+/// Every entry and the boot order, as text for the log: what to put back by hand if it is ever needed.
+pub fn snapshot(vars: &Path) -> Vec<String> {
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mut out = vec![];
+    for name in [order_file(), next_file()] {
+        if let Some(v) = read_value(vars, &name) {
+            out.push(format!("{}: {}", name.split('-').next().unwrap_or_default(), hex(&v)));
+        }
+    }
+    for n in entry_numbers(vars) {
+        if let Some(v) = read_value(vars, &entry_file(n)) {
+            let label = parse_option(&v).map(|(l, _)| l).unwrap_or_default();
+            out.push(format!("Boot{n:04X} {label:?}: {}", hex(&v)));
+        }
+    }
+    out
+}
+
+fn others(vars: &Path, except: u16) -> Vec<(u16, Vec<u8>)> {
+    entry_numbers(vars).into_iter().filter(|n| *n != except).filter_map(|n| read_value(vars, &entry_file(n)).map(|v| (n, v))).collect()
+}
+
+/// Another system's loader, found as a file on a boot partition that is still there.
+#[derive(Clone, Debug)]
+pub struct Loader {
+    /// what its entry is called when one has to be made
+    pub label: String,
+    pub partition: u32,
+    pub first_lba: u64,
+    pub sectors: u64,
+    pub unique: [u8; 16],
+    /// with backslashes, from the root of the partition
+    pub path: String,
+    /// on a drive with an old MBR table: `unique` is then the drive's 4-byte signature
+    pub mbr: bool,
+}
+
+/// `load_option` for another system's partition, on a GPT or an MBR drive.
+fn loader_option(l: &Loader) -> Vec<u8> {
+    let mut v = load_option(&l.label, l.partition, l.first_lba, l.sectors, l.unique, &l.path);
+    if l.mbr {
+        // the last two bytes of the hard drive node: MBR table, 32-bit signature
+        let at = 6 + (l.label.encode_utf16().count() + 1) * 2 + 40;
+        v[at..at + 2].copy_from_slice(&[1, 1]);
+    }
+    v
+}
+
+impl Loader {
+    /// Whether a load option starts exactly this file on this partition. FAT names know no case.
+    fn is_started_by(&self, value: &[u8]) -> bool {
+        parse_option(value).is_some_and(|(_, nodes)| {
+            partition_of(&nodes) == Some(self.unique)
+                && nodes.iter().any(|n| n.0 == 4 && n.1 == 4 && String::from_utf16_lossy(&n.2.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0').trim_start_matches('\\').eq_ignore_ascii_case(self.path.trim_start_matches('\\')))
+        })
+    }
+}
+
+/// What the firmware holds after `arrange`, read back from it. This checks our own writes only: a firmware may add an
+/// entry of its own at the NEXT start (for a file at the removable path), which no reading back now can see. What
+/// protects against that is that no file of ours is at that path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arranged {
+    pub ours: u16,
+    pub other: u16,
+    /// the order is exactly what was asked for
+    pub kept: bool,
+    /// what is first in the order now
+    pub first: Option<u16>,
+}
+
+/// Puts the two systems in the order the person chose. Ours: a named entry for our loader at its own path. The other:
+/// its own entry if it has one for that file, else one is made. macOS first: ours, then the other right behind it. The
+/// other first: it, then everything that was there, ours last. No BootNext in either case, and one that names us is
+/// removed. Everything is read back; if anything but what was asked changed, the old order is written back.
+pub fn arrange(vars: &Path, ours: &[u8], partition: [u8; 16], other: &Loader, macos_first: bool) -> Result<Arranged, String> {
+    let names = || -> Vec<String> { fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default() };
+    let entry = |found: Option<u16>, option: &[u8], whose: &str| -> Result<u16, String> {
+        let number = match found {
+            Some(n) => n,
+            None => new_number(vars, &names()).ok_or("no free entry number")?,
+        };
+        if read_value(vars, &entry_file(number)).as_deref() != Some(option) {
+            write_var(vars, &entry_file(number), &variable(option)).map_err(|e| format!("writing the boot entry for {whose}: {e}"))?;
+        }
+        if read_value(vars, &entry_file(number)).as_deref() != Some(option) {
+            return Err(format!("the firmware did not keep the boot entry for {whose}"));
+        }
+        Ok(number)
+    };
+    let mine = ours_numbers(vars, partition).first().copied();
+    let ours_n = entry(mine, ours, "macOS")?;
+    // an entry that already starts that file is used as it is, never rewritten
+    let theirs = entry_numbers(vars).into_iter().find(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| other.is_started_by(&v)));
+    let other_n = match theirs {
+        Some(n) => n,
+        None => entry(None, &loader_option(other), &other.label)?,
+    };
+    let _ = clear_next(vars, partition);
+    let file = fs::read(vars.join(order_file())).map_err(|_| "this PC keeps no boot order".to_string())?;
+    let before = parse_order(&file);
+    if before.is_empty() {
+        return Err("this PC's boot order is empty".into());
+    }
+    let rest: Vec<u16> = before.iter().copied().filter(|n| *n != ours_n && *n != other_n).collect();
+    let wanted: Vec<u16> = if macos_first { [vec![ours_n, other_n], rest].concat() } else { [vec![other_n], rest, vec![ours_n]].concat() };
+    let entries: Vec<(u16, Vec<u8>)> = others(vars, ours_n);
+    write_var(vars, &order_file(), &order_bytes(&file[..4], &wanted)).map_err(|e| format!("the firmware refused the new boot order: {e}"))?;
+    let now = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    let kept = now == wanted && others(vars, ours_n) == entries;
+    if !kept {
+        let _ = write_var(vars, &order_file(), &file);
+    }
+    let first = fs::read(vars.join(order_file())).ok().and_then(|f| parse_order(&f).first().copied());
+    Ok(Arranged { ours: ours_n, other: other_n, kept, first })
+}
+
+/// What a firmware puts behind the path of an entry it made itself (seen on two ASUS boards with AMI firmware: the
+/// entry "UEFI OS" for the removable path on an internal drive).
+const MADE_BY_FIRMWARE: [u8; 4] = [0, 0, 0x42, 0x4f];
+const FALLBACK_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
+fn file_path(nodes: &[(u8, u8, Vec<u8>)]) -> Option<String> {
+    let n = nodes.iter().find(|n| n.0 == 4 && n.1 == 4)?;
+    Some(String::from_utf16_lossy(&n.2.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0').to_string())
+}
+
+/// The label and file path of every entry that names a file on this partition, ours left out.
+pub fn named_files(vars: &Path, partition: [u8; 16]) -> Vec<(String, String)> {
+    entry_numbers(vars)
+        .into_iter()
+        .filter_map(|n| read_value(vars, &entry_file(n)))
+        .filter(|v| !is_ours(v, &[partition]))
+        .filter_map(|v| {
+            let (label, nodes) = parse_option(&v)?;
+            (partition_of(&nodes) == Some(partition)).then(|| file_path(&nodes)).flatten().map(|p| (label, p))
+        })
+        .filter(|(_, p)| !p.eq_ignore_ascii_case(FALLBACK_PATH))
+        .collect()
+}
+
+/// The boot list in plain words, in the order the PC goes through it.
+pub fn boot_list(vars: &Path) -> Vec<String> {
+    let order = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    order
+        .iter()
+        .filter_map(|n| read_value(vars, &entry_file(*n)))
+        .filter_map(|v| parse_option(&v).map(|(label, _)| (label, v.ends_with(&MADE_BY_FIRMWARE))))
+        .enumerate()
+        .map(|(i, (label, added))| format!("{}. {label}{}", i + 1, if added { " (added by your PC)" } else { "" }))
+        .collect()
+}
+
+/// Removes entries for the removable path on OUR partition that are not the installer's own, to be called only once our
+/// file is gone from there. Each is logged in full before it goes. If the firmware makes one again it starts nothing.
+pub fn remove_firmware_fallback(vars: &Path, partition: [u8; 16]) -> Vec<String> {
+    let mut said = vec![];
+    for n in entry_numbers(vars) {
+        let Some(value) = read_value(vars, &entry_file(n)) else { continue };
+        let Some((label, nodes)) = parse_option(&value) else { continue };
+        if partition_of(&nodes) != Some(partition) || is_ours(&value, &[partition]) || !file_path(&nodes).is_some_and(|p| p.eq_ignore_ascii_case(FALLBACK_PATH)) {
+            continue;
+        }
+        said.push(format!("removing the entry Boot{n:04X} {label:?}, which the PC made for the removable path of our partition: {}", value.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        if let Ok(file) = fs::read(vars.join(order_file())) {
+            let order = parse_order(&file);
+            if order.contains(&n) {
+                let rest: Vec<u16> = order.into_iter().filter(|x| *x != n).collect();
+                if write_var(vars, &order_file(), &order_bytes(&file[..4], &rest)).is_err() {
+                    said.push("the boot order could not be written: the entry stays".into());
+                    continue;
+                }
+            }
+        }
+        if fs::remove_file(vars.join(entry_file(n))).is_err() {
+            said.push(format!("the PC did not let Boot{n:04X} be removed"));
+        }
+    }
+    said
+}
+
+/// Our entry at the END of the boot order and nothing else: beside a drive that could not be read, where nothing is
+/// known to move. No BootNext. Read back; if anything else changed, the old order is written back.
+pub fn add_listed(vars: &Path, option: &[u8], partition: [u8; 16]) -> BootEntry {
+    let names: Vec<String> = fs::read_dir(vars).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let Some(number) = ours_numbers(vars, partition).first().copied().or_else(|| new_number(vars, &names)) else { return BootEntry::None { why: "no free entry number".into() } };
+    let before = others(vars, number);
+    if write_var(vars, &entry_file(number), &variable(option)).is_err() || read_value(vars, &entry_file(number)).as_deref() != Some(option) {
+        return BootEntry::None { why: "the firmware did not keep the boot entry".into() };
+    }
+    let _ = clear_next(vars, partition);
+    let once = |why: &str| BootEntry::OnceOnly { number, why: why.into() };
+    let Ok(file) = fs::read(vars.join(order_file())) else { return once("this PC keeps no boot order") };
+    let order = parse_order(&file);
+    if order.is_empty() {
+        return once("this PC's boot order is empty");
+    }
+    let mut wanted: Vec<u16> = order.iter().copied().filter(|n| *n != number).collect();
+    wanted.push(number);
+    let written = write_var(vars, &order_file(), &order_bytes(&file[..4], &wanted)).is_ok();
+    let now = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    if !written || now != wanted || others(vars, number) != before {
+        let _ = write_var(vars, &order_file(), &file);
+        return once("the firmware did not keep the new boot order");
+    }
+    BootEntry::Listed { number }
+}
+
+/// The numbers of our entries for this partition.
+pub fn ours_numbers(vars: &Path, partition: [u8; 16]) -> Vec<u16> {
+    entry_numbers(vars).into_iter().filter(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| is_ours(&v, &[partition]))).collect()
+}
+
+/// Asks for one start of our entry, because a person asked for it.
+pub fn start_once(vars: &Path, number: u16) -> std::io::Result<()> {
+    write_var(vars, &next_file(), &variable(&number.to_le_bytes()))
+}
+
+/// Deletes BootNext if it names an entry of ours, and reads it back. Ok(true): there was one and it is gone.
+pub fn clear_next(vars: &Path, partition: [u8; 16]) -> std::io::Result<bool> {
+    let Some(next) = read_value(vars, &next_file()) else { return Ok(false) };
+    if !ours_numbers(vars, partition).iter().any(|n| next == n.to_le_bytes()) {
+        return Ok(false);
+    }
+    fs::remove_file(vars.join(next_file()))?;
+    if read_value(vars, &next_file()).is_some() {
+        return Err(std::io::Error::other("the firmware kept BootNext"));
+    }
+    Ok(true)
 }
 
 /// What is written to an efivarfs file: the attributes, then the value.
@@ -422,6 +692,19 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_for_a_system_that_was_erased_is_not_another_system() {
+        let d = folder("dead");
+        put(&d, &entry_file(0), &linux());
+        set_order(&d, &[0]);
+        // its partition is gone with the drive it was on
+        let r = add_entry_among(&d, &ours(), OURS, Some(&[OURS]));
+        assert!(matches!(r, BootEntry::OnceOnly { .. }), "{r:?}");
+        assert_eq!(order_of(&d), vec![0]);
+        assert_eq!(add_entry_among(&d, &ours(), OURS, Some(&[OURS, [1; 16]])), BootEntry::Listed { number: 1 });
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn with_no_boot_order_none_is_made_and_the_next_start_is_still_ours() {
         let d = folder("noorder");
         put(&d, &entry_file(0), &setup());
@@ -532,6 +815,95 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    fn own() -> Vec<u8> {
+        load_option(LABEL, 3, 34_170_880, 1_048_576, OURS, OWN_PATH)
+    }
+
+    fn windows_loader() -> Loader {
+        Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [1; 16], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into(), mbr: false }
+    }
+    fn windows() -> Vec<u8> {
+        // as Windows writes it: the same file, in capitals
+        load_option("Windows Boot Manager", 1, 2048, 204_800, [1; 16], "\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI")
+    }
+
+    #[test]
+    fn the_chosen_system_is_first_and_no_next_start_is_left() {
+        let d = folder("arrange");
+        put(&d, &entry_file(0), &setup());
+        put(&d, &entry_file(1), &windows());
+        put(&d, &entry_file(2), &ours()); // beta1's entry, at the removable path
+        set_order(&d, &[2, 0, 1]);
+        put(&d, &next_file(), &2u16.to_le_bytes());
+        let a = arrange(&d, &own(), OURS, &windows_loader(), false).unwrap();
+        assert_eq!(a, Arranged { ours: 2, other: 1, kept: true, first: Some(1) });
+        assert_eq!(order_of(&d), vec![1, 0, 2]);
+        assert!(!d.join(next_file()).exists());
+        assert_eq!(fs::read(d.join(entry_file(1))).unwrap(), variable(&windows()), "theirs is used as it is");
+        assert_eq!(fs::read(d.join(entry_file(2))).unwrap(), variable(&own()));
+        let a = arrange(&d, &own(), OURS, &windows_loader(), true).unwrap();
+        assert_eq!((a.first, order_of(&d)), (Some(2), vec![2, 1, 0]));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Two systems beside us: "the other system" is the one this PC starts now, not the one we know best.
+    #[test]
+    fn of_two_systems_the_one_the_pc_starts_is_the_other_system() {
+        let d = folder("two");
+        let ubuntu = Loader { label: "Ubuntu".into(), path: "\\EFI\\ubuntu\\shimx64.efi".into(), ..windows_loader() };
+        let on_a_stick = Loader { label: "OpenCore".into(), unique: [0x5a; 16], path: "\\EFI\\OC\\OpenCore.efi".into(), ..windows_loader() };
+        let known_best_first = [on_a_stick, windows_loader(), ubuntu.clone()];
+        put(&d, &entry_file(0), &windows());
+        put(&d, &entry_file(1), &load_option("ubuntu", 1, 2048, 2048, ubuntu.unique, &ubuntu.path));
+        set_order(&d, &[1, 0]);
+        assert_eq!(started_first(&d, &known_best_first), Some(2));
+        set_order(&d, &[0, 1]);
+        assert_eq!(started_first(&d, &known_best_first), Some(1));
+        // switched off, gone, or not in the order: not what starts
+        let mut off = windows();
+        off[0] &= !1;
+        put(&d, &entry_file(0), &off);
+        set_order(&d, &[7, 0]);
+        assert_eq!(started_first(&d, &known_best_first), None);
+        // the entry a firmware made for the partition's removable path
+        put(&d, &entry_file(3), &load_option("UEFI OS", 1, 2048, 2048, [0x5a; 16], "\\EFI\\BOOT\\BOOTX64.EFI"));
+        set_order(&d, &[7, 0, 3]);
+        assert_eq!(started_first(&d, &known_best_first), Some(0));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_missing_entry_for_the_other_system_is_made() {
+        let d = folder("made");
+        put(&d, &entry_file(0), &setup());
+        set_order(&d, &[0]);
+        let a = arrange(&d, &own(), OURS, &windows_loader(), false).unwrap();
+        assert!(a.kept && a.first == Some(a.other));
+        assert_eq!(order_of(&d), vec![a.other, 0, a.ours]);
+        assert!(windows_loader().is_started_by(&read_value(&d, &entry_file(a.other)).unwrap()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_entry_the_pc_made_for_our_old_path_is_named_and_removed() {
+        let d = folder("fwmade");
+        let made = |mut v: Vec<u8>| {
+            v.extend(MADE_BY_FIRMWARE);
+            v
+        };
+        put(&d, &entry_file(0), &windows());
+        put(&d, &entry_file(1), &made(load_option("UEFI OS", 3, 34_170_880, 1_048_576, OURS, LOADER_PATH)));
+        put(&d, &entry_file(2), &made(load_option("UEFI OS", 1, 2048, 204_800, [1; 16], LOADER_PATH)));
+        put(&d, &entry_file(3), &own());
+        set_order(&d, &[1, 0, 2, 3]);
+        assert_eq!(boot_list(&d), vec!["1. UEFI OS (added by your PC)", "2. Windows Boot Manager", "3. UEFI OS (added by your PC)", "4. Anathema"]);
+        let said = remove_firmware_fallback(&d, OURS);
+        assert!(said.len() == 1 && said[0].contains("Boot0001"), "{said:?}");
+        assert_eq!(order_of(&d), vec![0, 2, 3]);
+        assert!(d.join(entry_file(2)).exists(), "the same kind of entry for another partition is not ours to touch");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_number_the_order_still_lists_is_not_given_to_a_new_entry() {
         // the first in the order is an entry that was deleted: ours must not inherit its place
@@ -545,6 +917,15 @@ mod tests {
         // names in other case and length, and another vendor's variable, are taken too
         let names = ["boot0000-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot1-8be4df61-93ca-11d2-aa0d-00e098032b8c", "BOOT00002-8be4df61-93ca-11d2-aa0d-00e098032b8c", "Boot0003-12345678-0000-0000-0000-000000000000"];
         assert_eq!(free_number(&names), Some(4));
+    }
+
+    #[test]
+    fn a_system_on_an_mbr_drive_gets_an_mbr_entry() {
+        let l = Loader { label: "Windows Boot Manager".into(), partition: 1, first_lba: 2048, sectors: 204_800, unique: [9, 8, 7, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into(), mbr: true };
+        let v = loader_option(&l);
+        let (_, nodes) = parse_option(&v).unwrap();
+        assert_eq!(&nodes[0].2[36..], &[1, 1]);
+        assert!(l.is_started_by(&v));
     }
 
     #[test]

@@ -126,6 +126,7 @@ public enum Texts {
     public static let faqMenu = "Anathema FAQ"
     public static let licenses = "Licenses"
     public static let licensesLead = "Anathema and the open source software it includes."
+    public static let rustLicenses = "The Rust packages in this app are listed with their licenses in a file inside it, THIRD_PARTY_CRATES.txt. To see it, right-click Anathema in the Finder, choose Show Package Contents, then open Contents and Resources."
     public static let licensesUnavailable = "The license texts are not available in this build."
     public static let copyDetails = "Copy details"
 }

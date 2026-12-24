@@ -34,6 +34,18 @@ out=${args[1]}
 key=${args[2]}
 specs=("${args[@]:3}")
 
+# A loader update may only reach systems whose update helper knows that our loader can be at EFI/Anathema/BOOTX64.EFI
+# (installations beside another system). An older helper writes EFI/BOOT/BOOTX64.EFI, which brings back the file the
+# installer keeps away from that path so the PC does not start macOS by itself. 0.1.1 is the system update that carries
+# that helper; it has no loader in it.
+FIRST_WITH_HELPER=0.1.1
+for spec in "${specs[@]}"; do
+    if [[ $spec == *=esp:EFI/BOOT/BOOTX64.EFI* ]]; then
+        [ -n "$min_from" ] && [ "$(printf '%s\n%s\n' "$FIRST_WITH_HELPER" "$min_from" | sort -V | head -1)" = "$FIRST_WITH_HELPER" ] ||
+            die "a loader update needs --min-from $FIRST_WITH_HELPER or later: older update helpers put the loader back on the removable path"
+    fi
+done
+
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like 1.2.3"
 [ -z "$min_from" ] || [[ $min_from =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--min-from must look like 1.2.3"
 if [ -n "$macos_version$macos_build" ]; then

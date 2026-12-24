@@ -39,7 +39,7 @@ fn release_script_output_verifies_with_the_library() {
     let out = Command::new("bash")
         .arg(&script)
         .args(["--notes"]).arg(p("notes.txt"))
-        .args(["--min-from", "0.1.0", "0.2.0"])
+        .args(["--min-from", "0.1.1", "0.2.0"])
         .arg(p("out")).arg(p("key.pem"))
         .arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display()))
         .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display()))
@@ -54,7 +54,7 @@ fn release_script_output_verifies_with_the_library() {
     manifest::verify_signature(&mbytes, &sig, &pubkey).unwrap();
     let m = manifest::parse(&mbytes).unwrap();
     assert_eq!(m.version, "0.2.0");
-    assert_eq!(m.min_from.as_deref(), Some("0.1.0"));
+    assert_eq!(m.min_from.as_deref(), Some("0.1.1"));
     assert_eq!(m.notes, "Faster boots.");
     assert_eq!(m.files.len(), 2);
     assert_eq!(m.files[0].component, "loader");
@@ -65,6 +65,12 @@ fn release_script_output_verifies_with_the_library() {
     }
     // the embedded project key must not verify a test signature
     assert!(manifest::verify_signature(&mbytes, &sig, &anathema_update::embedded_key()).is_err());
+
+    // a loader for systems whose update helper may not know where the loader is, is refused
+    for extra in [&[][..], &["--min-from", "0.1.0"][..]] {
+        let out = Command::new("bash").arg(&script).args(extra).arg("0.2.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("--min-from 0.1.1"), "{extra:?}");
+    }
 
     // bad input is refused
     let bad = Command::new("bash").arg(&script).arg("1.2").arg(p("o2")).arg(p("key.pem")).arg(format!("{}=esp:anathema/x", p("xkc.bin").display())).output().unwrap();

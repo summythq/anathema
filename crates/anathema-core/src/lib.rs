@@ -161,6 +161,7 @@ pub fn run_cli(argv: &[String]) -> i32 {
         Err(e) => {
             match e.downcast_ref::<Fail>() {
                 Some(f) => ev::error(f.code, &f.text, &f.hint),
+                None if anathema_media::http::is_network(&e) => ev::error("fetch", &format!("{e:#}"), "check the network connection and try again; what was downloaded is kept"),
                 None => ev::error("failed", &format!("{e:#}"), ""),
             }
             1

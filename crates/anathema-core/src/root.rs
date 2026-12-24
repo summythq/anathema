@@ -358,7 +358,8 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
         let missing: Vec<&str> = crate::rt::FILES.into_iter().filter(|f| !rt.join(f).is_file()).collect();
         ensure!(missing.is_empty(), "the assets in {} lack the runtime objects {} (build them with `m27aot --build-rt {}`)", ctx.assets.display(), missing.join(", "), rt.display());
     }
-    let workers = (ctx.jobs / 2).max(1).min(queue.len().max(1));
+    let workers = aot_workers(ctx.jobs, queue.len(), mem_available());
+    ev::log(format!("{workers} programs at a time"));
     let (next, done) = (AtomicUsize::new(0), Mutex::new((0u64, ev::Progress::new("binaries"), Vec::<String>::new())));
     std::thread::scope(|s| {
         for _ in 0..workers {
@@ -377,7 +378,12 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
             });
         }
     });
-    let failed: HashSet<String> = done.into_inner().unwrap().2.into_iter().collect();
+    // one that failed beside others may only have been short of memory (the kernel ends the biggest then): once more, alone
+    let failed = try_alone(done.into_inner().unwrap().2, |rel| {
+        let (_, src) = queue.iter().find(|(r, _)| r == rel).context("not in the queue")?;
+        let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
+        one(&tool, &rt, how, rel, src, out, 1)
+    });
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
     }
@@ -468,6 +474,39 @@ fn aot_key(tool: &Path, rt: &Path, backend: &str, glue: &str) -> String {
         h.update(fs::read(rt.join(f)).unwrap_or_default());
     }
     format!("{:x}", h.finalize())
+}
+
+/// Memory one m27aot may need: the biggest 26C62 programs (Freeform, Music) peak at 1.2 GiB.
+const AOT_MEM_EACH: u64 = 1536 << 20;
+
+/// Free memory as the kernel counts it (MemAvailable), when it says.
+fn mem_available() -> Option<u64> {
+    let m = fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: u64 = m.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// How many m27aot run side by side: two jobs each, and no more than the free memory holds.
+fn aot_workers(jobs: usize, programs: usize, available: Option<u64>) -> usize {
+    let by_memory = available.map_or(usize::MAX, |b| (b / AOT_MEM_EACH).max(1) as usize);
+    (jobs / 2).max(1).min(by_memory).min(programs.max(1))
+}
+
+/// Tries each of `failed` once more, one after the other. What fails again.
+fn try_alone(failed: Vec<String>, mut again: impl FnMut(&str) -> Result<()>) -> HashSet<String> {
+    failed
+        .into_iter()
+        .filter(|rel| match again(rel) {
+            Ok(()) => {
+                ev::log(format!("m27aot: {rel}: worked on its own"));
+                false
+            }
+            Err(e) => {
+                ev::warn(format!("m27aot: {rel}, on its own: {e:#}"));
+                true
+            }
+        })
+        .collect()
 }
 
 fn one(tool: &Path, rt: &Path, how: How, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
@@ -774,6 +813,35 @@ mod tests {
         assert!(aot_list("all").len() > 900);
         assert!(!aot_list("all").contains("usr/bin/shortcuts"));
         assert!(aot_list("none").is_empty());
+    }
+
+    #[test]
+    fn no_more_translators_run_than_the_memory_holds() {
+        let gib = |n: u64| Some(n << 30);
+        // 4 GB with 8 threads, 8 GB with 16: half the threads would not fit
+        assert_eq!(aot_workers(8, 1072, gib(3)), 2);
+        assert_eq!(aot_workers(16, 1072, gib(6)), 4);
+        // enough memory, or none known: as before
+        assert_eq!(aot_workers(16, 1072, gib(28)), 8);
+        assert_eq!(aot_workers(16, 1072, None), 8);
+        // never none
+        assert_eq!(aot_workers(8, 1072, Some(200 << 20)), 1);
+        assert_eq!(aot_workers(1, 1072, gib(3)), 1);
+        assert_eq!(aot_workers(8, 0, gib(28)), 1);
+        assert_eq!(aot_workers(8, 3, gib(28)), 3);
+    }
+
+    #[test]
+    fn a_program_that_failed_is_tried_once_more_alone() {
+        let mut asked = vec![];
+        let still = try_alone(vec!["a".into(), "b".into(), "c".into()], |rel| {
+            asked.push(rel.to_string());
+            ensure!(rel == "b", "exit None");
+            Ok(())
+        });
+        assert_eq!(asked, ["a", "b", "c"], "each once, one after the other");
+        assert_eq!(still, HashSet::from(["a".to_string(), "c".to_string()]));
+        assert!(try_alone(vec![], |_| panic!("nothing failed")).is_empty());
     }
 
     #[test]
