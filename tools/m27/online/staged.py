@@ -13,7 +13,32 @@ BLOCK = 4096
 SUPPORT = ("xargs.txt", "xkernel", "xkc.bin", "xcp.bin", "xcp2.bin", "xcp3.bin",
            "xmark.bin", "xpatch-amd")
 LOADER = "EFI/Anathema/BOOTX64.EFI"
+TWO_PLACES = b"anathema-xboot: loader at EFI/BOOT or EFI/Anathema\n"
 RECEIPT = "partition.json"
+MENU = "EFI/Anathema/menu.efi"
+VISIBILITY = "EFI/Anathema/.contentVisibility"
+SETTINGS = "anathema/start.cfg"
+
+
+def is_loader(data):
+    return data.startswith(b"MZ") and b"anathema-xboot: " in data and r"\anathema\xkernel".encode("utf-16-le") in data
+
+
+def menu_program(path):
+    require(regular(path).stat().st_size <= 4 << 20, "Oversized start menu")
+    data = path.read_bytes()
+    require(data.startswith(b"MZ") and b"anathema-start-menu 1" in data and not is_loader(data),
+            "Invalid Anathema start menu")
+    return data
+
+
+def place_menu(out, program):
+    tree = out / "esp"
+    for name, data in (("menu.efi", menu_program(program)), (".contentVisibility", b"Disabled")):
+        path = tree / name
+        path.unlink(missing_ok=True)
+        with path.open("xb") as dst:
+            dst.write(data)
 
 
 def regular(path):
@@ -138,6 +163,12 @@ def boot_files(out, identity):
     if cpu.exists() or cpu.is_symlink():
         files["anathema/xcpu.txt"] = regular(cpu)
     files[LOADER] = regular(tree / "EFI/BOOT/BOOTX64.EFI")
+    files[MENU] = tree / "menu.efi"
+    menu_program(files[MENU])
+    files[VISIBILITY] = regular(tree / ".contentVisibility")
+    require(files[VISIBILITY].read_bytes() == b"Disabled", "Incorrect menu visibility")
+    loader = files[LOADER].read_bytes()
+    require(is_loader(loader) and TWO_PLACES in loader, "Unrecognized staged xboot")
     tokens = files["anathema/xargs.txt"].read_text().split()
     require(valid_arguments(tokens, identity), "EFI boot UUID mismatch")
     return files
@@ -159,7 +190,7 @@ def inspect(out, src, size):
     boot = {name: sha256(path) for name, path in files.items()}
     digest = hashlib.file_digest(src, "sha256").hexdigest()
     src.seek(0)
-    return {"version": 1, "bytes": size, "volume_uuid": str(identity), "sha256": digest, "boot": boot}, files
+    return {"version": 2, "bytes": size, "volume_uuid": str(identity), "sha256": digest, "boot": boot}, files
 
 
 def verify(out, src, size):

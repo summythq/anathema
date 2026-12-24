@@ -174,7 +174,7 @@ function Assert-SamePlan($Before, $After) {
 function Get-AnathemaReceipt([string]$Stage, [long]$Bytes) {
     $receipt = [IO.File]::ReadAllText([IO.Path]::Combine($Stage, 'partition.json')) | ConvertFrom-Json -AsHashtable
     $uuid = [IO.File]::ReadAllText([IO.Path]::Combine($Stage, 'volume-uuid')).Trim()
-    if ($receipt.version -ne 1 -or $receipt.bytes -ne $Bytes -or
+    if ($receipt.version -ne 2 -or $receipt.bytes -ne $Bytes -or
         $receipt.volume_uuid -ne $uuid -or [guid]::ParseExact($uuid,'D') -eq [guid]::Empty -or
         $receipt.sha256 -notmatch '^[0-9a-f]{64}$' -or $receipt.boot -isnot [Collections.IDictionary]) {
         throw 'Staging receipt does not match the requested partition or volume.'

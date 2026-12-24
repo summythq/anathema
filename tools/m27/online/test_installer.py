@@ -121,11 +121,27 @@ class GuardTests(unittest.TestCase):
                 stage.check_engine()
             backends.assert_not_called()
             core.read_bytes.return_value = b"license-sha256 --installed --aot-glue 26C62"
-            backends.return_value = "c"
-            with self.assertRaisesRegex(RuntimeError, "Cranelift"):
-                stage.check_engine()
-            backends.return_value = "c\ncranelift"
+            with tempfile.TemporaryDirectory() as tmp, patch.object(i, "ASSETS", Path(tmp)):
+                helper = i.ASSETS / "Anathema.app/Contents/MacOS/anathema-update-helper"
+                helper.parent.mkdir(parents=True)
+                helper.write_bytes(b"old helper")
+                loader = i.ASSETS / "BOOTX64.EFI"
+                loader.write_bytes(stage.staged.TWO_PLACES)
+                with self.assertRaisesRegex(RuntimeError, "Unsafe updater"):
+                    stage.check_engine()
+                helper.write_bytes(b"too old for a shared boot partition")
+                loader.write_bytes(b"old loader")
+                with self.assertRaisesRegex(RuntimeError, "loader"):
+                    stage.check_engine()
+                loader.write_bytes(stage.staged.TWO_PLACES)
+                self.check_backends(backends)
+
+    def check_backends(self, backends):
+        backends.return_value = "c"
+        with self.assertRaisesRegex(RuntimeError, "Cranelift"):
             stage.check_engine()
+        backends.return_value = "c\ncranelift"
+        stage.check_engine()
 
     def test_stage_stops_if_terms_change(self):
         with patch.object(i, "engine", return_value="different") as engine:

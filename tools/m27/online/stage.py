@@ -21,6 +21,13 @@ def check_engine():
     core = online.CORE.read_bytes()
     require(all(marker in core for marker in (b"license-sha256", b"--installed", b"--aot-glue", b"26C62")),
             "Expected a 26C62 engine with license binding and installed-system support")
+    # engine-bundle.sh can refresh xboot without rebuilding the companion app.
+    # Check both binaries in the hash-verified bundle, not just the core version.
+    helper = online.ASSETS / "Anathema.app/Contents/MacOS/anathema-update-helper"
+    require(b"too old for a shared boot partition" in staged.regular(helper).read_bytes(),
+            "Unsafe updater for a shared EFI partition. Use a bundle with a rebuilt companion helper (#442).")
+    require(staged.TWO_PLACES in staged.regular(online.ASSETS / "BOOTX64.EFI").read_bytes(),
+            "This bundle needs a loader that supports a shared EFI partition (#442).")
     require("cranelift" in online.output(online.ASSETS / "m27aot", "--backends").splitlines(),
             "The bundle needs m27aot with Cranelift")
 
@@ -116,11 +123,14 @@ def main():
         print(f"Workspace free: {shutil.disk_usage(work).free // GIB} GiB.")
         if args.windows_path:
             print("Check the actual Windows host free space too.")
+        # Build unprivileged, before accepting terms or downloading macOS.
+        online.run("bash", Path(__file__).resolve().with_name("build-menu.sh"), tmp)
         password = online.review(terms)
         prepare_output(out)
         print(f"Compiler job budget: {args.jobs}. Progress counts binaries, which vary in size.")
         online.build(work / "cache", out, size, terms, password, jobs=args.jobs)
         print("Checking the system volume, Preboot and boot files...")
+        staged.place_menu(out, tmp / "start-menu.efi")
         staged.finish(out, size)
         print("Staged. No target partition has been modified.")
         print(online.output("wslpath", "-w", out) if args.windows_path else out)

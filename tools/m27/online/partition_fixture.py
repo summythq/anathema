@@ -88,7 +88,7 @@ def make_used(fresh, used, xid=1):
         put(0, nx)
 
 
-def make_fixture(media, root, xboot):
+def make_fixture(media, root, xboot, menu):
     root.mkdir()
     identity = str(uuid.uuid4())
     (root / "volume-uuid").write_text(identity + "\n")
@@ -106,6 +106,7 @@ def make_fixture(media, root, xboot):
     loader = root / "esp/EFI/BOOT/BOOTX64.EFI"
     loader.parent.mkdir(parents=True)
     loader.write_bytes(xboot.read_bytes())
+    staged.place_menu(root, menu)
     staged.finish(root, SIZE)
     # Keep both superblocks and the map consistent, but declare a third volume.
     # Windows tests extend this prefix in a temporary file, never the real fixture.
@@ -127,8 +128,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("media", type=Path)
     parser.add_argument("xboot", type=Path)
+    parser.add_argument("menu", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
-    make_fixture(args.media.resolve(), args.destination, args.xboot)
-    make_fixture(args.media.resolve(), args.destination / "replacement", args.xboot)
+    make_fixture(args.media.resolve(), args.destination, args.xboot, args.menu)
+    make_fixture(args.media.resolve(), args.destination / "replacement", args.xboot, args.menu)
     make_gpt_fixture(args.destination)

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tools/m27/online/**'
+      - 'tools/m27/gui/chooser/**'
       - '.github/workflows/partition.yml'
   workflow_dispatch:
 permissions:
@@ -20,7 +21,10 @@ jobs:
           toolchain: "1.99.1"
       - run: cargo build --locked -p anathema-media
       - run: cargo build --locked --release -p anathema-xboot --target x86_64-unknown-uefi
-      - run: python3 -B tools/m27/online/partition_fixture.py target/debug/anathema-media target/x86_64-unknown-uefi/release/anathema-xboot.efi fixture
+      - run: cargo test --locked --manifest-path tools/m27/gui/chooser/Cargo.toml
+      - run: bash tools/m27/online/build-menu.sh "$RUNNER_TEMP"
+      - run: cargo test --locked -p anathema-update --test shared_esp --test manifest
+      - run: python3 -B tools/m27/online/partition_fixture.py target/debug/anathema-media target/x86_64-unknown-uefi/release/anathema-xboot.efi "$RUNNER_TEMP/start-menu.efi" fixture
       - run: ANATHEMA_TEST_FIXTURE=fixture python3 -B tools/m27/online/test_partition.py
       - name: Exercise exclusive access, readback and FAT32 publication on a disposable GPT image
         run: |
@@ -33,6 +37,7 @@ jobs:
         with:
           name: partition-fixture
           path: fixture/
+          include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
   windows:
