@@ -958,6 +958,15 @@ mod tests {
         }
     }
 
+    /// The login window that asks for name and password calls this program's service and waits without a time limit
+    /// for the answer. launchd registers a service whose program is missing all the same and keeps the call, so without
+    /// it the window never comes and nobody can log in.
+    #[test]
+    fn the_login_window_with_name_and_password_gets_its_answer() {
+        let name = "System/Library/PrivateFrameworks/PlatformSSO.framework/Support/PlatformSSOUIAgent.app/Contents/MacOS/PlatformSSOUIAgent";
+        assert!(aot_list("converted").contains(name), "{name} is not in aot_targets.txt");
+    }
+
     #[test]
     fn every_name_of_a_listed_file_is_translated() {
         let d = std::env::temp_dir().join(format!("anathema-links-{}", std::process::id()));

@@ -355,6 +355,9 @@ original copyright and licence header and its `$OpenBSD$` revision line, followe
 | `re_pci.cpp` | `sys/dev/pci/if_re_pci.c` 1.59 | ISC (Peter Valchev) |
 | `re_mii.h` | `sys/dev/mii/mii.h` 1.14, `miivar.h` 1.38, `miidevs` 1.135, two values of `rgephyreg.h` 1.10 | BSD 2-clause (Manuel Bouyer; The NetBSD Foundation); the two rgephyreg.h values BSD 4-clause (Bill Paul) |
 
+The FIFO settings per chip version in `re.cpp` (`re_fifos` and what it names, `re_fifo_setup`, `re_eri_read`, `re_eri_set`) are taken from
+`if_re.c` of Realtek's own FreeBSD driver 1.102, which carries the same BSD 4-clause licence (Bill Paul).
+
 `AnathemaRE.cpp`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
 
 Bill Paul's licence has an advertising clause. As it requires, any advertising material that mentions features or use

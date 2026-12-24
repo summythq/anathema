@@ -417,6 +417,7 @@ usr/bin/osascript
 System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext/IOUserBluetoothSerialDriver
 System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.Notes.SpotlightIndexExtension
 System/Library/PrivateFrameworks/AppSSO.framework/Support/AppSSOAgent.app/Contents/MacOS/AppSSOAgent
+System/Library/PrivateFrameworks/PlatformSSO.framework/Support/PlatformSSOUIAgent.app/Contents/MacOS/PlatformSSOUIAgent
 System/Applications/News.app/Contents/PlugIns/ArticleNotificationExtension.appex/Contents/MacOS/ArticleNotificationExtension
 System/Library/CoreServices/Coverage Details.app/Contents/MacOS/Coverage Details
 usr/libexec/odproxyd
