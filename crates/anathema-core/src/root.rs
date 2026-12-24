@@ -294,9 +294,114 @@ fn aot_list(mode: &str) -> HashSet<String> {
     out
 }
 
-pub(crate) fn flat(rel: &str) -> String {
-    rel.replace(['/', ' '], "_")
+/// Whether `rel` is inside an application bundle.
+fn in_app(rel: &str) -> bool {
+    rel.rsplit_once('/').is_some_and(|(dirs, _)| dirs.split('/').any(|d| d.ends_with(".app")))
 }
+
+/// Which of Apple's arm64-only programs get translated.
+pub(crate) struct Targets {
+    listed: HashSet<String>,
+    /// `--aot all`: also every program inside an app, listed or not. The lists were made from the paths macOS 26 had,
+    /// so an app's frameworks that are new in 27 were on none of them, and the app did not start.
+    apps: bool,
+}
+
+impl Targets {
+    pub(crate) fn new(mode: &str) -> Self {
+        Targets { listed: aot_list(mode), apps: mode == "all" }
+    }
+
+    pub(crate) fn wants(&self, rel: &str) -> bool {
+        self.listed.contains(rel) || (self.apps && in_app(rel) && kept_out(rel).is_none())
+    }
+}
+
+/// Apple's malware scanners: launchd runs them in the background with root's rights and they remove what they match.
+/// No system made so far has had them, and taking whole apps must not switch them on by itself.
+const SCANNERS: &str = "Library/Apple/System/Library/CoreServices/XProtect.app/";
+
+/// Why `rel` stays untranslated on purpose (standin_keep.tsv, and the scanners).
+fn kept_out(rel: &str) -> Option<&'static str> {
+    if rel.starts_with(SCANNERS) {
+        return Some("malware scanners");
+    }
+    KEEP.lines().filter_map(|l| l.split_once('\t')).find(|(p, _)| *p == rel).map(|(_, why)| why)
+}
+
+/// The arm64-only programs that are not on the finished system, and why. The root step fills it in as it goes.
+#[derive(Default)]
+pub(crate) struct LeftOut(Vec<(String, &'static str)>);
+
+const KEPT: &str = "left out on purpose";
+const FAILED: &str = "not possible to translate";
+const NOT_LISTED: &str = "not on the translation list";
+
+impl LeftOut {
+    /// `failed`: what [`aot`] tried and could not build.
+    pub(crate) fn add(&mut self, rel: &str, failed: &HashSet<String>) {
+        let why = if failed.contains(rel) {
+            FAILED
+        } else if kept_out(rel).is_some() {
+            KEPT
+        } else {
+            NOT_LISTED
+        };
+        self.0.push((rel.to_string(), why));
+    }
+
+    /// The apps that are now missing files, which may keep them from opening, and how many each misses.
+    fn apps_missing_files(&self) -> BTreeMap<&str, usize> {
+        let mut apps = BTreeMap::new();
+        for (rel, why) in &self.0 {
+            let name = rel.split('/').find_map(|d| d.strip_suffix(".app"));
+            if let Some(name) = name.filter(|_| in_app(rel) && *why != KEPT) {
+                *apps.entry(name).or_insert(0) += 1;
+            }
+        }
+        apps
+    }
+
+    /// Writes AOT/left.tsv (path, reason) and says how many were left out for each reason.
+    pub(crate) fn report(mut self, aot_dir: &Path) -> Result<()> {
+        self.0.sort();
+        let text: String = self.0.iter().map(|(rel, why)| format!("{rel}\t{why}\n")).collect();
+        fs::write(aot_dir.join("left.tsv"), text).context("writing left.tsv")?;
+        for why in [NOT_LISTED, FAILED, KEPT] {
+            let n = self.0.iter().filter(|(_, w)| *w == why).count();
+            if n > 0 {
+                ev::log(format!("Files of macOS left out because they are {why}. Count: {n}. Their names are in aot/left.tsv."));
+            }
+        }
+        for (app, n) in self.apps_missing_files() {
+            ev::warn(format!("{app} may not open. Some of its files were left out. Count: {n}."));
+        }
+        Ok(())
+    }
+}
+
+/// What [`aot`] tried and could not build, as it left it for the root step.
+pub(crate) fn failed_programs(aot_dir: &Path) -> HashSet<String> {
+    fs::read_to_string(aot_dir.join("failed.tsv")).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+/// The name of a program's output in the aot folder. A path too long for a file name (with `.x86.tmp` after it) keeps
+/// its end, behind a digest of the whole.
+pub(crate) fn flat(rel: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let name = rel.replace(['/', ' '], "_");
+    if name.len() <= NAME_MAX {
+        return name;
+    }
+    let mut at = name.len() - (NAME_MAX - 17);
+    while !name.is_char_boundary(at) {
+        at += 1;
+    }
+    let digest = format!("{:x}", Sha256::digest(rel.as_bytes()));
+    format!("{}_{}", &digest[..16], &name[at..])
+}
+
+const NAME_MAX: usize = 200;
 
 /// The companion app's programs (assets/Anathema.app, arm64), translated whatever list `mode` names, so that every
 /// system gets them; `none` translates nothing.
@@ -341,23 +446,26 @@ fn other_names(all: &BTreeMap<String, Entry>, wanted: &HashSet<String>) -> Vec<(
 pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let all = layers(&ctx.out.join("inputs"))?;
-    let mut wanted = aot_list(mode);
+    let mut wanted = Targets::new(mode);
     // test-only `list:FILE` stays exactly what the file names
-    let mut linked = if mode.starts_with("list:") { Vec::new() } else { other_names(&all, &wanted) };
-    // the keep list wins here too: a program left out on purpose does not come back under another name of it
+    let mut linked = if mode.starts_with("list:") {
+        Vec::new()
+    } else {
+        other_names(&all, &all.keys().filter(|rel| wanted.wants(rel)).cloned().collect())
+    };
+    // what is kept out on purpose does not come back under another name of it
     if mode == "all" {
-        linked.retain(|(name, _)| !KEEP.lines().any(|l| l.split('\t').next() == Some(name.as_str())));
+        linked.retain(|(name, _)| kept_out(name).is_none());
     }
     let mut required: HashSet<String> = if mode.starts_with("list:") { HashSet::new() } else { aot_list("minimal") };
     for (name, listed) in linked {
         if all[&name].src.head(4096).is_ok_and(|h| slice_of(&h) == Slice::ArmOnly) {
             ev::log(format!("{name} is another name of {listed}: translated too"));
-            wanted.insert(name);
+            wanted.listed.insert(name);
         }
     }
     let mut queue = Vec::new();
-    for rel in &wanted {
-        let Some(e) = all.get(rel).filter(|e| e.kind == 'f') else { continue };
+    for (rel, e) in all.iter().filter(|(rel, e)| e.kind == 'f' && wanted.wants(rel)) {
         if slice_of(&e.src.head(4096)?) == Slice::ArmOnly {
             queue.push((rel.clone(), e.src.clone()));
         }
@@ -473,13 +581,16 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
     }
+    let mut left: Vec<&str> = failed.iter().map(String::as_str).collect();
+    left.sort();
+    fs::write(out.join("failed.tsv"), left.iter().map(|r| format!("{r}\n")).collect::<String>())?;
     let mut list = fs::File::create(out.join("list.tsv"))?;
     for (rel, _) in &queue {
         if !failed.contains(rel) {
             writeln!(list, "{rel}\t{}.x86", flat(rel))?;
         }
     }
-    ev::log(format!("{} recompiled, {} left out", queue.len() - failed.len(), failed.len()));
+    ev::log(format!("{} recompiled, {} could not be translated", queue.len() - failed.len(), failed.len()));
     // the x86 cache the root ships lacks some of what the builds import: weaken those (importcheck)
     let inputs = ctx.out.join("inputs");
     let (caches, layers) = check_inputs(&inputs, ctx.store)?;
@@ -598,7 +709,7 @@ impl Early {
             }
             fs::write(&key_file, &key)?;
         }
-        let wanted: std::sync::Arc<HashSet<String>> = std::sync::Arc::new(aot_list(mode));
+        let wanted = std::sync::Arc::new(Targets::new(mode));
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let rx = std::sync::Arc::new(Mutex::new(rx));
         let built = std::sync::Arc::new(AtomicUsize::new(0));
@@ -608,7 +719,7 @@ impl Early {
         let jobs = ctx.jobs.div_ceil(workers.max(1));
         // progress beside the extraction: the total is the list's length, an upper bound (some are not arm64-only)
         let prog = std::sync::Arc::new(Mutex::new(ev::Progress::for_step("aot/early", "binaries").upper_bound()));
-        let listed = wanted.len() as u64;
+        let listed = wanted.listed.len() as u64;
         let mut handles = Vec::new();
         for _ in 0..workers.max(1) {
             let (rx, wanted, taken, built, prog, abort) = (rx.clone(), wanted.clone(), taken.clone(), built.clone(), prog.clone(), abort.clone());
@@ -632,7 +743,7 @@ impl Early {
                 // the system file is the root's only when layers() would take it from the system part
                 let top = rel.split('/').next().unwrap_or(&rel);
                 let skipped = SKIP.iter().any(|s| rel.starts_with(s));
-                if !wanted.contains(&rel) || taken.contains(&rel) || skipped || !matches!(top, "System" | "usr" | "bin" | "sbin") {
+                if !wanted.wants(&rel) || taken.contains(&rel) || skipped || !matches!(top, "System" | "usr" | "bin" | "sbin") {
                     continue;
                 }
                 let src = Loc::whole(inputs.join("system").join(&rel));
@@ -643,7 +754,7 @@ impl Early {
                 let how = How { backend: &backend, glue: &glue, clang: clang.as_deref() };
                 if one(&tool, &rt, how, &rel, &src, &out, jobs).is_ok() {
                     let n = built.fetch_add(1, Ordering::Relaxed) + 1;
-                    prog.lock().unwrap().at(n as u64, listed);
+                    prog.lock().unwrap().at(n as u64, listed.max(n as u64));
                 }
             }));
         }
@@ -852,6 +963,8 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     fs::create_dir_all(tree)?;
     let mut manifest = std::io::BufWriter::new(fs::File::create(base)?);
     let mut stats: HashMap<&str, u64> = HashMap::new();
+    let failed = failed_programs(aot_dir);
+    let mut left = LeftOut::default();
     let mut dir_modes = Vec::new();
     // folders first, one by one and in order (BTreeMap order: a folder comes before what is in it)
     let entries: Vec<(&String, &Entry)> = all.iter().collect();
@@ -915,6 +1028,9 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
             manifest.write_all(b"\n")?;
         } else if let Placed::Left(stat) = what {
             *stats.entry(stat).or_default() += 1;
+            if stat == "dropped" {
+                left.add(rel, &failed);
+            }
         }
     }
     require_safari(tree.join(SAFARI).is_file())?;
@@ -924,6 +1040,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, tree: &Path, base: &Path) -> Resu
     }
     manifest.flush()?;
     ev::log(format!("root: {stats:?}"));
+    left.report(aot_dir)?;
     Ok(())
 }
 
@@ -991,6 +1108,52 @@ mod tests {
         assert_eq!(got(&["usr/bin/two"]), [pair("usr/bin/one", "usr/bin/two"), pair("usr/bin/three", "usr/bin/two")]);
         let app = format!("{APP_CRYPTEX}Applications/");
         assert_eq!(got(&[&format!("{app}a")]), [pair(&format!("{app}b"), &format!("{app}a"))]);
+    }
+
+    #[test]
+    fn an_apps_own_frameworks_are_translated() {
+        let all = Targets::new("all");
+        for rel in [
+            // the two that kept Freeform and Podcasts from opening, and one no list will ever name
+            "System/Applications/Freeform.app/Contents/Frameworks/TSFeatureFlags.framework/Versions/A/TSFeatureFlags",
+            "System/Applications/Podcasts.app/Contents/Frameworks/PodcastsSiriDonation.framework/Versions/A/PodcastsSiriDonation",
+            "System/Applications/New.app/Contents/Frameworks/New.framework/Versions/A/New",
+            "System/Library/CoreServices/New.app/Contents/PlugIns/New.appex/Contents/MacOS/New",
+        ] {
+            assert!(all.wants(rel), "an app's own program is left out: {rel}");
+        }
+        // only `all` takes whole apps, and only what is inside one
+        assert!(!Targets::new("minimal").wants("System/Applications/New.app/Contents/MacOS/New"));
+        assert!(!Targets::new("none").wants("System/Applications/New.app/Contents/MacOS/New"));
+        assert!(!all.wants("usr/libexec/newd"));
+        assert!(!all.wants("System/Library/Old.app"));
+        assert!(!all.wants("usr/bin/shortcuts"));
+        assert!(!all.wants("Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorX"));
+    }
+
+    #[test]
+    fn what_is_left_out_is_named_with_its_reason() {
+        let d = std::env::temp_dir().join(format!("anathema-left-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("failed.tsv"), "System/Applications/A.app/Contents/Frameworks/F\n").unwrap();
+        let failed = failed_programs(&d);
+        let mut left = LeftOut::default();
+        for rel in ["usr/libexec/newd", "usr/bin/shortcuts", "System/Applications/A.app/Contents/Frameworks/F"] {
+            left.add(rel, &failed);
+        }
+        assert_eq!(left.apps_missing_files(), BTreeMap::from([("A", 1)]));
+        left.report(&d).unwrap();
+        let got = fs::read_to_string(d.join("left.tsv")).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(got, format!("System/Applications/A.app/Contents/Frameworks/F\t{FAILED}\nusr/bin/shortcuts\t{KEPT}\nusr/libexec/newd\t{NOT_LISTED}\n"));
+    }
+
+    #[test]
+    fn output_names_fit_a_file_name() {
+        assert_eq!(flat("usr/bin/a b"), "usr_bin_a_b");
+        let deep = format!("System/Applications/{}.app/Contents/MacOS/x", "n".repeat(300));
+        assert!(flat(&deep).len() <= NAME_MAX && flat(&deep).ends_with("_Contents_MacOS_x"));
+        assert_ne!(flat(&deep), flat(&deep.replace("System/", "Library/")));
     }
 
     #[test]

@@ -68,6 +68,8 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
     let mut m = MemFs::new();
     let mut base = HashMap::new();
     let mut st = Stats::default();
+    let failed = crate::root::failed_programs(aot_dir);
+    let mut left = crate::root::LeftOut::default();
     // one inode per extracted file: the host path hard links every name of it to the same file
     let mut by_src: HashMap<crate::inputs::Loc, usize> = HashMap::new();
     let total = all.len() as u64;
@@ -90,6 +92,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
                             st.recompiled += 1;
                         } else {
                             st.dropped += 1;
+                            left.add(rel, &failed);
                         }
                         continue;
                     }
@@ -130,6 +133,7 @@ pub fn assemble(inputs: &Path, aot_dir: &Path, carry: bool) -> Result<(MemFs, Ha
     }
     require_safari(matches!(m.node(&format!("/{SAFARI}")), Some(Node::File(_))))?;
     crate::ev::log(format!("root: {} recompiled, {} dropped, {} thinned, {} copied, {} implied folders", st.recompiled, st.dropped, st.thinned, st.copied, st.implied));
+    left.report(aot_dir)?;
     Ok((m, base, st))
 }
 
