@@ -75,6 +75,11 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-24
+
+- [Partition installer #400](docs/partition-install.md) is experimental for after 0.1.3. Linux and Windows share the graphical chooser, question, settings and boot order code. A named entry leaves the shared fallback alone. Reinstall and Linux retry retain the choice. Staging checks the bundled helper as well as xboot because a repack can keep an old updater that overwrites a foreign loader.
+- [Second review and menu tests](https://github.com/summythq/anathema/pull/400) through `c6c8c1af` passed locally with simulated firmware. Debian WSL ran 46 partition, 49 online and 27 firmware simulator tests, built the chooser and checked the GUI library. A private loop image kept every target byte zero on firmware refusal and passed fresh install, reinstall and retry after an interrupted write. Windows file-only plan tests, 14 chooser tests and 30 updater tests passed. The VHDX and both OVMF defaults await CI. No hardware install, real firmware change or macOS boot tested.
+
 ### 2026-12-23
 
 - [Partition CI for #400](https://github.com/summythq/anathema/actions/runs/51440901186) passed on `fdeba2ad`. The Windows VHDX refused both a late NTFS file and a nonempty Recycle Bin under lock. It verified both GPT copies, the type change, EFI publication and archive, replacement APFS UUID and unchanged neighbor. Linux ran 44 tests, installed, reinstalled and retried on a loop disk, then xboot powered off before kernel load on virtual NVMe. Clone and update tests used simulated inventories and boot files. No physical disk or macOS login.

@@ -8,7 +8,7 @@ Use this guide to identify an image and decide what you can test. The [Dell repo
 > **Use disposable test passwords only.** Rebuild older sticks with the [keyboard fix](../ARCHITECTURE.md#security-limitations). The system still trusts self-declared entitlements.
 
 For an existing Linux or Windows PC with a dedicated empty partition, see the experimental
-[USB-free partition installer](partition-install.md). Installation erases that partition and adds files to the ESP.
+[USB-free partition installer](partition-install.md). Installation erases that partition, adds files to the ESP and applies the boot order shown in the plan.
 
 ## Building the stick
 
