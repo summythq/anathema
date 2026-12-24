@@ -24,7 +24,7 @@
     {"match": {"vendor": 5868, "device": [278]}, "status": "partial", "detail": "Realtek RTL8111/8168 family (AnathemaRE): driver is in the build, not tried on every board"},
     {"match": {"vendor": 32902, "device": [3404, 3405, 3406, 3407, 3411, 3413, 3525, 3526, 3527, 3528, 4110, 4297, 4307, 4328, 4330, 4331, 4335, 4336, 4342, 5378, 5379, 5386, 5409, 5414, 5427, 5428, 5429, 5433, 5434, 5435, 5465, 5466, 5487, 5488, 5499, 5536, 5537, 5538, 5539, 5559, 5560, 5561, 5563, 5564, 5565, 5566, 5590, 5591, 5592, 5599, 5600, 5601, 5602, 5603, 5620, 5621, 5625, 5626, 5627, 5628, 6684, 6685, 6686, 6687, 21770, 21771, 21772, 21773, 21774, 21775, 21776, 21777, 22432, 22433, 22451, 22452, 22455, 22456]}, "status": "partial", "detail": "Intel Gigabit (AnathemaEM): driver is in the build, not tried on every board"},
     {"match": {"vendor": 32902, "device": [3487, 4699, 4700, 4701, 4702, 4703, 5618, 5619, 5623, 5624, 5629, 12544, 12545, 12546, 21762, 21763]}, "status": "partial", "detail": "Intel 2.5 Gigabit (AnathemaIGC): driver is in the build, not tried on every board"},
-    {"match": {"vendor": 4332, "device": [33061]}, "status": "partial", "detail": "Realtek RTL8125 2.5 Gigabit (Apple driver): not tried on real hardware"},
+    {"match": {"vendor": 4332, "device": [33061, 33062, 12288]}, "status": "partial", "detail": "Realtek RTL8125/8126 2.5 and 5 Gigabit (AnathemaRGE): one real RTL8125B board works at 1 Gbit; 2.5 Gbit and the other chips only tried on an emulated card"},
     {"match": {"class": 512}, "status": "unsupported", "detail": "no driver for this Ethernet controller yet"}
   ],
   "gpu": [
@@ -39,6 +39,9 @@
   "usb": [
     {"match": {"class": 3075, "progif": 48}, "status": "partial", "detail": "xHCI works; at most 15 ports"},
     {"match": {"class": 3075}, "status": "unknown", "detail": "older USB controller, not tried"}
+  ],
+  "input": [
+    {"match": {"laptop": true}, "status": "partial", "detail": "should work, not tried on every laptop: keep a USB keyboard and mouse at hand"}
   ],
   "not_working": [
     "No GPU acceleration",

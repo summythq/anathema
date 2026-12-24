@@ -325,6 +325,7 @@ bool NVCleanGPU::begin(UpFn fn, void *ctx)
 {
     upFn = fn;
     upCtx = ctx;
+    pci->retain();      // never given back: RM reads the card's config space through it and is not stopped once it runs
     pci->setMemoryEnable(true);
     pci->setBusMasterEnable(true);
     if (!setUpInterrupt()) { mk_log("no interrupt source"); return false; }
@@ -426,8 +427,10 @@ IOReturn NVCleanGPU::setProperties(OSObject *properties)
     return kIOReturnSuccess;
 }
 
+// No new connections. Those there are hold nothing of this object, and what they do hold, RM, goes on (nvc_gpu_start).
 void NVCleanGPU::end()
 {
+    ended = true;
     if (irqTimer) { irqTimer->cancelTimeout(); if (irqLoop) irqLoop->removeEventSource(irqTimer); }
     if (irq) { irq->disable(); if (irqLoop) irqLoop->removeEventSource(irq); }
 }

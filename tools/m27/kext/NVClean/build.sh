@@ -75,7 +75,7 @@ F=(-target x86_64-apple-macos12 -mkernel -fno-builtin -nostdinc "-I$S" "-I$HERE/
 cmp -s "$HERE/../AnathemaAccel/AnaScanout.h" "$HERE/../AnathemaFB/AnaScanout.h" ||
 	{ echo "AnathemaFB/AnaScanout.h differs from AnathemaAccel/AnaScanout.h: copy it over" >&2; exit 1; }
 # the build's identity in the record: unfinished starts are counted per build (a hash of the sources)
-BID=$(cd "$HERE" && find src build build.sh ../AnathemaAccel/AnaScanout.h -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)
+BID=$(cd "$HERE" && find src build build.sh ../AnathemaAccel/AnaScanout.h ../AnathemaFB/AnaBusyMarks.h -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)
 F+=("-DNVC_BUILD_ID=\"$BID\"")
 # the kernel stack is 16 KiB and RM's calls nest deeply under the GPU user client's
 for f in mk persist panic gpu fb gpusync gpulimit surffence scanpipe cardcopy cursor vblank gpuclient; do

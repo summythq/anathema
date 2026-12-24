@@ -74,9 +74,10 @@ guard, then the preference file, and last the new file over the old one in one r
 
 It also finishes an installation or an undo that was cut off. Its log is `/private/var/db/anathema-desktop.log`, and a copy goes to the stick if that is there.
 
-**With the changed cache, the normal collection and boot line still reach the normal desktop**, also with `nvc=0`: without a display pipe CoreDisplay draws as before. **The exception, found in the review:** if AnathemaGA attaches to
-a display that NVClean did not light, macOS runs but shows nothing; only the boot text stays. That happens on QEMU's own graphics card, which AnathemaGA matches, so this disk would be dark in a plain VM. On a PC with the
-GTX 1650 AnathemaGA comes only with `nvc_pipe=1`. The guard takes the change back in that case, 150 s after the start, and restarts.
+**With the changed cache, the normal collection and boot line still reach the normal desktop**, also with `nvc=0`: without a display pipe CoreDisplay draws as before. **The exception, found in the review, with AnathemaAccel up to
+23 December:** if AnathemaGA attaches to a display that NVClean did not light, macOS runs but shows nothing; only the boot text stays. That happens on QEMU's own graphics card, which AnathemaGA matches, so this disk was dark in a plain VM. On a
+PC with the GTX 1650 AnathemaGA comes only with `nvc_pipe=1`. The guard takes the change back in that case, 150 s after the start, and restarts. `main` has changed AnathemaGA since (223da51e): it offers such a display no pipe any more.
+The guard still looks for that case, because older collections can start on the same disk.
 
 **What the guard cannot help with:** if the kernel did not take the changed cache, no program would start, whatever the boot line, and the guard is a program. Against that stand the exact checksum (the file is the one that
 ran in QEMU, byte for byte), the kernel's test before it is put in place, and the single rename. The old file is then still on the disk, in `/private/var/db/anathema-desktop/old/cache`, and can be put back from another

@@ -11,6 +11,7 @@ members = [
     "crates/anathema-setup",
     "crates/anathema-test",
     "crates/anathema-translate",
+    "crates/anathema-fat",
     "crates/anathema-update",
     "crates/anathema-xboot",
 ]

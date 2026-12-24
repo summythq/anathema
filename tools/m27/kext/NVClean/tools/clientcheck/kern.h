@@ -85,7 +85,7 @@ public:
 #define OSTypeAlloc(T) (new (calloc(1, sizeof(T))) T())
 
 enum { kIODirectionOut = 2, kIODirectionInOut = 3, kIOMemoryMapperNone = 0x800, kIOMemoryKernelUserShared = 0x10000 };
-enum { kIOMapDefaultCache = 0, kIOMapAnywhere = 1, kIOMapWriteCombineCache = 0x400, kIOMapReadOnly = 0x1000, kIOMapUnique = 0x4000000 };
+enum { kIOMapDefaultCache = 0, kIOMapAnywhere = 1, kIOMapWriteCombineCache = 0x400, kIOMapReadOnly = 0x1000, kIOMapUnique = 0x4000000, kIOMapPrefault = 0x10000000 };
 #define OSSafeReleaseNULL(o) do { if (o) (o)->release(); (o) = nullptr; } while (0)
 class OSNumber : public OSObject {
     uint64_t v = 0;

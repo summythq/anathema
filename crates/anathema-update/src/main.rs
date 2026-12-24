@@ -9,6 +9,9 @@ use std::path::PathBuf;
 struct FileEsp(PathBuf);
 
 impl EspOpener for FileEsp {
+    fn settle(&self) -> Result<(), String> {
+        std::fs::File::open(&self.0).and_then(|f| f.sync_all()).map_err(|e| e.to_string())
+    }
     fn open(&self) -> Result<Box<dyn Dev>, String> {
         let f = std::fs::OpenOptions::new().read(true).write(true).open(&self.0).map_err(|e| e.to_string())?;
         Ok(Box::new(Aligned::new(f, None).map_err(|e| e.to_string())?))
@@ -48,6 +51,12 @@ fn main() {
             "--esp" => esp = Some(args.next().map(PathBuf::from).unwrap_or_else(|| usage())),
             _ => usage(),
         }
+    }
+    // a test root has no accounts of its own
+    #[cfg(unix)]
+    if root == std::path::Path::new("/") {
+        use anathema_update::{home, state::Paths};
+        home::repair_once(&Paths::new(&root), home::FIRST_UID, &home::home_of);
     }
     let opener: Box<dyn EspOpener> = match esp {
         Some(p) => Box::new(FileEsp(p)),

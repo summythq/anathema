@@ -19,7 +19,7 @@ public struct CheckResult: Equatable, Hashable, Sendable {
     }
 
     /// The order the parts are shown in.
-    public static let partOrder = ["cpu", "ram", "firmware", "secure-boot", "storage", "network", "gpu", "audio", "usb"]
+    public static let partOrder = ["cpu", "ram", "firmware", "secure-boot", "storage", "network", "gpu", "audio", "usb", "input"]
 }
 
 
@@ -58,6 +58,7 @@ extension Texts {
         case "gpu": return "Graphics"
         case "audio": return "Audio"
         case "usb": return "USB"
+        case "input": return "Keyboard and touchpad"
         default: return item
         }
     }

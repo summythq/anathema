@@ -81,6 +81,7 @@ private:
     UpFn upFn;
     void *upCtx;
     bool up;
+    volatile bool ended;
     bool setUpInterrupt();
     static void interrupt(OSObject *owner, IOInterruptEventSource *src, int count);
     // the interrupt and its guard (irqguard.h), on the interrupt's work loop only
