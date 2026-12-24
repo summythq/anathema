@@ -160,7 +160,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Rectangle Width="7" Height="7" Fill="{StaticResource InkBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,8,0,0" />
                                                 <TextBlock Grid.Column="1" Style="{StaticResource VoiceBody}"
-                                                           Text="An administrator account. Windows asks you to approve it once, when the drive is written." />
+                                                           Text="An administrator account. Windows asks for your approval to write the drive, and again if you make room for macOS." />
                                             </Grid>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>

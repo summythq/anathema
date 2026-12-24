@@ -95,6 +95,8 @@ foreach ($how in "not-ready", "stopped", "check", "busy", "download") {
 # "Make room for macOS", every screen
 $p, $window = Start-App "room"
 try {
+    [void](Find $window '^Begin' "Button")
+    Shot $window "welcome"
     Press (Find $window '^Begin' "Button")
     Write-Drive $window
     $make = Find $window '^Make room' "Button"
