@@ -47,7 +47,8 @@
     "id": "password",
     "title": "System Settings says your password is wrong",
     "text": [
-      "Your password is right. System Settings can't check it yet. The login window and Terminal accept it.",
+      "Your password is right. System Settings refuses it wherever it asks for an administrator. This is a fault in this version.",
+      "The login window and Terminal accept it.",
       "To set the time zone, choose yours here and open Terminal. The command is copied for you. Paste it with Command V, press Return and type your password. Nothing shows while you type it. It may also print an error line, which you can ignore."
     ],
     "action": {
