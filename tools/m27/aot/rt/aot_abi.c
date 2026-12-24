@@ -13,12 +13,12 @@ void aot_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <stdlib.h>
 #include <string.h>
 
-enum { K_VOID, K_INT, K_FLOAT, K_DOUBLE, K_STRUCT };
+enum { K_VOID, K_INT, K_FLOAT, K_DOUBLE, K_STRUCT, K_VEC /* a 16-byte vector; as a leaf 8 bytes too */ };
 
 #define MAXLEAF 32
 typedef struct leaf {
     u16 off;
-    u8 kind; /* K_INT, K_FLOAT, K_DOUBLE */
+    u8 kind; /* K_INT, K_FLOAT, K_DOUBLE, K_VEC */
     u8 size;
 } leaf;
 
@@ -106,6 +106,10 @@ static const char *parse_type(const char *p, aty *t) {
     case 'f': t->kind = K_FLOAT; t->size = t->align = 4; break;
     case 'd': case 'D': t->kind = K_DOUBLE; t->size = t->align = 8; break;
     case 'v': t->kind = K_VOID; break;
+    /* not @encode's, which writes nothing at all for a vector: m27aot's own signatures (Z in the header tables, w in
+     * bridge.rs; simd_float4x4 is {?=ZZZZ}: v0..v3 on arm64, memory on x86_64) and vec_fix */
+    case 'Z': case 'w': t->kind = K_VEC; t->size = t->align = 16; break;
+    case 'h': t->kind = K_VEC; t->size = t->align = 8; break;
     case '*': case '#': case ':': case '?':
         t->kind = K_INT; t->size = t->align = 8; break;
     case '@':
@@ -127,7 +131,8 @@ static const char *parse_type(const char *p, aty *t) {
         int n = atoi(p);
         p = skip_digits(p);
         aty el;
-        p = parse_type(p, &el);
+        if (*p == ']') parse_type("w", &el); /* the columns of a simd matrix: `{?=[4]}`, see vec_fix */
+        else p = parse_type(p, &el);
         if (*p == ']') p++;
         t->kind = K_STRUCT;
         t->align = el.align ? el.align : 1;
@@ -151,6 +156,12 @@ static const char *parse_type(const char *p, aty *t) {
         t->align = 1;
         if (*p == close) { p++; t->bad = 1; break; } /* opaque */
         p++;
+        if (*p == close && !is_union && p[-2] == '?') { /* `{?=}`: a simd_quatf, or a struct of a few vectors (vec_fix) */
+            p++;
+            t->kind = K_VEC;
+            t->size = t->align = 16;
+            break;
+        }
         u16 off = 0, maxsz = 0;
         while (*p && *p != close) {
             if (*p == '"') { p++; while (*p && *p != '"') p++; if (*p) p++; continue; }
@@ -196,18 +207,44 @@ static const char *parse_arg(const char *p, aty *t) {
     return p;
 }
 
+/* @encode writes nothing for a vector, so a struct of them shows only how many an array has: `{?=[4]}` is a
+ * simd_float4x4 as well as a float4x2 or a double4x4. The size the offsets around the argument leave for it says which.
+ * SceneKit's simdTransform, MDLTransform's matrix and ARKit's are all float4x4, which is what a return value (it has no
+ * size) is taken for. On arm64 up to four vectors travel in v registers, on x86_64 more than one goes in memory. */
+static void vec_fix(aty *t, int size) {
+    int blank = t->kind == K_VEC || (t->kind == K_STRUCT && t->nleaf && t->l[0].kind == K_VEC);
+    if (!blank || size <= 0 || size == t->size) return;
+    int n = t->kind == K_VEC ? size / 16 : t->nleaf, es = size / n;
+    if (n > 4 || es * n != size || (es != 8 && es != 16 && es != 32)) { t->bad |= 1; return; }
+    memset(t, 0, sizeof *t);
+    t->kind = K_STRUCT;
+    t->size = (u16)size;
+    t->align = es < 16 ? 8 : 16;
+    if (es == 32) /* double3 and double4 columns are no short vectors: memory on both sides */
+        for (int i = 0; i < 2 * n; i++) add_leaf(t, (u16)(16 * i), K_INT, 8);
+    else
+        for (int i = 0; i < n; i++) add_leaf(t, (u16)(es * i), K_VEC, (u8)es);
+}
+
 /* Method encoding: ret, then args, each followed by an offset. */
 static int parse_sig(const char *enc, asig *s) {
     memset(s, 0, sizeof *s);
     const char *p = parse_type(enc, &s->ret);
+    int total = atoi(p), prev = 0;
     p = skip_digits(p);
     while (*p) {
         if (s->nargs >= MAXARG) return -1;
         aty *a = &s->args[s->nargs];
         p = parse_arg(p, a);
         if (a->kind == K_VOID) return -1;
+        const char *d = p;
+        while (d > enc && d[-1] >= '0' && d[-1] <= '9') d--;
+        int off = atoi(d);
+        if (s->nargs) vec_fix(a - 1, off - prev);
+        prev = off;
         s->nargs++;
     }
+    if (s->nargs) vec_fix(&s->args[s->nargs - 1], total - prev);
     /* a struct over 16 bytes goes in memory on both sides, whatever its members are (SIUserCtxCreate's 1104-byte
      * argument has 138): only its size and alignment are used, so too many members is no fault there */
     if (ty_unusable(&s->ret)) return -1;
@@ -217,14 +254,18 @@ static int parse_sig(const char *enc, asig *s) {
 
 /* ---------- classification ---------- */
 
-/* arm64 homogeneous float aggregate: returns member count (1..4) or 0 */
+static int is_fp(const aty *t) { return t->kind == K_FLOAT || t->kind == K_DOUBLE || t->kind == K_VEC; }
+/* a 16-byte vector, alone or as a struct's only member: one whole xmm register on x86_64 */
+static int is_vec(const aty *t) { return t->kind == K_VEC || (t->kind == K_STRUCT && t->nleaf == 1 && t->l[0].kind == K_VEC && t->size == 16); }
+
+/* arm64 homogeneous float or vector aggregate: returns member count (1..4) or 0 */
 static int hfa(const aty *t, u8 *fk) {
     if (t->kind != K_STRUCT || t->nleaf == 0 || t->nleaf > 4) return 0;
     u8 k = t->l[0].kind;
-    if (k != K_FLOAT && k != K_DOUBLE) return 0;
+    if (k != K_FLOAT && k != K_DOUBLE && k != K_VEC) return 0;
     for (int i = 0; i < t->nleaf; i++)
         if (t->l[i].kind != k) return 0;
-    if (t->size != t->nleaf * (k == K_FLOAT ? 4 : 8)) return 0;
+    if (t->size != t->nleaf * t->l[0].size) return 0;
     *fk = k;
     return t->nleaf;
 }
@@ -233,7 +274,7 @@ static int hfa(const aty *t, u8 *fk) {
  * for MEMORY. */
 static int x86_classes(const aty *t, u8 cls[2]) {
     if (t->kind == K_INT) { cls[0] = 0; return 1; }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) { cls[0] = 1; return 1; }
+    if (is_fp(t) || is_vec(t)) { cls[0] = 1; return 1; } /* a vector is SSE and SSEUP: the callers move all 16 bytes */
     if (t->kind != K_STRUCT || t->size > 16 || t->size == 0) return 0;
     int n = (t->size + 7) / 8;
     cls[0] = cls[1] = 1;
@@ -252,7 +293,7 @@ static int packed_stack(const asig *s) {
     int gp = 0, fp = 0;
     for (int i = 0; i < s->nargs; i++) {
         const aty *t = &s->args[i];
-        if (t->kind == K_FLOAT || t->kind == K_DOUBLE) {
+        if (is_fp(t)) {
             if (++fp > 8 && t->size < 8) return 1;
         } else if (++gp > 8 && t->size < 8) {
             return 1;
@@ -268,6 +309,7 @@ typedef struct armcur {
     u64 nsaa;
 } armcur;
 
+/* A vector goes in v registers, or on the stack at its own alignment, like a float. */
 /* Read one argument of type t from arm state into buf (t->size bytes). */
 static void arm_read(cpu_t *c, armcur *a, const aty *t, u8 *buf) {
     u8 fk;
@@ -277,13 +319,13 @@ static void arm_read(cpu_t *c, armcur *a, const aty *t, u8 *buf) {
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy(buf, (void *)a->nsaa, t->size); a->nsaa += t->size; return;
     }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) {
+    if (is_fp(t)) {
         if (a->nsrn < 8) { memcpy(buf, &c->v[a->nsrn++], t->size); return; }
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy(buf, (void *)a->nsaa, t->size); a->nsaa += t->size; return;
     }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = t->l[0].size;
         if (a->nsrn + k <= 8) {
             for (int i = 0; i < k; i++) memcpy(buf + i * es, &c->v[a->nsrn + i], es);
             a->nsrn += k;
@@ -324,13 +366,13 @@ static void arm_write(cpu_t *c, armcur *a, const aty *t, const u8 *buf, u64 *scr
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy((void *)a->nsaa, buf, t->size); a->nsaa += t->size; return;
     }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) {
+    if (is_fp(t)) {
         if (a->nsrn < 8) { c->v[a->nsrn].q = 0; memcpy(&c->v[a->nsrn++], buf, t->size); return; }
         u64 al = t->size; a->nsaa = (a->nsaa + al - 1) & ~(al - 1);
         memcpy((void *)a->nsaa, buf, t->size); a->nsaa += t->size; return;
     }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = t->l[0].size;
         if (a->nsrn + k <= 8) {
             for (int i = 0; i < k; i++) { c->v[a->nsrn + i].q = 0; memcpy(&c->v[a->nsrn + i], buf + i * es, es); }
             a->nsrn += k;
@@ -373,9 +415,9 @@ static void arm_set_ret(cpu_t *c, const aty *t, const u8 *buf, u64 x8) {
         c->x[0] = v;
         return;
     }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) { c->v[0].q = 0; memcpy(&c->v[0], buf, t->size); return; }
+    if (is_fp(t)) { c->v[0].q = 0; memcpy(&c->v[0], buf, t->size); return; }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = t->l[0].size;
         for (int i = 0; i < k; i++) { c->v[i].q = 0; memcpy(&c->v[i], buf + i * es, es); }
         return;
     }
@@ -394,9 +436,9 @@ static void arm_get_ret(cpu_t *c, const aty *t, u8 *buf, u64 x8) {
     int k;
     if (t->kind == K_VOID) return;
     if (t->kind == K_INT) { memcpy(buf, &c->x[0], t->size); return; }
-    if (t->kind == K_FLOAT || t->kind == K_DOUBLE) { memcpy(buf, &c->v[0], t->size); return; }
+    if (is_fp(t)) { memcpy(buf, &c->v[0], t->size); return; }
     if ((k = hfa(t, &fk))) {
-        int es = fk == K_FLOAT ? 4 : 8;
+        int es = t->l[0].size;
         for (int i = 0; i < k; i++) memcpy(buf + i * es, &c->v[i], es);
         return;
     }
@@ -414,9 +456,10 @@ typedef struct xcur {
 } xcur;
 
 static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
+    if (is_vec(t) && x->fp < 8) { memcpy(&f->xmm[x->fp++], buf, 16); return; }
     u8 cls[2];
     int n = x86_classes(t, cls);
-    if (n) {
+    if (n && !is_vec(t)) {
         int ni = 0, ns = 0;
         for (int i = 0; i < n; i++) cls[i] ? ns++ : ni++;
         if (x->gp + ni <= 6 && x->fp + ns <= 8) {
@@ -444,9 +487,10 @@ static void x86_put(xframe *f, xcur *x, const aty *t, const u8 *buf) {
 }
 
 static void x86_get(const eframe *f, xcur *x, const aty *t, u8 *buf) {
+    if (is_vec(t) && x->fp < 8) { memcpy(buf, &f->xmm[x->fp++], 16); return; }
     u8 cls[2];
     int n = x86_classes(t, cls);
-    if (n) {
+    if (n && !is_vec(t)) {
         int ni = 0, ns = 0;
         for (int i = 0; i < n; i++) cls[i] ? ns++ : ni++;
         if (x->gp + ni <= 6 && x->fp + ns <= 8) {
@@ -471,9 +515,14 @@ static int ret_in_memory(const aty *t) {
     return t->kind == K_STRUCT && x86_classes(t, cls) == 0;
 }
 
+/* The x86 stack words a call may have. SIUserCtxCreate passes a 1104-byte struct by value: 147 with its other arguments. */
+#define XSTK 512
+
 /* Call x86 `target` with signature s, taking arguments from the arm state.
- * stret_target: used instead when the return is in memory (objc_msgSend_stret), or 0. */
-static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
+ * stret_target: used instead when the return is in memory (objc_msgSend_stret), or 0.
+ * kinds: the nva variadic arguments that follow ('i', 'd' or 'L'; NULL: all 'i'), each in a word of the arm stack after the
+ * fixed ones. */
+static void call_typed_va(cpu_t *c, u64 target, u64 stret_target, const asig *s, const char *kinds, int nva) {
     u8 arena[4096] __attribute__((aligned(16)));
     u8 *argp[MAXARG];
     size_t used = 0;
@@ -488,9 +537,8 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     }
     xframe f;
     memset(&f, 0, sizeof f);
-    /* SIUserCtxCreate passes a 1104-byte struct by value: 147 stack words with its other arguments */
-    u64 stk[512];
-    xcur x = {0, 0, stk, 0, 512};
+    u64 stk[XSTK];
+    xcur x = {0, 0, stk, 0, XSTK};
     u8 retbuf[512] __attribute__((aligned(16)));
     int mem = ret_in_memory(&s->ret);
     if (mem) {
@@ -500,6 +548,22 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
     }
     for (int i = 0; i < s->nargs; i++)
         x86_put(&f, &x, &s->args[i], argp[i]);
+    const u64 *va = (const u64 *)((a.nsaa + 7) & ~7ull);
+    for (int i = 0; i < nva && x.nstk + 3 <= XSTK; i++) {
+        char k = kinds ? kinds[i] : 'i';
+        if (k == 'L') {
+            /* x86_64 passes a long double in memory, 16-byte aligned (stk[0] is at the callee's rsp) */
+            double d;
+            memcpy(&d, &va[i], 8);
+            long double v = d;
+            if (x.nstk & 1) stk[x.nstk++] = 0;
+            memset(&stk[x.nstk], 0, 16);
+            memcpy(&stk[x.nstk], &v, 10);
+            x.nstk += 2;
+        } else if (k == 'd' && x.fp < 8) f.xmm[x.fp++].d[0] = va[i];
+        else if (k != 'd' && x.gp < 6) f.gpr[x.gp++] = va[i];
+        else stk[x.nstk++] = va[i];
+    }
     f.nstack = (u64)x.nstk;
     f.stack = stk;
     f.target = target;
@@ -514,7 +578,9 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
         return;
     }
     if (s->ret.kind == K_VOID) return;
-    if (!mem) {
+    if (is_vec(&s->ret)) {
+        memcpy(retbuf, &f.oxmm[0], 16);
+    } else if (!mem) {
         u8 cls[2];
         int n = x86_classes(&s->ret, cls);
         u64 ints[2] = {f.orax, f.ordx};
@@ -525,6 +591,10 @@ static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
         }
     }
     arm_set_ret(c, &s->ret, retbuf, x8);
+}
+
+static void call_typed(cpu_t *c, u64 target, u64 stret_target, const asig *s) {
+    call_typed_va(c, target, stret_target, s, NULL, 0);
 }
 
 /* ---------- format strings ---------- */
@@ -900,7 +970,7 @@ typedef struct tentry {
     asig *sig;
 } tentry;
 
-enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT };
+enum { P_GENERIC, P_TYPED, P_VAINT, P_VAFMT, P_VACFMT, P_RETEXT, P_TAKESVA, P_MAYFMT, P_GETIMP, P_VARIADIC };
 typedef struct plan {
     u64 cls, sel;
     int kind;
@@ -931,27 +1001,62 @@ static const varsel *find_varsel(const char *name) {
     return NULL;
 }
 
-/* Private variadic methods whose selector other classes use for plain ones, so they go by class as well (subclasses
- * included). prequelite's queries (revisiond died in them): an NSString format, then its arguments. */
-static const struct { const char *cls; varsel v; } class_varsel[] = {
-    { "PQLConnection", { "execute:", 1, 1, 2 } },
-    { "PQLConnection", { "fetch:", 1, 1, 2 } },
-    { "PQLConnection", { "fetchObjectOfClass:sql:", 2, 2, 2 } },
-};
-
-static const varsel *find_class_varsel(u64 cls, const char *name) {
-    static const char *(*clsname)(u64);
-    static u64 (*superclass)(u64);
-    for (u64 i = 0; i < sizeof class_varsel / sizeof *class_varsel; i++) {
-        if (strcmp(class_varsel[i].v.sel, name)) continue;
-        if (!clsname) {
-            superclass = rt_sym("class_getSuperclass");
-            clsname = rt_sym("class_getName");
+/* Does the x86_64 function at p take a variadic part? @encode does not say so for a method, but the code does: a function
+ * that reads its variadic arguments starts by saving xmm0-xmm7 for the va_list, behind `test al, al; je`. This walks the
+ * pushes, moves and stack adjustments of a prologue; any other instruction (a call, a jump, a return) ends it with no. So
+ * it only reads what a call would run. find_objc_variadics.py has the same walk and lists such methods. */
+static int variadic_code(const u8 *p) {
+    const u8 *end = p + 256;
+    int tested = 0;
+    while (p < end) {
+        if (p[0] == 0x84 && p[1] == 0xc0 && (p[2] == 0x74 || (p[2] == 0x0f && p[3] == 0x84))) {
+            p += p[2] == 0x74 ? 4 : 8;
+            tested = 1;
+            continue;
         }
-        for (u64 c = cls; c; c = superclass(c))
-            if (!strcmp(clsname(c), class_varsel[i].cls)) return &class_varsel[i].v;
+        if (tested && p[0] == 0x0f && p[1] == 0x29) return 1;
+        if (p[0] == 0xf3 && p[1] == 0x0f && p[2] == 0x1e && p[3] == 0xfa) { /* endbr64 */
+            p += 4;
+            continue;
+        }
+        int wide = 0, imm = 0;
+        if (*p == 0x66 || *p == 0xf2 || *p == 0xf3) p++; /* movsd and movss keep a fixed argument */
+        if ((*p & 0xf0) == 0x40) wide = *p++ & 8;
+        u8 op = *p++;
+        if ((op & 0xf8) == 0x50) continue; /* push */
+        if ((op & 0xf8) == 0xb8 && !wide) { /* mov r32, imm32 */
+            p += 4;
+            continue;
+        }
+        if (op == 0x0f && strchr("\x10\x11\x1f\x28\x29\x57\x6f\x7e\x7f\xd6", (char)*p) && *p) { /* moves, xorps, nop */
+            p++;
+            op = 0x89;
+        }
+        switch (op) {
+        case 0x89: case 0x8b: case 0x8d: case 0x88: case 0x8a: case 0x31: case 0x63: case 0x85: break;
+        case 0x83: imm = 1; break;
+        case 0x81: case 0xc7: imm = 4; break;
+        default: return 0;
+        }
+        int mod = *p >> 6, rm = *p & 7;
+        p++;
+        if (mod != 3) {
+            if (rm == 4 && (*p++ & 7) == 5 && !mod) mod = 2;
+            p += mod == 2 || (!mod && rm == 5) ? 4 : mod;
+        }
+        p += imm;
     }
-    return NULL;
+    return 0;
+}
+
+/* The last argument of a method: 1 an object, 0 a C string, -1 neither. */
+static int last_arg(const char *enc, int nargs) {
+    const char *q = skip_digits(parse_type(enc, &(aty){0})), *last = q;
+    for (int i = 0; i < nargs; i++) {
+        last = skip_quals(q);
+        q = parse_arg(q, &(aty){0});
+    }
+    return nargs < 3 ? -1 : *last == '*' ? 0 : *last == '@' && last[1] != '?' ? 1 : -1;
 }
 
 /* A method no table knows whose selector ends in "format:" and whose last argument is an object or a C string may take
@@ -963,23 +1068,54 @@ static void maybe_fmt(plan *p, const char *sel, const char *enc) {
     if (n < 7 || strcmp(sel + n - 6, "ormat:") || (sel[n - 7] != 'f' && sel[n - 7] != 'F')) return;
     const asig *s = &p->sig;
     if (s->nargs < 3 || s->nargs > 8) return;
-    const char *q = skip_digits(parse_type(enc, &(aty){0})), *last = q;
-    for (int i = 0; i < s->nargs; i++) {
+    for (int i = 0; i < s->nargs; i++)
         if (s->args[i].kind != K_INT) return;
-        last = skip_quals(q);
-        q = parse_arg(q, &(aty){0});
-    }
-    if (*last != '*' && (*last != '@' || last[1] == '?')) return;
+    int last = last_arg(enc, s->nargs);
+    if (last < 0) return;
     p->kind = P_MAYFMT;
     p->a = s->nargs;
-    p->b = *last == '@';
+    p->b = last;
 }
 
-static plan *make_plan(u64 cls, u64 sel) {
+/* The encoding of a message the receiver's class has no method for, from the signature it gives the forwarding machinery,
+ * which asks for it next: a proxy (NSUndoManager's, NSXPCConnection's, a mock) of an object whose method takes or
+ * returns structs. Null if there is none. The caller frees it. */
+static char *forwarded_types(u64 self, u64 cls, u64 sel) {
+    static u64 (*send)(u64, u64, u64);
+    static u64 (*reg)(const char *);
+    static void *(*getmethod)(u64, u64);
+    if (!reg) {
+        send = rt_sym("objc_msgSend");
+        getmethod = rt_sym("class_getInstanceMethod");
+        reg = rt_sym("sel_registerName");
+    }
+    if (!getmethod(cls, reg("methodSignatureForSelector:"))) return NULL;
+    u64 s = send(self, reg("methodSignatureForSelector:"), sel);
+    if (!s) return NULL;
+    char *e = calloc(1, 4096);
+    size_t n = strlcpy(e, (const char *)send(s, reg("methodReturnType"), 0), 1024);
+    u64 args = send(s, reg("numberOfArguments"), 0);
+    for (u64 i = 0; i < args && n < 4000; i++) { /* an offset ends each type */
+        n += strlcpy(e + n, "0", 4096 - n);
+        n += strlcpy(e + n, (const char *)send(s, reg("getArgumentTypeAtIndex:"), i), 4096 - n);
+    }
+    if (n < 4000) {
+        e[n] = '0';
+        return e;
+    }
+    free(e);
+    return NULL;
+}
+
+/* The plan of a method: of class cls and selector sel, or m itself when the caller has that (cls may then be 0). self: a
+ * receiver to ask when the class has no such method, or 0. imp: its code, 0 for the one it has now. */
+static plan *make_plan(u64 self, u64 cls, u64 sel, void *m, u64 imp) {
     static void *(*getClassMethodish)(u64, u64);
     static const char *(*typeenc)(void *);
     static const char *(*selname)(u64);
+    static u64 (*impof)(void *);
     if (!getClassMethodish) {
+        impof = rt_sym("method_getImplementation");
         getClassMethodish = rt_sym("class_getInstanceMethod");
         typeenc = rt_sym("method_getTypeEncoding");
         selname = rt_sym("sel_getName");
@@ -989,16 +1125,21 @@ static plan *make_plan(u64 cls, u64 sel) {
     p->sel = sel;
     p->kind = P_GENERIC;
     const char *sn = selname ? selname(sel) : NULL;
-    const varsel *vs = sn ? find_class_varsel(cls, sn) : NULL;
-    if (!vs && sn) vs = find_varsel(sn);
+    if (sn && (!strcmp(sn, "methodForSelector:") || !strcmp(sn, "instanceMethodForSelector:"))) {
+        p->kind = P_GETIMP;
+        p->a = sn[0] == 'i';
+        return p;
+    }
+    const varsel *vs = sn ? find_varsel(sn) : NULL;
     if (vs) {
         p->kind = !vs->fmt ? P_VAINT : vs->kind == 1 ? P_VACFMT : P_VAFMT;
         p->a = 2 + vs->fixed;
         p->b = vs->fmt ? 1 + vs->fmt : 0;
         return p;
     }
-    void *m = (cls && getClassMethodish) ? getClassMethodish(cls, sel) : NULL;
+    if (!m && cls && getClassMethodish) m = getClassMethodish(cls, sel);
     const char *enc = m ? typeenc(m) : NULL;
+    if (!m && self && sn) enc = forwarded_types(self, cls, sel); /* kept: the plan is */
     if (enc && strstr(enc, "{__va_list_tag=")) {
         /* a va_list parameter (initWithFormat:arguments: and friends): the arm one is a pointer to the
            stack slots, the x86 one a pointer to a __va_list_tag. Find its register; every argument
@@ -1013,6 +1154,15 @@ static plan *make_plan(u64 cls, u64 sel) {
         if (p->kind == P_TAKESVA) return p;
     }
     if (enc && parse_sig(enc, &p->sig) == 0) {
+        /* Variadic, and no table names it: revisiond died in +[PQLFormatInjection formatInjection:], whose arguments stayed
+         * on the arm stack. The selector alone would not do: `execute:` and `log:` are plain methods elsewhere. */
+        if (!imp && m && impof) imp = impof(m);
+        if (imp && !aot_is_entry(imp) && variadic_code((const u8 *)imp)) {
+            p->kind = P_VARIADIC;
+            p->a = p->sig.nargs;
+            p->b = last_arg(enc, p->sig.nargs);
+            return p;
+        }
         int simple = is_simple(&p->sig.ret);
         for (int i = 0; i < p->sig.nargs; i++) simple &= is_simple(&p->sig.args[i]);
         if (!simple) p->kind = P_TYPED;
@@ -1026,15 +1176,16 @@ static plan *make_plan(u64 cls, u64 sel) {
     return p;
 }
 
-static plan *get_plan(u64 cls, u64 sel) {
+/* self: the receiver, or 0 when the lookup does not start at its class */
+static plan *get_plan(u64 self, u64 cls, u64 sel) {
     u64 h = ((cls >> 4) ^ (sel >> 3) * 0x9E3779B97F4A7C15ull) >> 52;
     h &= NBUCKET - 1;
     for (plan *p = __atomic_load_n(&buckets[h], __ATOMIC_ACQUIRE); p; p = p->next)
         if (p->cls == cls && p->sel == sel) return p;
+    plan *p = make_plan(self, cls, sel, NULL, 0); /* sends messages: not under the lock */
     pthread_mutex_lock(&plan_lock);
-    for (plan *p = buckets[h]; p; p = p->next)
-        if (p->cls == cls && p->sel == sel) { pthread_mutex_unlock(&plan_lock); return p; }
-    plan *p = make_plan(cls, sel);
+    for (plan *q = buckets[h]; q; q = q->next)
+        if (q->cls == cls && q->sel == sel) { pthread_mutex_unlock(&plan_lock); return q; }
     p->next = buckets[h];
     __atomic_store_n(&buckets[h], p, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&plan_lock);
@@ -1044,6 +1195,83 @@ static plan *get_plan(u64 cls, u64 sel) {
 static void ret_ext(cpu_t *c, const aty *t) {
     if (t->size == 1) c->x[0] = t->sgn ? (u64)(u32)(i32)(i8)c->x[0] : (u64)(u8)c->x[0];
     else if (t->size == 2) c->x[0] = t->sgn ? (u64)(u32)(i32)(i16)c->x[0] : (u64)(u16)c->x[0];
+}
+
+/* Methods that arm code calls through their IMP: a method swizzle calls the implementation it replaced, which is x86 code
+ * with nothing at the call (`ldr x3, [x20]; blr x3`) that tells its arguments, and no name dladdr knows. So the plan is kept
+ * from where the program got the IMP (aot_get_imp), for every IMP that a plain call would not do for. MenuBarAgent's block
+ * for -[NSViewBackingLayer setTransform:] calls AppKit's: that read its 128-byte matrix from x6, x7 and the arm stack, two
+ * words off, WindowServer could not invert it and drew no menu bar. */
+#define NIMP 256
+typedef struct impent { u64 imp; plan *p; struct impent *next; } impent;
+static impent *imps[NIMP];
+static unsigned imp_slot(u64 imp) { return (unsigned)((imp >> 4) * 2654435761u >> 16) % NIMP; }
+static impent *imp_find(u64 imp) {
+    for (impent *e = __atomic_load_n(&imps[imp_slot(imp)], __ATOMIC_ACQUIRE); e; e = e->next)
+        if (e->imp == imp) return e;
+    return NULL;
+}
+
+/* The IMP in x0, just returned by its getter. Finding its method can run arm code of this image (+resolveInstanceMethod:)
+ * on this cpu_t: x0 is put back. */
+static void imp_note(cpu_t *c, u64 cls, u64 sel, void *m) {
+    u64 imp = c->x[0];
+    /* the forwarder stands for methods of every type */
+    static u64 fwd;
+    if (!__atomic_load_n(&fwd, __ATOMIC_RELAXED)) {
+        u64 f = (u64)dlsym(RTLD_DEFAULT, "_objc_msgForward");
+        __atomic_store_n(&fwd, f ? f : 1, __ATOMIC_RELAXED);
+    }
+    if (!imp || !sel || imp == __atomic_load_n(&fwd, __ATOMIC_RELAXED) || aot_is_entry(imp)) return;
+    plan *p = make_plan(0, cls, sel, m, imp); /* m may have new code by now */
+    c->x[0] = imp;
+    pthread_mutex_lock(&plan_lock);
+    impent *e = imp_find(imp);
+    if (e) __atomic_store_n(&e->p, p, __ATOMIC_RELEASE); /* a freed block trampoline comes back for another method */
+    else if (p->kind != P_GENERIC && (e = malloc(sizeof *e))) {
+        impent **h = &imps[imp_slot(imp)];
+        *e = (impent){ imp, p, *h };
+        __atomic_store_n(h, e, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&plan_lock);
+}
+
+/* The imports that give a program an IMP. how: 0 class_getMethodImplementation(cls, sel), 1 method_getImplementation(m),
+ * 2 method_setImplementation(m, imp) and 3 class_replaceMethod(cls, sel, imp, types), which return the former one. */
+void aot_get_imp(cpu_t *c, u64 target, u32 how) {
+    u64 cls = c->x[0], sel = c->x[1];
+    void *m = NULL;
+    if (how == 1 || how == 2) {
+        static u64 (*getname)(u64);
+        if (!getname) getname = rt_sym("method_getName");
+        m = (void *)cls;
+        cls = 0;
+        sel = m ? getname((u64)m) : 0;
+    }
+    aot_call_generic(c, target);
+    imp_note(c, cls, sel, m);
+}
+
+static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p);
+
+/* A call through a pointer: made here (1) if the target is such an IMP. */
+int aot_call_imp(cpu_t *c, u64 target) {
+    impent *e = imp_find(target);
+    if (!e) return 0;
+    /* a block of this image behind an imp_implementationWithBlock trampoline: called straight, as aot_msgsend does */
+    static u64 (*getblock)(u64);
+    if (!getblock) getblock = rt_sym("imp_getBlock");
+    u64 b = getblock ? getblock(target) : 0;
+    void (*fn)(cpu_t *, u32);
+    u32 entry;
+    if (b && aot_find_fn(*(u64 *)(b + 16) /* Block_layout.invoke */, &fn, &entry)) {
+        c->x[1] = c->x[0];
+        c->x[0] = b;
+        fn(c, entry);
+        return 1;
+    }
+    run_plan(c, target, target, __atomic_load_n(&e->p, __ATOMIC_ACQUIRE));
+    return 1;
 }
 
 /* objc_msgSend (sup 0), objc_msgSendSuper2 (1) and objc_msgSendSuper (2) from lifted code. The supers get an
@@ -1111,7 +1339,7 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
             }
         }
     }
-    plan *p = own ? NULL : get_plan(cls, c->x[1]);
+    plan *p = own ? NULL : get_plan(sup ? 0 : self, cls, c->x[1]);
     memcpy(c->x, sx, sizeof sx);
     memcpy(c->v, sv, sizeof sv);
     static int trace = -1;
@@ -1131,7 +1359,63 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
         own_fn(c, own_entry);
         return;
     }
+    run_plan(c, target, stret_target, p);
+}
+
+/* The kinds of the variadic arguments that the last fixed one, f, asks for as a format (kind: see last_arg), 0 without one.
+ * It need not be a format: "...format:" may take an NSNumberFormatter's or an AVAudioFormat, and a list of objects may
+ * begin with a string. kinds holds 64. */
+static int maybe_fmt_args(u64 f, int kind, char *kinds) {
+    static u64 (*iskind)(u64, u64);
+    static u64 nsstring;
+    if (!f || kind < 0) return 0;
+    if (!__atomic_load_n(&nsstring, __ATOMIC_ACQUIRE)) {
+        u64 (*getcls)(const char *) = rt_sym("objc_getClass");
+        __atomic_store_n(&iskind, rt_sym("objc_opt_isKindOfClass"), __ATOMIC_RELAXED);
+        __atomic_store_n(&nsstring, getcls ? getcls("NSString") : 0, __ATOMIC_RELEASE);
+    }
+    if (kind && !(nsstring && (u8)iskind(f, nsstring))) return 0;
+    return fmt_args((const char *)f, (u32)kind, kinds);
+}
+
+/* A variadic method without a table entry (variadic_code): the last fixed argument may be the format of the others. If it
+ * asks for no double, they are taken as integers and pointers whatever it says: a list that ends with nil, say. As
+ * aot_call_vaint does, that passes a fair number of words (too many do no harm) and goes on to the first zero one. */
+static void call_variadic(cpu_t *c, u64 target, u64 stret_target, const plan *p) {
+    const asig *s = &p->sig;
+    char kinds[64];
+    armcur a = {0, 0, c->sp};
+    u8 buf[4096] __attribute__((aligned(16))); /* as call_typed_va's arena */
+    u64 f = 0;
+    for (int i = 0; i < s->nargs; i++) {
+        if (s->args[i].size > sizeof buf) { aot_err("m27aot: variadic method argument too big\n"); abort(); }
+        arm_read(c, &a, &s->args[i], buf);
+        if (i == s->nargs - 1 && p->b >= 0) memcpy(&f, buf, 8);
+    }
+    int n = maybe_fmt_args(f, p->b, kinds);
+    if (n <= 0 || (!memchr(kinds, 'd', (size_t)n) && !memchr(kinds, 'L', (size_t)n))) {
+        const u64 *va = (const u64 *)((a.nsaa + 7) & ~7ull);
+        int lim = c->stack_hi > (u64)va ? (int)((c->stack_hi - (u64)va) / 8 < XSTK - 64 ? (c->stack_hi - (u64)va) / 8 : XSTK - 64) : 0;
+        n = 0;
+        while (n < lim && va[n]) n++;
+        n = n < 22 ? 22 : n < lim ? n + 1 : lim;
+        call_typed_va(c, target, stret_target, s, NULL, n);
+        return;
+    }
+    call_typed_va(c, target, stret_target, s, kinds, n);
+}
+
+/* Call an x86 method (through objc_msgSend, or its IMP itself) the way its plan says. */
+static void run_plan(cpu_t *c, u64 target, u64 stret_target, plan *p) {
     switch (p->kind) {
+    case P_GETIMP: {
+        static u64 (*getclass)(u64);
+        if (!getclass) getclass = rt_sym("object_getClass");
+        u64 cls = p->a ? c->x[0] : getclass(c->x[0]), sel = c->x[2];
+        aot_call_generic(c, target);
+        imp_note(c, cls, sel, NULL);
+        return;
+    }
     case P_GENERIC:
         aot_call_generic(c, target);
         return;
@@ -1148,23 +1432,18 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
         return;
     }
     case P_MAYFMT: {
-        /* the format may also be an NSNumberFormatter's, an AVAudioFormat or the like: only a string with conversions
-         * in it makes this a variadic call, and then the extra arguments do no harm to a method that ignores them */
-        static u64 (*iskind)(u64, u64);
-        static u64 nsstring;
-        if (!__atomic_load_n(&nsstring, __ATOMIC_ACQUIRE)) {
-            u64 (*getcls)(const char *) = rt_sym("objc_getClass");
-            __atomic_store_n(&iskind, rt_sym("objc_opt_isKindOfClass"), __ATOMIC_RELAXED);
-            __atomic_store_n(&nsstring, getcls ? getcls("NSString") : 0, __ATOMIC_RELEASE);
-        }
-        u64 f = c->x[p->a - 1];
+        /* only a string with conversions in it makes this a variadic call, and then the extra arguments do no harm to a
+         * method that ignores them */
         char kinds[64];
-        int n = f && (!p->b || (nsstring && (u8)iskind(f, nsstring))) ? fmt_args((const char *)f, (u32)p->b, kinds) : 0;
+        int n = maybe_fmt_args(c->x[p->a - 1], p->b, kinds);
         if (n) call_va(c, target, (u32)p->a, kinds, n);
         else aot_call_generic(c, target);
         ret_ext(c, &p->sig.ret);
         return;
     }
+    case P_VARIADIC:
+        call_variadic(c, target, stret_target, p);
+        return;
     case P_VAFMT:
         aot_call_fmt(c, target, (u32)p->a, (u32)p->b, 1);
         return;
@@ -1182,10 +1461,15 @@ void aot_msgsend(cpu_t *c, u64 target, u64 stret_target, int sup) {
 
 /* Typed C call with a static encoding (from the generated tables). */
 typedef struct csig_cache { const char *enc; asig *sig; } csig_cache;
+static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc);
 void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc) {
     /* the signature describes the x86_64 convention; a callee that was translated too takes the arm registers as they are */
     if (aot_is_entry(target)) {
         aot_call_generic(c, target);
+        return;
+    }
+    if (cc->enc[0] == '!') {
+        aot_call_special(c, target, cc);
         return;
     }
     asig *s = __atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
@@ -1213,6 +1497,29 @@ void aot_call_csig_va(cpu_t *c, u64 target, csig_cache *cc, u32 nfixed) {
 }
 
 /* ---------- x86 -> arm typed entry ---------- */
+
+/* A call from lifted code to the typed entry of another translated image (a T_ stub: `lea r11, [rip + TE]; jmp
+ * aot_enter_typed`, maybe behind the jmp of its patched arm entry): that entry takes the SysV convention of its
+ * signature, not the word mapping aot_call_generic uses between translated images, so marshal by the same signature
+ * (a block taking an NSRect, called by another image: the rect goes in memory). The other image's own parsed-signature
+ * cache is not used: it may be another m27aot's layout. */
+int aot_typed_stub_call(cpu_t *c, u64 target) {
+    const u8 *p = (const u8 *)target;
+    if (p[0] == 0xeb) p += 2 + (i8)p[1];
+    if (p[0] == 0xe9) {
+        i32 d;
+        memcpy(&d, p + 1, 4);
+        p += 5 + d;
+    }
+    if (!(p[0] == 0x4c && p[1] == 0x8d && p[2] == 0x1d && p[7] == 0xe9)) return 0;
+    i32 d;
+    memcpy(&d, p + 3, 4);
+    const tentry *te = (const tentry *)(p + 7 + d);
+    asig s;
+    if (!te->enc || parse_sig(te->enc, &s) != 0) return 0;
+    call_typed(c, target, 0, &s);
+    return 1;
+}
 
 /* Like aot_enter_c, but marshals by signature. f->fn holds the tentry*. */
 void aot_enter_typed_c(eframe *f) {
@@ -1264,7 +1571,7 @@ void aot_enter_typed_c(eframe *f) {
     c->x[22] = f->r14;
     c->sp = sp;
     c->x[30] = 0;
-    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp};
+    erec er = {c->erec, (u64)f->rsp - 8, save, save_v, save_sp, c->depth};
     c->erec = &er;
     te->fn(c, (u32)te->entry);
     if (aot_is_go()) aot_go_leave(c);
@@ -1284,6 +1591,8 @@ void aot_enter_typed_c(eframe *f) {
         u8 fk;
         if (hfa(&s->ret, &fk)) arm_get_ret(c, &s->ret, (u8 *)sret, 0); /* HFA > 16 bytes: v0..v3 on arm, memory on x86 */
         f->orax = sret;
+    } else if (is_vec(&s->ret)) {
+        f->oxmm[0] = c->v[0];
     } else if (s->ret.kind != K_VOID) {
         arm_get_ret(c, &s->ret, retbuf, (u64)retbuf);
         u8 cls[2];
@@ -1562,27 +1871,288 @@ void aot_ssl_cipher(cpu_t *c, u64 target, u32 how) {
     }
 }
 
-/* gss_OID_desc is {u32 length; void *elements} under #pragma pack(2) on x86_64 only (gssapi.h): elements at offset 4
- * there, at 8 on arm64. `args` has a bit for each argument that points at one. An arm64 one is replaced by a packed
- * copy; GSS copies what it keeps, so the copy need not outlive the call.
- * An OID the x86 library handed out or exports (GSS_C_NT_*) is packed already and comes through here too. The 8 bytes
- * at offset 4 tell them apart: a pointer if packed; on arm64 the padding and the low half of the pointer, which is no
- * user address above __PAGEZERO (4 GB) unless that half is below 0x8000, in the first pages of a 4 GB block. */
-void aot_gss_oid(cpu_t *c, u64 target, u32 args) {
-    u8 packed[8][12];
-    for (int i = 0; i < 8 && !aot_is_entry(target); i++) {
-        const u8 *oid = (const u8 *)c->x[i];
-        u64 at4;
-        if (!(args >> i & 1) || !oid)
-            continue;
-        memcpy(&at4, oid + 4, 8);
-        if (at4 >= 1ull << 32 && at4 < 1ull << 47)
-            continue;
-        memcpy(packed[i], oid, 4);
-        memcpy(packed[i] + 4, oid + 8, 8);
-        c->x[i] = (u64)packed[i];
+/* libffi: FFI_DEFAULT_ABI is FFI_SYSV (1) on arm64 and FFI_UNIX64 (2) on x86_64, where 1 is the first invalid one:
+ * ffi_prep_cif failed with FFI_BAD_ABI and the call went through an empty cif. An ffi_closure is larger on x86_64, and
+ * programs pass their own sizeof. */
+typedef struct ffi_type { size_t size; u16 align, type; struct ffi_type **elements; } ffi_type;
+typedef struct { /* as both sides have it, and arm64's one field more */
+    u32 abi, nargs;
+    ffi_type **args, *ret;
+    u32 bytes, flags, nfixed /* 0: not variadic */;
+} ffi_cif;
+void aot_ffi_prep_cif(cpu_t *c, u64 target) {
+    if (!aot_is_entry(target)) {
+        if ((u32)c->x[1] == 1) c->x[1] = 2;
+        ((ffi_cif *)c->x[0])->nfixed = 0;
     }
     aot_call_generic(c, target);
+}
+void aot_ffi_prep_cif_var(cpu_t *c, u64 target) {
+    ffi_cif *f = (ffi_cif *)c->x[0];
+    u32 n = (u32)c->x[2];
+    aot_ffi_prep_cif(c, target);
+    if (!aot_is_entry(target)) f->nfixed = n;
+}
+static void ffi_aty(const ffi_type *f, aty *t) {
+    static const struct { u8 kind, size, sgn; } k[] = {
+        {K_VOID, 0, 0}, {K_INT, 4, 1}, {K_FLOAT, 4, 0}, {K_DOUBLE, 8, 0}, {K_DOUBLE, 8, 0}, {K_INT, 1, 0}, {K_INT, 1, 1}, {K_INT, 2, 0},
+        {K_INT, 2, 1}, {K_INT, 4, 0}, {K_INT, 4, 1}, {K_INT, 8, 0}, {K_INT, 8, 1}, {K_STRUCT, 0, 0}, {K_INT, 8, 0}, {K_STRUCT, 0, 0},
+    };
+    memset(t, 0, sizeof *t);
+    if (f->type >= sizeof k / sizeof *k) { t->bad = 1; return; }
+    t->kind = k[f->type].kind;
+    t->size = t->align = k[f->type].size;
+    t->sgn = k[f->type].sgn;
+    if (t->kind != K_STRUCT) return;
+    u16 off = 0;
+    t->align = 1;
+    for (int i = 0; f->elements && (f->type == 15 ? i < 2 : f->elements[i] != NULL); i++) { /* 15: complex, one element */
+        aty e;
+        ffi_aty(f->elements[f->type == 15 ? 0 : i], &e);
+        t->bad |= e.bad;
+        off = (u16)((off + e.align - 1) & ~(e.align - 1));
+        if (e.kind == K_STRUCT)
+            for (int n = 0; n < e.nleaf; n++) add_leaf(t, off + e.l[n].off, e.l[n].kind, e.l[n].size);
+        else
+            add_leaf(t, off, e.kind, (u8)e.size);
+        off += e.size;
+        if (e.align > t->align) t->align = e.align;
+    }
+    t->size = (u16)((off + t->align - 1) & ~(t->align - 1));
+}
+/* ffi_call to a translated function: x86_64's libffi would pass structs, narrow stack arguments, variadic ones and the
+ * address of a struct result by its own convention, and the entry of a function doesn't know what comes. */
+void aot_ffi_call(cpu_t *c, u64 target) {
+    ffi_cif *f = (ffi_cif *)c->x[0];
+    u64 fn = c->x[1], *ret = (u64 *)c->x[2];
+    void **av = (void **)c->x[3];
+    void (*own)(cpu_t *, u32);
+    u32 entry;
+    if (aot_is_entry(target) || !(aot_is_entry(fn) || aot_find_fn(fn, &own, &entry))) {
+        aot_call_generic(c, target);
+        return;
+    }
+    aty rt;
+    ffi_aty(f->ret, &rt);
+    u64 sp = c->sp, need = 0, x8 = (u64)ret;
+    for (u32 i = 0; i < f->nargs; i++) need += (f->args[i]->size + 31) & ~15ull;
+    if (ty_unusable(&rt) || sp - 2 * need - 1024 < c->stack_lo + 65536) {
+        aot_err("m27aot: ffi_call with a signature that does not fit\n");
+        abort();
+    }
+    u64 scratch = (sp - 128) & ~15ull;
+    c->sp = (scratch - 2 * need) & ~15ull; /* the arguments, above them the copies of large structs */
+    armcur a = {0, 0, c->sp};
+    for (u32 i = 0; i < f->nargs; i++) {
+        aty t;
+        ffi_aty(f->args[i], &t);
+        if (f->nfixed && i >= f->nfixed) a.ngrn = a.nsrn = 8, a.nsaa = (a.nsaa + 7) & ~7ull;
+        arm_write(c, &a, &t, av[i], &scratch);
+    }
+    c->x[8] = x8;
+    aot_icall(c, fn);
+    c->sp = sp;
+    if (CEXC(c) || !ret || rt.kind == K_VOID) return;
+    if (rt.kind == K_INT) { /* widened to an ffi_arg */
+        u64 v = 0;
+        memcpy(&v, &c->x[0], rt.size);
+        if (rt.sgn) v = (u64)((i64)(v << (64 - 8 * rt.size)) >> (64 - 8 * rt.size));
+        *ret = v;
+    } else if (rt.size <= 16 || rt.nleaf <= 4) {
+        arm_get_ret(c, &rt, (u8 *)ret, x8);
+    }
+}
+void aot_ffi_closure_alloc(cpu_t *c, u64 target) {
+    if (!aot_is_entry(target)) c->x[0] += 64;
+    aot_call_generic(c, target);
+}
+
+/* ---- GSS-API structs ----
+ * gssapi.h has them under #pragma pack(2) on x86_64 only: gss_OID_desc {u32 length; void *elements} has its elements at
+ * offset 4 there and at 8 on arm64, the OIDs of a gss_OID_set {size_t count; gss_OID elements} lie 12 or 16 bytes apart,
+ * and channel bindings and gss_iov_buffer_desc {u32 type; gss_buffer_desc} are packed too (gss_buffer_desc is the same).
+ * What arm code passes is replaced by a packed copy for the call (GSS copies what it keeps), and an OID or a set it gets
+ * back by one it can walk. Sets on this side always have the arm layout, whoever made them, so the functions that make,
+ * extend, search and free one are done here.
+ * An OID the x86 library exports is packed already and comes through here too, if it isn't one of those below. The 8 bytes at offset 4 tell
+ * them apart: a pointer if packed; on arm64 the padding and the low half of the pointer, which is no user address above
+ * __PAGEZERO (4 GB) unless that half is below 0x8000, in the first pages of a 4 GB block. */
+typedef struct { u32 len; u8 *el; } gss_oid;
+typedef struct { u64 count; gss_oid *el; } gss_set;
+enum { GSS_OID_IN = 1, GSS_SET_IN, GSS_OID_OUT, GSS_SET_OUT, GSS_CB_IN, GSS_IOV /* its count is the next argument */ };
+
+/* The OIDs programs name most, in arm64's layout: an import of one is bound here instead of to the library's (link.rs), so
+ * that a program can read its fields or make it the one element of a set. Their values are fixed by RFC 1964, 2743, 2744,
+ * 4178 and 4121; GSS.framework exports the structs, Kerberos.framework pointers to them. */
+#define GSS_NAMED(id, sym, bytes) const gss_oid gss_o_##id __asm__("___gss_" sym "_oid_desc") = {sizeof bytes - 1, (u8 *)bytes}
+GSS_NAMED(krb5, "krb5_mechanism", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02");
+GSS_NAMED(spnego, "spnego_mechanism", "\x2b\x06\x01\x05\x05\x02");
+GSS_NAMED(ntlm, "ntlm_mechanism", "\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a");
+GSS_NAMED(iakerb, "iakerb_mechanism", "\x2b\x06\x01\x05\x02\x05");
+GSS_NAMED(user, "c_nt_user_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x01");
+GSS_NAMED(uid, "c_nt_machine_uid_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x02");
+GSS_NAMED(struid, "c_nt_string_uid_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x03");
+GSS_NAMED(host, "c_nt_hostbased_service", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x04");
+GSS_NAMED(hostx, "c_nt_hostbased_service_x", "\x2b\x06\x01\x05\x06\x02");
+GSS_NAMED(anon, "c_nt_anonymous", "\x2b\x06\x01\x05\x06\x03");
+GSS_NAMED(export, "c_nt_export_name", "\x2b\x06\x01\x05\x06\x04");
+GSS_NAMED(princ, "krb5_nt_principal_name", "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x01");
+static const gss_oid gss_o_princ2 = {10, (u8 *)"\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x02"}, gss_o_krb5old = {5, (u8 *)"\x2b\x05\x01\x05\x02"};
+#define GSS_NAMED_PTR(id, sym) const gss_oid *gss_p_##id __asm__("_" sym)
+GSS_NAMED_PTR(user, "GSS_C_NT_USER_NAME") = &gss_o_user;
+GSS_NAMED_PTR(uid, "GSS_C_NT_MACHINE_UID_NAME") = &gss_o_uid;
+GSS_NAMED_PTR(struid, "GSS_C_NT_STRING_UID_NAME") = &gss_o_struid;
+GSS_NAMED_PTR(host, "GSS_C_NT_HOSTBASED_SERVICE") = &gss_o_host;
+GSS_NAMED_PTR(hostx, "GSS_C_NT_HOSTBASED_SERVICE_X") = &gss_o_hostx;
+GSS_NAMED_PTR(anon, "GSS_C_NT_ANONYMOUS") = &gss_o_anon;
+GSS_NAMED_PTR(export, "GSS_C_NT_EXPORT_NAME") = &gss_o_export;
+GSS_NAMED_PTR(user2, "gss_nt_user_name") = &gss_o_user;
+GSS_NAMED_PTR(uid2, "gss_nt_machine_uid_name") = &gss_o_uid;
+GSS_NAMED_PTR(struid2, "gss_nt_string_uid_name") = &gss_o_struid;
+GSS_NAMED_PTR(host2, "gss_nt_service_name") = &gss_o_host;
+GSS_NAMED_PTR(host3, "gss_nt_service_name_v2") = &gss_o_host;
+GSS_NAMED_PTR(export2, "gss_nt_exported_name") = &gss_o_export;
+GSS_NAMED_PTR(princ, "gss_nt_krb5_name") = &gss_o_princ;
+GSS_NAMED_PTR(princ2, "gss_nt_krb5_principal") = &gss_o_princ2;
+GSS_NAMED_PTR(krb5, "gss_mech_krb5") = &gss_o_krb5;
+GSS_NAMED_PTR(krb5old, "gss_mech_krb5_old") = &gss_o_krb5old;
+
+static gss_oid gss_read(const void *p) {
+    u64 at4;
+    gss_oid o;
+    memcpy(&at4, (const u8 *)p + 4, 8);
+    if (at4 >= 1ull << 32 && at4 < 1ull << 47) memcpy(&o.len, p, 4), o.el = (u8 *)at4;
+    else memcpy(&o, p, sizeof o);
+    return o;
+}
+static void gss_pack(u8 *to, gss_oid o) {
+    memcpy(to, &o.len, 4);
+    memcpy(to + 4, &o.el, 8);
+}
+static int gss_same(gss_oid a, gss_oid b) { return a.len == b.len && !memcmp(a.el, b.el, a.len); }
+static int gss_append(gss_set *s, gss_oid o) {
+    gss_oid *n = realloc(s->el, (s->count + 1) * sizeof *n);
+    u8 *e = malloc(o.len + 1);
+    if (n) s->el = n;
+    if (!n || !e) { free(e); return 0; }
+    memcpy(e, o.el, o.len);
+    n[s->count++] = (gss_oid){o.len, e};
+    return 1;
+}
+/* the library's OIDs are constants or interned: one copy of each, never freed */
+static gss_oid *gss_intern(const u8 *p) {
+    typedef struct ent { gss_oid o; struct ent *next; } ent;
+    static ent *_Atomic all;
+    gss_oid o = {0, NULL};
+    memcpy(&o.len, p, 4);
+    memcpy(&o.el, p + 4, 8);
+    for (ent *e = all; e; e = e->next)
+        if (gss_same(e->o, o)) return &e->o;
+    ent *n = malloc(sizeof *n + o.len);
+    if (!n) return NULL;
+    n->o = (gss_oid){o.len, memcpy(n + 1, o.el, o.len)};
+    n->next = all;
+    while (!__c11_atomic_compare_exchange_weak(&all, &n->next, n, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
+    return &n->o;
+}
+
+/* args: 4 bits for each argument, GSS_OID_IN ... */
+void aot_gss(cpu_t *c, u64 target, u64 args) {
+    u64 *slot[16], old[16], out[16] = {0};
+    void *tmp[16] = {0};
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
+    for (int i = 0; i < 16; i++) {
+        slot[i] = i < 8 ? &c->x[i] : (u64 *)c->sp + (i - 8); /* those on the stack are all pointers, 8 bytes each */
+        u32 k = args >> 4 * i & 15;
+        if (!k || !(old[i] = *slot[i])) continue;
+        const u8 *p = (const u8 *)old[i];
+        if (k == GSS_OID_IN) {
+            if ((tmp[i] = malloc(12))) gss_pack(tmp[i], gss_read(p));
+        } else if (k == GSS_SET_IN) {
+            const gss_set *s = (const gss_set *)p;
+            u8 *t = tmp[i] = malloc(16 + 12 * s->count);
+            if (!t) continue;
+            u64 el = (u64)t + 16;
+            memcpy(t, &s->count, 8);
+            memcpy(t + 8, &el, 8);
+            for (u64 n = 0; n < s->count; n++) gss_pack(t + 16 + 12 * n, s->el[n]);
+        } else if (k == GSS_CB_IN) { /* {u32, buffer, u32, buffer, buffer} */
+            u8 *t = tmp[i] = malloc(56);
+            if (!t) continue;
+            memcpy(t, p, 4);
+            memcpy(t + 4, p + 8, 20);
+            memcpy(t + 24, p + 32, 32);
+        } else if (k == GSS_IOV) {
+            u32 n = (u32)(i < 7 ? c->x[i + 1] : *(u64 *)c->sp);
+            u8 *t = tmp[i] = malloc(20 * (u64)n + 1);
+            for (u32 j = 0; t && j < n; j++) memcpy(t + 20 * j, p + 24 * j, 4), memcpy(t + 20 * j + 4, p + 24 * j + 8, 16);
+        } else {
+            *slot[i] = (u64)&out[i];
+            continue;
+        }
+        if (tmp[i]) *slot[i] = (u64)tmp[i];
+    }
+    u64 sp = c->sp;
+    u32 niov[16] = {0};
+    for (int i = 0; i < 15; i++)
+        if ((args >> 4 * i & 15) == GSS_IOV) niov[i] = (u32)*slot[i + 1];
+    aot_call_generic(c, target);
+    for (int i = 0; i < 16; i++) {
+        u32 k = args >> 4 * i & 15;
+        if (!k || !old[i]) continue;
+        if (i >= 8) ((u64 *)sp)[i - 8] = old[i];
+        if (k == GSS_IOV && tmp[i])
+            for (u32 j = 0; j < niov[i]; j++)
+                memcpy((u8 *)old[i] + 24 * j, (u8 *)tmp[i] + 20 * j, 4), memcpy((u8 *)old[i] + 24 * j + 8, (u8 *)tmp[i] + 20 * j + 4, 16);
+        if (k == GSS_OID_OUT) *(u64 *)old[i] = out[i] ? (u64)gss_intern((const u8 *)out[i]) : 0;
+        if (k == GSS_SET_OUT) {
+            gss_set *s = NULL;
+            if (out[i] && (s = calloc(1, sizeof *s))) {
+                u64 n = *(u64 *)out[i];
+                const u8 *e = *(const u8 **)(out[i] + 8);
+                for (u64 j = 0; j < n; j++, e += 12) {
+                    gss_oid o;
+                    memcpy(&o.len, e, 4);
+                    memcpy(&o.el, e + 4, 8);
+                    gss_append(s, o);
+                }
+            }
+            u32 (*rel)(u32 *, u64 *) = (u32 (*)(u32 *, u64 *))dlsym(RTLD_DEFAULT, "gss_release_oid_set");
+            u32 minor;
+            if (out[i] && rel) rel(&minor, &out[i]);
+            *(gss_set **)old[i] = s;
+        }
+        free(tmp[i]);
+    }
+}
+
+/* gss_create_empty_oid_set (0), gss_add_oid_set_member (1), gss_test_oid_set_member (2), gss_release_oid_set (3) */
+void aot_gss_set(cpu_t *c, u64 target, u32 how) {
+    u32 *minor = (u32 *)c->x[0], bad = 0;
+    if (aot_is_entry(target)) {
+        aot_call_generic(c, target);
+        return;
+    }
+    gss_set **ps = (gss_set **)c->x[how == 0 || how == 3 ? 1 : 2], *s = how == 0 || !ps ? NULL : how == 2 ? (gss_set *)ps : *ps;
+    int has = 0;
+    if (how == 1 || how == 2) {
+        gss_oid o = gss_read((const void *)c->x[1]);
+        for (u64 i = 0; s && i < s->count; i++) has |= gss_same(s->el[i], o);
+        if (how == 2) *(int *)c->x[3] = has;
+        else if (!has) bad = !s || !gss_append(s, o);
+    } else if (how == 0) {
+        bad = !(*ps = calloc(1, sizeof **ps));
+    } else if (s) {
+        for (u64 i = 0; i < s->count; i++) free(s->el[i].el);
+        free(s->el);
+        free(s);
+        *ps = NULL;
+    }
+    if (minor) *minor = bad ? ENOMEM : 0;
+    c->x[0] = bad ? 13u << 16 : 0; /* GSS_S_FAILURE */
 }
 
 /* ---- CoreMIDI packet lists ----
@@ -1735,5 +2305,61 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
         }
         aot_call_generic(c, target);
         return;
+    }
+}
+
+/* A C function called through a pointer that a register-by-register call would get wrong: what its bridge does for a
+ * direct call. The encoding is bridge.rs pointer_enc's. */
+void aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));
+void aot_pthread_stack(cpu_t *c, u64 target, u32 how);
+void aot_fenv(cpu_t *c, u32 which);
+static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
+    typedef struct { u64 n[3], fn; } spec;
+    spec *s = (spec *)__atomic_load_n(&cc->sig, __ATOMIC_ACQUIRE);
+    if (!s) {
+        char *p = (char *)cc->enc + 2;
+        s = calloc(1, sizeof *s);
+        for (int i = 0; i < 3; i++) {
+            s->n[i] = strtoull(p, &p, 10);
+            p += *p == ',';
+        }
+        s->fn = *p == ':' ? (u64)dlsym(RTLD_DEFAULT, p + 1) : 0;
+        if (!s->fn) s->fn = target;
+        __atomic_store_n(&cc->sig, (asig *)s, __ATOMIC_RELEASE);
+    }
+    const u64 *n = s->n;
+    xva va = { 48, 304, NULL, NULL };
+    switch (cc->enc[1]) {
+    case 'i': aot_call_vaint(c, target, n[0]); break;
+    case 'f': aot_call_fmt(c, target, n[0], n[1], n[2]); break;
+    case 'p': aot_call_pairs(c, target, n[0], n[1]); break;
+    case 'v': aot_call_vafmt(c, s->fn, n[0], n[1]); break;
+    case 'V': /* the variadic arguments are on the arm stack, as a va_list is */
+        va.ov = (void *)c->sp;
+        c->x[n[0]] = (u64)&va;
+        aot_call_generic(c, s->fn);
+        break;
+    case 'a':
+        va.ov = (void *)c->x[n[0]];
+        c->x[n[0]] = (u64)&va;
+        aot_call_generic(c, target);
+        break;
+    case 'l': aot_call_valist(c, target, n[0], n[1]); break;
+    case 'r': { /* the type's letter, as in Kind::RetExt */
+        aot_call_generic(c, target);
+        u64 r = c->x[0];
+        c->x[0] = n[0] == 'c' ? (u32)(int)(signed char)r : n[0] == 's' ? (u32)(int)(short)r : n[0] == 'S' ? (u16)r : (u8)r;
+        break;
+    }
+    case 'j': aot_longjmp(c, n[0]);
+    case 't': aot_pthread_stack(c, target, n[0]); break;
+    case 'I': aot_get_imp(c, target, n[0]); break;
+    case 'J': aot_jit_call(c, target, n[0]); break;
+    case 'm': aot_midi(c, target, n[0]); break;
+    case 's': aot_ssl_cipher(c, target, n[0]); break;
+    case 'g': aot_gss(c, target, n[0]); break;
+    case 'G': aot_gss_set(c, target, n[0]); break;
+    case 'e': aot_fenv(c, n[0]); break;
+    default: aot_call_generic(c, s->fn); break; /* '@': the function arm64 has under this name */
     }
 }

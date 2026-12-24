@@ -480,6 +480,66 @@ fn run(args: Vec<String>) -> Result<()> {
                 std::fs::write(mp, t.meta_json())?;
             }
         }
+        "m27-trust-cache" => {
+            // step 81, after m27-apply: the cdhashes AnathemaAMFI answers AMFI call 95 from (anchor apple)
+            use anathema_media::trustcache as tc;
+            let usage = "usage: m27-trust-cache <tree | --image DISK|nbd:SOCKET> --uuid UUID --aot-list list.tsv --orig-root DIR --out FILE [--report FILE] [--jobs N]";
+            let uuid = tc::parse_uuid(a.opt("uuid").context(usage)?)?;
+            let aot = tc::read_aot(Path::new(a.opt("aot-list").context(usage)?))?;
+            let out = a.opt("out").context(usage)?;
+            let jobs = a.opt("jobs").map(str::parse).transpose()?.unwrap_or(4);
+            // the extracted 27.3 system: patched Apple binaries are listed only when it has their original
+            let orig = Path::new(a.opt("orig-root").context(usage)?);
+            anyhow::ensure!(orig.join("System/Library/CoreServices").is_dir(), "--orig-root {}: not an extracted 27.3 system", orig.display());
+            let (entries, rows) = match a.opt("image") {
+                // a disk the install guest wrote
+                Some(spec) => tc::build(&tc::Written(|| anathema_media::apfs::open_disk(open_source(spec)?)), &aot, Some(orig), jobs)?,
+                None => tc::build(Path::new(a.pos.first().context(usage)?), &aot, Some(orig), jobs)?,
+            };
+            let bytes = tc::encode(&uuid, &entries)?;
+            let (_, check) = tc::decode(&bytes)?;
+            std::fs::write(out, &bytes)?;
+            if let Some(r) = a.opt("report") {
+                std::fs::write(r, tc::report(&rows))?;
+            }
+            let count = |c: tc::Class| rows.iter().filter(|r| r.class == c).count();
+            let out_n = rows.iter().filter(|r| matches!(r.class, tc::Class::Out(_))).count();
+            println!(
+                "trust cache {out}: {} entries, build {}; slices: {} m27aot, {} Apple unchanged, {} Apple patched by us, {out_n} left out",
+                check.len(),
+                tc::uuid_text(&uuid),
+                count(tc::Class::M27aot),
+                count(tc::Class::Apple),
+                count(tc::Class::ApplePatched)
+            );
+        }
+        "trust-cache-embed" => {
+            // step 83: into a kernel collection (or a prebuilt AnathemaAMFI) that was made without a list
+            let [f, list] = &a.pos[..] else { anyhow::bail!("usage: trust-cache-embed <xkc.bin | AnathemaAMFI> <list>") };
+            let mut image = std::fs::read(f)?;
+            anathema_media::trustcache::embed(&mut image, &std::fs::read(list)?).with_context(|| f.clone())?;
+            std::fs::write(f, image)?;
+            println!("{list} is in {f}");
+        }
+        "trust-cache-info" => {
+            // checks a trust cache file as AnathemaAMFI does; with --uuid also that it belongs to that system
+            use anathema_media::trustcache as tc;
+            let f = a.pos.first().context("usage: trust-cache-info <file> [--uuid UUID]")?;
+            let (uuid, v) = tc::decode(&std::fs::read(f)?).with_context(|| format!("{f}: rejected"))?;
+            let n = |fl: u8| v.iter().filter(|e| e.flags & fl != 0).count();
+            println!(
+                "{f}: ANTC v{} build {} entries {} (m27aot {}, apple {}, apple patched {})",
+                tc::VERSION,
+                tc::uuid_text(&uuid),
+                v.len(),
+                n(tc::FLAG_M27AOT),
+                n(tc::FLAG_APPLE),
+                n(tc::FLAG_APPLE_PATCHED)
+            );
+            if let Some(want) = a.opt("uuid") {
+                anyhow::ensure!(tc::parse_uuid(want)? == uuid, "{f} is for build {}, not {want}", tc::uuid_text(&uuid));
+            }
+        }
         "m27-headless" => {
             // M27_HEADLESS=1 in 81-install-host.sh, after m27-apply: GUI jobs off, boot marker, optional nocry-adbd
             use anathema_media::m27_apply as m;
@@ -724,6 +784,9 @@ fn run(args: Vec<String>) -> Result<()> {
                     Some(o) => bail!("--store is tree or blobs, not {o}"),
                 },
                 full_images: a.opt("full-images").is_some_and(|v| v != "0"),
+                cryptexes_first: a.opt("cryptexes-first").is_some_and(|v| v != "0"),
+                on_file: None,
+                place: None,
             };
             anathema_media::m27::extract(src, &outp, &opts)?;
         }
@@ -915,7 +978,7 @@ fn run(args: Vec<String>) -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin (test builds only)]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [put|mkdir|rm|chmod|chown|xattr|stat|ls|get ...] (apfs-edit --help)\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]\n  apfs-mkimage <tree> <manifest|-> <out.img> [--size 40G] [--uuid UUID] [--name M27] [--role none|system|data] [--container-only 1]\n  apfs-export <image> <outdir> <manifest.jsonl> [--volume N] [--snapshot live|XID]\n  extract <image> <path> --out FILE"
+                "usage: anathema-media <command>\n  list [--product P]\n  products\n  resolve [--product P] [--build B]\n  download [--product P] [--build B] [--out DIR]\n  kdk fetch <25G342|26C60> [--out DIR]\n  kdk extract <dmg> <outdir>\n  ls [ipsw|url]\n  manifest [ipsw|url] [--product P] [--class C] [--variant V]\n  im4p <ipsw|url> <member> [out]\n  aea-info <ipsw|url> <member>\n  decrypt <ipsw|url> <member> --out FILE\n  extract-member <ipsw|url> <member> --out FILE\n  tahoe-extract --dmg <dmg|pkg|app> --manifest-dir DIR --out DIR [--build 25G342|any]\n  basesystem-extract --dmg <dmg|pkg|app> --out FILE [--build 25G342|any]\n  m27-untar <tar|-> --out DIR [--meta meta.json]\n  m27-apply <tree> --payload DIR [--meta meta.json] [--donor-dslocal DIR] [--uuid U] [--creation-time SECS] [--autologin (test builds only)]\n  m27-trust-cache <tree> --uuid UUID --aot-list list.tsv --orig-root DIR --out FILE [--report FILE] [--jobs N]\n  trust-cache-info <file> [--uuid UUID]\n  m27-headless <tree> [--meta meta.json] [--adbd BIN --adbd-on /dev/cu.X|ADDR:PORT [--adbd-verbose 1]]\n  apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [put|mkdir|rm|chmod|chown|xattr|stat|ls|get ...] (apfs-edit --help)\n  apfs-mkfs <out.img> [--blocks N] [--name M27] [--uuid U] [--preboot no] [--demo | --from-dir DIR [--owner U:G|keep] [--meta meta.json]]\n  volumes <image>\n  fsls <image> [path]\n  fsmanifest <image>\n  m27-extract <ipsw|url|image> --out DIR [--parts system,cryptex-os,cryptex-rosetta] [--as PART] [--work DIR] [--keep-going 1] [--systemos MEMBER] [--plan 1] [--filter PREFIX[,PREFIX...]]\n  apfs-mkimage <tree> <manifest|-> <out.img> [--size 40G] [--uuid UUID] [--name M27] [--role none|system|data] [--container-only 1]\n  apfs-export <image> <outdir> <manifest.jsonl> [--volume N] [--snapshot live|XID]\n  extract <image> <path> --out FILE"
             );
         }
     }

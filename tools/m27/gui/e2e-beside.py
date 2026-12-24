@@ -420,7 +420,7 @@ def boot_other(a, disk, bystander, password, vars_from):
             q.shot(bdir / f"{n:03d}-{t}s.png")
             print(f"{name} {t:5d} s  brightness {m['brightness']:.0f}  colour {m['colour']:.0f}  top {m['top']:.0f}", flush=True)
             if typed is None:
-                steady = steady + 1 if 90 < m["brightness"] < 200 and m["colour"] < 12 else 0
+                steady = steady + 1 if m["login"] else 0
                 if steady >= 2:
                     result["login_window_s"] = t
                     break

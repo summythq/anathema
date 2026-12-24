@@ -1,0 +1,33 @@
+vulkan: export only the ICD entry points on darwin
+
+Mesa hides everything but vk_icd* with a version script, and vulkan.sym says why: a statically linked LLVM is
+otherwise public API and its symbols can collide. Mach-O linkers take no version script, so on darwin lavapipe
+exported all of LLVM (35k symbols, including weak C++ definitions dyld coalesces across images, which matters once
+the Metal layer loads its own static LLVM into the same process). An exported symbols list does the same job;
+-dead_strip then drops the LLVM code nothing reaches.
+
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
+diff -ruN a/src/vulkan/meson.build b/src/vulkan/meson.build
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -17,6 +17,11 @@
+   if with_ld_version_script
+     vulkan_icd_link_args += ['-Wl,--version-script', join_paths(meson.current_source_dir(), 'vulkan.sym')]
+     vulkan_icd_link_depends += files('vulkan.sym')
++  elif host_machine.system() == 'darwin'
++    # Mach-O has no version scripts: without an export list a static LLVM is exported whole
++    vulkan_icd_link_args += ['-Wl,-exported_symbols_list,' + join_paths(meson.current_source_dir(), 'vulkan-darwin.sym'),
++                             '-Wl,-dead_strip']
++    vulkan_icd_link_depends += files('vulkan-darwin.sym')
+   endif
+ endif
+ 
+diff -ruN a/src/vulkan/vulkan-darwin.sym b/src/vulkan/vulkan-darwin.sym
+--- a/src/vulkan/vulkan-darwin.sym
++++ b/src/vulkan/vulkan-darwin.sym
+@@ -0,0 +1,3 @@
++_vk_icdGetInstanceProcAddr
++_vk_icdGetPhysicalDeviceProcAddr
++_vk_icdNegotiateLoaderICDInterfaceVersion

@@ -1,4 +1,7 @@
-use anathema_xboot::update::{check, recount, Esp, Outcome, PENDING, ROLLED_BACK};
+use anathema_xboot::update::{
+    check, is_ours, knows_two_places, place_of, recount, started_from, undo_damaged, with_started_arg, Esp, Outcome, LOADER, OWN_LOADER,
+    PENDING, ROLLED_BACK, TWO_PLACES, UNDO,
+};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -68,12 +71,19 @@ fn pending(tries: u32, targets: &[&str]) -> Vec<u8> {
 
 const T: [&str; 3] = ["EFI/BOOT/BOOTX64.EFI", "anathema/xkc.bin", "anathema/xnew.bin"];
 
+/// Enough of a loader to be recognised as ours.
+fn ours(tag: &str) -> Vec<u8> {
+    let mut v = b"MZ".to_vec();
+    v.extend(TWO_PLACES.as_bytes());
+    v.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
+    v.extend(tag.as_bytes());
+    v
+}
+
 /// An ESP right after an update: two replaced files with .prev, one new file with a marker.
 fn updated(tries: u32) -> Mem {
     let mut m = Mem::default();
     for (p, d) in [
-        (T[0], "boot-new"),
-        ("EFI/BOOT/BOOTX64.EFI.prev", "boot-old"),
         (T[1], "kc-new"),
         ("anathema/xkc.bin.prev", "kc-old"),
         (T[2], "added"),
@@ -82,6 +92,8 @@ fn updated(tries: u32) -> Mem {
     ] {
         m.files.insert(p.into(), d.into());
     }
+    m.files.insert(T[0].into(), ours("boot-new"));
+    m.files.insert("EFI/BOOT/BOOTX64.EFI.prev".into(), ours("boot-old"));
     m.files.insert(PENDING.into(), pending(tries, &T));
     m
 }
@@ -91,7 +103,7 @@ fn run(m: &mut Mem) -> Outcome {
 }
 
 fn assert_old(m: &Mem) {
-    assert_eq!(m.get(T[0]), Some(&b"boot-old"[..]));
+    assert_eq!(m.get(T[0]), Some(&ours("boot-old")[..]));
     assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]));
     assert_eq!(m.get(T[2]), None);
     assert_eq!(m.get("anathema/xnew.bin.prev-absent"), None);
@@ -159,7 +171,7 @@ fn a_torn_or_older_pending_file_is_left_alone() {
 
 #[test]
 fn a_target_outside_the_allowed_places_is_refused() {
-    for bad in ["EFI/Microsoft/Boot/bootmgfw.efi", "anathema/../x", "anathema/a/b", "anathema/update-pending", "anathema/x.prev", "x"] {
+    for bad in ["EFI/Microsoft/Boot/bootmgfw.efi", "anathema/../x", "anathema/a/b", "anathema/update-pending", "anathema/update-undo", "anathema/x.prev", "x"] {
         let mut m = updated(3);
         m.files.insert(PENDING.into(), pending(3, &[T[1], bad]));
         let before = m.files.clone();
@@ -211,7 +223,7 @@ fn an_update_that_died_before_its_swap_keeps_the_files_it_never_replaced() {
     let mut m = updated(3);
     m.files.remove("EFI/BOOT/BOOTX64.EFI.prev");
     assert_eq!(run(&mut m), Outcome::RolledBack);
-    assert_eq!(m.get(T[0]), Some(&b"boot-new"[..]));
+    assert_eq!(m.get(T[0]), Some(&ours("boot-new")[..]));
     assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]));
 }
 
@@ -224,4 +236,212 @@ fn nothing_to_restore_clears_the_counter_without_a_reset() {
     assert_eq!(run(&mut m), Outcome::Nothing);
     assert_eq!(m.get(PENDING), None);
     assert_eq!(m.get(T[1]), Some(&b"kc-new"[..]));
+}
+
+const PREV: &str = "EFI/BOOT/BOOTX64.EFI.prev";
+const OWN_PREV: &str = "EFI/Anathema/BOOTX64.EFI.prev";
+
+/// After an update that wrote the loader to `places`, with the third try behind it. What is not in `places` at the
+/// fallback path is another system's, with its own old copy beside it.
+fn updated_at(places: &[&str]) -> Mem {
+    let mut m = updated(3);
+    if !places.contains(&LOADER) {
+        m.files.insert(LOADER.into(), b"grub".to_vec());
+        m.files.insert(PREV.into(), b"grub-old".to_vec());
+    }
+    if places.contains(&OWN_LOADER) {
+        m.files.insert(OWN_LOADER.into(), ours("own-new"));
+        m.files.insert(OWN_PREV.into(), ours("own-old"));
+    }
+    let mut text = String::from_utf8(pending(3, &T)).unwrap();
+    let lines: String = places.iter().map(|p| format!("loader={p}\n")).collect();
+    text = text.replace("end\n", &(lines + "end\n"));
+    m.files.insert(PENDING.into(), text.into_bytes());
+    m
+}
+
+#[test]
+fn every_layout_is_restored_after_a_power_cut_anywhere() {
+    for places in [&[LOADER][..], &[OWN_LOADER], &[OWN_LOADER, LOADER]] {
+        for fuel in 0..16 {
+            let mut m = updated_at(places);
+            m.fuel = Some(fuel);
+            if run(&mut m) != Outcome::RolledBack {
+                m.fuel = None;
+                assert_eq!(run(&mut m), Outcome::RolledBack, "{places:?} fuel {fuel}");
+            }
+            assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]), "{places:?} fuel {fuel}");
+            assert_eq!(m.get(PENDING), None);
+            if places.contains(&LOADER) {
+                assert_eq!(m.get(LOADER), Some(&ours("boot-old")[..]), "{places:?} fuel {fuel}");
+            } else {
+                assert_eq!(m.get(LOADER), Some(&b"grub"[..]));
+                assert_eq!(m.get(PREV), Some(&b"grub-old"[..]));
+            }
+            if places.contains(&OWN_LOADER) {
+                assert_eq!(m.get(OWN_LOADER), Some(&ours("own-old")[..]), "{places:?} fuel {fuel}");
+                assert_eq!(m.get(OWN_PREV), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loader_another_system_installed_since_is_not_rolled_over() {
+    let mut m = updated(3);
+    m.files.insert(LOADER.into(), b"windows".to_vec());
+    assert_eq!(run(&mut m), Outcome::RolledBack);
+    assert_eq!(m.get(LOADER), Some(&b"windows"[..]));
+    assert_eq!(m.get(PREV), Some(&ours("boot-old")[..]));
+    assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]));
+}
+
+// a helper from before two places wrote over the other system's loader and names no `loader=`: undoing gives it back
+#[test]
+fn an_old_helper_on_a_shared_esp_is_undone() {
+    let mut m = updated(3);
+    m.files.insert(PREV.into(), b"grub".to_vec());
+    m.files.insert(OWN_LOADER.into(), ours("own"));
+    assert_eq!(run(&mut m), Outcome::RolledBack);
+    assert_eq!(m.get(LOADER), Some(&b"grub"[..]));
+    assert_eq!(m.get(OWN_LOADER), Some(&ours("own")[..]));
+}
+
+#[test]
+fn an_unknown_loader_line_is_not_readable() {
+    let mut m = updated_at(&[OWN_LOADER]);
+    let text = String::from_utf8(m.files[PENDING].clone()).unwrap().replace("loader=EFI/Anathema", "loader=EFI/Microsoft");
+    m.files.insert(PENDING.into(), text.into_bytes());
+    let before = m.files.clone();
+    assert_eq!(run(&mut m), Outcome::Nothing);
+    assert_eq!(m.files, before);
+}
+
+#[test]
+fn a_loader_is_recognised() {
+    assert!(is_ours(&ours("x")) && knows_two_places(&ours("x")));
+    assert!(!is_ours(b"MZ some other loader"));
+    assert!(!is_ours(&ours("x")[2..]), "not an EFI program");
+    assert!(!is_ours(b"MZ anathema-xboot: "), "both strings are needed");
+}
+
+/// CI runs this on the loader it built: `ANATHEMA_LOADER_EFI=... cargo test -p anathema-xboot built_loader`.
+#[test]
+fn built_loader_is_recognised() {
+    let Ok(path) = std::env::var("ANATHEMA_LOADER_EFI") else { return };
+    let data = std::fs::read(path).unwrap();
+    assert!(is_ours(&data), "the helper would not know this loader");
+    assert!(knows_two_places(&data), "the helper would not put this loader on a shared boot partition");
+}
+
+#[test]
+fn the_start_place_goes_through_the_boot_arguments() {
+    assert_eq!(place_of("\\EFI\\BOOT\\BOOTX64.EFI"), Some(LOADER));
+    assert_eq!(place_of("/\\efi\\anathema/\\bootx64.efi"), Some(OWN_LOADER));
+    assert_eq!(place_of("\\anathema.efi"), None);
+    assert_eq!(place_of(""), None);
+    for place in [LOADER, OWN_LOADER] {
+        assert_eq!(started_from(&with_started_arg("-v  debug=1", Some(place))), Some(place));
+    }
+    assert_eq!(with_started_arg("-v  debug=1", None), "-v  debug=1");
+    assert_eq!(with_started_arg("-v anxloader=boot", None), "-v");
+    assert_eq!(with_started_arg("anxloader=boot -v", Some(OWN_LOADER)), "-v anxloader=anathema");
+    let long = "a".repeat(1020);
+    assert_eq!(with_started_arg(&long, Some(LOADER)), long);
+    assert_eq!(started_from("-v anxloader=elsewhere"), None);
+}
+
+/// The ESP long after a good update: the helper made the pending file the undo record, the .prev copies are still there.
+fn confirmed() -> Mem {
+    let mut m = updated(1);
+    let record = m.files.remove(PENDING).unwrap();
+    m.files.insert(UNDO.into(), record);
+    m
+}
+
+fn undo(m: &mut Mem) -> Outcome {
+    undo_damaged(m, |kc| kc == b"kc-old", &mut String::new())
+}
+
+fn assert_undone(m: &Mem) {
+    let mut m = Mem { files: m.files.clone(), ..Mem::default() };
+    assert_eq!(m.files.insert(ROLLED_BACK.into(), b"version=0.2.0\nprevious=0.1.0\n".to_vec()).as_deref(), Some(&b"version=0.2.0\nprevious=0.1.0\nreason=damaged\n"[..]));
+    assert_old(&m);
+    assert_eq!(m.get(UNDO), None);
+}
+
+#[test]
+fn a_damaged_collection_goes_back_to_the_set_before_the_last_update() {
+    let mut m = confirmed();
+    assert_eq!(undo(&mut m), Outcome::RolledBack);
+    assert_undone(&m);
+    assert_eq!(run(&mut m), Outcome::Nothing);
+    // once: the old copies are used up
+    let after = m.files.clone();
+    assert_eq!(undo(&mut m), Outcome::Nothing);
+    assert_eq!(m.files, after);
+    // an update that has not been confirmed yet goes back at once, not after three starts
+    let mut m = updated(1);
+    assert_eq!(undo(&mut m), Outcome::RolledBack);
+    assert_undone(&m);
+}
+
+#[test]
+fn nothing_usable_to_go_back_to_changes_nothing() {
+    let without = |f: &str| {
+        let mut m = confirmed();
+        m.files.remove(f);
+        m
+    };
+    let mut damaged_too = confirmed();
+    damaged_too.files.insert("anathema/xkc.bin.prev".into(), b"kc-bad".to_vec());
+    let mut not_a_target = confirmed();
+    not_a_target.files.insert(UNDO.into(), pending(1, &[T[0], T[2]]));
+    let mut torn = confirmed();
+    torn.files.get_mut(UNDO).unwrap().truncate(40);
+    for mut m in [Mem::default(), without(UNDO), without("anathema/xkc.bin.prev"), damaged_too, not_a_target, torn] {
+        let before = m.files.clone();
+        assert_eq!(undo(&mut m), Outcome::Nothing);
+        assert_eq!(m.files, before);
+    }
+    let mut m = confirmed();
+    m.read_only = true;
+    let before = m.files.clone();
+    assert_eq!(undo(&mut m), Outcome::Failed);
+    assert_eq!(m.files, before);
+}
+
+#[test]
+fn power_loss_while_going_back_from_a_damaged_collection_is_finished_on_the_next_start() {
+    for fuel in 0..14 {
+        let mut m = confirmed();
+        m.fuel = Some(fuel);
+        let first = undo(&mut m);
+        m.fuel = None;
+        if first != Outcome::RolledBack && run(&mut m) != Outcome::RolledBack {
+            // cut before the record of the going back was written: the damaged collection is found again
+            assert_eq!(undo(&mut m), Outcome::RolledBack, "fuel {fuel}");
+        }
+        assert_undone(&m);
+    }
+}
+
+/// The undo record keeps where the loader went, so a damaged collection goes back in every layout and another system's
+/// loader stays.
+#[test]
+fn a_damaged_collection_goes_back_in_every_layout() {
+    for places in [&[LOADER][..], &[OWN_LOADER], &[OWN_LOADER, LOADER]] {
+        let mut m = updated_at(places);
+        let record = m.files.remove(PENDING).unwrap();
+        m.files.insert(UNDO.into(), record);
+        assert_eq!(undo(&mut m), Outcome::RolledBack, "{places:?}");
+        assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]), "{places:?}");
+        assert_eq!(m.get(LOADER), Some(if places.contains(&LOADER) { ours("boot-old") } else { b"grub".to_vec() }).as_deref(), "{places:?}");
+        if places.contains(&OWN_LOADER) {
+            assert_eq!(m.get(OWN_LOADER), Some(&ours("own-old")[..]), "{places:?}");
+        } else {
+            assert_eq!(m.get(OWN_LOADER), None);
+        }
+        assert_eq!((m.get(PENDING), m.get(UNDO)), (None, None), "{places:?}");
+    }
 }

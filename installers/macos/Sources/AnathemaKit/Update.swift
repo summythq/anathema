@@ -163,10 +163,14 @@ public enum UpdateLogic {
 
     /// The newest release that is not a draft or a prerelease and has an `installer-vX.Y.Z` tag. Other tags are ignored.
     public static func newest(_ releases: [Release], prefix: String = "installer-v") -> (release: Release, version: SemVer)? {
-        releases.compactMap { r -> (Release, SemVer)? in
+        newestFirst(releases, prefix: prefix).first
+    }
+
+    static func newestFirst(_ releases: [Release], prefix: String) -> [(release: Release, version: SemVer)] {
+        releases.compactMap { r -> (release: Release, version: SemVer)? in
             guard !r.draft, !r.prerelease, let v = SemVer(tag: r.tag, prefix: prefix) else { return nil }
-            return (r, v)
-        }.max { $0.1 < $1.1 }.map { (release: $0.0, version: $0.1) }
+            return (release: r, version: v)
+        }.sorted { $1.version < $0.version }
     }
 
     /// Offer only a newer version: installing refuses anything else, so a new core or assets need a version bump.
@@ -329,6 +333,31 @@ public struct UpdateChecker: Sendable {
         return SignedRevocations(list: list, raw: raw, signature: signature)
     }
 
+    /// The oldest system a system update can be installed on, from its signed manifest. nil: it doesn't say, or can't be read
+    /// now. Installing checks it again.
+    private func minFrom(_ release: Release, version: SemVer) async -> SemVer? {
+        func file(_ name: String) async -> Data? {
+            guard let asset = release.assets.first(where: { $0.name == name }), let url = trusted(asset.url) else { return nil }
+            return await fetch(url, accept: "application/octet-stream")
+        }
+        guard let raw = await file(SystemUpdate.manifestName), let signature = await file(SystemUpdate.signatureName),
+              (try? UpdateSignature.verify(manifest: raw, signatureText: String(decoding: signature, as: UTF8.self), key: key)) != nil,
+              let manifest = try? ManifestRules.parse(raw), manifest.version == version.string else { return nil }
+        return manifest.minFrom.flatMap { SemVer($0) }
+    }
+
+    /// The newest release that can go on top of `app`. One that needs an update in between isn't offered before that
+    /// one is in. When none fits, the newest: installing it says what is missing.
+    private func newestFitting(_ releases: [Release], app: SemVer) async -> (release: Release, version: SemVer)? {
+        let all = UpdateLogic.newestFirst(releases, prefix: flavor.tagPrefix)
+        if flavor.channel == .system {
+            for r in all where app < r.version {
+                guard let need = await minFrom(r.release, version: r.version), app < need else { return r }
+            }
+        }
+        return all.first
+    }
+
     /// Asked right before an update is applied: fetches the list afresh and throws unless it is good and does not name `version`.
     public func clearance(for version: String) async throws -> SignedRevocations {
         guard let channel = flavor.channel, let v = SemVer(version) else { throw RevocationError.unavailable("nothing to check \(version) against") }
@@ -363,7 +392,7 @@ public struct UpdateChecker: Sendable {
             guard let list = try? await revocations(in: releases).list else { return .failed }
             releases.removeAll { r in SemVer(tag: r.tag, prefix: flavor.tagPrefix).map { list.withdraws($0, on: channel) } ?? false }
         }
-        guard let (release, tag) = UpdateLogic.newest(releases, prefix: flavor.tagPrefix) else { store(nil); return .upToDate }
+        guard let (release, tag) = await newestFitting(releases, app: app) else { store(nil); return .upToDate }
 
         var manifest: InstallerManifest?
         if let manifestName = flavor.manifestName, let asset = release.assets.first(where: { $0.name == manifestName }), let url = trusted(asset.url),

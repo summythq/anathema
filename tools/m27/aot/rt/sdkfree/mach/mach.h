@@ -14,6 +14,7 @@ typedef unsigned long vm_address_t;
 typedef mach_port_t thread_act_t;
 typedef thread_act_t *thread_act_array_t;
 #define KERN_SUCCESS 0
+#define KERN_INVALID_ARGUMENT 4
 #define x86_THREAD_STATE64 4
 #define x86_THREAD_STATE64_COUNT ((mach_msg_type_number_t)(sizeof(x86_thread_state64_t) / sizeof(int)))
 extern mach_port_t mach_task_self_;

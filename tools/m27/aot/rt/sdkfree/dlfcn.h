@@ -10,6 +10,7 @@ typedef struct dl_info {
 #define RTLD_LAZY 0x1
 #define RTLD_NOW 0x2
 #define RTLD_NOLOAD 0x10
+#define RTLD_NODELETE 0x80
 #define RTLD_DEFAULT ((void *)-2)
 #ifdef __cplusplus
 extern "C" {

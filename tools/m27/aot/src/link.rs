@@ -88,6 +88,10 @@ impl Obj {
         }
         Ok(Obj { data, sects, syms })
     }
+    /// the external symbols it defines
+    pub fn defined(&self) -> impl Iterator<Item = &str> {
+        self.syms.iter().filter(|s| s.ty & 0xe0 == 0 && s.ty & 0x01 != 0 && s.ty & 0x0e == 0x0e).map(|s| s.name.as_str())
+    }
 }
 
 impl Obj {

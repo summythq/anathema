@@ -13,8 +13,13 @@
 //!   --dump-ents FILE     print FILE's XML entitlements (as embedded in its signature) to stdout
 //!   --dump-ident FILE    print FILE's code signing identifier
 //!   --arch FILE          print FILE's architecture: x86_64, arm64, arm64e, fat or other (instead of lipo -archs)
+//!   --check-rt DIR       fail unless the runtime objects in DIR define every symbol translated code can use
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
+//!   --keep-requirements  copy the original's requirements set (designated requirement) into the signature; also
+//!                        M27AOT_KEEP_REQS=1. Only for builds whose trust cache lists the output (r273 does this).
+//!                        The original's CodeDirectory platform byte is always copied.
 
+mod argdump;
 mod bridge;
 mod callsites;
 #[cfg(feature = "cranelift")]
@@ -34,6 +39,7 @@ mod lift;
 mod link;
 mod macho;
 mod objc;
+mod rtsyms;
 mod variadic_db;
 mod x86names;
 
@@ -118,6 +124,8 @@ fn cc_command(cc: &str, file: &Path, obj: &Path, opt: &str, rtdir: &Path, work: 
     }
     cmd.args(["-target", "x86_64-apple-macos14.0", "-c", "-fno-stack-protector", "-fno-common"])
         .args(["-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-mcx16", "-ffp-contract=off"])
+        // the program may have set another rounding mode: no constant folding, no `0 - x` as a shortcut for a conversion
+        .arg("-frounding-math")
         .args(["-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-but-set-variable"])
         .arg(opt);
     if let Some(inc) = portable_inc {
@@ -197,6 +205,22 @@ fn build_rt(outdir: &str, opt: &str, jobs: usize, sdkfree: bool) -> Result<(), S
     Ok(())
 }
 
+#[cfg(test)]
+mod rt_tests {
+    /// Installers are made on Linux, where the runtime is built with the declarations in rt/sdkfree alone: a function
+    /// used in rt/ and not declared there, or a pointer type an SDK build only warns about, stops the image build.
+    #[test]
+    fn the_runtime_builds_without_an_sdk() {
+        if super::find_cc().is_err() {
+            return; // no clang here
+        }
+        let d = std::env::temp_dir().join(format!("m27aot-rt-{}", std::process::id()));
+        let r = super::build_rt(d.to_str().unwrap(), "-O1", 4, true);
+        let _ = std::fs::remove_dir_all(&d);
+        r.unwrap();
+    }
+}
+
 /// The output is a program for macOS: on a Unix build host it gets 0755 here; elsewhere (Windows) the host has no
 /// modes and the image writer takes the mode from the entry lists.
 fn set_executable(path: &str) -> Result<(), String> {
@@ -208,6 +232,45 @@ fn set_executable(path: &str) -> Result<(), String> {
     #[cfg(not(unix))]
     std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod resign_tests {
+    use crate::codesign::{self, tests as cs};
+
+    /// `--sign FILE` (no input to take them from) keeps the requirements set and platform byte FILE already has
+    #[test]
+    fn sign_in_place_keeps_the_designated_requirement_and_platform() {
+        let dr = cs::apple_dr();
+        let signed = codesign::sign(cs::tiny_macho(), &cs::opts(Some(&dr), 27)).unwrap();
+        let p = std::env::temp_dir().join(format!("m27aot-resign-{}", std::process::id()));
+        std::fs::write(&p, &signed).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, None, false, true).unwrap();
+        let id = codesign::read_identity(&std::fs::read(&p).unwrap());
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(id.reqs.as_deref(), Some(&dr[..]));
+        assert_eq!(id.platform, 27);
+        assert_eq!(id.ident.as_deref(), Some("com.apple.airport.airportd"));
+    }
+
+    /// a translation takes them from the input (`like`), not from whatever the output file had
+    #[test]
+    fn translation_takes_them_from_the_input() {
+        let dr = cs::apple_dr();
+        let input = codesign::sign(cs::tiny_macho(), &cs::opts(Some(&dr), 27)).unwrap();
+        let like = codesign::read_identity(&input);
+        let p = std::env::temp_dir().join(format!("m27aot-like-{}", std::process::id()));
+        std::fs::write(&p, cs::tiny_macho()).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), false, true).unwrap();
+        let id = codesign::read_identity(&std::fs::read(&p).unwrap());
+        assert_eq!((id.reqs.as_deref(), id.platform), (Some(&dr[..]), 27));
+        // without keep_reqs (no trust cache in this build): the platform byte still, but the empty requirements set
+        std::fs::write(&p, cs::tiny_macho()).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), false, false).unwrap();
+        let id = codesign::read_identity(&std::fs::read(&p).unwrap());
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((id.reqs.as_deref(), id.platform), (None, 27), "no designated requirement in the output");
+    }
 }
 
 #[cfg(test)]
@@ -227,12 +290,25 @@ mod set_executable_tests {
     }
 }
 
-/// Sign `path` with the built-in signer. `like` supplies identifier and entitlements to keep.
 /// Sign `path` with the built-in signer (ad hoc, no team id). `like` supplies identifier and entitlements to keep:
 /// the input's entitlements are carried over unless `ents` (a file) overrides them; the identifier is `ident`, else the
 /// input's, else `fallback` (the output's file name; for unsigned inputs only).
-fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, linker_signed: bool) -> Result<(), String> {
+/// The CodeDirectory platform byte comes from the original: `like` when there is one, else the signature `path`
+/// already has (`--sign` re-signs a file in place, e.g. importcheck's weakened builds, which then keep what their first
+/// signature carried). The original's requirements set (Apple's designated requirement, `identifier "x" and anchor
+/// apple`) is copied the same way, but only with `keep_reqs`: our ad-hoc code satisfies that requirement only when the
+/// build's trust cache lists it, so a build without one (and a translated third-party app, whose DR names its
+/// developer's certificate) keeps the empty set and its cdhash DR.
+fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, linker_signed: bool, keep_reqs: bool) -> Result<(), String> {
     let buf = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let own;
+    let orig = match like {
+        Some(l) => l,
+        None => {
+            own = codesign::read_identity(&buf);
+            &own
+        }
+    };
     let ents_bytes = match ents {
         Some(f) => Some(std::fs::read(f).map_err(|e| format!("{f}: {e}"))?),
         None => like.and_then(|l| l.ents_xml.as_ref()).filter(|x| x.len() > 8).map(|x| x[8..].to_vec()),
@@ -245,7 +321,13 @@ fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&st
     let ident = ident
         .or_else(|| like.and_then(|l| l.ident.clone()))
         .unwrap_or_else(|| fallback.to_string());
-    let out = codesign::sign(buf, &codesign::SignOpts { ident: &ident, ents: ents_bytes.as_deref(), ents_der: der, linker_signed })?;
+    let reqs = if keep_reqs { orig.reqs.as_deref() } else { None };
+    if keep_reqs && !orig.other_req_types.is_empty() {
+        // Apple's 27.3 binaries carry only a DR; a change in Apple's signing should show in the build log
+        eprintln!("m27aot: {fallback}: the original's requirements also have type(s) {:?}; only the designated requirement is copied", orig.other_req_types);
+    }
+    let opts = codesign::SignOpts { ident: &ident, ents: ents_bytes.as_deref(), ents_der: der, linker_signed, reqs, platform: orig.platform };
+    let out = codesign::sign(buf, &opts)?;
     std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))
 }
 
@@ -318,8 +400,29 @@ fn xlate_stamp(backend: &str, input: &[u8], rt: &str) -> Vec<u8> {
     format!("m27aot {} backend={backend} rt={rt} input-sha256={h}\n\0", env!("CARGO_PKG_VERSION")).into_bytes()
 }
 
+/// callsites::boundary_calls for the imports that get the generic bridge: import name -> (calls, first call, what it shows).
+/// A block in a register is no candidate for Swift and Objective-C, which pass what does not fit in registers by address
+/// on both sides.
+fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> {
+    // M27AOT_BOUNDARY_ALL=1: the typed ones too (to see that an entry covers what the call shows)
+    let all = std::env::var_os("M27AOT_BOUNDARY_ALL").is_some();
+    let gen: Vec<bool> = m.imports.iter().map(|im| all || matches!(bridge::classify(&im.name), bridge::Kind::Generic)).collect();
+    let mut out: std::collections::BTreeMap<String, (usize, u64, callsites::Boundary)> = Default::default();
+    for (a, i, b) in callsites::boundary_calls(p, &|i| gen[i]) {
+        let n = m.imports[i].name.trim_start_matches('_');
+        if matches!(b, callsites::Boundary::Block { .. }) && (n.starts_with("$s") || n.starts_with("objc_")) {
+            continue;
+        }
+        let e = out.entry(n.to_string()).or_insert((0, a, b));
+        e.0 += 1;
+    }
+    out
+}
+
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
+/// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary, `--dump-fp-calls`
+/// calls that may pass or return a struct of floating-point members (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
 /// The translator and CFG inspection still only accept ARM input.
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
@@ -363,6 +466,60 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             }
         }
         println!("entries {} maybe-async {maybe} more-than-8 {big}", p.entry_of.len());
+        return Ok(());
+    }
+    if what == "--dump-stack-args" {
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let l = argdump::stack_args(&m, &p, std::env::var_os("M27AOT_ALL_ENTRIES").is_some());
+        l.iter().for_each(|e| println!("{e}"));
+        println!("functions reading past x5: {}, with narrow or unaligned stack loads: {}", l.len(), l.iter().filter(|e| e.packed()).count());
+        return Ok(());
+    }
+    if what == "--dump-blocks" {
+        // block invoke functions and their signatures (objc::block_types); * marks those entered by signature
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let b = objc::block_types(&m, &|a| p.entry_of.contains_key(&a), &mut p.insns.iter().map(|(a, (_, i))| (*a, i)));
+        for (inv, enc) in &b {
+            println!("{inv:#x}{} {enc}", if objc::block_needs_typed(enc) { " *" } else { "" });
+        }
+        println!("blocks {}", b.len());
+        return Ok(());
+    }
+    if what == "--dump-fp-calls" {
+        // untyped C imports whose calls pass or take back what may be a struct of floating-point members;
+        // M27AOT_FP_CALLS=NAME,NAME: every call of these, typed or not
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let names = std::env::var("M27AOT_FP_CALLS").unwrap_or_default();
+        let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
+        let wanted = |i: usize| if names.is_empty() { bridge::is_generic(&m.imports[i].name) } else { names.contains(&m.imports[i].name.trim_start_matches('_')) };
+        for (name, shapes) in argdump::fp_calls(&m, &p, &wanted, !names.is_empty()) {
+            for (c, (n, a)) in shapes {
+                println!("{name}\t{}\t{}\t{}\t{n}\t{a:#x}", c.gp, c.args, c.ret);
+            }
+        }
+        return Ok(());
+    }
+    if what == "--dump-packed-calls" {
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let l = argdump::packed_calls(&m, &p);
+        l.iter().for_each(|(name, (n, first))| println!("{name}\t{n}\t{first}"));
+        println!("imports called with packed stack arguments: {}", l.len());
+        return Ok(());
+    }
+    if what == "--dump-boundary-calls" {
+        // calls of imports without a typed bridge whose arguments look like more than the register mapping carries
+        // (callsites::Boundary): one line per import, the calls, the first one's address and what it shows
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        let r = boundary_report(&m, &p);
+        for (n, (k, a, _)) in &r {
+            println!("{k}\t{n}\t{a:#x} {:?}", callsites::boundary_at(&p, *a));
+        }
+        println!("untyped imports called with by-value-looking blocks or packed stack arguments: {}", r.len());
         return Ok(());
     }
     if what == "--dump-resolved" {
@@ -517,6 +674,9 @@ fn real_main() -> Result<(), String> {
     let mut backend = std::env::var("M27AOT_BACKEND").unwrap_or_else(|_| "c".to_string());
     let mut portable = cfg!(not(target_os = "macos")) || std::env::var_os("M27AOT_PORTABLE").is_some();
     let (mut no_sign, mut rust_sign_flag, mut linker_signed) = (false, false, false);
+    // copy the original's requirements set (its designated requirement): only for builds with a trust cache, which the
+    // r273 pipeline says with M27AOT_KEEP_REQS=1 (the codesign shim and anathema-core pass the environment through)
+    let mut keep_reqs = std::env::var("M27AOT_KEEP_REQS").is_ok_and(|v| v == "1");
     let mut sdkfree = cfg!(not(target_os = "macos")) || std::env::var_os("M27AOT_SDKFREE").is_some();
     let mut dump: Option<(String, String)> = None;
     let mut stamp = false;
@@ -546,6 +706,7 @@ fn real_main() -> Result<(), String> {
             "--sdkfree" => sdkfree = true,
             "--rust-sign" => rust_sign_flag = true,
             "--linker-signed" => linker_signed = true,
+            "--keep-requirements" => keep_reqs = true,
             "--rt-objs" => {
                 rt_objs = Some(args[i + 1].clone());
                 i += 1
@@ -554,7 +715,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-fp-calls" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -577,6 +738,7 @@ fn real_main() -> Result<(), String> {
                 }
                 return Ok(());
             }
+            "--check-rt" => return rtsyms::check(Path::new(args.get(i + 1).ok_or("--check-rt needs a folder")?)),
             "--backend" => {
                 backend = args[i + 1].clone();
                 i += 1
@@ -608,7 +770,7 @@ fn real_main() -> Result<(), String> {
     }
     if let Some(f) = sign_only {
         let fallback = Path::new(&f).file_name().unwrap().to_string_lossy().into_owned();
-        return rust_sign(&f, &fallback, ident_arg, ents.as_deref(), None, linker_signed);
+        return rust_sign(&f, &fallback, ident_arg, ents.as_deref(), None, linker_signed, keep_reqs);
     }
     // the Cranelift backend needs no Apple tools: on macOS too it merges, links and signs by itself (a translation
     // inside the guest, where there is no Xcode)
@@ -702,7 +864,25 @@ fn real_main() -> Result<(), String> {
         );
     }
     // typed entries: ObjC methods whose signature the register mapping can't carry
-    let mtypes = objc::method_types(&m);
+    let mut mtypes = objc::method_types(&m);
+    // M27AOT_OBJC_LOG=1: the typed methods that only the method-list scan finds (no class or category names them)
+    if std::env::var_os("M27AOT_OBJC_LOG").is_some() {
+        let named = objc::named_method_types(&m);
+        for (imp, enc, sel) in objc::unnamed_method_lists(&m) {
+            if !named.contains_key(&imp) && objc::needs_typed(&enc) {
+                eprintln!("m27aot-objc: {imp:#x} {sel} {enc}");
+            }
+        }
+    }
+    let nmeth = mtypes.len();
+    // block invoke functions with a signature whose struct arguments the register mapping can't carry
+    let blocks = objc::block_types(&m, &|a| p.entry_of.contains_key(&a), &mut p.insns.iter().map(|(a, (_, i))| (*a, i)));
+    let nblk = blocks.values().filter(|e| objc::block_needs_typed(e)).count();
+    for (inv, enc) in blocks {
+        if objc::block_needs_typed(&enc) {
+            mtypes.entry(inv).or_insert(enc);
+        }
+    }
     let typed = |s: &u64| mtypes.get(s).is_some_and(|enc| objc::needs_typed(enc));
 
     // Lift.
@@ -834,7 +1014,9 @@ fn real_main() -> Result<(), String> {
         eprintln!("m27aot: note: these get the address of their caller's stack arguments, like a va_list would be; passed on as it is (import, argument): {odd:?}");
     }
     std::fs::write(work.join("decls.h"), &decls).map_err(|e| e.to_string())?;
+    let icsig = bridge::icsig_entries(&m);
     let (mut bs, mut bc) = bridge::emit(&imps);
+    bc.push_str(&bridge::icsig_table(&icsig));
     let all_names: Vec<&str> = m.imports.iter().map(|i| i.name.as_str()).collect();
     let (rs, rc) = bridge::emit_regarg(&all_names);
     bs.push_str(&rs);
@@ -880,7 +1062,7 @@ fn real_main() -> Result<(), String> {
         );
         ntyped += 1;
     }
-    eprintln!("m27aot: {} objc methods, {ntyped} entered by signature", mtypes.len());
+    eprintln!("m27aot: {nmeth} objc methods and {nblk} blocks with struct arguments, {ntyped} entered by signature");
     // the entries without room for the runtime's SIGILL handler: image offset, stub
     let _ = writeln!(ents_s, "\t.globl _aot_stubs_hi\n_aot_stubs_hi:\n\t.section __TEXT,__const\n\t.p2align 2\n\t.globl _aot_noroom\n_aot_noroom:");
     for s in &plan.noroom {
@@ -1019,7 +1201,7 @@ fn real_main() -> Result<(), String> {
             swiftpk: vec![],
             valist: vec![],
             regarg: vec![],
-            icsig: bridge::icsig_entries(),
+            icsig,
         };
         let bo = if parts & 4 != 0 { Some(clif::bridges(&imps, &hinted, &all_names, &mut g)?) } else { None };
         let go = glue::emit(&g)?;
@@ -1102,7 +1284,7 @@ fn real_main() -> Result<(), String> {
     }
     if portable || rust_sign_flag {
         let like = codesign::read_identity(&m.data);
-        rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), linker_signed)?;
+        rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), linker_signed, keep_reqs)?;
         tm.mark("sign");
         if qt_plugin(&m) {
             add_arm64_slice(&tmp_s, &m.data)?;

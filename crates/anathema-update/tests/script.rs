@@ -39,7 +39,7 @@ fn release_script_output_verifies_with_the_library() {
     let out = Command::new("bash")
         .arg(&script)
         .args(["--notes"]).arg(p("notes.txt"))
-        .args(["--min-from", "0.1.1", "0.2.0"])
+        .args(["--min-from", "0.2.1", "0.3.0"])
         .arg(p("out")).arg(p("key.pem"))
         .arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display()))
         .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display()))
@@ -53,8 +53,8 @@ fn release_script_output_verifies_with_the_library() {
     let sig = std::fs::read(p("out/manifest.json.sig")).unwrap();
     manifest::verify_signature(&mbytes, &sig, &pubkey).unwrap();
     let m = manifest::parse(&mbytes).unwrap();
-    assert_eq!(m.version, "0.2.0");
-    assert_eq!(m.min_from.as_deref(), Some("0.1.1"));
+    assert_eq!(m.version, "0.3.0");
+    assert_eq!(m.min_from.as_deref(), Some("0.2.1"));
     assert_eq!(m.notes, "Faster boots.");
     assert_eq!(m.files.len(), 2);
     assert_eq!(m.files[0].component, "loader");
@@ -66,10 +66,18 @@ fn release_script_output_verifies_with_the_library() {
     // the embedded project key must not verify a test signature
     assert!(manifest::verify_signature(&mbytes, &sig, &anathema_update::embedded_key()).is_err());
 
-    // a loader for systems whose update helper may not know where the loader is, is refused
-    for extra in [&[][..], &["--min-from", "0.1.0"][..]] {
-        let out = Command::new("bash").arg(&script).args(extra).arg("0.2.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("--min-from 0.1.1"), "{extra:?}");
+    // a loader for systems whose update helper may not know where the loader is (before 0.1.1) is refused: 0.2.0, the
+    // floor for every boot file, covers it
+    for extra in [&[][..], &["--min-from", "0.1.0"][..], &["--min-from", "0.1.1"][..]] {
+        let out = Command::new("bash").arg(&script).args(extra).arg("0.3.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
+        if extra.is_empty() {
+            // left out: the script fills 0.2.0 in
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let m = manifest::parse(&std::fs::read(p("o3/manifest.json")).unwrap()).unwrap();
+            assert_eq!(m.min_from.as_deref(), Some("0.2.0"));
+        } else {
+            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("needs 0.2.0 or newer"), "{extra:?}");
+        }
     }
 
     // bad input is refused
@@ -191,7 +199,7 @@ fn system_release_script_records_a_macos_build() {
     std::fs::write(p("xkc.bin"), b"k").unwrap();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
     let run = |extra: &[&str], out: &str| {
-        Command::new("bash").arg(&script).args(extra).arg("0.2.0").arg(p(out)).arg(&key)
+        Command::new("bash").arg(&script).args(extra).arg("0.3.0").arg(p(out)).arg(&key)
             .arg(format!("{}=esp:anathema/xkc.bin:kexts", p("xkc.bin").display())).output().unwrap()
     };
     let out = run(&["--macos-version", "27.3", "--macos-build", "26C62"], "out");
@@ -202,6 +210,36 @@ fn system_release_script_records_a_macos_build() {
     assert!(!run(&["--macos-version", "27.3"], "o2").status.success());
     assert!(!run(&["--macos-build", "26C62"], "o3").status.success());
     assert!(!run(&["--macos-version", "27.3", "--macos-build", "nope"], "o4").status.success());
+}
+
+/// Installs before 0.2.0 have no list of system programs, and the loader does not start a new collection without it.
+#[cfg(unix)]
+#[test]
+fn boot_files_are_only_for_installs_that_can_start_them() {
+    if openssl_major().is_none_or(|m| m < 3) {
+        eprintln!("skipped: needs OpenSSL 3 or newer");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let p = |n: &str| t.path().join(n);
+    let (key, _) = throwaway_key(t.path());
+    std::fs::write(p("f"), b"x").unwrap();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/release/system-update.sh");
+    let min_from = |extra: &[&str], version: &str, target: &str| -> Result<Option<String>, String> {
+        let o = Command::new("bash").arg(&script).args(extra).arg(version).arg(p("out")).arg(&key)
+            .arg(format!("{}={target}", p("f").display())).output().unwrap();
+        if !o.status.success() {
+            return Err(String::from_utf8_lossy(&o.stderr).into_owned());
+        }
+        Ok(manifest::parse(&std::fs::read(p("out/manifest.json")).unwrap()).unwrap().min_from)
+    };
+    for target in ["esp:EFI/BOOT/BOOTX64.EFI:loader", "esp:anathema/xkc.bin:kexts", "esp:anathema/xkernel:kernel"] {
+        assert_eq!(min_from(&[], "0.2.1", target), Ok(Some("0.2.0".into())), "{target}");
+        assert_eq!(min_from(&["--min-from", "0.10.0"], "0.11.0", target), Ok(Some("0.10.0".into())));
+        assert!(min_from(&["--min-from", "0.1.9"], "0.3.0", target).unwrap_err().contains("needs 0.2.0 or newer"));
+        assert!(min_from(&[], "0.2.0", target).unwrap_err().contains("no install could take"));
+    }
+    assert_eq!(min_from(&[], "0.2.0", "esp:anathema/xargs.txt:boot-args"), Ok(None));
 }
 
 #[cfg(unix)]
