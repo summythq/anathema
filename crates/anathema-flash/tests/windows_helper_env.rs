@@ -1,4 +1,5 @@
-//! The PowerShell this program starts loads the system's modules only, whatever the session it is started from says.
+//! The PowerShell this program starts has its own settings: the system's modules only and no .NET profiler variables,
+//! whatever the session it is started from says.
 #![cfg(windows)]
 
 use anathema_flash::{disks, platform};
@@ -24,6 +25,12 @@ fn a_module_of_the_session_is_not_loaded() {
     assert!(ours.status.success(), "{}", String::from_utf8_lossy(&ours.stderr));
     assert!(!marker.exists(), "the planted module was loaded: {said}");
     assert!(!said.contains(&dir.path().display().to_string().to_lowercase()), "{said}");
+    // a variable of the session does not reach it; profiling stays off, so nothing is loaded by setting it here
+    std::env::set_var("COR_PROFILER", "{00000000-0000-0000-0000-000000000001}");
+    let child = platform::powershell("[string]$env:COR_PROFILER").output().unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+    assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "");
+
     // the listing of drives goes the same way
     assert!(!disks::list().unwrap().is_empty());
     assert!(!marker.exists());
