@@ -321,6 +321,17 @@ jobs:
           got=$(sha256sum "$RUNNER_TEMP/drive.img" | cut -d' ' -f1 | tr -d '\\')
           echo "got $got want $want"
           [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
+      # the whole app with the release helper, for a tester with a spare PC
+      - name: Build the app to try
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p anathema-flash
+          installers/windows/build.ps1 -Flash "$PWD\target\release\anathema-flash.exe" -Out "$PWD\try" -Version 0.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app-to-try
+          if-no-files-found: error
+          path: try/*.zip
 
   kext-tests:
     # every host test of our kexts, with the address and undefined behaviour sanitizers. They need no kernel
