@@ -61,7 +61,7 @@ struct IdentityView: View {
             Button("Remove", role: .destructive) { Task { await model.remove(helper: helper) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This PC uses its own details again after the next restart. Sign out of your Apple Account first if you signed in with it.")
+            Text("This PC uses its own details again after the next restart. Passwords you saved while the identity was on can be gone then, so copy them first. If you signed in to an Apple Account with it, sign out first.")
         }
     }
 
@@ -122,7 +122,8 @@ struct IdentityView: View {
                 Text("Apple can lock the account that's used with it. Never try it with your main Apple Account.").bold()
                 Text("Apple's terms don't allow this, and Anathema can't help if Apple blocks something.")
                 Text("Sign out of your Apple Account on the Mac it comes from. Don't use both at the same time.")
-                Text("Passwords saved on this PC may be missing while it's on. They should come back when you remove it.")
+                Text("Passwords and passkeys saved on this PC can be missing while it's on. The ones you save while it's on can be gone after you remove it. Keep a copy of them somewhere else.").bold()
+                Text("Some settings can start over too, like when the screen saver starts.")
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 4)
