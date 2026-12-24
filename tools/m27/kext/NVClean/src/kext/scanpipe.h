@@ -19,6 +19,7 @@ void scan_release(ScanPipe *p);
 IOReturn scan_events(ScanPipe *p, AnaScanoutEventFn *fn, void *arg);
 // For tests, while the desktop runs (NVCleanGPU::setProperties, for the administrator only); nothing without a pipe.
 void scan_hold(bool on);                            // nvc_pipehold
+void scan_queue(bool own);                          // nvc_pipequeue
 void scan_measure(bool on);                         // true: from now on; false: that was it
 bool scan_gap_line(uint32_t line, char *b, size_t size);    // what was measured: 0 the summary, then the longest gaps. false: no more
 #endif

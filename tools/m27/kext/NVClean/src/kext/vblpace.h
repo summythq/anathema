@@ -15,7 +15,7 @@ struct VblPace {
     uint64_t last;                      // the last blank reported
     uint64_t next;                      // the timer's next one
     uint64_t cardLast;
-    uint32_t steady, lost;
+    uint32_t steady, lost, filled;      // filled: single blanks of the card that the timer gave
     uint64_t byCard, byTimer, extra;    // reported; and signals of the card that were not (too early, or while the timer counts)
 
     void begin(uint64_t periodNs, uint64_t now)
@@ -24,8 +24,8 @@ struct VblPace {
         period = periodNs; last = now; next = now + periodNs;
     }
     uint64_t patience() const { return period * 3 > 25000000ull ? period * 3 : 25000000ull; }
-    // Until when to sleep if the card says nothing.
-    uint64_t until() const { return card ? last + patience() : next; }
+    // Until when to sleep if the card says nothing. One missing signal is filled in half a frame later; the card keeps its place meanwhile.
+    uint64_t until() const { return card ? last + period + period / 2 : next; }
     // Nobody listened for a while: no blanks are owed for that time.
     void resume(uint64_t now)
     {
@@ -57,6 +57,12 @@ struct VblPace {
     bool timeout(uint64_t now)
     {
         if (now < until()) return false;
+        if (card && now < cardLast + patience()) {      // the blank was there, only its signal was not
+            filled++; byTimer++;
+            last += period;
+            if (last + period <= now) last = now;       // we are late ourselves
+            return true;
+        }
         if (card) { card = false; steady = 0; lost++; next = now; }
         last = now; byTimer++;
         next += period;

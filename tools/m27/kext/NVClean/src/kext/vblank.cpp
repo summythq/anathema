@@ -11,7 +11,7 @@
 #include "vblpace.h"
 
 enum { LISTENERS = 8 };
-extern volatile uint64_t nvc_blank_given;   // scanpipe.cpp: to say how long after a blank WindowServer begins a frame
+extern volatile uint64_t nvc_blank_at;   // scanpipe.cpp: the last blank there was, to say how long after it WindowServer begins a frame
 static const uint64_t SECOND = 1000000000ull;
 
 struct Listener { void (*proc)(void *, void *); void *target, *ref; bool used, on; };
@@ -41,7 +41,7 @@ static void fromCard(void *arg, uint64_t now)
 {
     Vblank *v = (Vblank *)arg;
     IOInterruptState i = IOSimpleLockLockDisableInterrupt(v->lock);
-    v->signalAt = now;
+    v->signalAt = nvc_blank_at = now;
     v->signals++;
     poke(v);
     IOSimpleLockUnlockEnableInterrupt(v->lock, i);
@@ -53,9 +53,9 @@ static void say(Vblank *v, const Said &d)
 {
     char t[256];
     const uint64_t ms = d.ns / 1000000, rate = ms ? d.blanks * 10000 / ms : 0;
-    snprintf(t, sizeof(t), "from %s, %llu.%llu a second in %llu ms of listening, %llu to %llu us apart; given: card %llu, timer %llu; card's signals %u, not used %llu, lost %u, listeners on %u",
+    snprintf(t, sizeof(t), "from %s, %llu.%llu a second in %llu ms of listening, %llu to %llu us apart; given: card %llu, timer %llu; card's signals %u, not used %llu, lost %u, filled in %u, listeners on %u",
              d.p.card ? "the card" : v->asked ? "the timer (the card is silent)" : "the timer", rate / 10, rate % 10, ms, d.lo / 1000, d.hi / 1000,
-             d.card, d.timer, d.signals, d.p.extra, d.p.lost, d.on);
+             d.card, d.timer, d.signals, d.p.extra, d.p.lost, d.p.filled, d.on);
     v->report(v->ctx, t, d.card, d.timer);
 }
 
@@ -87,7 +87,7 @@ static void run(void *arg)
                 if (gap > v->longest) v->longest = gap;
             }
             v->lastAt = v->pace.last;
-            nvc_blank_given = v->pace.last;
+            if (!v->pace.card) nvc_blank_at = v->pace.last;
             if (v->pace.card) v->toCard++; else v->toTimer++;
             v->onBlanks++;
             for (int k = 0; k < LISTENERS; k++) {

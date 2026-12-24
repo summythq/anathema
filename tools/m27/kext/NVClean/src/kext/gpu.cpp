@@ -402,10 +402,12 @@ IOReturn NVCleanGPU::setProperties(OSObject *properties)
     OSDictionary *d = OSDynamicCast(OSDictionary, properties);
     OSBoolean *measure = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanMeasure")) : nullptr;
     OSBoolean *hold = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanHold")) : nullptr;
+    OSBoolean *queue = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanCopyQueue")) : nullptr;
     OSNumber *boost = d ? OSDynamicCast(OSNumber, d->getObject("NVCleanBoost")) : nullptr;
-    if (!measure && !hold && !boost) return IOService::setProperties(properties);
+    if (!measure && !hold && !queue && !boost) return IOService::setProperties(properties);
     if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) return kIOReturnNotPrivileged;
     if (hold) scan_hold(hold->isTrue());
+    if (queue) scan_queue(queue->isTrue());
     if (boost) nvc_perf_boost((int)boost->unsigned32BitValue());
     if (!measure) return kIOReturnSuccess;
     scan_measure(measure->isTrue());

@@ -32,7 +32,9 @@ struct CardTwin {
 struct CardCopy {
     IOLock *lock;                   // the copy thread and the twins' callers: RM objects, slots, the push
     nvc_accel_conn *conn;
-    nvc_accel_chan *chan;
+    nvc_accel_chan *chan, *own;     // on the graphics engine's queue; on a copy engine of its own (nvc_pipequeue)
+    uint32_t cls;
+    bool wantOwn, askedOwn;
     nvc_accel_bo *lit, *pushBo;
     IOBufferMemoryDescriptor *push;
     uint32_t w, h, pitch;
@@ -199,6 +201,8 @@ CardCopy *card_copy_create(uint32_t width, uint32_t height, uint32_t pitch)
         return nullptr;
     }
     c->litSize = litSize;
+    c->cls = cls;
+    c->wantOwn = mk_boot_arg("nvc_pipequeue", 0) != 0;
     mk_log("card copy: ready, class 0x%x, lit surface %llu bytes", cls, (unsigned long long)litSize);
     return c;
 }
@@ -206,7 +210,8 @@ CardCopy *card_copy_create(uint32_t width, uint32_t height, uint32_t pitch)
 void card_copy_destroy(CardCopy *c)
 {
     if (!c) return;
-    if (c->chan) nvc_accel_chan_free(c->conn, c->chan);     // first: nothing reads or writes after it
+    if (c->own) nvc_accel_chan_free(c->conn, c->own);       // first: nothing reads or writes after them
+    if (c->chan) nvc_accel_chan_free(c->conn, c->chan);
     for (uint32_t i = 0; i < kSlots; i++) slotDrop(c, i);
     for (uint32_t i = 0; i < kTwins; i++) twinDrop(c, i);
     if (c->pushMapped) nvc_accel_unmap(c->conn, kPushVA, 4096);
@@ -219,6 +224,24 @@ void card_copy_destroy(CardCopy *c)
 }
 
 bool card_copy_dead(const CardCopy *c) { return !c || c->dead; }
+
+void card_copy_queue(CardCopy *c, bool own)
+{
+    if (!c) return;
+    IOLockLock(c->lock);
+    c->wantOwn = own;
+    IOLockUnlock(c->lock);
+}
+
+void card_copy_prepare(CardCopy *c)
+{
+    if (!c || !c->wantOwn || c->askedOwn || c->dead) return;
+    IOLockLock(c->lock);
+    c->askedOwn = true;
+    const int e = nvc_accel_chan_alloc_copy(c->conn, c->cls, 4, &c->own);
+    IOLockUnlock(c->lock);
+    if (e) mk_log("card copy: no copy engine of its own (%d): the copies stay in the graphics engine's queue", e);
+}
 
 static bool copyLocked(CardCopy *c, uint32_t sid, IOMemoryDescriptor *md, uint64_t off, uint32_t stride, uint64_t lit, bool *twin)
 {
@@ -245,11 +268,12 @@ static bool copyLocked(CardCopy *c, uint32_t sid, IOMemoryDescriptor *md, uint64
     __asm__ volatile("mfence" ::: "memory");
     const agpu_exec_push push = { kPushVA, n * 4, 0 };
     uint64_t seq = 0;
+    nvc_accel_chan *q = c->wantOwn && c->own ? c->own : c->chan;    // every copy is waited for, so a change between two is safe
     const bool asked = c->failAt && ++c->copies == c->failAt;      // a test: this copy fails
-    int e = asked ? AGPU_EINVAL : nvc_accel_chan_push(c->chan, &push, 1, &seq);
-    while (!e && nvc_accel_chan_completed(c->chan) < seq) {
-        if (nvc_accel_chan_error(c->chan)) e = AGPU_ENODEV;
-        else if (mk_now_ns() - now > kLimitNs) { nvc_accel_chan_dump(c->chan, "a frame's copy"); e = AGPU_EBUSY; }
+    int e = asked ? AGPU_EINVAL : nvc_accel_chan_push(q, &push, 1, &seq);
+    while (!e && nvc_accel_chan_completed(q) < seq) {
+        if (nvc_accel_chan_error(q)) e = AGPU_ENODEV;
+        else if (mk_now_ns() - now > kLimitNs) { nvc_accel_chan_dump(q, "a frame's copy"); e = AGPU_EBUSY; }
         else IOSleep(0), IODelay(20);
     }
     if (e) { mk_log("card copy: failed (%d): from here the processor copies the frames", e); c->dead = true; }

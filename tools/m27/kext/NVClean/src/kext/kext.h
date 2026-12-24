@@ -70,7 +70,7 @@ public:
                            IOUserClient **handler) override;
     // Switches for measuring while the desktop runs, for the administrator only (IORegistryEntrySetCFProperty):
     // NVCleanMeasure true, then false: the property NVCleanMeasured says where the time went (scantimes.h) and at which performance levels.
-    // NVCleanHold, NVCleanBoost: nvc_pipehold and nvc_boost until the next start of macOS.
+    // NVCleanHold, NVCleanCopyQueue, NVCleanBoost: nvc_pipehold, nvc_pipequeue and nvc_boost until the next start of macOS.
     IOReturn setProperties(OSObject *properties) override;
 
 private:

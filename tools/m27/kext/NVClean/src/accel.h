@@ -82,6 +82,8 @@ int nvc_accel_sparse(nvc_accel_conn *c, uint64_t va, uint64_t size, int on);
 #define NVC_ACCEL_CHAN_SYSTEM 0x11000  /* system memory of a channel: its block and its error notifier */
 int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *classes, const uint32_t *subchannels,
                          uint32_t n, nvc_accel_chan **out);
+/* one for copies alone, on a copy engine that does not wait for anybody's drawing. Not for programs. AGPU_ENOSYS: the card has none */
+int nvc_accel_chan_alloc_copy(nvc_accel_conn *c, uint32_t cls, uint32_t subch, nvc_accel_chan **out);
 void nvc_accel_chan_free(nvc_accel_conn *c, nvc_accel_chan *ch);
 uint32_t nvc_accel_chan_room(nvc_accel_chan *ch);              /* free GPFIFO entries */
 int nvc_accel_chan_push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint32_t n, uint64_t *seq);

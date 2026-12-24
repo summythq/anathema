@@ -29,7 +29,7 @@ static_assert(SCAN_STAGES == 5, "stageName, gapLine");
 static const uint64_t kFenceWaitNs = 50000000ULL, kSayNs = 10000000000ULL;
 // As AnathemaGPU.h says. After kHoldNs the frame is shown as it is, and again when its drawing is done. A mark older than kMarkNs has lost its end.
 static const uint64_t kHoldNs = 100000000ULL, kMarkNs = 1000000000ULL;
-volatile uint64_t nvc_blank_given;                      // vblank.cpp: the last blank a listener got
+volatile uint64_t nvc_blank_at;                         // vblank.cpp: the last blank there was
 
 struct ScanFrame {
     AnaScanoutFrame f;                                  // f.surface is retained
@@ -287,6 +287,7 @@ static void worker(void *ctx)
                 IOLockUnlock(p->lock);
             }
         }
+        card_copy_prepare(p->card);
         bool twin = false;
         uint64_t blanked = 0;
         bool card = p->card && c.f.w >= p->w && c.f.h >= p->h && !scan_ten(c.f.format) && !card_copy_dead(p->card);
@@ -498,7 +499,7 @@ static IOReturn mark(ScanPipe *p, uint32_t sid, uint64_t seq, bool begins)
     auto &d = p->drawing[at];
     if (begins) {
         if (d.sid != sid) { d.sid = sid; d.t = {}; }
-        if (!d.t.begun) { d.t = {}; d.t.begun = now; d.t.blank = nvc_blank_given; }
+        if (!d.t.begun) { d.t = {}; d.t.begun = now; d.t.blank = nvc_blank_at; }
         ok = !p->noMarks && p->marks.add(sid, seq, now, kMarkNs);
     } else {
         if (d.sid == sid) d.t.drawn = now;
@@ -517,6 +518,17 @@ void scan_hold(bool on)
     p->noMarks = !on;
     IOLockUnlock(p->lock);
     mk_log("display pipe: %s", on ? "WindowServer goes on while the card draws" : "WindowServer waits for the card (as before interface 1.4)");
+}
+
+void scan_queue(bool own)
+{
+    ScanPipe *p = thePipe;
+    if (!p) return;
+    IOLockLock(p->lock);
+    CardCopy *card = p->card;
+    IOLockUnlock(p->lock);
+    card_copy_queue(card, own);
+    mk_log("display pipe: the copies go %s", own ? "to a copy engine of their own" : "into the graphics engine's queue");
 }
 
 void scan_measure(bool on)

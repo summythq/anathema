@@ -54,7 +54,7 @@ static struct dma { NvHandle client, hDma; int mem; NvU64 va, off, size; int sno
 static struct chan {
     NvHandle client, h;
     int sched, dead, userd, err;
-    NvU32 token, get, entries, at;      /* at: where in the push at get it goes on */
+    NvU32 engine, token, get, entries, at;      /* at: where in the push at get it goes on */
     int waiting;
     NvU64 gpfifo;
 } chans[NCHAN];
@@ -68,6 +68,8 @@ nvc_dev *nvc_the_dev = &dev;
 int model_turing;                       /* 2: Ampere, which differs from Turing in its classes only */
 #define CHAN_CLASS (model_turing == 2 ? 0xc56fu : model_turing ? 0xc46fu : 0xca6fu)
 #define PARTNER NV2080_ENGINE_TYPE_COPY2     /* not COPY0: a fallback shows */
+#define OWN_CE NV2080_ENGINE_TYPE_COPY4      /* the first with a runlist of its own */
+int model_own_copies, model_no_own_copy;     /* channels made on it; the card has none */
 static NvU32 strayReg;
 static NvU32 doorbellReg, boot0Reg = 0x1b6000a1;
 int model_dumps;       /* stuck channels reported to the end */
@@ -298,12 +300,17 @@ static NvU32 allocObject(nvidia_kernel_rmapi_ops_t *o, int kernel)
         if (i == NCHAN || !userd || !err) return NV_ERR_INVALID_ARGUMENT;
         tokensGiven |= 1u << i;
         chans[i] = (struct chan){ .client = c, .h = h, .userd = userd->mem, .err = err->mem, .token = 0x10000u + (NvU32)i + 1,
-                                  .entries = cp->gpFifoEntries, .gpfifo = cp->gpFifoOffset };
+                                  .entries = cp->gpFifoEntries, .gpfifo = cp->gpFifoOffset, .engine = cp->engineType };
+        CHECK(cp->engineType == NV2080_ENGINE_TYPE_GR0 || cp->engineType == OWN_CE || (model_fail_op && cp->engineType == NV2080_ENGINE_TYPE_COPY5));
+        if (cp->engineType == OWN_CE) model_own_copies++;
         __builtin_memset(&engines[i], 0, sizeof(engines[i]));
         engines[i].who = &chans[i];
         channelPriv = kernelClient(c);
     }
-    if ((cls & 0xff) == 0xb5) CHECK(((NVB0B5_ALLOCATION_PARAMETERS *)p)->engineType == PARTNER || model_fail_op);
+    if ((cls & 0xff) == 0xb5) {         /* the graphics channel's partner, or on a channel for that engine */
+        struct chan *on = chanOf(c, parent);
+        CHECK(((NVB0B5_ALLOCATION_PARAMETERS *)p)->engineType == (on && on->engine != NV2080_ENGINE_TYPE_GR0 ? on->engine : PARTNER) || model_fail_op);
+    }
     if (!(x = add(c, h, parent, cls, m))) return NV_ERR_NO_MEMORY;
     if (cls == NV50_MEMORY_VIRTUAL) { x->va = mp->offset; x->size = mp->size; x->sparse = !!(mp->flags & NVOS32_ALLOC_FLAGS_SPARSE); x->pages = pages; }
     return 0;
@@ -336,6 +343,16 @@ static NvU32 control(NvHandle c, NvHandle h, NvU32 cmd, void *p)
         NV2080_CTRL_GPU_GET_ENGINE_PARTNERLIST_PARAMS *l = p;
         if (l->partnershipClassId != CHAN_CLASS) return NV_ERR_NOT_SUPPORTED;
         l->numPartners = 1; l->partnerList[0] = PARTNER;
+        break; }
+    case NV2080_CTRL_CMD_GPU_GET_ENGINES_V2: {
+        static const NvU32 k[] = { NV2080_ENGINE_TYPE_GR0, NV2080_ENGINE_TYPE_COPY2, NV2080_ENGINE_TYPE_COPY3, NV2080_ENGINE_TYPE_COPY4, NV2080_ENGINE_TYPE_COPY5, NV2080_ENGINE_TYPE_NVDEC0 };
+        NV2080_CTRL_GPU_GET_ENGINES_V2_PARAMS *l = p;
+        for (l->engineCount = 0; l->engineCount < sizeof(k) / 4 - (model_no_own_copy ? 3 : 0); l->engineCount++) l->engineList[l->engineCount] = k[l->engineCount];
+        break; }
+    case NV2080_CTRL_CMD_CE_GET_CAPS_V2: {
+        NV2080_CTRL_CE_GET_CAPS_V2_PARAMS *l = p;
+        CHECK(l->ceEngineType >= NV2080_ENGINE_TYPE_COPY0 && l->ceEngineType <= NV2080_ENGINE_TYPE_COPY9);
+        l->capsTbl[0] = l->ceEngineType < NV2080_ENGINE_TYPE_COPY4;            /* GRCE */
         break; }
     case NVB06F_CTRL_CMD_GET_CHANNEL_HW_STATE: case NV906F_CTRL_CMD_GET_MMU_FAULT_INFO: CHECK(ch); break;
     case NV208F_CTRL_CMD_FIFO_GET_CHANNEL_STATE:

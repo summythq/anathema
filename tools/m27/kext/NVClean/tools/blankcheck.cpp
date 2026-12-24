@@ -44,7 +44,7 @@ static void pace()
       check(near(r.n, 1440, 2) && r.p.byTimer <= 12 && r.p.lost == 0, "the card takes over after ten blanks and keeps its place");
       check(r.longest < F * 3 / 2 + 10000 && r.shortest >= F / 2, "without a hole or a double blank");
       const uint64_t n = r.n; run(r, now, t + 20 * S, F, never, never);
-      check(near(r.n - n, 1440, 5) && r.longest <= 25000000 && r.p.lost == 1 && !r.p.card, "the card falls silent: the timer goes on after 25 ms at most");
+      check(near(r.n - n, 1440, 5) && r.longest <= F * 3 / 2 + 10000 && r.p.lost == 1 && !r.p.card, "the card falls silent: the timer goes on after a frame and a half");
       r.longest = 0; run(r, now, t + 30 * S, F, now + 1000000, never);
       check(r.p.card && r.longest < F * 3 / 2 + 10000, "it comes back and takes over again"); }
     { Run r; const uint64_t t = now; r.p.begin(F, now); run(r, now, t + 10 * S, F, t, never, 0, true);
@@ -62,6 +62,10 @@ static void pace()
     { Run r; const uint64_t t = now; r.p.begin(F, now); run(r, now, t + S, F, t, never);
       now = r.p.last + F * 3 / 4; r.p.resume(now); const uint64_t next = r.p.last + F;
       check(r.p.card && r.p.signal(next), "somebody listens again a quarter of a frame before a blank: that one counts"); now = next; }
+    for (uint32_t gone : { 1u, 2u }) { Run r; uint64_t t = now; r.p.begin(F, now); run(r, now, t + S, F, t, never); const uint32_t was = r.p.byTimer; r.longest = 0; r.shortest = ~0ull;
+      for (int i = 0; i < 50; i++) { const uint64_t from = r.p.cardLast + (1 + gone) * F; run(r, now, from + 20 * F + F / 4, F, from, never); }
+      check(r.p.card && !r.p.lost && r.p.filled == 50 * gone && r.p.byTimer == was + 50 * gone && r.longest <= F * 3 / 2 + 10000 && r.shortest >= F / 2,
+            gone == 1 ? "a signal is missing now and then: the blank is there all the same, and the card keeps its place" : "two in a row"); }
     { Run r; r.p.begin(S / 60, now); run(r, now, now + 10 * S, S / 60, now, never); check(near(r.n, 600, 2) && r.p.card, "60 Hz"); }
 }
 

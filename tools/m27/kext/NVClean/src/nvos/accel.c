@@ -45,6 +45,7 @@
 #include "ctrl/ctrl2080/ctrl2080fb.h"
 #include "ctrl/ctrl2080/ctrl2080tmr.h"
 #include "ctrl/ctrl2080/ctrl2080gpu.h"
+#include "ctrl/ctrl2080/ctrl2080ce.h"
 #include "ctrl/ctrla06f/ctrla06fgpfifo.h"
 #include "ctrl/ctrlc36f.h"
 #include "ctrl/ctrlb06f.h"
@@ -921,8 +922,7 @@ static int doorbellCheck(nvc_accel_chan *ch)
 }
 
 _Static_assert(NVC_ACCEL_CHAN_SYSTEM == CHAN_BLOCK + 0x1000, "what gpuclient.cpp counts for a channel");
-int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *classes, const uint32_t *subch, uint32_t n,
-                         nvc_accel_chan **out)
+static int chanAlloc(nvc_accel_conn *c, NvU32 engine, const uint32_t *classes, const uint32_t *subch, uint32_t n, nvc_accel_chan **out)
 {
     NV_MEMORY_ALLOCATION_PARAMS m;
     NV_CHANNEL_ALLOC_PARAMS cp;
@@ -934,7 +934,6 @@ int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *cl
 
     *out = NULL;
     if (!(nvc_accel_features() & AGPU_FEATURE_EXEC)) return AGPU_ENOSYS;
-    if (runlist != AGPU_ENGINE_RUNLIST_GR) return AGPU_ENOSYS;          /* copy and video runlists: later */
     if (!c->hVASpace) return AGPU_ENOTREADY;
     if (c->kvaUsed + CHAN_BLOCK > c->kvaSize || !doorbellMap()) return AGPU_ENOSPC;
     ch = mk_alloc(sizeof(*ch));
@@ -968,7 +967,7 @@ int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *cl
     cp.hVASpace = c->hVASpace;
     cp.hUserdMemory[0] = ch->hMem;
     cp.userdOffset[0] = CHAN_USERD;
-    cp.engineType = NV2080_ENGINE_TYPE_GR0;
+    cp.engineType = engine;
     ch->hChan = newHandle(c);
     e = AGPU_EIO;
     if (uAlloc(c, c->hDevice, ch->hChan, nvc_r->chan_class, &cp)) { ch->hChan = 0; goto fail; }
@@ -981,13 +980,14 @@ int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *cl
         void *params = NULL;
         if ((classes[i] & 0xff) == 0xb5) {
             NV2080_CTRL_GPU_GET_ENGINE_PARTNERLIST_PARAMS pl;
+            const int own = engine != NV2080_ENGINE_TYPE_GR0;
             mk_memset(&pl, 0, sizeof(pl));
             pl.engineType = NV2080_ENGINE_TYPE_GR0;
             /* RM takes the channel's class here, not the copy engine's: that one it refuses */
             pl.partnershipClassId = nvc_r->ce_partner ? nvc_r->chan_class : classes[i];
             mk_memset(&ce, 0, sizeof(ce));
             ce.version = NVB0B5_ALLOCATION_PARAMETERS_VERSION_1;
-            ce.engineType = !uControl(c, c->hSubdevice, NV2080_CTRL_CMD_GPU_GET_ENGINE_PARTNERLIST, &pl, sizeof(pl)) &&
+            ce.engineType = own ? engine : !uControl(c, c->hSubdevice, NV2080_CTRL_CMD_GPU_GET_ENGINE_PARTNERLIST, &pl, sizeof(pl)) &&
                             pl.numPartners ? pl.partnerList[0] : NV2080_ENGINE_TYPE_COPY0;
             params = &ce;
         }
@@ -1016,6 +1016,42 @@ int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *cl
 fail:
     nvc_accel_chan_free(c, ch);
     return e;
+}
+
+int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *classes, const uint32_t *subch, uint32_t n,
+                         nvc_accel_chan **out)
+{
+    *out = NULL;
+    if (runlist != AGPU_ENGINE_RUNLIST_GR) return AGPU_ENOSYS;          /* for programs: copy and video runlists later */
+    return chanAlloc(c, NV2080_ENGINE_TYPE_GR0, classes, subch, n, out);
+}
+
+/* The first copy engine that is not the graphics engine's partner (GRCE): it has a runlist of its own. 0: none */
+static NvU32 ownCopyEngine(nvc_accel_conn *c)
+{
+    NV2080_CTRL_GPU_GET_ENGINES_V2_PARAMS *l = mk_alloc(sizeof(*l));
+    NvU32 i, found = 0;
+    if (!l) return 0;
+    if (!uControl(c, c->hSubdevice, NV2080_CTRL_CMD_GPU_GET_ENGINES_V2, l, sizeof(*l)))
+        for (i = 0; i < l->engineCount && i < NV2080_GPU_MAX_ENGINES_LIST_SIZE && !found; i++) {
+            NV2080_CTRL_CE_GET_CAPS_V2_PARAMS caps;
+            if (l->engineList[i] < NV2080_ENGINE_TYPE_COPY0 || l->engineList[i] > NV2080_ENGINE_TYPE_COPY9) continue;
+            mk_memset(&caps, 0, sizeof(caps));
+            caps.ceEngineType = l->engineList[i];
+            if (uControl(c, c->hSubdevice, NV2080_CTRL_CMD_CE_GET_CAPS_V2, &caps, sizeof(caps))) continue;
+            if (!NV2080_CTRL_CE_GET_CAP(caps.capsTbl, NV2080_CTRL_CE_CAPS_CE_GRCE)) found = l->engineList[i];
+        }
+    mk_free(l, sizeof(*l));
+    return found;
+}
+
+int nvc_accel_chan_alloc_copy(nvc_accel_conn *c, uint32_t cls, uint32_t subch, nvc_accel_chan **out)
+{
+    const NvU32 engine = ownCopyEngine(c);
+    *out = NULL;
+    if (!engine) return AGPU_ENOSYS;
+    mk_log("accel: a channel on copy engine %u, apart from the graphics", engine - NV2080_ENGINE_TYPE_COPY0);
+    return chanAlloc(c, engine, &cls, &subch, 1, out);
 }
 
 void nvc_accel_chan_free(nvc_accel_conn *c, nvc_accel_chan *ch)

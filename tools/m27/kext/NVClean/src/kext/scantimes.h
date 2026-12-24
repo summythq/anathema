@@ -7,7 +7,7 @@
 
 // One picture, in nanoseconds; 0: not known. "Drawing" is known only from a Metal layer that marks its surfaces (AGPU_TWIN_BUSY / IDLE).
 struct ScanTimes {
-    uint64_t blank;         // the last vertical blank macOS was given before begun
+    uint64_t blank;         // the last vertical blank before begun
     uint64_t begun;         // the first drawing for it was given to the card
     uint64_t drawn;         // the card has finished it
     uint64_t shown;         // handed over by WindowServer

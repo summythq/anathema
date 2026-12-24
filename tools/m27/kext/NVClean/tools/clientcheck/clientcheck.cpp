@@ -51,7 +51,7 @@ extern "C" {
 void clientcheck_rm_init(void);
 int model_gpu(void), model_clean(void), model_memories(void), smoke_main(int argc, char **argv);
 uint8_t *model_light(uint64_t size), *model_bytes(uint64_t va);
-extern int model_bad_copy;
+extern int model_bad_copy, model_own_copies, model_no_own_copy;
 #define FAM(gb20x, turing, ampere) (model_turing == 2 ? ampere : model_turing ? turing : gb20x)
 extern int model_turing, model_ops, model_fail_op, model_interrupts, model_hang, model_dumps, model_refuse;
 }
@@ -1242,7 +1242,7 @@ static void marks(int byCard)
 {
     IOService owner;
     char line[512];
-    flips = byCard ? FlipsWork : -1; bootArgs[0] = { "nvc_pipecopy", (uint64_t)byCard };
+    flips = byCard ? FlipsWork : -1; bootArgs[0] = { "nvc_pipecopy", byCard != 0 }; model_no_own_copy = byCard == 2;
     C = openVm();
     CHECK(markIt(AGPU_TWIN_BUSY, 1, 1) == (uint32_t)kIOReturnNotPrivileged);                    // not the display server
     scan_server(program);
@@ -1284,6 +1284,12 @@ static void marks(int byCard)
         scan_hold(false); CHECK(markIt(AGPU_TWIN_BUSY, 1, ++seq) == (uint32_t)kIOReturnNoResources);
         a.draw(60); f = hand(a); CHECK(in(100, f.seq) && within(landed) && isShown(a, 60));
         scan_hold(true); CHECK(!markIt(AGPU_TWIN_BUSY, 1, ++seq) && !markIt(AGPU_TWIN_IDLE, 1, seq));
+        // the copies on an engine of their own and back again, while frames are shown
+        for (uint32_t i = 0; i < 9; i++) {
+            if (!(i % 3)) scan_queue(!(i & 1));
+            Pic &p = i & 1 ? b : a; p.draw(70 + i); f = hand(p); CHECK(in(100, f.seq) && within(landed) && isShown(p, 70 + i));
+        }
+        CHECK(model_own_copies == (byCard == 1));
         scan_measure(false);
         CHECK(scan_gap_line(0, line, sizeof line)); if (verbose) puts(line);
         CHECK(scan_gap_line(1, line, sizeof line) && strstr(line, "most of it waiting for the drawing")); if (verbose) puts(line);
@@ -1329,7 +1335,7 @@ static void staleTwin(int)
 static void pipeRefused(int op)
 {
     IOService owner;
-    flips = -1; bootArgs[0] = { "nvc_pipecopy", 1 };
+    flips = -1; bootArgs[0] = { "nvc_pipecopy", 1 }; bootArgs[1] = { "nvc_pipequeue", 1 };     // both queues; without the second the first goes on
     CHECK((lit = model_light(ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)) && !scan_events(thePipeHere, frameDone, nullptr));
     model_ops = 0; model_fail_op = op;
     { Pic a(1, W, H), b(2, W, H); for (uint32_t i = 0; i < 4; i++) { Pic &p = i & 1 ? b : a; p.draw(i); CHECK(show(p) && isShown(p, i)); } }
@@ -1389,8 +1395,8 @@ int main(int argc, char **argv)
         for (int m = 0; m < NPIPE; m++) if (way[m] && result(way[m])) { printf("clientcheck: failed: %s\n", pipeNames[m]); bad++; }
         if (*only) return bad != 0;
         if (result(inChild(staleTwin, 0))) { printf("clientcheck: failed: a twin older than its picture\n"); bad++; }
-        int m0 = inChild(marks, 0), m1 = inChild(marks, 1), r0 = result(m0), r1 = result(m1);
-        if (r0 || r1) { printf("clientcheck: failed: frames held for the card's drawing\n"); bad++; }
+        int m0 = inChild(marks, 0), m1 = inChild(marks, 1), m2 = inChild(marks, 2), r0 = result(m0), r1 = result(m1), r2 = result(m2);
+        if (r0 || r1 || r2) { printf("clientcheck: failed: frames held for the card's drawing\n"); bad++; }
         int calls = inChild([](int) { pipeRefused(0); sh[4] = model_ops; }, 0);
         if (result(calls)) { printf("clientcheck: failed: the short pipe\n"); bad++; }
         for (int op = 1, seen = 0; op <= shared[4] && k < 96; op++) {
