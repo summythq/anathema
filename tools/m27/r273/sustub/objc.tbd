@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libobjc.A.dylib'
+current-version: 1
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _objc_msgSend, _objc_alloc, _objc_alloc_init, _objc_opt_self, __objc_empty_cache ]
+    objc-classes: [ NSObject ]
+...

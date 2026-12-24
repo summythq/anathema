@@ -16,6 +16,7 @@ pub mod pci64;
 pub mod rebar;
 pub mod report;
 pub mod s3;
+pub mod ssealign;
 pub mod stops;
 pub mod tco;
 pub mod trustlist;

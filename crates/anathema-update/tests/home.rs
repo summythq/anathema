@@ -1,6 +1,6 @@
 #![cfg(unix)]
 //! The repair of a home made by an older installer, in a temp folder as the user who runs the test.
-use anathema_update::home::{repair, repair_once};
+use anathema_update::home::{repair, repair_all, repair_once};
 use anathema_update::state::Paths;
 use std::cell::Cell;
 use std::fs;
@@ -64,17 +64,36 @@ fn closes_what_the_installer_left_open_and_makes_what_it_left_out() {
     assert!(repair(&t.path().join("Users"), "ada", uid()).unwrap().changed.is_empty());
 }
 
+/// An installed 0.1.2 after a login: the photo library's program made Pictures, open to every account.
+#[test]
+fn closes_the_folders_programs_made_because_the_installer_had_not() {
+    let t = tempfile::tempdir().unwrap();
+    let h = old_home(t.path());
+    for d in ["Desktop", "Documents", "Downloads"] {
+        chmod(&h.join(d), 0o755);
+    }
+    for d in ["Pictures", "Music", "Pictures/Photos Library.photoslibrary"] {
+        dir(&h.join(d), 0o755);
+    }
+    let r = repair(&t.path().join("Users"), "ada", uid()).unwrap();
+    for d in ["Desktop", "Documents", "Downloads", "Music", "Pictures"] {
+        assert_eq!(mode(h.join(d)), 0o700, "{d}");
+        assert!(r.changed.contains(&format!("~/{d} 755 -> 700")), "{r:?}");
+    }
+    assert_eq!(mode(h.join("Pictures/Photos Library.photoslibrary")), 0o755);
+}
+
 #[test]
 fn a_choice_of_the_user_stays() {
     let t = tempfile::tempdir().unwrap();
     let h = old_home(t.path());
     chmod(&h, 0o711);
     chmod(&h.join("Library"), 0o750);
-    chmod(&h.join("Documents"), 0o755);
+    chmod(&h.join("Documents"), 0o711);
     dir(&h.join("Pictures"), 0o775);
     dir(&h.join("Public"), 0o700);
     repair(&t.path().join("Users"), "ada", uid()).unwrap();
-    assert_eq!((mode(&h), mode(h.join("Library")), mode(h.join("Documents")), mode(h.join("Pictures")), mode(h.join("Public"))), (0o711, 0o750, 0o755, 0o775, 0o700));
+    assert_eq!((mode(&h), mode(h.join("Library")), mode(h.join("Documents")), mode(h.join("Pictures")), mode(h.join("Public"))), (0o711, 0o750, 0o711, 0o775, 0o700));
 }
 
 /// The user owns the home, the repair runs as root: a link in it must not lead anywhere.
@@ -126,8 +145,44 @@ fn runs_once_and_says_so() {
     assert!(log.contains("home rights of ada: ~ 755 -> 750, ") && log.contains("~/Library 755 -> 700") && log.contains("~/Pictures made"), "{log}");
     // the user opens it again: their choice from now on
     chmod(&h, 0o755);
+    chmod(&h.join("Pictures"), 0o755);
     repair_once(&paths, uid(), &home_of);
-    assert_eq!((mode(&h), asked.get()), (0o755, 1));
+    assert_eq!((mode(&h), mode(h.join("Pictures")), asked.get()), (0o755, 0o755, 1));
+}
+
+/// Accounts are found by the folders they own in /Users, and each has a mark of its own.
+#[test]
+fn every_account_has_its_own_mark() {
+    let t = tempfile::tempdir().unwrap();
+    let h = old_home(t.path());
+    dir(&t.path().join("Library/Anathema"), 0o755);
+    let paths = Paths::new(t.path());
+    let home_of = |u| (u == uid()).then(|| "/Users/ada".to_string());
+    // an account made earlier was done long ago
+    fs::write(paths.home_repaired(uid() + 1), b"1\n").unwrap();
+    // everybody below the first account belongs to macOS
+    repair_all(&paths, uid() + 1, &home_of);
+    assert_eq!(mode(&h), 0o755);
+    repair_all(&paths, uid(), &home_of);
+    assert_eq!((mode(&h), mode(h.join("Library")), paths.home_repaired(uid()).exists()), (0o750, 0o700, true));
+    chmod(&h, 0o755);
+    repair_all(&paths, uid(), &home_of);
+    assert_eq!(mode(&h), 0o755);
+}
+
+/// A link in /Users is nobody's home, and an account without a record is left for the next start.
+#[test]
+fn links_and_folders_without_an_account_are_left_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let h = old_home(t.path());
+    dir(&t.path().join("Library/Anathema"), 0o755);
+    let paths = Paths::new(t.path());
+    repair_all(&paths, uid(), &|_| None);
+    assert!(mode(&h) == 0o755 && !paths.home_repaired(uid()).exists());
+    fs::rename(&h, t.path().join("outside")).unwrap();
+    symlink(t.path().join("outside"), &h).unwrap();
+    repair_all(&paths, uid(), &|_| Some("/Users/ada".into()));
+    assert!(mode(t.path().join("outside")) == 0o755 && !paths.home_repaired(uid()).exists());
 }
 
 #[test]
@@ -135,10 +190,10 @@ fn a_home_elsewhere_is_left_alone() {
     let t = tempfile::tempdir().unwrap();
     dir(&t.path().join("Library/Anathema"), 0o755);
     let paths = Paths::new(t.path());
-    for h in ["/Volumes/x/ada", "/Users/../etc", "/Users/a/b", "/Users/.."] {
+    for h in ["/Volumes/x/ada", "/Users/../etc", "/Users/a/b", "/Users/..", "/Users/Shared"] {
         repair_once(&paths, uid(), &|_| Some(h.into()));
         assert!(fs::read_to_string(paths.log()).unwrap().contains("left alone"), "{h}");
-        assert!(fs::remove_file(paths.home_repaired()).is_ok(), "{h}");
+        assert!(fs::remove_file(paths.home_repaired(uid())).is_ok(), "{h}");
         fs::remove_file(paths.log()).unwrap();
     }
 }

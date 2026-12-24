@@ -64,7 +64,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// FNV-1a over the runtime sources, to notice prebuilt objects that are out of date
 fn rt_stamp(rtdir: &Path) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for f in ["aot.h", "aot_pop.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"] {
+    for f in ["aot.h", "aot_pop.h", "aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_spatial.s"] {
         for b in std::fs::read(rtdir.join(f)).unwrap_or_default() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
@@ -113,7 +113,7 @@ fn resolve_inc_dir(rt_objs_dir: Option<&Path>, baked: &Path) -> Result<PathBuf, 
     ))
 }
 
-const RT_FILES: [&str; 5] = ["aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp"];
+const RT_FILES: [&str; 6] = ["aot_rt.c", "aot_abi.c", "aot_eh.c", "aot_x86.s", "aot_cxx.cpp", "aot_spatial.s"];
 
 /// The compiler command for one source file. `portable_inc` is the compiler's own header
 /// directory when no SDK may be used (the generated code only needs stdint.h and stddef.h).
@@ -427,7 +427,7 @@ fn boundary_report(m: &macho::Macho, p: &cfg::Program) -> std::collections::BTre
 /// `--dump-ents` / `--dump-ident` / `--arch` FILE: what 40-aot-portable.sh needs from `codesign -d` and `lipo -archs`.
 /// `--dump-resolved` FILE lists the indirect calls and jumps the CFG pass resolved (address, import name or jump table).
 /// `--dump-stack-args` / `--dump-packed-calls` FILE list arguments past the registers at the arm/x86 boundary, `--dump-fp-calls`
-/// calls that may pass or return a struct of floating-point members (argdump.rs).
+/// calls that may pass or return a struct of floating-point members, `--dump-variadic-sends` sends of variadic methods (argdump.rs).
 /// Signature inspection accepts thin x86_64 build outputs as well as the ARM input slice.
 /// The translator and CFG inspection still only accept ARM input.
 fn dump_info(what: &str, path: &str) -> Result<(), String> {
@@ -504,6 +504,15 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             for (c, (n, a)) in shapes {
                 println!("{name}\t{}\t{}\t{}\t{n}\t{a:#x}", c.gp, c.args, c.ret);
             }
+        }
+        return Ok(());
+    }
+    if what == "--dump-variadic-sends" {
+        let m = macho::Macho::parse(data)?;
+        let p = cfg::Program::build(&m);
+        println!("selector\tsends with stack words\tlast one zero\twith a format\tsends\tfirst");
+        for (s, v) in argdump::variadic_sends(&m, &p) {
+            println!("{s}\t{}\t{}\t{}\t{}\t{}", v.stack, v.zero, v.format, v.all, v.first);
         }
         return Ok(());
     }
@@ -720,7 +729,7 @@ fn real_main() -> Result<(), String> {
                 build_rt_dir = Some(args[i + 1].clone());
                 i += 1
             }
-            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-fp-calls" => {
+            "--dump-ents" | "--dump-ident" | "--arch" | "--dump-resolved" | "--dump-async" | "--dump-stack-args" | "--dump-packed-calls" | "--dump-blocks" | "--dump-boundary-calls" | "--dump-fp-calls" | "--dump-variadic-sends" => {
                 dump = Some((args[i].clone(), args[i + 1].clone()));
                 i += 1
             }
@@ -1134,6 +1143,11 @@ fn real_main() -> Result<(), String> {
     if need_cxx && !portable {
         files.push(rtdir.join("aot_cxx.cpp"));
     }
+    // SpatialPreview is in the arm64 dyld cache only: a program that imports it gets rt/aot_spatial.s's types
+    let need_spatial = m.imports.iter().any(|i| i.name.starts_with("_$s14SpatialPreview"));
+    if need_spatial && !portable {
+        files.push(rtdir.join("aot_spatial.s"));
+    }
     let mut inc_dir = rtdir.clone();
     // a missing compiler only matters if something is left to compile (the Cranelift backend needs none)
     let mut cc_missing = None;
@@ -1163,7 +1177,7 @@ fn real_main() -> Result<(), String> {
         report_set(|r| r.rt_stamp = stamp_txt.trim().to_string());
         inc_dir = resolve_inc_dir(Some(&dir), &rtdir)?;
         for f in RT_FILES {
-            if f == "aot_cxx.cpp" && !need_cxx {
+            if f == "aot_cxx.cpp" && !need_cxx || f == "aot_spatial.s" && !need_spatial {
                 continue;
             }
             let o = dir.join(format!("{f}.o"));

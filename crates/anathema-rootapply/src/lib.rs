@@ -24,6 +24,9 @@ const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
+// Answers in softwareupdated's place while that is off (tools/m27/r273/sustub has the source and the build).
+const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
+const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
 // a boot task is done before the first daemon starts, so it also mounts the Data volume: mds aborts without it
 const FEATUREFLAGS: &str = "#!/bin/sh\n/usr/libexec/init_featureflags.real \"$@\"\necho \"m27: init_featureflags exited $? (ignored)\" > /dev/console\n/usr/bin/timeout -k 5 30 /usr/local/sbin/anathema-datavol early\nexit 0\n";
 
@@ -866,6 +869,15 @@ impl Applier {
         }
         self.t.chown(dp, 0, 0);
         self.t.chmod(dp, 0o644);
+        // With nobody behind its name, Safari and System Settings ask about 10 times a second how far the scan is, and
+        // log every try. The stub can't start an update: see its source.
+        for (p, b, mode) in [
+            ("/usr/local/sbin/anathema-sustub".to_string(), SUSTUB, 0o755),
+            (format!("{ld}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644),
+        ] {
+            self.t.write_bytes(&p, b, mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(&p)));
+        }
         say("updates blocked");
 
         say("== networking: NECP management drop off");

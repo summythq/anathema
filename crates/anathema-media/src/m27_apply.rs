@@ -697,6 +697,38 @@ pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.put(&format!("{LD}/com.anathema.btstub.plist"), BTSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
+/// Answers in softwareupdated's place while that is off, so that Safari and System Settings don't ask 10 times a second how
+/// far the scan is. It can't start an update. Source and build: tools/m27/r273/sustub.
+pub const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
+
+pub const SUSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.sustub.plist");
+
+/// Apple's updater off (its updates would overwrite the recompiled system), [`SUSTUB`] in its place.
+pub fn updates_off(t: &mut Tree) -> Result<()> {
+    t.say("== no Apple software updates");
+    let su = "Library/Preferences/com.apple.SoftwareUpdate.plist";
+    for k in ["AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "CriticalUpdateInstall", "ConfigDataInstall"] {
+        t.defaults_write(su, k, Value::Bool(false), 0o644)?;
+    }
+    t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
+    t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
+    // as root-apply: the Software Update page says where updates come from (breaks that file's resource seal)
+    let su_text = anathema_rootapply::SOFTWARE_UPDATE_STRINGS;
+    if t.exists(su_text) {
+        if let Some(out) = anathema_rootapply::software_update_strings(&fs::read(t.p(su_text))?)? {
+            t.put(su_text, &out, 0o644)?;
+        }
+    }
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+        t.defaults_write(DISABLED, j, Value::Bool(true), 0o644)?;
+    }
+    t.put("usr/local/sbin/anathema-sustub", SUSTUB, 0o755)?;
+    t.put(&format!("{LD}/com.anathema.sustub.plist"), SUSTUB_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
+}
+
+/// launchd's list of switched-off jobs.
+const DISABLED: &str = "private/var/db/com.apple.xpc.launchd/disabled.plist";
+
 /// coreaudiod only stayed up with this HAL plug-in out of the way (it is for Apple's own audio hardware).
 pub const VM_MACAUDIO: &str = "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver";
 
@@ -913,25 +945,10 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
     t.say("== fix273t: home ownership, container roots");
     new_home(t, &home, cfg.uid, cfg.gid)?;
-    t.say("== no Apple software updates");
-    let su = "Library/Preferences/com.apple.SoftwareUpdate.plist";
-    for k in ["AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "CriticalUpdateInstall", "ConfigDataInstall"] {
-        t.defaults_write(su, k, Value::Bool(false), 0o644)?;
-    }
-    t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
-    t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
-    // as root-apply: the Software Update page says where updates come from (breaks that file's resource seal)
-    let su_text = anathema_rootapply::SOFTWARE_UPDATE_STRINGS;
-    if t.exists(su_text) {
-        if let Some(out) = anathema_rootapply::software_update_strings(&fs::read(t.p(su_text))?)? {
-            t.put(su_text, &out, 0o644)?;
-        }
-    }
+    updates_off(t)?;
     // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
     // launchd respawns it on demand, 20+ crash reports per boot
-    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
-        t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
-    }
+    t.defaults_write(DISABLED, "com.apple.modelmanagerd", Value::Bool(true), 0o644)?;
     t.say("== networking");
     t.put("Library/LaunchDaemons/com.anathema.necp.plist", NECP.as_bytes(), 0o644)?;
     t.put("Library/LaunchDaemons/com.anathema.netdetect.plist", NETDETECT.as_bytes(), 0o644)?;
@@ -1511,6 +1528,22 @@ mod tests {
             assert_eq!(fs::read(t.p("usr/local/sbin/anathema-btstub")).unwrap(), BTSTUB);
             assert_eq!(t.mode_of("usr/local/sbin/anathema-btstub").unwrap(), 0o755);
             assert_eq!(t.mode_of(&format!("{LD}/com.anathema.btstub.plist")).unwrap(), 0o644);
+        }
+    }
+
+    #[test]
+    fn updates_off_leaves_the_stub_behind_softwareupdated() {
+        let tmp = Tmp::new("sustub");
+        let mut t = Tree::new(&tmp.0.join("root"));
+        let pl = |t: &Tree, rel: &str| parse_any(&fs::read(t.p(rel)).unwrap()).unwrap().0;
+        for _ in 0..2 {
+            updates_off(&mut t).unwrap();
+            // Apple's updater stays off, and so do its settings
+            assert!(matches!(pl(&t, DISABLED).get("com.apple.softwareupdated"), Some(Value::Bool(true))));
+            assert!(matches!(pl(&t, "Library/Preferences/com.apple.SoftwareUpdate.plist").get("AutomaticDownload"), Some(Value::Bool(false))));
+            assert_eq!(fs::read(t.p("usr/local/sbin/anathema-sustub")).unwrap(), SUSTUB);
+            assert_eq!(t.mode_of("usr/local/sbin/anathema-sustub").unwrap(), 0o755);
+            assert_eq!(t.mode_of(&format!("{LD}/com.anathema.sustub.plist")).unwrap(), 0o644);
         }
     }
 

@@ -436,6 +436,29 @@ pub const OBJC_VARIADIC_PRIVATE: &[(&str, u8, u8, u8)] = &[
     // LoggingSupport's OSLogTermDumper -format: (a C printf format); `log stream` and `log show` print their
     // header through it and crashed in strlen on the first %-*s width
     ("format:", 1, 1, 1),
+    // found with --dump-variadic-sends over 27.3's programs; in the libraries they load no class has a plain method of such a name.
+    // Photos and Notes: error descriptions, strings, a database activity's reason
+    ("localizedStringWithValidatedFormat:validFormatSpecifiers:", 2, 1, 2),
+    ("stringWithValidatedFormat:validFormatSpecifiers:", 2, 1, 2),
+    ("msv_errorWithDomain:code:debugDescription:", 3, 3, 2),
+    ("px_errorWithDomain:code:debugDescription:", 3, 3, 2),
+    ("px_errorWithDomain:code:underlyingError:debugDescription:", 4, 4, 2),
+    ("px_errorWithDomain:code:underlyingError:userInfo:debugDescription:", 5, 5, 2),
+    ("px_genericErrorWithDebugDescription:", 1, 1, 2),
+    ("databaseActivityWithReason:", 1, 1, 2),
+    ("ic_saveWithLogDescription:", 1, 1, 2),
+    // prequelite (revisiond)
+    ("formatInjection:", 1, 1, 2),
+    // objects, classes or C strings up to a nil: UIKit, AccessibilityUtilities (the entitlements one of which a message's
+    // sender must have), AXCoreUtilities, ContactsFoundation, iWork
+    ("appearanceWhenContainedIn:", 1, 0, 0),
+    ("appendNamesAndObjects:", 1, 0, 0),
+    ("setHandlerWithTarget:selector:forKey:possibleRequiredEntitlements:", 4, 0, 0),
+    ("validateClass:hasInstanceMethod:withFullSignature:", 3, 0, 0),
+    ("allowSimultaneousRecognitionByRecognizers:", 1, 0, 0),
+    ("tsu_addObjects:", 1, 0, 0),
+    // ScreenReaderCore: as many objects as `count` says; the wait time is a double, so five arguments are in x registers
+    ("performSelector:withThreadKey:waitTime:cancelMask:count:objects:", 5, 0, 0),
 ];
 
 /// Variadic C functions with a typed fixed part: name, fixed arg count, signature. The signature lists the

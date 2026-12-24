@@ -56,7 +56,7 @@ fn main() {
     #[cfg(unix)]
     if root == std::path::Path::new("/") {
         use anathema_update::{home, state::Paths};
-        home::repair_once(&Paths::new(&root), home::FIRST_UID, &home::home_of);
+        home::repair_all(&Paths::new(&root), home::FIRST_UID, &home::home_of);
     }
     let opener: Box<dyn EspOpener> = match esp {
         Some(p) => Box::new(FileEsp(p)),

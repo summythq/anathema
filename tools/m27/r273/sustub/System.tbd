@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+current-version: 1
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _dispatch_main, _dispatch_time, _dispatch_get_global_queue, _dispatch_after, __NSConcreteStackBlock,
+               __Block_object_assign, __Block_object_dispose ]
+...

@@ -1615,6 +1615,10 @@ static int msgsend_call(cpu_t *c, u64 target) {
     return 0;
 }
 
+/* What every symbol of a lazily loaded library that this macOS lacks points at: a call of it returns 0, a variable reads
+ * as 0. */
+static const u64 aot_absent[32];
+
 void aot_icall(cpu_t *c, u64 target) {
     u64 off = target - IMG(0);
     if (off >= aot_code_lo && off < aot_code_hi) {
@@ -1637,6 +1641,11 @@ void aot_icall(cpu_t *c, u64 target) {
         fflush(stderr);
         __asm__ volatile("callq *%0" : : "r"(target)); /* SIGSEGV at 0, as on arm64 */
     }
+    if (target == (u64)aot_absent) {
+        c->x[0] = c->x[1] = 0;
+        memset(&c->v[0], 0, sizeof c->v[0]);
+        return;
+    }
     if (tlv_call(c, target)) {
         aot_tlv(c);
         return;
@@ -1658,6 +1667,52 @@ void aot_icall(cpu_t *c, u64 target) {
         return;
     }
     aot_call_generic(c, target);
+}
+
+/* `_dyld_lazy_load(&loaded, mh)`, which a program calls before it takes a symbol of a lazily loaded library (macOS 27,
+ * LC_LAZY_LOAD_DYLIB_INFO). dyld ends the program when the library does not exist, which a strong import never lets
+ * happen on arm64: Preview's CoreUSDEdit is in the arm64 cache only, and opening one of its menus asks whether the
+ * document is a UsdDocument. Without the library a class is nil (isKindOfClass: says no), a function returns 0 and a
+ * constant is 0, so only the feature is missing. The blob's layout: link.rs lazy_load_for_x86. */
+void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
+    const u8 *base = mh, *p = base + 32, *info = NULL;
+    u64 text = 0, linkedit = 0; /* linkedit: what to add to a file offset in there */
+    for (u32 n = *(const u32 *)(base + 16); n && !info; n--, p += *(const u32 *)(p + 4)) {
+        u32 cmd = *(const u32 *)p;
+        if (cmd == 0x19 && !strcmp((const char *)p + 8, "__TEXT")) text = *(const u64 *)(p + 24);
+        if (cmd == 0x19 && !strcmp((const char *)p + 8, "__LINKEDIT")) linkedit = *(const u64 *)(p + 24) - *(const u64 *)(p + 40);
+        if (cmd == 0x3a) { /* LC_LAZY_LOAD_DYLIB_INFO */
+            const u8 *b = base + (linkedit - text) + *(const u32 *)(p + 8);
+            if (*(const u32 *)(b + 4) == (u32)((const u8 *)loaded - base)) info = b;
+        }
+    }
+    const char *path = info ? (const char *)info + *(const u32 *)info : NULL;
+    /* looked up here: only three of 1008 programs come this way, the others need no import of them */
+    _Bool (*exists)(const char *) = (_Bool (*)(const char *))dlsym(RTLD_DEFAULT, "dlopen_preflight");
+    void (*load)(u32 *, const void *) = (void (*)(u32 *, const void *))dlsym(RTLD_DEFAULT, "_dyld_lazy_load");
+    if (load && (!path || !exists || exists(path))) {
+        load(loaded, mh);
+        return;
+    }
+    if (!path) {
+        aot_err("m27aot[%s]: a lazily loaded library without its description\n", aot_name);
+        aot_die();
+    }
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    if (!__atomic_load_n(loaded, __ATOMIC_ACQUIRE)) {
+        aot_err("m27aot[%s]: %s is not in this macOS: its classes are nil, its functions return 0\n", aot_name, path);
+        const u32 *name = (const u32 *)(info + *(const u32 *)(info + 20));
+        u64 *slot = (u64 *)(base + *(const u32 *)(info + 12)), v;
+        do { /* DYLD_CHAINED_PTR_64_OFFSET binds; the ordinal is the symbol's index */
+            v = *slot;
+            const char *sym = (const char *)info + name[v & 0xffffff];
+            *slot = !strncmp(sym, "_OBJC_", 6) ? 0 : (u64)aot_absent;
+            slot = (u64 *)((u8 *)slot + (v >> 51 & 0xfff) * 4);
+        } while (v >> 51 & 0xfff);
+        __atomic_store_n(loaded, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&lock);
 }
 
 /* aot_icall for a call site that set x8 to a stack buffer just before (see Lifter::sret_indirect).

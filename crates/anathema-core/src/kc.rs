@@ -69,7 +69,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 11] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -83,10 +83,16 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 11] = [
     ("AnathemaPS2.kext", "net.summyt.anathema.ps2"),
     ("AnathemaI2CHID.kext", "net.summyt.anathema.i2chid"),
     ("AnathemaAMDGPIO.kext", "net.summyt.anathema.amdgpio"),
+    // Wi-Fi, one of the two (both match the same cards): a real Wi-Fi interface, or a plain Ethernet one to try a card
+    ("AnxWiFi80211.kext", IO80211_DRIVER),
+    ("AnathemaWiFi.kext", "net.summyt.anathema.wifi"),
 ];
-/// Our Ethernet drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
+/// Our network drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
-const NET_DRIVERS: [&str; 5] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", "net.summyt.anathema.rge"];
+const NET_DRIVERS: [&str; 7] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", "net.summyt.anathema.rge", IO80211_DRIVER, "net.summyt.anathema.wifi"];
+const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
+/// What the native Wi-Fi driver is linked against; without that driver nothing in the collection needs them.
+const IO80211_ROOTS: [&str; 3] = ["com.apple.iokit.IOSkywalkFamily", "com.apple.driver.corecapture", "com.apple.iokit.IO80211Family"];
 /// The networking stack (with the entitlement shim below) and Apple's own drivers: RTL8125CP, USB adapters, VirtIO.
 /// AppleEthernetRL matches every RTL8125/8126 but refuses all revisions except the CP, so a common RTL8125B board has no
 /// en0 without AnathemaRGE. Both can be in one collection: AnathemaRGE's probe reads the chip's revision and wins only
@@ -481,6 +487,9 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     }
     if net {
         roots.extend(NET_ROOTS.map(str::to_string));
+    }
+    if have.iter().any(|(_, id)| *id == IO80211_DRIVER) {
+        roots.extend(IO80211_ROOTS.map(str::to_string));
     }
     if have.iter().any(|(_, id)| id.ends_with(".hda")) {
         roots.push(AUDIO_ROOT.to_string());
