@@ -1,5 +1,7 @@
 // The ACPI platform expert: tables, CPUs, interrupt routing, device nubs, clock and power. Copyright Anathema.
 #include "anacpi.h"
+#include "identity.h"
+#include <IOKit/IOKitKeys.h>
 #include "irq.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -169,7 +171,23 @@ void AnathemaPlatform::startCPUs() {
     IOLog("AnathemaACPI: %u CPUs, %u I/O APIC inputs\n", (unsigned)ncpus, ioapic ? (unsigned)ioapic->count : 0);
 }
 
+// The serial number, only when the loader was given a Mac identity: the kernel publishes the platform's serial from
+// IOPlatformSerialNumber (IOPlatformExpert::publishPlatformUUIDAndSerial), and the x86 base class has no parser for the
+// device tree's "serial-number", so it is set here, before NVRAM registration publishes it. The value is never logged.
+static void publishSerial(IOService *dev) {
+    OSData *d = OSDynamicCast(OSData, dev->getProperty("serial-number"));
+    char serial[33];
+    if (!d || dev->getProperty(kIOPlatformSerialNumberKey)) return;
+    if (!anTextFromData((const uint8_t *)d->getBytesNoCopy(), d->getLength(), serial)) {
+        IOLog("AnathemaACPI: mac identity: the serial number is malformed, none set\n");
+        return;
+    }
+    if (OSString *s = OSString::withCString(serial)) { dev->setProperty(kIOPlatformSerialNumberKey, s); s->release(); }
+    IOLog("AnathemaACPI: mac identity: serial number set\n");
+}
+
 bool AnathemaPlatform::start(IOService *provider) {
+    publishSerial(provider);
     ioapicName = OSSymbol::withCString("io-apic");
     nextMessagedVector = 0x70;
     if (!initACPI()) return false;
@@ -200,7 +218,15 @@ const char *AnathemaPlatform::excludeList(void) { return "()"; }
 // have to be here: IODTPlatformExpert takes the machine name from the device tree's "model" and the model name from its
 // "compatible", and ours is "ACPI" (this driver matches on it).
 bool AnathemaPlatform::getMachineName(char *name, int max) { strlcpy(name, "x86_64", max); return true; }
-bool AnathemaPlatform::getModelName(char *name, int max) { strlcpy(name, "Anathema1,1", max); return true; }
+// The device tree's "model" is Anathema1,1, or the one of the Mac identity.
+bool AnathemaPlatform::getModelName(char *name, int max) {
+    IOService *dev = getProvider();
+    OSData *m = dev ? OSDynamicCast(OSData, dev->getProperty("model")) : NULL;
+    char model[33];
+    if (!m || !anTextFromData((const uint8_t *)m->getBytesNoCopy(), m->getLength(), model)) strlcpy(model, "Anathema1,1", sizeof(model));
+    strlcpy(name, model, max);
+    return true;
+}
 
 // ---- device nubs ----
 
