@@ -176,6 +176,26 @@ def run_loop_test(fixture, export):
                 with (fixture / "apfs.img").open("rb") as src:
                     receipt, files = staged.verify(fixture, src, selected.size)
                     with patch("builtins.input", return_value=f"ERASE {target} {selected.guid}"):
+                        # Simulate a full variable store after Boot0000, just before BootOrder.
+                        write = start.write
+
+                        def reject_order(key, value):
+                            if key == "BootOrder":
+                                raise OSError("firmware full")
+                            write(key, value)
+
+                        with patch.object(start, "write", reject_order):
+                            try:
+                                p.install(selected, src, receipt, files)
+                            except OSError as error:
+                                require(str(error) == "firmware full", str(error))
+                            else:
+                                raise RuntimeError("Installation ignored firmware failure")
+                        start.verify(selected.menu.before)
+                        with open(target, "rb") as blank:
+                            p.require_blank(blank, selected.size)
+                        require(not list(esp.glob("ana-*")), "Temporary boot files left behind")
+                        print("Firmware refusal restored the original variables and left every target byte zero.")
                         p.install(selected, src, receipt, files)
                 try:
                     p.plan(target, esp)

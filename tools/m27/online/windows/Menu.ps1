@@ -59,7 +59,8 @@ function Get-AnathemaMenu($Plan, [string]$First, [switch]$Prompt) {
         if ($LASTEXITCODE -or $lines.Count -ne 10) { throw 'Could not plan a safe start menu.' }
         if (!$Prompt) { break }
         $lines[3..5] | ForEach-Object { Write-Host $_ }
-        $answer = Read-Host "Choose 1 or 2 [$default]"
+        $number = if ($default -eq 'other') { 1 } else { 2 }
+        $answer = Read-Host "Choose 1 or 2 [$number]"
         if (!$answer) { break }
         $First = switch ($answer) { '1' {'other'} '2' {'macos'} default {throw 'Choose 1 or 2.'} }
         $Prompt = $false

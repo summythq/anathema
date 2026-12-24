@@ -59,7 +59,8 @@ class Menu:
     def describe(self):
         first, label, _, path = parse_settings(self.settings.encode())
         print(f"Start first: {'macOS' if first == 'macos' else label}. Other loader: {path}")
-        print(f"Boot{self.number:04X} Anathema: {OWN}. Shared fallback unchanged.")
+        action = "Reuse" if self.before[f"Boot{self.number:04X}"] else "Create"
+        print(f"{action} Boot{self.number:04X} Anathema: {OWN}. Shared fallback unchanged.")
         for title, values in (("Current", self.before), ("Planned", self.after)):
             order = struct.iter_unpack("<H", values["BootOrder"][4:])
             print(f"{title} BootOrder: " + " ".join(f"{n:04X}" for n, in order))

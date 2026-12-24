@@ -30,8 +30,10 @@ if ($PSCmdlet.ParameterSetName -eq 'Reinstall') {
 $plan = Get-AnathemaPlan @selection
 [Anathema.Firmware]::Enable()
 $menu = Get-AnathemaMenu $plan (([string]$First).ToLowerInvariant()) -Prompt:(!$First)
-Write-Host "Start first: $($menu.First). Other loader: $($menu.Loader)"
-Write-Host "$($menu.Key) Anathema: \EFI\Anathema\menu.efi. No fallback or BootNext changes."
+$firstLabel = if ($menu.First -eq 'macos') { 'macOS' } else { ($menu.Settings.Split("`n")[1]).Substring(5) }
+Write-Host "Start first: $firstLabel. Other loader: $($menu.Loader)"
+$entryAction = if ($menu.Before[$menu.Key]) { 'Reuse' } else { 'Create' }
+Write-Host "$entryAction $($menu.Key) Anathema: \EFI\Anathema\menu.efi. No fallback or BootNext changes."
 Write-Host "BootOrder now: $(Get-AnathemaOrder $menu.Before.BootOrder)   planned: $(Get-AnathemaOrder $menu.After.BootOrder)"
 $plan | Select-Object Model,Serial,Disk,Number,PartitionId,Bytes,EspId,@{n='FreeEfiMiB';e={[math]::Floor($_.Free / 1MB)}} | Format-List
 if ($Reinstall) {

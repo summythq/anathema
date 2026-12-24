@@ -74,7 +74,7 @@ try {
         if ($before -ne [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$part.Guid,$apfs,
             $part.Offset,$part.Size,$part.Guid)) { throw 'Unexpected GPT change after readback' }
         Assert-AnathemaBootCopy $temp $receipt.boot
-        Set-AnathemaMenu $menu
+        Assert-BootVariables $menu.After
         Write-Host 'GPT copies verified. Publishing on the VHDX FAT32 volume.'
         Publish-AnathemaBootFiles $temp @{Esp=$efi; Previous=$null; PreviousArgs=$null; BootProof=$null}
     }
@@ -115,8 +115,24 @@ try {
         }
         Assert-FreeBootPaths $efi
         if (![IO.Directory]::Exists($vol.Path)) { throw 'Failed hash left NTFS inaccessible' }
+        $planMenu = [Action]{
+            $verify.Invoke()
+            Assert-AnathemaBootCopy $temp $receipt.boot
+            Set-AnathemaMenu $menu
+        }
+        $script:failOrder = $true
+        try {
+            [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
+                $part.Offset, $part.Size, $src, $id, $hash, $planMenu, $publish)
+            throw 'Ignored firmware refusal'
+        } catch {
+            if ($_.Exception.Message -notlike '*Firmware refused*') { throw }
+            Undo-AnathemaMenu $menu
+        }
+        $script:failOrder = $false
+        if (![IO.Directory]::Exists($vol.Path)) { throw 'Menu refusal left NTFS inaccessible' }
         [Anathema.Partition]::Install([guid]$vol.Path.Substring(10,38), $disk.Number,
-            $part.Offset, $part.Size, $src, $id, $hash, $verify, $publish)
+            $part.Offset, $part.Size, $src, $id, $hash, $planMenu, $publish)
     } finally { $src.Dispose() }
     $after = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
     if ([guid]$after.GptType -ne [guid]$apfs -or $after.Guid -ne $part.Guid -or
@@ -193,6 +209,7 @@ try {
     $verifyBoot = [Action]{
         Assert-AnathemaBootCopy $temp $newReceipt.boot
         Assert-AnathemaBootProof $plan
+        Set-AnathemaMenu $again
     }
     try {
         $proofBefore = $plan.BootProof
