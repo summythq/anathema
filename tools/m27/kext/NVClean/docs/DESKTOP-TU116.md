@@ -67,9 +67,11 @@ guard, then the preference file, and last the new file over the old one in one r
 **The guard** (`g`, a LaunchDaemon) runs at every start while this is installed. It needs no screen and no keyboard. It takes everything back and starts macOS again when
 
 - the start before ended in the middle (panic, freeze, power),
-- after 150 s there is no login window, or no picture in the memory the display shows (the driver looks at 64 of its pixels once a second),
+- after 150 s there is no login window,
+- after 150 s there is no picture in the memory the display shows (the driver looks at 64 of its pixels once a second) and WindowServer is not working on one. While it uses 3 s of processor time in 30 s it gets longer, 10 minutes at most: the first start of a
+  fresh system makes every shader and has much else to do. A screen that stays black is taken back in any case,
 - WindowServer ended three times in that time,
-- with `nvc_pipe=1`, nobody said within ten minutes that the desktop can be seen. Once is enough,
+- with `nvc_pipe=1`, nobody said within ten minutes that the desktop can be seen (`card/i ok`). Once is enough. From then on the guard looks for no picture in that start, and `card/i ok` says so only when the guard has noted it,
 - on any boot line, the accelerator is on a display that NVClean did not light, 150 s after the start.
 
 It also finishes an installation or an undo that was cut off. Its log is `/private/var/db/anathema-desktop.log`, and a copy goes to the stick if that is there.
