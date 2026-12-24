@@ -37,6 +37,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 typedef uint64_t IOPMDriverAssertionID;
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/pci/IOPCIDevice.h>
+#include <pexpert/pexpert.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <sys/random.h>
@@ -56,6 +57,13 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "../wpa/ccmp_replay.h"
 
 #define LOG(fmt, ...) IOLog("AnathemaWiFi: " fmt "\n", ##__VA_ARGS__)
+
+#ifdef ANX_KIT_REGS
+/* host tests: a fake card stands behind every register access */
+extern uint32_t kitRegRead(uint32_t r);
+extern void kitRegWrite(uint32_t r, uint32_t v);
+extern void kitRegWrite8(uint32_t r, uint8_t v);
+#endif
 
 using namespace anxwifi;
 
@@ -338,14 +346,27 @@ public:
 	bool rxGateWarned = false, scanThreadWarned = false;
 
 	/* helpers */
+#ifdef ANX_KIT_REGS
+	uint32_t rd(uint32_t r) const { return kitRegRead(r); }
+	void wr(uint32_t r, uint32_t v) { kitRegWrite(r, v); }
+	void wr8(uint32_t r, uint8_t v) { kitRegWrite8(r, v); }
+#else
 	uint32_t rd(uint32_t r) const { return *(volatile uint32_t *)(regs + r); }
 	void wr(uint32_t r, uint32_t v) { *(volatile uint32_t *)(regs + r) = v; }
 	void wr8(uint32_t r, uint8_t v) { *(volatile uint8_t *)(regs + r) = v; }
+#endif
 	void setBit(uint32_t r, uint32_t m) { wr(r, rd(r) | m); }
 	bool poll(uint32_t r, uint32_t mask, uint32_t want, uint32_t us);
 	bool grabNic();
 	void releaseNic();
-	bool readRfId();
+	virtual bool readRfId();
+	/* where the 8000 family differs from everything newer (gen1/IwlGen8000.inc); these are the newer ones' answers */
+	virtual bool pre9000() const { return false; }  /* an 8 KiB BAR and no MSI-X */
+	virtual bool legacyInterrupt() { return false; } /* true: the causes were in CSR_INT, and are handled */
+	virtual void maskRfKill() { wr(CSR_MSIX_HW_INT_MASK_AD, 0xffffffff); }
+	virtual void listenRfKill() { confMsix(0, MSIX_HW_INT_CAUSES_REG_RF_KILL); }
+	virtual void rxKick() { wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWidx()); }
+	virtual void finishMacCtx(iwl_mac_ctx_cmd &) {}
 	void setLtr();
 	void wrPrph(uint32_t a, uint32_t v);
 	uint32_t rdPrph(uint32_t a);
@@ -369,6 +390,7 @@ public:
 	void rxHandle();
 	virtual void handlePacket(const uint8_t *pkt, uint32_t len);
 	void handleRxMpdu(const uint8_t *p, uint32_t len);
+	void deliverMpdu(const uint8_t *f, uint32_t len, uint32_t status, int8_t rssi, uint8_t channel);
 	void handleData(const uint8_t *f, uint32_t len, uint32_t status);
 	void handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_t channel);
 	virtual void handleTxResp(const uint8_t *p, uint32_t len);
@@ -463,8 +485,8 @@ public:
 	/* TX write pointers: the 22000 family's wrap at 256, this generation's at 65536, for every ring size */
 	uint32_t wrPtr(uint32_t count) const { return count & (gen3 ? 0xffff : kWritePtrMod - 1); }
 	void wrUmacPrph(uint32_t a, uint32_t v) { wrPrph(a + (gen3 ? IWL_GEN3_UMAC_PRPH_OFFSET : 0), v); }
-	void rxPut(uint32_t slot, uint32_t vid);
-	uint32_t rxVid(uint32_t slot) const;
+	virtual void rxPut(uint32_t slot, uint32_t vid);
+	virtual uint32_t rxVid(uint32_t slot) const;
 	bool gen3RxSkip(uint32_t slot, uint32_t off);
 	bool rxJoined = false;                /* the last buffer's packet goes on in the next one */
 	uint32_t crfRfId();
@@ -723,7 +745,7 @@ bool IwlBackend::attach()
 	pci->setBusMasterEnable(true);
 	pci->setMemoryEnable(true);
 	map = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
-	if (!map || map->getLength() < 0x4000) {
+	if (!map || map->getLength() < (pre9000() ? 0x2000u : 0x4000u)) {
 		LOG("no usable BAR0");
 		return false;
 	}
@@ -765,11 +787,13 @@ bool IwlBackend::attach()
 		return false;
 	/* transInit() sets the device up for MSI-X. These cards offer plain MSI too, and macOS takes that unless told
 	 * otherwise: then no interrupt would ever come. So ask for MSI-X, and poll if we do not get it */
-	if (pci->configureInterrupts(kIOInterruptTypePCIMessagedX, 1, 1) != kIOReturnSuccess)
-		LOG("MSI-X refused");
+	const bool msi = pre9000();                     /* but the 8000 family, which has MSI only */
+	if (pci->configureInterrupts(msi ? kIOInterruptTypePCIMessaged : kIOInterruptTypePCIMessagedX, 1, 1) !=
+	    kIOReturnSuccess)
+		LOG("%s refused", msi ? "MSI" : "MSI-X");
 	for (int i = 0, type = 0; pci->getInterruptType(i, &type) == kIOReturnSuccess; i++) {
 		LOG("interrupt source %d: type 0x%x", i, type);
-		if ((type & kIOInterruptTypePCIMessagedX) && irqIndex < 0)
+		if ((type & (kIOInterruptTypePCIMessagedX | (msi ? kIOInterruptTypePCIMessaged : 0))) && irqIndex < 0)
 			irqIndex = i;
 	}
 	target = OSTypeAlloc(AnxIwlTarget);
@@ -799,7 +823,7 @@ bool IwlBackend::attach()
 		LOG("no news of sleep and wake: the card will not work after a sleep");
 	LOG("%s (8086:%04x/%04x, %s) hw_rev 0x%08x rf_id 0x%08x, BAR0 %llu KiB, interrupt %s", chipName, dev->device,
 	    subdev, dev->integrated ? "integrated CNVi" : "discrete", hwRev, rfId,
-	    (unsigned long long)map->getLength() / 1024, irq ? "MSI-X" : "none (polling)");
+	    (unsigned long long)map->getLength() / 1024, irq ? (msi ? "MSI" : "MSI-X") : "none (polling)");
 	return true;
 }
 
@@ -1078,7 +1102,7 @@ void IwlBackend::rxHandle()
 	}
 	if (n) {
 		__sync_synchronize();
-		wr(RFH_Q0_FRBDCB_WIDX_TRG, rxWidx());
+		rxKick();
 	}
 }
 
@@ -1086,6 +1110,8 @@ void IwlBackend::interrupt(IOInterruptEventSource *, int)
 {
 	if (inReset)
 		return;                         /* (the reset clears causes and masks) */
+	if (legacyInterrupt())
+		return;
 	uint32_t fh = rd(CSR_MSIX_FH_INT_CAUSES_AD), hw = rd(CSR_MSIX_HW_INT_CAUSES_AD);
 	if (irq)
 		irqCount++;
@@ -1411,16 +1437,22 @@ void IwlBackend::handleRxMpdu(const uint8_t *p, uint32_t len)
 		f = rxPad;
 		mpduLen -= 2;
 	}
+	deliverMpdu(f, mpduLen, status, rssi, chan);
+}
+
+/* a received frame, whichever way the hardware described it: status in the bits of IWL_RX_MPDU_STATUS_* */
+void IwlBackend::deliverMpdu(const uint8_t *f, uint32_t len, uint32_t status, int8_t rssi, uint8_t channel)
+{
 	switch (f[0] & 0x0c) {
 	case 0x00:
-		handleMgmt(f, mpduLen, rssi, chan);
+		handleMgmt(f, len, rssi, channel);
 		break;
 	case 0x08:
 		if (linkState != kLinkDown && !memcmp(f + 10, cur.r.bssid, 6)) {
 			cur.r.rssi = rssi;
 			stats.rssi = rssi;
 		}
-		handleData(f, mpduLen, status);
+		handleData(f, len, status);
 		break;
 	}
 }
@@ -2090,7 +2122,7 @@ void IwlBackend::powerOff()
 		/* stopped already, listening for the radio switch or cooling down: not any more */
 		blocked = 0;
 		if (regs)
-			wr(CSR_MSIX_HW_INT_MASK_AD, 0xffffffff);
+			maskRfKill();
 		irqSwitch(false);
 	}
 	if (!up)
@@ -2372,6 +2404,7 @@ int IwlBackend::macContext(uint32_t action, bool assoc)
 			}
 		}
 	}
+	finishMacCtx(m);
 	int r = sendCmd(MAC_CONTEXT_CMD, 0, &m, sizeof m);
 	if (!r)
 		macAssoc = assoc;
@@ -3305,7 +3338,7 @@ void IwlBackend::blockRadio(int why)
 	/* the reset cleared the interrupt set-up; a stopped card still reports its switch */
 	apmInit();
 	if (wakeMac())
-		confMsix(0, MSIX_HW_INT_CAUSES_REG_RF_KILL);
+		listenRfKill();
 	client->wifiRadioBlocked(why);
 }
 
@@ -3323,7 +3356,7 @@ void IwlBackend::radioSwitch()
 	} else if (blocked == kRadioSwitchedOff && !up) {
 		apmInit();
 		if (wakeMac())
-			confMsix(0, MSIX_HW_INT_CAUSES_REG_RF_KILL);
+			listenRfKill();
 		else
 			LOG("the card does not wake: the switch is noticed at the next start only");
 	}
@@ -3431,6 +3464,7 @@ void IwlBackend::getStats(WiFiStats *s) const
 }
 
 #include "gen1/IwlGen1.inc"
+#include "gen1/IwlGen8000.inc"
 
 } /* namespace */
 

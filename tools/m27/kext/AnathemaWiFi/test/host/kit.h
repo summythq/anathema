@@ -15,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/types.h>
+#include <map>
 
 typedef uint8_t UInt8; typedef uint16_t UInt16; typedef uint32_t UInt32; typedef uint64_t UInt64; typedef int32_t SInt32;
 typedef int IOReturn; typedef UInt32 IOOptionBits; typedef unsigned long vm_size_t; typedef int kern_return_t; typedef int wait_result_t;
@@ -30,6 +31,20 @@ inline long kitDmaCalls = 0, kitDmaFail = 0;    /* the kitDmaFail-th DMA allocat
 inline long kitDmaLive = 0, kitMallocLive = 0;  /* what is not given back */
 inline uint8_t *kitRegs = nullptr; inline size_t kitRegsLen = 0;
 inline void (*kitOnSleep)() = nullptr;          /* the fake card's chance to answer while the driver waits */
+
+/* ---- boot-args: the space-separated name=number list the machine was started with ---- */
+inline const char *kitBootArgs = "anxwifi_8000=1";     /* the untried 8000 family is switched on for the tests */
+static inline int PE_parse_boot_argn(const char *name, void *val, int len)
+{
+	size_t n = strlen(name);
+	for (const char *p = kitBootArgs; (p = strstr(p, name)); p += n)
+		if ((p == kitBootArgs || p[-1] == ' ') && p[n] == '=') {
+			uint32_t v = (uint32_t)strtoul(p + n + 1, nullptr, 0);
+			memcpy(val, &v, len < 4 ? len : 4);
+			return 1;
+		}
+	return 0;
+}
 
 /* ---- libkern, IOLib ---- */
 static inline void IOLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -119,6 +134,7 @@ static inline IONotifier *registerPrioritySleepWakeInterest(IOServiceInterestHan
 struct sleepWakeNote { unsigned long returnValue; };
 
 inline void *kernel_task = nullptr;
+inline std::map<uint64_t, std::pair<uint8_t *, size_t>> kitDmaBlocks;       // what is live, by the address the device sees
 struct IOBufferMemoryDescriptor : OSObject {
 	uint8_t *va = nullptr; uint64_t pa = 0; size_t len = 0;
 	static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *, IOOptionBits, uint64_t n, uint64_t)
@@ -127,10 +143,10 @@ struct IOBufferMemoryDescriptor : OSObject {
 		if (++kitDmaCalls == kitDmaFail) return nullptr;
 		auto *m = new IOBufferMemoryDescriptor;
 		m->va = (uint8_t *)aligned_alloc(4096, (n + 4095) & ~4095ull); m->len = n; m->pa = next; next += (n + 8191) & ~4095ull;
-		kitDmaLive++;
+		kitDmaLive++; kitDmaBlocks[m->pa] = { m->va, (size_t)n };
 		return m;
 	}
-	~IOBufferMemoryDescriptor() override { ::free(va); kitDmaLive--; }
+	~IOBufferMemoryDescriptor() override { kitDmaBlocks.erase(pa); ::free(va); kitDmaLive--; }
 	IOReturn prepare() { return 0; } IOReturn complete() { return 0; }
 	void *getBytesNoCopy() { return va; }
 };
