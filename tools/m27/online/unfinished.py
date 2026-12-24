@@ -13,7 +13,7 @@ import re
 import shutil
 
 from installer import require
-from previous import DUMP, FIRMWARE, LOGS, previous_file
+from previous import BUNDLES, DUMP, FIRMWARE, LOGS, companion_file, previous_file
 from staged import BLOCK, LOADER, MENU, VISIBILITY, SETTINGS, SUPPORT, regular, sha256
 
 NAME = "started.json"
@@ -101,10 +101,14 @@ def tree(folder, prefix):
         require(not path.is_symlink(), "Redirected boot files on the ESP")
         relative = path.relative_to(folder).as_posix()
         if path.is_dir():
-            require(prefix == "anathema" and relative.lower() == FIRMWARE, "Unknown boot directory on the ESP")
+            require(prefix == "anathema" and relative.lower() in BUNDLES | {FIRMWARE}, "Unknown boot directory on the ESP")
         else:
             if "/" in relative:
-                require(DUMP.fullmatch(path.name.lower()), "Unexpected file in previous firmware directory")
+                group = relative.lower().split("/")[0]
+                if group == FIRMWARE:
+                    require(DUMP.fullmatch(path.name.lower()), "Unexpected file in previous firmware directory")
+                else:
+                    require(group in BUNDLES and companion_file(group, path.name.lower()), "Unexpected Companion file")
             out[prefix + "/" + relative] = sha256(previous_file(path))
     return out
 

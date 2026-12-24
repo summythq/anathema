@@ -266,6 +266,14 @@ try {
     foreach ($log in 'boot.log','kernel-prev.log','firmware-acpi\DSDT.aml','firmware-acpi\SSDT-2-OEM.aml') {
         [IO.File]::WriteAllText("$efi\anathema\$log",'previous boot')
     }
+    [IO.File]::WriteAllText("$efi\anathema\wanted-build.txt","26C62`n")
+    foreach ($file in 'drivers\Some.kext.tar.prev','wanted\manifest.json.sig.new') {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$efi\anathema\$file"))
+        [IO.File]::WriteAllText("$efi\anathema\$file",'proof')
+    }
+    [IO.File]::WriteAllText("$efi\anathema\wanted\personal.tar",'keep')
+    Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'Unexpected file'
+    [IO.File]::Delete("$efi\anathema\wanted\personal.tar")
     $backup = "$efi\EFI\Anathema\BOOTX64.EFI.prev"
     [IO.File]::WriteAllText($backup,'MZ foreign')
     Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $null } 'Unrecognized previous'

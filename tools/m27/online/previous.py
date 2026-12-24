@@ -29,6 +29,19 @@ UPDATE = {"update-pending", "update-undo", "update-rolled-back"}
 SUFFIXES = (".prev", ".new", ".prev-absent")
 
 
+# The helper stages a signed driver or requested build for a later install.
+# Archive only these exact shapes, never copy them into the new system.
+BUNDLES = {"drivers", "wanted"}
+
+
+def companion_file(folder, name):
+    suffixes = (".new", ".prev") if folder == "drivers" else (".new",)
+    base = next((name.removesuffix(s) for s in suffixes if name.endswith(s)), name)
+    if base in {"manifest.json", "manifest.json.sig", "revoked.json", "revoked.json.sig"}:
+        return True
+    return folder == "drivers" and re.fullmatch(r"[a-z0-9_-][a-z0-9_.-]{0,54}\.kext\.tar", base)
+
+
 def payload_name(name):
     return next((name.removesuffix(s) for s in SUFFIXES if name.endswith(s)), name)
 
@@ -169,6 +182,18 @@ def evidence(esp, identity, external):
     settings = None
     for path in support.iterdir():
         name = path.name.lower()
+        if name in ("wanted-build.txt", "wanted-build.txt.new"):
+            require(regular(path).stat().st_size <= 11 and re.fullmatch(rb"[0-9]{1,3}[A-Z][0-9]{1,5}[a-z]?\n", path.read_bytes()),
+                    "Unexpected requested macOS build")
+            files["anathema/" + name] = sha256(path)
+            continue
+        if name in BUNDLES:
+            require(path.is_dir() and not path.is_symlink() and path.stat().st_dev == esp.stat().st_dev,
+                    "Invalid Companion directory")
+            for item in path.iterdir():
+                require(companion_file(name, item.name.lower()), f"Unexpected file in {name}: {item.name}")
+                files[f"anathema/{name}/{item.name.lower()}"] = sha256(regular(item))
+            continue
         if name == FIRMWARE:
             require(path.is_dir() and not path.is_symlink() and path.stat().st_dev == esp.stat().st_dev,
                     "Invalid firmware directory")

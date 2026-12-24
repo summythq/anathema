@@ -81,6 +81,27 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
             $hashes[$name] = Get-BootFileHash $path
             continue
         }
+        if ($name -in 'wanted-build.txt','wanted-build.txt.new') {
+            Assert-AnathemaBootFile $path 11
+            if ([IO.File]::ReadAllText($path) -cnotmatch '\A[0-9]{1,3}[A-Z][0-9]{1,5}[a-z]?\n\z') { throw 'Invalid requested build' }
+            $hashes[$name] = Get-BootFileHash $path
+            continue
+        }
+        if ($name -in 'drivers','wanted') {
+            $dir = [IO.DirectoryInfo]::new($path)
+            if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid Companion directory' }
+            foreach ($item in $dir.GetFileSystemInfos()) {
+                $base = $item.Name.ToLowerInvariant() -creplace '\.new\z',''
+                if ($name -eq 'drivers') { $base = $item.Name.ToLowerInvariant() -creplace '\.(prev|new)\z','' }
+                if ($base -notin 'manifest.json','manifest.json.sig','revoked.json','revoked.json.sig' -and
+                    !($name -eq 'drivers' -and $base -cmatch '\A[a-z0-9_-][a-z0-9_.-]{0,54}\.kext\.tar\z')) {
+                    throw "Unexpected file in $name"
+                }
+                Assert-AnathemaBootFile $item.FullName
+                $hashes["$name/$($item.Name.ToLowerInvariant())"] = Get-BootFileHash $item.FullName
+            }
+            continue
+        }
         if ($name -eq 'firmware-acpi') {
             $dir = [IO.DirectoryInfo]::new($path)
             if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

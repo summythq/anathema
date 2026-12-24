@@ -86,8 +86,17 @@ class ProofTests(unittest.TestCase):
             (support / name).touch()
         for name in ("xargs.txt", "xargs.txt.prev", "xargs-try.txt"):
             (support / name).write_text(f'rd=uuid boot-uuid="{old.volume}" anathema.update=1')
+        (support / "wanted-build.txt").write_bytes(b"26C62\n")
+        for filename in ("drivers/Some.kext.tar.prev", "wanted/manifest.json.sig.new"):
+            (support / filename).parent.mkdir()
+            (support / filename).write_bytes(b"proof")
+        extra = support / "wanted/personal.tar"
+        extra.write_bytes(b"keep")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
+            previous.evidence(esp, old, None)
+        extra.unlink()
         proof = previous.evidence(esp, old, None)
-        self.assertEqual(len(proof.files), 16)
+        self.assertEqual(len(proof.files), 19)
         self.assertEqual(unfinished.fold(proof.files, "anathema"),
                          unfinished.fold(unfinished.tree(support, "anathema").items(), "anathema"))
         (support / "xreport").write_bytes(b"1")
