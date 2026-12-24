@@ -13,7 +13,7 @@ callees themselves:
   - every candidate (a non-generic function with 7+ parameters) is looked up with dlsym in an arm64 and an
     x86_64 helper process (Mac Catalyst helpers for iOSSupport modules), and its first 2 KiB dumped;
   - the x86_64 callee's loads from [rbp+16+8j] give each x86 stack slot's width (slots 0 and 1 hold arm
-    x6/x7, so slot j>=2 is arm stack argument j-2);
+    x6/x7, so slot j>=2 is arm stack argument j-2); a 16-byte vector load reads two slots;
   - the arm64 callee's loads from [x29+16+k] give the arm offsets it reads;
   - argument sizes the x86 callee leaves unread are searched over (1/2/4/8). A function is kept only if
     every consistent assignment puts each read argument at the same arm offset, and that layout differs
@@ -189,6 +189,11 @@ def x86_loads(ins):
             continue  # a store
         if mn.startswith('lea'):
             continue
+        off = int(m.group(1), 16)
+        if re.match(r'v?mov(aps|ups|apd|upd|dqa|dqu)$', mn):
+            # two words in one vector load (a String): both slots are read
+            r[off], r[off + 8] = 8, 8
+            continue
         if mn.startswith('pinsr'):
             w = {'b': 1, 'w': 2, 'd': 4, 'q': 8}[mn[5]]
         elif mn == 'movss':
@@ -201,7 +206,6 @@ def x86_loads(ins):
             w = XW[mn[-1]]
         else:
             w = 8
-        off = int(m.group(1), 16)
         r[off] = max(r.get(off, 0), w)
     return r
 
@@ -294,4 +298,5 @@ def main():
         print('ambiguous', n, file=sys.stderr)
 
 
-main()
+if __name__ == '__main__':
+    main()

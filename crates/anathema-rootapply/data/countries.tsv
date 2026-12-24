@@ -1,0 +1,247 @@
+# country, name, temperature (C or F), units (metric, us, uk), main time zone (by make-regions.py)
+AF	Afghanistan	C	metric	Asia/Kabul
+AL	Albania	C	metric	Europe/Tirane
+DZ	Algeria	C	metric	Africa/Algiers
+AS	American Samoa	F	us	Pacific/Pago_Pago
+AD	Andorra	C	metric	Europe/Andorra
+AO	Angola	C	metric	Africa/Luanda
+AI	Anguilla	C	metric	America/Anguilla
+AG	Antigua & Barbuda	C	metric	America/Antigua
+AR	Argentina	C	metric	America/Argentina/Buenos_Aires
+AM	Armenia	C	metric	Asia/Yerevan
+AW	Aruba	C	metric	America/Aruba
+AU	Australia	C	metric	Australia/Sydney
+AT	Austria	C	metric	Europe/Vienna
+AZ	Azerbaijan	C	metric	Asia/Baku
+BS	Bahamas	F	metric	America/Nassau
+BH	Bahrain	C	metric	Asia/Bahrain
+BD	Bangladesh	C	metric	Asia/Dhaka
+BB	Barbados	C	metric	America/Barbados
+BY	Belarus	C	metric	Europe/Minsk
+BE	Belgium	C	metric	Europe/Brussels
+BZ	Belize	F	metric	America/Belize
+BJ	Benin	C	metric	Africa/Porto-Novo
+BM	Bermuda	C	metric	Atlantic/Bermuda
+BT	Bhutan	C	metric	Asia/Thimphu
+BO	Bolivia	C	metric	America/La_Paz
+BA	Bosnia & Herzegovina	C	metric	Europe/Sarajevo
+BW	Botswana	C	metric	Africa/Gaborone
+BR	Brazil	C	metric	America/Sao_Paulo
+IO	British Indian Ocean Territory	C	metric	Indian/Chagos
+BN	Brunei	C	metric	Asia/Brunei
+BG	Bulgaria	C	metric	Europe/Sofia
+BF	Burkina Faso	C	metric	Africa/Ouagadougou
+BI	Burundi	C	metric	Africa/Bujumbura
+KH	Cambodia	C	metric	Asia/Phnom_Penh
+CM	Cameroon	C	metric	Africa/Douala
+CA	Canada	C	metric	America/Toronto
+CV	Cape Verde	C	metric	Atlantic/Cape_Verde
+BQ	Caribbean NL	C	metric	America/Kralendijk
+KY	Cayman Islands	F	metric	America/Cayman
+CF	Central African Rep.	C	metric	Africa/Bangui
+TD	Chad	C	metric	Africa/Ndjamena
+CL	Chile	C	metric	America/Santiago
+CN	China	C	metric	Asia/Shanghai
+CX	Christmas Island	C	metric	Indian/Christmas
+CC	Cocos (Keeling) Islands	C	metric	Indian/Cocos
+CO	Colombia	C	metric	America/Bogota
+KM	Comoros	C	metric	Indian/Comoro
+CG	Congo (Brazzaville)	C	metric	Africa/Brazzaville
+CD	Congo (Kinshasa)	C	metric	Africa/Kinshasa
+CK	Cook Islands	C	metric	Pacific/Rarotonga
+CR	Costa Rica	C	metric	America/Costa_Rica
+HR	Croatia	C	metric	Europe/Zagreb
+CU	Cuba	C	metric	America/Havana
+CW	Curaçao	C	metric	America/Curacao
+CY	Cyprus	C	metric	Asia/Nicosia
+CZ	Czech Republic	C	metric	Europe/Prague
+CI	Côte d’Ivoire	C	metric	Africa/Abidjan
+DK	Denmark	C	metric	Europe/Copenhagen
+DJ	Djibouti	C	metric	Africa/Djibouti
+DM	Dominica	C	metric	America/Dominica
+DO	Dominican Republic	C	metric	America/Santo_Domingo
+TL	East Timor	C	metric	Asia/Dili
+EC	Ecuador	C	metric	America/Guayaquil
+EG	Egypt	C	metric	Africa/Cairo
+SV	El Salvador	C	metric	America/El_Salvador
+GQ	Equatorial Guinea	C	metric	Africa/Malabo
+ER	Eritrea	C	metric	Africa/Asmara
+EE	Estonia	C	metric	Europe/Tallinn
+SZ	Eswatini (Swaziland)	C	metric	Africa/Mbabane
+ET	Ethiopia	C	metric	Africa/Addis_Ababa
+FK	Falkland Islands	C	metric	Atlantic/Stanley
+FO	Faroe Islands	C	metric	Atlantic/Faroe
+FJ	Fiji	C	metric	Pacific/Fiji
+FI	Finland	C	metric	Europe/Helsinki
+FR	France	C	metric	Europe/Paris
+GF	French Guiana	C	metric	America/Cayenne
+PF	French Polynesia	C	metric	Pacific/Tahiti
+TF	French S. Terr.	C	metric	Indian/Kerguelen
+GA	Gabon	C	metric	Africa/Libreville
+GM	Gambia	C	metric	Africa/Banjul
+GE	Georgia	C	metric	Asia/Tbilisi
+DE	Germany	C	metric	Europe/Berlin
+GH	Ghana	C	metric	Africa/Accra
+GI	Gibraltar	C	metric	Europe/Gibraltar
+GR	Greece	C	metric	Europe/Athens
+GL	Greenland	C	metric	America/Nuuk
+GD	Grenada	C	metric	America/Grenada
+GP	Guadeloupe	C	metric	America/Guadeloupe
+GU	Guam	F	us	Pacific/Guam
+GT	Guatemala	C	metric	America/Guatemala
+GG	Guernsey	C	metric	Europe/Guernsey
+GN	Guinea	C	metric	Africa/Conakry
+GW	Guinea-Bissau	C	metric	Africa/Bissau
+GY	Guyana	C	metric	America/Guyana
+HT	Haiti	C	metric	America/Port-au-Prince
+HN	Honduras	C	metric	America/Tegucigalpa
+HK	Hong Kong	C	metric	Asia/Hong_Kong
+HU	Hungary	C	metric	Europe/Budapest
+IS	Iceland	C	metric	Atlantic/Reykjavik
+IN	India	C	metric	Asia/Kolkata
+ID	Indonesia	C	metric	Asia/Jakarta
+IR	Iran	C	metric	Asia/Tehran
+IQ	Iraq	C	metric	Asia/Baghdad
+IE	Ireland	C	metric	Europe/Dublin
+IM	Isle of Man	C	metric	Europe/Isle_of_Man
+IL	Israel	C	metric	Asia/Jerusalem
+IT	Italy	C	metric	Europe/Rome
+JM	Jamaica	C	metric	America/Jamaica
+JP	Japan	C	metric	Asia/Tokyo
+JE	Jersey	C	metric	Europe/Jersey
+JO	Jordan	C	metric	Asia/Amman
+KZ	Kazakhstan	C	metric	Asia/Almaty
+KE	Kenya	C	metric	Africa/Nairobi
+KI	Kiribati	C	metric	Pacific/Tarawa
+KW	Kuwait	C	metric	Asia/Kuwait
+KG	Kyrgyzstan	C	metric	Asia/Bishkek
+LA	Laos	C	metric	Asia/Vientiane
+LV	Latvia	C	metric	Europe/Riga
+LB	Lebanon	C	metric	Asia/Beirut
+LS	Lesotho	C	metric	Africa/Maseru
+LR	Liberia	C	us	Africa/Monrovia
+LY	Libya	C	metric	Africa/Tripoli
+LI	Liechtenstein	C	metric	Europe/Vaduz
+LT	Lithuania	C	metric	Europe/Vilnius
+LU	Luxembourg	C	metric	Europe/Luxembourg
+MO	Macau	C	metric	Asia/Macau
+MG	Madagascar	C	metric	Indian/Antananarivo
+MW	Malawi	C	metric	Africa/Blantyre
+MY	Malaysia	C	metric	Asia/Kuala_Lumpur
+MV	Maldives	C	metric	Indian/Maldives
+ML	Mali	C	metric	Africa/Bamako
+MT	Malta	C	metric	Europe/Malta
+MH	Marshall Islands	C	metric	Pacific/Majuro
+MQ	Martinique	C	metric	America/Martinique
+MR	Mauritania	C	metric	Africa/Nouakchott
+MU	Mauritius	C	metric	Indian/Mauritius
+YT	Mayotte	C	metric	Indian/Mayotte
+MX	Mexico	C	metric	America/Mexico_City
+FM	Micronesia	C	metric	Pacific/Pohnpei
+MD	Moldova	C	metric	Europe/Chisinau
+MC	Monaco	C	metric	Europe/Monaco
+MN	Mongolia	C	metric	Asia/Ulaanbaatar
+ME	Montenegro	C	metric	Europe/Podgorica
+MS	Montserrat	C	metric	America/Montserrat
+MA	Morocco	C	metric	Africa/Casablanca
+MZ	Mozambique	C	metric	Africa/Maputo
+MM	Myanmar	C	us	Asia/Yangon
+NA	Namibia	C	metric	Africa/Windhoek
+NR	Nauru	C	metric	Pacific/Nauru
+NP	Nepal	C	metric	Asia/Kathmandu
+NL	Netherlands	C	metric	Europe/Amsterdam
+NC	New Caledonia	C	metric	Pacific/Noumea
+NZ	New Zealand	C	metric	Pacific/Auckland
+NI	Nicaragua	C	metric	America/Managua
+NE	Niger	C	metric	Africa/Niamey
+NG	Nigeria	C	metric	Africa/Lagos
+NU	Niue	C	metric	Pacific/Niue
+NF	Norfolk Island	C	metric	Pacific/Norfolk
+KP	North Korea	C	metric	Asia/Pyongyang
+MK	North Macedonia	C	metric	Europe/Skopje
+MP	Northern Mariana Islands	F	us	Pacific/Saipan
+NO	Norway	C	metric	Europe/Oslo
+OM	Oman	C	metric	Asia/Muscat
+PK	Pakistan	C	metric	Asia/Karachi
+PW	Palau	F	metric	Pacific/Palau
+PS	Palestine	C	metric	Asia/Hebron
+PA	Panama	C	metric	America/Panama
+PG	Papua New Guinea	C	metric	Pacific/Port_Moresby
+PY	Paraguay	C	metric	America/Asuncion
+PE	Peru	C	metric	America/Lima
+PH	Philippines	C	metric	Asia/Manila
+PN	Pitcairn	C	metric	Pacific/Pitcairn
+PL	Poland	C	metric	Europe/Warsaw
+PT	Portugal	C	metric	Europe/Lisbon
+PR	Puerto Rico	F	us	America/Puerto_Rico
+QA	Qatar	C	metric	Asia/Qatar
+RO	Romania	C	metric	Europe/Bucharest
+RU	Russia	C	metric	Europe/Moscow
+RW	Rwanda	C	metric	Africa/Kigali
+RE	Réunion	C	metric	Indian/Reunion
+WS	Samoa	C	metric	Pacific/Apia
+SM	San Marino	C	metric	Europe/San_Marino
+ST	Sao Tome & Principe	C	metric	Africa/Sao_Tome
+SA	Saudi Arabia	C	metric	Asia/Riyadh
+SN	Senegal	C	metric	Africa/Dakar
+RS	Serbia	C	metric	Europe/Belgrade
+SC	Seychelles	C	metric	Indian/Mahe
+SL	Sierra Leone	C	metric	Africa/Freetown
+SG	Singapore	C	metric	Asia/Singapore
+SK	Slovakia	C	metric	Europe/Bratislava
+SI	Slovenia	C	metric	Europe/Ljubljana
+SB	Solomon Islands	C	metric	Pacific/Guadalcanal
+SO	Somalia	C	metric	Africa/Mogadishu
+ZA	South Africa	C	metric	Africa/Johannesburg
+GS	South Georgia & the South Sandwich Islands	C	metric	Atlantic/South_Georgia
+KR	South Korea	C	metric	Asia/Seoul
+SS	South Sudan	C	metric	Africa/Juba
+ES	Spain	C	metric	Europe/Madrid
+LK	Sri Lanka	C	metric	Asia/Colombo
+BL	St Barthelemy	C	metric	America/St_Barthelemy
+SH	St Helena	C	metric	Atlantic/St_Helena
+KN	St Kitts & Nevis	C	metric	America/St_Kitts
+LC	St Lucia	C	metric	America/St_Lucia
+SX	St Maarten (Dutch)	C	metric	America/Lower_Princes
+MF	St Martin (French)	C	metric	America/Marigot
+PM	St Pierre & Miquelon	C	metric	America/Miquelon
+VC	St Vincent	C	metric	America/St_Vincent
+SD	Sudan	C	metric	Africa/Khartoum
+SR	Suriname	C	metric	America/Paramaribo
+SJ	Svalbard & Jan Mayen	C	metric	Arctic/Longyearbyen
+SE	Sweden	C	metric	Europe/Stockholm
+CH	Switzerland	C	metric	Europe/Zurich
+SY	Syria	C	metric	Asia/Damascus
+TW	Taiwan	C	metric	Asia/Taipei
+TJ	Tajikistan	C	metric	Asia/Dushanbe
+TZ	Tanzania	C	metric	Africa/Dar_es_Salaam
+TH	Thailand	C	metric	Asia/Bangkok
+TG	Togo	C	metric	Africa/Lome
+TK	Tokelau	C	metric	Pacific/Fakaofo
+TO	Tonga	C	metric	Pacific/Tongatapu
+TT	Trinidad & Tobago	C	metric	America/Port_of_Spain
+TN	Tunisia	C	metric	Africa/Tunis
+TR	Turkey	C	metric	Europe/Istanbul
+TM	Turkmenistan	C	metric	Asia/Ashgabat
+TC	Turks & Caicos Is	C	metric	America/Grand_Turk
+TV	Tuvalu	C	metric	Pacific/Funafuti
+UM	US minor outlying islands	F	us	Pacific/Midway
+UG	Uganda	C	metric	Africa/Kampala
+UA	Ukraine	C	metric	Europe/Kyiv
+AE	United Arab Emirates	C	metric	Asia/Dubai
+GB	United Kingdom	C	uk	Europe/London
+US	United States	F	us	America/New_York
+UY	Uruguay	C	metric	America/Montevideo
+UZ	Uzbekistan	C	metric	Asia/Tashkent
+VU	Vanuatu	C	metric	Pacific/Efate
+VA	Vatican City	C	metric	Europe/Vatican
+VE	Venezuela	C	metric	America/Caracas
+VN	Vietnam	C	metric	Asia/Ho_Chi_Minh
+VG	Virgin Islands (UK)	C	metric	America/Tortola
+VI	Virgin Islands (US)	F	us	America/St_Thomas
+WF	Wallis & Futuna	C	metric	Pacific/Wallis
+EH	Western Sahara	C	metric	Africa/El_Aaiun
+YE	Yemen	C	metric	Asia/Aden
+ZM	Zambia	C	metric	Africa/Lusaka
+ZW	Zimbabwe	C	metric	Africa/Harare
+AX	Åland Islands	C	metric	Europe/Mariehamn

@@ -275,6 +275,8 @@ class Run:
 
     def account(self, password):
         d = self.d
+        d.wait(test=lambda s: s["ui"]["screen"] == "Region")
+        d.click("Next")
         d.wait(test=lambda s: s["ui"]["screen"] == "Account")
         d.click("Full name"); d.type("Ada Lovelace")
         d.click("Password"); d.type(password)

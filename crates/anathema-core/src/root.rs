@@ -909,6 +909,24 @@ mod tests {
         assert_eq!(got, HashSet::from(["usr/bin/one".to_string(), "usr/bin/two".to_string()]));
     }
 
+    /// Apple ships each of these as one file under several names. The build writes a new file over a name it
+    /// translates, so a name left off the list stays arm64 only (Phone could not load its helper and crashed).
+    #[test]
+    fn every_name_of_a_translated_file_is_listed() {
+        let helper = "Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper";
+        let picker = "Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker";
+        let [phone, facetime] = ["System/Applications/Phone.app", "System/Applications/FaceTime.app"];
+        let groups = [
+            vec![format!("{facetime}/{helper}"), format!("{phone}/{helper}"), format!("System/Library/CoreServices/MacInCallService.app/{helper}")],
+            vec![format!("{facetime}/{picker}"), format!("{phone}/{picker}")],
+            vec!["usr/sbin/quotaoff".to_string(), "usr/sbin/quotaon".to_string()],
+        ];
+        let listed = aot_list("converted");
+        for name in groups.iter().flatten() {
+            assert!(listed.contains(name), "{name} is not in aot_targets.txt");
+        }
+    }
+
     #[test]
     fn slices() {
         let fat = |cpus: &[u32]| {

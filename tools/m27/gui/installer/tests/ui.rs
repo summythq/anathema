@@ -53,6 +53,8 @@ fn confirm_and_fill_account(st: &mut Stage) {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Region);
+    assert!(st.click("Next"));
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("Full name"));
     st.type_text("Ada Lovelace");
@@ -224,7 +226,7 @@ fn a_hasty_answer_does_not_erase() {
     }
     assert_eq!(st.app.backend.state(|s| s.install.phase), Phase::Idle);
     assert_eq!(st.sim.erased.load(Ordering::SeqCst), 0);
-    assert_ne!(st.app.screen, Screen::Account);
+    assert_ne!(st.app.screen, Screen::Region);
 }
 
 /// A tiny deterministic generator: the fuzz must be the same on every run.
@@ -398,6 +400,7 @@ fn a_shown_password_is_still_hidden_from_the_debug_port() {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
+    assert!(st.click("Next"));
     assert!(st.click("Password"));
     st.type_text(PASSWORD);
     // the user chooses to see what they type: on their screen it shows
@@ -519,6 +522,8 @@ fn a_login_typed_again_for_another_drive_is_the_one_that_counts() {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Region);
+    assert!(st.click("Next"));
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("User name"));
     st.key(Key::End, 0.05);
@@ -848,6 +853,8 @@ fn a_full_name_the_core_would_refuse_is_refused_on_the_account_screen() {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Region);
+    assert!(st.click("Next"));
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("Full name"));
     // a control character, as a paste could bring one in
@@ -893,6 +900,7 @@ fn confirm_and_fill_account_as(st: &mut Stage, user: &str) {
     st.step_dt(vec![], 2.5);
     st.settle();
     assert!(st.click("Erase and install"));
+    assert!(st.click("Next"));
     assert!(st.click("User name"));
     st.type_text(user);
     assert!(st.click("Full name"));
@@ -915,6 +923,8 @@ fn tall_stage(scenario: &str) -> Stage {
 }
 
 fn fill_account(st: &mut Stage) {
+    assert_eq!(st.app.screen, Screen::Region);
+    assert!(st.click("Next"));
     assert_eq!(st.app.screen, Screen::Account);
     assert!(st.click("Full name"));
     st.type_text("Ada Lovelace");
@@ -1148,7 +1158,7 @@ fn a_button_held_down_for_a_while_is_still_pressed() {
     let w = st.widget("Erase and install").unwrap();
     let p = egui::pos2((w.x + w.w / 2.0) / st.ppp, (w.y + w.h / 2.0) / st.ppp);
     st.click_at(p, 1.5);
-    assert_eq!(st.app.screen, Screen::Account);
+    assert_eq!(st.app.screen, Screen::Region);
 }
 
 /// The line about the download changes its words while somebody fills in the fields under it. A field that moves away from
@@ -1165,6 +1175,7 @@ fn the_login_fields_stay_where_they_are_while_the_download_goes_on() {
         st.step_dt(vec![], 2.5);
         st.settle();
         assert!(st.click("Erase and install"));
+        assert!(st.click("Next"));
         let at = |st: &Stage| st.widget("Password").map(|w| (w.x, w.y)).expect("the password field");
         let (first, mut looks) = (at(&st), 0);
         let done = |s: &State| s.install.stages.iter().any(|s| s.id == "download" && s.state == StageState::Done);
@@ -1290,4 +1301,122 @@ fn a_copy_of_the_chosen_drive_is_pointed_out() {
     st.settle();
     let all = st.app.snap.disks.clone();
     assert!(copy_note(&all, &all[0]).unwrap().contains("D1A7C4") && copy_note(&all, &all[1]).unwrap().contains("512345") && copy_note(&all, &all[2]).is_none());
+}
+
+/// From the disk screen to the region page.
+fn to_region_page(st: &mut Stage) {
+    to_disk_screen(st);
+    assert!(st.click("500 GB Samsung drive"));
+    assert!(st.click("Install…"));
+    st.step_dt(vec![], 2.5);
+    assert!(st.click("Erase and install"));
+    assert_eq!(st.app.screen, Screen::Region);
+}
+
+fn finish_login(st: &mut Stage) {
+    assert!(st.click("Full name"));
+    st.type_text("Ada Lovelace");
+    assert!(st.click("Password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Repeat password"));
+    st.type_text(PASSWORD);
+    assert!(st.click("Install"));
+}
+
+#[test]
+fn a_person_can_simply_go_on_and_the_guess_reaches_the_engine() {
+    let mut st = stage("speed=900");
+    to_region_page(&mut st);
+    for said in ["Time zone: New York, United States", "Region: United States", "Language: English"] {
+        assert!(st.widget(said).is_some(), "{said}");
+    }
+    // Return is enough
+    st.key(Key::Enter, 0.05);
+    assert_eq!(st.app.screen, Screen::Account);
+    finish_login(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    let log = log_text(&st);
+    assert!(log.contains("--timezone America/New_York --region US --language en"), "{log}");
+}
+
+#[test]
+fn the_zone_of_the_other_system_is_the_first_guess() {
+    let mut st = stage("speed=900,zone=W. Europe Standard Time");
+    to_region_page(&mut st);
+    assert!(st.widget("Time zone: Berlin, Germany").is_some());
+    assert!(st.widget("Region: Germany").is_some());
+    // the keyboard is still the U.S. one, so the language is English
+    assert!(st.widget("Language: English").is_some());
+}
+
+#[test]
+fn zone_region_and_language_are_searched_and_chosen_by_keyboard() {
+    let mut st = stage("speed=900");
+    to_region_page(&mut st);
+    for (link, typed, said) in [
+        ("Change the time zone", "sydney", "Time zone: Sydney, Australia"),
+        ("Change the region", "united king", "Region: United Kingdom"),
+        ("Change the language", "deutsch", "Language: German (Deutsch)"),
+    ] {
+        assert!(st.click(link), "{link}");
+        st.settle();
+        st.type_text(typed);
+        st.key(Key::Enter, 0.05);
+        st.settle();
+        assert_eq!(st.app.dialog, Dialog::None, "{link}");
+        assert_eq!(st.app.screen, Screen::Region, "Return in the list does not leave the page");
+        assert!(st.widget(said).is_some(), "{said}");
+    }
+    // a row is clicked too, and Escape changes nothing
+    assert!(st.click("Change the time zone"));
+    st.settle();
+    st.type_text("tokyo");
+    assert!(st.click("Tokyo, Japan"));
+    assert!(st.widget("Time zone: Tokyo, Japan").is_some());
+    assert!(st.click("Change the time zone"));
+    st.settle();
+    st.key(Key::Escape, 0.05);
+    assert!(st.widget("Time zone: Tokyo, Japan").is_some());
+    // the region that was chosen stays when the zone changes
+    assert!(st.widget("Region: United Kingdom").is_some());
+    assert!(st.click("Next"));
+    assert!(st.click("Back"));
+    assert_eq!(st.app.screen, Screen::Region);
+    assert!(st.click("Next"));
+    finish_login(&mut st);
+    st.wait("the end", |s| s.install.phase != Phase::Running).unwrap();
+    assert!(log_text(&st).contains("--timezone Asia/Tokyo --region GB --language de"), "{}", log_text(&st));
+}
+
+#[test]
+fn a_zone_chosen_by_hand_takes_the_region_with_it() {
+    let mut st = stage("speed=900");
+    to_region_page(&mut st);
+    assert!(st.click("Change the time zone"));
+    st.settle();
+    st.type_text("paris");
+    st.key(Key::Enter, 0.05);
+    st.settle();
+    assert!(st.widget("Region: France").is_some());
+}
+
+#[test]
+fn the_list_is_walked_with_the_arrow_keys() {
+    let mut st = stage("speed=900");
+    to_region_page(&mut st);
+    assert!(st.click("Change the region"));
+    st.settle();
+    st.type_text("united");
+    // "United Arab Emirates", then the one below it
+    st.key(Key::ArrowDown, 0.05);
+    st.key(Key::Enter, 0.05);
+    st.settle();
+    assert!(st.widget("Region: United Kingdom").is_some());
+    // opened again with nothing typed, the arrows start at what is chosen
+    assert!(st.click("Change the region"));
+    st.settle();
+    st.key(Key::ArrowDown, 0.05);
+    st.key(Key::Enter, 0.05);
+    st.settle();
+    assert!(st.widget("Region: United States").is_some());
 }

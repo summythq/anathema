@@ -595,12 +595,6 @@ pub enum Kind {
 /// a window ID), b a Bool, an Optional Bool or the nil flag of an Optional, d a floating-point number on its own (CGFloat,
 /// Font.Weight). An Optional of a number goes as "wb".
 const SWIFT_ARGS: &[(&str, &str)] = &[
-    // WeatherUI.CurrentObservationViewAttributes.init: the four models, the location style, then from description on.
-    // With the stack copied word by word, its Bools landed in pointers (swift_retain(0x101010000), every WeatherWidget).
-    (
-        "$s9WeatherUI32CurrentObservationViewAttributesV07currentD018todayDailyForecast11rainContent8location0M5Style11description11isDataDense29conditionGlyphForegroundColor05labelV00W4Font0oV00oX00sV00sX0011temperatureV00yX00yX6Weight019usesSoftTemperatureX0018highLowTemperatureV0018highLowTemperatureX00mV00mX00mxZ022showNumericOnlyHighLow15useVerticalText17showConditionText17showConditionIcon14symbolOverride019showSevereConditionT00M19DegreesSpacerHeight0M19NameTopSpacerHeight0S19IconTopSpacerHeight05valueX7Opacity16showOfflineLabelAcA0cdE5ModelV_AA0ijE5ModelVAA010RainInlinelE5ModelVSg0A4Core8LocationVAC08LocationN0OSSSb05SwiftB00V0VSgA25_A22_0X0VA25_A27_A25_A27_A25_A27_A27_0Z0VSgSbA25_A27_A25_A27_A29_S4bSSSgSb12CoreGraphics7CGFloatVA34_A34_A34_SbtcfC",
-        "wwwww ww b wwwwwwwww wb b wwww d bbbb ww b dddd b",
-    ),
     // SkyLight.SLSMenuBarAgentManager.MenuBars.MenuBar.init: frontmostAppConnectionID, spaceID, displayID, appearance,
     // fullScreenSpace, active, selectedTitleBounds in x0..x7, appleLogoWidth and revealDuration in d0/d1, then imageWindowID
     // (UInt32), revealed, hasHiddenUserMenuBar, the appearance Bool and rightToLeftLayout (Bool?) packed in one arm stack
@@ -1715,10 +1709,6 @@ mod csig_db_tests {
     }
     #[test]
     fn swift_args() {
-        // the same function twice: read from the callees (SWIFT_PK) and from its parameters
-        // (String, String?, String?, String?, String?, Bool, Bool, [SubOption])
-        let (_, pk) = crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0.contains("FilterBarOption")).unwrap();
-        assert_eq!(super::swift_stack("ww ww ww ww ww bb w"), *pk);
         // a nil flag directly behind its value, a word aligned again after it, numbers in registers left out
         assert_eq!(super::swift_stack("wwwwwwww wb d b w"), [(2, 0, 8), (3, 8, 1), (4, 9, 1), (5, 16, 8)]);
         // MenuBarAgent's MenuBar.init: a window ID and four Bools share the first arm stack word, one x86 slot each
@@ -1731,10 +1721,16 @@ mod csig_db_tests {
             assert_eq!(pk, super::swift_stack(p));
             assert!(pk.last().unwrap().0 < 64, "more than the runtime copies");
         }
+        // a String the callee loads in one 16-byte vector move fills two slots: with only the first listed, the second was
+        // copied from the wrong arm word (Reminders' ListInfo.init got half of collapsedStatesAutosaveName: blank window)
+        let entry = |part: &str| crate::swiftpk_db::SWIFT_PK.iter().find(|e| e.0.contains(part)).unwrap().1;
+        let list = entry("TTRRemindersListViewModelC0D4InfoV8listType");
+        assert_eq!(list.iter().filter(|w| w.0 == 12 || w.0 == 13).collect::<Vec<_>>(), [&(12, 40, 8), &(13, 48, 8)]);
         // WeatherWidget: Weight? as payload word + nil flag (72, 80), usesSoftTemperatureFont packed next to it (81),
-        // showOfflineLabel last at 145 behind showSevereConditionGlyph
-        let super::Kind::SwiftPk(w) = super::classify(&format!("_{}", super::SWIFT_ARGS[0].0)) else { panic!() };
+        // showOfflineLabel last at 145 behind showSevereConditionGlyph. The same layout from its parameter types.
+        let w = entry("CurrentObservationViewAttributes");
         assert_eq!((w.len(), w[0], w[9], w[10], w[11], w[12], w[23]), (24, (2, 0, 8), (11, 72, 8), (12, 80, 1), (13, 81, 1), (14, 88, 8), (25, 145, 1)));
+        assert_eq!(super::swift_stack("wwwww ww b wwwwwwwww wb b wwww d bbbb ww b dddd b"), w);
     }
 }
 
