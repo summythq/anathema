@@ -314,7 +314,7 @@ final class InstallFlowTests: XCTestCase {
         let withPrevious = InstallInfo(system: "0.2.0", previous: .init(system: "0.1.0"))
         let r = await rig(install: withPrevious)
         XCTAssertTrue(r.model.canUndo)
-        XCTAssertEqual(r.model.undoVersion, "0.1.0")
+        XCTAssertEqual(r.model.undoVersion, "0.1.0 or 0.1.1")
         await r.model.undoLastUpdate()
         XCTAssertEqual(r.model.install, .rolledBack)
         let files = r.requestFiles()

@@ -384,7 +384,14 @@ fn a_list_goes_into_a_prebuilt_kext() {
     let list = tc::encode(&[1; 16], &[e]).unwrap();
     let kext = |cap: usize| [&[9u8; 33][..], b"AnathemaTCSlot1\0", &(cap as u32).to_le_bytes(), &[0; 4], &vec![0; cap], b"after"].concat();
     let mut k = kext(200);
+    assert!(tc::embedded(&k).is_err(), "a place without a list");
     tc::embed(&mut k, &list).unwrap();
+    assert_eq!(tc::embedded(&k).unwrap().as_deref(), Some(&list[..]));
+    let mut torn = k.clone();
+    let at = torn.windows(4).rposition(|w| w == b"ANTC").unwrap() + 40;
+    torn[at] ^= 1;
+    assert!(tc::embedded(&torn).is_err(), "a damaged list");
+    assert_eq!(tc::embedded(b"an older collection").unwrap(), None);
     assert_eq!(k[33 + 20..33 + 24], (list.len() as u32).to_le_bytes());
     assert_eq!(k[33 + 24..][..list.len()], list[..]);
     assert!(k.ends_with(b"after") && k.len() == kext(200).len());

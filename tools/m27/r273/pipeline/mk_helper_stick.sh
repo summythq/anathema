@@ -21,8 +21,8 @@
 #   xkc.bin      kcbuild: 26B131 kernel, 25G342 then 26B131 Extensions, six entitlement-shim overrides, kc-roots at
 #                LOADER_REV + IOSurface, IOAcceleratorFamily2, AppleGPUWrangler, AppleGraphicsDeviceControl, no
 #                AnathemaAccel, no HID undefer, no IONDRV timing patch                     same
-#   BOOTX64.EFI  anathema-xboot at LOADER_REV                                             same except 14 bytes (PE
-#                timestamp, PDB GUID), so its md5 differs on every build
+#   BOOTX64.EFI  anathema-xboot at LOADER_REV, built with tools/build-loader.sh            not the original's bytes: no PE
+#                time stamp, no PDB GUID and no build paths, so its md5 is the same on every build
 #   xcp,xcp2,xcp3.bin  pipeline/helper_xcp (from commit 93225d5)        same
 #   xmark.bin    pipeline/helper_xcp: xmark-273.bin of commit 5008b4c (27.3 RC kernel) ported back to the 26B131
 #                kernel with xmark-port.py, the 27.3-only AMFI entry dropped. The original also has the entry at site
@@ -113,7 +113,7 @@ python3 "$S/src/tools/kcbuild.py" --kernel "$KDKH/Kernels/kernel" \
 
 # ---- 4. UEFI loader
 log "anathema-xboot loader at $LOADER_REV"
-(cd "$S/src" && CARGO_TARGET_DIR="$S/target" cargo build --release --target x86_64-unknown-uefi -p anathema-xboot) >"$S/loader_build.log" 2>&1 \
+CARGO_TARGET_DIR="$S/target" "$REPO/tools/build-loader.sh" --src "$S/src" >"$S/loader_build.log" 2>&1 \
   || { tail -20 "$S/loader_build.log" >&2; die "loader build failed (log: $S/loader_build.log)"; }
 cp "$S/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$S/BOOTX64.EFI"
 
@@ -155,5 +155,5 @@ for f in "${NAMES[@]}"; do
   else r=differs; fi
   printf '%-14s %-34s %-34s %s\n' "$f" "$m" "$k" "$r"
 done
-echo "(BOOTX64.EFI: 14 bytes of PE timestamp and PDB GUID differ on every build; xmark.bin: one entry fewer, see the header)"
+echo "(BOOTX64.EFI differs from the original: no PE time stamp, PDB GUID or build paths; xmark.bin: one entry fewer, see the header)"
 echo "helper stick: $OUT ($IMG_BYTES bytes), boot-uuid $BOOT_UUID"

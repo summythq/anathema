@@ -9,6 +9,11 @@ import hashlib, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.join(HERE, "Anathema.xcodeproj")
 
+# The app's version is the system's: each release sets it in one place (anathema-rootapply's SYSTEM_VERSION). Run this
+# again after that. A test in anathema-flash fails until then.
+with open(os.path.join(HERE, "../../crates/anathema-rootapply/src/lib.rs")) as f:
+    VERSION = f.read().split('SYSTEM_VERSION: &str = "')[1].split('"')[0]
+
 
 def oid(name):
     return hashlib.md5(name.encode()).hexdigest()[:24].upper()
@@ -122,7 +127,7 @@ common = {
     "MACOSX_DEPLOYMENT_TARGET": "27.0", "ARCHS": "arm64", "ONLY_ACTIVE_ARCH": "NO",
     "SWIFT_VERSION": "6.0", "SWIFT_STRICT_CONCURRENCY": "complete",
     "CODE_SIGN_IDENTITY": q("-"), "CODE_SIGN_STYLE": "Manual", "ENABLE_HARDENED_RUNTIME": "NO",
-    "MARKETING_VERSION": "0.1.0", "CURRENT_PROJECT_VERSION": "0.1.0",
+    "MARKETING_VERSION": VERSION, "CURRENT_PROJECT_VERSION": VERSION,
     "CLANG_ENABLE_MODULES": "YES", "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
 }
 proj_debug = dict(common, SWIFT_OPTIMIZATION_LEVEL=q("-Onone"), DEBUG_INFORMATION_FORMAT="dwarf",

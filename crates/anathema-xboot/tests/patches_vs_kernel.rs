@@ -3,6 +3,7 @@
 //! Set `ANATHEMA_KERNEL` to the kernel Mach-O the stick carries as `xkernel` (the KDK
 //! `System/Library/Kernels/kernel` is byte-identical). Without it every test prints a note and passes, so a plain
 //! `cargo test` stays offline. Set `ANATHEMA_XMARK` too to check an early-marker blob (`tools/m27/debian/xmark-273.bin`).
+//! Set `ANATHEMA_XKC` to a stick's `xkc.bin` to check the patches of Apple's kexts the same way.
 //! The tables in this tree are for the macOS 27.3 kernel of KDK 26C60 (26C62's xnu); a bump to another kernel starts by
 //! running these.
 //! `ADDRESSES` ties every address to a symbol and an offset: add an entry with every new patch or hook.
@@ -423,4 +424,18 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
     let has = (find_symbols(&k, &["_IOTaskHasEntitlement"])[0].unwrap() + 0x42 - KBASE) as usize;
     assert_eq!(&img[has..has + 6], &[0x48, 0x89, 0xc7, 0x48, 0x89, 0xde]);
     assert_eq!(&img[has + 12..has + 21], &[0x45, 0x31, 0xf6, 0x85, 0xc0, 0x41, 0x0f, 0x94, 0xc6]);
+}
+
+/// The sites in Apple's kexts are found by their bytes alone, so a new KDK can lose them without any error: the xhci one
+/// was that of macOS 26's driver and matched nothing in 27.3's.
+#[test]
+fn kext_patches_match_once() {
+    use anathema_xboot::patches::{patch_pci_10bit_tags, patch_xhci_intx};
+    let Ok(path) = std::env::var("ANATHEMA_XKC") else {
+        println!("ANATHEMA_XKC not set, kext patches not checked");
+        return;
+    };
+    let mut kc = std::fs::read(path).unwrap();
+    assert_eq!(patch_xhci_intx(&mut kc), 1, "AppleUSBXHCIPCI::start");
+    assert_eq!(patch_pci_10bit_tags(&mut kc), 1, "IOPCIFamily probeBusGated");
 }

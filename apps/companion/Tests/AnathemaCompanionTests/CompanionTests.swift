@@ -79,10 +79,33 @@ final class HardwareParsingTests: XCTestCase {
         let model = CompanionBuild.make(mock: .current, defaults: UserDefaults(suiteName: "t-\(UUID())")!)
         await model.loadHardware()
         let text = model.hardwareText
-        XCTAssertTrue(text.hasPrefix("Anathema 1.0.0, macOS 27.3 (27D5105a)\n"))
+        XCTAssertTrue(text.hasPrefix("Anathema 1.0.0, macOS 27.3 (27D5105a)\nApp 1.0.0, build a1b2c3d\n"))
         XCTAssertTrue(text.contains("Loader 1.2.0, drivers 2026.12.1, core files 0.9.0"))
         XCTAssertTrue(text.contains("Network: Intel I217-LM, "))
         XCTAssertTrue(text.contains("    Device ID: 8086:153a"))
+    }
+
+    /// The 0.1.0 and 0.1.1 installers both wrote "0.1.0" with the same build. The app says so instead of guessing, the
+    /// report keeps the system's and the app's versions apart, and the update check still compares what is written.
+    func testAnInstallThatSaysZeroOneZero() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("v-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("install.json")
+        let written = #"{"format":1,"system":"0.1.0","build":"61c68a2f","built":"2026-12-23","components":{"loader":"0.1.0","kexts":"0.1.0"},"previous":null,"updated":null}"#
+        try Data(written.utf8).write(to: file)
+        let paths = HelperPaths(requests: dir.appendingPathComponent("requests"), status: dir.appendingPathComponent("status.json"),
+                                installJSON: file, preinstalledDaemon: dir.appendingPathComponent("none"))
+        let model = CompanionBuild.make(mock: nil, defaults: UserDefaults(suiteName: "t-\(UUID())")!,
+                                        network: UpdateTransport { _ in throw URLError(.notConnectedToInternet) }, version: "0.2.0", paths: paths)
+        await model.loadHardware()
+        XCTAssertEqual(model.info.install?.systemText, "0.1.0 or 0.1.1 (61c68a2f)")
+        XCTAssertEqual(model.info.versionRows().first { $0.title == "Drivers" }?.value, "0.1.0 or 0.1.1")
+        let report = model.hardwareText.split(separator: "\n")
+        XCTAssertTrue(report[0].hasPrefix("Anathema 0.1.0 or 0.1.1, macOS "), String(report[0]))
+        XCTAssertEqual(String(report[1]), "App 0.2.0, build 61c68a2f")
+        XCTAssertEqual(model.checker?.appVersion, "0.1.0", "the update check compares with what install.json says")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), written)
+        XCTAssertEqual(InstallInfo.shown("0.1.2"), "0.1.2")
     }
 
     func testBundleFactsReadTheVersionsOrSayUnknown() {

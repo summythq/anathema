@@ -2,6 +2,7 @@
 //! macOS root tree as an unprivileged user and records the ownership a root run would have produced in a manifest.
 
 mod pl;
+pub mod region;
 pub mod tree;
 
 use anyhow::{bail, Context, Result};
@@ -9,6 +10,7 @@ use plist::{Dictionary, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tree::{basename, dirname, join, load_manifest, Content};
+pub mod home;
 pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
@@ -216,6 +218,11 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
     let real = fs::read_to_string(payload.join("creds/fullname")).unwrap_or_default().trim().to_string();
     // optional: the keyboard layout chosen in the installer ("de")
     let keyboard = fs::read_to_string(payload.join("creds/keyboard")).unwrap_or_default().trim().to_string();
+    // optional: time zone, country and language chosen in the installer, a line each (region.rs)
+    let region = fs::read_to_string(payload.join("creds/region")).unwrap_or_default();
+    let mut lines = region.lines().map(str::trim).chain(std::iter::repeat(""));
+    let (z, c, l) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let region = region::choice(z, c, l);
     let mut a = Applier {
         t,
         pay: payload.to_path_buf(),
@@ -223,6 +230,7 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
         u,
         real,
         keyboard,
+        region,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
@@ -241,6 +249,7 @@ struct Applier {
     u: String,
     real: String,
     keyboard: String,
+    region: region::Choice,
     uh: String,
     n: String,
     ld: String,
@@ -702,6 +711,21 @@ impl Applier {
             self.t.chown(&format!("{hi}.plist"), 0, 0);
         }
 
+        // Setup Assistant never asks, so without this macOS has the installer image's zone and U.S. formats
+        if let Some(zone) = self.region.zone.clone() {
+            say(&format!("== time zone: {zone}"));
+            self.t.symlink("/private/etc/localtime", &format!("/var/db/timezone/zoneinfo/{zone}"))?;
+        }
+        if let Some((language, country)) = self.region.locale.clone() {
+            say(&format!("== language and region: {}", region::locale(&language, &country)));
+            let gp = "/Library/Preferences/.GlobalPreferences";
+            for (key, value) in region::preferences(&language, &country) {
+                self.defaults(gp, key, value)?;
+            }
+            self.t.chmod(&format!("{gp}.plist"), 0o644);
+            self.t.chown(&format!("{gp}.plist"), 0, 0);
+        }
+
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");
         self.t.mkdir_p(&format!("{cs}/UAUPlugins.off"))?;
         for b in ["ScreenTimeUAU", "CalendarMigrationUserAccountUpdaterPlugin", "MiniLauncherPlugin"] {
@@ -779,16 +803,19 @@ impl Applier {
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
-        self.t.chown_r(&uh, 501, 20);
-        for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
-            let dp = format!("{uh}/Library/{d}");
+        // the folders macOS copies from its user template into a new home. The login makes Desktop, Documents and Downloads
+        // itself, but not the others, and without Pictures Photos has no place for its library ("cannot find the System
+        // Photo Library"). Their modes are what keeps the other accounts out.
+        for f in home::HOME_FOLDERS {
+            let dp = format!("{uh}/{}", f.path);
             self.t.mkdir_p(&dp)?;
-            self.t.chown(&dp, 501, 20);
+            if f.localized {
+                self.t.write_bytes(&format!("{dp}/.localized"), b"", 0o644, 0, Some(0))?;
+            }
+            self.t.chmod(&dp, f.mode);
         }
-        self.t.chmod(&uh, 0o755);
-        for d in ["Containers", "Group Containers", "Daemon Containers"] {
-            self.t.chmod(&format!("{uh}/Library/{d}"), 0o700);
-        }
+        self.t.chown_r(&uh, 501, 20);
+        self.t.chmod(&uh, home::HOME_MODE);
 
         say("== no Apple software updates");
         let su = "/Library/Preferences/com.apple.SoftwareUpdate";

@@ -26,6 +26,14 @@ pub struct Hardware {
     pub uefi: Option<bool>,
     pub secure_boot: Option<bool>,
     pub pci: Vec<Pci>,
+    /// has a keyboard and a touchpad of its own
+    pub laptop: bool,
+}
+
+/// The SMBIOS chassis types of computers with a built-in keyboard: portable, laptop, notebook, sub notebook, convertible,
+/// detachable (DSP0134, 7.4.1).
+fn is_laptop(chassis: u32) -> bool {
+    matches!(chassis & 0x7f, 8 | 9 | 10 | 14 | 31 | 32)
 }
 
 fn item(id: &str, name: &str, status: &str, detail: &str) {
@@ -80,6 +88,10 @@ pub fn run() -> Result<()> {
         let name = if p.name.is_empty() { format!("{:04x}:{:04x}", p.vendor, p.device) } else { format!("{} [{:04x}:{:04x}]", p.name, p.vendor, p.device) };
         item(kind, &name, &s, &d);
     }
+    if hw.laptop {
+        let (s, d) = judge(&rules, "input", &json!({"laptop": true}));
+        item("input", "This laptop's keyboard and touchpad", &s, &d);
+    }
     for t in rules["not_working"].as_array().into_iter().flatten() {
         ev::emit(json!({"event": "limitation", "text": t}));
     }
@@ -110,6 +122,7 @@ fn probe() -> Result<Hardware> {
         let hex = |f: &str| fs::read_to_string(e.path().join(f)).ok().and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()).unwrap_or(0);
         hw.pci.push(Pci { class: hex("class"), vendor: hex("vendor") as u16, device: hex("device") as u16, name: String::new() });
     }
+    hw.laptop = fs::read_to_string("/sys/class/dmi/id/chassis_type").ok().and_then(|t| t.trim().parse().ok()).is_some_and(is_laptop);
     hw.pci.sort_by_key(|p| (p.class, p.vendor, p.device));
     Ok(hw)
 }
@@ -166,6 +179,16 @@ mod tests {
         assert_eq!(cpu("AuthenticAMD", 23, 0x31), "partial"); // EPYC-Rome, as QEMU shows it
         assert_eq!(cpu("AuthenticAMD", 15, 107), "unknown"); // QEMU's default qemu64
         assert_eq!(cpu("GenuineIntel", 6, 60), "supported"); // QEMU's Haswell-noTSX, the machine our macOS test VMs use
+    }
+
+    #[test]
+    fn a_laptop_is_told_about_its_keyboard() {
+        assert!(is_laptop(10) && is_laptop(9) && is_laptop(31) && is_laptop(0x80 | 10)); // the top bit is the lock
+        assert!(!is_laptop(3) && !is_laptop(13) && !is_laptop(1) && !is_laptop(35)); // desktop, all in one, other (QEMU), mini PC
+        let rules: Value = serde_json::from_str(COMPAT).unwrap();
+        let (s, d) = judge(&rules, "input", &json!({"laptop": true}));
+        assert_eq!(s, "partial");
+        assert!(d.starts_with("should work, not tried on every laptop"));
     }
 
     #[test]

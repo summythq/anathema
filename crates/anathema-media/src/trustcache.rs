@@ -759,6 +759,20 @@ pub fn embed(image: &mut [u8], list: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The list inside a kernel collection (or an AnathemaAMFI), checked. None: it has no place for one (a system from before
+/// 0.2.0). An empty or damaged one is an error: a collection made with it would not start.
+pub fn embedded(image: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut at = image.windows(SLOT_MARK.len()).enumerate().filter(|(_, w)| w == SLOT_MARK).map(|(i, _)| i);
+    let Some(start) = at.next() else { return Ok(None) };
+    ensure!(at.next().is_none(), "more than one place for a trust cache");
+    let head = start + SLOT_MARK.len();
+    let (cap, len) = (le32(image, head).context("cut short")? as usize, le32(image, head + 4).context("cut short")? as usize);
+    ensure!(len > 0 && len <= cap, "the trust cache is empty or its length is wrong");
+    let list = image.get(head + 8..head + 8 + len).context("the trust cache is cut short")?;
+    decode(list).context("the trust cache")?;
+    Ok(Some(list.to_vec()))
+}
+
 /// The tree-relative paths of the payload's aot/list.tsv (first column).
 pub fn read_aot_list(text: &str) -> Result<BTreeSet<String>> {
     let mut s = BTreeSet::new();
