@@ -56,11 +56,12 @@ fn names(v: &Value, key: &str) -> Vec<String> {
     v.as_dictionary().unwrap().get(key).unwrap().as_array().unwrap().iter().map(|x| x.as_string().unwrap().to_string()).collect()
 }
 
+/// Messages and FaceTime can't sign in without these: they must stay on
+const MESSAGE_SERVICES: [&str; 2] = ["com.apple.identityservicesd", "com.apple.imagent"];
+
 /// user services moved aside for every account, as in guest/apply.sh
-const USER_SERVICES_OFF: [&str; 9] = [
+const USER_SERVICES_OFF: [&str; 7] = [
     "com.apple.siriactionsd",
-    "com.apple.identityservicesd",
-    "com.apple.imagent",
     "com.apple.findmy.findmylocateagent",
     "com.apple.icloud.searchpartyuseragent",
     "com.apple.SoftwareUpdateNotificationManager",
@@ -95,7 +96,7 @@ fn applies_like_apply_sh() {
     }
     put(&tree, "System/Library/LaunchAgents/com.apple.ReportCrash.plist", b"x");
     put(&tree, "System/Library/LaunchAgents/com.apple.cmfsyncagent.plist", b"x");
-    for j in USER_SERVICES_OFF {
+    for j in USER_SERVICES_OFF.iter().chain(&MESSAGE_SERVICES) {
         put(&tree, &format!("System/Library/LaunchAgents/{j}.plist"), b"x");
     }
     put(&tree, "System/Library/Audio/Plug-Ins/HAL/MacAudio.driver/Contents/Info.plist", b"x");
@@ -166,6 +167,11 @@ fn applies_like_apply_sh() {
         assert!(!tree.join(format!("System/Library/LaunchAgents/{j}.plist")).exists(), "{j}");
         let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
         assert!(sh.contains(j), "{j} is not in guest/apply.sh");
+    }
+    for j in MESSAGE_SERVICES {
+        assert!(tree.join(format!("System/Library/LaunchAgents/{j}.plist")).exists(), "{j}");
+        let sh = include_str!("../../../tools/m27/r273/pipeline/guest/apply.sh");
+        assert!(!sh.contains(&format!("{j} ")) && !sh.contains(&format!("{j}.plist")), "{j} is switched off in guest/apply.sh");
     }
     assert!(!tree.join("private/var/db/com.apple.xpc.launchd/disabled.501.plist").exists());
     assert!(tree.join("System/Library/Audio/Plug-Ins/HAL/MacAudio.driver.disabled-by-anathema/Contents/Info.plist").exists());

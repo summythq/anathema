@@ -861,12 +861,11 @@ impl Applier {
         }
         say(&format!("KeyboardSetupAssistant: {}", self.t.list(&cs).into_iter().filter(|x| x.starts_with("KeyboardSetupAssistant.app")).collect::<Vec<_>>().join(" ")));
 
-        // off for every account, not only uid 501: see guest/apply.sh
+        // off for every account, not only uid 501: see guest/apply.sh. Not identityservicesd and imagent: Messages and
+        // FaceTime can't sign in without them
         say("== fix273sa, fix273dd: user services that can't work here, off for every account");
         for j in [
             "com.apple.siriactionsd",
-            "com.apple.identityservicesd",
-            "com.apple.imagent",
             "com.apple.findmy.findmylocateagent",
             "com.apple.icloud.searchpartyuseragent",
             "com.apple.SoftwareUpdateNotificationManager",
