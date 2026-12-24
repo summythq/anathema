@@ -160,7 +160,7 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False, first=No
     require(reinstall or previous_args is None, "--previous-args requires --reinstall")
     name = disk_name(target)
     require(SECURE_BOOT.is_file() and SECURE_BOOT.read_bytes()[4:] == b"\0",
-            "Cannot confirm UEFI with Secure Boot off")
+            "Cannot confirm the firmware setup. Save any BitLocker recovery key, then boot in UEFI mode with Secure Boot off")
     require(esp.is_absolute() and esp == esp.resolve(strict=True), "Specify the real ESP mount point")
     online.run("udevadm", "settle")
     fields = ("NAME,MAJ:MIN,TYPE,TRAN,SIZE,MODEL,SERIAL,RM,RO,LOG-SEC,HOTPLUG,START,PTTYPE,PTUUID,"
