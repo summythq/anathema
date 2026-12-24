@@ -323,7 +323,7 @@ fn replace_all(data: &mut [u8], old: &[u8], new: &[u8]) -> usize {
 
 /// Intel SATA controllers in RAID mode (PCI class 0x0104) of the 4th to 11th generation chipsets that are AHCI controllers all the
 /// same: each is one that Linux's ahci or FreeBSD's ahci(4) drives as plain AHCI. RAID ids that neither lists (a355, a357, 9dd5, 9dd7,
-/// 02d5, 06d5, a384, 34d5, 34d7, a0d7) stay out until a real one has shown that it is. compat.json and gen_ahci_override.py have the same.
+/// 02d5, 06d5, a384, 34d5, 34d7, a0d7) stay out until a real one has shown that it is. compat.json has the same.
 const INTEL_RAID_IDS: [u16; 41] = [
     0x2822, 0x2826, 0x282a, // shared by many chipsets
     0x8c04, 0x8c05, 0x8c06, 0x8c07, 0x8c0e, 0x8c0f, 0x9c04, 0x9c05, 0x9c06, 0x9c07, 0x9c0e, 0x9c0f, // 8 series (Lynx Point)
@@ -335,16 +335,17 @@ const INTEL_RAID_IDS: [u16; 41] = [
     0x43d4, 0x43d5, 0x43d6, 0x43d7, // 500 series (Rocket and Tiger Lake)
 ];
 
-/// GenericAHCI for those ids in place of its class
-fn raid_personality(generic: &plist::Dictionary) -> plist::Dictionary {
+/// GenericAHCI for those ids in place of its class. Without the guard of the drives behind them (an older set of drivers) only the
+/// three that every version so far had.
+fn raid_personality(generic: &plist::Dictionary, guarded: bool) -> plist::Dictionary {
     let mut raid = generic.clone();
     raid.remove("IOPCIClassMatch");
-    let ids: Vec<String> = INTEL_RAID_IDS.iter().map(|id| format!("0x{id:04x}8086")).collect();
+    let ids: Vec<String> = INTEL_RAID_IDS[..if guarded { INTEL_RAID_IDS.len() } else { 3 }].iter().map(|id| format!("0x{id:04x}8086")).collect();
     raid.insert("IOPCIPrimaryMatch".into(), Value::String(ids.join(" ")));
     raid
 }
 
-fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, PathBuf)>> {
+fn overrides(k27: &Path, out: &Path, extra: &[&str], guarded: bool) -> Result<Vec<(String, PathBuf)>> {
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     // IOUserClient::copyClientEntitlement -> OSBoolean::withBoolean, zero padded to the same length
@@ -371,7 +372,7 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
         .and_then(|d| d.get_mut("IOKitPersonalities"))
         .and_then(Value::as_dictionary_mut)
         .context("AppleAHCIPort has no personalities")?;
-    let raid = raid_personality(pers.get("GenericAHCI").and_then(Value::as_dictionary).context("no GenericAHCI personality")?);
+    let raid = raid_personality(pers.get("GenericAHCI").and_then(Value::as_dictionary).context("no GenericAHCI personality")?, guarded);
     pers.insert("IntelRAIDModeAHCI".into(), Value::Dictionary(raid));
     v.to_file_xml(&ip)?;
     list.push((AHCI.to_string(), dst));
@@ -497,10 +498,11 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     if have.iter().any(|(_, id)| id.ends_with(".hda")) {
         shim.push(AUDIO_ROOT);
     }
-    if !have.iter().any(|(_, id)| *id == DRIVE_GUARD) {
-        ev::log("no AnathemaDriveGuard in the assets: macOS will mount and change volumes on the member drives of a firmware RAID");
+    let guarded = have.iter().any(|(_, id)| *id == DRIVE_GUARD);
+    if !guarded {
+        ev::log("no AnathemaDriveGuard in the assets: volumes on a firmware RAID's member drives will be mounted, and only the common RAID mode ids get a driver");
     }
-    let ov = overrides(&ext27, &work.join("overrides"), &shim)?;
+    let ov = overrides(&ext27, &work.join("overrides"), &shim, guarded)?;
 
     let mut roots: Vec<String> = KC_ROOTS.split_whitespace().filter(|l| !l.starts_with('#')).map(str::to_string).collect();
     roots.extend(EXTRA_ROOTS.map(str::to_string));
@@ -675,7 +677,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Every RAID mode id gets Apple's AHCI driver, no other id does, and the hardware check and the older pipeline's script agree
+    /// Every RAID mode id gets Apple's AHCI driver, no other id does, and the hardware check agrees
     #[test]
     fn every_intel_raid_id_is_driven_as_ahci() {
         use anathema_kc::drvcov::{catalog::Personality, inventory::PciDev, matching::match_pci};
@@ -688,13 +690,15 @@ mod tests {
         for (k, v) in [("IOClass", "AppleAHCI"), ("IOProviderClass", "IOPCIDevice"), ("IOPCIClassMatch", "0x01060100&0xffffff00")] {
             generic.insert(k.into(), Value::String(v.into()));
         }
-        let raid = personality(raid_personality(&generic));
+        let raid = personality(raid_personality(&generic, true));
+        let unguarded = personality(raid_personality(&generic, false));
         let generic = personality(generic);
         let dev = |vendor, device| PciDev { bdf: "0000:00:17.0".into(), vendor, device, class: 0x010400, prog_if_known: true, ..Default::default() };
         for id in INTEL_RAID_IDS {
             assert!(match_pci(0, &raid, &dev(0x8086, id)).is_some(), "{id:04x} finds no driver");
             assert!(match_pci(0, &generic, &dev(0x8086, id)).is_none(), "{id:04x} has a driver by its class already");
             assert!(match_pci(0, &raid, &dev(0x1022, id)).is_none(), "{id:04x} of another maker");
+            assert_eq!(match_pci(0, &unguarded, &dev(0x8086, id)).is_some(), [0x2822, 0x2826, 0x282a].contains(&id), "{id:04x} without the guard");
         }
         let taken: Vec<u16> = (0..=0xffff).filter(|&id| match_pci(0, &raid, &dev(0x8086, id)).is_some()).collect();
         let mut want = INTEL_RAID_IDS.to_vec();
@@ -704,10 +708,8 @@ mod tests {
         let compat: serde_json::Value = serde_json::from_str(include_str!("../data/compat.json")).unwrap();
         let rule = compat["storage"].as_array().unwrap().iter().find(|r| r["match"]["class"] == 0x104 && r["match"]["vendor"] == 0x8086).unwrap();
         assert_eq!(rule["match"]["device"], serde_json::json!(INTEL_RAID_IDS.to_vec()));
-        let script = include_str!("../../../tools/m27/r273/pipeline/gen_ahci_override.py");
-        let list = script.split("RAID_IDS = (").nth(1).unwrap().split(')').next().unwrap();
-        let script: Vec<u16> = list.split(|c: char| !c.is_ascii_hexdigit()).filter(|x| x.len() == 4).map(|x| u16::from_str_radix(x, 16).unwrap()).collect();
-        assert_eq!(script, INTEL_RAID_IDS);
+        // the older pipeline builds its sticks without the guard
+        assert!(include_str!("../../../tools/m27/r273/pipeline/gen_ahci_override.py").contains("RAID_IDS = '0x28228086 0x28268086 0x282a8086'"));
     }
 
     /// AppleKeyStore is linked, and a link that would send its entitlement question to the stub stops the build

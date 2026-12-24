@@ -6,7 +6,7 @@ Notes on the native-boot work for macOS 27.3 on real PCs and QEMU, newest areas 
 
 - SATA in RAID mode: many PC firmwares leave the Intel SATA controller in RAID mode (class 0x0104, e.g. 8086:2822 on
   the debian box). AppleAHCIPort matches only class 0x0106, so no disk appears. `pipeline/gen_ahci_override.py` adds an
-  `IntelRAIDModeAHCI` personality (GenericAHCI matched by Intel's RAID mode ids); 70-stick.sh and 70-stick-portable.sh
+  `IntelRAIDModeAHCI` personality (GenericAHCI matched by 0x2822/0x2826/0x282a); 70-stick.sh and 70-stick-portable.sh
   build it in. Checked in QEMU with the stick on an AHCI disk.
 - Partition installs: `install-to-disk.sh diskNsM` erases only that partition; the EFI partition right before it
   (not the stick's ESP, at least as big) becomes the target ESP. The stick and the install can share one disk.
