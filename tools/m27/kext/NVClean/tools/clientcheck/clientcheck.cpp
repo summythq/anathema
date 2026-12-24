@@ -730,7 +730,7 @@ static int inChild(void (*fn)(int), int arg)
 {
     fflush(stdout);
     pid_t p = fork();
-    if (!p) { alarm(120); start(); fn(arg); CHECK(within(clean)); fflush(stdout); _exit(fails ? 1 : 0); }
+    if (!p) { alarm(120); start(); fn(arg); scan_server(nullptr) /* it keeps a reference on the last one */; CHECK(within(clean)); fflush(stdout); _exit(fails ? 1 : 0); }
     return (int)p;
 }
 static int result(int pid) { int st = 0; waitpid(pid, &st, 0); return st; }

@@ -185,8 +185,8 @@ public:
 extern uid_t test_uid;
 extern bool test_console;
 extern int test_tasks;
-static inline void task_reference(task_t) { __atomic_add_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
-static inline void task_deallocate(task_t) { __atomic_sub_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
+static inline void task_reference(task_t t) { if (t) __atomic_add_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
+static inline void task_deallocate(task_t t) { if (t) __atomic_sub_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
 static inline int kauth_cred_get(void) { return 0; }
 static inline uid_t kauth_cred_getuid(int) { return test_uid; }
 static inline int proc_selfpid(void) { return 1; }
