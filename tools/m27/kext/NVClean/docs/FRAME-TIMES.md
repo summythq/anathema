@@ -30,6 +30,9 @@ between other programs' drawing. The chip has copy engines with a queue of their
 **4. One missing signal of the vertical blank left a hole of 25 ms.** *Measured on the card once in 70 s, and reproduced in `tools/blankcheck.cpp`.* The timer now fills in a single missing blank after a frame and a half, and the card keeps its
 place. If it stays silent for 25 ms the timer takes over, as before.
 
+**5. New shaders.** *Seen in QEMU only, with a driver that draws on the processor: up to 16 s for one.* WindowServer stands still while a pipeline is compiled. The result is kept across starts, so it can only happen the first time an effect is
+used, and after a new Metal layer. The test lists every wait of 100 ms or more. Nothing was changed.
+
 Not a cause, by the numbers above: the copy's own time, the flips, dropped frames. Not looked into: programs translated by `m27aot`, and WindowServer's own work on the processor. The stage "before drawing" below holds both.
 
 ## How it is measured
@@ -44,7 +47,8 @@ Averages hide a late picture, so `src/kext/scantimes.h` keeps the longest gaps b
 | waiting for the flip | | the flip before has happened |
 | copying | | copied, and the flip asked for |
 
-Beside them: how long the card drew, how long after a blank WindowServer began, and how many gaps were 0, 1, 2 ... 7 or more refreshes long. More than half a second is counted as a pause. The driver's log has the three longest gaps
+Beside them: how long the card drew, how long after a blank WindowServer began, and how many gaps were 0, 1, 2 ... 7 or more refreshes long. More than half a second is counted as a pause. "Given up" are frames shown before
+their drawing was done; "over a second" are drawings that took that long, with how many of such ended after all: the rest lost their end, which would be a fault of ours. The driver's log has the three longest gaps
 of every ten seconds. The first stage needs a Metal layer that marks surfaces, otherwise it goes up to the hand-over.
 
 **In one start**, without another build or boot line, as root (`tools/desktop/pipectl.c`):
@@ -54,9 +58,17 @@ of every ten seconds. The first stage needs a Metal layer that marks surfaces, o
 `measure off` prints what was measured since `on`. The next start of macOS forgets all of it. `card/desktop/t` goes through the ways with the same moving window, once more the first one at the end, then asks for a window dragged by hand in
 two of them. It also writes down the performance levels, WindowServer's processor time, the Metal layer's messages and a sample of WindowServer (`windowserver-….txt`).
 
-**Reading it:** if "drawing" shrinks with `hold on` and the frame rate goes up, it was 1. If the longest gaps are "copying" and go away with `queue on`, it was 2. If all of it gets shorter with `boost 2`, 3. If "before drawing" is
+**Reading it:** compare with the last run ("as before, again"), not only with the first: in QEMU the first had 9 frames a second and the last 22, in the same start. If "drawing" shrinks with `hold on` and the frame rate goes up, it was 1. If the longest gaps are "copying" and go away with `queue on`, it was 2. If all of it gets shorter with `boost 2`, 3. If "before drawing" is
 most of the time in every way, it is WindowServer's own work on the processor: then the sample and its processor time say more.
 
 ## Tested
 
-QEMU-RESULTS
+**Real card: nothing of this.** The numbers under "The question" are from build `bdb574dc781c`, before any of the changes.
+
+**Host:** `tools/clientcheck` (frames held, given up, shown again; marks from others than WindowServer; the copy engine of its own, also refused), `pipecheck` (marks and switches while pipes come and go, drawings over a second), `tools/blankcheck.cpp`,
+with the address and undefined-behaviour sanitizers.
+
+**QEMU, 26C5056a, build `96e1b1663713`, faked GTX 1650, the processor draws in its place (lavapipe):** the test command passes with all six ways and prints the stages. With "before 1.4" the time is in "drawing until handed over", with the marks in
+"waiting for the drawing", as meant. Each switch on the boot line reaches the desktop. With shaders being compiled 64 drawings took more than a second and their
+frames were given up; all 64 ended afterwards, so no mark was lost. `pipectl` without root is refused (0xe00002c1) and changes nothing. **Its frame rates say nothing about a card:** the processor that draws is the one
+that WindowServer needs, so there is nothing to overlap.

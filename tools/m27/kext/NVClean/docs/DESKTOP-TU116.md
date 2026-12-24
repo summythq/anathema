@@ -186,6 +186,24 @@ the copying a folder of ours is left; `card/i check` says so and `undo` removes 
 **The installer, again and again:** the Metal part 25 times and all of it 3 times in one start, no failure. In one of the runs before, one file could not be copied from the stick; the installer said so and took everything back. The cause
 was not found and it never came again. It now tries each file three times.
 
+### Build `96e1b1663713`: one collection, update
+
+QEMU, 26C5056a, 24 December. Same disk as the user's: installed by the package of `bdb574dc781c` and confirmed. One collection for all of it.
+
+| Case | Seen |
+|---|---|
+| card line; `card/i` of the new package; the test command | updated, the shared cache untouched, `RESULT PASS`, the guard content |
+| plain line on the changed cache, with and without `anametal=1` | the normal desktop; AnathemaAccel leaves the card alone, the nub is there with `anametal=1` |
+| undo there | shared cache and preference file as before |
+| `nvc_pipecopy=0`, `nvc_pipeflip=0`, `nvc_pipehold=0`, `nvc_pipequeue=1 nvc_boost=2` | each reaches the desktop, a moved window is shown |
+| fresh install, then the first start on the card ends in a hard reset, or in a pulled plug | taken back in the next start, normal desktop. A real panic could not be caused in this VM |
+| black screen; nobody confirms | taken back after 221 s and 737 s, normal desktop |
+| the real file (no faked card) in a VM without an NVIDIA card, on the three lines | the normal desktop; also with the changed cache, which was dark there before |
+| the update of a package with other files, plug pulled ten times: 0.5 to 5 s after its start and just after files were replaced | everything right after each restart; the update run again finishes, or both undos give the old disk |
+| that update cut off with one of two files replaced (made by hand as the update leaves it, then the plug) | `card/i` finishes it, and both undos give the old disk |
+| `agpu-smoke` on the faked card | 31 passed, 7 skipped, 1 failed, as with `bdb574dc781c`: "EXEC value" needs a card that runs its commands |
+| Metal tests on the plain line, lavapipe | 144 passed, 0 failed |
+
 ### Build `cc6a23a24767`: vertical blank, new interrupt guard, newer Metal layer and NVK
 
 QEMU, 26C5056a, faked card, with the files that are staged. "Taken back" as above.

@@ -17,8 +17,9 @@ Next steps, in this order:
 
 1. Read what the next boots say about the pace of moving windows ([docs/FRAME-TIMES.md](docs/FRAME-TIMES.md)): `desktop-….txt` of `card/desktop/t` compares the ways in one start.
 2. **Do not boot a desktop collection older than `bdb574dc781c`.** `6b929466` is missing in them: IOKit's own lock around a connection's calls made a thread that maps a buffer wait for one asleep in `SYNC_WAIT`, and the program hung for good.
-3. Not tried on the card's desktop: `nvc_vbl=0`, `nvc_60hz=1`, sleep, long use.
-4. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
+3. Build `96e1b1663713` waits for two boots: `xkc-nohid-one-….bin`, one collection for the plain and the card's desktop. Its changes for the pace have run in host tests and QEMU only. `nvc_pipequeue=1` and `nvc_boost` stay off until the card has shown that they help.
+4. Not tried on the card's desktop: `nvc_vbl=0`, `nvc_60hz=1`, sleep, long use.
+5. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
    AnathemaAMFI. The new loader refuses such a collection. The loader on the test PC's stick is older, too, so they fit together. Whoever renews the one has to link and renew the other in the same step.
 
 ## Result so far
