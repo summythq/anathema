@@ -1791,8 +1791,7 @@ mod uefi_app {
             }
             n => {
                 let name = reset_names.get(n - 1).map(|s| s.as_str()).unwrap_or("unknown");
-                let why = if name.starts_with("xstop") { "a reset placed with xstop" } else { "the kernel panicked or halted; see the panic text" };
-                let _ = writeln!(r, "Reset hook {} ran: {} ({}).", n, name, why);
+                let _ = writeln!(r, "{}", anathema_xboot::report::reset_hook_note(n, name, &prev.panic));
             }
         }
 

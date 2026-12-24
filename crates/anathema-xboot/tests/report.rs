@@ -118,9 +118,20 @@ fn reset_trampoline_marks_then_resets() {
     let t = reset_tramp(0x300_0400, 4, 0x300_0000);
     assert_eq!(&t[..2], &[0xc6, 0x05]);
     assert_eq!(rel(&t, 2, 0x300_0400) + 1, 0x300_0010); // rip-relative from the end of the whole instruction (imm8 too)
-    assert_eq!(&t[7..10], &[0xfa, 0x0f, 0x09]); // cli; wbinvd before the reset, or cached logs are lost
-    assert_eq!((t[6], t[15]), (4, 4)); // marker byte and CMOS byte
+    assert_eq!(&t[7..10], &[0x0f, 0xae, 0x3d]); // clflush of the marker, or it can be left in another core's cache
+    assert_eq!(rel(&t, 10, 0x300_0400), 0x300_0010);
+    assert_eq!(&t[14..17], &[0xfa, 0x0f, 0x09]); // cli; wbinvd before the reset, or cached logs are lost
+    assert_eq!((t[6], t[22]), (4, 4)); // marker byte and CMOS byte
     assert_eq!(&t[t.len() - 2..], &[0xeb, 0xfe]);
+}
+
+#[test]
+fn a_normal_restart_is_not_reported_as_a_panic() {
+    use anathema_xboot::report::reset_hook_note;
+    assert!(reset_hook_note(3, "_halt_all_cpus", b"").contains("normal restart or shutdown"));
+    assert!(reset_hook_note(3, "_halt_all_cpus", b"x panic(cpu 0 caller 0x0): y").contains("panicked"));
+    assert!(reset_hook_note(4, "_PEHaltRestart", b"").contains("panicked"));
+    assert!(reset_hook_note(6, "xstop R token", b"").contains("xstop"));
 }
 
 #[test]
