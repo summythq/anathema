@@ -10,7 +10,7 @@ m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 | Branch | What | State |
 |---|---|---|
 | merged into `main` as `a02c4feb` (PR #464) | Metal for single programs, with the results | passed on the GTX 1650 |
-| `agent/nvclean-turing-desktop`, with `main` of 23 December (`e841b9db`) merged in, PR #474 | hardware cursor, vertical blank, interrupt guard; desktop drawn by the card | **all of it passed on the GTX 1650, the desktop drawn by the card included** (23 December, build `bdb574dc781c`, [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)). Open: moving windows stay near 55 frames a second and sometimes jump |
+| `agent/nvclean-turing-desktop`, with `main` of 23 December (`c0938898`) merged in, PR #474 | hardware cursor, vertical blank, interrupt guard; desktop drawn by the card | **all of it passed on the GTX 1650, the desktop drawn by the card included** (23 December, build `bdb574dc781c`, [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)). Open: moving windows stay near 55 frames a second and sometimes jump |
 | `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
 
 Next steps, in this order:
