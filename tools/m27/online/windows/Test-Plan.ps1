@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Fixture)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\Plan.ps1"
+. "$PSScriptRoot\Test-Menu.ps1"
 Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 
 # The private directory is not a volume. Only Test-Vhd calls the real flush.
@@ -183,9 +184,9 @@ try {
     foreach ($subdir in 'windows-esp\EFI\Microsoft\Boot','windows-esp\EFI\BOOT') {
         [void][IO.Directory]::CreateDirectory("$stage\$subdir")
     }
-    [IO.File]::WriteAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi", 'windows')
+    [IO.File]::WriteAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi", 'MZwindows')
     [IO.File]::WriteAllText("$efi\EFI\BOOT\BOOTX64.EFI", 'fallback')
-    Copy-Item -LiteralPath "$Fixture\esp" -Destination $stage -Recurse
+    Copy-Item -LiteralPath "$Fixture\esp" -Destination $stage -Recurse -Force
     $receipt.volume_uuid = [guid]::NewGuid().ToString()
     Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'UUID mismatch'
     $receipt.volume_uuid = $uuid
@@ -194,6 +195,23 @@ try {
     }
     $files = Get-AnathemaFiles $stage $receipt
     $plan = @{Esp=$efi; Free=100MB; Previous=$null; PreviousArgs=$null; BootProof=$null}
+    $plan.EspId = [guid]::NewGuid()
+    Initialize-TestBoot $plan.EspId
+    $default = Get-AnathemaMenu $plan
+    $menu = Get-AnathemaMenu $plan macos
+    if ($default.After.BootOrder -ne '0700000001000000' -or $menu.After.BootOrder -ne '0700000000000100' -or
+        !$default.Settings.StartsWith("default=other") -or !$menu.Settings.StartsWith("default=macos")) {
+        throw 'Wrong menu defaults'
+    }
+    Assert-BootVariables $menu.Before
+    $script:failOrder = $true
+    Expect-Refusal { Set-AnathemaMenu $menu } 'Firmware refused'
+    Undo-AnathemaMenu $menu
+    $script:failOrder = $false
+    Set-AnathemaMenu $menu
+    Assert-BootVariables $menu.After
+    Undo-AnathemaMenu $menu
+    Add-AnathemaMenu $menu $files $receipt
     $oldIdentity = [IO.File]::ReadAllText("$Fixture\apfs.img.identity")
     $usbArgs = "$stage\esp\anathema\xargs.txt"
     $proof = Get-AnathemaBootProof $efi $oldIdentity $usbArgs
@@ -241,6 +259,7 @@ try {
     Publish-AnathemaBootFiles $temp $plan
     Expect-Refusal { Assert-EspSpace $plan $files } 'Existing'
     Expect-Refusal { Get-AnathemaBootProof $efi $oldIdentity $usbArgs } 'Existing'
+    if ((Get-AnathemaMenu $plan).Settings -cne $menu.Settings) { throw 'Reinstall lost menu choice' }
     $replace = $plan.Clone()
     $replace.Previous = $oldIdentity
     [void][IO.Directory]::CreateDirectory("$efi\anathema\firmware-acpi")
@@ -298,13 +317,15 @@ try {
     if ($archived.Count -ne 1 -or (Get-AnathemaBootProof $archived[0] $oldIdentity $null) -cne $replace.BootProof) {
         throw 'Previous boot files lost during reinstall'
     }
-    if ([IO.File]::ReadAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi") -ne 'windows' -or
+    if ([IO.File]::ReadAllText("$efi\EFI\Microsoft\Boot\bootmgfw.efi") -ne 'MZwindows' -or
         [IO.File]::ReadAllText("$efi\EFI\BOOT\BOOTX64.EFI") -ne 'fallback' -or
         (Get-BootFileHash "$efi\EFI\Anathema\BOOTX64.EFI") -ne $receipt.boot['EFI/Anathema/BOOTX64.EFI'] -or
         [IO.File]::ReadAllText("$efi\anathema\xcpu.txt").Trim() -ne 'fma avx') {
         throw 'EFI isolation failed'
     }
     [IO.File]::WriteAllText("$stage\esp\anathema\xcpu.txt", 'changed')
+    $receipt.boot.Remove('anathema/start.cfg')
+    $receipt.boot.Remove('anathema/boot-order-before.txt')
     Expect-Refusal { Get-AnathemaFiles $stage $receipt } 'changed since staging'
     Expect-Refusal { Copy-AnathemaBootFiles $files "$stage\changed" $receipt.boot } 'verification failed'
     [IO.File]::Delete("$stage\esp\anathema\xcpu.txt")

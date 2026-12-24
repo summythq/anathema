@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Reinstall')][uint32]$DiskNumber,
     [Parameter(Mandatory,ParameterSetName='Reinstall')][ValidateRange(1,128)][uint32]$PartitionNumber,
     [Parameter(ParameterSetName='Reinstall')][string]$PreviousArgs,
+    [ValidateSet('other','macos')][string]$First,
     [string]$Stage,
     [switch]$Install
 )
@@ -17,7 +18,7 @@ if (!(Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\
     (Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' 'UEFISecureBootEnabled') -ne 0) {
     throw 'The unsigned loader requires a compatible UEFI configuration. No changes made.'
 }
-Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
+Add-Type -Path "$PSScriptRoot\Firmware.cs","$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 if ($PSCmdlet.ParameterSetName -eq 'Reinstall') {
     if (!$Reinstall) { throw 'Specify -Reinstall explicitly to select an existing installation.' }
     if ($PreviousArgs) { $PreviousArgs = (Get-Item -LiteralPath $PreviousArgs).FullName }
@@ -27,7 +28,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Reinstall') {
     $selection = @{ Letter=$letter }
 }
 $plan = Get-AnathemaPlan @selection
-$plan | Select-Object Model,Disk,Number,PartitionId,Bytes,EspId,@{n='FreeEfiMiB';e={[math]::Floor($_.Free / 1MB)}} | Format-List
+[Anathema.Firmware]::Enable()
+$menu = Get-AnathemaMenu $plan (([string]$First).ToLowerInvariant()) -Prompt:(!$First)
+Write-Host "Start first: $($menu.First). Other loader: $($menu.Loader)"
+Write-Host "$($menu.Key) Anathema: \EFI\Anathema\menu.efi. No fallback or BootNext changes."
+Write-Host "BootOrder now: $(Get-AnathemaOrder $menu.Before.BootOrder)   planned: $(Get-AnathemaOrder $menu.After.BootOrder)"
+$plan | Select-Object Model,Serial,Disk,Number,PartitionId,Bytes,EspId,@{n='FreeEfiMiB';e={[math]::Floor($_.Free / 1MB)}} | Format-List
 if ($Reinstall) {
     $oldUuid = $plan.Previous.Split(':')[0]
     Write-Warning "Reinstall would erase existing Anathema volume $oldUuid and all its data."
@@ -44,6 +50,7 @@ $receipt = Get-AnathemaReceipt $Stage $plan.Bytes
 $uuid = $receipt.volume_uuid
 $hash = $receipt.sha256
 $files = Get-AnathemaFiles $Stage $receipt
+Add-AnathemaMenu $menu $files $receipt
 Assert-EspSpace $plan $files
 $src = [IO.File]::OpenRead([IO.Path]::Combine($Stage, 'apfs.img'))
 try {
@@ -58,6 +65,7 @@ try {
         Write-Warning "All contents of drive $letter will be lost."
         $phrase = "ERASE $letter $($plan.PartitionId)"
     }
+    Write-Warning "Erasing partition $($plan.Number), $($plan.Bytes / 1GB) GiB on $($plan.Model), serial $($plan.Serial). Other partitions keep their data."
     Write-Warning 'Anathema boot files will be published on the Windows ESP.'
     Write-Warning 'Have a backup and any Windows recovery keys available. Anathema relaxes macOS security checks.'
     if ((Read-Host "Type $phrase to install") -cne $phrase) { throw 'Cancelled' }
@@ -79,6 +87,7 @@ try {
             Assert-AnathemaBootCopy $temp $receipt.boot
             Assert-AnathemaBootProof $plan
             Assert-AnathemaTables $plan
+            Set-AnathemaMenu $menu
         }
         $publish = [Action]{
             Assert-AnathemaTables $plan
@@ -97,6 +106,7 @@ try {
             }
             Assert-AnathemaTables $plan -Converted
             Assert-AnathemaBootCopy $temp $receipt.boot
+            Assert-BootVariables $menu.After
             Publish-AnathemaBootFiles $temp $plan
         }
         if ($Reinstall) {
@@ -107,13 +117,13 @@ try {
                 $uuid, $hash, $verify, $publish)
         }
     } catch {
+        if ($menu.Changed.Count) { Undo-AnathemaMenu $menu }
         Write-Warning 'The partition or EFI files may be incomplete. Look for the reason first, then see "After a cut" in docs/partition-install.md.'
         throw
     } finally {
         [IO.Directory]::Delete($temp, $true)
     }
-    Write-Host 'Verified. Use the firmware Boot from EFI file option and select \EFI\Anathema\BOOTX64.EFI.'
-    Write-Host 'The firmware boot order was left unchanged. No restart has been requested.'
+    Write-Host 'Verified. The Anathema entry starts \EFI\Anathema\menu.efi. No restart has been requested.'
 } finally {
     $src.Dispose()
 }

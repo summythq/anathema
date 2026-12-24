@@ -1,0 +1,16 @@
+# Dot sourced only by tests. No native firmware calls, even in the VHDX test.
+function Initialize-TestBoot([guid]$EspId) {
+    $utf = [Text.Encoding]::Unicode
+    $label = $utf.GetBytes("Windows Boot Manager`0")
+    $path = $utf.GetBytes("\EFI\Microsoft\Boot\bootmgfw.efi`0")
+    $hd = [Convert]::FromHexString('04012A000100000000080000000000000000050000000000')
+    $nodes = $hd + $EspId.ToByteArray() + @(2,2,4,4) + [BitConverter]::GetBytes([uint16]($path.Length+4)) + $path + @(127,255,4,0)
+    $value = [BitConverter]::GetBytes([uint16]$nodes.Length) + $label + $nodes
+    $script:bootVars = @{BootOrder='070000000100'; Boot0001='0700000001000000'+[Convert]::ToHexString([byte[]]$value)}
+    $script:failOrder = $false
+}
+function Read-AnathemaVariable($Name) { $script:bootVars[$Name] }
+function Write-AnathemaVariable($Name, $Value) {
+    if ($script:failOrder -and $Name -eq 'BootOrder') { return }
+    if ($Value) { $script:bootVars[$Name] = $Value } else { $script:bootVars.Remove($Name) }
+}

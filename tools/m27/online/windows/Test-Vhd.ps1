@@ -10,10 +10,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 Add-Type -Path "$PSScriptRoot\Partition.cs","$PSScriptRoot\Previous.cs","$PSScriptRoot\Gpt.cs","$PSScriptRoot\Ntfs.cs"
 . "$PSScriptRoot\Plan.ps1"
+. "$PSScriptRoot\Test-Menu.ps1"
 $folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
 $path = Join-Path $folder.FullName 'empty.vhdx'
 $tree = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'tree')
-Set-Content -LiteralPath (Join-Path $tree.FullName 'proof') -Value 'APFS validation'
+Set-Content -LiteralPath (Join-Path $tree.FullName 'proof') -Value 'MZ APFS validation'
 $Fixture = (Get-Item -LiteralPath $Fixture).FullName
 $img = Join-Path $Fixture 'apfs.img'
 $length = 640MB + 147 * 4096
@@ -47,7 +48,11 @@ try {
     Copy-AnathemaBootFiles @{'EFI\Microsoft\Boot\bootmgfw.efi'=$dummy} $efi @{ 'EFI/Microsoft/Boot/bootmgfw.efi'=(Get-BootFileHash $dummy) }
     $efiPrior = Get-BootFileHash ($efi + 'EFI\Microsoft\Boot\bootmgfw.efi')
     $temp = [IO.Path]::Combine($efi, 'ana-staging')
-    Copy-AnathemaBootFiles (Get-AnathemaFiles $Fixture $receipt) $temp $receipt.boot
+    Initialize-TestBoot $efiPart.Guid
+    $menu = Get-AnathemaMenu @{Esp=$efi; EspId=$efiPart.Guid} macos
+    $files = Get-AnathemaFiles $Fixture $receipt
+    Add-AnathemaMenu $menu $files $receipt
+    Copy-AnathemaBootFiles $files $temp $receipt.boot
     # Default alignment rounded this deliberately uneven extent up by 13 APFS blocks.
     $part = New-Partition -DiskNumber $disk.Number -Alignment 4096 -Size $length -AssignDriveLetter
     if ($part.Size -ne $length) { throw "Unexpected test partition length $($part.Size)" }
@@ -68,6 +73,8 @@ try {
         Set-Partition -InputObject $part -GptType $apfs -ErrorAction Stop
         if ($before -ne [Anathema.Partition]::DiskProof($disk.Number,$disk.Size,$disk.Guid,$part.Guid,$apfs,
             $part.Offset,$part.Size,$part.Guid)) { throw 'Unexpected GPT change after readback' }
+        Assert-AnathemaBootCopy $temp $receipt.boot
+        Set-AnathemaMenu $menu
         Write-Host 'GPT copies verified. Publishing on the VHDX FAT32 volume.'
         Publish-AnathemaBootFiles $temp @{Esp=$efi; Previous=$null; PreviousArgs=$null; BootProof=$null}
     }
@@ -166,6 +173,10 @@ try {
     $newReceipt = Get-AnathemaReceipt $next $length
     if ($newReceipt.volume_uuid -eq $id) { throw 'Need a different replacement UUID' }
     $newFiles = Get-AnathemaFiles $next $newReceipt
+    $plan.EspId = $espPart.Guid
+    $again = Get-AnathemaMenu $plan
+    if ($again.Settings -cne $menu.Settings -or $again.Original -cne $menu.Original) { throw 'Reinstall lost menu settings' }
+    Add-AnathemaMenu $again $newFiles $newReceipt
     Assert-EspSpace $plan $newFiles
     $temp = [IO.Path]::Combine($efi,'ana-reinstall')
     Copy-AnathemaBootFiles $newFiles $temp $newReceipt.boot

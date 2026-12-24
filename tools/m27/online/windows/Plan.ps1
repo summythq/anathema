@@ -150,6 +150,7 @@ function Get-AnathemaPlan([char]$Letter, [switch]$Reinstall, [uint32]$DiskNumber
         EspProof = $espProof
         EspTypeChange = $changing
         Model = $disk.FriendlyName
+        Serial = $disk.SerialNumber
         Number = $p.PartitionNumber
         Offset = $p.Offset
         Bytes = $p.Size
@@ -198,6 +199,12 @@ function Get-AnathemaFiles([string]$Stage, $Receipt) {
     if ([IO.File]::Exists($cpu)) { $files['anathema\xcpu.txt'] = $cpu }
     # xboot resolves \anathema from the ESP it was launched from. Keep both Windows boot paths intact.
     $files['EFI\Anathema\BOOTX64.EFI'] = [IO.Path]::Combine($Stage, 'esp', 'EFI', 'BOOT', 'BOOTX64.EFI')
+    $files['EFI\Anathema\menu.efi'] = [IO.Path]::Combine($Stage,'esp','menu.efi')
+    $files['EFI\Anathema\.contentVisibility'] = [IO.Path]::Combine($Stage,'esp','.contentVisibility')
+    Assert-MenuProgram $files['EFI\Anathema\menu.efi']
+    if ([IO.File]::ReadAllText($files['EFI\Anathema\.contentVisibility']) -cne 'Disabled') { throw 'Invalid menu visibility' }
+    if (![Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($files['EFI\Anathema\BOOTX64.EFI'])).Contains(
+        'anathema-xboot: loader at EFI/BOOT or EFI/Anathema')) { throw 'Loader lacks shared EFI support.' }
     if ($files.Count -ne $Receipt.boot.Count) { throw 'Boot file list changed since staging.' }
     foreach ($entry in $files.GetEnumerator()) {
         $file = [IO.FileInfo]::new($entry.Value)
@@ -227,7 +234,10 @@ function Assert-FreeBootPaths([string]$Esp) {
 function Assert-EspSpace($Plan, $Files) {
     Assert-AnathemaBootProof $Plan
     [long]$needed = 16MB
-    foreach ($file in $Files.Values) { $needed += [IO.FileInfo]::new($file).Length + 64KB }
+    foreach ($file in $Files.Values) {
+        $needed += 64KB
+        if ($file -is [byte[]]) { $needed += $file.Length } else { $needed += [IO.FileInfo]::new($file).Length }
+    }
     if ($Plan.Free -lt $needed) { throw "EFI needs $needed free bytes including headroom. No partitions changed." }
 }
 
@@ -242,6 +252,7 @@ function Remove-AnathemaLeftovers([string]$Esp) {
     # Folders of installations that were cut off. Only what an installer of ours puts there, and never one with the
     # record of a started write (unfinished.py): that one belongs to a retry from Linux.
     $known = 'anathema','EFI','EFI\Anathema','EFI\Anathema\BOOTX64.EFI','probe','renamed'
+    $known += 'EFI\Anathema\menu.efi','EFI\Anathema\.contentVisibility','anathema\start.cfg','anathema\boot-order-before.txt'
     $known += 'xargs.txt','xkernel','xkc.bin','xcp.bin','xcp2.bin','xcp3.bin','xmark.bin','xpatch-amd','xcpu.txt' |
         ForEach-Object { "anathema\$_" }
     foreach ($dir in [IO.DirectoryInfo]::new($Esp).GetDirectories('ana-*')) {
@@ -259,7 +270,13 @@ function Copy-AnathemaBootFiles($Files, [string]$Root, $Hashes) {
     foreach ($entry in $Files.GetEnumerator()) {
         $dest = [IO.Path]::Combine($Root, $entry.Key)
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
-        [IO.File]::Copy($entry.Value, $dest, $false)
+        if ($entry.Value -is [byte[]]) {
+            $stream = [IO.File]::Open($dest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            try { $stream.Write($entry.Value,0,$entry.Value.Length); $stream.Flush($true) }
+            finally { $stream.Dispose() }
+        } else {
+            [IO.File]::Copy($entry.Value, $dest, $false)
+        }
         if ((Get-BootFileHash $dest) -ne $Hashes[$entry.Key.Replace('\','/')]) {
             throw "Boot file verification failed for $($entry.Key)"
         }
@@ -283,3 +300,4 @@ function Assert-AnathemaBootCopy([string]$Root, $Hashes) {
 }
 
 . "$PSScriptRoot\Previous.ps1"
+. "$PSScriptRoot\Menu.ps1"

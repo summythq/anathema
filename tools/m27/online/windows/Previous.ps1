@@ -40,6 +40,15 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
     $hashes = @{}
     foreach ($loader in [IO.Directory]::GetFileSystemEntries($efi)) {
         $name = [IO.Path]::GetFileName($loader).ToLowerInvariant()
+        if ($name -in 'menu.efi','.contentvisibility') {
+            if ($name -eq 'menu.efi') { Assert-MenuProgram $loader }
+            else {
+                Assert-AnathemaBootFile $loader 8
+                if ([IO.File]::ReadAllText($loader) -cne 'Disabled') { throw 'Invalid menu visibility' }
+            }
+            $hashes[$name] = Get-BootFileHash $loader
+            continue
+        }
         if ($name -notin 'bootx64.efi','bootx64.efi.prev','bootx64.efi.new') { throw 'Unexpected previous EFI loader directory' }
         Assert-AnathemaBootFile $loader 16MB
         $data = [IO.File]::ReadAllBytes($loader)
@@ -61,6 +70,17 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
             'hwdump.txt','report.txt','usbmap.txt'
     foreach ($path in [IO.Directory]::GetFileSystemEntries($support)) {
         $name = [IO.Path]::GetFileName($path).ToLowerInvariant()
+        if ($name -eq 'start.cfg') {
+            $null = Read-StartSettings $path
+            $hashes[$name] = Get-BootFileHash $path
+            continue
+        }
+        if ($name -eq 'boot-order-before.txt') {
+            Assert-AnathemaBootFile $path 327679
+            if ([IO.File]::ReadAllText($path) -cnotmatch '\A[0-9A-F]{4}( [0-9A-F]{4})*\z') { throw 'Invalid saved boot order' }
+            $hashes[$name] = Get-BootFileHash $path
+            continue
+        }
         if ($name -eq 'firmware-acpi') {
             $dir = [IO.DirectoryInfo]::new($path)
             if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -87,6 +107,8 @@ function Get-AnathemaBootProof([string]$Esp, [string]$Previous, [string]$Previou
         }
         $hashes[$name] = Get-BootFileHash $path
     }
+    if ($hashes.ContainsKey('start.cfg') -ne $hashes.ContainsKey('menu.efi') -or
+        $hashes.ContainsKey('start.cfg') -ne $hashes.ContainsKey('.contentvisibility')) { throw 'Incomplete start menu' }
     if (!$hashes.ContainsKey('xargs.txt')) { throw 'Missing previous boot arguments.' }
     if (!$hashes.ContainsKey('xkernel') -or !$hashes.ContainsKey('xkc.bin')) {
         throw 'Missing previous kernel or collection.'
