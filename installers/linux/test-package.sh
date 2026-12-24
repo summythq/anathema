@@ -9,7 +9,7 @@ printf '#!/bin/sh\necho stand-in helper\n' > "$tmp/anathema-flash"
 chmod +x "$tmp/anathema-flash"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$here/target}
 out=$("$here/package.sh" --flash "$tmp/anathema-flash" --debug)
-for f in anathema-installer anathema-flash LICENSES/LICENSE LICENSES/THIRD_PARTY.txt dist/net.summyt.anathema.installer.policy dist/net.summyt.anathema.installer.desktop; do
+for f in anathema-installer anathema-flash LICENSES/LICENSE LICENSES/THIRD_PARTY.txt LICENSES/THIRD_PARTY_CRATES.txt dist/net.summyt.anathema.installer.policy dist/net.summyt.anathema.installer.desktop; do
     [[ -e $out/$f ]] || { echo "the package lacks $f" >&2; exit 1; }
 done
 [[ -x $out/anathema-flash && -x $out/anathema-installer ]] || { echo "the programs are not executable" >&2; exit 1; }

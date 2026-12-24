@@ -999,6 +999,8 @@ pub struct KnownChunk {
     /// Decoded length.
     pub len: u64,
     pub sha256: [u8; 32],
+    /// False when nothing that is installed comes from it: such a chunk may not be there at all.
+    pub need: bool,
 }
 
 /// The chunk table from `known` when it fits this patch's literal stream (first and last chunk where the stream
@@ -1031,7 +1033,7 @@ pub fn walk_chunks(patch: &dyn ReadAt) -> Result<Vec<KnownChunk>> {
         .iter()
         .map(|c| {
             let d = patch.read_vec(c.head + 16, c.stored as usize)?;
-            Ok(KnownChunk { head: c.head, stored: c.stored, len: c.len, sha256: Sha256::digest(&d).into() })
+            Ok(KnownChunk { head: c.head, stored: c.stored, len: c.len, sha256: Sha256::digest(&d).into(), need: true })
         })
         .collect()
 }
@@ -1146,6 +1148,8 @@ pub struct ForkData {
     pub digest: [u8; 32],
     /// SHA-256 of every chunk's stored bytes, from a chunk index.
     sums: Option<Vec<[u8; 32]>>,
+    /// With an index: the chunks nothing that is installed comes from.
+    spare: Vec<bool>,
     ahead: std::cell::RefCell<Readahead>,
     /// Recently used chunks (index, bytes), newest last: small files share chunks.
     recent: std::cell::RefCell<Vec<(usize, std::rc::Rc<Vec<u8>>)>>,
@@ -1219,7 +1223,9 @@ impl ForkData {
     /// the index says and its bytes must have the index's SHA-256.
     pub fn open_with(patch: Box<dyn ReadAt>, known: Option<&[KnownChunk]>, threads: usize) -> Result<Self> {
         let (hdr, layout, chunks) = open_full_with(&*patch, known)?;
-        let sums = known.filter(|k| from_index(hdr.literal, k).is_some()).map(|k| k.iter().map(|c| c.sha256).collect());
+        let fits = known.filter(|k| from_index(hdr.literal, k).is_some());
+        let sums = fits.map(|k| k.iter().map(|c| c.sha256).collect());
+        let spare = fits.map_or_else(Vec::new, |k| k.iter().map(|c| !c.need).collect());
         let threads = if threads == 0 { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
         let mut forks = Vec::with_capacity(layout.forks.len());
         let mut by_start = std::collections::HashMap::with_capacity(layout.forks.len());
@@ -1240,6 +1246,7 @@ impl ForkData {
             sorted,
             digest: layout.digest,
             sums,
+            spare,
             ahead: std::cell::RefCell::new(Readahead::new(threads.max(1))),
             recent: Default::default(),
             decoded_chunks: Default::default(),
@@ -1319,7 +1326,21 @@ impl ForkData {
                 // keep the window full; `i` goes out as soon as there is room
                 while a.inflight.len() < a.window && a.next < self.chunks.len() {
                     let k = a.next;
-                    let (u, data) = self.read_payload(k)?;
+                    // Only a guess at what comes next. A chunk nobody needs may be missing (a copy on a USB drive holds
+                    // the needed ones only), so it is not read ahead; and a guess that cannot be read is no failure.
+                    // Either is read when it is really asked for, as a chunk the read-ahead has passed.
+                    if k != i && self.spare.get(k) == Some(&true) {
+                        a.next += 1;
+                        continue;
+                    }
+                    let (u, data) = match self.read_payload(k) {
+                        Ok(d) => d,
+                        Err(e) if k == i => return Err(e),
+                        Err(_) => {
+                            a.next += 1;
+                            break;
+                        }
+                    };
                     a.jobs.as_ref().context("decoder threads are gone")?.send((k, u, data)).map_err(|_| anyhow!("decoder threads are gone"))?;
                     a.inflight.insert(k);
                     a.next += 1;
@@ -1983,6 +2004,50 @@ mod tests {
             assert!(got == lit[o as usize..(o + l) as usize], "{o}+{l}");
         }
         assert!(fd.write_literal(lit.len() as u64 - 1, 2, &mut Vec::new()).is_err());
+    }
+
+    /// A patch of which some parts are not there: the copy on the installer's USB drive without a network.
+    struct Holes(Vec<u8>, Vec<(u64, u64)>, std::sync::Arc<AtomicU32>);
+
+    impl ReadAt for Holes {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.iter().any(|&(a, b)| off < b && a < off + buf.len() as u64) {
+                self.2.fetch_add(1, Ordering::SeqCst);
+                return Err(std::io::Error::other("not on this drive"));
+            }
+            self.0.read_at(off, buf)
+        }
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+
+    #[test]
+    fn read_ahead_does_not_need_the_chunks_nobody_needs() {
+        let (patch, spec, _) = two_fork_patch(1000);
+        let lit = spec.literal.clone().unwrap();
+        let mut known = walk_chunks(&patch).unwrap();
+        // chunks 20 to 119 are neither needed nor there; 200 is needed, and missing all the same
+        known[20..120].iter_mut().for_each(|c| c.need = false);
+        let hole = |c: &KnownChunk| (c.head, c.head + 16 + c.stored);
+        let holes: Vec<(u64, u64)> = known[20..120].iter().chain([&known[200]]).map(hole).collect();
+        for threads in [1, 2, 16] {
+            let asked = std::sync::Arc::new(AtomicU32::new(0));
+            let fd = ForkData::open_with(Box::new(Holes(patch.clone(), holes.clone(), asked.clone())), Some(&known), threads).unwrap();
+            let read = |i: usize| {
+                let mut got = Vec::new();
+                fd.write_literal(i as u64 * 1000, 1000, &mut got).map(|()| assert!(got == lit[i * 1000..(i + 1) * 1000], "chunk {i}"))
+            };
+            (0..20).chain(120..150).for_each(|i| read(i).unwrap());
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "{threads} threads: a chunk nobody needs was asked for");
+            // (16 threads look 48 chunks ahead.) The guess at 200 fails on the way there, which is nobody's business until 200 itself is asked for
+            (150..200).for_each(|i| read(i).unwrap());
+            assert!(format!("{:#}", read(200).unwrap_err()).contains("not on this drive"));
+            (201..220).for_each(|i| read(i).unwrap());
+            // and one marked as not needed is still an error, not wrong bytes, when it is asked for
+            assert!(read(50).is_err());
+            read(10).unwrap();
+        }
     }
 
     #[test]

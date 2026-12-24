@@ -20,9 +20,10 @@ public enum Safety {
         drives.filter { $0.ok && !$0.system }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
     }
 
-    /// Drives that look like another one that is plugged in: shown with the reason, never to be picked.
+    /// Drives that look like another one that is plugged in, or that no PC could start from: shown with the reason, never to
+    /// be picked.
     public static func alike(_ drives: [Drive]) -> [Drive] {
-        drives.filter { !$0.ok && !$0.system && $0.reason == "not-alone" }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
+        drives.filter { !$0.ok && !$0.system && ["not-alone", "sector-size"].contains($0.reason) }.sorted { ($0.model, $0.id) < ($1.model, $1.id) }
     }
 
     public static func serialText(_ d: Drive) -> String { d.serial.isEmpty ? "no serial number" : "serial \(d.serial)" }
@@ -48,6 +49,19 @@ public enum Safety {
         let gb = Double(bytes) / 1_000_000_000
         if gb >= 1 { return trimmed(gb) + " GB" }
         return trimmed(Double(bytes) / 1_000_000) + " MB"
+    }
+
+    /// A download as "about X" wants it: whole gigabytes, or the plain size below one.
+    public static func roundSize(_ bytes: Int) -> String {
+        bytes < 1_000_000_000 ? formatSize(bytes) : "\(Int((Double(bytes) / 1_000_000_000).rounded())) GB"
+    }
+
+    /// The size on the box of the smallest drive that holds `bytes`. Drives hold a little less than they say
+    /// (a "16 GB" one about 15.5).
+    public static func soldSize(_ bytes: Int) -> String {
+        let sizes = [4, 8, 16, 32, 64, 128, 256, 512]
+        guard let gb = sizes.first(where: { bytes <= $0 * 968_750_000 }) else { return formatSize(bytes) }
+        return "\(gb) GB"
     }
 
     private static func trimmed(_ v: Double) -> String {

@@ -124,6 +124,18 @@ fn write_resolv(dns: &str) {
     let _ = fs::write("/etc/resolv.conf", lines);
 }
 
+fn lease_file(iface: &str) -> PathBuf {
+    PathBuf::from(format!("/run/anathema/lease-{iface}"))
+}
+
+/// The lease as the udhcpc script writes it down.
+fn parse_lease(text: &str) -> Option<Ipv4> {
+    let f: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
+    let get = |k: &str| f.get(k).copied().unwrap_or_default();
+    let ip = Ipv4 { address: get("ip").to_string(), mask: get("mask").to_string(), gateway: get("router").split(' ').next().unwrap_or_default().to_string(), dns: get("dns").to_string() };
+    (!ip.address.is_empty()).then_some(ip)
+}
+
 impl Net {
     fn stop_dhcp(&self, iface: &str) {
         if let Some(mut c) = self.dhcp.lock().unwrap().remove(iface) {
@@ -134,7 +146,7 @@ impl Net {
 
     pub fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String> {
         self.stop_dhcp(iface);
-        let lease = PathBuf::from(format!("/run/anathema/lease-{iface}"));
+        let lease = lease_file(iface);
         let _ = fs::remove_file(&lease);
         // stays in the foreground as our child and renews the lease for as long as the installation takes
         let child = Command::new("udhcpc")
@@ -148,18 +160,21 @@ impl Net {
         self.dhcp.lock().unwrap().insert(iface.to_string(), child);
         let t = Instant::now();
         while t.elapsed() < wait {
-            if let Ok(text) = fs::read_to_string(&lease) {
-                let f: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
-                let get = |k: &str| f.get(k).copied().unwrap_or_default();
-                let ip = Ipv4 { address: get("ip").to_string(), mask: get("mask").to_string(), gateway: get("router").split(' ').next().unwrap_or_default().to_string(), dns: get("dns").to_string() };
-                if !ip.address.is_empty() {
-                    return Ok(ip);
-                }
+            if let Some(ip) = self.lease(iface) {
+                return Ok(ip);
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        self.stop_dhcp(iface);
-        Err("no answer from a DHCP server".into())
+        // udhcpc stays and asks again every few seconds: a router that has just been restarted answers later
+        Err("no answer from a DHCP server yet".into())
+    }
+
+    /// What the running udhcpc of this interface was given, if anything yet.
+    pub fn lease(&self, iface: &str) -> Option<Ipv4> {
+        if !self.dhcp.lock().unwrap().contains_key(iface) {
+            return None;
+        }
+        parse_lease(&fs::read_to_string(lease_file(iface)).ok()?)
     }
 
     pub fn apply_static(&self, iface: &str, ip: &Ipv4) -> Result<(), String> {
@@ -551,6 +566,13 @@ mod tests {
         assert_eq!((n[2].security, n[2].signal), (WifiSecurity::Open, 0));
         assert_eq!(n[3].security, WifiSecurity::Enterprise);
         assert_eq!(n[4].security, WifiSecurity::Wep);
+    }
+
+    #[test]
+    fn a_lease_is_read_once_it_has_an_address() {
+        let ip = parse_lease("ip=192.168.1.7\nmask=255.255.255.0\nrouter=192.168.1.1 192.168.1.2\ndns=1.1.1.1 9.9.9.9\nlease=3600\n").unwrap();
+        assert_eq!((ip.address.as_str(), ip.gateway.as_str(), ip.dns.as_str()), ("192.168.1.7", "192.168.1.1", "1.1.1.1 9.9.9.9"));
+        assert!(parse_lease("").is_none() && parse_lease("ip=\nmask=\n").is_none());
     }
 
     #[test]

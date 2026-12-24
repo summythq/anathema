@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod bootmove;
 #[cfg(target_os = "linux")]
 pub mod console;
 pub mod cooling;
@@ -11,6 +12,7 @@ pub mod debug;
 pub mod efi;
 pub mod eta;
 pub mod gpt;
+pub mod group;
 pub mod keymap;
 pub mod model;
 pub mod platform;

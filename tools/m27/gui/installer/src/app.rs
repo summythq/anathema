@@ -51,6 +51,10 @@ pub enum Dialog {
     Beside(Box<Disk>, Region),
     /// erasing a drive that holds only an unfinished installation
     StartOver(Box<Disk>),
+    /// moving our start-up file so the other system starts first, or back
+    PutFirst(Box<Disk>),
+    /// which system should start, asked before the last confirmation
+    Which(Box<Disk>),
     /// how much of the drive macOS gets
     Size,
     Stop,
@@ -135,7 +139,11 @@ pub struct Snap {
     pub versions: Versions,
     pub translator: Translator,
     pub start_over: StartOver,
+    pub boot_move: BootMove,
+    pub other: OtherSystem,
+    pub vendor: String,
     pub written: Vec<DriveKey>,
+    pub media: Option<std::path::PathBuf>,
 }
 
 pub struct App {
@@ -197,6 +205,9 @@ pub struct App {
     pub beside_region: Option<Region>,
     /// "Start over" was confirmed from this screen (so the dialog shows its progress, not the question)
     pub(crate) start_over_asked: bool,
+    /// the choice on the "which system" page, and on the page that changes it later
+    pub start_choice: Start,
+    looked: Option<((String, String), Place)>,
     /// what macOS gets: None is the recommended size, Some(u64::MAX) as much as fits, otherwise bytes
     pub macos_size: Option<u64>,
     pub(crate) size_text: String,
@@ -255,6 +266,8 @@ impl App {
             beside: None,
             beside_region: None,
             start_over_asked: false,
+            start_choice: Start::Other,
+            looked: None,
             macos_size: None,
             size_text: String::new(),
             full_name: String::new(),
@@ -267,6 +280,11 @@ impl App {
             account_sent: false,
             details: false,
         }
+    }
+
+    /// The network page is also reached from an installation that lost its connection, and leads back there.
+    fn after_network(&self, otherwise: Screen) -> Screen {
+        if matches!(self.snap.install.phase, Phase::Running | Phase::Failed) { Screen::Install } else { otherwise }
     }
 
     pub fn go(&mut self, s: Screen) {
@@ -300,7 +318,7 @@ impl App {
                     self.go(Screen::Network)
                 }
             }
-            Screen::Network => self.go(Screen::ThisPc),
+            Screen::Network => self.go(self.after_network(Screen::ThisPc)),
             Screen::ThisPc => self.go(Screen::Licence),
             Screen::Licence => self.go(Screen::Disk),
             Screen::Disk => self.go(Screen::Account),
@@ -316,7 +334,7 @@ impl App {
                 self.net_view = NetView::Main;
                 return;
             }
-            Screen::Network => Screen::Welcome,
+            Screen::Network => self.after_network(Screen::Welcome),
             Screen::ThisPc => Screen::Network,
             Screen::Licence => Screen::ThisPc,
             Screen::Disk => Screen::Licence,
@@ -341,9 +359,11 @@ impl App {
             Act::AskErase => {
                 self.sync_place();
                 if let Some(d) = self.chosen_disk() {
-                    match self.chosen_place() {
-                        Place::Beside(r) => self.open(Dialog::Beside(Box::new(d), r), now),
-                        Place::Whole => self.open(Dialog::Erase(Box::new(d)), now),
+                    if matches!(self.snap.other, OtherSystem::Looking | OtherSystem::Named { .. }) {
+                        self.start_choice = Start::Other;
+                        self.open(Dialog::Which(Box::new(d)), now);
+                    } else {
+                        self.confirm(d, now);
                     }
                 }
             }
@@ -373,6 +393,8 @@ impl App {
             Act::About => self.open(Dialog::About, now),
             Act::ChooseAgain => {
                 self.backend.send(Cmd::InstallStop);
+                // a new installation asks for its login again, and what is typed then counts
+                self.account_sent = false;
                 self.go(Screen::Disk);
             }
         }
@@ -389,6 +411,8 @@ impl App {
     /// Under a failed installation.
     pub fn failed_note(&self) -> &'static str {
         match self.written_beside() {
+            (true, true) if self.snap.media.is_some() => "The space set aside for macOS has no system in it yet. Everything else on the drive is as it was. What was copied and finished is kept.",
+            (true, false) if self.snap.media.is_some() => "The drive has been erased and has no system on it yet. What was copied and finished is kept.",
             (true, true) => "The space set aside for macOS has no system in it yet. Everything else on the drive is as it was. What was downloaded and finished is kept.",
             (true, false) => "The drive has been erased and has no system on it yet. What was downloaded and finished is kept.",
             (false, _) => "Nothing on the drive was changed.",
@@ -407,9 +431,10 @@ impl App {
     /// Before a stop.
     pub fn stop_question(&self) -> String {
         let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", d.friendly())).unwrap_or_else(|| "the drive".to_string());
+        let fetched = if self.snap.media.is_some() { "copying" } else { "download" };
         match self.written_beside() {
-            (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, download included."),
-            (true, false) => format!("If you stop now, {drive} is left unusable: it has already been erased and has no system on it. Nothing else in this PC is touched. To install later you start again from the beginning, download included."),
+            (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, {fetched} included."),
+            (true, false) => format!("If you stop now, {drive} is left unusable: it has already been erased and has no system on it. Nothing else in this PC is touched. To install later you start again from the beginning, {fetched} included."),
             (false, _) => format!("Nothing on {drive} has been changed so far. To install later you start again from the beginning."),
         }
     }
@@ -436,6 +461,26 @@ impl App {
             Some(i) if i < regions.len() => Place::Beside(regions[i].clone()),
             _ if d.refusal.is_some() && !regions.is_empty() => Place::Beside(regions[0].clone()),
             _ => Place::Whole,
+        }
+    }
+
+    /// Looks for other systems whenever the drive or the place on it has changed.
+    pub(crate) fn look_for_others(&mut self) {
+        let Some(d) = self.chosen_disk() else { return };
+        let place = self.chosen_place();
+        let now = Some((d.key(), place.clone()));
+        if self.looked != now {
+            self.looked = now;
+            self.backend.sh.set(|s| s.other = OtherSystem::Looking);
+            self.backend.send(Cmd::OtherLook(d, place));
+        }
+    }
+
+    /// The last question before anything is written.
+    fn confirm(&mut self, d: Disk, now: f64) {
+        match self.chosen_place() {
+            Place::Beside(r) => self.open(Dialog::Beside(Box::new(d), r), now),
+            Place::Whole => self.open(Dialog::Erase(Box::new(d)), now),
         }
     }
 
@@ -689,7 +734,7 @@ impl App {
                     // let "Connected" be seen for a moment, then carry on
                     if now - self.entered > 0.9 {
                         self.net_waiting = false;
-                        self.go(Screen::ThisPc);
+                        self.go(self.after_network(Screen::ThisPc));
                     }
                 } else if self.snap.net.phase == NetPhase::Offline || !matches!(self.snap.net.apple, Reach::Unknown | Reach::Checking | Reach::Ok) {
                     self.net_waiting = false;
@@ -856,7 +901,7 @@ impl App {
                         row(ui, "Remote help", "On", &format!("debug port {port}, asked for when this PC was started"));
                     }
                     ui.add_space(S8);
-                    w::para(ui, Type::Small, MUTED, "The installed system does not record which Anathema put it there yet. Note the lines above if you report a problem.");
+                    w::para(ui, Type::Small, INK2, "The installed system does not record which Anathema put it there yet. Note the lines above if you report a problem.");
                     buttons(ui, &mut |ui| {
                         let r = w::button(ui, Btn::Primary, "Close", true);
                         if self.take_focus("Close") {
@@ -919,6 +964,7 @@ impl App {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The drive is erased all the same.", warn.short));
                     }
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
+                    w::para(ui, Type::Body, INK2, after_line(&self.snap.other, self.start_choice));
                     buttons(ui, &mut |ui| {
                         // the safe choice is the default and sits on the right (5.13)
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
@@ -973,7 +1019,7 @@ impl App {
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
                     };
-                    w::para(ui, Type::Body, INK2, "macOS starts now, once, when this is done. Later, pick it in your PC’s boot menu (F12 on most PCs). The PC keeps starting what it always did.");
+                    w::para(ui, Type::Body, INK2, after_line(&self.snap.other, self.start_choice));
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The installation goes ahead all the same.", warn.short));
                     }
@@ -1066,6 +1112,148 @@ impl App {
                     self.backend.send(Cmd::EraseUnfinished(*disk));
                 } else if close {
                     self.start_over_asked = false;
+                    self.dialog = Dialog::None;
+                    self.backend.send(Cmd::Disks);
+                }
+            }
+            Dialog::Which(disk) => {
+                let mut close = escape;
+                let mut go = false;
+                match self.snap.other.clone() {
+                    // nothing to choose: straight on to the question about the drive
+                    OtherSystem::None => {
+                        let now = ctx.input(|i| i.time);
+                        self.confirm(*disk, now);
+                    }
+                    other => {
+                        w::modal(ctx, "which", "Which system should start when you turn on this PC?", 640.0, |ui| {
+                            match &other {
+                                OtherSystem::Named { name, .. } => {
+                                    start_choice(ui, name, &mut self.start_choice);
+                                    if self.start_choice == Start::MacOs {
+                                        w::para(ui, Type::Small, INK2, anyway_line(name));
+                                    }
+                                    if name.starts_with("OpenCore") {
+                                        w::para(ui, Type::Small, INK2, "OpenCore decides on this PC which system starts. Anathema does not appear in its menu: start macOS from the PC’s boot menu.");
+                                    }
+                                }
+                                OtherSystem::Unclear { on, old } => {
+                                    w::para(ui, Type::Body, INK2, unread_line(on, *old));
+                                    ask_choice(ui, &mut self.start_choice);
+                                }
+                                _ => {
+                                    w::para(ui, Type::Body, INK2, "Looking for other systems on this PC…");
+                                    return;
+                                }
+                            }
+                            buttons(ui, &mut |ui| {
+                                let r = w::button(ui, Btn::Primary, "Continue", true);
+                                if self.take_focus("Continue") {
+                                    r.request_focus();
+                                }
+                                if r.clicked() {
+                                    go = true;
+                                }
+                                if w::button(ui, Btn::Plain, "Cancel", true).clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                        if go {
+                            self.backend.send(Cmd::StartChoice(self.start_choice));
+                            let now = ctx.input(|i| i.time);
+                            self.confirm(*disk, now);
+                        } else if close {
+                            self.dialog = Dialog::None;
+                        }
+                    }
+                }
+            }
+            Dialog::PutFirst(disk) => {
+                let mut close = escape;
+                let mut go: Option<Option<Start>> = None;
+                let mut once = false;
+                let state = self.snap.boot_move.clone();
+                w::modal(ctx, "putfirst", "Change which system starts first", 640.0, |ui| {
+                    let done = |app: &mut App, ui: &mut Ui, close: &mut bool| {
+                        buttons(ui, &mut |ui| {
+                            let r = w::button(ui, Btn::Primary, "Close", true);
+                            if app.take_focus("Close") {
+                                r.request_focus();
+                            }
+                            if r.clicked() {
+                                *close = true;
+                            }
+                        });
+                    };
+                    match &state {
+                        BootMove::Idle | BootMove::Looking => {
+                            w::para(ui, Type::Body, INK2, "Looking at the boot files and settings…");
+                        }
+                        BootMove::Working => {
+                            w::para(ui, Type::Body, INK2, "Changing the boot settings. This takes a few seconds. Don’t switch the PC off.");
+                        }
+                        BootMove::Done(said) => {
+                            w::para(ui, Type::Body, INK, said.as_str());
+                            w::para(ui, Type::Body, INK2, "What the settings were before is in the logs folder on this USB drive.");
+                            done(self, ui, &mut close);
+                        }
+                        BootMove::Failed(why) => {
+                            w::para(ui, Type::Body, INK, why.as_str());
+                            done(self, ui, &mut close);
+                        }
+                        BootMove::Plan(plan) => {
+                            ui.spacing_mut().item_spacing.y = S4;
+                            for f in &plan.found {
+                                w::para(ui, Type::Body, INK, f.as_str());
+                            }
+                            if !plan.list.is_empty() {
+                                w::para(ui, Type::Small, INK2, format!("The boot list now: {}", plan.list.join("   ")));
+                            }
+                            if let Some(name) = &plan.other {
+                                w::para(ui, Type::Body, INK, "Which system should start when you turn on this PC?");
+                                start_choice(ui, name, &mut self.start_choice);
+                                if self.start_choice == Start::MacOs {
+                                    w::para(ui, Type::Small, INK2, anyway_line(name));
+                                }
+                                w::para(ui, Type::Small, INK2, "Only Anathema’s own start-up file and the boot settings are changed. Nothing of any other system is written or renamed.");
+                            }
+                            if w::link(ui, "Start macOS once, now").clicked() {
+                                once = true;
+                            }
+                            w::para(ui, Type::Small, INK2, "Restarts into macOS this one time. Take out this USB drive when the screen goes dark.");
+                            if plan.unclear.is_some() {
+                                w::para(ui, Type::Body, INK, "What should happen when you turn on this PC?");
+                                ask_choice(ui, &mut self.start_choice);
+                            }
+                            if plan.can_go_back {
+                                if w::link(ui, "Let this drive start by itself again").clicked() {
+                                    go = Some(None);
+                                }
+                                w::para(ui, Type::Small, INK2, "For a PC whose boot menu doesn’t list macOS. Your PC may then start macOS first.");
+                            }
+                            buttons(ui, &mut |ui| {
+                                let r = w::button(ui, Btn::Primary, "Cancel", true);
+                                if self.take_focus("Cancel") {
+                                    r.request_focus();
+                                }
+                                if r.clicked() {
+                                    close = true;
+                                }
+                                if (plan.other.is_some() || plan.unclear.is_some()) && w::button(ui, Btn::Plain, "Change", true).clicked() {
+                                    go = Some(Some(self.start_choice));
+                                }
+                            });
+                        }
+                    }
+                });
+                if once {
+                    self.backend.sh.set(|s| s.boot_move = BootMove::Working);
+                    self.backend.send(Cmd::StartMacos((*disk).clone()));
+                } else if let Some(start) = go {
+                    self.backend.sh.set(|s| s.boot_move = BootMove::Working);
+                    self.backend.send(Cmd::BootMove(*disk, start));
+                } else if close && !matches!(state, BootMove::Working) {
                     self.dialog = Dialog::None;
                     self.backend.send(Cmd::Disks);
                 }
@@ -1163,6 +1351,41 @@ impl App {
 }
 
 /// A list item: a 7 px ink square in a 22 px column, then the sentence.
+/// The two choices, as they are on the page before installing and on the one that changes it later.
+fn start_choice(ui: &mut Ui, other: &str, start: &mut Start) {
+    let mut first = *start == Start::Other;
+    if w::tick(ui, &mut first, &format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds.")).clicked() {
+        *start = Start::Other;
+    }
+    let mut mac = *start == Start::MacOs;
+    if w::tick(ui, &mut mac, &format!("macOS. Pick {other} in the boot menu when you want it.")).clicked() {
+        *start = Start::MacOs;
+    }
+}
+
+/// The choice where the menu has nothing of the other drive to start.
+fn ask_choice(ui: &mut Ui, start: &mut Start) {
+    let mut ask = *start == Start::Other;
+    if w::tick(ui, &mut ask, "Ask me at every start").clicked() {
+        *start = Start::Other;
+    }
+    let mut mac = *start == Start::MacOs;
+    if w::tick(ui, &mut mac, "macOS").clicked() {
+        *start = Start::MacOs;
+    }
+}
+
+/// What the last confirmation says about which system will start.
+fn after_line(other: &OtherSystem, start: Start) -> String {
+    match (other, start) {
+        (OtherSystem::Named { name, .. }, Start::Other) => format!("Afterwards this PC starts {name}. macOS is in the boot menu."),
+        (OtherSystem::Named { name, .. }, Start::MacOs) => format!("Afterwards this PC starts macOS. {name} is in the boot menu. {}", anyway_line(name)),
+        (OtherSystem::Unclear { .. }, Start::Other) => "Anathema’s start menu will ask at every start.".to_string(),
+        (OtherSystem::Unclear { .. }, Start::MacOs) => "Afterwards this PC starts macOS.".to_string(),
+        _ => "No other system was found on this PC.".to_string(),
+    }
+}
+
 pub fn bullet(ui: &mut Ui, s: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1173,7 +1396,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), written: s.written.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.

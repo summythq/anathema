@@ -61,6 +61,51 @@ pub struct Target {
 
 pub type Note<'a> = &'a (dyn Fn(&str) + Sync);
 
+/// Whether `drive` (a whole drive) has a finished copy of macOS for `manifest`, in its second partition.
+pub fn has_pack(drive: &Path, manifest: anathema_mediapack::Manifest) -> bool {
+    use anathema_mediapack::{gpt, At, Pack};
+    struct Place(std::fs::File, u64);
+    impl At for Place {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            At::read_at(&self.0, self.1 + off, buf)
+        }
+    }
+    let Ok(file) = std::fs::File::open(drive) else { return false };
+    let mut front = vec![0u8; gpt::FRONT];
+    if manifest.build != BUILD || At::read_at(&file, 0, &mut front).is_err() {
+        return false;
+    }
+    gpt::find_pack(&front).is_some_and(|(start, _)| Pack::open(Place(file, start), manifest).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anathema_mediapack::{gpt, Manifest, FIRST};
+
+    #[test]
+    fn only_a_drive_with_a_finished_copy_counts() {
+        let m = Manifest::parse(&format!("build {BUILD}\nproduct p\nfile 10 plain 4096 n http://x/n\nblock 0 10 {}\n", "0".repeat(64))).unwrap();
+        let start = 2 * FIRST;
+        let mut drive = vec![0u8; (start + m.pack_len) as usize];
+        drive[512..520].copy_from_slice(b"EFI PART");
+        drive[1024..1040].copy_from_slice(&gpt::TYPE);
+        drive[1024 + 32..1024 + 40].copy_from_slice(&(start / 512).to_le_bytes());
+        drive[1024 + 40..1024 + 48].copy_from_slice(&((start + m.pack_len) / 512 - 1).to_le_bytes());
+        let path = std::env::temp_dir().join(format!("anathema-haspack-{}", std::process::id()));
+        std::fs::write(&path, &drive).unwrap();
+        assert!(!has_pack(&path, m.clone()), "the writer has not finished it");
+        drive[start as usize..][..anathema_mediapack::HEAD].copy_from_slice(&m.head());
+        std::fs::write(&path, &drive).unwrap();
+        assert!(has_pack(&path, m.clone()));
+        let mut other = m.clone();
+        other.build = "1A1".into();
+        assert!(!has_pack(&path, other));
+        let _ = std::fs::remove_file(&path);
+        assert!(!has_pack(&path, m));
+    }
+}
+
 pub trait Platform: Send + Sync {
     fn name(&self) -> &'static str;
     /// How much faster than a clock this platform's work runs: 1 on a real PC. The simulated PC replays an
@@ -72,8 +117,11 @@ pub trait Platform: Send + Sync {
     // ---- network
     fn ifaces(&self) -> Vec<Iface>;
     fn link_up(&self, iface: &str);
-    /// Asks the network for an address and applies it. Blocks for at most `wait`.
+    /// Asks the network for an address and applies it. Blocks for at most `wait`; without an answer it goes on asking,
+    /// until `release`, another `dhcp` or `apply_static` on that interface.
     fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String>;
+    /// The address `dhcp` got on this interface, also when it came after the wait. Does not block.
+    fn lease(&self, iface: &str) -> Option<Ipv4>;
     fn apply_static(&self, iface: &str, ip: &Ipv4) -> Result<(), String>;
     /// Drops the interface's address (before another interface takes over).
     fn release(&self, iface: &str);
@@ -124,6 +172,11 @@ pub trait Platform: Send + Sync {
     fn versions(&self) -> Versions;
     /// A folder in RAM for small things (the licence preview's cache).
     fn temp_dir(&self) -> PathBuf;
+    /// The USB drive this PC was started from, when it holds a finished copy of macOS for this installer
+    /// (`fetch --media`).
+    fn media(&self) -> Option<PathBuf> {
+        None
+    }
 
     // ---- the target disk
     /// Checks the disk is still the one that was chosen, lays it out (wiping it, or only adding partitions beside
@@ -144,6 +197,32 @@ pub trait Platform: Send + Sync {
     /// What the last `finish_target` told the PC's firmware about the new system. None when it told it nothing.
     fn boot_entry(&self) -> Option<crate::model::BootEntry> {
         None
+    }
+
+    /// Another system that will still be there after installing to `disk` at `place`, found by its loader file.
+    fn other_system(&self, _disk: &Disk, _place: &Place) -> OtherSystem {
+        OtherSystem::None
+    }
+    /// The maker the PC names itself.
+    fn vendor(&self) -> String {
+        String::new()
+    }
+    /// Which system the person wants to start, told before the installation is finished.
+    fn choose_start(&self, _start: Start) {}
+    /// What the last `finish_target` made of that choice. None when there was no other system.
+    fn outcome(&self) -> Option<Outcome> {
+        None
+    }
+    /// Asks the firmware for one start of the installation on this drive.
+    fn start_macos_once(&self, _disk: &Disk, _note: Note) -> Result<(), String> {
+        Err("this platform starts nothing".into())
+    }
+    fn boot_move_plan(&self, _disk: &Disk) -> Result<BootMovePlan, String> {
+        Err("this platform has no boot settings".into())
+    }
+    /// Puts the chosen system first on an installation that is there already (`None`: the way back).
+    fn boot_move(&self, _disk: &Disk, _start: Option<Start>, _note: Note) -> Result<String, String> {
+        Err("this platform has no boot settings".into())
     }
 
     // ---- the rest

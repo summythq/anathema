@@ -209,7 +209,7 @@ public class ControllerFakeTests
             Script = a => a[0] == "fetch"
                 ? new[] { Fetched, "{\"event\":\"done\"}" }
                 : a[0] == "disks"
-                    ? new[] { FakeRunner.Disk("0", "Internal", false), FakeRunner.Disk("2", "Stick", true) }
+                    ? new[] { FakeRunner.Disk("0", "Internal", false), FakeRunner.Disk("testfile", "Stick", true) }
                     : new[] { "{\"event\":\"next\",\"steps\":[\"Boot from it.\"]}", "{\"event\":\"done\"}" },
         };
         var log = Path.Combine(Path.GetTempPath(), "anathema-autorun-" + Guid.NewGuid().ToString("N") + ".txt");

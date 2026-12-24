@@ -27,6 +27,26 @@ public static class Format
         return n.ToString(inv) + " B";
     }
 
+    /// <summary>A download as "about X" wants it: whole gigabytes, or the plain size below one.</summary>
+    public static string RoundBytes(long n) =>
+        n < 1_000_000_000L ? Bytes(n) : Math.Round(n / 1e9, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture) + " GB";
+
+    /// <summary>
+    /// The size on the box of the smallest drive that holds <paramref name="n"/> bytes. Drives hold a little less than
+    /// they say (a "16 GB" one about 15.5).
+    /// </summary>
+    public static string SoldSize(long n)
+    {
+        foreach (var gb in new long[] { 4, 8, 16, 32, 64, 128, 256, 512 })
+        {
+            if (n <= gb * 968_750_000L)
+            {
+                return gb + " GB";
+            }
+        }
+        return Bytes(n);
+    }
+
     public static int Percent(long done, long total)
     {
         if (total <= 0)
@@ -38,7 +58,8 @@ public static class Format
     }
 
     /// <summary><c>{done} of {total}  /  {percent}%  /  about {n} minutes left</c>, leaving out what is unknown.</summary>
-    public static string ProgressLine(long done, long total, TimeSpan elapsed)
+    /// <param name="from">What was already there when the step began (a download carried on), left out of the rate.</param>
+    public static string ProgressLine(long done, long total, TimeSpan elapsed, long from = 0)
     {
         if (total <= 0)
         {
@@ -53,9 +74,9 @@ public static class Format
         {
             return string.Join("  /  ", parts);
         }
-        if (done > 0 && elapsed.TotalSeconds >= 5 && Percent(done, total) >= 1)
+        if (done > from && elapsed.TotalSeconds >= 5 && Percent(done, total) >= 1)
         {
-            var left = elapsed.TotalSeconds * (total - done) / done;
+            var left = elapsed.TotalSeconds * (total - done) / (done - from);
             var minutes = (int)Math.Ceiling(left / 60.0);
             parts.Add(minutes <= 1 ? "about a minute left" : "about " + minutes + " minutes left");
         }

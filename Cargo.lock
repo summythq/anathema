@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "anathema-kc",
  "anathema-media",
+ "anathema-mediapack",
  "anathema-rootapply",
  "anathema-setup",
  "anathema-xboot",
@@ -102,8 +103,9 @@ dependencies = [
 
 [[package]]
 name = "anathema-flash"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
+ "anathema-mediapack",
  "base64 0.22.1",
  "crossterm",
  "ed25519-dalek",
@@ -150,6 +152,13 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.3",
  "unicode-normalization",
+]
+
+[[package]]
+name = "anathema-mediapack"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -25,7 +25,7 @@ public sealed class Drive
     public string Confirm { get; init; } = "";
 
     /// <summary>It looks like another drive that is plugged in: shown with the reason, never to be picked.</summary>
-    public bool Alike => !Ok && !System && Reason == "not-alone";
+    public bool Alike => !Ok && !System && Reason is "not-alone" or "sector-size";
 
     public string SerialText => Serial.Length == 0 ? "no serial number" : "serial " + Serial;
 
@@ -64,6 +64,9 @@ public sealed class FlashEvent
     // error
     public string Code { get; init; } = "";
     public string Hint { get; init; } = "";
+    /// <summary>An error's raw text, and whether anything was written to the drive before it.</summary>
+    public string Details { get; init; } = "";
+    public bool Wrote { get; init; }
 
     // fetched
     public string Path { get; init; } = "";
@@ -72,6 +75,12 @@ public sealed class FlashEvent
 
     // next
     public IReadOnlyList<string> Steps { get; init; } = Array.Empty<string>();
+
+    // macos (macos-info)
+    public bool Available { get; init; }
+    public long Download { get; init; }
+    /// <summary>The smallest drive that holds the copy.</summary>
+    public long DriveBytes { get; init; }
 
     // disk
     public Drive? Disk { get; init; }
@@ -108,10 +117,14 @@ public sealed class FlashEvent
                     return new FlashEvent { Kind = kind, Disk = ParseDrive(root) };
                 case "fetched":
                     return new FlashEvent { Kind = kind, Path = Str(root, "path"), Sha256 = Str(root, "sha256"), Version = Str(root, "version") };
+                case "macos":
+                    return new FlashEvent { Kind = kind, Available = Bool(root, "available"), Download = Num(root, "download"), DriveBytes = Num(root, "drive") };
+                case "macos-fetched":
+                    return new FlashEvent { Kind = kind, Path = Str(root, "path") };
                 case "next":
                     return new FlashEvent { Kind = kind, Steps = StrList(root, "steps") };
                 case "error":
-                    return new FlashEvent { Kind = kind, Code = Str(root, "code"), Text = Str(root, "text"), Hint = Str(root, "hint") };
+                    return new FlashEvent { Kind = kind, Code = Str(root, "code"), Text = Str(root, "text"), Hint = Str(root, "hint"), Details = Str(root, "details"), Wrote = Bool(root, "wrote") };
                 case "done":
                     return new FlashEvent { Kind = kind };
                 default:

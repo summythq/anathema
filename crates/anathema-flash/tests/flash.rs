@@ -57,24 +57,25 @@ fn a_wrong_checksum_writes_nothing() {
     assert!(!to.exists(), "the drive was opened although the image was wrong");
 }
 
-/// A drive that is a file and misbehaves: it stores one byte wrong, or ends early when it is read.
+/// A drive that is a file and misbehaves: it has a place that stores a byte wrong, or ends early when it is read.
 struct Bad {
     path: PathBuf,
-    flip: bool,
+    flip: Option<u64>,
     ends_at: u64,
 }
 
 struct OpenBad {
     f: fs::File,
-    flip: bool,
+    flip: Option<u64>,
     ends_at: u64,
 }
 
 impl Write for OpenBad {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         let mut c = b.to_vec();
-        if std::mem::take(&mut self.flip) {
-            c[10] ^= 0x40;
+        let at = self.f.stream_position()?;
+        if let Some(i) = self.flip.and_then(|x| x.checked_sub(at)).filter(|i| *i < b.len() as u64) {
+            c[i as usize] ^= 0x40;
         }
         self.f.write_all(&c)?;
         Ok(b.len())
@@ -92,9 +93,18 @@ impl Read for OpenBad {
     }
 }
 
+impl Seek for OpenBad {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.f.seek(to)
+    }
+}
+
 impl Target for OpenBad {
     fn identity(&self) -> Result<Identity, String> {
         Err("a test file".into())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        Ok((self.f.metadata()?.len(), 512))
     }
     fn sync(&mut self) -> io::Result<()> {
         self.f.sync_all()
@@ -121,15 +131,18 @@ impl Dest for Bad {
 fn a_bad_drive_is_caught_by_the_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let (img, sha) = image(dir.path(), 5_000_000);
-    let f = write::write_verified(&img, &sha, &Bad { path: dir.path().join("d.bin"), flip: true, ends_at: u64::MAX }, &mut Collect::default()).unwrap_err();
-    assert_eq!(f.code, "readback");
+    // in the first part, which is written last, in the middle and at the very end
+    for at in [10, 2_500_000, 4_999_999] {
+        let f = write::write_verified(&img, &sha, &Bad { path: dir.path().join("d.bin"), flip: Some(at), ends_at: u64::MAX }, &mut Collect::default()).unwrap_err();
+        assert_eq!(f.code, "readback", "byte {at}");
+    }
 }
 
 #[test]
 fn a_drive_shorter_than_the_image_fails_the_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let (img, sha) = image(dir.path(), 5_000_000);
-    let f = write::write_verified(&img, &sha, &Bad { path: dir.path().join("d.bin"), flip: false, ends_at: 1_000_000 }, &mut Collect::default()).unwrap_err();
+    let f = write::write_verified(&img, &sha, &Bad { path: dir.path().join("d.bin"), flip: None, ends_at: 2_000_000 }, &mut Collect::default()).unwrap_err();
     assert_eq!(f.code, "io");
 }
 
@@ -182,9 +195,18 @@ impl Write for OpenDrive {
     }
 }
 
+impl Seek for OpenDrive {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
 impl Target for OpenDrive {
     fn identity(&self) -> Result<Identity, String> {
         Ok(self.1.clone())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        Ok((self.0.metadata()?.len(), 512))
     }
     fn sync(&mut self) -> io::Result<()> {
         self.0.sync_all()
@@ -269,6 +291,23 @@ fn only_the_text_asked_for_confirms() {
     }
 }
 
+/// Firmware reads the table at the drive's second sector, and the installer's is made for sectors of 512 bytes.
+#[test]
+fn a_drive_no_pc_could_start_from_is_refused_before_anything_else_happens() {
+    let p = Policy { allow_fixed: false, image_len: 1 };
+    let with = |sector: u64| Disk { sector, ..disk("sdb", 16 * GB, "usb", true, false) };
+    let e = safety::check(&with(4096), &p).unwrap_err();
+    assert_eq!((e.clone(), e.code()), (Refusal::Sector(4096), "sector-size"));
+    assert!(e.text().contains("can't start") && e.hint().contains("another USB drive") && !e.text().contains("copy"), "{} {}", e.text(), e.hint());
+    // also when a fixed disk is let through on purpose
+    assert_eq!(safety::check(&with(4096), &Policy { allow_fixed: true, image_len: 1 }), Err(Refusal::Sector(4096)));
+    assert_eq!(safety::check(&with(512), &p), Ok(()));
+    // one that does not say is written as before, only not with a copy of macOS
+    assert_eq!(safety::check(&with(0), &p), Ok(()));
+    // the running system's drive is still refused as that
+    assert_eq!(safety::check(&Disk { system: true, ..with(4096) }, &p), Err(Refusal::System));
+}
+
 fn signed_release(dir: &Path, image_name: &str, data: &[u8], sk: &SigningKey, version: &str) -> Source {
     let rel = dir.join("release");
     fs::create_dir_all(&rel).unwrap();
@@ -314,6 +353,37 @@ fn a_release_that_says_another_version_is_refused() {
     let src = signed_release(dir.path(), "a.img", b"data", &sk, "0.0.9");
     let asked = Source { version: "0.1.0".into(), ..src };
     assert!(download::signed_sums_with(&asked, &sk.verifying_key()).unwrap_err().contains("0.0.9"));
+}
+
+/// The release says which program may write its installer, and which copy of macOS the installer knows.
+#[test]
+fn a_release_can_ask_for_a_newer_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let sk = SigningKey::from_bytes(&[5u8; 32]);
+    let src = signed_release(dir.path(), "a.img", b"data", &sk, "0.3.0");
+    let needs = || download::needs_with(&src, &sk.verifying_key());
+    // a release up to 0.1.1: nothing said, everything fits
+    let n = needs().unwrap();
+    assert!(n.allows("0.1.0") && n.takes_copy(&[1; 32]));
+
+    let rel = Path::new(&src.base);
+    let sign = |manifest: &str| {
+        fs::write(rel.join("installer-manifest.json"), manifest).unwrap();
+        let sums = format!("version: 0.3.0\n{}  a.img\n{}  installer-manifest.json\n", hex(&Sha256::digest(b"data")), hex(&Sha256::digest(manifest)));
+        fs::write(rel.join("SHA256SUMS"), &sums).unwrap();
+        fs::write(rel.join("SHA256SUMS.sig"), base64::engine::general_purpose::STANDARD.encode(sk.sign(sums.as_bytes()).to_bytes())).unwrap();
+    };
+    sign(r#"{"installer": "0.3.0", "notes": "", "sha256": {}}"#);
+    assert!(needs().unwrap().allows("0.1.0"));
+    sign(&format!(r#"{{"installer": "0.3.0", "min_app": "0.2.0", "macos_copy": "{}"}}"#, "01".repeat(32)));
+    let n = needs().unwrap();
+    assert!(n.allows("0.2.0") && n.allows("0.10.0") && !n.allows("0.1.9"));
+    assert!(n.takes_copy(&[1; 32]) && !n.takes_copy(&[2; 32]));
+    sign(r#"{"min_app": "soon"}"#);
+    assert!(!needs().unwrap().allows("9.0.0"));
+    // changed after signing
+    fs::write(rel.join("installer-manifest.json"), "{}").unwrap();
+    assert!(needs().unwrap_err().contains("signed checksum"));
 }
 
 #[test]

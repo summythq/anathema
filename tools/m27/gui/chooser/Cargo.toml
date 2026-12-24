@@ -1,0 +1,18 @@
+[package]
+name = "anathema-start-menu"
+version = "0.1.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The start menu on Anathema's boot partition, where another system is in the PC: whoever starts it, the person's choice decides what comes up"
+
+# built on its own for x86_64-unknown-uefi; `cargo test` runs the rules on the host
+[workspace]
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { version = "0.42", features = ["alloc", "global_allocator", "panic_handler"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

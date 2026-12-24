@@ -39,6 +39,7 @@ rm -f "$out/dist/make_icons.py"
 mkdir "$out/LICENSES"
 cp "$here/../../LICENSE" "$out/LICENSES/LICENSE"
 cat "$here/THIRD_PARTY.md" > "$out/LICENSES/THIRD_PARTY.txt"
+cp "$here/../../THIRD_PARTY_CRATES.txt" "$out/LICENSES/"
 tar -czf "$target/package/Anathema-linux-$version.tar.gz" -C "$target/package" "$name"
 "$here/../check-licenses.sh" "$target/package/Anathema-linux-$version.tar.gz" >&2
 echo "$out"

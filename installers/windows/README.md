@@ -1,12 +1,16 @@
 # Anathema USB installer for Windows
 
-A WinUI 3 app (Windows App SDK, C#, .NET 8) that puts the Anathema online installer (a live image of about 1.5 GB) on a
+A WinUI 3 app (Windows App SDK, C#, .NET 8) that puts the Anathema online installer (a live image of about 150 MB) on a
 USB drive. It follows `apps/shared/FLASHER.md` for behaviour and `apps/shared/DESIGN.md` for looks and words. x64 only,
 unpackaged and self-contained: no MSIX, no Store, no certificate. Unzip and run `Anathema.exe`.
 
 The app does no downloading, checking or writing itself. It runs `anathema-flash.exe` (`crates/anathema-flash`) as a
 child process and shows its events: `fetch`, `disks`, and `write`, the only step run with administrator rights
 (`cmd.exe` through `ShellExecute` with `runas`, output followed through a file in a private folder under `%TEMP%`).
+
+The Choose drive screen has "Also put macOS on this drive", off by default and shown only when
+`anathema-flash.exe macos-info` says the copy is available. The copy is downloaded (`fetch --macos`) when a drive is
+chosen with the box ticked, and passed to `write` as `--macos PATH`.
 
 The helper is found next to `Anathema.exe`, then at the path in `ANATHEMA_FLASH`.
 
@@ -38,10 +42,10 @@ controller and compare the SHA-256 of the file.
 
 Build `anathema-flash.exe` yourself (the script never runs cargo), then in PowerShell 5.1 or newer:
 
-    .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.0
+    .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.2
 
 This runs `dotnet publish App -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None
--p:PublishSingleFile=false`, copies the helper next to `Anathema.exe`, adds `LICENSE` and `THIRD_PARTY.txt`, and writes
+-p:PublishSingleFile=false`, copies the helper next to `Anathema.exe`, adds `LICENSE`, `THIRD_PARTY.txt` and `THIRD_PARTY_CRATES.txt`, and writes
 `dist\Anathema-windows-x64-VERSION.zip`.
 
 ## Auto mode (CI)

@@ -95,6 +95,9 @@ impl Platform for Linux {
     fn dhcp(&self, iface: &str, wait: Duration) -> Result<Ipv4, String> {
         self.net.dhcp(iface, wait)
     }
+    fn lease(&self, iface: &str) -> Option<Ipv4> {
+        self.net.lease(iface)
+    }
     fn apply_static(&self, iface: &str, ip: &Ipv4) -> Result<(), String> {
         self.net.apply_static(iface, ip)
     }
@@ -215,6 +218,12 @@ impl Platform for Linux {
     fn notes(&self) -> Vec<String> {
         std::mem::take(&mut *self.notes.lock().unwrap())
     }
+    fn media(&self) -> Option<PathBuf> {
+        // written by /etc/anathema/rc for a start from a USB drive; a netboot has no such file
+        let name = std::fs::read_to_string("/run/anathema/boot-disk").ok()?;
+        let drive = Path::new("/dev").join(name.trim());
+        has_pack(&drive, anathema_mediapack::Manifest::embedded()?).then_some(drive)
+    }
     fn wifi_pack(&self) -> WifiPack {
         let mounted = std::fs::read_to_string("/proc/mounts").unwrap_or_default().lines().any(|l| l.split(' ').nth(1) == Some("/run/anathema/fw"));
         match (mounted, cmdline("anathema.boot").as_deref()) {
@@ -273,6 +282,27 @@ impl Platform for Linux {
     }
     fn boot_entry(&self) -> Option<BootEntry> {
         target::last_boot_entry()
+    }
+    fn other_system(&self, disk: &Disk, place: &Place) -> OtherSystem {
+        target::other_system(disk, place)
+    }
+    fn vendor(&self) -> String {
+        ["sys_vendor", "board_vendor"].iter().filter_map(|f| std::fs::read_to_string(format!("/sys/class/dmi/id/{f}")).ok()).map(|v| v.trim().to_string()).find(|v| !v.is_empty() && crate::model::boot_menu_key(v).is_some()).unwrap_or_default()
+    }
+    fn choose_start(&self, start: Start) {
+        target::choose_start(start)
+    }
+    fn outcome(&self) -> Option<Outcome> {
+        target::last_outcome()
+    }
+    fn start_macos_once(&self, disk: &Disk, note: Note) -> Result<(), String> {
+        target::start_macos_once(disk, note)
+    }
+    fn boot_move_plan(&self, disk: &Disk) -> Result<BootMovePlan, String> {
+        target::boot_move_plan(disk)
+    }
+    fn boot_move(&self, disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
+        target::boot_move(disk, start, note)
     }
 
     fn power(&self, off: bool) {

@@ -22,16 +22,23 @@ pub enum Refusal {
     Unidentified,
     /// the confirmation typed is not the one for this drive (`confirm_text`)
     NotConfirmed,
+    /// the installer's partition table and the copy of macOS are made for 512-byte logical sectors: on others no PC finds
+    /// them. 0 is a drive that does not say, which only the copy is refused for
+    Sector(u64),
 }
 
 impl Refusal {
     /// What to do about it. Every refusal comes before the first byte.
-    pub fn hint(&self) -> &'static str {
+    pub fn hint(&self) -> String {
         match self {
-            Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::Unidentified | Refusal::NotConfirmed => {
-                "Nothing was written. Plug in only the USB drive you want to erase, then pick it again."
+            Refusal::System | Refusal::Internal => "Nothing was written. Pick a USB drive or card.".into(),
+            Refusal::TooSmall { need } => format!("Nothing was written. Use a drive of {} GB or more.", need.div_ceil(100_000_000) as f64 / 10.0),
+            Refusal::Unidentified => "Nothing was written. Unplug the other drives and pick it again.".into(),
+            Refusal::Gone | Refusal::Changed | Refusal::NotAlone(_) | Refusal::NotConfirmed => {
+                "Nothing was written. Plug in only the USB drive you want to erase, then pick it again.".into()
             }
-            _ => "Nothing was written.",
+            Refusal::Sector(0) => "Nothing was written. Write the drive without the copy of macOS.".into(),
+            Refusal::Sector(_) => "Nothing was written. Use another USB drive.".into(),
         }
     }
 
@@ -45,6 +52,7 @@ impl Refusal {
             Refusal::NotAlone(_) => "not-alone",
             Refusal::Unidentified => "disk-unknown",
             Refusal::NotConfirmed => "not-confirmed",
+            Refusal::Sector(_) => "sector-size",
         }
     }
 
@@ -60,6 +68,8 @@ impl Refusal {
             Refusal::NotAlone(Alike::SameSerial) => "Another drive reports the same serial number as this one. Leave only this one plugged in.".into(),
             Refusal::Unidentified => "This computer can't tell that drive apart from another one, so it was not touched.".into(),
             Refusal::NotConfirmed => "What was typed does not match the drive, so nothing was erased.".into(),
+            Refusal::Sector(0) => "This drive does not say how large its sectors are, so the copy of macOS cannot be put on it. Write it without the copy.".into(),
+            Refusal::Sector(n) => format!("A PC can't start the installer from this drive, because it has sectors of {n} bytes. Use another USB drive."),
         }
     }
 }
@@ -78,6 +88,9 @@ pub fn check(d: &Disk, p: &Policy) -> Result<(), Refusal> {
     }
     if !d.removable && !p.allow_fixed {
         return Err(Refusal::Internal);
+    }
+    if !matches!(d.sector, 0 | 512) {
+        return Err(Refusal::Sector(d.sector));
     }
     let need = MIN_DRIVE_BYTES.max(p.image_len);
     if d.size < need {

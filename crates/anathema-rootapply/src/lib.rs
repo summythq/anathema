@@ -14,6 +14,7 @@ pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
 const NETDETECT: &[u8] = include_bytes!("../data/netdetect.plist");
 const FUSEBOARD: &[u8] = include_bytes!("../data/FuseBoard.plist");
+const KEYBOARDS: &str = include_str!("../data/keyboards.tsv");
 // apply.sh takes these two from next to itself (see anathema-bootfix.sh for what the job does at boot)
 const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-datavol.sh");
@@ -53,6 +54,8 @@ const UPDATER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// AnathemaAMFI takes over the AMFI interface (the trust cache, #269). Loaders from then on refuse a collection without
 /// that, so their updates must not be offered to 0.1.0 installs (beta1, which never relink xkc.bin): their manifests
 /// carry --min-from 0.2.0, and this number is how the updater tells the two apart.
+/// It is never older than the installer that ships these files, or a fresh install would be offered an older update (a
+/// test in anathema-flash compares the two).
 pub const SYSTEM_VERSION: &str = "0.2.0";
 const LOADER_MANIFEST: &str = include_str!("../../anathema-xboot/Cargo.toml");
 
@@ -97,6 +100,15 @@ fn dscl_user_record(u: &str, real: &str, uuid: &str) -> Vec<(&'static str, Vec<S
         ("realname", vec![if real.is_empty() { u } else { real }.to_string()]),
         ("home", vec![format!("/Users/{u}")]),
     ]
+}
+
+/// macOS's own layout for one of the installer's (data/keyboards.tsv): input source, layout name, layout number.
+pub fn mac_layout(id: &str) -> Option<(&'static str, &'static str, i64)> {
+    KEYBOARDS.lines().find_map(|l| {
+        let mut f = l.trim_end().split('\t');
+        (f.next()? == id).then_some(())?;
+        Some((f.next()?, f.next()?, f.next()?.parse().ok()?))
+    })
 }
 
 /// Values a run would otherwise draw at random or from the clock (the user's generated uid, the account creation
@@ -202,12 +214,15 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
     }
     // optional: the person's own name ("Ada Lovelace") beside the account name ("ada")
     let real = fs::read_to_string(payload.join("creds/fullname")).unwrap_or_default().trim().to_string();
+    // optional: the keyboard layout chosen in the installer ("de")
+    let keyboard = fs::read_to_string(payload.join("creds/keyboard")).unwrap_or_default().trim().to_string();
     let mut a = Applier {
         t,
         pay: payload.to_path_buf(),
         uh: format!("/Users/{u}"),
         u,
         real,
+        keyboard,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
@@ -225,6 +240,7 @@ struct Applier {
     pay: PathBuf,
     u: String,
     real: String,
+    keyboard: String,
     uh: String,
     n: String,
     ld: String,
@@ -611,6 +627,14 @@ impl Applier {
             self.t.chown(&format!("{cd}.plist"), 0, 0);
         }
 
+        // At the login window nobody's session is open, so there is nothing to lock, and its saver is Apple's video, which
+        // keeps two cores busy without a GPU. In a session the saver stays on, it is the only idle lock.
+        say("== no screen saver at the login window");
+        let ss = "/Library/Preferences/com.apple.screensaver";
+        self.defaults(ss, "loginWindowIdleTime", Value::Integer(0.into()))?;
+        self.t.chmod(&format!("{ss}.plist"), 0o644);
+        self.t.chown(&format!("{ss}.plist"), 0, 0);
+
         // .AppleSetupDone stays removed: WindowServer then lets windows order in before login, and
         // loginwindow still finds the local user, so no Setup Assistant runs
         say("== fix56: no .AppleSetupDone, no /System/Installation");
@@ -659,6 +683,23 @@ impl Applier {
             if self.t.rm_file("/private/etc/kcpassword") {
                 say("removed a stale private/etc/kcpassword");
             }
+        }
+
+        // The login window and every new session read this file until the user picks a layout. Without it macOS starts
+        // with U.S., and a password typed on another layout can't be typed again.
+        if let Some((source, name, number)) = mac_layout(&self.keyboard) {
+            say(&format!("== keyboard layout: {name}"));
+            let hi = "/Library/Preferences/com.apple.HIToolbox";
+            let mut layout = Dictionary::new();
+            layout.insert("InputSourceKind".to_string(), Value::String("Keyboard Layout".to_string()));
+            layout.insert("KeyboardLayout ID".to_string(), Value::Integer(number.into()));
+            layout.insert("KeyboardLayout Name".to_string(), Value::String(name.to_string()));
+            let list = Value::Array(vec![Value::Dictionary(layout)]);
+            self.defaults(hi, "AppleCurrentKeyboardLayoutInputSourceID", Value::String(format!("com.apple.keylayout.{source}")))?;
+            self.defaults(hi, "AppleEnabledInputSources", list.clone())?;
+            self.defaults(hi, "AppleSelectedInputSources", list)?;
+            self.t.chmod(&format!("{hi}.plist"), 0o644);
+            self.t.chown(&format!("{hi}.plist"), 0, 0);
         }
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");

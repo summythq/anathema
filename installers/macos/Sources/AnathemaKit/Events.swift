@@ -38,7 +38,10 @@ public enum FlashEvent: Equatable, Sendable {
     case disk(Drive)
     case fetched(path: String, sha256: String, version: String)
     case next(steps: [String])
-    case error(code: String, text: String, hint: String)
+    /// `macos-info`: whether a copy of macOS can be put on the drive, its download and the smallest drive for it.
+    case macos(available: Bool, build: String, download: Int, drive: Int)
+    case macosFetched(path: String, bytes: Int)
+    case error(code: String, text: String, hint: String, details: String = "", wrote: Bool = false)
     case done
 }
 
@@ -85,12 +88,18 @@ public enum EventParser {
         case "fetched":
             guard let path = str("path"), let sha = str("sha256") else { return nil }
             return .fetched(path: path, sha256: sha, version: str("version") ?? "")
+        case "macos":
+            guard let available = bool("available") else { return nil }
+            return .macos(available: available, build: str("build") ?? "", download: int("download") ?? 0, drive: int("drive") ?? 0)
+        case "macos-fetched":
+            guard let path = str("path") else { return nil }
+            return .macosFetched(path: path, bytes: int("bytes") ?? 0)
         case "next":
             guard let steps = object["steps"] as? [Any] else { return nil }
             return .next(steps: steps.compactMap { $0 as? String })
         case "error":
             guard let code = str("code"), let text = str("text") else { return nil }
-            return .error(code: code, text: text, hint: str("hint") ?? "")
+            return .error(code: code, text: text, hint: str("hint") ?? "", details: str("details") ?? "", wrote: bool("wrote") ?? false)
         case "done":
             return .done
         default:

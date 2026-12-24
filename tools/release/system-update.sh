@@ -9,7 +9,8 @@
 # Machines on another build are not given them as an ordinary update.
 # --min-from is 0.2.0 when it is left out and a loader, kernel or kext collection is among the files, and no less is
 # taken then: installs before 0.2.0 have no list of system programs for the new collection, and the loader would not
-# start it.
+# start it. 0.2.0 also covers the loader's place: systems before 0.1.1 have an update helper that writes
+# EFI/BOOT/BOOTX64.EFI, which brings back the file an installation beside another system keeps away from that path.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
 # loader|kernel|kexts|boot-args|other (default other). The key is an Ed25519 private key in PEM.
 set -euo pipefail

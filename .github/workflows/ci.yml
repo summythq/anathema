@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
 
 permissions:
   contents: read
@@ -116,7 +116,7 @@ jobs:
           workspaces: tools/m27/gui
       - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
       - name: Scripts parse
-        run: python3 tools/m27/gui/test_e2e.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+        run: python3 tools/m27/gui/test_e2e.py && python3 tools/m27/gui/image/test_mkimage.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
@@ -304,8 +304,19 @@ jobs:
           toolchain: "1.99.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # signed sums, resumable download, the drive gate (system, internal and wrong drives refused), write and read back
-      - run: cargo test --locked -p anathema-flash
+      # the tests on real block devices run beside this, in flash-devices
+      - run: cargo test --locked -p anathema-flash --lib --bins --test drive_swap --test flash --test macos --test mac_device --test readback
       - run: cargo build --locked -p anathema-flash
+      # to try on a real PC before it is released
+      - name: Build a release binary to try
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release -p anathema-flash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: flash-windows-test
+          if-no-files-found: error
+          path: target/release/anathema-flash.exe
       # the commands the three apps run, then the terminal app's auto mode, flashing a file with a throwaway test key
       - name: Flash a test image to a file (fetch, disks, write, TUI auto mode)
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/flash/auto-e2e.py target/debug/anathema-flash
@@ -318,9 +329,31 @@ jobs:
           cargo build --locked --release -p anathema-flash
           ! strings target/release/anathema-flash | grep -q -e ANATHEMA_FLASH_FAKE_DISK -e ANATHEMA_FLASH_TEST_KEY
 
+  flash-devices:
+    name: USB flasher on block devices (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # windows_device.rs writes virtual disks, linux_device.rs loop devices (which takes root): a skip is a failure
+      - name: The writer on virtual disks
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p anathema-flash --test windows_device
+        env:
+          ANATHEMA_DEVICE_TESTS: required
+      - name: The writer on loop devices
+        if: runner.os == 'Linux'
+        run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo -E' ANATHEMA_DEVICE_TESTS=required cargo test --locked -p anathema-flash --test linux_device
+
   installer-windows:
     name: Windows app (WinUI 3)
-    needs: flash
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -338,6 +371,18 @@ jobs:
       - name: Build the app
         shell: pwsh
         run: installers/windows/build.ps1 -Flash "$PWD\target\debug\anathema-flash.exe" -Out "$PWD\out" -Version 0.0.0
+      - name: Pictures of the error screens
+        shell: pwsh
+        run: |
+          cargo build --locked -p anathema-flash --example fake_errors
+          $app = (Get-ChildItem -Directory out/Anathema-windows-* | Select-Object -First 1).FullName
+          installers/windows/screenshots.ps1 -App "$app/Anathema.exe" -Fake "$PWD/target/debug/examples/fake_errors.exe" -Out "$PWD/shots"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-error-screens
+          if-no-files-found: ignore
+          path: shots
       - name: The app flashes a test image to a file (auto mode)
         shell: bash
         run: |

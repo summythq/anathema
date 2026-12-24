@@ -155,8 +155,9 @@ pub mod ioreg {
         let num = |k: &str| d.get(k).and_then(Value::as_unsigned_integer);
         let own = match text("USB Serial Number").or_else(|| text("kUSBSerialNumberString")) {
             Some(s) => super::clean_serial(s),
-            // a USB device without a number: the one of the hub above is not its own
-            None if d.contains_key("idVendor") => String::new(),
+            // a USB device without a number: the one of the hub above is not its own. Only the device itself counts: the
+            // mass storage driver objects below it carry `idVendor` and no number
+            None if d.contains_key("idVendor") && text("IOObjectClass").is_none_or(|c| matches!(c, "IOUSBHostDevice" | "IOUSBDevice")) => String::new(),
             None => serial.to_string(),
         };
         if let (Some(name), Some(true), Some(major), Some(minor), Some(entry)) =
@@ -185,14 +186,11 @@ mod mac {
     /// The drives attached now.
     pub fn attached() -> Result<Vec<Media>, String> {
         let ask = |class: &str| -> Result<Vec<plist::Value>, String> {
-            let o = std::process::Command::new("/usr/sbin/ioreg").args(["-a", "-l", "-r", "-c", class]).output().map_err(|e| format!("running ioreg: {e}"))?;
-            if !o.status.success() {
-                return Err(format!("ioreg failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
-            }
-            if o.stdout.iter().all(u8::is_ascii_whitespace) {
+            let out = crate::disks::output("/usr/sbin/ioreg", &["-a", "-l", "-r", "-c", class])?;
+            if out.iter().all(u8::is_ascii_whitespace) {
                 return Ok(Vec::new()); // nothing of that class
             }
-            let v = plist::Value::from_reader(std::io::Cursor::new(o.stdout)).map_err(|e| format!("reading ioreg: {e}"))?;
+            let v = plist::Value::from_reader(std::io::Cursor::new(out)).map_err(|e| format!("reading ioreg: {e}"))?;
             Ok(v.into_array().unwrap_or_default())
         };
         let mut all = ask("IOUSBHostDevice")?;
@@ -229,7 +227,7 @@ mod mac {
 }
 
 #[cfg(windows)]
-pub use win::{ioctl, of_handle, of_path};
+pub use win::{ioctl, of_handle, of_path, removable_media};
 
 #[cfg(windows)]
 mod win {
@@ -285,11 +283,21 @@ mod win {
         Ok(Identity { serial: clean_serial(&text(24)), attachment, size, model })
     }
 
-    /// Of the drive at a device path, opened without access to what is on it, which needs no administrator.
-    pub fn of_path(path: &str) -> Result<Identity, String> {
+    /// Opened without access to what is on it, which needs no administrator.
+    fn look(path: &str) -> std::io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
-        let f = std::fs::OpenOptions::new().access_mode(0).share_mode(3).open(path).map_err(|e| e.to_string())?;
-        of_handle(&f)
+        std::fs::OpenOptions::new().access_mode(0).share_mode(3).open(path)
+    }
+
+    /// Of the drive at a device path.
+    pub fn of_path(path: &str) -> Result<Identity, String> {
+        of_handle(&look(path).map_err(|e| e.to_string())?)
+    }
+
+    /// RemovableMedia, byte 10 of the drive's STORAGE_DEVICE_DESCRIPTOR. None when it does not answer.
+    pub fn removable_media(path: &str) -> Option<bool> {
+        let d = ioctl(&look(path).ok()?, io::IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], 4096).ok()?;
+        d.get(10).map(|b| *b != 0)
     }
 }
 
@@ -370,6 +378,19 @@ mod tests {
     }
 
     /// Made by hand after the documented keys; not a capture from a Mac.
+    /// What a Mac says about a USB drive: the storage driver between the device and its media has `idVendor` too.
+    #[test]
+    fn the_storage_driver_does_not_hide_the_serial() {
+        let xml = r#"<?xml version="1.0"?><plist version="1.0"><array><dict><key>IOObjectClass</key><string>IOUSBHostDevice</string>
+            <key>idVendor</key><integer>1</integer><key>USB Serial Number</key><string>DD56</string><key>IORegistryEntryChildren</key><array>
+            <dict><key>IOObjectClass</key><string>IOUSBMassStorageDriverNub</string><key>idVendor</key><integer>1</integer>
+            <key>IORegistryEntryChildren</key><array><dict><key>IOObjectClass</key><string>IOMedia</string><key>BSD Name</key><string>disk4</string>
+            <key>Whole</key><true/><key>BSD Major</key><integer>1</integer><key>BSD Minor</key><integer>9</integer>
+            <key>IORegistryEntryID</key><integer>77</integer></dict></array></dict></array></dict></array></plist>"#;
+        let got = ioreg::media(&plist::Value::from_reader(std::io::Cursor::new(xml)).unwrap());
+        assert_eq!((got.len(), got[0].name.as_str(), got[0].serial.as_str()), (1, "disk4", "DD56"));
+    }
+
     #[test]
     fn the_mac_registry_gives_each_drive_its_own_serial() {
         let disk = |name: &str, minor: u32, entry: u32, whole: bool| {

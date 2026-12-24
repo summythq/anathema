@@ -24,6 +24,8 @@ dest=$root/opt/anathema
 mkdir -p "$dest" "$root/etc/systemd/system/multi-user.target.wants"
 cp -a --no-preserve=ownership "$bundle/anathema-core" "$bundle/assets" "$dest/"
 [ ! -d "$bundle/LICENSES" ] || cp -a --no-preserve=ownership "$bundle/LICENSES" "$dest/"
+# a bundle can carry an older list
+install -D -m 644 "$here/../../../THIRD_PARTY_CRATES.txt" "$dest/LICENSES/THIRD_PARTY_CRATES.txt"
 rm -rf "$tmp"
 install -m 755 "$here/installer.py" "$dest/"
 install -m 644 "$here/online.service" "$root/etc/systemd/system/"

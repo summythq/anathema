@@ -6,6 +6,9 @@
 //! offset), `have` (the index of every kept block, one per line, appended after the block's bytes are synced) and
 //! `meta` (what the store holds: url, size, ETag, block layout). Another ETag or size starts the store over.
 //!
+//! Blocks can also come from somewhere else than the server ([`Store::open_offline`], [`Store::put`]: the copy on
+//! the installer's USB drive). Such a store has no ETag, and takes the server's once something is asked of it.
+//!
 //! Reads ([`ReadAt`]) wait for a block another thread is fetching instead of fetching it twice, and missing
 //! neighbours are joined into one request (at most `max_request` bytes). [`Store::ensure`] fetches a plan's blocks
 //! on several connections ahead of the readers.
@@ -78,6 +81,14 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// How `meta` names the block layout: `chunklist <SHA-256 over the list>` or `plain <block size>`.
+pub fn layout_id(chunks: Option<&[(u32, [u8; 32])]>) -> String {
+    match chunks {
+        Some(c) => format!("chunklist {}", hex(&Sha256::digest(c.iter().flat_map(|(n, h)| n.to_le_bytes().into_iter().chain(h.iter().copied())).collect::<Vec<u8>>()))),
+        None => format!("plain {PLAIN_BLOCK}"),
+    }
+}
+
 /// The `meta` file: `key value` lines.
 fn meta_text(url: &str, len: u64, etag: Option<&str>, layout: &str) -> String {
     format!("url {url}\nlen {len}\netag {}\nlayout {layout}\n", etag.unwrap_or(""))
@@ -95,6 +106,15 @@ impl Store {
         let client = http::client()?;
         let head = http::probe(&client, url)?;
         Self::create(dir, url, head.len, head.etag, chunks, Some(client))
+    }
+
+    /// Opens (or starts) the store for a file whose size and layout are already known, without asking the server:
+    /// for blocks that come from somewhere else ([`Store::put`]). A store of that size and layout is kept as it is.
+    pub fn open_offline(dir: &Path, url: &str, len: u64, chunks: Option<Vec<(u32, [u8; 32])>>) -> Result<Store> {
+        let old = std::fs::read_to_string(dir.join("meta")).unwrap_or_default();
+        let same = meta_get(&old, "len") == Some(len.to_string().as_str()) && meta_get(&old, "layout") == Some(layout_id(chunks.as_deref()).as_str());
+        let etag = same.then(|| meta_get(&old, "etag")).flatten().filter(|e| !e.is_empty()).map(str::to_string);
+        Self::create(dir, url, len, etag, chunks, None)
     }
 
     /// Opens a store as it was left, without asking the server anything until a block is missing.
@@ -139,7 +159,8 @@ impl Store {
     fn create(dir: &Path, url: &str, len: u64, etag: Option<String>, chunks: Option<Vec<(u32, [u8; 32])>>, client: Option<reqwest::blocking::Client>) -> Result<Store> {
         ensure!(len > 0, "{url} is empty");
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let (bounds, hashes, layout) = match &chunks {
+        let layout = layout_id(chunks.as_deref());
+        let (bounds, hashes) = match &chunks {
             Some(c) => {
                 let mut b = Vec::with_capacity(c.len() + 1);
                 let mut at = 0u64;
@@ -148,19 +169,19 @@ impl Store {
                     at += *n as u64;
                 }
                 b.push(len);
-                let id = hex(&Sha256::digest(c.iter().flat_map(|(n, h)| n.to_le_bytes().into_iter().chain(h.iter().copied())).collect::<Vec<u8>>()));
-                (b, Some(c.iter().map(|x| x.1).collect::<Vec<_>>()), format!("chunklist {id}"))
+                (b, Some(c.iter().map(|x| x.1).collect::<Vec<_>>()))
             }
             None => {
                 let mut b: Vec<u64> = (0..len.div_ceil(PLAIN_BLOCK)).map(|i| i * PLAIN_BLOCK).collect();
                 b.push(len);
-                (b, None, format!("plain {PLAIN_BLOCK}"))
+                (b, None)
             }
         };
         let meta = meta_text(url, len, etag.as_deref(), &layout);
         let old = std::fs::read_to_string(dir.join("meta")).unwrap_or_default();
         let same = |k: &str| meta_get(&old, k) == meta_get(&meta, k);
-        if !(same("len") && same("etag") && same("layout")) {
+        // (no ETag on record: filled without the server ([`Store::open_offline`]), so there is none to have changed)
+        if !(same("len") && (same("etag") || meta_get(&old, "etag") == Some("")) && same("layout")) {
             // another file (or another version of it): nothing kept so far is any use
             let _ = std::fs::remove_file(dir.join("data"));
             let _ = std::fs::remove_file(dir.join("have"));
@@ -292,8 +313,16 @@ impl Store {
                 Some(i) => bail!("block {i} of {} keeps failing Apple's chunk list", self.url.split('?').next().unwrap_or("")),
             }
         };
+        self.keep(a, b, &data)?;
+        self.fetched.fetch_add((b - a) as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Writes blocks `a..b` (their bytes, already checked) and then says so in the log.
+    fn keep(&self, a: usize, b: usize, data: &[u8]) -> Result<()> {
+        let off = self.bounds[a];
         #[cfg(unix)]
-        std::os::unix::fs::FileExt::write_all_at(&self.data, &data, off)?;
+        std::os::unix::fs::FileExt::write_all_at(&self.data, data, off)?;
         #[cfg(windows)]
         {
             let mut at = 0usize;
@@ -312,8 +341,34 @@ impl Store {
             log.write_all(t.as_bytes())?;
             log.flush()?;
         }
-        self.fetched.fetch_add((b - a) as u64, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Keeps the block that starts at `offset`, with bytes from somewhere else than the server. They are checked
+    /// against the chunk list when there is one (the caller checks them when there is not). Nothing happens to a
+    /// block that is already there.
+    pub fn put(&self, offset: u64, data: &[u8]) -> Result<()> {
+        ensure!(offset < self.len, "there is no block at {offset}");
+        let i = self.block_of(offset);
+        ensure!(self.bounds[i] == offset && self.bounds[i + 1] - offset == data.len() as u64, "{offset}+{} is not a block of this store", data.len());
+        if let Some(h) = &self.hashes {
+            ensure!(Sha256::digest(data)[..] == h[i][..], "block {i} does not match Apple's chunk list");
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            if st[i] != State::Missing {
+                return Ok(());
+            }
+            st[i] = State::Fetching;
+        }
+        let r = self.keep(i, i + 1, data);
+        self.finish(i, i + 1, r.is_ok());
+        r
+    }
+
+    /// Where block `i` of [`Store::blocks_for`] is: (offset, length).
+    pub fn block_span(&self, i: usize) -> (u64, u64) {
+        (self.bounds[i], self.bounds[i + 1] - self.bounds[i])
     }
 
     fn finish(&self, a: usize, b: usize, ok: bool) {
@@ -578,6 +633,29 @@ mod tests {
         other[0].1[0] ^= 1;
         let s = Store::open(&dir, &url, Some(other)).unwrap();
         assert!(!s.has(&[(1000, 5000)]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocks_put_in_are_kept_when_the_server_is_asked_later() {
+        let d = Arc::new(sample(3000));
+        let (url, hits) = serve(d.clone(), Arc::new(AtomicU64::new(100)), false);
+        let dir = tmp("put");
+        let s = Store::open_offline(&dir, &url, 3000, Some(list(&d, 1000))).unwrap();
+        assert!(s.put(0, &d[1000..2000]).is_err(), "not the bytes of that block");
+        assert!(s.put(500, &d[500..1500]).is_err(), "not a block");
+        s.put(0, &d[..1000]).unwrap();
+        s.put(2000, &d[2000..]).unwrap();
+        assert_eq!((s.block_span(1), s.missing_bytes(&[0, 1, 2])), ((1000, 1000), 1000));
+        drop(s);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        // the server has an ETag the store never saw: the blocks stay, only the missing one is asked for
+        let s = Store::open(&dir, &url, Some(list(&d, 1000))).unwrap();
+        s.ensure(&[(0, 3000)], 1, &mut |_, _| {}).unwrap();
+        assert_eq!((s.stats().bytes, s.read_vec(0, 3000).unwrap()), (1000, d.to_vec()));
+        drop(s);
+        // and a store that has the server's ETag keeps it when it is opened without the server
+        assert_eq!(Store::open_offline(&dir, &url, 3000, Some(list(&d, 1000))).unwrap().etag(), Some("\"e1\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

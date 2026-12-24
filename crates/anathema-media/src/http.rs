@@ -27,7 +27,7 @@ pub fn get_bytes(client: &Client, url: &str) -> Result<Vec<u8>> {
             Err(e) => last = Some(e),
         }
     }
-    Err(last.unwrap()).with_context(|| format!("fetching {url}"))
+    Err(last.unwrap()).with_context(|| Unanswered(format!("fetching {url}")))
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +67,21 @@ fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
     let (range, total) = v.strip_prefix("bytes ")?.split_once('/')?;
     let (a, b) = range.split_once('-')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?, total.trim().parse().ok()))
+}
+
+/// What was asked for in vain, however often: the network or the server is away, and later the same may work.
+#[derive(Debug)]
+pub struct Unanswered(pub String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Whether `e` comes from the network, and not from what was downloaded or from the drive.
+pub fn is_network(e: &anyhow::Error) -> bool {
+    e.is::<Unanswered>() || e.chain().any(|c| c.is::<reqwest::Error>())
 }
 
 /// The server's file is no longer the one pinned by its ETag: retrying cannot help.
@@ -125,7 +140,7 @@ pub fn fetch_range(client: &Client, url: &str, start: u64, end: u64, etag: Optio
             Err(e) => last = Some(e),
         }
     }
-    Err(last.unwrap()).with_context(|| format!("range {start}-{end} of {}", url.split('?').next().unwrap_or(url)))
+    Err(last.unwrap()).with_context(|| Unanswered(format!("range {start}-{end} of {}", url.split('?').next().unwrap_or(url))))
 }
 
 /// Biggest single request a large read is split into: a failure costs one block's retry, not the whole read.
@@ -276,6 +291,23 @@ mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
     use std::sync::Arc;
+
+    #[test]
+    fn a_network_that_is_away_is_told_from_a_changed_file() {
+        // nobody listens there any more
+        let gone = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap() };
+        let c = client().unwrap();
+        let url = format!("http://{gone}/f");
+        assert!(is_network(&fetch_range(&c, &url, 0, 9, None).unwrap_err()));
+        assert!(is_network(&probe(&c, &url).unwrap_err()));
+        // still known under what callers add, and when the server answers with an error
+        assert!(is_network(&fetch_range(&c, &url, 0, 9, None).context("extracting the system").context("unpacking").unwrap_err()));
+        let (url, _) = serve(vec![1; 100], "\"a\"", "");
+        let e = fetch_range(&c, &url, 0, 9, Some("\"b\"")).unwrap_err();
+        assert!(e.is::<Changed>() && !is_network(&e), "{e:#}");
+        assert!(!is_network(&anyhow::anyhow!("block 3 keeps failing Apple's chunk list")));
+        assert!(!is_network(&std::io::Error::from(std::io::ErrorKind::StorageFull).into()));
+    }
 
     /// A one-file HTTP server for range requests. `quirk` bends it the way a CDN can: "first-only" answers with the
     /// first range of a request and ignores the rest of a multi-range one, "shifted" sends the wrong Content-Range,

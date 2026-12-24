@@ -47,8 +47,14 @@ fn replay(rec: &str, speed: f64, fail_at: Option<&str>) {
     let mut running: Option<String> = None;
     let mut late: Option<(String, u32)> = None;
     let step_end = |id: &str| emit(&serde_json::json!({"event": "step_end", "id": id, "secs": 1.0, "skipped": false}).to_string());
+    let mut downloading = false;
     for row in rec.lines() {
         let Some((t, line)) = row.split_once('\t') else { continue };
+        // while this file exists nothing on the internet answers
+        downloading = if line.contains("\"event\":\"step\"") { line.contains("\"id\":\"download\"") } else { downloading };
+        if downloading && std::env::var_os("FAKE_CORE_NO_INTERNET").is_some_and(|f| std::path::Path::new(&f).exists()) {
+            fail("fetch", "range 10485760-20971519 of https://swcdn.apple.com/x: error sending request", "check the network connection and try again; what was downloaded is kept");
+        }
         let due = Duration::from_secs_f64(t.parse::<f64>().unwrap_or(0.0) / speed);
         if let Some(wait) = due.checked_sub(start.elapsed()) {
             std::thread::sleep(wait);
@@ -124,7 +130,7 @@ fn check(weak: bool, new_cpu: bool) {
         emit(&serde_json::json!({"event": "check", "item": id, "name": name, "status": status, "detail": detail, "class": class}).to_string());
     };
     if weak {
-        item("cpu", "Intel(R) Celeron(R) N4020 CPU @ 1.10GHz", "unknown", "only Haswell to Cascade Lake have been tried", 0);
+        item("cpu", "Intel(R) Core(TM) i3-2120 CPU @ 3.30GHz", "unknown", "only Haswell to Cascade Lake have been tried", 0);
         item("ram", "3.7 GB", "partial", "less than 8 GB: macOS 27 will be slow", 0);
         item("firmware", "UEFI", "supported", "", 0);
         item("secure-boot", "Secure Boot on", "partial", "turn Secure Boot off in the firmware setup", 0);
@@ -138,7 +144,7 @@ fn check(weak: bool, new_cpu: bool) {
         if new_cpu {
             // the wording of the shared table (crates/anathema-core/data/compat.json) for an Intel model outside the
             // kernel's list
-            item("cpu", "13th Gen Intel(R) Core(TM) i5-13400", "unsupported", "the macOS 27 kernel does not know this processor yet; known to stop on a real laptop", 0);
+            item("cpu", "13th Gen Intel(R) Core(TM) i5-13400", "unsupported", "the macOS 27 kernel does not know this processor; the loader presents it as Haswell. 12th to 14th generation and low-power Pentium, Celeron and Atom most likely stop while starting, others have not been reported", 0);
         } else {
             item("cpu", "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz", "supported", "Haswell to Cascade Lake boot to the desktop in QEMU", 0);
         }
@@ -167,6 +173,11 @@ fn main() {
         Some("check") => check(std::env::var("FAKE_CORE_PC").as_deref() == Ok("weak"), std::env::var("FAKE_CORE_PC").as_deref() == Ok("newcpu")),
         Some("fetch") => {
             let accepted = args.iter().any(|a| a == "--accept-license");
+            match opt(&args, "--media") {
+                Some(m) => emit(&serde_json::json!({"event": "log", "level": "info", "text": format!("fake core: taking macOS from {m}")}).to_string()),
+                None if std::env::var_os("FAKE_CORE_OFFLINE").is_some() => fail("network", "Apple's software catalog did not answer: no network", "check the network connection and try again"),
+                None => {}
+            }
             if fail_at == Some("catalog") {
                 std::thread::sleep(Duration::from_secs_f64(1.0 / speed.min(10.0)));
                 fail("network", "Apple's software catalog did not answer: swscan.apple.com: connection timed out", "check the network connection and try again");

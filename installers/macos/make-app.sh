@@ -4,13 +4,13 @@
 #   ARCHS="x86_64 arm64"  architectures to build (default: those of the helper)
 #   SCRATCH=DIR           SwiftPM build folder (default: .build)
 #   OUT=DIR               where Anathema.app goes (default: build)
-#   VERSION=1.2.3         the installer version, shown in the window (default: 0.1.0)
+#   VERSION=1.2.3         the installer version, shown in the window (default: 0.1.2)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 SCRATCH="${SCRATCH:-.build}"
 OUT="${OUT:-build}"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.2}"
 FLASH=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,8 +40,14 @@ APP="$OUT/Anathema.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
 cp "$BIN/Anathema" "$APP/Contents/MacOS/Anathema"
+# the linker's debug notes name the folders it was built in, which a download must not show
+strip -S "$APP/Contents/MacOS/Anathema"
 cp "$FLASH" "$APP/Contents/MacOS/anathema-flash"
 chmod 755 "$APP/Contents/MacOS/anathema-flash"
+# Rust keeps source paths in the binary, and only the build of the helper can leave them out
+if [ -z "${CI:-}" ] && LC_ALL=C grep -qF "$HOME/" "$APP/Contents/MacOS/anathema-flash"; then
+  echo "warning: the helper names $HOME. Do not release it: build it with RUSTFLAGS=\"--remap-path-prefix=$HOME=/build\"" >&2
+fi
 cp Sources/AnathemaUI/Resources/Fonts/* "$APP/Contents/Resources/Fonts/"
 mkdir -p "$APP/Contents/Resources/Art"
 cp Sources/AnathemaUI/Resources/Art/*.json "$APP/Contents/Resources/Art/"
@@ -54,13 +60,16 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # The Licenses sheet: our licence and the repo's third party notices. The fonts' licences are already in Fonts/.
 cp ../../LICENSE "$APP/Contents/Resources/LICENSE"
 cp ../../THIRD_PARTY.md "$APP/Contents/Resources/THIRD_PARTY.txt"
+# the crates in anathema-flash
+cp ../../THIRD_PARTY_CRATES.txt "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>net.summyt.anathema.installer</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Anathema looks at your USB drives so that you can choose the one to erase.</string>
+    <key>CFBundleIdentifier</key><string>net.summyt.anathema.installer</string>
   <key>CFBundleName</key><string>Anathema</string>
   <key>CFBundleDisplayName</key><string>Anathema</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

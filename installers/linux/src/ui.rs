@@ -2,7 +2,7 @@
 //! desk above one window, the window's footer holding links and buttons. Everything that decides something lives in
 //! controller.rs; this file draws `Flow` and passes the clicks on.
 
-use crate::controller::{self, size_text, Activity, Disk, Fail, Flow, Run, Stage, SEP};
+use crate::controller::{self, round_size, size_text, sold_size, Activity, Disk, Fail, Flow, Run, Stage, SEP};
 use crate::widgets::*;
 use gtk::glib;
 use gtk::prelude::*;
@@ -16,6 +16,7 @@ const STATEMENTS: [&str; 6] = ["macOS 27, on a PC.", "Getting the installer.", "
 const FAQ_URL: &str = "https://github.com/summythq/anathema/blob/main/FAQ.md";
 const GUIDE_URL: &str = "https://github.com/summythq/anathema/blob/main/docs/install.md";
 const DOWNLOAD_URL: &str = "https://github.com/summythq/anathema/releases";
+const APPLE_LICENSE_URL: &str = "https://www.apple.com/legal/sla/";
 
 fn index(s: Stage) -> usize {
     match s {
@@ -115,6 +116,9 @@ pub struct Ui {
     typed: gtk::Entry,
     fetch_view: ActView,
     write_view: ActView,
+    copy_view: ActView,
+    /// kept across redraws so it keeps the keyboard focus
+    mac_check: gtk::CheckButton,
     flow: RefCell<Flow>,
     err_focus: RefCell<Option<gtk::Widget>>,
     err_key: RefCell<String>,
@@ -200,8 +204,8 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::Widget {
 }
 
 fn open_link(win: &gtk::ApplicationWindow, url: &str) {
-    // only github.com pages are opened from the app
-    let ok = url.strip_prefix("https://").map(|r| r.split('/').next().unwrap_or("")).is_some_and(|h| h == "github.com");
+    // only github.com pages and Apple's license are opened from the app
+    let ok = url == APPLE_LICENSE_URL || url.strip_prefix("https://").map(|r| r.split('/').next().unwrap_or("")).is_some_and(|h| h == "github.com");
     if ok {
         gtk::UriLauncher::new(url).launch(Some(win), gtk::gio::Cancellable::NONE, |_| {});
     }
@@ -247,6 +251,8 @@ pub fn build(app: &gtk::Application) {
         typed: gtk::Entry::new(),
         fetch_view: ActView::new("Download progress"),
         write_view: ActView::new("Write progress"),
+        copy_view: ActView::new("macOS download progress"),
+        mac_check: gtk::CheckButton::new(),
         flow: RefCell::new(flow),
         err_focus: RefCell::new(None),
         err_key: RefCell::new(String::new()),
@@ -416,7 +422,24 @@ impl Ui {
                 }
                 // a download that is closed over carries on from where it was next time
                 u.flow.borrow().cancel_fetch();
+                u.flow.borrow_mut().cancel_copy();
                 glib::Propagation::Proceed
+            });
+        }
+        {
+            let label = voice("Also put macOS on this drive", V_BODY);
+            self.mac_check.add_css_class("tick");
+            self.mac_check.set_child(Some(&label));
+            name_it(&self.mac_check, "Also put macOS on this drive");
+            let u = self.clone();
+            self.mac_check.connect_toggled(move |c| {
+                // redraws set it to what the flow already says
+                if u.flow.borrow().wants_macos == c.is_active() {
+                    return;
+                }
+                u.flow.borrow_mut().set_wants_macos(c.is_active());
+                u.refresh();
+                c.grab_focus();
             });
         }
         // Escape is Back, Ctrl+Q and Ctrl+W close (through the same guard as the close button), F1 opens the FAQ
@@ -487,7 +510,10 @@ impl Ui {
         match stage {
             Stage::Welcome => self.flow.borrow_mut().begin(),
             Stage::Fetching => self.flow.borrow_mut().go_choose(),
-            Stage::Choosing => self.flow.borrow_mut().go_confirm(),
+            Stage::Choosing => {
+                self.copy_view.reset();
+                self.flow.borrow_mut().go_confirm()
+            }
             Stage::Confirming => {
                 let typed = self.typed.text().to_string();
                 if self.flow.borrow_mut().confirm_write(&typed).is_ok() {
@@ -524,6 +550,7 @@ impl Ui {
             match f.stage {
                 Stage::Fetching => self.fetch_view.render(&f.fetch_act, "Getting ready\u{2026}"),
                 Stage::Writing => self.write_view.render(&f.write_act, "Waiting for administrator access\u{2026}"),
+                Stage::Choosing if f.copy_run == Run::Running => self.copy_view.render(&f.copy_act, "Getting ready\u{2026}"),
                 _ => {}
             }
         } else {
@@ -536,7 +563,8 @@ impl Ui {
         let f = self.flow.borrow();
         let drives: Vec<String> = f.drives.iter().chain(&f.alike).map(|d| format!("{}|{}|{}|{}|{}|{}", d.id, d.model, d.size, d.identity, d.why, d.contents().unwrap_or_default())).collect();
         let started = f.write_act.steps.is_empty();
-        format!("{:?}|{:?}|{:?}|{}|{}|{:?}|{}|{:?}|{}", f.stage, f.fetch_run, f.write_run, started, f.picked.is_some(), f.picked, f.notice.is_some(), f.drives_error, drives.join(";") + &f.drives_loaded.to_string())
+        let mac = format!("{:?}{}{:?}", f.macos, f.wants_macos, f.copy_run);
+        format!("{:?}|{:?}|{:?}|{}|{}|{:?}|{}|{:?}|{}|{mac}", f.stage, f.fetch_run, f.write_run, started, f.picked.is_some(), f.picked, f.notice.is_some(), f.drives_error, drives.join(";") + &f.drives_loaded.to_string())
     }
 
     fn busy(&self) -> bool {
@@ -635,7 +663,7 @@ impl Ui {
         for t in [
             "A USB drive of 2 GB or bigger. Back it up first. Writing erases everything on it.",
             "An administrator account. Your system asks you to approve this once, when the drive is written.",
-            "An internet connection. The installer is about 1.5 GB.",
+            "An internet connection. The installer is about 150 MB.",
         ] {
             let row = hbox(0);
             let sq = square(7, true);
@@ -654,7 +682,7 @@ impl Ui {
             rows.push(note(false, &n));
         }
         if found {
-            rows.push(note(true, "Early research software. Graphics acceleration, Wi-Fi and sound are limited. Some PCs won\u{2019}t boot."));
+            rows.push(note(true, "Early research software. Graphics, Wi-Fi and sound are limited. It needs an Intel 4th to 10th generation processor. AMD Ryzen is experimental. Intel 11th generation and newer do not work yet."));
         } else {
             rows.push(note(true, "A part of this app is missing. Download the installer again."));
             let l = link("Open the download page");
@@ -699,20 +727,75 @@ impl Ui {
                 self.fetch_view.render(&act, "Getting ready\u{2026}");
                 rows.push(self.fetch_view.root.clone().upcast());
                 rows.push(body_text("Keep this PC awake and connected. You can plug in your USB drive now. Nothing is written to it during this step."));
-                rows.push(clamped(&voice_muted("The installer is about 1.5 GB. If this stops, it carries on from where it was.", V_SMALL)).upcast());
+                rows.push(clamped(&voice_muted("The installer is about 150 MB. If this stops, it carries on from where it was.", V_SMALL)).upcast());
             }
         }
         self.page(rows)
     }
 
+    /// The box that puts macOS on the drive too, and what it means. Off until ticked.
+    fn macos_option(self: &Rc<Self>, m: controller::MacOs, wanted: bool) -> gtk::Widget {
+        let b = vbox(2);
+        self.mac_check.set_active(wanted);
+        b.append(&self.mac_check);
+        let link = format!("<a href=\"{APPLE_LICENSE_URL}\">Apple\u{2019}s software license.</a>");
+        let note = voice_muted("", V_SMALL);
+        note.set_markup(&format!("Downloads about {} more now. The PC you install on then doesn\u{2019}t have to download macOS. Needs a drive of {} or more. By adding it you agree to {link}", round_size(m.download), sold_size(m.drive)));
+        note.add_css_class("macnote");
+        let u = self.clone();
+        note.connect_activate_link(move |_, url| {
+            open_link(&u.win, url);
+            glib::Propagation::Stop
+        });
+        let c = clamped(&note);
+        c.set_margin_start(34);
+        b.append(&c);
+        b.upcast()
+    }
+
+    /// The copy of macOS on its way, after a drive was chosen.
+    fn page_copy(self: &Rc<Self>) -> gtk::Widget {
+        let (run, drive, act) = {
+            let f = self.flow.borrow();
+            (f.copy_run.clone(), f.picked_disk().cloned(), f.copy_act.clone())
+        };
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        if let Some(d) = &drive {
+            rows.push(sys(&format!("{}{SEP}{}", d.name(), d.location()), SYS_BODY, true).upcast());
+        }
+        if let Run::Failed(f) = &run {
+            rows.push(self.error_panel(f, ("Try again", Box::new(|u| {
+                u.copy_view.reset();
+                u.flow.borrow_mut().start_copy();
+            })), Some(("Cancel", Box::new(|u| u.flow.borrow_mut().cancel_copy())))).upcast());
+            self.copy_view.bar.set_failed(true);
+        }
+        self.copy_view.render(&act, "Getting ready\u{2026}");
+        rows.push(self.copy_view.root.clone().upcast());
+        if run == Run::Running {
+            rows.push(clamped(&voice_muted("The download picks up where it stopped if you cancel.", V_SMALL)).upcast());
+        }
+        self.page(rows)
+    }
+
     fn page_choose(self: &Rc<Self>) -> gtk::Widget {
+        if self.flow.borrow().copy_run != Run::Idle {
+            return self.page_copy();
+        }
+        let (macos, wanted) = {
+            let f = self.flow.borrow();
+            (f.macos, f.wants_macos)
+        };
         let (drives, alike, loaded, err, picked, notice_text) = {
             let f = self.flow.borrow();
             (f.drives.clone(), f.alike.clone(), f.drives_loaded, f.drives_error.clone(), f.picked.clone(), f.notice.clone())
         };
-        let mut rows: Vec<gtk::Widget> = vec![clamped(&voice("Choose the USB drive for the installer. Nothing is erased until you confirm.", V_TITLE)).upcast()];
+        let mut rows: Vec<gtk::Widget> = vec![clamped(&voice("Choose the USB drive for the installer. You don't need to format or partition it first. Nothing is erased until you confirm.", V_TITLE)).upcast()];
         if let Some(n) = notice_text {
             rows.push(note(true, &n));
+        }
+        if let Some(m) = macos {
+            rows.push(self.macos_option(m, wanted));
         }
         if !loaded && err.is_none() {
             rows.push(voice("Looking for USB drives\u{2026}", V_ITEM).upcast());
@@ -722,7 +805,7 @@ impl Ui {
             rows.push(self.error_panel(f, ("Try again", Box::new(|u| u.flow.borrow_mut().start_disks())), None).upcast());
         }
         if loaded && drives.is_empty() && alike.is_empty() && err.is_none() {
-            rows.push(note(false, "No USB drive found. Plug one in (2 GB or bigger)."));
+            rows.push(note(false, "No USB drive found. Plug one in (2 GB or bigger). If it is plugged in, try another port. It does not need to be formatted."));
         }
         let cards = vbox(8);
         let about = |d: &controller::Disk| {
@@ -738,7 +821,10 @@ impl Ui {
             let meta = about(d);
             let u = self.clone();
             let id = d.id.clone();
-            let card = drive_card(&CardInfo { name: &d.name(), meta: &meta, reason: None, selected, available: true, status: if selected { "Selected" } else { "Select" } }, move || {
+            let reason = macos.filter(|_| self.flow.borrow().too_small(d)).map(|m| format!("Use a drive of {} or larger to hold macOS too.", sold_size(m.drive)));
+            let available = reason.is_none();
+            let status = if !available { "Unavailable" } else if selected { "Selected" } else { "Select" };
+            let card = drive_card(&CardInfo { name: &d.name(), meta: &meta, reason: reason.as_deref(), selected, available, status }, move || {
                 u.flow.borrow_mut().pick(&id);
                 u.refresh();
             });
@@ -814,7 +900,6 @@ impl Ui {
             }
             Run::Failed(f) => {
                 rows.push(self.error_panel(f, ("Confirm again", Box::new(|u| u.flow.borrow_mut().confirm_again())), Some(("Choose another USB drive", Box::new(|u| u.flow.borrow_mut().choose_another())))).upcast());
-                rows.push(body_text("If writing had started, the drive may be incomplete. Unplug it, plug it back in and confirm again before trying again."));
             }
         }
         self.page(rows)
@@ -883,7 +968,7 @@ impl Ui {
         self.fit_headline();
 
         // body: the persistent widgets are taken out of the old page before it is thrown away
-        for e in [self.typed.upcast_ref::<gtk::Widget>(), self.fetch_view.root.upcast_ref(), self.write_view.root.upcast_ref()] {
+        for e in [self.typed.upcast_ref::<gtk::Widget>(), self.fetch_view.root.upcast_ref(), self.write_view.root.upcast_ref(), self.copy_view.root.upcast_ref(), self.mac_check.upcast_ref()] {
             e.unparent();
         }
         self.err_seen.set(false);
@@ -920,10 +1005,11 @@ impl Ui {
     }
 
     fn refresh_nav(self: &Rc<Self>) {
-        let (stage, fetch, picked, confirming, found) = {
+        let (stage, fetch, picked, confirming, found, copy) = {
             let f = self.flow.borrow();
-            (f.stage, f.fetch_run.clone(), f.picked_disk().is_some(), f.confirming.clone(), f.helper_found())
+            (f.stage, f.fetch_run.clone(), f.picked_disk().is_some(), f.confirming.clone(), f.helper_found(), f.copy_run.clone())
         };
+        let copying = stage == Stage::Choosing && copy != Run::Idle;
         let (label, kind, can) = match stage {
             Stage::Welcome => ("Begin", Kind::Primary, found),
             Stage::Fetching => ("Choose a USB drive", Kind::Primary, fetch == Run::Finished),
@@ -936,8 +1022,8 @@ impl Ui {
         set_kind(&self.next, kind);
         // the erase screen has no default button: Return must never erase
         self.win.set_default_widget(if stage == Stage::Confirming { None } else { Some(self.next.upcast_ref::<gtk::Widget>()) });
-        self.back.set_visible(matches!(stage, Stage::Choosing | Stage::Confirming));
-        self.next.set_visible(!(stage == Stage::Writing) && !(stage == Stage::Fetching && matches!(fetch, Run::Failed(_))));
+        self.back.set_visible(matches!(stage, Stage::Choosing | Stage::Confirming) && !copying);
+        self.next.set_visible(!copying && !(stage == Stage::Writing) && !(stage == Stage::Fetching && matches!(fetch, Run::Failed(_))));
         self.next.set_sensitive(can);
 
         // links on the left
@@ -951,6 +1037,8 @@ impl Ui {
             Stage::Fetching if fetch == Run::Running => add(link("Cancel"), Box::new(|u| {
                 u.flow.borrow().cancel_fetch();
             })),
+            Stage::Choosing if copy == Run::Running => add(link("Cancel"), Box::new(|u| u.flow.borrow_mut().cancel_copy())),
+            Stage::Choosing if copying => {}
             Stage::Choosing => add(link("Look again"), Box::new(|u| u.flow.borrow_mut().start_disks())),
             Stage::Done => add(link("Installation guide"), Box::new(|u| open_link(&u.win, GUIDE_URL))),
             _ => {}
