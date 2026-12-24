@@ -70,7 +70,7 @@ if [ -z "$STOP" ]; then
 				save "-- dragged by hand, number $k (hold $h)"; "$T/pipectl" measure off > "$T/m" 2>&1; cat "$T/m" >> "$R"; sync; printf '\a'; echo "Stop."; done
 			printf "Which one was smoother, 1, 2, or the same (s)? "; read -r x; save "smoother by hand: $x (1: as before, 2: WindowServer goes on while the card draws)"
 			tell "      by hand: noted"; as_the_line_says; fi
-		[ -n "$STOP" ] || { ( sleep 3; sample WindowServer 3 -mayDie -file "$T/sample" > /dev/null 2>&1 ) & step 30 "a look into WindowServer" as "$T/deskmove" move 6; wait $!; [ ! -s "$T/sample" ] || head -c 400000 "$T/sample" > "$O/windowserver-$S.txt"; }
+		[ -n "$STOP" ] || { ( sleep 3; sample WindowServer 3 -mayDie -file "$T/sample" > "$T/said" 2>&1 ) & sp=$!; step 30 "a look into WindowServer" as "$T/deskmove" move 6; wait $sp; if [ -s "$T/sample" ]; then head -c 400000 "$T/sample" > "$O/windowserver-$S.txt"; else tell "--    macOS gives no look into WindowServer: $(tail -1 "$T/said" | cut -c1-120)"; fi; }
 	fi
 	step 30 scroll as "$T/deskmove" scroll 10; r=$?; res $r "a scrolling text: $(said deskmove | sed 's/^deskmove scroll: //')"
 	step 60 window as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 10 --size 1280x800; r=$?; res $r "the Metal window: $(said "fps\|frames")"
@@ -87,10 +87,12 @@ if [ -z "$STOP" ]; then
 	[ "$(ws)" = "$W0" ]; res $? "WindowServer never ended"
 	[ "$(xids)" -le "$X0" ]; res $? "no new error of the card"
 fi
-save ""; save "== the Metal layer in WindowServer"; step 60 "its messages" log show --last boot --style compact --predicate 'subsystem == "net.summyt.anathema" AND process == "WindowServer"' || true
+save ""; save "== the Metal layer in WindowServer"; # the other styles come out without their text on this macOS. "compiled in N ms": WindowServer stood still for that long, once for each new shader
+step 60 "its messages" sh -c "log show --last boot --style syslog --predicate 'subsystem == \"net.summyt.anathema\" AND process == \"WindowServer\"' | sed 's/^[^]]*][^]]*] //' | tail -n 300" || true
+c=$(grep -a "compiled in [0-9]* ms" "$T/out" | sed 's/.*compiled in \([0-9]*\) ms.*/\1/' | sort -n | awk '{ n++; m = $1 } END { print n + 0, m + 0 }'); tell "--    shaders WindowServer waited for, 100 ms or more each, since the start: ${c% *}, longest ${c#* } ms"
 save "== the guard"; tail -n 30 /private/var/db/anathema-desktop.log >> "$R" 2>/dev/null
 save "== the framebuffer"; ioreg -r -c NVCleanFB -d 1 | grep "NVClean" | cut -c1-360 >> "$R"
 save "== the driver's messages"; dmesg | grep -a "nvclean\|NVRM\|Xid\|anathema-\(ga\|dp\)" | tail -n 150 | cut -c1-300 >> "$R"
 echo; [ -z "$STOP" ] || tell "STOPPED: $STOP"
 [ $no = 0 ] && [ -z "$STOP" ] && r=0 || r=1; tell "RESULT $([ $r = 0 ] && echo PASS || echo "FAIL ($no wrong)")"; echo "All of it is in $R"
-for f in out m sample lsof s.png deskmove mtlwin shorts pipectl; do [ ! -e "${T:?}/${f:?}" ] || unlink "${T:?}/${f:?}"; done; rmdir "${T:?}"; sync; exit $r
+for f in out m sample said lsof s.png deskmove mtlwin shorts pipectl; do [ ! -e "${T:?}/${f:?}" ] || unlink "${T:?}/${f:?}"; done; rmdir "${T:?}"; sync; exit $r

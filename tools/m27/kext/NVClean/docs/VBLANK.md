@@ -18,7 +18,8 @@ Two can listen: IOFramebuffer registers on every line, and on the card line Anat
 RM has an older one for every display, class `NV9010_VBLANK_CALLBACK`, which NVKMS itself uses (`nvRmAddVBlankCallback`). `src/rm/kapi_mem.c` takes that. It runs inside RM's interrupt handling, so it only notes the time and wakes a thread
 (`src/kext/vblank.cpp`), which calls the listeners.
 
-**The fallback** (`src/kext/vblpace.h`): the timer goes first. The card takes over after ten blanks in a row that are a frame apart, give or take a quarter. If it is silent for three frames, or 25 ms if that is longer, the timer goes on at once and
+**The fallback** (`src/kext/vblpace.h`): the timer goes first. The card takes over after ten blanks in a row that are a frame apart, give or take a quarter. If one signal is missing, the timer gives that blank after a frame and a half and
+the card keeps its place ("filled in" in the property; new after `bdb574dc781c`, where the gap was 25 ms, seen once in 70 s on the GTX 1650). If the card is silent for three frames, or 25 ms if that is longer, the timer goes on at once and
 the card has to prove itself again; after five such losses it stays with the timer. A signal less than half a frame after the last one is not passed on. So whoever waits for a blank gets one, whatever the card does.
 
 To see it: `ioreg -r -c NVCleanFB -d 1 | grep NVCleanBlank`. The rate there is over the time in which somebody listened.

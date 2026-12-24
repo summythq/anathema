@@ -9,13 +9,26 @@ Written 23 December 2026. **It runs on the GTX 1650 since that evening** (build 
 
 | What | Where |
 |---|---|
-| NVClean of this branch and AnathemaAccel | in the kernel collection. `AnathemaMetalNub` stays out: AnathemaAccel names the Metal layer itself |
+| NVClean of this branch, the current AnathemaAccel and AnathemaMetalNub | in the kernel collection, one for both desktops: "One collection" below |
 | boot line | the normal one plus `nvc_pipe=1 anametal=1 anaiop=1 kernel_stack_pages=8` |
 | the Metal layer and NVK | `metal/i`, as in METAL-TU116.md |
 | two places in the shared cache changed, one preference file moved away | `desktop/i`, below |
 | `\anathema\xpat-wc` on the boot stick, an empty file | wanted, not needed: see "Writing to video memory" |
 
-For the first boot the processor copies the finished frame to the screen. `nvc_pipecopy=1` (the card copies) and then `nvc_pipeflip=1` (two surfaces, switched at the vertical blank) are for later boots.
+The card copies the finished frame into a second surface, and the display switches to it at the vertical blank. `nvc_pipecopy=0` and `nvc_pipeflip=0` turn that off, one by one. When a copy fails, the processor
+does it from then on; without memory for two surfaces, or after a flip that fails, there is one. Up to build `bdb574dc781c` both had to be asked for (`=1`), which still works.
+
+## One collection
+
+The boot line decides who draws the desktop:
+
+| Boot line | What happens |
+|---|---|
+| no `anametal`, no `nvc_pipe` | the plain desktop, drawn by the processor. AnathemaAccel takes an NVIDIA card only when it has the property `AnathemaHeads`, and NVClean sets that only with `nvc_pipe=1` and `anametal=1` |
+| `anametal=1` | the same, and AnathemaMetalNub offers Metal to single programs |
+| `nvc_pipe=1 anametal=1 anaiop=1 kernel_stack_pages=8` | the card draws the desktop. AnathemaMetalNub stays away, so WindowServer cannot find it before AnathemaAccel |
+
+Until `bdb574dc781c` there were two: the plain one had an older AnathemaAccel and the nub, the other the current AnathemaAccel and no nub. Nothing but history was behind that.
 
 ## The changes on the disk
 
@@ -39,10 +52,11 @@ keeps it that way and turns no check off: no boot argument, no SIP setting, and 
 
 ## Installing, and the way back
 
-    sudo sh /Volumes/SMOKE/card/i          install: the Metal layer (in place of an older one), then this (needs 6 GB free, keeps 0.9 GB)
+    sudo sh /Volumes/SMOKE/card/i          install: the Metal layer (in place of an older one), then this (needs 6 GB free, keeps 0.9 GB).
+                                           Installed by an older package: only our files that differ are replaced, the shared cache is not touched
     sudo sh /Volumes/SMOKE/card/i undo     take it back; also: sudo sh /private/var/db/anathema-desktop/i undo
     sudo sh /Volumes/SMOKE/card/i check    is it installed, and right?
-    sudo sh /Volumes/SMOKE/card/desktop/t  the test, three minutes; it also tells the guard that the desktop is there
+    sudo sh /Volumes/SMOKE/card/desktop/t  the test, five minutes; it also tells the guard that the desktop is there
     sudo sh /Volumes/SMOKE/card/b          the vertical blank and the interrupt, one minute, on any boot line; changes nothing
     sudo sh /Volumes/SMOKE/card/m          a newer WindowManager, so that dragged windows stay visible ([WINDOW-DRAG.md](WINDOW-DRAG.md)): show, set, undo
     sudo sh /Volumes/SMOKE/card/w          WindowServer's QuartzCore switches ([WINDOW-DRAG.md](WINDOW-DRAG.md)): show, set, undo
@@ -98,9 +112,9 @@ refused one, one that is never reported; twins and a stale one; sizes and format
 A frame has 6.9 ms. Expect uneven ones in this first version:
 
 - The vertical blank is the card's own since `cc6a23a24767`, with a timer in reserve ([VBLANK.md](VBLANK.md)). `nvc_vbl=0` brings back the accelerator's timer, which drifts against the screen: the boot to compare with.
-- After a flip `scanpipe.cpp` waits in steps of a millisecond, for up to 100 ms (`nvc_pipeflip=1`).
-- Without `nvc_pipecopy=1` the processor copies each frame, 8.3 MB, over PCIe. With `xpat-wc` that should take a few milliseconds (15 in QEMU), without it about 200: five frames a second. So the first boot needs that file.
-- One copy by the card that takes longer than 200 ms turns `nvc_pipecopy` off until the next start: it shares the card with WindowServer's own drawing. The processor copies from then on, and the log says so.
+- After a flip `scanpipe.cpp` waits in steps of a millisecond, for up to 100 ms.
+- With `nvc_pipecopy=0` the processor copies each frame, 8.3 MB, over PCIe. With `xpat-wc` that should take a few milliseconds (15 in QEMU), without it about 200: five frames a second.
+- One copy by the card that takes longer than 200 ms turns the card's copying off until the next start: it shares the card with WindowServer's own drawing. The processor copies from then on, and the log says so.
 
 `nvc_60hz=1` in the boot line lights the same picture at 60 Hz: the comparison to make if 144 Hz looks uneven. It works for every line here.
 
