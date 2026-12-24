@@ -155,6 +155,7 @@ pub struct Snap {
     pub other_zone: Option<String>,
     pub vendor: String,
     pub written: Vec<DriveKey>,
+    pub boot_changed: Option<bool>,
     pub media: Option<std::path::PathBuf>,
 }
 
@@ -456,7 +457,7 @@ impl App {
 
     /// Before a stop.
     pub fn stop_question(&self) -> String {
-        let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", d.friendly())).unwrap_or_else(|| "the drive".to_string());
+        let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", drive_name(&self.snap.disks, d))).unwrap_or_else(|| "the drive".to_string());
         let fetched = if self.snap.media.is_some() { "copying" } else { "download" };
         match self.written_beside() {
             (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, {fetched} included."),
@@ -474,6 +475,8 @@ impl App {
             (_, (true, false)) => "The drive was erased and has no system on it. Nothing else in this PC was changed.",
             // beside other systems, after "Start over", or on a drive that was chosen before this one
             _ if !self.snap.written.is_empty() => "What the installer already changed on the drive you chose stays that way. Nothing else in this PC was changed.",
+            _ if self.snap.boot_changed == Some(true) => "Your change to which system starts first is kept. Nothing else on this PC was changed.",
+            _ if self.snap.boot_changed == Some(false) => "Changing which system starts first ran into a problem, and a part of it may have been changed. Your files and your other systems were not erased. You can try the change again.",
             _ => "Nothing on this PC has been changed.",
         }
     }
@@ -844,12 +847,12 @@ impl App {
             };
             ui.painter().text(pos2(row.min.x + 24.0, row.center().y - 1.0), Align2::LEFT_CENTER, *name, font(t), color);
         }
-        // the footer of the sidebar, small and grey: which Anathema this is (for a bug report; About has the rest)
+        // the footer of the sidebar, small and grey: which Anathema this is (About has the rest, for a bug report)
         // and what it installs
         let y = rect.max.y - 4.0;
         let v = &self.snap.versions;
         ui.painter().text(pos2(rect.min.x, y), Align2::LEFT_BOTTOM, format!("{} ({})", v.macos, v.macos_build), font(Type::SysSmall), MUTED);
-        ui.painter().text(pos2(rect.min.x, y - 20.0), Align2::LEFT_BOTTOM, format!("{}  /  build {}", v.release_words(), v.engine_short()), font(Type::SysSmall), MUTED);
+        ui.painter().text(pos2(rect.min.x, y - 20.0), Align2::LEFT_BOTTOM, v.version_words(), font(Type::SysSmall), MUTED);
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, armed: bool, escape: bool) {
@@ -909,7 +912,7 @@ impl App {
                         });
                     };
                     ui.spacing_mut().item_spacing.y = S4;
-                    row(ui, "Anathema", &v.release, "");
+                    row(ui, "Anathema", &v.version_words(), "");
                     row(ui, "macOS", &v.macos.replace("macOS ", ""), &v.macos_build);
                     row(ui, "Parts", &format!("Kexts, loader, companion app: bundle {}", v.bundle), "");
                     row(ui, "Engine", "Built from a branch", &v.engine_commit);
@@ -973,6 +976,8 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 w::modal(ctx, "erase", "Erase this drive?", 540.0, |ui| {
+                    w::scroll_body(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = S12;
                     // kit: warnings get the 45 degree cut
                     w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                     let lost = crate::screens::what_is_lost(&disk);
@@ -992,6 +997,7 @@ impl App {
                     }
                     w::para(ui, Type::Body, INK2, "This can’t be undone, and it starts as soon as you confirm. No other drive is touched.");
                     w::para(ui, Type::Body, INK2, after_line(&self.snap.other, self.start_choice));
+                    });
                     buttons(ui, &mut |ui| {
                         // the safe choice is the default and sits on the right (5.13)
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
@@ -1025,6 +1031,8 @@ impl App {
                 }
                 let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
                 w::modal(ctx, "beside", "Install next to what is on this drive?", 540.0, |ui| {
+                    w::scroll_body(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = S12;
                     w::notice(ui, Tone::Note, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                     if let Some(n) = region.partition {
                         let what = disk.parts.iter().find(|p| p.number == n).map(|p| format!("{} ({})", crate::screens::part_label(p).trim_end_matches('.'), human_size(p.size))).unwrap_or_else(|| "an empty section".to_string());
@@ -1050,6 +1058,7 @@ impl App {
                     if let Some(warn) = self.wont_start() {
                         w::para(ui, Type::Body, INK, format!("Remember: {} The installation goes ahead all the same.", warn.short));
                     }
+                    });
                     buttons(ui, &mut |ui| {
                         let r = w::button(ui, Btn::Primary, "Cancel", true);
                         if self.take_focus("Cancel") {
@@ -1230,6 +1239,7 @@ impl App {
                             done(self, ui, &mut close);
                         }
                         BootMove::Plan(plan) => {
+                            w::scroll_body(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = S4;
                             for f in &plan.found {
                                 w::para(ui, Type::Body, INK, f.as_str());
@@ -1259,6 +1269,7 @@ impl App {
                                 }
                                 w::para(ui, Type::Small, INK2, "For a PC whose boot menu doesn’t list macOS. Your PC may then start macOS first.");
                             }
+                            });
                             buttons(ui, &mut |ui| {
                                 let r = w::button(ui, Btn::Primary, "Cancel", true);
                                 if self.take_focus("Cancel") {
@@ -1412,7 +1423,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.

@@ -218,6 +218,9 @@ pub struct HwCheck {
     pub ram_mib: u64,
     pub cpus: usize,
     pub on_battery: Option<bool>,
+    /// a graphics card's memory window is larger than it is without Resize BAR: macOS stops while starting then
+    pub resize_bar: bool,
+    pub laptop: bool,
     /// the processor as the kernel's model table sees it (CPUID family and model), for a report
     pub cpu_family: Option<u32>,
     pub cpu_model: Option<u32>,
@@ -318,6 +321,34 @@ pub fn copies<'a>(all: &'a [Disk], d: &Disk) -> Vec<&'a Disk> {
     all.iter().filter(|o| o.id != d.id && !d.guid.is_empty() && o.guid == d.guid).collect()
 }
 
+/// Other drives here that a person would call the same as `d`: the same make and size, or the same model.
+fn alike<'a>(all: &'a [Disk], d: &'a Disk) -> impl Iterator<Item = &'a Disk> {
+    all.iter().filter(move |o| o.id != d.id && o.refusal != Some(Refusal::BootMedium) && (o.model == d.model || o.friendly() == d.friendly()))
+}
+
+/// The end of the serial number: six characters, as the loader and the text installer show, and more where six do not
+/// tell two of them apart.
+pub fn serial_end(all: &[Disk], d: &Disk) -> String {
+    let end = |d: &Disk, n: usize| {
+        let s: Vec<char> = d.serial.trim().chars().collect();
+        s[s.len().saturating_sub(n)..].iter().collect::<String>()
+    };
+    let mut n = 6;
+    while n < d.serial.trim().chars().count() && alike(all, d).any(|o| end(o, n) == end(d, n)) {
+        n += 1;
+    }
+    end(d, n)
+}
+
+/// What a drive is called in a list or a sentence: with the end of its serial number where it could be taken for another.
+pub fn drive_name(all: &[Disk], d: &Disk) -> String {
+    if alike(all, d).next().is_some() && !d.serial.trim().is_empty() {
+        format!("{} (serial ending {})", d.friendly(), serial_end(all, d))
+    } else {
+        d.friendly()
+    }
+}
+
 /// What the PC's firmware was told about the new system when the installation ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum BootEntry {
@@ -412,7 +443,7 @@ pub fn unread_line(on: &str, old: bool) -> String {
 }
 
 /// The Done screen, where the other system keeps starting first: said before what the first start of macOS is like.
-/// Picking “Anathema” in the boot menu opens our start menu, which goes on to the other system after five seconds.
+/// Picking “Anathema” in the boot menu opens our start menu, which goes on to the other system after ten seconds.
 /// None in every other case, where `start_text` is what is said.
 pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
     if o.unread || !o.kept || o.asked != Start::Other {
@@ -422,7 +453,7 @@ pub fn installed_other_first(o: &Outcome, vendor: &str) -> Option<String> {
         Some(k) => format!("press {k}"),
         None => "press the boot-menu key (F12 on most PCs; F8, F9, F11 or Esc on others)".into(),
     };
-    Some(format!("When you restart, this PC starts {}, as before. To start macOS: turn on the PC, {key}, choose Anathema, and then choose macOS before the five seconds are over. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”.", o.other))
+    Some(format!("When you restart, this PC starts {}, as before. To start macOS: turn on the PC, {key}, choose Anathema, and then choose macOS before the ten seconds are over. {FROM_FILE} If macOS starts by itself all the same, start this installer again and choose “Change which system starts first”.", o.other))
 }
 
 /// What the Done screen says about starting the two systems: only what the PC kept.
@@ -531,7 +562,7 @@ pub const OPENCORE_NOTE: &str = "OpenCore decides on this PC which system starts
 /// The two choices beside a named system.
 pub fn start_label(other: &str, start: Start) -> String {
     match start {
-        Start::Other => format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within five seconds."),
+        Start::Other => format!("{other}. For macOS, choose Anathema in the boot menu, then macOS within ten seconds."),
         Start::MacOs => format!("macOS. Pick {other} in the boot menu when you want it."),
     }
 }
@@ -858,7 +889,14 @@ impl Versions {
     }
     /// For the screens: no commit ids outside the About window.
     pub fn plain_line(&self) -> String {
-        format!("Anathema {}, {} ({})", self.release_words(), self.macos, self.macos_build)
+        format!("Anathema {}, {} ({})", self.version_words(), self.macos, self.macos_build)
+    }
+    /// "beta 1, version 0.1.2": the release's name stays the same over several versions, so both are shown.
+    pub fn version_words(&self) -> String {
+        match self.release_words() {
+            r if r.is_empty() => format!("version {}", self.installer),
+            r => format!("{r}, version {}", self.installer),
+        }
     }
     /// "beta1" as people write it: "beta 1".
     pub fn release_words(&self) -> String {
@@ -1048,6 +1086,9 @@ pub struct State {
     /// could write, and goes out again only when it is known that nothing was written. Every sentence about whether a
     /// drive was erased asks this list.
     pub written: Vec<DriveKey>,
+    /// "Change which system starts first" was used: Some(true) when it was done, Some(false) when it stopped with a
+    /// problem and may have changed a part
+    pub boot_changed: Option<bool>,
     pub net: NetState,
     pub hw: HwCheck,
     pub licence: Licence,
@@ -1068,7 +1109,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

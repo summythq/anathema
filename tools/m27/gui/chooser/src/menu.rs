@@ -99,7 +99,10 @@ fn boot_name(n: u16) -> CString16 {
 /// the entries the order does not list.
 fn entry_for(s: &Settings) -> Option<u16> {
     let order = words(&variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default());
-    find_entry(&order, &entry_numbers(), |n| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| entry_starts(&v, &s.partition, &s.path)))
+    let all = entry_numbers();
+    let starts = |n: u16| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).filter(|v| entry_starts(v, &s.partition, &s.path));
+    // one that is switched off only when there is no other: some firmware will not start it
+    find_entry(&order, &all, |n| starts(n).is_some_and(|v| entry_active(&v))).or_else(|| find_entry(&order, &all, |n| starts(n).is_some()))
 }
 
 fn entry_numbers() -> Vec<u16> {
@@ -147,7 +150,8 @@ fn make_entry(s: &Settings, device: Handle) -> Option<u16> {
 }
 
 /// Loads a program from a volume by its full device path, so that it knows which volume it is on, and starts it.
-fn start_file(device: Handle, path: &str) -> uefi::Result {
+/// `options`: what the program's own boot entry would hand to it.
+fn start_file(device: Handle, path: &str, options: &[u8]) -> uefi::Result {
     let base = boot::open_protocol_exclusive::<DevicePath>(device)?;
     let name = CString16::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
     let mut storage = Vec::new();
@@ -158,6 +162,11 @@ fn start_file(device: Handle, path: &str) -> uefi::Result {
     let full = builder.push(&build::media::FilePath { path_name: &name }).and_then(|b| b.finalize()).map_err(|_| uefi::Error::from(Status::OUT_OF_RESOURCES))?;
     let image = boot::load_image(boot::image_handle(), LoadImageSource::FromDevicePath { device_path: full, boot_policy: uefi::proto::BootPolicy::ExactMatch })?;
     drop(base);
+    if !options.is_empty() {
+        let mut loaded = boot::open_protocol_exclusive::<LoadedImage>(image)?;
+        // the bytes outlive the program: they are the caller's, and it waits for the program
+        unsafe { loaded.set_load_options(options.as_ptr(), options.len() as u32) };
+    }
     boot::start_image(image)
 }
 
@@ -296,15 +305,6 @@ fn key() -> Option<Pressed> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Item {
-    Other,
-    MacOs,
-    /// the other system started from here, when the firmware does not restart into it
-    Direct,
-    Restart,
-}
-
 /// Whether OpenCore is running and started us: the program that loaded us is OpenCore's, or OpenCore has left its
 /// variables for this start (volatile ones: a kept copy from another start says nothing).
 fn under_opencore() -> bool {
@@ -326,6 +326,11 @@ fn under_opencore() -> bool {
     by_parent || by_variable
 }
 
+/// The firmware would not let the program start: what it answers under Secure Boot.
+fn refused(status: Status) -> bool {
+    status == Status::SECURITY_VIOLATION || status == Status::ACCESS_DENIED
+}
+
 pub fn run() -> Status {
     // the installer knows the program as the menu by this text, so it has to stay in it
     core::hint::black_box(MARKER);
@@ -345,7 +350,7 @@ pub fn run() -> Status {
         match own {
             Some(d) => {
                 let newer = read(d, FALLBACK, 4 << 20).is_some_and(|b| is_loader(&b));
-                start_file(d, if newer { FALLBACK } else { LOADER }).err().map(|e| e.status())
+                start_file(d, if newer { FALLBACK } else { LOADER }, &[]).err().map(|e| e.status())
             }
             None => Some(Status::NOT_FOUND),
         }
@@ -358,11 +363,11 @@ pub fn run() -> Status {
     let other = settings.as_ref().filter(|_| other_volume.is_some());
     let mut note = String::new();
     if let (None, Some(s)) = (other, settings.as_ref()) {
-        note = format!("{} was not found.", s.name);
+        note = format!("{} was not found.\nCheck that its drive is plugged in.", s.name);
     } else if settings.is_none() && unread.is_none() {
         // the installer puts this menu only where another system is, and always with settings: none, or an empty file,
         // is damage. Starting macOS would be a choice nobody made
-        note = "The start-up settings could not be read.".into();
+        note = "The start-up settings could not be read.\nRun the Anathema installer again to set them.".into();
     }
     // OpenCore is never started from here: it cannot be started twice, and stops the PC when it is
     let direct_ok = settings.as_ref().is_some_and(|s| !is_opencore(&s.path));
@@ -372,13 +377,8 @@ pub fn run() -> Status {
         items.push(Item::Other);
     }
     items.push(Item::MacOs);
-    // always there, for a PC on which the restart does not work: this way needs nothing from the firmware
-    if other.is_some() && direct_ok {
-        items.push(Item::Direct);
-    }
     let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
-    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     // did we come straight back from asking for the other system?
     let previous = last_attempt();
     let next = variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE).and_then(|v| Some(u16::from_le_bytes(v.get(..2)?.try_into().ok()?)));
@@ -395,11 +395,23 @@ pub fn run() -> Status {
     }
     // where macOS is the default the first return says it: a person asked for the other system a moment ago
     let stop = entry.is_some() && if macos_first { counts.0 > 0 } else { looping(counts, previous.map_or(0, |a| a.blind)) || quick >= QUICK_LIMIT };
+    // kept for good: a PC that did not restart into the other system once is one where the other way is needed
+    let came_back = stop || counts.0 > 0 || variable(cstr16!("AnathemaCameBack"), &OURS).is_some();
+    if came_back {
+        let _ = runtime::set_variable(cstr16!("AnathemaCameBack"), &OURS, KEPT, &[1]);
+    }
+    // this way needs nothing from the firmware
+    let direct = other.is_some() && direct_ok;
+    if direct && offers_direct(entry.is_some(), came_back) {
+        items.push(Item::Direct);
+    }
+    let mut at = if macos_first { place(&items, Item::MacOs) } else { place(&items, Item::Other).or(place(&items, Item::Direct)) }.unwrap_or(0);
     if stop {
         note = "This PC does not restart into the other system by itself.".into();
         at = place(&items, Item::Direct).unwrap_or(at);
     } else if other.is_some() && entry.is_none() && note.is_empty() {
-        note = format!("This PC has no boot entry for {}.", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
+        let next = if direct_ok { "It can still be started without restarting." } else { "Choose it in the PC's boot menu." };
+        note = format!("This PC can't restart into {}.\n{next}", settings.as_ref().map(|s| s.name.as_str()).unwrap_or_default());
     }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
@@ -410,19 +422,13 @@ pub fn run() -> Status {
     }
     let name = settings.as_ref().map(|s| s.name.clone()).unwrap_or_default();
     loop {
-        let label = |i: Item| match i {
-            Item::Other => name.clone(),
-            Item::MacOs => "macOS".into(),
-            Item::Direct => format!("{name}, started from here"),
-            Item::Restart => "Restart this PC".into(),
-        };
         let mut lines: Vec<(String, bool)> = vec![];
         match left {
-            Some(t) => lines.push((format!("Starting {} in {}", label(items[at]), t.div_ceil(10)), false)),
+            Some(t) => lines.push((format!("Starting {} in {}", short(&label(items[at], &name)), t.div_ceil(10)), false)),
             None => lines.push(("Which system should start?".into(), false)),
         }
-        if !note.is_empty() {
-            lines.push((note.clone(), false));
+        for l in note.lines() {
+            lines.push((l.into(), false));
         }
         if let Some(u) = &unread {
             // two short lines: they must fit a small screen
@@ -431,12 +437,13 @@ pub fn run() -> Status {
         }
         lines.push((String::new(), false));
         for (i, item) in items.iter().enumerate() {
-            lines.push((format!("{}  {}", i + 1, label(*item)), i == at));
+            lines.push((format!("{}  {}", i + 1, label(*item, &name)), i == at));
         }
         lines.push((String::new(), false));
         lines.push(("Arrows and Enter, or the number".into(), false));
-        if items.get(at) == Some(&Item::Direct) {
-            lines.push(("Windows with BitLocker may ask for its recovery key this way.".into(), false));
+        // always the same number of lines, so that the list does not move under the person's eyes
+        if other.is_some() {
+            lines.extend(help(items.get(at).copied().unwrap_or(Item::MacOs)).map(|l| (l.into(), false)));
         }
         screen.show(&lines);
         let mut chosen = None;
@@ -477,7 +484,7 @@ pub fn run() -> Status {
             Item::MacOs => {
                 remember(None);
                 if let Some(status) = macos(&mut screen) {
-                    note = format!("macOS could not be started ({status:?}).");
+                    note = not_started("macOS", true, refused(status));
                     if !items.contains(&Item::Restart) {
                         items.push(Item::Restart);
                     }
@@ -495,18 +502,24 @@ pub fn run() -> Status {
                 let quick = if stop || by_hand { 0 } else { quick };
                 let asked = entry.map(|n| Attempt { returns: counts.0, unsure: counts.1, entry: n, blind, quick, boot: boot_count(), at });
                 if asked.is_some_and(|a| remember(Some(a)) && runtime::set_variable(cstr16!("BootNext"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &a.entry.to_le_bytes()).is_ok()) {
-                    screen.show(&[(format!("Starting {name}"), false)]);
+                    // with the drive's name, so that a wrong one is recognised, and long enough to be read
+                    screen.show(&[(format!("Restarting into {name}..."), false), ("This is normal.".into(), false)]);
+                    boot::stall(Duration::from_secs(3));
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
-                note = "This PC did not take the request to restart.".into();
+                note = "This PC did not take the request to restart.\nChoose another line.".into();
+                if direct && !items.contains(&Item::Direct) {
+                    items.push(Item::Direct);
+                }
             }
             Item::Direct => {
                 remember(None);
-                screen.show(&[(format!("Starting {name}"), false)]);
+                screen.show(&[(format!("Starting {}", short(&name)), false)]);
                 let path = settings.as_ref().map(|s| s.path.clone()).unwrap_or_default();
                 if let Some(v) = settings.as_ref().and_then(|s| volume(s.partition, &s.path)) {
-                    if let Err(e) = start_file(v, &path) {
-                        note = format!("{name} could not be started ({:?}).", e.status());
+                    let own = entry.and_then(|n| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE)).unwrap_or_default();
+                    if let Err(e) = start_file(v, &path, entry_options(&own)) {
+                        note = not_started(short(&name), false, refused(e.status()));
                     }
                 }
             }

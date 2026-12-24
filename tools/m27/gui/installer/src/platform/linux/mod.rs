@@ -340,6 +340,12 @@ impl Platform for Linux {
         }
         (lines, next)
     }
+    fn resize_bar_on(&self) -> bool {
+        sensors::resize_bar_on(std::path::Path::new("/sys/bus/pci/devices"))
+    }
+    fn laptop(&self) -> bool {
+        std::fs::read_to_string("/sys/class/dmi/id/chassis_type").is_ok_and(|t| sensors::laptop_chassis(&t))
+    }
     fn cpu_id(&self) -> Option<(u32, u32)> {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let field = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix(':')?.trim().parse::<u32>().ok());

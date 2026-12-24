@@ -74,7 +74,7 @@ pub fn new_entry_number(vars: &Path) -> Option<u16> {
 }
 
 /// Asks the start menu for one start of macOS. Our entry starts the menu, which would go on to the other system after
-/// its five seconds; it reads this, removes it, and has macOS as the default that once.
+/// its ten seconds; it reads this, removes it, and has macOS as the default that once.
 pub fn ask_menu_for_macos(vars: &Path) -> std::io::Result<()> {
     write_var(vars, "AnathemaOnce-a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11", &variable(&[1]))
 }

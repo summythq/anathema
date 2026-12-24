@@ -114,6 +114,14 @@ pub trait Platform: Send + Sync {
         1.0
     }
 
+    /// Resize BAR is seen to be on. False says nothing: it is not proof that it is off.
+    fn resize_bar_on(&self) -> bool {
+        false
+    }
+    fn laptop(&self) -> bool {
+        false
+    }
+
     // ---- network
     fn ifaces(&self) -> Vec<Iface>;
     fn link_up(&self, iface: &str);

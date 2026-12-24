@@ -603,6 +603,14 @@ impl App {
         if hw.ram_mib > 0 && hw.ram_mib < 7_000 {
             w::notice(ui, Tone::Note, "", &format!("This PC has {:.0} GB of memory. Installing works but takes longer, and macOS itself will feel slow with less than 8 GB.", (hw.ram_mib as f64 / 1024.0).round()), |_| {});
         }
+        // what has stopped real PCs, said before the list of parts
+        if hw.resize_bar {
+            told(ui, Tone::Note, "Resize BAR is on.", "Anathema is made to start macOS with it on. If macOS stops while starting, turning it off in the PC’s setup screen (BIOS) is the first thing to try. It may also be called Re-Size BAR or Smart Access Memory.");
+        }
+        told(ui, Tone::Note, "", SCREENS_TIP);
+        if hw.laptop {
+            told(ui, Tone::Note, "", LAPTOP_TIP);
+        }
         // rows of parts: a hairline above each; label, what it is and how it fares, the verdict as a chip
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
@@ -752,7 +760,8 @@ impl App {
                 let ok = offered(d);
                 let selected = self.disk_choice.as_deref() == Some(&d.id) && ok;
                 let regions = d.regions();
-                let (r, _) = w::card(ui, ("disk", &d.id), &d.friendly(), selected, ok, |ui| {
+                let name = drive_name(&disks, d);
+                let (r, _) = w::card(ui, ("disk", &d.id), &name, selected, ok, |ui| {
                     ui.spacing_mut().item_spacing.y = S4;
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -765,6 +774,10 @@ impl App {
                             w::text_nowrap(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, if !ok { "Unavailable" } else if selected { "Selected" } else { "Select" });
                         });
                     });
+                    // on a line of its own, so that a narrow screen never cuts it off
+                    if name != d.friendly() {
+                        w::text(ui, Type::SysBodyBold, if ok { INK } else { MUTED }, format!("Serial number ending {}", serial_end(&disks, d)));
+                    }
                     if let Some(why) = d.refusal.as_ref().filter(|_| !ok) {
                         w::text(ui, Type::Small, MUTED, refusal_text(why));
                     } else {
@@ -880,7 +893,7 @@ impl App {
         let typed: Option<u64> = self.size_text.trim().parse::<u64>().ok().filter(|v| (min_gb..=max_gb).contains(v));
         let mut close = escape;
         w::modal(ctx, "size", "macOS size", 520.0, |ui| {
-            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. What is left stays free for another system or for later.", d.friendly()));
+            w::para(ui, Type::Body, INK2, format!("Choose how much of your {} macOS gets. What is left stays free for another system or for later.", drive_name(&self.snap.disks, &d)));
             let mut on = self.macos_size.is_none();
             if w::tick(ui, &mut on, &format!("Recommended: {}", human_size(def))).clicked() {
                 self.macos_size = None;
@@ -1276,9 +1289,9 @@ impl App {
         let i = self.snap.install.clone();
         let user = if i.user.is_empty() { self.user.clone() } else { i.user.clone() };
         w::text(ui, Type::State, INK, format!("{MACOS} is installed."));
-        let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", d.friendly())).unwrap_or_default();
+        let on = i.disk.as_ref().map(|d| format!(" It is on your {}.", drive_name(&self.snap.disks, d))).unwrap_or_default();
         w::para(ui, Type::Title, INK2, format!("It took {}.{on} Your login on the new system is “{user}”.", spoken_duration(i.elapsed)));
-        w::text_nowrap(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
+        w::text(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
         w::rule(ui);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
@@ -1305,7 +1318,10 @@ impl App {
         // What to do if the PC does not start macOS, what may start from now on, and where help is: high enough to be
         // read without scrolling. Beside another system the text above has already said what may start.
         let after = if i.outcome.is_some() || matches!(i.place, Place::Beside(_)) { "" } else { " No other system was found on this PC." };
-        let reminder = format!("If macOS doesn’t start: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
+        let first = format!("If macOS doesn’t start, try this first: turn off Resize BAR. {RESIZE_BAR_WHERE}");
+        let laptop = if self.snap.hw.laptop { format!(" {LAPTOP_TIP}") } else { String::new() };
+        told(ui, Tone::Note, "", &format!("{first} {SCREENS_TIP}{laptop}"));
+        let reminder = format!("If that isn’t it: switch the PC on again and press its boot-menu key as it starts (F12 on most PCs; F8, F9, F11 or Esc on others), then choose this drive.{after} Still stuck? Take a photo of the screen and ask in the Anathema Discord: discord.gg/ZSQxYC8RT7.");
         w::notice(ui, Tone::Note, "", &reminder, |_| {});
         if let Some(Ok(_)) = &i.log_copy {
             w::para(ui, Type::Small, INK2, "A copy of the log is on the installer’s USB drive, in the folder called logs. It has no passwords in it.");
@@ -1320,10 +1336,20 @@ impl App {
     }
 }
 
+const RESIZE_BAR_WHERE: &str = "It is in the PC’s setup screen (BIOS), and may also be called Re-Size BAR or Smart Access Memory. If macOS still stops, turn off Above 4G Decoding too.";
+pub const SCREENS_TIP: &str = "Tip: some PCs only start with one screen. If more than one is connected, leave only one plugged in.";
+pub const LAPTOP_TIP: &str = "A laptop’s own keyboard and touchpad may not work in macOS. Have a USB keyboard and mouse ready.";
+
 /// The network screen's sentence when the USB drive has macOS.
 pub const OFFLINE_OK: &str = "This USB drive has a copy of macOS, so you can go on without a connection.";
 
 // ---- helpers ---------------------------------------------------------------------------------------------
+
+/// A notice whose words tests and the debug port can read, like every control.
+fn told(ui: &mut Ui, tone: Tone, title: &str, body: &str) {
+    let rect = ui.scope(|ui| w::notice(ui, tone, title, body, |_| {})).response.rect;
+    w::status(ui, &format!("{title} {body}"), rect);
+}
 
 /// Machine text in a box: 1 px `line` border, 8 padding, Martian Mono (5.9).
 fn mono_box(ui: &mut Ui, s: &str, min_h: f32) {

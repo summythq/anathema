@@ -177,8 +177,9 @@ mod linux {
     }
 
     fn drives() -> Value {
-        let list: Vec<Value> = disks::list()
-            .into_iter()
+        let all = disks::list();
+        let list: Vec<Value> = all
+            .iter()
             .map(|d| {
                 let code = |r: &Refusal| match r {
                     Refusal::TooSmall { .. } => "TooSmall".to_string(),
@@ -187,7 +188,7 @@ mod linux {
                 };
                 json!({
                     "id": d.id, "model": d.model, "serial": d.serial, "size": d.size, "generation": d.generation,
-                    "friendly": d.friendly(), "table": d.table, "unrecognised": d.unrecognised,
+                    "friendly": drive_name(&all, d), "table": d.table, "unrecognised": d.unrecognised,
                     "refusal": d.refusal.as_ref().map(code), "why": d.refusal.as_ref().map(refusal_text),
                     "beside_refusal": d.beside_refusal().as_ref().map(code), "beside_why": d.beside_refusal().as_ref().map(refusal_text),
                     "blank_partitions": d.parts.iter().filter(|p| p.blank && !p.reserved).map(|p| p.number).collect::<Vec<_>>(),
