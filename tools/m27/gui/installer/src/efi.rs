@@ -74,7 +74,7 @@ pub fn new_entry_number(vars: &Path) -> Option<u16> {
 }
 
 /// Asks the start menu for one start of macOS. Our entry starts the menu, which would go on to the other system after
-/// its five seconds; it reads this, removes it, and has macOS as the default that once.
+/// its ten seconds; it reads this, removes it, and has macOS as the default that once.
 pub fn ask_menu_for_macos(vars: &Path) -> std::io::Result<()> {
     write_var(vars, "AnathemaOnce-a9a7be3a-6a2c-4f6e-9a5a-3c1d0b7e2f11", &variable(&[1]))
 }
@@ -402,7 +402,11 @@ pub fn arrange(vars: &Path, ours: &[u8], partition: [u8; 16], other: &Loader, ma
     let mine = ours_numbers(vars, partition).first().copied();
     let ours_n = entry(mine, ours, "macOS")?;
     // an entry that already starts that file is used as it is, never rewritten
-    let theirs = entry_numbers(vars).into_iter().find(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| other.is_started_by(&v)));
+    // the one the PC uses, where there are two for that file: in the boot order first, and not switched off
+    let listed = fs::read(vars.join(order_file())).map(|f| parse_order(&f)).unwrap_or_default();
+    let candidates: Vec<u16> = listed.iter().copied().chain(entry_numbers(vars)).filter(|n| read_value(vars, &entry_file(*n)).is_some_and(|v| other.is_started_by(&v))).collect();
+    let on = |n: &&u16| read_value(vars, &entry_file(**n)).is_some_and(|v| v.first().is_some_and(|a| a & 1 != 0));
+    let theirs = candidates.iter().find(on).or(candidates.first()).copied();
     let other_n = match theirs {
         Some(n) => n,
         None => entry(None, &loader_option(other), &other.label)?,
@@ -869,6 +873,20 @@ mod tests {
         put(&d, &entry_file(3), &load_option("UEFI OS", 1, 2048, 2048, [0x5a; 16], "\\EFI\\BOOT\\BOOTX64.EFI"));
         set_order(&d, &[7, 0, 3]);
         assert_eq!(started_first(&d, &known_best_first), Some(0));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn of_two_entries_for_one_file_the_one_the_pc_uses_is_taken() {
+        let d = folder("twins");
+        let mut off = windows();
+        off[0] &= !1;
+        put(&d, &entry_file(0), &off);
+        put(&d, &entry_file(1), &windows()); // not in the order
+        put(&d, &entry_file(4), &windows()); // the PC's own
+        set_order(&d, &[0, 4]);
+        let a = arrange(&d, &own(), OURS, &windows_loader(), false).unwrap();
+        assert_eq!((a.other, a.first), (4, Some(4)));
         let _ = fs::remove_dir_all(&d);
     }
 

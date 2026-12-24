@@ -461,6 +461,12 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.dialog = Dialog::Which(Box::new(d));
         Ok(())
     })?;
+    shot("31a-which-of-several", "twowindows", &|st| {
+        let d = pick(st, "nvme0n1")?;
+        st.settle();
+        st.app.dialog = Dialog::Which(Box::new(d));
+        Ok(())
+    })?;
     shot("31b-erase-with-other", "other", &|st| {
         let d = pick(st, "nvme0n1")?;
         st.settle();

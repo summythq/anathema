@@ -207,6 +207,8 @@ pub trait Platform: Send + Sync {
     fn vendor(&self) -> String {
         String::new()
     }
+    /// Which of `OtherSystem::Several` the person uses; None forgets it.
+    fn pick_other(&self, _index: Option<usize>) {}
     /// Which system the person wants to start, told before the installation is finished.
     fn choose_start(&self, _start: Start) {}
     /// What the last `finish_target` made of that choice. None when there was no other system.

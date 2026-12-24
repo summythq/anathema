@@ -34,6 +34,8 @@ pub enum Cmd {
     OtherLook(Disk, Place),
     /// which system should start when the PC is turned on
     StartChoice(Start),
+    /// which of several systems the person uses: for the drive list (a place) or for changing it later
+    OtherPick(Disk, Option<Place>, usize),
     /// restart, with macOS asked for this once
     StartMacos(Disk),
     InstallAccount(Account),
@@ -267,6 +269,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::EraseUnfinished(disk) => guarded(&sh.busy_install, || erase_unfinished(sh, disk)),
         Cmd::BootPlan(disk) => guarded(&sh.busy_install, || {
             sh.set(|s| s.boot_move = BootMove::Looking);
+            sh.platform.pick_other(None);
             let r = sh.platform.boot_move_plan(&disk);
             if let Err(e) = &r {
                 sh.log("warn", format!("put my other system first: {e}"));
@@ -288,7 +291,22 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
                 s.boot_move = r.map(BootMove::Done).unwrap_or_else(BootMove::Failed);
             });
         }),
+        Cmd::OtherPick(disk, place, index) => {
+            sh.platform.pick_other(Some(index));
+            sh.log("info", format!("which system this PC uses was chosen: number {}", index + 1));
+            match place {
+                Some(place) => {
+                    let found = sh.platform.other_system(&disk, &place);
+                    sh.set(|s| s.other = found);
+                }
+                None => {
+                    let r = sh.platform.boot_move_plan(&disk);
+                    sh.set(|s| s.boot_move = r.map(BootMove::Plan).unwrap_or_else(BootMove::Failed));
+                }
+            }
+        }
         Cmd::OtherLook(disk, place) => {
+            sh.platform.pick_other(None);
             sh.set(|s| s.other = OtherSystem::Looking);
             let found = sh.platform.other_system(&disk, &place);
             sh.log("info", format!("other systems: {found:?}"));
