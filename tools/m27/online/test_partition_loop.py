@@ -14,6 +14,8 @@ import installer as online
 from installer import MIB, output, require, run
 import partition as p
 import staged
+import start
+from test_partition import simulated_boot
 from partition_fixture import SIZE
 
 
@@ -90,7 +92,7 @@ def cut_and_retry(fixture, target, esp, installed):
         with patch("builtins.input", return_value=f"RETRY {target} {again.guid}"):
             p.install(again, src, receipt, files)
     require(not list(esp.glob("ana-*")), "Temporary folder left on the ESP")
-    done = p.plan(target, esp, reinstall=True)
+    done = p.plan(target, esp, reinstall=True, first="")
     old = done.prior.installation.volume
     require(old == receipt["volume_uuid"], "Wrong APFS after the retry")
     # A reinstall goes on as usual after that. It also leaves the replacement for the smoke boot.
@@ -113,6 +115,14 @@ def run_loop_test(fixture, export):
                 (esp / path).parent.mkdir(parents=True)
                 (esp / path).write_bytes(b"preserved")
 
+            cfg = root / "other.cfg"
+            cfg.write_text("serial --unit=0 --speed=115200\nterminal_output serial\necho ANATHEMA_TEST_OTHER\nhalt\n")
+            other = esp / sentinels[1]
+            run("grub-mkstandalone", "-O", "x86_64-efi", "--locales=", "--fonts=", "--modules=serial terminal halt",
+                "-o", other, f"boot/grub/grub.cfg={cfg}")
+            fingerprints = {path: staged.sha256(esp / path) for path in sentinels}
+            simulated_boot(root / "vars", before["parts"][0]["uuid"])
+
             # Only the test supplies transport, firmware and the smaller size. Keep real GPT,
             # filesystem, mount, sysfs, disk sequence, exclusive open and flush checks.
             def test_disk(device):
@@ -131,9 +141,13 @@ def run_loop_test(fixture, export):
 
             firmware = root / "SecureBoot"
             firmware.write_bytes(bytes(5))
-            with patch.object(p, "disk_name", test_disk), patch.object(p, "SECURE_BOOT", firmware), \
+            with patch.object(start, "VARS", root / "vars"), patch.object(p, "disk_name", test_disk), patch.object(p, "SECURE_BOOT", firmware), \
                     patch.object(online, "ROOT_MIN", 640 * MIB), patch.object(online, "output", test_output):
-                selected = p.plan(target, esp)
+                default = p.plan(target, esp, first="")
+                require(default.menu.settings.startswith("default=other"), "Default must be other")
+                if export:
+                    export.with_suffix(".cfg").write_bytes(default.menu.settings.encode())
+                selected = p.plan(target, esp, first="macos")
                 with p.exclusive(selected):
                     try:
                         with p.exclusive(selected):
@@ -156,7 +170,7 @@ def run_loop_test(fixture, export):
                     log = esp / "anathema" / path
                     log.write_bytes(b"previous boot")
                     receipt["boot"]["anathema/" + path] = staged.sha256(log)
-                prior = p.plan(target, esp, reinstall=True)
+                prior = p.plan(target, esp, reinstall=True, first="")
                 old = prior.prior.installation.volume
                 require(old == receipt["volume_uuid"], "Installed UUID mismatch")
                 old_files = receipt["boot"]
@@ -166,17 +180,18 @@ def run_loop_test(fixture, export):
                     require(old != receipt["volume_uuid"], "Need two distinct APFS fixtures")
                     with patch("builtins.input", return_value=f"REINSTALL {target} {prior.guid} {old}"):
                         p.install(prior, src, receipt, files)
-                after = p.plan(target, esp, reinstall=True)
+                after = p.plan(target, esp, reinstall=True, first="")
                 require(after.prior.installation.volume == receipt["volume_uuid"], "Wrong APFS after reinstall")
                 backup, = esp.glob("anathema-previous-*")
                 for path, digest in old_files.items():
                     require(staged.sha256(backup / path) == digest, "Archived EFI file changed")
                 receipt = cut_and_retry(fixture, target, esp, after)
+            require((esp / staged.SETTINGS).read_text() == selected.menu.settings, "Retry lost start choice")
             check_backing()
             require(online.gpt(loop) == before, "GPT changed")
             require(staged.sha256(Path(loop + "p2")) == neighbor, "Neighbor changed")
             for path in sentinels:
-                require((esp / path).read_bytes() == b"preserved", "Existing EFI file changed")
+                require(staged.sha256(esp / path) == fingerprints[path], "Existing EFI file changed")
             for path, digest in receipt["boot"].items():
                 require(staged.sha256(esp / path) == digest, "Published EFI file changed")
             print("Fresh install, repeat refusal, reinstall, retry after a cut, APFS readback, GPT, neighbor and EFI sets passed.")

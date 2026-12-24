@@ -18,8 +18,52 @@ import installer as online
 import partition as p
 import previous
 import staged
+import start
 import unfinished
 from partition_fixture import SIZE, gpt_image, sign_header
+
+
+def simulated_boot(folder, guid):
+    folder.mkdir()
+    hd = struct.pack("<BBHIQQ16sBB", 4, 1, 42, 1, 2048, 160 * 2048, UUID(str(guid)).bytes_le, 2, 2)
+    path = "\\EFI\\debian\\grubx64.efi\0".encode("utf-16-le")
+    nodes = hd + struct.pack("<BBH", 4, 4, len(path) + 4) + path + b"\x7f\xff\x04\0"
+    option = struct.pack("<IH", 1, len(nodes)) + "Debian\0".encode("utf-16-le") + nodes
+    (folder / ("Boot0001" + start.GLOBAL)).write_bytes(struct.pack("<I", 7) + option)
+    (folder / ("BootOrder" + start.GLOBAL)).write_bytes(struct.pack("<IH", 7, 1))
+
+
+class MenuTests(unittest.TestCase):
+    def test_menu_plan_and_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(start, "VARS", Path(tmp) / "vars"):
+            root, guid = Path(tmp), str(uuid4())
+            simulated_boot(start.VARS, guid)
+            fallback = root / "EFI/BOOT/BOOTX64.EFI"
+            fallback.parent.mkdir(parents=True)
+            fallback.write_bytes(b"unknown")
+            loader = root / "EFI/debian/grubx64.efi"
+            loader.parent.mkdir()
+            loader.write_bytes(b"MZother")
+            with patch("builtins.input", return_value=""):
+                default = start.plan(root, guid)
+            self.assertEqual(default.after["BootOrder"][4:], b"\1\0\0\0")
+            mac = start.plan(root, guid, "macos")
+            self.assertEqual(mac.after["BootOrder"][4:], b"\0\0\1\0")
+            self.assertIn("part=" + UUID(guid).bytes_le.hex(), mac.settings)
+            self.assertEqual(start.plan(root, guid, "", mac.settings), mac)
+            start.verify(mac.before)
+            def simulate_write(name, data):
+                path = start.VARS / (name + start.GLOBAL)
+                path.write_bytes(data) if data else path.unlink()
+            with patch.object(start, "write", simulate_write), self.assertRaisesRegex(RuntimeError, "cut"):
+                with start.arranged(mac):
+                    start.verify(mac.after)
+                    raise RuntimeError("cut")
+            start.verify(mac.before)
+            self.assertEqual(fallback.read_bytes(), b"unknown")
+            loader.unlink()
+            with self.assertRaisesRegex(RuntimeError, "other loader"):
+                start.plan(root, guid, "")
 
 
 XBOOT = b"MZ...anathema-xboot: loader" + r"\anathema\xkernel".encode("utf-16-le")
@@ -494,7 +538,7 @@ class WriteTests(unittest.TestCase):
                     if reinstall:
                         self.prepare_reinstall()
                         old = {n: (self.esp / n).read_bytes() for n in ("anathema/xkernel", staged.LOADER)}
-                    self.cut(("move_directory", place + 1) if place < places else ("verify_boot_copy", 0))
+                    self.cut(("move_directory", place + 1) if place < places else ("verify_boot_copy", 1))
                     if reinstall:
                         self.selected = replace(self.selected, prior=None)
                     self.assertEqual(len(list(self.esp.glob("ana-*"))), 1)

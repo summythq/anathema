@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install to one empty GPT partition or explicitly replace a verified Anathema system. Plans by default."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes
 from dataclasses import dataclass, replace
 import hashlib
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import installer as online
 from installer import MIB, SECTOR, require
 import previous
 import staged
+import start
 import unfinished
 
 
@@ -49,6 +51,8 @@ class Plan:
     retry: unfinished.Record | None = None
     boot_state: tuple = ()
     table_proof: bytes = b""
+    menu: start.Menu | None = None
+    original_order: str | None = None
 
     def ident(self):
         return self.disk_uuid, self.guid, self.start, self.size
@@ -148,7 +152,7 @@ def unique_disk(disk, attached):
             "The target serial number is not unique. Disconnect the other drive before installing.")
 
 
-def plan(target, esp, reinstall=False, previous_args=None, retry=False):
+def plan(target, esp, reinstall=False, previous_args=None, retry=False, first=None):
     require(not (retry and reinstall), "--retry already knows what was replaced: leave --reinstall out")
     require(reinstall or previous_args is None, "--previous-args requires --reinstall")
     name = disk_name(target)
@@ -187,7 +191,10 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False):
             record = unfinished.find(esp, result.ident())
             require(record, "No unfinished installation to this partition is recorded on the ESP")
             check_started(probe, record)
-            result = replace(result, retry=record, boot_state=unfinished.boot_state(esp, record))
+            state = unfinished.boot_state(esp, record)
+            require(any(value != "new" for _, value in state),
+                    "Both boot folders are already published. Refusing to retry over a possibly used installation.")
+            result = replace(result, retry=record, boot_state=state)
         elif reinstall:
             identity = previous.installed(probe, result.size)
             result = replace(result, prior=previous.evidence(esp, identity, previous_args))
@@ -196,6 +203,20 @@ def plan(target, esp, reinstall=False, previous_args=None, retry=False):
             for offset in (0, result.size - MIB):
                 probe.seek(offset)
                 require(probe.read(MIB) == bytes(MIB), "Partition contains data or could not be read")
+    saved = result.retry.settings if retry else result.prior.settings if reinstall else None
+    if retry:
+        require(saved, "This interrupted installation predates the start menu. Retry with its original installer.")
+        first = start.parse_settings(saved.encode())[0]
+    menu = start.plan(esp, result.esp_guid, first, saved)
+    if retry:
+        require(menu.settings == saved, "Retry must keep the recorded start menu")
+    original = " ".join(f"{i:04X}" for i, in struct.iter_unpack("<H", menu.before["BootOrder"][4:]))
+    if retry:
+        original = result.retry.original_order
+        require(original and re.fullmatch(r"[0-9A-F]{4}( [0-9A-F]{4})*", original), "Missing recorded boot order")
+    elif result.prior and start.SAVED in dict(result.prior.files):
+        original = (esp / start.SAVED).read_text("ascii")
+    result = replace(result, menu=menu, original_order=original)
     check_esp(esp, {}, result)
     require(online.sysfs(name, "diskseq") == generation, "Disk changed while checking the partition")
     return result
@@ -220,7 +241,8 @@ def check_esp(esp, files, selected=None):
             require(not any(p.name.casefold() == "anathema" for p in directory.iterdir()),
                     "Existing Anathema files on the ESP. Refusing to replace them.")
     if files:
-        needed = 16 * MIB + sum(path.stat().st_size + 65536 for path in files.values())
+        needed = 16 * MIB + sum((len(path) if isinstance(path, bytes) else path.stat().st_size) + 65536
+                                     for path in files.values())
         free = shutil.disk_usage(esp).free
         if selected and selected.retry:
             free += unfinished.reclaimable(esp, selected.ident())
@@ -290,8 +312,12 @@ def copy_boot_files(files, hashes, tmp):
     for name, src in files.items():
         dst = tmp / name
         dst.parent.mkdir(parents=True, exist_ok=True)
-        with staged.regular(src).open("rb") as source, dst.open("xb") as dest:
-            shutil.copyfileobj(source, dest)
+        with dst.open("xb") as dest:
+            if isinstance(src, bytes):
+                dest.write(src)
+            else:
+                with staged.regular(src).open("rb") as source:
+                    shutil.copyfileobj(source, dest)
             dest.flush()
             os.fsync(dest.fileno())
         require(staged.sha256(dst) == hashes[name], f"Boot file verification failed for {name}")
@@ -344,11 +370,22 @@ def publish(tmp, fd, archive=(), new=unfinished.DIRS):
 def recheck(selected, when):
     prior = selected.prior
     require(plan(selected.target, selected.esp, prior is not None, prior.external if prior else None,
-                 selected.retry is not None) == selected,
+                 selected.retry is not None, start.parse_settings(selected.menu.settings.encode())[0]
+                 if selected.menu else None) == selected,
             f"Target or ESP changed {when}")
 
 
+def menu_files(selected, receipt, files):
+    require(selected.menu and staged.MENU in files and staged.VISIBILITY in files, "Missing start menu")
+    data = selected.menu.settings.encode("ascii")
+    extra = {staged.SETTINGS: data, start.SAVED: selected.original_order.encode("ascii")}
+    boot = {**receipt["boot"], **{k: hashlib.sha256(v).hexdigest() for k, v in extra.items()}}
+    return {**receipt, "boot": boot}, {**files, **extra}
+
+
 def install(selected, src, receipt, files):
+    if selected.menu:
+        receipt, files = menu_files(selected, receipt, files)
     print("This erases the selected partition and adds Anathema files to the existing ESP.")
     print("Use a disposable test PC with backups. Anathema relaxes macOS security checks.")
     prior, retry = selected.prior, selected.retry
@@ -396,26 +433,30 @@ def install(selected, src, receipt, files):
                 if prior:
                     require(previous.installed(dst, selected.size) == prior.installation,
                             "Previous APFS installation changed before writing")
-                unfinished.write(tmp, retry or unfinished.make(selected, src, receipt))
-                print("Writing and verifying the selected partition. Do not interrupt.")
-                started = True
-                try:
-                    write_verified(src, dst, selected.size, receipt["sha256"])
-                    check_open_target(dst, selected)
-                    verify_boot_copy(tmp, receipt["boot"])
-                    check_esp(esp, {}, selected)
-                    if retry:
-                        # Only what the cut left undone: a directory that is already the new one stays.
-                        state = dict(selected.boot_state)
-                        publish(tmp, fd, [d for d in reversed(unfinished.DIRS) if state[d] == "old"],
-                                [d for d in unfinished.DIRS if state[d] != "new"])
-                    else:
-                        publish(tmp, fd, tuple(reversed(unfinished.DIRS)) if prior and prior.external is None else ())
-                except (Exception, KeyboardInterrupt):
-                    print("Writing started. The partition or EFI files may be incomplete. Keep the staged build and "
-                          f"/{tmp.name} on the ESP, and look for the reason first. Then the same command with --retry "
-                          "instead of --reinstall starts again.", file=sys.stderr)
-                    raise
+                verify_boot_copy(tmp, receipt["boot"])
+                with start.arranged(selected.menu) if selected.menu else nullcontext():
+                    unfinished.write(tmp, retry or unfinished.make(selected, src, receipt))
+                    print("Writing and verifying the selected partition. Do not interrupt.")
+                    started = True
+                    try:
+                        write_verified(src, dst, selected.size, receipt["sha256"])
+                        check_open_target(dst, selected)
+                        verify_boot_copy(tmp, receipt["boot"])
+                        check_esp(esp, {}, selected)
+                        if selected.menu:
+                            start.verify(selected.menu.after)
+                        if retry:
+                            # Only what the cut left undone: a directory that is already the new one stays.
+                            state = dict(selected.boot_state)
+                            publish(tmp, fd, [d for d in reversed(unfinished.DIRS) if state[d] == "old"],
+                                    [d for d in unfinished.DIRS if state[d] != "new"])
+                        else:
+                            publish(tmp, fd, tuple(reversed(unfinished.DIRS)) if prior and prior.external is None else ())
+                    except (Exception, KeyboardInterrupt):
+                        print("Writing started. The partition or EFI files may be incomplete. Keep the staged build and "
+                              f"/{tmp.name} on the ESP, and look for the reason first. Then the same command with --retry "
+                              "instead of --reinstall starts again.", file=sys.stderr)
+                        raise
                 shutil.rmtree(tmp)
                 unfinished.clean(esp, selected.ident(), void=True)
             finally:
@@ -423,13 +464,14 @@ def install(selected, src, receipt, files):
                     shutil.rmtree(tmp)
         finally:
             os.close(fd)
-    print(r"Verified. Use Boot from EFI file and select \EFI\Anathema\BOOTX64.EFI.")
+    print(r"Verified. Anathema starts through \EFI\Anathema\menu.efi.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--target", required=True, help="explicit partition device")
     parser.add_argument("--esp", type=Path, required=True, help="existing EFI mount on that disk")
+    parser.add_argument("--first", choices=("other", "macos"), help="start first, default other or previous choice")
     parser.add_argument("--stage", type=Path, help="output directory printed by stage.py")
     parser.add_argument("--reinstall", action="store_true", help="select an existing Anathema installation for erasure")
     parser.add_argument("--retry", action="store_true",
@@ -441,7 +483,11 @@ def main():
         parser.error("--install requires --stage")
     require(sys.platform == "linux" and os.geteuid() == 0, "Run the partition planner as root on Linux")
     os.umask(0o077)
-    selected = plan(args.target, args.esp, args.reinstall, args.previous_args, args.retry)
+    if args.retry and args.first:
+        parser.error("--retry uses the start choice recorded before interruption")
+    selected = plan(args.target, args.esp, args.reinstall, args.previous_args, args.retry, args.first)
+    if selected.menu:
+        selected.menu.describe()
     print(f"Target {selected.target}  {selected.guid}  {selected.size} bytes  disk {selected.serial}")
     print(f"Existing ESP {selected.esp}  {selected.esp_guid}")
     if selected.prior:
@@ -456,7 +502,7 @@ def main():
         return
     with staged.regular(args.stage / "apfs.img").open("rb") as src:
         receipt, files = staged.verify(args.stage, src, selected.size)
-        check_esp(selected.esp, files, selected)
+        check_esp(selected.esp, menu_files(selected, receipt, files)[1] if selected.menu else files, selected)
         if args.install:
             install(selected, src, receipt, files)
         else:

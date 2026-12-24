@@ -14,12 +14,12 @@ import shutil
 
 from installer import require
 from previous import DUMP, FIRMWARE, LOGS, previous_file
-from staged import BLOCK, LOADER, SUPPORT, regular, sha256
+from staged import BLOCK, LOADER, MENU, VISIBILITY, SETTINGS, SUPPORT, regular, sha256
 
 NAME = "started.json"
 FOLDER = re.compile(r"ana-[0-9a-z_-]{8,36}")
 DIRS = ("anathema", "EFI/Anathema")
-OURS = {f"anathema/{name}" for name in SUPPORT} | {"anathema/xcpu.txt", LOADER}
+OURS = {f"anathema/{name}" for name in SUPPORT} | {"anathema/xcpu.txt", LOADER, MENU, VISIBILITY, SETTINGS, "anathema/boot-order-before.txt"}
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,9 @@ class Record:
     prior: str | None    # the replaced system's volume UUID
     prior_boot: tuple    # its boot files on this ESP
 
+    settings: str | None = None
+    original_order: str | None = None
+
     def target(self):
         return self.disk_uuid, self.guid, self.start, self.size
 
@@ -49,7 +52,8 @@ def make(selected, src, receipt):
     return Record(selected.disk_uuid, selected.guid, selected.start, selected.size, receipt["sha256"], first_block(src),
                   receipt["volume_uuid"], tuple(sorted(receipt["boot"].items())),
                   prior.installation.volume if prior else None,
-                  prior.files if prior and prior.external is None else ())
+                  prior.files if prior and prior.external is None else (),
+                  selected.menu.settings if selected.menu else None, selected.original_order)
 
 
 def write(tmp, record):

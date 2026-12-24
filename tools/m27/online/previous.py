@@ -7,6 +7,8 @@ import struct
 from uuid import UUID
 
 from installer import require
+import staged
+import start
 from staged import BLOCK, LOADER, SUPPORT, block, checkpoint, regular, sha256, valid_arguments
 
 
@@ -46,8 +48,7 @@ def loader_hash(path):
     require(regular(path).stat().st_size <= 16 << 20, "Oversized previous EFI loader")
     data = path.read_bytes()
     # Match xboot update::is_ours for the active loader and every saved copy.
-    require(data.startswith(b"MZ") and b"anathema-xboot: " in data
-            and r"\anathema\xkernel".encode("utf-16-le") in data, "Unrecognized previous EFI loader")
+    require(staged.is_loader(data), "Unrecognized previous EFI loader")
     return hashlib.sha256(data).hexdigest()
 
 
@@ -62,6 +63,7 @@ class Evidence:
     installation: Installation
     external: Path | None
     files: tuple
+    settings: str | None = None
 
 
 # The volumes behind M27: name, role, and who formatted it. The first start of macOS adds VM (swap) and the updater's
@@ -152,11 +154,19 @@ def evidence(esp, identity, external):
     files = {}
     for path in loader.parent.iterdir():
         name = path.name.lower()
+        if name == "menu.efi":
+            files[staged.MENU] = hashlib.sha256(staged.menu_program(path)).hexdigest()
+            continue
+        if name == ".contentvisibility":
+            require(regular(path).read_bytes() == b"Disabled", "Unknown EFI visibility setting")
+            files[staged.VISIBILITY] = sha256(path)
+            continue
         suffix = name.removeprefix("bootx64.efi")
         require(name.startswith("bootx64.efi") and suffix in ("", ".prev", ".new") and LOADER + suffix not in files,
                 "Unexpected files in the previous EFI loader directory")
         files[LOADER + suffix] = loader_hash(path)
     require(LOADER in files, "Missing previous EFI loader directory entry")
+    settings = None
     for path in support.iterdir():
         name = path.name.lower()
         if name == FIRMWARE:
@@ -166,6 +176,18 @@ def evidence(esp, identity, external):
                 require(DUMP.fullmatch(dump.name.lower()),
                         "Unexpected file in previous firmware directory")
                 files["anathema/firmware-acpi/" + dump.name.lower()] = sha256(regular(dump))
+            continue
+        if name == "boot-order-before.txt":
+            require(regular(path).stat().st_size < 327680 and re.fullmatch(rb"[0-9A-F]{4}( [0-9A-F]{4})*", path.read_bytes()),
+                    "Invalid previous boot order")
+            files[start.SAVED] = sha256(path)
+            continue
+        if name == "start.cfg":
+            require(regular(path).stat().st_size <= 2048, "Oversized start.cfg")
+            data = path.read_bytes()
+            start.parse_settings(data)
+            settings = data.decode("ascii")
+            files[staged.SETTINGS] = hashlib.sha256(data).hexdigest()
             continue
         base = payload_name(name)
         key = "anathema/" + name
@@ -177,4 +199,6 @@ def evidence(esp, identity, external):
             files[key] = sha256(previous_file(path))
     require("anathema/xargs.txt" in files, "Missing previous boot arguments")
     require("anathema/xkernel" in files and "anathema/xkc.bin" in files, "Missing previous kernel or collection")
-    return Evidence(identity, None, tuple(sorted(files.items())))
+    require((staged.MENU in files) == (staged.VISIBILITY in files) == (settings is not None),
+            "Incomplete previous start menu")
+    return Evidence(identity, None, tuple(sorted(files.items())), settings)
